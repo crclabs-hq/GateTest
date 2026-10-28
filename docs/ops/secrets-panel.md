@@ -66,6 +66,9 @@ not set up, they behave as they always did.
   `/var/lib/gatetest/unit-env/platform.env`, which the web unit loads last.
   A path unit sees the file change and runs the existing blue/green restart.
   The web process never restarts itself and never needs sudo.
+- Tallrig is the source of truth for runtime secrets; the box also pulls them
+  into `tallrig.env`, which this panel's `platform.env` overrides (break-glass).
+  See `docs/ops/tallrig-env-pull.md`.
 
 ## How a value reaches the running site
 

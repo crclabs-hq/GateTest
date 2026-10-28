@@ -227,10 +227,14 @@ describe('systemd: credentials only via EnvironmentFile, and the store file is t
       for (const l of refs) {
         const allowed = (u === 'gatetest-web@.service' && /^EnvironmentFile=-/.test(l))
           || (u === 'gatetest-secrets-apply.path' && /^PathChanged=/.test(l))
+          // GT-F.95: the Tallrig pull is the one helper that WRITES the directory, so it
+          // is the one unit that cannot hide it. It gets a read-only file system instead.
+          || (u === 'gatetest-env-pull.path' && /^PathChanged=\/var\/lib\/gatetest\/unit-env\/\.pull-request$/.test(l))
+          || (u === 'gatetest-env-pull.service' && /^ReadWritePaths=\/var\/lib\/gatetest\/unit-env$/.test(l))
           || /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/.test(l);
         assert.ok(allowed, `${u}: ${l}`);
       }
-      if (u.endsWith('.service') && u !== 'gatetest-web@.service') {
+      if (u.endsWith('.service') && u !== 'gatetest-web@.service' && u !== 'gatetest-env-pull.service') {
         assert.match(src, /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/m, `${u} must hide the rendered secrets`);
       }
     }
