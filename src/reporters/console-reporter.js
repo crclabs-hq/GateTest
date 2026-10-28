@@ -8,6 +8,7 @@ const COLORS = require('../core/color').palette();
 
 const { triageFindings, countFoldedDuplicates } = require('../core/finding-triage');
 const { suggestLine, formatWarning: formatIgnoreWarning } = require('../core/ignore-file');
+const { untrustedDisclosure } = require('../core/trust-context');
 const { describeNotChecked } = require('../core/scan-limits');
 const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
@@ -372,6 +373,9 @@ class ConsoleReporter {
     for (const w of summary.ignoreWarnings || []) {
       console.log(`  ${COLORS.yellow}Warning: ${formatIgnoreWarning(w)}${COLORS.reset}`);
     }
+    // GT-F.93: an untrusted scan ignored the repository's own softening; say so.
+    const notApplied = untrustedDisclosure(summary.trust);
+    if (notApplied) console.log(`  ${COLORS.yellow}Note: ${notApplied}${COLORS.reset}`);
     if (summary.configCheck) {
       console.log(`  ${COLORS.dim}Config: ${summary.configCheck.message}${COLORS.reset}`);
     }

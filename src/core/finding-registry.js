@@ -400,7 +400,55 @@ function propagateOverrides(results, opts = {}) {
   return { covered, modules: [...modules] };
 }
 
+/** The `suppressReason` values a repository's own committed softening sets (runner.js TestResult.addCheck). */
+const COMMITTED_SUPPRESS_REASONS = Object.freeze({ gatetestignore: 'ignore', baseline: 'baseline' });
+/** Longest message a suppressed record carries. */
+const SUPPRESSED_MESSAGE_MAX = 300;
+
+/**
+ * The findings the repository's own committed softening removed from the ranked
+ * view (GT-F.93): what `.gatetestignore`, `ignore` in `.gatetest.json` and a
+ * baseline suppressed. The runner already marked each check
+ * (`suppressed` + `suppressReason`) and counts them ("N findings suppressed by
+ * ignore"); this reads those marks and builds the records with the SAME
+ * builder as `normalizeFindings` (one shape, one rank), never a second pass over
+ * the sources. A public comment re-lists them: the repository's softening is not
+ * evidence to a reader who did not write it.
+ *
+ * Each record carries the finding's own fields and the `reason` it was hidden
+ * ('ignore' | 'baseline'). It does NOT carry `evidence` (a code quote),
+ * `suggestion`, `ignoreLine` or crawl `pages`, and its message is clipped: the
+ * list is capped and holds nothing a finding does not already show.
+ *
+ * @param {Array<{module:string, checks?:Array}>} results  summary results (JSON shape)
+ * @param {{ threshold?: number, modelVerdictsBlock?: boolean, cap?: number }} [opts]
+ * @returns {{ entries: Array<object>, total: number, truncated: boolean }}
+ */
+function suppressedFindings(results, opts = {}) {
+  const cap = Number.isInteger(opts.cap) && opts.cap >= 0 ? opts.cap : 200;
+  const reasonOf = new Map();
+  const shadow = [];
+  for (const r of results || []) {
+    const mod = r.module || r.name || 'unknown';
+    const checks = [];
+    for (const c of r.checks || []) {
+      const reason = c && !c.passed && c.suppressed ? COMMITTED_SUPPRESS_REASONS[c.suppressReason] : undefined;
+      if (!reason) continue;
+      if (!reasonOf.has(`${mod}:${c.name}`)) reasonOf.set(`${mod}:${c.name}`, reason);
+      checks.push({ ...c, suppressed: false, overriddenBy: undefined });
+    }
+    if (checks.length > 0) shadow.push({ module: mod, checks });
+  }
+  const all = shadow.length > 0 ? normalizeFindings(shadow, opts) : [];
+  const entries = all.slice(0, cap).map((f) => {
+    const { evidence, suggestion, ignoreLine, pages, ...rest } = f; // eslint-disable-line no-unused-vars
+    return { ...rest, message: rest.message.slice(0, SUPPRESSED_MESSAGE_MAX), reason: reasonOf.get(f.id) || 'ignore' };
+  });
+  return { entries, total: all.length, truncated: all.length > entries.length };
+}
+
 module.exports = {
+  suppressedFindings, SUPPRESSED_MESSAGE_MAX,
   normalizeFindings, summarizeFindings, annotateDuplicates, propagateOverrides,
   defectKey, classify, ruleKeyOf, CLASS_PATTERNS,
 };

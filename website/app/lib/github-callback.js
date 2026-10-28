@@ -60,6 +60,9 @@ const {
   cleanBody,
   publicHeadline,
   publicFooterLines,
+  publicView,
+  softeningLines,
+  softenedCleanBody,
 } = require('../../../lib/public-pr-comment');
 
 const GITHUB_API = 'https://api.github.com';
@@ -725,10 +728,26 @@ function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'adv
   const basis = publicCommentBasis(scanResult, mode);
   if (!basis) return null;
   const [owner = '', repoName = ''] = String(repository || '').split('/');
-  const live = reportable(scanResult.findings);
-  const plan = planPublicComment({ findings: basis.attributed ? newFindings(live) : live, scopeKnown: basis.attributed });
+  // GT-F.93: one scan carries both views. The commit status and verdict above
+  // use `scanResult.findings` exactly as the owner's softening left them; the
+  // public comment adds back what that softening hid (`engineMeta.trust.suppressed`,
+  // attributed to the change by the executor via scan-worker.js) and says so. A
+  // scan that does not report its trust is "not checked".
+  const trustRecord = scanResult.engineMeta && scanResult.engineMeta.trust;
+  // When the softening hid every finding the gate's own list is empty, so the
+  // verdict cannot say the run was attributed; the hidden records can.
+  const attributed = basis.attributed || (typeof scanResult.changedFiles === 'number'
+    && Boolean(trustRecord) && Array.isArray(trustRecord.suppressed)
+    && trustRecord.suppressed.some((f) => f && typeof f.inDiff === 'boolean'));
+  const view = publicView(scanResult.findings, trustRecord, { placement: attributed ? 'diff' : 'none' });
+  const note = view.note;
+  const live = reportable(view.findings);
+  const plan = planPublicComment({ findings: attributed ? newFindings(live) : live, scopeKnown: attributed });
+  if (plan.action === 'quiet' && note.loud) {
+    return { action: 'post', body: softenedCleanBody({ note, marker: GATETEST_PR_COMMENT_MARKER, base: opts && opts.siteBase }), findings: [], attributed };
+  }
   if (plan.action === 'quiet') {
-    return { action: 'quiet', body: cleanBody(GATETEST_PR_COMMENT_MARKER), findings: [], attributed: basis.attributed };
+    return { action: 'quiet', body: cleanBody(GATETEST_PR_COMMENT_MARKER), findings: [], attributed };
   }
   const ctx = { owner, repoName, sha, webBase: (opts && opts.webBase) || 'https://github.com', githubHost: true, attributed: false };
   const top = plan.findings.slice(0, PR_COMMENT_TOP_FINDINGS);
@@ -740,8 +759,9 @@ function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'adv
   const notChecked = notCheckedLines(scanResult, modules);
   if (notChecked.length) lines.push('', ...notChecked);
   if (targetUrl) lines.push('', `[View full report](${withRef(targetUrl, 'pr-comment')})`);
+  lines.push(...softeningLines(note));
   lines.push(...publicFooterLines({ base: opts && opts.siteBase }), '', GATETEST_PR_COMMENT_MARKER);
-  return { action: 'post', body: lines.join('\n'), findings: plan.findings, attributed: basis.attributed };
+  return { action: 'post', body: lines.join('\n'), findings: plan.findings, attributed };
 }
 
 /**
