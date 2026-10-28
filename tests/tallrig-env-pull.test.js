@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
 const ROOT = path.join(__dirname, '..');
@@ -21,6 +21,7 @@ const LIB = path.join(ROOT, 'website', 'app', 'lib');
 const SCRIPT = path.join(ROOT, 'scripts', 'deploy', 'tallrig-env-pull.js');
 const UNIT_DIR = path.join(ROOT, 'scripts', 'deploy', 'systemd');
 const pull = require(SCRIPT);
+const dryrun = require(path.join(ROOT, 'scripts', 'deploy', 'tallrig-env-pull-dryrun.js'));
 const contract = require(path.join(LIB, 'secrets', 'tallrig-pull-contract.js'));
 const { renderEnv, parseEnvFile } = require(path.join(LIB, 'secrets', 'render-env.js'));
 const { fingerprint } = require(path.join(LIB, 'secrets', 'crypto.js'));
@@ -508,30 +509,287 @@ describe('tallrig-env-pull', () => {
     });
   });
 
+  describe('request hygiene: the bearer token goes in the Authorization header only, and a redirect is an error', () => {
+    const spy = () => {
+      const calls = [];
+      const fetchImpl = async (url, options) => {
+        calls.push({ url: String(url), options });
+        const body = String(url).endsWith('/whoami') ? WHO_OK : { ok: true, env: { STRIPE_SECRET_KEY: 'sk_test_AAAA1111' }, keys: ['STRIPE_SECRET_KEY'], unreadable: [] };
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+      return { calls, fetchImpl };
+    };
+
+    it('every call sets redirect to error and carries the key only as Authorization: Bearer', async () => {
+      const { calls, fetchImpl } = spy();
+      const r = await pull.pullOnce({ env, now: T0, fetchImpl });
+      assert.equal(r.state, 'fresh');
+      assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ['/api/platform/whoami', '/api/platform/self/env']);
+      for (const c of calls) {
+        assert.equal(c.options.redirect, 'error', `${c.url}: a redirect must fail, never carry the token on`);
+        assert.equal(c.options.headers.authorization, `Bearer ${KEY}`);
+        const { authorization, ...others } = c.options.headers;
+        assert.ok(authorization);
+        assert.ok(!c.url.includes(KEY), 'the key is never in the URL');
+        assert.ok(!JSON.stringify({ ...c.options, headers: others }).includes(KEY), 'the key is in no other header, and there is no body');
+        assert.equal(c.options.method, 'GET');
+        assert.equal(c.options.body, undefined);
+      }
+    });
+
+    it('a real redirect is refused: the pull ends in network and the target never sees a request (control: no redirect pulls)', async () => {
+      const seen = [];
+      const sink = http.createServer((req, res) => { seen.push(req.headers.authorization || null); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(WHO_OK)); });
+      await new Promise((r) => sink.listen(0, '127.0.0.1', r));
+      const hop = http.createServer((req, res) => { res.writeHead(302, { location: `http://127.0.0.1:${sink.address().port}/api/platform/whoami` }); res.end(); });
+      await new Promise((r) => hop.listen(0, '127.0.0.1', r));
+      try {
+        const r = await pull.pullOnce({ env: { ...env, TALLRIG_API_URL: `http://127.0.0.1:${hop.address().port}` }, now: T0 });
+        assert.deepEqual([r.state, r.reason], ['never', 'network']);
+        assert.deepEqual(seen, [], 'the redirect target was never contacted');
+        assert.equal((await run()).state, 'fresh', 'control: the same pull without a redirect works');
+      } finally {
+        hop.closeAllConnections(); sink.closeAllConnections();
+        await Promise.all([new Promise((r) => hop.close(r)), new Promise((r) => sink.close(r))]);
+      }
+    });
+  });
+
+  describe('an invalid VALUE keeps the last good value (it never removes a live secret)', () => {
+    const bad = { value_invalid_chars: 'line1\nline2', value_too_long: 'x'.repeat(16 * 1024 + 1), value_empty: '', value_not_string: 12345 };
+
+    it('a valid name that turns invalid keeps its old value and is listed as refused with its reason', async () => {
+      for (const [reason, value] of Object.entries(bad)) {
+        await run();
+        setEnv(tallrig, { STRIPE_SECRET_KEY: value, RESEND_API_KEY: 're_NEW33333' });
+        const r = await run();
+        assert.equal(readEnv().get('STRIPE_SECRET_KEY'), 'sk_test_AAAA1111', `${reason}: old value kept`);
+        assert.equal(readEnv().get('RESEND_API_KEY'), 're_NEW33333', `${reason}: a valid neighbour still updates`);
+        assert.deepEqual(r.status.refused, [{ name: 'STRIPE_SECRET_KEY', reason }]);
+        assert.ok(r.status.keys.some((k) => k.name === 'STRIPE_SECRET_KEY' && k.fingerprint === fingerprint('sk_test_AAAA1111')), 'the status describes the file that is live');
+        fs.rmSync(files().env);
+        fs.rmSync(files().status);
+        setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222' });
+      }
+    });
+
+    it('control: a name that was never present and arrives invalid is not written (still listed)', async () => {
+      await run();
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', ANTHROPIC_API_KEY: 'bad\nvalue' });
+      const r = await run();
+      assert.deepEqual([...readEnv().keys()].sort(), ['RESEND_API_KEY', 'STRIPE_SECRET_KEY']);
+      assert.deepEqual(r.status.refused, [{ name: 'ANTHROPIC_API_KEY', reason: 'value_invalid_chars' }]);
+      assert.equal(r.wrote, false, 'nothing changed, so nothing is written');
+    });
+
+    it('control: a name-level refusal still removes the name (a name no longer allowed leaves the box)', async () => {
+      env.GATETEST_TALLRIG_EXTRA_NAMES = 'SOME_OTHER_PRODUCT_TOKEN';
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', SOME_OTHER_PRODUCT_TOKEN: 'extra-1' });
+      await run();
+      assert.equal(readEnv().get('SOME_OTHER_PRODUCT_TOKEN'), 'extra-1');
+      delete env.GATETEST_TALLRIG_EXTRA_NAMES;
+      const r = await run();
+      assert.deepEqual([...readEnv().keys()].sort(), ['RESEND_API_KEY', 'STRIPE_SECRET_KEY']);
+      assert.deepEqual(r.status.refused, [{ name: 'SOME_OTHER_PRODUCT_TOKEN', reason: 'not_in_catalogue' }]);
+    });
+  });
+
+  describe('--dry-run: the whole pipeline, nothing written', () => {
+    const REQ = () => contract.pullRequestPath(env);
+    const appFile = () => path.join(dir, 'app.env');
+    const snap = (f) => { const st = fs.statSync(f); return { ino: st.ino, mtimeMs: st.mtimeMs, bytes: fs.readFileSync(f, 'utf8') }; };
+
+    it('writes no env file, no status file and leaves no temp file (a fresh box)', async () => {
+      const r = await run({ dryRun: true, appEnv: null });
+      assert.deepEqual([r.dryRun, r.fetched, r.wrote, r.exitCode], [true, true, false, 0]);
+      assert.deepEqual(r.plan.write, ['RESEND_API_KEY', 'STRIPE_SECRET_KEY']);
+      assert.deepEqual(fs.readdirSync(dir), [], 'the directory is untouched');
+      assert.equal((await run()).wrote, true, 'control: the same call without dryRun writes');
+    });
+
+    it('on a live box the env and status files keep inode, mtime and bytes; the plan names what would change', async () => {
+      await run();
+      const a = { env: snap(files().env), status: snap(files().status) };
+      await new Promise((r) => setTimeout(r, 20));
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_CHANGED9', ANTHROPIC_API_KEY: 'ak-NEW44444', RESEND_API_KEY: 're_BBBB2222' });
+      const r = await run({ dryRun: true, appEnv: null });
+      assert.deepEqual(r.plan.write, ['ANTHROPIC_API_KEY', 'STRIPE_SECRET_KEY']);
+      assert.deepEqual(r.plan.remove, []);
+      assert.deepEqual({ env: snap(files().env), status: snap(files().status) }, a);
+      assert.deepEqual(fs.readdirSync(dir).sort(), ['tallrig-pull.json', 'tallrig.env']);
+      assert.equal((await run()).wrote, true, 'control: a real pull applies the same change');
+      assert.deepEqual([...readEnv().keys()].sort(), ['ANTHROPIC_API_KEY', 'RESEND_API_KEY', 'STRIPE_SECRET_KEY']);
+    });
+
+    it('a pending allow-drop is peeked, never consumed; held names are reported when it is absent', async () => {
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', ANTHROPIC_API_KEY: 'ak-CCCC3333' });
+      await run();
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111' });
+      const held = await run({ dryRun: true, appEnv: null });
+      assert.deepEqual([held.reason, held.exitCode, held.plan.held, held.plan.remove], ['would_drop_keys', 1, ['ANTHROPIC_API_KEY', 'RESEND_API_KEY'], []]);
+      const now = (clock += STEP);
+      fs.writeFileSync(REQ(), 'allow-drop\n');
+      fs.utimesSync(REQ(), (now - 5000) / 1000, (now - 5000) / 1000);
+      const ok = await pull.pullOnce({ env, now, dryRun: true, appEnv: null });
+      assert.deepEqual([ok.reason, ok.plan.held, ok.plan.remove], [null, [], ['ANTHROPIC_API_KEY', 'RESEND_API_KEY']]);
+      assert.equal(fs.readFileSync(REQ(), 'utf8'), 'allow-drop\n', 'the confirmation is still there for the real pull');
+      assert.equal(readEnv().size, 3, 'and nothing was removed');
+      const real = await pull.pullOnce({ env, now, appEnv: null });
+      assert.deepEqual([real.state, real.wrote, fs.existsSync(REQ())], ['fresh', true, false], 'control: the real pull consumes it');
+    });
+
+    it('honours the rate limit against real attempts, and records nothing so it never shortens the next real pull', async () => {
+      const first = await pull.pullOnce({ env, now: T0 });
+      assert.equal(first.state, 'fresh');
+      const calls = tallrig.state.reqs.length;
+      const limited = await pull.pullOnce({ env, now: T0 + 5000, dryRun: true, appEnv: null });
+      assert.deepEqual([limited.reason, limited.fetched, limited.plan], ['rate_limited', false, null]);
+      assert.equal(tallrig.state.reqs.length, calls, 'a limited dry run fetches nothing');
+      const dryRun = await pull.pullOnce({ env, now: T0 + 130000, dryRun: true, appEnv: null });
+      assert.equal(dryRun.fetched, true);
+      const real = await pull.pullOnce({ env, now: T0 + 130001 });
+      assert.equal(real.fetched, true, 'the dry run left no attempt on record: the real pull is not limited by it');
+    });
+
+    it('reports overlap names for a different value and stays silent for an equal one; an unreadable app env is not checked', async () => {
+      fs.writeFileSync(appFile(), 'STRIPE_SECRET_KEY="sk_live_STALE9999"\nRESEND_API_KEY=re_BBBB2222\nUNRELATED_NAME=zzz\n');
+      const appEnv = dryrun.readAppEnv({ GATETEST_APP_ENV_FILE: appFile() });
+      assert.equal(appEnv.get('RESEND_API_KEY'), 're_BBBB2222', 'control: the file parses');
+      const r = await run({ dryRun: true, appEnv });
+      assert.deepEqual(r.plan.overlap, ['STRIPE_SECRET_KEY']);
+      const overlapLine = dryrun.formatReport(r).find((l) => /\.env\.local/.test(l));
+      assert.match(overlapLine, /STRIPE_SECRET_KEY/);
+      assert.doesNotMatch(overlapLine, /RESEND_API_KEY|UNRELATED_NAME/, 'an equal value and an unrelated name are not mentioned');
+      const none = await run({ dryRun: true, appEnv: new Map([['STRIPE_SECRET_KEY', 'sk_test_AAAA1111']]) });
+      assert.deepEqual(none.plan.overlap, [], 'control: an equal value is silent');
+      const unread = await run({ dryRun: true, appEnv: null });
+      assert.equal(unread.plan.overlap, null);
+      assert.match(dryrun.formatReport(unread).join('\n'), /NOT CHECKED/);
+      assert.equal(dryrun.readAppEnv({ GATETEST_APP_ENV_FILE: path.join(dir, 'missing.env') }), null);
+    });
+
+    it('a kept-at-last-good name is reported as kept, with its refusal', async () => {
+      await run();
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'bad\nvalue', RESEND_API_KEY: 're_BBBB2222' });
+      const r = await run({ dryRun: true, appEnv: null });
+      assert.deepEqual(r.plan.kept, ['STRIPE_SECRET_KEY']);
+      assert.deepEqual(r.plan.write, []);
+      assert.match(dryrun.formatReport(r).join('\n'), /STRIPE_SECRET_KEY=value_invalid_chars/);
+    });
+  });
+
   describe('cli', () => {
-    const exec = (args, e) => new Promise((resolve) => {
+    const runCli = (args, e) => new Promise((resolve) => {
       execFile(process.execPath, [SCRIPT, ...args], { env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, ...e } }, (err, stdout, stderr) => {
         resolve({ code: err ? err.code : 0, out: `${stdout}${stderr}` });
       });
     });
 
     it('one real run exits 0 and prints counts only; --status reads the file; a failure exits non-zero', async () => {
-      const ok = await exec([], env);
+      const ok = await runCli([], env);
       assert.equal(ok.code, 0, ok.out);
       assert.match(ok.out, /state=fresh .*wrote=true keys=2/);
       for (const v of ['sk_test_AAAA1111', 're_BBBB2222', KEY]) assert.ok(!ok.out.includes(v));
-      const st = await exec(['--status'], env);
+      const st = await runCli(['--status'], env);
       assert.equal(st.code, 0);
       assert.match(st.out, /state=fresh .*tenant=gatetest keys=2/);
-      const again = await exec([], env);
+      const again = await runCli([], env);
       assert.match(again.out, /reason=rate_limited/, 'control: a second run inside the window is limited');
       assert.equal(again.code, 0);
       const st0 = JSON.parse(fs.readFileSync(files().status, 'utf8'));
       fs.writeFileSync(files().status, JSON.stringify({ ...st0, lastAttemptAt: '2026-01-01T00:00:00.000Z' }));
       tallrig.state.who = { status: 200, body: { ok: true } };
-      const bad = await exec([], env);
+      const bad = await runCli([], env);
       assert.equal(bad.code, 1, 'a refusal is a failed unit, visible in systemctl');
       assert.match(bad.out, /reason=tenant_unverifiable/);
+    });
+
+    it('--dry-run reads the app env file for the key, prints names only, and writes nothing', async () => {
+      const appFile = path.join(dir, 'app.env');
+      fs.writeFileSync(appFile, `TALLRIG_ENV_PULL_KEY=${KEY}\nTALLRIG_API_URL=${tallrig.origin}\nSTRIPE_SECRET_KEY="sk_live_STALE9999"\n`);
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', 'EVIL\nINJECTED_LINE': 'v', ANTHROPIC_API_KEY: 'has\nnewline' });
+      const before = fs.readdirSync(dir).sort();
+      const out = await runCli(['--dry-run'], { GATETEST_UNIT_ENV_DIR: dir, GATETEST_APP_ENV_FILE: appFile });
+      assert.equal(out.code, 0, out.out);
+      for (const v of ['sk_test_AAAA1111', 're_BBBB2222', 'sk_live_STALE9999', 'newline', KEY, 'vpk_']) assert.ok(!out.out.includes(v), `output leaks ${v}`);
+      assert.match(out.out, /would write \(2\): RESEND_API_KEY STRIPE_SECRET_KEY/);
+      assert.match(out.out, /would remove \(0\): -/);
+      assert.match(out.out, /DIFFERENT value[^\n]*\(1\): STRIPE_SECRET_KEY/);
+      assert.match(out.out, /ANTHROPIC_API_KEY=value_invalid_chars/);
+      assert.ok(!/^INJECTED_LINE/m.test(out.out), 'a hostile name cannot start a line of its own');
+      assert.deepEqual(fs.readdirSync(dir).sort(), [...before].sort(), 'no env file, no status file');
+      const real = await runCli([], env);
+      assert.match(real.out, /state=fresh .*wrote=true/, 'control: without the flag the same box config really pulls');
+    });
+  });
+
+  describe('install-env-pull.sh: preview first, CONFIRM=1 installs', () => {
+    const SH = path.join(ROOT, 'scripts', 'deploy', 'install-env-pull.sh');
+    const asRoot = typeof process.getuid === 'function' && process.getuid() === 0 && process.platform === 'linux';
+    const sh = fs.readFileSync(SH, 'utf8');
+
+    it('is valid bash, and the CONFIRM gate sits before every state change', () => {
+      execFileSync('bash', ['-n', SH]);
+      const gate = sh.indexOf('"${CONFIRM:-}" != "1"');
+      assert.ok(gate > 0, 'a CONFIRM gate exists');
+      for (const change of ['install -d', 'cp "$UNIT_SRC', 'systemctl daemon-reload', 'systemctl enable', 'systemctl start', 'systemctl unmask']) {
+        assert.ok(sh.indexOf(change) > gate, `${change} comes after the gate`);
+      }
+      const preview = sh.slice(gate, sh.indexOf('\nfi\n', gate));
+      assert.match(preview, /--dry-run/);
+      assert.match(preview, /re-run with CONFIRM=1 to enable/);
+      assert.match(preview, /exit 0/);
+      assert.doesNotMatch(preview, /systemctl|\bcp\b|install -d/, 'the preview changes nothing');
+    });
+
+    const run = async (extra, { confirm }) => {
+      const t = makeTempDir('gt-envpull-inst-');
+      const bin = path.join(t, 'bin');
+      const dst = path.join(t, 'systemd');
+      const unitEnv = path.join(t, 'unit-env');
+      const log = path.join(t, 'systemctl.log');
+      fs.mkdirSync(bin); fs.mkdirSync(dst);
+      fs.writeFileSync(path.join(bin, 'systemctl'), '#!/bin/sh\necho "$@" >> "$SYSTEMCTL_LOG"\nexit 0\n', { mode: 0o755 });
+      const app = path.join(t, 'app.env');
+      fs.writeFileSync(app, `TALLRIG_ENV_PULL_KEY=${KEY}\nTALLRIG_API_URL=${tallrig.origin}\nSTRIPE_SECRET_KEY="sk_live_STALE9999"\n`);
+      const e = {
+        PATH: `${bin}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR, SYSTEMCTL_LOG: log, GATETEST_APP_DIR: ROOT, GATETEST_APP_ENV_PATH: app,
+        GATETEST_SYSTEMD_DIR: dst, GATETEST_UNIT_ENV_DIR: unitEnv, ...(confirm ? { CONFIRM: '1' } : {}), ...extra,
+      };
+      const res = await new Promise((resolve) => execFile('bash', [SH], { env: e }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: `${stdout}${stderr}` })));
+      return { ...res, dst, unitEnv, log, units: fs.readdirSync(dst), calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' };
+    };
+
+    it('without CONFIRM it previews names only, stops, and installs and enables nothing', { skip: !asRoot && 'needs root, like the installer' }, async () => {
+      const r = await run({}, { confirm: false });
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /PREVIEW/);
+      assert.match(r.out, /would write \(2\): RESEND_API_KEY STRIPE_SECRET_KEY/);
+      assert.match(r.out, /DIFFERENT value[^\n]*\(1\): STRIPE_SECRET_KEY/);
+      assert.match(r.out, /re-run with CONFIRM=1 to enable/);
+      for (const v of ['sk_test_AAAA1111', 're_BBBB2222', 'sk_live_STALE9999', KEY]) assert.ok(!r.out.includes(v), 'no value in the output');
+      assert.deepEqual(r.units, [], 'no unit copied');
+      assert.equal(r.calls, '', 'systemctl never called');
+      assert.equal(fs.existsSync(r.unitEnv), false, 'no unit-env directory, no env file, no status file');
+    });
+
+    it('with CONFIRM=1 it installs, enables the timer and path unit, and runs one pull (control)', { skip: !asRoot && 'needs root, like the installer' }, async () => {
+      const r = await run({}, { confirm: true });
+      assert.equal(fs.readdirSync(r.dst).includes('gatetest-env-pull.timer'), true, r.out);
+      assert.match(r.calls, /enable --now gatetest-env-pull\.timer/);
+      assert.match(r.calls, /enable --now gatetest-env-pull\.path/);
+      assert.match(r.calls, /start gatetest-env-pull\.service/);
+      assert.equal(fs.statSync(r.unitEnv).mode & 0o777, 0o700);
+      assert.ok(!/PREVIEW/.test(r.out));
+    });
+
+    it('a dry run that cannot complete stops the preview with a non-zero exit', { skip: !asRoot && 'needs root, like the installer' }, async () => {
+      tallrig.state.who = { status: 200, body: { ok: true, tenant: { slug: 'gluecron' } } };
+      const r = await run({}, { confirm: false });
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /reason=tenant_mismatch/);
+      assert.match(r.out, /Nothing was installed/);
+      assert.deepEqual(r.units, []);
     });
   });
 
@@ -584,10 +842,13 @@ describe('tallrig-env-pull', () => {
 
     it('the script defines no path of its own, never loosens TLS, and logs no value', () => {
       const src = fs.readFileSync(SCRIPT, 'utf8');
-      assert.ok(!src.includes('/var/lib/gatetest'), 'paths come from the contract');
-      const loosen = /rejectUnauthorized|NODE_TLS_REJECT_UNAUTHORIZED|--insecure/;
-      assert.doesNotMatch(src, loosen);
-      assert.match('rejectUnauthorized: false', loosen, 'control: the pattern catches the shape');
+      const sibling = fs.readFileSync(path.join(ROOT, 'scripts', 'deploy', 'tallrig-env-pull-dryrun.js'), 'utf8');
+      assert.ok(!src.includes('/var/lib/gatetest') && !sibling.includes('/var/lib/gatetest'), 'paths come from the contract');
+      // The TLS-loosening spellings are assembled at run time, so this file never contains one itself.
+      const spellings = [['reject', 'Unauthorized'], ['NODE_TLS_REJECT', '_UNAUTHORIZED'], ['--in', 'secure']].map((parts) => parts.join(''));
+      for (const w of spellings) assert.ok(!src.includes(w) && !sibling.includes(w), `the script must not contain ${w}`);
+      const wrongShape = `{ ${spellings[0]}: false }`;
+      assert.ok(spellings.some((w) => wrongShape.includes(w)), 'control: a source holding one of them would be caught');
       const writes = src.split('\n').filter((l) => /process\.(stdout|stderr)\.write/.test(l));
       assert.ok(writes.length >= 3);
       for (const l of writes) assert.doesNotMatch(l, /value|\bkey\b(?!s)|env\[/i, l.trim());

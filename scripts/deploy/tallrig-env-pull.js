@@ -3,7 +3,7 @@
 /**
  * tallrig-env-pull.js — the box pulls GateTest's runtime secrets from Tallrig.
  *
- * Run by gatetest-env-pull.service (timer every 3 min, plus the .path unit
+ * Run by gatetest-env-pull.service (timer every 5 min, plus the .path unit
  * when the admin panel touches .pull-request). Docs: docs/ops/tallrig-env-pull.md.
  *
  *   1. whoami first: the key's tenant slug must equal GATETEST_TALLRIG_TENANT
@@ -15,6 +15,8 @@
  *      every tenant of that owner receives), so only names in GateTest's env
  *      catalogue (or GATETEST_TALLRIG_EXTRA_NAMES) are accepted.
  *   3. Validate every entry; a refused entry is listed and skipped, never fatal.
+ *      A catalogued name whose Tallrig VALUE is invalid (value_*) keeps its last
+ *      good value on the box, like an `unreadable` name, and is still listed.
  *   4. ok:true with a valid map is authoritative: a name absent from it (and
  *      not in `unreadable`) leaves the box. Dropping ALL or more than half of
  *      the current keys is refused (`would_drop_keys`) unless the pull-request
@@ -24,6 +26,10 @@
  *      never wakes the apply path unit and never restarts the site.
  *   6. After every real attempt write STATUS_FILE: names and fingerprints,
  *      never a value.
+ *
+ * `--dry-run` runs steps 1-4 and writes NOTHING (no env file, no status file,
+ * no consumed confirmation) and prints names and reasons: see
+ * tallrig-env-pull-dryrun.js. It honours the rate limit but never records an attempt.
  *
  * It prints reason codes and counts only: never a value, never the key.
  * Paths and the status shape come from the contract (one definition).
@@ -39,6 +45,7 @@ const { NAME_RE, checkValue, isReserved } = require(path.join(LIB, 'secrets', 'r
 const { tierOf } = require(path.join(LIB, 'env-catalogue.js'));
 const { fingerprint } = require(path.join(LIB, 'secrets', 'crypto.js'));
 const { platformEnv, platformEnvNames, PLATFORM_API_URL } = require(path.join(LIB, 'platform-config.js'));
+const dry = require('./tallrig-env-pull-dryrun.js');
 
 const WHOAMI_PATH = '/api/platform/whoami';
 const SELF_ENV_PATH = '/api/platform/self/env';
@@ -213,15 +220,16 @@ function dropGuard(current, final) {
  * The panel's confirm button writes `allow-drop` into the pull-request file.
  * Any real attempt that sees it consumes it (so it never authorises a later
  * pull); it only counts while fresh. Other content is a plain pull-now marker.
+ * A dry run peeks (consume=false): it must leave the confirmation for the real pull.
  */
-function consumeConfirm(file, nowMs) {
+function consumeConfirm(file, nowMs, consume = true) {
   let text; let mtimeMs;
   try {
     const fd = fs.openSync(file, 'r'); // one descriptor for stat and read: no check-then-use gap
     try { mtimeMs = fs.fstatSync(fd).mtimeMs; text = fs.readFileSync(fd, 'utf8'); } finally { fs.closeSync(fd); }
   } catch { return false; }
   if (text.trimEnd() !== CONFIRM_DROP) return false;
-  try { fs.unlinkSync(file); } catch { /* the next attempt retries the removal */ }
+  if (consume) { try { fs.unlinkSync(file); } catch { /* the next attempt retries the removal */ } }
   return nowMs - mtimeMs <= CONFIRM_TTL_MS;
 }
 
@@ -233,9 +241,10 @@ function failedStatus(prev, reason, nowIso) {
   });
 }
 
-function mergeUnreadable(accepted, unreadableNames, current) {
+/** Names whose last good value stays: Tallrig could not decrypt them, or their new value is invalid. */
+function mergeUnreadable(accepted, keepNames, current) {
   const merged = new Map(accepted);
-  for (const n of unreadableNames) {
+  for (const n of keepNames) {
     merged.delete(n);
     if (current.has(n)) merged.set(n, current.get(n));
   }
@@ -272,12 +281,14 @@ async function pullOnce(opts = {}) {
   const last = Date.parse(prev.lastAttemptAt || '');
   const minGap = typeof opts.minIntervalMs === 'number' ? opts.minIntervalMs : MIN_INTERVAL_MS;
   if (Number.isFinite(last) && nowMs - last >= 0 && nowMs - last < minGap) {
-    return { state: prev.state, reason: 'rate_limited', wrote: false, fetched: false, exitCode: 0, status: null };
+    return { state: prev.state, reason: 'rate_limited', wrote: false, fetched: false, exitCode: 0, status: null, ...(opts.dryRun === true ? { dryRun: true, plan: null } : {}) };
   }
 
+  const dryRun = opts.dryRun === true;
+  let plan = null; // dry run only: what a real pull would do
   const done = (status, wrote, fetched, exitCode) => {
-    atomicWrite(files.status, `${JSON.stringify(status, null, 2)}\n`);
-    return { state: status.state, reason: status.reason, wrote, fetched, exitCode, status };
+    if (!dryRun) atomicWrite(files.status, `${JSON.stringify(status, null, 2)}\n`);
+    return { state: status.state, reason: status.reason, wrote, fetched, exitCode, status, ...(dryRun ? { dryRun, plan } : {}) };
   };
   const fail = (reason, fetched = false) => done(failedStatus(prev, reason, nowIso), false, fetched, 1);
 
@@ -295,9 +306,14 @@ async function pullOnce(opts = {}) {
   if (Object.keys(got.env).length === 0) return fail('empty_response', true);
 
   const { accepted, refused } = validateEntries(got.env, { boot: bootstrapNames(), extras: extraNames(env) });
-  const final = mergeUnreadable(accepted, got.unreadable, current);
+  // One bad edit in Tallrig must not delete a live secret: an invalid VALUE keeps the last good one, like `unreadable`.
+  const keepNames = [...new Set([...got.unreadable, ...refused.filter((x) => x.reason.startsWith('value_')).map((x) => x.name)])];
+  const final = mergeUnreadable(accepted, keepNames, current);
   const { dropped, block } = dropGuard(current, final);
-  const confirmed = consumeConfirm(contract.pullRequestPath(env), nowMs);
+  const confirmed = consumeConfirm(contract.pullRequestPath(env), nowMs, !dryRun);
+  if (dryRun) {
+    plan = dry.planDryRun({ current, final, refused, keptNames: keepNames, dropped, held: block && !confirmed, appEnv: opts.appEnv === undefined ? dry.readAppEnv(env) : opts.appEnv });
+  }
   if (block && !confirmed) {
     return done(statusDoc({
       state: 'stale', reason: 'would_drop_keys', pulledAt: prev.pulledAt, lastAttemptAt: nowIso, tenant: prev.tenant || got.tenant,
@@ -305,7 +321,7 @@ async function pullOnce(opts = {}) {
     }), false, true, 1);
   }
   let wrote = false;
-  if (!sameEntries(final, current)) {
+  if (!dryRun && !sameEntries(final, current)) {
     try { atomicWrite(files.env, renderTallrigEnv(final)); wrote = true; } catch { return fail('write_failed', true); }
   }
   const partial = got.unreadable.length > 0;
@@ -317,17 +333,29 @@ async function pullOnce(opts = {}) {
   return done(status, wrote, true, 0);
 }
 
-/** CLI. `--status` prints state and counts from the status file; otherwise one pull. */
+/** The dry run reads the app env file the way the unit does, so the pull key and box config come from it. */
+function dryRunInputs(env) {
+  const appEnv = dry.readAppEnv(env);
+  return { appEnv, env: { ...(appEnv ? Object.fromEntries(appEnv) : {}), ...env } };
+}
+
+/** CLI. `--status` prints state and counts from the status file; `--dry-run` plans and writes nothing; otherwise one pull. */
 async function main(argv = process.argv.slice(2), env = process.env) {
   if (argv.includes('--status')) {
     const s = readStatus(contract.statusFilePath(env));
     process.stdout.write(`[env-pull] state=${s.state} reason=${s.reason || '-'} tenant=${s.tenant || '-'} keys=${s.keys.length} unreadable=${s.unreadable.length} refused=${s.refused.length} pulledAt=${s.pulledAt || '-'}\n`);
     return s.state === 'fresh' ? 0 : 1;
   }
+  const dryRun = argv.includes('--dry-run');
+  const inputs = dryRun ? dryRunInputs(env) : { env };
   let r;
-  try { r = await pullOnce({ env }); } catch (err) {
+  try { r = await pullOnce({ ...inputs, dryRun }); } catch (err) {
     process.stderr.write(`[env-pull] cannot write under ${contract.pullDir(env)}: ${err && err.code ? err.code : 'error'}\n`);
     return 1;
+  }
+  if (dryRun) {
+    for (const line of dry.formatReport(r)) process.stdout.write(`${line}\n`);
+    return r.exitCode;
   }
   const n = (r.status && r.status.keys.length) || 0;
   process.stdout.write(`[env-pull] state=${r.state} reason=${r.reason || '-'} wrote=${r.wrote} keys=${n}\n`);

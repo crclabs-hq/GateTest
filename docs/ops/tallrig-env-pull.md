@@ -45,8 +45,16 @@ box pulls them, nothing is pushed in.
   (`website/app/lib/secrets/reserved.js`) and not be a bootstrap name: every
   alias of `TALLRIG_ENV_PULL_KEY`, `TALLRIG_API_KEY`, `TALLRIG_API_URL`, plus
   `NEXT_PUBLIC_PLATFORM_API_URL`, `GATETEST_TALLRIG_TENANT`,
-  `GATETEST_TALLRIG_EXTRA_NAMES` and `GATETEST_UNIT_ENV_DIR`. A refused entry is
-  listed in the status and skipped; it never aborts the pull.
+  `GATETEST_TALLRIG_EXTRA_NAMES`, `GATETEST_UNIT_ENV_DIR` and `CRON_SECRET`. A
+  refused entry is listed in the status and skipped; it never aborts the pull.
+- **A bad value never removes a live secret.** If a catalogued name's value in
+  Tallrig becomes invalid (`value_invalid_chars`, `value_too_long`,
+  `value_empty`, `value_not_string`), the box keeps that name's last good value
+  and lists the name in `refused` with its reason, exactly as it does for an
+  `unreadable` name. A name that was never on the box and arrives invalid is
+  just not written. Name-level refusals (`invalid_name`, `reserved_name`,
+  `bootstrap_name`, `not_in_catalogue`) are unchanged: a name no longer allowed
+  leaves the box. Fix the value in Tallrig; the next pull picks it up.
 - TLS verification is on, the key only goes to https (or loopback in tests),
   redirects are refused, each request has a 10 s timeout.
 - **A failed request is never treated as empty.** A network error, an HTTP
@@ -90,25 +98,54 @@ another timer or a loop on this key.
    Optional, same file (box config: reserved in the panel and never delivered by Tallrig): `GATETEST_TALLRIG_TENANT=<slug>` if the tenant's slug is
    not `gatetest`; `GATETEST_TALLRIG_EXTRA_NAMES=NAME_ONE,NAME_TWO` for secrets
    that are not in the env catalogue.
-3. Pull-deploy this change, then, on the box:
+3. Pull-deploy this change, then, on the box, **preview first**:
 
    ```bash
    sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh
    ```
 
-   It refuses if the key is absent, installs the units, enables the timer and
-   path unit, runs one pull, and lists (names only) anything already in
-   `platform.env`, because those names override Tallrig. Run `install-secrets.sh`
-   first on a box that has never had the local panel.
+   This changes nothing: it refuses if the key is absent, runs the script's
+   `--dry-run` (whoami, fetch, validate, merge, drop guard) and prints **names
+   only**: what it would write, what it would remove, what it would refuse and
+   why, and which names it would write that already exist in
+   `/opt/gatetest/website/.env.local` with a DIFFERENT value (compared by
+   fingerprint). Tallrig's value wins over `.env.local` for those names, so
+   read that line: if Tallrig holds a stale key, fix it in Tallrig before you
+   go on. It also lists anything already in `platform.env` (those names
+   override Tallrig too), then stops with "re-run with CONFIRM=1 to enable".
+   It installs no unit and creates no file, so a preview is safe to repeat.
+
+   Then enable it:
+
+   ```bash
+   sudo CONFIRM=1 bash /opt/gatetest/scripts/deploy/install-env-pull.sh
+   ```
+
+   This installs the units, enables the timer and path unit and runs one pull
+   (the same two-step as `scripts/ops/secrets-import-env.js` with `APPLY=1`).
+   Both forms are idempotent and root-only. Run `install-secrets.sh` first on a
+   box that has never had the local panel.
+
+   You can run the preview any time on a live box: `sudo GATETEST_APP_ENV_FILE=/opt/gatetest/website/.env.local node /opt/gatetest/scripts/deploy/tallrig-env-pull.js --dry-run`.
+   It writes no env file, no status file and does not consume a pending
+   confirmation; it honours the 2-minute limit against real pulls (a closer
+   run fetches nothing) and records nothing, so it never shortens the next
+   real pull.
 4. **Check `/admin/secrets`**: state `fresh`, the tenant `gatetest`, the key
    names with fingerprints. On the box: `node /opt/gatetest/scripts/deploy/tallrig-env-pull.js --status`.
 
 Before trusting the first pull, two things to know:
 
-- The tick units (`tick.sh`) read `CRON_SECRET` straight from `.env.local`, not
-  from `tallrig.env`. If Tallrig holds a different `CRON_SECRET`, the web app
-  checks against Tallrig's value while the ticks send `.env.local`'s. Keep the
-  two equal (or move the tick's read to the same source).
+- **`CRON_SECRET` stays in `.env.local` by design.** The tick units
+  (`tick.sh`) read it straight from `.env.local`, never from `tallrig.env`.
+  If Tallrig's copy reached the web app, the app would check the bearer against
+  Tallrig's value while the ticks sent `.env.local`'s, and every tick would
+  answer 401. So `CRON_SECRET` is a bootstrap name: if Tallrig holds one, the
+  pull refuses it (`bootstrap_name`) and lists it in the status, and the value
+  in `.env.local` is the only one the box uses. Rotate it by editing
+  `.env.local` and restarting; it is not rotated through Tallrig. (If the tick
+  ever reads `tallrig.env` too, it may leave the bootstrap list;
+  `tests/tallrig-env-pull.test.js` pins the pair.)
 - A value may not contain a line break (CR, LF and NUL are refused: a raw
   newline would end the assignment in the env file). For a PEM private key
   (`GATETEST_PRIVATE_KEY`, the GitHub App key), store it in Tallrig on one line
@@ -144,7 +181,9 @@ Before trusting the first pull, two things to know:
 
 Refused entries (`reserved_name`, `bootstrap_name`, `not_in_catalogue`,
 `invalid_name`, `value_invalid_chars`, `value_too_long`, `value_empty`,
-`value_not_string`) are listed in the status and do not change the state.
+`value_not_string`) are listed in the status and do not change the state. A
+`value_*` refusal keeps the name's last good value on the box (see "What the
+script enforces"); the other four mean the name is not delivered at all.
 
 ## Rollback
 
@@ -156,4 +195,4 @@ sudo bash /opt/gatetest/scripts/deploy/secrets-apply.sh   # restart onto the new
 ```
 
 The site then runs on `.env.local` and `platform.env` exactly as before.
-Re-running `install-env-pull.sh` unmasks the service first.
+Re-running `install-env-pull.sh` with `CONFIRM=1` unmasks the service first.
