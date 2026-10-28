@@ -17,7 +17,8 @@ import { getDb } from "../../../lib/db";
 
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { partialSummaryOf, checkedOf, budgetMetaOf, engineMetaFromMetadata } = require("@/app/lib/gate-verdict") as {
+const { partialSummaryOf, checkedOf, budgetMetaOf, engineMetaFromMetadata, storedGradeWithheldOf } = require("@/app/lib/gate-verdict") as {
+  storedGradeWithheldOf: (row: { status: string; score: unknown; results: unknown }) => string | null;
   partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
   budgetMetaOf: (r: unknown) => { gateStatus: string; deferred: unknown[]; budget: Record<string, unknown> | null } | null;
@@ -169,6 +170,8 @@ export async function GET(req: NextRequest) {
           (sum, m) => sum + ((m.issues as number) || 0), 0
         );
 
+        const gradeWithheld = storedGradeWithheldOf({ status: dbStatus, score: scan.score, results });
+
         return NextResponse.json({
           id: scanId,
           status: dbStatus === "completed" ? "complete" : "failed",
@@ -182,7 +185,11 @@ export async function GET(req: NextRequest) {
           tier: scan.tier,
           completedAt: scan.completed_at,
           duration: scan.duration_ms || 0,
-          score: scan.score || 0,
+          // A cut, report-only or fallback scan has no score, and a row stored
+          // before GT-F.15 is judged by what it stores (GT-F.84): null and a
+          // reason, never a number a client would grade.
+          score: gradeWithheld ? null : (scan.score || 0),
+          gradeWithheld,
           error: dbStatus === "failed" ? (scan.summary || "Scan failed") : null,
         });
       }

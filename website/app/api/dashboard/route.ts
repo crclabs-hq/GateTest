@@ -20,6 +20,14 @@ import {
 } from "../../lib/customer-session";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
+// One definition of "this stored scan may not wear a score" (gate-verdict.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { storedGradeWithheldOf, storedScoreForRead, ungradedBadgeText } = require("@/app/lib/gate-verdict") as {
+  storedGradeWithheldOf: (row: { status: unknown; score: unknown; results: unknown }) => string | null;
+  storedScoreForRead: (row: { status: unknown; score: unknown; results: unknown }) => number | null;
+  ungradedBadgeText: () => string;
+};
+
 const _dashboardLimiter = dbLimiter({ namespace: "dashboard", preset: "dashboard", failMode: "open" });
 
 export const dynamic = "force-dynamic";
@@ -54,7 +62,7 @@ export async function POST(req: NextRequest) {
 
     const scans = await sql`
       SELECT
-        id, session_id, repo_url, tier, status, score,
+        id, session_id, repo_url, tier, status, score, results,
         duration_ms, tier_price_usd, summary,
         created_at, completed_at
       FROM scans
@@ -70,8 +78,22 @@ export async function POST(req: NextRequest) {
       LIMIT 1
     `;
 
+    // A cut, report-only or fallback scan shows no score (GT-F.84): the row's
+    // number is withheld and the reason is said. `results` is read only to
+    // decide that and is not sent.
+    const shown = scans.map((row) => {
+      const { results, ...rest } = row as Record<string, unknown>;
+      const withheld = storedGradeWithheldOf({ status: rest.status, score: rest.score, results });
+      return {
+        ...rest,
+        score: storedScoreForRead({ status: rest.status, score: rest.score, results }),
+        grade_withheld: withheld,
+        grade_withheld_text: withheld ? ungradedBadgeText() : null,
+      };
+    });
+
     return NextResponse.json({
-      scans,
+      scans: shown,
       customer: customers[0] || null,
     });
   } catch (err) {
