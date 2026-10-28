@@ -10,21 +10,33 @@
  * (a domain the attacker controls can resolve to 127.0.0.1 or the cloud
  * metadata IP — classic DNS-rebinding SSRF) and no re-validation on
  * redirect (a URL that passes the initial check can 302 to an internal
- * address and the fetch would follow it). This module closes both, and
- * exists once so the two routes can't drift the way their old duplicated
+ * address and the fetch would follow it). This module is the ONE validator;
+ * it exists once so the routes can't drift the way their old duplicated
  * `parseUrl` already had.
  *
- * Two layers:
+ * What it checks is ONE url. A fetcher that follows redirects must run it on
+ * every hop: src/core/guarded-fetch.js is the one helper that does, and every
+ * outbound fetch of a customer-supplied URL goes through it. A fetcher built on
+ * node:http / node:net (no fetch) uses `guardedLookup` + `literalHostBlockReason`
+ * below as its connect-time check instead.
+ *
+ * Layers:
  *   1. Hostname-shape validation — reuses pentest/dns-verify.js's
  *      validateDomainForProbing(), which already covers more ground than
  *      a plain private-range blocklist (0.x, metadata hostnames by name,
  *      reserved TLDs).
- *   2. DNS resolution + resolved-IP validation — the actual rebinding
- *      close. Every address a hostname resolves to is checked, not just
- *      the literal string.
+ *   2. DNS resolution + resolved-IP validation — every address a hostname
+ *      resolves to is checked, not just the literal string. The addresses are
+ *      returned (`addresses`) so a caller that can pin the connection to them
+ *      (node:http `lookup`) closes the resolve-then-connect window; fetch() has
+ *      no such hook, so a fetch-based caller keeps that (millisecond) window.
+ *   3. Connect-time `guardedLookup` for node-socket callers: the address that
+ *      is actually dialled is the one that was checked.
  */
 
 const dns = require("dns").promises;
+const dnsCallbacks = require("dns");
+const net = require("net");
 const { validateDomainForProbing } = require("./pentest/dns-verify");
 
 const PRIVATE_V4_RANGES = [
@@ -43,26 +55,65 @@ const PRIVATE_V4_RANGES = [
   /^(24[0-9]|25[0-5])\./,    // 240.0.0.0/4 reserved + broadcast
 ];
 
+/** `a.b.c.d` for a pair of 16-bit IPv6 groups (the embedded IPv4 of a mapped / translated address). */
+function v4FromGroups(hi, lo) {
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
+function isPrivateV4(ip) {
+  return ip === "169.254.169.254" || PRIVATE_V4_RANGES.some((re) => re.test(ip));
+}
+
+/**
+ * IPv6 text to eight 16-bit groups, or null when it is not a well-formed
+ * address. Handles `::` compression, an embedded dotted IPv4 tail and a zone id,
+ * so `0:0:0:0:0:0:0:1`, `::ffff:7f00:1` and `::ffff:127.0.0.1` are all seen as
+ * what they are (a prefix test on the text sees only one spelling of each).
+ */
+function parseIPv6(text) {
+  let s = text.toLowerCase();
+  const zone = s.indexOf("%");
+  if (zone >= 0) s = s.slice(0, zone);
+  const dotted = s.match(/^(.*:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (dotted) {
+    const o = dotted[2].split(".").map(Number);
+    if (o.some((n) => n > 255)) return null;
+    s = `${dotted[1]}${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (fill < 0 || (halves.length === 1 && head.length !== 8)) return null;
+  const groups = [...head, ...Array(fill).fill("0"), ...tail];
+  if (groups.length !== 8 || !groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
+  return groups.map((g) => parseInt(g, 16));
+}
+
+function isPrivateV6(ip) {
+  const g = parseIPv6(ip);
+  if (!g) return true; // not an address we can read: fail closed
+  const lowZeros = g.slice(0, 6).every((n) => n === 0);
+  if (lowZeros) return true; // ::/96 — unspecified, loopback and the deprecated IPv4-compatible form
+  if (g.slice(0, 5).every((n) => n === 0) && g[5] === 0xffff) return isPrivateV4(v4FromGroups(g[6], g[7])); // ::ffff:a.b.c.d
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((n) => n === 0)) return isPrivateV4(v4FromGroups(g[6], g[7])); // 64:ff9b::/96 NAT64
+  if (g[0] === 0x2002) return isPrivateV4(v4FromGroups(g[1], g[2])); // 2002::/16 6to4
+  if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return true; // fe80::/10 link-local, fec0::/10 site-local
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
+  if (g[0] === 0x2001 && g[1] === 0xdb8) return true; // 2001:db8::/32 documentation
+  return false;
+}
+
 /**
  * @param {string} ip
  * @returns {boolean}
  */
 function isPrivateOrReservedIp(ip) {
   if (!ip || typeof ip !== "string") return true;
-  if (ip.includes(":")) {
-    const lower = ip.toLowerCase();
-    if (lower === "::1") return true; // loopback
-    if (lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) return true; // link-local fe80::/10
-    if (/^f[cd][0-9a-f]{2}:/.test(lower)) return true; // unique local fc00::/7
-    if (lower.startsWith("::ffff:")) {
-      // IPv4-mapped IPv6 — check the embedded IPv4 address too.
-      const v4 = lower.slice(7);
-      return v4 === "169.254.169.254" || PRIVATE_V4_RANGES.some((re) => re.test(v4));
-    }
-    return false;
-  }
-  if (ip === "169.254.169.254") return true; // cloud metadata
-  return PRIVATE_V4_RANGES.some((re) => re.test(ip));
+  return ip.includes(":") ? isPrivateV6(ip) : isPrivateV4(ip);
 }
 
 /**
@@ -110,14 +161,56 @@ async function resolveAndValidateUrl(input, opts = {}) {
   if (!Array.isArray(addresses) || addresses.length === 0) {
     return { ok: false, reason: "dns-resolution-empty" };
   }
+  const resolved = [];
   for (const addr of addresses) {
     const address = typeof addr === "string" ? addr : addr && addr.address;
     if (isPrivateOrReservedIp(address)) {
       return { ok: false, reason: "resolves-to-private-address" };
     }
+    resolved.push(address);
   }
 
-  return { ok: true, url };
+  return { ok: true, url, addresses: resolved };
 }
 
-module.exports = { resolveAndValidateUrl, isPrivateOrReservedIp };
+/**
+ * Why a URL's host is refused without asking DNS, or null. An IP literal never
+ * reaches a `lookup` (Node dials it directly), so a node-socket caller checks it
+ * here, before any socket is opened.
+ *
+ * @param {string} hostname — `URL.hostname` (IPv6 literals arrive bracketed)
+ * @returns {string|null}
+ */
+function literalHostBlockReason(hostname) {
+  const host = String(hostname || "").replace(/^\[|\]$/g, "");
+  return net.isIP(host) && isPrivateOrReservedIp(host) ? "resolves-to-private-address" : null;
+}
+
+/**
+ * A `net` / `http` / `tls` `lookup` that refuses private and reserved addresses
+ * at connect time, so the address that is dialled is the address that was
+ * checked (a name that passed validation and then rebinds is refused).
+ */
+function guardedLookup(hostname, options, callback) {
+  const opts = typeof options === "function" ? {} : options;
+  const done = typeof options === "function" ? options : callback;
+  dnsCallbacks.lookup(hostname, opts, (err, address, family) => {
+    if (err) return done(err);
+    const list = Array.isArray(address) ? address : [{ address, family }];
+    for (const a of list) {
+      if (isPrivateOrReservedIp(a.address)) return done(new Error("resolves-to-private-address"));
+    }
+    return done(null, address, family);
+  });
+}
+
+/** What a node:http / node:net fetcher applies when the scan is hosted: `{ lookup, blockReason }`. */
+const NODE_EGRESS_GUARD = Object.freeze({ lookup: guardedLookup, blockReason: literalHostBlockReason });
+
+module.exports = {
+  resolveAndValidateUrl,
+  isPrivateOrReservedIp,
+  literalHostBlockReason,
+  guardedLookup,
+  NODE_EGRESS_GUARD,
+};
