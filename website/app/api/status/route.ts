@@ -42,6 +42,10 @@ const { platformPointing } = require("@/app/lib/platform-config");
 // definition (Doctrine #4).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { isAuthorisedTick } = require("@/app/lib/scan-worker");
+// What the rate limiters count in (shared database / per instance / not
+// checked): one definition, next to the limiter wiring it describes (GT-F.85).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { limiterPosture } = require("@/app/lib/db-rate-limit");
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -187,6 +191,9 @@ export async function GET(req: NextRequest) {
   // `{ checked: false, reason }` — never zeros. When the whole queue read
   // fails, the slots say so too instead of being silently absent.
   let queue: Record<string, unknown>;
+  // True only when the database answered the read above; the limiter posture
+  // below reads it (a configured but silent store is "not checked", not "shared").
+  let storeReachable = false;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { getDb } = require("@/app/lib/db") as { getDb: () => unknown };
@@ -199,6 +206,7 @@ export async function GET(req: NextRequest) {
       new Promise((_, reject) =>
         setTimeout(() => reject(new Error("queue stats timed out (2s)")), 2000)),
     ])) as Record<string, unknown>;
+    storeReachable = true;
   } catch (err) {
     const why = err instanceof Error ? err.message : "queue stats unavailable";
     queue = { error: why, slots: { checked: false, reason: "not checked: the queue read failed" } };
@@ -208,6 +216,10 @@ export async function GET(req: NextRequest) {
     {
       ready,
       queue,
+      // GT-F.85: "per_instance" (degraded) when DATABASE_URL is empty — the
+      // DB-backed limiters then count in each process; "shared" only when the
+      // database answered; otherwise "not_checked". State and a sentence, no values.
+      rate_limiter: limiterPosture({ env: process.env, storeReachable }),
       // The headline: what to fix, by name, no values.
       missing_required: missing.map((v) => ({ name: v.name, why: v.why })),
       missing_important: importantMissing.map((v) => ({ name: v.name, why: v.why })),

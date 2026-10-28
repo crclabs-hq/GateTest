@@ -21,7 +21,7 @@
  *   6. the engine, with the store's counters and control
  *   7. a hand-off files one support@ ticket (claimed atomically) when there
  *      is an address to reply to, and the text says what really happened
- *   8. both turns stored, the user's redacted (credentials, e-mail
+ *   8. both turns stored, the user's redacted (credentials, cards, e-mail
  *      addresses — feedback-redact.js)
  *
  * Returns `{ status, body }`; never throws for a customer-caused problem.
@@ -33,7 +33,7 @@ const { ownAccountFacts } = require('./account');
 const { answerQuestion } = require('./engine');
 const { compose } = require('./copy');
 const { sendTicket } = require('./ticket');
-const { redactFeedbackText } = require('../feedback-redact');
+const { redactFeedbackText, redactCardData } = require('../feedback-redact');
 const { MAX_MESSAGE_CHARS, wordCount } = require('./intent');
 const { PRESETS: RATE_PRESETS } = require('../../../../lib/rate-limit');
 const { supportTicketCaps, ticketCapReason } = require('./budget');
@@ -187,7 +187,8 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
   const account = sessionEmail ? await ownAccountFacts(sql, sessionEmail) : null;
 
   const result = await answerQuestion(
-    { message, history, conversationId: conversation.id, ipKey, account },
+    // The model provider is a third party: it is never sent a card number (PCI). Triage still reads the other words.
+    { message: redactCardData(message), history, conversationId: conversation.id, ipKey, account },
     {
       env, sql, now, fetch: fetchImpl,
       apiKey: env.ANTHROPIC_API_KEY,

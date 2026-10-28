@@ -18,6 +18,7 @@ const { summarizeUsage, startOfUtcDay } = require('../usage-ledger');
 const { SERVER_ACCOUNT_KEY } = require('../server-spend-guard');
 const budget = require('./budget');
 const store = require('./store');
+const { redactCardData } = require('../feedback-redact');
 
 const RECENT_ESCALATIONS = 25;
 const WINDOWS = Object.freeze([['today', 0], ['d7', 7], ['d30', 30]]);
@@ -98,7 +99,7 @@ async function escalationSection(sql, now) {
       reason: r.handoff_reason,
       ticket: r.ticket_status,
       signedIn: Boolean(r.signed_in),
-      firstMessage: typeof r.first_message === 'string' ? r.first_message.slice(0, 200) : null,
+      firstMessage: typeof r.first_message === 'string' ? redactCardData(r.first_message).slice(0, 200) : null,
     })),
   };
 }
