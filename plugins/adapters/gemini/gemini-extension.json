@@ -1,0 +1,5 @@
+{
+  "name": "gatetest",
+  "version": "1.0.0",
+  "description": "GateTest for Gemini CLI: blocks the agent from finishing with a stub, a skipped test or a secret, and from running a commit or push that carries one."
+}
