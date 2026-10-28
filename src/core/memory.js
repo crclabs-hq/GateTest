@@ -8,7 +8,8 @@
  * The competitive moat: scans compound. Competitors reset to zero every run;
  * GateTest accumulates context that no fixed ruleset can replicate.
  *
- * Storage layout (under <project>/.gatetest/memory/):
+ * Storage layout (under <project>/.gatetest/memory/, or <report-dir>/memory/
+ * with --report-dir; a committed copy seeds reads, see report-paths.js):
  *   fingerprint.json   — detected languages, frameworks, conventions
  *   issues.jsonl       — append-only log: one JSON per line per issue ever seen
  *   scans.json         — summary of every scan (timestamp, counts, status)
@@ -26,7 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isExcludedDir } = require('./walk-excludes');
-const { resolveMemoryRoot, resolveReportDir, artifactsDisabled } = require('./report-paths');
+const { resolveMemoryRoot, resolveSeededRead, resolveReportDir, artifactsDisabled } = require('./report-paths');
 
 class MemoryStore {
   constructor(projectRoot) {
@@ -52,10 +53,18 @@ class MemoryStore {
     }
   }
 
+  // Whole-file JSON reads go through the seed rule (report-paths.js): the
+  // copy under the artifact root, else the committed `.gatetest/memory/` one,
+  // so a fresh --report-dir still sees committed false-positive dismissals.
+  // Writes always land under `this.dir`. issues.jsonl is append-only and is
+  // not seeded: appending to a seed would write a second, truncated copy.
   _readJson(file, fallback) {
     try {
-      if (!fs.existsSync(file)) return fallback;
-      return JSON.parse(fs.readFileSync(file, 'utf-8'));
+      const readFrom = path.dirname(file) === this.dir
+        ? resolveSeededRead(this.projectRoot, 'memory', path.basename(file))
+        : file;
+      if (!fs.existsSync(readFrom)) return fallback;
+      return JSON.parse(fs.readFileSync(readFrom, 'utf-8'));
     } catch {
       return fallback;
     }
