@@ -10,6 +10,9 @@
  *   2. Take the operator token (GATETEST_GITHUB_TOKEN / GITHUB_TOKEN); with
  *      none set, answer 503 `not_checked` rather than dispatching, and record
  *      a `ci_fix.not_checked` audit_log row (the caller does not wait for us).
+ *      A dispatch that GitHub refuses or that never reaches it (non-204,
+ *      network error) is recorded the same way, with the status class as the
+ *      reason, and answers 502 `not_checked`.
  *   3. Dispatch `workflow_dispatch` on the GateTest repo to trigger
  *      `.github/workflows/ai-ci-fixer-remote.yml` with the target repo
  *      and failed run-id as inputs.
@@ -41,6 +44,46 @@ const GH_API = "https://api.github.com";
 
 function unauthorised(msg: string) {
   return NextResponse.json({ error: msg }, { status: 401 });
+}
+
+type CiFixRun = {
+  repository: string;
+  runId: number;
+  headSha: string;
+  headBranch: string;
+  workflowName: string;
+};
+
+// The GitHub status CLASS only (never the token, never the response body), so
+// "why was this run not checked" is queryable without leaking anything.
+function dispatchReason(status: number | null): string {
+  if (status === null) return "dispatch_network";
+  if (status >= 500) return "dispatch_http_5xx";
+  return `dispatch_http_${status}`;
+}
+
+// The webhook kicks this route fire-and-forget and answers 202 before any
+// answer here exists, so every not_checked outcome is recorded in the
+// append-only audit_log (no new table or column): the `ci_fix.not_checked`
+// action, keyed by repository@headSha. No GitHub call is made to announce it
+// (D-AR). A write failure never changes the answer the route returns.
+// The route cannot tell "recorded" from "could not record":
+// recordEventIfConfigured returns null with no DATABASE_URL and the store
+// swallows insert failures, so the console line the caller logs is the
+// fallback record.
+async function recordNotChecked(run: CiFixRun, reason: string): Promise<void> {
+  try {
+    const { recordEventIfConfigured } = require("../../../lib/audit-log-store");
+    await recordEventIfConfigured({
+      actor: "system",
+      action: "ci_fix.not_checked",
+      resourceType: "ci_fix",
+      resourceId: `${run.repository}@${run.headSha}`,
+      metadata: { ...run, reason },
+    });
+  } catch (err) { // error-ok — recording is best effort; the caller's answer is the answer
+    console.error("[ci-fix] could not record the not_checked outcome:", err instanceof Error ? err.message : err);
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -88,65 +131,58 @@ export async function POST(req: NextRequest) {
   const token = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
   if (!token) {
     console.error("[ci-fix] not dispatched: no operator token (GATETEST_GITHUB_TOKEN / GITHUB_TOKEN) is set");
-    // The webhook kicks this route fire-and-forget and answers 202 before this
-    // 503 exists, so the answer would be lost. Record it here, in the
-    // append-only audit_log (no new table or column), so "CI-fix was not
-    // checked for this failed run" is a durable, queryable fact: the
-    // `ci_fix.not_checked` action, keyed by repository@headSha. No GitHub call
-    // is made to announce it (D-AR). A write failure never changes the 503.
-    try {
-      const { recordEventIfConfigured } = require("../../../lib/audit-log-store");
-      await recordEventIfConfigured({
-        actor: "system",
-        action: "ci_fix.not_checked",
-        resourceType: "ci_fix",
-        resourceId: `${repository}@${headSha}`,
-        metadata: {
-          repository,
-          runId,
-          headSha,
-          headBranch,
-          workflowName,
-          reason: "no operator GitHub token configured",
-        },
-      });
-    } catch (err) { // error-ok — recording is best effort; the 503 below is the answer
-      console.error("[ci-fix] could not record the not_checked outcome:", err instanceof Error ? err.message : err);
-    }
+    await recordNotChecked(
+      { repository, runId, headSha, headBranch, workflowName },
+      "no operator GitHub token configured"
+    );
     return NextResponse.json(
       { ok: false, status: "not_checked", error: "ci-fix not dispatched: no operator GitHub token is configured (set GATETEST_GITHUB_TOKEN)" },
       { status: 503 }
     );
   }
 
-  // Dispatch the remote workflow.
-  const dispatchRes = await fetch(
-    `${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE_WORKFLOW_FILE}/dispatches`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/vnd.github+json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        ref: "main",
-        inputs: {
-          target_repo:   repository,
-          run_id:        String(runId),
-          head_sha:      headSha,
-          head_branch:   headBranch,
-          workflow_name: workflowName,
+  // Dispatch the remote workflow. Any answer but 204 (a 403 for scope, a 429 or
+  // secondary rate limit, a 5xx) and any network error means CI-fix was NOT
+  // started for this run: record it and say not_checked, keeping the 502.
+  const run: CiFixRun = { repository, runId, headSha, headBranch, workflowName };
+  let dispatchStatus: number | null = null;
+  try {
+    const dispatchRes = await fetch(
+      `${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE_WORKFLOW_FILE}/dispatches`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
         },
-      }),
+        body: JSON.stringify({
+          ref: "main",
+          inputs: {
+            target_repo:   repository,
+            run_id:        String(runId),
+            head_sha:      headSha,
+            head_branch:   headBranch,
+            workflow_name: workflowName,
+          },
+        }),
+      }
+    );
+    dispatchStatus = dispatchRes.status;
+    if (dispatchRes.status !== 204) {
+      const text = await dispatchRes.text().catch(() => "");
+      console.error(`[ci-fix] workflow_dispatch failed (${dispatchRes.status}):`, text.slice(0, 300));
     }
-  );
+  } catch (err) { // error-ok — a network failure is recorded and answered below
+    dispatchStatus = null;
+    console.error("[ci-fix] workflow_dispatch unreachable:", err instanceof Error ? err.name : "error");
+  }
 
-  if (dispatchRes.status !== 204) {
-    const text = await dispatchRes.text().catch(() => "");
-    console.error(`[ci-fix] workflow_dispatch failed (${dispatchRes.status}):`, text.slice(0, 300));
+  if (dispatchStatus !== 204) {
+    const reason = dispatchReason(dispatchStatus);
+    await recordNotChecked(run, reason);
     return NextResponse.json(
-      { error: `workflow_dispatch failed (status ${dispatchRes.status})` },
+      { ok: false, status: "not_checked", reason, error: `workflow_dispatch failed (${reason})` },
       { status: 502 }
     );
   }

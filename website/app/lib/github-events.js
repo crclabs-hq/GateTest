@@ -61,8 +61,8 @@ async function reportCiFixOutcome(res) {
     if (typeof r.json === 'function') {
       try {
         const body = await r.json();
-        detail = body && (body.status || body.error)
-          ? ` (${[body.status, body.error].filter(Boolean).join(': ')})`
+        detail = body && (body.status || body.reason || body.error)
+          ? ` (${[body.status, body.reason, body.error].filter(Boolean).join(': ')})`
           : '';
       } catch { /* error-ok — the status alone is still reported */ }
     }

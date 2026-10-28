@@ -9,8 +9,10 @@
  * still said "queued".
  *
  * Two halves, each with a control pair:
- *   1. the route writes a `ci_fix.not_checked` audit_log row on the 503 and
- *      writes nothing when it dispatched (control);
+ *   1. the route writes a `ci_fix.not_checked` audit_log row on the 503, and on
+ *      a 502 when the operator token is present but GitHub answers non-204
+ *      (403, 429, 5xx) or the call never arrives (network), with the status
+ *      class as the reason; it writes nothing when it dispatched (control);
  *   2. the webhook logs a resolved non-2xx answer and stays quiet on a 2xx
  *      (control), and never waits for the kick to answer.
  *
@@ -118,6 +120,89 @@ describe('ci-fix route records its own not_checked outcome', () => {
   }
 });
 
+describe('ci-fix route records a dispatch GitHub refused or never received', () => {
+  const KEYS = ['CRON_SECRET', 'GITHUB_TOKEN', 'GATETEST_GITHUB_TOKEN'];
+  const saved = {};
+  const TOKEN = 'operator-token-SECRET-do-not-leak';
+  let realFetch; let recorded; let errors;
+
+  beforeEach(() => {
+    for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+    process.env.CRON_SECRET = 'cron-secret';
+    process.env.GATETEST_GITHUB_TOKEN = TOKEN;
+    realFetch = global.fetch;
+    recorded = [];
+    errors = [];
+    mock.method(console, 'error', (...a) => { errors.push(a.join(' ')); });
+  });
+  afterEach(() => {
+    mock.restoreAll();
+    global.fetch = realFetch;
+    for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+
+  const answer = (status, text = '') => { global.fetch = async () => ({ status, text: async () => text }); };
+
+  async function expectNotChecked(reason) {
+    const res = await loadRoute(recorded).POST(request());
+    assert.equal(res.status, 502, 'the 502 is kept');
+    assert.equal(res.body.status, 'not_checked');
+    assert.equal(res.body.reason, reason);
+    assert.equal(recorded.length, 1, 'exactly one audit row');
+    const ev = recorded[0];
+    assert.equal(ev.action, 'ci_fix.not_checked');
+    assert.equal(ev.resourceType, 'ci_fix');
+    assert.equal(ev.resourceId, `cust/repo@${SHA}`);
+    assert.equal(ev.metadata.reason, reason);
+    assert.equal(ev.metadata.runId, 7);
+    assert.equal(ev.metadata.repository, 'cust/repo');
+    const everything = JSON.stringify([res.body, recorded]);
+    assert.ok(!everything.includes(TOKEN), 'the token never reaches the audit row or the answer');
+    return res;
+  }
+
+  it('403 (insufficient scope): recorded as dispatch_http_403 and answered not_checked', async () => {
+    answer(403, `{"message":"Resource not accessible ${TOKEN}"}`);
+    const res = await expectNotChecked('dispatch_http_403');
+    assert.ok(!JSON.stringify(res.body).includes('Resource not accessible'), 'no response body in the answer');
+    assert.ok(!JSON.stringify(recorded).includes('Resource not accessible'), 'no response body in the audit row');
+  });
+
+  it('429 (rate limit): recorded as dispatch_http_429', async () => {
+    answer(429);
+    await expectNotChecked('dispatch_http_429');
+  });
+
+  for (const status of [500, 502, 503]) {
+    it(`${status}: recorded as dispatch_http_5xx`, async () => {
+      answer(status);
+      await expectNotChecked('dispatch_http_5xx');
+    });
+  }
+
+  it('a network throw: recorded as dispatch_network, and the thrown message stays out of the row', async () => {
+    global.fetch = async () => { throw new Error(`connect ECONNREFUSED ${TOKEN}`); };
+    await expectNotChecked('dispatch_network');
+  });
+
+  it('a store that rejects cannot turn the 502 into a crash', async () => {
+    answer(403);
+    const res = await loadRoute([], { reject: true }).POST(request());
+    assert.equal(res.status, 502);
+    assert.equal(res.body.status, 'not_checked');
+    assert.equal(res.body.reason, 'dispatch_http_403');
+  });
+
+  it('control: 204 dispatches, answers ok and records nothing', async () => {
+    answer(204);
+    const res = await loadRoute(recorded).POST(request());
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.status, undefined);
+    assert.deepEqual(recorded, [], 'a started ci-fix is not a not_checked outcome');
+  });
+});
+
 describe('webhook: a resolved non-2xx ci-fix answer is reported, and never awaited', () => {
   const SECRET = 'test-gh-webhook-secret-0123456789abcdef';
   const hmac = (body) => `sha256=${crypto.createHmac('sha256', SECRET).update(body).digest('hex')}`;
@@ -155,6 +240,21 @@ describe('webhook: a resolved non-2xx ci-fix answer is reported, and never await
     assert.ok(line, `expected a ci-fix not dispatched log, got: ${JSON.stringify(errors)}`);
     assert.match(line, /503/);
     assert.match(line, /not_checked/);
+  });
+
+  it('a resolved 502 not_checked logs its reason, so the dispatch failure is not just "route answered 502"', async () => {
+    const res502 = {
+      ok: false, status: 502,
+      json: async () => ({ ok: false, status: 'not_checked', reason: 'dispatch_http_403', error: 'workflow_dispatch failed (dispatch_http_403)' }),
+    };
+    const r = await processGitHubEvent(args(() => Promise.resolve(res502)));
+    assert.equal(r.status, 202);
+    await settle();
+    const line = errors.find((l) => /ci-fix not dispatched/.test(l));
+    assert.ok(line, `expected a ci-fix not dispatched log, got: ${JSON.stringify(errors)}`);
+    assert.match(line, /502/);
+    assert.match(line, /not_checked/);
+    assert.match(line, /dispatch_http_403/);
   });
 
   it('control: a resolved 200 logs nothing', async () => {
