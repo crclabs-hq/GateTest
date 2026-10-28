@@ -62,7 +62,7 @@ Measured 2026-10-28. GateTest facts come from Gluecron main; Tallrig facts come 
    - Craig edits them in Tallrig's tenant secrets panel, `/dashboard/secrets`.
    - The GateTest box holds one bootstrap credential: a platform key for the **GateTest tenant**. It has its own name, `TALLRIG_ENV_PULL_KEY`, because `TALLRIG_API_KEY` already belongs to the mail transport and may hold a different key.
    - The box also holds what the process needs before it can pull: the platform URL, and the reserved names in `website/app/lib/secrets/reserved.js` (`SESSION_SECRET`, the admin identities, `DATABASE_URL`, and the variables that control Node itself).
-   - The pull refuses every alias of its own key, of `TALLRIG_API_KEY` and of the platform URL (`TALLRIG_*`, `VAPRON_*`, `CRONTECH_*`). A pulled value can never replace the credential that pulls.
+   - The pull refuses exactly the names that carry its own credential and URL: `TALLRIG_ENV_PULL_KEY`, `TALLRIG_API_KEY` and `TALLRIG_BASE_URL`, with their `VAPRON_*` and `CRONTECH_*` aliases. A pulled value can never replace the credential that pulls. Other catalogue `TALLRIG_*` secrets, such as `TALLRIG_API_TOKEN` and `TALLRIG_DISPATCH_SECRET`, are delivered like any other. `TALLRIG_ENV_PULL_KEY` is added to `reserved.js` and the env catalogue in stage 1a.
    - No master key lives on the GateTest box for platform secrets.
 2. **The box pulls, and changes reach the site within minutes.** `scripts/deploy/tallrig-env-pull.js` runs:
    - on boot, before the web unit;
