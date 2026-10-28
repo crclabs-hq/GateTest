@@ -344,7 +344,10 @@ const HELP = `
                        the default .gatetest/ inside the scanned checkout.
                        Absolute, or relative to --project. Same as
                        GATETEST_REPORT_DIR; this flag wins when both are
-                       set. Default: ${DEFAULT_REPORT_DIR} (reports) and
+                       set. Files you commit never move: .gatetest/baseline.json,
+                       accepted-risks.json and config.json are always read
+                       from <project>/.gatetest, and --baseline writes there.
+                       Default: ${DEFAULT_REPORT_DIR} (reports) and
                        ${DEFAULT_ROOT_DIR}/ (memory, caches), inside the scanned checkout —
                        add ".gatetest/" to that repo's .gitignore, or use
                        this flag / --no-artifacts, so "git status" stays

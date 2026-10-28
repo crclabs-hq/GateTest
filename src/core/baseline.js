@@ -25,19 +25,22 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
-const { resolveMemoryRoot } = require('./report-paths');
+const { resolveCommittedRoot } = require('./report-paths');
 
 const BASELINE_FILENAME = 'baseline.json';
 
 /**
- * Resolved through `resolveMemoryRoot` (complaint C22 / move 17) rather than
- * a hardcoded `<project>/.gatetest` join, so `--report-dir` /
- * `GATETEST_REPORT_DIR` relocate the baseline file exactly like the two
- * memory stores and every reporter — one definition of "where GateTest is
- * allowed to write", never a second path that quietly ignores the redirect.
+ * The baseline is a COMMITTED input, so it is read from and written to
+ * `<project>/.gatetest/baseline.json` whatever `--report-dir` /
+ * `GATETEST_REPORT_DIR` say (`resolveCommittedRoot`, the one definition; the
+ * split is stated in `report-paths.js`). Read and write share this one path
+ * on purpose: `gatetest --baseline` writes the file the next run reads, and
+ * the user commits it. Resolving it through the artifact root (move 17) made
+ * `--report-dir` silently drop a repo's baseline and block on findings it had
+ * grandfathered.
  */
 function baselinePath(projectRoot) {
-  return path.join(resolveMemoryRoot(projectRoot || process.cwd()), BASELINE_FILENAME);
+  return path.join(resolveCommittedRoot(projectRoot || process.cwd()), BASELINE_FILENAME);
 }
 
 /**

@@ -18,10 +18,10 @@
  * console reporter silenced, and its own recap built from the summary the
  * run already produces (`summary.baseline`, `src/core/runner.js`).
  *
- * Writes nothing outside `.gatetest/` — `src/core/baseline.js` resolves its
- * path through `src/core/report-paths.js` `resolveMemoryRoot` (move 17), so
- * `--report-dir` / `GATETEST_REPORT_DIR` relocate this exactly like every
- * other on-disk artifact.
+ * Writes only `<project>/.gatetest/baseline.json` — a committed input, so
+ * `src/core/baseline.js` resolves it through `src/core/report-paths.js`
+ * `resolveCommittedRoot` and `--report-dir` / `GATETEST_REPORT_DIR` never
+ * move it (read and write stay on the one path the user commits).
  */
 
 'use strict';
