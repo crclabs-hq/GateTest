@@ -68,8 +68,13 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 // clock time must not be eaten at Luhn's one-in-ten rate.
 const CARD_SEP = String.raw`[\s.,_/\\|·•−\p{Pd}]`;
 const CARD_RUN_RE = new RegExp(String.raw`\d+(?:${CARD_SEP}{1,4}\d+)*`, 'gu');
-// Zero-width characters people (and attackers) put inside a group.
-const ZERO_WIDTH_RE = new RegExp(String.raw`[​-‍⁠﻿]`, 'g');
+// Invisible characters people (and attackers, and copy-paste from banking apps
+// and PDFs) put inside a group: every format character (zero-width space and
+// joiners, word joiner, BOM, soft hyphen, LRM/RLM, invisible operators) and
+// every control character except tab, newline and carriage return, which are
+// separators. A combining mark touching a digit is dropped too.
+const HIDDEN_RE = /[\p{Cf}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/gu;
+const MARK_BY_DIGIT_RE = /(?<=\p{Nd})\p{M}+|\p{M}+(?=\p{Nd})/gu;
 // Card data written next to a number: a labelled CVV/CVC or expiry.
 const CVV_VALUE = String.raw`(?:cvv2?|cvc2?|cid|csc|card\s+verification\s+(?:value|code|number)|security\s+code)(?:\s+(?:number|no\.?|code|value))?[\s:=#-]*(?:is[\s:=#-]+)?\d{3,4}(?!\d)`;
 const EXPIRY_DATE = String.raw`(?<!\d)(?:0?[1-9]|1[0-2])\s*[/-]\s*(?:\d{4}|\d{2})(?!\d)`;
@@ -98,13 +103,13 @@ function digitValue(ch) {
 }
 
 /**
- * The string the card scan runs on: zero-width characters removed, NFKC
+ * The string the card scan runs on: invisible characters removed, NFKC
  * (fullwidth and mathematical digits, no-break hyphen, compatibility forms),
  * then every remaining decimal digit of any script mapped to ASCII.
  */
 function normaliseForCardScan(s) {
-  if (!/[^\x00-\x7F]/.test(s)) return s;
-  return s.replace(ZERO_WIDTH_RE, '').normalize('NFKC').replace(/\p{Nd}/gu, (ch) => String(digitValue(ch)));
+  if (!/[^\t\n\r\x20-\x7E]/.test(s)) return s;
+  return s.replace(HIDDEN_RE, '').replace(MARK_BY_DIGIT_RE, '').normalize('NFKC').replace(/\p{Nd}/gu, (ch) => String(digitValue(ch)));
 }
 
 /** Luhn check over a string of ASCII digits. */

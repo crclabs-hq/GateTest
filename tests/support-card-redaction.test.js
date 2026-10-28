@@ -418,3 +418,27 @@ describe('sweep: nothing the support tests type is stored with a Luhn-valid 13-1
     assert.ok(withCard.length >= corpus.length, 'the card-bearing variants were redacted, not dropped');
   });
 });
+
+describe('invisible characters inside a card never hide it (review of a3363385)', () => {
+  // Copy-paste from banking apps and PDFs carries direction marks and soft
+  // hyphens; the model path redacts the raw message, so these must go first.
+  const HIDDEN = {
+    'soft hyphen U+00AD': '­', 'LRM U+200E': '‎', 'RLM U+200F': '‏',
+    'invisible times U+2062': '⁢', 'Mongolian vowel separator U+180E': '᠎',
+    'variation selector U+FE0F': '️', 'combining acute U+0301': '́',
+    'NUL': '\u0000', 'BEL': '\u0007', 'DEL': '\u007F',
+  };
+  for (const n of RAW) {
+    for (const [name, ch] of Object.entries(HIDDEN)) {
+      it(`${name} between the groups of ${n.slice(0, 4)}… is redacted`, () => {
+        const out = redactCardData(`card ${spaced(n, ch)} thanks`);
+        assert.equal(out, `card ${CARD} thanks`);
+      });
+    }
+  }
+  it('control: tab, newline and accented prose with no card come back byte for byte', () => {
+    for (const s of ['line1\nI ran 3 scans\ton 12 repos\r\n', 'café naïve résumé', 'é decomposed accent, order 1234']) {
+      assert.equal(redactCardData(s), s);
+    }
+  });
+});
