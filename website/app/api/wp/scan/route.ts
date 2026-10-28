@@ -26,15 +26,9 @@ import { resolveFullReportAccess } from "@/app/lib/full-report-auth";
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _wpScanLimiter = createLimiter(PRESETS.webScan);
+const _wpScanLimiter = dbLimiter({ namespace: "wp-scan", preset: "webScan", failMode: "open" });
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

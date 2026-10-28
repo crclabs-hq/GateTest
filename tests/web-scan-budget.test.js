@@ -62,7 +62,7 @@ function loadPost() {
     '@/app/lib/engine-build': { engineBuild: () => 'test-build' },
     '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => engineFile },
     '@/app/lib/reliability/url-prober': { probeUrl: async () => ({ findings: [], durationMs: 1, status: 200 }) },
-    '@lib/rate-limit': { createLimiter: () => ({ guard: async () => ({ allowed: true }) }), PRESETS: { webScan: {} } },
+    '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
   };
   global.__WEB_BUDGET_MOCKS__ = mocks;
   const patched = outputText.replace(/require\("((?:@\/app\/lib|@lib|next)\/[^"]+)"\)/g, (_m, id) => {

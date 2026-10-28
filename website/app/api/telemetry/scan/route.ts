@@ -24,15 +24,9 @@ import { authenticateTelemetryKey } from "@/app/lib/api-key";
 import { sanitizeRecord } from "@/app/lib/scan-telemetry-sanitize";
 import { recordLocalSurfaceUsage } from "@/app/lib/usage-ledger";
 import { recordLocalInstall } from "@/app/lib/adoption-events";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _telemetryLimiter = createLimiter(PRESETS.telemetry);
+const _telemetryLimiter = dbLimiter({ namespace: "telemetry-scan", preset: "telemetry", failMode: "open" });
 
 export const runtime = "nodejs";
 

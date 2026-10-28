@@ -24,20 +24,9 @@ const { addSignup, isValidEmail, VALID_TOPICS } = require("@/app/lib/notify-stor
   isValidEmail: (email: unknown) => boolean;
   VALID_TOPICS: Set<string>;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{
-      allowed: boolean;
-      status?: number;
-      body?: Record<string, unknown>;
-      headers?: Record<string, string>;
-    }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _notifyLimiter = createLimiter(PRESETS.notify);
+const _notifyLimiter = dbLimiter({ namespace: "notify", preset: "notify", failMode: "open" });
 
 export const runtime = "nodejs";
 

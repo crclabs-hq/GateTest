@@ -88,7 +88,7 @@ describe('/api/scan/nuclear and /api/scan/server are public on purpose, and say 
       assert.match(comment, /no AI spend/i);
       assert.match(comment, /rate limit/i);
       assert.match(src, /const validated = await resolveAndValidateUrl\(url\);\s*if \(!validated\.ok\)/);
-      assert.match(src, /const _hostScanLimiter = createLimiter\(PRESETS\.webScan\);/);
+      assert.match(src, /const _hostScanLimiter = dbLimiter\(\{ namespace: "scan-(?:nuclear|server|url)", preset: "webScan", failMode: "open" \}\);/);
       assert.match(src, /const rl = await _hostScanLimiter\.guard\(req\);\s*if \(!rl\.allowed\)/);
     });
 

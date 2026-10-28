@@ -143,10 +143,12 @@ describe('(f) no matching fact: the reply says it cannot answer, and where to wr
     it(`retrieves nothing for a fact that is not there: ${JSON.stringify(q)}`, () => {
       assert.deepEqual(retrieve(q).map(({ fact }) => fact.id), []);
     });
-    it(`the reply says it cannot answer and gives ${SUPPORT_EMAIL}: ${JSON.stringify(q)}`, async () => {
+    it(`the reply is a hand-off to a person and gives ${SUPPORT_EMAIL}: ${JSON.stringify(q)}`, async () => {
+      // Default-deny (fix/support-money-escapes round 2): a question no fact covers is a person's, not a dead-end "can't answer" line.
       const body = await statelessReply(q);
-      assert.equal(body.text.split('\n')[0], COPY.unchecked, 'the fixed lead comes first');
-      assert.match(COPY.unchecked, /can't answer that from GateTest's published information/);
+      assert.equal(body.text.split('\n')[0], COPY.notUnderstood, 'the fixed lead comes first');
+      assert.equal(body.state, 'handoff');
+      assert.equal(body.handoff.reason, 'not_understood');
       assert.ok(body.text.includes(SUPPORT_EMAIL), body.text);
       assert.deepEqual(body.citations, [], 'no weakly related facts are cited');
       assert.doesNotMatch(body.text, /^- /m, 'no fact lines are quoted');
@@ -376,10 +378,11 @@ describe('(g) price questions in other words reach the price facts', () => {
     }
   });
 
-  it('unrelated questions still get the can\'t-answer line', async () => {
+  it('unrelated questions are handed to a person, not answered with a fact (default-deny)', async () => {
     assert.deepEqual(retrieve('the weather in Paris tomorrow'), []);
     assert.deepEqual(retrieve('Does GateTest scan COBOL?'), []);
     const body = await statelessReply('Does GateTest scan COBOL?');
-    assert.equal(body.text.split('\n')[0], COPY.unchecked);
+    assert.equal(body.text.split('\n')[0], COPY.notUnderstood);
+    assert.equal(body.handoff.reason, 'not_understood');
   });
 });

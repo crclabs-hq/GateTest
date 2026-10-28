@@ -257,7 +257,7 @@ describe('scan-telemetry store + route — wiring', () => {
   it('route exports POST, is rate-limited, and 503s on persistence-unavailable', () => {
     const src = fs.readFileSync(ROUTE, 'utf8');
     assert.match(src, /export\s+async\s+function\s+POST/);
-    assert.match(src, /PRESETS\.telemetry/);
+    assert.match(src, /dbLimiter\(\{ namespace: "telemetry-scan", preset: "telemetry"/);
     assert.match(src, /503/);
     assert.match(src, /recordScanBatch/);
   });
@@ -541,9 +541,8 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
       '@/app/lib/usage-ledger': {
         recordLocalSurfaceUsage: (input) => { calls.usage++; return ledger.recordLocalSurfaceUsage(input, { sql }); },
       },
-      '@lib/rate-limit': {
-        createLimiter: () => ({ guard: async () => ({ allowed: true }) }),
-        PRESETS: { telemetry: { windowMs: 1, maxRequests: 1 } },
+      '@/app/lib/db-rate-limit': {
+        dbLimiter: () => ({ guard: async () => ({ allowed: true }) }),
       },
     });
     return { POST: route.POST, calls };
@@ -765,7 +764,7 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
         '@/app/lib/scan-telemetry-sanitize': require(path.join(APP, 'lib', 'scan-telemetry-sanitize.js')),
         '@/app/lib/adoption-events': { recordLocalInstall: async () => ({ state: 'no_install_id' }) },
         '@/app/lib/usage-ledger': { recordLocalSurfaceUsage: (input) => ledger.recordLocalSurfaceUsage(input, { sql }) },
-        '@lib/rate-limit': { createLimiter: () => ({ guard: async () => ({ allowed: true }) }), PRESETS: { telemetry: { windowMs: 1, maxRequests: 1 } } },
+        '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
       });
       return route.POST(request({ records: [record({ eventId: EVENT_A })] }, { authorization: `Bearer ${key}` }));
     };
