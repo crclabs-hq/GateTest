@@ -64,9 +64,53 @@ const ENFORCING_MODES = new Set(['strict', 'admin']);
  * @param {object} scanResult
  * @returns {'PARTIAL'|'NOT_CHECKED'|null}
  */
-function partialStatusOf(scanResult) {
+function budgetStatusOf(scanResult) {
   // The ranking (a cut outranks report-only) is gate-status.js's, not ours.
   return cutStatusOf(scanResult && scanResult.engineMeta);
+}
+
+/**
+ * The modules that threw or timed out and recorded no finding behind it: the
+ * `crashed` stamp cli-engine-runner.js `translateResult` puts on the envelope
+ * (GT-F.15 review, PR 7332). ONE definition of "did not complete": the PR
+ * comment's line, the public-comment gate and the verdict below all read it
+ * here, never `m.crashed` again.
+ *
+ * @param {object} scanResult
+ * @returns {Array<{name: string, reason: string}>}
+ */
+function crashedModulesOf(scanResult) {
+  const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
+  return modules.filter((m) => m && m.crashed).map((m) => ({ name: String(m.name), reason: String(m.crashed) }));
+}
+
+/**
+ * Did a module fail to complete, and how much is left? Coverage the engine did
+ * not vouch for is the same state as a budget cut (Doctrine #1, GT-F.94): the
+ * engine's own gate reads BLOCKED for a crash, but the findings registry (what
+ * the verdict reads) holds nothing, so before this a crash-only hosted scan got
+ * a `success` status and a "Passed" headline. `'PARTIAL'` when some module
+ * completed, `'NOT_CHECKED'` when none did, null when none crashed.
+ *
+ * @param {object} scanResult
+ * @returns {'PARTIAL'|'NOT_CHECKED'|null}
+ */
+function crashStatusOf(scanResult) {
+  const crashed = crashedModulesOf(scanResult).length;
+  if (crashed === 0) return null;
+  return scanResult.modules.length > crashed ? 'PARTIAL' : 'NOT_CHECKED';
+}
+
+/**
+ * Was this scan's coverage cut — by the time budget, or by a module that did
+ * not complete? The budget's own verdict outranks a crash (it names the larger
+ * gap). `'PARTIAL'`, `'NOT_CHECKED'` or null.
+ *
+ * @param {object} scanResult
+ * @returns {'PARTIAL'|'NOT_CHECKED'|null}
+ */
+function partialStatusOf(scanResult) {
+  return budgetStatusOf(scanResult) || crashStatusOf(scanResult);
 }
 
 /**
@@ -98,22 +142,43 @@ function fallbackSentence(scanResult, moduleCount) {
 }
 
 /**
- * The budget cut in numbers — `{status, ran, intended, deferred, seconds}` —
- * or null for a full run. Prefers `engineMeta.budget` (runner summary.budget);
- * falls back to counting the budget entries in `engineMeta.deferred` for a
- * result recorded before that field existed.
+ * The cut in numbers — `{status, ran, intended, deferred, seconds, crashed,
+ * byBudget}` — or null for a full run. A budget cut prefers
+ * `engineMeta.budget` (runner summary.budget) and falls back to counting the
+ * budget entries in `engineMeta.deferred` for a result recorded before that
+ * field existed; `crashed` names the modules that did not complete (also on a
+ * budget-cut run); a run cut only by a crash has `byBudget: false`, and its
+ * `ran` counts the modules that completed.
  */
 function budgetCutOf(scanResult) {
   const status = partialStatusOf(scanResult);
   if (!status) return null;
+  const crashed = crashedModulesOf(scanResult).map((c) => c.name);
+  const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
+  if (!budgetStatusOf(scanResult)) {
+    return { status, ran: modules.length - crashed.length, intended: modules.length, deferred: 0, seconds: null, crashed, byBudget: false };
+  }
   const meta = scanResult.engineMeta;
   const b = meta.budget && typeof meta.budget === 'object' ? meta.budget : null;
   const budgetEntries = (Array.isArray(meta.deferred) ? meta.deferred : []).filter((d) => d && /^budget \d+s/.test(String(d.reason)));
-  const ran = b && typeof b.ran === 'number' ? b.ran : (Array.isArray(scanResult.modules) ? scanResult.modules.length : 0);
+  const ran = b && typeof b.ran === 'number' ? b.ran : modules.length;
   const deferred = b && typeof b.deferredCount === 'number' ? b.deferredCount : budgetEntries.length;
   const intended = b && typeof b.intended === 'number' ? b.intended : ran + deferred;
   const seconds = b && typeof b.seconds === 'number' ? b.seconds : null;
-  return { status, ran, intended, deferred, seconds };
+  return { status, ran, intended, deferred, seconds, crashed, byBudget: true };
+}
+
+/**
+ * The sentence for a run cut only by modules that did not complete. Says
+ * partial or not checked, never passed, and does not claim "none blocked":
+ * the findings the other modules produced are shown beside it.
+ */
+function crashVerdictSentence(cut) {
+  const names = cut.crashed.slice(0, 3).map((n) => `\`${n}\``).join(', ') + (cut.crashed.length > 3 ? `, +${cut.crashed.length - 3} more` : '');
+  if (cut.status === 'NOT_CHECKED') {
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: no module completed (${names} did not complete) — nothing was inspected, this is not a pass.`;
+  }
+  return `${GATE_SHAPES.PARTIAL} Partial: ${cut.ran} of ${cut.intended} modules completed; ${cut.crashed.length} did not complete (${names}) — this is not a pass.`;
 }
 
 /**
@@ -123,6 +188,7 @@ function budgetCutOf(scanResult) {
 function partialSentence(scanResult) {
   const cut = budgetCutOf(scanResult);
   if (!cut) return null;
+  if (!cut.byBudget) return crashVerdictSentence(cut);
   return budgetVerdictSentence({
     gateStatus: cut.status,
     budget: { seconds: cut.seconds === null ? undefined : cut.seconds, intended: cut.intended, ran: cut.ran, deferredCount: cut.deferred },
@@ -137,12 +203,13 @@ function partialSentence(scanResult) {
  * the PR comment and the commit status carry, never a second wording.
  *
  * @param {object} scanResult
- * @returns {{status:'PARTIAL'|'NOT_CHECKED', ran:number, intended:number, deferred:number, seconds:number|null, sentence:string}|null}
+ * @returns {{status:'PARTIAL'|'NOT_CHECKED', ran:number, intended:number, deferred:number, seconds:number|null, crashed?:string[], sentence:string}|null}
  */
 function partialSummaryOf(scanResult) {
   const cut = budgetCutOf(scanResult);
   if (!cut) return null;
-  return { ...cut, sentence: partialSentence(scanResult) };
+  const { status, ran, intended, deferred, seconds, crashed } = cut;
+  return { status, ran, intended, deferred, seconds, ...(crashed.length ? { crashed } : {}), sentence: partialSentence(scanResult) };
 }
 
 /**
@@ -161,6 +228,11 @@ function gradeWithheldOf(scanResult) {
   if (!scanResult) return null;
   if (isEngineFallback(scanResult)) return 'PARTIAL';
   const fromMeta = gradeWithheldReason(scanResult.engineMeta);
+  if (fromMeta === 'PARTIAL' || fromMeta === 'NOT_CHECKED') return fromMeta;
+  // A module that did not complete is a cut like the budget's: no grade over
+  // coverage the engine did not vouch for (GT-F.94); it outranks report-only.
+  const crash = crashStatusOf(scanResult);
+  if (crash) return crash;
   if (fromMeta) return fromMeta;
   const p = scanResult.partial;
   return p && (p.status === 'PARTIAL' || p.status === 'NOT_CHECKED') ? p.status : null;
@@ -217,6 +289,10 @@ function storedGradeWithheldOf(row) {
   if (row.status !== undefined && row.status !== 'completed') return null;
   const fromVerdict = gradeWithheldOf(row);
   if (fromVerdict) return fromVerdict;
+  // A stored module envelope keeps its `crashed` stamp (GT-F.94): some completed
+  // is PARTIAL, none is NOT_CHECKED, whatever score an older write stored.
+  const stampedCrashed = Array.isArray(row.results) ? row.results.filter((m) => m && m.crashed).length : 0;
+  if (stampedCrashed > 0) return stampedCrashed === row.results.length ? 'NOT_CHECKED' : 'PARTIAL';
   if (row.score === null || row.score === undefined) return 'NOT_CHECKED';
   if (!Array.isArray(row.results)) return null;
   if (row.results.length === 0) return 'NOT_CHECKED';
@@ -278,7 +354,7 @@ function ungradedLine(scanResult) {
  * @returns {string[]}
  */
 function budgetDeferredNamesOf(scanResult) {
-  if (!partialStatusOf(scanResult)) return [];
+  if (!budgetStatusOf(scanResult)) return [];
   const deferred = Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
   return deferred
     .filter((d) => d && typeof d.module === 'string' && /^budget \d+s/.test(String(d.reason)))
@@ -299,7 +375,7 @@ function budgetDeferredNamesOf(scanResult) {
  */
 function deferredModulesForStorage(scanResult) {
   const cut = budgetCutOf(scanResult);
-  if (!cut) return [];
+  if (!cut || !cut.byBudget) return [];
   const names = budgetDeferredNamesOf(scanResult);
   return names.map((name) => ({
     name, status: 'skipped', checks: 0, issues: 0, duration: 0, skipped: BUDGET_SKIP_REASON,
@@ -362,6 +438,7 @@ function storedVerdictOf(row) {
   // `storedGradeWithheldOf` alone reads every null score as NOT_CHECKED.
   const gradeWithheld = meta ? meta.gateStatus : storedGradeWithheldOf(row);
   if (fields.checked === 'full' && gradeWithheld === 'NOT_CHECKED') fields.checked = 'not_checked';
+  if (fields.checked === 'full' && gradeWithheld === 'PARTIAL') fields.checked = 'partial';
   return { ...fields, gradeWithheld };
 }
 
@@ -586,4 +663,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };
+module.exports = { crashedModulesOf, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };

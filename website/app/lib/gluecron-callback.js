@@ -78,12 +78,18 @@ function buildGluecronPayload({ repository, sha, ref, scanResult }) {
     status = "failed";
     summary = `${verdict.reason} — ${issuesWord}`;
   } else if (verdict.cut && totalIssues === 0) {
-    // Cut short by the time budget: the receiver's contract has only
+    // Cut short by the time budget or by a module that did not complete
+    // (GT-F.94): the receiver's contract has only
     // passed | failed | error, and we never fail a push for our own
     // time-out, so the status stays "passed" and the summary says it was
     // not a full pass (the sentence is gate-status.js's, not restated here).
     status = "passed";
     summary = `${partialSentence(result)} 0 issues in the ${verdict.cut.ran} module${verdict.cut.ran === 1 ? "" : "s"} that ran`;
+  } else if (verdict.cut) {
+    // The same, with findings from the modules that ran (none blocking, or the
+    // state would be "failure"): the sentence leads, the count follows.
+    status = "passed";
+    summary = `${partialSentence(result)} ${issuesWord}, none blocking`;
   } else if (fallbackSentence(result) && totalIssues === 0) {
     // The in-memory fallback ran a subset of the modules: status stays
     // "passed" (the receiver's contract, and no blocking finding) but the

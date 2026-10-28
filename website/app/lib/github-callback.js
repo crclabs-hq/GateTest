@@ -24,7 +24,7 @@
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
-const { computeGateVerdict, partialSentence, isEngineFallback, fallbackSentence } = require('./gate-verdict');
+const { computeGateVerdict, partialSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -124,11 +124,33 @@ function toCommitState(scanResult, mode = 'advisory') {
  */
 function partialDescription(cut, totalIssues, mode) {
   const advisory = (mode === 'strict' || mode === 'admin') ? '' : ' · advisory mode';
+  // A module that did not complete (GT-F.94): the same state, in its own words,
+  // and the same convention: success state, never a red check for our own crash.
+  if (!cut.byBudget) {
+    if (cut.status === 'NOT_CHECKED') return `Not checked — no module completed (${cut.crashed.length} did not complete)${advisory}`;
+    const found = totalIssues > 0 ? `${totalIssues} issue${totalIssues === 1 ? '' : 's'}, none blocking; ` : '';
+    return `Partial — ${cut.ran} of ${cut.intended} modules completed, ${found}${cut.crashed.length} did not complete${advisory}`;
+  }
   if (cut.status === 'NOT_CHECKED') {
     return `Not checked — the time budget ran out before any of ${cut.intended} modules started${advisory}`;
   }
   const found = totalIssues > 0 ? `${totalIssues} issue${totalIssues === 1 ? '' : 's'}, ` : '';
   return `Partial — ${cut.ran} of ${cut.intended} modules ran, ${found}none blocking; ${cut.deferred} not checked (budget)${advisory}`;
+}
+
+/**
+ * The headline of a cut scan: the time budget's words, or, for a run cut only
+ * by modules that did not complete (GT-F.94), the crash's. Never "Passed".
+ */
+function cutHeadline(cut) {
+  if (!cut.byBudget) {
+    return cut.status === 'NOT_CHECKED'
+      ? 'Not checked — no module completed'
+      : `Partial scan, not a pass — ${cut.crashed.length} of ${cut.intended} modules did not complete`;
+  }
+  return cut.status === 'NOT_CHECKED'
+    ? 'Not checked — time budget ran out before any module started'
+    : `Partial scan, not a pass — ${cut.ran} of ${cut.intended} modules ran, ${cut.deferred} not checked (time budget)`;
 }
 
 /**
@@ -282,14 +304,16 @@ function notCheckedLines(scanResult, modules) {
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — the repository is over the per-scan file cap, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
-  const budgetLine = partialSentence(scanResult);
+  // The budget's sentence; a crash is said once, in the "Did not complete" line below.
+  const cut = budgetCutOf(scanResult);
+  const budgetLine = cut && cut.byBudget ? partialSentence(scanResult) : null;
   if (budgetLine) out.push(`> ${budgetLine}`);
   const deferred = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
   // A module that threw or timed out did not complete: said in its own words
   // first, never folded into "not checked" and never counted as passed.
-  const crashed = modules.filter((m) => m && m.crashed);
+  const crashed = crashedModulesOf(scanResult);
   if (crashed.length) {
-    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${String(m.crashed).replace(/\s+/g, ' ').slice(0, 120)})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
+    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${m.reason.replace(/\s+/g, ' ').slice(0, 120)})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
   }
   const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred')).map((m) => m.name);
   const notRun = [
@@ -392,11 +416,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   const budgetCut = state === 'success' ? verdict.cut : null;
   const partial = fallbackPartial || !!budgetCut;
   const icon = headlineMark(state, advisoryWithFindings || partial);
-  const budgetHeadline = budgetCut
-    ? (budgetCut.status === 'NOT_CHECKED'
-      ? 'Not checked — time budget ran out before any module started'
-      : `Partial scan, not a pass — ${budgetCut.ran} of ${budgetCut.intended} modules ran, ${budgetCut.deferred} not checked (time budget)`)
-    : null;
+  const budgetHeadline = budgetCut ? cutHeadline(budgetCut) : null;
   const headline = state === 'error'
     ? 'Scan error'
     : budgetHeadline
@@ -641,12 +661,13 @@ function publicCoverageComplete(scanResult) {
   if (gate !== 'PASSED' && gate !== 'BLOCKED') return false;
   const findings = Array.isArray(scanResult.findings) ? scanResult.findings : [];
   if (gate === 'BLOCKED' && !findings.some((f) => f && !f.duplicateOf && f.blocking === true)) return false;
+  if (crashedModulesOf(scanResult).length > 0) return false;
   const standing = standingGapModules();
   const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
   for (const m of modules) {
     if (!m) continue;
     const noFinding = !(m.issues > 0);
-    if (m.crashed || m.error || m.timedOut === true || ((m.status === 'failed' || m.status === 'error' || m.status === 'timeout') && noFinding)) return false;
+    if (m.error || m.timedOut === true || ((m.status === 'failed' || m.status === 'error' || m.status === 'timeout') && noFinding)) return false;
     if (m.status === 'skipped' || m.status === 'deferred') {
       const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && !m.skipped);
       if (!byDesign) return false;
