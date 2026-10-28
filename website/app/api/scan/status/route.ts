@@ -17,10 +17,11 @@ import { getDb } from "../../../lib/db";
 
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { verdictFieldsOf, storedVerdictOf, engineMetaFromMetadata } = require("@/app/lib/gate-verdict") as {
+const { verdictFieldsOf, storedVerdictOf, engineMetaFromMetadata, completedModulesOf } = require("@/app/lib/gate-verdict") as {
   verdictFieldsOf: (engineMeta: unknown) => VerdictFields;
   storedVerdictOf: (row: { status: string; score: unknown; results: unknown }) => VerdictFields & { gradeWithheld: string | null };
   engineMetaFromMetadata: (metadata: Record<string, string> | undefined) => Record<string, unknown> | null;
+  completedModulesOf: (r: unknown, total: number) => number;
 };
 
 /** The verdict every paid-scan read carries (gate-verdict.js `verdictFieldsOf`): the same fields from the DB row and from the Stripe metadata fallback. */
@@ -190,7 +191,8 @@ export async function GET(req: NextRequest) {
           progress: 100,
           modules,
           totalModules: modules.length,
-          completedModules: typeof ran === "number" ? ran : modules.length,
+          // A module that did not complete (stamped `crashed`) is never counted as scanned (GT-F.94).
+          completedModules: completedModulesOf({ modules }, typeof ran === "number" ? ran : modules.length),
           totalIssues,
           totalFixed: 0,
           repoUrl: scan.repo_url,
@@ -296,7 +298,7 @@ export async function GET(req: NextRequest) {
         progress: 100,
         modules,
         totalModules: parseInt(piMeta.total_modules || "0"),
-        completedModules: parseInt(piMeta.total_modules || "0"),
+        completedModules: completedModulesOf({ engineMeta: storedMeta }, parseInt(piMeta.total_modules || "0")),
         totalIssues: parseInt(piMeta.total_issues || "0"),
         totalFixed: parseInt(piMeta.total_fixed || "0"),
         repoUrl: piMeta.repo_url || repoUrl,

@@ -33,13 +33,14 @@ import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 // never a pass. The one definition of that (and of the one sentence that
 // says it) is gate-verdict.js; this route carries it, it does not restate it.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata } = require("@/app/lib/gate-verdict") as {
+const { partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, completedModulesOf } = require("@/app/lib/gate-verdict") as {
   partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
   budgetMetaOf: (r: unknown) => { gateStatus: string; deferred: unknown[]; budget: Record<string, unknown> | null } | null;
   telemetryGateStatus: (r: unknown) => string;
-  gateMetadataParams: (engineMeta: unknown) => Record<string, string>;
+  gateMetadataParams: (engineMeta: unknown, modules?: unknown[]) => Record<string, string>;
   engineMetaFromMetadata: (metadata: Record<string, string> | undefined) => Record<string, unknown> | null;
+  completedModulesOf: (r: unknown, total: number) => number;
 };
 
 // Tier-1 Items 2+4 — Shadow Scan Preview + Tiered Feature Redaction.
@@ -404,14 +405,16 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       if (prevStatus === "complete" || prevStatus === "failed") {
         // Already processed — return the cached state derived from
         // metadata rather than re-running the scan or re-capturing.
-        // A replay of a cut run is still a cut run: the gate verdict and the
-        // budget numbers were stored with it (`gate_status`, `budget_*`).
+        // A replay of a cut run is still a cut run: the gate verdict, the
+        // budget numbers and any module that did not complete were stored with
+        // it (`gate_status`, `budget_*`, `crashed_*`).
         const replayMeta = engineMetaFromMetadata(pi.metadata);
         return NextResponse.json({
           status: prevStatus,
           modules: [],
           totalModules: Number(pi.metadata?.total_modules || 0),
-          completedModules: Number(pi.metadata?.total_modules || 0),
+          // A module that did not complete is never counted as scanned (GT-F.94).
+          completedModules: completedModulesOf({ engineMeta: replayMeta }, Number(pi.metadata?.total_modules || 0)),
           totalIssues: Number(pi.metadata?.total_issues || 0),
           totalFixed: 0,
           duration: Number(pi.metadata?.scan_duration || 0),
@@ -544,7 +547,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
           "metadata[scan_duration]": String(result.duration),
           "metadata[scan_completed]": new Date().toISOString(),
           "metadata[modules_list]": result.modules.map((m) => m.name).join(","),
-          ...gateMetadataParams(result.engineMeta),
+          ...gateMetadataParams(result.engineMeta, result.modules),
         });
         chunks.forEach((chunk, i) => params.set(`metadata[modules_${i}]`, chunk));
 
@@ -648,7 +651,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     status: result.error ? "failed" : "complete",
     modules: redacted.modules,
     totalModules: redacted.modules.length,
-    completedModules: redacted.modules.length,
+    completedModules: completedModulesOf(result, redacted.modules.length),
     totalIssues: redacted.totalIssues,
     totalFixed: 0,
     duration: result.duration,
