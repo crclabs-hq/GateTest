@@ -7,13 +7,18 @@
  */
 const { plural } = require('./hook-io');
 
-// The engine's fake-fix rule ids (src/modules/fake-fix-detector.js PATTERN_RULES),
-// grouped by what the agent did. Rules not listed here block only at error severity.
+// The engine's fake-fix rule ids (src/modules/fake-fix-detector.js PATTERN_RULES,
+// plus the test-integrity ids in src/core/rule-identity.js TEST_INTEGRITY_RULE_IDS),
+// grouped by what the agent did. A grouped rule blocks at any severity; rules not
+// listed here block only at error severity. tests/claude-code-plugin-lib.test.js
+// asserts every id named here is one the engine can emit, so a renamed rule
+// cannot silently stop blocking.
 const GROUPS = [
   { key: 'stub', rules: ['return-true-stub'], one: 'stub added', many: 'stubs added' },
   { key: 'todo', rules: ['commented-out-code'], one: 'TODO added', many: 'TODOs added' },
-  { key: 'skipped', rules: ['test-skip-added', 'test-xit-added', 'test-only-added'], one: 'test skipped', many: 'tests skipped' },
-  { key: 'removed', rules: ['test-block-deleted'], one: 'test removed', many: 'tests removed' },
+  { key: 'skipped', rules: ['test-skip-added', 'test-xit-added', 'test-only-added', 'test-skipped', 'test-focused'], one: 'test skipped', many: 'tests skipped' },
+  { key: 'removed', rules: ['test-block-deleted', 'test-count-drop'], one: 'test removed', many: 'tests removed' },
+  { key: 'weakened', rules: ['assertion-removed', 'exit-shortcut', 'scoring-edited'], one: 'test weakened', many: 'tests weakened' },
 ];
 const SKIP_RULES = GROUPS.find((g) => g.key === 'skipped').rules;
 const SHOWN = 3;

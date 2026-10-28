@@ -51,7 +51,7 @@
 
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
-const { budgetVerdictSentence } = require('../../../src/core/gate-status.js');
+const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES } = require('../../../src/core/gate-status.js');
 
 const ENFORCING_MODES = new Set(['strict', 'admin']);
 
@@ -65,8 +65,36 @@ const ENFORCING_MODES = new Set(['strict', 'admin']);
  * @returns {'PARTIAL'|'NOT_CHECKED'|null}
  */
 function partialStatusOf(scanResult) {
-  const s = scanResult && scanResult.engineMeta && scanResult.engineMeta.gateStatus;
-  return s === 'PARTIAL' || s === 'NOT_CHECKED' ? s : null;
+  // The ranking (a cut outranks report-only) is gate-status.js's, not ours.
+  return cutStatusOf(scanResult && scanResult.engineMeta);
+}
+
+/**
+ * Did the full engine NOT run this scan? The in-memory fallback runs a subset
+ * of the modules, so a result from it is `engine !== 'cli'` and is never a
+ * full pass. ONE definition: the PR comment, the commit status and the Gluecron
+ * payload all read it from here (GT-F.15 review follow-up: the comment headlined
+ * "Passed — partial scan (engine fallback)").
+ *
+ * @param {object} scanResult
+ * @returns {boolean}
+ */
+function isEngineFallback(scanResult) {
+  return typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
+}
+
+/**
+ * The one sentence for an engine-fallback scan, or null for a full-engine one.
+ * It says partial and not checked — never passed.
+ *
+ * @param {object} scanResult
+ * @param {number} [moduleCount]  modules the fallback ran (default: from `modules`)
+ * @returns {string|null}
+ */
+function fallbackSentence(scanResult, moduleCount) {
+  if (!isEngineFallback(scanResult)) return null;
+  const n = typeof moduleCount === 'number' ? moduleCount : (Array.isArray(scanResult.modules) ? scanResult.modules.length : 0);
+  return `Partial scan, not a pass: the full engine was unavailable, so an in-memory fallback ran ${n} module${n === 1 ? '' : 's'} and the rest were not checked. Findings are a subset.`;
 }
 
 /**
@@ -115,6 +143,73 @@ function partialSummaryOf(scanResult) {
   const cut = budgetCutOf(scanResult);
   if (!cut) return null;
   return { ...cut, sentence: partialSentence(scanResult) };
+}
+
+/**
+ * Why this scan may not wear a letter grade or a score, or null when it may
+ * (GT-F.15). A grade is a health score over a full, enforced scan: a scan the
+ * budget cut (`'PARTIAL'` / `'NOT_CHECKED'`), one the in-memory fallback ran a
+ * subset of (`'PARTIAL'`), and a report-only one (`'REPORT_ONLY'`) get none.
+ * The ranking is gate-status.js's (`gradeWithheldReason`); this only adds the
+ * two result shapes it does not see — the fallback engine, and the `partial`
+ * object a result carries over the wire (v1 API, Slack).
+ *
+ * @param {object} scanResult  a ScanResult, or an API payload carrying `partial`
+ * @returns {'PARTIAL'|'NOT_CHECKED'|'REPORT_ONLY'|null}
+ */
+function gradeWithheldOf(scanResult) {
+  if (!scanResult) return null;
+  if (isEngineFallback(scanResult)) return 'PARTIAL';
+  const fromMeta = gradeWithheldReason(scanResult.engineMeta);
+  if (fromMeta) return fromMeta;
+  const p = scanResult.partial;
+  return p && (p.status === 'PARTIAL' || p.status === 'NOT_CHECKED') ? p.status : null;
+}
+
+/**
+ * The score a scan stores in `scans.score`: the health number for a full
+ * enforced scan, **null** for one that may not wear a grade. Both badge routes
+ * read that column, so a null score is what keeps a letter off a cut scan
+ * (before GT-F.15 every completed scan stored `100 - 5 * issues`, and a cut
+ * scan with no findings in the modules that ran was an A+).
+ *
+ * @param {object} scanResult
+ * @returns {number|null}
+ */
+function scoreForStorage(scanResult) {
+  if (gradeWithheldOf(scanResult)) return null;
+  const issues = Number(scanResult && scanResult.totalIssues) || 0;
+  return issues === 0 ? 100 : Math.max(0, 100 - issues * 5);
+}
+
+/**
+ * The words a badge shows for a scan with no score — "partial / not checked",
+ * from the engine's own labels, never a letter and never a pass.
+ *
+ * @returns {string}
+ */
+function ungradedBadgeText() {
+  return `${GATE_LABELS.PARTIAL.toLowerCase()} / ${GATE_LABELS.NOT_CHECKED.toLowerCase()}`;
+}
+
+/**
+ * The one line a text surface (Slack) prints for a scan that may not wear a
+ * grade, or null for a graded one. A cut run reads the engine's own sentence;
+ * a report-only run says the gate was not applied. Never "Clean".
+ *
+ * @param {object} scanResult
+ * @returns {string|null}
+ */
+function ungradedLine(scanResult) {
+  const reason = gradeWithheldOf(scanResult);
+  if (!reason) return null;
+  if (reason === 'REPORT_ONLY') {
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: the gate was not applied (report only) — this is not a pass.`;
+  }
+  return partialSentence(scanResult)
+    || (scanResult.partial && scanResult.partial.sentence)
+    || fallbackSentence(scanResult)
+    || `${GATE_SHAPES[reason]} ${GATE_LABELS[reason]}: not every module ran — this is not a pass.`;
 }
 
 /**
@@ -338,4 +433,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { computeGateVerdict, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };
+module.exports = { gradeWithheldOf, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };

@@ -254,7 +254,7 @@ or `.gatetest.json` (the flag wins when both are set):
 { "reportOnlyUntil": "2026-10-15" }
 ```
 
-`--strict` wins over either. Every surface says which mode ran and why: the console line ("report-only until 2026-10-15 (19 days left) — findings are shown, nothing blocks"), `--format json`'s `enforcing` / `reportOnlyUntil` fields, and the PR comment, whose grade badge never wears the same green tick as a real pass when a finding would have blocked under enforcement. An invalid date is a usage error (exit 2, UTC ISO dates only); a date that has already passed prints one warning and enforces. `gatetest baseline --init` suggests a date 14 days out.
+`--strict` wins over either. Every surface says which mode ran and why: the console line ("report-only until 2026-10-15 (19 days left) — findings are shown, nothing blocks"), `--format json`'s `enforcing` / `reportOnlyUntil` fields, and the PR comment, which headlines "Not checked" with no grade (a report-only run is not a pass, and a grade is only given to a full, enforced scan). `gatetest grade` follows the same rule: it prints `<letter> <score>` for a full, enforced scan and nothing on stdout for a report-only run, a run cut short by `--budget`, or a missing report, with one "not checked" line on stderr saying why — so the Action's `grade` and `score` outputs are empty for them, and a `threshold` is not evaluated (the step logs a warning that the grade gate did not run). An invalid date is a usage error (exit 2, UTC ISO dates only); a date that has already passed prints one warning and enforces. `gatetest baseline --init` suggests a date 14 days out.
 
 ### Testing pages behind a login — authenticated crawl
 
@@ -384,7 +384,10 @@ paths or repo names). Switch it with `GATETEST_TELEMETRY=1|0` or
 `"telemetry": true|false` in `.gatetest.json` (`GATETEST_NO_TELEMETRY=1` still
 works as an alias for off); `gatetest --telemetry-status` prints the current
 setting, which switch decided it and the host. The first run prints exactly what
-is sent, once. Uploads go only to `gatetest.io`: a `GATETEST_TELEMETRY_URL` (or a
+is sent, once. The upload also carries one anonymous install id, a random UUID at
+`~/.gatetest/install-id` that is created only while telemetry is on and is never
+derived from your machine, user, paths or repositories; delete the file to reset
+it. Uploads go only to `gatetest.io`: a `GATETEST_TELEMETRY_URL` (or a
 base-URL override) on any other host is refused unless you set
 `GATETEST_TELEMETRY_ALLOW_HOST=1`, which is how a self-hoster points it at their
 own ingest. The AI-backed fix paths are opt-in and need

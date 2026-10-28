@@ -100,6 +100,7 @@ const { repoRelative } = require('../core/repo-path');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { findLogInjection } = require('../core/log-injection');
+const { nameTokens } = require('../core/password-rules');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -122,6 +123,44 @@ const SENSITIVE_RE =
 // full-dump objects — the FP rate is too high.
 const OBJECT_DUMP_RE =
   /^(req|request|body|payload|user|member|account|profile|customer|headers?|cookies?|authHeader|session|formData|formdata)$/i;
+
+// A member chain read whole in a template hole: `${req.body.password}`,
+// `${user.password}`, `${a?.b.c}`. A call (`${redact(x)}`), an operator
+// (`${x ? 'set' : 'unset'}`) or a computed key is not a chain, so a redacted
+// or summarised value stays quiet.
+const CHAIN_HOLE_RE = /\$\{\s*((?:[A-Za-z_$][\w$]*\s*\??\.\s*)+[A-Za-z_$][\w$]*)\s*\}/g;
+// The last segment of a chain that names a credential wherever it sits. Not
+// `token` / `session` / `auth` / `pass` / `pin` on their own: `${err.token}` is
+// a lexer token and `${result.pass}` a test verdict — those need a request root.
+const CREDENTIAL_TAIL_RE = /^(?:password|passwd|pwd|userPassword|user_password|secret|clientSecret|client_secret|apiKey|api_key|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|privateKey|private_key|authorization|creditCard|credit_card|cardNumber|card_number|cvv|cvc|ssn)$/i;
+const REQUEST_ROOT_RE = /^(?:req|request)$/i;
+
+// WHERE a chain that ends in a credential name reads it from (review of PR
+// 7295: `${errors.password}`, `${messages.secret}`, `${schema.password}` are
+// validation text, not a credential). Judged by NAME TOKENS (`userData` ->
+// user, data; `fieldErrors` -> field, errors), never substrings.
+//   - the ROOT must hold a runtime value: the request, a record, the session…
+//   - NO segment before the last may be a label or a validation structure.
+//   `${err.secret}` and `${result.pass}` are quiet: `err` is a label, `result` is not a root.
+//   DECISION: `${config.secret}` is a TRUE POSITIVE and stays an error. A
+//   configured credential read by name and written into a template puts the
+//   live secret in the log aggregation exactly as `${user.password}` does; it
+//   does not matter that it came from the environment. So the config roots
+//   below hold a runtime value too. (It is the one reading of the review's
+//   "arguably a true positive" that costs a finding rather than hiding one.)
+const RUNTIME_ROOT_TOKENS = new Set(['req', 'request', 'body', 'user', 'account', 'session', 'credentials', 'params', 'input', 'data', 'this']);
+const CONFIG_ROOT_TOKENS = new Set(['config', 'cfg', 'conf', 'settings', 'secrets', 'env']);
+const LABEL_TOKENS = new Set(['errors', 'error', 'err', 'messages', 'message', 'msg', 'labels', 'label', 'field', 'fields', 'mask', 'masked', 'schema', 'rules', 'rule', 'placeholder', 'placeholders', 'i18n', 't']);
+const hasToken = (segment, set) => nameTokens(segment).some((t) => set.has(t));
+
+/** Does the member chain `segs` (`['req', 'body', 'password']`) read a credential from a runtime value? */
+function chainReadsCredential(segs) {
+  const tail = segs[segs.length - 1];
+  if (segs.slice(0, -1).some((seg) => hasToken(seg, LABEL_TOKENS))) return false;
+  const root = segs[0];
+  const runtime = hasToken(root, RUNTIME_ROOT_TOKENS) || hasToken(root, CONFIG_ROOT_TOKENS);
+  return (runtime && CREDENTIAL_TAIL_RE.test(tail)) || (REQUEST_ROOT_RE.test(root) && SENSITIVE_RE.test(tail));
+}
 
 // JS logger call shapes (method name is captured to produce a good
 // error message).
@@ -327,6 +366,25 @@ class LogPiiModule extends BaseModule {
         // shaped field access, not object dumps) don't FP.
         if (arg.startsWith('`')) {
           const interp = Array.from(arg.matchAll(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g));
+          // A member chain in the hole names its value by its LAST segment
+          // (GT-F.16): `${req.body.password}`, `${user.password}`.
+          let chainHit = null;
+          for (const c of arg.matchAll(CHAIN_HOLE_RE)) {
+            const segs = c[1].split(/\s*\??\.\s*/);
+            if (chainReadsCredential(segs)) { chainHit = segs.join('.'); break; }
+          }
+          if (chainHit) {
+            result.addCheck(`log-pii:sensitive-interp:${rel}:${i + 1}`, false, {
+              severity: errSev,
+              message: `Logger ${method}() template-string interpolates sensitive value "${chainHit}" — plaintext credential / PII leak to log aggregation`,
+              file: rel,
+              line: i + 1,
+              method,
+              identifier: chainHit,
+            });
+            issues += 1;
+            continue;
+          }
           for (const intr of interp) {
             const ident2 = intr[1];
             if (SENSITIVE_RE.test(ident2)) {

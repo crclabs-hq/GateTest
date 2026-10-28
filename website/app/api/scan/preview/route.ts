@@ -71,7 +71,7 @@ function freeNextStep(total: number): { message: string; command: string; url: s
 // Best-effort per-IP throttle — the one free-suite guard, shared with
 // /playground (until 2026-10-16 this was a private Map here, and /playground
 // ran the same engine work with no limit at all).
-const freeSuiteGuard = createFreeSuiteGuard();
+const freeSuiteGuard = createFreeSuiteGuard("free-suite-preview");
 
 
 export async function POST(req: NextRequest) {

@@ -134,7 +134,7 @@ describe('the guards as the routes use them', () => {
 
   it('the tick: no secret 401, wrong secret 401, no CRON_SECRET configured 401 even for an empty bearer, the right secret passes (control)', async () => {
     const sql = createFakeSql();
-    const deps = (env) => ({ env, source: makeSource({ main: [{ sha: SHA('a'), date: NOW.toISOString() }] }), stamp: { commit: SHA('a') }, lastPullDeploy: null, loadSupportStore: () => null, http2: { connect() { throw new Error('no network'); } } });
+    const deps = (env) => ({ env, source: makeSource({ main: [{ sha: SHA('a'), date: NOW.toISOString() }] }), stamp: { commit: SHA('a') }, lastPullDeploy: null, http2: { connect() { throw new Error('no network'); } } });
     const tick = (headers, env) => guarded.alertsTick({ sql, headers: headersOf(headers), method: 'POST', path: '/api/admin/app/alerts/tick', rawBody: '', now: NOW, deps: deps(env) });
     assert.equal((await tick({}, { CRON_SECRET: 'right-secret' })).status, 401);
     assert.equal((await tick({ authorization: 'Bearer wrong-secret' }, { CRON_SECRET: 'right-secret' })).status, 401);
@@ -232,7 +232,7 @@ describe('no response contains a token, a secret, or another device\'s key', () 
       prs: [{ number: 12, title: 'PR 12', url: detail.url }], details: { 12: detail }, checks: { 12: greenChecks(HEAD) },
       main: [{ sha: HEAD, date: NOW.toISOString() }], runs: [], files: { 'docs/ops/blocking-on-craig.json': queue },
     });
-    const deps = { source, stamp: { commit: HEAD, builtAt: null, version: '1' }, lastPullDeploy: { result: 'deployed' }, dbPing: async () => true, fetchSibling: async () => ({ healthy: true }), loadSupportStore: () => null, webBase: 'https://gluecron.test', env: SECRETS };
+    const deps = { source, stamp: { commit: HEAD, builtAt: null, version: '1' }, lastPullDeploy: { result: 'deployed' }, dbPing: async () => true, fetchSibling: async () => ({ healthy: true }), webBase: 'https://gluecron.test', env: SECRETS };
     const calls = (phone, signs) => [
       ['overview', 'GET', '/api/admin/app/overview', '', () => guarded.overview],
       ['merges', 'GET', '/api/admin/app/merges', '', () => guarded.merges],

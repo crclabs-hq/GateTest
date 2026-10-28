@@ -4,6 +4,8 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { consumeSseStream } from "@/app/components/url-scan-flow-sse";
 import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
+import { withRef } from "@/app/lib/attribution";
+import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
@@ -558,7 +560,7 @@ export default function PlaygroundPage() {
     try {
       const res = await fetch("/api/playground/scan/stream", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...refHeaders() },
         body: JSON.stringify({ repo_url: cleanUrl }),
         signal: abortRef.current.signal,
       });
@@ -638,6 +640,9 @@ export default function PlaygroundPage() {
   // prefills the input and starts the free scan, so the visitor's first click
   // on the site is already a running scan (2026-09-10).
   useEffect(() => {
+    // Remember the ?ref= this page was opened with before the permalink
+    // rewrites the address bar (kept in memory only; see adoption-client.ts).
+    landingRef();
     const repo = new URLSearchParams(window.location.search).get("repo");
     if (!repo) return;
     setUrl(repo);
@@ -652,7 +657,8 @@ export default function PlaygroundPage() {
     if (!result) return;
     const shareUrl = permalink || (result.shareToken ? `${window.location.origin}/playground?s=${result.shareToken}` : null);
     if (!shareUrl) return;
-    navigator.clipboard?.writeText(shareUrl).then(() => {
+    // The link in the address bar stays clean; the copy carries its channel (?ref=share).
+    navigator.clipboard?.writeText(withRef(shareUrl, "share")).then(() => {
       setShareCopied(true);
       setTimeout(() => setShareCopied(false), 2000);
     }).catch(() => {}); // error-ok: best-effort UI nicety; feature may be unavailable in this browser
@@ -1036,7 +1042,7 @@ export default function PlaygroundPage() {
                   <div className="rounded-xl bg-panel text-panel-foreground border border-panel-border p-3 font-mono text-xs overflow-x-auto">
                     {`[![GateTest${result.coverage?.partial ? " (partial coverage)" : ""}](${badgeUrl(`/badge/${
                       result.repo_url.replace("https://github.com/", "")
-                    }`)})](${SITE_URL})`}
+                    }`)})](${withRef(SITE_URL, "badge")})`}
                   </div>
                 </div>
 

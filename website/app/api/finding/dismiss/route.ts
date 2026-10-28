@@ -24,15 +24,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { recordDismissal, VALID_REASONS } from "@/app/lib/finding-feedback-store";
 import { clientIp } from "@lib/client-ip";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _dismissLimiter = createLimiter(PRESETS.dismiss);
+const _dismissLimiter = dbLimiter({ namespace: "finding-dismiss", preset: "dismiss", failMode: "open" });
 
 // auth-public — customer feedback ingest. Customers dismiss a noisy finding
 // without an account (CLI, MCP and the free funnel all have no session); the

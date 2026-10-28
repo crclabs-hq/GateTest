@@ -264,3 +264,150 @@ describe("PRESETS", () => {
     );
   });
 });
+
+// ─── Cross-instance counting (createFixedWindowCounter) ──────────────────────
+
+const { createFixedWindowCounter } = require("../lib/rate-limit");
+
+/** One fake shared database: the upsert, the DDL and the prune, keyed like the real table. */
+function fakeSharedDb() {
+  const rows = new Map(); // "bucket|expires_ms" -> hits
+  const calls = { ddl: 0, upsert: 0, prune: 0 };
+  const sql = async (strings, ...values) => {
+    const text = strings.join("?");
+    if (/^\s*CREATE /i.test(text)) { calls.ddl += 1; return []; }
+    if (/^\s*INSERT INTO rate_limit_windows/i.test(text)) {
+      calls.upsert += 1;
+      const k = `${values[0]}|${values[1]}`;
+      rows.set(k, (rows.get(k) || 0) + 1);
+      return [{ hits: rows.get(k) }];
+    }
+    if (/^\s*DELETE FROM rate_limit_windows/i.test(text)) {
+      calls.prune += 1;
+      for (const k of [...rows.keys()]) if (Number(k.split("|")[1]) < values[0]) rows.delete(k);
+      return [];
+    }
+    throw new Error(`unexpected sql: ${text}`);
+  };
+  return { sql, rows, calls };
+}
+
+/** A limiter as one process would build it: its own memory Map, the shared db. */
+function instance(db, clock, extra = {}) {
+  return new RateLimiter({
+    windowMs: 60_000,
+    maxRequests: 10,
+    now: clock.fn,
+    dbBackedFn: createFixedWindowCounter({ getSql: () => db.sql, namespace: "t", now: clock.fn }),
+    ...extra,
+  });
+}
+
+describe("createFixedWindowCounter: the limit holds across instances", () => {
+  test("two instances sharing one database, 6 requests each, together exceed 10 and are refused", async () => {
+    const clock = fakeClock(1_000_000);
+    const db = fakeSharedDb();
+    const a = instance(db, clock);
+    const b = instance(db, clock);
+    const verdicts = [];
+    for (let i = 0; i < 6; i++) {
+      verdicts.push((await a.check("203.0.113.9")).allowed);
+      verdicts.push((await b.check("203.0.113.9")).allowed);
+    }
+    assert.equal(verdicts.filter(Boolean).length, 10, "exactly the limit is admitted across both");
+    assert.equal(verdicts.filter((v) => !v).length, 2, "the 11th and 12th are refused, though neither instance alone passed 6");
+    assert.equal((await a.check("203.0.113.9")).source, "merged");
+  });
+
+  test("control: the same two instances WITHOUT the shared store admit 12 (the defect this closes)", async () => {
+    const clock = fakeClock(1_000_000);
+    const a = new RateLimiter({ windowMs: 60_000, maxRequests: 10, now: clock.fn });
+    const b = new RateLimiter({ windowMs: 60_000, maxRequests: 10, now: clock.fn });
+    let allowed = 0;
+    for (let i = 0; i < 6; i++) {
+      if ((await a.check("203.0.113.9")).allowed) allowed += 1;
+      if ((await b.check("203.0.113.9")).allowed) allowed += 1;
+    }
+    assert.equal(allowed, 12);
+  });
+
+  test("control: a single process under the limit passes, and another client has its own bucket", async () => {
+    const clock = fakeClock(1_000_000);
+    const db = fakeSharedDb();
+    const a = instance(db, clock);
+    for (let i = 0; i < 10; i++) assert.equal((await a.check("203.0.113.9")).allowed, true, `request ${i + 1}`);
+    assert.equal((await a.check("203.0.113.9")).allowed, false, "the 11th is refused");
+    assert.equal((await a.check("203.0.113.10")).allowed, true, "another client is unaffected");
+  });
+
+  test("a new window starts a new count and prunes the expired rows", async () => {
+    const clock = fakeClock(1_000_000);
+    const db = fakeSharedDb();
+    const a = instance(db, clock);
+    for (let i = 0; i < 11; i++) await a.check("203.0.113.9");
+    assert.equal((await a.check("203.0.113.9")).allowed, false);
+    clock.advance(60_000);
+    assert.equal((await a.check("203.0.113.9")).allowed, true, "fresh window");
+    assert.equal([...db.rows.keys()].length, 1, "the expired window's row was removed");
+  });
+
+  test("the DDL runs once per counter, not per request; a failed DDL is retried", async () => {
+    const clock = fakeClock(1_000_000);
+    const db = fakeSharedDb();
+    const a = instance(db, clock);
+    for (let i = 0; i < 4; i++) await a.check("k");
+    assert.equal(db.calls.ddl, 2, "the table and its index, once");
+    let fail = true;
+    const flaky = async (s, ...v) => {
+      if (fail && /^\s*CREATE /i.test(s.join("?"))) { fail = false; throw new Error("ddl down"); }
+      return db.sql(s, ...v);
+    };
+    const count = createFixedWindowCounter({ getSql: () => flaky, namespace: "t2", now: clock.fn });
+    await assert.rejects(() => count("k", 60_000), /ddl down/);
+    assert.equal((await count("k", 60_000)).count, 1, "next call retries the DDL and counts");
+  });
+});
+
+describe("createFixedWindowCounter: a store failure is documented and never silent", () => {
+  test("a throwing store fails OPEN to the per-instance count, flags the result degraded, and calls the hook", async () => {
+    const clock = fakeClock(1_000_000);
+    const seen = [];
+    const down = new RateLimiter({
+      windowMs: 60_000,
+      maxRequests: 3,
+      now: clock.fn,
+      dbBackedFn: createFixedWindowCounter({ getSql: () => { throw new Error("persistence unavailable"); }, namespace: "t" }),
+      onDbError: (err) => seen.push(err.message),
+    });
+    const first = await down.check("k");
+    assert.equal(first.allowed, true, "fail open: a dead store does not block visitors");
+    assert.equal(first.degraded, true);
+    assert.equal(first.dbError, "persistence unavailable");
+    assert.deepEqual(seen, ["persistence unavailable"], "the failure reached the caller's hook");
+    await down.check("k");
+    await down.check("k");
+    assert.equal((await down.check("k")).allowed, false, "the per-instance limit still applies while degraded");
+  });
+
+  test("a store that returns no count is an error, not a zero", async () => {
+    const empty = createFixedWindowCounter({ getSql: () => async () => [], namespace: "t" });
+    await assert.rejects(() => empty("k", 60_000), /no count/);
+  });
+
+  test("control: a healthy store is not degraded, and a throwing hook cannot break the limit", async () => {
+    const clock = fakeClock(1_000_000);
+    const db = fakeSharedDb();
+    const ok = await instance(db, clock).check("k");
+    assert.equal(ok.degraded, undefined);
+    const hooked = instance(db, clock, {
+      dbBackedFn: async () => { throw new Error("x"); },
+      onDbError: () => { throw new Error("logger broke"); },
+    });
+    assert.equal((await hooked.check("k2")).allowed, true);
+  });
+
+  test("createFixedWindowCounter rejects bad configuration", () => {
+    assert.throws(() => createFixedWindowCounter({ namespace: "t" }), /getSql/);
+    assert.throws(() => createFixedWindowCounter({ getSql: () => null }), /namespace/);
+  });
+});

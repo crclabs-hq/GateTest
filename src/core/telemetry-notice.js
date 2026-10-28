@@ -18,6 +18,7 @@ const os   = require('os');
 const { resolveTelemetry, recordFieldNames, TELEMETRY_DEFAULT } = require('./scan-telemetry');
 const { resolveTelemetryTarget } = require('./telemetry-uploader');
 const { isOffline } = require('./offline');
+const { installIdFile, readInstallId } = require('./install-id');
 
 const NOTICE_MARKER = path.join(os.homedir(), '.gatetest', '.telemetry-notice-shown');
 
@@ -26,6 +27,13 @@ const NOTICE_MARKER = path.join(os.homedir(), '.gatetest', '.telemetry-notice-sh
 // TELEMETRY_ACCOUNT_KEY_ENV; tests/legal-facts.test.js pins that it is the
 // variable the uploader reads).
 const ACCOUNT_METER_SENTENCE = "When GATETEST_API_KEY is set, scan counts are also recorded to your account's usage meter.";
+
+// The one fact about the install id, in the words the notice and the status
+// output share. The privacy page says the same thing (legal/_facts.js
+// TELEMETRY_INSTALL_ID). Version 2 of the notice: the marker below holds this
+// number, so a machine that saw version 1 is told once about the id.
+const NOTICE_VERSION = 2;
+const INSTALL_ID_SENTENCE = 'Install ID: a random UUID stored at ~/.gatetest/install-id and sent with each upload so installs can be counted. It is not derived from your machine, user, paths or repositories; delete the file to reset it. It is created only while telemetry is on.';
 
 const HOW_TO_OFF = [
   'Turn it off any time:',
@@ -45,9 +53,16 @@ function noticeLines(target = resolveTelemetryTarget()) {
     `        per rule:   ${f.rule.join(', ')}`,
     '        (module and rule names plus integer counts — never your code, file paths,',
     '        finding text or repository names)',
+    INSTALL_ID_SENTENCE,
     ACCOUNT_METER_SENTENCE,
     ...HOW_TO_OFF,
   ];
+}
+
+function _noticeAlreadyShown(marker) {
+  try {
+    return fs.readFileSync(marker, 'utf-8').startsWith(`v${NOTICE_VERSION} `);
+  } catch { return false; } // error-ok: no marker means not shown yet
 }
 
 /**
@@ -61,9 +76,9 @@ function noticeLines(target = resolveTelemetryTarget()) {
 function maybeNoticeTelemetry({ write, marker = NOTICE_MARKER, target = resolveTelemetryTarget() } = {}) {
   try {
     if (!target.allowed || typeof write !== 'function') return false;
-    if (fs.existsSync(marker)) return false;
+    if (_noticeAlreadyShown(marker)) return false;
     fs.mkdirSync(path.dirname(marker), { recursive: true });
-    fs.writeFileSync(marker, new Date().toISOString(), 'utf-8');
+    fs.writeFileSync(marker, `v${NOTICE_VERSION} ${new Date().toISOString()}`, 'utf-8');
     write('\n  \x1b[2m' + noticeLines(target).join('\n  ') + '\x1b[0m\n');
     return true;
   } catch { return false; } // error-ok: a notice that fails to print must never fail a scan
@@ -81,9 +96,11 @@ function telemetryStatusLines(projectRoot, env = process.env) {
     `Default:   ${TELEMETRY_DEFAULT} when nothing is set`,
     `Host:      ${target.host || 'invalid endpoint'}${target.allowed ? '' : ' — REFUSED, uploads will not be sent (see GATETEST_TELEMETRY_ALLOW_HOST)'}`,
   ];
+  lines.push(`Install ID: ${t.enabled ? (readInstallId(installIdFile(env)) ? 'present (created on first upload, never sent while telemetry is off)' : 'not created yet (created on the first upload)') : 'not created and not sent while telemetry is off'}`);
+  lines.push(`           ${INSTALL_ID_SENTENCE}`);
   lines.push(`Account:   ${ACCOUNT_METER_SENTENCE}`);
   if (t.enabled) lines.push('', ...HOW_TO_OFF);
   return lines;
 }
 
-module.exports = { ACCOUNT_METER_SENTENCE, noticeLines, maybeNoticeTelemetry, telemetryStatusLines, NOTICE_MARKER };
+module.exports = { ACCOUNT_METER_SENTENCE, INSTALL_ID_SENTENCE, NOTICE_VERSION, noticeLines, maybeNoticeTelemetry, telemetryStatusLines, NOTICE_MARKER };

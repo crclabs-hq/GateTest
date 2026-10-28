@@ -22,7 +22,9 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { computeGateVerdict, partialSentence } = require('./gate-verdict');
+// Every link the comment carries names its channel (?ref=, GT-D.1).
+const { withRef } = require('./attribution');
+const { computeGateVerdict, partialSentence, isEngineFallback, fallbackSentence } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -135,6 +137,11 @@ function buildDescription(scanResult, mode = 'advisory') {
   // made it red, so a failure never takes this branch.
   const verdict = computeGateVerdict(scanResult, mode);
   if (verdict.cut && verdict.state !== 'failure') return partialDescription(verdict.cut, totalIssues, mode).slice(0, 140);
+  // The in-memory fallback ran a subset: never "All N modules passed".
+  if (isEngineFallback(scanResult) && verdict.state !== 'failure') {
+    const found = totalIssues > 0 ? `${totalIssues} issue${totalIssues === 1 ? '' : 's'}, none blocking; ` : '';
+    return `Partial — fallback ran ${moduleCount} module${moduleCount === 1 ? '' : 's'}, ${found}rest not checked${suffix}`.slice(0, 140);
+  }
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
   }
@@ -255,8 +262,8 @@ const PR_COMMENT_TOP_FINDINGS = 5;
 function notCheckedLines(scanResult, modules) {
   const out = [];
   if (!scanResult) return out;
-  if (typeof scanResult.engine === 'string' && scanResult.engine !== 'cli') {
-    out.push(`> ${STATE_MARKS.cannotTell} **Partial scan.** The full engine was unavailable for this run; an in-memory fallback ran ${modules.length} module${modules.length === 1 ? '' : 's'}. Findings are a subset — do not read a pass here as a full verdict. The next push re-runs the full engine.`);
+  if (isEngineFallback(scanResult)) {
+    out.push(`> ${STATE_MARKS.cannotTell} **${fallbackSentence(scanResult, modules.length)}** The next push re-runs the full engine.`);
   }
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — the repository is over the per-scan file cap, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
@@ -317,7 +324,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   const heldBack = verdict.enforced && state === 'success' && totalIssues > 0;
   // A pass from the in-memory fallback is a pass over a subset of modules
   // — it may not wear the green tick (move 17).
-  const fallbackPartial = typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
+  const fallbackPartial = isEngineFallback(scanResult);
   // Same rule for a scan the time budget cut short: success state, never the
   // green mark, and the headline names the budget (not an engine fallback).
   const budgetCut = state === 'success' ? verdict.cut : null;
@@ -332,15 +339,16 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
     ? 'Scan error'
     : budgetHeadline
       ? budgetHeadline
-      : advisoryWithFindings
-      ? `${totalIssues} finding${totalIssues === 1 ? '' : 's'} (advisory)`
       : state === 'failure'
         ? `${verdict.blockingInChange} blocking finding${verdict.blockingInChange === 1 ? '' : 's'}${verdict.attributed ? ' in this change' : ''}`
-        : heldBack
-          ? `Passed — ${totalIssues} finding${totalIssues === 1 ? '' : 's'}, none blocking${verdict.attributed ? ' in this change' : ''}`
-          : partial
-            ? 'Passed — partial scan (engine fallback)'
-            : 'All checks passed';
+        // An engine fallback ran a subset: it is partial, never "Passed".
+        : fallbackPartial
+          ? `Partial scan, not a pass — engine fallback${totalIssues > 0 ? `, ${totalIssues} finding${totalIssues === 1 ? '' : 's'}, none blocking` : ''}`
+          : advisoryWithFindings
+            ? `${totalIssues} finding${totalIssues === 1 ? '' : 's'} (advisory)`
+            : heldBack
+              ? `Passed — ${totalIssues} finding${totalIssues === 1 ? '' : 's'}, none blocking${verdict.attributed ? ' in this change' : ''}`
+              : 'All checks passed';
   const shortSha = sha ? sha.slice(0, 7) : '???????';
 
   const lines = [
@@ -501,7 +509,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
 
   if (targetUrl) {
     lines.push('');
-    lines.push(`[View full report](${targetUrl})`);
+    lines.push(`[View full report](${withRef(targetUrl, 'pr-comment')})`);
   }
 
   // Auto-fix CTA — only on gate failure, only when scanResult doesn't
@@ -548,8 +556,8 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   // channels — the in-thread suppression command for "this finding is
   // noise", email for everything else.
   lines.push(githubHost
-    ? `*Posted by [GateTest](${siteUrl()}) — unified code quality · wrong or unhelpful result? reply \`@gatetest ignore <module:rule>\` or tell us: ${SUPPORT_EMAIL}*`
-    : `*Posted by [GateTest](${siteUrl()}) — unified code quality · wrong or unhelpful result? tell us: ${SUPPORT_EMAIL}*`);
+    ? `*Posted by [GateTest](${withRef(siteUrl(), 'pr-comment')}) — unified code quality · wrong or unhelpful result? reply \`@gatetest ignore <module:rule>\` or tell us: ${SUPPORT_EMAIL}*`
+    : `*Posted by [GateTest](${withRef(siteUrl(), 'pr-comment')}) — unified code quality · wrong or unhelpful result? tell us: ${SUPPORT_EMAIL}*`);
   // Idempotency marker — postPrComment looks for this string to find a
   // prior bot comment and PATCH it in place instead of stacking duplicates
   // on every push (Known Issue #23). Hidden HTML comment, customer-invisible.
@@ -753,7 +761,7 @@ async function sendGithubCallback(opts) {
 
   const doFetch = opts.fetchImpl || fetch;
   const baseUrl = resolveSiteUrl(env);
-  const targetUrl = `${baseUrl}/scan/status`;
+  const targetUrl = withRef(`${baseUrl}/scan/status`, 'report');
 
   // Read repo's gate mode. Fresh installs default to 'advisory' so a
   // mature codebase isn't spammed red on install day. Customer opts in

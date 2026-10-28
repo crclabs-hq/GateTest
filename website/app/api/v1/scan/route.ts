@@ -25,7 +25,11 @@ import { runScan, runScanDirect } from "@/app/lib/scan-executor";
 import { notifyScanComplete } from "@/app/lib/slack-notifier";
 import { siteUrl } from "@/app/lib/site-url";
 
-const ALLOWED_TIERS = new Set(["quick", "full", "smart"]);
+const { partialSummaryOf } = require("@/app/lib/gate-verdict") as {
+  partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
+};
+
+const ALLOWED_TIERS =new Set(["quick", "full", "smart"]);
 
 function problem(status: number, error: string, extra?: Record<string, unknown>) {
   return NextResponse.json({ error, ...extra }, { status });
@@ -174,6 +178,11 @@ export async function POST(req: NextRequest) {
     duration: result.duration,
     authSource: result.authSource,
     error: result.error,
+    // The budget cut, with its one sentence (null for a full run) — so the
+    // Slack notification below, and any API caller, can say "partial", never
+    // "clean" (GT-F.15; the same field GET /api/v1/scans/:id returns).
+    partial: partialSummaryOf(result),
+    engine: result.engine,
     key: {
       name: key.name,
       prefix: key.key_prefix,

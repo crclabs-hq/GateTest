@@ -18,6 +18,14 @@
  *                the sales status.
  * A label ending in * matches an id prefix ("price.*").
  *
+ * toPerson (fix/support-money-escapes round 2, default-deny): an entry whose
+ * answer is in a money category or uses a word nothing safe explains now goes
+ * to a PERSON, not a quoted fact. Its `facts` label is unchanged (what a fact
+ * could answer); `toPerson` is the reason it is not automated. The scorer
+ * reports whether each one really reached a person (state 'handoff'), so a
+ * floor can drop ONLY by these labelled entries, in the direction of "reaches
+ * a person" (tests/support-retrieval-heldout.test.js).
+ *
  * Two sets share this scorer: the tuning set above, and the held-out set
  * (tests/support-retrieval-heldout.json), which is never used for tuning.
  */
@@ -56,7 +64,11 @@ async function scoreSet({ wt = path.join(__dirname, '..', '..'), set = SET } = {
     });
     const cited = r.body.citations.map((c) => c.id);
     const intent = classify(entry.q).intent;
-    rows.push({ q: entry.q, intent, cited, routeOk: intent === entry.route, facts: scoreOne(entry, cited) });
+    rows.push({
+      q: entry.q, intent, cited, routeOk: intent === entry.route, facts: scoreOne(entry, cited),
+      state: r.body.state, handoff: r.body.handoff ? r.body.handoff.reason : null,
+      toPerson: entry.toPerson || null, scored: Array.isArray(entry.facts),
+    });
   }
   const scored = rows.filter((r) => r.facts !== null);
   return {
@@ -64,6 +76,11 @@ async function scoreSet({ wt = path.join(__dirname, '..', '..'), set = SET } = {
     answered: { correct: scored.filter((r) => r.facts.answered).length, total: scored.length },
     exact: { correct: scored.filter((r) => r.facts.exact).length, total: scored.length },
     route: { correct: rows.filter((r) => r.routeOk).length, total: rows.length },
+    toPerson: {
+      labelled: rows.filter((r) => r.toPerson).length,
+      labelledScored: rows.filter((r) => r.toPerson && r.scored).length,
+      reached: rows.filter((r) => r.toPerson && r.state === 'handoff' && r.cited.length === 0).length,
+    },
   };
 }
 

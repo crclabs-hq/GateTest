@@ -174,7 +174,7 @@ describe('the free-suite routes are rate limited by one shared definition', () =
       'website/app/api/scan/preview/route.ts',
     ]) {
       const src = read(rel);
-      assert.match(src, /createFreeSuiteGuard\(\)/, `${rel} builds its guard from app/lib/free-suite-limit`);
+      assert.match(src, /createFreeSuiteGuard\("free-suite-[a-z-]+"\)/, `${rel} builds its guard from app/lib/free-suite-limit`);
       assert.doesNotMatch(src, /new Map<string, number>\(\)|function tooSoon/, `${rel} keeps no private throttle`);
     }
     assert.match(read('website/app/lib/free-suite-limit.ts'), /PRESETS\.freeSuite/, 'the window is the shared limiter\'s preset');

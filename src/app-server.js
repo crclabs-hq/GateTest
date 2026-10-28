@@ -26,6 +26,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { siteUrl } = require('./core/site-url');
+const { withRef } = require('./core/attribution');
 // execFileSync only — this file must never build a shell command string out
 // of webhook-supplied owner/repo/branch text. Deliberately not importing
 // execSync, so reaching for it is a visible change rather than a one-liner.
@@ -430,7 +431,7 @@ function formatPrComment(result) {
     }
   }
 
-  return `${status}\n\n${summary}${failureList}${issueDetails}\n\n---\n*Scanned by [GateTest](${siteUrl()}) — the QA gate for AI-generated code*\n\n${PR_COMMENT_MARKER}`;
+  return `${status}\n\n${summary}${failureList}${issueDetails}\n\n---\n*Scanned by [GateTest](${withRef(siteUrl(), 'pr-comment')}) — the QA gate for AI-generated code*\n\n${PR_COMMENT_MARKER}`;
 }
 
 // ============================================================
