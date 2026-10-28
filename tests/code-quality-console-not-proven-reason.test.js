@@ -23,11 +23,17 @@ const CodeQualityModule = require('../src/modules/code-quality');
 const { GateTestConfig } = require('../src/core/config');
 const { deliberateConsoleReason } = require('../src/core/console-intent');
 const { COMPUTED_ACCESS_WHY } = require('../src/core/js-computed-calls');
+const { normalizeFindings, defectKey, classify } = require('../src/core/finding-registry');
 
 const PKG = JSON.stringify({ name: 'lib', version: '1.0.0', main: 'src/index.js' });
 
 /** Console findings of src/a.js in a published package: [{ line, severity, message }]. */
 async function consoleFindings(source) {
+  return (await consoleChecks(source)).map((c) => ({ line: c.meta.line, severity: c.meta.severity || 'error', message: c.meta.message }));
+}
+
+/** The raw failing console checks of src/a.js, as the module emitted them. */
+async function consoleChecks(source) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-clog-notproven-'));
   try {
     fs.writeFileSync(path.join(root, 'package.json'), PKG);
@@ -36,9 +42,7 @@ async function consoleFindings(source) {
     const checks = [];
     const result = { addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); }, addInfo() {} };
     await new CodeQualityModule().run(result, new GateTestConfig(root));
-    return checks
-      .filter((c) => !c.passed && /console\.log/.test(c.id) && c.meta.file === 'src/a.js')
-      .map((c) => ({ line: c.meta.line, severity: c.meta.severity || 'error', message: c.meta.message }));
+    return checks.filter((c) => !c.passed && /console\.log/.test(c.id) && c.meta.file === 'src/a.js');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -103,6 +107,45 @@ describe('GT-F.81 — a computed global access that voids the flag proof is name
     assert.strictEqual(withAccess.line, lookup.line);
     assert.strictEqual(withAccess.severity, lookup.severity);
     assert.strictEqual(withAccess.message.split(' (not proven off')[0], lookup.message);
+  });
+});
+
+// The registry classifies message + name. A reason appended to the message must
+// not sway the class: "cannot prove it isn't eval" once made a console.log
+// finding class `eval` (weight 0 instead of 5; defectKey file:line:eval, which
+// folds with, or overrides, a real eval finding on that line).
+describe('GT-F.81 — the reason never changes the finding class or its defect key', () => {
+  const normalized = async (source) => {
+    const [c] = await consoleChecks(source);
+    const check = { name: c.id, passed: false, severity: c.meta.severity || 'error', confidence: 1, ...c.meta };
+    const [f] = normalizeFindings([{ module: 'codeQuality', checks: [check] }]);
+    return f;
+  };
+  const WITH = `${PRIVATE}${CALLER}export const later = (fnName, x) => window[fnName](x);\n`;
+
+  it('with the reason in the message: class console-log, defectKey file:line:console-log', async () => {
+    const f = await normalized(WITH);
+    assert.ok(f.message.includes('not proven off'), f.message);
+    assert.strictEqual(f.class, 'console-log');
+    assert.strictEqual(defectKey(f), 'src/a.js:2:console-log');
+  });
+
+  it('CONTROL: without the reason (the proof holds): the same class and key', async () => {
+    const f = await normalized(`${PRIVATE}${CALLER}`);
+    assert.ok(!f.message.includes('not proven off'), f.message);
+    assert.strictEqual(f.class, 'console-log');
+    assert.strictEqual(defectKey(f), 'src/a.js:2:console-log');
+  });
+
+  it('a computed key named like another class (window[secret]) does not change the class either', async () => {
+    const f = await normalized(`${PRIVATE}${CALLER}export const later = (secret, x) => window[secret](x);\n`);
+    assert.ok(f.message.includes('window[secret]'), f.message);
+    assert.strictEqual(f.class, 'console-log');
+  });
+
+  it('the guard: the reason text alone WOULD classify as eval, which is why it is kept out of the classified text', () => {
+    assert.strictEqual(classify(COMPUTED_ACCESS_WHY), 'eval');
+    assert.strictEqual(classify('console.log/debug/info found at line 2'), 'console-log');
   });
 });
 
