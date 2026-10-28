@@ -49,9 +49,9 @@ const hostCredential = require("./host-credential") as {
   isGluecronToken: (token: string) => boolean;
   isGithubToken: (token: string) => boolean;
   githubCredential: (token: string) => string;
+  githubAuthHeader: (token: string) => Record<string, string>;
   bearerHeaderFor: (url: string, token: string) => Record<string, string>;
 };
-const GITHUB_API_ORIGIN = "https://api.github.com";
 
 const DEFAULT_BASE_URL = "https://gluecron.com";
 const GITHUB_API_TIMEOUT_MS = 60000;
@@ -131,7 +131,7 @@ function readsFromGitHub(token: string): boolean {
 
 /** The Authorization header for a GitHub request: empty when `token` is not GitHub's. */
 function githubAuth(token: string): Record<string, string> {
-  return hostCredential.bearerHeaderFor(GITHUB_API_ORIGIN, token);
+  return hostCredential.githubAuthHeader(token);
 }
 
 interface GluecronApiResponse {

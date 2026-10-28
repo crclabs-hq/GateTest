@@ -25,7 +25,10 @@
  * `api.github.com.evil.example` is not GitHub.
  */
 
-const GITHUB_HOSTS = Object.freeze(["github.com", "api.github.com", "codeload.github.com"]);
+const GITHUB_DOMAIN = "github.com";
+const GITHUB_HOSTS = Object.freeze([GITHUB_DOMAIN, `api.${GITHUB_DOMAIN}`, `codeload.${GITHUB_DOMAIN}`]);
+/** The REST API origin, the destination every GitHub-bound header is checked against. */
+const GITHUB_API_ORIGIN = `https://api.${GITHUB_DOMAIN}`;
 const DEFAULT_GLUECRON_BASE_URL = "https://gluecron.com";
 const GITHUB_TOKEN_PREFIXES = Object.freeze(["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]);
 const GLUECRON_TOKEN_PREFIX = "glc_";
@@ -105,11 +108,17 @@ function bearerHeaderFor(url, token) {
  * pick and the header they attach come from the same answer.
  */
 function githubCredential(token) {
-  return credentialMayGoTo("https://api.github.com/", token) ? token : "";
+  return credentialMayGoTo(GITHUB_API_ORIGIN, token) ? token : "";
+}
+
+/** `bearerHeaderFor` for the GitHub REST API: the header a GitHub-bound call carries. */
+function githubAuthHeader(token) {
+  return bearerHeaderFor(GITHUB_API_ORIGIN, token);
 }
 
 module.exports = {
   GITHUB_HOSTS,
+  GITHUB_API_ORIGIN,
   isGluecronToken,
   isGithubToken,
   isGithubHost,
@@ -117,4 +126,5 @@ module.exports = {
   credentialMayGoTo,
   bearerHeaderFor,
   githubCredential,
+  githubAuthHeader,
 };
