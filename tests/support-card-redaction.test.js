@@ -11,6 +11,7 @@
 // Control pairs: every blocked shape beside the look-alikes that must stay
 // (a Luhn-invalid number, a timestamp, a phone number, an order id, "node 18").
 // Test card numbers are the documented processor ones, built at runtime.
+// Known limit: redaction is per message, so a card split across two messages is not caught.
 // =============================================================================
 
 const { describe, it } = require('node:test');
@@ -43,7 +44,7 @@ const FORMS = RAW.flatMap((n) => [['spaces', n, spaced(n, ' ')], ['dashes', n, s
 /** Independent of the redactor under test: every Luhn-valid 13-19 digit window in a string's digit groups. */
 function luhnRunsIn(text) {
   const found = [];
-  for (const m of String(text).matchAll(/\d+(?:[  -]\d+)*/g)) {
+  for (const m of String(text).matchAll(/\d+(?:[^\p{L}\p{N}]{1,4}\d+)*/gu)) {
     const groups = [...m[0].matchAll(/\d+/g)].map((g) => g[0]);
     for (let a = 0; a < groups.length; a++) {
       let d = '';
@@ -107,6 +108,105 @@ describe('the card redactor: what goes', () => {
 
   it('redactFeedbackText (the feedback loop and the support turn) uses the same path', () => {
     assert.equal(redactFeedbackText(`card ${spaced(RAW[0], ' ')} exp 12/28`), `card ${CARD}`);
+  });
+});
+
+describe('the card redactor: separators, scripts and cue grammar (review findings on 3f7ff3a4)', () => {
+  const PANS = { visa: ['4111', '1111', '1111', '1111'], mc: ['5555', '5555', '5555', '4444'], amex: ['3782', '822463', '10005'] };
+  const SEPARATORS = {
+    dot: '.', 'double space': '  ', tab: '\t', newline: '\n', 'crlf': '\r\n', comma: ',', 'comma space': ', ', underscore: '_', slash: '/', pipe: '|',
+    'non-breaking hyphen': '‑', 'en dash': '–', 'em dash': '—', 'minus sign': '−', 'figure dash': '‒', 'no-break space': ' ',
+  };
+  for (const [sepName, sep] of Object.entries(SEPARATORS)) {
+    for (const [brand, groups] of Object.entries(PANS)) {
+      it(`${brand} joined by ${sepName} is redacted, the text around it kept`, () => {
+        const typed = groups.join(sep);
+        assert.equal(redactCardData(typed), CARD);
+        assert.equal(redactCardData(`pay with ${typed} today`), `pay with ${CARD} today`);
+        assert.deepEqual(luhnRunsIn(redactFeedbackText(`x ${typed} y`)), []);
+      });
+    }
+  }
+
+  it('mixed separators inside one card are redacted', () => {
+    assert.equal(redactCardData('4111 1111-1111.1111'), CARD);
+    assert.equal(redactCardData('4111 \n 1111 \n 1111 \n 1111'), CARD);
+  });
+
+  const hidden = {
+    'zero-width space inside a group': '41​11 1111 1111 1111',
+    'zero-width joiner between groups': '4111‍ 1111 1111 1111',
+    'word joiner and BOM': '4111⁠ 1111﻿ 1111 1111',
+    'fullwidth digits': '４１１１ １１１１ １１１１ １１１１',
+    'fullwidth digits, no separators': '４１１１１１１１１１１１１１１１',
+    'Arabic-Indic digits': '٤١١١ ١١١١ ١١١١ ١١١١',
+    'Devanagari digits': '४१११ ११११ ११११ ११११',
+    'mixed ASCII and fullwidth': '4111 １１１１ 1111 １１１１',
+  };
+  for (const [name, typed] of Object.entries(hidden)) {
+    it(`${name} is redacted`, () => {
+      assert.equal(redactCardData(typed), CARD);
+      assert.equal(redactCardData(`card ${typed} ok`), `card ${CARD} ok`);
+    });
+  }
+
+  it('normalisation: with a card the result is NFKC text; with no card the input comes back byte for byte', () => {
+    assert.equal(redactCardData('café ４１１１ １１１１ １１１１ １１１１ ﬁn'), `café ${CARD} fin`);
+    const plain = 'order ４４１１ and é​– text';
+    assert.equal(redactCardData(plain), plain);
+  });
+
+  const cues = {
+    'cvv-123': ['my cvv-123 ok', `my ${CARD} ok`],
+    'CVV number 123': ['the CVV number 123 ok', `the ${CARD} ok`],
+    'cvv number is 123': ['cvv number is 123.', `${CARD}.`],
+    'card verification value 123': ['card verification value 123 thanks', `${CARD} thanks`],
+    'card verification code: 4567': ['card verification code: 4567 thanks', `${CARD} thanks`],
+    'CVC2=987': ['CVC2=987', CARD],
+    'security code 123': ['security code 123', CARD],
+    'exp 12/27': ['it is exp 12/27 ok', `it is ${CARD} ok`],
+    'expiry 12/2027': ['expiry 12/2027 ok', `${CARD} ok`],
+    'expiration date: 03-28': ['expiration date: 03-28 ok', `${CARD} ok`],
+    'Expiry: 3/29': ['Expiry: 3/29', CARD],
+  };
+  for (const [name, [typed, want]] of Object.entries(cues)) {
+    it(`standalone cue "${name}" is redacted`, () => assert.equal(redactCardData(typed), want));
+  }
+
+  it('the new cue forms beside a card go with it', () => {
+    const n = '4111 1111 1111 1111';
+    assert.equal(redactCardData(`${n} cvv-123 exp 12/27`), CARD);
+    assert.equal(redactCardData(`${n} card verification value 123, expiry 12/2027`), CARD);
+    assert.equal(redactCardData(`${n} CVV number is 123 expiration date: 03-28 thanks`), `${CARD} thanks`);
+  });
+
+  const quiet = {
+    'Luhn-invalid 16-digit order id': 'order 4111111111111112 shipped',
+    'Luhn-invalid 16-digit order id, spaced': 'order 4111 1111 1111 1112 shipped',
+    '20-digit run': 'ref 12345678901234567890',
+    '20-digit run, spaced': 'ref 1234 5678 9012 3456 7890',
+    'phone +1 415 555 0100': 'call +1 415 555 0100 now',
+    'phone (415) 555-0100': 'call (415) 555-0100 now',
+    'version 1.2.3.4': 'upgrade to 1.2.3.4 please',
+    'IP 10.0.1.1': 'the box is at 10.0.1.1',
+    'date 2026-10-28': 'it broke on 2026-10-28',
+    'date and clock time': 'at 2026-10-28 09:00:00 it broke',
+    'ordinary numbers': 'I ran 3 scans on 12 repos',
+    'plan renewal date, no card': 'my plan expires 12/28',
+    'non-ASCII text, no card': 'café – résumé ٤١',
+    'a 12-digit number': '4111 1111 1111',
+    'short exp-like word': 'we expect 12 of 28',
+  };
+  for (const [name, text] of Object.entries(quiet)) {
+    it(`stays: ${name}`, () => {
+      assert.equal(redactCardData(text), text);
+      assert.equal(redactFeedbackText(text), text.replace(/\s+/g, ' ').trim());
+    });
+  }
+
+  it('positive control for the quiet list: a Luhn-valid twin of the order id IS redacted', () => {
+    assert.equal(redactCardData('order 4111111111111111 shipped'), `order ${CARD} shipped`);
+    assert.equal(redactCardData('ref 4111 1111 1111 1111'), `ref ${CARD}`);
   });
 });
 

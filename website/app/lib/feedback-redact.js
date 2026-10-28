@@ -59,20 +59,53 @@ const LONG_OPAQUE_RE = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Z
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 // Payment cards (PCI: a card number is never stored, mailed or logged). A
-// candidate is a run of digit groups joined by a single space, dash or
-// no-break space; it is a card only when 13-19 of its digits, starting and
-// ending on a group boundary, pass the Luhn check. A long number that fails
-// Luhn (order id, timestamp, phone) is prose and stays.
-const CARD_RUN_RE = /\d+(?:[  -]\d+)*/g;
+// candidate is a run of digit groups joined by 1-4 separator characters
+// (whitespace of any kind incl. newlines and no-break space, . , _ / \ | and
+// any Unicode dash or minus); it is a card only when 13-19 of its digits,
+// starting and ending on a group boundary, pass the Luhn check. A long number
+// that fails Luhn (order id, timestamp, phone) is prose and stays. Colons and
+// brackets are NOT separators: "2026-10-28 09:00:00" is 14 digits and a
+// clock time must not be eaten at Luhn's one-in-ten rate.
+const CARD_SEP = String.raw`[\s.,_/\\|·•−\p{Pd}]`;
+const CARD_RUN_RE = new RegExp(String.raw`\d+(?:${CARD_SEP}{1,4}\d+)*`, 'gu');
+// Zero-width characters people (and attackers) put inside a group.
+const ZERO_WIDTH_RE = new RegExp(String.raw`[​-‍⁠﻿]`, 'g');
 // Card data written next to a number: a labelled CVV/CVC or expiry.
-const CARD_CUE = String.raw`(?:cvv2?|cvc2?|security\s+code|exp(?:iry|iration|ires)?(?:\s+date)?)`;
-const CARD_CUE_VALUE = String.raw`${CARD_CUE}\s*(?:is|[:=#])?\s*(?:\d{1,2}\s*[/-]\s*\d{2,4}|\d{3,4})(?!\d)`;
+const CVV_VALUE = String.raw`(?:cvv2?|cvc2?|cid|csc|card\s+verification\s+(?:value|code|number)|security\s+code)(?:\s+(?:number|no\.?|code|value))?[\s:=#-]*(?:is[\s:=#-]+)?\d{3,4}(?!\d)`;
+const EXPIRY_DATE = String.raw`(?<!\d)(?:0?[1-9]|1[0-2])\s*[/-]\s*(?:\d{4}|\d{2})(?!\d)`;
+const EXPIRY_ALONE = String.raw`exp(?:iry|iration)?(?![a-z])(?:\s+date)?[\s:=#-]*(?:is[\s:=#-]+)?${EXPIRY_DATE}`;
+// Beside a card, "expires 12/28" also counts; on its own it is a plan renewal.
+const EXPIRY_BESIDE = String.raw`exp(?:iry|iration|ires)?(?![a-z])(?:\s+date)?[\s:=#-]*(?:is[\s:=#-]+)?${EXPIRY_DATE}`;
+const CARD_CUE_VALUE = String.raw`(?:${CVV_VALUE}|${EXPIRY_BESIDE})`;
 const CARD_SIDE = String.raw`[\s,;:/(-]*(?:and\s+)?${CARD_CUE_VALUE}`;
 const CARD_BARE_EXPIRY = String.raw`[\s,;(]*(?:0[1-9]|1[0-2])\s*/\s*(?:\d{4}|\d{2})(?!\d)`;
 const CARD_AFTER_RE = new RegExp(String.raw`^(?:${CARD_SIDE}|${CARD_BARE_EXPIRY})+`, 'i');
 const CARD_BEFORE_RE = new RegExp(String.raw`(?:\b${CARD_CUE_VALUE}[\s,;:/-]*(?:and\s+)?)+$`, 'i');
-// A labelled CVV is authentication data wherever it appears, card number or not.
-const CVV_ALONE_RE = /\b(?:cvv2?|cvc2?|security\s+code)\s*(?:is|[:=#])?\s*\d{3,4}(?!\d)/gi;
+// A labelled CVV or expiry is card data wherever it appears, card number or not.
+const CARD_DATA_ALONE_RE = new RegExp(String.raw`\b(?:${CVV_VALUE}|${EXPIRY_ALONE})`, 'gi');
+
+/**
+ * Digit value of a decimal-digit code point (any script), or -1. Decimal digits
+ * come in aligned runs of ten, so the value is the distance from the start of
+ * the contiguous run, modulo ten.
+ */
+function digitValue(ch) {
+  if (!/^\p{Nd}$/u.test(ch)) return -1;
+  const cp = ch.codePointAt(0);
+  let start = cp;
+  while (/^\p{Nd}$/u.test(String.fromCodePoint(start - 1))) start--;
+  return (cp - start) % 10;
+}
+
+/**
+ * The string the card scan runs on: zero-width characters removed, NFKC
+ * (fullwidth and mathematical digits, no-break hyphen, compatibility forms),
+ * then every remaining decimal digit of any script mapped to ASCII.
+ */
+function normaliseForCardScan(s) {
+  if (!/[^\x00-\x7F]/.test(s)) return s;
+  return s.replace(ZERO_WIDTH_RE, '').normalize('NFKC').replace(/\p{Nd}/gu, (ch) => String(digitValue(ch)));
+}
 
 /** Luhn check over a string of ASCII digits. */
 function luhnValid(digits) {
@@ -116,12 +149,16 @@ function cardSpansIn(run, offset) {
  * for the feedback and support-turn path, and the support store, the ticket
  * mail and the Ops reads call it on whatever they persist, send or show. It
  * collapses no whitespace and caps no length — callers keep their layout.
+ * When a card is found the result is the NFKC-normalised text (zero-width
+ * characters dropped, non-ASCII digits as ASCII) so the scan offsets line up
+ * with what is returned; with no card the input comes back unchanged.
  *
  * @param {unknown} raw
  * @returns {string}
  */
 function redactCardData(raw) {
-  const s = typeof raw === 'string' ? raw : String(raw == null ? '' : raw);
+  const original = typeof raw === 'string' ? raw : String(raw == null ? '' : raw);
+  const s = normaliseForCardScan(original);
   const spans = [];
   for (const m of s.matchAll(CARD_RUN_RE)) spans.push(...cardSpansIn(m[0], m.index));
   let out = '';
@@ -133,7 +170,10 @@ function redactCardData(raw) {
     out += s.slice(last, before ? start - before[0].length : start) + '[redacted-card]';
     last = Math.min(after ? end + after[0].length : end, limit);
   });
-  return (out + s.slice(last)).replace(CVV_ALONE_RE, '[redacted-card]');
+  const redacted = (out + s.slice(last)).replace(CARD_DATA_ALONE_RE, '[redacted-card]');
+  // Nothing found: hand back the caller's text byte for byte. Something found:
+  // the normalised text (offsets line up; stored support text may be NFKC).
+  return redacted === s ? original : redacted;
 }
 
 /**
