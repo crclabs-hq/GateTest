@@ -245,32 +245,13 @@ const NON_INSTALLATION_CALLS = {
  * from this repo (CLAUDE.md, Sync Rule, surface 4). Pinned here so the test is
  * green only while the gap is exactly this one; it fails when the gap is
  * closed (delete the entry) or when a second one appears (it is not listed).
+ *
+ * Empty since decision D-AR (Craig 2026-10-28, "lets go with 1 & 2"): the four
+ * `actions/` calls (the ci-fix dispatch and the three ai-ci-fixer-core reads)
+ * are now declared as `actions: write` in APP_PERMISSIONS. Granting it on the
+ * live App is Craig's step (docs/marketplace/CRAIG-PRE-SUBMIT-CHECKLIST.md).
  */
-const KNOWN_UNDECLARED = {
-  'website/app/api/scan/ci-fix/route.ts': {
-    calls: ['POST /repos/{x}/{x}/actions/workflows/{x}/dispatches'],
-    needs: 'actions:write',
-    conditional: 'Conditional: the route reaches the App installation-token fallback only when GITHUB_TOKEN and '
-      + 'GATETEST_GITHUB_TOKEN are both unset, GATETEST_APP_ID and GATETEST_PRIVATE_KEY are set, and the App is '
-      + 'installed on the repo.',
-    why: 'resolveGithubToken() prefers GITHUB_TOKEN but falls back to a minted App installation token, '
-      + 'and the workflow dispatch is `actions: write`, which APP_PERMISSIONS does not declare.',
-  },
-  'lib/ai-ci-fixer-core.js': {
-    calls: [
-      'GET /repos/{x}/{x}/actions/runs/{x}',
-      'GET /repos/{x}/{x}/actions/runs/{x}/jobs',
-      'GET /repos/{x}/{x}/actions/jobs/{x}/logs',
-    ],
-    needs: 'actions:read',
-    conditional: 'Conditional: only on the .github/workflows/ai-ci-fixer-remote.yml path.',
-    why: 'That workflow runs scripts/ai-ci-fixer.js with GITHUB_TOKEN set to an installation token minted by '
-      + 'actions/create-github-app-token from vars.GATETEST_APP_ID + secrets.GATETEST_PRIVATE_KEY, the same variable '
-      + 'names as the customer App (GATETEST_APP_ID is the gatetest-hq App the box runs, github-app-permissions.js), '
-      + 'so the three calls need actions:read, which APP_PERMISSIONS does not declare. The workflow runs on GitHub '
-      + 'Actions, which GateTest no longer uses (CLAUDE.md, Meter 2 rule 7), so the gap is dormant.',
-  },
-};
+const KNOWN_UNDECLARED = {};
 
 /** Files that name the GitHub API without calling its REST endpoints, and why. */
 const NO_CALL_FILES = {
@@ -365,12 +346,7 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
         .map((x) => `${x.call.file} — ${x.call.method} ${x.call.apiPath}`).sort();
       assert.deepStrictEqual(
         open,
-        [
-          'lib/ai-ci-fixer-core.js — GET /repos/{x}/{x}/actions/jobs/{x}/logs',
-          'lib/ai-ci-fixer-core.js — GET /repos/{x}/{x}/actions/runs/{x}',
-          'lib/ai-ci-fixer-core.js — GET /repos/{x}/{x}/actions/runs/{x}/jobs',
-          'website/app/api/scan/ci-fix/route.ts — POST /repos/{x}/{x}/actions/workflows/{x}/dispatches',
-        ],
+        [],
         'The set of installation-scoped calls that no declared scope covers changed. If one was closed (declared on the live '
         + 'App and in APP_PERMISSIONS, or removed), delete it from KNOWN_UNDECLARED. If a new one appeared, it is a '
         + 'disclosure change: report it, do not list it here.',
@@ -394,10 +370,10 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
       it('positive control: an undeclared installation-scoped call in a NEW file is flagged by file and line', () => {
         const [hit] = fixture(
           'website/app/lib/brand-new-feature.ts',
-          "const a = 1;\nawait githubApi('POST', `/repos/${o}/${r}/actions/runs/${id}/rerun`, token);\n",
+          "const a = 1;\nawait githubApi('POST', `/repos/${o}/${r}/hooks`, token);\n",
         );
         assert.strictEqual(hit.kind, 'unknown');
-        assert.strictEqual(where(hit.call), 'website/app/lib/brand-new-feature.ts:2 — POST /repos/{x}/{x}/actions/runs/{x}/rerun');
+        assert.strictEqual(where(hit.call), 'website/app/lib/brand-new-feature.ts:2 — POST /repos/{x}/{x}/hooks');
       });
 
       it('positive control: a write call against a read-only declared scope is flagged', () => {
@@ -428,8 +404,8 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
       });
 
       it('control: the same path is quiet in a registered file and loud in an unregistered one', () => {
-        const src = "await githubFetch(`/repos/${o}/${r}/actions/runs`, t);";
-        assert.strictEqual(fixture('website/app/api/admin/repos/route.ts', src)[0].kind, 'non-installation');
+        const src = "await githubFetch(`/repos/${o}/${r}/deployments`, t);";
+        assert.strictEqual(fixture('website/app/api/admin/triage/pipeline/route.ts', src)[0].kind, 'non-installation');
         assert.strictEqual(fixture('website/app/api/admin/new-route.ts', src)[0].kind, 'unknown');
       });
 
@@ -454,10 +430,16 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
         assert.strictEqual(commit.required.key, 'statuses');
       });
 
-      it('control: a NEW actions call in the ai-ci-fixer file is flagged, the registered ones are only known gaps', () => {
-        const known = fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'GET', `/repos/${r}/actions/runs/${id}`, null, o);")[0];
-        assert.strictEqual(known.kind, 'known-undeclared');
-        const fresh = fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'POST', `/repos/${r}/actions/runs/${id}/rerun`, null, o);")[0];
+      it('control: actions calls are covered by the declared `actions` scope at the level the method needs (D-AR)', () => {
+        const read = fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'GET', `/repos/${r}/actions/runs/${id}`, null, o);")[0];
+        assert.strictEqual(read.kind, 'scoped');
+        assert.deepStrictEqual(read.required, { key: 'actions', level: 'read' });
+        const dispatch = fixture('website/app/api/scan/ci-fix/route.ts',
+          'await fetch(`${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${F}/dispatches`, {\n  method: "POST",\n});')[0];
+        assert.strictEqual(dispatch.kind, 'scoped');
+        assert.deepStrictEqual(dispatch.required, { key: 'actions', level: 'write' });
+        // an unrelated new call in the same file is still loud
+        const fresh = fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'POST', `/repos/${r}/hooks`, null, o);")[0];
         assert.strictEqual(fresh.kind, 'unknown');
       });
 

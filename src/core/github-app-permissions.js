@@ -93,6 +93,19 @@ const APP_PERMISSIONS = [
     ],
   },
   {
+    key: 'actions',
+    display: 'Actions',
+    level: 'write',
+    label: 'Read & write',
+    why: 'When a workflow run fails on your repo, read its jobs and logs to diagnose it, and start the fix workflow',
+    endpoints: [
+      'GET /repos/{owner}/{repo}/actions/runs/{run_id}',
+      'GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs',
+      'GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs',
+      'POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches',
+    ],
+  },
+  {
     key: 'metadata',
     display: 'Metadata',
     level: 'read',
@@ -131,6 +144,10 @@ const PATH_SCOPES = [
   // (`deployments:read`), so it must not be read as a commit-status call and
   // counted as evidence that the `statuses` scope is used.
   { re: /^(?!.*\/deployments\/).*\/statuses(\/|$)/, key: 'statuses' },
+  // GitHub has ONE "Actions" permission: read covers runs, jobs and logs, and
+  // write covers dispatching a workflow and re-running one. Declared at write
+  // because the ci-fix route dispatches (write covers read).
+  { re: /\/actions\//, key: 'actions' },
   { re: /\/issues\/[^/]+\/comments|\/issues\/comments\//, key: 'issues' },
   // The issue itself (`/issues`, `/issues/{n}`): the same `issues` permission
   // as its comments, so this names no scope the App does not already declare.

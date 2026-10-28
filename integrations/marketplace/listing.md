@@ -190,6 +190,7 @@ resubmitting rather than starting over.
 | **Pull requests permission** | Read & write |
 | **Commit statuses permission** | Read & write |
 | **Issues permission** | Read & write |
+| **Actions permission** | Read & write |
 | **Metadata permission** | Read |
 
 > **These rows are generated, not typed.** The source of truth is
@@ -205,6 +206,13 @@ resubmitting rather than starting over.
 > branch, so GitHub asks the installing user for **write** access to code. Our
 > copy promised less than the install prompt requests — a disclosure mismatch,
 > which is precisely what a reviewer auditing permission scope looks for.
+>
+> **`Actions: write` is required (decision D-AR, 2026-10-28).** CI-fix reads a
+> failed workflow run's jobs and logs (`GET .../actions/runs/{id}/jobs`,
+> `GET .../actions/jobs/{id}/logs`) and dispatches the fix workflow
+> (`POST .../actions/workflows/{id}/dispatches`). GitHub has one "Actions"
+> permission: read covers the first two, write covers the dispatch, so the App
+> asks for write. Existing installations are asked to accept the new permission.
 >
 > **`Issues: write` is required — settled, do not drop it.** An earlier note here
 > speculated that `Pull requests: write` might cover it. It does not:
