@@ -161,6 +161,9 @@ const PATH_SCOPES = [
  */
 const APP_LEVEL_ENDPOINTS = [
   'POST /app/installations/{id}/access_tokens',
+  // App JWT: asks whether this App has an installation with that id
+  // (website/app/lib/adoption-ref.js verifies a claimed install before counting it).
+  'GET /app/installations/{id}',
   'GET /repos/{owner}/{repo}/installation',
   'GET /app',
   'GET /installation/repositories',
