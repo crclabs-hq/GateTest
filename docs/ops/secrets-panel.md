@@ -142,7 +142,8 @@ variables that change how Node runs (`NODE_OPTIONS`, `NODE_ENV`,
    rows still read with the key they name.
 2. `sudo node scripts/ops/secrets-rekey.js` (dry run), then
    `sudo APPLY=1 node scripts/ops/secrets-rekey.js`. Batched, re-runnable,
-   never overwrites a row edited meanwhile, audited per key. Re-run until it
+   never overwrites a row edited meanwhile; each row's new cipher and its audit
+   row are one statement, so a failure leaves neither. Re-run until it
    reports 0 rows to move.
 3. In `.env.local`, replace the `GATETEST_SECRETS_MASTER_KEY` value with the
    NEXT value and delete the NEXT line. Restart with `secrets-apply.sh`.
@@ -186,7 +187,8 @@ All under `/api/admin/`, admin-only, same-origin checked when mutating,
 - Liveness is probed for Stripe, Resend, the GitHub App and the AI provider
   key only; everything else answers "cannot tell". The list never calls a
   vendor — only `verify` and the proof-on-save after a PUT do. A verify result
-  is saved only for names stored in the panel.
+  is saved only for names stored in the panel. Proof-on-save also writes a
+  `proof` audit row (`ok`, `failed` or `not_checked`; never the value).
 - The audit chain proves the trail was not edited row by row; someone with
   write access to the whole table could rebuild the whole chain. There is no
   external anchor.

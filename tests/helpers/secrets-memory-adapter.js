@@ -9,14 +9,27 @@
  * undone when the audit insert throws. They call `adapter.insertAudit`, so a
  * test that replaces insertAudit fails the pair. Without it the store takes
  * its compensating-rollback path.
+ *
+ * `replaceCipherAudited` (the rekey sweep's one-statement update + audit, as
+ * secrets-common.js withAuditedRekey) is always present, and `statements`
+ * lists every cipher-replacing statement issued, by name, so a test can show a
+ * rekey is ONE statement and not an update followed by an audit insert.
  */
 function createMemoryAdapter(opts = {}) {
   const rows = new Map();
   const audit = [];
+  const statements = [];
   const stepUps = [];
+  function swapCipher(name, from, c) {
+    const r = rows.get(name);
+    if (!r || r.keyVersion !== from) return false;
+    rows.set(name, { ...r, ...c });
+    return true;
+  }
   const adapter = {
     rows,
     audit,
+    statements,
     stepUps,
     async listSecrets() { return [...rows.values()].map((r) => ({ ...r })).sort((a, b) => (a.name < b.name ? -1 : 1)); },
     async getSecret(name) { return rows.has(name) ? { ...rows.get(name) } : null; },
@@ -27,9 +40,20 @@ function createMemoryAdapter(opts = {}) {
     },
     async deleteSecret(name) { return rows.delete(name); },
     async replaceCipher(name, from, c) {
-      const r = rows.get(name);
-      if (!r || r.keyVersion !== from) return false;
-      rows.set(name, { ...r, ...c });
+      statements.push('replaceCipher');
+      return swapCipher(name, from, c);
+    },
+    /** One statement: swap the cipher and insert the audit row, or neither. false = nothing matched, nothing written. */
+    async replaceCipherAudited(name, from, c, row) {
+      statements.push('replaceCipherAudited');
+      const before = rows.has(name) ? { ...rows.get(name) } : null;
+      if (!swapCipher(name, from, c)) return false;
+      try {
+        await adapter.insertAudit(row);
+      } catch (err) {
+        rows.set(name, before);
+        throw err;
+      }
       return true;
     },
     async setLiveness(name, liveness, at) {

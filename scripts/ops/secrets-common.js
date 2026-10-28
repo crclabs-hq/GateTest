@@ -42,11 +42,40 @@ function neonSql(databaseUrl) {
   return neon(databaseUrl);
 }
 
+/**
+ * Re-encrypt one row AND write its audit row as ONE statement (a data-modifying
+ * CTE), the way store-pg.js does set and delete: the Neon HTTP driver has no
+ * interactive transaction, so two statements could leave a new cipher with no
+ * audit row. The audit row is written only when a row was updated; a prev_hash
+ * collision (23505) aborts the UPDATE too and appendAudit re-runs the pair on
+ * the new tail. `false` = the row no longer carried `fromVersion` and NOTHING
+ * was written. Parameterised throughout; the row `r` is appendAudit's.
+ * (Belongs beside upsertSecretAudited in store-pg.js; lives here until that
+ * file is free to edit.)
+ */
+function withAuditedRekey(adapter, sql) {
+  return {
+    ...adapter,
+    async replaceCipherAudited(name, fromVersion, c, r) {
+      await adapter.ensureSchema();
+      const rows = await sql`WITH moved AS (
+          UPDATE platform_secrets SET ciphertext = ${c.ciphertext}, iv = ${c.iv}, tag = ${c.tag}, key_version = ${c.keyVersion}
+          WHERE name = ${name} AND key_version = ${fromVersion} RETURNING name)
+        INSERT INTO platform_secret_audit (at, actor, action, name, ip, outcome, detail, prev_hash, hash)
+        SELECT ${r.at}::timestamptz, ${r.actor}::text, ${r.action}::text, ${r.name}::text, ${r.ip}::text,
+          ${r.outcome}::text, ${r.detail}::text, ${r.prevHash}::text, ${r.hash}::text FROM moved
+        RETURNING id`;
+      return rows.length > 0;
+    },
+  };
+}
+
 /** @returns {{ store, adapter, env, appEnv, appEnvFile }} */
 function openScriptStore() {
   const boot = bootEnv();
   if (!boot.env.DATABASE_URL) throw new Error('DATABASE_URL is not set (environment or app env file)');
-  const adapter = createPgAdapter(neonSql(boot.env.DATABASE_URL));
+  const sql = neonSql(boot.env.DATABASE_URL);
+  const adapter = withAuditedRekey(createPgAdapter(sql), sql);
   const store = createSecretsStore({
     adapter,
     env: boot.env,
@@ -65,4 +94,4 @@ function isOverwrite(argv = process.argv, env = process.env) {
   return env.OVERWRITE === '1' || argv.includes('--overwrite');
 }
 
-module.exports = { WEB, LIB, bootEnv, openScriptStore, isApply, isOverwrite, parseEnvFile };
+module.exports = { WEB, LIB, bootEnv, openScriptStore, withAuditedRekey, isApply, isOverwrite, parseEnvFile };
