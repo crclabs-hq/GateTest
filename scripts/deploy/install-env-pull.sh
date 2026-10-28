@@ -107,10 +107,12 @@ echo "[install-env-pull] units installed; $UNIT_ENV_DIR: owner $WEB_USER, mode 0
 list_platform_overrides
 echo "[install-env-pull] running one pull now (a changed pull restarts the site blue/green through gatetest-secrets-apply.path)"
 if systemctl start gatetest-env-pull.service; then
-  node "$APP_DIR/scripts/deploy/tallrig-env-pull.js" --status || true
+  node "$APP_DIR/scripts/deploy/tallrig-env-pull.js" --status \
+    || echo "[install-env-pull] could not print the pull status; read it with: journalctl -u gatetest-env-pull.service" >&2
   echo "[install-env-pull] done. Check /admin/secrets (docs/ops/tallrig-env-pull.md, step 4)."
 else
-  node "$APP_DIR/scripts/deploy/tallrig-env-pull.js" --status || true
+  node "$APP_DIR/scripts/deploy/tallrig-env-pull.js" --status \
+    || echo "[install-env-pull] could not print the pull status; read it with: journalctl -u gatetest-env-pull.service" >&2
   echo "[install-env-pull] the first pull failed; the state and reason are above. The timer keeps retrying every 5 minutes. Fixes by reason: docs/ops/tallrig-env-pull.md" >&2
   exit 1
 fi
