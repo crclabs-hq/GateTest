@@ -45,8 +45,8 @@ interface ScanResult {
   fixableIssues?: FixableIssue[];
   /** What the engine actually covered — /api/scan/run `coverage`. */
   coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null };
-  /** GT-3.12: the time budget cut the run. `partial.sentence` is the one sentence every surface prints. */
-  partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; sentence: string } | null;
+  /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
+  partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
   checked?: "full" | "partial" | "not_checked";
   /** The engine's verdict and what the budget never started (`deferred[].module`): names the modules that did not run. */
   engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
@@ -54,6 +54,14 @@ interface ScanResult {
 
 /** How many module names the partial-scan notice lists before "and N more". */
 const NOT_RUN_LISTED = 12;
+
+/** The notice when a cut response sent no sentence: names the module(s) that did not complete, else the time budget (GT-F.94: a crash is never blamed on the budget). */
+function cutFallbackSentence(crashed: string[] | undefined): string {
+  if (crashed && crashed.length > 0) {
+    return `${crashed.slice(0, 3).join(", ")}${crashed.length > 3 ? `, and ${crashed.length - 3} more` : ""} did not complete — this is not a pass.`;
+  }
+  return "The scan was cut short by its time budget — this is not a pass.";
+}
 
 interface BudgetSummary {
   spentUsd: number;
@@ -618,7 +626,7 @@ export default function ScanStatus() {
               <p className="font-bold text-foreground">
                 {(scanResult?.totalIssues || 0) === 0
                   ? (cut
-                    ? (cut.sentence || "The scan was cut short by its time budget — this is not a pass.")
+                    ? (cut.sentence || cutFallbackSentence(scanResult?.partial?.crashed))
                     : "Your code passed all checks.")
                   : `${scanResult?.totalIssues} issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} need attention.`}
               </p>

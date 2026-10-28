@@ -45,6 +45,12 @@ describe('GateTestConfig.set — dot-path setter', () => {
 });
 
 describe('url-prober — authHeaders same-origin gating', () => {
+  // probeUrl re-validates every hop through the SSRF guard, which resolves real
+  // DNS. Cloud containers have no direct DNS (egress is an HTTPS proxy), so the
+  // resolver is injected: the guard's rules run unchanged, only the lookup is
+  // local. Every hostname resolves to a public documentation-range address.
+  const publicDns = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
+
   function fakeFetchRecorder(responses) {
     const calls = [];
     let i = 0;
@@ -69,6 +75,7 @@ describe('url-prober — authHeaders same-origin gating', () => {
     await probeUrl({
       url: 'https://example.com/',
       _fetch: fetchImpl,
+      _dnsAdapter: publicDns,
       authHeaders: { Authorization: 'Bearer tok', Cookie: 'session=x' },
     });
     assert.strictEqual(fetchImpl.calls[0].headers.Authorization, 'Bearer tok');
@@ -77,14 +84,15 @@ describe('url-prober — authHeaders same-origin gating', () => {
 
   it('drops authHeaders when a redirect leaves the origin', async () => {
     const fetchImpl = fakeFetchRecorder([
-      // Cross-origin hop must be a real, resolvable public host — probeUrl
-      // re-validates every hop through the SSRF guard (real DNS lookup).
+      // Cross-origin hop: probeUrl re-validates it through the SSRF guard
+      // (resolver injected above).
       { status: 302, headers: { location: 'https://example.org/landing' } },
       { status: 200, headers: {} },
     ]);
     await probeUrl({
       url: 'https://example.com/',
       _fetch: fetchImpl,
+      _dnsAdapter: publicDns,
       authHeaders: { Authorization: 'Bearer tok' },
     });
     assert.strictEqual(fetchImpl.calls.length, 2);
@@ -95,7 +103,7 @@ describe('url-prober — authHeaders same-origin gating', () => {
 
   it('unauthenticated probes are unchanged (no auth keys at all)', async () => {
     const fetchImpl = fakeFetchRecorder([{ status: 200, headers: {} }]);
-    await probeUrl({ url: 'https://example.com/', _fetch: fetchImpl });
+    await probeUrl({ url: 'https://example.com/', _fetch: fetchImpl, _dnsAdapter: publicDns });
     assert.strictEqual(fetchImpl.calls[0].headers.Authorization, undefined);
     assert.strictEqual(fetchImpl.calls[0].headers.Cookie, undefined);
   });
@@ -105,15 +113,23 @@ describe('web-scan route — authed-scan contract (source text)', () => {
   const src = fs.readFileSync(
     path.join(__dirname, '../website/app/api/web/scan/route.ts'), 'utf8');
 
-  it('validates auth via sanitizeAuth and 400s on malformed input', () => {
-    assert.match(src, /function sanitizeAuth/);
+  const libSrc = fs.readFileSync(
+    path.join(__dirname, '../website/app/lib/web-scan-auth.js'), 'utf8');
+
+  it('validates auth via the shared sanitizeAuth and 400s on malformed input', () => {
+    // GT-F.43: the validator moved out of the route into web-scan-auth.js so
+    // all four hosted URL-scan routes import ONE definition
+    // (tests/url-scan-auth-variants.test.js pins the other three).
+    assert.match(libSrc, /function sanitizeAuth/);
+    assert.doesNotMatch(src, /function sanitizeAuth/, 'the route must import the validator, not redefine it');
+    assert.match(src, /require\("@\/app\/lib\/web-scan-auth"\)/);
     assert.match(src, /sanitizedAuth && "error" in sanitizedAuth/);
   });
 
   it('caps header count/value size and rejects CR/LF injection', () => {
-    assert.match(src, /AUTH_MAX_HEADERS/);
-    assert.match(src, /AUTH_MAX_VALUE_LEN/);
-    assert.match(src, /\[\\r\\n\]/);
+    assert.match(libSrc, /AUTH_MAX_HEADERS/);
+    assert.match(libSrc, /AUTH_MAX_VALUE_LEN/);
+    assert.match(libSrc, /\[\\r\\n\]/);
   });
 
   it('threads auth into modules.liveCrawler config (via the shared live-scan-config helper, issue #681 item 1)', () => {

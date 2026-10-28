@@ -23,8 +23,9 @@ import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 // The verdict and budget numbers a paid scan stores as payment-intent metadata
 // (GT-3.12), from the one definition in gate-verdict.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { gateMetadataParams } = require("./gate-verdict") as {
-  gateMetadataParams: (engineMeta: unknown) => Record<string, string>;
+const { gateMetadataParams, completedModulesOf } = require("./gate-verdict") as {
+  gateMetadataParams: (engineMeta: unknown, modules?: unknown[]) => Record<string, string>;
+  completedModulesOf: (r: unknown, total: number) => number;
 };
 
 /** Safe set of tier names — anything outside this set falls back to "quick". */
@@ -191,7 +192,7 @@ export async function runScanDirect(
     status: "complete",
     modules,
     totalModules: modules.length,
-    completedModules: modules.length,
+    completedModules: completedModulesOf({ modules }, modules.length),
     totalIssues,
     totalFixed: 0,
     duration: Date.now() - startTime,
@@ -285,7 +286,7 @@ async function runGitlabScan(
     status: "complete",
     modules,
     totalModules: modules.length,
-    completedModules: modules.length,
+    completedModules: completedModulesOf({ modules }, modules.length),
     totalIssues,
     totalFixed: 0,
     duration: Date.now() - startTime,
@@ -440,7 +441,7 @@ export async function runScan(
     status: "complete",
     modules,
     totalModules: modules.length,
-    completedModules: modules.length,
+    completedModules: completedModulesOf({ modules }, modules.length),
     totalIssues,
     totalFixed: 0,
     duration: Date.now() - startTime,
@@ -545,7 +546,7 @@ export async function runScanJob(params: {
       "metadata[modules_list]": result.modules.map((m) => m.name).join(","),
       // The engine's verdict and the budget cut, so /api/scan/status keeps
       // saying "partial" / "not checked" for this paid scan (GT-3.12).
-      ...gateMetadataParams(result.engineMeta),
+      ...gateMetadataParams(result.engineMeta, result.modules),
     });
 
     const chunks: string[] = [];

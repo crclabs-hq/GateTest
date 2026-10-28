@@ -304,9 +304,12 @@ function findingsFromResponse({ url, response, bodySnippet }) {
  * @param {string} args.url
  * @param {function} [args._fetch]
  * @param {number} [args.timeoutMs]
+ * @param {object} [args.authHeaders] session headers, sent to the target origin only
+ * @param {{ lookup: Function }} [args._dnsAdapter] test seam, handed to the SSRF
+ *   guard for every hop; defaults to real DNS. The guard's rules do not change.
  * @returns {Promise<{ findings: Array, durationMs: number, status: number|null, error?: string }>}
  */
-async function probeUrl({ url, _fetch, timeoutMs = DEFAULT_TIMEOUT_MS, authHeaders } = {}) {
+async function probeUrl({ url, _fetch, timeoutMs = DEFAULT_TIMEOUT_MS, authHeaders, _dnsAdapter } = {}) {
   const fetchImpl = _fetch || (typeof fetch === "function" ? fetch : null);
   if (!fetchImpl) throw new Error("probeUrl: no fetch available; pass _fetch for tests");
 
@@ -339,7 +342,7 @@ async function probeUrl({ url, _fetch, timeoutMs = DEFAULT_TIMEOUT_MS, authHeade
       method: "GET",
       signal: ac.signal,
       headers: { "User-Agent": DEFAULT_USER_AGENT, Accept: "*/*", ...(authHeaders && typeof authHeaders === "object" ? authHeaders : {}) },
-    }, { fetchImpl, maxRedirects: MAX_REDIRECTS }));
+    }, { fetchImpl, dnsAdapter: _dnsAdapter, maxRedirects: MAX_REDIRECTS }));
   } catch (err) {
     if (err && err.blocked) {
       const rule = err.hop === 0 ? "blocked-address" : "redirect-blocked";
