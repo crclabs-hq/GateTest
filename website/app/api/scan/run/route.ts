@@ -225,11 +225,10 @@ async function scanRepo(owner: string, repo: string, tier: string): Promise<Scan
     files,
     fileContents,
     token,
+    // The engine stops at this deadline; the response, the stored result and
+    // the scan page all say "partial" / "not checked" for a cut run
+    // (`partial`, `checked`).
     deadlineMs: deadline,
-    // The response, the stored result and the scan page all say "partial" /
-    // "not checked" for a cut run (`partial`, `checked`), so the budget can
-    // be enforced here instead of the engine running past the function limit.
-    enforceBudget: true,
   });
   if (engineTier && engineUsed !== "cli") {
     console.warn(`[scan/run] ${owner}/${repo} (${shadowTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);

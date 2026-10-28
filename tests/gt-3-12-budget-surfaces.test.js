@@ -120,13 +120,13 @@ describe('GT-3.12 — the real engine, end to end (budget -> engineMeta -> parti
   ];
 
   it('an exhausted budget gives not_checked with the sentence; a generous one gives full', async () => {
-    const cut = await runFullEngine({ suite: 'quick', fileContents: FIXTURE, deadlineMs: Date.now() - 1, enforceBudget: true });
+    const cut = await runFullEngine({ suite: 'quick', fileContents: FIXTURE, deadlineMs: Date.now() - 1 });
     assert.equal(gv.checkedOf(cut), 'not_checked');
     assert.equal(gv.partialSummaryOf(cut).status, 'NOT_CHECKED');
     assert.equal(gv.telemetryGateStatus(cut), 'NOT_CHECKED');
     assert.deepEqual(Object.keys(gv.budgetMetaOf(cut)).sort(), ['budget', 'deferred', 'gateStatus']);
 
-    const full = await runFullEngine({ suite: 'quick', fileContents: FIXTURE, deadlineMs: Date.now() + 120_000, enforceBudget: true });
+    const full = await runFullEngine({ suite: 'quick', fileContents: FIXTURE, deadlineMs: Date.now() + 120_000 });
     assert.equal(gv.checkedOf(full), 'full');
     assert.equal(gv.partialSummaryOf(full), null);
     assert.notEqual(gv.telemetryGateStatus(full), 'NOT_CHECKED');
@@ -151,7 +151,7 @@ describe('GT-3.12 — GET /api/v1/scans/:id: the api-host job stores the verdict
     const qs = queueStore(job());
     let opts;
     await runWorkerTick({ sql: () => [], queueStore: qs, runScan: async (_u, _t, o) => { opts = o; return scanResult; }, sendCallback: async () => {} });
-    assert.equal(opts && opts.enforceBudget, true, 'the api-host job asks the engine to stop at the budget');
+    assert.equal(Boolean(opts && 'enforceBudget' in opts), false, 'no per-caller budget flag: the engine always stops at its budget');
     assert.equal(qs.calls.markDone.length, 1);
     return qs.calls.markDone[0].result;
   }
@@ -183,7 +183,7 @@ describe('GT-3.12 — GET /api/v1/scans/:id: the api-host job stores the verdict
   it('scan-executor keeps engineMeta in the stored ScanResult (it was dropped, so nothing stored could ever be partial)', () => {
     const exec = read('website/app/lib/scan-executor.ts');
     assert.equal((exec.match(/rootCause, engineMeta \} = await runEngineForTier/g) || []).length, 2);
-    assert.equal((exec.match(/^\s+engineMeta,$/gm) || []).length, 2);
+    assert.equal((exec.match(/^\s+engineMeta,$/gm) || []).length, 3, 'github, gitlab and (part 2) direct returns');
   });
 
   it('a NOT_CHECKED engine run is returned as it is, not replaced by the in-memory fallback', () => {
@@ -200,7 +200,7 @@ describe('GT-3.12 — /api/scan/run: response, stored result, telemetry', () => 
 
   it('the response carries engineMeta, partial and checked; the route enforces the budget', () => {
     assert.match(run, /engineMeta: budgetMetaOf\(result\),\s+partial: partialSummaryOf\(result\),\s+checked: checkedOf\(result\),/);
-    assert.match(run, /enforceBudget: true,/);
+    assert.doesNotMatch(run, /enforceBudget/, 'the flag is gone; the budget is always on');
   });
 
   it('the stored result (Stripe metadata) and its cached replay carry the verdict', () => {

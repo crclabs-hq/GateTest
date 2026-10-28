@@ -213,6 +213,24 @@ function ungradedLine(scanResult) {
 }
 
 /**
+ * The modules the budget stopped before they started (`engineMeta.deferred`
+ * entries whose reason is the budget), or [] for a run that was not cut. A
+ * surface that lists the modules a run did not return (the free suite's
+ * "unlock with a paid scan" chips) must not list these: they were not held
+ * back for being paid, they were not reached.
+ *
+ * @param {object} scanResult
+ * @returns {string[]}
+ */
+function budgetDeferredNamesOf(scanResult) {
+  if (!partialStatusOf(scanResult)) return [];
+  const deferred = Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
+  return deferred
+    .filter((d) => d && typeof d.module === 'string' && /^budget \d+s/.test(String(d.reason)))
+    .map((d) => d.module);
+}
+
+/**
  * How much of the intended engine this result vouches for, as the three
  * states of Doctrine #1: `'full'` (nothing was cut for budget), `'partial'`
  * (some modules never started) or `'not_checked'` (none did). Never says
@@ -433,4 +451,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { gradeWithheldOf, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };
+module.exports = { gradeWithheldOf, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };

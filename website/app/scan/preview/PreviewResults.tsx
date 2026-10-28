@@ -50,6 +50,9 @@ interface PreviewResult {
   total?: number;
   truncated?: boolean;
   nextStep?: { message: string; command?: string; url?: string };
+  /** The time-budget cut (gate-verdict.js partialSummaryOf): null on a full run. A cut preview is never a pass. */
+  partial?: { status: "PARTIAL" | "NOT_CHECKED"; sentence?: string } | null;
+  checked?: "full" | "partial" | "not_checked";
   error?: string;
   hint?: string;
 }
@@ -113,6 +116,9 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
   const badgeMarkdown = repoSlug ? `[![GateTest](${badgeImage})](${withRef(siteUrl(`/score/${repoSlug}`), "badge")})` : "";
   const hasErrors = result.findings?.some((f) => f.severity === "error");
   const issueCount = result.total ?? 0;
+  // A preview the budget cut short: the engine's sentence, never "[PASS]" or
+  // "all clear" (GT-3.12). An answer with no `partial` is not claimed cut.
+  const cut = result.partial && (result.partial.status === "PARTIAL" || result.partial.status === "NOT_CHECKED") ? result.partial : null;
   // What ran, counted from the API's own list; until 2026-10-15 this card
   // typed "4 modules" while the engine ran three.
   const runCount = result.modulesRun?.length;
@@ -140,7 +146,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
               </p>
             </div>
             <div className="text-right shrink-0">
-              <div className={`text-3xl font-bold font-mono ${issueCount === 0 ? "text-emerald-400" : "text-red-400"}`}>
+              <div className={`text-3xl font-bold font-mono ${issueCount === 0 ? (cut ? "text-panel-muted" : "text-emerald-400") : "text-red-400"}`}>
                 {issueCount}
               </div>
               <div className="text-xs text-panel-muted">issues found</div>
@@ -163,6 +169,15 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           </div>
         </div>
       </div>
+
+      {cut && (
+        <div role="status" data-preview-cut={cut.status} className="rounded-xl border border-border section-alt p-5">
+          <p className="font-mono text-foreground font-semibold mb-1">
+            {cut.status === "NOT_CHECKED" ? "[NOT CHECKED]" : "[PARTIAL]"} — not a pass
+          </p>
+          {cut.sentence && <p className="text-sm text-muted">{cut.sentence}</p>}
+        </div>
+      )}
 
       {/* Findings */}
       {(result.findings?.length ?? 0) > 0 ? (
@@ -202,7 +217,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
             })}
           </div>
         </div>
-      ) : (
+      ) : cut ? null : (
         <div className="rounded-xl bg-success/5 border border-success/20 p-6 text-center">
           <p className="font-mono text-success font-semibold mb-1">[PASS] {modulesRunLabel} — no issues found</p>
           <p className="text-sm text-muted mt-2">
@@ -240,7 +255,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
       )}
 
       {/* Upsell: all clear — a paid prompt, so only while sales are open. */}
-      {!result.truncated && issueCount === 0 && (
+      {!result.truncated && issueCount === 0 && !cut && (
         <SalesGate closed={null}>
         <div className="card p-6">
           <p className="font-semibold text-foreground mb-1">{FREE_SUITE_LABEL}: all clear.</p>

@@ -93,6 +93,9 @@ const responseExample = `{
   "totalIssues": 1,
   "duration": 8421,
   "authSource": "app",
+  "partial": null,
+  "checked": "full",
+  "engine": "cli",
   "key": { "name": "Platform A prod", "prefix": "gt_live_abcd" }
 }`;
 
@@ -220,6 +223,133 @@ export default function ApiDocs() {
 
           <h3 className={H3}>Example response</h3>
           <pre className={CODE}>{responseExample}</pre>
+
+          <h3 className={H3}>Response fields</h3>
+          <div className="overflow-x-auto mb-6">
+            <table className="v2-table">
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Type</th>
+                  <th>Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="v2-mono text-xs">status</td>
+                  <td className="text-xs">{'"complete" | "failed"'}</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    <code>complete</code> means the scan stopped, not that it covered everything: read <code>partial</code> and <code>engine</code> before treating <code>totalIssues: 0</code> as a pass.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">repo_url</td>
+                  <td className="text-xs">string</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Mode A only: the repository scanned.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">project</td>
+                  <td className="text-xs">string</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Mode B only: the label you sent, or <code>direct-upload</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">mode</td>
+                  <td className="text-xs">{'"direct"'}</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Mode B only.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">tier</td>
+                  <td className="text-xs">string</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    The tier that ran.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">modules</td>
+                  <td className="text-xs">array</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    One entry per module that ran.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">totalModules</td>
+                  <td className="text-xs">number</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Length of <code>modules</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">completedModules</td>
+                  <td className="text-xs">number</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Same as <code>totalModules</code> today.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">totalIssues</td>
+                  <td className="text-xs">number</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Issues found by the modules that ran.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">duration</td>
+                  <td className="text-xs">number</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Milliseconds.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">authSource</td>
+                  <td className="text-xs">string | null</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    How the repository was read.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">error</td>
+                  <td className="text-xs">string</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Present only when <code>status</code> is <code>failed</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">partial</td>
+                  <td className="text-xs">null | object</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    <code>null</code> when the scan-time budget did not cut the run, and always <code>null</code> when <code>engine</code> is <code>runTier</code> (that engine reports no budget). Otherwise <code>{`{status, ran, intended, deferred, seconds, sentence}`}</code>: the modules that ran, the modules intended, those that never started, the budget in seconds (<code>null</code> if unknown), and the one sentence GateTest prints everywhere for this state (<code>status</code> is <code>PARTIAL</code> or <code>NOT_CHECKED</code>). The same object <code>GET /api/v1/scans/:id</code> returns. A non-null <code>partial</code> is never a pass, and its <code>totalIssues: 0</code> is not one either.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">checked</td>
+                  <td className="text-xs">{'"full" | "partial" | "not_checked"'}</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    How much of the intended suite this result vouches for, the same three states <code>GET /api/v1/scans/:id</code> returns: <code>full</code> (the scan-time budget cut nothing), <code>partial</code> (it ran out and some modules never started), <code>not_checked</code> (it ran out before any module started). Never <code>full</code> when <code>partial</code> is non-null. It reports the budget cut only: a <code>runTier</code> fallback result reads <code>full</code> here, so read <code>engine</code> as well. Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>) both report it.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">engine</td>
+                  <td className="text-xs">cli | runTier</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    Which engine ran. <code>cli</code>: the full engine. <code>runTier</code>: the in-memory engine, which runs a subset of the modules; when the full engine was expected, a <code>runTier</code> result is a partial scan, not a pass. The key is absent (not <code>null</code>) when the scan failed before an engine ran.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">key</td>
+                  <td className="text-xs">{"{name, prefix}"}</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    The API key used.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section className="mb-12">
