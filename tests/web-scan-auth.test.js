@@ -105,15 +105,23 @@ describe('web-scan route — authed-scan contract (source text)', () => {
   const src = fs.readFileSync(
     path.join(__dirname, '../website/app/api/web/scan/route.ts'), 'utf8');
 
-  it('validates auth via sanitizeAuth and 400s on malformed input', () => {
-    assert.match(src, /function sanitizeAuth/);
+  const libSrc = fs.readFileSync(
+    path.join(__dirname, '../website/app/lib/web-scan-auth.js'), 'utf8');
+
+  it('validates auth via the shared sanitizeAuth and 400s on malformed input', () => {
+    // GT-F.43: the validator moved out of the route into web-scan-auth.js so
+    // all four hosted URL-scan routes import ONE definition
+    // (tests/url-scan-auth-variants.test.js pins the other three).
+    assert.match(libSrc, /function sanitizeAuth/);
+    assert.doesNotMatch(src, /function sanitizeAuth/, 'the route must import the validator, not redefine it');
+    assert.match(src, /require\("@\/app\/lib\/web-scan-auth"\)/);
     assert.match(src, /sanitizedAuth && "error" in sanitizedAuth/);
   });
 
   it('caps header count/value size and rejects CR/LF injection', () => {
-    assert.match(src, /AUTH_MAX_HEADERS/);
-    assert.match(src, /AUTH_MAX_VALUE_LEN/);
-    assert.match(src, /\[\\r\\n\]/);
+    assert.match(libSrc, /AUTH_MAX_HEADERS/);
+    assert.match(libSrc, /AUTH_MAX_VALUE_LEN/);
+    assert.match(libSrc, /\[\\r\\n\]/);
   });
 
   it('threads auth into modules.liveCrawler config (via the shared live-scan-config helper, issue #681 item 1)', () => {
