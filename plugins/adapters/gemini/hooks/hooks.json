@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command",
+        "hooks": [
+          {
+            "name": "gatetest-shell-guard",
+            "type": "command",
+            "command": "node \"${extensionPath}${/}hook.js\" BeforeTool",
+            "timeout": 110000
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "name": "gatetest-done-check",
+            "type": "command",
+            "command": "node \"${extensionPath}${/}hook.js\" AfterAgent",
+            "timeout": 90000
+          }
+        ]
+      }
+    ]
+  }
+}
