@@ -38,7 +38,9 @@ const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app
 // automatically on a schedule, on OUR Anthropic key. One daily ceiling
 // shared by every automatic caller; see website/app/lib/server-spend-guard.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { checkServerSpend, recordServerSpend, describeNotChecked } = require("@/app/lib/server-spend-guard") as {
+const { checkServerSpend, recordServerSpend, describeNotChecked, AUTOMATIC_CALLER_HEADER, WATCH_AUTO_FIX_CALLER } = require("@/app/lib/server-spend-guard") as {
+  AUTOMATIC_CALLER_HEADER: string;
+  WATCH_AUTO_FIX_CALLER: string;
   checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
   recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
   describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
@@ -521,6 +523,9 @@ export async function GET(req: NextRequest) {
           const fixAdminToken = deriveAdminToken();
           const fixHeaders: Record<string, string> = { "Content-Type": "application/json" };
           if (fixAdminToken) fixHeaders["x-admin-token"] = fixAdminToken;
+          // Names this call as automatic so /api/scan/fix books its tokens on
+          // the server account; honoured only with the admin token above.
+          fixHeaders[AUTOMATIC_CALLER_HEADER] = WATCH_AUTO_FIX_CALLER;
           const fixRes = await fetch(`${baseUrl}/api/scan/fix`, {
             method: "POST",
             headers: fixHeaders,

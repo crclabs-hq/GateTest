@@ -134,11 +134,46 @@ describe('BYOK is never counted', () => {
     assert.equal(sql.usageInserts().length, 1);
   });
 
-  it('/api/scan/fix books through one helper that passes the tracker\'s byok flag, and never refuses a paid request', () => {
+  it('/api/scan/fix books only through the guard, flagged automatic by the guard\'s own check, and never refuses a paid request', () => {
     const src = fs.readFileSync(path.join(ROOT, 'website/app/api/scan/fix/route.ts'), 'utf8');
-    assert.match(src, /isCustomerKey: Boolean\(snap\.byok\)/);
-    assert.equal((src.match(/await bookServerSpend\(/g) || []).length, 2, 'both the normal and the 402 ledger writes book spend');
+    assert.match(src, /isAutomaticFixCaller\(\{ isAdmin, headers: req\.headers \}\)/);
+    assert.equal((src.match(/await bookFixSpend\(\{ automatic: automaticCaller,/g) || []).length, 2, 'both the normal and the 402 ledger writes book through the guard');
+    assert.doesNotMatch(src, /recordServerSpend/, 'the route never records directly');
     assert.doesNotMatch(src, /checkServerSpend/, 'the paid fix route books spend; it never refuses a customer for our budget');
+  });
+});
+
+describe('only the automatic watch fix counts toward the daily total', () => {
+  const snap = { callCount: 3, inputTokens: 12000, outputTokens: 4000, byok: false };
+  const headers = (v) => ({ get: (k) => (k.toLowerCase() === guard.AUTOMATIC_CALLER_HEADER ? v : null) });
+
+  it('automatic means admin-authenticated AND naming itself; a client-set header alone is not', () => {
+    assert.equal(guard.isAutomaticFixCaller({ isAdmin: true, headers: headers(guard.WATCH_AUTO_FIX_CALLER) }), true);
+    assert.equal(guard.isAutomaticFixCaller({ isAdmin: false, headers: headers(guard.WATCH_AUTO_FIX_CALLER) }), false, 'header without admin auth');
+    assert.equal(guard.isAutomaticFixCaller({ isAdmin: true, headers: headers(null) }), false, 'admin without the header (a manual admin fix)');
+    assert.equal(guard.isAutomaticFixCaller({ isAdmin: true, headers: headers('something-else') }), false);
+    assert.equal(guard.isAutomaticFixCaller({ isAdmin: true }), false);
+  });
+
+  it('a paid customer fix does NOT add to the server-account total; the automatic watch fix does (control pair)', async () => {
+    const sql = makeSql();
+    const paid = guard.isAutomaticFixCaller({ isAdmin: false, headers: headers(guard.WATCH_AUTO_FIX_CALLER) });
+    assert.deepEqual(await guard.bookFixSpend({ sql, automatic: paid, snap, model: 'claude-sonnet-5' }), { recorded: false, reason: 'not-automatic' });
+    assert.equal(sql.usageInserts().length, 0, 'paid fix: no server-account row');
+    const auto = guard.isAutomaticFixCaller({ isAdmin: true, headers: headers(guard.WATCH_AUTO_FIX_CALLER) });
+    const out = await guard.bookFixSpend({ sql, automatic: auto, snap, model: 'claude-sonnet-5' });
+    assert.equal(out.recorded, true);
+    const rows = sql.usageInserts();
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0].values.includes(guard.SERVER_ACCOUNT_KEY));
+    assert.ok(rows[0].values.includes(12000) && rows[0].values.includes(4000));
+  });
+
+  it('a BYOK run is never booked even when automatic, and a run with no calls books nothing', async () => {
+    const sql = makeSql();
+    assert.equal((await guard.bookFixSpend({ sql, automatic: true, snap: { ...snap, byok: true }, model: 'm' })).reason, 'byok');
+    assert.equal((await guard.bookFixSpend({ sql, automatic: true, snap: { ...snap, callCount: 0 }, model: 'm' })).reason, 'no-calls');
+    assert.equal(sql.usageInserts().length, 0);
   });
 });
 
@@ -344,15 +379,17 @@ describe('watch auto-fix under the daily ceiling', () => {
   const gluecronDouble = new Proxy({ gluecronWebBase: () => 'https://git.example' }, {
     get: (t, k) => (k in t ? t[k] : async () => null),
   });
-  let GET; let calls;
+  let GET; let calls; let fixHeaders;
 
   beforeEach(() => {
     process.env.CRON_SECRET = 'cron-secret';
     process.env.ANTHROPIC_API_KEY = 'sk-server-key';
     calls = [];
-    global.fetch = async (url) => {
+    fixHeaders = null;
+    global.fetch = async (url, init) => {
       const u = String(url);
       calls.push(u);
+      if (u.endsWith('/api/scan/fix')) fixHeaders = (init && init.headers) || {};
       const ok = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => '' });
       if (u.endsWith('/api/scan/run')) {
         return ok({ totalIssues: 2, checked: 'full', modules: [{ name: 'syntax', status: 'failed', details: ['src/app/a.js:3: Missing semicolon'] }] });
@@ -376,6 +413,7 @@ describe('watch auto-fix under the daily ceiling', () => {
     assert.equal(res.status, 200);
     assert.equal(calls.filter((u) => u.endsWith('/api/scan/run')).length, 1);
     assert.equal(fixCalls().length, 1);
+    assert.equal(fixHeaders[guard.AUTOMATIC_CALLER_HEADER], guard.WATCH_AUTO_FIX_CALLER, 'the tick names its fix call as automatic');
     assert.ok(autoFixRows(sql).some((q) => q.values.includes('success')));
   });
 

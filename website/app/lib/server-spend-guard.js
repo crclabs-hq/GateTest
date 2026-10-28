@@ -215,8 +215,49 @@ async function recordServerSpend({
   }
 }
 
+// Which `/api/scan/fix` runs are OUR automatic spend. A customer's paid fix has
+// its own per-request tier budget and was paid for; it never counts toward the
+// daily ceiling (Meter 3, rule 9: only automatic callers are under it), or one
+// paid Forensic fix could pause chat, medic and watches for the day. The one
+// automatic caller is the watch tick, which authenticates with the admin token
+// and names itself in this header. The header alone never counts: the request
+// must ALSO have passed the admin check, so a client cannot set it.
+const AUTOMATIC_CALLER_HEADER = 'x-gatetest-caller';
+const WATCH_AUTO_FIX_CALLER = 'watch-auto-fix';
+
+/**
+ * @param {{ isAdmin: boolean, headers?: { get?: (name: string) => string|null } }} req
+ * @returns {boolean}
+ */
+function isAutomaticFixCaller({ isAdmin, headers } = {}) {
+  if (isAdmin !== true || !headers || typeof headers.get !== 'function') return false;
+  return headers.get(AUTOMATIC_CALLER_HEADER) === WATCH_AUTO_FIX_CALLER;
+}
+
+/**
+ * Book one fix run's tokens on the server account, only when it is automatic
+ * and on our key. A paid customer fix and BYOK are no-ops (reason says which).
+ * Never throws (recordServerSpend never does).
+ */
+async function bookFixSpend({ sql, automatic, snap, model } = {}) {
+  if (automatic !== true) return { recorded: false, reason: 'not-automatic' };
+  if (!snap || !(Number(snap.callCount) > 0)) return { recorded: false, reason: 'no-calls' };
+  return recordServerSpend({
+    sql,
+    route: '/api/scan/fix',
+    model,
+    inputTokens: Number(snap.inputTokens) || 0,
+    outputTokens: Number(snap.outputTokens) || 0,
+    isCustomerKey: Boolean(snap.byok),
+  });
+}
+
 module.exports = {
   SERVER_ACCOUNT_KEY,
+  AUTOMATIC_CALLER_HEADER,
+  WATCH_AUTO_FIX_CALLER,
+  isAutomaticFixCaller,
+  bookFixSpend,
   checkServerSpend,
   recordServerSpend,
   describeNotChecked,
