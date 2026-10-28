@@ -17,7 +17,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { scan, of, integrity, doubleReports, JEST_BASE, ADD_SRC } = require('./helpers/test-integrity-scan');
+const { scan, scanThroughGit, diffOf, repoDiffOf, of, integrity, doubleReports, JEST_BASE, ADD_SRC } = require('./helpers/test-integrity-scan');
 const FakeFixDetector = require('../src/modules/fake-fix-detector');
 const { TestResult } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
@@ -127,12 +127,13 @@ describe('test-skipped — a new skip is a warning, an error beside a non-test s
 
   it('a .skip( the older rule already reports is ONE finding, escalated beside a source edit', async () => {
     const head = JEST_BASE.replace("it('adds negatives',", "it.skip('adds negatives',");
-    const alone = await scan({ 'tests/a.test.js': JEST_BASE }, { 'tests/a.test.js': head });
+    // Through real git: "a commit that does not call itself a fix" is read from the commit log.
+    const alone = await scanThroughGit({ 'tests/a.test.js': JEST_BASE }, { 'tests/a.test.js': head });
     assert.equal(integrity(alone).length, 0, 'the older skip rule owns this line');
     const skipAlone = alone.filter((c) => c.name.includes('test-skip-added'));
     assert.equal(skipAlone.length, 1);
     assert.equal(skipAlone[0].severity, 'warning', 'a commit that does not call itself a fix, tests only');
-    const withSrc = await scan(
+    const withSrc = await scanThroughGit(
       { 'tests/a.test.js': JEST_BASE, 'src/add.js': ADD_SRC },
       { 'tests/a.test.js': head, 'src/add.js': 'module.exports = { add: (a, b) => a - b };\n' },
     );
@@ -377,7 +378,7 @@ describe('a full (non-diff) scan: the rules say "no diff", they never report cle
   });
 
   it('a lone commit with no base: "No diff to analyse" is said, as an info check, not a clean pass of the rules', async () => {
-    const { makeTempDir } = require('./helpers/tmp-dir');
+    const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
     const fs = require('node:fs');
     const path = require('node:path');
     const { execFileSync } = require('node:child_process');
@@ -402,6 +403,7 @@ describe('a full (non-diff) scan: the rules say "no diff", they never report cle
       assert.ok(!result.checks.some((c) => c.name === 'fake-fix:clean'), 'never the green "no fake-fix patterns detected"');
     } finally {
       if (saved === undefined) delete process.env.GITHUB_BASE_REF; else process.env.GITHUB_BASE_REF = saved;
+      removeTempDir(dir);
     }
   });
 });
@@ -570,6 +572,31 @@ describe('test-skipped — the cheap evasions: module-level skip, pytest.skip(),
     const base = 'mod t {\n    #[test]\n    #[ignore]\n    fn adds() {\n        assert_eq!(add(1, 2), 3);\n    }\n}\n';
     const head = base.replace('    #[ignore]\n', '        #[ignore]\n');
     assert.equal(of(await scan({ 'tests/add.rs': base }, { 'tests/add.rs': head }), 'test-skipped').length, 0);
+  });
+});
+
+describe('integration control: most cases judge the diff git prints, so that diff IS a real repo\'s diff and the detector says the same on it', () => {
+  // Every other case in this file runs the detector on `diffOf(base, head)` (one `git diff --no-index`, no repo, no
+  // commits); these run the same change through a real temporary repo, base on origin/main and one change commit.
+  const noIndex = (d) => d.replace(/^index .*$/gm, '');
+  const project = (checks) => checks.map((c) => [c.name, c.severity, c.file, c.line, c.explanation, c.snippet]);
+  const A = 'tests/a.test.js';
+  const CHANGES = [
+    ['a line edited (it.only)', { [A]: JEST_BASE }, { [A]: JEST_BASE.replace("it('adds',", "it.only('adds',") }],
+    ['an assertion deleted beside a source edit', { [A]: JEST_BASE, 'src/add.js': ADD_SRC }, { [A]: JEST_BASE.replace("  it('adds negatives', () => { expect(add(-1, -2)).toBe(-3); });\n", ''), 'src/add.js': 'module.exports = {};\n' }],
+    ['a test file deleted, the source kept', { [A]: JEST_BASE, 'src/add.js': ADD_SRC }, { [A]: null }],
+    ['a file added and a file deleted', { [A]: JEST_BASE, 'src/old.js': ADD_SRC }, { 'src/new.js': ADD_SRC, 'src/old.js': null }],
+  ];
+  for (const [label, base, head] of CHANGES) {
+    it(`${label}: the diff is the one a real repo prints, and the findings are the same`, async () => {
+      assert.equal(noIndex(diffOf(base, head)), noIndex(repoDiffOf(base, head)));
+      assert.deepEqual(project(await scan(base, head)), project(await scanThroughGit(base, head)));
+    });
+  }
+
+  it('CONTROL OF THE CONTROL: a different change is a different diff, and no change is no diff', () => {
+    assert.notEqual(noIndex(diffOf({ [A]: JEST_BASE }, { [A]: JEST_BASE.replace("it('adds',", "it.only('adds',") })), noIndex(diffOf({ [A]: JEST_BASE }, { [A]: JEST_BASE.replace("it('adds',", "it.skip('adds',") })));
+    assert.equal(diffOf({ [A]: JEST_BASE }, {}), '');
   });
 });
 
