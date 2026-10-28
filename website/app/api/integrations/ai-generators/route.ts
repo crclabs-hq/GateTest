@@ -191,7 +191,8 @@ export async function POST(req: NextRequest) {
     );
   }
   // Paid means this key's own entitlement is a paid tier for the suite asked
-  // for. A free key, the admin password (our own spend) and any suite below
+  // for. Paid keys are admin-issued and carry no per-key AI budget on this
+  // route: a paid run is simply never gated by the daily ceiling. A free key, the admin password (our own spend) and any suite below
   // 'full' are unpaid: their AI review is gated by, and booked on, the daily
   // server-key ceiling.
   const paid = suite === 'full' && (entitlement.tier === 'full' || entitlement.tier === 'all');

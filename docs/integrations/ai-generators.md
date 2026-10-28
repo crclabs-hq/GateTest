@@ -174,7 +174,7 @@ fi
 
 ### POST /api/integrations/ai-generators
 
-**Auth:** `Authorization: Bearer gt_<key>` or `"apiKey"` in body.
+**Auth:** `Authorization: Bearer <your key>` or `"apiKey"` in body.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -194,6 +194,12 @@ fi
 
 ## Getting an API Key
 
-API keys are currently issued manually. Email support@gatetest.io with your use case, or use your Nuclear tier admin password as a key during development.
+API keys are currently issued manually. Email support@gatetest.io with your use case.
 
-Format: `gt_<32+ hex characters>`
+Format: a store-issued key, `gt_live_` followed by 32 characters, or the admin password (self-hosted and development use). The key is looked up in the same key store `POST /api/v1/scan` uses; there is no other accepted format.
+
+| Status | Meaning |
+|---|---|
+| `401` | The key is missing, malformed or not in the store (a forged key). No scan runs. |
+| `403` | The key is revoked, or its tier is below the requested suite (the `full` suite needs a `full` or `all` key). No scan runs. |
+| `503` | The key store could not be reached, so the key could not be verified. No scan runs; retry.

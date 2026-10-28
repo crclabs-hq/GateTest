@@ -25,6 +25,11 @@ import { runScan, runScanDirect } from "@/app/lib/scan-executor";
 import { notifyScanComplete } from "@/app/lib/slack-notifier";
 import { siteUrl } from "@/app/lib/site-url";
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
+  withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
+};
+
 const { partialSummaryOf, checkedOf } = require("@/app/lib/gate-verdict") as {
   partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
@@ -149,13 +154,22 @@ export async function POST(req: NextRequest) {
   }
 
   // ── 6. Run the scan ──────────────────────────────
-  let result;
+  // Paid only when the key's own entitlement covers the full tier (the same
+  // rule as /api/integrations/ai-generators): a key of tier full or all asking
+  // for full. A free key never gets here with full (403 above); the first-party
+  // admin tier is our own spend. Paid runs are not gated by, or booked on, the
+  // daily server-key ceiling; every other run is (GT-3.3).
+  const paid = tier === "full" && (key.tier_allowed === "full" || key.tier_allowed === "all");
+  // Assigned inside the paid-run callback below; the catch returns before any read.
+  let result!: Awaited<ReturnType<typeof runScan>>;
   try {
-    if (isDirectMode) {
-      result = await runScanDirect(directFiles, tier, project || undefined);
-    } else {
-      result = await runScan(repoUrl, tier);
-    }
+    await withPaidRun(paid, async () => {
+      if (isDirectMode) {
+        result = await runScanDirect(directFiles, tier, project || undefined);
+      } else {
+        result = await runScan(repoUrl, tier);
+      }
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "unknown error";
     await recordApiCall({ apiKeyId: key.id, repoUrl: scanLabel, tier, statusCode: 500, durationMs: Date.now() - started, idempotencyKey });

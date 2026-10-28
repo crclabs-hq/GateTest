@@ -25,6 +25,10 @@ import { after } from "next/server";
 import crypto from "crypto";
 import https from "https";
 import { runScanJob } from "../../lib/scan-executor";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withPaidRun } = require("../../lib/server-spend-guard") as {
+  withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
+};
 import { getDb } from "../../lib/db";
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
@@ -377,9 +381,14 @@ export async function POST(req: NextRequest) {
   // Schedule the scan to run AFTER the response is sent. Vercel keeps the
   // invocation alive via waitUntil for up to the function's maxDuration, but
   // Stripe already has its 200 response so it won't retry.
+  // This is a verified PAID run: the signature checked out, the event is
+  // checkout.session.completed, and the session says it is paid (a session
+  // that does not say so is unpaid). A paid scan's AI review is never gated
+  // by, or booked on, the daily server-key ceiling (GT-3.3).
+  const sessionPaid = session.payment_status === "paid";
   after(async () => {
     try {
-      const outcome = await runScanJob({
+      const outcome = await withPaidRun(sessionPaid, () => runScanJob({
         jobId,
         paymentIntentId,
         repoUrl,
@@ -387,7 +396,7 @@ export async function POST(req: NextRequest) {
         scanId,
         customerEmail: customerEmail || undefined,
         tierPriceUsd,
-      });
+      }));
       if (outcome.skipped) {
         // code-quality-ok — operational status log inside webhook after() handler
         console.log(`[GateTest] Scan job ${jobId} skipped: ${outcome.reason}`);

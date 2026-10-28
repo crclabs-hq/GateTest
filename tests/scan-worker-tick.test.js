@@ -898,6 +898,21 @@ describe('runWorkerTick — continuous AI budget gate', () => {
     assert.deepStrictEqual(cs.calls.checkAiAllowance, ['sub_123']);
   });
 
+  it('GT-3.3: a queued run is a PAID run (never gated by the daily server-key ceiling) only when the allowance allowed it', async () => {
+    const { isPaidRun } = require('../website/app/lib/server-spend-guard');
+    const seen = async (cs) => {
+      let paid = null;
+      const runScan = async () => { paid = isPaidRun(); return makeScanResult(); };
+      await runWorkerTick({ sql: SQL, queueStore: makeQueueStore({ nextJob: makeJob() }), runScan, sendCallback: async () => ({}), continuousStore: cs });
+      return paid;
+    };
+    const sub = { stripe_subscription_id: 'sub_123' };
+    assert.strictEqual(await seen(makeContinuousStore({ subscription: sub, allowance: { allowed: true } })), true, 'allowance allowed: paid');
+    assert.strictEqual(await seen(makeContinuousStore({ subscription: sub, allowance: { allowed: false } })), false, 'allowance exhausted: unpaid');
+    assert.strictEqual(await seen(makeContinuousStore({ subscription: null })), false, 'no subscription: unpaid');
+    assert.strictEqual(await seen(undefined), false, 'no store at all: unpaid');
+  });
+
   it('falls back to quick when the monthly AI budget is exhausted', async () => {
     const qs = makeQueueStore({ nextJob: makeJob() });
     const cs = makeContinuousStore({

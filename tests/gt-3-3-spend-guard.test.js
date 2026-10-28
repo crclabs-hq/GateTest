@@ -736,3 +736,155 @@ describe('ai-generators: a forged key gets no scan; entitlement decides paid', (
     } finally { delete process.env.GATETEST_ADMIN_PASSWORD; }
   });
 });
+
+// ── Stripe webhook paid scans and /api/v1/scan ─────────────────────────────
+
+/** An https double that answers the review call; counts the model calls. */
+function reviewDouble() {
+  const state = { calls: 0 };
+  mock.method(https, 'request', (opts, cb) => {
+    state.calls += 1;
+    const req = new EventEmitter();
+    req.setTimeout = () => {}; req.write = () => {};
+    req.end = () => {
+      const res = new EventEmitter(); res.statusCode = 200; cb(res);
+      res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 400, output_tokens: 40 }, content: [{ type: 'text', text: '[]' }] })));
+      res.emit('end');
+    };
+    return req;
+  });
+  const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
+  const ctx = { owner: 'o', repo: 'r', files: ['src/api/a.js'], fileContents: [{ path: 'src/api/a.js', content: 'export const x = 1;\n' }] };
+  return { state, review: () => aiReview(ctx) };
+}
+
+describe('Stripe webhook: a verified paid scan reviews at the ceiling, an unpaid one is gated', () => {
+  const crypto = require('node:crypto');
+  const SECRET = 'whsec_test_secret';
+  let POST; let restoreLoad; let jobs; let deferred; let review; let modelState;
+
+  beforeEach(() => {
+    process.env.STRIPE_WEBHOOK_SECRET = SECRET;
+    process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    jobs = []; deferred = [];
+    ({ state: modelState, review } = reviewDouble());
+    const realLoad = Module._load;
+    Module._load = function load(request, ...rest) {
+      if (request === 'next/server') return { ...realLoad.call(this, request, ...rest), after: (fn) => deferred.push(fn) };
+      if (/lib\/scan-executor$/.test(request)) {
+        return {
+          runScanJob: async (p) => {
+            jobs.push({ tier: p.tier, paid: guard.isPaidRun() });
+            const out = await review();
+            return { skipped: false, result: { status: 'complete', out } };
+          },
+        };
+      }
+      return realLoad.call(this, request, ...rest);
+    };
+    restoreLoad = () => { Module._load = realLoad; };
+    ({ POST } = loadRoute('website/app/api/stripe-webhook/route.ts', {}));
+  });
+  afterEach(() => { restoreLoad(); delete process.env.STRIPE_WEBHOOK_SECRET; });
+
+  const signed = (event) => {
+    const body = JSON.stringify(event);
+    const t = String(Math.floor(Date.now() / 1000));
+    const v1 = crypto.createHmac('sha256', SECRET).update(`${t}.${body}`).digest('hex');
+    return { text: async () => body, headers: { get: (k) => (k.toLowerCase() === 'stripe-signature' ? `t=${t},v1=${v1}` : null) } };
+  };
+  const completed = (extra = {}) => ({
+    type: 'checkout.session.completed',
+    data: { object: { id: 'cs_test_1', payment_intent: 'pi_1', payment_status: 'paid', metadata: { tier: 'full', repo_url: 'https://github.com/o/r' }, customer_email: 'a@b.co', ...extra } },
+  });
+  const drain = async () => { for (const fn of deferred) await fn(); };
+
+  it('a paid session at the ceiling: the job runs as paid, the review runs, nothing is booked', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    const sql = withLedger({ spentUsd: 10 });
+    assert.equal((await POST(signed(completed()))).status, 200);
+    await drain();
+    assert.deepEqual(jobs, [{ tier: 'full', paid: true }]);
+    assert.equal(modelState.calls, 1, 'the paying customer gets the review');
+    assert.equal(sql.usageInserts().length, 0, 'never booked on the server account');
+  });
+
+  it('a session that does not say it is paid is unpaid: gated at the ceiling, booked under it (control)', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    withLedger({ spentUsd: 10 });
+    await POST(signed(completed({ payment_status: 'unpaid' })));
+    await drain();
+    assert.deepEqual(jobs, [{ tier: 'full', paid: false }]);
+    assert.equal(modelState.calls, 0);
+    const sql = withLedger({ spentUsd: 1 });
+    jobs = []; deferred.length = 0;
+    await POST(signed(completed({ payment_status: 'unpaid' })));
+    await drain();
+    assert.equal(modelState.calls, 1);
+    assert.equal(sql.usageInserts().length, 1);
+  });
+
+  it('a forged (unsigned) event runs nothing, so it can never be paid', async () => {
+    const res = await POST({ text: async () => JSON.stringify(completed()), headers: { get: () => 'v1=deadbeef' } });
+    assert.equal(res.status, 401);
+    assert.equal(deferred.length, 0);
+  });
+});
+
+describe('/api/v1/scan: paid only when the key is entitled to full or all', () => {
+  let POST; let runs; let key; let review; let modelState;
+  beforeEach(() => {
+    process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    runs = [];
+    ({ state: modelState, review } = reviewDouble());
+    const scan = async () => {
+      runs.push({ paid: guard.isPaidRun() });
+      const out = await review();
+      return { status: 'complete', modules: [], totalIssues: 0, duration: 1, out };
+    };
+    ({ POST } = loadRoute('website/app/api/v1/scan/route.ts', {
+      '@/app/lib/api-key': {
+        authenticateApiKey: async () => ({ ok: true, key }),
+        checkRateLimit: async () => null,
+        findIdempotentCall: async () => null,
+        recordApiCall: async () => {},
+      },
+      '@/app/lib/scan-executor': { runScan: scan, runScanDirect: scan },
+      '@/app/lib/slack-notifier': { notifyScanComplete: async () => {} },
+    }));
+  });
+  const call = (tier) => POST({
+    headers: { get: () => null },
+    json: async () => ({ repo_url: 'https://github.com/o/r', tier }),
+  });
+  const keyOf = (tier_allowed) => { key = { id: 'k', name: 'n', key_prefix: 'gt_live_ab', tier_allowed, active: true }; };
+
+  it('a full or all key on tier=full is paid: reviews at the ceiling, books nothing', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    for (const t of ['full', 'all']) {
+      runs = []; modelState.calls = 0;
+      keyOf(t);
+      const sql = withLedger({ spentUsd: 10 });
+      assert.equal((await call('full')).status, 200);
+      assert.deepEqual(runs, [{ paid: true }], t);
+      assert.equal(modelState.calls, 1, t);
+      assert.equal(sql.usageInserts().length, 0, t);
+    }
+  });
+
+  it('a quick key and the first-party admin tier are unpaid even asking for full: gated, nothing run for a quick key asking full (control)', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    withLedger({ spentUsd: 10 });
+    keyOf('quick');
+    assert.equal((await call('full')).status, 403, 'a free key is refused full outright');
+    assert.equal(runs.length, 0);
+    keyOf('admin');
+    assert.equal((await call('full')).status, 200);
+    assert.deepEqual(runs, [{ paid: false }]);
+    assert.equal(modelState.calls, 0, 'our own spend is gated at the ceiling');
+    runs = [];
+    keyOf('full');
+    await call('quick');
+    assert.deepEqual(runs, [{ paid: false }], 'a quick-tier request is unpaid even on a paid key');
+  });
+});

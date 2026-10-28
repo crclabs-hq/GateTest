@@ -240,7 +240,10 @@ function isAutomaticFixCaller({ isAdmin, headers } = {}) {
 // body, header or module context can set it. Every run that is not wrapped,
 // whatever its tier name, is unpaid: it is gated by the daily ceiling and its
 // spend is booked (Meter 3, rule 9). A paid run is never gated by, or booked
-// on, the ceiling: the customer gets what they paid for, on their own budget.
+// on, the ceiling: the customer gets what they paid for. What bounds a paid
+// run is its entry point's own limit, where it has one (the fix route's
+// per-request tier budget, the review's fixed file and token caps); an
+// admin-issued paid API key has no per-key AI budget on the API routes.
 const paidRun = new (require('node:async_hooks').AsyncLocalStorage)();
 
 /** Run `fn` as a paid run (`paid === true`) or explicitly as an unpaid one. */
