@@ -14,7 +14,7 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth } from "./gluecron-client";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
@@ -353,6 +353,10 @@ export async function runScan(
       deadlineMs,
     });
   } catch (err) {
+    // A missing repository reads "not found", never a credential problem (GT-F.67).
+    if (isRepoNotFound(err)) {
+      return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message}`, auth.source);
+    }
     return emptyResult(
       startTime,
       `Cannot access repository ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})${auth.error ? ` — ${auth.error}` : ""}`,
