@@ -15,6 +15,13 @@ import https from "https";
 import crypto from "crypto";
 import { appInstallUrl } from "./github-app-permissions";
 
+// A credential is bound to its host (host-credential.js): the one function that
+// builds a git-host Authorization header refuses a Gluecron token here.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { bearerHeaderFor } = require("./host-credential") as {
+  bearerHeaderFor: (url: string, token: string) => Record<string, string>;
+};
+
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
 const GATETEST_APP_ID = process.env.GATETEST_APP_ID || "";
 
@@ -60,7 +67,7 @@ export async function githubApi(
   const headers: Record<string, string> = {
     "User-Agent": "GateTest/1.2.0",
     Accept: "application/vnd.github+json",
-    Authorization: `Bearer ${token}`,
+    ...bearerHeaderFor("https://api.github.com/", token),
   };
   if (payload) {
     headers["Content-Type"] = "application/json";

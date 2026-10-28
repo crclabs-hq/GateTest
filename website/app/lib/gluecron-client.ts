@@ -40,6 +40,19 @@ import https from "https";
 import http from "http";
 import { URL } from "url";
 
+// A credential is bound to its host (host-credential.js, the one definition):
+// every GitHub-bound Authorization header below is built by `bearerHeaderFor`,
+// which omits it for a Gluecron token. Gluecron-bound calls carry only the
+// configured GLUECRON_API_TOKEN, attached in `gluecronApi`.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const hostCredential = require("./host-credential") as {
+  isGluecronToken: (token: string) => boolean;
+  isGithubToken: (token: string) => boolean;
+  githubCredential: (token: string) => string;
+  bearerHeaderFor: (url: string, token: string) => Record<string, string>;
+};
+const GITHUB_API_ORIGIN = "https://api.github.com";
+
 const DEFAULT_BASE_URL = "https://gluecron.com";
 const GITHUB_API_TIMEOUT_MS = 60000;
 
@@ -97,16 +110,28 @@ function archiveStatus(err: unknown): number {
   return typeof status === "number" ? status : 0;
 }
 
+/**
+ * Is `token` a credential for GitHub (route the call there)? A Gluecron token
+ * never is, whatever else is configured. The single answer for fetchTree,
+ * fetchBlob and every write helper (they each carried their own copy).
+ */
 function isGitHubToken(token: string): boolean {
-  if (!token) return false;
-  const ghToken = getGithubToken();
-  return (
-    !getToken() ||
-    token.startsWith("ghp_") ||
-    token.startsWith("gho_") ||
-    token.startsWith("github_pat_") ||
-    (ghToken !== "" && token === ghToken)
-  );
+  return token !== "" && readsFromGitHub(token);
+}
+
+/**
+ * Do tree and blob READS go to GitHub for this token? Unlike `isGitHubToken`
+ * this is also true for NO token when Gluecron is not configured: the read is
+ * then anonymous, and the anonymous GitHub rungs below are the only ones left.
+ */
+function readsFromGitHub(token: string): boolean {
+  if (hostCredential.isGluecronToken(token)) return false;
+  return !getToken() || hostCredential.isGithubToken(token);
+}
+
+/** The Authorization header for a GitHub request: empty when `token` is not GitHub's. */
+function githubAuth(token: string): Record<string, string> {
+  return hostCredential.bearerHeaderFor(GITHUB_API_ORIGIN, token);
 }
 
 interface GluecronApiResponse {
@@ -170,9 +195,9 @@ export async function gluecronApi(
     "User-Agent": "GateTest/1.2.0 (+gluecron)",
     Accept: "application/json",
   };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  // Bound to the destination actually requested: a path such as "//other.host/x"
+  // resolves to another origin, and the credential is then withheld.
+  Object.assign(headers, hostCredential.bearerHeaderFor(new URL(path, baseUrl).href, token));
   if (payload) {
     headers["Content-Type"] = "application/json";
     headers["Content-Length"] = String(Buffer.byteLength(payload));
@@ -345,7 +370,7 @@ function treeUnreadable(
 /** GitHub REST headers — anonymous when `token` is empty. */
 function githubHeaders(token: string): Record<string, string> {
   const headers: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  Object.assign(headers, githubAuth(token));
   return headers;
 }
 
@@ -427,12 +452,7 @@ async function fetchTreeWithMetadata(
   ref: string,
   token: string,
 ): Promise<FetchTreeResult> {
-  const isGitHub =
-    !getToken() ||
-    token.startsWith("ghp_") ||
-    token.startsWith("gho_") ||
-    token === (process.env.GITHUB_TOKEN || "") ||
-    token === (process.env.GATETEST_GITHUB_TOKEN || "");
+  const isGitHub = readsFromGitHub(token);
 
   // Why the tree fetch failed, if it did. An unreadable tree and a genuinely
   // empty repo are DIFFERENT states, and conflating them told customers
@@ -447,7 +467,7 @@ async function fetchTreeWithMetadata(
         `https://api.github.com/repos/${owner}/${repo}/git/trees/${ref}?recursive=1`,
         {
           headers: {
-            Authorization: `Bearer ${token}`,
+            ...githubAuth(token),
             "User-Agent": "GateTest",
             Accept: "application/vnd.github.v3+json",
           },
@@ -586,12 +606,12 @@ export async function fetchBlob(
   token: string
 ): Promise<string> {
   // GitHub fallback
-  const isGitHub = !getToken() || token.startsWith("ghp_") || token.startsWith("gho_") || token === (process.env.GITHUB_TOKEN || "") || token === (process.env.GATETEST_GITHUB_TOKEN || "");
+  const isGitHub = readsFromGitHub(token);
   if (isGitHub && token) {
     try {
       const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
-        { headers: { Authorization: `Bearer ${token}`, "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
+        { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
       );
       if (ghRes.ok) {
         const ghData = await ghRes.json() as { content?: string; encoding?: string };
@@ -750,10 +770,17 @@ export async function loadRepoFiles(
   // App installation token, plausibly valid, and the only way a private repo
   // is readable) keeps the credentialed-first order, and if that token is
   // actively refused (401/403) the failure stays an honest auth error.
+  //
+  // The credential is bound to its host: `token` may be Gluecron's (resolveRepoAuth
+  // returns it when Gluecron answers the repo ping), and the GitHub archive must
+  // never see it. `archiveToken` is "" for any non-GitHub credential, so such a
+  // load makes one anonymous archive attempt and then reads the repo from
+  // Gluecron below, with Gluecron's own credential.
+  const archiveToken = hostCredential.githubCredential(token);
   const anonAttempt = { tok: "", source: "archive-anonymous" as RepoFilesResult["source"] };
-  const authAttempt = { tok: token, source: "archive" as RepoFilesResult["source"] };
-  const boxWide = token !== "" && token === getGithubToken();
-  const attempts = boxWide ? [anonAttempt, authAttempt] : token ? [authAttempt, anonAttempt] : [anonAttempt];
+  const authAttempt = { tok: archiveToken, source: "archive" as RepoFilesResult["source"] };
+  const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
+  const attempts = boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
   for (const attempt of attempts) {
@@ -985,7 +1012,7 @@ async function attemptGithubBaseBranchSha(
   logTag: string,
 ): Promise<{ sha: string; defaultBranch: string } | { reason: string }> {
   const bearerHeaders: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" };
-  if (token) bearerHeaders.Authorization = `Bearer ${token}`;
+  Object.assign(bearerHeaders, githubAuth(token));
 
   const bearer = await fetchGithubRepoAndRefSha(owner, repo, branch, bearerHeaders);
   if (bearer.ok) return { sha: bearer.sha, defaultBranch: bearer.defaultBranch };
@@ -1123,7 +1150,7 @@ export async function fetchFileSha(
     try {
       const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`,
-        { headers: { Authorization: `Bearer ${token}`, "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
+        { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
       );
       if (ghRes.ok) {
         const ghData = await ghRes.json() as { sha?: string };
@@ -1238,7 +1265,7 @@ function githubCommentRequest(token: string): CommentRequest {
     const res = await fetchWithTimeout(`https://api.github.com${apiPath}`, {
       method,
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...githubAuth(token),
         "User-Agent": "GateTest",
         Accept: "application/vnd.github.v3+json",
         ...(body ? { "Content-Type": "application/json" } : {}),
@@ -1294,7 +1321,7 @@ export async function createBranch(
       const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/git/refs`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...githubAuth(token),
           "User-Agent": "GateTest",
           Accept: "application/vnd.github.v3+json",
           "Content-Type": "application/json",
@@ -1341,7 +1368,7 @@ export async function upsertFile(
         {
           method: "PUT",
           headers: {
-            Authorization: `Bearer ${token}`,
+            ...githubAuth(token),
             "User-Agent": "GateTest",
             Accept: "application/vnd.github.v3+json",
             "Content-Type": "application/json",
@@ -1402,7 +1429,7 @@ export async function openPullRequest(
       const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/pulls`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...githubAuth(token),
           "User-Agent": "GateTest",
           Accept: "application/vnd.github.v3+json",
           "Content-Type": "application/json",
