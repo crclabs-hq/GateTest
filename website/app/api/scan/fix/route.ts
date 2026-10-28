@@ -35,6 +35,12 @@ const {
 const { modelForTier, CHEAP_MODEL, needsRefusalFallback, resolveModelChoice, allowedModelIds } = require("@/app/lib/engine-models");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isAutomaticFixCaller, bookFixSpend, withPaidRun } = require("@/app/lib/server-spend-guard") as {
+  isAutomaticFixCaller: (req: { isAdmin: boolean; headers?: Headers }) => boolean;
+  withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
+  bookFixSpend: (opts: { run: object; automatic: boolean; snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }; model: string }) => Promise<{ recorded: boolean; reason?: string }>;
+};
 import {
   CUSTOMER_COOKIE_NAME,
   getOAuthConfig,
@@ -1304,6 +1310,7 @@ export async function POST(req: NextRequest) {
   let ledgerEmail: string | null = null;
   let ledgerStripeCustomerId: string | null = null;
   const isAdmin = isAdminRequest(req);
+  const automaticCaller = isAutomaticFixCaller({ isAdmin, headers: req.headers });
   // Hosted-MCP subscribers ($29/mo) pay by key, not by checkout session:
   // the MCP server forwards `Authorization: Bearer gtmcp_…`. An entitled key
   // runs the Full-tier fix (never a higher tier than the subscription sells).
@@ -1501,7 +1508,12 @@ export async function POST(req: NextRequest) {
   if (tierForCap === "scan_fix" || tierForCap === "nuclear") {
     (_budgetTracker as Record<string, unknown>)._maxInvocations = MAX_AI_INVOCATIONS;
   }
-  return await runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
+  // A non-admin fix reaches here only after verifyFixPayment (or an active MCP
+  // subscription) passed, so its internal scans (workspace baseline, scanner
+  // gate) are part of what the customer paid for: a PAID run, never gated by or
+  // booked on the daily ceiling. Admin and the automatic watch fix are OUR
+  // spend: unpaid, so those scans (and their AI review) are gated and booked.
+  return await withPaidRun<NextResponse>(!isAdmin, () => (runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
 
   // Accept gluecron.com URLs first; fall back to github.com for links
   // still in customer bookmarks during the migration window.
@@ -2196,6 +2208,10 @@ export async function POST(req: NextRequest) {
   } catch (ledgerErr) { // error-ok — the ledger is observability; the fix result is already computed
     console.warn("[GateTest] usage ledger write failed (scan/fix, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
   }
+  // Only the automatic watch fix is booked on the server account (the guard
+  // says why: a paid customer fix keeps its per-customer row and is not added
+  // to the daily total). Never refuses a request for our budget.
+  await bookFixSpend({ run: _budgetTracker, automatic: automaticCaller, snap: _budgetTracker.snapshot(), model: (_budgetTracker as Record<string, unknown>).fixModel as string });
 
   if (hitInvocationLimit) {
     errors.push(
@@ -2991,6 +3007,7 @@ export async function POST(req: NextRequest) {
       } catch (ledgerErr) { // error-ok — observability only; the 402 below is the customer's answer
         console.warn("[GateTest] usage ledger write failed (scan/fix 402, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
       }
+      await bookFixSpend({ run: _budgetTracker, automatic: automaticCaller, snap: snap as { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }, model: (_budgetTracker as Record<string, unknown>).fixModel as string });
       // Friendly nothing-shipped copy (Inclusive tone spec) — fixes[] and
       // capResult are out of scope in this outer guard, so the summary is
       // built from the tracker snapshot alone (filesFixed 0 → 402 wording).
@@ -3012,6 +3029,6 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
-  }); // close runWithTracker IIFE
+  }) as Promise<NextResponse>)); // close runWithTracker IIFE (inside withPaidRun); typed so Next's route validator sees Promise<NextResponse>
 }
 

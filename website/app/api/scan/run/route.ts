@@ -23,6 +23,10 @@ const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", fa
 import { loadRepoFiles, resolveRepoAuth, isRepoNotFound } from "@/app/lib/gluecron-client";
 import { runEngineForTier, CLI_ENGINE_TIERS } from "@/app/lib/scan-engine-dispatch";
 import { TIERS } from "@/app/lib/scan-modules";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
+  withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
+};
 // Wire contract reference: Gluecron.com/GATETEST_HOOK.md — each repo keeps its
 // own copy per the HTTP-only coupling rule.
 import { sendGluecronCallback } from "@/app/lib/gluecron-callback";
@@ -157,7 +161,9 @@ interface ScanRepoResult {
   engineMeta?: Record<string, unknown>;
 }
 
-async function scanRepo(owner: string, repo: string, tier: string): Promise<ScanRepoResult> {
+// `paid` is true only for a request whose payment this route verified; it is
+// what keeps a paid scan's AI review outside the daily server-key ceiling.
+async function scanRepo(owner: string, repo: string, tier: string, paid: boolean): Promise<ScanRepoResult> {
   const startTime = Date.now();
   const deadline = startTime + SCAN_TIME_BUDGET_MS;
   // Normalise tier — unknown strings fall back to "quick" explicitly rather
@@ -229,7 +235,7 @@ async function scanRepo(owner: string, repo: string, tier: string): Promise<Scan
 
   // Engine selection lives in ONE place (scan-engine-dispatch.ts) so the
   // worker tick, the Stripe job and this route cannot drift apart again.
-  const { modules, totalIssues, engineUsed, engineMeta } = await runEngineForTier({
+  const { modules, totalIssues, engineUsed, engineMeta } = await withPaidRun(paid, () => runEngineForTier({
     tier: shadowTier,
     owner,
     repo,
@@ -240,7 +246,7 @@ async function scanRepo(owner: string, repo: string, tier: string): Promise<Scan
     // the scan page all say "partial" / "not checked" for a cut run
     // (`partial`, `checked`).
     deadlineMs: deadline,
-  });
+  }));
   if (engineTier && engineUsed !== "cli") {
     console.warn(`[scan/run] ${owner}/${repo} (${shadowTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
   }
@@ -437,7 +443,11 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
   // instead of crashing the Vercel function (Node 24 unhandledRejection = throw).
   let result: Awaited<ReturnType<typeof scanRepo>>;
   try {
-    result = await scanRepo(owner, repo, tier || "quick");
+    // A non-admin request only reaches here after the Stripe payment intent
+    // showed `succeeded` (every failure above returned 402/503), so it is a
+    // verified PAID run: its AI review is not gated by, or booked on, our daily
+    // ceiling. An admin run is OUR spend and stays under it (GT-3.3).
+    result = await scanRepo(owner, repo, tier || "quick", !isAdmin);
   } catch (err) { // error-ok — top-level scan crash guard; preserves Stripe hold for customer retry
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[GateTest] scanRepo crashed unexpectedly:", msg);

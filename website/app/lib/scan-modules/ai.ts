@@ -14,6 +14,24 @@ const { CHEAP_MODEL } = require("../engine-models") as { CHEAP_MODEL: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("../anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
 
+// This module spends GateTest's own key on a customer's hosted scan, so it
+// sits under the daily server-key ceiling like every other automatic server-key
+// caller (Usage Doctrine Meter 3, rule 9), EXCEPT on a paid tier: a customer who
+// paid for Full, Scan+Fix or Forensic gets the review they paid for, the ceiling
+// never takes it away, and their spend is never booked on the server account
+// (it would pause chat, medic and watches). "Paid" is the server-set
+// `isPaidRun()` (verified payment or paid entitlement), never a tier name or a
+// ctx field; every other run is unpaid, so it is gated and booked. At the ceiling only
+// the AI step is skipped; the deterministic modules of the same scan still run
+// (Forbidden #25).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { checkServerSpend, recordServerSpend, describeNotChecked, isPaidRun } = require("../server-spend-guard") as {
+  checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; reason: string }>;
+  recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ recorded: boolean; reason?: string }>;
+  describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
+  isPaidRun: () => boolean;
+};
+
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this call
 // site — it was a hardcoded literal, invisible to the override (KI #78).
 const MODEL = CHEAP_MODEL;
@@ -145,6 +163,14 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
     return { checks: 0, issues: 0, details: [], skipped: "No eligible source files for AI review" };
   }
 
+  const paid = isPaidRun();
+  if (!paid) {
+    const spendCheck = await checkServerSpend({});
+    if (!spendCheck.allowed) {
+      return { checks: 0, issues: 0, details: [], skipped: `AI review ${describeNotChecked(spendCheck).message}` };
+    }
+  }
+
   const prompt = buildPrompt(files);
 
   let result: ApiResult;
@@ -171,6 +197,7 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
       tokensIn = usage.input_tokens;
       tokensOut = usage.output_tokens;
       costUsd = (tokensIn / 1_000_000) * rate.input + (tokensOut / 1_000_000) * rate.output;
+      if (!paid) await recordServerSpend({ route: "scan-modules/ai", model: MODEL, inputTokens: tokensIn, outputTokens: tokensOut });
     }
     const content = parsed?.content;
     if (!Array.isArray(content) || content.length === 0 || typeof content[0]?.text !== "string") {

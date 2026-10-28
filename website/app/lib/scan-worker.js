@@ -33,6 +33,7 @@ const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SL
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
+const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
@@ -650,6 +651,7 @@ async function claimAndRunNextJob({
   // here must never grant unmetered AI spend.
   let scanTier = tier;
   let continuousSubscription = null;
+  let paidRun = false;
   if (continuousStore) {
     try {
       continuousSubscription = await continuousStore.findActiveByRepo(sql, repoUrl);
@@ -666,6 +668,7 @@ async function claimAndRunNextJob({
           continuousSubscription.stripe_subscription_id
         );
         scanTier = allowance.allowed ? 'full' : tier;
+        paidRun = Boolean(allowance.allowed);
       } catch (err) {
         console.error(
           '[scan-worker] checkAiAllowance failed:',
@@ -687,7 +690,7 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined })),
+      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined }))),
     });
   } catch (err) {
     scanResult = {
