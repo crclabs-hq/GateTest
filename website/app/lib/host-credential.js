@@ -51,6 +51,15 @@ function gluecronHost() {
   }
 }
 
+/** The configured Gluecron scheme ("https:" unless the base URL is a local http box). */
+function gluecronScheme() {
+  try {
+    return new URL(process.env.GLUECRON_BASE_URL || DEFAULT_GLUECRON_BASE_URL).protocol;
+  } catch {
+    return "https:";
+  }
+}
+
 /** True when `token` is a Gluecron credential: the configured one, or any `glc_` PAT. */
 function isGluecronToken(token) {
   if (!token || typeof token !== "string") return false;
@@ -69,26 +78,30 @@ function isGithubHost(hostname) {
   return GITHUB_HOSTS.includes(String(hostname || "").toLowerCase());
 }
 
-function hostnameOf(url) {
-  try {
-    return new URL(String(url)).hostname.toLowerCase();
-  } catch {
-    return "";
-  }
-}
-
 /**
  * May `token` be sent to `url`? Unparseable URLs and unknown hosts: never.
  * GitHub hosts accept any token that is not a Gluecron credential (installation
- * tokens, OAuth tokens and PATs do not all carry a recognisable prefix); the
- * Gluecron host accepts any token that is not positively a GitHub credential.
+ * tokens, OAuth tokens and PATs do not all carry a recognisable prefix), and
+ * only over https. The Gluecron host accepts only a positively-Gluecron
+ * credential (the configured token or a glc_ PAT): a token that looks like
+ * neither kind never goes to Gluecron. Gluecron requires https unless the
+ * configured base URL is itself http (a local box).
  */
 function credentialMayGoTo(url, token) {
   if (!token || typeof token !== "string") return false;
-  const host = hostnameOf(url);
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
   if (!host) return false;
-  if (isGithubHost(host)) return !isGluecronToken(token);
-  if (host === gluecronHost()) return isGluecronToken(token) || !isGithubToken(token);
+  if (isGithubHost(host)) return parsed.protocol === "https:" && !isGluecronToken(token);
+  if (host === gluecronHost()) {
+    const schemeOk = parsed.protocol === "https:" || (parsed.protocol === "http:" && gluecronScheme() === "http:");
+    return schemeOk && isGluecronToken(token);
+  }
   return false;
 }
 

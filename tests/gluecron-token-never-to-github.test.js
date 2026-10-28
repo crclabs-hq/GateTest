@@ -378,3 +378,24 @@ describe('no GitHub-bound request builds its own Authorization header', () => {
     });
   }
 });
+
+describe('credentialMayGoTo is strict on the Gluecron side and on scheme (review of d3893a29)', () => {
+  const { credentialMayGoTo } = require('../website/app/lib/host-credential');
+  // A token that looks like neither kind: 40 hex characters, no prefix, not the configured env value.
+  const neither = 'ab'.repeat(20);
+  it('a token that is not positively Gluecron never goes to the Gluecron host', () => {
+    assert.equal(credentialMayGoTo('https://gluecron.com/api/v1/repos/a/b', neither), false);
+  });
+  it('control: a glc_ token still goes to the Gluecron host over https', () => {
+    assert.equal(credentialMayGoTo('https://gluecron.com/api/v1/repos/a/b', 'glc_' + 'x'.repeat(20)), true);
+  });
+  it('a GitHub credential is never sent over plain http', () => {
+    assert.equal(credentialMayGoTo('http://api.github.com/repos/a/b', 'ghp_' + 'x'.repeat(20)), false);
+  });
+  it('control: the same credential goes to GitHub over https', () => {
+    assert.equal(credentialMayGoTo('https://api.github.com/repos/a/b', 'ghp_' + 'x'.repeat(20)), true);
+  });
+  it('a Gluecron token is never sent over http to an https-configured Gluecron', () => {
+    assert.equal(credentialMayGoTo('http://gluecron.com/api/v1/repos/a/b', 'glc_' + 'x'.repeat(20)), false);
+  });
+});
