@@ -236,7 +236,7 @@ export default function ApiDocs() {
               <tbody>
                 <tr>
                   <td className="v2-mono text-xs">status</td>
-                  <td className="text-xs">"complete" | "failed"</td>
+                  <td className="text-xs">{'"complete" | "failed"'}</td>
                   <td className="text-xs text-[var(--v2-muted)]">
                     <code>complete</code> means the scan stopped, not that it covered everything: read <code>partial</code> and <code>engine</code> before treating <code>totalIssues: 0</code> as a pass.
                   </td>
@@ -257,7 +257,7 @@ export default function ApiDocs() {
                 </tr>
                 <tr>
                   <td className="v2-mono text-xs">mode</td>
-                  <td className="text-xs">"direct"</td>
+                  <td className="text-xs">{'"direct"'}</td>
                   <td className="text-xs text-[var(--v2-muted)]">
                     Mode B only.
                   </td>
@@ -334,7 +334,7 @@ export default function ApiDocs() {
                 </tr>
                 <tr>
                   <td className="v2-mono text-xs">key</td>
-                  <td className="text-xs">{name, prefix}</td>
+                  <td className="text-xs">{"{name, prefix}"}</td>
                   <td className="text-xs text-[var(--v2-muted)]">
                     The API key used.
                   </td>
