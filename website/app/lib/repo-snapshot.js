@@ -30,6 +30,7 @@
  */
 
 const zlib = require("node:zlib");
+const { githubCredential, bearerHeaderFor } = require("./host-credential");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
@@ -41,6 +42,9 @@ function tarballUrl(owner, repo, ref, token) {
   const o = encodeURIComponent(owner);
   const r = encodeURIComponent(repo);
   const f = encodeURIComponent(ref || "HEAD");
+  // A credential that does not belong to GitHub (our Gluecron token) is no
+  // credential here: it neither selects the API endpoint nor is ever sent.
+  token = githubCredential(token);
   // With a credential, use the API archive endpoint — it serves PRIVATE repos
   // too and 302s to a signed codeload URL (fetch drops the Authorization
   // header on that cross-origin hop, which is exactly right). Without one,
@@ -134,7 +138,7 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
 async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
   const {
     fetchImpl = globalThis.fetch,
-    token = "",
+    token: offeredToken = "",
     maxBytes = DEFAULT_MAX_BYTES,
     maxFileBytes = DEFAULT_MAX_FILE_BYTES,
     maxFiles = DEFAULT_MAX_FILES,
@@ -143,13 +147,16 @@ async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
   if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
     throw new Error(`invalid repository name ${owner}/${repo}`);
   }
+  // Credentials are bound to their host (host-credential.js): whatever the
+  // caller offered, only a GitHub credential survives into a GitHub request.
+  const token = githubCredential(offeredToken);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), deadlineMs);
   let res;
   try {
-    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    res = await fetchImpl(tarballUrl(owner, repo, ref, token), {
+    const url = tarballUrl(owner, repo, ref, token);
+    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...bearerHeaderFor(url, token) };
+    res = await fetchImpl(url, {
       headers,
       redirect: "follow",
       signal: ac.signal,

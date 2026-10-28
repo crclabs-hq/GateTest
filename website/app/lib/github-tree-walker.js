@@ -1,5 +1,7 @@
 "use strict";
 
+const { bearerHeaderFor } = require("./host-credential");
+
 /**
  * Per-directory GitHub tree walker — fallback for repos whose
  * `git/trees?recursive=1` call hits GitHub's ~100k-entry truncation limit
@@ -66,7 +68,7 @@ async function walkGithubTree({
     const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${query}`;
     const res = await _fetch(url, {
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...bearerHeaderFor(url, token),
         'User-Agent': 'GateTest/1.2.0',
         Accept: 'application/vnd.github.v3+json',
       },
