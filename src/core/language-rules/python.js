@@ -91,7 +91,6 @@ const PYTHON_SPEC = {
   name: 'python',
   displayName: 'Python',
   extensions: ['.py'],
-  testFilePattern: /(^|\/)(test_|.*_test)\.py$|(^|\/)tests?\//i,
   mask: true,
   patterns: [
     // `(?<!def\s)` — django/template/smartif.py defines `def eval(self,
