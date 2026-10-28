@@ -223,3 +223,41 @@ describe("GT-F.83: Mode B reports engine and partial, and neither doc says other
     assert.doesNotMatch(plain(md.get("partial")), /not reported/);
   });
 });
+
+// GT-F.94 (PR 7339): a module that did not complete is partial too, and `partial`
+// may carry `crashed: [names]` with `deferred: 0` and `seconds: null`. Both docs
+// say so, in the scan response rows and in the stored-scan (`GET /scans/:id`) rows.
+describe("GT-F.94: the docs say a crashed module is partial, and name the `crashed` field", () => {
+  const md = read("docs/api/v1.md");
+  const tsx = read("website/app/docs/api/page.tsx");
+  const mdRows = mdFields(md);
+  const tsxRows = tsxFields(tsx);
+
+  test("partial rows (POST /api/v1/scan) name `crashed`, deferred 0 and seconds null", () => {
+    for (const [where, row] of [["docs/api/v1.md", mdRows.get("partial")], ["docs page", tsxRows.get("partial")]]) {
+      assert.match(row, /crashed/, `${where}: partial row misses crashed`);
+      assert.match(row, /deferred: 0/, `${where}: partial row misses deferred: 0`);
+      assert.match(row, /seconds: null/, `${where}: partial row misses seconds: null`);
+      assert.match(row, /did not complete|failed to complete|threw or timed out/, `${where}: partial row does not say a module can cut the run`);
+    }
+  });
+  test("checked rows say a module that did not complete is partial / not_checked", () => {
+    for (const [where, row] of [["docs/api/v1.md", mdRows.get("checked")], ["docs page", tsxRows.get("checked")]]) {
+      assert.match(row, /did not complete|no module completed/, `${where}: checked row`);
+    }
+  });
+  test("the stored-scan (GET /scans/:id) table says the same, in both docs", () => {
+    const mdStored = md.split("\n").filter((l) => /^\| `partial` \|/.test(l));
+    assert.ok(mdStored.length >= 2, "expected the partial row in both v1.md tables");
+    for (const row of mdStored) assert.match(row, /`crashed\??`|crashed\?/);
+    assert.ok((tsx.match(/crashed\?, sentence/g) || []).length >= 2, "the page shows the shape with crashed? in both tables");
+    assert.match(tsx, /module\s+did not complete, <code>crashed<\/code>/);
+  });
+  test("CONTROL: the pin is not vacuous (an old row without the field fails it)", () => {
+    const old = "| `partial` | `null` \\| `{status, ran, intended, deferred, seconds, sentence}` | `null` unless the time budget cut the run. |";
+    assert.doesNotMatch(old, /crashed/);
+  });
+  test("public copy stays vendor-neutral", () => {
+    for (const text of [md, tsx]) assert.doesNotMatch(text.slice(text.indexOf("crashed")), /\b(Claude|Anthropic|Sonnet|Opus|Fable)\b/);
+  });
+});

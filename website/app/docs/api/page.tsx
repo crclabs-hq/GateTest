@@ -327,14 +327,14 @@ export default function ApiDocs() {
                   <td className="v2-mono text-xs">partial</td>
                   <td className="text-xs">null | object</td>
                   <td className="text-xs text-[var(--v2-muted)]">
-                    Reported by both Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>): <code>null</code> when the scan-time budget did not cut the run, and always <code>null</code> when <code>engine</code> is <code>runTier</code> (that engine reports no budget). Otherwise <code>{`{status, ran, intended, deferred, seconds, sentence}`}</code>: the modules that ran, the modules intended, those that never started, the budget in seconds (<code>null</code> if unknown), and the one sentence GateTest prints everywhere for this state (<code>status</code> is <code>PARTIAL</code> or <code>NOT_CHECKED</code>). The same object <code>GET /api/v1/scans/:id</code> returns. A non-null <code>partial</code> is never a pass, and its <code>totalIssues: 0</code> is not one either.
+                    Reported by both Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>): <code>null</code> when neither the scan-time budget nor a module that failed to complete cut the run, and always <code>null</code> when <code>engine</code> is <code>runTier</code> (that engine reports no budget). Otherwise <code>{`{status, ran, intended, deferred, seconds, crashed?, sentence}`}</code>: the modules that ran (completed), the modules intended, those that never started, the budget in seconds (<code>null</code> if unknown), and the one sentence GateTest prints everywhere for this state (<code>status</code> is <code>PARTIAL</code> or <code>NOT_CHECKED</code>). When a module threw or timed out and recorded no finding, <code>crashed</code> lists its name(s) (an array of names, absent when none did): a run cut only by such a module has <code>deferred: 0</code> and <code>seconds: null</code>, since the budget did not run out. The same object <code>GET /api/v1/scans/:id</code> returns. A non-null <code>partial</code> is never a pass, and its <code>totalIssues: 0</code> is not one either.
                   </td>
                 </tr>
                 <tr>
                   <td className="v2-mono text-xs">checked</td>
                   <td className="text-xs">{'"full" | "partial" | "not_checked"'}</td>
                   <td className="text-xs text-[var(--v2-muted)]">
-                    How much of the intended suite this result vouches for, the same three states <code>GET /api/v1/scans/:id</code> returns: <code>full</code> (the scan-time budget cut nothing), <code>partial</code> (it ran out and some modules never started), <code>not_checked</code> (it ran out before any module started). Never <code>full</code> when <code>partial</code> is non-null. It reports the budget cut only: a <code>runTier</code> fallback result reads <code>full</code> here, so read <code>engine</code> as well. Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>) both report it.
+                    How much of the intended suite this result vouches for, the same three states <code>GET /api/v1/scans/:id</code> returns: <code>full</code> (nothing was cut), <code>partial</code> (the scan-time budget ran out and some modules never started, or some modules did not complete), <code>not_checked</code> (the budget ran out before any module started, or no module completed). Never <code>full</code> when <code>partial</code> is non-null. It reports the budget cut and modules that did not complete only: a <code>runTier</code> fallback result reads <code>full</code> here, so read <code>engine</code> as well. Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>) both report it.
                   </td>
                 </tr>
                 <tr>
@@ -379,8 +379,9 @@ export default function ApiDocs() {
                   <td className="text-xs">full | partial | not_checked</td>
                   <td className="text-xs text-[var(--v2-muted)]">
                     <code>full</code>: nothing was cut. <code>partial</code>: the scan-time budget ran
-                    out and some modules never started. <code>not_checked</code>: it ran out before
-                    any module started. A partial or not-checked scan is never a pass, and its empty
+                    out and some modules never started, or some modules did not complete.{" "}
+                    <code>not_checked</code>: it ran out before any module started, or no module
+                    completed. A partial or not-checked scan is never a pass, and its empty
                     <code> findings</code> list is not one either.
                   </td>
                 </tr>
@@ -388,9 +389,11 @@ export default function ApiDocs() {
                   <td className="v2-mono text-xs">partial</td>
                   <td className="text-xs">null | object</td>
                   <td className="text-xs text-[var(--v2-muted)]">
-                    <code>null</code> for a full run. Otherwise <code>{`{status, ran, intended, deferred, seconds, sentence}`}</code>:
+                    <code>null</code> for a full run. Otherwise <code>{`{status, ran, intended, deferred, seconds, crashed?, sentence}`}</code>:
                     the modules that ran, the modules intended, those that never started, the budget in
-                    seconds, and the one sentence GateTest prints everywhere for this state.
+                    seconds, and the one sentence GateTest prints everywhere for this state. When a
+                    module did not complete, <code>crashed</code> lists its name(s); a run cut only by
+                    such a module has <code>deferred: 0</code> and <code>seconds: null</code>.
                   </td>
                 </tr>
               </tbody>
