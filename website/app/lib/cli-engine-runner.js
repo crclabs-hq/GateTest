@@ -32,7 +32,7 @@ const { execSync } = require('child_process');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { bandCountsOfResult } = require('./severity-map');
-const { scopedTrust } = require('../../../src/core/trust-context.js');
+const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -432,7 +432,13 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // Ranked, cross-module-deduped findings from src/core/finding-registry
       // (severity/confidence/file/line intact — the flat `details` strings
       // above lose all of that). Consumers render THIS when present.
-      findings: Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : [],
+      // Inside a public repository's worker job the records committed softening
+      // hid ride along, flagged, so the executor attributes them to the change
+      // (`inDiff`); the worker splits them back out (trust-context splitCarried).
+      findings: [
+        ...(Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : []),
+        ...(carriesSuppressed() ? carryAsFindings(summary.trust) : []),
+      ],
       findingSummary: summary.findingSummary || null,
       // Root cause of a BLOCKED run (move 12), so the hosted PR comment can
       // say why — until 2026-10-15 it was dropped here and only the Action

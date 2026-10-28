@@ -111,13 +111,66 @@ function scope() {
  * @returns {T}
  */
 function runWithTrust(mode, fn) {
-  return scope().run({ trust: mode }, fn);
+  return scope().run({ ...scope().getStore(), trust: mode }, fn);
 }
 
 /** The trust of the enclosing `runWithTrust`, or undefined outside one. */
 function scopedTrust() {
   const store = scope().getStore();
   return store ? store.trust : undefined;
+}
+
+/**
+ * Run `fn` so that a hosted engine run inside it carries the findings the
+ * repository's committed softening hid (`summary.trust.suppressed`) in its
+ * `findings`, flagged, where the scan executor's own change attribution
+ * (`inDiff`) reaches them. The caller MUST pass the result through
+ * `splitCarried` before anything else reads `findings`: the flagged records are
+ * not findings of the owner's gate. Only the scan worker's public-repository
+ * jobs use it; every other caller of the engine never sees them.
+ * @template T
+ * @param {() => T} fn
+ * @returns {T}
+ */
+function runWithSuppressedCarried(fn) {
+  return scope().run({ ...scope().getStore(), carrySuppressed: true }, fn);
+}
+
+/** Is the enclosing scope one that carries suppressed records? */
+function carriesSuppressed() {
+  const store = scope().getStore();
+  return Boolean(store && store.carrySuppressed === true);
+}
+
+/**
+ * `summary.trust.suppressed` as finding-shaped records for `runWithSuppressedCarried`.
+ * Never blocking while carried (a missed `splitCarried` must not move a gate);
+ * `blockingIfListed` keeps what the record would be on a public comment.
+ * @param {{suppressed?: Array<object>}|null|undefined} trust
+ */
+function carryAsFindings(trust) {
+  const list = trust && Array.isArray(trust.suppressed) ? trust.suppressed : [];
+  return list.map((e) => ({ ...e, blocking: false, blockingIfListed: e.blocking === true, carriedSuppressed: true }));
+}
+
+/**
+ * Move the carried records out of `result.findings` into
+ * `result.engineMeta.trust.suppressed`, with the attribution the executor gave
+ * them. The owner's `findings`, status and verdict are exactly what they were
+ * without the carriage. With no trust record to hold them they are dropped.
+ * @param {object} result  a ScanResult
+ * @returns {object}
+ */
+function splitCarried(result) {
+  if (!result || !Array.isArray(result.findings)) return result;
+  const kept = [];
+  const carried = [];
+  for (const f of result.findings) (f && f.carriedSuppressed === true ? carried : kept).push(f);
+  if (carried.length === 0) return result;
+  const trust = result.engineMeta && result.engineMeta.trust;
+  if (!trust || typeof trust !== 'object') return { ...result, findings: kept };
+  const suppressed = carried.map(({ carriedSuppressed, blockingIfListed, ...rest }) => ({ ...rest, blocking: blockingIfListed === true })); // eslint-disable-line no-unused-vars
+  return { ...result, findings: kept, engineMeta: { ...result.engineMeta, trust: { ...trust, suppressed } } };
 }
 
 /** Is the environment alone asking for an untrusted scan? (for code that holds no engine options) */
@@ -143,8 +196,12 @@ function totalOf(counts) {
  *
  * @param {{mode: string, reason: string|null}} resolved  from resolveTrust
  * @param {Record<string, number>} counts
+ * @param {{entries?: Array<object>, total?: number, truncated?: boolean}} [suppressed]
+ *   what committed softening hid (finding-registry `suppressedFindings`): carried
+ *   so a public comment can list it. Always present on the record, empty when
+ *   nothing was hidden or the scan was untrusted (it hid nothing).
  */
-function buildTrustRecord(resolved, counts) {
+function buildTrustRecord(resolved, counts, suppressed) {
   const clean = {};
   for (const { id } of COMMITTED_SOFTENING) clean[id] = Math.max(0, Math.floor(Number(counts && counts[id]) || 0));
   const total = totalOf(clean);
@@ -156,6 +213,9 @@ function buildTrustRecord(resolved, counts) {
     counts: clean,
     total,
     disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total }),
+    suppressed: !isUntrusted && suppressed && Array.isArray(suppressed.entries) ? suppressed.entries : [],
+    suppressedTotal: !isUntrusted && suppressed && Number.isInteger(suppressed.total) ? suppressed.total : 0,
+    suppressedTruncated: !isUntrusted && Boolean(suppressed && suppressed.truncated),
   };
 }
 
@@ -196,6 +256,10 @@ module.exports = {
   isUntrustedEnv,
   runWithTrust,
   scopedTrust,
+  runWithSuppressedCarried,
+  carriesSuppressed,
+  carryAsFindings,
+  splitCarried,
   buildTrustRecord,
   disclosureSentence,
   untrustedDisclosure,

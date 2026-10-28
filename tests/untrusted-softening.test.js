@@ -271,49 +271,154 @@ describe('a hosted scan: trusted for its owner, untrusted when asked, end to end
   });
 });
 
-describe('the worker scans a public repository untrusted, a private one trusted: the same ignore file', () => {
+describe('one scan, two views: the owner\'s gate stays trusted, the public comment does not trust the softening', () => {
   const SHA = 'c'.repeat(40);
-  const files = [
+  const base = [
     { path: 'package.json', content: '{"name":"f93","version":"1.0.0"}\n' },
     { path: 'src/a.js', content: EVAL_SOURCE },
-    { path: '.gatetestignore', content: 'src/**\n' },
   ];
-  /** What scan-executor hands the callback for a real engine run, findings attributed to the change. */
-  async function runScan() {
+  const withIgnore = [...base, { path: '.gatetestignore', content: 'src/**\n' }];
+  let scans = 0;
+  /** What scan-executor hands the callback for a real engine run: findings attributed to the change (it spreads every finding it is given). */
+  const runScanOf = (files) => async () => {
+    scans += 1;
     const res = await engineRunner.runFullEngine({ fileContents: files, suite: 'full', workspaceParent: makeTempDir('gt-f93-w-') });
-    const found = res.findings.map((f) => ({ ...f, inDiff: true, inChangedFile: true }));
-    return { ...res, status: 'complete', findings: found, changedFiles: 1 };
-  }
-  async function tick(visibility) {
+    const attributed = res.findings.map((f) => ({ ...f, inDiff: f.file === 'src/a.js', inChangedFile: f.file === 'src/a.js' }));
+    return { ...res, status: 'complete', findings: attributed, changedFiles: 1 };
+  };
+  async function tick(visibility, files) {
     const seen = [];
+    const done = [];
     const qs = {
       reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
       claimNextJob: async () => ({ id: 1, event_id: 'e', repository: 'alice/webapp', sha: SHA, ref: 'refs/heads/f', pull_request_number: 7, host: 'github', attempts: 1, metadata: { repoVisibility: visibility } }),
-      markDone: async () => ({ updated: true, stale: false }),
+      markDone: async (_id, result) => { done.push(result); return { updated: true, stale: false }; },
       markFailed: async () => ({ updated: true, stale: false }),
     };
-    await require('../website/app/lib/scan-worker.js').runWorkerTick({ sql: () => [], queueStore: qs, runScan, sendCallback: async (a) => { seen.push(a); } });
-    return seen[0];
+    await require('../website/app/lib/scan-worker.js').runWorkerTick({ sql: () => [], queueStore: qs, runScan: runScanOf(files), sendCallback: async (a) => { seen.push(a); } });
+    return { callback: seen[0], stored: done[0] };
   }
   const plan = (a) => callback.planPublicPrComment('alice/webapp', SHA, a.scanResult, 'https://gatetest.io/scan/status', 'advisory');
+  const verdictOf = (a) => callback.toCommitState
+    ? { findings: a.scanResult.findings.map((f) => `${f.id}:${f.blocking}`).sort(), gate: a.scanResult.engineMeta.gateStatus, totalIssues: a.scanResult.totalIssues }
+    : null;
 
-  it('public repository: the finding the ignore file hides is listed, with the disclosure', async () => {
-    const a = await tick('public');
-    assert.equal(a.scanResult.engineMeta.trust.mode, 'untrusted');
-    const p = plan(a);
+  it('public repo whose .gatetestignore hides a finding: the owner\'s verdict equals the trusted run, the public comment lists the finding and says so', async () => {
+    const before = scans;
+    const pub = (await tick('public', withIgnore)).callback;
+    const owner = (await tick('private', withIgnore)).callback;
+    assert.equal(scans - before, 2, 'one scan per job, no second run');
+    assert.equal(pub.scanResult.engineMeta.trust.mode, 'trusted', 'the scan is the owner\'s: trusted');
+    assert.equal(pub.scanResult.findings.filter((f) => f.blocking === true).length, 0, 'the owner\'s own ignore file still hides it from the gate');
+    assert.deepEqual(verdictOf(pub), verdictOf(owner), 'status and verdict are identical for the public and the private job');
+    assert.ok(!pub.scanResult.findings.some((f) => f.carriedSuppressed), 'nothing carried is left among the gate\'s findings');
+    const p = plan(pub);
     assert.equal(p.action, 'post');
-    assert.match(p.body, /src\/a\.js/);
-    assert.match(p.body, /Repository-committed softening was not applied \(\d+ rules?\)/);
+    assert.match(p.body, /src\/a\.js/, 'the hidden finding is listed');
+    assert.match(p.body, /Repository-committed softening was not applied to this comment: it hid \d+ findings? from the scan/);
   });
 
-  it('control: the same repository scanned as private (the owner) hides it, and a public plan of that run is not quiet', async () => {
-    const a = await tick('private');
-    assert.equal(a.scanResult.engineMeta.trust.mode, 'trusted');
-    assert.equal(a.scanResult.findings.filter((f) => f.blocking === true).length, 0, 'the owner\'s own ignore file applies');
-    const p = plan(a);
-    assert.equal(p.action, 'post', 'if it were ever commented publicly, "clean" would not be claimed');
-    assert.match(p.body, /Not checked: repository-committed softening was applied/);
-    assert.doesNotMatch(p.body, /no new findings in this change/);
+  it('the stored result is the owner\'s: the same findings with or without the carriage', async () => {
+    const pub = await tick('public', withIgnore);
+    const owner = await tick('private', withIgnore);
+    assert.deepEqual(pub.stored.findings.map((f) => f.id).sort(), owner.stored.findings.map((f) => f.id).sort());
+  });
+
+  it('control: a repository with no softening reads the same in both views', async () => {
+    const pub = (await tick('public', base)).callback;
+    const owner = (await tick('private', base)).callback;
+    assert.deepEqual(verdictOf(pub), verdictOf(owner));
+    assert.deepEqual(pub.scanResult.engineMeta.trust.suppressed, []);
+    assert.equal(pub.scanResult.engineMeta.trust.total, 0);
+    const p = plan(pub);
+    assert.equal(p.action, 'post');
+    assert.doesNotMatch(p.body, /softening/i, 'nothing hidden, nothing to disclose');
+    assert.match(p.body, /src\/a\.js/);
+  });
+
+  it('control: a private job gets no carriage, so its engine records are unattributed and never become findings', async () => {
+    const owner = (await tick('private', withIgnore)).callback;
+    assert.ok(!owner.scanResult.findings.some((f) => f.carriedSuppressed || f.hiddenBySoftening));
+    assert.ok(owner.scanResult.engineMeta.trust.suppressed.every((e) => e.inDiff === undefined), 'not attributed: nothing lists them');
+  });
+});
+
+describe('the suppressed record: reused from the runner\'s marks, capped, carrying no extra content', () => {
+  const registry = require('../src/core/finding-registry');
+  const check = (i, over = {}) => ({
+    name: `rule-${i}:src/f${i}.js:${i}`, passed: false, severity: 'error', confidence: 0.9, file: `src/f${i}.js`, line: i,
+    message: 'x'.repeat(1000), evidence: 'const secret = "AKIA..."', suggestion: 'rotate it', suppressed: true, suppressReason: 'gatetestignore', ...over,
+  });
+
+  it('the engine records what .gatetestignore hid, with its module, rule, file, line and severity', async () => {
+    const root = repo();
+    commit(root, '.gatetestignore', 'security\n');
+    const s = await scanOf(root);
+    assert.equal(s.trust.suppressed.length, 1);
+    const e = s.trust.suppressed[0];
+    assert.equal(e.module, 'security');
+    assert.equal(e.reason, 'ignore');
+    assert.equal(e.severity, 'error');
+    assert.equal(e.file, 'src/a.js');
+    assert.equal(e.line, 2);
+    assert.ok(e.rule);
+    assert.equal(s.trust.suppressedTotal, 1);
+    assert.equal(s.trust.suppressedTruncated, false);
+  });
+
+  it('a baselined finding is recorded with reason baseline; control: an untrusted run hid nothing, so it records nothing', async () => {
+    const root = repo();
+    await scanOf(root, { captureBaseline: true });
+    assert.equal((await scanOf(root)).trust.suppressed[0].reason, 'baseline');
+    const stranger = await scanOf(root, { trust: 'untrusted' });
+    assert.deepEqual(stranger.trust.suppressed, []);
+    assert.equal(stranger.trust.suppressedTotal, 0);
+  });
+
+  it('control: a repository with no softening records an empty list', async () => {
+    const s = await scanOf(repo());
+    assert.deepEqual(s.trust.suppressed, []);
+  });
+
+  it('is capped, says it was, and carries only the finding fields (no evidence, suggestion or ignore line), with a clipped message', () => {
+    const results = [{ module: 'security', checks: Array.from({ length: 250 }, (_, i) => check(i + 1)) }];
+    const out = registry.suppressedFindings(results, { cap: 200 });
+    assert.equal(out.entries.length, 200);
+    assert.equal(out.total, 250);
+    assert.equal(out.truncated, true);
+    const e = out.entries[0];
+    for (const dropped of ['evidence', 'suggestion', 'ignoreLine', 'pages']) assert.ok(!(dropped in e), `no ${dropped}`);
+    assert.ok(e.message.length <= registry.SUPPRESSED_MESSAGE_MAX);
+    assert.deepEqual(Object.keys(e).sort(), ['blocking', 'class', 'confidence', 'duplicateOf', 'file', 'id', 'line', 'message', 'module', 'overriddenBy', 'reason', 'rule', 'severity', 'verdictSource', 'wouldBlock'].sort());
+  });
+
+  it('control: checks that are not committed-softening suppressions are not in it', () => {
+    const results = [{ module: 'security', checks: [
+      check(1, { suppressed: false }), check(2, { passed: true }), check(3, { suppressReason: 'something-else' }), check(4),
+    ] }];
+    const out = registry.suppressedFindings(results);
+    assert.equal(out.entries.length, 1);
+    assert.equal(out.entries[0].line, 4);
+    assert.equal(out.truncated, false);
+  });
+
+  it('the default cap is the one the record uses, and the trust record always carries the three fields', () => {
+    const t = trust.buildTrustRecord(trust.resolveTrust({}, {}), {});
+    assert.deepEqual([t.suppressed, t.suppressedTotal, t.suppressedTruncated], [[], 0, false]);
+  });
+
+  it('splitCarried moves flagged records out of findings into the trust record, and leaves a result with none alone', () => {
+    const ranked = { id: 'a:1', blocking: true };
+    const carried = trust.carryAsFindings({ suppressed: [{ id: 'sec:x', blocking: true, file: 'src/a.js', line: 2 }] });
+    assert.equal(carried[0].blocking, false, 'never blocking while carried');
+    const result = { findings: [ranked, { ...carried[0], inDiff: true }], engineMeta: { trust: { mode: 'trusted' } } };
+    const out = trust.splitCarried(result);
+    assert.deepEqual(out.findings, [ranked]);
+    assert.deepEqual(out.engineMeta.trust.suppressed, [{ id: 'sec:x', blocking: true, file: 'src/a.js', line: 2, inDiff: true }]);
+    const plain = { findings: [ranked], engineMeta: {} };
+    assert.equal(trust.splitCarried(plain), plain, 'control: nothing carried, nothing changed');
+    const orphan = trust.splitCarried({ findings: [ranked, carried[0]], engineMeta: {} });
+    assert.deepEqual(orphan.findings, [ranked], 'with no record to hold them they are dropped, never left as findings');
   });
 });
 
@@ -366,13 +471,67 @@ describe('the free public PR comment passes untrusted, pinned', () => {
     assert.doesNotMatch(p.body, /softening/i);
   });
 
-  it('hosted plan: a TRUSTED run whose softening hid findings is never quiet, and says Not checked', () => {
-    const t = trust.buildTrustRecord(trust.resolveTrust({ trust: 'trusted' }, {}), { ignore: 3 });
-    const clean = plan(scan([], { trust: t }));
-    assert.equal(clean.action, 'post', 'not silent: "clean" is not known');
-    assert.match(clean.body, /Not checked: repository-committed softening was applied to 3 findings/);
-    assert.doesNotMatch(clean.body, /no new findings in this change/, 'never the green line');
-    assert.match(clean.body, /GATETEST_TRUST=untrusted/);
+  const hidden = (over = {}) => ({
+    id: 'security:eval', module: 'security', rule: 'eval', severity: 'error', confidence: 1, blocking: true,
+    file: 'src/b.js', line: 4, message: 'eval of input', reason: 'ignore', inDiff: true, inChangedFile: true, ...over,
+  });
+  const trustedRecord = (counts, suppressed, extra = {}) => ({
+    ...trust.buildTrustRecord(trust.resolveTrust({ trust: 'trusted' }, {}), counts, { entries: suppressed, total: suppressed.length, truncated: false }),
+    ...extra,
+  });
+
+  it('hosted plan: a finding the repository hid, in this change, is listed beside the others, with the disclosure', () => {
+    const p = plan(scan([finding], { trust: trustedRecord({ ignore: 1 }, [hidden()]) }));
+    assert.equal(p.action, 'post');
+    assert.equal(p.findings.length, 2);
+    assert.match(p.body, /2 new findings in this change/);
+    assert.match(p.body, /eval of input/);
+    assert.match(p.body, /Repository-committed softening was not applied to this comment: it hid 1 finding from the scan/);
+  });
+
+  it('hosted plan: a hidden finding in a clean PR is the comment (not quiet), and never the green line', () => {
+    const p = plan(scan([], { trust: trustedRecord({ ignore: 1 }, [hidden()]) }));
+    assert.equal(p.action, 'post');
+    assert.match(p.body, /1 new finding in this change/);
+    assert.doesNotMatch(p.body, /no new findings in this change/);
+  });
+
+  it('control: a hidden finding on a line this change did not touch is not listed, and a clean PR stays quiet', () => {
+    const p = plan(scan([], { trust: trustedRecord({ ignore: 1 }, [hidden({ inDiff: false, inChangedFile: false })]) }));
+    assert.equal(p.action, 'quiet');
+    const noted = plan(scan([finding], { trust: trustedRecord({ ignore: 1 }, [hidden({ inDiff: false })]) }));
+    assert.equal(noted.findings.length, 1, 'only the in-diff finding is listed');
+    assert.match(noted.body, /it hid 1 finding from the scan/, 'the disclosure still says what the softening did');
+  });
+
+  it('control: a hidden finding the executor could not attribute is listed under "not separated", never claimed as new', () => {
+    const p = plan(scan([], { trust: trustedRecord({ ignore: 1 }, [hidden({ inDiff: undefined })]) }));
+    assert.equal(p.attributed, false);
+    assert.match(p.body, /not separated into new and old/);
+    assert.doesNotMatch(p.body, /new finding in this change/);
+  });
+
+  it('hosted plan: a capped list is "not checked", and a clean PR is not quiet', () => {
+    const t = trustedRecord({ ignore: 300 }, [hidden({ inDiff: false })], { suppressedTruncated: true, suppressedTotal: 300 });
+    const p = plan(scan([], { trust: t }));
+    assert.equal(p.action, 'post');
+    assert.match(p.body, /Not checked: only the first 1 of 300 are considered/);
+    assert.doesNotMatch(p.body, /no new findings in this change/);
+  });
+
+  it('hosted plan: a trusted record from before the list existed is "not checked", never quiet', () => {
+    const old = trust.buildTrustRecord(trust.resolveTrust({ trust: 'trusted' }, {}), { ignore: 3 });
+    delete old.suppressed;
+    const p = plan(scan([], { trust: old }));
+    assert.equal(p.action, 'post');
+    assert.match(p.body, /Not checked: Repository-committed softening was not applied to this comment: it hid 3 findings/);
+    assert.match(p.body, /GATETEST_TRUST=untrusted/);
+  });
+
+  it('hosted plan: noise-softened and accepted-risk findings are listed as they are, and the comment says it lowered them', () => {
+    const t = trustedRecord({ noise: 2, acceptedRisks: 1 }, []);
+    const p = plan(scan([finding], { trust: t }));
+    assert.match(p.body, /it lowered 3 findings more \(those are listed, not hidden\)/);
   });
 
   it('control: a trusted run with no softening applied and no findings stays quiet', () => {
@@ -396,17 +555,37 @@ describe('the free public PR comment passes untrusted, pinned', () => {
     });
     const build = (r) => action.buildPublicSummary(r, { env: {}, owner: 'alice', repo: 'webapp' });
 
-    it('a clean report from a trusted run that applied softening is posted as not checked, not quiet', () => {
-      const t = trust.buildTrustRecord(trust.resolveTrust({}, {}), { ignore: 1, noise: 2 });
-      const out = build(report([], t));
+    const rep = (findings, t, scope = { diffOnly: true }) => ({ ...report(findings, t), provenance: { scope } });
+
+    it('a finding the repository hid is listed from the same run\'s report, with the disclosure; the report\'s own findings are untouched', () => {
+      const t = trustedRecord({ ignore: 1 }, [hidden()]);
+      const r = rep([], t);
+      const out = build(r);
       assert.equal(out.action, 'post');
-      assert.match(out.body, /Not checked: repository-committed softening was applied to 3 findings/);
+      assert.match(out.body, /eval of input/);
+      assert.match(out.body, /Repository-committed softening was not applied to this comment: it hid 1 finding from the scan/);
       assert.doesNotMatch(out.body, /no new findings in this change/);
+      assert.deepEqual(r.findings, [], 'the owner\'s gate view is not rewritten');
     });
 
-    it('control: the same clean report with no softening applied is quiet', () => {
-      const t = trust.buildTrustRecord(trust.resolveTrust({}, {}), {});
-      assert.equal(build(report([], t)).action, 'quiet');
+    it('control: the same run with nothing hidden is quiet', () => {
+      assert.equal(build(rep([], trustedRecord({}, []))).action, 'quiet');
+    });
+
+    it('a baseline-only scope places nothing: hidden findings are counted, not listed', () => {
+      const out = build(rep([finding], trustedRecord({ baseline: 5 }, [hidden({ reason: 'baseline' })]), { baseline: { fingerprints: 5 } }));
+      assert.doesNotMatch(out.body, /eval of input/);
+      assert.match(out.body, /This run cannot place them in this change, so they are not listed/);
+    });
+
+    it('a capped list or a record from before the list is not checked, and a clean run is not quiet', () => {
+      const capped = build(rep([], trustedRecord({ ignore: 300 }, [hidden()], { suppressedTruncated: true, suppressedTotal: 300 })));
+      assert.match(capped.body, /Not checked: only the first 1 of 300 are considered/);
+      const old = trust.buildTrustRecord(trust.resolveTrust({}, {}), { ignore: 2 });
+      delete old.suppressed;
+      const oldOut = build(rep([], old));
+      assert.equal(oldOut.action, 'post');
+      assert.match(oldOut.body, /Not checked: Repository-committed softening was not applied to this comment/);
     });
 
     it('an untrusted run discloses what it did not apply under the findings', () => {

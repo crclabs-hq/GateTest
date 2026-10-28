@@ -1739,6 +1739,21 @@ class GateTestRunner extends EventEmitter {
       console.error('[GateTest] finding registry failed:', err && err.message ? err.message : err);
     }
 
+    // GT-F.93: what the repository's committed softening hid, from the marks
+    // the runner already set (no second pass over the sources). Only a trusted
+    // run hid anything; the public comment re-lists it.
+    let suppressedInfo = null;
+    if (!this._trust.untrusted) {
+      try {
+        suppressedInfo = require('./finding-registry').suppressedFindings(resultsJson, {
+          threshold: this._blockThreshold,
+          modelVerdictsBlock: this._modelVerdictsBlock,
+        });
+      } catch (err) { // error-ok — a presentation layer; the owner's verdict never depends on it, and the record then says nothing was listed
+        console.error('[GateTest] suppressed-findings list failed:', err && err.message ? err.message : err);
+      }
+    }
+
     // Root cause on every red run (Launch Board move 12 / complaint C21): a
     // BLOCKED verdict says WHY, WHICH COMMIT, and HOW TO REPLAY — one
     // classifier (src/core/root-cause.js), never computed on a PASSED run.
@@ -1873,7 +1888,7 @@ class GateTestRunner extends EventEmitter {
         acceptedRisks: acceptedRiskOverrides.filter(o => !o.expired).reduce((n, o) => n + o.findings, 0),
         noise: totalFlywheelSoftened,
         flaky: flaky.filter(f => f && f.state === 'quarantined').length,
-      }),
+      }, suppressedInfo),
       suppressedRules,
       // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
       // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this

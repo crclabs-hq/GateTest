@@ -86,7 +86,7 @@ const {
   cleanBody,
   publicHeadline,
   publicFooterLines,
-  softeningNote,
+  publicView,
   softeningLines,
   softenedCleanBody,
 } = require('../lib/public-pr-comment');
@@ -156,8 +156,13 @@ function isListable(f) {
 }
 
 function topFindings(report, limit = MAX_LISTED_FINDINGS) {
+  return topOf(rankedFindings(report), limit);
+}
+
+/** The listable findings of an explicit list, in its order, as the comment's records. */
+function topOf(list, limit = MAX_LISTED_FINDINGS) {
   const findings = [];
-  for (const f of rankedFindings(report)) {
+  for (const f of list) {
     if (!isListable(f)) continue;
     findings.push({
       module: f.module,
@@ -502,13 +507,22 @@ function buildPublicSummary(report, { env, owner, repo }) {
   // also sets BLOCKED when a module crashes or times out, and then there is no
   // finding behind it: that is a gate that did not run to the end, never "no
   // new findings", so it keeps the full comment (Doctrine #1).
-  const listable = reportable(rankedFindings(report));
-  if (gate === 'blocked' && !listable.some((f) => f.blocking === true)) return null;
+  const ranked = rankedFindings(report);
+  if (gate === 'blocked' && !reportable(ranked).some((f) => f.blocking === true)) return null;
   const scopeKnown = findingsAreScoped(report);
+  // GT-F.93: one run carries both views. The owner's gate is the findings as
+  // ranked; a public comment adds back what the repository's committed
+  // softening hid (summary.trust.suppressed) and says so. A baseline is itself
+  // softening, so a baseline-only scope places nothing.
+  const scope = (report && report.provenance && report.provenance.scope) || {};
+  const placement = scope.diffOnly === true ? 'diff' : (scopeKnown ? 'baseline' : 'none');
+  const view = publicView(ranked, report?.summary?.trust, { placement });
+  const note = view.note;
+  const merged = view.findings.length === ranked.length
+    ? view.findings
+    : view.findings.slice().sort((a, b) => Number(b.blocking === true) - Number(a.blocking === true));
+  const listable = reportable(merged);
   const plan = planPublicComment({ findings: listable, scopeKnown });
-  // GT-F.93: a public comment does not take the repository's committed
-  // softening on trust. When the run applied some, "clean" is not known.
-  const note = softeningNote(report?.summary?.trust);
   // The green "no new findings" line is for a gate that PASSED, nothing else.
   if (plan.action === 'quiet') {
     if (gate !== 'passed') return null;
@@ -518,7 +532,7 @@ function buildPublicSummary(report, { env, owner, repo }) {
   }
   const lines = [PR_COMMENT_MARKER, publicHeadline({ count: plan.findings.length, scopeKnown, blocking: gate === 'blocked' }), ''];
   if (!scopeKnown) lines.push(`> ${UNSCOPED_NOTE}`, '');
-  lines.push(...renderFindingsSection(topFindings(report), plan.findings.length));
+  lines.push(...renderFindingsSection(topOf(merged), plan.findings.length));
   lines.push(...renderRootCauseLines(report?.summary?.rootCause));
   const runUrl = ciRunUrl(env) || repoWebUrl(env, `${owner}/${repo}`);
   if (runUrl) lines.push(`[Full run](${runUrl})`);

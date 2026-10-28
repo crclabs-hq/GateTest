@@ -35,7 +35,7 @@ const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
-const { runWithTrust, TRUST } = require('../../../src/core/trust-context');
+const { runWithSuppressedCarried, splitCarried } = require('../../../src/core/trust-context');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -117,19 +117,23 @@ function jobRepoVisibility(job) {
 }
 
 /**
- * Run a job's scan under the trust its audience earns (GT-F.93). A public
- * repository's result becomes the free public PR comment, which other people
- * read, so the scan does not believe the repository's own committed softening
- * (`.gatetestignore`, baseline, accepted risks, noise memory): the engine runs
- * untrusted and says how much it ignored. A private or unchecked repository's
- * result goes to the payer only, so their softening applies as before.
- * @template T
+ * Run a job's scan, and for a public repository also keep what the repository's
+ * committed softening hid (GT-F.93). The scan itself is the owner's: trusted,
+ * so the commit status and verdict are exactly what the repository's own
+ * `.gatetestignore`, baseline and noise memory make them (an open-source
+ * owner's gate must not move). The free public PR comment is read by people who
+ * did not write that softening, so the same run's hidden findings travel with
+ * the result, attributed to the change by the executor, in
+ * `engineMeta.trust.suppressed` for the comment to list. One scan, no second run.
+ * `splitCarried` takes them back out of `findings` before anything else reads it.
+ * A private or unchecked repository's result goes to the payer only: no carriage.
  * @param {object} job
- * @param {() => T} run
- * @returns {T}
+ * @param {() => Promise<object>} run
+ * @returns {Promise<object>}
  */
-function scanUnderTrust(job, run) {
-  return jobRepoVisibility(job) === VISIBILITY.PUBLIC ? runWithTrust(TRUST.UNTRUSTED, run) : run();
+async function scanForAudience(job, run) {
+  if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return run();
+  return splitCarried(await runWithSuppressedCarried(run));
 }
 
 /**
@@ -682,7 +686,7 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => scanUnderTrust(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined })),
+      run: () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined })),
     });
   } catch (err) {
     scanResult = {
