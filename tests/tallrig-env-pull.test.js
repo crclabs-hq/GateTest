@@ -206,6 +206,12 @@ describe('tallrig-env-pull', () => {
       for (const n of [...platformEnvNames('ENV_PULL_KEY'), ...platformEnvNames('API_KEY'), ...platformEnvNames('API_URL')]) assert.ok(boot.has(n), n);
       assert.ok(!boot.has('STRIPE_SECRET_KEY'), 'control: an ordinary secret is not bootstrap');
     });
+
+    it('CRON_SECRET stays box-local: the tick timers read it from .env.local only', () => {
+      assert.ok(pull.bootstrapNames().has('CRON_SECRET'));
+      const tick = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'deploy', 'tick.sh'), 'utf8');
+      assert.match(tick, /\.env\.local/, 'tick.sh still reads .env.local; if it ever reads tallrig.env too, CRON_SECRET may leave this list');
+    });
   });
 
   describe('allow-list: the tenant secrets PLUS account-level rows come back; only catalogued names are accepted', () => {
@@ -270,7 +276,7 @@ describe('tallrig-env-pull', () => {
   describe('deletion and the would-drop guard', () => {
     const REQ = () => contract.pullRequestPath(env);
     const seed = async () => {
-      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', CRON_SECRET: 'cron-CCCC3333' });
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', ANTHROPIC_API_KEY: 'ak-CCCC3333' });
       await run();
     };
     const confirmAt = (now, content = 'allow-drop\n', ageMs = 5000) => {
@@ -295,7 +301,7 @@ describe('tallrig-env-pull', () => {
       assert.deepEqual([r.state, r.reason, r.wrote, r.exitCode], ['stale', 'would_drop_keys', false, 1]);
       assert.equal(fs.readFileSync(files().env, 'utf8'), before);
       const parsed = contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')));
-      assert.deepEqual(parsed.wouldDrop, ['CRON_SECRET', 'RESEND_API_KEY']);
+      assert.deepEqual(parsed.wouldDrop, ['ANTHROPIC_API_KEY', 'RESEND_API_KEY']);
       assert.equal(parsed.keys.length, 3, 'the status still describes the file that is live');
       assert.deepEqual(contract.parseStatus(null).wouldDrop, [], 'additive: absent reads as none');
     });
@@ -320,9 +326,9 @@ describe('tallrig-env-pull', () => {
       assert.equal(fs.existsSync(REQ()), false, 'consumed');
       assert.deepEqual(contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8'))).wouldDrop, []);
       // control: the next would-drop is held again (the confirmation did not persist)
-      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', CRON_SECRET: 'cron-CCCC3333' });
+      setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', ANTHROPIC_API_KEY: 'ak-CCCC3333' });
       await run();
-      setEnv(tallrig, { CRON_SECRET: 'cron-CCCC3333' });
+      setEnv(tallrig, { ANTHROPIC_API_KEY: 'ak-CCCC3333' });
       assert.equal((await run()).reason, 'would_drop_keys');
     });
 

@@ -62,6 +62,9 @@ function bootstrapNames() {
   return new Set([
     ...platformEnvNames('ENV_PULL_KEY'), ...platformEnvNames('API_KEY'), ...platformEnvNames('API_URL'),
     'NEXT_PUBLIC_PLATFORM_API_URL', TENANT_ENV, EXTRA_NAMES_ENV, 'GATETEST_UNIT_ENV_DIR',
+    // scripts/deploy/tick.sh reads CRON_SECRET from .env.local only; a Tallrig value
+    // would reach the web app but not the tick timers, and every tick would 401.
+    'CRON_SECRET',
   ]);
 }
 

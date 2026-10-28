@@ -208,6 +208,8 @@ GateTest/
 
 ## ENVIRONMENT VARIABLES (production host — Tallrig; see `docs/deploy/VAPRON-DEPLOY.md`)
 
+**Where values live (ADR-002, 2026-10-28):** Tallrig's tenant secrets panel is the source of truth for runtime secrets. The box pulls them every 5 minutes (and on "Pull now" in `/admin/secrets`) into `tallrig.env`; only catalogued names are accepted. Load order for the web unit: `.env.local` (bootstrap only) → `tallrig.env` → `platform.env` (local break-glass override, wins). Box runbook: `docs/ops/tallrig-env-pull.md`.
+
 | Variable | Purpose |
 |----------|---------|
 | `STRIPE_SECRET_KEY` | Stripe API (sk_live_... or sk_test_...). No publishable key is read anywhere — checkout is Stripe-hosted (server-created session + redirect), so there is no Stripe.js on the client |
