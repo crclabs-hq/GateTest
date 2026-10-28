@@ -39,6 +39,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { guardedFetch } = require('../core/guarded-fetch');
 
 // (major.minor → { eolDate, securityEolDate, status })
 //   status: 'eol' | 'security-only' | 'active' | 'unknown'
@@ -209,12 +210,13 @@ class WpPhpVersionEolModule extends BaseModule {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), opts.timeoutMs || 8000);
     try {
-      const res = await fetch(url, {
+      // A hosted scan (our box, a stranger's URL) re-validates every redirect hop
+      // (src/core/guarded-fetch.js); the CLI on the operator's own machine does not.
+      const { response: res } = await guardedFetch(url, {
         method: opts.method || 'GET',
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
         signal: ac.signal,
-        redirect: 'follow',
-      });
+      }, { allowPrivateNetwork: this.hosted !== true });
       const headersObj = {};
       res.headers.forEach((v, k) => { headersObj[k.toLowerCase()] = v; });
       let body = '';

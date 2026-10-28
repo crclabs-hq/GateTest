@@ -40,13 +40,17 @@ async function crawlWithHttp(ctx) {
     // URLs the site rate-limited (429 / 503+Retry-After) after backing off:
     // NOT checked, never "broken" (live-crawler-http-helpers.js).
     rateLimited = [],
+    // URLs a hosted scan refused to request (a private / loopback / link-local address):
+    // NOT checked, never "broken" (`guard`: ssrf-guard.js NODE_EGRESS_GUARD, null off-host).
+    blocked = [],
+    guard = null,
     auth,
     // #806: canonical alias URL -> the canonical it was folded into
     aliasOf = new Map(),
   } = ctx;
 
   let budgetExhausted = false;
-  const checkExternalLink = createExternalLinkChecker(timeout);
+  const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard);
 
   while (queue.length > 0 && visited.size < maxPages) {
     // Crawl-wide wall-clock budget (#640): stop taking new pages once there
@@ -74,7 +78,7 @@ async function crawlWithHttp(ctx) {
       // `timeout` (used below for per-asset/per-link HEAD checks) — a page
       // that stalls must cost at most one bounded slot in the queue, not an
       // unbounded share of the module's overall wall-clock ceiling.
-      const pageResult = await fetchPage(url, pageTimeout, authHeadersFor(url, auth));
+      const pageResult = await fetchPage(url, pageTimeout, authHeadersFor(url, auth), guard);
 
       // #806: a page whose <link rel="canonical"> names a DIFFERENT page on
       // this host is that page's alias (`/index.html`, `/?utm=…`, a trailing-
@@ -194,23 +198,26 @@ async function crawlWithHttp(ctx) {
       for (const imgUrl of images) {
         try {
           // authHeadersFor is same-origin gated — external images get no auth
-          const imgResult = await checkUrl(imgUrl, timeout, authHeadersFor(imgUrl, auth));
+          const imgResult = await checkUrl(imgUrl, timeout, authHeadersFor(imgUrl, auth), guard);
           if (imgResult.rateLimited) {
             rateLimited.push({ url: imgResult.url, status: imgResult.status, kind: 'image' });
           } else if (imgResult.status >= 400) {
             brokenImages.push({ page: url, image: imgUrl, status: imgResult.status });
           }
-        } catch {
-          brokenImages.push({ page: url, image: imgUrl, status: 'timeout/error' });
+        } catch (err) {
+          if (err && err.blocked) blocked.push({ url: imgUrl, kind: 'image', reason: err.reason });
+          else brokenImages.push({ page: url, image: imgUrl, status: 'timeout/error' });
         }
       }
 
-      await collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited);
+      await collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited, { guard, blocked });
 
       if (checkExternal) {
         for (const link of links.external.slice(0, 20)) {
           const linkResult = await checkExternalLink(link.href);
-          if (linkResult.error) {
+          if (linkResult.blocked) {
+            if (!blocked.some((b) => b.url === link.href)) blocked.push({ url: link.href, kind: 'external-link', reason: linkResult.reason });
+          } else if (linkResult.error) {
             recordBrokenLink(brokenLinks, { page: url, link: link.href, status: 'timeout/error', type: 'external' });
           } else if (linkResult.rateLimited) {
             if (!rateLimited.some((r) => r.url === link.href)) rateLimited.push({ url: link.href, status: linkResult.status, kind: 'external-link', ...(linkResult.reason ? { reason: linkResult.reason } : {}) });
@@ -241,7 +248,8 @@ async function crawlWithHttp(ctx) {
   return { budgetExhausted };
 }
 
-async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited = []) {
+async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited = [], egress = {}) {
+  const { guard = null, blocked = [] } = egress;
   const scriptRegex = /<script[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
   const scriptUrls = new Set();
   let scriptMatch;
@@ -253,11 +261,12 @@ async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenSty
   }
   for (const scriptUrl of scriptUrls) {
     try {
-      const r = await checkUrl(scriptUrl, timeout, authHeadersFor(scriptUrl, auth));
+      const r = await checkUrl(scriptUrl, timeout, authHeadersFor(scriptUrl, auth), guard);
       if (r.rateLimited) rateLimited.push({ url: r.url, status: r.status, kind: 'script' });
       else if (r.status >= 400) brokenScripts.push({ page: url, script: scriptUrl, status: r.status });
-    } catch {
-      brokenScripts.push({ page: url, script: scriptUrl, status: 'timeout/error' });
+    } catch (err) {
+      if (err && err.blocked) blocked.push({ url: scriptUrl, kind: 'script', reason: err.reason });
+      else brokenScripts.push({ page: url, script: scriptUrl, status: 'timeout/error' });
     }
   }
 
@@ -272,11 +281,12 @@ async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenSty
   }
   for (const styleUrl of styleUrls) {
     try {
-      const r = await checkUrl(styleUrl, timeout, authHeadersFor(styleUrl, auth));
+      const r = await checkUrl(styleUrl, timeout, authHeadersFor(styleUrl, auth), guard);
       if (r.rateLimited) rateLimited.push({ url: r.url, status: r.status, kind: 'stylesheet' });
       else if (r.status >= 400) brokenStylesheets.push({ page: url, stylesheet: styleUrl, status: r.status });
-    } catch {
-      brokenStylesheets.push({ page: url, stylesheet: styleUrl, status: 'timeout/error' });
+    } catch (err) {
+      if (err && err.blocked) blocked.push({ url: styleUrl, kind: 'stylesheet', reason: err.reason });
+      else brokenStylesheets.push({ page: url, stylesheet: styleUrl, status: 'timeout/error' });
     }
   }
 }

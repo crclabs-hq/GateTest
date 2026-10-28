@@ -2,6 +2,17 @@ import { detectPlatform } from "./platform-detector";
 import { generatePlatformFix } from "./platform-fix-generator";
 import { matchTitleTag, matchMetaDescriptionTag } from "./html-extract";
 
+// CommonJS, required relatively: node:test loads this file outside webpack.
+// Every hop of the fetch is SSRF-validated (the route only validated the first URL).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { guardedFetch } = require("./guarded-fetch") as {
+  guardedFetch: (
+    url: string,
+    init?: RequestInit,
+    opts?: { allowPrivateNetwork?: boolean },
+  ) => Promise<{ response: Response; url: string; hops: number }>;
+};
+
 /**
  * Website Scanner — scan a live deployed URL without needing source code.
  *
@@ -124,18 +135,18 @@ export async function scanWebsite(rawUrl: string): Promise<WebScanResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     const start = Date.now();
-    const res = await fetch(url, {
+    const got = await guardedFetch(url, {
       signal: controller.signal,
-      redirect: "follow",
       headers: {
         "User-Agent": "GateTest/1.0 Site Scanner (gatetest.io)",
         "Accept": "text/html,application/xhtml+xml",
       },
     });
+    const res = got.response;
     clearTimeout(timer);
     responseMs = Date.now() - start;
     statusCode = res.status;
-    finalUrl = res.url || url;
+    finalUrl = res.url || got.url;
     headers = res.headers;
     html = await res.text().catch(() => "");
   } catch (err) {

@@ -23,6 +23,7 @@ const { crawlWithHttp } = require('./live-crawler-http-engine');
 const { generateFeedbackReport } = require('./live-crawler-report');
 const { resolveAuth, authHeadersFor, isLoginUrl } = require('./live-crawler-auth');
 const { retainPagesForChecks } = require('../core/live-scan-config');
+const { NODE_EGRESS_GUARD } = require('../core/ssrf-guard');
 
 // One definition of the per-page fetch budget, imported by both engines
 // (live-crawler-http-engine.js, live-crawler-browser-engine.js) and this
@@ -146,6 +147,7 @@ class LiveCrawlerModule extends BaseModule {
       timedOutPages: [],
       offSiteRedirects: [],
       rateLimited: [],
+      blocked: [],
     };
 
     let playwright = null;
@@ -184,9 +186,15 @@ class LiveCrawlerModule extends BaseModule {
     // before this fix.
     const crawlDeadlineTs = runStartedAt + Math.max(0, assignedTimeoutMs - pageTimeout);
 
+    // A hosted scan fetches a stranger's site from our box: every request this crawl makes
+    // (pages, and the images / scripts / stylesheets / links the page names) is refused
+    // when it targets a private, loopback or link-local address. The CLI crawls the
+    // operator's own machine, so it is not guarded. Decided by the runner's hosted flag alone:
+    // nothing in a scanned repository's config can switch it off.
+    const guard = this._isHosted(config) ? NODE_EGRESS_GUARD : null;
     const engineCtx = {
       baseUrl, maxPages, timeout, pageTimeout, checkExternal, slowThresholdMs, auth,
-      crawlDeadlineTs,
+      crawlDeadlineTs, guard,
       ...collectors,
     };
 
@@ -244,6 +252,7 @@ class LiveCrawlerModule extends BaseModule {
       redirects: collectors.redirects,
       timedOutPages: collectors.timedOutPages,
       rateLimited: collectors.rateLimited,
+      blocked: collectors.blocked,
       budgetExhausted: collectors.budgetExhausted,
       maxPages: collectors.maxPages,
       crawlElapsedMs: collectors.crawlElapsedMs,
@@ -325,6 +334,17 @@ class LiveCrawlerModule extends BaseModule {
         message: `${rateLimited.length} URL(s) NOT checked — the site rate-limited the crawl (HTTP 429) even after backing off, or answered a scanner with a bot challenge; they are not reported as broken`,
         details: rateLimited.slice(0, 30),
         suggestion: 'Re-run with a smaller --max-pages, or allow-list the scanner\'s user agent in the site\'s rate limiter.',
+      });
+    }
+
+    const blocked = c.blocked || [];
+    if (blocked.length > 0) {
+      // A hosted scan does not request a private, loopback or link-local address, even when the
+      // page names one. Said, never silently passed or called broken (doctrine §6).
+      result.addCheck('crawl:blocked-urls', true, {
+        severity: 'info',
+        message: `${blocked.length} URL(s) NOT checked — they point at a private, loopback or link-local address, which a hosted scan never requests; they are not reported as broken`,
+        details: blocked.slice(0, 30),
       });
     }
 

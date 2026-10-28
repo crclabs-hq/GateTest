@@ -35,6 +35,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { guardedFetch } = require('../core/guarded-fetch');
 
 const BACKUP_PLUGIN_SLUGS = [
   'updraftplus',
@@ -266,12 +267,13 @@ class WpBackupValidationModule extends BaseModule {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
-      const res = await fetch(url, {
+      // A hosted scan (our box, a stranger's URL) re-validates every redirect hop
+      // (src/core/guarded-fetch.js); the CLI on the operator's own machine does not.
+      const { response: res } = await guardedFetch(url, {
         method: 'GET',
         signal: ac.signal,
-        redirect: 'follow',
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
-      });
+      }, { allowPrivateNetwork: this.hosted !== true });
       const text = await res.text();
       return { status: res.status, body: text.slice(0, 64 * 1024) };
     } finally {

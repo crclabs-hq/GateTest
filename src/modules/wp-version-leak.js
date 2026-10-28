@@ -20,6 +20,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { guardedFetch } = require('../core/guarded-fetch');
 
 const VERSION_LEAK_VECTORS = [
   {
@@ -204,12 +205,13 @@ class WpVersionLeakModule extends BaseModule {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
-      const res = await fetch(url, {
+      // A hosted scan (our box, a stranger's URL) re-validates every redirect hop
+      // (src/core/guarded-fetch.js); the CLI on the operator's own machine does not.
+      const { response: res } = await guardedFetch(url, {
         method: 'GET',
         signal: ac.signal,
-        redirect: 'follow',
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
-      });
+      }, { allowPrivateNetwork: this.hosted !== true });
       // Limit body read to first 32KB — version leaks are in the head of
       // the document; pulling the full body wastes time on big homepages.
       const buf = await this._readUpTo(res, 32 * 1024);

@@ -10,6 +10,8 @@ const dns = require('dns');
 const https = require('https');
 const net = require('net');
 const tls = require('tls');
+const { guardedFetch } = require('../core/guarded-fetch');
+const { resolveAndValidateUrl } = require('../core/ssrf-guard');
 
 const CONCURRENCY = 5;
 const PROBE_TIMEOUT_MS = 10000;
@@ -338,15 +340,20 @@ function defaultProbe({ host, ip, family, timeoutMs }) {
   });
 }
 
-async function defaultFetchText(url) {
+/**
+ * robots.txt, sitemaps and the start page, from the target's own estate. Every redirect
+ * hop is SSRF-validated (src/core/guarded-fetch.js) unless `allowPrivate` says the operator
+ * is mapping an internal estate (the same switch the host probes obey). A refused hop
+ * answers null, which the caller reports as the source "not checked".
+ */
+async function defaultFetchText(url, opts = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const { response: res } = await guardedFetch(url, {
       signal: controller.signal,
-      redirect: 'follow',
       headers: { 'User-Agent': 'GateTest/1.0 estate discovery (gatetest.io)' },
-    });
+    }, { allowPrivateNetwork: opts.allowPrivate === true });
     const text = (await res.text()).slice(0, MAX_TEXT_BYTES);
     return { status: res.status, text };
   } catch {
@@ -356,7 +363,17 @@ async function defaultFetchText(url) {
   }
 }
 
-function defaultTlsSans(host) {
+/**
+ * The target's certificate SANs. The host is checked by the shared SSRF validator first
+ * (the name resolved, every address public) unless `allowPrivate` (an operator's internal
+ * estate). That check is resolve-then-connect: tls.connect resolves again, so a name that
+ * rebinds between the two is not closed here.
+ */
+async function defaultTlsSans(host, opts = {}) {
+  if (opts.allowPrivate !== true) {
+    const verdict = await resolveAndValidateUrl(`https://${host}/`);
+    if (!verdict.ok) return { error: verdict.reason };
+  }
   return new Promise((resolve) => {
     let settled = false;
     const done = (v) => { if (!settled) { settled = true; resolve(v); } };

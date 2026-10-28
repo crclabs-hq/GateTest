@@ -27,7 +27,7 @@
 
 "use strict";
 
-const { resolveAndValidateUrl } = require("../ssrf-guard");
+const { guardedFetch } = require("../guarded-fetch");
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -39,7 +39,6 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 // `wasm-unsafe-eval` even when a quote character is not directly between them.
 const CSP_UNSAFE_EVAL_TOKEN = /(?<![\w-])'unsafe-eval'/i;
 const MAX_REDIRECTS = 5;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const DEFAULT_USER_AGENT = "GateTest-Reliability/1.0 (+https://gatetest.io)";
 const MAX_BODY_BYTES = 256 * 1024; // 256 KB — enough for header / form scan
 
@@ -321,98 +320,43 @@ async function probeUrl({ url, _fetch, timeoutMs = DEFAULT_TIMEOUT_MS, authHeade
 
   const startedAt = Date.now();
 
-  // Manual redirect handling — each hop is re-validated through the same
-  // SSRF guard as the initial URL before being followed. A URL that passes
-  // validation can still 302 to an internal/metadata address; redirect:
-  // "follow" would silently chase it. Capped at MAX_REDIRECTS.
-  let currentUrl = url;
-  let response = null;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const hopCheck = await resolveAndValidateUrl(currentUrl);
-    if (!hopCheck.ok) {
-      return {
-        findings: [{
-          module: "webHeaders",
-          severity: "error",
-          file: url,
-          rule: hop === 0 ? "blocked-address" : "redirect-blocked",
-          message: hop === 0
-            ? `Refusing to probe a blocked address (${hopCheck.reason})`
-            : `Redirected to a blocked address (${hopCheck.reason}) — refusing to follow`,
-        }],
-        durationMs: Date.now() - startedAt,
-        status: null,
-        error: hop === 0 ? "blocked-address" : "redirect-blocked",
-      };
+  // Every hop (the first included) is re-validated through the same SSRF guard before it
+  // is followed, by the one shared helper (src/core/guarded-fetch.js). A URL that passes
+  // validation can still 302 to an internal/metadata address; redirect: "follow" would
+  // silently chase it. Capped at MAX_REDIRECTS. Session auth (authed scans) rides only
+  // while the hop is on the original target's origin: the helper drops it, and every
+  // other header it does not know, the moment a redirect leaves that origin.
+  const finding = (rule, severity, message) => ({
+    findings: [{ module: "webHeaders", severity, file: url, rule, message }],
+    durationMs: Date.now() - startedAt,
+    status: null,
+  });
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  let response;
+  try {
+    ({ response } = await guardedFetch(url, {
+      method: "GET",
+      signal: ac.signal,
+      headers: { "User-Agent": DEFAULT_USER_AGENT, Accept: "*/*", ...(authHeaders && typeof authHeaders === "object" ? authHeaders : {}) },
+    }, { fetchImpl, maxRedirects: MAX_REDIRECTS }));
+  } catch (err) {
+    if (err && err.blocked) {
+      const rule = err.hop === 0 ? "blocked-address" : "redirect-blocked";
+      const message = err.hop === 0
+        ? `Refusing to probe a blocked address (${err.reason})`
+        : `Redirected to a blocked address (${err.reason}) — refusing to follow`;
+      return { ...finding(rule, "error", message), error: rule };
     }
-
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
-    let hopResponse;
-    try {
-      // Session auth (authed scans) is attached ONLY while the hop is on
-      // the original target's origin — a redirect to any other origin
-      // continues without it, so tokens can't leak off-target.
-      let sameOriginAuth = {};
-      if (authHeaders && typeof authHeaders === "object") {
-        try {
-          if (new URL(currentUrl).origin === parsed.origin) sameOriginAuth = authHeaders;
-        } catch { /* error-ok — unparseable hop — no auth */ }
-      }
-      hopResponse = await fetchImpl(currentUrl, {
-        method: "GET",
-        redirect: "manual",
-        signal: ac.signal,
-        headers: { "User-Agent": DEFAULT_USER_AGENT, Accept: "*/*", ...sameOriginAuth },
-      });
-    } catch (err) {
-      clearTimeout(timer);
-      return {
-        findings: [{
-          module: "webHeaders",
-          severity: "error",
-          file: url,
-          rule: "request-failed",
-          message: `Probe request failed: ${err && err.message ? err.message : String(err)}`,
-        }],
-        durationMs: Date.now() - startedAt,
-        status: null,
-        error: err && err.name === "AbortError" ? "timeout" : "fetch-error",
-      };
+    if (err && err.reason === "too-many-redirects") {
+      return { ...finding("too-many-redirects", "warning", `Exceeded ${MAX_REDIRECTS} redirects while probing`), error: "too-many-redirects" };
     }
-    clearTimeout(timer);
-
-    const location = REDIRECT_STATUSES.has(hopResponse.status) &&
-      hopResponse.headers && typeof hopResponse.headers.get === "function"
-      ? hopResponse.headers.get("location")
-      : null;
-
-    if (!location) {
-      response = hopResponse;
-      break;
-    }
-    try {
-      currentUrl = new URL(location, currentUrl).toString();
-    } catch {
-      response = hopResponse;
-      break;
-    }
-    // Loop continues — next iteration re-validates currentUrl before fetching it.
-  }
-
-  if (!response) {
     return {
-      findings: [{
-        module: "webHeaders",
-        severity: "warning",
-        file: url,
-        rule: "too-many-redirects",
-        message: `Exceeded ${MAX_REDIRECTS} redirects while probing`,
-      }],
-      durationMs: Date.now() - startedAt,
-      status: null,
-      error: "too-many-redirects",
+      ...finding("request-failed", "error", `Probe request failed: ${err && err.message ? err.message : String(err)}`),
+      error: err && err.name === "AbortError" ? "timeout" : "fetch-error",
     };
+  } finally {
+    clearTimeout(timer);
   }
 
   let bodySnippet = "";

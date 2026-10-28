@@ -80,6 +80,13 @@ const jsonMocks = () => ({
   '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => engineFile },
   '@/app/lib/reliability/url-prober': { probeUrl: async () => ({ findings: [], durationMs: 1, status: 200 }) },
   '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+  // The real fetchLivePage, with the address validation (src/core/guarded-fetch.js) opted out: the
+  // fake site is `site.example`, a reserved name no resolver answers and no hosted scan may fetch.
+  // tests/ssrf-redirect-guard.test.js proves the validation itself.
+  '@/app/lib/live-scan-config': (() => {
+    const real = require('../website/app/lib/live-scan-config');
+    return { ...real, fetchLivePage: (u, o) => real.fetchLivePage(u, { ...o, allowPrivateNetwork: true }) };
+  })(),
   '@/app/lib/site-grade-probe': { probeTls: async (url, opts) => { state.probedWith.push({ url, opts }); return state.tls; } },
 });
 const streamMocks = () => ({

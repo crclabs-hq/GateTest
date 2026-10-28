@@ -13,60 +13,62 @@
  * given identical responses. Used by /api/scan/recommend.
  */
 
-const http = require('http');
-const https = require('https');
-const { URL } = require('url');
 const { siteUrl } = require('./site-url');
+const { guardedFetch } = require('./guarded-fetch');
 
 const FETCH_TIMEOUT_MS = 8000;
 const MAX_BODY_BYTES = 200 * 1024; // 200 KB — enough for HTML <head> + early body
 
-function fetchProbe(url, timeoutMs = FETCH_TIMEOUT_MS) {
-  return new Promise((resolve, reject) => {
-    let parsed;
-    try { parsed = new URL(url); }
-    catch { reject(new Error('Invalid URL')); return; }
-    const client = parsed.protocol === 'https:' ? https : http;
-    const startedAt = Date.now();
-    const req = client.get(url, {
-      timeout: timeoutMs,
+/** Read at most `maxBytes` of a response body, then let the rest go. */
+async function readCapped(res, maxBytes) {
+  const reader = res.body && typeof res.body.getReader === 'function' ? res.body.getReader() : null;
+  if (!reader) return String(await res.text().catch(() => '')).slice(0, maxBytes);
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = '';
+  while (bytes < maxBytes) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    text += decoder.decode(value, { stream: true });
+  }
+  try { await reader.cancel(); } catch { /* error-ok: the stream may already be closed; the bytes read are kept */ }
+  return text.slice(0, maxBytes);
+}
+
+/**
+ * ONE GET to a URL a visitor typed, with every redirect hop SSRF-validated
+ * (src/core/guarded-fetch.js). It used to follow redirects, without limit, with
+ * no check on where they led.
+ */
+async function fetchProbe(url, timeoutMs = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+  try {
+    const got = await guardedFetch(url, {
+      signal: controller.signal,
       headers: {
         'User-Agent': `GateTest/1.0 (URL Stack Detector +${siteUrl('/bot')})`,
         Accept: 'text/html,application/xhtml+xml,*/*',
       },
-    }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        // Follow ONE redirect — most sites redirect / to /en or HTTPS.
-        try {
-          const next = new URL(res.headers.location, url).href;
-          fetchProbe(next, timeoutMs).then((r) => resolve({ ...r, redirected: true, originalUrl: url }))
-            .catch(reject);
-        } catch (e) { reject(e); }
-        return;
-      }
-      let bytes = 0;
-      let body = '';
-      res.on('data', (chunk) => {
-        bytes += chunk.length;
-        if (bytes > MAX_BODY_BYTES) {
-          body += chunk.toString('utf8', 0, MAX_BODY_BYTES - (bytes - chunk.length));
-          req.destroy();
-        } else {
-          body += chunk.toString('utf8');
-        }
-      });
-      res.on('end', () => resolve({
-        status: res.statusCode,
-        headers: res.headers,
-        body,
-        responseMs: Date.now() - startedAt,
-        finalUrl: url,
-        redirected: false,
-      }));
     });
-    req.on('timeout', () => { req.destroy(new Error(`probe timed out after ${timeoutMs}ms`)); });
-    req.on('error', reject);
-  });
+    const body = await readCapped(got.response, MAX_BODY_BYTES);
+    return {
+      status: got.response.status,
+      headers: Object.fromEntries(got.response.headers),
+      body,
+      responseMs: Date.now() - startedAt,
+      finalUrl: got.url,
+      redirected: got.hops > 0,
+      ...(got.hops > 0 ? { originalUrl: url } : {}),
+    };
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error(`probe timed out after ${timeoutMs}ms`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
