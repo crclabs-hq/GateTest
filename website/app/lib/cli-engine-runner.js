@@ -35,7 +35,7 @@ const { bandCountsOfResult } = require('./severity-map');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
- * @typedef {{ name: string; status: string; checks: number; issues: number; duration: number; details?: string[]; skipped?: string }} ModuleResultEnvelope
+ * @typedef {{ name: string; status: string; checks: number; issues: number; duration: number; details?: string[]; skipped?: string; crashed?: string }} ModuleResultEnvelope
  */
 
 const DEFAULT_SUITE = 'full';
@@ -226,6 +226,21 @@ function translateResult(r) {
   const totalChecksForModule = errors + warnings + info + passedChecks;
   const issues = errors + warnings;
 
+  // A module that THREW or timed out (runner.js `result.fail(err)`: status
+  // 'failed' plus `error`) and recorded no error check is not a pass and not a
+  // by-design skip: it did not complete. Without this stamp it arrives here as
+  // `{status:'skipped', checks:0}`, indistinguishable from a module with
+  // nothing to check, and every surface reads it as clean (Doctrine #1).
+  // `status` is deliberately not reshaped; `crashed` carries the fact, and
+  // `skipped` (when the engine gave no reason) carries it in words for the
+  // readers that already print a skip reason.
+  // Accepted residual: a module that throws AFTER recording error checks is not
+  // stamped: its findings are in the result and the engine gate is BLOCKED on
+  // them, so it already reads as failed.
+  const crashed = r.status === 'failed' && errors === 0
+    ? String(r.error || 'module did not complete').slice(0, 200)
+    : null;
+
   let status;
   if (r.skipped) status = 'skipped';
   else if (errors > 0) status = 'failed';
@@ -263,6 +278,7 @@ function translateResult(r) {
     details,
     bands: bandCountsOfResult(r),
     ...(r.skipped ? { skipped: r.skipped } : {}),
+    ...(crashed ? { crashed, ...(r.skipped || status !== 'skipped' ? {} : { skipped: `did not complete: ${crashed}` }) } : {}),
   };
 }
 

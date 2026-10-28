@@ -326,6 +326,124 @@ describe('Doctrine #1: a scan with a gap the public form cannot show is never si
   });
 });
 
+// ---------------------------------------------------------------------------
+// REAL engine output. Hand-built shapes passed a review that the real engine
+// then failed twice (a crash arrived as a reasonless skip; every hosted scan
+// carries history deferrals), so these cases feed what runFullEngine actually
+// returns into the planner. Only the diff attribution (`inDiff`, which the
+// queue worker adds from the base commit in scan-executor.ts) is applied here.
+// ---------------------------------------------------------------------------
+describe('real hosted engine output (runFullEngine, suite full)', () => {
+  const engineRunner = require(path.join(ROOT, 'website', 'app', 'lib', 'cli-engine-runner.js'));
+  const syntaxModule = require(path.join(ROOT, 'src', 'modules', 'syntax.js'));
+  const CLEAN = 'module.exports = 1;\n';
+  const BAD = 'const aws = "AKIAIOSFODNN7EXAMPLE1";\nconst k = "sk_live_4eC39HqLyjWDarjtT1zdp7dc";\nmodule.exports = 1;\n';
+
+  async function realScan({ source, throws = false, newOnLine = null }) {
+    const original = syntaxModule.prototype.run;
+    if (throws) syntaxModule.prototype.run = async function run() { throw new Error('boom from syntax'); };
+    let res;
+    try {
+      res = await engineRunner.runFullEngine({
+        fileContents: [{ path: 'package.json', content: '{"name":"x","version":"1.0.0"}' }, { path: 'src/a.js', content: source }],
+        suite: 'full',
+        workspaceParent: makeTempDir('gt-d7-real-'),
+      });
+    } finally {
+      syntaxModule.prototype.run = original;
+    }
+    const findings = res.findings.map((f) => ({
+      ...f,
+      inDiff: newOnLine !== null && f.file === 'src/a.js' && f.line === newOnLine,
+      inChangedFile: f.file === 'src/a.js',
+    }));
+    return { ...res, status: 'complete', findings, changedFiles: 1 };
+  }
+  const plan = (scanResult) => callback.planPublicPrComment('alice/webapp', SHA, scanResult, 'https://gatetest.io/scan/status', 'advisory');
+
+  it('control: a clean PASSED run, with the standing by-design gaps real scans carry, is quiet', async () => {
+    const res = await realScan({ source: CLEAN });
+    assert.strictEqual(res.engineMeta.gateStatus, 'PASSED');
+    assert.ok(res.engineMeta.deferred.some((d) => d.kind === 'needs-history'), 'the real run defers the history checks');
+    assert.ok(res.engineMeta.deferred.some((d) => d.module === 'mutation'));
+    assert.strictEqual(plan(res).action, 'quiet');
+  });
+
+  it('a module that throws, alone: the stamp is on the envelope and the public path steps aside', async () => {
+    const res = await realScan({ source: CLEAN, throws: true });
+    const syntax = res.modules.find((m) => m.name === 'syntax');
+    assert.match(syntax.crashed, /boom from syntax/);
+    assert.strictEqual(syntax.status, 'skipped', 'status is not reshaped');
+    assert.strictEqual(plan(res), null);
+  });
+
+  it('a crash beside a PRE-EXISTING blocking finding is not quiet: the full comment says the module did not complete', async () => {
+    const res = await realScan({ source: BAD, throws: true });
+    assert.strictEqual(res.engineMeta.gateStatus, 'BLOCKED');
+    assert.ok(res.findings.some((f) => f.blocking === true && f.inDiff === false), 'a real pre-existing blocking finding');
+    assert.strictEqual(plan(res), null);
+    const gh = fakeGitHub();
+    await run(gh, res, { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 1);
+    assert.match(gh.comments[0].body, /Did not complete:\*\* `syntax`/);
+    assert.match(gh.comments[0].body, /boom from syntax/);
+    const passedList = gh.comments[0].body.split('modules passed</summary>')[1] || '';
+    assert.ok(passedList.length > 0 && !passedList.includes('`syntax`'), 'a module that did not complete is not listed as passed');
+    assert.doesNotMatch(gh.comments[0].body, /no new findings in this change/);
+  });
+
+  it('control: the same pre-existing blocking finding WITHOUT a crash is a clean PR for the diff (quiet)', async () => {
+    const res = await realScan({ source: BAD });
+    assert.strictEqual(res.engineMeta.gateStatus, 'BLOCKED');
+    assert.strictEqual(plan(res).action, 'quiet');
+  });
+
+  it('a new finding in the diff gives the public post, listing only it', async () => {
+    const res = await realScan({ source: BAD, newOnLine: 2 });
+    const p = plan(res);
+    assert.strictEqual(p.action, 'post');
+    assert.strictEqual(p.findings.length, 1);
+    assert.match(p.body, /1 new finding in this change/);
+    assert.match(p.body, /src\/a\.js:2/);
+    assert.doesNotMatch(p.body, /src\/a\.js:1\b/, 'the pre-existing secret on line 1 is not listed as new');
+  });
+
+  it('the full comment for a crashed module also says so on a private repo', async () => {
+    const res = await realScan({ source: CLEAN, throws: true });
+    const gh = fakeGitHub();
+    await run(gh, res, { repoVisibility: 'private' });
+    assert.match(gh.comments[0].body, /Did not complete:\*\* `syntax`/);
+  });
+
+  describe('translateResult stamps a thrown module and nothing else', () => {
+    const { translateResult } = engineRunner;
+    it('a module that threw (failed, no error check) is stamped crashed, with a skip reason in words', () => {
+      const m = translateResult({ module: 'x', status: 'failed', errors: 0, passedChecks: 0, error: 'Error: boom', checks: [] });
+      assert.strictEqual(m.crashed, 'Error: boom');
+      assert.strictEqual(m.status, 'skipped');
+      assert.match(m.skipped, /did not complete/);
+    });
+    it('no error text still stamps it', () => {
+      assert.match(translateResult({ module: 'x', status: 'failed', errors: 0, error: null, checks: [] }).crashed, /did not complete/);
+    });
+    it('control: a by-design zero-check skip is NOT stamped', () => {
+      const m = translateResult({ module: 'cacheHeaders', status: 'passed', errors: 0, passedChecks: 0, checks: [], error: null });
+      assert.strictEqual(m.crashed, undefined);
+      assert.strictEqual(m.status, 'skipped');
+    });
+    it('control: a module that failed ON FINDINGS is not a crash', () => {
+      const m = translateResult({ module: 'secrets', status: 'failed', errors: 2, passedChecks: 1, error: '2 error(s): a, b', checks: [] });
+      assert.strictEqual(m.crashed, undefined);
+      assert.strictEqual(m.status, 'failed');
+    });
+    it('control: an explicit engine skip keeps its own reason and is not a crash', () => {
+      const m = translateResult({ module: 'x', status: 'skipped', skipped: 'needs a site', errors: 0, checks: [] });
+      assert.strictEqual(m.crashed, undefined);
+      assert.strictEqual(m.skipped, 'needs a site');
+    });
+  });
+});
+
 describe('a public push (no pull request) is untouched', () => {
   it('posts a commit status and no comment, as before', async () => {
     const gh = fakeGitHub();

@@ -285,7 +285,13 @@ function notCheckedLines(scanResult, modules) {
   const budgetLine = partialSentence(scanResult);
   if (budgetLine) out.push(`> ${budgetLine}`);
   const deferred = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
-  const skipped = modules.filter((m) => m && (m.status === 'skipped' || m.status === 'deferred')).map((m) => m.name);
+  // A module that threw or timed out did not complete: said in its own words
+  // first, never folded into "not checked" and never counted as passed.
+  const crashed = modules.filter((m) => m && m.crashed);
+  if (crashed.length) {
+    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${String(m.crashed).replace(/\s+/g, ' ').slice(0, 120)})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
+  }
+  const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred')).map((m) => m.name);
   const notRun = [
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
@@ -435,7 +441,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
 
     // Modules with issues first, then passed modules (collapsed).
     const failed = modules.filter((m) => m.issues > 0 || m.status === 'failed');
-    const passed = modules.filter((m) => m.issues === 0 && m.status !== 'failed');
+    const passed = modules.filter((m) => m.issues === 0 && m.status !== 'failed' && !m.crashed);
 
     // "What matters" — the ranked, cross-module-deduped registry view when
     // the engine produced one. A hard BUDGET of PR_COMMENT_TOP_FINDINGS
@@ -621,13 +627,15 @@ function standingGapModules() {
  * scan to today's full comment, which says the not-checked state in words:
  *   - the engine's own gate verdict is missing, or is REPORT_ONLY / PARTIAL /
  *     NOT_CHECKED (only PASSED and BLOCKED are modelled);
- *   - a module crashed or timed out (failed or errored with no finding behind
- *     it), or the engine gate is BLOCKED with no blocking finding to explain it;
+ *   - a module crashed or timed out (`crashed`, stamped by cli-engine-runner.js
+ *     translateResult; failed or errored with no finding behind it), or the engine gate is BLOCKED with no blocking finding to explain it;
  *   - a module was skipped, or deferred, for any reason that is not the
  *     standing by-design gap (zero applicable files, the hosted-unsafe list, the
  *     suite's own deferrals).
  */
 function publicCoverageComplete(scanResult) {
+  // eslint-disable-next-line global-require
+  const { NEEDS_HISTORY } = require('../../../src/core/history-checks');
   const meta = scanResult.engineMeta;
   const gate = meta && typeof meta.gateStatus === 'string' ? meta.gateStatus : null;
   if (gate !== 'PASSED' && gate !== 'BLOCKED') return false;
@@ -638,14 +646,18 @@ function publicCoverageComplete(scanResult) {
   for (const m of modules) {
     if (!m) continue;
     const noFinding = !(m.issues > 0);
-    if (m.error || m.timedOut === true || ((m.status === 'failed' || m.status === 'error' || m.status === 'timeout') && noFinding)) return false;
+    if (m.crashed || m.error || m.timedOut === true || ((m.status === 'failed' || m.status === 'error' || m.status === 'timeout') && noFinding)) return false;
     if (m.status === 'skipped' || m.status === 'deferred') {
       const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && !m.skipped);
       if (!byDesign) return false;
     }
   }
   const deferred = Array.isArray(meta.deferred) ? meta.deferred : [];
-  return deferred.every((d) => standing.has(d && d.module ? d.module : d));
+  // A history check on a hosted scan is deferred with kind NEEDS_HISTORY: the
+  // scan reads a one-commit snapshot (cli-engine-runner.js seedGitRepo), so
+  // prSize, prQuality and fakeFixDetector can never run there. That is the
+  // standing state of every hosted scan, named by kind, not by module list.
+  return deferred.every((d) => (d && d.kind === NEEDS_HISTORY) || standing.has(d && d.module ? d.module : d));
 }
 
 /**
