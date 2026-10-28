@@ -54,7 +54,6 @@ const GO_SPEC = {
   name: 'go',
   displayName: 'Go',
   extensions: ['.go'],
-  testFilePattern: /_test\.go$/,
   mask: true,
   patterns: [
     // `_` as the LAST assigned name with a CALL on the right — the canonical
