@@ -137,29 +137,57 @@ const REQUEST_ROOT_RE = /^(?:req|request)$/i;
 
 // WHAT a chain that ends in a credential name is read from (review of PR 7295:
 // `${errors.password}`, `${messages.secret}`, `${schema.password}` are
-// validation text, not a credential). The model is the one main had before
-// 7295, with the label exemptions kept: ANY chain ending in a credential name
-// fires UNLESS a label or validation segment (`errors`, `messages`, `schema`,
-// `i18n`, `t`, `mask`, ...) sits before the last. Judged by NAME TOKENS
-// (`fieldErrors` -> field, errors), never substrings. 7295 narrowed it to
-// "the root must hold a runtime value" and lost `${form.password}`,
+// validation text, not a credential). The model is the one the FIRST 7295
+// commit had, with the label exemptions kept: ANY chain ending in a credential
+// name fires UNLESS a label or validation segment (`errors`, `messages`,
+// `schema`, `i18n`, `t`, `mask`, ...) sits before the last. Judged by NAME
+// TOKENS (`fieldErrors` -> field, errors), never substrings. 7295 narrowed it
+// to "the root must hold a runtime value" and lost `${form.password}`,
 // `${dto.password}`, `${payload.password}`, `${creds.password}` and
-// `${result.password}` (GT-F.82): a credential read by name is the leak whatever
-// the receiver is called, and a root allow-list can never name them all.
+// `${result.password}` (GT-F.82): a credential read by name is the leak
+// whatever the receiver is called, and a root allow-list can never name them
+// all. `form`, `dto`, `payload`, `creds`, `result` and `state` are NOT labels.
 //   `${err.secret}` is quiet (`err` is a label); `${result.pass}` is quiet (`pass`
 //   alone is not a credential tail). `${config.secret}` stays a TRUE POSITIVE:
 //   the live secret reaches the log aggregation exactly as `${user.password}` does.
-const LABEL_TOKENS = new Set(['errors', 'error', 'err', 'messages', 'message', 'msg', 'labels', 'label', 'field', 'fields', 'mask', 'masked', 'schema', 'rules', 'rule', 'placeholder', 'placeholders', 'i18n', 't']);
+const LABEL_TOKENS = new Set([
+  'errors', 'error', 'err', 'errs', 'messages', 'message', 'msg', 'labels', 'label', 'field', 'fields', 'mask', 'masked',
+  'schema', 'rules', 'rule', 'placeholder', 'placeholders', 'i18n', 't',
+  'validation', 'validations', 'validator', 'strings', 'translation', 'translations', 'locale', 'locales',
+  'copy', 'text', 'texts', 'route', 'routes', 'hint', 'hints', 'help', 'title', 'name', 'type',
+]);
 const hasToken = (segment, set) => nameTokens(segment).some((t) => set.has(t));
 
 // `process.env.<NAME>` reads the live secret when NAME ends in a credential
-// word: STRIPE_SECRET, JWT_SECRET_KEY, API_TOKEN, DB_PASSWORD, PRIVATE_KEY. The
-// word must be the LAST name token (`TOKEN_TTL`, `SECRET_PATH`, `KEY_ID` name
-// something else), and a PUBLIC_ name is public by its own words.
-const ENV_CREDENTIAL_WORDS = new Set(['secret', 'secrets', 'token', 'key', 'password', 'passwd', 'pwd', 'private', 'passphrase', 'credential', 'credentials']);
+// word: STRIPE_SECRET, API_TOKEN, DB_PASSWORD, SMTP_PASS. The word must be the
+// LAST name token (`TOKEN_TTL`, `SECRET_PATH`, `KEY_ID` name something else).
+// `PASS` counts only as a whole token (`DB_PASS`; not `PASSPORT_*`, `BYPASS`).
+//   A trailing KEY is the weak word (CACHE_KEY, SORT_KEY, S3_KEY name a cache
+//   entry, a sort column, an object path): it fires only with another
+//   credential-ish token beside it (`API_KEY`, `JWT_SECRET_KEY`, `STRIPE_KEY`).
+//   PRECEDENCE, first match wins:
+//     1. PUBLIC / PUBLISHABLE in the name: quiet, public by its own words.
+//     2. a SECRET-ONLY token (secret, private, service, admin, signing,
+//        encryption, master): fires. `FIREBASE_PRIVATE_KEY` and
+//        `SUPABASE_SERVICE_ROLE_KEY` are secrets whatever vendor they name.
+//     3. a public-by-design client token (anon, site, maps, firebase, client+id):
+//        quiet. `SUPABASE_ANON_KEY`, `RECAPTCHA_SITE_KEY`, `GOOGLE_MAPS_API_KEY`,
+//        `FIREBASE_API_KEY` ship in the browser bundle.
+//     4. otherwise the credential-word rule above. `API_KEY` fires.
+const ENV_CREDENTIAL_WORDS = new Set(['secret', 'secrets', 'token', 'password', 'passwd', 'pwd', 'pass', 'private', 'passphrase', 'credential', 'credentials']);
+const ENV_KEY_COMPANIONS = new Set(['api', 'secret', 'private', 'access', 'auth', 'signing', 'encryption', 'master', 'service', 'admin', 'webhook', 'jwt', 'stripe']);
+const ENV_SECRET_ONLY = new Set(['secret', 'private', 'service', 'admin', 'signing', 'encryption', 'master']);
+const ENV_PUBLIC_BY_NAME = new Set(['public', 'publishable']);
+const ENV_PUBLIC_BY_DESIGN = new Set(['anon', 'site', 'maps', 'firebase']);
 function envNameIsCredential(name) {
   const toks = nameTokens(name);
-  return toks.length > 0 && !toks.includes('public') && ENV_CREDENTIAL_WORDS.has(toks[toks.length - 1]);
+  if (toks.length === 0 || toks.some((t) => ENV_PUBLIC_BY_NAME.has(t))) return false;
+  const last = toks[toks.length - 1];
+  const credentialWord = ENV_CREDENTIAL_WORDS.has(last) || (last === 'key' && toks.slice(0, -1).some((t) => ENV_KEY_COMPANIONS.has(t)));
+  if (!credentialWord) return false;
+  if (toks.some((t) => ENV_SECRET_ONLY.has(t))) return true;
+  const clientId = toks.some((t, i) => t === 'client' && toks[i + 1] === 'id');
+  return !(clientId || toks.some((t) => ENV_PUBLIC_BY_DESIGN.has(t)));
 }
 
 /** Does the member chain `segs` (`['req', 'body', 'password']`) read a credential? */

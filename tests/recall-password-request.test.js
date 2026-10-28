@@ -187,6 +187,7 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
   it('NEGATIVE: `token` and `auth` off a non-request root are labels, not credentials (lexer, auth type)', async () => {
     assert.deepStrictEqual(await logHits('logger.error(`Unexpected token ${this.token}`);'), []);
     assert.deepStrictEqual(await logHits('logger.info(`auth ${auth.type}`);'), []);
+    // DELIBERATE REVERSAL (GT-F.82): PR 7295 asserted `${process.env.API_TOKEN}` quiet; it is now a true positive (PAIRS below).
     assert.deepStrictEqual(await logHits('logger.info(`kind ${token.type}`);'), []);
   });
 
@@ -240,6 +241,42 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
     ['process.env.API_TOKEN', 'process.env.TOKEN_TTL'],
     ['process.env.DB_PASSWORD', 'process.env.DB_PASSWORD_MIN_LENGTH'],
     ['process.env.JWT_PRIVATE_KEY', 'process.env.JWT_PRIVATE_KEY_PATH'],
+    // review of PR 7325: label-like roots are text, `form`/`dto`/`payload`/`creds`/`result`/`state` are not
+    ['state.password', 'validation.password'],
+    ['form.password', 'validator.password'],
+    ['form.password', 'validations.secret'],
+    ['form.password', 'strings.password'],
+    ['form.password', 'translations.password'],
+    ['form.password', 'translation.password'],
+    ['form.password', 'locale.password'],
+    ['form.password', 'locales.password'],
+    ['form.password', 'copy.password'],
+    ['form.password', 'text.password'],
+    ['form.password', 'texts.password'],
+    ['form.password', 'route.password'],
+    ['form.password', 'routes.password'],
+    ['form.password', 'hint.password'],
+    ['form.password', 'hints.password'],
+    ['form.password', 'help.password'],
+    ['form.password', 'title.password'],
+    ['form.password', 'name.password'],
+    ['form.password', 'type.password'],
+    ['form.password', 'errs.password'],
+    // a trailing KEY fires only beside another credential token
+    ['process.env.API_KEY', 'process.env.CACHE_KEY'],
+    ['process.env.API_KEY', 'process.env.SORT_KEY'],
+    ['process.env.API_KEY', 'process.env.S3_KEY'],
+    ['process.env.STRIPE_KEY', 'process.env.KEY'],
+    ['process.env.JWT_SECRET_KEY', 'process.env.PUBLISHABLE_KEY'],
+    ['process.env.RECAPTCHA_SECRET_KEY', 'process.env.RECAPTCHA_SITE_KEY'],
+    ['process.env.SUPABASE_SERVICE_ROLE_KEY', 'process.env.SUPABASE_ANON_KEY'],
+    ['process.env.FIREBASE_PRIVATE_KEY', 'process.env.FIREBASE_API_KEY'],
+    ['process.env.AWS_ACCESS_KEY', 'process.env.GOOGLE_MAPS_API_KEY'],
+    ['process.env.OAUTH_CLIENT_SECRET', 'process.env.OAUTH_CLIENT_ID'],
+    // PASS is a credential word only as a whole token
+    ['process.env.DB_PASS', 'process.env.PASSPORT_STRATEGY'],
+    ['process.env.SMTP_PASS', 'process.env.BYPASS_AUTH'],
+    ['process.env.SMTP_PASS', 'process.env.BYPASS'],
   ];
   for (const [fires, quiet] of PAIRS) {
     it(`GT-F.82 control pair: \${${fires}} fires, \${${quiet}} stays quiet`, async () => {
@@ -257,6 +294,21 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
       assert.deepStrictEqual(await logHits(`logger.warn(\`invalid: \${${hole}}\`);`), [], hole);
     }
     assert.deepStrictEqual(await logHits('logger.warn(`pw ${redact(form.password)} ${mask(dto.password)}`);'), []);
+  });
+
+  // KNOWN GAP (GT-F.82, reviewer's note): `${req.body.passwordResetToken}` stays quiet. `passwordResetToken`
+  // is a reset token, not the password, and no tail rule separates it from `passwordResetRequested` by name alone.
+  it('GT-F.82: a request field that merely starts with `password` stays quiet (known gap: passwordResetToken)', async () => {
+    for (const hole of ['req.body.passwordResetToken', 'req.body.passwordResetRequested']) {
+      assert.deepStrictEqual(await logHits(`logger.warn(\`x \${${hole}}\`);`), [], hole);
+    }
+  });
+
+  it('GT-F.82: public-by-design env names are quiet, `PUBLIC`/`PUBLISHABLE` win over everything, a secret-only token beats a vendor name', async () => {
+    for (const quiet of ['process.env.NEXT_PUBLIC_API_KEY', 'process.env.NEXT_PUBLIC_STRIPE_SECRET', 'process.env.STRIPE_PUBLISHABLE_KEY']) {
+      assert.deepStrictEqual(await logHits(`logger.info(\`v \${${quiet}}\`);`), [], quiet);
+    }
+    assert.deepStrictEqual(await logHits('logger.info(`v ${process.env.FIREBASE_PRIVATE_KEY}`);'), HIT);
   });
 
   it('GT-F.82: a label token is a token, not a substring (`terms`, `format`, `tenant` are not labels)', async () => {
