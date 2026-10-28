@@ -137,7 +137,7 @@ describe('BYOK is never counted', () => {
   it('/api/scan/fix books only through the guard, flagged automatic by the guard\'s own check, and never refuses a paid request', () => {
     const src = fs.readFileSync(path.join(ROOT, 'website/app/api/scan/fix/route.ts'), 'utf8');
     assert.match(src, /isAutomaticFixCaller\(\{ isAdmin, headers: req\.headers \}\)/);
-    assert.equal((src.match(/await bookFixSpend\(\{ automatic: automaticCaller,/g) || []).length, 2, 'both the normal and the 402 ledger writes book through the guard');
+    assert.equal((src.match(/await bookFixSpend\(\{ run: _budgetTracker, automatic: automaticCaller,/g) || []).length, 2, 'both the normal and the 402 ledger writes book through the guard');
     assert.doesNotMatch(src, /recordServerSpend/, 'the route never records directly');
     assert.doesNotMatch(src, /checkServerSpend/, 'the paid fix route books spend; it never refuses a customer for our budget');
   });
@@ -167,6 +167,28 @@ describe('only the automatic watch fix counts toward the daily total', () => {
     assert.equal(rows.length, 1);
     assert.ok(rows[0].values.includes(guard.SERVER_ACCOUNT_KEY));
     assert.ok(rows[0].values.includes(12000) && rows[0].values.includes(4000));
+  });
+
+  it('one run booked twice (normal path, then the outer BUDGET_EXCEEDED catch) is booked once; later spend books only the delta', async () => {
+    const sql = makeSql();
+    const run = {};
+    const first = await guard.bookFixSpend({ sql, automatic: true, snap, model: 'claude-sonnet-5', run });
+    assert.equal(first.recorded, true);
+    assert.deepEqual(await guard.bookFixSpend({ sql, automatic: true, snap, model: 'claude-sonnet-5', run }), { recorded: false, reason: 'already-booked' });
+    assert.equal(sql.usageInserts().length, 1, 'the same snapshot is never booked twice');
+    const grown = { callCount: 5, inputTokens: 20000, outputTokens: 6000, byok: false };
+    assert.equal((await guard.bookFixSpend({ sql, automatic: true, snap: grown, model: 'claude-sonnet-5', run })).recorded, true);
+    const rows = sql.usageInserts();
+    assert.equal(rows.length, 2);
+    assert.ok(rows[1].values.includes(8000) && rows[1].values.includes(2000), 'only the delta since the first booking');
+    const other = {};
+    await guard.bookFixSpend({ sql, automatic: true, snap, model: 'claude-sonnet-5', run: other });
+    assert.equal(sql.usageInserts().length, 3, 'a different run is booked in full (control)');
+  });
+
+  it('the fix route passes its tracker as the run on both booking sites', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'website/app/api/scan/fix/route.ts'), 'utf8');
+    assert.equal((src.match(/await bookFixSpend\(\{ run: _budgetTracker, automatic: automaticCaller,/g) || []).length, 2);
   });
 
   it('a BYOK run is never booked even when automatic, and a run with no calls books nothing', async () => {
@@ -311,17 +333,56 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     assert.match(out.skipped, /not checked: daily AI budget is misconfigured/);
   });
 
-  it('the deterministic modules of the same tier still run when the AI step is skipped', async () => {
+  it('PAID tier at the ceiling: the review still runs, and books nothing on the server account', async () => {
     process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
-    withLedger({ spentUsd: 10 });
-    const { runTier } = loadRoute('website/app/lib/scan-modules/index.ts', {});
-    const { modules } = await runTier('full', ctx);
-    const ai = modules.find((m) => m.name === 'aiReview');
-    assert.equal(ai.status, 'skipped');
-    assert.match(ai.skipped, new RegExp(NOT_CHECKED_TEXT));
-    const ran = modules.filter((m) => m.name !== 'aiReview' && m.status !== 'skipped');
-    assert.ok(ran.length > 0, 'deterministic modules produced a verdict');
-    assert.equal(modelCalls, 0);
+    for (const tier of ['full', 'scan_fix', 'nuclear']) {
+      modelCalls = 0;
+      const sql = withLedger({ spentUsd: 10 });
+      const out = await aiReview({ ...ctx, tier });
+      assert.equal(modelCalls, 1, `${tier}: the customer gets the review they paid for`);
+      assert.equal(out.skipped, undefined);
+      assert.equal(out.tokensIn, 1000, `${tier}: usage still rides on the result for the customer's own meter`);
+      assert.equal(sql.usageInserts().length, 0, `${tier}: never booked on the server account`);
+      assert.equal(sql.queries.filter((q) => /FROM usage_events/i.test(q.text)).length, 0, `${tier}: the ceiling is not even consulted`);
+    }
+  });
+
+  it('FREE, WATCH and PLAYGROUND runs at the ceiling are skipped as not checked (control)', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    for (const tier of ['quick', 'quick_shadow', 'deterministic', 'watch', 'playground']) {
+      modelCalls = 0;
+      const sql = withLedger({ spentUsd: 10 });
+      const out = await aiReview({ ...ctx, tier });
+      assert.equal(modelCalls, 0, tier);
+      assert.match(out.skipped, new RegExp(NOT_CHECKED_TEXT), tier);
+      assert.equal(sql.usageInserts().length, 0, tier);
+    }
+  });
+
+  it('an UNKNOWN or missing tier is gated, and an unpaid run under the ceiling is booked (control)', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    for (const tier of [undefined, '', 'platinum', 'FULL', 42]) {
+      modelCalls = 0;
+      withLedger({ spentUsd: 10 });
+      const out = await aiReview({ ...ctx, tier });
+      assert.equal(modelCalls, 0, String(tier));
+      assert.match(out.skipped, new RegExp(NOT_CHECKED_TEXT), String(tier));
+    }
+    modelCalls = 0;
+    const sql = withLedger({ spentUsd: 1 });
+    await aiReview({ ...ctx, tier: 'quick' });
+    assert.equal(modelCalls, 1);
+    assert.equal(sql.usageInserts().length, 1, 'an unpaid run under the ceiling is still booked');
+  });
+
+  it('runTier tells each module its own tier; a caller\'s ctx.tier claim never wins, and an unknown tier reads as quick', async () => {
+    const { runTier, MODULES } = loadRoute('website/app/lib/scan-modules/index.ts', {});
+    const seen = [];
+    MODULES.syntax = async (c) => { seen.push(c.tier); return { checks: 1, issues: 0, details: [] }; };
+    await runTier('full', ctx);
+    await runTier('quick', { ...ctx, tier: 'full' });
+    await runTier('platinum', ctx);
+    assert.deepEqual(seen, ['full', 'quick', 'quick']);
   });
 });
 

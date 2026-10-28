@@ -38,7 +38,7 @@ const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { isAutomaticFixCaller, bookFixSpend } = require("@/app/lib/server-spend-guard") as {
   isAutomaticFixCaller: (req: { isAdmin: boolean; headers?: Headers }) => boolean;
-  bookFixSpend: (opts: { automatic: boolean; snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }; model: string }) => Promise<{ recorded: boolean; reason?: string }>;
+  bookFixSpend: (opts: { run: object; automatic: boolean; snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }; model: string }) => Promise<{ recorded: boolean; reason?: string }>;
 };
 import {
   CUSTOMER_COOKIE_NAME,
@@ -2205,7 +2205,7 @@ export async function POST(req: NextRequest) {
   // Only the automatic watch fix is booked on the server account (the guard
   // says why: a paid customer fix keeps its per-customer row and is not added
   // to the daily total). Never refuses a request for our budget.
-  await bookFixSpend({ automatic: automaticCaller, snap: _budgetTracker.snapshot(), model: (_budgetTracker as Record<string, unknown>).fixModel as string });
+  await bookFixSpend({ run: _budgetTracker, automatic: automaticCaller, snap: _budgetTracker.snapshot(), model: (_budgetTracker as Record<string, unknown>).fixModel as string });
 
   if (hitInvocationLimit) {
     errors.push(
@@ -3001,7 +3001,7 @@ export async function POST(req: NextRequest) {
       } catch (ledgerErr) { // error-ok — observability only; the 402 below is the customer's answer
         console.warn("[GateTest] usage ledger write failed (scan/fix 402, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
       }
-      await bookFixSpend({ automatic: automaticCaller, snap: snap as { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }, model: (_budgetTracker as Record<string, unknown>).fixModel as string });
+      await bookFixSpend({ run: _budgetTracker, automatic: automaticCaller, snap: snap as { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }, model: (_budgetTracker as Record<string, unknown>).fixModel as string });
       // Friendly nothing-shipped copy (Inclusive tone spec) — fixes[] and
       // capResult are out of scope in this outer guard, so the summary is
       // built from the tracker snapshot alone (filesFixed 0 → 402 wording).

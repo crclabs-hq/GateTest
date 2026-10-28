@@ -234,20 +234,34 @@ function isAutomaticFixCaller({ isAdmin, headers } = {}) {
   return headers.get(AUTOMATIC_CALLER_HEADER) === WATCH_AUTO_FIX_CALLER;
 }
 
+// What has already been booked for one fix run (keyed by its budget tracker),
+// so the normal path and the outer BUDGET_EXCEEDED catch of the same request
+// can both call bookFixSpend without booking one snapshot twice. A later call
+// books only what the tracker has spent SINCE the last booking.
+const bookedByRun = new WeakMap();
+
 /**
  * Book one fix run's tokens on the server account, only when it is automatic
  * and on our key. A paid customer fix and BYOK are no-ops (reason says which).
+ * `run` is the run's tracker object: repeat calls for it book only the delta.
  * Never throws (recordServerSpend never does).
  */
-async function bookFixSpend({ sql, automatic, snap, model } = {}) {
+async function bookFixSpend({ sql, automatic, snap, model, run } = {}) {
   if (automatic !== true) return { recorded: false, reason: 'not-automatic' };
   if (!snap || !(Number(snap.callCount) > 0)) return { recorded: false, reason: 'no-calls' };
+  const prior = (run && typeof run === 'object' && bookedByRun.get(run)) || { calls: 0, input: 0, output: 0 };
+  const input = (Number(snap.inputTokens) || 0) - prior.input;
+  const output = (Number(snap.outputTokens) || 0) - prior.output;
+  if (!(input > 0) && !(output > 0)) return { recorded: false, reason: 'already-booked' };
+  if (run && typeof run === 'object') {
+    bookedByRun.set(run, { calls: Number(snap.callCount), input: input + prior.input, output: output + prior.output });
+  }
   return recordServerSpend({
     sql,
     route: '/api/scan/fix',
     model,
-    inputTokens: Number(snap.inputTokens) || 0,
-    outputTokens: Number(snap.outputTokens) || 0,
+    inputTokens: Math.max(0, input),
+    outputTokens: Math.max(0, output),
     isCustomerKey: Boolean(snap.byok),
   });
 }

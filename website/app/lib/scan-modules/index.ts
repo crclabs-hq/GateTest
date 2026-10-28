@@ -114,6 +114,9 @@ export async function runTier(
   onModuleComplete?: (result: ModuleResultEnvelope) => void
 ): Promise<{ modules: ModuleResultEnvelope[]; totalIssues: number }> {
   const names = TIERS[tier] || TIERS.quick;
+  // Modules learn the tier from here, never from the caller's ctx: an unknown
+  // tier runs as quick and is told so (so it is read as unpaid).
+  const effectiveTier = TIERS[tier] ? tier : "quick";
 
   const runOneInner = async (name: string): Promise<ModuleResultEnvelope> => {
     const runner = MODULES[name];
@@ -143,7 +146,7 @@ export async function runTier(
       };
     }
     try {
-      const out = await runner(ctx);
+      const out = await runner({ ...ctx, tier: effectiveTier });
       if (out.skipped) {
         return {
           name,

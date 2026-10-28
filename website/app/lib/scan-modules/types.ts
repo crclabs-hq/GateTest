@@ -30,6 +30,8 @@ export interface ModuleContext {
   fileContents: RepoFile[];
   /** Optional caller-provided token — used by modules that call external APIs. */
   token?: string;
+  /** The tier this run was started for. `runTier` sets it from its own tier argument, so a caller cannot claim one; a missing or unknown tier is read as unpaid. */
+  tier?: string;
   /** Unix ms deadline. Modules that start after this point return skipped instead of running. */
   deadlineMs?: number;
 }
@@ -83,6 +85,12 @@ const AI_COST_MODULE_NAMES = new Set(["aiReview", "fakeFixDetector"]);
 const QUICK_SHADOW_MODULES: string[] = FULL_MODULES.filter(
   (name) => !AI_COST_MODULE_NAMES.has(name)
 );
+
+/** The tiers a customer pays for. Their AI modules run on the tier's own
+ *  per-request budget and are never gated by, or booked on, the daily
+ *  server-key ceiling (Usage Doctrine Meter 3, rule 9: only unpaid or
+ *  automatic runs are under it). Any other tier name, or none, is unpaid. */
+export const PAID_TIERS: ReadonlySet<string> = new Set(["full", "scan_fix", "nuclear"]);
 
 export const TIERS: Record<string, string[]> = {
   quick: ["syntax", "lint", "secrets", "codeQuality"],
