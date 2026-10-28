@@ -164,7 +164,8 @@ describe('registry check (injected fetcher, no network)', () => {
 describe('guard-install run() with an injected registry', () => {
   const run = (command, table = NPM_TABLE, env = ON) => {
     const f = fakeFetch(table);
-    return guard.run(input(command), { env, fetchJson: f.fetchJson }).then((out) => ({ out, calls: f.calls }));
+    // The fixture dates are relative to NOW, so the run must read the same clock.
+    return guard.run(input(command), { env, fetchJson: f.fetchJson, now: NOW }).then((out) => ({ out, calls: f.calls }));
   };
 
   it('an invented package name is DENIED: "does not exist"', async () => {
