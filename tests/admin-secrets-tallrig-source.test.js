@@ -25,6 +25,9 @@ const logic = require(path.join(WEB, 'app', 'admin', 'secrets', 'source-logic.js
 const KNOWN_VALUE = 'sk_live_KNOWN_FIXTURE_VALUE_9f3a7c';
 const SITE = 'https://platform.example.test';
 const ISO = '2026-10-28T10:00:00.000Z';
+// A fresh status is judged against the real clock (parseStatus, STALE_AFTER_MS), so the
+// fixture that must read fresh is stamped at load time; a fixed date went stale 15 minutes after it.
+const FRESH = new Date().toISOString();
 
 /** A unit-env directory with the files a pull would leave. */
 function box({ status, envFile = true, raw } = {}) {
@@ -37,7 +40,7 @@ function box({ status, envFile = true, raw } = {}) {
 }
 
 const good = (over = {}) => ({
-  schema: 1, state: 'fresh', pulledAt: ISO, lastAttemptAt: ISO, tenant: 'gatetest',
+  schema: 1, state: 'fresh', pulledAt: FRESH, lastAttemptAt: FRESH, tenant: 'gatetest',
   keys: [{ name: 'STRIPE_SECRET_KEY', fingerprint: fingerprint(KNOWN_VALUE) }, { name: 'OTHER_NAME', fingerprint: fingerprint('zzz') }],
   unreadable: [], refused: [], ...over,
 });

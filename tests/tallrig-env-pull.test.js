@@ -81,7 +81,7 @@ describe('tallrig-env-pull', () => {
       assert.equal(r.wrote, true);
       assert.equal(r.exitCode, 0);
       assert.deepEqual([...readEnv()].sort(), [['RESEND_API_KEY', 're_BBBB2222'], ['STRIPE_SECRET_KEY', 'sk_test_AAAA1111']]);
-      assert.equal(contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8'))).tenant, 'gatetest');
+      assert.equal(contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')), clock).tenant, 'gatetest');
       assert.deepEqual(tallrig.state.reqs.map((q) => q.path), ['/api/platform/whoami', '/api/platform/self/env'], 'whoami first, then self/env');
     });
 
@@ -301,7 +301,7 @@ describe('tallrig-env-pull', () => {
       const r = await run();
       assert.deepEqual([r.state, r.reason, r.wrote, r.exitCode], ['stale', 'would_drop_keys', false, 1]);
       assert.equal(fs.readFileSync(files().env, 'utf8'), before);
-      const parsed = contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')));
+      const parsed = contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')), clock);
       assert.deepEqual(parsed.wouldDrop, ['ANTHROPIC_API_KEY', 'RESEND_API_KEY']);
       assert.equal(parsed.keys.length, 3, 'the status still describes the file that is live');
       assert.deepEqual(contract.parseStatus(null).wouldDrop, [], 'additive: absent reads as none');
@@ -325,7 +325,7 @@ describe('tallrig-env-pull', () => {
       assert.deepEqual([r.state, r.wrote], ['fresh', true]);
       assert.deepEqual([...readEnv().keys()], ['STRIPE_SECRET_KEY']);
       assert.equal(fs.existsSync(REQ()), false, 'consumed');
-      assert.deepEqual(contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8'))).wouldDrop, []);
+      assert.deepEqual(contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')), clock).wouldDrop, []);
       // control: the next would-drop is held again (the confirmation did not persist)
       setEnv(tallrig, { STRIPE_SECRET_KEY: 'sk_test_AAAA1111', RESEND_API_KEY: 're_BBBB2222', ANTHROPIC_API_KEY: 'ak-CCCC3333' });
       await run();
@@ -447,7 +447,7 @@ describe('tallrig-env-pull', () => {
       const r = await run();
       const raw = fs.readFileSync(files().status, 'utf8');
       for (const v of ['sk_test_AAAA1111', 're_BBBB2222', 'has\\nnewline', 'sess-value-zzz', KEY]) assert.ok(!raw.includes(v), `status leaks ${v.slice(0, 6)}`);
-      const parsed = contract.parseStatus(JSON.parse(raw));
+      const parsed = contract.parseStatus(JSON.parse(raw), clock);
       assert.equal(parsed.state, 'fresh');
       assert.equal(parsed.tenant, 'gatetest');
       assert.equal(parsed.pulledAt, new Date(clock).toISOString());
@@ -462,10 +462,10 @@ describe('tallrig-env-pull', () => {
 
     it('a failed attempt keeps pulledAt and the last keys, and moves lastAttemptAt', async () => {
       await run();
-      const good = contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')));
+      const good = contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')), clock);
       tallrig.state.env = { status: 500, body: {} };
       await run();
-      const bad = contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')));
+      const bad = contract.parseStatus(JSON.parse(fs.readFileSync(files().status, 'utf8')), clock);
       assert.equal(bad.state, 'stale');
       assert.equal(bad.pulledAt, good.pulledAt);
       assert.notEqual(bad.lastAttemptAt, good.lastAttemptAt);
