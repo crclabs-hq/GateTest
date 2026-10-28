@@ -211,6 +211,7 @@ describe("GT-F.83: Mode B reports engine and partial, and neither doc says other
 
   test("control: the repository-scan wording is still there, and the checked row names both modes", () => {
     for (const rows of Object.values(cells)) {
+      assert.match(plain(rows.get("partial")), /Mode A/);
       assert.match(plain(rows.get("partial")), /never a pass/);
       assert.match(plain(rows.get("checked")), /Mode A \(repo_url\) and Mode B \(files\[\]\) both report it/);
     }
