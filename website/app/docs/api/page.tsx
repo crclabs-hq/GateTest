@@ -337,7 +337,7 @@ export default function ApiDocs() {
                   <td className="v2-mono text-xs">engine</td>
                   <td className="text-xs">cli | runTier</td>
                   <td className="text-xs text-[var(--v2-muted)]">
-                    Which engine ran. <code>cli</code>: the full engine. <code>runTier</code>: the in-memory engine, which runs a subset of the modules; when the full engine was expected, a <code>runTier</code> result is a partial scan, not a pass. The key is absent (not <code>null</code>) when the scan failed before an engine ran.
+                    Which engine ran. <code>cli</code>: the full engine. <code>runTier</code>: the in-memory engine, which runs a subset of the modules; when the full engine was expected, a <code>runTier</code> result is a partial scan, not a pass. The key is absent (not <code>null</code>) when the scan failed before an engine ran. Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>) both report it.
                   </td>
                 </tr>
                 <tr>

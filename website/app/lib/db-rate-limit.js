@@ -86,4 +86,40 @@ function dbLimiter({ namespace, preset, failMode = 'open', getSql = defaultGetSq
   });
 }
 
-module.exports = { dbLimiter };
+/**
+ * What the limiters are counting in right now, for /api/status (GT-F.85).
+ * Three states, never a guess:
+ *   - `shared`       DATABASE_URL is set and the store answered a read: counts
+ *                    are shared across instances.
+ *   - `per_instance` DATABASE_URL is empty: every limiter counts in its own
+ *                    process (N instances admit N times the limit, a restart
+ *                    resets it). `degraded` is true.
+ *   - `not_checked`  DATABASE_URL is set but the store did not answer the probe
+ *                    (or it was not run): fail-open limiters fall back per
+ *                    instance on a store error, so nothing is claimed.
+ * `storeReachable` is the caller's own database read (the queue probe); pass
+ * `null` when none was made. Names no variable value, no host, no secret.
+ *
+ * @param {{ env?: Record<string, string | undefined>, storeReachable?: boolean | null }} [opts]
+ * @returns {{ state: 'shared'|'per_instance'|'not_checked', degraded: boolean, note: string }}
+ */
+function limiterPosture({ env = process.env, storeReachable = null } = {}) {
+  const url = env && typeof env.DATABASE_URL === 'string' ? env.DATABASE_URL.trim() : '';
+  if (!url) {
+    return {
+      state: 'per_instance',
+      degraded: true,
+      note: 'degraded: no database configured, so rate limits are counted per instance, not across instances',
+    };
+  }
+  if (storeReachable === true) {
+    return { state: 'shared', degraded: false, note: 'rate limits are counted in the shared database' };
+  }
+  return {
+    state: 'not_checked',
+    degraded: false,
+    note: 'not checked: a database is configured but did not answer the probe; fail-open limiters fall back to per-instance counts on a store error',
+  };
+}
+
+module.exports = { dbLimiter, limiterPosture };
