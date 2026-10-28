@@ -6,13 +6,16 @@
  * says "it worked"; this reads what the server actually negotiated, so the TLS
  * category is graded on a measurement, not assumed from a 200.
  *
- * Reads, never sends: it connects, records protocol, certificate trust and
- * expiry, then closes the socket without sending a byte of HTTP. Certificate
- * trust is recorded rather than enforced (rejectUnauthorized is off) so a bad
- * certificate is reported as a finding instead of a failed scan.
+ * Reads, never sends: it connects with certificate verification ON (Node's
+ * default), records protocol and expiry, then closes the socket without sending
+ * a byte of HTTP. A certificate that fails verification surfaces as an error
+ * event with the verifier's code; that is reported as authorized:false with the
+ * code (a finding), not as a failed scan.
  *
  * Answers one of two states, never throws:
  *   { status: 'ok', protocol, authorized, authorizationError, daysToExpiry }
+ *     (an untrusted chain: authorized:false, authorizationError:<code>, protocol and
+ *      daysToExpiry null: the handshake was refused before they were read)
  *   { status: 'unreachable', reason }   -> the TLS category is "not checked"
  * A plain http:// target is not probed (the rubric grades it as plain http).
  *
@@ -40,6 +43,23 @@ function guardedLookup(hostname, options, callback) {
     }
     return callback(null, address, family);
   });
+}
+
+/**
+ * Node verifies the chain by default and reports a failure as an 'error' event
+ * carrying the verifier's code. That is a measurement (the site presented a
+ * certificate that does not verify), not a failure to reach the site: a
+ * refused connection or a timeout has no such code and stays "unreachable".
+ */
+const VERIFICATION_CODES = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'HOSTNAME_MISMATCH',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+const VERIFICATION_CODE_PREFIXES = /^(CERT_|UNABLE_TO_|ERR_TLS_CERT_)/;
+
+function isVerificationFailure(err) {
+  const code = err && typeof err.code === 'string' ? err.code : '';
+  return VERIFICATION_CODES.has(code) || VERIFICATION_CODE_PREFIXES.test(code);
 }
 
 function describeError(err) {
@@ -85,7 +105,6 @@ function probeTls(targetUrl, opts = {}) {
         host,
         port: Number(url.port) || 443,
         ...(net.isIP(host) ? {} : { servername: host }),
-        rejectUnauthorized: false,
         lookup: opts._lookup || guardedLookup,
       }, () => {
         const cert = typeof socket.getPeerCertificate === 'function' ? socket.getPeerCertificate() : null;
@@ -98,7 +117,9 @@ function probeTls(targetUrl, opts = {}) {
           daysToExpiry: Number.isFinite(validTo) ? Math.floor((validTo - now()) / DAY_MS) : null,
         });
       });
-      socket.on('error', (err) => finish({ status: 'unreachable', reason: describeError(err) }));
+      socket.on('error', (err) => finish(isVerificationFailure(err)
+        ? { status: 'ok', protocol: null, authorized: false, authorizationError: String(err.code), daysToExpiry: null }
+        : { status: 'unreachable', reason: describeError(err) }));
     } catch (err) {
       finish({ status: 'unreachable', reason: describeError(err) });
     }

@@ -443,7 +443,7 @@ describe('probeTls', () => {
     assert.deepEqual(r, { status: 'ok', protocol: 'TLSv1.3', authorized: true, authorizationError: null, daysToExpiry: 10 });
     assert.equal(calls[0].port, 8443);
     assert.equal(calls[0].servername, 'site.example');
-    assert.equal(calls[0].rejectUnauthorized, false, 'trust is recorded as a finding, not thrown as a failed scan');
+    assert.equal('rejectUnauthorized' in calls[0], false, 'verification stays on (Node default); a failure is classified from the error event');
   });
 
   it('an untrusted certificate is reported, with the verifier\'s reason', async () => {
@@ -457,6 +457,56 @@ describe('probeTls', () => {
     assert.equal(r.authorized, false);
     assert.equal(r.authorizationError, 'CERT_HAS_EXPIRED');
     assert.equal(r.daysToExpiry, null);
+  });
+
+  // Verification is on: a chain that does not verify arrives as an 'error' event with the verifier's code.
+  const errorConnect = (code) => () => ({
+    on(ev, fn) { if (ev === 'error') setImmediate(() => fn(Object.assign(new Error(`verify failed: ${code}`), { code }))); },
+    destroy() {},
+  });
+  const VERIFY_CODES = [
+    'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN',
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_UNTRUSTED', 'CERT_REVOKED', 'HOSTNAME_MISMATCH',
+  ];
+
+  it('every certificate-verification code is a measurement: authorized:false with the code, graded critical', async () => {
+    for (const code of VERIFY_CODES) {
+      const r = await probeTls('https://site.example', { _connect: errorConnect(code) });
+      assert.deepEqual(r, { status: 'ok', protocol: null, authorized: false, authorizationError: code, daysToExpiry: null }, code);
+      const e = grade.tlsEvidence({ tls: r, targetUrl: 'https://site.example' });
+      assert.equal(e.checked, true, code);
+      assert.deepEqual(e.findings.map((f) => `${f.id}:${f.severity}`), ['tls:untrusted-certificate:critical'], code);
+      assert.match(e.findings[0].label, new RegExp(code));
+      assert.equal(grade.scoreCategory(e.findings).score, 0, `${code}: null protocol and expiry must not break the rubric`);
+    }
+  });
+
+  it('an expired certificate reads as critical, not as a note about expiry', async () => {
+    const r = await probeTls('https://site.example', { _connect: errorConnect('CERT_HAS_EXPIRED') });
+    const g = grade.gradeSite({ headers: GOOD, a11y: GOOD, perf: GOOD, tls: grade.tlsEvidence({ tls: r, targetUrl: 'https://site.example' }) });
+    assert.equal(g.categories.tls.grade, 'F');
+    assert.equal(g.grade, 'F');
+  });
+
+  it('an altname (hostname) mismatch is critical too', async () => {
+    const r = await probeTls('https://site.example', { _connect: errorConnect('ERR_TLS_CERT_ALTNAME_INVALID') });
+    assert.equal(r.authorized, false);
+    assert.equal(grade.tlsEvidence({ tls: r, targetUrl: 'https://site.example' }).findings[0].severity, 'critical');
+  });
+
+  it('control: network errors and a non-verification handshake error are NOT checked, never an untrusted-certificate finding', async () => {
+    for (const code of ['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT', 'ERR_SSL_WRONG_VERSION_NUMBER', undefined]) {
+      const r = await probeTls('https://site.example', { _connect: errorConnect(code) });
+      assert.equal(r.status, 'unreachable', String(code));
+      const e = grade.tlsEvidence({ tls: r, targetUrl: 'https://site.example' });
+      assert.equal(e.checked, false, String(code));
+    }
+  });
+
+  it('source guard: the probe never switches certificate verification off', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'website/app/lib/site-grade-probe.js'), 'utf8');
+    assert.doesNotMatch(src, /rejectUnauthorized\s*:\s*false/);
   });
 
   it('a socket error is "unreachable" with the code, never a throw', async () => {
@@ -528,16 +578,16 @@ describe('probeTls against a real TLS server', () => {
     key = null; // error-ok — no openssl on this machine; the injected-socket cases above still run
   }
 
-  it('reads a real handshake: protocol, an untrusted self-signed certificate, ~30 days to expiry', { skip: !key && 'openssl is not available here' }, async () => {
+  it('a real self-signed server goes through the verification-error path and grades TLS critical', { skip: !key && 'openssl is not available here' }, async () => {
     const server = tlsLib.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (s) => s.end());
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       const r = await probeTls(`https://localhost:${server.address().port}`, { _lookup: (host, opts, cb) => (opts && opts.all ? cb(null, [{ address: '127.0.0.1', family: 4 }]) : cb(null, '127.0.0.1', 4)) });
-      assert.equal(r.status, 'ok');
-      assert.match(r.protocol, /^TLSv1\.[23]$/);
+      assert.equal(r.status, 'ok', 'a verification failure is a measurement, not unreachable');
       assert.equal(r.authorized, false);
-      assert.match(r.authorizationError, /SELF_SIGNED|self.signed/i);
-      assert.ok(r.daysToExpiry >= 29 && r.daysToExpiry <= 30, `daysToExpiry ${r.daysToExpiry}`);
+      assert.equal(r.authorizationError, 'DEPTH_ZERO_SELF_SIGNED_CERT');
+      assert.equal(r.protocol, null);
+      assert.equal(r.daysToExpiry, null);
       const g = grade.gradeSite({ headers: GOOD, a11y: GOOD, perf: GOOD, tls: grade.tlsEvidence({ tls: r, targetUrl: `https://localhost:${server.address().port}` }) });
       assert.equal(g.categories.tls.grade, 'F');
     } finally {
