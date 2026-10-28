@@ -291,7 +291,7 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
 
       <StatusCards data={data} now={now} freshLabel={freshLabel} />
 
-      {data.applyState?.applied === false && data.applyState.reason === "out_of_sync" ? (
+      {localOpen && data.applyState?.applied === false && data.applyState.reason === "out_of_sync" ? (
         <PendingApplyNotice storeReady={storeReady} applying={busy === "apply"} onApply={() => void onApply()} />
       ) : null}
 

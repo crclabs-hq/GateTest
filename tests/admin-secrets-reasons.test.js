@@ -171,10 +171,12 @@ describe('every reason code the box pull can write has plain words', () => {
   for (const text of [src, contract]) {
     for (const m of text.matchAll(/reason:\s*'([a-z][a-z0-9_]*)'/g)) codes.add(m[1]);
     for (const m of text.matchAll(/return '([a-z]+_[a-z0-9_]+)'/g)) codes.add(m[1]);
+    for (const m of text.matchAll(/\bfail\(\s*'([a-z][a-z0-9_]*)'/g)) codes.add(m[1]);
+    for (const m of text.matchAll(/\breason\s*=\s*'([a-z][a-z0-9_]*)'/g)) codes.add(m[1]);
   }
   for (const c of ['http_401', 'http_403', 'http_429', 'http_4xx', 'http_5xx', 'network', 'pull_overdue']) codes.add(c);
   it('the collector found the pull codes (control: it is not reading an empty list)', () => {
-    assert.ok(codes.has('tenant_mismatch') && codes.has('would_drop_keys') && codes.size >= 10, [...codes].join(','));
+    assert.ok(codes.has('tenant_mismatch') && codes.has('would_drop_keys') && codes.has('no_pull_key') && codes.has('write_failed') && codes.size >= 15, [...codes].join(','));
   });
   for (const code of codes) {
     it(`${code} has words`, () => {
