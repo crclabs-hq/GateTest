@@ -80,7 +80,6 @@ const JAVA_SPEC = {
   name: 'java',
   displayName: 'Java',
   extensions: ['.java'],
-  testFilePattern: /(^|\/)(test|Test)\/|Test\.java$|Tests\.java$/,
   mask: true,
   patterns: [
     { name: 'sysout', pattern: /^\s*System\.out\.print(ln)?\s*\(/, severity: 'info',
