@@ -336,10 +336,26 @@ describe('one scan, two views: the owner\'s gate stays trusted, the public comme
     assert.match(p.body, /src\/a\.js/);
   });
 
-  it('control: a private job gets no carriage, so its engine records are unattributed and never become findings', async () => {
-    const owner = (await tick('private', withIgnore)).callback;
-    assert.ok(!owner.scanResult.findings.some((f) => f.carriedSuppressed || f.hiddenBySoftening));
-    assert.ok(owner.scanResult.engineMeta.trust.suppressed.every((e) => e.inDiff === undefined), 'not attributed: nothing lists them');
+  it('a private job gets no carriage and its stored result keeps the counts but not the records', async () => {
+    const owner = await tick('private', withIgnore);
+    assert.ok(!owner.callback.scanResult.findings.some((f) => f.carriedSuppressed || f.hiddenBySoftening));
+    for (const r of [owner.callback.scanResult, owner.stored]) {
+      assert.equal(r.engineMeta.trust.suppressed, null, 'records dropped, not an empty list');
+      assert.ok(r.engineMeta.trust.counts.ignore > 0, 'the counts stay');
+      assert.ok(r.engineMeta.trust.suppressedTotal > 0);
+    }
+  });
+
+  it('control: a public job stores the records its comment lists', async () => {
+    const pub = await tick('public', withIgnore);
+    assert.ok(Array.isArray(pub.stored.engineMeta.trust.suppressed));
+    assert.ok(pub.stored.engineMeta.trust.suppressed.length > 0);
+  });
+
+  it('stripSuppressed leaves a result with no list alone', () => {
+    const r = { engineMeta: { trust: { suppressed: [] } } };
+    assert.equal(trust.stripSuppressed(r), r);
+    assert.equal(trust.stripSuppressed({ engineMeta: {} }).engineMeta.trust, undefined);
   });
 });
 
@@ -402,9 +418,51 @@ describe('the suppressed record: reused from the runner\'s marks, capped, carryi
     assert.equal(out.truncated, false);
   });
 
-  it('the default cap is the one the record uses, and the trust record always carries the three fields', () => {
-    const t = trust.buildTrustRecord(trust.resolveTrust({}, {}), {});
-    assert.deepEqual([t.suppressed, t.suppressedTotal, t.suppressedTruncated], [[], 0, false]);
+  it('the trust record always carries the three fields: empty when untrusted or nothing hid, null when a trusted list was not built', () => {
+    const none = trust.buildTrustRecord(trust.resolveTrust({}, {}), {}, { entries: [], total: 0, truncated: false });
+    assert.deepEqual([none.suppressed, none.suppressedTotal, none.suppressedTruncated], [[], 0, false]);
+    const stranger = trust.buildTrustRecord(trust.resolveTrust({ trust: 'untrusted' }, {}), { ignore: 2 });
+    assert.deepEqual([stranger.suppressed, stranger.suppressedTotal], [[], 0]);
+    const failed = trust.buildTrustRecord(trust.resolveTrust({}, {}), { ignore: 2 });
+    assert.equal(failed.suppressed, null, 'a list that was not built is not an empty one');
+  });
+
+  it('a failed suppressed list is "not checked", never an empty list that reads clean; a genuine empty list is quiet', async () => {
+    const realFn = registry.suppressedFindings;
+    const root = repo();
+    commit(root, '.gatetestignore', 'security\n');
+    registry.suppressedFindings = () => { throw new Error('boom'); };
+    const errors = console.error;
+    console.error = () => {};
+    let broke;
+    try { broke = await scanOf(root); } finally { registry.suppressedFindings = realFn; console.error = errors; }
+    assert.ok(broke.trust.counts.ignore > 0, 'the ignore file did hide a finding');
+    assert.equal(broke.trust.suppressed, null);
+    assert.equal(broke.checks.blockingErrors, 0, 'the owner\'s verdict does not depend on the list');
+
+    const scanResult = (t) => ({
+      status: 'complete', totalIssues: 0, duration: 1, engine: 'cli', changedFiles: 1, findings: [], findingSummary: { duplicatesCollapsed: 0, hiddenLowConfidence: 0 },
+      modules: [{ name: 'security', status: 'passed', checks: 1, issues: 0, details: [] }],
+      engineMeta: { gateStatus: 'PASSED', deferred: [], budget: null, trust: t },
+    });
+    const planOf = (t) => callback.planPublicPrComment('alice/webapp', 'd'.repeat(40), scanResult(t), 'https://gatetest.io/s', 'advisory');
+    const loud = planOf(broke.trust);
+    assert.equal(loud.action, 'post');
+    assert.match(loud.body, /Not checked: Repository-committed softening was not applied to this comment/);
+    assert.doesNotMatch(loud.body, /listed above/);
+    const clean = await scanOf(repo());
+    assert.equal(clean.trust.counts.ignore, 0);
+    assert.deepEqual(clean.trust.suppressed, []);
+    assert.equal(planOf(clean.trust).action, 'quiet', 'control: nothing hid, nothing failed, quiet');
+
+    const report = (t) => ({
+      gatetest: { gateStatus: 'PASSED' },
+      summary: { enforcing: true, deferred: [], budgetLimited: false, budget: null, modules: { total: 1, passed: 1, failed: 0, skipped: 0 }, checks: { errors: 0, warnings: 0, blockingErrors: 0 }, trust: t },
+      provenance: { scope: { diffOnly: true } }, findings: [], results: [],
+    });
+    const act = (t) => action.buildPublicSummary(report(t), { env: {}, owner: 'alice', repo: 'webapp' });
+    assert.equal(act(broke.trust).action, 'post');
+    assert.equal(act(clean.trust).action, 'quiet');
   });
 
   it('splitCarried moves flagged records out of findings into the trust record, and leaves a result with none alone', () => {
@@ -419,6 +477,34 @@ describe('the suppressed record: reused from the runner\'s marks, capped, carryi
     assert.equal(trust.splitCarried(plain), plain, 'control: nothing carried, nothing changed');
     const orphan = trust.splitCarried({ findings: [ranked, carried[0]], engineMeta: {} });
     assert.deepEqual(orphan.findings, [ranked], 'with no record to hold them they are dropped, never left as findings');
+  });
+});
+
+describe('the executor\'s change attribution reaches carried records (pinned: scan-executor.ts is not edited here)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'scan-executor.ts'), 'utf8');
+  const m = src.match(/const attribute = \(f: RankedFinding\) => \{[\s\S]*?\n  \};/);
+  const { changedLines, lineInChange } = require('../website/app/lib/changed-lines.js');
+
+  it('applies attribute() to every finding of the result', () => {
+    assert.ok(m, 'the attribute arrow function is where this test expects it');
+    assert.match(src, /findings: findings \? findings\.map\(attribute\) : findings/);
+  });
+
+  it('attribute() spreads the finding: a carried record keeps its flag and gets a boolean inDiff', () => {
+    const vm = require('node:vm');
+    const body = m[0].replace('(f: RankedFinding)', '(f)');
+    const make = vm.runInNewContext(`(function (changedFiles, lineInChange) { ${body}\n return attribute; })`);
+    const changed = new Map([['src/a.js', changedLines('a\nb\n', 'a\nB\n')]]);
+    const attribute = make(changed, lineInChange);
+    const carried = { id: 'security:eval', file: 'src/a.js', line: 2, carriedSuppressed: true, blockingIfListed: true, blocking: false };
+    const out = attribute(carried);
+    assert.equal(out.carriedSuppressed, true, 'the flag survives attribution');
+    assert.equal(out.blockingIfListed, true);
+    assert.equal(out.inDiff, true);
+    assert.equal(attribute({ ...carried, line: 1 }).inDiff, false, 'control: an untouched line is false, still a boolean');
+    assert.equal(attribute({ ...carried, file: 'src/other.js' }).inChangedFile, false);
+    const none = make(null, lineInChange);
+    assert.equal(none(carried), carried, 'control: with no base the finding passes through untouched (the plan then says not separated)');
   });
 });
 

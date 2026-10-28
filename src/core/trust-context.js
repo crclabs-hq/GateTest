@@ -173,6 +173,20 @@ function splitCarried(result) {
   return { ...result, findings: kept, engineMeta: { ...result.engineMeta, trust: { ...trust, suppressed } } };
 }
 
+/**
+ * A result that will not be rendered by a public comment (a private or
+ * unchecked repository's job) keeps the counts of `engineMeta.trust` but not the
+ * records: storage does not grow by up to 200 records nobody reads. The list
+ * becomes `null` (not kept), never an empty list that would read as "none hid".
+ * @param {object} result  a ScanResult
+ * @returns {object}
+ */
+function stripSuppressed(result) {
+  const trust = result && result.engineMeta && result.engineMeta.trust;
+  if (!trust || typeof trust !== 'object' || !Array.isArray(trust.suppressed) || trust.suppressed.length === 0) return result;
+  return { ...result, engineMeta: { ...result.engineMeta, trust: { ...trust, suppressed: null } } };
+}
+
 /** Is the environment alone asking for an untrusted scan? (for code that holds no engine options) */
 function isUntrustedEnv(env) {
   return resolveTrust({}, env).untrusted;
@@ -198,8 +212,8 @@ function totalOf(counts) {
  * @param {Record<string, number>} counts
  * @param {{entries?: Array<object>, total?: number, truncated?: boolean}} [suppressed]
  *   what committed softening hid (finding-registry `suppressedFindings`): carried
- *   so a public comment can list it. Always present on the record, empty when
- *   nothing was hidden or the scan was untrusted (it hid nothing).
+ *   so a public comment can list it. Empty when nothing was hidden or the scan was
+ *   untrusted (it hid nothing); `null` on a trusted run whose list was not built.
  */
 function buildTrustRecord(resolved, counts, suppressed) {
   const clean = {};
@@ -213,7 +227,10 @@ function buildTrustRecord(resolved, counts, suppressed) {
     counts: clean,
     total,
     disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total }),
-    suppressed: !isUntrusted && suppressed && Array.isArray(suppressed.entries) ? suppressed.entries : [],
+    // Untrusted: it hid nothing, so the list is empty. Trusted: the list the run
+    // built, or null when it could not be built (a failure is "not listed", which
+    // a public comment says out loud; it is never an empty list that reads clean).
+    suppressed: isUntrusted ? [] : (suppressed && Array.isArray(suppressed.entries) ? suppressed.entries : null),
     suppressedTotal: !isUntrusted && suppressed && Number.isInteger(suppressed.total) ? suppressed.total : 0,
     suppressedTruncated: !isUntrusted && Boolean(suppressed && suppressed.truncated),
   };
@@ -260,6 +277,7 @@ module.exports = {
   carriesSuppressed,
   carryAsFindings,
   splitCarried,
+  stripSuppressed,
   buildTrustRecord,
   disclosureSentence,
   untrustedDisclosure,

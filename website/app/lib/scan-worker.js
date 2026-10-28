@@ -35,7 +35,7 @@ const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
-const { runWithSuppressedCarried, splitCarried } = require('../../../src/core/trust-context');
+const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -126,13 +126,14 @@ function jobRepoVisibility(job) {
  * the result, attributed to the change by the executor, in
  * `engineMeta.trust.suppressed` for the comment to list. One scan, no second run.
  * `splitCarried` takes them back out of `findings` before anything else reads it.
- * A private or unchecked repository's result goes to the payer only: no carriage.
+ * A private or unchecked repository's result goes to the payer only: no carriage,
+ * and the records are dropped from the stored result (the counts stay).
  * @param {object} job
  * @param {() => Promise<object>} run
  * @returns {Promise<object>}
  */
 async function scanForAudience(job, run) {
-  if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return run();
+  if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return stripSuppressed(await run());
   return splitCarried(await runWithSuppressedCarried(run));
 }
 

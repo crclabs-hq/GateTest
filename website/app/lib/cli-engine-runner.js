@@ -294,7 +294,9 @@ function translateResult(r) {
  * @param {string} [opts.workspaceParent]          override for /tmp (tests)
  * @param {'trusted'|'untrusted'} [opts.trust]     whether the scan believes the repository's own
  *   committed softening (GT-F.93, src/core/trust-context.js). Absent: the enclosing
- *   `runWithTrust` scope (the worker's public-repo scans), else trusted.
+ *   `runWithTrust` scope, else trusted. Untrusted runs are for surfaces with no
+ *   owner's gate (a public grade or page); the public PR comment is built from a
+ *   trusted run's `engineMeta.trust.suppressed` instead.
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
