@@ -19,6 +19,8 @@
  * SSRF: the hostname is re-resolved at connect time through a lookup that
  * refuses private and reserved addresses (isPrivateOrReservedIp, the guard's
  * own predicate), so a name that passed validation and then rebinds is refused.
+ * An IP literal never reaches a lookup, so it is checked with the same
+ * predicate before any socket is opened.
  */
 
 const tls = require('node:tls');
@@ -63,6 +65,10 @@ function probeTls(targetUrl, opts = {}) {
     return Promise.resolve({ status: 'unreachable', reason: 'the URL is not https, so there is no TLS to probe' });
   }
   const host = url.hostname.replace(/^\[|\]$/g, '');
+  // Node skips `lookup` for an IP literal, so the rebinding guard below never sees one.
+  if (net.isIP(host) && isPrivateOrReservedIp(host)) {
+    return Promise.resolve({ status: 'unreachable', reason: 'resolves-to-private-address' });
+  }
   return new Promise((resolve) => {
     let settled = false;
     let socket = null;

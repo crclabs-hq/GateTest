@@ -33,6 +33,11 @@
  *   A category with no usable measurement (page blocked or errored, handshake
  *   failed, module did not finish, SPA shell, JSON host) is "not checked" and
  *   carries its reason. It is never scored 100 and never scored 0.
+ *   A category that reads module results is checked only when EVERY module it
+ *   depends on finished (not skipped, pending, crashed or timed out) AND emitted
+ *   its own live-summary check; headers needs webHeaders and cookieSecurity, a11y
+ *   needs accessibility. A module that finished with blocking findings is
+ *   finished and scored; one that failed to run is not checked.
  *   The overall grade is WITHHELD (grade null, rendered "Not graded: N of 4
  *   categories checked") unless BOTH headers and tls were checked AND at least
  *   3 of the 4 categories were. A grade that says nothing about transport
@@ -236,6 +241,37 @@ function moduleNotChecked(result) {
   return checks.find((c) => c && c.notChecked === true) || null;
 }
 
+/** A module that failed ON FINDINGS finished (runner.js: "N error(s): ..."); one that threw or timed out did not. */
+const FAILED_ON_FINDINGS = /^\d+ error\(s\): /;
+
+/**
+ * Why a module's result cannot stand for its category, or null when the module
+ * finished and said so. A result counts only when ALL hold: it was not skipped
+ * or left pending, it did not crash or time out (runner.js `result.fail(err)`
+ * records `status:'failed'` with an error and no summary; a module that merely
+ * failed on blocking findings is finished), it did not report itself not
+ * checked, and it emitted its own `summaryName` check, the line a module adds
+ * only after it has audited the page. Absent is also a problem: the module
+ * never reported. Checks with no `status` (a bare `{module, checks}`) are
+ * judged on the summary alone.
+ *
+ * @returns {string|null}
+ */
+function moduleProblem(results, name, label, summaryName) {
+  const mod = moduleOf(results, name);
+  if (!mod) return `the ${label} check did not finish`;
+  if (mod.status === 'skipped') return `the ${label} check was skipped${mod.error ? ` (${String(mod.error).slice(0, 120)})` : ''}`;
+  if (mod.status === 'pending' || mod.status === 'running') return `the ${label} check did not finish`;
+  if (mod.status === 'failed' && mod.failedOnFindings !== true && !FAILED_ON_FINDINGS.test(String(mod.error || ''))) {
+    return `the ${label} check failed to run${mod.error ? ` (${String(mod.error).slice(0, 120)})` : ''}`;
+  }
+  const nc = moduleNotChecked(mod);
+  if (nc) return nc.message || `the ${label} check did not run`;
+  const summary = (mod.checks || []).find((c) => c && c.name === summaryName && c.passed === true);
+  if (!summary) return `the ${label} check did not report a result`;
+  return null;
+}
+
 /** Why the fetched page cannot stand for the site, or null when it can. */
 function pageProblem(livePage) {
   if (!livePage) return 'the page could not be fetched';
@@ -248,28 +284,25 @@ function pageProblem(livePage) {
 function headersEvidence({ results, livePage }) {
   const problem = pageProblem(livePage);
   if (problem) return { checked: false, reason: problem };
-  const mod = moduleOf(results, 'webHeaders');
-  if (!mod) return { checked: false, reason: 'the security headers check did not finish' };
-  const nc = moduleNotChecked(mod);
-  if (nc) return { checked: false, reason: nc.message || 'the security headers check did not run' };
-  const findings = groupFailed(mod.checks);
-  const cookies = moduleOf(results, 'cookieSecurity');
-  if (cookies && !moduleNotChecked(cookies)) findings.push(...groupFailed(cookies.checks));
-  return { checked: true, findings };
+  // Both modules read the same response; the category is measured only when both finished.
+  const unfinished = [
+    moduleProblem(results, 'webHeaders', 'security headers', 'web-headers:live-summary'),
+    moduleProblem(results, 'cookieSecurity', 'cookie', 'cookie-sec:live-summary'),
+  ].filter(Boolean);
+  if (unfinished.length > 0) return { checked: false, reason: unfinished.join('; ') };
+  return { checked: true, findings: [...groupFailed(moduleOf(results, 'webHeaders').checks), ...groupFailed(moduleOf(results, 'cookieSecurity').checks)] };
 }
 
 function a11yEvidence({ results, livePage }) {
   const problem = pageProblem(livePage);
   if (problem) return { checked: false, reason: problem };
+  const unfinished = moduleProblem(results, 'accessibility', 'accessibility', 'a11y:live-summary');
+  if (unfinished) return { checked: false, reason: unfinished };
   const mod = moduleOf(results, 'accessibility');
-  if (!mod) return { checked: false, reason: 'the accessibility check did not finish' };
-  const nc = moduleNotChecked(mod);
-  if (nc) return { checked: false, reason: nc.message || 'the accessibility check did not run' };
-  // Only a page the module audited in full ends in this summary; an SPA shell,
-  // an image or an API endpoint ends in a different one, and is not a pass.
-  const summary = (mod.checks || []).find((c) => c && c.name === 'a11y:live-summary');
-  if (!summary || !String(summary.message || '').startsWith('Live accessibility check:')) {
-    return { checked: false, reason: (summary && summary.message) || 'the page could not be audited for accessibility' };
+  // An SPA shell, an image or an API endpoint ends in a different summary line; only a page the module audited in full counts.
+  const summary = mod.checks.find((c) => c && c.name === 'a11y:live-summary');
+  if (!String(summary.message || '').startsWith('Live accessibility check:')) {
+    return { checked: false, reason: summary.message || 'the page could not be audited for accessibility' };
   }
   return { checked: true, findings: groupFailed(mod.checks) };
 }
@@ -346,6 +379,33 @@ function gradeScan(scan) {
   });
 }
 
+const GRADE_LETTERS = ['A', 'B', 'C', 'D', 'F'];
+const isLetterOrNull = (v) => v === null || GRADE_LETTERS.includes(v);
+const isNumberOrNull = (v) => v === null || (typeof v === 'number' && Number.isFinite(v));
+const isStringOrNull = (v) => v === null || typeof v === 'string';
+
+function validCategory(c) {
+  return Boolean(c) && typeof c === 'object' && typeof c.checked === 'boolean'
+    && isNumberOrNull(c.score) && isLetterOrNull(c.grade) && isStringOrNull(c.reason)
+    && Array.isArray(c.deductions)
+    && c.deductions.every((d) => d && typeof d === 'object' && typeof d.label === 'string' && typeof d.points === 'number');
+}
+
+/**
+ * The siteGrade a page may render, or null. A result restored from a `?s=`
+ * link is whatever the link's author encoded, so the card trusts only a
+ * complete, well-typed grade and shows "Not graded" for anything else.
+ */
+function normalizeSiteGrade(value) {
+  const g = value;
+  if (!g || typeof g !== 'object' || !isLetterOrNull(g.grade) || !isNumberOrNull(g.score)) return null;
+  if (typeof g.summary !== 'string' || !isStringOrNull(g.withheldReason)) return null;
+  if (!Number.isInteger(g.checkedCount) || !Number.isInteger(g.totalCategories)) return null;
+  if (!g.categories || typeof g.categories !== 'object' || !CATEGORIES.every((c) => validCategory(g.categories[c]))) return null;
+  if (g.grade !== null && g.score === null) return null;
+  return g;
+}
+
 /** One line to paste somewhere: the verdict, what was measured, and the link. */
 function renderGradeShareText(siteGrade, targetUrl, link) {
   let host = String(targetUrl || '');
@@ -379,4 +439,5 @@ module.exports = {
   perfEvidence,
   pageProblem,
   renderGradeShareText,
+  normalizeSiteGrade,
 };

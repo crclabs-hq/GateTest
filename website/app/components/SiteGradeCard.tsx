@@ -15,6 +15,7 @@ import {
   CATEGORIES,
   CATEGORY_LABELS,
   CATEGORY_MEASURES,
+  normalizeSiteGrade,
   renderGradeShareText,
 } from "@/app/lib/site-grade";
 import { GRADE_COLORS, type GradeCategoryKey, type SiteGrade, type SiteGradeCategory } from "./url-scan-flow-types";
@@ -23,7 +24,8 @@ import { GRADE_COLORS, type GradeCategoryKey, type SiteGrade, type SiteGradeCate
 const CATEGORY_IDS = CATEGORIES as readonly GradeCategoryKey[];
 
 interface SiteGradeCardProps {
-  siteGrade: SiteGrade;
+  /** Untrusted: a result restored from a shared link may carry a malformed grade. */
+  siteGrade: unknown;
   targetUrl: string;
   scannedAt: string;
   /** The result's permalink (the `?s=` link), read when the copy button is pressed. */
@@ -68,10 +70,25 @@ function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: S
   );
 }
 
-export function SiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: SiteGradeCardProps) {
+export function SiteGradeCard({ siteGrade: raw, targetUrl, scannedAt, getShareUrl }: SiteGradeCardProps) {
+  const siteGrade = normalizeSiteGrade(raw) as SiteGrade | null;
+  if (!siteGrade) return <MalformedGrade />;
+  return <ValidSiteGradeCard siteGrade={siteGrade} targetUrl={targetUrl} scannedAt={scannedAt} getShareUrl={getShareUrl} />;
+}
+
+function MalformedGrade() {
+  return (
+    <section aria-labelledby="site-grade-heading" className="rounded-3xl border border-border bg-slate-50 p-6 ring-1 ring-slate-200">
+      <h2 id="site-grade-heading" className="text-xl font-bold text-foreground">Website grade</h2>
+      <p className="text-sm text-muted mt-1">Not graded: this result carried no valid grade.</p>
+    </section>
+  );
+}
+
+function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Omit<SiteGradeCardProps, "siteGrade"> & { siteGrade: SiteGrade }) {
   const [copied, setCopied] = useState(false);
   const colors = siteGrade.grade ? GRADE_COLORS[siteGrade.grade] : null;
-  const day = scannedAt ? scannedAt.slice(0, 10) : "";
+  const day = typeof scannedAt === "string" ? scannedAt.slice(0, 10) : "";
 
   async function copyShareText() {
     const text = renderGradeShareText(siteGrade, targetUrl, getShareUrl());

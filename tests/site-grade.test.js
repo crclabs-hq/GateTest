@@ -24,6 +24,7 @@ const health = require('../website/app/lib/health-score');
 const WebHeadersModule = require('../src/modules/web-headers');
 const CookieSecurityModule = require('../src/modules/cookie-security');
 const AccessibilityModule = require('../src/modules/accessibility');
+const { TestResult } = require('../src/core/runner');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
 const GOOD = { checked: true, findings: [] };
@@ -267,6 +268,88 @@ describe('gradeScan: what each category reads out of a real URL scan', () => {
   });
 });
 
+// ── a module that crashed is not a module that found nothing ────────────────
+
+/** A real TestResult: the module runs into it, then the runner ends it as it does in a scan. */
+async function realResult(Mod, name, livePage) {
+  const r = new TestResult(name);
+  await new Mod().run(r, { targetUrl: 'https://site.example', livePage });
+  if (r.blockingErrorChecks.length > 0) { r.fail(`${r.blockingErrorChecks.length} error(s): x`); r.failedOnFindings = true; } else r.pass();
+  return r;
+}
+/** What the runner records when a module throws or times out (runner.js result.fail(err)). */
+function crashed(name, message = 'Module timed out after 30000ms') {
+  const r = new TestResult(name);
+  r.fail(new Error(message));
+  return r;
+}
+async function gradeWith(overrides, livePage = page(BARE, PAGE_OK)) {
+  const results = {
+    webHeaders: await realResult(WebHeadersModule, 'webHeaders', livePage),
+    cookieSecurity: await realResult(CookieSecurityModule, 'cookieSecurity', livePage),
+    accessibility: await realResult(AccessibilityModule, 'accessibility', livePage),
+    ...overrides,
+  };
+  // Both shapes reach gradeScan: the instance, and its toJSON() as the routes keep it.
+  const asInstances = grade.gradeScan({ results: Object.values(results), livePage, tls: TLS_OK, targetUrl: 'https://site.example' });
+  const asJson = grade.gradeScan({ results: Object.values(results).map((r) => r.toJSON()), livePage, tls: TLS_OK, targetUrl: 'https://site.example' });
+  assert.deepEqual(asJson, asInstances, 'the grade must not depend on instance vs toJSON');
+  return asJson;
+}
+
+describe('gradeScan: a module that failed to run is not checked (Doctrine #1)', () => {
+  it('control: the same page with completed modules gets its real score (no HSTS/CSP -> D)', async () => {
+    const g = await gradeWith({});
+    assert.equal(g.categories.headers.checked, true);
+    assert.ok(g.categories.headers.score <= 55, `${g.categories.headers.score}`);
+    assert.notEqual(g.grade, 'A');
+  });
+
+  it('a crashed webHeaders module: headers not checked, grade withheld (not an A on a page with no headers)', async () => {
+    const g = await gradeWith({ webHeaders: crashed('webHeaders') });
+    assert.equal(g.categories.headers.checked, false);
+    assert.match(g.categories.headers.reason, /security headers check failed to run \(Error: Module timed out/);
+    assert.equal(g.grade, null);
+    assert.match(g.withheldReason, /Security headers must be checked/);
+  });
+
+  it('a crashed cookieSecurity module is not silently dropped: headers is not checked and names the cookie check', async () => {
+    const g = await gradeWith({ cookieSecurity: crashed('cookieSecurity') });
+    assert.equal(g.categories.headers.checked, false);
+    assert.match(g.categories.headers.reason, /cookie check failed to run/);
+    assert.equal(g.grade, null);
+  });
+
+  it('a crashed accessibility module: a11y not checked and the grade is capped at B, not an A', async () => {
+    const hardened = page(HARDENED, PAGE_OK);
+    const ok = await gradeWith({}, hardened);
+    assert.equal(ok.grade, 'A', 'control: completed modules on a clean page');
+    const g = await gradeWith({ accessibility: crashed('accessibility') }, hardened);
+    assert.equal(g.categories.a11y.checked, false);
+    assert.match(g.categories.a11y.reason, /accessibility check failed to run/);
+    assert.equal(g.grade, 'B');
+  });
+
+  it('control pair: a module that FINISHED with blocking findings is checked and scored, unlike a crash', async () => {
+    const g = await gradeWith({}, page(new Headers({ 'content-security-policy': "script-src 'unsafe-eval'", 'strict-transport-security': 'max-age=31536000' }), PAGE_OK));
+    const mod = await realResult(WebHeadersModule, 'webHeaders', page(new Headers({ 'content-security-policy': "script-src 'unsafe-eval'" }), PAGE_OK));
+    assert.equal(mod.status, 'failed', 'the runner marks a module with a blocking error as failed');
+    assert.equal(g.categories.headers.checked, true);
+    assert.ok(g.categories.headers.deductions.some((d) => d.severity === 'error'));
+  });
+
+  it('skipped, pending, and a result with no summary line are not checked either', async () => {
+    const skipped = new TestResult('webHeaders'); skipped.skip('incremental');
+    const pending = new TestResult('webHeaders');
+    const empty = new TestResult('webHeaders'); empty.pass();
+    for (const m of [skipped, pending, empty]) {
+      const g = await gradeWith({ webHeaders: m });
+      assert.equal(g.categories.headers.checked, false, m.status);
+      assert.equal(g.grade, null);
+    }
+  });
+});
+
 describe('gradeScan: TLS and performance evidence', () => {
   const tlsOf = (tls, targetUrl) => grade.tlsEvidence({ tls, targetUrl: targetUrl || 'https://site.example' });
   const ids = (e) => e.findings.map((f) => `${f.id}:${f.severity}`);
@@ -404,6 +487,27 @@ describe('probeTls', () => {
     }
   });
 
+  it('refuses a private or reserved IP literal itself: Node never calls lookup for a literal', async () => {
+    for (const u of ['https://127.0.0.1', 'https://10.0.0.5:8443', 'https://169.254.169.254', 'https://[::1]']) {
+      const r = await probeTls(u, { _connect: () => { throw new Error('must not connect'); } });
+      assert.deepEqual(r, { status: 'unreachable', reason: 'resolves-to-private-address' }, u);
+    }
+  });
+
+  it('control: a public IP literal is probed (no servername for a literal)', async () => {
+    const calls = [];
+    const connect = (o, onSecure) => {
+      calls.push(o);
+      const s = { authorized: true, getProtocol: () => 'TLSv1.3', getPeerCertificate: () => ({}), on() {}, destroy() {} };
+      setImmediate(onSecure);
+      return s;
+    };
+    const r = await probeTls('https://93.184.216.34', { _connect: connect });
+    assert.equal(r.status, 'ok');
+    assert.equal(calls[0].host, '93.184.216.34');
+    assert.equal('servername' in calls[0], false);
+  });
+
   it('refuses a name that resolves to a private address, at connect time (rebinding guard)', async () => {
     // The default lookup is the guarded one: localhost resolves to loopback and must be refused.
     const r = await probeTls('https://localhost:9', { timeoutMs: 2000 });
@@ -439,5 +543,43 @@ describe('probeTls against a real TLS server', () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+});
+
+describe('normalizeSiteGrade: a grade restored from a shared link is untrusted', () => {
+  const real = () => grade.gradeSite({ headers: GOOD, tls: GOOD, a11y: GOOD, perf: GOOD });
+
+  it('control: a real grade (graded, and withheld) passes unchanged', () => {
+    const g = real();
+    assert.equal(grade.normalizeSiteGrade(JSON.parse(JSON.stringify(g))).grade, 'A');
+    const w = grade.gradeSite({ headers: GOOD });
+    assert.equal(grade.normalizeSiteGrade(JSON.parse(JSON.stringify(w))).grade, null);
+  });
+
+  it('anything partial or mistyped is null, never a throw', () => {
+    const base = JSON.parse(JSON.stringify(real()));
+    const bad = [
+      undefined, null, 'A', 7, [], {},
+      { grade: 'A' },
+      { ...base, categories: undefined },
+      { ...base, categories: { headers: base.categories.headers } },
+      { ...base, categories: { ...base.categories, tls: null } },
+      { ...base, categories: { ...base.categories, tls: { ...base.categories.tls, deductions: 'x' } } },
+      { ...base, categories: { ...base.categories, tls: { ...base.categories.tls, deductions: [{}] } } },
+      { ...base, grade: 'S' },
+      { ...base, grade: 'A', score: null },
+      { ...base, summary: 5 },
+      { ...base, checkedCount: 'four' },
+    ];
+    for (const b of bad) assert.equal(grade.normalizeSiteGrade(b), null, JSON.stringify(b));
+  });
+
+  it('the card renders only a normalised grade (source contract) and guards scannedAt', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'website/app/components/SiteGradeCard.tsx'), 'utf8');
+    assert.match(src, /normalizeSiteGrade\(raw\)/);
+    assert.match(src, /if \(!siteGrade\) return <MalformedGrade \/>/);
+    assert.match(src, /Not graded: this result carried no valid grade/);
+    assert.match(src, /typeof scannedAt === "string"/);
+    assert.match(src, /siteGrade: unknown/);
   });
 });
