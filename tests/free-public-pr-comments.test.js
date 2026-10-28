@@ -50,7 +50,7 @@ function fakeGitHub({ comments = [] } = {}) {
     if (/\/contents\/\.gatetest\.json$/.test(p)) status = 404;
     else if (/\/statuses\//.test(p)) status = 201;
     else if (method === 'GET' && /\/issues\/\d+\/comments$/.test(p)) data = state.comments;
-    else if (method === 'POST' && /\/issues\/\d+\/comments$/.test(p)) {
+    else if (method === 'POST' && /(\/issues|\/pulls)\/\d+\/comments$/.test(p)) {
       const c = { id: state.nextId++, body: body.body, user: { type: 'Bot', login: 'gatetest-hq[bot]' } };
       state.comments.push(c);
       status = 201;
@@ -62,7 +62,7 @@ function fakeGitHub({ comments = [] } = {}) {
     return { status, ok: status >= 200 && status < 300, json: async () => data, text: async () => JSON.stringify(data) };
   };
   state.fetchImpl = fetchImpl;
-  state.writes = (kind) => state.log.filter((l) => l.method === kind && /\/issues\//.test(l.path));
+  state.writes = (kind) => state.log.filter((l) => l.method === kind && /\/(issues|pulls)\//.test(l.path));
   return state;
 }
 
@@ -74,15 +74,25 @@ function finding(over = {}) {
   };
 }
 
+// A real hosted result always carries the standing by-design gaps: the engine
+// verdict, `mutation` deferred by the `full` suite, and the hosted-unsafe
+// modules reported skipped. Silence must survive them.
 function scan(findings, over = {}) {
+  const blocking = findings.some((f) => f.blocking === true);
   return {
     status: 'complete',
     totalIssues: findings.length,
     duration: 1500,
-    modules: [{ name: 'secrets', status: findings.length ? 'failed' : 'passed', issues: findings.length, details: [] }],
+    modules: [
+      { name: 'secrets', status: findings.length ? 'failed' : 'passed', checks: 4, issues: findings.length, details: [] },
+      { name: 'lint', status: 'skipped', checks: 0, issues: 0, details: [] },
+      { name: 'syntax', status: 'skipped', checks: 0, issues: 0, details: [] },
+    ],
     findings,
     findingSummary: { duplicatesCollapsed: 0, hiddenLowConfidence: 0 },
     changedFiles: 2,
+    engine: 'cli',
+    engineMeta: { gateStatus: blocking ? 'BLOCKED' : 'PASSED', deferred: [{ module: 'mutation', reason: 'minutes', runsIn: 'nightly CI' }], budget: null },
     ...over,
   };
 }
@@ -270,6 +280,52 @@ describe('public repo, a scan the free comment may not speak for', () => {
   });
 });
 
+describe('Doctrine #1: a scan with a gap the public form cannot show is never silent and never "clean"', () => {
+  const GAPS = [
+    ['a crashed module', { modules: [{ name: 'secrets', status: 'failed', checks: 0, issues: 0, error: 'TypeError: boom' }] }],
+    ['a crashed module with no error text, failed and no finding behind it', { modules: [{ name: 'secrets', status: 'failed', checks: 0, issues: 0 }] }],
+    ['a timed-out module', { modules: [{ name: 'crossFileTaint', status: 'skipped', checks: 0, issues: 0, timedOut: true }] }],
+    ['a module skipped with a reason that is not by design', { modules: [{ name: 'ssrf', status: 'skipped', checks: 0, issues: 0, skipped: 'ran out of memory' }] }],
+    ['a module the engine deferred that is not a standing deferral', { engineMeta: { gateStatus: 'PASSED', deferred: [{ module: 'security', reason: 'cut', runsIn: 'later' }], budget: null } }],
+    ['a report-only engine verdict', { engineMeta: { gateStatus: 'REPORT_ONLY', deferred: [], budget: null } }],
+    ['an engine BLOCKED gate with zero findings', { engineMeta: { gateStatus: 'BLOCKED', deferred: [], budget: null } }],
+    ['a result with no engine verdict at all', { engineMeta: undefined }],
+  ];
+  for (const [label, over] of GAPS) {
+    it(`${label}: today's full comment, not silence`, async () => {
+      const gh = fakeGitHub();
+      const r = await run(gh, scan([], over), { repoVisibility: 'public' });
+      assert.strictEqual(gh.comments.length, 1, 'not quiet');
+      assert.notStrictEqual(r.commentMode, 'public', 'not the public form');
+      assert.doesNotMatch(gh.comments[0].body, /no new findings in this change/);
+    });
+    it(`${label}: never overwrites a standing findings comment with the clean line`, async () => {
+      const gh = fakeGitHub();
+      await run(gh, scan([NEW]), { repoVisibility: 'public' });
+      await run(gh, scan([], over), { repoVisibility: 'public' });
+      assert.doesNotMatch(gh.comments[0].body, /no new findings in this change/);
+    });
+  }
+
+  it('control: the same gaps with findings also keep the full comment (the public form cannot show a crash)', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([NEW], { modules: [{ name: 'secrets', status: 'failed', checks: 0, issues: 0, error: 'boom' }] }), { repoVisibility: 'public' });
+    assert.match(gh.comments[0].body, /What matters/);
+  });
+
+  it('control: a truly clean PASSED run, with only the standing gaps, stays silent', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([]), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 0);
+  });
+
+  it('control: an engine BLOCKED gate explained by a PRE-EXISTING blocking finding is still a clean PR for the diff', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([finding({ inDiff: false, inChangedFile: false, message: 'old blocker' })]), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 0);
+  });
+});
+
 describe('a public push (no pull request) is untouched', () => {
   it('posts a commit status and no comment, as before', async () => {
     const gh = fakeGitHub();
@@ -385,6 +441,14 @@ describe('lib/pr-comment createIfMissing: false (the clean-PR primitive)', () =>
     assert.strictEqual(r.ok, false);
     assert.strictEqual(r.lookup, 'failed');
   });
+  it('a partial lookup (more pages than were read) is NOT ok, with a reason: a stale comment may sit on an unread page', async () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, body: 'unrelated', user: { type: 'User', login: 'x' } }));
+    const r = await prComment.upsertPrComment({ port: port(fullPage), body: 'clean', createIfMissing: false, maxPages: 2 });
+    assert.strictEqual(r.action, 'skipped');
+    assert.strictEqual(r.lookup, 'partial');
+    assert.strictEqual(r.ok, false);
+    assert.match(r.reason, /not read/);
+  });
   it('a comment we could not edit is NOT ok', async () => {
     const r = await prComment.upsertPrComment({ port: port([mine], { updateOk: false }), body: 'clean', createIfMissing: false });
     assert.strictEqual(r.action, 'skipped');
@@ -453,6 +517,52 @@ describe('the Action: free on public repositories, from the CI job', () => {
     assert.strictEqual(gh.comments.length, 1);
     assert.match(gh.comments[0].body, /no new findings in this change/);
     assert.strictEqual(gh.writes('PATCH').length, 1);
+  });
+
+  it('a BLOCKED gate with no finding behind it (a crashed or timed-out module) never prints the green "no new findings" line', async () => {
+    const gh = fakeGitHub();
+    const report = actionReport([]);
+    report.gatetest.gateStatus = 'BLOCKED';
+    const out = await runAction({ report, repository: { private: false }, gh });
+    assert.strictEqual(out.posted, true, 'the full comment, not silence');
+    assert.doesNotMatch(gh.comments[0].body, /no new findings in this change/);
+    assert.match(gh.comments[0].body, /Blocked/);
+  });
+
+  it('a BLOCKED gate with no finding does not overwrite an earlier findings comment with the clean line', async () => {
+    const gh = fakeGitHub();
+    await runAction({ report: actionReport([aFinding()]), repository: { private: false }, gh });
+    const report = actionReport([]);
+    report.gatetest.gateStatus = 'BLOCKED';
+    await runAction({ report, repository: { private: false }, gh });
+    assert.doesNotMatch(gh.comments[0].body, /no new findings in this change/);
+    assert.strictEqual(gh.comments.length, 1);
+  });
+
+  it('buildPublicSummary: only a PASSED gate may be quiet', () => {
+    const env = {};
+    const ctx = { env, owner: 'a', repo: 'b' };
+    assert.strictEqual(action.buildPublicSummary(actionReport([]), ctx).action, 'quiet');
+    const blocked = actionReport([]);
+    blocked.gatetest.gateStatus = 'BLOCKED';
+    assert.strictEqual(action.buildPublicSummary(blocked, ctx), null);
+  });
+
+  it('a Gluecron-hosted job keeps today\'s comment even when its event file says private:false', async () => {
+    const gh = fakeGitHub();
+    const { dir, eventPath } = workspace({ report: actionReport([]), repository: { private: false } });
+    const out = await action.main([], {
+      cwd: dir,
+      fetchImpl: gh.fetchImpl,
+      env: {
+        GITHUB_EVENT_NAME: 'pull_request', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'alice/webapp',
+        GITHUB_EVENT_PATH: eventPath, GITHUB_WORKSPACE: dir,
+        GITHUB_API_URL: 'https://gluecron.com/api/v3', GITHUB_SERVER_URL: 'https://gluecron.com',
+      },
+    });
+    assert.strictEqual(out.posted, true, 'the full comment, not silence');
+    assert.strictEqual(gh.comments.length, 1);
+    assert.match(gh.comments[0].body, /modules passed/);
   });
 
   it('control: private + clean keeps the full comment (the grade card)', async () => {

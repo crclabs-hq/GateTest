@@ -599,10 +599,61 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
 }
 
 /**
+ * Modules a hosted scan never runs or holds back BY DESIGN, so their absence
+ * is the standing state of every scan, not something that went wrong: the
+ * hosted-unsafe list (cli-engine-runner.js) and the `full` suite's own
+ * deferrals (src/core/config.js SUITE_DEFERRALS). The full comment names them
+ * in its "Not checked" line; the public comment lists them only when it
+ * speaks, and says nothing when it is silent. Silence is never a coverage
+ * claim, but it must never hide anything that is NOT on this list.
+ */
+function standingGapModules() {
+  // eslint-disable-next-line global-require
+  const { HOSTED_UNSAFE_MODULES } = require('./cli-engine-runner');
+  // eslint-disable-next-line global-require
+  const { SUITE_DEFERRALS } = require('../../../src/core/config');
+  return new Set([...HOSTED_UNSAFE_MODULES, ...(SUITE_DEFERRALS.full || []).map((d) => d.module)]);
+}
+
+/**
+ * True only when nothing went wrong that a silent or one-line comment could
+ * hide (Doctrine #1: never report success while doing nothing). False sends the
+ * scan to today's full comment, which says the not-checked state in words:
+ *   - the engine's own gate verdict is missing, or is REPORT_ONLY / PARTIAL /
+ *     NOT_CHECKED (only PASSED and BLOCKED are modelled);
+ *   - a module crashed or timed out (failed or errored with no finding behind
+ *     it), or the engine gate is BLOCKED with no blocking finding to explain it;
+ *   - a module was skipped, or deferred, for any reason that is not the
+ *     standing by-design gap (zero applicable files, the hosted-unsafe list, the
+ *     suite's own deferrals).
+ */
+function publicCoverageComplete(scanResult) {
+  const meta = scanResult.engineMeta;
+  const gate = meta && typeof meta.gateStatus === 'string' ? meta.gateStatus : null;
+  if (gate !== 'PASSED' && gate !== 'BLOCKED') return false;
+  const findings = Array.isArray(scanResult.findings) ? scanResult.findings : [];
+  if (gate === 'BLOCKED' && !findings.some((f) => f && !f.duplicateOf && f.blocking === true)) return false;
+  const standing = standingGapModules();
+  const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
+  for (const m of modules) {
+    if (!m) continue;
+    const noFinding = !(m.issues > 0);
+    if (m.error || m.timedOut === true || ((m.status === 'failed' || m.status === 'error' || m.status === 'timeout') && noFinding)) return false;
+    if (m.status === 'skipped' || m.status === 'deferred') {
+      const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && !m.skipped);
+      if (!byDesign) return false;
+    }
+  }
+  const deferred = Array.isArray(meta.deferred) ? meta.deferred : [];
+  return deferred.every((d) => standing.has(d && d.module ? d.module : d));
+}
+
+/**
  * Whether the free public comment can speak for this scan, and how sure it is
  * of what is new. Null means "not this path": the scan errored, was cut short
- * by its budget, ran on the in-memory fallback, was truncated by the file cap
- * or has no ranked registry — each of those is a state the full comment
+ * by its budget, ran on the in-memory fallback, was truncated by the file cap,
+ * has no ranked registry, or has any coverage gap beyond the standing by-design
+ * one (publicCoverageComplete) — each of those is a state the full comment
  * already says in words, and none of them may read as a clean PR.
  *
  * @returns {{attributed: boolean}|null}
@@ -614,7 +665,8 @@ function publicCommentBasis(scanResult, mode) {
   if (scanResult.coverageTruncated === true) return null;
   const registry = Array.isArray(scanResult.findings)
     && scanResult.findingSummary && typeof scanResult.findingSummary === 'object';
-  return registry ? { attributed: verdict.attributed } : null;
+  if (!registry || !publicCoverageComplete(scanResult)) return null;
+  return { attributed: verdict.attributed };
 }
 
 /**

@@ -495,9 +495,16 @@ function buildPublicSummary(report, { env, owner, repo }) {
   const gate = gateOutcome(report);
   if (gate !== 'blocked' && gate !== 'passed') return null;
   if (report?.summary?.enforcing === false) return null;
+  // BLOCKED must be explained by a finding the comment can list. The runner
+  // also sets BLOCKED when a module crashes or times out, and then there is no
+  // finding behind it: that is a gate that did not run to the end, never "no
+  // new findings", so it keeps the full comment (Doctrine #1).
+  const listable = reportable(rankedFindings(report));
+  if (gate === 'blocked' && !listable.some((f) => f.blocking === true)) return null;
   const scopeKnown = findingsAreScoped(report);
-  const plan = planPublicComment({ findings: reportable(rankedFindings(report)), scopeKnown });
-  if (plan.action === 'quiet') return { action: 'quiet', body: cleanBody(PR_COMMENT_MARKER) };
+  const plan = planPublicComment({ findings: listable, scopeKnown });
+  // The green "no new findings" line is for a gate that PASSED, nothing else.
+  if (plan.action === 'quiet') return gate === 'passed' ? { action: 'quiet', body: cleanBody(PR_COMMENT_MARKER) } : null;
   const lines = [PR_COMMENT_MARKER, publicHeadline({ count: plan.findings.length, scopeKnown, blocking: gate === 'blocked' }), ''];
   if (!scopeKnown) lines.push(`> ${UNSCOPED_NOTE}`, '');
   lines.push(...renderFindingsSection(topFindings(report), plan.findings.length));
@@ -540,10 +547,12 @@ async function main(_argv = [], deps = {}) {
   // Free on public repositories (D-AL): only what is new, nothing on a clean
   // PR. Visibility comes from the host's event payload; private or unknown
   // keeps the full comment exactly as before.
-  const visibility = readVisibility(env);
+  const host = commentHost(env);
+  // D-AL is about the GitHub App and the Action on GitHub: a Gluecron-hosted
+  // job keeps today's comment whatever its event file says.
+  const visibility = host === 'github' ? readVisibility(env) : VISIBILITY.NOT_CHECKED;
   const publicPlan = visibility === VISIBILITY.PUBLIC ? buildPublicSummary(report, { env, owner, repo }) : null;
   const body = publicPlan ? publicPlan.body : buildSummaryBody(report, { env, owner, repo });
-  const host = commentHost(env);
   // Gluecron's comment routes hang off its server URL (lib/pr-comment.js
   // gluecronCommentPort spells the /api/v2 and /api/v3 paths); GitHub's off
   // the API base GITHUB_API_URL names.
