@@ -187,7 +187,7 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
   it('NEGATIVE: `token` and `auth` off a non-request root are labels, not credentials (lexer, auth type)', async () => {
     assert.deepStrictEqual(await logHits('logger.error(`Unexpected token ${this.token}`);'), []);
     assert.deepStrictEqual(await logHits('logger.info(`auth ${auth.type}`);'), []);
-    assert.deepStrictEqual(await logHits('logger.info(`using ${process.env.API_TOKEN}`);'), []);
+    assert.deepStrictEqual(await logHits('logger.info(`kind ${token.type}`);'), []);
   });
 
   it('NEGATIVE (review of PR 7295): a chain through a label, a validation structure or an error is text, not a credential', async () => {
@@ -220,6 +220,49 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
 
   it('NEGATIVE: `// log-safe` on the line suppresses a reviewed call', async () => {
     assert.deepStrictEqual(await logHits('logger.info(`pw ${req.body.password}`); // log-safe — redacted upstream'), []);
+  });
+
+  // GT-F.82 — 7295 required a "runtime root" and lost every receiver it did not
+  // name. Each positive below fired on main before 7295; each has a quiet twin
+  // that differs by one thing (a label segment, a non-credential tail, or a
+  // non-credential env name), so the pair proves the rule and not "fires on everything".
+  const HIT = ['error:log-pii:sensitive-interp'];
+  const PAIRS = [
+    // [fires, quiet twin]
+    ['form.password', 'form.errors.password'],
+    ['dto.password', 'dto.passwordHash'],
+    ['payload.password', 'payload.messages.password'],
+    ['creds.password', 'creds.field.password'],
+    ['result.password', 'result.schema.password'],
+    ['process.env.SECRET', 'process.env.SECRET_PATH'],
+    ['process.env.API_KEY', 'process.env.PUBLIC_API_KEY'],
+    ['process.env.STRIPE_SECRET', 'process.env.STRIPE_SECRET_TTL'],
+    ['process.env.API_TOKEN', 'process.env.TOKEN_TTL'],
+    ['process.env.DB_PASSWORD', 'process.env.DB_PASSWORD_MIN_LENGTH'],
+    ['process.env.JWT_PRIVATE_KEY', 'process.env.JWT_PRIVATE_KEY_PATH'],
+  ];
+  for (const [fires, quiet] of PAIRS) {
+    it(`GT-F.82 control pair: \${${fires}} fires, \${${quiet}} stays quiet`, async () => {
+      assert.deepStrictEqual(await logHits(`logger.info(\`value \${${fires}}\`);`), HIT, fires);
+      assert.deepStrictEqual(await logHits(`logger.info(\`value \${${quiet}}\`);`), [], quiet);
+    });
+  }
+
+  it('GT-F.82: the quiet controls from PR 7295 stay quiet, whatever the root is called', async () => {
+    for (const hole of [
+      'errors.password', 'field.password', 'messages.password', 'mask.password', 'err.secret',
+      'user.passwordHash', 'config.passwordPolicy.minLength', 'token.type', 'req.body.passwordResetRequested', 'user.password.length',
+      'form.password.length', 'dto.passwordPolicy', 'process.env.NODE_ENV', 'process.env.PORT', 'err.token', 'process.env.PUBLIC_KEY', 'process.env.KEY_ID',
+    ]) {
+      assert.deepStrictEqual(await logHits(`logger.warn(\`invalid: \${${hole}}\`);`), [], hole);
+    }
+    assert.deepStrictEqual(await logHits('logger.warn(`pw ${redact(form.password)} ${mask(dto.password)}`);'), []);
+  });
+
+  it('GT-F.82: a label token is a token, not a substring (`terms`, `format`, `tenant` are not labels)', async () => {
+    for (const hole of ['terms.password', 'format.password', 'tenant.password', 'merror.password']) {
+      assert.deepStrictEqual(await logHits(`logger.warn(\`x \${${hole}}\`);`), HIT, hole);
+    }
   });
 });
 

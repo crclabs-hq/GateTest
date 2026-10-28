@@ -135,31 +135,40 @@ const CHAIN_HOLE_RE = /\$\{\s*((?:[A-Za-z_$][\w$]*\s*\??\.\s*)+[A-Za-z_$][\w$]*)
 const CREDENTIAL_TAIL_RE = /^(?:password|passwd|pwd|userPassword|user_password|secret|clientSecret|client_secret|apiKey|api_key|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|privateKey|private_key|authorization|creditCard|credit_card|cardNumber|card_number|cvv|cvc|ssn)$/i;
 const REQUEST_ROOT_RE = /^(?:req|request)$/i;
 
-// WHERE a chain that ends in a credential name reads it from (review of PR
-// 7295: `${errors.password}`, `${messages.secret}`, `${schema.password}` are
-// validation text, not a credential). Judged by NAME TOKENS (`userData` ->
-// user, data; `fieldErrors` -> field, errors), never substrings.
-//   - the ROOT must hold a runtime value: the request, a record, the session…
-//   - NO segment before the last may be a label or a validation structure.
-//   `${err.secret}` and `${result.pass}` are quiet: `err` is a label, `result` is not a root.
-//   DECISION: `${config.secret}` is a TRUE POSITIVE and stays an error. A
-//   configured credential read by name and written into a template puts the
-//   live secret in the log aggregation exactly as `${user.password}` does; it
-//   does not matter that it came from the environment. So the config roots
-//   below hold a runtime value too. (It is the one reading of the review's
-//   "arguably a true positive" that costs a finding rather than hiding one.)
-const RUNTIME_ROOT_TOKENS = new Set(['req', 'request', 'body', 'user', 'account', 'session', 'credentials', 'params', 'input', 'data', 'this']);
-const CONFIG_ROOT_TOKENS = new Set(['config', 'cfg', 'conf', 'settings', 'secrets', 'env']);
+// WHAT a chain that ends in a credential name is read from (review of PR 7295:
+// `${errors.password}`, `${messages.secret}`, `${schema.password}` are
+// validation text, not a credential). The model is the one main had before
+// 7295, with the label exemptions kept: ANY chain ending in a credential name
+// fires UNLESS a label or validation segment (`errors`, `messages`, `schema`,
+// `i18n`, `t`, `mask`, ...) sits before the last. Judged by NAME TOKENS
+// (`fieldErrors` -> field, errors), never substrings. 7295 narrowed it to
+// "the root must hold a runtime value" and lost `${form.password}`,
+// `${dto.password}`, `${payload.password}`, `${creds.password}` and
+// `${result.password}` (GT-F.82): a credential read by name is the leak whatever
+// the receiver is called, and a root allow-list can never name them all.
+//   `${err.secret}` is quiet (`err` is a label); `${result.pass}` is quiet (`pass`
+//   alone is not a credential tail). `${config.secret}` stays a TRUE POSITIVE:
+//   the live secret reaches the log aggregation exactly as `${user.password}` does.
 const LABEL_TOKENS = new Set(['errors', 'error', 'err', 'messages', 'message', 'msg', 'labels', 'label', 'field', 'fields', 'mask', 'masked', 'schema', 'rules', 'rule', 'placeholder', 'placeholders', 'i18n', 't']);
 const hasToken = (segment, set) => nameTokens(segment).some((t) => set.has(t));
 
-/** Does the member chain `segs` (`['req', 'body', 'password']`) read a credential from a runtime value? */
+// `process.env.<NAME>` reads the live secret when NAME ends in a credential
+// word: STRIPE_SECRET, JWT_SECRET_KEY, API_TOKEN, DB_PASSWORD, PRIVATE_KEY. The
+// word must be the LAST name token (`TOKEN_TTL`, `SECRET_PATH`, `KEY_ID` name
+// something else), and a PUBLIC_ name is public by its own words.
+const ENV_CREDENTIAL_WORDS = new Set(['secret', 'secrets', 'token', 'key', 'password', 'passwd', 'pwd', 'private', 'passphrase', 'credential', 'credentials']);
+function envNameIsCredential(name) {
+  const toks = nameTokens(name);
+  return toks.length > 0 && !toks.includes('public') && ENV_CREDENTIAL_WORDS.has(toks[toks.length - 1]);
+}
+
+/** Does the member chain `segs` (`['req', 'body', 'password']`) read a credential? */
 function chainReadsCredential(segs) {
   const tail = segs[segs.length - 1];
   if (segs.slice(0, -1).some((seg) => hasToken(seg, LABEL_TOKENS))) return false;
-  const root = segs[0];
-  const runtime = hasToken(root, RUNTIME_ROOT_TOKENS) || hasToken(root, CONFIG_ROOT_TOKENS);
-  return (runtime && CREDENTIAL_TAIL_RE.test(tail)) || (REQUEST_ROOT_RE.test(root) && SENSITIVE_RE.test(tail));
+  if (CREDENTIAL_TAIL_RE.test(tail)) return true;
+  if (segs.length >= 2 && /^env$/i.test(segs[segs.length - 2]) && envNameIsCredential(tail)) return true;
+  return REQUEST_ROOT_RE.test(segs[0]) && SENSITIVE_RE.test(tail);
 }
 
 // JS logger call shapes (method name is captured to produce a good
