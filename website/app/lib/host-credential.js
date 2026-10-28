@@ -1,0 +1,143 @@
+"use strict";
+
+/**
+ * A credential is bound to its host. This is the one place that decides
+ * whether a bearer token may be attached to a request to a given URL.
+ *
+ * WHY THIS EXISTS (independent review, 2026-10-28): `resolveRepoAuth` returns
+ * GLUECRON_API_TOKEN when the Gluecron repo ping answers 200, `loadRepoFiles`
+ * then tried that token first on the GitHub archive, and `fetchPublicRepoSnapshot`
+ * put it in `Authorization: Bearer` on a request to api.github.com. Our Gluecron
+ * credential was disclosed to a third party on every scan of a repository that
+ * also exists on Gluecron. The bug was not one wrong branch; it was that every
+ * call site attached whatever string it was handed, so each had to remember a
+ * rule nobody enforced (`isGitHubToken` existed and was never applied on the
+ * archive path).
+ *
+ * The rule, enforced here and nowhere else (Doctrine #4, one definition):
+ *   - a Gluecron token goes only to the Gluecron host (GLUECRON_BASE_URL);
+ *   - a GitHub token goes only to github.com, api.github.com, codeload.github.com;
+ *   - any other host receives no GateTest credential at all.
+ * A refused credential is simply omitted: the caller's request goes out
+ * anonymous, which is what every public-repo read does anyway.
+ *
+ * Segments, not substrings (Doctrine #5): hosts are compared whole, so
+ * `api.github.com.evil.example` is not GitHub.
+ */
+
+const GITHUB_DOMAIN = "github.com";
+const GITHUB_HOSTS = Object.freeze([GITHUB_DOMAIN, `api.${GITHUB_DOMAIN}`, `codeload.${GITHUB_DOMAIN}`]);
+/** The REST API origin, the destination every GitHub-bound header is checked against. */
+const GITHUB_API_ORIGIN = `https://api.${GITHUB_DOMAIN}`;
+const DEFAULT_GLUECRON_BASE_URL = "https://gluecron.com";
+const GITHUB_TOKEN_PREFIXES = Object.freeze(["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]);
+const GLUECRON_TOKEN_PREFIX = "glc_";
+
+function gluecronToken() {
+  return process.env.GLUECRON_API_TOKEN || "";
+}
+
+function githubEnvTokens() {
+  return [process.env.GITHUB_TOKEN || "", process.env.GATETEST_GITHUB_TOKEN || ""].filter(Boolean);
+}
+
+/** The Gluecron web/API host, from the same variable gluecron-client reads. */
+function gluecronHost() {
+  const raw = process.env.GLUECRON_BASE_URL || DEFAULT_GLUECRON_BASE_URL;
+  try {
+    return new URL(raw).hostname.toLowerCase();
+  } catch {
+    return new URL(DEFAULT_GLUECRON_BASE_URL).hostname;
+  }
+}
+
+/** The configured Gluecron scheme ("https:" unless the base URL is a local http box). */
+function gluecronScheme() {
+  try {
+    return new URL(process.env.GLUECRON_BASE_URL || DEFAULT_GLUECRON_BASE_URL).protocol;
+  } catch {
+    return "https:";
+  }
+}
+
+/** True when `token` is a Gluecron credential: the configured one, or any `glc_` PAT. */
+function isGluecronToken(token) {
+  if (!token || typeof token !== "string") return false;
+  const configured = gluecronToken();
+  return (configured !== "" && token === configured) || token.startsWith(GLUECRON_TOKEN_PREFIX);
+}
+
+/** True when `token` is positively a GitHub credential (a GitHub prefix, or the box's GitHub env token). */
+function isGithubToken(token) {
+  if (!token || typeof token !== "string") return false;
+  if (isGluecronToken(token)) return false;
+  return GITHUB_TOKEN_PREFIXES.some((p) => token.startsWith(p)) || githubEnvTokens().includes(token);
+}
+
+function isGithubHost(hostname) {
+  return GITHUB_HOSTS.includes(String(hostname || "").toLowerCase());
+}
+
+/**
+ * May `token` be sent to `url`? Unparseable URLs and unknown hosts: never.
+ * GitHub hosts accept any token that is not a Gluecron credential (installation
+ * tokens, OAuth tokens and PATs do not all carry a recognisable prefix), and
+ * only over https. The Gluecron host accepts only a positively-Gluecron
+ * credential (the configured token or a glc_ PAT): a token that looks like
+ * neither kind never goes to Gluecron. Gluecron requires https unless the
+ * configured base URL is itself http (a local box).
+ */
+function credentialMayGoTo(url, token) {
+  if (!token || typeof token !== "string") return false;
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return false;
+  if (isGithubHost(host)) return parsed.protocol === "https:" && !isGluecronToken(token);
+  if (host === gluecronHost()) {
+    const schemeOk = parsed.protocol === "https:" || (parsed.protocol === "http:" && gluecronScheme() === "http:");
+    return schemeOk && isGluecronToken(token);
+  }
+  return false;
+}
+
+/**
+ * The only function that builds an Authorization header for a git-host
+ * request: `{ Authorization: "Bearer …" }` when the credential belongs to the
+ * destination, `{}` otherwise.
+ */
+function bearerHeaderFor(url, token) {
+  return credentialMayGoTo(url, token) ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/**
+ * `token` when it may be used against GitHub, else "" (anonymous). Callers
+ * that choose a URL by "do I have a credential?" (the archive endpoint, the
+ * metered API vs unmetered codeload) must ask this first, so the URL they
+ * pick and the header they attach come from the same answer.
+ */
+function githubCredential(token) {
+  return credentialMayGoTo(GITHUB_API_ORIGIN, token) ? token : "";
+}
+
+/** `bearerHeaderFor` for the GitHub REST API: the header a GitHub-bound call carries. */
+function githubAuthHeader(token) {
+  return bearerHeaderFor(GITHUB_API_ORIGIN, token);
+}
+
+module.exports = {
+  GITHUB_HOSTS,
+  GITHUB_API_ORIGIN,
+  isGluecronToken,
+  isGithubToken,
+  isGithubHost,
+  gluecronHost,
+  credentialMayGoTo,
+  bearerHeaderFor,
+  githubCredential,
+  githubAuthHeader,
+};

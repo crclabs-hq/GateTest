@@ -58,7 +58,10 @@ const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
 // the badge says "partial / not checked" for it, never a letter. The words are
 // the engine's own, from gate-verdict.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { ungradedBadgeText } = require("@/app/lib/gate-verdict") as { ungradedBadgeText: () => string };
+const { ungradedBadgeText, storedGradeWithheldOf } = require("@/app/lib/gate-verdict") as {
+  ungradedBadgeText: () => string;
+  storedGradeWithheldOf: (row: { score: number | null; results: unknown }) => string | null;
+};
 
 export const dynamic = "force-dynamic";
 
@@ -125,7 +128,9 @@ export async function GET(
 
     // The latest scan has no score: it was cut short, ran a fallback subset or
     // was report-only. Say so — never a letter, and never an older scan's grade.
-    if (scan.score === null || scan.score === undefined) {
+    // `storedGradeWithheldOf` reads the row, not just the number: a scan stored
+    // before GT-F.15 kept a score for a cut run (GT-F.84).
+    if (scan.score === null || scan.score === undefined || storedGradeWithheldOf(scan) !== null) {
       const ungraded = ungradedBadgeText();
       return new NextResponse(
         greyBadge(

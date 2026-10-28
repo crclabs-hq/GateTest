@@ -107,3 +107,20 @@ describe('finding-registry — ignoreLine is stamped on every ranked finding (mo
     assert.equal(f.ignoreLine, 'hardcodedUrl:localhost@src/x.ts');
   });
 });
+
+describe('finding-registry — classMessage keeps explanation out of the class', () => {
+  const base = { file: 'x.js', line: 3, severity: 'warning' };
+  const msg = 'console.log/debug/info found at line 3';
+  const why = ' (not proven off: window[fn]: computed global access — cannot prove it isn\'t eval, at line 9)';
+
+  it('a check whose message appends an explanation naming another class keeps the class of classMessage', () => {
+    const [f] = normalizeFindings([{ module: 'codeQuality', checks: [chk('quality:console.log:x.js:3', { ...base, message: msg + why, classMessage: msg })] }]);
+    assert.equal(f.class, 'console-log');
+    assert.equal(f.message, msg + why);
+  });
+
+  it('CONTROL: without classMessage the whole message is classified, as before', () => {
+    const [f] = normalizeFindings([{ module: 'codeQuality', checks: [chk('quality:console.log:x.js:3', { ...base, message: msg + why })] }]);
+    assert.equal(f.class, 'eval');
+  });
+});

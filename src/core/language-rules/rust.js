@@ -52,7 +52,6 @@ const RUST_SPEC = {
   name: 'rust',
   displayName: 'Rust',
   extensions: ['.rs'],
-  testFilePattern: /(^|\/)tests\/|#\[test\]|#\[cfg\(test\)\]/,
   mask: true,
   patterns: [
     { name: 'unwrap', detect: unwrapNotOnLock, severity: 'warning',

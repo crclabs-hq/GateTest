@@ -110,6 +110,10 @@ plan — GateTest is not eligible for a paid Marketplace plan yet (requires
 threshold, see `docs/ROADMAP.md`). Paid tiers are sold separately on
 gatetest.io and must not be described as purchasable through this listing.
 
+### Public repositories (decision D-AL, Craig 2026-10-27)
+
+Public repositories are free on every pull request, through the GitHub App and the GitHub Action: one comment per pull request, updated in place, listing only the findings in lines the change touched, and no comment at all when the change is clean. Private repositories are unchanged.
+
 ### Free plan — configuration reference
 - **Plan name:** Free
 - **Type:** Free

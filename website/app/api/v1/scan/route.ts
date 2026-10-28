@@ -25,8 +25,9 @@ import { runScan, runScanDirect } from "@/app/lib/scan-executor";
 import { notifyScanComplete } from "@/app/lib/slack-notifier";
 import { siteUrl } from "@/app/lib/site-url";
 
-const { partialSummaryOf } = require("@/app/lib/gate-verdict") as {
+const { partialSummaryOf, checkedOf } = require("@/app/lib/gate-verdict") as {
   partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
+  checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
 };
 
 const ALLOWED_TIERS =new Set(["quick", "full", "smart"]);
@@ -123,7 +124,13 @@ export async function POST(req: NextRequest) {
           repo_url: prev.repo_url,
           tier: prev.tier,
           totalIssues: prev.issues_found,
-          note: "This call was already processed. Submit a different Idempotency-Key to rescan.",
+          // A replay stores only the envelope of the first call (api_calls has
+          // no column for the verdict), so it cannot say whether that scan was
+          // cut. It never says "full" for a scan it cannot vouch for: the third
+          // state, with the reason, and the first response is the authority.
+          checked: "not_checked",
+          partial: null,
+          note: "This call was already processed. Submit a different Idempotency-Key to rescan. The replay stores only the issue count of the first call: it does not say whether that scan was cut short by its time budget, so read checked and partial from the first response before treating totalIssues: 0 as a pass.",
         },
         { status: 200 }
       );
@@ -182,6 +189,10 @@ export async function POST(req: NextRequest) {
     // Slack notification below, and any API caller, can say "partial", never
     // "clean" (GT-F.15; the same field GET /api/v1/scans/:id returns).
     partial: partialSummaryOf(result),
+    // "full" | "partial" | "not_checked", the same three states as
+    // GET /api/v1/scans/:id: never "full" for a cut run, whatever the finding
+    // count. Mode B (inline files) reports it too (GT-3.12).
+    checked: checkedOf(result),
     engine: result.engine,
     key: {
       name: key.name,

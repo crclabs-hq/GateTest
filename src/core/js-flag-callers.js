@@ -202,6 +202,17 @@ function argumentAt(call, index) {
  * function described by `info` off, along `keys`? See the file comment.
  */
 function callersLeaveOff(state, info, index, keys, depth, seen) {
+  const answer = callersLeaveOffCached(state, info, index, keys, depth, seen);
+  // Said once per refusal, for whoever reports the finding (console-intent.js
+  // reads `state.voidedWhy` after the proof; cache hits and nested proofs too).
+  if (!answer) {
+    const why = voidReason(state, info);
+    if (why) state.voidedWhy = why;
+  }
+  return answer;
+}
+
+function callersLeaveOffCached(state, info, index, keys, depth, seen) {
   if (!info.fnName || depth > MAX_DEPTH) return false;
   const key = `${info.open}:${index}:${keys.join('.')}`;
   if (seen.has(key)) return true; // a cycle adds no new caller
@@ -213,6 +224,18 @@ function callersLeaveOff(state, info, index, keys, depth, seen) {
   const answer = callersLeaveOffOnce(state, info, index, keys, depth, seen);
   state.callerAnswers.set(key, answer);
   return answer;
+}
+
+/**
+ * `state.hiddenWhy` when THIS proof was refused because a computed global
+ * access voided it, else null. A non-exported function's answer is "no" for
+ * that reason alone when `state.hiddenCall` is set (callersLeaveOffOnce reads
+ * it before any caller), so the reason is the cause of this answer, not just
+ * a fact about the file. An exported function is refused before the file is
+ * read for hidden calls and reports nothing.
+ */
+function voidReason(state, info) {
+  return !info.exported && state.hiddenCall && state.hiddenWhy ? state.hiddenWhy : null;
 }
 
 function callersLeaveOffOnce(state, info, index, keys, depth, seen) {

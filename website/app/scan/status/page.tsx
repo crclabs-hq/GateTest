@@ -48,7 +48,12 @@ interface ScanResult {
   /** GT-3.12: the time budget cut the run. `partial.sentence` is the one sentence every surface prints. */
   partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; sentence: string } | null;
   checked?: "full" | "partial" | "not_checked";
+  /** The engine's verdict and what the budget never started (`deferred[].module`): names the modules that did not run. */
+  engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
 }
+
+/** How many module names the partial-scan notice lists before "and N more". */
+const NOT_RUN_LISTED = 12;
 
 interface BudgetSummary {
   spentUsd: number;
@@ -350,6 +355,7 @@ export default function ScanStatus() {
   // A run the time budget cut short is neither "Scan Complete" nor "All Clear":
   // it says what ran and what did not, and never reads as passed, whatever the count.
   const cut = isComplete ? cutOfResponse(scanResult) : null;
+  const notRun = cut ? (scanResult?.engineMeta?.deferred ?? []).map((d) => d.module) : [];
   const isExpired = scanResult?.status === "expired";
   const isEndState = isComplete || isFailed || isExpired;
   const loading = !hydrated || (!scanResult && !params.repo);
@@ -426,8 +432,14 @@ export default function ScanStatus() {
             <div role="status" className="mt-4 rounded-xl border border-border bg-[var(--surface-solid)] p-3 text-left text-sm text-foreground">
               <p className="font-semibold">{cut.status === "NOT_CHECKED" ? "Not checked" : "Partial scan"} — not a pass</p>
               {cut.sentence && <p className="mt-1">{cut.sentence}</p>}
+              {notRun.length > 0 && (
+                <p className="mt-1" data-not-run>
+                  Did not run: {notRun.slice(0, NOT_RUN_LISTED).join(", ")}{notRun.length > NOT_RUN_LISTED ? ` and ${notRun.length - NOT_RUN_LISTED} more` : ""}.
+                </p>
+              )}
               <p className="mt-1 text-muted">
-                Questions about a partial scan: <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+                Rerun the scan, or contact{" "}
+                <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
               </p>
             </div>
           )}

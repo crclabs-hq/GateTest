@@ -94,6 +94,7 @@ const responseExample = `{
   "duration": 8421,
   "authSource": "app",
   "partial": null,
+  "checked": "full",
   "engine": "cli",
   "key": { "name": "Platform A prod", "prefix": "gt_live_abcd" }
 }`;
@@ -216,7 +217,11 @@ export default function ApiDocs() {
           <h3 className={H3}>Full scan with idempotency</h3>
           <p className="text-muted text-sm mb-3">
             Pass an <code className="font-mono">Idempotency-Key</code> header to deduplicate
-            retries within 24 hours. Useful from CI where a build may retry.
+            retries within 24 hours. Useful from CI where a build may retry. A replayed
+            call answers <code>replayed: true</code> with <code>totalIssues</code> from the first call
+            and <code>checked: &quot;not_checked&quot;</code>, <code>partial: null</code>: the replay stores only
+            the issue count, so it cannot say whether the first scan was cut short. Read <code>checked</code>{" "}
+            and <code>partial</code> from the first response; a replayed <code>totalIssues: 0</code> is not a pass.
           </p>
           <pre className={`${CODE} mb-6`}>{curlFullIdem}</pre>
 
@@ -322,14 +327,21 @@ export default function ApiDocs() {
                   <td className="v2-mono text-xs">partial</td>
                   <td className="text-xs">null | object</td>
                   <td className="text-xs text-[var(--v2-muted)]">
-                    <strong>Mode B (inline <code>files[]</code>) does not report this: there <code>partial: null</code> means &ldquo;not reported&rdquo;, not &ldquo;not cut&rdquo;, so treat a Mode B result as unverified for partial runs (tracked in GT-3.12).</strong> For a repository scan (Mode A): <code>null</code> when the scan-time budget did not cut the run, and always <code>null</code> when <code>engine</code> is <code>runTier</code> (that engine reports no budget). Otherwise <code>{`{status, ran, intended, deferred, seconds, sentence}`}</code>: the modules that ran, the modules intended, those that never started, the budget in seconds (<code>null</code> if unknown), and the one sentence GateTest prints everywhere for this state (<code>status</code> is <code>PARTIAL</code> or <code>NOT_CHECKED</code>). The same object <code>GET /api/v1/scans/:id</code> returns. A non-null <code>partial</code> is never a pass, and its <code>totalIssues: 0</code> is not one either.
+                    Reported by both Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>): <code>null</code> when the scan-time budget did not cut the run, and always <code>null</code> when <code>engine</code> is <code>runTier</code> (that engine reports no budget). Otherwise <code>{`{status, ran, intended, deferred, seconds, sentence}`}</code>: the modules that ran, the modules intended, those that never started, the budget in seconds (<code>null</code> if unknown), and the one sentence GateTest prints everywhere for this state (<code>status</code> is <code>PARTIAL</code> or <code>NOT_CHECKED</code>). The same object <code>GET /api/v1/scans/:id</code> returns. A non-null <code>partial</code> is never a pass, and its <code>totalIssues: 0</code> is not one either.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">checked</td>
+                  <td className="text-xs">{'"full" | "partial" | "not_checked"'}</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    How much of the intended suite this result vouches for, the same three states <code>GET /api/v1/scans/:id</code> returns: <code>full</code> (the scan-time budget cut nothing), <code>partial</code> (it ran out and some modules never started), <code>not_checked</code> (it ran out before any module started). Never <code>full</code> when <code>partial</code> is non-null. It reports the budget cut only: a <code>runTier</code> fallback result reads <code>full</code> here, so read <code>engine</code> as well. Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>) both report it.
                   </td>
                 </tr>
                 <tr>
                   <td className="v2-mono text-xs">engine</td>
                   <td className="text-xs">cli | runTier</td>
                   <td className="text-xs text-[var(--v2-muted)]">
-                    Which engine ran. <code>cli</code>: the full engine. <code>runTier</code>: the in-memory engine, which runs a subset of the modules; when the full engine was expected, a <code>runTier</code> result is a partial scan, not a pass. The key is absent (not <code>null</code>) when the scan failed before an engine ran, and always on a Mode B (inline <code>files[]</code>) scan, which does not report the engine: a Mode B response without <code>engine</code> is unverified, not a <code>cli</code> run (tracked in GT-3.12).
+                    Which engine ran. <code>cli</code>: the full engine. <code>runTier</code>: the in-memory engine, which runs a subset of the modules; when the full engine was expected, a <code>runTier</code> result is a partial scan, not a pass. The key is absent (not <code>null</code>) when the scan failed before an engine ran. Mode A (<code>repo_url</code>) and Mode B (<code>files[]</code>) both report it.
                   </td>
                 </tr>
                 <tr>

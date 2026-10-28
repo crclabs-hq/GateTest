@@ -126,7 +126,8 @@ function formatFindingCounts(counts) {
  *   modules: Array<{name?:string, status?:string}>,
  *   counts: {blocking?:number, held?:number, warning?:number, info?:number},
  *   engineUsed?: string|null,
- * }} input  `counts` from the severity map over the engine's findings
+ *   cut?: {status:string, sentence?:string}|null,
+ * }} input  `counts` from the severity map over the engine's findings; `cut` the budget cut (gate-verdict.js partialSummaryOf)
  * @returns {{
  *   score: number|null,
  *   grade: string,
@@ -147,6 +148,30 @@ function computeScanGrade(input) {
   const ran = list.filter(moduleWasChecked);
   const counts = normaliseCounts(input && input.counts);
   const countLabel = formatFindingCounts(counts);
+
+  // A run the time budget cut short (GT-3.12; `input.cut` is gate-verdict.js
+  // `partialSummaryOf`) gets no grade: a letter over modules that never
+  // started is a grade for a scan that did not happen. The findings of the
+  // modules that ran are still counted and shown; the summary is the one
+  // sentence every other surface prints.
+  const cut = input && input.cut;
+  if (cut && (cut.status === 'PARTIAL' || cut.status === 'NOT_CHECKED')) {
+    return {
+      score: null,
+      grade: '—',
+      gradeColor: NOT_CHECKED_COLOR,
+      blocking: counts.blocking,
+      held: counts.held,
+      warnings: counts.warnings,
+      info: counts.info,
+      total: counts.total,
+      notChecked: true,
+      countLabel,
+      summary: typeof cut.sentence === 'string' && cut.sentence
+        ? cut.sentence
+        : (cut.status === 'NOT_CHECKED' ? 'Not checked — the time budget ran out before any module started.' : 'Partial — the time budget ran out before every module started.'),
+    };
+  }
 
   // Doctrine #1's third state. No module produced a result, so there is no
   // grade — say so rather than printing an F nobody earned.

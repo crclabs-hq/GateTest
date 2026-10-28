@@ -156,8 +156,12 @@ function normalizeFindings(results, opts = {}) {
         // never takes an AI finding on faith (advancement #5).
         evidence: typeof c.evidence === 'string' && c.evidence ? c.evidence : null,
         // classify on the message AND the rule name — a taint sink is named
-        // `taint:sink:eval` while its message talks about flows, not eval()
-        class: classify(`${c.message || ''} ${c.name || ''}`),
+        // `taint:sink:eval` while its message talks about flows, not eval().
+        // A check that appends EXPLANATION to its message (why a proof was
+        // refused, what the code quoted) names the part that states the defect
+        // in `classMessage`: explanatory text must never sway the class — "cannot
+        // prove it isn't eval" made a console.log finding class `eval` (GT-F.81).
+        class: classify(`${typeof c.classMessage === 'string' ? c.classMessage : (c.message || '')} ${c.name || ''}`),
         duplicateOf: null,
         // The exact .gatetestignore line for this one finding (move 25) —
         // computed once here so the CLI, the PR comment and the report all

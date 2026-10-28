@@ -42,11 +42,11 @@ const HOSTED_SCAN_BUDGET_MS = 240_000;
  * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS —
  * the budget stops modules that have not started, never one in flight), the
  * repo archive / base-ref reads and the host callback, and a tick that fired
- * late. The worker's repo-host job passes `enforceBudget: true`, so the
- * engine receives the budget as `budgetMs` (cli-engine-runner.js). So does
- * its api-host job (POST /api/v1/scans, GT-3.12): GET /api/v1/scans/:id
- * returns the cut as `partial` / `checked`, so a git-URL scan there is
- * time-boxed too and cannot outrun this threshold by more than the margin.
+ * late. Every hosted run gets the budget as the engine's `budgetMs`
+ * (cli-engine-runner.js; always on since GT-3.12, because every caller
+ * renders the cut): the repo-host job and the api-host job (POST
+ * /api/v1/scans, whose GET returns the cut as `partial` / `checked`) are both
+ * time-boxed, so neither can outrun this threshold by more than the margin.
  */
 const STUCK_MARGIN_MINUTES = 6;
 /**

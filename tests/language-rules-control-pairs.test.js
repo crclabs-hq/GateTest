@@ -167,6 +167,28 @@ describe('language rules — test scope is judged on the repo-relative path', ()
   });
 });
 
+describe('language rules — test files stay classed as tests through the one predicate (GT-F.80)', () => {
+  // The go/python/java/rust specs carry no test-file pattern of their own any
+  // more; universal-checker asks isTestPath(). Each row: the same offending
+  // line is an error in application code and a warning in the test file the
+  // language names by convention (a control pair per language).
+  const CASES = [
+    { language: 'go', rule: 'tls-insecure-skip-verify', source: 'package c\nvar c = &tls.Config{InsecureSkipVerify: true}\n', app: 'pkg/client.go', test: 'pkg/client_test.go' },
+    { language: 'python', rule: 'eval', source: 'def f(x):\n    return eval(x)\n', app: 'app/views.py', test: 'app/test_views.py' },
+    { language: 'python', rule: 'eval', source: 'def f(x):\n    return eval(x)\n', app: 'app/views.py', test: 'app/views_test.py' },
+    { language: 'java', rule: 'empty-catch', source: 'class C {\n  void f() {\n    try { g(); } catch (IOException e) {\n    }\n  }\n}\n', app: 'src/main/java/OrderService.java', test: 'src/main/java/OrderServiceTest.java' },
+    { language: 'java', rule: 'empty-catch', source: 'class C {\n  void f() {\n    try { g(); } catch (IOException e) {\n    }\n  }\n}\n', app: 'src/main/java/Contest.java', test: 'src/main/java/OrderServiceTests.java' },
+    { language: 'rust', rule: 'todo-macro', source: 'pub fn f() -> bool { todo!("verify the token signature") }\n', app: 'src/lib.rs', test: 'tests/it.rs' },
+  ];
+  for (const c of CASES) {
+    it(`${c.language}: ${c.test} is a test (warning), ${c.app} is not (error)`, () => {
+      assert.equal(findings(c.language, c.source, { rule: c.rule, rel: c.app })[0].severity, 'error');
+      const root = path.join(tmp, 'second');
+      assert.equal(findings(c.language, c.source, { rule: c.rule, rel: c.test, root })[0].severity, 'warning');
+    });
+  }
+});
+
 describe('language rules — masking keeps real code visible', () => {
   it("a Rust lifetime does not blank the rest of its line (the mask's apostrophe trap)", () => {
     const hits = findings('rust', "fn f<'a>(x: &'a str) -> &'a str { x.parse().unwrap() }\n", { rule: 'unwrap' });

@@ -21,6 +21,7 @@
  */
 
 const { bandOf, bandInfo } = require('./severity-map');
+const { budgetDeferredNamesOf } = require('./gate-verdict');
 
 /** The free hosted run's name in every sentence a visitor reads. */
 const FREE_SUITE_LABEL = 'free suite';
@@ -171,18 +172,22 @@ function moduleWasChecked(m) {
  *     the progress bar and the upgrade note count exactly the cards that do
  *     not say "not checked".
  *
- * @param {{ modules?: Array<{ name?: string, status?: string, skipped?: unknown }>, engineUsed?: string }} run
+ * @param {{ modules?: Array<{ name?: string, status?: string, skipped?: unknown }>, engineUsed?: string, engineMeta?: object }} run
  * @param {Array<{ title: string, modules: Array<{ name: string }> }>} catalogue  MODULE_CATEGORIES
  * @param {number} totalModules  the catalogue's size (totalModuleCount())
  */
 function describeFreeRun(run, catalogue, totalModules) {
   const modules = (Array.isArray(run && run.modules) ? run.modules : []).filter((m) => m && m.name);
   const returned = new Set(modules.map((m) => String(m.name)));
+  // A module the time budget stopped before it started was not returned, but
+  // it was not held back for being paid either: it is never "locked" (GT-3.12).
+  // `run.engineMeta` is the dispatcher's, absent for the fallback.
+  const reached = new Set(budgetDeferredNamesOf(run));
   const modulesChecked = modules.filter(moduleWasChecked).map((m) => String(m.name));
   const locked = [];
   for (const category of Array.isArray(catalogue) ? catalogue : []) {
     for (const mod of category.modules || []) {
-      if (!returned.has(mod.name)) locked.push({ name: mod.name, category: category.title });
+      if (!returned.has(mod.name) && !reached.has(mod.name)) locked.push({ name: mod.name, category: category.title });
     }
   }
   const total = Number.isFinite(totalModules) ? totalModules : 0;

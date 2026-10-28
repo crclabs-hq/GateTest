@@ -285,7 +285,8 @@ describe('runWorkerTick — api-host rows with a git URL (KI #113 Phase 2)', () 
     });
 
     assert.strictEqual(scanArgs.repoUrl, 'https://github.com/alice/webapp', 'the same URL the caller submitted, not a reconstructed one');
-    assert.strictEqual(scanArgs.opts && scanArgs.opts.enforceBudget, true, 'the api-host job enforces the budget: GET /api/v1/scans/:id returns the cut as partial / checked (GT-3.12, review of PR 7173)');
+    // The budget is not a flag any more (GT-3.12): the engine always stops at the hosted budget, and GET /api/v1/scans/:id returns the cut as partial / checked.
+    assert.strictEqual(Boolean(scanArgs.opts && 'enforceBudget' in scanArgs.opts), false, 'no per-caller budget flag to forget');
     assert.strictEqual(callbackCalls, 0, 'api rows have no callback consumer');
     assert.strictEqual(qs.calls.markDone.length, 1);
     assert.strictEqual(qs.calls.markDone[0].id, 42);

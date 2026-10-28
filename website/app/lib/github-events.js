@@ -38,6 +38,10 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { verifyGitHubSignature } = require('./github-signature');
+// The ONE definition of "is this repository public" (GT-D.7): the signed
+// payload's `repository.private`, a real boolean or "not checked".
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { visibilityOf, VISIBILITY } = require('../../../lib/public-pr-comment');
 
 const QUEUE_FULL_THRESHOLD = 500;
 const RETRY_AFTER_SECONDS = 30;
@@ -217,6 +221,9 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         ref,
         pullRequestNumber: number,
         baseSha,
+        // Read off the signed payload here, once, and carried on the queue
+        // row: the worker never asks a client, and never guesses (GT-D.7).
+        visibility: visibilityOf(repo),
       },
     };
   }
@@ -361,6 +368,11 @@ async function processGitHubEvent({
       pullRequestNumber: payload.pullRequestNumber,
       baseSha: payload.baseSha || null,
       host: 'github',
+      // Only a visibility the host actually stated is recorded. Absent means
+      // "not checked", which the worker treats as NOT public (fail closed).
+      ...(payload.visibility === VISIBILITY.PUBLIC || payload.visibility === VISIBILITY.PRIVATE
+        ? { metadata: { repoVisibility: payload.visibility } }
+        : {}),
       sql,
     });
   } catch (err) {

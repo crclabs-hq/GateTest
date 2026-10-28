@@ -35,7 +35,7 @@ const { bandCountsOfResult } = require('./severity-map');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
- * @typedef {{ name: string; status: string; checks: number; issues: number; duration: number; details?: string[]; skipped?: string }} ModuleResultEnvelope
+ * @typedef {{ name: string; status: string; checks: number; issues: number; duration: number; details?: string[]; skipped?: string; crashed?: string }} ModuleResultEnvelope
  */
 
 const DEFAULT_SUITE = 'full';
@@ -226,6 +226,21 @@ function translateResult(r) {
   const totalChecksForModule = errors + warnings + info + passedChecks;
   const issues = errors + warnings;
 
+  // A module that THREW or timed out (runner.js `result.fail(err)`: status
+  // 'failed' plus `error`) and recorded no error check is not a pass and not a
+  // by-design skip: it did not complete. Without this stamp it arrives here as
+  // `{status:'skipped', checks:0}`, indistinguishable from a module with
+  // nothing to check, and every surface reads it as clean (Doctrine #1).
+  // `status` is deliberately not reshaped; `crashed` carries the fact, and
+  // `skipped` (when the engine gave no reason) carries it in words for the
+  // readers that already print a skip reason.
+  // Accepted residual: a module that throws AFTER recording error checks is not
+  // stamped: its findings are in the result and the engine gate is BLOCKED on
+  // them, so it already reads as failed.
+  const crashed = r.status === 'failed' && errors === 0
+    ? String(r.error || 'module did not complete').slice(0, 200)
+    : null;
+
   let status;
   if (r.skipped) status = 'skipped';
   else if (errors > 0) status = 'failed';
@@ -263,6 +278,7 @@ function translateResult(r) {
     details,
     bands: bandCountsOfResult(r),
     ...(r.skipped ? { skipped: r.skipped } : {}),
+    ...(crashed ? { crashed, ...(r.skipped || status !== 'skipped' ? {} : { skipped: `did not complete: ${crashed}` }) } : {}),
   };
 }
 
@@ -278,16 +294,17 @@ function translateResult(r) {
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
- * @param {boolean} [opts.enforceBudget=false]  stop starting modules once `deadlineMs`
- *   passes (engine `budgetMs`); skipped modules come back in `engineMeta.deferred`.
- *   Only for callers whose surfaces render that (the queue worker).
+ *   With a `deadlineMs`, the engine STOPS starting modules once it passes
+ *   (engine `budgetMs`); skipped modules come back in `engineMeta.deferred` and
+ *   the verdict is PARTIAL / NOT_CHECKED. Always on (GT-3.12): every caller
+ *   renders that state, so no hosted scan outlives its budget un-time-boxed.
  * @param {(module: ModuleResultEnvelope) => void} [opts.onModuleEnd]  called as each
  *   module finishes, with the same envelope the result will carry — for a
  *   streaming caller (the /playground SSE route). A throwing callback never
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, enforceBudget = false }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -354,17 +371,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // until 2026-10-27 they were all this passed, so the hosted scan budget
       // (HOSTED_SCAN_BUDGET_MS) bounded nothing.
       ...(deadlineMs ? { deadlineMs, timeBudgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
-      // Opt-in (GT-3.1, GT-3.12): `budgetMs` makes the engine STOP starting
-      // modules once the deadline passes, reporting them as not checked. Set
-      // by the callers whose surfaces render `engineMeta.gateStatus` /
-      // `deferred` / `budget` as partial or not checked, never as a pass: the
-      // queue worker's repo-host job (commit status, PR comment, Gluecron
-      // summary), its api-host job (GET /api/v1/scans/:id `partial` /
-      // `checked`) and the paid /api/scan/run (`partial` / `checked` and the
-      // scan page). Still off, until part 2 renders the cut: /api/scan/preview,
-      // the playground stream and POST /api/v1/scan — enforcing it there would
-      // show a cut-short scan as a clean pass.
-      ...(enforceBudget === true && deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
+      // `budgetMs` makes the engine STOP starting modules once the deadline
+      // passes, reporting them as not checked. Always passed when there is a
+      // deadline (GT-3.1, GT-3.12): every caller of this runner renders
+      // `engineMeta.gateStatus` / `deferred` / `budget` as partial or not
+      // checked, never as a pass (the worker's two jobs, /api/scan/run,
+      // /api/scan/preview, the playground, POST /api/v1/scan and the paid
+      // checkout job), so an api-host scan cannot outlive the queue's stuck
+      // threshold un-time-boxed. It was an opt-in flag until every caller
+      // rendered the cut; a new caller must render it too.
+      ...(deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
       ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
     };
 

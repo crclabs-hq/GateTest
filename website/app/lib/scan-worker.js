@@ -33,6 +33,8 @@ const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SL
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
+// The ONE visibility vocabulary (GT-D.7): public / private / not checked.
+const { VISIBILITY } = require('../../../lib/public-pr-comment');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -99,6 +101,18 @@ function parseJobMetadata(job) {
     }
   }
   return null;
+}
+
+/**
+ * The visibility the webhook recorded for this job's repository (GT-D.7):
+ * 'public' or 'private' only when the signed payload stated it, else
+ * 'not checked'. A row from before the field existed, or from a producer that
+ * never states it, is therefore NOT public.
+ */
+function jobRepoVisibility(job) {
+  const meta = parseJobMetadata(job);
+  const v = meta && typeof meta === 'object' ? meta.repoVisibility : null;
+  return v === VISIBILITY.PUBLIC || v === VISIBILITY.PRIVATE ? v : VISIBILITY.NOT_CHECKED;
 }
 
 /**
@@ -231,10 +245,11 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // ask runScan to check out a ref that does not exist. Default to HEAD.
   let scanResult;
   try {
-    // enforceBudget (GT-3.12): GET /api/v1/scans/:id returns the engine's
-    // verdict as `partial` / `checked`, so a budget-cut run reads "partial" or
-    // "not_checked" there, never a clean "completed" (review of PR 7173).
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier, { enforceBudget: true }) });
+    // The engine stops at the hosted budget (always, GT-3.12): GET
+    // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
+    // budget-cut run reads "partial" or "not_checked" there, never a clean
+    // "completed" (review of PR 7173).
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -645,12 +660,12 @@ async function claimAndRunNextJob({
   try {
     // Pass the pushed SHA so the scan describes the commit the status is
     // posted on, not whatever HEAD has moved to since the push.
-    // enforceBudget: this path's surfaces (gate-verdict.js) say "partial, not a
-    // pass"; so do the api-host job above (GET /api/v1/scans/:id) and the paid
-    // /api/scan/run. The preview and playground routes do not yet (GT-3.12 part 2).
+    // The engine stops at the hosted budget (always, GT-3.12): this path's
+    // surfaces (gate-verdict.js) say "partial, not a pass", as does every
+    // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, enforceBudget: true }),
+      run: () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined }),
     });
   } catch (err) {
     scanResult = {
@@ -753,6 +768,7 @@ async function claimAndRunNextJob({
           ref: job.ref,
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
+          repoVisibility: jobRepoVisibility(job),
           scanResult,
         }));
       }
@@ -804,6 +820,7 @@ async function claimAndRunNextJob({
           ref: job.ref,
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
+          repoVisibility: jobRepoVisibility(job),
           scanResult,
         }));
       }
