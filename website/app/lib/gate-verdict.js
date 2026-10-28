@@ -70,18 +70,62 @@ function budgetStatusOf(scanResult) {
 }
 
 /**
+ * What a STORED paid scan remembers of a crash (Stripe metadata has no module
+ * list): `engineMeta.crashed` = `{count, total, names}`, written by
+ * `gateMetadataParams` and read back by `engineMetaFromMetadata`. Null for a
+ * live result or a scan that stored none.
+ */
+function storedCrashOf(scanResult) {
+  const c = scanResult && scanResult.engineMeta && scanResult.engineMeta.crashed;
+  if (!c || typeof c !== 'object' || !(c.count > 0)) return null;
+  return { count: c.count, total: typeof c.total === 'number' ? c.total : c.count, names: Array.isArray(c.names) ? c.names.map(String) : [] };
+}
+
+/**
  * The modules that threw or timed out and recorded no finding behind it: the
  * `crashed` stamp cli-engine-runner.js `translateResult` puts on the envelope
  * (GT-F.15 review, PR 7332). ONE definition of "did not complete": the PR
  * comment's line, the public-comment gate and the verdict below all read it
- * here, never `m.crashed` again.
+ * here, never `m.crashed` again. A result that carries no module list but a
+ * stored crash (a replayed paid scan, GT-F.94) answers from that, by name.
  *
  * @param {object} scanResult
  * @returns {Array<{name: string, reason: string}>}
  */
 function crashedModulesOf(scanResult) {
   const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
-  return modules.filter((m) => m && m.crashed).map((m) => ({ name: String(m.name), reason: String(m.crashed) }));
+  const live = modules.filter((m) => m && m.crashed).map((m) => ({ name: String(m.name), reason: String(m.crashed) }));
+  if (live.length > 0) return live;
+  const stored = storedCrashOf(scanResult);
+  return stored ? stored.names.map((name) => ({ name, reason: 'did not complete' })) : [];
+}
+
+/**
+ * How many modules did not complete, out of how many: from the module list
+ * when there is one, else from the stored crash. A stored name list may be
+ * truncated, so the count comes from `count`, never from the names.
+ *
+ * @param {object} scanResult
+ * @returns {{crashed:number, total:number}}
+ */
+function crashCountsOf(scanResult) {
+  const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
+  const live = modules.filter((m) => m && m.crashed).length;
+  if (live > 0) return { crashed: live, total: modules.length };
+  const stored = storedCrashOf(scanResult);
+  return stored ? { crashed: stored.count, total: stored.total } : { crashed: 0, total: modules.length };
+}
+
+/**
+ * Modules that finished, of `total` listed: a module that did not complete is
+ * never counted as scanned (GT-F.94).
+ *
+ * @param {object} scanResult
+ * @param {number} total
+ * @returns {number}
+ */
+function completedModulesOf(scanResult, total) {
+  return Math.max(0, total - crashCountsOf(scanResult).crashed);
 }
 
 /**
@@ -96,9 +140,9 @@ function crashedModulesOf(scanResult) {
  * @returns {'PARTIAL'|'NOT_CHECKED'|null}
  */
 function crashStatusOf(scanResult) {
-  const crashed = crashedModulesOf(scanResult).length;
+  const { crashed, total } = crashCountsOf(scanResult);
   if (crashed === 0) return null;
-  return scanResult.modules.length > crashed ? 'PARTIAL' : 'NOT_CHECKED';
+  return total > crashed ? 'PARTIAL' : 'NOT_CHECKED';
 }
 
 /**
@@ -154,9 +198,10 @@ function budgetCutOf(scanResult) {
   const status = partialStatusOf(scanResult);
   if (!status) return null;
   const crashed = crashedModulesOf(scanResult).map((c) => c.name);
+  const counts = crashCountsOf(scanResult);
   const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
   if (!budgetStatusOf(scanResult)) {
-    return { status, ran: modules.length - crashed.length, intended: modules.length, deferred: 0, seconds: null, crashed, byBudget: false };
+    return { status, ran: counts.total - counts.crashed, intended: counts.total, deferred: 0, seconds: null, crashed, crashedCount: counts.crashed, byBudget: false };
   }
   const meta = scanResult.engineMeta;
   const b = meta.budget && typeof meta.budget === 'object' ? meta.budget : null;
@@ -165,7 +210,7 @@ function budgetCutOf(scanResult) {
   const deferred = b && typeof b.deferredCount === 'number' ? b.deferredCount : budgetEntries.length;
   const intended = b && typeof b.intended === 'number' ? b.intended : ran + deferred;
   const seconds = b && typeof b.seconds === 'number' ? b.seconds : null;
-  return { status, ran, intended, deferred, seconds, crashed, byBudget: true };
+  return { status, ran, intended, deferred, seconds, crashed, crashedCount: counts.crashed, byBudget: true };
 }
 
 /**
@@ -174,11 +219,12 @@ function budgetCutOf(scanResult) {
  * the findings the other modules produced are shown beside it.
  */
 function crashVerdictSentence(cut) {
-  const names = cut.crashed.slice(0, 3).map((n) => `\`${n}\``).join(', ') + (cut.crashed.length > 3 ? `, +${cut.crashed.length - 3} more` : '');
+  const shown = cut.crashed.slice(0, 3).map((n) => `\`${n}\``);
+  const names = shown.join(', ') + (cut.crashedCount > shown.length ? `${shown.length ? ', ' : ''}+${cut.crashedCount - shown.length} more` : '');
   if (cut.status === 'NOT_CHECKED') {
     return `${GATE_SHAPES.NOT_CHECKED} Not checked: no module completed (${names} did not complete) — nothing was inspected, this is not a pass.`;
   }
-  return `${GATE_SHAPES.PARTIAL} Partial: ${cut.ran} of ${cut.intended} modules completed; ${cut.crashed.length} did not complete (${names}) — this is not a pass.`;
+  return `${GATE_SHAPES.PARTIAL} Partial: ${cut.ran} of ${cut.intended} modules completed; ${cut.crashedCount} did not complete (${names}) — this is not a pass.`;
 }
 
 /**
@@ -414,11 +460,16 @@ function engineMetaFromRow(row) {
  * fallback (`engineMetaFromMetadata`), so the two branches of
  * /api/scan/status cannot answer differently for the same scan.
  *
+ * `modules` is the stored module list when the shape has one (a `scans` row's
+ * `results`), so a module stamped `crashed` reads as partial (GT-F.94); the
+ * metadata shape has none and carries `engineMeta.crashed` instead.
+ *
  * @param {object|null} engineMeta
+ * @param {Array<object>} [modules]
  * @returns {{engineMeta: object|null, partial: object|null, checked: 'full'|'partial'|'not_checked'}}
  */
-function verdictFieldsOf(engineMeta) {
-  const r = { engineMeta };
+function verdictFieldsOf(engineMeta, modules) {
+  const r = { engineMeta, ...(Array.isArray(modules) ? { modules } : {}) };
   return { engineMeta: engineMeta ? budgetMetaOf(r) : null, partial: partialSummaryOf(r), checked: checkedOf(r) };
 }
 
@@ -433,7 +484,11 @@ function verdictFieldsOf(engineMeta) {
  */
 function storedVerdictOf(row) {
   const meta = engineMetaFromRow(row);
-  const fields = verdictFieldsOf(meta);
+  // A pending or failed row is never cut (engineMetaFromRow), so it is never
+  // crashed either; a completed row's modules carry the `crashed` stamp, and
+  // `partialSummaryOf` names them (GT-F.94), never the time budget.
+  const completed = row && (row.status === undefined || row.status === 'completed') && Array.isArray(row.results);
+  const fields = verdictFieldsOf(meta, completed ? row.results : undefined);
   // The row's own budget mark names the state exactly (PARTIAL or NOT_CHECKED);
   // `storedGradeWithheldOf` alone reads every null score as NOT_CHECKED.
   const gradeWithheld = meta ? meta.gateStatus : storedGradeWithheldOf(row);
@@ -480,16 +535,20 @@ function budgetMetaOf(scanResult) {
  * The verdict and budget numbers as Stripe payment-intent metadata (the paid
  * scan's only stored result), so a cut run keeps saying it was cut after the
  * request is gone: `/api/scan/status` and the cached replay in `/api/scan/run`
- * rebuild the same `engineMeta` from these keys. Empty for a result with no
- * engine verdict.
+ * rebuild the same `engineMeta` from these keys. A module that did not
+ * complete is stored the same way (`crashed_*`, GT-F.94), because a crash is
+ * stored as a skipped module and the metadata keeps no module list. Empty for a
+ * result with no engine verdict and no crash.
  *
  * @param {object|undefined} engineMeta  the run's `engineMeta`
+ * @param {Array<object>} [modules]  the run's module envelopes (their `crashed` stamps, GT-F.94)
  * @returns {Record<string,string>}  keys already in `metadata[...]` form
  */
-function gateMetadataParams(engineMeta) {
+function gateMetadataParams(engineMeta, modules) {
   const meta = budgetMetaOf({ engineMeta });
-  if (!meta) return {};
-  const out = { 'metadata[gate_status]': meta.gateStatus.slice(0, 20) };
+  const out = { ...crashMetadataParams(modules) };
+  if (!meta) return out;
+  out['metadata[gate_status]'] = meta.gateStatus.slice(0, 20);
   const b = meta.budget;
   if (b) {
     const fields = [['budget_ran', 'ran'], ['budget_intended', 'intended'], ['budget_deferred', 'deferredCount'], ['budget_seconds', 'seconds']];
@@ -500,18 +559,54 @@ function gateMetadataParams(engineMeta) {
   return out;
 }
 
+/** Stripe's limit on one metadata value is 500 characters; names stay under it. */
+const METADATA_VALUE_MAX = 490;
+
+/**
+ * The crash as metadata, written beside `gate_status` and the budget keys: how
+ * many modules did not complete (`crashed_count`), of how many (`crashed_total`)
+ * and which (`crashed_modules`, comma-joined, cut at a whole name to fit one
+ * value; the count stays exact). Empty when nothing crashed, so a clean scan's
+ * metadata is what it always was.
+ *
+ * @param {Array<object>|undefined} modules  the run's module envelopes
+ * @returns {Record<string,string>}
+ */
+function crashMetadataParams(modules) {
+  const list = Array.isArray(modules) ? modules : [];
+  const names = crashedModulesOf({ modules: list }).map((c) => c.name.replace(/[,|]/g, ' '));
+  if (names.length === 0) return {};
+  const kept = [];
+  let len = 0;
+  for (const n of names) {
+    len += n.length + (kept.length ? 1 : 0);
+    if (len > METADATA_VALUE_MAX) break;
+    kept.push(n);
+  }
+  return {
+    'metadata[crashed_count]': String(names.length),
+    'metadata[crashed_total]': String(list.length),
+    'metadata[crashed_modules]': kept.join(','),
+  };
+}
+
 /**
  * The inverse of `gateMetadataParams`: the `engineMeta` slice a stored paid
- * scan's metadata describes, or null when it carries no verdict (a result
- * stored before GT-3.12, which is then not claimed to be cut).
+ * scan's metadata describes, or null when it carries no verdict and no crash
+ * (a result stored before GT-3.12, which is then not claimed to be cut).
+ * `crashed` is present only when the metadata recorded a crash; the verdict
+ * functions read it through `crashedModulesOf` like a live module list.
  *
  * @param {Record<string,string>|undefined} metadata  payment-intent metadata
- * @returns {{gateStatus:string, deferred:Array, budget:object}|null}
+ * @returns {{gateStatus:string, deferred:Array, budget:object, crashed?:{count:number,total:number,names:string[]}}|null}
  */
 function engineMetaFromMetadata(metadata) {
   const gateStatus = metadata && metadata.gate_status;
-  if (!gateStatus) return null;
   const num = (v) => (v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined);
+  const count = metadata ? num(metadata.crashed_count) : undefined;
+  if (!gateStatus && !(count > 0)) return null;
+  const total = num(metadata.crashed_total);
+  const names = String(metadata.crashed_modules || '').split(',').filter(Boolean);
   return {
     gateStatus,
     deferred: [],
@@ -521,6 +616,7 @@ function engineMetaFromMetadata(metadata) {
       deferredCount: num(metadata.budget_deferred),
       seconds: num(metadata.budget_seconds),
     },
+    ...(count > 0 ? { crashed: { count, total: total === undefined ? count : total, names } } : {}),
   };
 }
 
@@ -663,4 +759,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { crashedModulesOf, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };
+module.exports = { crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };

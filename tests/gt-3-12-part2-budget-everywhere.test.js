@@ -278,7 +278,7 @@ describe('GT-3.12 part 2 — the paid checkout job (runScanJob) keeps the cut', 
   const exec = read('website/app/lib/scan-executor.ts');
 
   it('the verdict and budget numbers are written to the payment intent, so /api/scan/status keeps saying partial', () => {
-    assert.match(exec, /\.\.\.gateMetadataParams\(result\.engineMeta\),/);
+    assert.match(exec, /\.\.\.gateMetadataParams\(result\.engineMeta, result\.modules\),/);
     const flat = (m) => Object.fromEntries(Object.entries(gv.gateMetadataParams(m)).map(([k, v]) => [k.replace(/^metadata\[|\]$/g, ''), v]));
     const stored = { engineMeta: gv.engineMetaFromMetadata(flat(CUT.engineMeta)) };
     assert.equal(gv.checkedOf(stored), 'partial');

@@ -280,3 +280,173 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
     });
   });
 });
+
+// =============================================================================
+// Review findings on PR 7339: the paid-scan READ paths (Stripe metadata replay
+// and /api/scan/status) and the scan page must not lose the crash.
+// =============================================================================
+// A crashed module is stored as `name:skipped:0:0:ms`, indistinguishable from a
+// by-design skip, and the metadata kept only `gate_status` and `budget_*`, so a
+// crash-only paid scan replayed as "Your code passed all checks". The crash is
+// now stored beside the budget keys (`crashed_*`) and read back through the
+// SAME functions the live path uses (crashedModulesOf, checkedOf, partialSummaryOf).
+//
+// Control pairs: crash-only metadata -> partial, not passed | clean metadata -> passed
+//                budget-cut metadata -> unchanged            | legacy metadata (no crashed key) -> unchanged
+//                crash row -> names the module, not the budget | budget row -> keeps the budget wording
+// =============================================================================
+const fs = require('node:fs');
+const canStripTypes = (() => { try { require('../website/app/lib/scan-outcome.ts'); return true; } catch { return false; } })();
+const outcome = canStripTypes ? require('../website/app/lib/scan-outcome.ts') : null;
+const tsOpt = canStripTypes ? {} : { skip: 'runtime cannot require .ts (needs Node >= 22.18 type-stripping)' };
+
+// What Stripe stores: the `metadata[...]` params the writer produced, read back as a plain object.
+function stored(params) {
+  const md = {};
+  for (const [k, v] of Object.entries(params)) md[k.replace(/^metadata\[|\]$/g, '')] = v;
+  return md;
+}
+// What the cached replay in /api/scan/run and the metadata fallback in /api/scan/status return.
+function replayed(md) {
+  const engineMeta = verdict.engineMetaFromMetadata(md);
+  return { engineMeta, ...verdict.verdictFieldsOf(engineMeta) };
+}
+const ok = (name) => ({ name, status: 'passed', checks: 2, issues: 0, duration: 1 });
+const crashedMod = (name) => ({ name, status: 'skipped', checks: 0, issues: 0, duration: 1, crashed: 'Error: boom', skipped: 'did not complete: Error: boom' });
+const BLOCKED_META = { gateStatus: 'BLOCKED', deferred: [], budget: null };
+const replayBody = (r, totalIssues = 0) => ({ status: 'complete', cached: true, modules: [], totalIssues, partial: r.partial, checked: r.checked });
+
+describe('GT-F.94 paid-scan read paths keep the crash (Stripe metadata)', () => {
+  let crashOnly;
+  before(async () => { crashOnly = await realScan({ source: CLEAN, throws: true }); });
+
+  it('real crash-only output: written with the verdict, read back as partial and never passed', () => {
+    const md = stored(verdict.gateMetadataParams(crashOnly.engineMeta, crashOnly.modules));
+    assert.strictEqual(md.gate_status, 'BLOCKED', 'the engine verdict is stored as before');
+    assert.strictEqual(md.crashed_count, '1');
+    assert.match(md.crashed_modules, /^syntax$/);
+    const r = replayed(md);
+    assert.strictEqual(r.checked, 'partial');
+    assert.strictEqual(r.partial.status, 'PARTIAL');
+    assert.deepStrictEqual(r.partial.crashed, ['syntax']);
+    assert.match(r.partial.sentence, /`syntax`/);
+    assert.doesNotMatch(r.partial.sentence, /budget/i);
+    // the very function the live path uses gives the same answer for the live result
+    assert.strictEqual(verdict.partialSummaryOf(crashOnly).status, r.partial.status);
+    assert.deepStrictEqual(verdict.partialSummaryOf(crashOnly).crashed, r.partial.crashed);
+  });
+
+  it('the replay of a crash-only paid scan classifies as partial, not passed', { ...tsOpt }, () => {
+    const r = replayed(stored(verdict.gateMetadataParams(crashOnly.engineMeta, crashOnly.modules)));
+    const o = outcome.classifyScanResponse(true, 200, replayBody(r));
+    assert.strictEqual(o.kind, 'partial');
+    assert.notStrictEqual(o.kind, 'passed');
+    assert.match(outcome.gateLine(o, 5), /^GATE: PARTIAL/);
+  });
+
+  it('every module crashed: not checked', () => {
+    const mods = [crashedMod('a'), crashedMod('b')];
+    const r = replayed(stored(verdict.gateMetadataParams(BLOCKED_META, mods)));
+    assert.strictEqual(r.checked, 'not_checked');
+    assert.strictEqual(r.partial.status, 'NOT_CHECKED');
+    assert.deepStrictEqual(r.partial.crashed, ['a', 'b']);
+  });
+
+  it('CONTROL: clean metadata writes no crash key and replays as passed', { ...tsOpt }, () => {
+    const params = verdict.gateMetadataParams({ gateStatus: 'PASSED', deferred: [], budget: null }, [ok('a'), ok('b')]);
+    assert.deepStrictEqual(Object.keys(params), ['metadata[gate_status]']);
+    const r = replayed(stored(params));
+    assert.strictEqual(r.checked, 'full');
+    assert.strictEqual(r.partial, null);
+    assert.strictEqual(outcome.classifyScanResponse(true, 200, replayBody(r)).kind, 'passed');
+  });
+
+  it('CONTROL: budget-cut metadata is unchanged (same keys, same numbers, the budget sentence)', () => {
+    const meta = { gateStatus: 'PARTIAL', deferred: [{ module: 'deep', reason: 'budget 60s' }], budget: { seconds: 60, intended: 2, ran: 1, deferredCount: 1 } };
+    const params = verdict.gateMetadataParams(meta, [ok('lint')]);
+    assert.deepStrictEqual(params, {
+      'metadata[gate_status]': 'PARTIAL', 'metadata[budget_ran]': '1', 'metadata[budget_intended]': '2', 'metadata[budget_deferred]': '1', 'metadata[budget_seconds]': '60',
+    });
+    assert.deepStrictEqual(params, verdict.gateMetadataParams(meta), 'the second argument is optional: old callers behave as before');
+    const r = replayed(stored(params));
+    assert.strictEqual(r.checked, 'partial');
+    assert.strictEqual(r.partial.crashed, undefined);
+    assert.match(r.partial.sentence, /budget|time/i);
+    assert.deepStrictEqual({ ran: r.partial.ran, intended: r.partial.intended, deferred: r.partial.deferred, seconds: r.partial.seconds }, { ran: 1, intended: 2, deferred: 1, seconds: 60 });
+  });
+
+  it('CONTROL: legacy metadata with no crash key behaves exactly as before', () => {
+    const legacy = { gate_status: 'BLOCKED' };
+    const r = replayed(legacy);
+    assert.strictEqual(r.checked, 'full');
+    assert.strictEqual(r.partial, null);
+    assert.strictEqual(verdict.engineMetaFromMetadata({}), null, 'no verdict, no crash: not claimed to be cut');
+    assert.strictEqual(verdict.engineMetaFromMetadata({ crashed_count: '0', gate_status: 'PASSED' }).crashed, undefined);
+  });
+
+  it('a long crash list fits Stripe\'s 500-character value limit, with the count exact', () => {
+    const mods = [ok('fine')];
+    for (let i = 0; i < 80; i++) mods.push(crashedMod(`module-with-a-long-name-${i}`));
+    const params = verdict.gateMetadataParams(BLOCKED_META, mods);
+    for (const v of Object.values(params)) assert.ok(v.length <= 500, `value of ${v.length} chars`);
+    const r = replayed(stored(params));
+    assert.strictEqual(r.checked, 'partial');
+    assert.ok(r.partial.crashed.length < 80, 'the name list is truncated');
+    assert.match(r.partial.sentence, /80 did not complete/);
+    assert.match(r.partial.sentence, /\+77 more/);
+    assert.strictEqual(r.partial.ran, 1);
+    assert.strictEqual(r.partial.intended, 81);
+  });
+
+  it('completedModules does not count a crashed module as scanned', () => {
+    const md = stored(verdict.gateMetadataParams(BLOCKED_META, [ok('a'), crashedMod('b'), ok('c')]));
+    assert.strictEqual(verdict.completedModulesOf({ engineMeta: verdict.engineMetaFromMetadata(md) }, 3), 2);
+    assert.strictEqual(verdict.completedModulesOf({ modules: [ok('a'), crashedMod('b')] }, 2), 1);
+    assert.strictEqual(verdict.completedModulesOf({ modules: [ok('a'), ok('b')] }, 2), 2, 'control: nothing crashed, nothing taken off');
+  });
+
+  it('both writers pass the module list and both readers go through the shared verdict functions', () => {
+    const read = (f) => fs.readFileSync(path.join(ROOT, 'website', 'app', f), 'utf8');
+    assert.match(read('api/scan/run/route.ts'), /gateMetadataParams\(result\.engineMeta, result\.modules\)/);
+    assert.match(read('lib/scan-executor.ts'), /gateMetadataParams\(result\.engineMeta, result\.modules\)/);
+    const run = read('api/scan/run/route.ts');
+    assert.match(run, /engineMetaFromMetadata\(pi\.metadata\)/);
+    assert.match(run, /partialSummaryOf\(\{ engineMeta: replayMeta \}\)/);
+    assert.match(run, /checkedOf\(\{ engineMeta: replayMeta \}\)/);
+    assert.match(read('api/scan/status/route.ts'), /verdictFieldsOf\(storedMeta\)/);
+  });
+});
+
+describe('GT-F.94 a stored crash row names the module, not the time budget', () => {
+  const crashRow = { status: 'completed', score: null, results: [ok('a'), crashedMod('syntax')] };
+  const budgetRow = { status: 'completed', score: null, results: [ok('a'), { name: 'deep', status: 'skipped', checks: 0, issues: 0, duration: 0, skipped: verdict.BUDGET_SKIP_REASON, budgetSeconds: 60 }] };
+
+  it('crash row: partial with the crashed names and a sentence that does not blame the budget', () => {
+    const v = verdict.storedVerdictOf(crashRow);
+    assert.strictEqual(v.checked, 'partial');
+    assert.strictEqual(v.partial.status, 'PARTIAL');
+    assert.deepStrictEqual(v.partial.crashed, ['syntax']);
+    assert.match(v.partial.sentence, /`syntax`/);
+    assert.doesNotMatch(v.partial.sentence, /budget/i);
+    assert.strictEqual(v.gradeWithheld, 'PARTIAL');
+  });
+  it('CONTROL: budget row keeps the budget wording and names no crash', () => {
+    const v = verdict.storedVerdictOf(budgetRow);
+    assert.strictEqual(v.partial.status, 'PARTIAL');
+    assert.strictEqual(v.partial.crashed, undefined);
+    assert.match(v.partial.sentence, /budget|60s|time/i);
+  });
+  it('CONTROL: a clean row has no partial, and a failed row is never read as crashed', () => {
+    assert.strictEqual(verdict.storedVerdictOf({ status: 'completed', score: 100, results: [ok('a'), ok('b')] }).partial, null);
+    assert.strictEqual(verdict.storedVerdictOf({ status: 'failed', score: null, results: [crashedMod('x')] }).partial, null);
+  });
+  it('the scan page names the crashed module(s) and blames the budget only when nothing crashed', () => {
+    const page = fs.readFileSync(path.join(ROOT, 'website', 'app', 'scan', 'status', 'page.tsx'), 'utf8');
+    assert.match(page, /cut\.sentence \|\| cutFallbackSentence\(scanResult\?\.partial\?\.crashed\)/);
+    assert.doesNotMatch(page, /cut\.sentence \|\| "The scan was cut short by its time budget/, 'the budget wording is no longer the unconditional fallback');
+    const fn = page.slice(page.indexOf('function cutFallbackSentence'), page.indexOf('interface BudgetSummary'));
+    assert.match(fn, /crashed\.slice\(0, 3\)/);
+    assert.match(fn, /did not complete/);
+    assert.match(fn, /time budget/, 'control: the budget wording stays for a budget cut');
+  });
+});

@@ -204,7 +204,7 @@ describe('GT-3.12 — /api/scan/run: response, stored result, telemetry', () => 
   });
 
   it('the stored result (Stripe metadata) and its cached replay carry the verdict', () => {
-    assert.match(run, /\.\.\.gateMetadataParams\(result\.engineMeta\),/);
+    assert.match(run, /\.\.\.gateMetadataParams\(result\.engineMeta, result\.modules\),/);
     assert.match(run, /const replayMeta = engineMetaFromMetadata\(pi\.metadata\);/);
     assert.match(run, /partial: partialSummaryOf\(\{ engineMeta: replayMeta \}\),\s+checked: checkedOf\(\{ engineMeta: replayMeta \}\),/);
     const status = read('website/app/api/scan/status/route.ts');
