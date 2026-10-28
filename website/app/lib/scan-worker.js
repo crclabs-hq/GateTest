@@ -33,6 +33,8 @@ const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SL
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
+// The ONE visibility vocabulary (GT-D.7): public / private / not checked.
+const { VISIBILITY } = require('../../../lib/public-pr-comment');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -99,6 +101,18 @@ function parseJobMetadata(job) {
     }
   }
   return null;
+}
+
+/**
+ * The visibility the webhook recorded for this job's repository (GT-D.7):
+ * 'public' or 'private' only when the signed payload stated it, else
+ * 'not checked'. A row from before the field existed, or from a producer that
+ * never states it, is therefore NOT public.
+ */
+function jobRepoVisibility(job) {
+  const meta = parseJobMetadata(job);
+  const v = meta && typeof meta === 'object' ? meta.repoVisibility : null;
+  return v === VISIBILITY.PUBLIC || v === VISIBILITY.PRIVATE ? v : VISIBILITY.NOT_CHECKED;
 }
 
 /**
@@ -754,6 +768,7 @@ async function claimAndRunNextJob({
           ref: job.ref,
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
+          repoVisibility: jobRepoVisibility(job),
           scanResult,
         }));
       }
@@ -805,6 +820,7 @@ async function claimAndRunNextJob({
           ref: job.ref,
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
+          repoVisibility: jobRepoVisibility(job),
           scanResult,
         }));
       }

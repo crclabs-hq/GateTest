@@ -1,5 +1,6 @@
 import { TIERS } from "../../lib/checkout-tiers";
 import { SalesPausedNotice } from "./SalesPausedNotice";
+import { FREE_PUBLIC_REPOS_LINE } from "../../lib/free-public-repos";
 
 /**
  * Pricing as a table, every number imported from the checkout definition
@@ -59,6 +60,7 @@ export function Pricing() {
           </tr>
         </tbody>
       </table>
+      <p className="mt-4 v2-kicker" data-free-public-repos>{FREE_PUBLIC_REPOS_LINE}</p>
       <p className="mt-4 v2-kicker">Charged at checkout, no seats, no minimum. The engine is open source and free to run yourself; hosted runs are what is billed.</p>
     </div>
   );
