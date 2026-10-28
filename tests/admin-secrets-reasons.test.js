@@ -162,3 +162,24 @@ describe('copy hygiene', () => {
     assert.doesNotMatch(src, /\b(claude|anthropic|openai|gpt|fable|sonnet|opus|haiku)\b/i);
   });
 });
+
+describe('every reason code the box pull can write has plain words', () => {
+  const reasonsMod = require('../website/app/lib/secrets/reasons.js');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'deploy', 'tallrig-env-pull.js'), 'utf8');
+  const contract = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'secrets', 'tallrig-pull-contract.js'), 'utf8');
+  const codes = new Set();
+  for (const text of [src, contract]) {
+    for (const m of text.matchAll(/reason:\s*'([a-z][a-z0-9_]*)'/g)) codes.add(m[1]);
+    for (const m of text.matchAll(/return '([a-z]+_[a-z0-9_]+)'/g)) codes.add(m[1]);
+  }
+  for (const c of ['http_401', 'http_403', 'http_429', 'http_4xx', 'http_5xx', 'network', 'pull_overdue']) codes.add(c);
+  it('the collector found the pull codes (control: it is not reading an empty list)', () => {
+    assert.ok(codes.has('tenant_mismatch') && codes.has('would_drop_keys') && codes.size >= 10, [...codes].join(','));
+  });
+  for (const code of codes) {
+    it(`${code} has words`, () => {
+      const r = reasonsMod.reasonFor(code, 'pull');
+      assert.equal(r.known, true, `${code} falls back to the generic message`);
+    });
+  }
+});

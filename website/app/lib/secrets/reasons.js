@@ -127,6 +127,15 @@ const PULL_REASONS = Object.freeze({
   never_pulled: pull('No pull has ever succeeded on this box', 'Follow the setup steps below, then Pull now.'),
   last_pull_failed: pull('The last pull failed and the script did not say why', `${KEEPS} Look at the pull's log on the box for the cause, then Pull now.`),
   env_file_missing: pull('The status file says keys were pulled, but their env file is not on this box', 'The values Tallrig sent are not there to load. Pull now writes them again.'),
+  pull_overdue: pull('No pull has been attempted for over 15 minutes', `${KEEPS} The pull timer may have stopped. On the box, check gatetest-env-pull.timer is active, then Pull now.`),
+  unreadable_keys: pull('Some values in Tallrig could not be read, so their last good values were kept', 'The names are listed below. Re-enter those values in Tallrig, then Pull now.'),
+  http_403: pull('Tallrig accepted the key but refused this request', `${KEEPS} The key lacks permission to read this tenant's secrets. Mint a GateTest-tenant platform key in Tallrig, put it in TALLRIG_ENV_PULL_KEY, then Pull now.`),
+  http_429: pull('Tallrig is rate-limiting this key', `${KEEPS} Wait a few minutes; the timer retries by itself. Pressing Pull now repeatedly makes it worse.`),
+  http_4xx: pull('Tallrig rejected the request', `${KEEPS} Check the box key and the platform URL, then Pull now. If it repeats, tell whoever runs Tallrig.`),
+  bad_api_url: pull('The platform URL on this box is not a valid https address', `${KEEPS} Fix the platform URL in the box env file (https only), then Pull now.`),
+  no_pull_key: pull('This box has no Tallrig pull key', 'Add TALLRIG_ENV_PULL_KEY to the box env file (setup steps below), then Pull now.'),
+  env_file_unreadable: pull('The box could not read its current Tallrig env file', `${KEEPS} Check the file in the unit-env directory is readable by root, then Pull now.`),
+  write_failed: pull('The box could not write the new env file', `${KEEPS} Check free disk space and permissions on the unit-env directory, then Pull now.`),
 });
 
 /** Why one name from Tallrig was not written to the env file. */
@@ -136,6 +145,8 @@ const REFUSED_REASONS = Object.freeze({
   invalid_name: pull('Not a valid environment variable name', 'Rename it in Tallrig to UPPER_SNAKE_CASE: capital letters, digits and underscores, starting with a letter.'),
   value_empty: pull('The value in Tallrig is empty', 'Enter a value in Tallrig, or delete the entry there.'),
   value_too_long: pull('The value in Tallrig is too long for the env file', 'Shorten it in Tallrig.'),
+  bootstrap_name: pull('A name the box needs before it can pull (its key, the platform URL, or CRON_SECRET)', 'Keep it in the box env file only, and remove it from Tallrig.'),
+  value_not_string: pull('The value in Tallrig is not text', 'Re-enter it in Tallrig as plain text.'),
   value_invalid_chars: pull('The value in Tallrig holds characters an env file cannot carry (for example a line break)', 'Remove them in Tallrig.'),
 });
 
