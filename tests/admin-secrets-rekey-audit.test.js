@@ -19,7 +19,7 @@ const { createMemoryAdapter } = require('./helpers/secrets-memory-adapter');
 const { verifyAuditChain, appendAudit } = require(path.join(LIB, 'audit.js'));
 const sc = require(path.join(LIB, 'crypto.js'));
 const { rekeyOne, planRekey, auditOutcome } = require(path.join(ROOT, 'scripts', 'ops', 'secrets-rekey.js'));
-const { withAuditedRekey } = require(path.join(ROOT, 'scripts', 'ops', 'secrets-common.js'));
+const { createPgAdapter } = require(path.join(LIB, 'store-pg.js'));
 
 function rekeyFixture() {
   const oldKey = crypto.randomBytes(32).toString('base64');
@@ -120,16 +120,28 @@ describe('a rekey writes its audit row in the SAME statement as its update', () 
     /** A tagged-template stand-in for the Neon driver that records every statement. */
     function recordingSql(answer) {
       const calls = [];
-      const sql = async (strings, ...values) => { calls.push({ text: strings.join('?'), values }); return answer; };
+      const sql = async (strings, ...values) => {
+        const text = strings.join('?');
+        calls.push({ text, values });
+        return /^\s*CREATE/.test(text) ? [] : answer;
+      };
       return { sql, calls };
+    }
+    /** The statements sent by one call, after the schema bootstrap. */
+    async function sent(answer, call) {
+      const { sql, calls } = recordingSql(answer);
+      const pg = createPgAdapter(sql);
+      await pg.ensureSchema();
+      const before = calls.length;
+      const result = await call(pg);
+      return { result, sent: calls.slice(before) };
     }
     const sealed = { ciphertext: 'CIPHER-b64', iv: 'IV-b64', tag: 'TAG-b64', keyVersion: 'v1:0123456789abcdef' };
     const row = { at: '2026-10-28T00:00:00.000Z', actor: 'ops:rekey', action: 'rekey', name: 'A_TOKEN', ip: 'box', outcome: 'rekeyed', detail: 'v1:x->v1:y', prevHash: 'PREV-HASH-fixture', hash: 'HASH-fixture' };
 
     it('is one parameterised CTE: the UPDATE guarded by the old key version, the audit INSERT fed from it', async () => {
-      const { sql, calls } = recordingSql([{ id: 7 }]);
-      const adapter = withAuditedRekey({ ensureSchema: async () => {} }, sql);
-      assert.equal(await adapter.replaceCipherAudited('A_TOKEN', 'v1:old', sealed, row), true);
+      const { result, sent: calls } = await sent([{ id: 7 }], (pg) => pg.replaceCipherAudited('A_TOKEN', 'v1:old', sealed, row));
+      assert.equal(result, true);
       assert.equal(calls.length, 1, 'one statement');
       const { text, values } = calls[0];
       assert.match(text, /^WITH moved AS \(\s*UPDATE platform_secrets SET/);
@@ -142,15 +154,8 @@ describe('a rekey writes its audit row in the SAME statement as its update', () 
     });
 
     it('answers false when the row no longer carries the old version (the CTE returns no rows)', async () => {
-      const { sql } = recordingSql([]);
-      const adapter = withAuditedRekey({ ensureSchema: async () => {} }, sql);
-      assert.equal(await adapter.replaceCipherAudited('A_TOKEN', 'v1:old', sealed, row), false);
-    });
-
-    it('keeps every other adapter method (the store and the sweep share one adapter)', () => {
-      const base = createMemoryAdapter();
-      const wrapped = withAuditedRekey({ ...base, ensureSchema: async () => {} }, async () => []);
-      for (const m of ['listSecrets', 'getSecret', 'replaceCipher', 'lastAudit', 'insertAudit']) assert.equal(typeof wrapped[m], 'function', m);
+      const { result } = await sent([], (pg) => pg.replaceCipherAudited('A_TOKEN', 'v1:old', sealed, row));
+      assert.equal(result, false);
     });
   });
 });

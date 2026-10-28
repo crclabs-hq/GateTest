@@ -11,7 +11,7 @@
  * its compensating-rollback path.
  *
  * `replaceCipherAudited` (the rekey sweep's one-statement update + audit, as
- * secrets-common.js withAuditedRekey) is always present, and `statements`
+ * store-pg.js replaceCipherAudited) is always present, and `statements`
  * lists every cipher-replacing statement issued, by name, so a test can show a
  * rekey is ONE statement and not an update followed by an audit insert.
  */
