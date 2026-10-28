@@ -438,9 +438,8 @@ export default function ScanStatus() {
                 </p>
               )}
               <p className="mt-1 text-muted">
-                {params.id ? "Rerun the scan, or contact " : "Rerun the scan, or write to "}
-                <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
-                {params.id ? " for a refund." : "."}
+                Rerun the scan, or contact{" "}
+                <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
               </p>
             </div>
           )}

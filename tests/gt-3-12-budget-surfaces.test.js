@@ -350,12 +350,12 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
     assert.doesNotMatch(read('website/app/lib/gluecron-callback.js'), /Passed — partial/);
   });
 
-  it('the scan page gives a partial scan its next step: rerun, or the support address read from SUPPORT_EMAIL (a refund via support for a paid checkout)', () => {
+  it('the scan page gives a partial scan its next step: rerun, or the support address read from SUPPORT_EMAIL (no refund promise: refunds belong to the owner)', () => {
     const page = read('website/app/scan/status/page.tsx');
     assert.match(page, /<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>\{SUPPORT_EMAIL\}<\/a>/);
     // It sits inside the cut notice, so a full run never shows it.
     assert.match(page, /\{cut && \(\s+<div role="status"[\s\S]*?Rerun the scan, or contact[\s\S]*?<\/div>\s+\)\}/);
-    assert.match(page.match(/\{cut && \([\s\S]*?\n          \)\}/)[0], /\{params\.id \? " for a refund\." : "\."\}/, 'the refund is named only for a paid checkout (a session id), as support handles it today; no price or refund logic changes');
+    assert.doesNotMatch(page.match(/\{cut && \([\s\S]*?\n          \)\}/)[0], /refund|credit|money back|free re-?run/i, 'no refund promise (pricing and refunds are the owner\'s)');
     assert.doesNotMatch(page, /support@gatetest/, 'no address literal on the page');
   });
 
