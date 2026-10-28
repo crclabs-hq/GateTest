@@ -7,7 +7,9 @@
  * customer's BYOK key) — the medic surgeon rung (`medic:surgeon`, which
  * replaced the synchronous `/api/heal/sentry-webhook` diagnosis on
  * 2026-10-24), `/api/watches/tick`, `/api/chat`, `/api/scan/guidance`,
- * `/api/scan/server-fix` — sits under one
+ * `/api/scan/server-fix`, `/api/scan/ci-fix`, the hosted AI review module,
+ * the HN reply drafter, the admin AI health probe and watch auto-fix (the
+ * `/api/scan/fix` spend it triggers is booked here too) — sits under one
  * daily USD ceiling read from `GATETEST_DAILY_API_BUDGET_USD`. This module is
  * the one definition of that ceiling (Doctrine #4): callers ask
  * `checkServerSpend` before spending and call `recordServerSpend` after a
@@ -136,6 +138,25 @@ async function checkServerSpend({ sql, now = new Date() } = {}) {
   return { allowed, spentMicros, ceilingMicros, reason: allowed ? 'ok' : 'daily-budget-reached' };
 }
 
+// One definition of how a refused check is worded and coded (Doctrine #4), so
+// every caller that skips its AI step says the same honest thing: the AI step
+// was NOT CHECKED, the deterministic work still ran (Forbidden #25).
+const NOT_CHECKED = {
+  'daily-budget-reached': { code: 'daily_budget_reached', message: 'not checked: daily AI budget reached' },
+  misconfigured: { code: 'budget_misconfigured', message: 'not checked: daily AI budget is misconfigured' },
+  'ledger-unavailable': { code: 'budget_ledger_unavailable', message: 'not checked: daily AI budget could not be read' },
+};
+
+/**
+ * Wording and machine code for a refused `checkServerSpend` answer.
+ * @param {{ allowed?: boolean, reason?: string }} check
+ * @returns {{ code: string, message: string }}
+ */
+function describeNotChecked(check) {
+  const known = check && NOT_CHECKED[check.reason];
+  return known || { code: 'budget_not_verified', message: 'not checked: daily AI budget could not be verified' };
+}
+
 /**
  * Record one server-key AI call against today's ceiling. Best-effort and
  * never throws — a ledger outage must not fail the response that already
@@ -194,8 +215,92 @@ async function recordServerSpend({
   }
 }
 
+// Which `/api/scan/fix` runs are OUR automatic spend. A customer's paid fix has
+// its own per-request tier budget and was paid for; it never counts toward the
+// daily ceiling (Meter 3, rule 9: only automatic callers are under it), or one
+// paid Forensic fix could pause chat, medic and watches for the day. The one
+// automatic caller is the watch tick, which authenticates with the admin token
+// and names itself in this header. The header alone never counts: the request
+// must ALSO have passed the admin check, so a client cannot set it.
+const AUTOMATIC_CALLER_HEADER = 'x-gatetest-caller';
+const WATCH_AUTO_FIX_CALLER = 'watch-auto-fix';
+
+/**
+ * @param {{ isAdmin: boolean, headers?: { get?: (name: string) => string|null } }} req
+ * @returns {boolean}
+ */
+function isAutomaticFixCaller({ isAdmin, headers } = {}) {
+  if (isAdmin !== true || !headers || typeof headers.get !== 'function') return false;
+  return headers.get(AUTOMATIC_CALLER_HEADER) === WATCH_AUTO_FIX_CALLER;
+}
+
+// Whether the run in progress is a verified PAID run. Set only by server code,
+// after payment (or a paid entitlement) has been verified, with `withPaidRun`;
+// it travels with the async call stack, so nothing a caller puts in a request
+// body, header or module context can set it. Every run that is not wrapped,
+// whatever its tier name, is unpaid: it is gated by the daily ceiling and its
+// spend is booked (Meter 3, rule 9). A paid run is never gated by, or booked
+// on, the ceiling: the customer gets what they paid for. What bounds a paid
+// run is its entry point's own limit, where it has one (the fix route's
+// per-request tier budget, the review's fixed file and token caps); an
+// admin-issued paid API key has no per-key AI budget on the API routes.
+const paidRun = new (require('node:async_hooks').AsyncLocalStorage)();
+
+/** Run `fn` as a paid run (`paid === true`) or explicitly as an unpaid one. */
+function withPaidRun(paid, fn) {
+  return paidRun.run({ paid: paid === true }, fn);
+}
+
+/** True only inside `withPaidRun(true, …)`. */
+function isPaidRun() {
+  const store = paidRun.getStore();
+  return Boolean(store) && store.paid === true;
+}
+
+// What has already been booked for one fix run (keyed by its budget tracker),
+// so the normal path and the outer BUDGET_EXCEEDED catch of the same request
+// can both call bookFixSpend without booking one snapshot twice. A later call
+// books only what the tracker has spent SINCE the last booking.
+const bookedByRun = new WeakMap();
+
+/**
+ * Book one fix run's tokens on the server account, only when it is automatic
+ * and on our key. A paid customer fix and BYOK are no-ops (reason says which).
+ * `run` is the run's tracker object: repeat calls for it book only the delta.
+ * Never throws (recordServerSpend never does).
+ */
+async function bookFixSpend({ sql, automatic, snap, model, run } = {}) {
+  if (automatic !== true) return { recorded: false, reason: 'not-automatic' };
+  if (!snap || !(Number(snap.callCount) > 0)) return { recorded: false, reason: 'no-calls' };
+  const prior = (run && typeof run === 'object' && bookedByRun.get(run)) || { calls: 0, input: 0, output: 0 };
+  const input = (Number(snap.inputTokens) || 0) - prior.input;
+  const output = (Number(snap.outputTokens) || 0) - prior.output;
+  if (!(input > 0) && !(output > 0)) return { recorded: false, reason: 'already-booked' };
+  const out = await recordServerSpend({
+    sql,
+    route: '/api/scan/fix',
+    model,
+    inputTokens: Math.max(0, input),
+    outputTokens: Math.max(0, output),
+    isCustomerKey: Boolean(snap.byok),
+  });
+  // Remember what was booked only once the ledger took it, so a failed write
+  // is retried by the next call for the same run instead of being lost.
+  if (out && out.recorded && run && typeof run === 'object') {
+    bookedByRun.set(run, { calls: Number(snap.callCount), input: input + prior.input, output: output + prior.output });
+  }
+  return out;
+}
+
 module.exports = {
   SERVER_ACCOUNT_KEY,
+  AUTOMATIC_CALLER_HEADER,
+  WATCH_AUTO_FIX_CALLER,
+  isAutomaticFixCaller,
+  bookFixSpend,
+  withPaidRun,
+  isPaidRun,
   checkServerSpend,
   recordServerSpend,
+  describeNotChecked,
 };

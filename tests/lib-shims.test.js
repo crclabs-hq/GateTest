@@ -75,6 +75,15 @@ describe('website lib shims re-export src/core canonicals (identity)', () => {
     assert.strictEqual(shim.isPrivateOrReservedIp, core.isPrivateOrReservedIp);
   });
 
+  // The ONE helper a hosted fetcher follows a redirect through (it re-validates every hop).
+  it('guarded-fetch', () => {
+    const core = require('../src/core/guarded-fetch.js');
+    const shim = require('../website/app/lib/guarded-fetch.js');
+    for (const k of Object.keys(core)) {
+      assert.strictEqual(shim[k], core[k], `guarded-fetch.${k} must be the same object`);
+    }
+  });
+
   it('reliability/url-prober', () => {
     const core = require('../src/core/reliability/url-prober.js');
     const shim = require('../website/app/lib/reliability/url-prober.js');

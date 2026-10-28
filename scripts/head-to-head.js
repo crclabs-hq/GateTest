@@ -80,6 +80,7 @@ const ROOT = path.resolve(__dirname, '..');
 const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
 const OUT_DEFAULT = path.join(ROOT, 'website', 'app', 'data', 'head-to-head.json');
 const { clone, removeTmp, MANIFEST } = require('./real-world-precision');
+const { runFreshScan } = require('./lib/fresh-scan-report');
 const h2h = require(path.join(ROOT, 'website', 'app', 'lib', 'head-to-head'));
 
 const { STATUS, TOOL_TIMEOUT_MS, elapsedSeconds } = h2h;
@@ -160,20 +161,19 @@ function gatetestVersion() {
   return require(path.join(ROOT, 'package.json')).version;
 }
 
-function runGatetest(dir, suite, timeoutMs) {
+function runGatetest(dir, suite, timeoutMs, run = runFreshScan) {
   const start = process.hrtime.bigint();
-  const r = spawnSync(process.execPath, [GATETEST, 'scan', '--suite', suite, '--project', dir], {
-    cwd: ROOT, encoding: 'utf8', maxBuffer: MAX_BUFFER, timeout: timeoutMs,
+  // GT-F.28: the report is the one THIS scan wrote (scripts/lib/fresh-scan-report.js),
+  // never `<dir>/.gatetest/reports/...`, which a scanned repo may have committed.
+  const fresh = run([GATETEST, 'scan', '--suite', suite, '--project', dir], {
+    cwd: ROOT, maxBuffer: MAX_BUFFER, timeout: timeoutMs,
     env: { ...process.env, GATETEST_NO_TELEMETRY: '1' },
-  });
+  }, { label: 'h2h' });
+  const r = fresh.res;
   const seconds = elapsedSeconds(start);
   if (timedOut(r)) return { status: STATUS.timedOut, seconds, exit: null };
-  let report;
-  try {
-    report = JSON.parse(fs.readFileSync(path.join(dir, '.gatetest', 'reports', 'gatetest-report-latest.json'), 'utf8'));
-  } catch { // error-ok — fall through to the summary line, then to "failed"
-    report = null;
-  }
+  if (fresh.crash) return { status: `${STATUS.failed} — NOT CHECKED: ${fresh.crash}`, exit: r.status, seconds };
+  const report = fresh.report;
   const checks = report && report.summary && report.summary.checks;
   if (checks && Number.isInteger(checks.blockingErrors) && Number.isInteger(checks.failed)) {
     return {
@@ -189,7 +189,7 @@ function runGatetest(dir, suite, timeoutMs) {
       seconds,
     };
   }
-  const out = `${r.stdout || ''}${r.stderr || ''}`.replace(ANSI_RE, '');
+  const out = fresh.output;
   const m = out.match(/^\s*Errors:\s*(\d+)\s*(?:blocking)?/m);
   if (m) return { status: `${STATUS.failed} — no JSON report; blocking read from the summary line`, blocking: Number(m[1]), exit: r.status, seconds };
   return { status: `${STATUS.failed} (exit ${r.status})`, exit: r.status, seconds, stderr: tail(out) };
@@ -674,5 +674,5 @@ if (require.main === module) main();
 
 module.exports = {
   parseArgs, detectLanguage, countSemgrep, eslintConfig, buildDocument, ESLINT_PACKAGES,
-  CODEQL_LANG, codeqlPaths, findCodeql, isCodeqlBlocking, countCodeqlSarif, runCodeql,
+  CODEQL_LANG, codeqlPaths, findCodeql, isCodeqlBlocking, countCodeqlSarif, runCodeql, runGatetest,
 };

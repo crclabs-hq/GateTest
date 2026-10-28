@@ -62,7 +62,7 @@ const BASE = (() => {
 // `Gate-Test` is the STALE duplicate to retire (make private, uninstall, then
 // delete once nothing installs it). Never the other way round.
 const {
-  APP_PERMISSIONS, WEBHOOK_EVENTS, APP_SLUG, APP_ID, writeScopes,
+  APP_PERMISSIONS, WEBHOOK_EVENTS, APP_SLUG, APP_ID, satisfies,
 } = require('../src/core/github-app-permissions.js');
 const STALE_APP_SLUG = 'gatetesthq';
 const STALE_APP_ID = 3322634;
@@ -76,13 +76,11 @@ const ORG_CANDIDATES = (() => {
 })();
 
 // Permissions the shipped code actually calls, declared once in
-// src/core/github-app-permissions.js and asserted against the real bridge call
-// sites by tests/marketplace-sync.test.js. Never re-type the list here.
-const REQUIRED_APP_PERMS = writeScopes();
-// Every scope the code declares at any level. A grant outside this set is an
-// over-grant — `checks:write` sat on the live App for code that posts through
-// the Statuses API and never calls Checks.
-const DECLARED_SCOPES = new Set(APP_PERMISSIONS.map((p) => p.key));
+// src/core/github-app-permissions.js (scope AND level) and asserted against the
+// real bridge call sites by tests/marketplace-sync.test.js. Never re-type the
+// list here, and never test only one level: until GT-F.92 this script built a
+// write-only list and compared `=== 'write'`, so a MISSING READ scope (Actions:
+// Read, the scope the fixer's run/job/log reads need since D-AR) was invisible.
 
 // The live module count, from the registry — the same source
 // tests/module-count-sync.test.js polices the website against. Never typed.
@@ -296,6 +294,48 @@ function findLiveInstallation() {
   return { app, foundOn, reachedAny, dupes };
 }
 
+/**
+ * Compare EVERY scope the code declares, at the level it declares, with what the
+ * live App holds. Pure: the live permissions object is injected (tests never
+ * call GitHub). Read beats nothing and write satisfies read, through the one
+ * `satisfies` in github-app-permissions.js.
+ *
+ * @param {Record<string,string>|null|undefined} held   the App's `permissions`
+ * @param {Array} [declared]                            defaults to APP_PERMISSIONS
+ * @returns {{level: 'OK'|'BLOCKER'|'WARN', name: string, detail?: string}[]}
+ */
+function appPermissionRecords(held, declared = APP_PERMISSIONS) {
+  const live = held && typeof held === 'object' ? held : {};
+  const out = [];
+  for (const perm of declared) {
+    const have = live[perm.key];
+    if (typeof have === 'string' && satisfies(have, perm.level)) {
+      out.push({ level: 'OK', name: `${perm.key}:${perm.level} granted${have === perm.level ? '' : ` (as ${have})`}` });
+      continue;
+    }
+    // Quote the endpoints that force the scope — a reviewer-facing blocker
+    // is only actionable if it says which call breaks without it.
+    out.push({
+      level: 'BLOCKER',
+      name: `${APP_SLUG} missing ${perm.key}:${perm.level}${have ? ` (holds only ${have})` : ''}`,
+      detail: `required by: ${perm.endpoints.join(', ')}`,
+    });
+  }
+  // A scope granted that nothing declares is an over-grant: undisclosed to the
+  // customer, and exactly what a reviewer asks about.
+  const declaredKeys = new Set(declared.map((p) => p.key));
+  for (const [key, level] of Object.entries(live)) {
+    if (!declaredKeys.has(key)) {
+      out.push({
+        level: 'WARN',
+        name: `${APP_SLUG} holds ${key}:${level} that no shipped code needs`,
+        detail: 'not declared in src/core/github-app-permissions.js — remove it from the App, or declare it (with the endpoint that forces it) if code now calls it',
+      });
+    }
+  }
+  return out;
+}
+
 function checkAppPermissions() {
   console.log('\nGitHub App permissions (vs. what the shipped code calls)');
   const { app, foundOn, reachedAny, dupes } = findLiveInstallation();
@@ -315,27 +355,7 @@ function checkAppPermissions() {
     return;
   }
   record('OK', `${APP_SLUG} found on ${foundOn} (app_id ${app.app_id} — the App whose private key is on the box)`);
-  for (const perm of REQUIRED_APP_PERMS) {
-    if (app.permissions[perm] === 'write') {
-      record('OK', `${perm}:write granted`);
-    } else {
-      // Quote the endpoints that force the scope — a reviewer-facing blocker
-      // is only actionable if it says which call breaks without it.
-      const declared = APP_PERMISSIONS.find((p) => p.key === perm);
-      const why = declared
-        ? `required by: ${declared.endpoints.join(', ')}`
-        : `shipped code requires ${perm}:write`;
-      record('BLOCKER', `${APP_SLUG} missing ${perm}:write`, why);
-    }
-  }
-  // A scope granted that nothing declares is an over-grant: undisclosed to the
-  // customer, and exactly what a reviewer asks about.
-  for (const [key, level] of Object.entries(app.permissions || {})) {
-    if (!DECLARED_SCOPES.has(key)) {
-      record('WARN', `${APP_SLUG} holds ${key}:${level} that no shipped code needs`,
-        'not declared in src/core/github-app-permissions.js — remove it from the App, or declare it (with the endpoint that forces it) if code now calls it');
-    }
-  }
+  for (const r of appPermissionRecords(app.permissions)) record(r.level, r.name, r.detail);
   reportDuplicates(dupes);
 }
 
@@ -454,7 +474,7 @@ function checkCronArmed() {
 
 // ---------------------------------------------------------------------------
 
-(async function main() {
+async function main() {
   console.log(`GitHub Marketplace preflight — target ${BASE}`);
   await checkLegal();
   await checkEnv();
@@ -475,7 +495,14 @@ function checkCronArmed() {
   for (const b of blockers) console.log(`  • ${b.name}\n      ${b.detail || ''}`);
   console.log('\nEach blocker above would be visible to the GitHub reviewer.');
   process.exit(1);
-})().catch((err) => {
-  console.error('preflight crashed:', err && err.stack);
-  process.exit(1);
-});
+}
+
+// Run only as a script: tests require() this file for appPermissionRecords.
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('preflight crashed:', err && err.stack);
+    process.exit(1);
+  });
+}
+
+module.exports = { appPermissionRecords };

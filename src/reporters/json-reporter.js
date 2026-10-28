@@ -86,6 +86,10 @@ class JsonReporter {
         flake: summary.flake || null,
         // Ignore lines that suppress nothing (always an array) — see runner.js.
         ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+        // GT-F.93: whether the repository's committed softening was believed
+        // (`mode`), how much was applied or not applied (`counts`, `total`)
+        // and the sentence to print (`disclosure`). Never omitted.
+        trust: summary.trust || null,
         // Files the size ceiling kept out of the scan (always an array) and
         // the ceiling that applied — see src/core/scan-limits.js.
         notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],

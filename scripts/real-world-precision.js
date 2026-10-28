@@ -58,6 +58,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { runFreshScan } = require('./lib/fresh-scan-report');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
@@ -67,8 +68,6 @@ const { ruleIdentity } = require(path.join(ROOT, 'src', 'core', 'rule-identity')
 const { BLOCK_THRESHOLD, wouldBlockFinding } = require(path.join(ROOT, 'src', 'core', 'confidence'));
 const { controlPairCounts } = require(path.join(ROOT, 'src', 'core', 'control-pairs'));
 
-// Strip SGR colour sequences before parsing the summary line.
-const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 
 function parseArgs(argv) {
   const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false, shard: null, reportsDir: null };
@@ -415,34 +414,39 @@ function parseShard(text) {
  * Exit code is deliberately NOT used: a repo is allowed to block (NodeGoat
  * must), so the number is the signal, not pass/fail.
  */
-function scan(dir) {
-  const res = spawnSync(process.execPath, [GATETEST, 'scan', '--suite', 'full', '--project', dir], {
-    encoding: 'utf8',
+function scan(dir, run = runFreshScan) {
+  // GT-F.28: the report is read from a directory made for THIS scan
+  // (scripts/lib/fresh-scan-report.js), never from the clone — a repo that
+  // commits its own gatetest-report-latest.json cannot lend a crashed scan
+  // its numbers.
+  const r = run([GATETEST, 'scan', '--suite', 'full', '--project', dir], {
     cwd: ROOT,
     maxBuffer: 64 * 1024 * 1024,
     timeout: 20 * 60 * 1000,
-  });
-  const out = `${res.stdout || ''}${res.stderr || ''}`.replace(ANSI_RE, '');
-  const m = out.match(/^\s*Errors:\s*(\d+)\s*(?:blocking)?/m);
+  }, { label: 'realworld' });
+  if (r.crash) throw new Error(`NOT CHECKED: ${r.crash}`);
+  const m = r.output.match(/^\s*Errors:\s*(\d+)\s*(?:blocking)?/m);
   if (!m) {
     throw new Error(
-      'could not read a blocking count from the scan output — the summary format may have changed.\n' +
-      `Last 40 lines:\n${out.split('\n').slice(-40).join('\n')}`,
+      'NOT CHECKED: could not read a blocking count from the scan output — the summary format may have changed.\n' +
+      `Last 40 lines:\n${r.output.split('\n').slice(-40).join('\n')}`,
     );
   }
-  return { blocking: Number(m[1]), findings: readFindings(dir) };
+  return { blocking: Number(m[1]), findings: readFindings(r.reportText), reportText: r.reportText };
 }
 
 /**
  * Every error-severity finding of the run, with its confidence, from the
- * JSON report the scan wrote — the input to confidence calibration (the
- * Fifty, move 09). `null` when the report is missing: the calibration is
- * then reported as not measured, never as "no findings".
+ * text of the JSON report THIS scan wrote — the input to confidence
+ * calibration (the Fifty, move 09). `null` when there is no report text or
+ * it cannot be read: the calibration is then reported as not measured, and
+ * a ceiling / floor as NOT CHECKED, never as "no findings".
+ * @param {string|null|undefined} reportText
  */
-function readFindings(dir) {
-  const file = path.join(dir, '.gatetest', 'reports', 'gatetest-report-latest.json');
+function readFindings(reportText) {
+  if (typeof reportText !== 'string') return null;
   try {
-    return findingsFromReport(JSON.parse(fs.readFileSync(file, 'utf8')), ruleIdentity);
+    return findingsFromReport(JSON.parse(reportText), ruleIdentity);
   } catch { // error-ok — reported as calibration: null by the caller
     return null;
   }
@@ -540,25 +544,19 @@ function aggregateRulesByCorpus(allFindings, manifest, controlPairsByRule) {
 }
 
 /**
- * Copy a repo's JSON report into `--reports-dir` as `<name>.json`, so the
- * nightly's artifact carries the evidence without keeping the clone. Returns
- * the destination or null when the scan wrote no report (said in the log;
- * the gate's answer for that repo is still the summary line it read).
+ * Write the JSON report THIS scan produced into `--reports-dir` as
+ * `<name>.json`, so the nightly's artifact carries the evidence without
+ * keeping the clone. Returns the destination, or null when the scan wrote no
+ * report (said in the log; the verdict for that repo is NOT CHECKED when it
+ * needed the report). Takes the report text the scan returned, never a path
+ * inside the clone (GT-F.28: that file may be one the repo committed).
+ * @param {string|null|undefined} reportText
  */
-function keepReport(dir, repo, reportsDir) {
-  const src = path.join(dir, '.gatetest', 'reports', 'gatetest-report-latest.json');
+function keepReport(reportText, repo, reportsDir) {
+  if (typeof reportText !== 'string') return null;
   fs.mkdirSync(reportsDir, { recursive: true });
   const dest = path.join(reportsDir, `${repo.name}.json`);
-  // The copy IS the check (no existence test first: that check-then-act is
-  // the TOCTOU shape, CWE-367, our own raceCondition rule blocks). The
-  // destination directory was just made, so ENOENT means the scan wrote no
-  // report; anything else is a real failure and is thrown.
-  try {
-    fs.copyFileSync(src, dest);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
-  }
+  fs.writeFileSync(dest, reportText);
   return dest;
 }
 
@@ -642,11 +640,12 @@ function main() {
       process.stdout.write(`\n--- ${repo.name} @ ${repo.sha.slice(0, 8)}\n    ${repo.why}\n`);
       let blocking;
       let findings;
+      let reportText;
       let planted;
       try {
         planted = loadPlanted(repo, path.dirname(MANIFEST));
         clone(repo, dest);
-        ({ blocking, findings } = scan(dest));
+        ({ blocking, findings, reportText } = scan(dest));
       } catch (err) {
         // A repo we could not measure is a failure, never a silent pass —
         // that confusion is the whole reason this file exists.
@@ -656,7 +655,7 @@ function main() {
         continue;
       }
       if (opts.reportsDir) {
-        const kept = keepReport(dest, repo, opts.reportsDir);
+        const kept = keepReport(reportText, repo, opts.reportsDir);
         console.log(kept ? `    report ${path.relative(ROOT, kept)}` : '    report: none written by the scan');
       }
 
@@ -816,7 +815,7 @@ if (require.main === module) main();
 // `clone` is shared with scripts/head-to-head.js so the comparison table is
 // measured on the same bytes as the gate — one clone routine, imported.
 module.exports = {
-  clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
+  scan, clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
   NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard, keepReport,
   foldsOf, plantedPresence, loadPlanted, readFindings,
 };

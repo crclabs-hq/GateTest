@@ -590,18 +590,25 @@ class CodeQualityModule extends BaseModule {
           if (safeIf && safeIf(line, lines, i)) continue;
           const lineNum = i;
           let why = null;
+          const intent = {};
           const deliberate = () => {
             regex.lastIndex = 0;
             const at = regex.exec(neutralised);
-            why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index, { repo: this._repoView(projectRoot), file: absPath }) : null;
+            why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index, { repo: this._repoView(projectRoot), file: absPath, out: intent }) : null;
             return why;
           };
           const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole, deliberate);
+          const stated = `${message} at line ${i + 1}`;
           result.addCheck(`quality:${message}:${relPath}:${i + 1}`, false, asVendoredFinding({
             file: relPath,
             line: i + 1,
             ...(severity ? { severity } : {}),
-            message: `${message} at line ${i + 1}${why ? ` — deliberate output: ${why}` : ''}`,
+            message: `${stated}${why ? ` — deliberate output: ${why}` : ''}${!why && intent.notProven ? ` (not proven off: ${intent.notProven.why}, at line ${intent.notProven.line})` : ''}`,
+            // What the finding IS, without the explanation: the registry
+            // classifies this, so the reason ("cannot prove it isn't eval",
+            // or a receiver/key named `secret`) never changes the class or
+            // the defectKey (finding-registry.js normalizeFindings).
+            classMessage: stated,
             suggestion: 'Remove or replace this pattern before committing',
             // Only a line that is nothing but one console.log/debug/info
             // statement or `debugger;` may be deleted. eval / new Function /

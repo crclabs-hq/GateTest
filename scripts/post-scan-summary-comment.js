@@ -56,7 +56,7 @@ const path = require('path');
 // whatever the gate actually ran with, which report-only inflates to
 // Infinity so nothing there ever reads as blocking).
 const { wouldBlockFinding } = require('../src/core/confidence');
-const { budgetVerdictSentence, GATE_SHAPES } = require('../src/core/gate-status');
+const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_SHAPES } = require('../src/core/gate-status');
 const { gitHostApiBase, gitHostServerUrl, repoWebUrl, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
 const { ciRunUrl, runHostLabel } = require('../src/core/ci-run-url');
 // The ranked view the PR comment lists is the finding registry's (blocking
@@ -74,6 +74,22 @@ const {
   gluecronCommentPort,
   describeUpsert,
 } = require('../lib/pr-comment');
+// The free public-repo comment (GT-D.7, D-AL): when it applies, what counts as
+// new, when it is silent, its footer. ONE definition, shared with the hosted
+// App (website/app/lib/github-callback.js).
+const {
+  VISIBILITY,
+  UNSCOPED_NOTE,
+  visibilityOf,
+  reportable,
+  planPublicComment,
+  cleanBody,
+  publicHeadline,
+  publicFooterLines,
+  publicView,
+  softeningLines,
+  softenedCleanBody,
+} = require('../lib/public-pr-comment');
 
 const USER_AGENT = 'GateTest-Scan-Summary/1.0';
 /** Shown inline; the rest of the listed findings fold into a <details>. */
@@ -140,8 +156,13 @@ function isListable(f) {
 }
 
 function topFindings(report, limit = MAX_LISTED_FINDINGS) {
+  return topOf(rankedFindings(report), limit);
+}
+
+/** The listable findings of an explicit list, in its order, as the comment's records. */
+function topOf(list, limit = MAX_LISTED_FINDINGS) {
   const findings = [];
-  for (const f of rankedFindings(report)) {
+  for (const f of list) {
     if (!isListable(f)) continue;
     findings.push({
       module: f.module,
@@ -254,9 +275,14 @@ function renderFlakySection(flaky, flake) {
  * tests/post-scan-summary-comment.test.js). The grade is a health score; the
  * gate is the verdict. Read from the JSON report the gate wrote:
  *   blocked     — `gatetest.gateStatus` BLOCKED, or any blocking finding
+ *   partial     — a --budget cut left modules unrun (`gatetest.gateStatus`
+ *                 PARTIAL, or the budget numbers on a report-only run)
+ *   notChecked  — the budget ran out before any module started (NOT_CHECKED)
  *   reportOnly  — the run did not enforce (`summary.enforcing === false`)
- *   partial     — `gatetest.gateStatus` PARTIAL: a --budget cut left modules unrun
- *   notChecked  — `gatetest.gateStatus` NOT_CHECKED: the budget ran out first
+ *
+ * The order is gate-status.js's (`cutStatusOf`): a cut run is the cut even
+ * when it was also report-only — the old order put reportOnly first, so a
+ * report-only run the budget cut headlined "Not enforced · Grade A" (GT-F.15).
  *   cannotTell  — no gate status on the report, or nothing was checked
  *   passed      — `gatetest.gateStatus` PASSED with nothing blocking
  */
@@ -265,11 +291,13 @@ function gateOutcome(report) {
   const blockingCount = Number(report?.summary?.checks?.blockingErrors || 0)
     || (Array.isArray(report?.findings) ? report.findings.filter((f) => f && f.blocking === true && !f.duplicateOf).length : 0);
   if (status === 'BLOCKED' || blockingCount > 0) return 'blocked';
-  if (report?.summary?.enforcing === false || status === 'REPORT_ONLY') return 'reportOnly';
   // Move 4: a --budget cut is neither a pass nor a block — it has its own
   // verdict (src/core/gate-status.js), so the headline says what happened.
-  if (status === 'PARTIAL') return 'partial';
-  if (status === 'NOT_CHECKED') return 'notChecked';
+  // GT-F.15: ranked above report-only, by the same helper the console uses.
+  const cut = cutStatusOf({ ...(report?.summary || {}), gateStatus: status });
+  if (cut === 'PARTIAL') return 'partial';
+  if (cut === 'NOT_CHECKED') return 'notChecked';
+  if (report?.summary?.enforcing === false || status === 'REPORT_ONLY') return 'reportOnly';
   if (report?.summary?.nothingChecked === true) return 'cannotTell';
   if (status === 'PASSED') return 'passed';
   return 'cannotTell';
@@ -279,21 +307,24 @@ function gateOutcome(report) {
  * Gate outcome (+ grade, on a pass) → shape and word. Design law: severity by
  * shape and word, never hue. A pass with a weak grade is advisory, never the
  * failed mark (that would be red on a passing gate); an unknown gate is
- * "cannot tell", never a pass.
+ * "cannot tell", never a pass. A report-only run is "Not checked" (GT-F.15):
+ * it was scanned but never judged, and "Not enforced" beside a grade A read
+ * as a pass nobody had to earn.
  */
-function headlineState({ gate, grade, reportOnlyWouldBlock }) {
+function headlineState({ gate, grade }) {
   const good = grade === 'A' || grade === 'B';
   if (gate === 'blocked') return { mark: STATE_MARKS.failed, word: 'Blocked' };
-  if (gate === 'reportOnly') {
-    return reportOnlyWouldBlock
-      ? { mark: STATE_MARKS.cannotTell, word: 'Not enforced' }
-      : { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Not enforced' };
-  }
+  if (gate === 'reportOnly') return { mark: GATE_SHAPES.NOT_CHECKED, word: 'Not checked' };
   if (gate === 'partial') return { mark: GATE_SHAPES.PARTIAL, word: 'Partial' };
   if (gate === 'notChecked') return { mark: GATE_SHAPES.NOT_CHECKED, word: 'Not checked' };
   if (gate === 'passed') return { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Passed' };
   return { mark: STATE_MARKS.cannotTell, word: 'Cannot tell' };
 }
+
+/** The engine verdict each gate outcome stands for, so one helper decides grading. */
+const GATE_STATUS_OF_OUTCOME = Object.freeze({
+  partial: 'PARTIAL', notChecked: 'NOT_CHECKED', reportOnly: 'REPORT_ONLY', blocked: 'BLOCKED', passed: 'PASSED',
+});
 
 function renderBody({
   grade, runUrl, overrides, deferred, budgetLimited, rootCause,
@@ -308,10 +339,17 @@ function renderBody({
   const reportOnlyActive = enforcing === false;
   // No gate outcome supplied → "cannot tell", never a pass by default.
   const head = headlineState({
-    gate: reportOnlyActive ? 'reportOnly' : gate,
+    gate: reportOnlyActive && gate !== 'partial' && gate !== 'notChecked' && gate !== 'blocked' ? 'reportOnly' : gate,
     grade: grade.grade,
-    reportOnlyWouldBlock: Boolean(wouldBlock),
   });
+  // A cut or report-only run never wears a grade (GT-F.15) — the decision is
+  // gate-status.js's, fed the outcome this headline was built from.
+  const withheld = gradeWithheldReason({
+    gateStatus: GATE_STATUS_OF_OUTCOME[gate],
+    enforcing,
+    budgetLimited,
+  });
+  const gradeNote = withheld ? '' : ` · Grade ${grade.grade} (${grade.score}/100)`;
   const modeNote = reportOnlyActive
     ? (reportOnlyUntil && reportOnlyUntil.active
         ? ` · report-only until ${reportOnlyUntil.date} (${reportOnlyUntil.daysLeft} day${reportOnlyUntil.daysLeft === 1 ? '' : 's'} left)`
@@ -319,7 +357,7 @@ function renderBody({
     : '';
   const lines = [
     PR_COMMENT_MARKER,
-    `## ${head.mark} GateTest — ${head.word} · Grade ${grade.grade} (${grade.score}/100)${budgetNote}${modeNote}`,
+    `## ${head.mark} GateTest — ${head.word}${gradeNote}${budgetNote}${modeNote}`,
     '',
     `**${grade.passed}/${grade.total}** modules passed  |  **${grade.errors}** error(s)  |  **${grade.warnings}** warning(s)`,
     '',
@@ -382,15 +420,30 @@ async function githubRequest(fetchImpl, method, url, token, body) {
   return { status: res.status, data };
 }
 
-function readPrNumberFromEvent(env) {
+/** The event payload the host handed this job, or null when unreadable. */
+function readEvent(env) {
   try {
     const eventPath = env.GITHUB_EVENT_PATH;
     if (!eventPath || !fs.existsSync(eventPath)) return null;
-    const event = JSON.parse(fs.readFileSync(eventPath, 'utf-8'));
-    return (event && event.pull_request && event.pull_request.number) || null;
+    return JSON.parse(fs.readFileSync(eventPath, 'utf-8'));
   } catch {
     return null;
   }
+}
+
+function readPrNumberFromEvent(env) {
+  const event = readEvent(env);
+  return (event && event.pull_request && event.pull_request.number) || null;
+}
+
+/**
+ * Whether this repository is public, from the host's own event payload
+ * (`repository.private`) — never from an input or an env flag a workflow could
+ * set. Missing or not a boolean is "not checked", which is NOT public.
+ */
+function readVisibility(env) {
+  const event = readEvent(env);
+  return visibilityOf(event && event.repository);
 }
 
 /** The PR comment body for `report`, or null when there is nothing to say. */
@@ -427,6 +480,68 @@ function buildSummaryBody(report, { env, owner, repo }) {
 }
 
 /**
+ * Whether this run's findings are scoped to the change: the engine narrowed
+ * the scan to the PR's files (`--pr`, the Action's `diff-only` default), or a
+ * committed baseline grandfathered everything already there. The report says
+ * so in `provenance.scope`; a run that did neither cannot say what is new.
+ */
+function findingsAreScoped(report) {
+  const scope = (report && report.provenance && report.provenance.scope) || {};
+  return scope.diffOnly === true || Boolean(scope.baseline && typeof scope.baseline.fingerprints === 'number');
+}
+
+/**
+ * The free public-repo comment for `report` (GT-D.7): the findings this run
+ * holds under the heading of what is new, or `quiet` when there are none.
+ * Null when the run is not one it may speak for — a budget cut, a report-only
+ * run, an unknown gate — because the full comment already says those in words
+ * and none of them may read as a clean PR.
+ *
+ * @returns {{action: 'post'|'quiet', body: string}|null}
+ */
+function buildPublicSummary(report, { env, owner, repo }) {
+  const gate = gateOutcome(report);
+  if (gate !== 'blocked' && gate !== 'passed') return null;
+  if (report?.summary?.enforcing === false) return null;
+  // BLOCKED must be explained by a finding the comment can list. The runner
+  // also sets BLOCKED when a module crashes or times out, and then there is no
+  // finding behind it: that is a gate that did not run to the end, never "no
+  // new findings", so it keeps the full comment (Doctrine #1).
+  const ranked = rankedFindings(report);
+  if (gate === 'blocked' && !reportable(ranked).some((f) => f.blocking === true)) return null;
+  const scopeKnown = findingsAreScoped(report);
+  // GT-F.93: one run carries both views. The owner's gate is the findings as
+  // ranked; a public comment adds back what the repository's committed
+  // softening hid (summary.trust.suppressed) and says so. A baseline is itself
+  // softening, so a baseline-only scope places nothing.
+  const scope = (report && report.provenance && report.provenance.scope) || {};
+  const placement = scope.diffOnly === true ? 'diff' : (scopeKnown ? 'baseline' : 'none');
+  const view = publicView(ranked, report?.summary?.trust, { placement });
+  const note = view.note;
+  const merged = view.findings.length === ranked.length
+    ? view.findings
+    : view.findings.slice().sort((a, b) => Number(b.blocking === true) - Number(a.blocking === true));
+  const listable = reportable(merged);
+  const plan = planPublicComment({ findings: listable, scopeKnown });
+  // The green "no new findings" line is for a gate that PASSED, nothing else.
+  if (plan.action === 'quiet') {
+    if (gate !== 'passed') return null;
+    return note.loud
+      ? { action: 'post', body: softenedCleanBody({ note, marker: PR_COMMENT_MARKER }) }
+      : { action: 'quiet', body: cleanBody(PR_COMMENT_MARKER) };
+  }
+  const lines = [PR_COMMENT_MARKER, publicHeadline({ count: plan.findings.length, scopeKnown, blocking: gate === 'blocked' }), ''];
+  if (!scopeKnown) lines.push(`> ${UNSCOPED_NOTE}`, '');
+  lines.push(...renderFindingsSection(topOf(merged), plan.findings.length));
+  lines.push(...renderRootCauseLines(report?.summary?.rootCause));
+  const runUrl = ciRunUrl(env) || repoWebUrl(env, `${owner}/${repo}`);
+  if (runUrl) lines.push(`[Full run](${runUrl})`);
+  lines.push(...softeningLines(note));
+  lines.push(...publicFooterLines());
+  return { action: 'post', body: lines.join('\n') };
+}
+
+/**
  * `gatetest comment-summary`. Always resolves 0 — a comment poster never
  * fails the gate — and returns why it did or did not post, for tests.
  * @param {string[]} [_argv]
@@ -455,8 +570,15 @@ async function main(_argv = [], deps = {}) {
   const report = readReport(workspace);
   if (!report) return skip('No JSON report found — skipping summary comment.');
 
-  const body = buildSummaryBody(report, { env, owner, repo });
+  // Free on public repositories (D-AL): only what is new, nothing on a clean
+  // PR. Visibility comes from the host's event payload; private or unknown
+  // keeps the full comment exactly as before.
   const host = commentHost(env);
+  // D-AL is about the GitHub App and the Action on GitHub: a Gluecron-hosted
+  // job keeps today's comment whatever its event file says.
+  const visibility = host === 'github' ? readVisibility(env) : VISIBILITY.NOT_CHECKED;
+  const publicPlan = visibility === VISIBILITY.PUBLIC ? buildPublicSummary(report, { env, owner, repo }) : null;
+  const body = publicPlan ? publicPlan.body : buildSummaryBody(report, { env, owner, repo });
   // Gluecron's comment routes hang off its server URL (lib/pr-comment.js
   // gluecronCommentPort spells the /api/v2 and /api/v3 paths); GitHub's off
   // the API base GITHUB_API_URL names.
@@ -465,6 +587,7 @@ async function main(_argv = [], deps = {}) {
   try {
     result = await postSummary({
       owner, repo, prNumber, body, host,
+      createIfMissing: !publicPlan || publicPlan.action === 'post',
       request: (method, apiPath, payload) => githubRequest(fetchImpl, method, `${base}${apiPath}`, token, payload),
     });
   } catch (err) {
@@ -475,7 +598,7 @@ async function main(_argv = [], deps = {}) {
   const described = describeUpsert(result);
   log(`summary comment: ${described}`);
   if (!result.ok) console.log(`::warning title=GateTest summary comment::${described}`);
-  return { code: 0, posted: result.ok === true, reason: described };
+  return { code: 0, posted: result.ok === true && result.action !== 'skipped', reason: described };
 }
 
 /**
@@ -498,17 +621,20 @@ function commentHost(env) {
  * comment is created on /api/v2's PR route and listed / edited on /api/v3).
  * `request(method, path, body)` resolves `{status, data}`; injected so the
  * paging and the update/create decisions are tested without the network.
+ * `createIfMissing: false` updates our comment when one exists and writes
+ * nothing otherwise (the free public-repo comment on a clean PR).
  * @param {{ owner: string, repo: string, prNumber: number, body: string,
- *   request: Function, host?: 'github'|'gluecron' }} p
+ *   request: Function, host?: 'github'|'gluecron', createIfMissing?: boolean }} p
  */
-function postSummary({ owner, repo, prNumber, body, request, host = 'github' }) {
+function postSummary({ owner, repo, prNumber, body, request, host = 'github', createIfMissing = true }) {
   const makePort = host === 'gluecron' ? gluecronCommentPort : githubCommentPort;
-  return upsertPrComment({ port: makePort({ request, owner, repo, prNumber }), body, source: 'action' });
+  return upsertPrComment({ port: makePort({ request, owner, repo, prNumber }), body, source: 'action', createIfMissing });
 }
 
 /**
  * `gatetest grade [--report <path>]` — prints "<grade> <score>" on stdout for
- * the latest JSON report, or nothing when there is no readable report (the
+ * the latest JSON report, or nothing when there is no readable report, or the
+ * run was report-only or cut by --budget (GT-F.15; the
  * reason goes to stderr). The action's grade step reads that one line; an
  * empty line means "no grade", which never fails the threshold gate.
  * @param {string[]} [argv]
@@ -531,6 +657,14 @@ function gradeMain(argv = [], deps = {}) {
     stderr.write(`[gatetest grade] not checked: ${reportPath} is not readable JSON (${err.message}) — no grade computed\n`);
     return 0;
   }
+  // A cut or report-only run has no grade (GT-F.15): print nothing, say why.
+  const withheld = gradeWithheldReason({ ...(report?.summary || {}), gateStatus: report?.gatetest?.gateStatus });
+  if (withheld) {
+    // The parenthesised token is the contract action.yml's grade step greps:
+    // "report-only" or "budget-cut" (it becomes the grade-withheld step output).
+    stderr.write(`[gatetest grade] not checked (${withheld === 'REPORT_ONLY' ? 'report-only' : 'budget-cut'}): the run was ${withheld === 'REPORT_ONLY' ? 'report-only (the gate was not applied)' : 'cut short by --budget'} — no grade computed\n`);
+    return 0;
+  }
   const g = computeGrade(report);
   stdout.write(`${g.grade} ${g.score}\n`);
   return 0;
@@ -551,5 +685,5 @@ if (require.main === module) {
 module.exports = {
   computeGrade, gateOutcome, topFindings, countListable, renderBody, renderFindingsSection,
   renderOverridesSection, renderFlakySection, postSummary, commentHost,
-  buildSummaryBody, main, gradeMain,
+  buildSummaryBody, buildPublicSummary, findingsAreScoped, readVisibility, main, gradeMain,
 };

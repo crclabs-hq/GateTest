@@ -32,10 +32,11 @@ const { execSync } = require('child_process');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { bandCountsOfResult } = require('./severity-map');
+const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
- * @typedef {{ name: string; status: string; checks: number; issues: number; duration: number; details?: string[]; skipped?: string }} ModuleResultEnvelope
+ * @typedef {{ name: string; status: string; checks: number; issues: number; duration: number; details?: string[]; skipped?: string; crashed?: string }} ModuleResultEnvelope
  */
 
 const DEFAULT_SUITE = 'full';
@@ -226,6 +227,21 @@ function translateResult(r) {
   const totalChecksForModule = errors + warnings + info + passedChecks;
   const issues = errors + warnings;
 
+  // A module that THREW or timed out (runner.js `result.fail(err)`: status
+  // 'failed' plus `error`) and recorded no error check is not a pass and not a
+  // by-design skip: it did not complete. Without this stamp it arrives here as
+  // `{status:'skipped', checks:0}`, indistinguishable from a module with
+  // nothing to check, and every surface reads it as clean (Doctrine #1).
+  // `status` is deliberately not reshaped; `crashed` carries the fact, and
+  // `skipped` (when the engine gave no reason) carries it in words for the
+  // readers that already print a skip reason.
+  // Accepted residual: a module that throws AFTER recording error checks is not
+  // stamped: its findings are in the result and the engine gate is BLOCKED on
+  // them, so it already reads as failed.
+  const crashed = r.status === 'failed' && errors === 0
+    ? String(r.error || 'module did not complete').slice(0, 200)
+    : null;
+
   let status;
   if (r.skipped) status = 'skipped';
   else if (errors > 0) status = 'failed';
@@ -263,6 +279,7 @@ function translateResult(r) {
     details,
     bands: bandCountsOfResult(r),
     ...(r.skipped ? { skipped: r.skipped } : {}),
+    ...(crashed ? { crashed, ...(r.skipped || status !== 'skipped' ? {} : { skipped: `did not complete: ${crashed}` }) } : {}),
   };
 }
 
@@ -275,19 +292,25 @@ function translateResult(r) {
  * @param {string} [opts.suite='full']             quick | full | nuclear etc.
  * @param {number} [opts.deadlineMs]               wall-clock deadline (Date.now()-relative)
  * @param {string} [opts.workspaceParent]          override for /tmp (tests)
+ * @param {'trusted'|'untrusted'} [opts.trust]     whether the scan believes the repository's own
+ *   committed softening (GT-F.93, src/core/trust-context.js). Absent: the enclosing
+ *   `runWithTrust` scope, else trusted. Untrusted runs are for surfaces with no
+ *   owner's gate (a public grade or page); the public PR comment is built from a
+ *   trusted run's `engineMeta.trust.suppressed` instead.
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
- * @param {boolean} [opts.enforceBudget=false]  stop starting modules once `deadlineMs`
- *   passes (engine `budgetMs`); skipped modules come back in `engineMeta.deferred`.
- *   Only for callers whose surfaces render that (the queue worker).
+ *   With a `deadlineMs`, the engine STOPS starting modules once it passes
+ *   (engine `budgetMs`); skipped modules come back in `engineMeta.deferred` and
+ *   the verdict is PARTIAL / NOT_CHECKED. Always on (GT-3.12): every caller
+ *   renders that state, so no hosted scan outlives its budget un-time-boxed.
  * @param {(module: ModuleResultEnvelope) => void} [opts.onModuleEnd]  called as each
  *   module finishes, with the same envelope the result will carry — for a
  *   streaming caller (the /playground SSE route). A throwing callback never
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, enforceBudget = false }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -346,6 +369,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
+      // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
+      ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
       // Pass-through hooks for budgets when the runner supports them.
       // `budgetMs` is the ONE option the runner reads (src/core/runner.js
       // `options.budgetMs` → _budgetExhausted): modules not yet started when
@@ -354,17 +379,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // until 2026-10-27 they were all this passed, so the hosted scan budget
       // (HOSTED_SCAN_BUDGET_MS) bounded nothing.
       ...(deadlineMs ? { deadlineMs, timeBudgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
-      // Opt-in (GT-3.1): `budgetMs` makes the engine STOP starting modules once
-      // the deadline passes, reporting them as not checked. Only the queue
-      // worker's repo-host job sets `enforceBudget`, because only its surfaces
-      // (commit status, PR comment, Gluecron summary — gate-verdict.js) carry
-      // `engineMeta.gateStatus` / `deferred`. /api/scan/run, /api/scan/preview,
-      // the playground stream and the api-host job (GET /api/v1/scans/:id)
-      // drop that state, so enforcing it there would show a cut-short scan as
-      // a clean pass. Plan: "GT-3.1 follow-up: carry budget not-checked
-      // through /api/scan/run, preview, playground, /api/v1/scans", then drop
-      // this flag.
-      ...(enforceBudget === true && deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
+      // `budgetMs` makes the engine STOP starting modules once the deadline
+      // passes, reporting them as not checked. Always passed when there is a
+      // deadline (GT-3.1, GT-3.12): every caller of this runner renders
+      // `engineMeta.gateStatus` / `deferred` / `budget` as partial or not
+      // checked, never as a pass (the worker's two jobs, /api/scan/run,
+      // /api/scan/preview, the playground, POST /api/v1/scan and the paid
+      // checkout job), so an api-host scan cannot outlive the queue's stuck
+      // threshold un-time-boxed. It was an opt-in flag until every caller
+      // rendered the cut; a new caller must render it too.
+      ...(deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
       ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
     };
 
@@ -410,7 +434,13 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // Ranked, cross-module-deduped findings from src/core/finding-registry
       // (severity/confidence/file/line intact — the flat `details` strings
       // above lose all of that). Consumers render THIS when present.
-      findings: Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : [],
+      // Inside a public repository's worker job the records committed softening
+      // hid ride along, flagged, so the executor attributes them to the change
+      // (`inDiff`); the worker splits them back out (trust-context splitCarried).
+      findings: [
+        ...(Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : []),
+        ...(carriesSuppressed() ? carryAsFindings(summary.trust) : []),
+      ],
       findingSummary: summary.findingSummary || null,
       // Root cause of a BLOCKED run (move 12), so the hosted PR comment can
       // say why — until 2026-10-15 it was dropped here and only the Action
@@ -431,6 +461,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         // ran, deferredCount) — what gate-verdict.js builds the "partial, not
         // a pass" sentence from. Null when no budget was set.
         budget: summary.budget || null,
+        // GT-F.93: whether the scan believed the repository's committed
+        // softening and how much it applied or ignored, so the public comment
+        // can show the exact count.
+        trust: summary.trust || null,
       },
     };
   } finally {

@@ -63,6 +63,7 @@
 
 import crypto from "crypto";
 import { NextRequest } from "next/server";
+import { trackFunnel } from "@/app/lib/adoption-track";
 import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
@@ -80,12 +81,20 @@ const scanError = require("@/app/lib/scan-error") as {
   scanErrorEvent: (code: string, opts?: { retryAt?: string }) => { code: string; error: string; retryAt?: string };
 };
 
+// GT-3.12 — a free scan the time budget cut short has no grade and says so
+// (`partial`, `checked`); the one definition and sentence are gate-verdict.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const gateVerdict = require("@/app/lib/gate-verdict") as {
+  partialSummaryOf: (r: unknown) => { status: "PARTIAL" | "NOT_CHECKED"; sentence: string } | null;
+  checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
+};
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 // One free scan per IP per window — the same guard the preview uses.
-const freeSuiteGuard = createFreeSuiteGuard();
+const freeSuiteGuard = createFreeSuiteGuard("free-suite-playground-stream");
 
 // One definition of the free suite (files, cap, finding shape) and of
 // severity — the preview API reads the same files and bands each finding the
@@ -98,7 +107,7 @@ const freeSuite = require("@/app/lib/free-suite") as {
   isFreeSuiteSource: (path: string) => boolean;
   tallyBands: (findings: PreviewFinding[]) => BandCounts;
   describeFreeRun: (
-    run: { modules: Array<{ name: string; status?: string; skipped?: unknown }>; engineUsed: string },
+    run: { modules: Array<{ name: string; status?: string; skipped?: unknown }>; engineUsed: string; engineMeta?: Record<string, unknown> },
     catalogue: typeof MODULE_CATEGORIES,
     totalModules: number
   ) => {
@@ -124,7 +133,7 @@ const ENGINE_BUDGET_MS = 50_000;
 // /api/playground/scan and proven by tests/free-scan-grade.test.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanGrade = require("@/app/lib/scan-grade") as {
-  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: BandCounts; engineUsed?: string }) => {
+  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: BandCounts; engineUsed?: string; cut?: { status: string; sentence?: string } | null }) => {
     score: number | null;
     grade: string;
     gradeColor: string;
@@ -186,6 +195,9 @@ export async function POST(req: NextRequest) {
   // F2 — every completed free scan gets an id at the moment it starts, so the
   // permalink, the share link and the report header all name the same run.
   const scanId = `scn_${crypto.randomBytes(9).toString("hex")}`;
+  // GT-D.1: the first step of playground -> claim -> checkout, booked with the
+  // channel the visitor arrived by. Best effort; never fails the scan.
+  await trackFunnel(req, "playground", { kind: "scan", id: scanId });
   // F4 — resolved once per scan, off the request's own cookie. Signed-out
   // visitors and visitors without push access never see a fix CTA.
   // The catch matters: a scan that fails on the tree read never awaits this,
@@ -325,7 +337,10 @@ export async function POST(req: NextRequest) {
         // the engine did not judge gets no grade (scan-grade.js).
         const findings = freeSuiteResultFindings(engine);
         const counts = freeSuite.tallyBands(findings);
-        const verdict = scanGrade.computeScanGrade({ modules, counts, engineUsed: engine.engineUsed });
+        // A run the budget cut gets no grade (scan-grade.js `cut`): the engine's
+        // sentence is the summary, and `partial` / `checked` ride the payload.
+        const partial = gateVerdict.partialSummaryOf(engine);
+        const verdict = scanGrade.computeScanGrade({ modules, counts, engineUsed: engine.engineUsed, cut: partial });
         const topFindings = findings.slice(0, TOP_FINDINGS);
 
         const head = await headPromise;
@@ -346,6 +361,8 @@ export async function POST(req: NextRequest) {
           engine: engine.engineUsed,
           // Why a run has no grade when the engine did not judge it; null on the engine.
           engineNote: ran.engineNote,
+          partial,
+          checked: gateVerdict.checkedOf(engine),
           modules,
           totalModules,
           freeModules: ran.freeModules,

@@ -21,7 +21,7 @@
 
 const fs   = require('fs');
 const path = require('path');
-const { resolveMemoryRoot, artifactsDisabled } = require('./report-paths');
+const { resolveMemoryRoot, resolveSeededRead, artifactsDisabled } = require('./report-paths');
 
 const MEMORY_FILENAME = 'memory.json';
 const SCHEMA_VERSION  = 2;
@@ -72,7 +72,9 @@ function createEmpty(projectRoot) {
  * Never throws.
  */
 function load(projectRoot) {
-  const filePath = path.join(resolveMemoryRoot(projectRoot), MEMORY_FILENAME);
+  // Read through the seed rule (report-paths.js): a fresh --report-dir starts
+  // from the committed memory.json; `save` writes under the artifact root.
+  const filePath = resolveSeededRead(projectRoot, MEMORY_FILENAME);
   try {
     const raw = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(raw);

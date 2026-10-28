@@ -51,7 +51,7 @@
 
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
-const { budgetVerdictSentence } = require('../../../src/core/gate-status.js');
+const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
 const ENFORCING_MODES = new Set(['strict', 'admin']);
 
@@ -64,28 +64,167 @@ const ENFORCING_MODES = new Set(['strict', 'admin']);
  * @param {object} scanResult
  * @returns {'PARTIAL'|'NOT_CHECKED'|null}
  */
-function partialStatusOf(scanResult) {
-  const s = scanResult && scanResult.engineMeta && scanResult.engineMeta.gateStatus;
-  return s === 'PARTIAL' || s === 'NOT_CHECKED' ? s : null;
+function budgetStatusOf(scanResult) {
+  // The ranking (a cut outranks report-only) is gate-status.js's, not ours.
+  return cutStatusOf(scanResult && scanResult.engineMeta);
 }
 
 /**
- * The budget cut in numbers — `{status, ran, intended, deferred, seconds}` —
- * or null for a full run. Prefers `engineMeta.budget` (runner summary.budget);
- * falls back to counting the budget entries in `engineMeta.deferred` for a
- * result recorded before that field existed.
+ * What a STORED paid scan remembers of a crash (Stripe metadata has no module
+ * list): `engineMeta.crashed` = `{count, total, names}`, written by
+ * `gateMetadataParams` and read back by `engineMetaFromMetadata`. Null for a
+ * live result or a scan that stored none.
+ */
+function storedCrashOf(scanResult) {
+  const c = scanResult && scanResult.engineMeta && scanResult.engineMeta.crashed;
+  if (!c || typeof c !== 'object' || !(c.count > 0)) return null;
+  return { count: c.count, total: typeof c.total === 'number' ? c.total : c.count, names: Array.isArray(c.names) ? c.names.map(String) : [] };
+}
+
+/**
+ * The modules that threw or timed out and recorded no finding behind it: the
+ * `crashed` stamp cli-engine-runner.js `translateResult` puts on the envelope
+ * (GT-F.15 review, PR 7332). ONE definition of "did not complete": the PR
+ * comment's line, the public-comment gate and the verdict below all read it
+ * here, never `m.crashed` again. A result that carries no module list but a
+ * stored crash (a replayed paid scan, GT-F.94) answers from that, by name.
+ *
+ * @param {object} scanResult
+ * @returns {Array<{name: string, reason: string}>}
+ */
+function crashedModulesOf(scanResult) {
+  const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
+  const live = modules.filter((m) => m && m.crashed).map((m) => ({ name: String(m.name), reason: String(m.crashed) }));
+  if (live.length > 0) return live;
+  const stored = storedCrashOf(scanResult);
+  return stored ? stored.names.map((name) => ({ name, reason: 'did not complete' })) : [];
+}
+
+/**
+ * How many modules did not complete, out of how many: from the module list
+ * when there is one, else from the stored crash. A stored name list may be
+ * truncated, so the count comes from `count`, never from the names.
+ *
+ * @param {object} scanResult
+ * @returns {{crashed:number, total:number}}
+ */
+function crashCountsOf(scanResult) {
+  const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
+  const live = modules.filter((m) => m && m.crashed).length;
+  if (live > 0) return { crashed: live, total: modules.length };
+  const stored = storedCrashOf(scanResult);
+  return stored ? { crashed: stored.count, total: stored.total } : { crashed: 0, total: modules.length };
+}
+
+/**
+ * Modules that finished, of `total` listed: a module that did not complete is
+ * never counted as scanned (GT-F.94).
+ *
+ * @param {object} scanResult
+ * @param {number} total
+ * @returns {number}
+ */
+function completedModulesOf(scanResult, total) {
+  return Math.max(0, total - crashCountsOf(scanResult).crashed);
+}
+
+/**
+ * Did a module fail to complete, and how much is left? Coverage the engine did
+ * not vouch for is the same state as a budget cut (Doctrine #1, GT-F.94): the
+ * engine's own gate reads BLOCKED for a crash, but the findings registry (what
+ * the verdict reads) holds nothing, so before this a crash-only hosted scan got
+ * a `success` status and a "Passed" headline. `'PARTIAL'` when some module
+ * completed, `'NOT_CHECKED'` when none did, null when none crashed.
+ *
+ * @param {object} scanResult
+ * @returns {'PARTIAL'|'NOT_CHECKED'|null}
+ */
+function crashStatusOf(scanResult) {
+  const { crashed, total } = crashCountsOf(scanResult);
+  if (crashed === 0) return null;
+  return total > crashed ? 'PARTIAL' : 'NOT_CHECKED';
+}
+
+/**
+ * Was this scan's coverage cut — by the time budget, or by a module that did
+ * not complete? The budget's own verdict outranks a crash (it names the larger
+ * gap). `'PARTIAL'`, `'NOT_CHECKED'` or null.
+ *
+ * @param {object} scanResult
+ * @returns {'PARTIAL'|'NOT_CHECKED'|null}
+ */
+function partialStatusOf(scanResult) {
+  return budgetStatusOf(scanResult) || crashStatusOf(scanResult);
+}
+
+/**
+ * Did the full engine NOT run this scan? The in-memory fallback runs a subset
+ * of the modules, so a result from it is `engine !== 'cli'` and is never a
+ * full pass. ONE definition: the PR comment, the commit status and the Gluecron
+ * payload all read it from here (GT-F.15 review follow-up: the comment headlined
+ * "Passed — partial scan (engine fallback)").
+ *
+ * @param {object} scanResult
+ * @returns {boolean}
+ */
+function isEngineFallback(scanResult) {
+  return typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
+}
+
+/**
+ * The one sentence for an engine-fallback scan, or null for a full-engine one.
+ * It says partial and not checked — never passed.
+ *
+ * @param {object} scanResult
+ * @param {number} [moduleCount]  modules the fallback ran (default: from `modules`)
+ * @returns {string|null}
+ */
+function fallbackSentence(scanResult, moduleCount) {
+  if (!isEngineFallback(scanResult)) return null;
+  const n = typeof moduleCount === 'number' ? moduleCount : (Array.isArray(scanResult.modules) ? scanResult.modules.length : 0);
+  return `Partial scan, not a pass: the full engine was unavailable, so an in-memory fallback ran ${n} module${n === 1 ? '' : 's'} and the rest were not checked. Findings are a subset.`;
+}
+
+/**
+ * The cut in numbers — `{status, ran, intended, deferred, seconds, crashed,
+ * byBudget}` — or null for a full run. A budget cut prefers
+ * `engineMeta.budget` (runner summary.budget) and falls back to counting the
+ * budget entries in `engineMeta.deferred` for a result recorded before that
+ * field existed; `crashed` names the modules that did not complete (also on a
+ * budget-cut run); a run cut only by a crash has `byBudget: false`, and its
+ * `ran` counts the modules that completed.
  */
 function budgetCutOf(scanResult) {
   const status = partialStatusOf(scanResult);
   if (!status) return null;
+  const crashed = crashedModulesOf(scanResult).map((c) => c.name);
+  const counts = crashCountsOf(scanResult);
+  const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
+  if (!budgetStatusOf(scanResult)) {
+    return { status, ran: counts.total - counts.crashed, intended: counts.total, deferred: 0, seconds: null, crashed, crashedCount: counts.crashed, byBudget: false };
+  }
   const meta = scanResult.engineMeta;
   const b = meta.budget && typeof meta.budget === 'object' ? meta.budget : null;
   const budgetEntries = (Array.isArray(meta.deferred) ? meta.deferred : []).filter((d) => d && /^budget \d+s/.test(String(d.reason)));
-  const ran = b && typeof b.ran === 'number' ? b.ran : (Array.isArray(scanResult.modules) ? scanResult.modules.length : 0);
+  const ran = b && typeof b.ran === 'number' ? b.ran : modules.length;
   const deferred = b && typeof b.deferredCount === 'number' ? b.deferredCount : budgetEntries.length;
   const intended = b && typeof b.intended === 'number' ? b.intended : ran + deferred;
   const seconds = b && typeof b.seconds === 'number' ? b.seconds : null;
-  return { status, ran, intended, deferred, seconds };
+  return { status, ran, intended, deferred, seconds, crashed, crashedCount: counts.crashed, byBudget: true };
+}
+
+/**
+ * The sentence for a run cut only by modules that did not complete. Says
+ * partial or not checked, never passed, and does not claim "none blocked":
+ * the findings the other modules produced are shown beside it.
+ */
+function crashVerdictSentence(cut) {
+  const shown = cut.crashed.slice(0, 3).map((n) => `\`${n}\``);
+  const names = shown.join(', ') + (cut.crashedCount > shown.length ? `${shown.length ? ', ' : ''}+${cut.crashedCount - shown.length} more` : '');
+  if (cut.status === 'NOT_CHECKED') {
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: no module completed (${names} did not complete) — nothing was inspected, this is not a pass.`;
+  }
+  return `${GATE_SHAPES.PARTIAL} Partial: ${cut.ran} of ${cut.intended} modules completed; ${cut.crashedCount} did not complete (${names}) — this is not a pass.`;
 }
 
 /**
@@ -95,10 +234,465 @@ function budgetCutOf(scanResult) {
 function partialSentence(scanResult) {
   const cut = budgetCutOf(scanResult);
   if (!cut) return null;
+  if (!cut.byBudget) return crashVerdictSentence(cut);
   return budgetVerdictSentence({
     gateStatus: cut.status,
     budget: { seconds: cut.seconds === null ? undefined : cut.seconds, intended: cut.intended, ran: cut.ran, deferredCount: cut.deferred },
   });
+}
+
+/**
+ * The budget cut as it is put on a customer-facing API response: the numbers
+ * `budgetCutOf` reads plus the ONE sentence (`partialSentence`), or null for a
+ * run that was not cut. `/api/scan/run` and `GET /api/v1/scans/:id` both
+ * return this as `partial`, so the sentence a customer reads is the sentence
+ * the PR comment and the commit status carry, never a second wording.
+ *
+ * @param {object} scanResult
+ * @returns {{status:'PARTIAL'|'NOT_CHECKED', ran:number, intended:number, deferred:number, seconds:number|null, crashed?:string[], sentence:string}|null}
+ */
+function partialSummaryOf(scanResult) {
+  const cut = budgetCutOf(scanResult);
+  if (!cut) return null;
+  const { status, ran, intended, deferred, seconds, crashed } = cut;
+  return { status, ran, intended, deferred, seconds, ...(crashed.length ? { crashed } : {}), sentence: partialSentence(scanResult) };
+}
+
+/**
+ * Why this scan may not wear a letter grade or a score, or null when it may
+ * (GT-F.15). A grade is a health score over a full, enforced scan: a scan the
+ * budget cut (`'PARTIAL'` / `'NOT_CHECKED'`), one the in-memory fallback ran a
+ * subset of (`'PARTIAL'`), and a report-only one (`'REPORT_ONLY'`) get none.
+ * The ranking is gate-status.js's (`gradeWithheldReason`); this only adds the
+ * two result shapes it does not see — the fallback engine, and the `partial`
+ * object a result carries over the wire (v1 API, Slack).
+ *
+ * @param {object} scanResult  a ScanResult, or an API payload carrying `partial`
+ * @returns {'PARTIAL'|'NOT_CHECKED'|'REPORT_ONLY'|null}
+ */
+function gradeWithheldOf(scanResult) {
+  if (!scanResult) return null;
+  if (isEngineFallback(scanResult)) return 'PARTIAL';
+  const fromMeta = gradeWithheldReason(scanResult.engineMeta);
+  if (fromMeta === 'PARTIAL' || fromMeta === 'NOT_CHECKED') return fromMeta;
+  // A module that did not complete is a cut like the budget's: no grade over
+  // coverage the engine did not vouch for (GT-F.94); it outranks report-only.
+  const crash = crashStatusOf(scanResult);
+  if (crash) return crash;
+  if (fromMeta) return fromMeta;
+  const p = scanResult.partial;
+  return p && (p.status === 'PARTIAL' || p.status === 'NOT_CHECKED') ? p.status : null;
+}
+
+/**
+ * The score a scan stores in `scans.score`: the health number for a full
+ * enforced scan, **null** for one that may not wear a grade. Both badge routes
+ * read that column, so a null score is what keeps a letter off a cut scan
+ * (before GT-F.15 every completed scan stored `100 - 5 * issues`, and a cut
+ * scan with no findings in the modules that ran was an A+).
+ *
+ * @param {object} scanResult
+ * @returns {number|null}
+ */
+function scoreForStorage(scanResult) {
+  if (gradeWithheldOf(scanResult)) return null;
+  const issues = Number(scanResult && scanResult.totalIssues) || 0;
+  return issues === 0 ? 100 : Math.max(0, 100 - issues * 5);
+}
+
+/**
+ * Why a STORED scan row may not wear a letter grade or a score, or null when
+ * it may (GT-F.84). GT-F.15 made the write path store `score = null` for a cut,
+ * report-only or fallback scan; a row stored BEFORE that kept the number
+ * (`100 - 5 * issues`) and so kept its letter on every badge until the next
+ * scan. The read path asks this instead of trusting the number alone.
+ *
+ * What a `scans` row stores is `score`, `results` (each module's envelope) and
+ * `modules_run` — not the engine's verdict (`engineMeta` lives in Stripe
+ * metadata and the queue, never on the row). So an old row is judged by what
+ * survives in it, and only by that:
+ *   - `score` null            the write path withheld it (GT-F.15 and later)
+ *   - the row carries a verdict (`engine`, `engineMeta`, `partial`) -> the one
+ *                              `gradeWithheldOf` answer
+ *   - `results` is an empty array  zero modules ran: nothing was checked,
+ *                              whatever number was stored (an empty scan was 100)
+ *   - a module skipped for BUDGET_SKIP_REASON  the time budget cut it; all of
+ *                              them is NOT_CHECKED, some is PARTIAL
+ * Pass `status` when the row has one: a pending or failed row is never "cut".
+ * A row whose `results` is missing or unreadable, or whose modules all ran,
+ * cannot be told from a full scan and keeps its grade: an old in-memory-
+ * fallback or `engine: cli` budget cut that stored no skip mark is not
+ * recoverable from the row, and withholding every old grade would be wrong in
+ * the other direction (the full scan's letter is unchanged).
+ *
+ * @param {{status?: string, score?: number|null, results?: unknown, engine?: string, engineMeta?: object, partial?: object}} row
+ * @returns {'PARTIAL'|'NOT_CHECKED'|'REPORT_ONLY'|null}
+ */
+function storedGradeWithheldOf(row) {
+  if (!row) return null;
+  // A pending or failed scan has no score because it has no result, not because
+  // it was cut: only a completed row can be a cut one.
+  if (row.status !== undefined && row.status !== 'completed') return null;
+  const fromVerdict = gradeWithheldOf(row);
+  if (fromVerdict) return fromVerdict;
+  // A stored module envelope keeps its `crashed` stamp (GT-F.94): some completed
+  // is PARTIAL, none is NOT_CHECKED, whatever score an older write stored.
+  const stampedCrashed = Array.isArray(row.results) ? row.results.filter((m) => m && m.crashed).length : 0;
+  if (stampedCrashed > 0) return stampedCrashed === row.results.length ? 'NOT_CHECKED' : 'PARTIAL';
+  if (row.score === null || row.score === undefined) return 'NOT_CHECKED';
+  if (!Array.isArray(row.results)) return null;
+  if (row.results.length === 0) return 'NOT_CHECKED';
+  const cut = row.results.filter((m) => m && m.skipped === BUDGET_SKIP_REASON).length;
+  if (cut === 0) return null;
+  return cut === row.results.length ? 'NOT_CHECKED' : 'PARTIAL';
+}
+
+/**
+ * The score a surface may show for a stored scan row: the stored number, or
+ * null when `storedGradeWithheldOf` says the row may not wear one.
+ *
+ * @param {{status?: string, score?: number|null, results?: unknown}} row
+ * @returns {number|null}
+ */
+function storedScoreForRead(row) {
+  if (!row || storedGradeWithheldOf(row)) return null;
+  return typeof row.score === 'number' ? row.score : null;
+}
+
+// The JSON values JS reads as falsy for a module's `crashed` stamp, as jsonb
+// literals (storedScoreReadableSql). A constant: nothing here is ever input.
+const CRASHED_FALSY_JSON = ['null', 'false', '0', '""'];
+
+/**
+ * The SQL twin of `storedScoreForRead` (GT-F.90): a boolean expression that is
+ * true for a `scans` row whose stored score may be READ (or averaged) and false
+ * for one that may not. An aggregate that reads `scans.score` puts this in its
+ * WHERE or FILTER instead of fetching every row to ask the JS rule; it is the
+ * ONE place the withhold rule exists as SQL, so no route writes a second copy
+ * (Doctrine 4). Embed it with the Neon driver's `sql.unsafe(...)`: the text is
+ * built here from a constant, never from input.
+ *
+ * It is exactly `storedScoreForRead(row) !== null` for a row as the table
+ * stores it (`status`, `score`, `results`):
+ *   - score is NULL                        withheld (the write path stored none)
+ *   - status is not 'completed'            never "cut": readable if it has a score
+ *   - results is a JSON array that is empty, or holds an object whose
+ *     `skipped` equals BUDGET_SKIP_REASON  withheld (nothing ran, or the
+ *                                          time budget cut a module)
+ *   - results is a JSON array holding an object with a truthy `crashed`
+ *                                          withheld (GT-F.94: a module that
+ *                                          threw is neither a pass nor a
+ *                                          score; some crashed is PARTIAL, all
+ *                                          is NOT_CHECKED, both unreadable)
+ *   - results missing / not an array       cannot be told from a full scan: kept
+ * The engine verdict (`engine`, `engineMeta`, `partial`) is not a column, so
+ * the SQL rule needs none; the JS rule reads it only when a caller supplies it
+ * (the stored row never has it).
+ *
+ * `crashed` is matched with JS truthiness, element by element, because the JS
+ * rule is `m && m.crashed`: the writer stamps a reason STRING (at most 200
+ * characters, never empty), but an old or hand-built row may carry anything,
+ * and the two rules must agree on every value. Falsy in both: absent, null,
+ * false, 0 (0.0, -0 included: jsonb compares numerics by value) and the empty
+ * string. Truthy in both: true, any other number, any non-empty string, and
+ * any object or array (an empty {} or [] is truthy in JS). Only an object
+ * element can carry the stamp: `'x'.crashed`, `7.crashed` and `[].crashed` are
+ * undefined in JS and `->` on a non-object is NULL in SQL.
+ * tests/gt-f90-stored-score-readers.test.js
+ * runs both over one fixture list, and tests/heavy/stored-score-sql-pg.test.js
+ * runs this text on a real PostgreSQL.
+ *
+ * @param {string} [alias] the table alias the query gives `scans` ('' for none)
+ * @returns {string}
+ */
+function storedScoreReadableSql(alias = '') {
+  if (alias !== '' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error('storedScoreReadableSql: alias must be a plain identifier');
+  const q = alias === '' ? '' : `${alias}.`;
+  const cutMark = JSON.stringify([{ skipped: BUDGET_SKIP_REASON }]).replace(/'/g, "''");
+  const falsy = CRASHED_FALSY_JSON.map((v) => `'${v}'::jsonb`).join(', ');
+  const crashed = `EXISTS (SELECT 1 FROM jsonb_array_elements(${q}results) AS gt_el(gt_v) WHERE jsonb_typeof(gt_el.gt_v) = 'object' AND gt_el.gt_v -> 'crashed' IS NOT NULL AND gt_el.gt_v -> 'crashed' NOT IN (${falsy}))`;
+  const cut = `CASE WHEN jsonb_typeof(${q}results) = 'array' THEN (jsonb_array_length(${q}results) = 0 OR ${q}results @> '${cutMark}'::jsonb OR ${crashed}) ELSE false END`;
+  return `(${q}score IS NOT NULL AND (${q}status IS DISTINCT FROM 'completed' OR NOT ${cut}))`;
+}
+
+/**
+ * The words a badge shows for a scan with no score — "partial / not checked",
+ * from the engine's own labels, never a letter and never a pass.
+ *
+ * @returns {string}
+ */
+function ungradedBadgeText() {
+  return `${GATE_LABELS.PARTIAL.toLowerCase()} / ${GATE_LABELS.NOT_CHECKED.toLowerCase()}`;
+}
+
+/**
+ * The one line a text surface (Slack) prints for a scan that may not wear a
+ * grade, or null for a graded one. A cut run reads the engine's own sentence;
+ * a report-only run says the gate was not applied. Never "Clean".
+ *
+ * @param {object} scanResult
+ * @returns {string|null}
+ */
+function ungradedLine(scanResult) {
+  const reason = gradeWithheldOf(scanResult);
+  if (!reason) return null;
+  if (reason === 'REPORT_ONLY') {
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: the gate was not applied (report only) — this is not a pass.`;
+  }
+  return partialSentence(scanResult)
+    || (scanResult.partial && scanResult.partial.sentence)
+    || fallbackSentence(scanResult)
+    || `${GATE_SHAPES[reason]} ${GATE_LABELS[reason]}: not every module ran — this is not a pass.`;
+}
+
+/**
+ * The modules the budget stopped before they started (`engineMeta.deferred`
+ * entries whose reason is the budget), or [] for a run that was not cut. A
+ * surface that lists the modules a run did not return (the free suite's
+ * "unlock with a paid scan" chips) must not list these: they were not held
+ * back for being paid, they were not reached.
+ *
+ * @param {object} scanResult
+ * @returns {string[]}
+ */
+function budgetDeferredNamesOf(scanResult) {
+  if (!budgetStatusOf(scanResult)) return [];
+  const deferred = Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
+  return deferred
+    .filter((d) => d && typeof d.module === 'string' && /^budget \d+s/.test(String(d.reason)))
+    .map((d) => d.module);
+}
+
+/**
+ * The modules the budget never started, as module envelopes a stored scan row
+ * keeps beside the ones that ran: `skipped` is BUDGET_SKIP_REASON, the one mark
+ * of a cut that survives in `scans.results` (the same mark GT-F.84's
+ * `storedGradeWithheldOf` reads), so a paid scan's DB row says "partial" or
+ * "not checked" on its own. [] for a run that was not cut. Write path: runScanJob.
+ * Without these a run that started nothing stored `results = []`, and the status
+ * page read it as a completed scan with no findings.
+ *
+ * @param {object} scanResult
+ * @returns {Array<{name:string, status:'skipped', checks:0, issues:0, duration:0, skipped:string, budgetSeconds?:number}>}
+ */
+function deferredModulesForStorage(scanResult) {
+  const cut = budgetCutOf(scanResult);
+  if (!cut || !cut.byBudget) return [];
+  const names = budgetDeferredNamesOf(scanResult);
+  return names.map((name) => ({
+    name, status: 'skipped', checks: 0, issues: 0, duration: 0, skipped: BUDGET_SKIP_REASON,
+    ...(typeof cut.seconds === 'number' ? { budgetSeconds: cut.seconds } : {}),
+  }));
+}
+
+/**
+ * The `engineMeta` slice a STORED `scans` row describes (read side of
+ * `deferredModulesForStorage`), or null when its `results` carry no budget
+ * mark. `gateStatus` is NOT_CHECKED when every stored module is a cut one, else
+ * PARTIAL; `budget` is rebuilt from the row's own counts. A pending or failed
+ * row is never cut.
+ *
+ * @param {{status?: string, results?: unknown}} row
+ * @returns {{gateStatus:'PARTIAL'|'NOT_CHECKED', deferred:Array<{module:string, reason:string}>, budget:{seconds?:number, intended:number, ran:number, deferredCount:number}}|null}
+ */
+function engineMetaFromRow(row) {
+  if (!row || (row.status !== undefined && row.status !== 'completed')) return null;
+  if (!Array.isArray(row.results)) return null;
+  const cut = row.results.filter((m) => m && m.skipped === BUDGET_SKIP_REASON);
+  if (cut.length === 0) return null;
+  const ran = row.results.length - cut.length;
+  const withSeconds = cut.find((m) => typeof m.budgetSeconds === 'number');
+  return {
+    gateStatus: ran === 0 ? 'NOT_CHECKED' : 'PARTIAL',
+    deferred: cut.map((m) => ({ module: String(m.name), reason: BUDGET_SKIP_REASON })),
+    budget: { ...(withSeconds ? { seconds: withSeconds.budgetSeconds } : {}), intended: row.results.length, ran, deferredCount: cut.length },
+  };
+}
+
+/**
+ * The verdict fields every paid-scan read returns — `engineMeta`, `partial`,
+ * `checked` — from an `engineMeta` slice. ONE function for both stored shapes
+ * of a paid scan: the `scans` row (`engineMetaFromRow`) and the Stripe metadata
+ * fallback (`engineMetaFromMetadata`), so the two branches of
+ * /api/scan/status cannot answer differently for the same scan.
+ *
+ * `modules` is the stored module list when the shape has one (a `scans` row's
+ * `results`), so a module stamped `crashed` reads as partial (GT-F.94); the
+ * metadata shape has none and carries `engineMeta.crashed` instead.
+ *
+ * @param {object|null} engineMeta
+ * @param {Array<object>} [modules]
+ * @returns {{engineMeta: object|null, partial: object|null, checked: 'full'|'partial'|'not_checked'}}
+ */
+function verdictFieldsOf(engineMeta, modules) {
+  const r = { engineMeta, ...(Array.isArray(modules) ? { modules } : {}) };
+  return { engineMeta: engineMeta ? budgetMetaOf(r) : null, partial: partialSummaryOf(r), checked: checkedOf(r) };
+}
+
+/**
+ * The verdict a stored `scans` row reads as: `verdictFieldsOf` over the row's
+ * own budget marks, plus `gradeWithheld` (GT-F.84's reason, or the mark's own
+ * state). A row GT-F.84 says may not
+ * wear a grade because nothing in it ran (`score` null, or `results` empty)
+ * reads `not_checked` even though it has no budget mark to name numbers from.
+ *
+ * @param {{status?: string, score?: unknown, results?: unknown}} row
+ */
+function storedVerdictOf(row) {
+  const meta = engineMetaFromRow(row);
+  // A pending or failed row is never cut (engineMetaFromRow), so it is never
+  // crashed either; a completed row's modules carry the `crashed` stamp, and
+  // `partialSummaryOf` names them (GT-F.94), never the time budget.
+  const completed = row && (row.status === undefined || row.status === 'completed') && Array.isArray(row.results);
+  const fields = verdictFieldsOf(meta, completed ? row.results : undefined);
+  // The row's own budget mark names the state exactly (PARTIAL or NOT_CHECKED);
+  // `storedGradeWithheldOf` alone reads every null score as NOT_CHECKED.
+  const gradeWithheld = meta ? meta.gateStatus : storedGradeWithheldOf(row);
+  if (fields.checked === 'full' && gradeWithheld === 'NOT_CHECKED') fields.checked = 'not_checked';
+  if (fields.checked === 'full' && gradeWithheld === 'PARTIAL') fields.checked = 'partial';
+  return { ...fields, gradeWithheld };
+}
+
+/**
+ * How much of the intended engine this result vouches for, as the three
+ * states of Doctrine #1: `'full'` (nothing was cut for budget), `'partial'`
+ * (some modules never started) or `'not_checked'` (none did). Never says
+ * `'full'` for a cut run, whatever the finding count.
+ *
+ * @param {object} scanResult
+ * @returns {'full'|'partial'|'not_checked'}
+ */
+function checkedOf(scanResult) {
+  const status = partialStatusOf(scanResult);
+  if (status === 'NOT_CHECKED') return 'not_checked';
+  return status === 'PARTIAL' ? 'partial' : 'full';
+}
+
+/**
+ * The slice of `engineMeta` a response or a stored result carries so every
+ * consumer can render the cut: the engine's verdict, what it held back, and
+ * the budget in numbers. Null when the run had no engine verdict (the
+ * in-memory fallback), so a consumer never reads a missing field as a pass.
+ *
+ * @param {object} scanResult
+ * @returns {{gateStatus:string, deferred:Array, budget:object|null}|null}
+ */
+function budgetMetaOf(scanResult) {
+  const meta = scanResult && scanResult.engineMeta;
+  if (!meta || typeof meta !== 'object' || typeof meta.gateStatus !== 'string') return null;
+  return {
+    gateStatus: meta.gateStatus,
+    deferred: Array.isArray(meta.deferred) ? meta.deferred : [],
+    budget: meta.budget && typeof meta.budget === 'object' ? meta.budget : null,
+  };
+}
+
+/**
+ * The verdict and budget numbers as Stripe payment-intent metadata (the paid
+ * scan's only stored result), so a cut run keeps saying it was cut after the
+ * request is gone: `/api/scan/status` and the cached replay in `/api/scan/run`
+ * rebuild the same `engineMeta` from these keys. A module that did not
+ * complete is stored the same way (`crashed_*`, GT-F.94), because a crash is
+ * stored as a skipped module and the metadata keeps no module list. Empty for a
+ * result with no engine verdict and no crash.
+ *
+ * @param {object|undefined} engineMeta  the run's `engineMeta`
+ * @param {Array<object>} [modules]  the run's module envelopes (their `crashed` stamps, GT-F.94)
+ * @returns {Record<string,string>}  keys already in `metadata[...]` form
+ */
+function gateMetadataParams(engineMeta, modules) {
+  const meta = budgetMetaOf({ engineMeta });
+  const out = { ...crashMetadataParams(modules) };
+  if (!meta) return out;
+  out['metadata[gate_status]'] = meta.gateStatus.slice(0, 20);
+  const b = meta.budget;
+  if (b) {
+    const fields = [['budget_ran', 'ran'], ['budget_intended', 'intended'], ['budget_deferred', 'deferredCount'], ['budget_seconds', 'seconds']];
+    for (const [key, field] of fields) {
+      if (typeof b[field] === 'number') out[`metadata[${key}]`] = String(b[field]);
+    }
+  }
+  return out;
+}
+
+/** Stripe's limit on one metadata value is 500 characters; names stay under it. */
+const METADATA_VALUE_MAX = 490;
+
+/**
+ * The crash as metadata, written beside `gate_status` and the budget keys: how
+ * many modules did not complete (`crashed_count`), of how many (`crashed_total`)
+ * and which (`crashed_modules`, comma-joined, cut at a whole name to fit one
+ * value; the count stays exact). Empty when nothing crashed, so a clean scan's
+ * metadata is what it always was.
+ *
+ * @param {Array<object>|undefined} modules  the run's module envelopes
+ * @returns {Record<string,string>}
+ */
+function crashMetadataParams(modules) {
+  const list = Array.isArray(modules) ? modules : [];
+  const names = crashedModulesOf({ modules: list }).map((c) => c.name.replace(/[,|]/g, ' '));
+  if (names.length === 0) return {};
+  const kept = [];
+  let len = 0;
+  for (const n of names) {
+    len += n.length + (kept.length ? 1 : 0);
+    if (len > METADATA_VALUE_MAX) break;
+    kept.push(n);
+  }
+  return {
+    'metadata[crashed_count]': String(names.length),
+    'metadata[crashed_total]': String(list.length),
+    'metadata[crashed_modules]': kept.join(','),
+  };
+}
+
+/**
+ * The inverse of `gateMetadataParams`: the `engineMeta` slice a stored paid
+ * scan's metadata describes, or null when it carries no verdict and no crash
+ * (a result stored before GT-3.12, which is then not claimed to be cut).
+ * `crashed` is present only when the metadata recorded a crash; the verdict
+ * functions read it through `crashedModulesOf` like a live module list.
+ *
+ * @param {Record<string,string>|undefined} metadata  payment-intent metadata
+ * @returns {{gateStatus:string, deferred:Array, budget:object, crashed?:{count:number,total:number,names:string[]}}|null}
+ */
+function engineMetaFromMetadata(metadata) {
+  const gateStatus = metadata && metadata.gate_status;
+  const num = (v) => (v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined);
+  const count = metadata ? num(metadata.crashed_count) : undefined;
+  if (!gateStatus && !(count > 0)) return null;
+  const total = num(metadata.crashed_total);
+  const names = String(metadata.crashed_modules || '').split(',').filter(Boolean);
+  return {
+    gateStatus,
+    deferred: [],
+    budget: {
+      ran: num(metadata.budget_ran),
+      intended: num(metadata.budget_intended),
+      deferredCount: num(metadata.budget_deferred),
+      seconds: num(metadata.budget_seconds),
+    },
+    ...(count > 0 ? { crashed: { count, total: total === undefined ? count : total, names } } : {}),
+  };
+}
+
+/**
+ * What the flywheel records as this scan's gate verdict. The engine's own
+ * verdict wins whenever it gave one (PASSED / BLOCKED / REPORT_ONLY / PARTIAL
+ * / NOT_CHECKED); the issue count is only the fallback for a result with no
+ * engine verdict, which is never reported as PASSED when the scan errored.
+ * Until GT-3.12 the paid route derived it from the issue count alone, so a
+ * budget-cut run with no findings was recorded PASSED and a clean run with
+ * warnings was recorded BLOCKED.
+ *
+ * @param {object} scanResult
+ * @returns {string}
+ */
+function telemetryGateStatus(scanResult) {
+  if (!scanResult || scanResult.error) return 'BLOCKED';
+  const meta = budgetMetaOf(scanResult);
+  if (meta) return meta.gateStatus;
+  return scanResult.totalIssues === 0 ? 'PASSED' : 'BLOCKED';
 }
 
 /**
@@ -221,4 +815,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { computeGateVerdict, partialSentence, budgetCutOf };
+module.exports = { crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

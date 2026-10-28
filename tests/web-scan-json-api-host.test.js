@@ -75,7 +75,9 @@ describe('fetchLivePage — fixture server control pair (Content-Type drives isJ
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       const { port } = server.address();
-      const page = await fetchLivePage(`http://127.0.0.1:${port}/`);
+      // The fixture is on loopback, which a hosted fetch refuses (src/core/guarded-fetch.js);
+      // these tests are about Content-Type, so they take the explicit opt-out.
+      const page = await fetchLivePage(`http://127.0.0.1:${port}/`, { allowPrivateNetwork: true });
       assert.ok(page);
       assert.equal(page.isJson, false);
     } finally {
@@ -91,7 +93,9 @@ describe('fetchLivePage — fixture server control pair (Content-Type drives isJ
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       const { port } = server.address();
-      const page = await fetchLivePage(`http://127.0.0.1:${port}/`);
+      // The fixture is on loopback, which a hosted fetch refuses (src/core/guarded-fetch.js);
+      // these tests are about Content-Type, so they take the explicit opt-out.
+      const page = await fetchLivePage(`http://127.0.0.1:${port}/`, { allowPrivateNetwork: true });
       assert.ok(page);
       assert.equal(page.isJson, true);
     } finally {

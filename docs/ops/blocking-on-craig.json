@@ -1,5 +1,5 @@
 {
-          "updated": "2026-10-27",
+          "updated": "2026-10-28",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -264,6 +264,76 @@
                               "unblocks": "A push to GitHub main can never deploy, publish or run the old fixer again (deploy-box.yml, publish.yml, ai-ci-fixer and others are still marked active). Plan item G-1.",
                               "step": "github.com/crclabs-hq/GateTest → Actions → each workflow → '…' → Disable workflow; or Settings → Actions → General → Disable actions for this repository.",
                               "where": "https://github.com/crclabs-hq/GateTest/settings/actions",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "d-ar-app-permission-gaps",
+                              "title": "Set the GateTest GitHub App's Actions permission to Read-only (D-AR, decided 'lets go with 1 & 2')",
+                              "since": "2026-10-27",
+                              "unblocks": "GT-F.87 (merged in PR 7302, f153660a): the remote AI fixer reads a customer's failed workflow run, its jobs and logs with the App installation token. The code declares actions: read in src/core/github-app-permissions.js (listing, install page and checklist row 2d agree). Until the live App has it, those reads get a 403 on customer repos; the preflight does not yet catch a missing read scope (GT-F.92): fixed by PR 7338 (pending merge), not resolved until it merges.",
+                              "step": "github.com/settings/apps → GateTest (App 3766251) → Permissions & events → Repository permissions → Actions: Read-only → Save changes. GitHub then asks each existing installation to accept the new permission.",
+                              "where": "https://github.com/settings/apps (App 3766251)",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "operator-github-token-for-ci-fix",
+                              "title": "Make sure the production box has an operator GitHub token for the ci-fix dispatch",
+                              "since": "2026-10-28",
+                              "unblocks": "After PR 7302 (D-AR part 1) the /api/scan/ci-fix workflow dispatch uses only GATETEST_GITHUB_TOKEN or GITHUB_TOKEN; without one it answers 503 not_checked (GT-F.91: the webhook did not surface that; fixed by PR 7338 (pending merge) as an operator-side ci_fix.not_checked audit row, not resolved until it merges; customer-visible surfacing is GT-F.99). The old App-token fallback is gone.",
+                              "step": "On the box, confirm /opt/gatetest/website/.env.local has GITHUB_TOKEN or GATETEST_GITHUB_TOKEN (the route reads GITHUB_TOKEN first) set to a token that can dispatch workflows on crclabs-hq/GateTest, then restart gatetest-web. Never paste the value into chat.",
+                              "where": "Tallrig box env file (keyboard to env file only)",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "tallrig-gatetest-platform-key",
+                              "title": "Give the box a GateTest platform key from Tallrig so it can pull its runtime secrets",
+                              "since": "2026-10-28",
+                              "unblocks": "GT-F.96 reading fresh and the box pull running (D-AT, ADR-002 rev 2). GT-F.95 and GT-F.96 are merged (PR 7350); nothing pulls until the key is on the box and the installer has run with CONFIRM=1.",
+                              "step": "In Tallrig, mint a GateTest-tenant platform key under \"Connected apps\". On the box, append it to the env file without echoing it: read -rs K && printf '\\nTALLRIG_ENV_PULL_KEY=%s\\n' \"$K\" | sudo tee -a /opt/gatetest/website/.env.local >/dev/null; unset K; sudo chmod 600 /opt/gatetest/website/.env.local (bash; that is the whole command; the pull key has its own name because TALLRIG_API_KEY is the mail transport's key). GT-F.95 is merged (PR 7350, e740a2e0); once it has deployed, the installer previews first: run sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh to see what it would do and change nothing, then sudo CONFIRM=1 bash /opt/gatetest/scripts/deploy/install-env-pull.sh to install and enable it. Then open /admin/secrets and check it reads fresh. Never paste the key into chat.",
+                              "where": "Tallrig \"Connected apps\", then the Tallrig box env file (keyboard to env file only)",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "rotate-gluecron-api-token",
+                              "title": "Rotate GLUECRON_API_TOKEN: before PR 7335 merged it could be sent to api.github.com",
+                              "since": "2026-10-28",
+                              "unblocks": "Closes the credential disclosure GT-F.88 fixed in code: the old token may have been seen by a GitHub host and must be treated as exposed.",
+                              "step": "In Gluecron, revoke the current API token and mint a new one with the same scopes; replace GLUECRON_API_TOKEN in /opt/gatetest/website/.env.local on the box by keyboard (no echo), then restart gatetest-web. Never paste the value into chat.",
+                              "where": "Gluecron token settings, then the Tallrig box env file (keyboard to env file only)",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "decision-paid-scan-budget",
+                              "title": "Decide the paid-tier scan time budget (D-AS)",
+                              "since": "2026-10-28",
+                              "unblocks": "Large repositories on Full, Scan+Fix and Forensic stop reading partial at 240 seconds. Today every paid tier gets the same 240 s.",
+                              "step": "Answer D-AS in docs/plans/build-plan.json (or tell the session): the recommendation is to keep Quick at 240 s and give Full, Scan+Fix and Forensic longer, inside the 10-minute stuck rule.",
+                              "where": "This repository, docs/plans/build-plan.json decision D-AS",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "decision-undici-dependency",
+                              "title": "Approve undici as a dependency so the fetch-based SSRF guard can pin DNS (D-AU, Boss Rule 2)",
+                              "since": "2026-10-28",
+                              "unblocks": "GT-F.102: closes DNS rebinding on the hosted fetch-based URL-scan paths. Today a host can answer a public address to the validator and a private one when fetch connects; the node-socket paths are already closed.",
+                              "step": "Answer D-AU in docs/plans/build-plan.json (or tell the session): the recommendation is to approve undici at one exact pinned version, imported only by src/core/guarded-fetch.js. Saying no leaves the window open and records it as accepted.",
+                              "where": "This repository, docs/plans/build-plan.json decision D-AU",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "investigate-unreviewed-merge-actor",
+                              "title": "Find what merged PR 7351 before its review was recorded, and require an approval on the exact head",
+                              "since": "2026-10-28",
+                              "unblocks": "The merge contract (green gate and an independent review on the exact head, then the orchestrator merges) holds for every merge. PR 7351 was merged into its stacked base at 04:21Z on 2026-10-28 by an actor that was not the builder or reviewer session, before its review was recorded; the same happened to PRs 6803 and 6795 on 2026-10-22.",
+                              "step": "In Gluecron, check the audit log for the merge actor on PR 7351 (and 6803, 6795): a session, an automation or a token. Then make any other merging session or automation require an approval on the exact head, or revoke its merge scope. Never paste a token into chat.",
+                              "where": "Gluecron audit log and token settings for ccantynz/gatetest",
                               "priority": 2,
                               "done": false
                     }

@@ -54,6 +54,14 @@ import { flakeSegment } from "@/app/lib/flake-badge";
 // badge and no public count. One definition of its tier, passed as a value.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
+// A cut / fallback / report-only scan stores no score (GT-F.15, scoreForStorage):
+// the badge says "partial / not checked" for it, never a letter. The words are
+// the engine's own, from gate-verdict.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { ungradedBadgeText, storedGradeWithheldOf } = require("@/app/lib/gate-verdict") as {
+  ungradedBadgeText: () => string;
+  storedGradeWithheldOf: (row: { score: number | null; results: unknown }) => string | null;
+};
 
 export const dynamic = "force-dynamic";
 
@@ -62,12 +70,20 @@ export const dynamic = "force-dynamic";
 const GREY = "#9ca3af";
 const SLATE = "#374151";
 
-function needsAccountScanBadge(owner: string, repo: string): string {
+// The two-segment grey badge: "GateTest | <words>" with no grade colour.
+function greyBadge(text: string, ariaLabel: string): string {
   return renderBadge(
     [
       { text: "GateTest", bg: "#555" },
-      { text: "needs account scan", bg: GREY },
+      { text, bg: GREY },
     ],
+    ariaLabel
+  );
+}
+
+function needsAccountScanBadge(owner: string, repo: string): string {
+  return greyBadge(
+    "needs account scan",
     `GateTest: ${owner}/${repo} has no account scan on record — a free scan at ` +
       `${siteUrl('/playground')} does not appear on a badge; run an account scan for one`
   );
@@ -97,7 +113,6 @@ export async function GET(
       FROM scans
       WHERE repo_url ILIKE ${"%" + owner + "/" + repo}
         AND status = 'completed'
-        AND score IS NOT NULL
         AND tier <> ${FREE_TIER}
       ORDER BY completed_at DESC NULLS LAST, created_at DESC
       LIMIT 1
@@ -107,12 +122,28 @@ export async function GET(
       return new NextResponse(needsAccountScanBadge(owner, repo), { headers });
     }
 
-    const scan = rows[0] as { score: number; results: Array<{ issues?: number }> | null; completed_at: string | null };
+    const scan = rows[0] as { score: number | null; results: Array<{ issues?: number }> | null; completed_at: string | null };
     const flake = flakeSegment(scan.results);
+    const scannedText = scan.completed_at ? relativeTimeShort(scan.completed_at) : "recently";
+
+    // The latest scan has no score: it was cut short, ran a fallback subset or
+    // was report-only. Say so — never a letter, and never an older scan's grade.
+    // `storedGradeWithheldOf` reads the row, not just the number: a scan stored
+    // before GT-F.15 kept a score for a cut run (GT-F.84).
+    if (scan.score === null || scan.score === undefined || storedGradeWithheldOf(scan) !== null) {
+      const ungraded = ungradedBadgeText();
+      return new NextResponse(
+        greyBadge(
+          ungraded,
+          `GateTest: ${owner}/${repo} latest scan (${scannedText}) is ${ungraded} — no grade is given for a scan that did not check everything — ${siteUrl()}`
+        ),
+        { headers }
+      );
+    }
+
     const grade = scoreToGrade(scan.score);
     const modules = Array.isArray(scan.results) ? scan.results : [];
     const issueCount = modules.reduce((sum, m) => sum + (m.issues || 0), 0);
-    const scannedText = scan.completed_at ? relativeTimeShort(scan.completed_at) : "recently";
     const issuesText = `${issueCount} issue${issueCount !== 1 ? "s" : ""} · ${scannedText}`;
 
     const svg = renderBadge(

@@ -15,6 +15,22 @@ import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { getDb } from "../../../lib/db";
 
+// One definition of "this stored scan was cut short" (gate-verdict.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { verdictFieldsOf, storedVerdictOf, engineMetaFromMetadata, completedModulesOf } = require("@/app/lib/gate-verdict") as {
+  verdictFieldsOf: (engineMeta: unknown) => VerdictFields;
+  storedVerdictOf: (row: { status: string; score: unknown; results: unknown }) => VerdictFields & { gradeWithheld: string | null };
+  engineMetaFromMetadata: (metadata: Record<string, string> | undefined) => Record<string, unknown> | null;
+  completedModulesOf: (r: unknown, total: number) => number;
+};
+
+/** The verdict every paid-scan read carries (gate-verdict.js `verdictFieldsOf`): the same fields from the DB row and from the Stripe metadata fallback. */
+interface VerdictFields {
+  engineMeta: { gateStatus: string; deferred: Array<{ module: string }>; budget: { ran?: number } | null } | null;
+  partial: Record<string, unknown> | null;
+  checked: "full" | "partial" | "not_checked";
+}
+
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 
 function stripeGet(path: string): Promise<Record<string, unknown>> {
@@ -160,20 +176,35 @@ export async function GET(req: NextRequest) {
           (sum, m) => sum + ((m.issues as number) || 0), 0
         );
 
+        // The verdict this row stores (runScanJob keeps the modules the budget
+        // never started beside the ones that ran): partial / checked / engineMeta
+        // and the withheld grade, through the same function the metadata
+        // fallback below uses, so a cut paid scan never reads complete, score 0
+        // or "All Clear" on either path (GT-3.12).
+        const verdict = storedVerdictOf({ status: dbStatus, score: scan.score, results });
+        const { gradeWithheld, ...verdictFields } = verdict;
+        const ran = verdictFields.engineMeta?.budget?.ran;
+
         return NextResponse.json({
           id: scanId,
           status: dbStatus === "completed" ? "complete" : "failed",
           progress: 100,
           modules,
           totalModules: modules.length,
-          completedModules: modules.length,
+          // A module that did not complete (stamped `crashed`) is never counted as scanned (GT-F.94).
+          completedModules: completedModulesOf({ modules }, typeof ran === "number" ? ran : modules.length),
           totalIssues,
           totalFixed: 0,
           repoUrl: scan.repo_url,
           tier: scan.tier,
           completedAt: scan.completed_at,
           duration: scan.duration_ms || 0,
-          score: scan.score || 0,
+          // A cut, report-only or fallback scan has no score, and a row stored
+          // before GT-F.15 is judged by what it stores (GT-F.84): null and a
+          // reason, never a number a client would grade.
+          score: gradeWithheld ? null : (scan.score || 0),
+          gradeWithheld,
+          ...verdictFields,
           error: dbStatus === "failed" ? (scan.summary || "Scan failed") : null,
         });
       }
@@ -256,6 +287,10 @@ export async function GET(req: NextRequest) {
     // ──────────────────────────────────────────────────
     if (piMeta.scan_status) {
       const modules = parseModulesFromMetadata(piMeta);
+      // A cut run (GT-3.12) stores its verdict and budget numbers beside the
+      // result; read back through the same functions the run route used, so
+      // this page can never call a stored cut scan "all passed".
+      const storedMeta = engineMetaFromMetadata(piMeta);
 
       return NextResponse.json({
         id: scanId,
@@ -263,7 +298,7 @@ export async function GET(req: NextRequest) {
         progress: 100,
         modules,
         totalModules: parseInt(piMeta.total_modules || "0"),
-        completedModules: parseInt(piMeta.total_modules || "0"),
+        completedModules: completedModulesOf({ engineMeta: storedMeta }, parseInt(piMeta.total_modules || "0")),
         totalIssues: parseInt(piMeta.total_issues || "0"),
         totalFixed: parseInt(piMeta.total_fixed || "0"),
         repoUrl: piMeta.repo_url || repoUrl,
@@ -271,6 +306,7 @@ export async function GET(req: NextRequest) {
         completedAt: piMeta.scan_completed,
         duration: parseInt(piMeta.scan_duration || "0"),
         error: piMeta.scan_status === "failed" ? (piMeta.scan_error || "Scan failed") : null,
+        ...verdictFieldsOf(storedMeta),
       });
     }
 

@@ -148,6 +148,24 @@ function createPgAdapter(sql) {
         WHERE name = ${name} AND key_version = ${fromVersion} RETURNING name`;
       return rows.length > 0;
     },
+    /**
+     * The master-key sweep's re-encrypt and its audit row as ONE statement,
+     * like upsertSecretAudited: the audit row is written only if a row moved,
+     * and a prev_hash collision (23505) aborts the UPDATE too, so
+     * appendAudit re-runs the pair on the new tail. false = the row no longer
+     * carried `fromVersion` and NOTHING was written (the caller audits that).
+     */
+    async replaceCipherAudited(name, fromVersion, c, r) {
+      await schema();
+      const rows = await sql`WITH moved AS (
+          UPDATE platform_secrets SET ciphertext = ${c.ciphertext}, iv = ${c.iv}, tag = ${c.tag}, key_version = ${c.keyVersion}
+          WHERE name = ${name} AND key_version = ${fromVersion} RETURNING name)
+        INSERT INTO platform_secret_audit (at, actor, action, name, ip, outcome, detail, prev_hash, hash)
+        SELECT ${r.at}::timestamptz, ${r.actor}::text, ${r.action}::text, ${r.name}::text, ${r.ip}::text,
+          ${r.outcome}::text, ${r.detail}::text, ${r.prevHash}::text, ${r.hash}::text FROM moved
+        RETURNING id`;
+      return rows.length > 0;
+    },
     async setLiveness(name, liveness, atIso) {
       await schema();
       const rows = await sql`UPDATE platform_secrets SET liveness = ${liveness}, last_verified_at = ${atIso}

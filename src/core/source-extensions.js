@@ -30,6 +30,8 @@
  * shared module rather than a fifth local list.
  */
 
+const path = require('path');
+
 /** Extensions the JS/TS scanners should open. */
 const JS_SOURCE_EXTS = Object.freeze([
   '.js', '.jsx', '.mjs', '.cjs',
@@ -42,4 +44,22 @@ const JS_SOURCE_EXTS_NO_JSX = Object.freeze([
   '.ts', '.mts', '.cts',
 ]);
 
-module.exports = { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX };
+/**
+ * The language family a rule engine reads a file as: JavaScript and
+ * TypeScript are one family ('js'), then 'py', 'go' and 'rs'. Derived from
+ * JS_SOURCE_EXTS so a new JS extension lands here without a second edit
+ * (the test-integrity rules kept their own copy of this table).
+ */
+const LANGUAGE_BY_EXT = Object.freeze({
+  ...Object.fromEntries(JS_SOURCE_EXTS.map((ext) => [ext, 'js'])),
+  '.py': 'py',
+  '.go': 'go',
+  '.rs': 'rs',
+});
+
+/** 'js' | 'py' | 'go' | 'rs' for a file path, or null for a file in no such language. */
+function sourceLanguageOf(file) {
+  return LANGUAGE_BY_EXT[path.extname(String(file || '')).toLowerCase()] || null;
+}
+
+module.exports = { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX, LANGUAGE_BY_EXT, sourceLanguageOf };

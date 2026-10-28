@@ -44,9 +44,10 @@
  * The caller scan reads calls written as code. A file that can call the
  * function some other way proves nothing (review of #6980 round 5, c33/c34):
  * code built from a string — the eval forms this file matches (direct, aliased,
- * `(0, eval)`, `globalThis.eval`; NOT computed names such as
- * `globalThis["eval"]`, see the backlog note on PR 6991), the Function
- * constructor (called or constructed), a string handed to
+ * `(0, eval)`, `globalThis.eval`; and, since GT-F.18, the same names reached
+ * through a COMPUTED key — `globalThis["ev" + "al"]`, `window[key]` with
+ * `key` bound to a constant — which src/core/js-computed-calls.js folds), the
+ * Function constructor (called or constructed), a string handed to
  * `setTimeout` / `setInterval` / `setImmediate` — names the function inside a
  * literal the mask blanks; `arguments.callee` (or `arguments["callee"]`)
  * calls the running function with no name at all; `with (…)` resolves names
@@ -56,6 +57,7 @@
 
 const { matchForward } = require('./js-functions');
 const { functionParams, flagWrittenOn, enclosingBlocks, FALSY_LITERAL_RE, esc } = require('./js-flag-owner');
+const { computedHiddenReason } = require('./js-computed-calls');
 
 const MAX_DEPTH = 24;
 // A file that is a module: its top-level functions are not globals.
@@ -200,6 +202,17 @@ function argumentAt(call, index) {
  * function described by `info` off, along `keys`? See the file comment.
  */
 function callersLeaveOff(state, info, index, keys, depth, seen) {
+  const answer = callersLeaveOffCached(state, info, index, keys, depth, seen);
+  // Said once per refusal, for whoever reports the finding (console-intent.js
+  // reads `state.voidedWhy` after the proof; cache hits and nested proofs too).
+  if (!answer) {
+    const why = voidReason(state, info);
+    if (why) state.voidedWhy = why;
+  }
+  return answer;
+}
+
+function callersLeaveOffCached(state, info, index, keys, depth, seen) {
   if (!info.fnName || depth > MAX_DEPTH) return false;
   const key = `${info.open}:${index}:${keys.join('.')}`;
   if (seen.has(key)) return true; // a cycle adds no new caller
@@ -213,9 +226,28 @@ function callersLeaveOff(state, info, index, keys, depth, seen) {
   return answer;
 }
 
+/**
+ * `state.hiddenWhy` when THIS proof was refused because a computed global
+ * access voided it, else null. A non-exported function's answer is "no" for
+ * that reason alone when `state.hiddenCall` is set (callersLeaveOffOnce reads
+ * it before any caller), so the reason is the cause of this answer, not just
+ * a fact about the file. An exported function is refused before the file is
+ * read for hidden calls and reports nothing.
+ */
+function voidReason(state, info) {
+  return !info.exported && state.hiddenCall && state.hiddenWhy ? state.hiddenWhy : null;
+}
+
 function callersLeaveOffOnce(state, info, index, keys, depth, seen) {
   if (info.exported) return false;
-  if (state.hiddenCall === undefined) state.hiddenCall = HIDDEN_CALL_RE.test(state.code);
+  if (state.hiddenCall === undefined) {
+    state.hiddenCall = HIDDEN_CALL_RE.test(state.code);
+    // Why the proof is void when it is a COMPUTED name: `{ kind, line, why }` on
+    // `state.hiddenWhy`, for whoever reports the finding to say (`window[fnName]`:
+    // "computed global access — cannot prove it isn't eval").
+    state.hiddenWhy = state.hiddenCall ? null : computedHiddenReason(state);
+    if (state.hiddenWhy) state.hiddenCall = true;
+  }
   if (state.hiddenCall) return false;
   if (enclosingBlocks(state.blocks, info.nameAt).length === 0 && !MODULE_RE.test(state.code)) return false;
   for (const m of mentions(state.code, info.fnName, info.nameAt)) {

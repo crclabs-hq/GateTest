@@ -17,23 +17,35 @@
 import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { isAdminRequest } from "@/app/lib/admin-auth";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _scanRunLimiter = createLimiter(PRESETS.scanRun);
-import { loadRepoFiles, resolveRepoAuth } from "@/app/lib/gluecron-client";
+const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
+import { loadRepoFiles, resolveRepoAuth, isRepoNotFound } from "@/app/lib/gluecron-client";
 import { runEngineForTier, CLI_ENGINE_TIERS } from "@/app/lib/scan-engine-dispatch";
 import { TIERS } from "@/app/lib/scan-modules";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
+  withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
+};
 // Wire contract reference: Gluecron.com/GATETEST_HOOK.md — each repo keeps its
 // own copy per the HTTP-only coupling rule.
 import { sendGluecronCallback } from "@/app/lib/gluecron-callback";
 import { extractIssuesFromModules } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
+
+// GT-3.12 — a scan cut short by its time budget is partial or not checked,
+// never a pass. The one definition of that (and of the one sentence that
+// says it) is gate-verdict.js; this route carries it, it does not restate it.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, completedModulesOf } = require("@/app/lib/gate-verdict") as {
+  partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
+  checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
+  budgetMetaOf: (r: unknown) => { gateStatus: string; deferred: unknown[]; budget: Record<string, unknown> | null } | null;
+  telemetryGateStatus: (r: unknown) => string;
+  gateMetadataParams: (engineMeta: unknown, modules?: unknown[]) => Record<string, string>;
+  engineMetaFromMetadata: (metadata: Record<string, string> | undefined) => Record<string, unknown> | null;
+  completedModulesOf: (r: unknown, total: number) => number;
+};
 
 // Tier-1 Items 2+4 — Shadow Scan Preview + Tiered Feature Redaction.
 // `shadowFor` maps the paid tier to the tier we actually run (quick → quick_shadow);
@@ -145,9 +157,13 @@ interface ScanRepoResult {
   filesInRepo?: number;
   coverageTruncated?: boolean;
   engine?: "cli" | "runTier";
+  /** the engine's verdict, what it held back and the budget cut (GT-3.12) */
+  engineMeta?: Record<string, unknown>;
 }
 
-async function scanRepo(owner: string, repo: string, tier: string): Promise<ScanRepoResult> {
+// `paid` is true only for a request whose payment this route verified; it is
+// what keeps a paid scan's AI review outside the daily server-key ceiling.
+async function scanRepo(owner: string, repo: string, tier: string, paid: boolean): Promise<ScanRepoResult> {
   const startTime = Date.now();
   const deadline = startTime + SCAN_TIME_BUDGET_MS;
   // Normalise tier — unknown strings fall back to "quick" explicitly rather
@@ -184,6 +200,16 @@ async function scanRepo(owner: string, repo: string, tier: string): Promise<Scan
       deadlineMs: deadline,
     });
   } catch (err) {
+    // A missing repository reads "not found", never a credential problem (GT-F.67).
+    if (isRepoNotFound(err)) {
+      return {
+        modules: [],
+        totalIssues: 0,
+        duration: Date.now() - startTime,
+        authSource: auth.source,
+        error: `Cannot access ${owner}/${repo}: ${err.message}`,
+      };
+    }
     return {
       modules: [],
       totalIssues: 0,
@@ -209,15 +235,18 @@ async function scanRepo(owner: string, repo: string, tier: string): Promise<Scan
 
   // Engine selection lives in ONE place (scan-engine-dispatch.ts) so the
   // worker tick, the Stripe job and this route cannot drift apart again.
-  const { modules, totalIssues, engineUsed } = await runEngineForTier({
+  const { modules, totalIssues, engineUsed, engineMeta } = await withPaidRun(paid, () => runEngineForTier({
     tier: shadowTier,
     owner,
     repo,
     files,
     fileContents,
     token,
+    // The engine stops at this deadline; the response, the stored result and
+    // the scan page all say "partial" / "not checked" for a cut run
+    // (`partial`, `checked`).
     deadlineMs: deadline,
-  });
+  }));
   if (engineTier && engineUsed !== "cli") {
     console.warn(`[scan/run] ${owner}/${repo} (${shadowTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
   }
@@ -231,6 +260,7 @@ async function scanRepo(owner: string, repo: string, tier: string): Promise<Scan
     filesInRepo: files.length,
     coverageTruncated: loaded.truncated,
     engine: engineUsed,
+    engineMeta,
   };
 }
 
@@ -381,17 +411,25 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       if (prevStatus === "complete" || prevStatus === "failed") {
         // Already processed — return the cached state derived from
         // metadata rather than re-running the scan or re-capturing.
+        // A replay of a cut run is still a cut run: the gate verdict, the
+        // budget numbers and any module that did not complete were stored with
+        // it (`gate_status`, `budget_*`, `crashed_*`).
+        const replayMeta = engineMetaFromMetadata(pi.metadata);
         return NextResponse.json({
           status: prevStatus,
           modules: [],
           totalModules: Number(pi.metadata?.total_modules || 0),
-          completedModules: Number(pi.metadata?.total_modules || 0),
+          // A module that did not complete is never counted as scanned (GT-F.94).
+          completedModules: completedModulesOf({ engineMeta: replayMeta }, Number(pi.metadata?.total_modules || 0)),
           totalIssues: Number(pi.metadata?.total_issues || 0),
           totalFixed: 0,
           duration: Number(pi.metadata?.scan_duration || 0),
           repoUrl,
           tier,
           cached: true,
+          engineMeta: replayMeta ? budgetMetaOf({ engineMeta: replayMeta }) : null,
+          partial: partialSummaryOf({ engineMeta: replayMeta }),
+          checked: checkedOf({ engineMeta: replayMeta }),
         });
       }
     } catch (err) { // error-ok — logged below; request is rejected, not silently allowed through
@@ -405,7 +443,11 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
   // instead of crashing the Vercel function (Node 24 unhandledRejection = throw).
   let result: Awaited<ReturnType<typeof scanRepo>>;
   try {
-    result = await scanRepo(owner, repo, tier || "quick");
+    // A non-admin request only reaches here after the Stripe payment intent
+    // showed `succeeded` (every failure above returned 402/503), so it is a
+    // verified PAID run: its AI review is not gated by, or booked on, our daily
+    // ceiling. An admin run is OUR spend and stays under it (GT-3.3).
+    result = await scanRepo(owner, repo, tier || "quick", !isAdmin);
   } catch (err) { // error-ok — top-level scan crash guard; preserves Stripe hold for customer retry
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[GateTest] scanRepo crashed unexpectedly:", msg);
@@ -441,6 +483,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       sha: sha || null,
       totalIssues: result.totalIssues,
       moduleCount: result.modules?.length || 0,
+      checked: checkedOf(result),
       error: result.error ? String(result.error).slice(0, 200) : null,
     },
   });
@@ -514,6 +557,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
           "metadata[scan_duration]": String(result.duration),
           "metadata[scan_completed]": new Date().toISOString(),
           "metadata[modules_list]": result.modules.map((m) => m.name).join(","),
+          ...gateMetadataParams(result.engineMeta, result.modules),
         });
         chunks.forEach((chunk, i) => params.set(`metadata[modules_${i}]`, chunk));
 
@@ -581,7 +625,10 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     await recordScanBatch([{
       source: "website",
       suite: tier || "quick",
-      gateStatus: result.totalIssues === 0 && !result.error ? "PASSED" : "BLOCKED",
+      // The engine's own verdict (PASSED / BLOCKED / PARTIAL / NOT_CHECKED …),
+      // not a guess from the issue count: a budget-cut run with no findings
+      // is PARTIAL, a clean run that has warnings is not BLOCKED.
+      gateStatus: telemetryGateStatus(result),
       durationMs: result.duration,
       totalErrors: result.totalIssues,
       totalWarnings: 0,
@@ -614,7 +661,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     status: result.error ? "failed" : "complete",
     modules: redacted.modules,
     totalModules: redacted.modules.length,
-    completedModules: redacted.modules.length,
+    completedModules: completedModulesOf(result, redacted.modules.length),
     totalIssues: redacted.totalIssues,
     totalFixed: 0,
     duration: result.duration,
@@ -625,6 +672,15 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     error: result.error,
     fixableIssues,
     shadowSummary: redacted.shadowSummary,
+    // The engine's verdict, what it held back and the budget cut, carried
+    // whole (GT-3.12). `partial` is null on a full run; on a cut run it holds
+    // the numbers and the one sentence the other surfaces print, and
+    // `checked` is "partial" or "not_checked" — never "full" — so no consumer
+    // may call it "all passed" or grade it. `status` stays "complete": the
+    // scan stopped. Whether it covered the suite is `checked`.
+    engineMeta: budgetMetaOf(result),
+    partial: partialSummaryOf(result),
+    checked: checkedOf(result),
     // Honesty: how much of the repository the engine actually analysed.
     coverage: {
       filesAnalysed: result.filesAnalysed ?? null,

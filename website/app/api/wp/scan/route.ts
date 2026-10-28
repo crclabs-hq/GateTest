@@ -17,7 +17,10 @@
  * findings, plus a `paywall: { remainingCount }` field. The full report
  * lands once payment is captured (Stripe wire-up follows).
  *
- * No authentication. No git access. Just a URL → report.
+ * No account needed. No git access. Just a URL → report. An optional
+ * per-request `auth: { headers, cookie }` (GT-F.43, validated by
+ * web-scan-auth.js exactly as /api/web/scan does) lets the crawl reach pages
+ * behind a login; it is never stored, logged or echoed.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -26,15 +29,16 @@ import { resolveFullReportAccess } from "@/app/lib/full-report-auth";
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+
+// GT-F.43: the per-request session auth validator, ONE definition imported by
+// all four hosted URL-scan routes (web + wp, JSON + stream).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
+const { sanitizeAuth } = require("@/app/lib/web-scan-auth") as {
+  sanitizeAuth: (auth: unknown) => { headers?: Record<string, string>; cookie?: string } | { error: string } | null;
 };
 
-const _wpScanLimiter = createLimiter(PRESETS.webScan);
+const _wpScanLimiter = dbLimiter({ namespace: "wp-scan", preset: "webScan", failMode: "open" });
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -44,6 +48,12 @@ interface WpScanRequest {
   url?: string;
   fullReport?: boolean; // true once payment captured; defaults to preview
   sessionId?: string;
+  /**
+   * Optional session auth so the crawl can reach pages behind a login
+   * (GT-F.43; validated by web-scan-auth.js, the same as /api/web/scan).
+   * Per-request only: never stored, never logged, never echoed back.
+   */
+  auth?: { headers?: Record<string, string>; cookie?: string };
 }
 
 interface WpFinding {
@@ -98,6 +108,11 @@ export async function POST(req: NextRequest) {
   // Server-side authority on fullReport — NEVER trust body.fullReport.
   // See full-report-auth.ts.
   fullReport = await resolveFullReportAccess(req, body);
+
+  const sanitizedAuth = sanitizeAuth(body.auth);
+  if (sanitizedAuth && "error" in sanitizedAuth) {
+    return NextResponse.json({ error: sanitizedAuth.error }, { status: 400 });
+  }
 
   const validated = await resolveAndValidateUrl(url || "");
   if (!validated.ok) {
@@ -174,7 +189,7 @@ export async function POST(req: NextRequest) {
     fetchLivePage: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
     applyLiveScanConfig: (
       gt: { config: ({ set?: (k: string, v: unknown) => void; data?: Record<string, unknown> } & Record<string, unknown>) | undefined | null },
-      args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null }
+      args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
     ) => void;
   };
   const livePage = await fetchLivePage(targetUrl);
@@ -183,7 +198,7 @@ export async function POST(req: NextRequest) {
     // GT-3.7: hosted mode, same switch as cli-engine-runner.js.
     const gt = new GateTest(workspace, { silent: true, hosted: true });
     gt.init();
-    applyLiveScanConfig(gt, { targetUrl, livePage });
+    applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
     // wpUrl is a WP-module-only fallback (src/modules/wp-*.js reads
     // config.targetUrl first, config.wpUrl second) kept for back-compat;
     // applyLiveScanConfig itself only knows about targetUrl/webUrl/livePage.
@@ -279,6 +294,8 @@ export async function POST(req: NextRequest) {
     infoCount: clusterResult.droppedInfo,
     preview: isPreview,
     findings,
+    // Honesty flag, the same as /api/web/scan: true when the caller supplied a session.
+    authenticatedScan: Boolean(sanitizedAuth),
     paywall: isPreview
       ? {
           remainingCount: Math.max(0, clusterResult.clusters.length - findings.length),

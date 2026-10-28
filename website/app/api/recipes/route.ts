@@ -42,7 +42,6 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
-import { clientKey } from "@lib/client-ip";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -74,27 +73,17 @@ const dbModule = require("@/app/lib/db") as {
 // reuse — a recipe below 0.6 hasn't proven itself.
 const MIN_CONFIDENCE_TO_RETURN = 0.6;
 
-// Per-IP rate limit: PUT (write) is bounded to N per minute, GET (read)
-// to M per minute. In-memory map; resets on cold start. Vercel's
-// per-region fleet means an attacker could parallelise across regions
-// — V2 will move to a shared store. Good enough for V1 launch.
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_PUT_PER_WINDOW = 30;
-const RATE_LIMIT_GET_PER_WINDOW = 600;
-const rateBuckets = new Map<string, { count: number; resetAt: number; method: string }>();
+// Per-IP rate limit: PUT (write) is bounded to 30 per minute, GET (read) to
+// 600 per minute. The counts live in Postgres (app/lib/db-rate-limit.js), so
+// they hold across instances; a store failure fails OPEN to the per-instance
+// count and is logged. (Until 2026-10-27 this was a per-process Map.)
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+const _getLimiter = dbLimiter({ namespace: "recipes-get", preset: { windowMs: 60_000, maxRequests: 600 }, failMode: "open" });
+const _putLimiter = dbLimiter({ namespace: "recipes-put", preset: { windowMs: 60_000, maxRequests: 30 }, failMode: "open" });
 
-function checkRate(ip: string, method: "GET" | "PUT"): boolean {
-  const key = `${method}:${ip}`;
-  const now = Date.now();
-  const cap = method === "PUT" ? RATE_LIMIT_PUT_PER_WINDOW : RATE_LIMIT_GET_PER_WINDOW;
-  const bucket = rateBuckets.get(key);
-  if (!bucket || bucket.resetAt < now) {
-    rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS, method });
-    return true;
-  }
-  if (bucket.count >= cap) return false;
-  bucket.count += 1;
-  return true;
+async function checkRate(req: NextRequest, method: "GET" | "PUT"): Promise<boolean> {
+  const verdict = await (method === "PUT" ? _putLimiter : _getLimiter).guard(req);
+  return verdict.allowed;
 }
 
 // ─── GET — return high-confidence recipes ──────────────────────────────
@@ -112,8 +101,7 @@ function checkRate(ip: string, method: "GET" | "PUT"): boolean {
 // (recipe-store-remote) and the /trust page read it with no credential; it serves
 // aggregate community recipes, never per-customer data. Rate limited above.
 export async function GET(req: NextRequest) {
-  const ip = clientKey(req);
-  if (!checkRate(ip, "GET")) {
+  if (!(await checkRate(req, "GET"))) {
     return NextResponse.json(
       { recipes: [], reason: "rate-limited" },
       { status: 429 },
@@ -195,8 +183,7 @@ export async function GET(req: NextRequest) {
 //     confidenceDelta?: number
 //   }
 export async function PUT(req: NextRequest) {
-  const ip = clientKey(req);
-  if (!checkRate(ip, "PUT")) {
+  if (!(await checkRate(req, "PUT"))) {
     return NextResponse.json(
       { ok: false, reason: "rate-limited" },
       { status: 429 },

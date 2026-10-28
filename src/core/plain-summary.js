@@ -17,8 +17,9 @@
 const fs = require('fs');
 const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
-const { budgetVerdictSentence, emptyScanVerdictLine } = require('./gate-status');
+const { budgetVerdictSentence, emptyScanVerdictLine, presentedGateStatus } = require('./gate-status');
 const { formatWarning: formatIgnoreWarning } = require('./ignore-file');
+const { untrustedDisclosure } = require('./trust-context');
 const { describeNotChecked } = require('./scan-limits');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
@@ -100,6 +101,9 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   for (const w of summary.ignoreWarnings || []) {
     lines.push(`  ${c.y}Warning: ${formatIgnoreWarning(w)}${c.off}`);
   }
+  // GT-F.93: an untrusted scan ignored the repository's own softening; say so.
+  const notApplied = untrustedDisclosure(summary.trust);
+  if (notApplied) lines.push(`  ${c.y}Note: ${notApplied}${c.off}`);
 
   // Files the size ceiling kept out of the scan: a file that was not read must
   // not read as a file that was clean (Doctrine #6).
@@ -133,21 +137,28 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     return lines;
   }
 
+  // Move 4 gap (2026-10-15): a budget cut is never "You're good" — the
+  // modules that might have blocked never ran. Say how much was cut and the
+  // way to get a real verdict. GT-F.86: this comes BEFORE report-only and reads
+  // the verdict every surface presents (gate-status.js presentedGateStatus), so
+  // a run that is both report-only and cut leads with the cut — "report only"
+  // says nothing about how little was inspected.
+  const presented = presentedGateStatus(summary);
+  if (presented === 'PARTIAL' || presented === 'NOT_CHECKED') {
+    lines.push(`  ${c.bold}${budgetVerdictSentence(summary)}${c.off}`);
+    if (summary.gateStatus === 'REPORT_ONLY') {
+      lines.push(`  ${c.dim}Also report only: the gate was not applied, so nothing here was enforced either.${c.off}`);
+    }
+    lines.push(`  ${c.dim}Next: rerun the same command without --budget (or with a higher one) to get a verdict.${c.off}`, '');
+    return lines;
+  }
+
   // REPORT_ONLY (#842 DR-a): the gate was not applied, so neither "you're
   // good" nor "blocking" is true. Count what was found and say so.
   if (summary.gateStatus === 'REPORT_ONLY') {
     const errors = (summary.checks && summary.checks.errors) || 0;
     lines.push(`  ${c.y}${c.bold}Report only — ${errors} error${errors === 1 ? '' : 's'} found, gate not applied.${c.off}`);
     lines.push(`  ${c.dim}Findings are listed above. Drop --report-only (or pass --strict) to enforce.${c.off}`, '');
-    return lines;
-  }
-
-  // Move 4 gap (2026-10-15): a budget cut is never "You're good" — the
-  // modules that might have blocked never ran. Say how much was cut and the
-  // way to get a real verdict.
-  if (summary.gateStatus === 'PARTIAL' || summary.gateStatus === 'NOT_CHECKED') {
-    lines.push(`  ${c.bold}${budgetVerdictSentence(summary)}${c.off}`);
-    lines.push(`  ${c.dim}Next: rerun the same command without --budget (or with a higher one) to get a verdict.${c.off}`, '');
     return lines;
   }
 

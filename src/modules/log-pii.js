@@ -100,6 +100,7 @@ const { repoRelative } = require('../core/repo-path');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { findLogInjection } = require('../core/log-injection');
+const { nameTokens } = require('../core/password-rules');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -122,6 +123,105 @@ const SENSITIVE_RE =
 // full-dump objects — the FP rate is too high.
 const OBJECT_DUMP_RE =
   /^(req|request|body|payload|user|member|account|profile|customer|headers?|cookies?|authHeader|session|formData|formdata)$/i;
+
+// A member chain read whole in a template hole: `${req.body.password}`,
+// `${user.password}`, `${a?.b.c}`. A call (`${redact(x)}`), an operator
+// (`${x ? 'set' : 'unset'}`) or a computed key is not a chain, so a redacted
+// or summarised value stays quiet.
+const CHAIN_HOLE_RE = /\$\{\s*((?:[A-Za-z_$][\w$]*\s*\??\.\s*)+[A-Za-z_$][\w$]*)\s*\}/g;
+// The last segment of a chain that names a credential wherever it sits. Not
+// `token` / `session` / `auth` / `pass` / `pin` on their own: `${err.token}` is
+// a lexer token and `${result.pass}` a test verdict — those need a request root.
+const CREDENTIAL_TAIL_RE = /^(?:password|passwd|pwd|userPassword|user_password|secret|clientSecret|client_secret|apiKey|api_key|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|privateKey|private_key|authorization|creditCard|credit_card|cardNumber|card_number|cvv|cvc|ssn)$/i;
+const REQUEST_ROOT_RE = /^(?:req|request)$/i;
+
+// WHAT a chain that ends in a credential name is read from (review of PR 7295:
+// `${errors.password}`, `${messages.secret}`, `${schema.password}` are
+// validation text, not a credential). The model is the one the FIRST 7295
+// commit had, with the label exemptions kept: ANY chain ending in a credential
+// name fires UNLESS a label or validation segment (`errors`, `messages`,
+// `schema`, `i18n`, `t`, `mask`, ...) sits before the last. Judged by NAME
+// TOKENS (`fieldErrors` -> field, errors), never substrings. 7295 narrowed it
+// to "the root must hold a runtime value" and lost `${form.password}`,
+// `${dto.password}`, `${payload.password}`, `${creds.password}` and
+// `${result.password}` (GT-F.82): a credential read by name is the leak
+// whatever the receiver is called, and a root allow-list can never name them
+// all. `form`, `dto`, `payload`, `creds`, `result` and `state` are NOT labels.
+//   `${err.secret}` is quiet (`err` is a label); `${result.pass}` is quiet (`pass`
+//   alone is not a credential tail). `${config.secret}` stays a TRUE POSITIVE:
+//   the live secret reaches the log aggregation exactly as `${user.password}` does.
+const LABEL_TOKENS = new Set([
+  'errors', 'error', 'err', 'errs', 'messages', 'message', 'msg', 'labels', 'label', 'field', 'fields', 'mask', 'masked',
+  'schema', 'rules', 'rule', 'placeholder', 'placeholders', 'i18n', 't',
+  'validation', 'validations', 'validator', 'strings', 'translation', 'translations', 'locale', 'locales',
+  'copy', 'text', 'texts', 'hint', 'hints', 'help', 'title', 'name', 'type',
+]);
+// `route` / `routes` are labels too (`${route.password}` is a path string) but a
+// route object also carries request data: `${route.params.password}`,
+// `${route.query.password}`, `${routes.body.password}` are the request's own
+// credential, so a request-data segment AFTER a route label re-arms the chain.
+// (Cheaper than dropping the labels: `route.password` stays quiet, the re-arm
+// is a four-line state machine, and no other label re-arms: `errors.body.password`
+// is still validation text.)
+const ROUTE_TOKENS = new Set(['route', 'routes']);
+const REQUEST_DATA_TOKENS = new Set(['params', 'query', 'body']);
+const hasToken = (segment, set) => nameTokens(segment).some((t) => set.has(t));
+
+// `process.env.<NAME>` reads the live secret when NAME ends in a credential
+// word: STRIPE_SECRET, API_TOKEN, DB_PASSWORD, SMTP_PASS. The word must be the
+// LAST name token (`TOKEN_TTL`, `SECRET_PATH`, `KEY_ID` name something else).
+// `PASS` counts only as a whole token (`DB_PASS`; not `PASSPORT_*`, `BYPASS`).
+//   A trailing KEY is the weak word (CACHE_KEY, SORT_KEY, S3_KEY name a cache
+//   entry, a sort column, an object path): it fires only with another
+//   credential-ish token beside it (`API_KEY`, `JWT_SECRET_KEY`, `STRIPE_KEY`).
+//   PRECEDENCE, first match wins:
+//     1. PUBLIC / PUBLISHABLE in the name: quiet, public by its own words.
+//     2. a credential word other than KEY at the end (SECRET, TOKEN, PASSWORD,
+//        PASS...): fires. The client tokens below name keys that ship in a
+//        browser bundle; no vendor ships a TOKEN or SECRET there by design, so
+//        `FIREBASE_TOKEN`, `FIREBASE_CI_TOKEN`, `MAPS_TOKEN`, `SITE_TOKEN` fire.
+//     3. a trailing KEY with a SECRET-ONLY token (secret, private, service,
+//        admin, signing, encryption, master): fires. `FIREBASE_PRIVATE_KEY` and
+//        `SUPABASE_SERVICE_ROLE_KEY` are secrets whatever vendor they name.
+//     4. a trailing KEY with a public-by-design client token (anon, site, maps,
+//        firebase, client+id): quiet. `SUPABASE_ANON_KEY`, `RECAPTCHA_SITE_KEY`,
+//        `GOOGLE_MAPS_API_KEY`, `FIREBASE_API_KEY` ship in the browser bundle.
+//     5. a trailing KEY beside any other companion: fires. `API_KEY` fires.
+const ENV_CREDENTIAL_WORDS = new Set(['secret', 'secrets', 'token', 'password', 'passwd', 'pwd', 'pass', 'private', 'passphrase', 'credential', 'credentials']);
+const ENV_KEY_COMPANIONS = new Set(['api', 'secret', 'private', 'access', 'auth', 'signing', 'encryption', 'master', 'service', 'admin', 'webhook', 'jwt', 'stripe', 'ssh', 'hmac', 'deploy', 'app', 'license']);
+const ENV_SECRET_ONLY = new Set(['secret', 'private', 'service', 'admin', 'signing', 'encryption', 'master']);
+const ENV_PUBLIC_BY_NAME = new Set(['public', 'publishable']);
+const ENV_PUBLIC_BY_DESIGN = new Set(['anon', 'site', 'maps', 'firebase']);
+function envNameIsCredential(name) {
+  const toks = nameTokens(name);
+  if (toks.length === 0 || toks.some((t) => ENV_PUBLIC_BY_NAME.has(t))) return false;
+  const last = toks[toks.length - 1];
+  if (ENV_CREDENTIAL_WORDS.has(last)) return true;
+  const head = toks.slice(0, -1);
+  if (last !== 'key' || !head.some((t) => ENV_KEY_COMPANIONS.has(t))) return false;
+  if (head.some((t) => ENV_SECRET_ONLY.has(t))) return true;
+  return !(head.some((t, i) => t === 'client' && head[i + 1] === 'id') || head.some((t) => ENV_PUBLIC_BY_DESIGN.has(t)));
+}
+
+/** Do the segments before the credential name make the chain label text (see LABEL_TOKENS, ROUTE_TOKENS)? */
+function chainIsLabelled(heads) {
+  let routeQuiet = false;
+  for (const seg of heads) {
+    if (hasToken(seg, LABEL_TOKENS)) return true;
+    if (hasToken(seg, REQUEST_DATA_TOKENS)) routeQuiet = false;
+    else if (hasToken(seg, ROUTE_TOKENS)) routeQuiet = true;
+  }
+  return routeQuiet;
+}
+
+/** Does the member chain `segs` (`['req', 'body', 'password']`) read a credential? */
+function chainReadsCredential(segs) {
+  const tail = segs[segs.length - 1];
+  if (chainIsLabelled(segs.slice(0, -1))) return false;
+  if (CREDENTIAL_TAIL_RE.test(tail)) return true;
+  if (segs.length >= 2 && /^env$/i.test(segs[segs.length - 2]) && envNameIsCredential(tail)) return true;
+  return REQUEST_ROOT_RE.test(segs[0]) && SENSITIVE_RE.test(tail);
+}
 
 // JS logger call shapes (method name is captured to produce a good
 // error message).
@@ -327,6 +427,25 @@ class LogPiiModule extends BaseModule {
         // shaped field access, not object dumps) don't FP.
         if (arg.startsWith('`')) {
           const interp = Array.from(arg.matchAll(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g));
+          // A member chain in the hole names its value by its LAST segment
+          // (GT-F.16): `${req.body.password}`, `${user.password}`.
+          let chainHit = null;
+          for (const c of arg.matchAll(CHAIN_HOLE_RE)) {
+            const segs = c[1].split(/\s*\??\.\s*/);
+            if (chainReadsCredential(segs)) { chainHit = segs.join('.'); break; }
+          }
+          if (chainHit) {
+            result.addCheck(`log-pii:sensitive-interp:${rel}:${i + 1}`, false, {
+              severity: errSev,
+              message: `Logger ${method}() template-string interpolates sensitive value "${chainHit}" — plaintext credential / PII leak to log aggregation`,
+              file: rel,
+              line: i + 1,
+              method,
+              identifier: chainHit,
+            });
+            issues += 1;
+            continue;
+          }
           for (const intr of interp) {
             const ident2 = intr[1];
             if (SENSITIVE_RE.test(ident2)) {

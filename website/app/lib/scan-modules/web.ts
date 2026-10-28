@@ -7,6 +7,18 @@
 
 import type { ModuleContext, ModuleOutput, ModuleRunner, RepoFile } from "./types";
 
+// The link check below fetches URLs written in the customer's repository, so
+// every hop goes through the SSRF validator (src/core/guarded-fetch.js).
+// CommonJS, required relatively: node:test loads this file outside webpack.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { guardedFetch } = require("../guarded-fetch") as {
+  guardedFetch: (
+    url: string,
+    init?: RequestInit,
+    opts?: { allowPrivateNetwork?: boolean },
+  ) => Promise<{ response: Response; url: string; hops: number }>;
+};
+
 const JSX_EXT = /\.(tsx|jsx)$/i;
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/i;
 const SERVER_SAFE_EXCLUDE = /(\.config\.|^scripts\/|\/scripts\/|^build\/|\/build\/|^test|\/test|\.test\.|\.spec\.)/i;
@@ -315,30 +327,28 @@ export const links: ModuleRunner = async (ctx: ModuleContext): Promise<ModuleOut
   if (urlsToCheck.length > 0) {
     const urlResults = await Promise.allSettled(
       urlsToCheck.map(async (url) => {
-        try {
+        const verify = async (method: "HEAD" | "GET") => {
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 8000);
-          const res = await fetch(url, {
-            method: "HEAD",
-            signal: controller.signal,
-            redirect: "follow",
-            headers: { "User-Agent": "GateTest/LinkChecker" },
-          });
-          clearTimeout(timeout);
-          return { url, status: res.status, ok: res.ok };
-        } catch (err) {
-          // Try GET if HEAD fails (some servers reject HEAD)
           try {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 8000);
-            const res = await fetch(url, {
-              method: "GET",
+            const { response } = await guardedFetch(url, {
+              method,
               signal: controller.signal,
-              redirect: "follow",
               headers: { "User-Agent": "GateTest/LinkChecker" },
             });
+            return { url, status: response.status, ok: response.ok };
+          } finally {
             clearTimeout(timeout);
-            return { url, status: res.status, ok: res.ok };
+          }
+        };
+        try {
+          return await verify("HEAD");
+        } catch (err) {
+          // A refused address is final: a GET would be refused the same way.
+          if ((err as { blocked?: boolean }).blocked === true) return { url, status: 0, ok: false, blocked: true };
+          // Try GET if HEAD fails (some servers reject HEAD)
+          try {
+            return await verify("GET");
           } catch {
             return { url, status: 0, ok: false, error: (err as Error).message };
           }
@@ -350,9 +360,12 @@ export const links: ModuleRunner = async (ctx: ModuleContext): Promise<ModuleOut
       checks++;
       if (r.status === "fulfilled") {
         const { url, status, ok } = r.value;
+        const blocked = "blocked" in r.value && r.value.blocked === true;
         if (!ok) {
           issues++;
-          if (status === 404) {
+          if (blocked) {
+            details.push(`warning: Link not checked (points at a private or internal address, so it was not requested): ${url}`);
+          } else if (status === 404) {
             details.push(`error: BROKEN LINK (404): ${url}`);
           } else if (status === 0) {
             details.push(`warning: Link unreachable: ${url}`);

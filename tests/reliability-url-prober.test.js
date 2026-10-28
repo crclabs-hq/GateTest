@@ -38,6 +38,18 @@ function mockResponse({ status = 200, headers = {}, body = "" } = {}) {
   };
 }
 
+// probeUrl re-validates every hop through the SSRF guard, which resolves real
+// DNS. Cloud containers have no direct DNS (egress is an HTTPS proxy), so the
+// resolver is injected: the guard's rules run unchanged, only the lookup is
+// local. Like dns.lookup, an IP literal resolves to itself; any other name
+// resolves to a public documentation-range address.
+const publicDns = {
+  lookup: async (hostname) => {
+    const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(hostname);
+    return [{ address: isIp ? hostname : "93.184.216.34", family: 4 }];
+  },
+};
+
 function mockFetchOne(res) {
   return async () => res;
 }
@@ -213,12 +225,13 @@ test("probeUrl: file:// protocol rejected", async () => {
 });
 
 test("probeUrl: http:// URL flags served-over-http error", async () => {
-  const r = await probeUrl({ url: "http://example.com", _fetch: mockFetchOne(mockResponse()) });
+  const r = await probeUrl({ url: "http://example.com", _fetch: mockFetchOne(mockResponse()), _dnsAdapter: publicDns });
   assert.ok(r.findings.some((f) => f.rule === "served-over-http"));
 });
 
 test("probeUrl: fetch error surfaces as request-failed finding", async () => {
   const r = await probeUrl({
+    _dnsAdapter: publicDns,
     url: "https://x.com",
     _fetch: async () => { throw new Error("ECONNREFUSED"); },
   });
@@ -228,6 +241,7 @@ test("probeUrl: fetch error surfaces as request-failed finding", async () => {
 
 test("probeUrl: produces findings + status + duration", async () => {
   const r = await probeUrl({
+    _dnsAdapter: publicDns,
     url: "https://example.com",
     _fetch: mockFetchOne(mockResponse({
       status: 200,
@@ -253,9 +267,8 @@ test("probeUrl: produces findings + status + duration", async () => {
 // initial hostname check could 302 to an internal/metadata address and the
 // fetch would silently chase it. Now every hop uses `redirect: "manual"`
 // and is re-validated through the same SSRF guard as the initial URL.
-// These tests use real public hostnames (example.com/example.org) since
-// probeUrl's internal SSRF check always resolves real DNS (no injection
-// point) — confirmed to work in this sandbox by the existing tests above.
+// These tests use public-looking hostnames (example.com/example.org) and
+// inject the DNS resolver (`_dnsAdapter`), so they need no network.
 // ---------------------------------------------------------------------------
 
 function mockFetchSequence(responses) {
@@ -281,6 +294,7 @@ function mockRedirectResponse(location, status = 302) {
 
 test("probeUrl: follows a single redirect to a safe absolute URL", async () => {
   const r = await probeUrl({
+    _dnsAdapter: publicDns,
     url: "https://example.com",
     _fetch: mockFetchSequence([
       mockRedirectResponse("https://example.org/"),
@@ -293,6 +307,7 @@ test("probeUrl: follows a single redirect to a safe absolute URL", async () => {
 
 test("probeUrl: follows a relative redirect Location by resolving against the current URL", async () => {
   const r = await probeUrl({
+    _dnsAdapter: publicDns,
     url: "https://example.com/start",
     _fetch: mockFetchSequence([
       mockRedirectResponse("/moved"),
@@ -304,6 +319,7 @@ test("probeUrl: follows a relative redirect Location by resolving against the cu
 
 test("probeUrl: refuses to follow a redirect to a blocked/private address", async () => {
   const r = await probeUrl({
+    _dnsAdapter: publicDns,
     url: "https://example.com",
     _fetch: mockFetchSequence([
       mockRedirectResponse("http://127.0.0.1/secret"),
@@ -316,9 +332,36 @@ test("probeUrl: refuses to follow a redirect to a blocked/private address", asyn
 
 test("probeUrl: refuses to follow a redirect to the cloud metadata IP", async () => {
   const r = await probeUrl({
+    _dnsAdapter: publicDns,
     url: "https://example.com",
     _fetch: mockFetchSequence([
       mockRedirectResponse("http://169.254.169.254/latest/meta-data/"),
+    ]),
+  });
+  assert.equal(r.error, "redirect-blocked");
+});
+
+test("probeUrl: the injected resolver is the one the SSRF guard uses (name resolving to a private IP is refused)", async () => {
+  let fetched = false;
+  const r = await probeUrl({
+    _dnsAdapter: { lookup: async () => [{ address: "10.0.0.5", family: 4 }] },
+    url: "https://rebind.example.com",
+    _fetch: async () => { fetched = true; return mockResponse(); },
+  });
+  assert.equal(r.error, "blocked-address");
+  assert.equal(fetched, false, "must not fetch an address the guard refused");
+});
+
+test("probeUrl: a redirect to a name that resolves to a private IP is refused (DNS rebinding)", async () => {
+  const dns = {
+    lookup: async (host) => [{ address: host === "internal.example.org" ? "192.168.1.9" : "93.184.216.34", family: 4 }],
+  };
+  const r = await probeUrl({
+    _dnsAdapter: dns,
+    url: "https://example.com",
+    _fetch: mockFetchSequence([
+      mockRedirectResponse("https://internal.example.org/admin"),
+      mockResponse({ status: 200, headers: {} }), // must never be reached
     ]),
   });
   assert.equal(r.error, "redirect-blocked");
@@ -332,6 +375,7 @@ test("probeUrl: caps redirect chains at MAX_REDIRECTS", async () => {
     responses.push(mockRedirectResponse(`https://example.com/hop-${i}`));
   }
   const r = await probeUrl({
+    _dnsAdapter: publicDns,
     url: "https://example.com",
     _fetch: mockFetchSequence(responses),
   });
@@ -340,6 +384,7 @@ test("probeUrl: caps redirect chains at MAX_REDIRECTS", async () => {
 
 test("probeUrl: a redirect response with no Location header is treated as the final response", async () => {
   const r = await probeUrl({
+    _dnsAdapter: publicDns,
     url: "https://example.com",
     _fetch: mockFetchOne({
       status: 302,

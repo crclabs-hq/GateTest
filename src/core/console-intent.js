@@ -206,9 +206,12 @@ function isDefaultReporter(state, blockOpen, pos, consoleArgs, consoleClose) {
  * @param {string[]} maskedLines  same lines, strings/templates/comments blanked
  * @param {number} index          zero-based line of the call
  * @param {number} col            column of `console` on that line
- * @param {{repo?: {texts: Function}, file?: string}} [ctx]  the repo view and
+ * @param {{repo?: {texts: Function}, file?: string, out?: object}} [ctx]  the repo view and
  *   this file's path; without a repo view, a flag whose proof needs other
- *   files (an exported function, process.env) is not proven
+ *   files (an exported function, process.env) is not proven. `out`, when
+ *   given, gets `out.notProven`: `{ kind, line, why }` when the call is NOT
+ *   deliberate and its flag proof was refused because a computed global
+ *   access (`window[fnName]`) voided it, else null
  * @returns {string|null}
  */
 let joined = { masked: null };
@@ -226,8 +229,19 @@ function fileText(rawLines, maskedLines) {
 
 const CONSOLE_CALL_RE = /console\s*\.\s*(?:log|debug|info)\s*\(/y;
 
-function deliberateConsoleReason(rawLines, maskedLines, index, col, { repo = null, file = null } = {}) {
+function deliberateConsoleReason(rawLines, maskedLines, index, col, { repo = null, file = null, out = null } = {}) {
+  const reason = deliberateReason(rawLines, maskedLines, index, col, repo, file);
+  // Not deliberate, and the flag proof was refused because a computed global
+  // access voided it: hand the reason on (`{ kind, line, why }`, from
+  // js-computed-calls.js) so the finding says why the flag is not proven off.
+  // Nothing is added when the proof was never consulted or failed for another reason.
+  if (out) out.notProven = reason === null ? fileText(rawLines, maskedLines).voidedWhy : null;
+  return reason;
+}
+
+function deliberateReason(rawLines, maskedLines, index, col, repo, file) {
   const state = fileText(rawLines, maskedLines);
+  state.voidedWhy = null;
   // The run's repo view (every non-test text file) and this file's absolute
   // path: the flag proof reads callers and committed .env files with them.
   state.repo = repo;

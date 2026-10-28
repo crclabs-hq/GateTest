@@ -285,7 +285,8 @@ describe('runWorkerTick — api-host rows with a git URL (KI #113 Phase 2)', () 
     });
 
     assert.strictEqual(scanArgs.repoUrl, 'https://github.com/alice/webapp', 'the same URL the caller submitted, not a reconstructed one');
-    assert.notStrictEqual(scanArgs.opts && scanArgs.opts.enforceBudget, true, 'the api-host job does not enforce the budget until GET /api/v1/scans/:id surfaces the cut (review of PR 7173)');
+    // The budget is not a flag any more (GT-3.12): the engine always stops at the hosted budget, and GET /api/v1/scans/:id returns the cut as partial / checked.
+    assert.strictEqual(Boolean(scanArgs.opts && 'enforceBudget' in scanArgs.opts), false, 'no per-caller budget flag to forget');
     assert.strictEqual(callbackCalls, 0, 'api rows have no callback consumer');
     assert.strictEqual(qs.calls.markDone.length, 1);
     assert.strictEqual(qs.calls.markDone[0].id, 42);
@@ -895,6 +896,21 @@ describe('runWorkerTick — continuous AI budget gate', () => {
     await runWorkerTick({ sql: SQL, queueStore: qs, runScan, sendCallback: async () => ({}), continuousStore: cs });
     assert.strictEqual(tierUsed, 'full');
     assert.deepStrictEqual(cs.calls.checkAiAllowance, ['sub_123']);
+  });
+
+  it('GT-3.3: a queued run is a PAID run (never gated by the daily server-key ceiling) only when the allowance allowed it', async () => {
+    const { isPaidRun } = require('../website/app/lib/server-spend-guard');
+    const seen = async (cs) => {
+      let paid = null;
+      const runScan = async () => { paid = isPaidRun(); return makeScanResult(); };
+      await runWorkerTick({ sql: SQL, queueStore: makeQueueStore({ nextJob: makeJob() }), runScan, sendCallback: async () => ({}), continuousStore: cs });
+      return paid;
+    };
+    const sub = { stripe_subscription_id: 'sub_123' };
+    assert.strictEqual(await seen(makeContinuousStore({ subscription: sub, allowance: { allowed: true } })), true, 'allowance allowed: paid');
+    assert.strictEqual(await seen(makeContinuousStore({ subscription: sub, allowance: { allowed: false } })), false, 'allowance exhausted: unpaid');
+    assert.strictEqual(await seen(makeContinuousStore({ subscription: null })), false, 'no subscription: unpaid');
+    assert.strictEqual(await seen(undefined), false, 'no store at all: unpaid');
   });
 
   it('falls back to quick when the monthly AI budget is exhausted', async () => {

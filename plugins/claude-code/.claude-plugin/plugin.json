@@ -1,0 +1,19 @@
+{
+  "name": "gatetest",
+  "displayName": "GateTest",
+  "version": "1.0.0",
+  "description": "Blocks an AI agent from finishing until its work is actually done: no stubs, no skipped tests, no secrets, no blocking findings.",
+  "author": { "name": "GateTest" },
+  "homepage": "https://gatetest.io",
+  "repository": "https://github.com/crclabs-hq/gatetest",
+  "license": "MIT",
+  "keywords": ["quality-gate", "testing", "security", "stop-hook", "mcp"],
+  "userConfig": {
+    "install_check": {
+      "type": "boolean",
+      "title": "Check packages before install (on by default)",
+      "description": "Before an install command runs, ask the public npm / PyPI / crates.io registry whether each package exists and is not brand-new. Sends package names to those registries; turn it off to stop that.",
+      "default": true
+    }
+  }
+}

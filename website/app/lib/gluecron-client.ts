@@ -40,6 +40,19 @@ import https from "https";
 import http from "http";
 import { URL } from "url";
 
+// A credential is bound to its host (host-credential.js, the one definition):
+// every GitHub-bound Authorization header below is built by `bearerHeaderFor`,
+// which omits it for a Gluecron token. Gluecron-bound calls carry only the
+// configured GLUECRON_API_TOKEN, attached in `gluecronApi`.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const hostCredential = require("./host-credential") as {
+  isGluecronToken: (token: string) => boolean;
+  isGithubToken: (token: string) => boolean;
+  githubCredential: (token: string) => string;
+  githubAuthHeader: (token: string) => Record<string, string>;
+  bearerHeaderFor: (url: string, token: string) => Record<string, string>;
+};
+
 const DEFAULT_BASE_URL = "https://gluecron.com";
 const GITHUB_API_TIMEOUT_MS = 60000;
 
@@ -67,16 +80,58 @@ export function getGithubToken(): string {
   return process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
 }
 
+/**
+ * The repository does not exist on the host (or, for a private repo, nothing
+ * we may use can see it). A typed result, not a string to sniff: every caller
+ * that turns a repo-read failure into customer text asks `isRepoNotFound`
+ * first, so a typo'd repo name reads "not found" and never "our credential was
+ * rejected" (GT-F.67, ROADMAP KI 112: a typo'd name was answered with the box's
+ * dead GITHUB_TOKEN's 401).
+ */
+export class RepoNotFoundError extends Error {
+  readonly code = "repo-not-found";
+  readonly httpStatus = 404;
+  readonly target: string;
+  constructor(owner: string, repo: string, ref: string) {
+    const what = !ref || ref === "HEAD" ? "repository not found (check the owner and name)" : "repository or ref not found (check the owner, name and ref)";
+    super(what);
+    this.name = "RepoNotFoundError";
+    this.target = `${owner}/${repo}`;
+  }
+}
+
+export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "repo-not-found";
+}
+
+/** The HTTP status a failed archive read carried (repo-snapshot.js `httpError`), or 0. */
+function archiveStatus(err: unknown): number {
+  const status = typeof err === "object" && err !== null ? (err as { httpStatus?: unknown }).httpStatus : 0;
+  return typeof status === "number" ? status : 0;
+}
+
+/**
+ * Is `token` a credential for GitHub (route the call there)? A Gluecron token
+ * never is, whatever else is configured. The single answer for fetchTree,
+ * fetchBlob and every write helper (they each carried their own copy).
+ */
 function isGitHubToken(token: string): boolean {
-  if (!token) return false;
-  const ghToken = getGithubToken();
-  return (
-    !getToken() ||
-    token.startsWith("ghp_") ||
-    token.startsWith("gho_") ||
-    token.startsWith("github_pat_") ||
-    (ghToken !== "" && token === ghToken)
-  );
+  return token !== "" && readsFromGitHub(token);
+}
+
+/**
+ * Do tree and blob READS go to GitHub for this token? Unlike `isGitHubToken`
+ * this is also true for NO token when Gluecron is not configured: the read is
+ * then anonymous, and the anonymous GitHub rungs below are the only ones left.
+ */
+function readsFromGitHub(token: string): boolean {
+  if (hostCredential.isGluecronToken(token)) return false;
+  return !getToken() || hostCredential.isGithubToken(token);
+}
+
+/** The Authorization header for a GitHub request: empty when `token` is not GitHub's. */
+function githubAuth(token: string): Record<string, string> {
+  return hostCredential.githubAuthHeader(token);
 }
 
 interface GluecronApiResponse {
@@ -140,9 +195,9 @@ export async function gluecronApi(
     "User-Agent": "GateTest/1.2.0 (+gluecron)",
     Accept: "application/json",
   };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  // Bound to the destination actually requested: a path such as "//other.host/x"
+  // resolves to another origin, and the credential is then withheld.
+  Object.assign(headers, hostCredential.bearerHeaderFor(new URL(path, baseUrl).href, token));
   if (payload) {
     headers["Content-Type"] = "application/json";
     headers["Content-Length"] = String(Buffer.byteLength(payload));
@@ -315,7 +370,7 @@ function treeUnreadable(
 /** GitHub REST headers — anonymous when `token` is empty. */
 function githubHeaders(token: string): Record<string, string> {
   const headers: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  Object.assign(headers, githubAuth(token));
   return headers;
 }
 
@@ -397,12 +452,7 @@ async function fetchTreeWithMetadata(
   ref: string,
   token: string,
 ): Promise<FetchTreeResult> {
-  const isGitHub =
-    !getToken() ||
-    token.startsWith("ghp_") ||
-    token.startsWith("gho_") ||
-    token === (process.env.GITHUB_TOKEN || "") ||
-    token === (process.env.GATETEST_GITHUB_TOKEN || "");
+  const isGitHub = readsFromGitHub(token);
 
   // Why the tree fetch failed, if it did. An unreadable tree and a genuinely
   // empty repo are DIFFERENT states, and conflating them told customers
@@ -417,7 +467,7 @@ async function fetchTreeWithMetadata(
         `https://api.github.com/repos/${owner}/${repo}/git/trees/${ref}?recursive=1`,
         {
           headers: {
-            Authorization: `Bearer ${token}`,
+            ...githubAuth(token),
             "User-Agent": "GateTest",
             Accept: "application/vnd.github.v3+json",
           },
@@ -556,12 +606,12 @@ export async function fetchBlob(
   token: string
 ): Promise<string> {
   // GitHub fallback
-  const isGitHub = !getToken() || token.startsWith("ghp_") || token.startsWith("gho_") || token === (process.env.GITHUB_TOKEN || "") || token === (process.env.GATETEST_GITHUB_TOKEN || "");
+  const isGitHub = readsFromGitHub(token);
   if (isGitHub && token) {
     try {
       const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
-        { headers: { Authorization: `Bearer ${token}`, "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
+        { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
       );
       if (ghRes.ok) {
         const ghData = await ghRes.json() as { content?: string; encoding?: string };
@@ -709,10 +759,32 @@ export async function loadRepoFiles(
 
   // 1 + 2: archive (credentialed, then anonymous). GitHub-hosted only —
   // Gluecron repos have no codeload equivalent yet (TODO(host-parity)).
-  const attempts: Array<{ tok: string; source: RepoFilesResult["source"] }> = token
-    ? [{ tok: token, source: "archive" }, { tok: "", source: "archive-anonymous" }]
-    : [{ tok: "", source: "archive-anonymous" }];
+  //
+  // GT-F.67: a 404 from the ANONYMOUS archive is final for GitHub: the repo
+  // does not exist, or it is private and no credential we hold can see it. It
+  // never triggers a retry with the box-wide GITHUB_TOKEN / GATETEST_GITHUB_TOKEN
+  // (dead on the box, KI 112): that retry could only turn "not found" into
+  // "our credential was rejected". The box-wide token is therefore tried
+  // AFTER the anonymous archive and only when that failed for another reason
+  // (over the size cap, upstream outage). A caller-supplied token (a GitHub
+  // App installation token, plausibly valid, and the only way a private repo
+  // is readable) keeps the credentialed-first order, and if that token is
+  // actively refused (401/403) the failure stays an honest auth error.
+  //
+  // The credential is bound to its host: `token` may be Gluecron's (resolveRepoAuth
+  // returns it when Gluecron answers the repo ping), and the GitHub archive must
+  // never see it. `archiveToken` is "" for any non-GitHub credential, so such a
+  // load makes one anonymous archive attempt and then reads the repo from
+  // Gluecron below, with Gluecron's own credential.
+  const archiveToken = hostCredential.githubCredential(token);
+  const anonAttempt = { tok: "", source: "archive-anonymous" as RepoFilesResult["source"] };
+  const authAttempt = { tok: archiveToken, source: "archive" as RepoFilesResult["source"] };
+  const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
+  const attempts = boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
+  let publicArchive404 = false;
+  let credentialRefused = false;
   for (const attempt of attempts) {
+    if (boxWide && attempt.tok && publicArchive404) break; // never send the box-wide token after a public 404
     try {
       // maxFiles caps TEXT files kept by the archive reader; ask for headroom
       // so a filter that drops vendor dirs still leaves `maxFiles` to load.
@@ -733,11 +805,28 @@ export async function loadRepoFiles(
       return { paths: snap.paths, fileContents, source: attempt.source, truncated, warning };
     } catch (err) {
       failures.push(err instanceof Error ? err.message : String(err));
+      const status = archiveStatus(err);
+      if (!attempt.tok && status === 404) publicArchive404 = true;
+      if (attempt.tok && (status === 401 || status === 403)) credentialRefused = true;
     }
   }
 
+  // The public archive said 404 and no credential of ours was refused. Nothing
+  // on GitHub can answer differently, but Gluecron may hold a repo GitHub does
+  // not: if it is configured, ask it (with no GitHub credential). Otherwise,
+  // or if it cannot see the repo either, the answer is "not found".
+  const publicNotFound = publicArchive404 && !credentialRefused;
+  if (publicNotFound && !getToken()) throw new RepoNotFoundError(owner, repo, ref);
+
   // 3: tree + capped blob reads (the historical path).
-  const tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", token);
+  let tree: FetchTreeResult;
+  const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
+  try {
+    tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken);
+  } catch (err) {
+    if (publicNotFound) throw new RepoNotFoundError(owner, repo, ref);
+    throw err;
+  }
   const ordered = orderForLoad(tree.paths, filter, prioritize);
   const toRead = ordered.slice(0, Math.min(maxBlobReads, maxFiles));
   const fileContents: Array<{ path: string; content: string }> = [];
@@ -750,7 +839,7 @@ export async function loadRepoFiles(
       if (i >= toRead.length) return;
       const p = toRead[i];
       try {
-        const content = await fetchBlob(owner, repo, p, ref || "HEAD", token);
+        const content = await fetchBlob(owner, repo, p, ref || "HEAD", readToken);
         if (content) fileContents.push({ path: p, content });
       } catch {
         /* error-ok — a single unreadable blob is not fatal */
@@ -923,7 +1012,7 @@ async function attemptGithubBaseBranchSha(
   logTag: string,
 ): Promise<{ sha: string; defaultBranch: string } | { reason: string }> {
   const bearerHeaders: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" };
-  if (token) bearerHeaders.Authorization = `Bearer ${token}`;
+  Object.assign(bearerHeaders, githubAuth(token));
 
   const bearer = await fetchGithubRepoAndRefSha(owner, repo, branch, bearerHeaders);
   if (bearer.ok) return { sha: bearer.sha, defaultBranch: bearer.defaultBranch };
@@ -1061,7 +1150,7 @@ export async function fetchFileSha(
     try {
       const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`,
-        { headers: { Authorization: `Bearer ${token}`, "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
+        { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
       );
       if (ghRes.ok) {
         const ghData = await ghRes.json() as { sha?: string };
@@ -1176,7 +1265,7 @@ function githubCommentRequest(token: string): CommentRequest {
     const res = await fetchWithTimeout(`https://api.github.com${apiPath}`, {
       method,
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...githubAuth(token),
         "User-Agent": "GateTest",
         Accept: "application/vnd.github.v3+json",
         ...(body ? { "Content-Type": "application/json" } : {}),
@@ -1232,7 +1321,7 @@ export async function createBranch(
       const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/git/refs`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...githubAuth(token),
           "User-Agent": "GateTest",
           Accept: "application/vnd.github.v3+json",
           "Content-Type": "application/json",
@@ -1279,7 +1368,7 @@ export async function upsertFile(
         {
           method: "PUT",
           headers: {
-            Authorization: `Bearer ${token}`,
+            ...githubAuth(token),
             "User-Agent": "GateTest",
             Accept: "application/vnd.github.v3+json",
             "Content-Type": "application/json",
@@ -1340,7 +1429,7 @@ export async function openPullRequest(
       const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/pulls`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...githubAuth(token),
           "User-Agent": "GateTest",
           Accept: "application/vnd.github.v3+json",
           "Content-Type": "application/json",

@@ -26,6 +26,12 @@
     "rules still report, as warnings. This is the floor being lowered by evidence (the false positive is the",
     "control in tests/recall-nodegoat-gaps.test.js), not to make a build pass.",
     "",
+    "2026-10-27 (GT-F.17): both were promoted back to \"blocks\", this time on a fact the repository proves: it commits a TLS",
+    "private key and certificate that no live file names, so its HTTPS server was switched off, not moved behind a proxy",
+    "(src/core/tls-credentials.js; the load-balancer false positive stays a warning, tests/recall-nodegoat-f17.test.js).",
+    "`marked` stays a recall gap by its dependency line (package.json:17: an advisory database is the only evidence),",
+    "and a new entry, a9-marked-sanitize-option, judges the code that relies on marked's own `sanitize` option.",
+    "",
     "Line numbers are only true at `sha`; the corpus refuses this file when the manifest pins another commit."
   ],
   "repo": "NodeGoat",
@@ -187,16 +193,22 @@
       "kind": "A3/A5 session cookie without httpOnly/secure",
       "file": "server.js",
       "line": 78,
-      "expect": "not-blocking",
-      "today": "the session cookie has no secure flag and nothing in the code serves TLS, but cookie-sec:js-session-cleartext is a WARNING since 2026-10-26 (review of PR 7022): code with no TLS in it is not proof the wire is plain \u2014 a load balancer terminates TLS in front of a plain-HTTP Node process (socket.io needs http.createServer(app) for the same reason). Demoted from blocks on purpose, with the false positive that proved it as the control (tests/recall-nodegoat-gaps.test.js, 'no TLS in the code is not proof of cleartext'); NodeGoat's file is indistinguishable from that one."
+      "expect": "blocks",
+      "rules": [
+        { "module": "cookieSecurity", "rule": "cookie-sec:js-session-cleartext" }
+      ],
+      "promoted": "2026-10-27 (GT-F.17): cookie-sec:js-session-cleartext is an ERROR again, but only on proof the load-balancer reading does not fit: the repository commits a TLS private key and certificate (artifacts/cert/server.key, server.crt) that no live file names, so its HTTPS server was switched off, not moved behind a proxy (src/core/tls-credentials.js). Code with no TLS in it, and no committed credentials, stays a warning \u2014 the false positive that demoted this on 2026-10-26 is the control (tests/recall-nodegoat-gaps.test.js, 'no TLS in the code is not proof of cleartext'; tests/recall-nodegoat-f17.test.js)."
     },
     {
       "id": "a6-insecure-http",
       "kind": "A6 sensitive data exposure: http.createServer, no TLS",
       "file": "server.js",
       "line": 145,
-      "expect": "not-blocking",
-      "today": "cookie-sec:js-session-cleartext-listener is a WARNING since 2026-10-26 (review of PR 7022), for the same reason as a3-session-cookie-flags: http.createServer(app) with no TLS in the code is what a socket.io app behind a TLS-terminating load balancer looks like too. Demoted from blocks on purpose; the commented-out https.createServer beside it is the only difference and a repository scan cannot tell a disabled TLS server from a moved one."
+      "expect": "blocks",
+      "rules": [
+        { "module": "cookieSecurity", "rule": "cookie-sec:js-session-cleartext-listener" }
+      ],
+      "promoted": "2026-10-27 (GT-F.17): the same proof as a3-session-cookie-flags — a plain http.createServer in an app that also commits a TLS key and certificate nothing loads. A bare http.createServer(app) without that (socket.io behind a TLS-terminating load balancer) is still only a warning."
     },
     {
       "id": "a7-benefits-get-no-admin-check",
@@ -226,7 +238,18 @@
       "file": "package.json",
       "line": 17,
       "expect": "not-blocking",
-      "today": "npm audit blocks on marked (security:npm-audit:marked) without a line — live evidence, which the corpus does not judge (NOT_RULE_EVIDENCE). Left open on purpose (2026-10-25): the only evidence that marked 0.3.5 is vulnerable is an advisory database, which changes by the day; a version table frozen into the engine and chosen by hand would be a rule written to match this package, not evidence."
+      "today": "npm audit blocks on marked (security:npm-audit:marked) without a line — live evidence, which the corpus does not judge (NOT_RULE_EVIDENCE). Left open on purpose (2026-10-25, re-read 2026-10-27): the only evidence that marked 0.3.5 is vulnerable is an advisory database, which changes by the day; a version table frozen into the engine and chosen by hand would be a rule written to match this package, not evidence. THIS LINE stays a recall gap. The code that uses the component is judged next to it, by a rule that reads no version: a9-marked-sanitize-option."
+    },
+    {
+      "id": "a9-marked-sanitize-option",
+      "kind": "A9 known-vulnerable component, as used: marked.setOptions({ sanitize: true }) trusted to sanitise user memos",
+      "file": "server.js",
+      "line": 127,
+      "expect": "blocks",
+      "rules": [
+        { "module": "security", "rule": "security:marked-sanitize-option" }
+      ],
+      "promoted": "2026-10-27 (GT-F.17): added beside a9-marked-xss-dependency, which is NOT replaced. marked documents its `sanitize` option as not secure and removed it in 8.0.0 (where it is ignored), so an app that relies on it renders user markdown unsanitised; the rule reads the option in the code (src/core/marked-sanitize.js), never a version or an advisory table (tests/recall-nodegoat-f17.test.js)."
     }
   ]
 }

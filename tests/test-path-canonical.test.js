@@ -76,6 +76,19 @@ describe('BaseModule._isTestPath — canonical predicate', () => {
     'testsuite/run.js',
     'src/test-suite/a.js',
     'java/test_suites/AllTests.java',
+    // Go's tool finds tests by BASENAME: `go test` compiles every `<name>_test.go`
+    // beside the code it tests (GT-D.4 review, 2026-10-27 — the test-integrity
+    // rules kept a private `_test.go` check because this list did not know it).
+    'add_test.go',
+    'pkg/server_test.go',
+    'cmd/app/main_test.go',
+    'internal/db/db_test.go',
+    'PKG/Server_Test.GO',
+    // JUnit finds tests by CLASS name (GT-F.80, folded in from java.js's
+    // private pattern): the capital T is the word boundary.
+    'src/main/java/com/acme/OrderServiceTest.java',
+    'FooTests.java',
+    'Test.java',
   ];
   const NO_MATCH = [
     'src/app.js',
@@ -110,6 +123,22 @@ describe('BaseModule._isTestPath — canonical predicate', () => {
     // carrying them stays application code, and `docs/` is not a harness.
     'lib/benchmark.js',
     'src/benchmarking/timer.js',
+    // The Go basename is a whole word at end-of-path too: the test word inside
+    // an identifier, a bare `test.go`, or a `_test.go` that is not the basename's end.
+    'src/contest.go',
+    'src/latest.go',
+    'src/attest.go',
+    'src/greatest.go',
+    'src/testing.go',
+    'src/test.go',
+    'src/main_test.go.bak',
+    // Case-sensitive: the lowercase word inside an identifier is not a test class.
+    'src/main/java/Contest.java',
+    'src/main/java/Latest.java',
+    'src/main/java/Attest.java',
+    'src/main/java/OrderServiceTest.java.bak',
+    'src/main/java/Test.javax',
+    'a/foo_test.go/b.go',
     'src/testsuitebuilder.js',   // a file name, not a directory segment
     'src/mytestsuite/x.js',      // no separator before the test word
     'docs/api.js',
@@ -197,6 +226,42 @@ describe('KI #77 — the drift cannot come back', () => {
     assert.deepStrictEqual(offenders, [], 'use this._isTestPath() / isTestPath() instead of a local copy');
   });
 
+  it('no module or core file carries its own `_test.go` check — the canonical predicate knows it', () => {
+    // The test-integrity rules had `basename.endsWith('_test.go')` beside the
+    // canonical predicate: a second answer to "is this a Go test file". The
+    // shape (the literal, plain or escaped) is forbidden outside the home;
+    // comments may name it.
+    const offenders = [];
+    for (const dir of SCANNED_DIRS) {
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.endsWith('.js')) continue;
+        const rel = path.relative(path.join(__dirname, '..'), path.join(dir, f)).replace(/\\/g, '/');
+        if (rel === 'src/core/test-paths.js') continue;
+        fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach((line, i) => {
+          if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) return;
+          if (/_test(?:\\\.|\.)go\b/.test(line)) offenders.push(`${rel}:${i + 1} ${line.trim().slice(0, 80)}`);
+        });
+      }
+    }
+    assert.deepStrictEqual(offenders, [], 'use isTestPath() from src/core/test-paths.js');
+  });
+
+  it('POSITIVE CONTROL: the guard above sees the shape it forbids', () => {
+    for (const line of ["return base.endsWith('_test.go');", 'const re = /_test\\.go$/;']) {
+      assert.ok(/_test(?:\\\.|\.)go\b/.test(line), line);
+    }
+    assert.ok(!/_test(?:\\\.|\.)go\b/.test('const x = isTestPath(file);'));
+  });
+
+  it('the test-integrity rules read the canonical predicate, the extension table and the stem grammar from their homes', () => {
+    const lang = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'test-integrity-lang.js'), 'utf8');
+    const rules = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'test-integrity-rules.js'), 'utf8');
+    assert.match(lang, /require\('\.\/source-extensions'\)/);
+    assert.doesNotMatch(lang, /LANG_BY_EXT\s*=/, 'the extension table has one home: source-extensions.js');
+    assert.match(rules, /testSubjectStem[\s\S]*require\('\.\/test-paths'\)|require\('\.\/test-paths'\)[\s\S]*testSubjectStem/);
+    assert.doesNotMatch(rules, /function\s+stemOf\b/, 'the test-filename grammar has one home: test-paths.js');
+  });
+
   it('base-module imports the definition rather than declaring it', () => {
     const src = fs.readFileSync(path.join(MODULES_DIR, 'base-module.js'), 'utf8');
     assert.match(src, /require\('\.\.\/core\/test-paths'\)/);
@@ -223,6 +288,58 @@ describe('KI #77 — the drift cannot come back', () => {
     // responsibility in one place.
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'test-paths.js'), 'utf8');
     assert.match(src, /function isTestPath\(relPath(?:, harnessDirs)?\)\s*\{[\s\S]*?replace\(\/\\\\\/g, '\/'\)/);
+  });
+});
+
+describe('GT-F.80 — language rules carry no test-path pattern of their own', () => {
+  // go.js kept `testFilePattern: /_test\.go$/`, python/java/rust their own:
+  // four more answers to "is this a test file" that the canonical predicate
+  // already knew (or, for java's `FooTest.java`, now knows). The shape is a
+  // local test-path regex declared in a language rule; the one definition is
+  // src/core/test-paths.js. The scan covers src/core/language-rules/ because
+  // the guards above read only the top level of src/core and src/modules.
+  const LANG_DIR = path.join(__dirname, '..', 'src', 'core', 'language-rules');
+  const LOCAL_TEST_PATH_PATTERN = /\b(?:testFilePattern|testPathPattern|testFileRe|TEST_(?:PATH|FILE|DIR)_RE)\s*[:=]/;
+
+  function offendersIn(lines) {
+    return lines
+      .map((line, i) => [i + 1, line])
+      .filter(([, line]) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
+      .filter(([, line]) => LOCAL_TEST_PATH_PATTERN.test(line))
+      .map(([n, line]) => `${n} ${line.trim().slice(0, 80)}`);
+  }
+
+  it('no file under src/core/language-rules/ declares a test-path pattern', () => {
+    const found = [];
+    for (const f of fs.readdirSync(LANG_DIR)) {
+      if (!f.endsWith('.js')) continue;
+      const lines = fs.readFileSync(path.join(LANG_DIR, f), 'utf8').split('\n');
+      for (const o of offendersIn(lines)) found.push(`src/core/language-rules/${f}:${o}`);
+    }
+    assert.deepStrictEqual(found, [], 'ask isTestPath() from src/core/test-paths.js; add a shape there with a MATCH/NO_MATCH case');
+  });
+
+  it('POSITIVE CONTROL: the guard sees the shapes it forbids', () => {
+    for (const line of [
+      '  testFilePattern: /_test\\.go$/,',
+      '  testFilePattern: /(^|\\/)tests?\\//i,',
+      'const TEST_FILE_RE = /Test\\.java$/;',
+    ]) {
+      assert.deepStrictEqual(offendersIn([line]).length, 1, line);
+    }
+    assert.deepStrictEqual(offendersIn(['// testFilePattern: was here', 'const x = isTestPath(rel);']), []);
+  });
+
+  it('the go, python, java and rust specs declare none, and the predicate answers for them', () => {
+    const { isTestPath } = require('../src/core/test-paths');
+    for (const spec of [require('../src/core/language-rules/go').GO_SPEC, require('../src/core/language-rules/python').PYTHON_SPEC, require('../src/core/language-rules/java').JAVA_SPEC, require('../src/core/language-rules/rust').RUST_SPEC]) {
+      assert.strictEqual(spec.testFilePattern, undefined, spec.name);
+    }
+    assert.strictEqual(isTestPath('pkg/a_test.go'), true);
+    assert.strictEqual(isTestPath('app/test_a.py'), true);
+    assert.strictEqual(isTestPath('src/FooTest.java'), true);
+    assert.strictEqual(isTestPath('crate/tests/it.rs'), true);
+    assert.strictEqual(isTestPath('src/main.rs'), false);
   });
 });
 

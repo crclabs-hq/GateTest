@@ -4,6 +4,8 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { consumeSseStream } from "@/app/components/url-scan-flow-sse";
 import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
+import { withRef } from "@/app/lib/attribution";
+import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
@@ -129,6 +131,9 @@ interface ScanResult {
   engine?: string | null;
   /** Why a run the engine did not judge has no grade. Null on the engine. */
   engineNote?: string | null;
+  /** The time-budget cut (gate-verdict.js partialSummaryOf): null on a full run. A cut run carries no grade. */
+  partial?: { status: "PARTIAL" | "NOT_CHECKED"; sentence?: string } | null;
+  checked?: "full" | "partial" | "not_checked";
   totalIssues: number;
   duration: number;
   healthScore: number | null;
@@ -558,7 +563,7 @@ export default function PlaygroundPage() {
     try {
       const res = await fetch("/api/playground/scan/stream", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...refHeaders() },
         body: JSON.stringify({ repo_url: cleanUrl }),
         signal: abortRef.current.signal,
       });
@@ -601,6 +606,7 @@ export default function PlaygroundPage() {
           }
           addLine("info", "─────────────────────────────────");
           addLine("done", `Scan complete — ${completed.countLabel ?? `${completed.totalIssues} findings`} · ${(completed.duration / 1000).toFixed(1)}s engine time · Grade ${completed.grade}`);
+          if (completed.partial?.sentence) addLine("info", completed.partial.sentence);
           if (completed.upgradeNote) addLine("info", completed.upgradeNote);
           if (completed.engine && completed.engine !== "cli") addLine("info", `Not the engine — ${completed.engineNote ?? "a fallback scanner ran this scan; no grade is given."}`);
           if (completed.scopeLabel) addLine("info", completed.scopeLabel);
@@ -638,6 +644,9 @@ export default function PlaygroundPage() {
   // prefills the input and starts the free scan, so the visitor's first click
   // on the site is already a running scan (2026-09-10).
   useEffect(() => {
+    // Remember the ?ref= this page was opened with before the permalink
+    // rewrites the address bar (kept in memory only; see adoption-client.ts).
+    landingRef();
     const repo = new URLSearchParams(window.location.search).get("repo");
     if (!repo) return;
     setUrl(repo);
@@ -652,7 +661,8 @@ export default function PlaygroundPage() {
     if (!result) return;
     const shareUrl = permalink || (result.shareToken ? `${window.location.origin}/playground?s=${result.shareToken}` : null);
     if (!shareUrl) return;
-    navigator.clipboard?.writeText(shareUrl).then(() => {
+    // The link in the address bar stays clean; the copy carries its channel (?ref=share).
+    navigator.clipboard?.writeText(withRef(shareUrl, "share")).then(() => {
       setShareCopied(true);
       setTimeout(() => setShareCopied(false), 2000);
     }).catch(() => {}); // error-ok: best-effort UI nicety; feature may be unavailable in this browser
@@ -668,6 +678,9 @@ export default function PlaygroundPage() {
   // not "cli") renders as cannot-tell. A share link from before the field
   // existed carries no `engine` and renders as it always did.
   const resultNotEngine = Boolean(result && result.engine && result.engine !== "cli");
+  // A run the time budget cut short is never a pass and has no grade (GT-3.12).
+  // A result with no `partial` (a share link signed before this) is not claimed cut.
+  const resultCut = result && result.partial && (result.partial.status === "PARTIAL" || result.partial.status === "NOT_CHECKED") ? result.partial : null;
 
   const progressNow = scanProgress.progressView(progress);
 
@@ -831,6 +844,16 @@ export default function PlaygroundPage() {
                   </div>
                 )}
 
+                {/* The time budget cut this run: the engine's one sentence, no grade (GT-3.12). */}
+                {resultCut && (
+                  <div role="status" data-engine-verdict="cut" className="rounded-xl border border-border section-alt px-4 py-3 space-y-1">
+                    <p className="text-sm font-bold text-foreground">
+                      <StateGlyph state="notChecked" label={resultCut.status === "NOT_CHECKED" ? "Not checked — not a pass" : "Partial scan — not a pass"} />
+                    </p>
+                    {resultCut.sentence && <p className="text-xs text-muted">{resultCut.sentence}</p>}
+                  </div>
+                )}
+
                 {/* Health score + module grid */}
                 <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-8 items-start">
                   <GradeRing
@@ -870,7 +893,7 @@ export default function PlaygroundPage() {
                       <p className="text-xs text-muted">{result.gradeSummary}</p>
                     )}
 
-                    {result.totalModules ? (
+                    {result.totalModules && !resultCut ? (
                       <p className="text-xs text-muted">
                         {result.freeModules ?? result.modules.length} of {result.totalModules} modules ran. The rest are not in the {FREE_SUITE_LABEL}.
                       </p>
@@ -1036,7 +1059,7 @@ export default function PlaygroundPage() {
                   <div className="rounded-xl bg-panel text-panel-foreground border border-panel-border p-3 font-mono text-xs overflow-x-auto">
                     {`[![GateTest${result.coverage?.partial ? " (partial coverage)" : ""}](${badgeUrl(`/badge/${
                       result.repo_url.replace("https://github.com/", "")
-                    }`)})](${SITE_URL})`}
+                    }`)})](${withRef(SITE_URL, "badge")})`}
                   </div>
                 </div>
 

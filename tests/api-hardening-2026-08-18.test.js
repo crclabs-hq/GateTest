@@ -30,7 +30,7 @@ describe('URL-scanning routes resolve + validate the target before any socket op
     it(`${rel} uses resolveAndValidateUrl and a rate limiter`, () => {
       const src = read(rel);
       assert.match(src, /resolveAndValidateUrl\(/, 'SSRF guard missing');
-      assert.match(src, /createLimiter\(PRESETS\.webScan\)|_mkLimiter\(_RL_PRESETS\.webScan\)/, 'rate limiter missing');
+      assert.match(src, /dbLimiter\(\{ namespace: "scan-(?:url|nuclear|server)", preset: "webScan"/, "rate limiter missing");
       // the guard must run BEFORE the network work
       const handler = src.slice(src.indexOf('export async function POST'));
       const guardIdx = handler.search(/const validated = await resolveAndValidateUrl/);

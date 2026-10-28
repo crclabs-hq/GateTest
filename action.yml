@@ -83,7 +83,7 @@ inputs:
     required: false
     default: 'false'
   threshold:
-    description: 'Minimum acceptable letter grade (A/B/C/D) computed from the scan (same A-F scale as gatetest.io/playground). When set, the gate ALSO fails if the computed grade is below this — on top of, not instead of, the `block`/`fail-on-warning` error-count gate. Default empty = grade never gates on its own.'
+    description: 'Minimum acceptable letter grade (A/B/C/D) computed from the scan (same A-F scale as gatetest.io/playground). When set, the gate ALSO fails if the computed grade is below this — on top of, not instead of, the `block`/`fail-on-warning` error-count gate. Default empty = grade never gates on its own. A report-only run or a run cut short by --budget has no grade, so the threshold is NOT evaluated for it: the step logs a ::warning:: saying the grade gate did not run and why, and the grade gate does not fail on its own for it (the main gate still decides).'
     required: false
     default: ''
   summary-comment:
@@ -140,10 +140,10 @@ outputs:
     description: 'Filesystem path to the generated report (empty when report-format is "console").'
     value: ${{ steps.gate.outputs.report-path }}
   grade:
-    description: 'Letter grade (A/B/C/D/F) computed from the scan — same A-F scale as gatetest.io/playground. Empty when no JSON report was produced.'
+    description: 'Letter grade (A/B/C/D/F) computed from the scan — same A-F scale as gatetest.io/playground. Empty when no JSON report was produced, and also empty for a report-only run and for a run cut short by --budget: a grade is a health score over a full, enforced scan, so a run that did not enforce or did not check everything never gets one (the log says "not checked" and why).'
     value: ${{ steps.grade.outputs.grade }}
   score:
-    description: 'Numeric 0-100 score the grade above is derived from.'
+    description: 'Numeric 0-100 score the grade above is derived from. Empty whenever `grade` is empty.'
     value: ${{ steps.grade.outputs.score }}
 
 runs:
@@ -374,17 +374,29 @@ runs:
           echo "::warning::GATETEST_BIN is not set — the install step did not run, so no grade was computed"
           echo "grade=" >> "$GITHUB_OUTPUT"
           echo "score=" >> "$GITHUB_OUTPUT"
+          echo "grade-withheld=" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         # `gatetest grade` prints "<grade> <score>" for the latest JSON report,
-        # or nothing (reason on stderr, visible in the log) when there is none.
-        RESULT=$(${GATETEST_BIN} grade) && rc=0 || rc=$?
+        # or nothing on stdout when there is none, when the run was
+        # report-only, or when --budget cut it short (GT-F.15). The reason is
+        # one stderr line, "[gatetest grade] not checked (<report-only|budget-cut>): ...";
+        # it is echoed to the log and read back as the `grade-withheld` step
+        # output so the enforce step can say why the threshold did not run.
+        ERR_FILE="$(mktemp)"
+        RESULT=$(${GATETEST_BIN} grade 2>"$ERR_FILE") && rc=0 || rc=$?
+        cat "$ERR_FILE" >&2
+        WITHHELD=""
+        if grep -q 'not checked (report-only)' "$ERR_FILE"; then WITHHELD="report-only"; fi
+        if grep -q 'not checked (budget-cut)' "$ERR_FILE"; then WITHHELD="budget-cut"; fi
+        rm -f "$ERR_FILE"
         if [ "$rc" -ne 0 ]; then echo "::warning::gatetest grade exited $rc — no grade this run; the error-count gate still decides"; RESULT=""; fi
         RESULT=$(printf '%s\n' "$RESULT" | tail -n 1)
         GRADE=$(echo "$RESULT" | awk '{print $1}')
         SCORE=$(echo "$RESULT" | awk '{print $2}')
         echo "grade=$GRADE" >> "$GITHUB_OUTPUT"
         echo "score=$SCORE" >> "$GITHUB_OUTPUT"
+        echo "grade-withheld=$WITHHELD" >> "$GITHUB_OUTPUT"
         if [ -n "$GRADE" ]; then
           echo "::notice title=GateTest grade::$GRADE ($SCORE/100)"
         fi
@@ -624,6 +636,26 @@ runs:
           else
             echo "GateTest grade $GRADE meets threshold $THRESHOLD (score ${{ steps.grade.outputs.score }}/100)."
           fi
+        elif [ -n "$THRESHOLD" ]; then
+          # A threshold was set but there is no grade to compare. Never skip
+          # this silently (GT-F.15): say the grade gate did NOT run, and why.
+          # Choice: a ::warning:: and no failure FROM THIS GATE. A report-only
+          # run is fail-open by definition. A --budget cut is the operator's
+          # own time limit, so the grade gate does not turn it into a failure
+          # of its own; the cut is named in the verdict above and the PR
+          # comment, and the gate step already runs --strict under the default
+          # block:true, which fails a cut run as a usage error on its own.
+          case "${{ steps.grade.outputs.grade-withheld }}" in
+            budget-cut)
+              echo "::warning title=GateTest grade gate did not run::threshold $THRESHOLD was NOT evaluated: the run was cut short by --budget, so it was not fully checked and has no grade. This is not a pass of the grade gate."
+              ;;
+            report-only)
+              echo "::warning title=GateTest grade gate did not run::threshold $THRESHOLD was NOT evaluated: the run was report-only (the gate was not applied), so it has no grade. This is not a pass of the grade gate."
+              ;;
+            *)
+              echo "::warning title=GateTest grade gate did not run::threshold $THRESHOLD was NOT evaluated: no grade was computed (no JSON report was produced). This is not a pass of the grade gate."
+              ;;
+          esac
         fi
 
         if [ "$FAIL" -eq 1 ]; then

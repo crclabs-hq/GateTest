@@ -38,9 +38,12 @@ const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app
 // automatically on a schedule, on OUR Anthropic key. One daily ceiling
 // shared by every automatic caller; see website/app/lib/server-spend-guard.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-guard") as {
+const { checkServerSpend, recordServerSpend, describeNotChecked, AUTOMATIC_CALLER_HEADER, WATCH_AUTO_FIX_CALLER } = require("@/app/lib/server-spend-guard") as {
+  AUTOMATIC_CALLER_HEADER: string;
+  WATCH_AUTO_FIX_CALLER: string;
   checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
   recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+  describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
 };
 
 // Watchdog intelligence — anomaly detection + Claude diagnosis (pure JS, DI).
@@ -188,6 +191,7 @@ async function scanServer(target: string, baseUrl: string): Promise<ScanResult |
     return {
       totalIssues: issueCount,
       status: issueCount === 0 ? "healthy" : issueCount > 5 ? "down" : "degraded",
+      cut: false,
     };
   } catch {
     return null;
@@ -197,7 +201,18 @@ async function scanServer(target: string, baseUrl: string): Promise<ScanResult |
 interface ScanResult {
   totalIssues: number;
   status: string;
+  // GT-3.12: the time budget cut this run short. Its totalIssues is a count
+  // over the modules that ran, not a measurement of the target, so it is never
+  // stored as the watch's last_issue_count (the next full run compares to it).
+  cut: boolean;
   modules?: Array<{ name: string; status: string; details?: string[] }>;
+}
+
+// What a watch stores as last_issue_count after a run: this run's count, or on
+// a cut run the previous one (null stays null) so the next full run compares
+// against the last real measurement, not against a 0 the cut run never earned.
+function keptIssueCount(result: ScanResult, previous: number | null): number | null {
+  return result.cut ? previous : result.totalIssues;
 }
 
 async function scanRepo(target: string, baseUrl: string): Promise<ScanResult | null> {
@@ -216,9 +231,14 @@ async function scanRepo(target: string, baseUrl: string): Promise<ScanResult | n
     });
     if (!res.ok) return null;
     const data = await res.json();
+    // GT-3.12: a scan the time budget cut short that found nothing in the
+    // modules that ran has not shown the target healthy: its status is
+    // "unknown" (the state the watch panels already render for no verdict).
+    const cutRun = data.checked === "partial" || data.checked === "not_checked";
     return {
       totalIssues: Number(data.totalIssues || 0),
-      status: data.totalIssues === 0 ? "healthy" : "degraded",
+      status: data.totalIssues === 0 ? (cutRun ? "unknown" : "healthy") : "degraded",
+      cut: cutRun,
       modules: data.modules || [],
     };
   } catch {
@@ -369,7 +389,7 @@ export async function GET(req: NextRequest) {
     await sql`
       INSERT INTO heal_history (watch_id, action, status, before_issue_count, after_issue_count, details, completed_at)
       VALUES (${watch.id}, 'scan', 'success', ${watch.last_issue_count || 0}, ${result.totalIssues},
-              ${JSON.stringify({ durationMs, status: result.status })}, NOW())
+              ${JSON.stringify({ durationMs, status: result.status, cut: result.cut })}, NOW())
     `;
 
     // ── Intelligence layer ────────────────────────────────────────────
@@ -462,7 +482,7 @@ export async function GET(req: NextRequest) {
           UPDATE watches
           SET last_checked_at = NOW(),
               last_status = ${result.status},
-              last_issue_count = ${result.totalIssues},
+              last_issue_count = ${keptIssueCount(result, watch.last_issue_count)},
               updated_at = NOW()
           WHERE id = ${watch.id}
         `;
@@ -471,6 +491,9 @@ export async function GET(req: NextRequest) {
       }
       try {
         const fixableIssues = extractFixableIssues(result.modules);
+        const fixSpend = fixableIssues.length > 0 && process.env.ANTHROPIC_API_KEY
+          ? await checkServerSpend({ sql })
+          : null;
         if (fixableIssues.length === 0) {
           // The scan found issues but the extractor couldn't turn any of
           // them into {file, issue} triples. Log so we can see WHICH
@@ -484,10 +507,25 @@ export async function GET(req: NextRequest) {
             VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
                     ${JSON.stringify({ reason: "no fixable issues extracted from scan", issuesFound: result.totalIssues, moduleSamples })}, NOW())
           `;
+        } else if (fixSpend && !fixSpend.allowed) {
+          // Daily server-key ceiling (Usage Doctrine Meter 3): the scan above
+          // already ran and was recorded; only the AI fix step is skipped,
+          // and the skip is written down, never silent. The spend of a fix
+          // that does run is booked by /api/scan/fix (server-key calls only).
+          const { code, message } = describeNotChecked(fixSpend);
+          console.warn(`[watches/tick] auto-fix skipped — server spend guard: ${fixSpend.reason}`);
+          await sql`
+            INSERT INTO heal_history (watch_id, action, status, details, completed_at)
+            VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
+                    ${JSON.stringify({ reason: code, notChecked: message, issuesFound: fixableIssues.length })}, NOW())
+          `;
         } else {
           const fixAdminToken = deriveAdminToken();
           const fixHeaders: Record<string, string> = { "Content-Type": "application/json" };
           if (fixAdminToken) fixHeaders["x-admin-token"] = fixAdminToken;
+          // Names this call as automatic so /api/scan/fix books its tokens on
+          // the server account; honoured only with the admin token above.
+          fixHeaders[AUTOMATIC_CALLER_HEADER] = WATCH_AUTO_FIX_CALLER;
           const fixRes = await fetch(`${baseUrl}/api/scan/fix`, {
             method: "POST",
             headers: fixHeaders,
@@ -532,7 +570,7 @@ export async function GET(req: NextRequest) {
       UPDATE watches
       SET last_checked_at = NOW(),
           last_status = ${result.status},
-          last_issue_count = ${result.totalIssues},
+          last_issue_count = ${keptIssueCount(result, watch.last_issue_count)},
           updated_at = NOW()
       WHERE id = ${watch.id}
     `;
@@ -585,10 +623,25 @@ export async function GET(req: NextRequest) {
     medic = { ran: false, reason: "sweep errored", error: err instanceof Error ? err.message : String(err) };
   }
 
+  // ── Adoption-events retention (GT-D.1; Craig 2026-10-27: "13 months") ──
+  // Rides this tick like the medic: no new timer. It self-gates to once a day
+  // on a database marker (lib/maintenance-runs.js), deletes in bounded
+  // batches, and reports `not_checked` with the reason when it could not run.
+  let adoptionRetention: unknown = null;
+  try {
+    const { runAdoptionRetention } = require("@/app/lib/adoption-retention-job") as {
+      runAdoptionRetention: (opts: { sql: unknown; now?: Date }) => Promise<unknown>;
+    };
+    adoptionRetention = await runAdoptionRetention({ sql, now: new Date() });
+  } catch (err) {
+    adoptionRetention = { ran: false, state: "not_checked", reason: `errored: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
   return NextResponse.json({
     checked: due.length,
     results,
     medic,
+    adoptionRetention,
     timestamp: new Date().toISOString(),
   });
 }

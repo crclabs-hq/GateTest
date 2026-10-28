@@ -30,6 +30,7 @@
 const https = require('https');
 const http = require('http');
 const { siteUrl } = require('./site-url');
+const { guardedLookup, literalHostBlockReason } = require('./ssrf-guard');
 
 const DEFAULT_OPTS = {
   perRequestTimeoutMs: 10_000,
@@ -147,7 +148,10 @@ class LiveProbeRunner {
 
     // Block requests to private / loopback / metadata endpoints — never
     // probe internal infra even by accident.
-    if (this._isBlockedHost(parsed.hostname)) {
+    // The name list above only knows spellings; an IPv6 literal, a 100.64/10 tailnet address or
+    // any private range is refused by the shared validator's predicate, and a NAME that
+    // resolves to one is refused at connect time (`lookup` in _send), never by a string match.
+    if (this._isBlockedHost(parsed.hostname) || literalHostBlockReason(parsed.hostname)) {
       return { ok: false, blocked: true, reason: `blocked-host: ${parsed.hostname}` };
     }
 
@@ -166,6 +170,9 @@ class LiveProbeRunner {
       return record;
     } catch (err) {
       const timeMs = Date.now() - t0;
+      if (err && err.message === 'resolves-to-private-address') {
+        return { ok: false, blocked: true, reason: `blocked-host: ${parsed.hostname} resolves to a private address`, timeMs, url, method };
+      }
       const record = {
         ok: false, error: err.message || 'unknown', timeMs, url, method,
       };
@@ -204,6 +211,7 @@ class LiveProbeRunner {
         method,
         hostname: parsed.hostname,
         port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        lookup: guardedLookup,
         path: parsed.pathname + parsed.search,
         headers,
         timeout: this.opts.perRequestTimeoutMs,

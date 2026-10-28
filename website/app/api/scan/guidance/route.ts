@@ -10,14 +10,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter: _mkLimiter, PRESETS: _RL_PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
-const _guidanceLimiter = _mkLimiter(_RL_PRESETS.scanFix);
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+const _guidanceLimiter = dbLimiter({ namespace: "scan-guidance", preset: "scanFix", failMode: "closed" });
 import { httpsJsonRequest } from "../../../lib/github-app";
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this

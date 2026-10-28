@@ -36,6 +36,7 @@ import {
   type PanelRead,
   type QueueFacts,
   type ScanVolume,
+  type SlotUsage,
   type SecretsFacts,
 } from "@/app/lib/admin-overview-model";
 import { buildNextActions } from "@/app/lib/admin-next-actions";
@@ -47,11 +48,19 @@ const tallrigPushEventStore = require("@/app/lib/tallrig-push-event-store") as {
   listRecent: (n: number) => Array<{ type: string | null; receivedAt: string }>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const scanQueueStore = require("@/app/lib/scan-queue-store") as { STUCK_RUNNING_MINUTES: number };
+const scanQueueStore = require("@/app/lib/scan-queue-store") as {
+  STUCK_RUNNING_MINUTES: number;
+  readSlotUsage: (sql: unknown) => Promise<SlotUsage>;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const marketplacePurchaseStore = require("@/app/lib/marketplace-purchase-store") as {
   summarize: (sql: unknown) => Promise<{ activeInstalls: number }>;
 };
+
+// The average skips a scan that may not wear a score (the one SQL twin of the
+// withhold rule, gate-verdict.js, GT-F.90).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { storedScoreReadableSql } = require("@/app/lib/gate-verdict") as { storedScoreReadableSql: (alias?: string) => string };
 
 export const DB_TIMEOUT_MS = 2500;
 type Sql = ReturnType<typeof getDb>;
@@ -118,9 +127,23 @@ export function readSecrets(): PanelRead<SecretsFacts> {
 
 // ── scan_queue: worker, queue, deliveries ─────────────────────────────────
 
+/**
+ * GT-3.15: hosted-scan slot usage, from the store's own readSlotUsage (the
+ * cap N, the stale window and the dead-worker test are the store's — one
+ * definition, shared with getQueueStats). Its own PanelRead: a failure is that
+ * row's "not checked", never a zero and never the counts' failure.
+ */
+async function readSlots(sql: Sql): Promise<PanelRead<SlotUsage>> {
+  try {
+    return okRead(await withTimeout(scanQueueStore.readSlotUsage(sql), DB_TIMEOUT_MS));
+  } catch (err) {
+    return dbFailure(err, "scan_slots");
+  }
+}
+
 async function readQueue(sql: Sql): Promise<PanelRead<QueueFacts>> {
   try {
-    const rows = (await withTimeout(
+    const [rows, slots] = (await Promise.all([withTimeout(
       sql`SELECT
             GREATEST(MAX(started_at), MAX(completed_at))::text AS last_activity,
             MAX(created_at) FILTER (WHERE host IN ('github', 'gluecron'))::text AS last_delivery,
@@ -132,7 +155,7 @@ async function readQueue(sql: Sql): Promise<PanelRead<QueueFacts>> {
             COUNT(*) FILTER (WHERE status = 'dead' AND completed_at >= NOW() - make_interval(hours => ${GATE_WINDOW_HOURS}::int))::int AS dead_window
           FROM scan_queue`,
       DB_TIMEOUT_MS,
-    )) as Array<Record<string, unknown>>;
+    ), readSlots(sql)])) as [Array<Record<string, unknown>>, PanelRead<SlotUsage>];
     const r = rows[0];
     if (!r) return failedRead("scan_queue query returned no row");
     return okRead({
@@ -144,6 +167,7 @@ async function readQueue(sql: Sql): Promise<PanelRead<QueueFacts>> {
       oldestRunningSeconds: secondsOrNull(r.oldest_running_s),
       doneInWindow: count(r.done_window, "done"),
       deadInWindow: count(r.dead_window, "dead"),
+      slots,
     });
   } catch (err) {
     return dbFailure(err, "scan_queue");
@@ -161,7 +185,7 @@ async function readScans(sql: Sql): Promise<PanelRead<ScanVolume>> {
             COUNT(*)::int AS total_scans,
             COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_scans,
             COALESCE(SUM(tier_price_usd) FILTER (WHERE status = 'completed'), 0)::text AS billed,
-            ROUND(AVG(score) FILTER (WHERE status = 'completed' AND score IS NOT NULL))::int AS avg_score,
+            ROUND(AVG(score) FILTER (WHERE status = 'completed' AND ${sql.unsafe(storedScoreReadableSql())}))::int AS avg_score,
             (SELECT COUNT(*)::int FROM customers) AS total_customers
           FROM scans`,
       DB_TIMEOUT_MS,

@@ -56,10 +56,9 @@ interface EngineDispatchInput {
   files: string[];
   fileContents: RepoFile[];
   token?: string;
+  /** The CLI engine stops starting modules past this and reports them not
+   *  checked (PARTIAL / NOT_CHECKED, GT-3.12): every caller renders that. */
   deadlineMs?: number;
-  /** Stop starting modules past `deadlineMs` and report them not checked.
-   *  Set ONLY by the queue worker path (GT-3.1) — see cli-engine-runner.js. */
-  enforceBudget?: boolean;
   /** Called as each module finishes, with the envelope the result will
    *  carry — the /playground stream's progress events. Either engine calls
    *  it; a throwing callback never stops the scan. */
@@ -118,7 +117,6 @@ interface CliEngineRunner {
     fileContents: RepoFile[];
     suite: string;
     deadlineMs?: number;
-    enforceBudget?: boolean;
     skipModules?: string[];
     onModuleEnd?: (module: ModuleResultEnvelope) => void;
   }) => Promise<{
@@ -203,7 +201,7 @@ export function hostedModulesForTier(tier: string): string[] | null {
 }
 
 export async function runEngineForTier(input: EngineDispatchInput): Promise<EngineDispatchResult> {
-  const { tier, owner, repo, files, fileContents, token, deadlineMs, enforceBudget, onModuleEnd } = input;
+  const { tier, owner, repo, files, fileContents, token, deadlineMs, onModuleEnd } = input;
   // A progress listener that throws must not take the scan down with it.
   const notify = onModuleEnd
     ? (m: ModuleResultEnvelope) => {
@@ -220,11 +218,17 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         fileContents,
         suite: engineSuiteForTier(tier),
         deadlineMs,
-        enforceBudget,
         skipModules: skipModulesForTier(tier),
         onModuleEnd: notify,
       });
-      if (cliResult.modules.length > 0) {
+      // A run the time budget stopped before ANY module started is not a crash:
+      // it has no modules because it never started them, and the engine said so
+      // (`engineMeta.gateStatus === "NOT_CHECKED"`, GT-3.12). Falling through to
+      // the in-memory runTier would replace that honest answer with a different
+      // engine's pass. It is returned as it is: zero modules, not checked.
+      const budgetNotChecked =
+        cliResult.modules.length === 0 && cliResult.engineMeta?.gateStatus === "NOT_CHECKED";
+      if (cliResult.modules.length > 0 || budgetNotChecked) {
         return {
           modules: cliResult.modules,
           totalIssues: cliResult.totalIssues,

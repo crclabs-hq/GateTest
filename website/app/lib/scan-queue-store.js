@@ -42,11 +42,11 @@ const HOSTED_SCAN_BUDGET_MS = 240_000;
  * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS —
  * the budget stops modules that have not started, never one in flight), the
  * repo archive / base-ref reads and the host callback, and a tick that fired
- * late. The worker's repo-host job passes `enforceBudget: true`, so the
- * engine receives the budget as `budgetMs` (cli-engine-runner.js). Its
- * api-host job (POST /api/v1/scans) does not yet — GET /api/v1/scans/:id
- * would show a cut run as complete — so an api-host scan is not time-boxed
- * and one slower than this threshold can still be reclaimed (plan follow-up).
+ * late. Every hosted run gets the budget as the engine's `budgetMs`
+ * (cli-engine-runner.js; always on since GT-3.12, because every caller
+ * renders the cut): the repo-host job and the api-host job (POST
+ * /api/v1/scans, whose GET returns the cut as `partial` / `checked`) are both
+ * time-boxed, so neither can outrun this threshold by more than the margin.
  */
 const STUCK_MARGIN_MINUTES = 6;
 /**
@@ -970,30 +970,199 @@ function isTerminalScanError(message) {
 }
 
 /**
- * Full queue posture for /api/status (advancement #11: "queue depth on
- * /api/status"). One query, grouped counts plus the age of the oldest
- * waiting job — the number that says "the queue is moving" or "nothing
- * has been picked up for an hour".
+ * GT-3.15 — slot usage: how much of the hosted-scan capacity is held, by
+ * whom, and whether the holder is alive. ONE definition (Doctrine #4) read by
+ * every surface that shows the queue: getQueueStats below (and so /api/status),
+ * and the admin Overview (lib/admin-overview.ts calls readSlotUsage).
+ *
+ * The cap N is scanConcurrency(); "dead" is SLOT_STALE_SECONDS — the very
+ * constants the claim uses, and the SQL below tests the very same predicate
+ * the claim does (`claimed_at` older than the stale window), so a slot reads
+ * as dead exactly when the next claim would take it over.
+ *
+ * States, in the order they are decided:
+ *   dead_worker  a slot (numbered <= N) is held by a worker whose heartbeat is
+ *                older than SLOT_STALE_SECONDS. The next claim frees it.
+ *   at_cap       every one of the N slots is held by a LIVE worker: the queue
+ *                is busy and full. NEVER a dead worker — a held slot with a
+ *                fresh heartbeat is a worker doing its job.
+ *   draining     the cap was lowered and a live slot above it is still held, so
+ *                no new scan starts until it finishes.
+ *   busy         some live slots held, below the cap.
+ *   idle         nothing held.
+ *
+ * `deferred_at_cap` is what the NEXT worker tick would defer: the due jobs
+ * waiting while no slot can be claimed (it returns `deferred:
+ * 'concurrency-cap'` exactly then). Ticks are not recorded anywhere, so this
+ * is the live number, not a history; a missing slot row counts as claimable
+ * (the claim recreates it) and a live slot above the cap blocks every claim.
+ *
+ * Anything that cannot be read is NOT CHECKED, never a zero (Doctrine #1):
+ * readSlotUsage throws, and getQueueStats turns the throw into
+ * `{ checked: false, reason }`.
+ */
+function slotCount(v, field) {
+  const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) {
+    throw new Error(`malformed ${field} in the slot read`);
+  }
+  return n;
+}
+
+/**
+ * Pure: the counts one scan_slots read produces, classified. Throws on a
+ * malformed or self-contradictory row so a surface can say "not checked".
+ *
+ * @param {{cap:number, seeded:*, live:*, dead:*, over_cap_live:*, oldest_beat_s:*, due:*}} row
+ */
+function classifySlotUsage(row) {
+  if (!row || typeof row !== 'object') throw new Error('malformed slot read: no row');
+  const cap = row.cap;
+  if (!Number.isInteger(cap) || cap < 1) throw new Error('malformed cap in the slot read');
+  const seeded = slotCount(row.seeded, 'seeded');
+  const live = slotCount(row.live, 'live');
+  const dead = slotCount(row.dead, 'dead');
+  const overCapLive = slotCount(row.over_cap_live, 'over_cap_live');
+  const due = slotCount(row.due, 'due');
+  if (seeded > cap || live + dead > seeded) throw new Error('inconsistent slot counts in the slot read');
+  const held = live + dead;
+  let oldest = null;
+  if (held > 0) {
+    if (row.oldest_beat_s === null || row.oldest_beat_s === undefined) throw new Error('a held slot carries no heartbeat time');
+    oldest = slotCount(row.oldest_beat_s, 'oldest_beat_s');
+  }
+  const missing = cap - seeded;
+  const blocked = overCapLive > 0;
+  const claimable = blocked ? 0 : seeded - live + missing;
+  let state = 'idle';
+  if (dead > 0) state = 'dead_worker';
+  else if (live >= cap) state = 'at_cap';
+  else if (blocked) state = 'draining';
+  else if (live > 0) state = 'busy';
+  const usage = {
+    checked: true,
+    state,
+    cap,
+    held,
+    live,
+    dead_worker_slots: dead,
+    over_cap_live: overCapLive,
+    oldest_heartbeat_age_s: oldest,
+    stale_after_s: SLOT_STALE_SECONDS,
+    heartbeat_every_s: SLOT_HEARTBEAT_SECONDS,
+    due_waiting: due,
+    deferred_at_cap: claimable === 0 ? due : 0,
+  };
+  return { ...usage, summary: describeSlotUsage(usage) };
+}
+
+/** The one sentence every surface shows for a checked slot read. */
+function describeSlotUsage(u) {
+  const jobs = (n) => `${n} due job${n === 1 ? '' : 's'}`;
+  const waiting = u.deferred_at_cap > 0 ? `; ${jobs(u.deferred_at_cap)} deferred until a slot frees` : '';
+  const beat = u.oldest_heartbeat_age_s === null ? '' : `; oldest heartbeat ${u.oldest_heartbeat_age_s} s ago`;
+  switch (u.state) {
+    case 'dead_worker':
+      return `${u.dead_worker_slots} of ${u.cap} slot${u.cap === 1 ? '' : 's'} held by a dead worker `
+        + `(no heartbeat for over ${u.stale_after_s} s; oldest ${u.oldest_heartbeat_age_s} s ago) — the next claim takes it over`
+        + `${u.live > 0 ? `; ${u.live} held by live workers` : ''}${waiting}`;
+    case 'at_cap':
+      return `${u.live} of ${u.cap} slot${u.cap === 1 ? '' : 's'} held by live workers — at the cap, busy${beat}${waiting}`;
+    case 'draining':
+      return `${u.live} of ${u.cap} slots held by live workers; a live slot above the cap is still held (the cap was lowered), so no new scan starts until it finishes${beat}${waiting}`;
+    case 'busy':
+      return `${u.live} of ${u.cap} slots held by live workers${beat}${waiting}`;
+    default:
+      return `0 of ${u.cap} slots held${waiting}`;
+  }
+}
+
+function runSlotUsageRead(sql, cap) {
+  return sql`
+    WITH cfg AS (
+      SELECT ${cap}::int AS n,
+             ${SLOT_STALE_SECONDS}::int AS stale_s,
+             ${MAX_ATTEMPTS}::int AS max_attempts
+    )
+    SELECT
+      COUNT(*) FILTER (WHERE s.slot <= cfg.n)::int AS seeded,
+      COUNT(*) FILTER (WHERE s.slot <= cfg.n AND s.job_id IS NOT NULL
+                         AND s.claimed_at >= NOW() - make_interval(secs => cfg.stale_s))::int AS live,
+      COUNT(*) FILTER (WHERE s.slot <= cfg.n AND s.job_id IS NOT NULL
+                         AND s.claimed_at < NOW() - make_interval(secs => cfg.stale_s))::int AS dead,
+      COUNT(*) FILTER (WHERE s.slot > cfg.n AND s.job_id IS NOT NULL
+                         AND s.claimed_at >= NOW() - make_interval(secs => cfg.stale_s))::int AS over_cap_live,
+      EXTRACT(EPOCH FROM NOW() - MIN(s.claimed_at)
+        FILTER (WHERE s.slot <= cfg.n AND s.job_id IS NOT NULL))::int AS oldest_beat_s,
+      (SELECT COUNT(*)::int FROM scan_queue d
+        WHERE d.status = 'queued' AND d.next_run_at <= NOW()
+          AND d.attempts < (SELECT max_attempts FROM cfg)) AS due
+    FROM scan_slots s, cfg
+  `;
+}
+
+/**
+ * Read and classify the slot usage (see classifySlotUsage). Throws when the
+ * table cannot be read or the answer is malformed: the caller reports NOT
+ * CHECKED, it never substitutes zeros.
  *
  * @param {Function} sql
- * @returns {Promise<{queued:number, running:number, done:number, dead:number, oldest_queued_age_s:number|null}>}
+ * @param {{concurrency?:number, env?:object}} [opts]  the cap to judge against (default: scanConcurrency())
  */
-async function getQueueStats(sql) {
+async function readSlotUsage(sql, opts = {}) {
+  if (!sql || typeof sql !== 'function') {
+    throw new Error('readSlotUsage: sql tagged-template is required');
+  }
+  const cap = resolveConcurrency(opts, 'readSlotUsage');
+  const rows = await runSlotUsageRead(sql, cap);
+  const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  if (!row) throw new Error('the slot read returned no row');
+  return classifySlotUsage({ cap, ...row });
+}
+
+/** A slot read that did not answer, as the stats carry it. The reason never echoes a connection string. */
+function slotsNotChecked(err) {
+  const raw = String(err && err.message ? err.message : err);
+  const reason = /scan_slots/.test(raw) && /does not exist/i.test(raw)
+    ? 'the scan_slots table does not exist yet (the first claim creates it)'
+    : raw.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>').slice(0, 200);
+  return { checked: false, reason: `not checked: ${reason}` };
+}
+
+/**
+ * Full queue posture for /api/status (advancement #11: "queue depth on
+ * /api/status"). Grouped counts plus the age of the oldest waiting job — the
+ * number that says "the queue is moving" or "nothing has been picked up for
+ * an hour" — and, since GT-3.15, `slots`: capacity held out of the cap, the
+ * oldest heartbeat age, deferred-at-cap work, and whether a held slot belongs
+ * to a dead worker (readSlotUsage). The slot read is independent: when it
+ * cannot answer, `slots` is `{ checked: false, reason }` and the counts are
+ * unaffected; the counts failing still throws, as before.
+ *
+ * @param {Function} sql
+ * @param {{concurrency?:number, env?:object}} [opts]
+ * @returns {Promise<{queued:number, running:number, done:number, dead:number, oldest_queued_age_s:number|null,
+ *   slots: object}>}
+ */
+async function getQueueStats(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('getQueueStats: sql tagged-template is required');
   }
-  const rows = await sql`
-    SELECT status, COUNT(*)::int AS n,
-           EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::int AS oldest_age_s
-    FROM scan_queue
-    GROUP BY status
-  `;
+  const [rows, slots] = await Promise.all([
+    sql`
+      SELECT status, COUNT(*)::int AS n,
+             EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::int AS oldest_age_s
+      FROM scan_queue
+      GROUP BY status
+    `,
+    readSlotUsage(sql, opts).catch(slotsNotChecked),
+  ]);
   const stats = { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null };
   for (const r of Array.isArray(rows) ? rows : []) {
     if (r.status in stats) stats[r.status] = r.n;
     if (r.status === 'queued') stats.oldest_queued_age_s = r.oldest_age_s;
   }
-  return stats;
+  return { ...stats, slots };
 }
 
 module.exports = {
@@ -1012,6 +1181,9 @@ module.exports = {
   deadLetter,
   getQueueDepth,
   getQueueStats,
+  readSlotUsage,
+  classifySlotUsage,
+  describeSlotUsage,
   reclaimStuck,
   isTerminalScanError,
   normalizeHost,

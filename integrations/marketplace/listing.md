@@ -110,6 +110,10 @@ plan — GateTest is not eligible for a paid Marketplace plan yet (requires
 threshold, see `docs/ROADMAP.md`). Paid tiers are sold separately on
 gatetest.io and must not be described as purchasable through this listing.
 
+### Public repositories (decision D-AL, Craig 2026-10-27)
+
+Public repositories are free on every pull request, through the GitHub App and the GitHub Action: one comment per pull request, updated in place, listing only the findings in lines the change touched, and no comment at all when the change is clean. Private repositories are unchanged.
+
 ### Free plan — configuration reference
 - **Plan name:** Free
 - **Type:** Free
@@ -190,6 +194,7 @@ resubmitting rather than starting over.
 | **Pull requests permission** | Read & write |
 | **Commit statuses permission** | Read & write |
 | **Issues permission** | Read & write |
+| **Actions permission** | Read |
 | **Metadata permission** | Read |
 
 > **These rows are generated, not typed.** The source of truth is
@@ -205,6 +210,14 @@ resubmitting rather than starting over.
 > branch, so GitHub asks the installing user for **write** access to code. Our
 > copy promised less than the install prompt requests — a disclosure mismatch,
 > which is precisely what a reviewer auditing permission scope looks for.
+>
+> **`Actions: read` is required (decision D-AR, 2026-10-28).** When a workflow run
+> fails on a repo with the App installed, CI-fix reads that run, its jobs and
+> its logs (`GET .../actions/runs/{id}`, `GET .../actions/runs/{id}/jobs`,
+> `GET .../actions/jobs/{id}/logs`) so the fixer knows what broke. Every one of
+> those is a read, so the App asks for read only: it never starts or re-runs a
+> workflow on your repo. Existing installations are asked to accept the new
+> permission.
 >
 > **`Issues: write` is required — settled, do not drop it.** An earlier note here
 > speculated that `Pull requests: write` might cover it. It does not:

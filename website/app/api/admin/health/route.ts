@@ -34,6 +34,13 @@ import type { RepoFile } from "@/app/lib/scan-modules";
 // route — it was an inline literal, invisible to the override (KI #78).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
+// The AI probe spends GateTest's own key, so it sits under the daily ceiling too.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { checkServerSpend, recordServerSpend, describeNotChecked } = require("@/app/lib/server-spend-guard") as {
+  checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; reason: string }>;
+  recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ recorded: boolean; reason?: string }>;
+  describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -184,6 +191,11 @@ async function checkAi(): Promise<Check> {
   if (!catalogue.isSet("ANTHROPIC_API_KEY", env())) {
     return check("ai", "fail", "ANTHROPIC_API_KEY is not set — review and fix calls fail without it");
   }
+  // At the ceiling the probe is not sent: the third state, never a green tick.
+  const spendCheck = await checkServerSpend({});
+  if (!spendCheck.allowed) {
+    return check("ai", "warn", `${describeNotChecked(spendCheck).message} — the one-token probe was not sent`, started);
+  }
   try {
     const payload = JSON.stringify({
       model: CHEAP_MODEL,
@@ -203,6 +215,10 @@ async function checkAi(): Promise<Check> {
       },
     }, payload, 15000);
     if (res.status !== 200) return check("ai", "fail", `The provider refused a one-token request (HTTP ${res.status})`, started);
+    try {
+      const usage = JSON.parse(res.body)?.usage;
+      await recordServerSpend({ route: "admin-health-ai", model: CHEAP_MODEL, inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens });
+    } catch { /* error-ok — the probe answered; an unreadable usage block only skips the ledger row */ }
     return check("ai", "ok", "Answered a one-token request — review is live", started);
   } catch (err) {
     return check("ai", "fail", `Request failed: ${errorText(err)}`, started);

@@ -44,15 +44,25 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () => string };
+// GT-D.9: the website grade — the same rubric and TLS probe /api/web/scan imports.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
+const { gradeScan } = require("@/app/lib/site-grade") as {
+  gradeScan: (scan: { results: unknown[]; livePage: unknown; tls: unknown; targetUrl: string }) => Record<string, unknown>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { probeTls } = require("@/app/lib/site-grade-probe") as {
+  probeTls: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ status: string; reason?: string }>;
+};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+
+// GT-F.43: the per-request session auth validator, ONE definition imported by
+// all four hosted URL-scan routes (web + wp, JSON + stream).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { sanitizeAuth } = require("@/app/lib/web-scan-auth") as {
+  sanitizeAuth: (auth: unknown) => { headers?: Record<string, string>; cookie?: string } | { error: string } | null;
 };
 
-const _webScanStreamLimiter = createLimiter(PRESETS.webScan);
+const _webScanStreamLimiter = dbLimiter({ namespace: "web-scan-stream", preset: "webScan", failMode: "open" });
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -62,6 +72,12 @@ interface StreamRequest {
   url?: string;
   fullReport?: boolean;
   sessionId?: string;
+  /**
+   * Optional session auth so the crawl can reach pages behind a login
+   * (GT-F.43; validated by web-scan-auth.js, the same as /api/web/scan).
+   * Per-request only: never stored, never logged, never echoed back.
+   */
+  auth?: { headers?: Record<string, string>; cookie?: string };
 }
 
 interface RawCheck { name: string; severity?: string; passed: boolean; message?: string; notChecked?: boolean; verdictSource?: string }
@@ -105,6 +121,12 @@ export async function POST(req: NextRequest) {
   // at all: `const fullReport = Boolean(body.fullReport)` let any caller
   // unlock the paid report for free. See full-report-auth.ts.
   const fullReport = await resolveFullReportAccess(req, body);
+  const sanitizedAuth = sanitizeAuth(body.auth);
+  if (sanitizedAuth && "error" in sanitizedAuth) {
+    return new Response(JSON.stringify({ error: sanitizedAuth.error }), {
+      status: 400, headers: { "Content-Type": "application/json" },
+    });
+  }
   const validated = await resolveAndValidateUrl(body.url || "");
   if (!validated.ok) {
     return new Response(JSON.stringify({
@@ -191,6 +213,8 @@ export async function POST(req: NextRequest) {
             args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
           ) => void;
         };
+        // GT-D.9: the TLS handshake the website grade reads, run beside the page fetch and suite.
+        const tlsProbePromise = probeTls(targetUrl);
         const livePage = await fetchLivePage(targetUrl);
         // Module-level event forwarding via the new onProgress hook
         const gt = new GateTest(workspace, {
@@ -217,7 +241,7 @@ export async function POST(req: NextRequest) {
           },
         });
         gt.init();
-        applyLiveScanConfig(gt, { targetUrl, livePage });
+        applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
         const summary = (await gt.init().runSuite("web")) as RawSummary;
 
         const allFindings: WebFinding[] = [];
@@ -261,6 +285,7 @@ export async function POST(req: NextRequest) {
         // says, in the same sentence, what it did and did not measure.
         const moduleCoverage = deriveModuleCoverage(summary.results || []);
         const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage);
+        const siteGrade = gradeScan({ results: summary.results || [], livePage, tls: await tlsProbePromise, targetUrl });
         // Issue #648 item 4: check NAMES for the four live-URL modules are
         // free — only the fix guidance (findings[].body) stays paywalled.
         const moduleChecks = deriveFreeCheckNames(summary.results || [], LIVE_URL_MODULES);
@@ -280,6 +305,8 @@ export async function POST(req: NextRequest) {
           scannedAt: new Date().toISOString(),
           duration: Date.now() - startTime,
           healthScore: { score: healthScore.score, grade: healthScore.grade, summary: healthScore.summary },
+          // GT-D.9 (additive): the A-F website grade, or grade:null and what was not checked.
+          siteGrade,
           totalFindings: allFindings.length,
           totalClusters: clusterResult.clusters.length,
           errorCount: clusterResult.clusters.filter((c) => c.severity === "error").length,
@@ -307,9 +334,11 @@ export async function POST(req: NextRequest) {
           // tell "the engine changed between your two scans" apart from
           // "your site changed".
           build: engineBuild(),
+          // Honesty flag, the same as /api/web/scan: true when the caller supplied a session.
+          authenticatedScan: Boolean(sanitizedAuth),
           // ONE decision with /api/web/scan: dispatch only when fully configured,
           // otherwise an explicit reason code — never a silent default (KI #111).
-          runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "web" }),
+          runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "web", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),
           paywall: isPreview ? {
             remainingCount: Math.max(0, clusterResult.clusters.length - findings.length),
             fullReportPriceUsd: 29, fullReportCadence: "one-shot",

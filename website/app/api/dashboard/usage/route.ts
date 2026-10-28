@@ -27,17 +27,7 @@ import {
   CUSTOMER_COOKIE_NAME,
 } from "@/app/lib/customer-session";
 
-const{ createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{
-      allowed: boolean;
-      status?: number;
-      body?: Record<string, unknown>;
-      headers?: Record<string, string>;
-    }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 const{ handleUsageRequest } = require("@/app/lib/usage-ledger") as {
   handleUsageRequest: (args: {
@@ -47,7 +37,7 @@ const{ handleUsageRequest } = require("@/app/lib/usage-ledger") as {
   }) => Promise<{ status: number; body: Record<string, unknown> }>;
 };
 
-const limiter = createLimiter(PRESETS.dashboard);
+const limiter = dbLimiter({ namespace: "dashboard-usage", preset: "dashboard", failMode: "open" });
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

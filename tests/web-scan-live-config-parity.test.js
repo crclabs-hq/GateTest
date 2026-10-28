@@ -50,6 +50,10 @@ function makeResult(moduleName) {
   };
 }
 
+// example.com is a public name here: the fetch validates it (src/core/guarded-fetch.js), so the
+// resolver is injected and no test needs a network.
+const PUBLIC_DNS = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
+
 describe('live-scan-config.js — fetchLivePage', () => {
   it('returns a livePage shape on a successful fetch', async () => {
     const fakeFetch = async () => ({
@@ -58,7 +62,7 @@ describe('live-scan-config.js — fetchLivePage', () => {
       headers: new Headers({ 'content-type': 'text/html' }),
       text: async () => '<html><head><title>x</title></head></html>',
     });
-    const page = await fetchLivePage('https://example.com', { fetchImpl: fakeFetch });
+    const page = await fetchLivePage('https://example.com', { fetchImpl: fakeFetch, dnsAdapter: PUBLIC_DNS });
     assert.equal(page.status, 200);
     assert.equal(page.url, 'https://example.com/');
     assert.match(page.html, /<title>x<\/title>/);
@@ -66,7 +70,7 @@ describe('live-scan-config.js — fetchLivePage', () => {
 
   it('resolves to null (never throws) when the fetch fails', async () => {
     const fakeFetch = async () => { throw new Error('network down'); };
-    const page = await fetchLivePage('https://example.com', { fetchImpl: fakeFetch });
+    const page = await fetchLivePage('https://example.com', { fetchImpl: fakeFetch, dnsAdapter: PUBLIC_DNS });
     assert.equal(page, null);
   });
 });

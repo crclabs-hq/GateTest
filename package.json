@@ -8,12 +8,15 @@
     "gatetest": "bin/gatetest.js",
     "cli": "bin/gatetest.js",
     "gatetest-mcp": "bin/gatetest-mcp.mjs",
-    "gatetest-reliability": "bin/gatetest-reliability.js"
+    "gatetest-reliability": "bin/gatetest-reliability.js",
+    "gatetest-agent-hooks": "plugins/adapters/install.js"
   },
   "files": [
     "bin/",
     "src/",
     "lib/",
+    "plugins/claude-code/",
+    "plugins/adapters/",
     "scripts/ai-ci-fixer.js",
     "scripts/post-inline-suggestions.js",
     "scripts/post-scan-summary-comment.js",

@@ -33,6 +33,10 @@ const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SL
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
+const { withPaidRun } = require('./server-spend-guard');
+// The ONE visibility vocabulary (GT-D.7): public / private / not checked.
+const { VISIBILITY } = require('../../../lib/public-pr-comment');
+const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -99,6 +103,39 @@ function parseJobMetadata(job) {
     }
   }
   return null;
+}
+
+/**
+ * The visibility the webhook recorded for this job's repository (GT-D.7):
+ * 'public' or 'private' only when the signed payload stated it, else
+ * 'not checked'. A row from before the field existed, or from a producer that
+ * never states it, is therefore NOT public.
+ */
+function jobRepoVisibility(job) {
+  const meta = parseJobMetadata(job);
+  const v = meta && typeof meta === 'object' ? meta.repoVisibility : null;
+  return v === VISIBILITY.PUBLIC || v === VISIBILITY.PRIVATE ? v : VISIBILITY.NOT_CHECKED;
+}
+
+/**
+ * Run a job's scan, and for a public repository also keep what the repository's
+ * committed softening hid (GT-F.93). The scan itself is the owner's: trusted,
+ * so the commit status and verdict are exactly what the repository's own
+ * `.gatetestignore`, baseline and noise memory make them (an open-source
+ * owner's gate must not move). The free public PR comment is read by people who
+ * did not write that softening, so the same run's hidden findings travel with
+ * the result, attributed to the change by the executor, in
+ * `engineMeta.trust.suppressed` for the comment to list. One scan, no second run.
+ * `splitCarried` takes them back out of `findings` before anything else reads it.
+ * A private or unchecked repository's result goes to the payer only: no carriage,
+ * and the records are dropped from the stored result (the counts stay).
+ * @param {object} job
+ * @param {() => Promise<object>} run
+ * @returns {Promise<object>}
+ */
+async function scanForAudience(job, run) {
+  if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return stripSuppressed(await run());
+  return splitCarried(await runWithSuppressedCarried(run));
 }
 
 /**
@@ -231,10 +268,10 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // ask runScan to check out a ref that does not exist. Default to HEAD.
   let scanResult;
   try {
-    // No enforceBudget here: GET /api/v1/scans/:id does not yet surface
-    // engineMeta.gateStatus / deferred, so a budget-cut run would read
-    // "completed" with a clean findings list (review of PR 7173). Plan
-    // follow-up with /api/scan/run, preview and the playground.
+    // The engine stops at the hosted budget (always, GT-3.12): GET
+    // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
+    // budget-cut run reads "partial" or "not_checked" there, never a clean
+    // "completed" (review of PR 7173).
     scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier) });
   } catch (err) {
     scanResult = {
@@ -614,6 +651,7 @@ async function claimAndRunNextJob({
   // here must never grant unmetered AI spend.
   let scanTier = tier;
   let continuousSubscription = null;
+  let paidRun = false;
   if (continuousStore) {
     try {
       continuousSubscription = await continuousStore.findActiveByRepo(sql, repoUrl);
@@ -630,6 +668,7 @@ async function claimAndRunNextJob({
           continuousSubscription.stripe_subscription_id
         );
         scanTier = allowance.allowed ? 'full' : tier;
+        paidRun = Boolean(allowance.allowed);
       } catch (err) {
         console.error(
           '[scan-worker] checkAiAllowance failed:',
@@ -646,11 +685,12 @@ async function claimAndRunNextJob({
   try {
     // Pass the pushed SHA so the scan describes the commit the status is
     // posted on, not whatever HEAD has moved to since the push.
-    // enforceBudget: this path's surfaces (gate-verdict.js) say "partial, not a
-    // pass"; other runScan callers do not yet (GT-3.1 follow-up).
+    // The engine stops at the hosted budget (always, GT-3.12): this path's
+    // surfaces (gate-verdict.js) say "partial, not a pass", as does every
+    // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, enforceBudget: true }),
+      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined }))),
     });
   } catch (err) {
     scanResult = {
@@ -753,6 +793,7 @@ async function claimAndRunNextJob({
           ref: job.ref,
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
+          repoVisibility: jobRepoVisibility(job),
           scanResult,
         }));
       }
@@ -804,6 +845,7 @@ async function claimAndRunNextJob({
           ref: job.ref,
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
+          repoVisibility: jobRepoVisibility(job),
           scanResult,
         }));
       }

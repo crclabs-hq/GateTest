@@ -47,6 +47,15 @@ const freeSuite = require("@/app/lib/free-suite") as {
   tallyBands: (findings: PreviewFinding[]) => Record<SeverityBand, number>;
 };
 
+// GT-3.12 — the engine stops at HARD_DEADLINE_MS and says so: a preview it cut
+// is `partial` / `checked: "partial" | "not_checked"`, never a clean "0
+// findings". The one definition (and the one sentence) is gate-verdict.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const gateVerdict = require("@/app/lib/gate-verdict") as {
+  partialSummaryOf: (r: unknown) => { status: "PARTIAL" | "NOT_CHECKED"; sentence: string } | null;
+  checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
+};
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
@@ -61,17 +70,19 @@ const LOCAL_CLI = "npx -p @gatetest/cli gatetest --suite quick";
  * The next step after a preview: always free. `command` is the CLI line;
  * `url` is the hosted free suite. No tier, no price, no checkout hint.
  */
-function freeNextStep(total: number): { message: string; command: string; url: string } {
-  const message = total > TOP_FINDINGS
+function freeNextStep(total: number, cutSentence?: string | null): { message: string; command: string; url: string } {
+  const base = total > TOP_FINDINGS
     ? `Showing the top ${TOP_FINDINGS} of ${total}. Run the CLI locally to see every finding, or scan again on /playground.`
     : "Run the CLI locally for the full report, or scan again on /playground.";
+  // A cut run leads with the engine's sentence: the list below it is a subset.
+  const message = cutSentence ? `${cutSentence} ${base}` : base;
   return { message, command: LOCAL_CLI, url: "/playground" };
 }
 
 // Best-effort per-IP throttle — the one free-suite guard, shared with
 // /playground (until 2026-10-16 this was a private Map here, and /playground
 // ran the same engine work with no limit at all).
-const freeSuiteGuard = createFreeSuiteGuard();
+const freeSuiteGuard = createFreeSuiteGuard("free-suite-preview");
 
 
 export async function POST(req: NextRequest) {
@@ -218,6 +229,7 @@ export async function POST(req: NextRequest) {
   const counts = freeSuite.tallyBands(findings);
   const blocking = counts.blocking;
   const top = findings.slice(0, TOP_FINDINGS);
+  const partial = gateVerdict.partialSummaryOf(scanResult);
 
   return NextResponse.json({
     ok: true,
@@ -234,6 +246,11 @@ export async function POST(req: NextRequest) {
       issues: m.issues || 0,
     })),
     suite: freeSuite.FREE_SUITE_LABEL,
+    // The budget cut: null for a full run; otherwise {status, ran, intended,
+    // deferred, seconds, sentence} and `checked` is "partial" or "not_checked".
+    // A cut preview's empty findings list is not a pass.
+    checked: gateVerdict.checkedOf(scanResult),
+    partial,
     findings: top,
     total: findings.length,
     blocking,
@@ -241,7 +258,7 @@ export async function POST(req: NextRequest) {
     // the top five: the same counts /playground shows for the same files.
     counts,
     truncated: findings.length > TOP_FINDINGS,
-    nextStep: freeNextStep(findings.length),
+    nextStep: freeNextStep(findings.length, partial && partial.sentence),
     // Launch feedback channel: the first strangers hit exactly this
     // endpoint. Wrong or missing finding → we want the report, not the churn.
     feedback: {

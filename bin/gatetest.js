@@ -93,6 +93,11 @@ const HELP = `
                                      named by GITHUB_API_URL (GitHub or
                                      Gluecron); each exits 0 and says why when
                                      it posts nothing.
+                                     'grade' prints "<letter> <score>" on stdout
+                                     for a full, enforced scan and NOTHING on
+                                     stdout for a report-only run, a run cut
+                                     short by --budget, or a missing report; a
+                                     "not checked" line on stderr says why.
     gatetest replay <run-url>        Reproduce a failing CI run locally
                                      (run 'gatetest replay --help' for detail)
     gatetest fix --apply [options]   Run AI fix engine and apply changes directly
@@ -339,7 +344,10 @@ const HELP = `
                        the default .gatetest/ inside the scanned checkout.
                        Absolute, or relative to --project. Same as
                        GATETEST_REPORT_DIR; this flag wins when both are
-                       set. Default: ${DEFAULT_REPORT_DIR} (reports) and
+                       set. Files you commit never move: .gatetest/baseline.json,
+                       accepted-risks.json and config.json are always read
+                       from <project>/.gatetest, and --baseline writes there.
+                       Default: ${DEFAULT_REPORT_DIR} (reports) and
                        ${DEFAULT_ROOT_DIR}/ (memory, caches), inside the scanned checkout —
                        add ".gatetest/" to that repo's .gitignore, or use
                        this flag / --no-artifacts, so "git status" stays
@@ -777,8 +785,15 @@ async function main() {
     const generator = new ClaudeMdGenerator(projectRoot, { siteUrl });
     const outPath = await generator.generateAndWrite();
     console.log(`\n[GateTest] CLAUDE.md generated at: ${outPath}`);
-    console.log('[GateTest] Hooks installed at: .claude/settings.json');
+    const hooks = generator.settingsReport;
+    // "Installed" only when settings.json was actually written; an unparseable one is left
+    // untouched, and a run that did not install the hooks must not say it did (or exit 0).
+    if (hooks && hooks.status === 'written') console.log('[GateTest] Hooks installed at: .claude/settings.json');
     console.log('[GateTest] Scan script created: gatetest-scan.js\n');
+    if (!hooks || hooks.status !== 'written') {
+      console.error(`[GateTest] Hooks NOT installed: ${hooks ? hooks.reason : 'settings.json was not written'}\n`);
+      process.exit(1);
+    }
     return;
   }
 
@@ -1965,7 +1980,9 @@ async function wireCrawlTarget(gatetest, url, authConfig) {
   const { fetchLivePage, applyLiveScanConfig } = require('../src/core/live-scan-config');
   const { resolveAuth, authHeadersFor } = require('../src/modules/live-crawler-auth');
   const headers = authHeadersFor(url, resolveAuth(authConfig, url));
-  const livePage = await fetchLivePage(url, { ...(headers ? { headers } : {}), timeoutMs: authConfig.pageTimeout });
+  // The CLI runs on the operator's own machine and `--crawl http://localhost:3000` is its main
+  // use, so it opts out of the hosted scan's SSRF validation (src/core/guarded-fetch.js).
+  const livePage = await fetchLivePage(url, { ...(headers ? { headers } : {}), timeoutMs: authConfig.pageTimeout, allowPrivateNetwork: true });
   applyLiveScanConfig(gatetest, { targetUrl: url, livePage });
 }
 

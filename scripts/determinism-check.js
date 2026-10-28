@@ -22,9 +22,8 @@
 
 'use strict';
 
-const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { runFreshScan } = require('./lib/fresh-scan-report');
 
 const ROOT = path.resolve(__dirname, '..');
 const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
@@ -43,23 +42,26 @@ function parseArgs(argv) {
   return opts;
 }
 
-/** Run one scan and return its report object. Fails loudly on any problem. */
-function scan(opts) {
+/**
+ * Run one scan and return the report THAT scan wrote. Fails loudly on any
+ * problem, and never reads a report the scan did not just write (GT-F.28:
+ * a run that crashed after run 1 used to be compared against run 1's own
+ * leftover file and report "identical").
+ */
+function scan(opts, run = runFreshScan) {
   const args = [GATETEST, '--suite', opts.suite, '--all', '--parallel', '--project', opts.project];
   for (const m of SKIP) args.push('--skip-module', m);
-  const res = spawnSync(process.execPath, args, {
+  const r = run(args, {
     cwd: ROOT,
-    encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     timeout: 15 * 60 * 1000,
     env: { ...process.env, GATETEST_NO_TELEMETRY: '1' },
-  });
-  if (res.error) throw new Error(`scan did not run: ${res.error.message}`);
-  const reportPath = path.join(opts.project, '.gatetest', 'reports', 'gatetest-report-latest.json');
-  if (!fs.existsSync(reportPath)) {
-    throw new Error(`no report at ${reportPath}\nLast 30 lines:\n${`${res.stdout}${res.stderr}`.split('\n').slice(-30).join('\n')}`);
+  }, { label: 'determinism' });
+  if (r.crash) throw new Error(`NOT CHECKED: ${r.crash}\nLast 30 lines:\n${r.output.split('\n').slice(-30).join('\n')}`);
+  if (!r.report) {
+    throw new Error(`NOT CHECKED: ${r.noReport}\nLast 30 lines:\n${r.output.split('\n').slice(-30).join('\n')}`);
   }
-  return JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  return r.report;
 }
 
 // One definition of a finding's identity — shared with the report's
@@ -119,6 +121,6 @@ function main() {
   console.log(`DETERMINISM GATE: PASSED (${runs[0].length} findings identical across ${opts.runs} runs)`);
 }
 
-module.exports = { fingerprint, compareRuns };
+module.exports = { fingerprint, compareRuns, scan };
 
 if (require.main === module) main();
