@@ -7,12 +7,13 @@
  *
  * Flow:
  *   1. Validate the CRON_SECRET bearer token (same guard as the worker tick).
- *   2. Mint a GitHub App installation token for the target repo.
+ *   2. Resolve a token to dispatch with (see the token note below).
  *   3. Dispatch `workflow_dispatch` on the GateTest repo to trigger
  *      `.github/workflows/ai-ci-fixer-remote.yml` with the target repo
  *      and failed run-id as inputs.
  *   4. The remote workflow checks out the target repo, runs ai-ci-fixer.js,
- *      and opens a fix PR — all with repo-scoped App credentials.
+ *      and opens a fix PR, under its own GITHUB_TOKEN (D-AR: it no longer
+ *      mints a token from the customer App).
  *
  * Auth: `Authorization: Bearer <CRON_SECRET>` — same as /api/scan/worker/tick.
  *
@@ -76,9 +77,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "headSha must be a 40-hex sha" }, { status: 400 });
   }
 
-  // Mint an installation token for the GateTest repo itself (where the
-  // remote workflow lives). The target repo token is generated inside the
-  // workflow using the App private key secret.
+  // Token for the dispatch on the GateTest repo itself (where the remote
+  // workflow lives). resolveGithubToken() prefers the operator token
+  // (GATETEST_GITHUB_TOKEN / GITHUB_TOKEN): that is GateTest's own tooling
+  // using its own identity, and it is the path this route normally takes.
+  // Only when neither is set does it fall back to a GitHub App installation
+  // token, which is the CUSTOMER App's identity; that fallback is why the App
+  // declares `actions: write` (src/core/github-app-permissions.js). The remote
+  // workflow itself runs under its own GITHUB_TOKEN, not an App token.
   const [gtOwner, gtRepo] = GATETEST_REPO.split("/");
   const { token, error: tokenError } = await resolveGithubToken(gtOwner, gtRepo);
   if (!token) {
