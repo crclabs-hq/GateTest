@@ -47,6 +47,32 @@ const QUEUE_FULL_THRESHOLD = 500;
 const RETRY_AFTER_SECONDS = 30;
 
 /**
+ * Log the answer the ci-fix route gave to the webhook's kick. Never throws and
+ * never blocks the webhook: it runs after the 202 has gone out.
+ * @param {unknown} res  the resolved fetch response (or a test stand-in)
+ */
+async function reportCiFixOutcome(res) {
+  try {
+    if (!res || typeof res !== 'object') return;
+    const r = /** @type {{ok?: boolean, status?: number, json?: () => Promise<any>}} */ (res);
+    const failed = r.ok === false || (typeof r.status === 'number' && r.status >= 400);
+    if (!failed) return;
+    let detail = '';
+    if (typeof r.json === 'function') {
+      try {
+        const body = await r.json();
+        detail = body && (body.status || body.reason || body.error)
+          ? ` (${[body.status, body.reason, body.error].filter(Boolean).join(': ')})`
+          : '';
+      } catch { /* error-ok — the status alone is still reported */ }
+    }
+    console.error(`[github-webhook] ci-fix not dispatched: route answered ${r.status}${detail}`);
+  } catch (err) { // error-ok — reporting must never throw out of a detached promise
+    console.error('[github-webhook] ci-fix outcome unreadable:', err && err.message ? err.message : err);
+  }
+}
+
+/**
  * Translate a GitHub webhook payload into the canonical scan-queue shape.
  * Returns one of:
  *   { kind: 'enqueue', payload: { eventId, repository, sha, ref, pullRequestNumber } }
@@ -329,8 +355,14 @@ async function processGitHubEvent({
         },
         body: JSON.stringify(extracted.payload),
       });
-      if (ciFix && typeof ciFix.catch === 'function') {
-        ciFix.catch((err) => {
+      if (ciFix && typeof ciFix.then === 'function') {
+        // Still fire-and-forget: the 202 below never waits for this. But a
+        // RESOLVED non-2xx answer (the route's 503 `not_checked` when no
+        // operator token is set, a 502 from GitHub) is an outcome too, and it
+        // was dropped on the floor until GT-F.91. The route records its own
+        // not_checked outcome durably (audit_log); this line is the webhook
+        // side of the same fact, so the two logs agree.
+        ciFix.then(reportCiFixOutcome, (err) => {
           console.error(
             '[github-webhook] ci-fix kick failed:',
             err && err.message ? err.message : err
