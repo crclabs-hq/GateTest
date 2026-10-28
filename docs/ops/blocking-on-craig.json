@@ -282,7 +282,7 @@
                               "title": "Make sure the production box has an operator GitHub token for the ci-fix dispatch",
                               "since": "2026-10-28",
                               "unblocks": "After PR 7302 (D-AR part 1) the /api/scan/ci-fix workflow dispatch uses only GATETEST_GITHUB_TOKEN or GITHUB_TOKEN; without one it answers 503 not_checked (and GT-F.91: the webhook does not surface that yet). The old App-token fallback is gone.",
-                              "step": "On the box, confirm /opt/gatetest/website/.env.local has GATETEST_GITHUB_TOKEN (preferred) or GITHUB_TOKEN set to a token that can dispatch workflows on crclabs-hq/GateTest, then restart gatetest-web. Never paste the value into chat.",
+                              "step": "On the box, confirm /opt/gatetest/website/.env.local has GITHUB_TOKEN or GATETEST_GITHUB_TOKEN (the route reads GITHUB_TOKEN first) set to a token that can dispatch workflows on crclabs-hq/GateTest, then restart gatetest-web. Never paste the value into chat.",
                               "where": "Tallrig box env file (keyboard to env file only)",
                               "priority": 2,
                               "done": false
