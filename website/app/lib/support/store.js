@@ -48,6 +48,7 @@
 
 const crypto = require('node:crypto');
 const { accountKeyForEmail } = require('../usage-ledger');
+const { redactCardData } = require('../feedback-redact');
 const { REASON_CONVERSATION_CAP, REASON_IP_CAP, REASON_DAILY_CAP, REASON_ESCALATION_CAP, REASON_ESCALATION_IP_CAP } = require('./budget');
 
 const CHANNELS = Object.freeze(['web', 'email']);
@@ -190,12 +191,14 @@ async function historyOf(sql, conversationId, limit = HISTORY_LIMIT) {
       WHERE conversation_id = ${conversationId}
       ORDER BY id DESC LIMIT ${limit}::int
     ) recent ORDER BY id ASC`;
-  return rows.map((r) => ({ role: r.role, content: r.content }));
+  // Rows stored before cards were redacted are cleaned on the way out, so they reach neither the model nor a ticket.
+  return rows.map((r) => ({ role: r.role, content: redactCardData(r.content) }));
 }
 
 async function appendMessage(sql, { conversationId, role, content, state = null, modelState = null, citations = null, now = new Date() }) {
   if (role !== 'user' && role !== 'assistant') throw new Error(`support store: unknown role ${role}`);
-  const text = String(content || '').slice(0, MAX_STORED_MESSAGE_CHARS);
+  // The last line before the table: whatever the caller redacted, a card number is never written (PCI).
+  const text = redactCardData(String(content || '')).slice(0, MAX_STORED_MESSAGE_CHARS);
   await sql`INSERT INTO support_messages (conversation_id, created_at, role, content, state, model_state, citations)
     VALUES (${conversationId}, ${now.toISOString()}, ${role}, ${text}, ${state}, ${modelState}, ${citations ? JSON.stringify(citations) : null})`;
 }

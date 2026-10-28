@@ -17,6 +17,7 @@
  */
 
 const { SUPPORT_EMAIL, siteUrl } = require('../site-url');
+const { redactCardData } = require('../feedback-redact');
 
 const TRANSCRIPT_TURNS = 20;
 const TURN_CHARS = 1500;
@@ -71,7 +72,9 @@ function buildTicket(t) {
   ];
   for (const turn of (t.transcript || []).slice(-TRANSCRIPT_TURNS)) {
     lines.push(turn.role === 'user' ? 'Customer:' : 'Agent:');
-    lines.push(turn.role === 'user' ? quoted(turn.content) : String(turn.content || '').slice(0, TURN_CHARS));
+    // A card number never leaves in mail, whoever's turn carried it (PCI).
+    const content = redactCardData(turn.content);
+    lines.push(turn.role === 'user' ? quoted(content) : content.slice(0, TURN_CHARS));
     lines.push('');
   }
   lines.push('No refund, credit or plan change has been made: the agent cannot make one.');
