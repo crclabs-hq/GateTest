@@ -99,8 +99,8 @@ describe('public copy: agents are named, AI models and vendors are not', () => {
     for (const f of texts) {
       let src = fs.readFileSync(f, 'utf8');
       // 'Claude Code' is the sibling client this adapter set mirrors: a client name, which the
-      // vendor-neutral rule admits on every non-website surface (tests/public-copy-vendor-neutral.test.js).
-      for (const allowed of [...GLOBAL_ALLOW, 'Claude Code']) src = src.split(allowed).join(' ');
+      // vendor-neutral rule admits on every non-website surface (as is the `.claude/` config path) (tests/public-copy-vendor-neutral.test.js).
+      for (const allowed of [...GLOBAL_ALLOW, 'Claude Code', '.claude/']) src = src.split(allowed).join(' ');
       assert.ok(!FORBIDDEN.test(stripIdentifiers(src)), `${path.relative(a.ROOT, f)} names an AI vendor or model`);
     }
   });
@@ -109,11 +109,17 @@ describe('public copy: agents are named, AI models and vendors are not', () => {
     for (const name of ['Cursor', 'Codex CLI', 'Gemini CLI', 'Windsurf']) assert.ok(readme.includes(name), name);
     assert.ok(FORBIDDEN.test('powered by Claude'), 'the rule itself still fires on a vendor name');
   });
-  it('every agent whose protocol is unverified says so in the README, and Gemini says verified', () => {
+  it('every agent is marked verified in the README with its source and fetch date, and no adapter still says unverified', () => {
     const readme = fs.readFileSync(path.join(a.ADAPTERS, 'README.md'), 'utf8');
-    for (const name of ['Cursor', 'Codex CLI', 'Windsurf']) assert.match(readme, new RegExp(`\\*\\*${name}\\*\\* \\| \\*\\*unverified protocol\\*\\*`));
-    assert.match(readme, /\*\*Gemini CLI\*\* \| \*\*verified\*\*/);
-    for (const agent of ['cursor', 'codex', 'windsurf']) assert.match(fs.readFileSync(path.join(a.ADAPTERS, agent, 'protocol.js'), 'utf8'), /UNVERIFIED PROTOCOL/);
-    assert.ok(!/UNVERIFIED/.test(fs.readFileSync(path.join(a.ADAPTERS, 'gemini', 'protocol.js'), 'utf8')));
+    for (const name of ['Cursor', 'Codex CLI', 'Gemini CLI', 'Windsurf \\(Devin Desktop\\)']) {
+      assert.match(readme, new RegExp(`\\*\\*${name}\\*\\* \\| \\*\\*verified\\*\\*[^\\n]*fetched 2026-10-28`), name);
+    }
+    for (const agent of AGENTS) {
+      const src = fs.readFileSync(path.join(a.ADAPTERS, agent, 'protocol.js'), 'utf8');
+      assert.match(src, /VERIFIED against/);
+      assert.match(src, /fetched 2026-10-28/);
+      assert.ok(!/UNVERIFIED/.test(src), agent);
+    }
+    assert.ok(!/unverified protocol/i.test(readme), 'no leftover "unverified protocol" label');
   });
 });

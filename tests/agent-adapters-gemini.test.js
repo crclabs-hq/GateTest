@@ -12,11 +12,13 @@
 // nothing until the positive control fires, so every "allowed" case sits next
 // to a "blocked" one on the same fixture.
 //
-// Protocol sources (README.md in each adapter says which are verified):
-//   gemini    verified against gemini-cli docs/hooks/reference.md
-//   cursor, codex, windsurf   UNVERIFIED: the official pages were unreachable
-//             when written, so these tests pin the shape the adapter emits and
-//             cannot prove the agent reads it that way.
+// Protocol sources, all fetched 2026-10-28 (plugins/adapters/README.md lists the URLs):
+//   cursor    cursor.com/docs/hooks.md
+//   codex     learn.chatgpt.com/docs/hooks.md (developers.openai.com redirects there)
+//   gemini    the gemini-cli repository's docs/hooks and docs/extensions
+//   windsurf  docs.devin.ai/desktop/cascade/hooks.md (Windsurf is now Devin Desktop)
+// A payload below is the shape those pages show; an answer asserted below is the
+// shape they say the agent reads. What a page leaves open is named in the README.
 // =============================================================================
 
 const { describe, it, before, after } = require('node:test');

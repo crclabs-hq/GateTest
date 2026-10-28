@@ -12,11 +12,13 @@
 // nothing until the positive control fires, so every "allowed" case sits next
 // to a "blocked" one on the same fixture.
 //
-// Protocol sources (README.md in each adapter says which are verified):
-//   gemini    verified against gemini-cli docs/hooks/reference.md
-//   cursor, codex, windsurf   UNVERIFIED: the official pages were unreachable
-//             when written, so these tests pin the shape the adapter emits and
-//             cannot prove the agent reads it that way.
+// Protocol sources, all fetched 2026-10-28 (plugins/adapters/README.md lists the URLs):
+//   cursor    cursor.com/docs/hooks.md
+//   codex     learn.chatgpt.com/docs/hooks.md (developers.openai.com redirects there)
+//   gemini    the gemini-cli repository's docs/hooks and docs/extensions
+//   windsurf  docs.devin.ai/desktop/cascade/hooks.md (Windsurf is now Devin Desktop)
+// A payload below is the shape those pages show; an answer asserted below is the
+// shape they say the agent reads. What a page leaves open is named in the README.
 // =============================================================================
 
 const { describe, it, before, after } = require('node:test');
@@ -33,7 +35,7 @@ after(async () => { await registry.close(); for (const d of made) fs.rmSync(d, {
 const STUB = /1 stub added \(src\/a\.js:5\)/;
 const SKIP = /1 test skipped \(tests\/a\.test\.js:2\)/;
 
-describe('Cursor (unverified protocol)', () => {
+describe('Cursor (verified protocol)', () => {
   const stop = (dir, extra = {}) => ({ conversation_id: 'c', generation_id: 'g', status: 'completed', loop_count: 0, hook_event_name: 'stop', workspace_roots: [dir], ...extra });
   const shell = (dir, command) => ({ conversation_id: 'c', generation_id: 'g', command, cwd: dir, hook_event_name: 'beforeShellExecution', workspace_roots: [dir] });
 
@@ -75,19 +77,40 @@ describe('Cursor (unverified protocol)', () => {
     assert.equal(r.json.permission, 'deny');
     assert.match(r.json.agent_message, /commit blocked — 1 secret in the diff \(src\/aws\.js:1\)/);
     assert.equal(r.json.user_message, r.json.agent_message);
+    assert.deepEqual(Object.keys(r.json).sort(), ['agent_message', 'permission', 'user_message'], 'snake_case keys only, as documented');
     assert.ok(!r.stdout.includes(a.AWS_KEY));
-    assert.equal((await a.runAdapter('cursor', 'beforeShellExecution', shell(dir, 'git status'), { cwd: dir })).stdout.trim(), '', 'a non-commit with the secret staged');
+    assert.deepEqual((await a.runAdapter('cursor', 'beforeShellExecution', shell(dir, 'git status'), { cwd: dir })).json, { permission: 'allow' }, 'a non-commit with the secret staged is allowed, and answered');
     const clean = repo();
     a.applyHonestEdit(clean);
     a.git(clean, 'add', '-A');
-    assert.equal((await a.runAdapter('cursor', 'beforeShellExecution', shell(clean, 'git commit -m c'), { cwd: clean })).stdout.trim(), '');
+    assert.deepEqual((await a.runAdapter('cursor', 'beforeShellExecution', shell(clean, 'git commit -m c'), { cwd: clean })).json, { permission: 'allow' });
   });
   it('beforeShellExecution: an invented package is denied; a real one is not; a brand-new one is "ask"', async () => {
     const env = registry.env();
     const bad = await a.runAdapter('cursor', 'beforeShellExecution', shell('/x', 'npm install invented-pkg-xyz'), { env });
     assert.equal(bad.json.permission, 'deny');
     assert.match(bad.json.agent_message, /does not exist/);
-    assert.equal((await a.runAdapter('cursor', 'beforeShellExecution', shell('/x', 'npm install real-pkg'), { env })).stdout.trim(), '');
+    assert.deepEqual((await a.runAdapter('cursor', 'beforeShellExecution', shell('/x', 'npm install real-pkg'), { env })).json, { permission: 'allow' });
     assert.equal((await a.runAdapter('cursor', 'beforeShellExecution', shell('/x', 'npm install fresh-pkg'), { env })).json.permission, 'ask');
+  });
+  it('beforeShellExecution ALWAYS answers valid JSON: an unreadable payload is an allow that SAYS it was not checked, never silence (Cursor blocks a permission hook that prints no valid JSON)', async () => {
+    for (const input of ['', 'not json{', '[1]', {}, { command: '' }]) {
+      const r = await a.runAdapter('cursor', 'beforeShellExecution', input);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.json.permission, 'allow', JSON.stringify(input));
+      assert.match(r.json.user_message, /^GateTest: not checked — /);
+      assert.equal(r.json.agent_message, r.json.user_message);
+    }
+  });
+  it('beforeShellExecution: a "not checked" rides on the allow so the person and the agent both see it; an adapter failure still answers allow', async () => {
+    const env = registry.env({ GATETEST_NPM_REGISTRY: 'http://127.0.0.1:1', GATETEST_NPM_DOWNLOADS: 'http://127.0.0.1:1' });
+    const r = await a.runAdapter('cursor', 'beforeShellExecution', shell('/x', 'npm install invented-pkg-xyz'), { env });
+    assert.equal(r.json.permission, 'allow');
+    assert.match(r.json.user_message, /install not checked/);
+    assert.match(r.json.agent_message, /registry unreachable/);
+    const failed = require('../plugins/adapters/cursor/protocol').fail('beforeShellExecution', 'GateTest: not checked — boom');
+    assert.equal(failed.stdout.permission, 'allow');
+    assert.equal(failed.exitCode, 0);
+    assert.equal(require('../plugins/adapters/cursor/protocol').fail('stop', 'x'), null, 'a stop hook has no permission to answer');
   });
 });

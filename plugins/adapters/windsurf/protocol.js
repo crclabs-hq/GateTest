@@ -1,17 +1,16 @@
 'use strict';
 /**
- * Windsurf (Cascade hooks) <-> the GateTest guards. UNVERIFIED PROTOCOL:
- * docs.windsurf.com/windsurf/cascade/hooks was unreachable when this was
- * written. What a search snippet of that page did confirm: hooks exist per
- * event (pre_write_code among them), receive JSON on stdin with a `tool_info`
- * object, and a pre-hook blocks by exiting with code 2. The rest is from
- * memory (plugins/adapters/README.md lists what to confirm).
+ * Windsurf (now Devin Desktop) Cascade hooks <-> the GateTest guards. VERIFIED against the Cascade
+ * hooks page (https://docs.devin.ai/desktop/cascade/hooks.md, fetched 2026-10-28):
  *
- *   hooks.json         {"hooks":{"<event>":[{"command":"...","show_output":true}]}}
+ *   hooks.json         {"hooks":{"<event>":[{"command","powershell","show_output","working_directory"}]}}
+ *                      (no version, matcher or timeout field)
  *   pre_write_code     in: { agent_action_name, tool_info: { file_path, edits: [{ old_string, new_string }] } }
  *   pre_run_command    in: { agent_action_name, tool_info: { command_line, cwd } }
- *   block              exit code 2, the reason on stderr
- * There is no stop-style event, so "done" itself cannot be gated here.
+ *   block              exit code 2, the message on stderr (the agent sees it). Only pre-hooks can block.
+ *                      There is no stdout protocol and no "ask"; any other exit code lets the action proceed.
+ *   post_cascade_response, post_cascade_response_with_transcript: asynchronous and notify-only,
+ *                      so the agent has no done gate.
  */
 const path = require('path');
 

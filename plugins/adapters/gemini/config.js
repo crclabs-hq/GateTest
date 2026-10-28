@@ -18,6 +18,8 @@ const table = (hookJs = HOOK, command = hookCommand) => ({
 module.exports = {
   agent: 'gemini',
   marker: 'plugins/adapters/gemini/hook.js',
+  // Where the hook protocol was checked, and when. The README and the installer's output are tested against this.
+  status: { state: 'verified', source: 'https://github.com/google-gemini/gemini-cli/tree/main/docs/hooks', date: '2026-10-28' },
   shape: 'nested',
   defaults: {},
   file: ({ dir, user, home }) => (user ? path.join(home, '.gemini', 'settings.json') : path.join(dir, '.gemini', 'settings.json')),

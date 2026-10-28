@@ -12,11 +12,13 @@
 // nothing until the positive control fires, so every "allowed" case sits next
 // to a "blocked" one on the same fixture.
 //
-// Protocol sources (README.md in each adapter says which are verified):
-//   gemini    verified against gemini-cli docs/hooks/reference.md
-//   cursor, codex, windsurf   UNVERIFIED: the official pages were unreachable
-//             when written, so these tests pin the shape the adapter emits and
-//             cannot prove the agent reads it that way.
+// Protocol sources, all fetched 2026-10-28 (plugins/adapters/README.md lists the URLs):
+//   cursor    cursor.com/docs/hooks.md
+//   codex     learn.chatgpt.com/docs/hooks.md (developers.openai.com redirects there)
+//   gemini    the gemini-cli repository's docs/hooks and docs/extensions
+//   windsurf  docs.devin.ai/desktop/cascade/hooks.md (Windsurf is now Devin Desktop)
+// A payload below is the shape those pages show; an answer asserted below is the
+// shape they say the agent reads. What a page leaves open is named in the README.
 // =============================================================================
 
 const { describe, it, before, after } = require('node:test');
@@ -62,5 +64,66 @@ describe('every adapter: never crashes, never passes silently on a broken payloa
     const c = await a.runAdapter('cursor', 'stop', { status: 'completed', workspace_roots: [dir] }, { cwd: dir, env });
     assert.equal(c.json, null);
     assert.match(c.stderr, /^GateTest: not checked — this engine version/);
+  });
+});
+
+describe('a payload the adapter cannot read is "not checked" in the agent\'s own channel, never silence and never a deny', () => {
+  // [agent, event, a payload that names a commit, how that agent shows a refusal, how it shows "not checked"]
+  const commit = (dir, command) => ({
+    cursor: ['beforeShellExecution', { command, cwd: dir, workspace_roots: [dir] }],
+    codex: ['PreToolUse', { tool_name: 'Bash', tool_input: { command }, cwd: dir }],
+    gemini: ['BeforeTool', { tool_name: 'run_shell_command', tool_input: { command }, cwd: dir }],
+    windsurf: ['pre_run_command', { agent_action_name: 'pre_run_command', tool_info: { command_line: command, cwd: dir } }],
+  });
+  const refused = {
+    cursor: (r) => r.json && r.json.permission === 'deny',
+    codex: (r) => r.json && r.json.hookSpecificOutput && r.json.hookSpecificOutput.permissionDecision === 'deny',
+    gemini: (r) => r.json && r.json.decision === 'deny',
+    windsurf: (r) => r.status === 2,
+  };
+  const said = {
+    cursor: (r) => r.json && r.json.permission === 'allow' && /^GateTest: not checked — /.test(r.json.user_message) && /^GateTest: not checked — /.test(r.json.agent_message),
+    codex: (r) => r.json && /^GateTest: not checked — /.test(r.json.systemMessage),
+    gemini: (r) => r.json && /^GateTest: not checked — /.test(r.json.systemMessage),
+    windsurf: (r) => r.status === 0 && /^GateTest: not checked — /.test(r.stderr),
+  };
+  const BROKEN = ['not json{', '', '[1]', '{}'];
+
+  for (const agent of ['cursor', 'codex', 'gemini', 'windsurf']) {
+    it(`${agent}: unparseable, empty and command-less payloads say "not checked" and exit 0; the same hook REFUSES a readable commit with a staged secret (positive control)`, async () => {
+      const dir = repo();
+      a.stageSecret(dir);
+      const [event, readable] = commit(dir, 'git commit -m x')[agent];
+      const control = await a.runAdapter(agent, event, readable, { cwd: dir });
+      assert.ok(refused[agent](control), `the control must be refused: ${control.stdout}${control.stderr}`);
+      for (const input of BROKEN) {
+        const r = await a.runAdapter(agent, event, input, { cwd: dir });
+        assert.ok(r.status === 0, `${agent} ${JSON.stringify(input)}: exit ${r.status}`);
+        assert.ok(!refused[agent](r), `${agent} ${JSON.stringify(input)} must not be a deny`);
+        assert.ok(said[agent](r), `${agent} ${JSON.stringify(input)} said nothing: stdout=${r.stdout} stderr=${r.stderr}`);
+      }
+      // A well-formed payload that names a tool but no command is the same: said, not passed.
+      const [, bare] = commit(dir, undefined)[agent];
+      const r = await a.runAdapter(agent, event, bare, { cwd: dir });
+      assert.ok(said[agent](r), `${agent} command-less: stdout=${r.stdout} stderr=${r.stderr}`);
+    });
+  }
+  it('codex and gemini: a payload for a tool that is not a shell is NOT "not checked" (control: no noise on every other tool call)', async () => {
+    const codex = await a.runAdapter('codex', 'PreToolUse', { tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch' }, cwd: '/x' });
+    assert.equal(codex.stdout.trim(), '');
+    const mcp = await a.runAdapter('codex', 'PreToolUse', { tool_name: 'mcp__fs__read', tool_input: { path: '/x' }, cwd: '/x' });
+    assert.equal(mcp.stdout.trim(), '');
+    const gemini = await a.runAdapter('gemini', 'BeforeTool', { tool_name: 'read_file', tool_input: { path: '/x' }, cwd: '/x' });
+    assert.equal(gemini.stdout.trim(), '');
+  });
+  it('windsurf pre_write_code: an unreadable payload is "not checked" on stderr (control: a readable stub is refused with exit 2)', async () => {
+    const dir = repo();
+    const stub = { agent_action_name: 'pre_write_code', tool_info: { file_path: `${dir}/src/a.js`, edits: [{ old_string: 'module.exports = { a };\n', new_string: 'function b() {\n  return true;\n}\nmodule.exports = { a, b };\n' }] } };
+    assert.equal((await a.runAdapter('windsurf', 'pre_write_code', stub, { cwd: dir })).status, 2);
+    for (const input of ['not json{', '', '{}']) {
+      const r = await a.runAdapter('windsurf', 'pre_write_code', input, { cwd: dir });
+      assert.equal(r.status, 0);
+      assert.match(r.stderr, /^GateTest: not checked — /);
+    }
   });
 });
