@@ -638,8 +638,10 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
         /BUILT_IN_MODULES/.test(preflight) && /LIVE_MODULE_COUNT/.test(preflight),
         `${PREFLIGHT} must derive the module count from the registry, never a typed number.`,
       );
+      // The over-grant warning now lives in appPermissionRecords (GT-F.92),
+      // exercised with its control pair by tests/marketplace-preflight-permissions.test.js.
       assert.ok(
-        /DECLARED_SCOPES/.test(preflight),
+        /appPermissionRecords/.test(preflight) && /no shipped code needs/.test(preflight),
         `${PREFLIGHT} must warn on a granted scope that no shipped code declares (over-grant).`,
       );
       assert.ok(
