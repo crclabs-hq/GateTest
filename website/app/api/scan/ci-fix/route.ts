@@ -8,7 +8,8 @@
  * Flow:
  *   1. Validate the CRON_SECRET bearer token (same guard as the worker tick).
  *   2. Take the operator token (GATETEST_GITHUB_TOKEN / GITHUB_TOKEN); with
- *      none set, answer 503 `not_checked` rather than dispatching.
+ *      none set, answer 503 `not_checked` rather than dispatching, and record
+ *      a `ci_fix.not_checked` audit_log row (the caller does not wait for us).
  *   3. Dispatch `workflow_dispatch` on the GateTest repo to trigger
  *      `.github/workflows/ai-ci-fixer-remote.yml` with the target repo
  *      and failed run-id as inputs.
@@ -87,6 +88,31 @@ export async function POST(req: NextRequest) {
   const token = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
   if (!token) {
     console.error("[ci-fix] not dispatched: no operator token (GATETEST_GITHUB_TOKEN / GITHUB_TOKEN) is set");
+    // The webhook kicks this route fire-and-forget and answers 202 before this
+    // 503 exists, so the answer would be lost. Record it here, in the
+    // append-only audit_log (no new table or column), so "CI-fix was not
+    // checked for this failed run" is a durable, queryable fact: the
+    // `ci_fix.not_checked` action, keyed by repository@headSha. No GitHub call
+    // is made to announce it (D-AR). A write failure never changes the 503.
+    try {
+      const { recordEventIfConfigured } = require("../../../lib/audit-log-store");
+      await recordEventIfConfigured({
+        actor: "system",
+        action: "ci_fix.not_checked",
+        resourceType: "ci_fix",
+        resourceId: `${repository}@${headSha}`,
+        metadata: {
+          repository,
+          runId,
+          headSha,
+          headBranch,
+          workflowName,
+          reason: "no operator GitHub token configured",
+        },
+      });
+    } catch (err) { // error-ok — recording is best effort; the 503 below is the answer
+      console.error("[ci-fix] could not record the not_checked outcome:", err instanceof Error ? err.message : err);
+    }
     return NextResponse.json(
       { ok: false, status: "not_checked", error: "ci-fix not dispatched: no operator GitHub token is configured (set GATETEST_GITHUB_TOKEN)" },
       { status: 503 }
