@@ -30,8 +30,15 @@ const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+// Directories no walk enters: ONE definition (src/core/walk-excludes.js,
+// Doctrine #4) plus the fixture corpora below. The list used to be a private
+// copy that lacked `.claude`, so on a machine with agent worktrees
+// (`.claude/worktrees/*`, gitignored, each a full checkout) this test walked
+// every one of them: ~86,000 files instead of ~2,100, 6-16s instead of <1s,
+// and it read other branches' source as if it were this tree's.
+const { WALK_EXCLUDE_SET } = require('../src/core/walk-excludes');
 const EXCLUDED_DIRS = new Set([
-  'node_modules', '.git', '.next', 'dist', 'build', 'coverage', '.gatetest',
+  ...WALK_EXCLUDE_SET,
   // Fixture corpora: deliberately imperfect code used as scan targets.
   'reliability-corpus', 'arena-scaffold',
 ]);

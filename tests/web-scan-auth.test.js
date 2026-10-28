@@ -45,6 +45,12 @@ describe('GateTestConfig.set — dot-path setter', () => {
 });
 
 describe('url-prober — authHeaders same-origin gating', () => {
+  // probeUrl re-validates every hop through the SSRF guard, which resolves real
+  // DNS. Cloud containers have no direct DNS (egress is an HTTPS proxy), so the
+  // resolver is injected: the guard's rules run unchanged, only the lookup is
+  // local. Every hostname resolves to a public documentation-range address.
+  const publicDns = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
+
   function fakeFetchRecorder(responses) {
     const calls = [];
     let i = 0;
@@ -69,6 +75,7 @@ describe('url-prober — authHeaders same-origin gating', () => {
     await probeUrl({
       url: 'https://example.com/',
       _fetch: fetchImpl,
+      _dnsAdapter: publicDns,
       authHeaders: { Authorization: 'Bearer tok', Cookie: 'session=x' },
     });
     assert.strictEqual(fetchImpl.calls[0].headers.Authorization, 'Bearer tok');
@@ -77,14 +84,15 @@ describe('url-prober — authHeaders same-origin gating', () => {
 
   it('drops authHeaders when a redirect leaves the origin', async () => {
     const fetchImpl = fakeFetchRecorder([
-      // Cross-origin hop must be a real, resolvable public host — probeUrl
-      // re-validates every hop through the SSRF guard (real DNS lookup).
+      // Cross-origin hop: probeUrl re-validates it through the SSRF guard
+      // (resolver injected above).
       { status: 302, headers: { location: 'https://example.org/landing' } },
       { status: 200, headers: {} },
     ]);
     await probeUrl({
       url: 'https://example.com/',
       _fetch: fetchImpl,
+      _dnsAdapter: publicDns,
       authHeaders: { Authorization: 'Bearer tok' },
     });
     assert.strictEqual(fetchImpl.calls.length, 2);
@@ -95,7 +103,7 @@ describe('url-prober — authHeaders same-origin gating', () => {
 
   it('unauthenticated probes are unchanged (no auth keys at all)', async () => {
     const fetchImpl = fakeFetchRecorder([{ status: 200, headers: {} }]);
-    await probeUrl({ url: 'https://example.com/', _fetch: fetchImpl });
+    await probeUrl({ url: 'https://example.com/', _fetch: fetchImpl, _dnsAdapter: publicDns });
     assert.strictEqual(fetchImpl.calls[0].headers.Authorization, undefined);
     assert.strictEqual(fetchImpl.calls[0].headers.Cookie, undefined);
   });
