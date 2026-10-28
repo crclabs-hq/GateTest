@@ -13,6 +13,10 @@ import { getDb } from "../../../lib/db";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const marketplacePurchaseStore = require("../../../lib/marketplace-purchase-store");
+// One definition of "this stored scan may wear its score" (gate-verdict.js,
+// GT-F.90): the list shows no number for a cut scan and the average leaves it out.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { storedScoreReadableSql } = require("../../../lib/gate-verdict") as { storedScoreReadableSql: (alias?: string) => string };
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +51,9 @@ export async function GET(req: NextRequest) {
 
     // Recent scans (last 50)
     const recentScans = await sql`
-      SELECT id, session_id, customer_email, repo_url, tier, status, score,
+      SELECT id, session_id, customer_email, repo_url, tier, status,
+             CASE WHEN ${sql.unsafe(storedScoreReadableSql())} THEN score END AS score,
+             (status = 'completed' AND NOT ${sql.unsafe(storedScoreReadableSql())}) AS grade_withheld,
              duration_ms, tier_price_usd, created_at, completed_at
       FROM scans ORDER BY created_at DESC LIMIT 50`;
 
@@ -64,7 +70,8 @@ export async function GET(req: NextRequest) {
         COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_scans,
         COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_scans,
         COALESCE(SUM(tier_price_usd), 0)::numeric AS total_revenue,
-        COALESCE(AVG(score), 0)::int AS avg_score,
+        COALESCE(AVG(score) FILTER (WHERE ${sql.unsafe(storedScoreReadableSql())}), 0)::int AS avg_score,
+        COUNT(*) FILTER (WHERE status = 'completed' AND NOT ${sql.unsafe(storedScoreReadableSql())})::int AS ungraded_scans,
         COALESCE(AVG(duration_ms), 0)::int AS avg_duration_ms
       FROM scans`;
 
@@ -74,6 +81,7 @@ export async function GET(req: NextRequest) {
       failed_scans: 0,
       total_revenue: 0,
       avg_score: 0,
+      ungraded_scans: 0,
       avg_duration_ms: 0,
     };
 

@@ -360,6 +360,40 @@ function storedScoreForRead(row) {
 }
 
 /**
+ * The SQL twin of `storedScoreForRead` (GT-F.90): a boolean expression that is
+ * true for a `scans` row whose stored score may be READ (or averaged) and false
+ * for one that may not. An aggregate that reads `scans.score` puts this in its
+ * WHERE or FILTER instead of fetching every row to ask the JS rule; it is the
+ * ONE place the withhold rule exists as SQL, so no route writes a second copy
+ * (Doctrine 4). Embed it with the Neon driver's `sql.unsafe(...)`: the text is
+ * built here from a constant, never from input.
+ *
+ * It is exactly `storedScoreForRead(row) !== null` for a row as the table
+ * stores it (`status`, `score`, `results`):
+ *   - score is NULL                        withheld (the write path stored none)
+ *   - status is not 'completed'            never "cut": readable if it has a score
+ *   - results is a JSON array that is empty, or holds an object whose
+ *     `skipped` equals BUDGET_SKIP_REASON  withheld (nothing ran, or the
+ *                                          time budget cut a module)
+ *   - results missing / not an array       cannot be told from a full scan: kept
+ * The engine verdict (`engine`, `engineMeta`, `partial`) is not a column, so
+ * the SQL rule needs none; the JS rule reads it only when a caller supplies it
+ * (the stored row never has it). tests/gt-f90-stored-score-readers.test.js
+ * runs both over one fixture list, and tests/heavy/stored-score-sql-pg.test.js
+ * runs this text on a real PostgreSQL.
+ *
+ * @param {string} [alias] the table alias the query gives `scans` ('' for none)
+ * @returns {string}
+ */
+function storedScoreReadableSql(alias = '') {
+  if (alias !== '' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error('storedScoreReadableSql: alias must be a plain identifier');
+  const q = alias === '' ? '' : `${alias}.`;
+  const cutMark = JSON.stringify([{ skipped: BUDGET_SKIP_REASON }]).replace(/'/g, "''");
+  const cut = `CASE WHEN jsonb_typeof(${q}results) = 'array' THEN (jsonb_array_length(${q}results) = 0 OR ${q}results @> '${cutMark}'::jsonb) ELSE false END`;
+  return `(${q}score IS NOT NULL AND (${q}status IS DISTINCT FROM 'completed' OR NOT ${cut}))`;
+}
+
+/**
  * The words a badge shows for a scan with no score — "partial / not checked",
  * from the engine's own labels, never a letter and never a pass.
  *
@@ -759,4 +793,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };
+module.exports = { crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

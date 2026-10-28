@@ -81,6 +81,7 @@ function fakeSql({ slots = () => [SLOTS_ROW], queueRow = () => [QUEUE_ROW] } = {
     return [];
   };
   sql.calls = calls;
+  sql.unsafe = (raw) => String(raw); // the Neon driver's raw-fragment helper (the stored-score predicate, GT-F.90)
   return sql;
 }
 
