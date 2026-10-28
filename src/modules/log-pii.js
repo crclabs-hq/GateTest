@@ -154,8 +154,17 @@ const LABEL_TOKENS = new Set([
   'errors', 'error', 'err', 'errs', 'messages', 'message', 'msg', 'labels', 'label', 'field', 'fields', 'mask', 'masked',
   'schema', 'rules', 'rule', 'placeholder', 'placeholders', 'i18n', 't',
   'validation', 'validations', 'validator', 'strings', 'translation', 'translations', 'locale', 'locales',
-  'copy', 'text', 'texts', 'route', 'routes', 'hint', 'hints', 'help', 'title', 'name', 'type',
+  'copy', 'text', 'texts', 'hint', 'hints', 'help', 'title', 'name', 'type',
 ]);
+// `route` / `routes` are labels too (`${route.password}` is a path string) but a
+// route object also carries request data: `${route.params.password}`,
+// `${route.query.password}`, `${routes.body.password}` are the request's own
+// credential, so a request-data segment AFTER a route label re-arms the chain.
+// (Cheaper than dropping the labels: `route.password` stays quiet, the re-arm
+// is a four-line state machine, and no other label re-arms: `errors.body.password`
+// is still validation text.)
+const ROUTE_TOKENS = new Set(['route', 'routes']);
+const REQUEST_DATA_TOKENS = new Set(['params', 'query', 'body']);
 const hasToken = (segment, set) => nameTokens(segment).some((t) => set.has(t));
 
 // `process.env.<NAME>` reads the live secret when NAME ends in a credential
@@ -167,15 +176,19 @@ const hasToken = (segment, set) => nameTokens(segment).some((t) => set.has(t));
 //   credential-ish token beside it (`API_KEY`, `JWT_SECRET_KEY`, `STRIPE_KEY`).
 //   PRECEDENCE, first match wins:
 //     1. PUBLIC / PUBLISHABLE in the name: quiet, public by its own words.
-//     2. a SECRET-ONLY token (secret, private, service, admin, signing,
-//        encryption, master): fires. `FIREBASE_PRIVATE_KEY` and
+//     2. a credential word other than KEY at the end (SECRET, TOKEN, PASSWORD,
+//        PASS...): fires. The client tokens below name keys that ship in a
+//        browser bundle; no vendor ships a TOKEN or SECRET there by design, so
+//        `FIREBASE_TOKEN`, `FIREBASE_CI_TOKEN`, `MAPS_TOKEN`, `SITE_TOKEN` fire.
+//     3. a trailing KEY with a SECRET-ONLY token (secret, private, service,
+//        admin, signing, encryption, master): fires. `FIREBASE_PRIVATE_KEY` and
 //        `SUPABASE_SERVICE_ROLE_KEY` are secrets whatever vendor they name.
-//     3. a public-by-design client token (anon, site, maps, firebase, client+id):
-//        quiet. `SUPABASE_ANON_KEY`, `RECAPTCHA_SITE_KEY`, `GOOGLE_MAPS_API_KEY`,
-//        `FIREBASE_API_KEY` ship in the browser bundle.
-//     4. otherwise the credential-word rule above. `API_KEY` fires.
+//     4. a trailing KEY with a public-by-design client token (anon, site, maps,
+//        firebase, client+id): quiet. `SUPABASE_ANON_KEY`, `RECAPTCHA_SITE_KEY`,
+//        `GOOGLE_MAPS_API_KEY`, `FIREBASE_API_KEY` ship in the browser bundle.
+//     5. a trailing KEY beside any other companion: fires. `API_KEY` fires.
 const ENV_CREDENTIAL_WORDS = new Set(['secret', 'secrets', 'token', 'password', 'passwd', 'pwd', 'pass', 'private', 'passphrase', 'credential', 'credentials']);
-const ENV_KEY_COMPANIONS = new Set(['api', 'secret', 'private', 'access', 'auth', 'signing', 'encryption', 'master', 'service', 'admin', 'webhook', 'jwt', 'stripe']);
+const ENV_KEY_COMPANIONS = new Set(['api', 'secret', 'private', 'access', 'auth', 'signing', 'encryption', 'master', 'service', 'admin', 'webhook', 'jwt', 'stripe', 'ssh', 'hmac', 'deploy', 'app', 'license']);
 const ENV_SECRET_ONLY = new Set(['secret', 'private', 'service', 'admin', 'signing', 'encryption', 'master']);
 const ENV_PUBLIC_BY_NAME = new Set(['public', 'publishable']);
 const ENV_PUBLIC_BY_DESIGN = new Set(['anon', 'site', 'maps', 'firebase']);
@@ -183,17 +196,28 @@ function envNameIsCredential(name) {
   const toks = nameTokens(name);
   if (toks.length === 0 || toks.some((t) => ENV_PUBLIC_BY_NAME.has(t))) return false;
   const last = toks[toks.length - 1];
-  const credentialWord = ENV_CREDENTIAL_WORDS.has(last) || (last === 'key' && toks.slice(0, -1).some((t) => ENV_KEY_COMPANIONS.has(t)));
-  if (!credentialWord) return false;
-  if (toks.some((t) => ENV_SECRET_ONLY.has(t))) return true;
-  const clientId = toks.some((t, i) => t === 'client' && toks[i + 1] === 'id');
-  return !(clientId || toks.some((t) => ENV_PUBLIC_BY_DESIGN.has(t)));
+  if (ENV_CREDENTIAL_WORDS.has(last)) return true;
+  const head = toks.slice(0, -1);
+  if (last !== 'key' || !head.some((t) => ENV_KEY_COMPANIONS.has(t))) return false;
+  if (head.some((t) => ENV_SECRET_ONLY.has(t))) return true;
+  return !(head.some((t, i) => t === 'client' && head[i + 1] === 'id') || head.some((t) => ENV_PUBLIC_BY_DESIGN.has(t)));
+}
+
+/** Do the segments before the credential name make the chain label text (see LABEL_TOKENS, ROUTE_TOKENS)? */
+function chainIsLabelled(heads) {
+  let routeQuiet = false;
+  for (const seg of heads) {
+    if (hasToken(seg, LABEL_TOKENS)) return true;
+    if (hasToken(seg, REQUEST_DATA_TOKENS)) routeQuiet = false;
+    else if (hasToken(seg, ROUTE_TOKENS)) routeQuiet = true;
+  }
+  return routeQuiet;
 }
 
 /** Does the member chain `segs` (`['req', 'body', 'password']`) read a credential? */
 function chainReadsCredential(segs) {
   const tail = segs[segs.length - 1];
-  if (segs.slice(0, -1).some((seg) => hasToken(seg, LABEL_TOKENS))) return false;
+  if (chainIsLabelled(segs.slice(0, -1))) return false;
   if (CREDENTIAL_TAIL_RE.test(tail)) return true;
   if (segs.length >= 2 && /^env$/i.test(segs[segs.length - 2]) && envNameIsCredential(tail)) return true;
   return REQUEST_ROOT_RE.test(segs[0]) && SENSITIVE_RE.test(tail);

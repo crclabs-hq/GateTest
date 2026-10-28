@@ -273,6 +273,27 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
     ['process.env.FIREBASE_PRIVATE_KEY', 'process.env.FIREBASE_API_KEY'],
     ['process.env.AWS_ACCESS_KEY', 'process.env.GOOGLE_MAPS_API_KEY'],
     ['process.env.OAUTH_CLIENT_SECRET', 'process.env.OAUTH_CLIENT_ID'],
+    // companions added in the re-review of PR 7325: a KEY beside these is a secret
+    ['process.env.SSH_KEY', 'process.env.SSH_HOST'],
+    ['process.env.HMAC_KEY', 'process.env.HMAC_ALGORITHM'],
+    ['process.env.DEPLOY_KEY', 'process.env.DEPLOY_ENV'],
+    ['process.env.APP_KEY', 'process.env.APP_NAME'],
+    ['process.env.APP_KEY', 'process.env.APP_URL'],
+    ['process.env.LICENSE_KEY', 'process.env.LICENSE_URL'],
+    // a client token silences only a trailing KEY, never a TOKEN or SECRET (MAPS_TOKEN, SITE_TOKEN: same rule, they fire)
+    ['process.env.FIREBASE_TOKEN', 'process.env.FIREBASE_API_KEY'],
+    ['process.env.FIREBASE_CI_TOKEN', 'process.env.FIREBASE_PROJECT_ID'],
+    ['process.env.MAPS_TOKEN', 'process.env.MAPS_API_KEY'],
+    ['process.env.SITE_TOKEN', 'process.env.RECAPTCHA_SITE_KEY'],
+    ['process.env.SITE_TOKEN', 'process.env.PUBLIC_SITE_TOKEN'],
+    ['process.env.FIREBASE_TOKEN', 'process.env.FIREBASE_PUBLISHABLE_TOKEN'],
+    // `route` is a label, but request data after it re-arms the chain
+    ['route.params.password', 'route.password'],
+    ['route.query.password', 'routes.password'],
+    ['routes.body.password', 'route.path.password'],
+    ['route.params.password', 'errors.params.password'],
+    ['route.params.password', 'route.errors.params.password'],
+    ['req.route.params.password', 'messages.body.password'],
     // PASS is a credential word only as a whole token
     ['process.env.DB_PASS', 'process.env.PASSPORT_STRATEGY'],
     ['process.env.SMTP_PASS', 'process.env.BYPASS_AUTH'],
