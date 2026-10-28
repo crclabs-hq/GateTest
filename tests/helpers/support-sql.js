@@ -221,7 +221,7 @@ function supportSql({ scans = [], subscriptions = [] } = {}) {
     }
 
     // own account (account.js) — the filter honours the parameter it is given
-    if (t.startsWith('select tier, status, score, repo_url, created_at from scans where lower(customer_email) = $')) {
+    if (t.startsWith('select tier, status, score, repo_url, created_at, results from scans where lower(customer_email) = $')) {
       const [email, limit] = values;
       return state.scans.filter((s) => s.customer_email.toLowerCase() === email).sort((a, b) => b.created_at - a.created_at).slice(0, limit);
     }
