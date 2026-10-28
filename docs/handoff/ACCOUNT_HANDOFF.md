@@ -2,7 +2,9 @@
 
 The repo is the source of truth; this file lists the few things that are
 bound to a claude.ai ACCOUNT and therefore must be re-established by the
-next account (announced 2026-10-11: ccanty48co → ccantynz). Work state is
+next account (moves so far: ccanty48co → ccantynz 2026-10-11, ccantynz → ccantyusa
+2026-10-27, ccantyusa → ccanty48co 2026-10-28, note `HANDOFF_2026-10-28_ccantyusa.md`;
+accounts are interchangeable and nothing here is specific to one). Work state is
 NOT here — read `docs/handoff/LEDGER.json` for that, and `CLAUDE.md` +
 `docs/ENGINEERING_STANDARD.md` for how we work.
 
@@ -29,6 +31,11 @@ Design: `docs/plans/HANDOFF_CHATLOG_DESIGN_2026-10-19.md`.
       plain prose is not caught.
 - [ ] Link it from the handoff note (`HANDOFF_*.md`, if you write one) and
       commit both together.
+- [ ] Copy your plan-mode file (`~/.claude/plans/*.md`) into
+      `docs/handoff/briefs/` with a dated header, and push every local branch
+      or uncommitted worktree that is not on Gluecron to an
+      `archive/<date>/<branch>` ref (a branch push runs no workflow). The
+      container is reclaimed with the account; nothing left there survives.
 
 ## 1. Repository access
 

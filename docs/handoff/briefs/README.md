@@ -1,5 +1,16 @@
 # Agent briefs in flight — re-issue from here
 
+## SESSION-PLAN-2026-10-22-support-and-ops-app.md (archived 2026-10-28)
+
+The ccantyusa session's plan-mode file, copied byte for byte at the ccantyusa → ccanty48co
+handoff: the support-agent design (knowledge generated from the one-definition sources,
+cheap-first routing with deep escalation, validated citations, tickets) and the GateTest Ops
+app split (server routes here, SwiftUI on Craig's Mac). It is a dated record: the support
+agent was rebuilt after Craig's 2026-10-25 "rebuild", and status lives in
+`docs/plans/build-plan.json` (GT-F.12 to GT-F.14, GT-F.36, D-AF, D-M). The 2026-10-22 builder
+branches it describes are preserved as `archive/2026-10-22/*` on Gluecron (list in
+`docs/handoff/HANDOFF_2026-10-28_ccantyusa.md`).
+
 ## gluecron-native-build-workflow.js (2026-10-15, current)
 
 A byte-for-byte copy of the running workflow `gatetest-gluecron-native-build`: the admin
