@@ -64,3 +64,12 @@ docs/admin-audit/**
 # authBypass does not yet recognize the verified-signed-token idiom — rule
 # gap filed as a GitHub issue; remove this line when the rule learns it.
 authBypass@website/app/api/scans/claim/route.ts
+
+# docs/handoff/briefs/*-workflow.js are archived Workflow-tool scripts (the
+# 2026-09-29 account switch, e5552ee8): `export const meta` plus a top-level
+# `return`, which only the Workflow runner accepts. They are dated records,
+# never required, built or run by Node, so `node --check` rejecting them is
+# the format, not a defect. syntax only: every other module still reads them.
+# Surfaced 2026-10-29 by the full-tree quick self-scan (the merge gate scans
+# the diff, so it never saw them).
+syntax@docs/handoff/briefs/*-workflow.js
