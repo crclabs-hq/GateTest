@@ -454,7 +454,7 @@ export default function ScanStatus() {
             </div>
           )}
           {scanResult?.ciFix && (
-            <div role="status" data-ci-fix-not-checked className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-left text-sm text-foreground">
+            <div role="status" data-ci-fix-not-checked className="mt-4 rounded-xl border border-border bg-[var(--surface-solid)] p-3 text-left text-sm text-foreground">
               <p className="font-semibold">CI fix not checked</p>
               <p className="mt-1">{scanResult.ciFix.sentence}</p>
             </div>
