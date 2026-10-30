@@ -34,10 +34,49 @@ const SENTENCE = 'the hosted engine does not execute your code';
 const PRIVACY = path.join(ROOT, 'website/app/legal/privacy/privacy-content-2.ts');
 
 // Spawns that bypass BaseModule's guarded helpers.
-const RAW_SPAWN = /\b(?:execSync|execFileSync|spawnSync|spawn|fork)\s*\(/;
-const RAW_CP_IMPORT = /require\(\s*['"]child_process['"]\s*\)|from\s+['"]child_process['"]/;
-// A require()/import() whose argument is not a string literal.
-const DYNAMIC_LOAD = /\b(?:require|import)\s*\(\s*(?!['"`)])/g;
+const RAW_SPAWN = /\b(?:execSync|execFileSync|spawnSync|spawn|execFile|fork)\s*\(/;
+const CP_NAMES = new Set(['child_process', 'node:child_process']);
+const WORKER_NAMES = new Set(['worker_threads', 'node:worker_threads']);
+const VM_NAMES = new Set(['vm', 'node:vm']);
+// Running code: `vm.runInNewContext`, `script.runInThisContext()`. Constructing a
+// `new vm.Script` alone only COMPILES (syntax.js uses it as a parser), so it is
+// not a vector until something runs it.
+const VM_RUN = /\.\s*runIn\w*\s*\(|\bvm\s*\.\s*compileFunction\s*\(\s*[^)]*\)\s*\(/;
+const NEW_WORKER = /\bnew\s+Worker\s*\(/;
+// `$$eval` / `page.$eval` are Playwright DOM queries, not eval.
+const EVAL_LIKE = /\bnew\s+Function\s*\(|(?<![\w$])eval\s*\(/;
+
+/** Module specifiers named by literal require()/import()/from, read from the real source at the masked offsets. */
+function literalSpecifiers(source, masked) {
+  const out = new Set();
+  const re = /(?:\b(?:require|import)\s*\(\s*|\bfrom\s+)(['"`])/g;
+  let m;
+  while ((m = re.exec(masked)) !== null) {
+    const start = m.index + m[0].length;
+    const end = source.indexOf(m[1], start);
+    if (end > start) out.add(source.slice(start, end));
+  }
+  return out;
+}
+
+// A require()/import() whose argument is not a plain string literal. Runs on
+// the masked source (comments and string bodies blanked, offsets preserved);
+// a template string with a hole is a computed path and counts.
+function hasDynamicLoad(source, masked) {
+  const re = /\b(?:require|import)\s*\(\s*/g;
+  let m;
+  while ((m = re.exec(masked)) !== null) {
+    const at = m.index + m[0].length;
+    const c = masked[at];
+    if (c === ')' || c === "'" || c === '"') continue;
+    if (c === '`') {
+      const end = source.indexOf('`', at + 1);
+      if (!source.slice(at, end < 0 ? undefined : end).includes('${')) continue;
+    }
+    return true;
+  }
+  return false;
+}
 // The one dynamic load allowed: GateTest's OWN playwright, resolved from the
 // engine checkout (`require.resolve('playwright', { paths })`), never from the project.
 const OWN_PLAYWRIGHT = /require\.resolve\(\s*['"]playwright['"]\s*,\s*\{\s*paths:/;
@@ -48,18 +87,56 @@ const OWN_PLAYWRIGHT = /require\.resolve\(\s*['"]playwright['"]\s*,\s*\{\s*paths
  */
 function executionVectors(source) {
   const masked = stripStringsAndComments(source);
+  const specs = literalSpecifiers(source, masked);
+  const has = (names) => [...specs].some((x) => names.has(x));
   const vectors = [];
   if (RAW_SPAWN.test(masked)) vectors.push('raw spawn (bypasses _exec/_execFile)');
-  const code = source.split(/\r?\n/).filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
-  if (RAW_CP_IMPORT.test(code)) vectors.push('requires child_process directly');
-  const dynamic = masked.match(DYNAMIC_LOAD) || [];
-  if (dynamic.length && !OWN_PLAYWRIGHT.test(source)) vectors.push('loads a non-literal path');
+  if (has(CP_NAMES)) vectors.push('imports child_process directly');
+  if (has(WORKER_NAMES) || NEW_WORKER.test(masked)) vectors.push('worker_threads');
+  if (VM_RUN.test(masked)) vectors.push('vm runs code');
+  if (EVAL_LIKE.test(masked)) vectors.push('eval / new Function');
+  if (hasDynamicLoad(source, masked) && !OWN_PLAYWRIGHT.test(source)) vectors.push('loads a non-literal path');
   return vectors;
 }
 
 /** Registry module keys whose source has a vector and are not in `unsafe`. */
 function unlistedExecutors(sources, unsafe) {
   return Object.keys(sources).filter((key) => executionVectors(sources[key]).length > 0 && !unsafe.includes(key));
+}
+
+/** Local files (`./x`, `../core/x`) a source requires, resolved against `file`. */
+function localRequires(source, file) {
+  const out = [];
+  const re = /require\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    const base = path.resolve(path.dirname(file), m[1]);
+    for (const c of [base, base + '.js', path.join(base, 'index.js')]) {
+      if (fs.existsSync(c) && fs.statSync(c).isFile()) { out.push(c); break; }
+    }
+  }
+  return out;
+}
+
+// The guard itself, which names child programs on purpose.
+const GUARD_FILES = new Set(['hosted-mode.js', 'base-module.js']);
+
+/** Helper files (transitively, under src/) that `file` pulls in and that carry a vector: { relPath: [vectors] }. */
+function helperVectors(file) {
+  const seen = new Set([file]);
+  const queue = [file];
+  const hits = {};
+  while (queue.length) {
+    const cur = queue.pop();
+    for (const dep of localRequires(fs.readFileSync(cur, 'utf8'), cur)) {
+      if (seen.has(dep) || !dep.startsWith(path.join(ROOT, 'src')) || GUARD_FILES.has(path.basename(dep))) continue;
+      seen.add(dep);
+      const v = executionVectors(fs.readFileSync(dep, 'utf8'));
+      if (v.length) hits[path.relative(ROOT, dep)] = v;
+      queue.push(dep);
+    }
+  }
+  return hits;
 }
 
 function registrySources() {
@@ -95,15 +172,60 @@ describe('privacy: "the hosted engine does not execute your code"', () => {
     for (const k of detected) assert.ok(HOSTED_UNSAFE_MODULES.includes(k), `${k} detected but not listed`);
   });
 
-  it('planted control: an unlisted module that spawns a project script is flagged; a listed one and a clean idiom are not', () => {
-    const evil = "const { execFileSync } = require('child_process');\nclass M { run() { execFileSync('sh', ['./scripts/check.sh']); } }\n";
-    const evil2 = "class M { run(p) { const t = require(path.join(p, 'plugin.js')); t(); } }\n";
-    const clean = "class M { run() { this._execFile('git', ['status', '--porcelain']); } }\n// execFileSync('x') in a comment\nconst s = \"spawn('x')\";\n";
-    assert.ok(executionVectors(evil).length > 0);
-    assert.ok(executionVectors(evil2).length > 0);
-    assert.deepEqual(executionVectors(clean), []);
-    assert.deepEqual(unlistedExecutors({ fakeSpawner: evil, fakeLoader: evil2, tidy: clean }, HOSTED_UNSAFE_MODULES), ['fakeSpawner', 'fakeLoader']);
-    assert.deepEqual(unlistedExecutors({ fakeSpawner: evil }, ['fakeSpawner']), []);
+  it('planted control: every execution shape in an unlisted module is flagged', () => {
+    const shapes = {
+      requireCp: "const { execFileSync } = require('child_process');\nexecFileSync('sh', ['./x.sh']);\n",
+      requireNodeCp: "const cp = require('node:child_process');\ncp.execFile('sh', ['./x.sh']);\n",
+      importCp: "async function f() { const cp = await import('child_process'); cp.execFile('sh', []); }\n",
+      importNodeCp: "async function f() { const cp = await import('node:child_process'); return cp; }\n",
+      fromCp: "import { execFile } from 'node:child_process';\n",
+      newFunction: "const f = new Function('a', readProjectFile());\n",
+      evalCall: "eval(readProjectFile());\n",
+      vmRun: "const vm = require('vm');\nvm.runInNewContext(src);\n",
+      vmThis: "require('node:vm').runInThisContext(src);\n",
+      vmScript: "const s = new vm.Script(src).runInThisContext();\n",
+      worker: "const { Worker } = require('worker_threads');\nnew Worker('./x.js');\n",
+      templateRequire: 'const t = require(`${root}/x.js`);\n',
+      concatRequire: "const t = require(root + '/x.js');\n",
+      pathRequire: "const t = require(path.join(p, 'plugin.js'));\n",
+    };
+    for (const [name, src] of Object.entries(shapes)) {
+      assert.ok(executionVectors(src).length > 0, `${name} must be flagged`);
+      assert.deepEqual(unlistedExecutors({ fake: src }, HOSTED_UNSAFE_MODULES), ['fake'], `${name}: unlisted must fail`);
+      assert.deepEqual(unlistedExecutors({ fake: src }, ['fake']), [], `${name}: listed must pass`);
+    }
+  });
+
+  it('quiet control: the guarded idiom, a plain template require and mentions in comments or strings are not flagged', () => {
+    const quiet = [
+      "class M { run() { this._execFile('git', ['status']); this._exec('git log'); } }\n",
+      "// execFileSync('x'); require('node:child_process'); eval(x); new Function('a')\nconst s = \"spawn('x') require('child_process') new Worker('x')\";\n",
+      "/* await import('node:child_process') vm.runInNewContext */\nconst m = require(`fs`);\nconst n = require('node:path');\n",
+      "const re = /eval\\(/;\nconst o = { evaluate() {} };\nconst l = await page.$$eval('a', (a) => a.length);\n",
+      "const vm = require('vm');\nnew vm.Script(src); // compile only: a syntax check, never run\n",
+    ];
+    for (const src of quiet) assert.deepEqual(executionVectors(src), [], src);
+  });
+
+  it('helpers a module pulls in from src/ (transitively) carry no execution vector either', () => {
+    const offenders = {};
+    for (const [key, rel] of Object.entries(BUILT_IN_MODULES)) {
+      if (HOSTED_UNSAFE_MODULES.includes(key)) continue;
+      const hits = helperVectors(path.join(ROOT, 'src/core', rel));
+      if (Object.keys(hits).length) offenders[key] = hits;
+    }
+    assert.deepEqual(offenders, {}, 'a registry module reaches a helper that can spawn or load project code (e.g. src/core/universal-checker.js was audited and spawns nothing)');
+  });
+
+  it('helper control: a helper that imports node:child_process is found through a module that requires it', () => {
+    const dir = fs.mkdtempSync(path.join(ROOT, 'src', '.privacy-probe-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'helper.js'), "const cp = require('node:child_process');\nmodule.exports = () => cp.execFile('sh', []);\n");
+      fs.writeFileSync(path.join(dir, 'mod.js'), "const h = require('./helper');\nmodule.exports = h;\n");
+      fs.writeFileSync(path.join(dir, 'clean.js'), "const p = require('path');\nmodule.exports = p;\n");
+      assert.ok(Object.keys(helperVectors(path.join(dir, 'mod.js'))).length > 0);
+      assert.deepEqual(helperVectors(path.join(dir, 'clean.js')), {});
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('the hosted runner runs the engine hosted and cannot drop the refusal list', () => {
