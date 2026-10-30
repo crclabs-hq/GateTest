@@ -379,7 +379,6 @@ runs:
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
-        GATETEST_WORKDIR: ${{ inputs.working-directory }}
       run: |
         set -uo pipefail
         if [ -z "${GATETEST_BIN:-}" ]; then
@@ -387,7 +386,8 @@ runs:
           exit 0
         fi
         cd "${{ inputs.working-directory }}"
-        ${GATETEST_BIN} check-run && rc=0 || rc=$?
+        # The report sits in the working directory; findings are placed from the repo root.
+        ${GATETEST_BIN} check-run --working-directory "${{ inputs.working-directory }}" && rc=0 || rc=$?
         if [ "$rc" -ne 0 ]; then echo "::warning title=GateTest check run::gatetest check-run exited $rc, the check run may be missing; the gate verdict is unaffected"; fi
         exit 0
 

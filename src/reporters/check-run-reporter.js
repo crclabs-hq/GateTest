@@ -181,7 +181,7 @@ async function httpRequest(fetchImpl, method, url, token, body) {
  * `gatetest check-run`. Always resolves code 0 and says why it did or did not
  * post. Needs `permissions: checks: write` on the job's token.
  */
-async function main(_argv = [], deps = {}) {
+async function main(argv = [], deps = {}) {
   const env = deps.env || process.env;
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
   const skip = (reason) => {
@@ -196,13 +196,16 @@ async function main(_argv = [], deps = {}) {
   if (!api) return skip(API_HOST_UNKNOWN);
   const headSha = headShaFrom(env);
   if (!headSha) return skip('no commit SHA (GITHUB_SHA and the event payload are both empty).');
+  // --working-directory <dir>: where the scan ran, relative to the repo root (action.yml passes its input).
+  const wdAt = argv.indexOf('--working-directory');
+  const workdir = wdAt >= 0 && argv[wdAt + 1] ? argv[wdAt + 1] : '';
   const workspace = env.GITHUB_WORKSPACE || deps.cwd || process.cwd();
   // Computed path: src/ must not statically import scripts/ (the engine loads without them).
   const summaryScript = require(path.join(__dirname, '..', '..', 'scripts', 'post-scan-summary-comment.js'));
-  const reportPath = path.join(workspace, env.GATETEST_WORKDIR || '', '.gatetest', 'reports', 'gatetest-report-latest.json');
+  const reportPath = path.join(workspace, workdir, '.gatetest', 'reports', 'gatetest-report-latest.json');
   let report;
   try { report = JSON.parse(fs.readFileSync(reportPath, 'utf8')); } catch { return skip(`no readable JSON report at ${reportPath}.`); }
-  const prefix = env.GATETEST_WORKDIR ? path.relative(workspace, path.resolve(workspace, env.GATETEST_WORKDIR)) : '';
+  const prefix = workdir ? path.relative(workspace, path.resolve(workspace, workdir)) : '';
   const { calls, built } = buildCalls({
     report, findings: summaryScript.rankedFindings(report).filter(summaryScript.isListable),
     outcome: summaryScript.gateOutcome(report), headSha, opts: { workspace, prefix },

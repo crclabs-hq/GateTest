@@ -146,6 +146,23 @@ describe('main() end to end with a fake fetch', () => {
   });
 });
 
+describe('--working-directory', () => {
+  it('reads the report from the subdirectory and prefixes annotation paths with it', async () => {
+    const dir = makeTempDir('gt-d11-wd-');
+    const reports = path.join(dir, 'app', '.gatetest', 'reports');
+    fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, 'gatetest-report-latest.json'), JSON.stringify({
+      gatetest: { gateStatus: 'BLOCKED' }, summary: { checks: { errors: 1, blockingErrors: 1 } }, findings: [finding(1)],
+    }));
+    const env = { GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', GITHUB_API_URL: 'https://api.example.test', GITHUB_WORKSPACE: dir, GITHUB_SHA: 's' };
+    const seen = [];
+    const fetchImpl = async (url, init) => { seen.push(JSON.parse(init.body)); return { status: 201, text: async () => '{"id":1}' }; };
+    const out = await R.main(['--working-directory', 'app'], { env, fetchImpl });
+    assert.equal(out.posted, true);
+    assert.equal(seen[0].output.annotations[0].path, 'app/src/f1.js');
+  });
+});
+
 describe('wiring', () => {
   const yml = fs.readFileSync(path.join(ROOT, 'action.yml'), 'utf8');
   it('action.yml runs the check-run step, on by default, and the table knows it', () => {
