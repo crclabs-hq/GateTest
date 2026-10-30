@@ -42,6 +42,7 @@
 const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
+const { guardBrowser } = require('../core/ssrf-guard');
 
 // Matched against the error/warning TEXT. Deliberately narrow (specific
 // script names / vendor phrasing) rather than broad keyword matches, so
@@ -157,7 +158,7 @@ class ConsoleErrorsModule extends BaseModule {
 
     let browser;
     try {
-      browser = await playwright.chromium.launch({ headless: true, timeout: 15000 });
+      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
       result.addCheck('console-errors:browser-launch', true, {
         severity: 'info',

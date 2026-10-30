@@ -5,6 +5,7 @@ const {
   createExternalLinkChecker, recordBrokenLink,
 } = require('./live-crawler-http-helpers');
 const { sameOrigin, parseCookiesForBrowser } = require('./live-crawler-auth');
+const { guardBrowserContext } = require('../core/ssrf-guard');
 
 
 
@@ -14,9 +15,9 @@ async function crawlWithBrowser(playwright, ctx) {
     visited, pages, errors, brokenLinks, brokenImages, queue,
     redirects, timedOutPages, auth, crawlDeadlineTs,
     aliasOf = new Map(), // #806: canonical alias URL -> the canonical it was folded into
-    rateLimited = [],
+    rateLimited = [], guard,
   } = ctx;
-  const checkExternalLink = createExternalLinkChecker(timeout);
+  const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard);
 
   let budgetExhausted = false;
 
@@ -47,6 +48,10 @@ async function crawlWithBrowser(playwright, ctx) {
       });
     }
   }
+
+  // Hosted scan: every request Chromium makes, redirect hops included, is checked (guard is set
+  // by the runner's hosted flag alone). Registered after the auth route so it runs first.
+  if (guard) await guardBrowserContext(context);
 
   const consoleErrors = [];
   const jsErrors = [];

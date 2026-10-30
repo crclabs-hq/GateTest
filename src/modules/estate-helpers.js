@@ -11,7 +11,7 @@ const https = require('https');
 const net = require('net');
 const tls = require('tls');
 const { guardedFetch } = require('../core/guarded-fetch');
-const { resolveAndValidateUrl } = require('../core/ssrf-guard');
+const { resolveAndValidateUrl, isPrivateOrReservedIp } = require('../core/ssrf-guard');
 
 const CONCURRENCY = 5;
 const PROBE_TIMEOUT_MS = 10000;
@@ -40,16 +40,6 @@ const TWO_LEVEL_SUFFIXES = new Set([
   'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'org.nz',
   'co.jp', 'co.za', 'com.br', 'com.mx', 'co.in', 'com.cn', 'com.sg', 'com.hk', 'co.kr',
 ]);
-
-const NON_PUBLIC = (() => {
-  const l = new net.BlockList();
-  for (const [a, p] of [
-    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
-    ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
-  ]) l.addSubnet(a, p, 'ipv4');
-  for (const [a, p] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10]]) l.addSubnet(a, p, 'ipv6');
-  return l;
-})();
 
 /* ------------------------------------------------------------------ */
 /* Pure helpers (exported for the control pairs)                       */
@@ -156,8 +146,8 @@ function extractSameSiteLinkHosts(html, baseUrl) {
 }
 
 /** Public-address test used before a discovered host is sent a request. */
-function isNonPublicAddress(address, family) {
-  return NON_PUBLIC.check(address, family === 6 ? 'ipv6' : 'ipv4');
+function isNonPublicAddress(address) {
+  return isPrivateOrReservedIp(address); // the one private-address rule: src/core/ssrf-guard.js (Doctrine 4)
 }
 
 /**
@@ -419,7 +409,6 @@ module.exports = {
   GATEWAY_BODY_RE,
   SHORT_BODY_BYTES,
   TWO_LEVEL_SUFFIXES,
-  NON_PUBLIC,
   HOSTNAME_RE,
   normalizeHost,
   registrableDomain,

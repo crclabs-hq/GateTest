@@ -56,6 +56,7 @@ const { resolvePlaywright, slugifyRoute } = require('../core/screenshot-capture'
 const { extractDiffRegions, collectVisualFacts, renderFactsDigest } = require('../core/visual-facts');
 const { botUserAgent } = require('../core/site-url');
 const { resolveVisualStorage, artifactsDisabled } = require('../core/report-paths');
+const { guardBrowser } = require('../core/ssrf-guard');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 900 },
@@ -239,7 +240,7 @@ class VisualRegressionModule extends BaseModule {
 
     let browser;
     try {
-      browser = await playwright.chromium.launch({ headless: true, timeout: 15000 });
+      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
       result.addCheck('visual-regression:browser-launch', true, {
         severity: 'info',

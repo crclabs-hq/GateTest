@@ -50,6 +50,7 @@ const PRIVATE_V4_RANGES = [
   // production box is on Tailscale (memory: that is how Craig reaches it),
   // so a scan of http://100.x.y.z would have probed our own tailnet.
   /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./,
+  /^192\.0\.0\./,           // 192.0.0.0/24 IETF protocol assignments (RFC 6890)
   /^198\.1[89]\./,          // 198.18.0.0/15 benchmark
   /^(22[4-9]|23[0-9])\./,    // 224.0.0.0/4 multicast
   /^(24[0-9]|25[0-5])\./,    // 240.0.0.0/4 reserved + broadcast
@@ -217,6 +218,66 @@ function guardedLookup(hostname, options, callback) {
   });
 }
 
+/**
+ * Make a Playwright browser context refuse every network request, redirect hops included,
+ * whose host is (or resolves to) a private or reserved address. A browser follows redirects
+ * inside Chromium, outside guardedFetch, so the route handler is the only place each hop is seen.
+ * Register it AFTER any other context.route (the last-registered handler runs first and passes
+ * the request on with route.fallback()). Non-network schemes (data:, blob:, about:) pass.
+ * Verdicts are cached per host for the life of the context. DNS rebinding between this check
+ * and Chromium's own lookup is not closed (needs a proxy or an undici-class hook; D-AU).
+ *
+ * @param {{ route: Function }} context
+ * @param {{ onBlocked?: (url: string, reason: string) => void, validate?: Function, dnsAdapter?: object }} [opts]
+ */
+async function guardBrowserContext(context, opts = {}) {
+  const verdicts = new Map();
+  const validate = opts.validate || ((u) => resolveAndValidateUrl(u, opts.dnsAdapter ? { _dnsAdapter: opts.dnsAdapter } : {}));
+  await context.route("**/*", async (route) => {
+    const href = route.request().url();
+    let host;
+    try {
+      const u = new URL(href);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return route.fallback();
+      host = u.host;
+    } catch {
+      return route.abort("blockedbyclient"); // error-ok: an unparseable URL is refused, not fetched
+    }
+    if (!verdicts.has(host)) verdicts.set(host, validate(href).catch(() => ({ ok: false, reason: "validation-failed" })));
+    const verdict = await verdicts.get(host);
+    if (verdict && verdict.ok === true) return route.fallback();
+    if (typeof opts.onBlocked === "function") opts.onBlocked(href, (verdict && verdict.reason) || "blocked");
+    return route.abort("blockedbyclient");
+  });
+}
+
+/**
+ * Wrap a launched Playwright browser so every context and page it creates is guarded
+ * (guardBrowserContext). `hosted` other than true returns the browser untouched: a local run on
+ * the operator's machine may crawl localhost. Every file that launches a browser calls this once
+ * at launch; tests/ssrf-browser-guard.test.js fails any browser-creating file that does not.
+ */
+const GUARDED = Symbol.for("gatetest.guardedBrowser");
+function guardBrowser(browser, hosted) {
+  if (hosted !== true || !browser || browser[GUARDED]) return browser;
+  browser[GUARDED] = true;
+  const newContext = browser.newContext.bind(browser);
+  const newPage = typeof browser.newPage === "function" ? browser.newPage.bind(browser) : null;
+  browser.newContext = async (...args) => {
+    const context = await newContext(...args);
+    await guardBrowserContext(context);
+    return context;
+  };
+  if (newPage) {
+    browser.newPage = async (...args) => {
+      const page = await newPage(...args);
+      await guardBrowserContext(page.context());
+      return page;
+    };
+  }
+  return browser;
+}
+
 /** What a node:http / node:net fetcher applies when the scan is hosted: `{ lookup, blockReason }`. */
 const NODE_EGRESS_GUARD = Object.freeze({ lookup: guardedLookup, blockReason: literalHostBlockReason });
 
@@ -226,4 +287,6 @@ module.exports = {
   literalHostBlockReason,
   guardedLookup,
   NODE_EGRESS_GUARD,
+  guardBrowserContext,
+  guardBrowser,
 };
