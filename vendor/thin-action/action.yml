@@ -106,6 +106,14 @@ inputs:
     description: 'When true, chaos / runtime failures fail the workflow. Default false: they surface as warnings.'
     required: false
     default: 'false'
+  check-run:
+    description: 'Post the findings as a check run with line annotations (Checks API). Needs `permissions: checks: write` and a @gatetest/cli release that includes `gatetest check-run`; with an older CLI, or without the permission, the step prints a warning saying nothing was posted and the gate verdict is unchanged.'
+    required: false
+    default: 'true'
+  sarif-upload:
+    description: 'Not available in this version: this action does NOT upload SARIF. Set `report-format: sarif` to have the gate write the SARIF file, then add a `github/codeql-action/upload-sarif` step to your workflow, or use the full-source action, which uploads by default.'
+    required: false
+    default: 'true'
   cli-version:
     description: 'The @gatetest/cli version to run (e.g. 1.62.0, or latest). Empty uses the version pinned in this release''s cli-version.txt.'
     required: false
@@ -164,3 +172,19 @@ runs:
         GT_CLI_VERSION: ${{ inputs.cli-version }}
         GT_ACTION_PATH: ${{ github.action_path }}
       run: bash "${GITHUB_ACTION_PATH:-$GT_ACTION_PATH}/scripts/run.sh"
+
+    - name: Post GateTest check run with annotations
+      if: ${{ always() && inputs.check-run == 'true' }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
+        GT_WORKDIR: ${{ inputs.working-directory }}
+        GT_CLI_VERSION: ${{ inputs.cli-version }}
+        GT_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        # Never fatal: the gate step above decides the job. A CLI without
+        # `check-run` (or a token without checks: write) is said, not hidden.
+        VER="${GT_CLI_VERSION:-$(cat "${GITHUB_ACTION_PATH:-$GT_ACTION_PATH}/cli-version.txt" 2>/dev/null)}"
+        cd "${GT_WORKDIR:-.}"
+        npx --yes -p "@gatetest/cli@${VER:-latest}" gatetest check-run --working-directory "${GT_WORKDIR:-.}" \
+          || echo "::warning title=GateTest check run::not posted: gatetest check-run failed or is not in @gatetest/cli@${VER:-latest}; the gate verdict is unchanged"
