@@ -183,7 +183,7 @@ async function stabilisedContext(browser, opts = {}) {
   if (!browser || typeof browser.newContext !== 'function') {
     throw new Error('stabilisedContext: invalid browser');
   }
-  const context = await guardBrowser(browser, opts.hosted === true).newContext(opts.contextOpts || {});
+  const context = await guardBrowser(browser, opts.hosted !== false).newContext(opts.contextOpts || {});
   const page = await context.newPage();
   const counters = await installThirdPartyStubs(page);
   return { context, page, counters };
