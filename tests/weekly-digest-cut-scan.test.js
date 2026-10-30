@@ -61,3 +61,35 @@ describe('weekly digest withholds the grade for a cut week (GT-F.101)', () => {
     assert.doesNotMatch(buildDigestEmailHtml(d), /Health grade: <\/span>/);
   });
 });
+
+describe('round trip through the real writer (saveScanResult)', () => {
+  const { saveScanResult } = require('../website/app/lib/scan-history-store');
+  async function roundTrip(modules, totalIssues) {
+    let captured = null;
+    const sql = async (strings, ...vals) => {
+      if (/INSERT INTO scan_history/.test(strings.join('?'))) captured = vals;
+      return [{ id: 1 }];
+    };
+    await saveScanResult({ sql, repoUrl: 'https://x/o/r', tier: 'quick', totalIssues, totalModules: modules.length, modules });
+    return { scanned_at: hoursAgo(1), total_issues: totalIssues, total_modules: modules.length, module_summary: JSON.parse(captured[5]) };
+  }
+
+  test('control: a complete scan round-trips and stays graded', async () => {
+    const row = await roundTrip([{ name: 'a', status: 'passed', issues: 0 }, { name: 'b', status: 'passed', issues: 1 }], 1);
+    const t = buildTrendFromHistory([row]);
+    assert.equal(t.lastGrade, 'A');
+    assert.equal(t.gradeNote, null);
+  });
+
+  test('a budget-cut scan round-trips and the grade is withheld', async () => {
+    const row = await roundTrip([{ name: 'a', status: 'passed', issues: 0 }, { name: 'b', status: 'skipped', skipped: BUDGET_SKIP_REASON }], 0);
+    const t = buildTrendFromHistory([row]);
+    assert.equal(t.lastGrade, null);
+    assert.match(t.gradeNote, /Not checked/);
+  });
+
+  test('a crashed-module scan round-trips and the grade is withheld', async () => {
+    const row = await roundTrip([{ name: 'a', status: 'passed' }, { name: 'b', status: 'failed', crashed: 'threw' }], 0);
+    assert.equal(buildTrendFromHistory([row]).lastGrade, null);
+  });
+});
