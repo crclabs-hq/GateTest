@@ -73,6 +73,7 @@ function buildDigestEmailHtml(digest) {
     patterns = [],
     grade,
     score,
+    gradeNote,
     dashboardUrl,
     unsubscribeUrl,
   } = digest;
@@ -134,7 +135,8 @@ function buildDigestEmailHtml(digest) {
       <span style="font-size:13px;color:#64748b;">Health grade: </span>
       <span style="font-size:20px;font-weight:800;color:${gradeColor};">${escapeHtml(grade)}</span>
       ${score != null ? `<span style="font-size:13px;color:#64748b;"> &nbsp;·&nbsp; ${score}/100</span>` : ''}
-    </div>` : ''}
+    </div>` : (gradeNote ? `
+    <div style="margin-top:20px;padding:14px 18px;border:1px solid ${gradeColor}40;border-radius:12px;font-size:13px;color:${gradeColor};">${escapeHtml(gradeNote)}</div>` : '')}
   </td></tr>
 
   <tr><td height="12"></td></tr>
@@ -195,6 +197,7 @@ function buildDigestEmailText(digest) {
     patterns = [],
     grade,
     score,
+    gradeNote,
     dashboardUrl,
   } = digest;
 
@@ -210,6 +213,7 @@ function buildDigestEmailText(digest) {
   ];
 
   if (grade) lines.push(`Health grade:    ${grade}${score != null ? ` (${score}/100)` : ''}`);
+  else if (gradeNote) lines.push(`Health grade:    ${gradeNote}`);
 
   if (topModule) {
     lines.push('', `Top recurring module: ${topModule}`);

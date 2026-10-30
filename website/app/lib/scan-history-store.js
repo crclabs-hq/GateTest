@@ -106,10 +106,14 @@ async function saveScanResult(opts) {
 
   // Reduce modules to privacy-safe summary — only name, status, issues count.
   // No file paths, no details, no source code.
+  // `skipped` / `crashed` are kept (reason strings only, no paths): they are
+  // what lets a reader tell a cut scan from a full one (GT-F.101).
   const moduleSummary = modules.map((m) => ({
     name: m.name,
     status: m.status,
     issues: m.issues || 0,
+    ...(m.skipped ? { skipped: String(m.skipped).slice(0, 200) } : {}),
+    ...(m.crashed ? { crashed: String(m.crashed).slice(0, 200) } : {}),
   }));
 
   await ensureScanHistoryTable(sql);
