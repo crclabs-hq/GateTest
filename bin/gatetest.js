@@ -1506,6 +1506,7 @@ async function runAutoPr(summary, projectRoot, args) {
 
   const { accepted, testFiles, allFixes, prBody } = orchestration;
   printWithheld(orchestration);
+  if (orchestration.recipe) console.log(`  ${orchestration.recipe.line}`);
 
   if (accepted.length === 0) {
     const why = (orchestration.withheld || []).length > 0
@@ -1601,6 +1602,7 @@ async function runFixApply(argv, rootDir) {
     else if (a === '--dry-run') localArgs.dryRun = true;
     else if (a === '--suite' && argv[i + 1]) localArgs.suite = argv[++i];
     else if (a === '--model' && argv[i + 1]) localArgs.model = argv[++i];
+    else if (a === '--recipe' && argv[i + 1]) localArgs.recipe = argv[++i];
     else if (a === '--project' && argv[i + 1]) { rootDir = path.resolve(argv[++i]); }
   }
 
@@ -1621,6 +1623,10 @@ async function runFixApply(argv, rootDir) {
     --project <path>      Project root (default: cwd)
     --dry-run             Print the plan (per-file diff) and write NOTHING —
                           no fixes, no temp files, no test swap-in
+    --recipe <file>       Recipe store to play back (default: recipes.json in
+                          the GateTest home, ~/.gatetest). A stable recipe is
+                          applied with no model call; the report says when
+                          none was played back.
     --model <name>        AI model for the fix engine. One of:
 ${Object.entries(ALLOWED_FIX_MODELS)
     .map(([id, m]) => `                            ${m.aliases[0]}${id === CHEAP_MODEL ? ' [default]' : ''}`)
@@ -1701,6 +1707,7 @@ ${Object.entries(ALLOWED_FIX_MODELS)
   try {
     orchestration = await runFixBatch(fixable, rootDir, apiKey, {
       maxAttempts: 3, fileCap: 50, model: fixModel, dryRun: Boolean(localArgs.dryRun),
+      recipePath: localArgs.recipe || undefined,
     });
   } catch (err) {
     console.error(`\n  \x1b[31m[GateTest fix]\x1b[0m Fix engine error: ${err.message?.slice(0, 300) || err}\n`);
@@ -1709,6 +1716,7 @@ ${Object.entries(ALLOWED_FIX_MODELS)
 
   const { accepted, testFiles } = orchestration;
   printWithheld(orchestration);
+  if (orchestration.recipe) console.log(`  ${orchestration.recipe.line}`);
 
   if (accepted.length === 0) {
     const testChangeProposed = (orchestration.failed || []).find((f) => f.reason === 'test-change proposed');
