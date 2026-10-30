@@ -16,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const { gitHostApiBase, API_HOST_UNKNOWN } = require('../core/git-host-api');
+const { defaultReportPath } = require('../core/report-paths');
 const { budgetVerdictSentence } = require('../core/gate-status');
 
 const MAX_PER_REQUEST = 50;
@@ -202,7 +203,7 @@ async function main(argv = [], deps = {}) {
   const workspace = env.GITHUB_WORKSPACE || deps.cwd || process.cwd();
   // Computed path: src/ must not statically import scripts/ (the engine loads without them).
   const summaryScript = require(path.join(__dirname, '..', '..', 'scripts', 'post-scan-summary-comment.js'));
-  const reportPath = path.join(workspace, workdir, '.gatetest', 'reports', 'gatetest-report-latest.json');
+  const reportPath = path.join(workspace, workdir, defaultReportPath('latestJson'));
   let report;
   try { report = JSON.parse(fs.readFileSync(reportPath, 'utf8')); } catch { return skip(`no readable JSON report at ${reportPath}.`); }
   const prefix = workdir ? path.relative(workspace, path.resolve(workspace, workdir)) : '';
