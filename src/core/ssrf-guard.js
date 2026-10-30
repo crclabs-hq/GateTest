@@ -50,6 +50,7 @@ const PRIVATE_V4_RANGES = [
   // production box is on Tailscale (memory: that is how Craig reaches it),
   // so a scan of http://100.x.y.z would have probed our own tailnet.
   /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./,
+  /^192\.0\.0\./,           // 192.0.0.0/24 IETF protocol assignments (RFC 6890)
   /^198\.1[89]\./,          // 198.18.0.0/15 benchmark
   /^(22[4-9]|23[0-9])\./,    // 224.0.0.0/4 multicast
   /^(24[0-9]|25[0-5])\./,    // 240.0.0.0/4 reserved + broadcast
@@ -250,6 +251,33 @@ async function guardBrowserContext(context, opts = {}) {
   });
 }
 
+/**
+ * Wrap a launched Playwright browser so every context and page it creates is guarded
+ * (guardBrowserContext). `hosted` other than true returns the browser untouched: a local run on
+ * the operator's machine may crawl localhost. Every file that launches a browser calls this once
+ * at launch; tests/ssrf-browser-guard.test.js fails any browser-creating file that does not.
+ */
+const GUARDED = Symbol.for("gatetest.guardedBrowser");
+function guardBrowser(browser, hosted) {
+  if (hosted !== true || !browser || browser[GUARDED]) return browser;
+  browser[GUARDED] = true;
+  const newContext = browser.newContext.bind(browser);
+  const newPage = typeof browser.newPage === "function" ? browser.newPage.bind(browser) : null;
+  browser.newContext = async (...args) => {
+    const context = await newContext(...args);
+    await guardBrowserContext(context);
+    return context;
+  };
+  if (newPage) {
+    browser.newPage = async (...args) => {
+      const page = await newPage(...args);
+      await guardBrowserContext(page.context());
+      return page;
+    };
+  }
+  return browser;
+}
+
 /** What a node:http / node:net fetcher applies when the scan is hosted: `{ lookup, blockReason }`. */
 const NODE_EGRESS_GUARD = Object.freeze({ lookup: guardedLookup, blockReason: literalHostBlockReason });
 
@@ -260,4 +288,5 @@ module.exports = {
   guardedLookup,
   NODE_EGRESS_GUARD,
   guardBrowserContext,
+  guardBrowser,
 };

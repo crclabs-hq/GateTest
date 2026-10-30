@@ -120,3 +120,61 @@ describe('estate: one private-address rule', () => {
     assert.equal(estateHelpers.isNonPublicAddress('149.28.119.158', 4), false);
   });
 });
+
+describe('every browser-creating file goes through guardBrowser', () => {
+  const { guardBrowser } = require('../src/core/ssrf-guard');
+  const root = path.join(__dirname, '..');
+
+  /** Files the registry loads, plus src/core: the places a Playwright context can be created. */
+  function browserFiles() {
+    const registry = fs.readFileSync(path.join(root, 'src', 'core', 'registry.js'), 'utf8');
+    const files = new Set([...registry.matchAll(/'\.\.\/modules\/([\w-]+\.js)'/g)].map((m) => path.join('src', 'modules', m[1])));
+    files.add(path.join('src', 'modules', 'live-crawler-browser-engine.js'));
+    for (const f of fs.readdirSync(path.join(root, 'src', 'core'))) if (f.endsWith('.js')) files.add(path.join('src', 'core', f));
+    return [...files].filter((f) => /\.(?:launch|newContext|newPage)\(/.test(fs.readFileSync(path.join(root, f), 'utf8')));
+  }
+
+  it('finds the known browser files (positive control for the scan)', () => {
+    const found = browserFiles().map((f) => path.basename(f));
+    for (const n of ['chaos.js', 'interactive-elements.js', 'live-crawler-browser-engine.js', 'screenshot-capture.js', 'accessibility.js', 'playwright-stability.js']) {
+      assert.ok(found.includes(n), n);
+    }
+    assert.ok(found.length >= 15, `found ${found.length}`);
+  });
+
+  it('each one calls guardBrowser or guardBrowserContext', () => {
+    const missing = browserFiles().filter((f) => {
+      const src = fs.readFileSync(path.join(root, f), 'utf8');
+      return f !== path.join('src', 'core', 'ssrf-guard.js') && !/guardBrowser(?:Context)?\(/.test(src);
+    });
+    assert.deepEqual(missing, []);
+  });
+
+  it('hosted: contexts and pages get the route guard; local: the browser is returned untouched', async () => {
+    const mk = () => {
+      const routes = [];
+      const ctx = { route: async () => routes.push(1) };
+      return { routes, browser: { newContext: async () => ctx, newPage: async () => ({ context: () => ctx }) } };
+    };
+    const h = mk();
+    const hosted = guardBrowser(h.browser, true);
+    await hosted.newContext();
+    await hosted.newPage();
+    assert.equal(h.routes.length, 2);
+    assert.equal(guardBrowser(hosted, true), hosted, 'idempotent');
+    const l = mk();
+    const local = guardBrowser(l.browser, false);
+    assert.equal(local, l.browser);
+    await local.newContext();
+    await local.newPage();
+    assert.equal(l.routes.length, 0, 'control: a local run is unguarded');
+  });
+});
+
+describe('192.0.0.0/24 (RFC 6890 IETF protocol assignments) is refused', () => {
+  it('refuses 192.0.0.x, still allows a neighbouring public address', () => {
+    assert.equal(isPrivateOrReservedIp('192.0.0.8'), true);
+    assert.equal(estateHelpers.isNonPublicAddress('192.0.0.1', 4), true);
+    assert.equal(isPrivateOrReservedIp('192.1.0.1'), false);
+  });
+});
