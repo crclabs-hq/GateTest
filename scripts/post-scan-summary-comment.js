@@ -683,7 +683,7 @@ if (require.main === module) {
 }
 
 module.exports = {
-  computeGrade, gateOutcome, topFindings, countListable, renderBody, renderFindingsSection,
+  computeGrade, gateOutcome, rankedFindings, isListable, topFindings, countListable, renderBody, renderFindingsSection,
   renderOverridesSection, renderFlakySection, postSummary, commentHost,
   buildSummaryBody, buildPublicSummary, findingsAreScoped, readVisibility, main, gradeMain,
 };
