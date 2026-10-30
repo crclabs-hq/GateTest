@@ -544,6 +544,23 @@ It states what it does not cover: CRA conformity is not certified, vulnerability
 processes are not assessed, no vulnerability data is included, and any other lockfile
 (Cargo.lock, yarn.lock, ...) is named as **not checked** rather than yielding an empty SBOM.
 
+### PCI DSS payment-page script inventory
+
+```bash
+gatetest --pci https://shop.example.com/checkout
+gatetest --pci https://shop.example.com/checkout --pci-baseline last-month.json
+```
+
+Writes `.gatetest/reports/gatetest-pci-<timestamp>.json` (and `gatetest-pci-latest.json`): every
+script on the page (external, inline, and scripts added at runtime when a browser is installed)
+with its sha256, whether it carries an SRI `integrity` attribute, an indicative CSP coverage, and
+first- or third-party by registrable domain (requirement 6.4.3). Change detection (11.6.1)
+reports added, removed and changed scripts against `--pci-baseline` or the previous `-latest`
+pack; with no baseline it says "change detection not checked", never "no changes". The pack is
+signed and `gatetest verify-report` verifies it. It is not a QSA assessment or certification;
+authorisation and justification of each script, payment-iframe contents served by a PSP, and
+anything the page could not load are listed as not assessed or not checked.
+
 ### Root-cause a bug from the CLI
 
 ```bash

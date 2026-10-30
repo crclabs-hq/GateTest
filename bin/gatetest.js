@@ -331,6 +331,15 @@ const HELP = `
                        every report (${DEFAULT_REPORT_DIR}/gatetest-cra-*).
                        Other lockfiles are listed as not checked; conformity
                        is not certified.
+    --pci <url>        Write the PCI DSS 6.4.3 / 11.6.1 payment-page script
+                       evidence pack for one page: every script (external,
+                       inline, and runtime-added when a browser is present)
+                       with its sha256, SRI, CSP coverage and first/third
+                       party, signed like every report
+                       (${DEFAULT_REPORT_DIR}/gatetest-pci-*). Change detection
+                       compares to --pci-baseline <file> (default: the
+                       previous gatetest-pci-latest.json); with none it says
+                       "not checked". Not a QSA assessment or certification.
     --github-annotations
                        Emit GitHub Actions workflow commands so findings
                        appear as inline annotations on the PR diff (red
@@ -1009,6 +1018,15 @@ async function main() {
   if (args.hosts) {
     const estate = gatetest.config.config.modules.estate || {};
     gatetest.config.config.modules.estate = { ...estate, hosts: [...(estate.hosts || []), ...args.hosts] };
+  }
+
+  // PCI DSS payment-page script inventory (GT-D.14 part B)
+  if (args.pci) {
+    const { writePciPack, printPciSummary } = require('../src/reporters/pci-reporter');
+    const { isHosted } = require('../src/core/hosted-mode');
+    const { report, jsonPath } = await writePciPack(gatetest.config, args.pci, { baseline: args.pciBaseline, hosted: isHosted(gatetest.options) });
+    printPciSummary(report, jsonPath, projectRoot);
+    process.exit(report.inventory.status === 'inventoried' ? 0 : 1);
   }
 
   // Live site crawl
