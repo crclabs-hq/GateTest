@@ -1,0 +1,13 @@
+{
+  "_comment": [
+    "Per-finding verdicts for the real-world corpus (GT-F.11). A repo listed in `repos` is gated on this list:",
+    "a blocking rule finding with no entry fails, a \"real\" entry no longer found fails, a \"false-positive\" entry no longer found fails (fixed: delete it).",
+    "A repo NOT listed in `repos` is reported as 'verdicts: not covered' and still gated by its ceiling in real-world.json; `--require-verdicts` makes that a failure.",
+    "To turn the gate on for a repo: run `node scripts/real-world-precision.js --repo <name> --triage`, judge each printed finding (real / false-positive with a fixRef / environment) with a reason,",
+    "paste them under `verdicts`, and add the repo to `repos` with the sha the corpus pins. Identity is src/core/baseline.js fingerprint over the rule identity (line stripped); `line` pairs findings that share one.",
+    "Live advisories (npm audit) and unit-tests:run are not rule evidence and are never judged or listed."
+  ],
+  "schemaVersion": 1,
+  "repos": {},
+  "verdicts": []
+}

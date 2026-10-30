@@ -86,7 +86,7 @@ async function captureUrlScreenshot(opts = {}) {
 
   let browser;
   try {
-    browser = guardBrowser(await pw.chromium.launch({ headless: true, timeout: 15000 }), opts.hosted === true);
+    browser = guardBrowser(await pw.chromium.launch({ headless: true, timeout: 15000 }), opts.hosted !== false);
   } catch (launchErr) {
     const err = new Error(`Browser launch failed: ${launchErr.message || launchErr}`);
     err.code = 'BROWSER_LAUNCH_FAILED';

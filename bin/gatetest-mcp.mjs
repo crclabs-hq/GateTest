@@ -1684,6 +1684,7 @@ async function handleCaptureScreenshot(args) {
         waitMs: typeof waitMs === 'number' ? waitMs : 1000,
         format: fmt,
         quality: q,
+        hosted: false, // local MCP may screenshot localhost; a hosted caller leaves this unset and is guarded
       });
       if (shot.buffer.length <= MAX_IMAGE_BYTES) break;
     }

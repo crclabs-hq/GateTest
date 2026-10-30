@@ -33,6 +33,7 @@ import {
   recordLockedRejection,
   LOCKOUT_MS,
 } from "@/app/lib/admin-lockout";
+import { csrfOk } from "@/app/lib/password-auth-http";
 
 export async function POST(req: NextRequest) {
   let body: { password?: string };
@@ -102,7 +103,14 @@ export async function POST(req: NextRequest) {
   return response;
 }
 
-export async function DELETE() {
+// Logout is cookie-authenticated, so it must come from this site (GT-3.4).
+// POST above is exempt on purpose: it is the login, authenticated by the
+// password in the body (not a cookie), and scripts/ops/admin-screenshots.js
+// calls it server-to-server with no Origin header.
+export async function DELETE(req: NextRequest) {
+  if (!csrfOk(req)) {
+    return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
+  }
   const response = NextResponse.json({ ok: true });
   response.headers.set("Set-Cookie", buildAdminClearCookieHeader());
   return response;

@@ -135,6 +135,39 @@ async function saveScanResult(opts) {
 }
 
 /**
+ * Record one FINISHED hosted scan (GT-F.107). The worker calls this exactly
+ * once per scan, right after the queue row went terminal-done for this claim,
+ * so a retried or reclaimed job (which never reached done) cannot double-write.
+ *
+ * Best-effort and loud: a write failure never changes the scan's outcome, and
+ * is returned as `{ recorded: false, reason }` and logged as not checked, never
+ * swallowed. A scan with no module list is not recorded (a row with no
+ * summary could not be told from a full scan by the digest).
+ */
+async function recordCompletedScan({ sql, repoUrl, tier, scanResult, log = console }) {
+  try {
+    if (!scanResult || !Array.isArray(scanResult.modules) || scanResult.modules.length === 0) {
+      log.warn('[scan-history] not recorded: scan result carries no module list');
+      return { recorded: false, reason: 'no-modules' };
+    }
+    const { id } = await saveScanResult({
+      sql,
+      repoUrl,
+      tier: tier || 'deterministic',
+      totalIssues: Number(scanResult.totalIssues) || 0,
+      totalModules: Number(scanResult.totalModules) || scanResult.modules.length,
+      durationMs: Number.isFinite(Number(scanResult.duration)) ? Math.round(Number(scanResult.duration)) : null,
+      modules: scanResult.modules,
+    });
+    return { recorded: true, id };
+  } catch (err) { // error-ok: history is a read model; the scan already finished and is reported regardless
+    const reason = err && err.message ? err.message : String(err);
+    log.warn(`[scan-history] not checked: history row not written (${reason})`);
+    return { recorded: false, reason };
+  }
+}
+
+/**
  * Return scan history for a repo, newest first.
  *
  * @param {Function} sql - tagged-template SQL function
@@ -229,6 +262,7 @@ module.exports = {
   hashRepoUrl,
   ensureScanHistoryTable,
   saveScanResult,
+  recordCompletedScan,
   getRepoHistory,
   normaliseModuleStatus,
   countModuleStatuses,

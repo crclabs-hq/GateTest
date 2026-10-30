@@ -23,6 +23,7 @@ function fakeContext() {
   const handlers = [];
   return {
     route: async (_pattern, h) => { handlers.push(h); },
+    routeWebSocket: async () => {},
     async request(url) {
       const out = { url, action: null };
       const route = {
@@ -74,7 +75,7 @@ describe('interactive-elements: wiring', () => {
     assert.equal(localModule._isHosted({}), false);
 
     const routes = [];
-    const browser = { newContext: async () => ({ route: async (...a) => routes.push(a), newPage: async () => { throw new Error('stop'); }, close: async () => {} }) };
+    const browser = { newContext: async () => ({ route: async (...a) => routes.push(a), routeWebSocket: async () => {}, newPage: async () => { throw new Error('stop'); }, close: async () => {} }) };
     hostedModule._guard = NODE_EGRESS_GUARD;
     await assert.rejects(hostedModule._crawl(browser, 'https://public-site.com/', {}), /stop/);
     assert.equal(routes.length, 1, 'hosted: the context carries the redirect guard');
@@ -153,7 +154,7 @@ describe('every browser-creating file goes through guardBrowser', () => {
   it('hosted: contexts and pages get the route guard; local: the browser is returned untouched', async () => {
     const mk = () => {
       const routes = [];
-      const ctx = { route: async () => routes.push(1) };
+      const ctx = { route: async () => routes.push(1), routeWebSocket: async () => {} };
       return { routes, browser: { newContext: async () => ctx, newPage: async () => ({ context: () => ctx }) } };
     };
     const h = mk();

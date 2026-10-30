@@ -249,6 +249,42 @@ async function guardBrowserContext(context, opts = {}) {
     if (typeof opts.onBlocked === "function") opts.onBlocked(href, (verdict && verdict.reason) || "blocked");
     return route.abort("blockedbyclient");
   });
+  await guardWebSockets(context, validate, opts.onBlocked);
+}
+
+/** Init script for a Playwright without routeWebSocket: no page may open a WebSocket at all. */
+const WEBSOCKET_REFUSAL_SCRIPT =
+  "window.WebSocket = function WebSocket() { throw new DOMException('WebSocket refused by the hosted scan egress guard', 'SecurityError'); };";
+
+/**
+ * context.route never sees a WebSocket, so a scanned page could open one to a private address.
+ * With routeWebSocket (Playwright 1.48+) each ws/wss target gets the same verdict as an HTTP
+ * request: public targets are connected through, private ones are closed. Without it, an init
+ * script removes WebSocket from every page (fail closed; an init script cannot resolve DNS, so it
+ * could not classify a name). DNS rebinding between this check and Chromium's lookup stays open (D-AU).
+ */
+async function guardWebSockets(context, validate, onBlocked) {
+  if (typeof context.routeWebSocket === "function") {
+    await context.routeWebSocket(/.*/, async (ws) => {
+      const href = ws.url();
+      let verdict;
+      try {
+        const u = new URL(href);
+        u.protocol = u.protocol === "wss:" ? "https:" : "http:";
+        verdict = await validate(u.href);
+      } catch {
+        verdict = { ok: false, reason: "validation-failed" };
+      }
+      if (verdict && verdict.ok === true) return ws.connectToServer();
+      if (typeof onBlocked === "function") onBlocked(href, (verdict && verdict.reason) || "blocked");
+      return ws.close({ code: 1008, reason: "blocked by egress guard" });
+    });
+    return;
+  }
+  if (typeof context.addInitScript !== "function") {
+    throw new Error("ssrf-guard: this browser context cannot guard WebSockets (no routeWebSocket, no addInitScript)");
+  }
+  await context.addInitScript(WEBSOCKET_REFUSAL_SCRIPT);
 }
 
 /**
@@ -257,6 +293,11 @@ async function guardBrowserContext(context, opts = {}) {
  * the operator's machine may crawl localhost. Every file that launches a browser calls this once
  * at launch; tests/ssrf-browser-guard.test.js fails any browser-creating file that does not.
  */
+/** A service worker's fetches bypass context.route, so a hosted context never lets one register. */
+function withBlockedServiceWorkers(args) {
+  return [{ ...(args[0] || {}), serviceWorkers: "block" }, ...args.slice(1)];
+}
+
 const GUARDED = Symbol.for("gatetest.guardedBrowser");
 function guardBrowser(browser, hosted) {
   if (hosted !== true || !browser || browser[GUARDED]) return browser;
@@ -264,13 +305,13 @@ function guardBrowser(browser, hosted) {
   const newContext = browser.newContext.bind(browser);
   const newPage = typeof browser.newPage === "function" ? browser.newPage.bind(browser) : null;
   browser.newContext = async (...args) => {
-    const context = await newContext(...args);
+    const context = await newContext(...withBlockedServiceWorkers(args));
     await guardBrowserContext(context);
     return context;
   };
   if (newPage) {
     browser.newPage = async (...args) => {
-      const page = await newPage(...args);
+      const page = await newPage(...withBlockedServiceWorkers(args));
       await guardBrowserContext(page.context());
       return page;
     };
@@ -289,4 +330,5 @@ module.exports = {
   NODE_EGRESS_GUARD,
   guardBrowserContext,
   guardBrowser,
+  withBlockedServiceWorkers,
 };
