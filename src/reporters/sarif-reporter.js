@@ -441,4 +441,4 @@ class SarifReporter {
   }
 }
 
-module.exports = { SarifReporter };
+module.exports = { SarifReporter, MODULE_SECURITY_META, bandedSecuritySeverity };

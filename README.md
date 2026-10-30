@@ -324,6 +324,12 @@ nothing is installed into your project, and `--ci-init` never overwrites a pipel
 file you already have (generate into an empty directory with `--project <dir>` and
 copy the jobs you want instead).
 
+**GitLab merge request widget.** `gatetest --gitlab` writes GitLab's Code Quality
+(`gl-code-quality-report.json`) and SAST (`gl-sast-report.json`) reports, and
+`gatetest gitlab-mr-note` posts one merge request note. A CI/CD Catalog component
+wraps them in one include line (`templates/gatetest.yml`; setup and what is not yet
+verified on a live GitLab: [docs/gitlab/README.md](docs/gitlab/README.md)).
+
 On any other CI — Jenkins, Buildkite, Drone — the CLI is the whole
 integration:
 

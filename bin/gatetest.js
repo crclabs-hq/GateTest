@@ -315,6 +315,8 @@ const HELP = `
                        Alias: --files.
     --sarif            Output results in SARIF format (for GitHub Security)
     --junit            Output results in JUnit XML format (for CI)
+    --gitlab           Write GitLab Code Quality (gl-code-quality-report.json) and
+                       SAST (gl-sast-report.json) reports for the merge request widget
     --offline          Air-gapped mode: nothing leaves this machine. No
                        telemetry upload, no AI calls (--fix / --auto-pr are
                        refused with a message, not silently skipped), no
@@ -534,13 +536,17 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'gitlab-mr-note', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
     // — the Action's helper steps, defined once in src/core/action-steps.js
     // so action.yml and the public thin action run the same entry point.
     const code = await runActionStep(first, rawArgs.slice(1));
     process.exit(code);
+  }
+  if (first === 'gitlab-mr-note') {
+    // gatetest gitlab-mr-note: post/update the merge request note (GitLab component); never fails the job
+    process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
   }
   if (first === 'verify-report') {
     // gatetest verify-report <report.json> [--key <key>]
@@ -905,6 +911,7 @@ async function main() {
     ...(fileFilter ? { changedFiles: fileFilter } : {}),
     silent: jsonMode,
     sarif: args.sarif || false,
+    gitlab: args.gitlab || false,
     // --all restores the full per-module finding dump. Default output is a
     // ranked shortlist: 813 streamed warnings reads as noise and the
     // developer stops running the tool.
@@ -1289,7 +1296,7 @@ async function main() {
   // Plain-English recap + the single next command — the approachability layer
   // for entry-level users. Suppressed for machine-readable output modes and
   // when the developer opted into automation (--auto-pr / --sarif / --junit).
-  if (!jsonMode && !args.sarif && !args.junit && !args.githubAnnotations && !args.reportOnly) {
+  if (!jsonMode && !args.sarif && !args.gitlab && !args.junit && !args.githubAnnotations && !args.reportOnly) {
     printPlainSummary(summary, projectRoot);
   }
 
