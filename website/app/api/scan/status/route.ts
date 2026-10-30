@@ -15,6 +15,12 @@ import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { getDb } from "../../../lib/db";
 
+// GT-F.99: a CI fix recorded as ci_fix.not_checked is told to the customer here.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { loadCiFixNotice } = require("@/app/lib/ci-fix-notice") as {
+  loadCiFixNotice: (sql: unknown, repoUrl: unknown) => Promise<{ status: string; sentence: string } | null>;
+};
+
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { verdictFieldsOf, storedVerdictOf, engineMetaFromMetadata, completedModulesOf } = require("@/app/lib/gate-verdict") as {
@@ -183,6 +189,7 @@ export async function GET(req: NextRequest) {
         // or "All Clear" on either path (GT-3.12).
         const verdict = storedVerdictOf({ status: dbStatus, score: scan.score, results });
         const { gradeWithheld, ...verdictFields } = verdict;
+        const ciFix = await loadCiFixNotice(sql, scan.repo_url);
         const ran = verdictFields.engineMeta?.budget?.ran;
 
         return NextResponse.json({
@@ -205,6 +212,7 @@ export async function GET(req: NextRequest) {
           score: gradeWithheld ? null : (scan.score || 0),
           gradeWithheld,
           ...verdictFields,
+          ciFix,
           error: dbStatus === "failed" ? (scan.summary || "Scan failed") : null,
         });
       }
