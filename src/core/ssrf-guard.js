@@ -217,6 +217,39 @@ function guardedLookup(hostname, options, callback) {
   });
 }
 
+/**
+ * Make a Playwright browser context refuse every network request, redirect hops included,
+ * whose host is (or resolves to) a private or reserved address. A browser follows redirects
+ * inside Chromium, outside guardedFetch, so the route handler is the only place each hop is seen.
+ * Register it AFTER any other context.route (the last-registered handler runs first and passes
+ * the request on with route.fallback()). Non-network schemes (data:, blob:, about:) pass.
+ * Verdicts are cached per host for the life of the context. DNS rebinding between this check
+ * and Chromium's own lookup is not closed (needs a proxy or an undici-class hook; D-AU).
+ *
+ * @param {{ route: Function }} context
+ * @param {{ onBlocked?: (url: string, reason: string) => void, validate?: Function, dnsAdapter?: object }} [opts]
+ */
+async function guardBrowserContext(context, opts = {}) {
+  const verdicts = new Map();
+  const validate = opts.validate || ((u) => resolveAndValidateUrl(u, opts.dnsAdapter ? { _dnsAdapter: opts.dnsAdapter } : {}));
+  await context.route("**/*", async (route) => {
+    const href = route.request().url();
+    let host;
+    try {
+      const u = new URL(href);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return route.fallback();
+      host = u.host;
+    } catch {
+      return route.abort("blockedbyclient"); // error-ok: an unparseable URL is refused, not fetched
+    }
+    if (!verdicts.has(host)) verdicts.set(host, validate(href).catch(() => ({ ok: false, reason: "validation-failed" })));
+    const verdict = await verdicts.get(host);
+    if (verdict && verdict.ok === true) return route.fallback();
+    if (typeof opts.onBlocked === "function") opts.onBlocked(href, (verdict && verdict.reason) || "blocked");
+    return route.abort("blockedbyclient");
+  });
+}
+
 /** What a node:http / node:net fetcher applies when the scan is hosted: `{ lookup, blockReason }`. */
 const NODE_EGRESS_GUARD = Object.freeze({ lookup: guardedLookup, blockReason: literalHostBlockReason });
 
@@ -226,4 +259,5 @@ module.exports = {
   literalHostBlockReason,
   guardedLookup,
   NODE_EGRESS_GUARD,
+  guardBrowserContext,
 };
