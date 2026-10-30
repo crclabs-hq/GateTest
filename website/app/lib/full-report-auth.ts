@@ -30,7 +30,7 @@
  */
 
 import type { NextRequest } from "next/server";
-import { isAdminRequest } from "@/app/lib/admin-auth";
+import { isAdminRequestSameOrigin } from "@/app/lib/admin-auth-origin";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveFullReportAccess: resolveCore, defaultFetchStripeSession } = require("@/app/lib/full-report-auth-core.js");
 
@@ -51,7 +51,7 @@ export async function resolveFullReportAccess(
   body: FullReportRequestBody
 ): Promise<boolean> {
   return resolveCore({
-    isAdmin: isAdminRequest(req),
+    isAdmin: isAdminRequestSameOrigin(req),
     sessionId: body.sessionId,
     stripeSecretKey: STRIPE_SECRET_KEY,
     fetchStripeSession: defaultFetchStripeSession,
