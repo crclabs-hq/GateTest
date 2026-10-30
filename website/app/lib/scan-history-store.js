@@ -193,6 +193,83 @@ async function getRepoHistory(sql, repoUrl, limit = 20) {
   return rows || [];
 }
 
+/**
+ * ONE normaliser for a stored module status (GT-F.110). The executor writes
+ * `passed` / `failed` / `skipped`; older readers compared against `pass`.
+ * Every reader of module_summary counts through this, so a status vocabulary
+ * has one home. Anything unrecognised is 'unknown': counted as not passed and
+ * reported as unknown, never dropped and never promoted to a pass.
+ *
+ * @param {unknown} status
+ * @returns {'passed'|'failed'|'skipped'|'unknown'}
+ */
+function normaliseModuleStatus(status) {
+  const s = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (s === 'passed' || s === 'pass') return 'passed';
+  if (s === 'failed' || s === 'fail') return 'failed';
+  if (s === 'skipped' || s === 'skip') return 'skipped';
+  return 'unknown';
+}
+
+/**
+ * Tally a module_summary through normaliseModuleStatus. Never throws.
+ * @param {unknown} summary
+ * @returns {{passed:number, failed:number, skipped:number, unknown:number}}
+ */
+function countModuleStatuses(summary) {
+  const counts = { passed: 0, failed: 0, skipped: 0, unknown: 0 };
+  if (!Array.isArray(summary)) return counts;
+  for (const m of summary) counts[normaliseModuleStatus(m && m.status)]++;
+  return counts;
+}
+
+/**
+ * The hosts a scan can be recorded under. A lookup names ONE of them:
+ * matching several would let a same-named repo on another host take over a
+ * public score page.
+ */
+const SCAN_HOSTS = ['github.com', 'gluecron.com'];
+
+/** Domain a queue job's `host` ('github' | 'gluecron') is recorded under. */
+function hostDomainOf(jobHost) {
+  return jobHost === 'github' ? SCAN_HOSTS[0] : SCAN_HOSTS[1];
+}
+
+/**
+ * The repo URL a scan is recorded under: the ONE definition the writer and
+ * getLatestScanForRepo both hash. `ownerRepo` is 'owner/repo'.
+ */
+function repoUrlFor(host, ownerRepo) {
+  return `https://${host}/${ownerRepo}`;
+}
+
+/**
+ * Latest scan row for owner/repo on ONE named host (default github.com, the
+ * public score page's meaning). Never falls back to another host. The row
+ * carries `host`. Returns null for none; throws on a host outside SCAN_HOSTS.
+ *
+ * @param {Function} sql
+ * @param {string} owner
+ * @param {string} repo
+ * @param {string} [host]
+ */
+async function getLatestScanForRepo(sql, owner, repo, host = 'github.com') {
+  if (typeof sql !== 'function') throw new Error('getLatestScanForRepo: sql is required');
+  if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
+  if (!SCAN_HOSTS.includes(host)) throw new Error(`getLatestScanForRepo: unknown host ${host}`);
+  const repoHash = hashRepoUrl(repoUrlFor(host, `${owner}/${repo}`));
+  const rows = await sql`
+    SELECT repo_hash, tier, total_issues, total_modules, module_summary,
+           scanned_at AS "scannedAt"
+    FROM scan_history
+    WHERE repo_hash = ${repoHash}
+    ORDER BY scanned_at DESC
+    LIMIT 1
+  `;
+  if (!rows || rows.length === 0) return null;
+  return { ...rows[0], host };
+}
+
 module.exports = {
   REPO_HASH_SALT,
   hashRepoUrl,
@@ -200,4 +277,10 @@ module.exports = {
   saveScanResult,
   recordCompletedScan,
   getRepoHistory,
+  normaliseModuleStatus,
+  countModuleStatuses,
+  SCAN_HOSTS,
+  hostDomainOf,
+  repoUrlFor,
+  getLatestScanForRepo,
 };

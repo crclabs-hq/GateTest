@@ -33,7 +33,7 @@ const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SL
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
-const { recordCompletedScan } = require('./scan-history-store');
+const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-history-store');
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
@@ -641,9 +641,9 @@ async function claimAndRunNextJob({
   // Gluecron job labelled github.com looked up the wrong host's subscription
   // and ran a paying org's pushes at the deterministic tier with their AI
   // allowance untouched. Until 2026-09-02 every job was labelled github.com.
-  const hostDomain = job.host === 'github' ? 'github.com' : 'gluecron.com';
+  const hostDomain = hostDomainOf(job.host);
   const repoUrl = repository && repository.includes('/')
-    ? `https://${hostDomain}/${repository}`
+    ? repoUrlFor(hostDomain, repository)
     : repository;
 
   // Continuous ($49/mo) budget gate (Known Issue #34). Deterministic scans
