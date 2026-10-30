@@ -172,6 +172,14 @@ function verifyReport(report, key) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
   const digest = sha256(fingerprintFindings(report.results).join('\n'));
   if (digest !== report.provenance.findings.sha256) return { ok: false, reason: 'findings digest does not match the results — the findings were edited' };
+  // A pack that carries a signed artifact digest (the CRA pack's SBOM) must
+  // still match it: the signature covers the digest, the digest covers the document.
+  const art = report.provenance.artifacts;
+  if (art && art.sbomSha256) {
+    const doc = report.sbom && report.sbom.document;
+    if (!doc || sha256(canonicalJson(doc)) !== art.sbomSha256) return { ok: false, reason: 'SBOM does not match the signed digest — the SBOM was edited' };
+    return { ok: true, reason: 'signature, findings digest and SBOM digest verified' };
+  }
   return { ok: true, reason: 'signature and findings digest verified' };
 }
 

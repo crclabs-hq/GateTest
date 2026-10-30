@@ -326,6 +326,11 @@ const HELP = `
                        provenance (${DEFAULT_REPORT_DIR}/gatetest-compliance-*).
                        A control is PASS only when a mapped module ran and
                        found nothing; "not checked" is printed, never hidden.
+    --cra              Write the EU Cyber Resilience Act evidence pack: a
+                       CycloneDX 1.5 SBOM from package-lock.json, signed like
+                       every report (${DEFAULT_REPORT_DIR}/gatetest-cra-*).
+                       Other lockfiles are listed as not checked; conformity
+                       is not certified.
     --github-annotations
                        Emit GitHub Actions workflow commands so findings
                        appear as inline annotations on the PR diff (red
@@ -914,6 +919,7 @@ async function main() {
     timings: args.timings || false,
     junit: args.junit || false,
     compliance: args.compliance || false,
+    cra: args.cra || false,
     githubAnnotations: args.githubAnnotations || false,
     // Report-only mode — gate reports findings but never fails the
     // workflow on them. Strict mode (default OFF) reverses this and
