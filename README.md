@@ -531,6 +531,19 @@ when no mapped module ran in that suite (and the report names which, and why);
 **NO MODULE** when nothing in the engine maps to it. Modules without a framework
 mapping are listed as unattributed rather than filed under a catch-all.
 
+### EU Cyber Resilience Act evidence pack
+
+```bash
+gatetest --suite quick --cra
+```
+
+Writes `.gatetest/reports/gatetest-cra-<timestamp>.json`: a CycloneDX 1.5 SBOM built
+offline from `package-lock.json` (name, version, purl, integrity hashes), with the
+same provenance + signature as every report, so `gatetest verify-report` verifies it.
+It states what it does not cover: CRA conformity is not certified, vulnerability-handling
+processes are not assessed, no vulnerability data is included, and any other lockfile
+(Cargo.lock, yarn.lock, ...) is named as **not checked** rather than yielding an empty SBOM.
+
 ### Root-cause a bug from the CLI
 
 ```bash

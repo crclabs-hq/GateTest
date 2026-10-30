@@ -99,6 +99,7 @@ const FLAG_SPEC = [
   { flags: ['--junit'], key: 'junit', type: 'boolean' },
   { flags: ['--offline'], key: 'offline', type: 'boolean' },
   { flags: ['--compliance'], key: 'compliance', type: 'boolean' },
+  { flags: ['--cra'], key: 'cra', type: 'boolean' },
   // Complaint C22: every scan wrote reports + memory into the scanned
   // checkout with no opt-out. --no-artifacts suppresses all of it (console
   // summary and --format json's stdout document are unaffected — see
