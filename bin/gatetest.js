@@ -85,9 +85,9 @@ const HELP = `
                                      subcommand). Useful for unambiguous
                                      scripts.
     gatetest verify-report <file>    Check a report's signature + findings digest
-    gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
+    gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
-                                     summary comment, AI auto-repair, inline
+                                     summary comment, check run, AI auto-repair, inline
                                      suggestions, issue tracking). They read
                                      the job's env and post to the git host
                                      named by GITHUB_API_URL (GitHub or

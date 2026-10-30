@@ -32,6 +32,26 @@
 
 ### GitHub Action — recommended for most users
 
+**Three lines** inside a job's `steps:` give you a check run with every finding annotated on its file and line, and the SARIF report in the Security tab:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: crclabs-hq/GateTest@v1
+  with: { suite: quick }
+```
+
+The job needs this `permissions:` block (a workflow's default token cannot write checks or code-scanning alerts on its own):
+
+```yaml
+permissions:
+  contents: read
+  checks: write            # the check run and its annotations
+  security-events: write   # the SARIF upload (add actions: read on a private repository)
+  pull-requests: write     # the one PR summary comment
+```
+
+Turn either surface off with `check-run: false` or `sarif-upload: false`. On a pull request from a fork the token is read-only, so both steps print a warning saying they were not posted; the gate verdict is the same either way. The full workflow:
+
 Drop this in `.github/workflows/gatetest.yml`:
 
 ```yaml
@@ -61,7 +81,7 @@ jobs:
 
 The action is a composite — no Docker pull, no container build. It installs GateTest, runs the gate, and if `auto-fix: true` and `ANTHROPIC_API_KEY` is set, runs the AI repair loop on a blocking gate. See [`action.yml`](action.yml) for every input.
 
-The action authenticates with the workflow's own token by default (`github-token` input, `${{ github.token }}`), so the `permissions:` block above is all it needs: without `pull-requests: write` the summary comment and suggestions are skipped, with a warning in the log. Add `issues: write` if you turn on `track-non-fixable: true`, and `security-events: write` (plus `actions: read`) if you upload the `--sarif` report to the Security tab with `github/codeql-action/upload-sarif` (see [Wire it into CI](#wire-it-into-ci--github-gitlab-or-circleci) below).
+The action authenticates with the workflow's own token by default (`github-token` input, `${{ github.token }}`), so the `permissions:` block above is all it needs: without `pull-requests: write` the summary comment and suggestions are skipped, with a warning in the log. Add `issues: write` if you turn on `track-non-fixable: true`, `checks: write` for the check run, and `security-events: write` (plus `actions: read` on a private repository) for the SARIF upload to the Security tab, which the action now does by default (the upload is `github/codeql-action/upload-sarif`) (see [Wire it into CI](#wire-it-into-ci--github-gitlab-or-circleci) below).
 
 **Your first full run passes.** Turning a gate on against an existing codebase would otherwise fail on years of backlog nobody wrote this week, so a full-repo run that finds no `.gatetest/baseline.json` snapshots what is already there and exits green. Commit that file and every run after it fails on **new** findings only — pull requests are judged on the files they change from the very first run. Details under [baseline mode](#onboarding-a-mature-repo--baseline-mode).
 
