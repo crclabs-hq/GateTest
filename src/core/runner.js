@@ -1036,6 +1036,8 @@ class GateTestRunner extends EventEmitter {
     // machine (the CLI) and may reach private addresses; undefined (not run by this runner) is
     // treated as hosted by every egress guard.
     if (mod) mod.hosted = require('./hosted-mode').isHosted(this.options);
+    // GT-F.105: modules that read repository-committed state (the flaky ledger) take the scan's one trust decision.
+    if (mod) mod.untrusted = this._trust.untrusted === true;
     const result = new TestResult(name, {
       sourceCache: this._sourceCache,
       // Use the runner's resolved _blockThreshold (which reflects

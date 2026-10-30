@@ -80,13 +80,15 @@ function resolveFlakyConfig(config, env = process.env) {
  *
  * @returns {{ enabled: boolean, reason: string|null }}
  */
-function ledgerGate(projectRoot, env = process.env) {
+function ledgerGate(projectRoot, env = process.env, scan = {}) {
   // GT-F.93: the ledger is read out of the COMMITTED memory.json, and a
   // quarantine turns a failing test into a warning. An untrusted scan
   // (GATETEST_TRUST=untrusted, src/core/trust-context.js) takes no verdict
   // from it, and the run says so ("off", with the reason) like any other
   // reason the ledger did not act.
-  if (isUntrustedEnv(env)) {
+  // `scan.untrusted` is the running scan's own trust decision (runner `_trust`,
+  // which also honours options.trust and the runWithTrust scope), not just the env.
+  if ((scan && scan.untrusted === true) || isUntrustedEnv(env)) {
     return { enabled: false, reason: 'repository-committed softening is not applied (untrusted scan): a committed flaky-test ledger cannot turn a failing test into a warning' };
   }
   let resolved = null;

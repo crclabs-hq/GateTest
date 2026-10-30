@@ -221,6 +221,8 @@ export async function POST(req: NextRequest) {
           silent: true,
           // GT-3.7: hosted mode, same switch as cli-engine-runner.js.
           hosted: true,
+          // GT-F.105: a grade of someone else's site is a public grade, so committed softening is never honoured (GT-F.93).
+          trust: "untrusted",
           onProgress: (event: string, payload: unknown) => {
             // Forward only the lightweight per-module events to the SSE
             // stream. Full suite:end carries the entire summary which we

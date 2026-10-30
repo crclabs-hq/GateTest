@@ -250,7 +250,7 @@ class UnitTestsModule extends BaseModule {
   _flakyLedger(projectRoot, config, out) {
     const cfg = flakyLedger.resolveFlakyConfig(config);
     try {
-      const gate = flakyLedger.ledgerGate(projectRoot);
+      const gate = flakyLedger.ledgerGate(projectRoot, process.env, { untrusted: this.untrusted === true });
       if (!gate.enabled) return { state: 'off', reason: gate.reason, cfg };
       const parsed = parseTestOutcomes(out);
       if (!parsed.format) {
