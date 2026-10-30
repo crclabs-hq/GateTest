@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const store = require(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-history-store.js'));
-const { normaliseModuleStatus, countModuleStatuses, getLatestScanForRepo, hashRepoUrl } = store;
+const { hostDomainOf, repoUrlFor, SCAN_HOSTS, normaliseModuleStatus, countModuleStatuses, getLatestScanForRepo, hashRepoUrl } = store;
 
 // Fake sql that holds rows keyed by repo_hash and matches the repo_hash value.
 function fakeSql(rows) {
@@ -60,5 +60,23 @@ describe('GT-F.110 route uses the shared helpers', () => {
   it('an unknown host is refused with 400 by checking SCAN_HOSTS', () => {
     assert.match(src, /SCAN_HOSTS/);
     assert.match(src, /status: 400 \}\);\s*\}\s*\n\s*const scan/);
+  });
+});
+
+describe('GT-F.110 writer/reader round trip per host', () => {
+  for (const jobHost of ['github', 'gluecron']) {
+    it(`the writer's URL for a ${jobHost} job is found by the reader for that host only`, async () => {
+      const domain = hostDomainOf(jobHost);
+      const row = { repo_hash: hashRepoUrl(repoUrlFor(domain, 'acme/api')), tier: 'quick', scannedAt: '2026-10-29T00:00:00Z' };
+      const hit = await getLatestScanForRepo(fakeSql([row]), 'acme', 'api', domain);
+      assert.strictEqual(hit.host, domain);
+      const other = SCAN_HOSTS.find((h) => h !== domain);
+      assert.strictEqual(await getLatestScanForRepo(fakeSql([row]), 'acme', 'api', other), null);
+    });
+  }
+  it('scan-worker builds its URL through the store, with no host literal of its own', () => {
+    const w = fs.readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-worker.js'), 'utf8');
+    assert.match(w, /repoUrlFor\(hostDomain, repository\)/);
+    assert.doesNotMatch(w, /'github\.com'|'gluecron\.com'|`https:\/\/\$\{hostDomain\}/);
   });
 });

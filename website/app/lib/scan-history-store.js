@@ -230,6 +230,19 @@ function countModuleStatuses(summary) {
  */
 const SCAN_HOSTS = ['github.com', 'gluecron.com'];
 
+/** Domain a queue job's `host` ('github' | 'gluecron') is recorded under. */
+function hostDomainOf(jobHost) {
+  return jobHost === 'github' ? SCAN_HOSTS[0] : SCAN_HOSTS[1];
+}
+
+/**
+ * The repo URL a scan is recorded under: the ONE definition the writer and
+ * getLatestScanForRepo both hash. `ownerRepo` is 'owner/repo'.
+ */
+function repoUrlFor(host, ownerRepo) {
+  return `https://${host}/${ownerRepo}`;
+}
+
 /**
  * Latest scan row for owner/repo on ONE named host (default github.com, the
  * public score page's meaning). Never falls back to another host. The row
@@ -244,7 +257,7 @@ async function getLatestScanForRepo(sql, owner, repo, host = 'github.com') {
   if (typeof sql !== 'function') throw new Error('getLatestScanForRepo: sql is required');
   if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
   if (!SCAN_HOSTS.includes(host)) throw new Error(`getLatestScanForRepo: unknown host ${host}`);
-  const repoHash = hashRepoUrl(`https://${host}/${owner}/${repo}`);
+  const repoHash = hashRepoUrl(repoUrlFor(host, `${owner}/${repo}`));
   const rows = await sql`
     SELECT repo_hash, tier, total_issues, total_modules, module_summary,
            scanned_at AS "scannedAt"
@@ -267,5 +280,7 @@ module.exports = {
   normaliseModuleStatus,
   countModuleStatuses,
   SCAN_HOSTS,
+  hostDomainOf,
+  repoUrlFor,
   getLatestScanForRepo,
 };
