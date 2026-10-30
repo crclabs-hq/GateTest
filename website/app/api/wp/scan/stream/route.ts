@@ -200,6 +200,8 @@ export async function POST(req: NextRequest) {
           silent: true,
           // GT-3.7: hosted mode, same switch as cli-engine-runner.js.
           hosted: true,
+          // GT-F.108: a live site anyone can submit is not ours; never honour committed softening (GT-F.93, GT-F.105).
+          trust: "untrusted",
           onProgress: (event: string, payload: unknown) => {
             // Forward only the lightweight per-module events to the SSE
             // stream. Full suite:end carries the entire summary which we

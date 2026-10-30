@@ -196,7 +196,8 @@ export async function POST(req: NextRequest) {
 
   try {
     // GT-3.7: hosted mode, same switch as cli-engine-runner.js.
-    const gt = new GateTest(workspace, { silent: true, hosted: true });
+    // GT-F.108: a live site anyone can submit is not ours; never honour committed softening (GT-F.93, GT-F.105).
+    const gt = new GateTest(workspace, { silent: true, hosted: true, trust: "untrusted" });
     gt.init();
     applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
     // wpUrl is a WP-module-only fallback (src/modules/wp-*.js reads
