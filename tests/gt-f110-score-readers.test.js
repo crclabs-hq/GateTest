@@ -6,11 +6,10 @@ const path = require('path');
 const store = require(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-history-store.js'));
 const { normaliseModuleStatus, countModuleStatuses, getLatestScanForRepo, hashRepoUrl } = store;
 
-// Fake sql that holds rows keyed by repo_hash and honours ANY(hashes).
+// Fake sql that holds rows keyed by repo_hash and matches the repo_hash value.
 function fakeSql(rows) {
   return (strings, ...values) => {
-    const hashes = values.find(Array.isArray) || [];
-    const hit = rows.filter((r) => hashes.includes(r.repo_hash));
+    const hit = rows.filter((r) => values.includes(r.repo_hash));
     hit.sort((a, b) => new Date(b.scannedAt) - new Date(a.scannedAt));
     return Promise.resolve(hit.slice(0, 1));
   };
@@ -32,21 +31,21 @@ describe('GT-F.110 status normaliser', () => {
   });
 });
 
-describe('GT-F.110 host-aware score lookup', () => {
+describe('GT-F.110 host-explicit score lookup', () => {
   const when = '2026-10-29T00:00:00Z';
-  it('finds a Gluecron-hosted row; a different repo is not found', async () => {
-    const rows = [{ repo_hash: hashRepoUrl('https://gluecron.com/acme/api'), tier: 'quick', scannedAt: when }];
-    const hit = await getLatestScanForRepo(fakeSql(rows), 'acme', 'api');
-    assert.strictEqual(hit.host, 'gluecron.com');
-    assert.strictEqual(await getLatestScanForRepo(fakeSql(rows), 'acme', 'other'), null);
+  const gl = { repo_hash: hashRepoUrl('https://gluecron.com/acme/api'), tier: 'quick', scannedAt: when };
+  const gh = { repo_hash: hashRepoUrl('https://github.com/acme/api'), tier: 'full', scannedAt: '2026-10-01T00:00:00Z' };
+  it('no host means github only: a newer same-name gluecron row is NOT returned (spoof control)', async () => {
+    assert.strictEqual((await getLatestScanForRepo(fakeSql([gl, gh]), 'acme', 'api')).host, 'github.com');
+    assert.strictEqual(await getLatestScanForRepo(fakeSql([gl]), 'acme', 'api'), null);
   });
-  it('a GitHub row is still found, and the newest of two hosts wins', async () => {
-    const rows = [
-      { repo_hash: hashRepoUrl('https://github.com/acme/api'), scannedAt: '2026-10-01T00:00:00Z' },
-      { repo_hash: hashRepoUrl('https://gluecron.com/acme/api'), scannedAt: when },
-    ];
-    assert.strictEqual((await getLatestScanForRepo(fakeSql(rows), 'acme', 'api')).host, 'gluecron.com');
-    assert.strictEqual((await getLatestScanForRepo(fakeSql(rows.slice(0, 1)), 'acme', 'api')).host, 'github.com');
+  it('host=gluecron.com returns the gluecron row; a different repo is not found', async () => {
+    const hit = await getLatestScanForRepo(fakeSql([gl, gh]), 'acme', 'api', 'gluecron.com');
+    assert.strictEqual(hit.host, 'gluecron.com');
+    assert.strictEqual(await getLatestScanForRepo(fakeSql([gl]), 'acme', 'other', 'gluecron.com'), null);
+  });
+  it('an unknown host throws', async () => {
+    await assert.rejects(getLatestScanForRepo(fakeSql([gl]), 'acme', 'api', 'evil.example'), /unknown host/);
   });
 });
 
@@ -57,5 +56,9 @@ describe('GT-F.110 route uses the shared helpers', () => {
     assert.match(src, /getLatestScanForRepo/);
     assert.doesNotMatch(src, /status === 'pass'/);
     assert.doesNotMatch(src, /https:\/\/github\.com\//);
+  });
+  it('an unknown host is refused with 400 by checking SCAN_HOSTS', () => {
+    assert.match(src, /SCAN_HOSTS/);
+    assert.match(src, /status: 400 \}\);\s*\}\s*\n\s*const scan/);
   });
 });

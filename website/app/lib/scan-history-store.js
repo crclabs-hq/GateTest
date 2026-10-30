@@ -191,34 +191,37 @@ function countModuleStatuses(summary) {
 }
 
 /**
- * The hosts a scan can be recorded under. The public score URL has no host
- * segment, so a lookup tries each. Order is the preference on a tie.
+ * The hosts a scan can be recorded under. A lookup names ONE of them:
+ * matching several would let a same-named repo on another host take over a
+ * public score page.
  */
 const SCAN_HOSTS = ['github.com', 'gluecron.com'];
 
 /**
- * Latest scan row for owner/repo across every host, newest first. The row
- * carries `host`, recovered from which hash matched. Returns null for none.
+ * Latest scan row for owner/repo on ONE named host (default github.com, the
+ * public score page's meaning). Never falls back to another host. The row
+ * carries `host`. Returns null for none; throws on a host outside SCAN_HOSTS.
  *
  * @param {Function} sql
  * @param {string} owner
  * @param {string} repo
+ * @param {string} [host]
  */
-async function getLatestScanForRepo(sql, owner, repo) {
+async function getLatestScanForRepo(sql, owner, repo, host = 'github.com') {
   if (typeof sql !== 'function') throw new Error('getLatestScanForRepo: sql is required');
   if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
-  const byHash = new Map(SCAN_HOSTS.map((h) => [hashRepoUrl(`https://${h}/${owner}/${repo}`), h]));
-  const hashes = [...byHash.keys()];
+  if (!SCAN_HOSTS.includes(host)) throw new Error(`getLatestScanForRepo: unknown host ${host}`);
+  const repoHash = hashRepoUrl(`https://${host}/${owner}/${repo}`);
   const rows = await sql`
     SELECT repo_hash, tier, total_issues, total_modules, module_summary,
            scanned_at AS "scannedAt"
     FROM scan_history
-    WHERE repo_hash = ANY(${hashes})
+    WHERE repo_hash = ${repoHash}
     ORDER BY scanned_at DESC
     LIMIT 1
   `;
   if (!rows || rows.length === 0) return null;
-  return { ...rows[0], host: byHash.get(rows[0].repo_hash) || null };
+  return { ...rows[0], host };
 }
 
 module.exports = {
