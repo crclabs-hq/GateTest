@@ -196,7 +196,7 @@ describe('playwright-stability — stabilisedContext', () => {
     const mockPage = { route: async () => { routeInstalled = true; } };
     const mockContext = { newPage: async () => mockPage };
     const browser = { newContext: async () => mockContext };
-    const result = await PS.stabilisedContext(browser);
+    const result = await PS.stabilisedContext(browser, { hosted: false });
     assert.strictEqual(result.context, mockContext);
     assert.strictEqual(result.page, mockPage);
     assert.ok(routeInstalled);
@@ -208,7 +208,7 @@ describe('playwright-stability — stabilisedContext', () => {
     const browser = {
       newContext: async (opts) => { receivedOpts = opts; return mockContext; },
     };
-    await PS.stabilisedContext(browser, { contextOpts: { userAgent: 'test-agent' } });
+    await PS.stabilisedContext(browser, { hosted: false, contextOpts: { userAgent: 'test-agent' } });
     assert.deepStrictEqual(receivedOpts, { userAgent: 'test-agent' });
   });
 });
