@@ -336,6 +336,10 @@ function executePlaybackSimulation(opts) {
       });
       if (!recipe) continue;
 
+      // The flagged line is not known here, so a `before` that occurs more
+      // than once is ambiguous: do not guess which one, fall through to the model.
+      if (content.indexOf(recipe.before) !== content.lastIndexOf(recipe.before)) continue;
+
       const patched = autoDistill.applyRecipe(content, recipe);
       if (!patched || patched === content) continue;
 
@@ -415,6 +419,10 @@ function distillRecipes(opts) {
       patchedContent:  fixedContent,
       recipeStorePath: recipePath,
       originalModel:   modelId,
+      // Local only. distillClaudeFix pushes the recipe (source snippets) to
+      // GATETEST_RECIPE_STORE_URL when set; this path must never upload.
+      env: { ...process.env, GATETEST_RECIPE_STORE_URL: '' },
+      remoteStoreUrl:  undefined,
     });
 
     // Check `written`, not truthiness. distillClaudeFix signals every failure as

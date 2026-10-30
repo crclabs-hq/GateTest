@@ -1626,7 +1626,9 @@ async function runFixApply(argv, rootDir) {
     --recipe <file>       Recipe store to play back (default: recipes.json in
                           the GateTest home, ~/.gatetest). A stable recipe is
                           applied with no model call; the report says when
-                          none was played back.
+                          none was played back. New fixes are saved into the
+                          default store only when telemetry is on; an explicit
+                          --recipe file is your own choice and is saved into.
     --model <name>        AI model for the fix engine. One of:
 ${Object.entries(ALLOWED_FIX_MODELS)
     .map(([id, m]) => `                            ${m.aliases[0]}${id === CHEAP_MODEL ? ' [default]' : ''}`)

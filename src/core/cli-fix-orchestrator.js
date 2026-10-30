@@ -541,13 +541,13 @@ async function runFixOrchestration(opts) {
         // If the fix was bidirectionally certified AND a recipe path is
         // configured, distill the win into the recipe store so the next
         // identical pattern is served for free.
-        if (testGate?.certified && opts.recipePath) {
+        if (testGate?.certified && opts.distillPath) {
           distillRecipes({
             originalContent: content,
             fixedContent:    winner.code,
             ruleKey:         issues[0] || '',
             fileExt:         ext,
-            recipePath:      opts.recipePath,
+            recipePath:      opts.distillPath,
           });
         }
 
@@ -639,7 +639,7 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
 
   const files = [...byFile.keys()].slice(0, fileCap);
   // One answer to "which recipe store, and may it be read" (recipe-store-path.js).
-  const recipeStore = resolveRecipePath(opts);
+  const recipeStore = resolveRecipePath(opts, process.env, projectRoot);
   const accepted = [];
   const failed = [];
   for (const file of files) {
@@ -661,6 +661,7 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
       model,
       dryRun,
       recipePath: recipeStore.path,
+      distillPath: recipeStore.distill.allowed ? recipeStore.path : null,
       ...failingTestOpts,
       ...(opts._callClaude ? { _callClaude: opts._callClaude } : {}),
     });

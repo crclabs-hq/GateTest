@@ -13,6 +13,7 @@ const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { runFixBatch } = require('../src/core/cli-fix-orchestrator');
 const { resolveRecipePath, describePlayback } = require('../src/core/recipe-store-path');
+const { distillRecipes } = require('../src/core/flywheel-playback-engine');
 const { runWithTrust } = require('../src/core/trust-context');
 
 const FINDING = { file: 'a.js', moduleName: 'lint', checkName: 'no-var', message: 'use const', severity: 'error' };
@@ -107,5 +108,74 @@ describe('untrusted scans ignore a recipe store', () => {
     assert.equal(r.state, 'default');
     assert.equal(r.path, path.join(path.resolve('/tmp/gt-home'), 'recipes.json'));
     assert.match(describePlayback(r, { played: 0, recipes: 0 }), /no recipe: not played back/);
+  });
+});
+
+describe('distillation into the default store follows the one telemetry decision', () => {
+  const home = { GATETEST_TELEMETRY_DIR: '/tmp/gt-home-x' };
+  function projectWith(cfg) {
+    const dir = makeTempDir('gt-recipe-tel-');
+    if (cfg) fs.writeFileSync(path.join(dir, '.gatetest.json'), JSON.stringify(cfg));
+    return dir;
+  }
+
+  test('control: telemetry on (default) allows distilling into the default store', () => {
+    const r = resolveRecipePath({}, home, projectWith(null));
+    assert.equal(r.distill.allowed, true);
+  });
+
+  for (const [name, env, cfg, detail] of [
+    ['GATETEST_NO_TELEMETRY=1', { GATETEST_NO_TELEMETRY: '1' }, null, 'GATETEST_NO_TELEMETRY'],
+    ['GATETEST_TELEMETRY=0', { GATETEST_TELEMETRY: '0' }, null, 'GATETEST_TELEMETRY'],
+    ['.gatetest.json telemetry:false', {}, { telemetry: false }, '.gatetest.json'],
+  ]) {
+    test(`${name}: not distilled, and the line says why`, () => {
+      const r = resolveRecipePath({}, { ...home, ...env }, projectWith(cfg));
+      assert.equal(r.distill.allowed, false);
+      const line = describePlayback(r, { played: 0, recipes: 0 });
+      assert.match(line, new RegExp(`not saved as recipes: telemetry is off \\(${detail.replace('.', '\\.')}`));
+    });
+  }
+
+  test('an explicit --recipe file may be distilled into even with telemetry off', () => {
+    const r = resolveRecipePath({ recipePath: '/x/r.json' }, { ...home, GATETEST_NO_TELEMETRY: '1' }, projectWith(null));
+    assert.equal(r.distill.allowed, true);
+  });
+});
+
+describe('distillation never uploads', () => {
+  test('GATETEST_RECIPE_STORE_URL set: no network call, local file written', () => {
+    const https = require('node:https');
+    const http = require('node:http');
+    const origS = https.request; const origP = http.request;
+    let calls = 0;
+    https.request = () => { calls++; throw new Error('network'); };
+    http.request = () => { calls++; throw new Error('network'); };
+    const saved = process.env.GATETEST_RECIPE_STORE_URL;
+    process.env.GATETEST_RECIPE_STORE_URL = 'https://recipes.example.test/store';
+    try {
+      const dir = makeTempDir('gt-recipe-up-');
+      const storePath = path.join(dir, 'recipes.json');
+      const r = distillRecipes({
+        originalContent: 'var x = 1;\n', fixedContent: 'const x = 1;\n',
+        ruleKey: 'lint:no-var', fileExt: '.js', recipePath: storePath,
+      });
+      assert.equal(r.distilled, true, r.reason);
+      assert.ok(fs.existsSync(storePath), 'local write happened (control: the path ran)');
+      assert.equal(calls, 0, 'no network call');
+    } finally {
+      https.request = origS; http.request = origP;
+      if (saved === undefined) delete process.env.GATETEST_RECIPE_STORE_URL; else process.env.GATETEST_RECIPE_STORE_URL = saved;
+    }
+  });
+});
+
+describe('ambiguous recipes are not played', () => {
+  test('a before that occurs twice falls through; once plays (control)', async () => {
+    const { dir, storePath } = setup();
+    fs.writeFileSync(path.join(dir, 'a.js'), 'var x = 1;\nvar x = 1;\n');
+    const out = await runFixBatch([FINDING], dir, 'k', { recipePath: storePath, maxAttempts: 1, _callClaude: stubModel().fn });
+    assert.equal(out.recipe.played, 0);
+    assert.match(fs.readFileSync(path.join(dir, 'a.js'), 'utf8'), /var x = 1;\nvar x = 1;/);
   });
 });
