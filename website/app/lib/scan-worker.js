@@ -33,6 +33,7 @@ const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SL
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
+const { recordCompletedScan } = require('./scan-history-store');
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
@@ -311,6 +312,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
       if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
         return staleTickResult(job, reclaimed);
       }
+      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -737,6 +739,10 @@ async function claimAndRunNextJob({
       if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
         return staleTickResult(job, reclaimed);
       }
+      // One history row per finished scan (GT-F.107), only once this claim's
+      // markDone landed: a throw above leaves the row to be reclaimed and
+      // re-run, which must not leave two rows. Never throws.
+      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, log: console });
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',
