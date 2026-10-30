@@ -83,22 +83,34 @@ export function buildAdminClearCookieHeader(): string {
  * Check whether a request carries a valid admin cookie OR a valid
  * X-Admin-Token header (for server-to-server internal calls such as
  * the watchdog tick calling /api/scan/run without browser cookies).
+ * Says WHICH credential matched: the header cannot be sent cross-site without
+ * a CORS preflight, the cookie can be ridden by any page the admin visits.
  */
-export function isAdminRequest(req: NextRequest): boolean {
+export function adminCredentialKind(req: NextRequest): "token" | "cookie" | null {
   const expectedPassword = process.env.GATETEST_ADMIN_PASSWORD || "";
-  if (!expectedPassword) return false;
+  if (!expectedPassword) return null;
 
   const expectedToken = deriveToken(expectedPassword);
 
+  let cookieOk = false;
   // Cookie path — browser/admin-panel requests
   const cookieValue = req.cookies.get(COOKIE_NAME)?.value || "";
-  if (cookieValue && safeEqual(cookieValue, expectedToken)) return true;
+  if (cookieValue && safeEqual(cookieValue, expectedToken)) cookieOk = true;
 
   // Header path — server-to-server internal calls (watchdog tick → scan/run)
   const headerValue = req.headers.get("x-admin-token") || "";
-  if (headerValue && safeEqual(headerValue, expectedToken)) return true;
+  if (headerValue && safeEqual(headerValue, expectedToken)) return "token";
 
-  return false;
+  return cookieOk ? "cookie" : null;
+}
+
+/**
+ * Cookie-or-token admin check for READ-ONLY callers. Mutating routes must use
+ * isAdminRequestSameOrigin (lib/admin-auth-origin.ts) so a cross-site page
+ * cannot ride the admin's cookie (GT-F.111).
+ */
+export function isAdminRequest(req: NextRequest): boolean {
+  return adminCredentialKind(req) !== null;
 }
 
 /**
