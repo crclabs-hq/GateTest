@@ -304,6 +304,7 @@ function executePlaybackSimulation(opts) {
       fileExt = '',
       module: mod = '',
       recipePath,
+      dryRun = false,
     } = opts || {};
 
     if (typeof content !== 'string' || !Array.isArray(issues) || issues.length === 0) {
@@ -320,22 +321,31 @@ function executePlaybackSimulation(opts) {
 
     // Try each issue as a potential ruleKey
     for (const issue of issues) {
-      const ruleKey = typeof issue === 'string' ? issue.slice(0, MAX_RULE_KEY_LEN) : '';
+      // The lookup key is built exactly as distillRecipes builds the stored
+      // one (same sanitiser, same 'unknown' default, same lower-cased
+      // extension); before this, a recipe distilled with no module was stored
+      // as module 'unknown' and looked up as '', so it could never match.
+      const ruleKey = (typeof issue === 'string' ? _sanitiseStr(issue, MAX_RULE_KEY_LEN) : '') || 'unknown';
       const recipe = autoDistill.findMatchingRecipeLocal({
         ruleKey,
-        module:       mod,
-        fileExt,
+        module:       _sanitiseStr(mod, MAX_MODULE_LEN) || 'unknown',
+        fileExt:      String(fileExt || '').toLowerCase(),
         content,
         recipeStorePath:    recipePath || null,
         includeLowConfidence: false, // only "stable" recipes
       });
       if (!recipe) continue;
 
+      // The flagged line is not known here, so a `before` that occurs more
+      // than once is ambiguous: do not guess which one, fall through to the model.
+      if (content.indexOf(recipe.before) !== content.lastIndexOf(recipe.before)) continue;
+
       const patched = autoDistill.applyRecipe(content, recipe);
       if (!patched || patched === content) continue;
 
       // Bump the application counter (promotes to stable at count=3)
-      if (recipePath && typeof autoDistill.incrementApplicationCount === 'function') {
+      // A dry run writes nothing, the recipe store included.
+      if (!dryRun && recipePath && typeof autoDistill.incrementApplicationCount === 'function') {
         try { autoDistill.incrementApplicationCount(recipe.id, recipePath); } catch { /* best-effort */ } // error-ok
       }
 
@@ -409,6 +419,10 @@ function distillRecipes(opts) {
       patchedContent:  fixedContent,
       recipeStorePath: recipePath,
       originalModel:   modelId,
+      // Local only. distillClaudeFix pushes the recipe (source snippets) to
+      // GATETEST_RECIPE_STORE_URL when set; this path must never upload.
+      env: { ...process.env, GATETEST_RECIPE_STORE_URL: '' },
+      remoteStoreUrl:  undefined,
     });
 
     // Check `written`, not truthiness. distillClaudeFix signals every failure as
