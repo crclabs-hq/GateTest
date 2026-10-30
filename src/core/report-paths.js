@@ -75,6 +75,8 @@ const DEFAULT_REPORT_DIR = '.gatetest/reports';
 const REPORT_FILE_NAMES = Object.freeze({
   junit: 'gatetest-results.xml',
   sarif: 'gatetest-results.sarif',
+  gitlabCodeQuality: 'gl-code-quality-report.json',
+  gitlabSast: 'gl-sast-report.json',
   latestJson: 'gatetest-report-latest.json',
   latestHtml: 'gatetest-report-latest.html',
 });

@@ -375,3 +375,9 @@ exact values.
 - [ ] Re-read `integrations/marketplace/listing.md`: the 2026-05-14 rejection
       was for describing **paid** functionality without ≥100 installs. The
       listing is now correctly Free-only. Do not reintroduce paid plans.
+
+---
+
+## 7. GitLab CI/CD Catalog component (GT-D.12, not a Marketplace step)
+
+- [ ] Create a GitLab Catalog project, publish `templates/gatetest.yml` from this repo after the next npm release, and run it once on a real merge request. Steps and what was not verified: `docs/gitlab/README.md`.

@@ -14,6 +14,7 @@ const { ConsoleReporter } = require('./reporters/console-reporter');
 const { JsonReporter } = require('./reporters/json-reporter');
 const { HtmlReporter } = require('./reporters/html-reporter');
 const { SarifReporter } = require('./reporters/sarif-reporter');
+const { GitlabReporter } = require('./reporters/gitlab-reporter');
 const { JunitReporter } = require('./reporters/junit-reporter');
 const { ComplianceReporter } = require('./reporters/compliance-reporter');
 const { CraReporter } = require('./reporters/cra-reporter');
@@ -208,6 +209,7 @@ class GateTest {
       new HtmlReporter(runner, this.config);
     }
     if (this.options.sarif && !noArtifacts) new SarifReporter(runner, this.config);
+    if (this.options.gitlab && !noArtifacts) new GitlabReporter(runner, this.config);
     if (this.options.junit && !noArtifacts) new JunitReporter(runner, this.config);
     if (this.options.compliance && !noArtifacts) new ComplianceReporter(runner, this.config);
     if (this.options.cra && !noArtifacts) new CraReporter(runner, this.config);
@@ -279,6 +281,7 @@ module.exports = {
   JsonReporter,
   HtmlReporter,
   SarifReporter,
+  GitlabReporter,
   JunitReporter,
   GithubAnnotationsReporter,
   CiSummaryReporter,

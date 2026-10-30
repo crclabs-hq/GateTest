@@ -97,6 +97,7 @@ const FLAG_SPEC = [
   { flags: ['--watch'], key: 'watch', type: 'boolean' },
   { flags: ['--sarif'], key: 'sarif', type: 'boolean' },
   { flags: ['--junit'], key: 'junit', type: 'boolean' },
+  { flags: ['--gitlab'], key: 'gitlab', type: 'boolean' },
   { flags: ['--offline'], key: 'offline', type: 'boolean' },
   { flags: ['--compliance'], key: 'compliance', type: 'boolean' },
   { flags: ['--cra'], key: 'cra', type: 'boolean' },
