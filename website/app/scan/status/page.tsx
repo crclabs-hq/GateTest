@@ -48,6 +48,8 @@ interface ScanResult {
   /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
   partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
   checked?: "full" | "partial" | "not_checked";
+  /** GT-F.99: a CI fix that could not run for this repository (`ci_fix.not_checked`); absent when none. */
+  ciFix?: { status: "not_checked"; sentence: string } | null;
   /** The engine's verdict and what the budget never started (`deferred[].module`): names the modules that did not run. */
   engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
 }
@@ -449,6 +451,12 @@ export default function ScanStatus() {
                 Rerun the scan, or contact{" "}
                 <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
               </p>
+            </div>
+          )}
+          {scanResult?.ciFix && (
+            <div role="status" data-ci-fix-not-checked className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-left text-sm text-foreground">
+              <p className="font-semibold">CI fix not checked</p>
+              <p className="mt-1">{scanResult.ciFix.sentence}</p>
             </div>
           )}
           {isComplete && notCheckedNotices(scanResult?.coverage).length > 0 && (
