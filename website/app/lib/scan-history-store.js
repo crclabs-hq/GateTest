@@ -160,10 +160,75 @@ async function getRepoHistory(sql, repoUrl, limit = 20) {
   return rows || [];
 }
 
+/**
+ * ONE normaliser for a stored module status (GT-F.110). The executor writes
+ * `passed` / `failed` / `skipped`; older readers compared against `pass`.
+ * Every reader of module_summary counts through this, so a status vocabulary
+ * has one home. Anything unrecognised is 'unknown': counted as not passed and
+ * reported as unknown, never dropped and never promoted to a pass.
+ *
+ * @param {unknown} status
+ * @returns {'passed'|'failed'|'skipped'|'unknown'}
+ */
+function normaliseModuleStatus(status) {
+  const s = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (s === 'passed' || s === 'pass') return 'passed';
+  if (s === 'failed' || s === 'fail') return 'failed';
+  if (s === 'skipped' || s === 'skip') return 'skipped';
+  return 'unknown';
+}
+
+/**
+ * Tally a module_summary through normaliseModuleStatus. Never throws.
+ * @param {unknown} summary
+ * @returns {{passed:number, failed:number, skipped:number, unknown:number}}
+ */
+function countModuleStatuses(summary) {
+  const counts = { passed: 0, failed: 0, skipped: 0, unknown: 0 };
+  if (!Array.isArray(summary)) return counts;
+  for (const m of summary) counts[normaliseModuleStatus(m && m.status)]++;
+  return counts;
+}
+
+/**
+ * The hosts a scan can be recorded under. The public score URL has no host
+ * segment, so a lookup tries each. Order is the preference on a tie.
+ */
+const SCAN_HOSTS = ['github.com', 'gluecron.com'];
+
+/**
+ * Latest scan row for owner/repo across every host, newest first. The row
+ * carries `host`, recovered from which hash matched. Returns null for none.
+ *
+ * @param {Function} sql
+ * @param {string} owner
+ * @param {string} repo
+ */
+async function getLatestScanForRepo(sql, owner, repo) {
+  if (typeof sql !== 'function') throw new Error('getLatestScanForRepo: sql is required');
+  if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
+  const byHash = new Map(SCAN_HOSTS.map((h) => [hashRepoUrl(`https://${h}/${owner}/${repo}`), h]));
+  const hashes = [...byHash.keys()];
+  const rows = await sql`
+    SELECT repo_hash, tier, total_issues, total_modules, module_summary,
+           scanned_at AS "scannedAt"
+    FROM scan_history
+    WHERE repo_hash = ANY(${hashes})
+    ORDER BY scanned_at DESC
+    LIMIT 1
+  `;
+  if (!rows || rows.length === 0) return null;
+  return { ...rows[0], host: byHash.get(rows[0].repo_hash) || null };
+}
+
 module.exports = {
   REPO_HASH_SALT,
   hashRepoUrl,
   ensureScanHistoryTable,
   saveScanResult,
   getRepoHistory,
+  normaliseModuleStatus,
+  countModuleStatuses,
+  SCAN_HOSTS,
+  getLatestScanForRepo,
 };

@@ -22,7 +22,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { neon } from "@neondatabase/serverless";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
-import { hashRepoUrl } from "@/app/lib/scan-history-store";
+import { getLatestScanForRepo, countModuleStatuses } from "@/app/lib/scan-history-store";
 
 function computeScore(scan: {
   issues: number;
@@ -129,31 +129,20 @@ async function getLatestScan(owner: string, repo: string) {
   try {
     const sql = neon(dbUrl);
     // Scans are stored under a hash of the repo URL, never the cleartext URL.
-    const repoHash = hashRepoUrl(`https://github.com/${owner}/${repo}`);
-
-    const rows = await sql`
-      SELECT tier, total_issues, total_modules, module_summary,
-             scanned_at AS "scannedAt"
-      FROM scan_history
-      WHERE repo_hash = ${repoHash}
-      ORDER BY scanned_at DESC
-      LIMIT 1
-    `;
-
-    if (rows.length === 0) return null;
-    const r = rows[0] as {
+    // The public score URL has no host, so the store tries every host the
+    // writer records (github.com, gluecron.com) and returns the newest.
+    const r = (await getLatestScanForRepo(sql, owner, repo)) as {
       tier: string;
       total_issues: number;
       total_modules: number;
       module_summary: Array<{ name: string; status: string; issues: number }> | null;
       scannedAt: string;
-    };
+    } | null;
+    if (!r) return null;
 
-    const summary = Array.isArray(r.module_summary) ? r.module_summary : [];
-    // A module counts as passed only if it says so. An unrecognised status is
-    // NOT counted as a pass — inventing passes is how the previous version
-    // flattered every grade.
-    const modulesPassed = summary.filter((m) => m && m.status === 'pass').length;
+    // A module counts as passed only if its status normalises to passed. An
+    // unrecognised status is counted as unknown, not as a pass.
+    const modulesPassed = countModuleStatuses(r.module_summary).passed;
 
     return {
       issues: Number(r.total_issues) || 0,
