@@ -1,0 +1,84 @@
+/**
+ * Mission Control tokens (ADR-008 §2.2). Dark-first: the bare :root scope is
+ * the dark theme. Light applies for `prefers-color-scheme: light` unless the
+ * operator chose dark, and for an explicit data-theme="light". Same structure
+ * in every block; only values differ. Obeys the admin hue law: no warm hue
+ * (website/app/lib/admin-hue.js), so a state is a shape plus a word.
+ * tests/console-ui-tokens.test.js pins contrast (WCAG AA) in both themes.
+ */
+
+:root {
+  --mc-bg: #0a0c10;
+  --mc-surface: #11141a;
+  --mc-surface-2: #181c24;
+  --mc-line: #2a303b;
+  --mc-line-strong: #667283;
+  --mc-ink-1: #e8ebf0;
+  --mc-ink-2: #aab2bf;
+  --mc-ink-3: #8993a2;
+  --mc-accent: #2dd4bf;
+  --mc-accent-fg: #00201c;
+  --mc-accent-soft: rgba(45, 212, 191, 0.12);
+  --mc-flag: #a5b4fc;
+  --mc-flag-soft: rgba(165, 180, 252, 0.14);
+  --mc-overlay: rgba(0, 0, 0, 0.66);
+  --mc-focus: #5eead4;
+  --mc-color-scheme: dark;
+
+  --mc-s-1: 4px;
+  --mc-s-2: 8px;
+  --mc-s-3: 12px;
+  --mc-s-4: 16px;
+  --mc-s-5: 24px;
+  --mc-s-6: 32px;
+  --mc-r-1: 4px;
+  --mc-r-2: 8px;
+  --mc-fs-xs: 0.75rem;
+  --mc-fs-sm: 0.8125rem;
+  --mc-fs-md: 0.9375rem;
+  --mc-fs-lg: 1.25rem;
+  --mc-fs-xl: 1.75rem;
+  --mc-nav-w: 208px;
+  --mc-bar-h: 36px;
+  --mc-tile-h: 148px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --mc-bg: #f6f7f9;
+    --mc-surface: #ffffff;
+    --mc-surface-2: #eef0f4;
+    --mc-line: #d3d9e1;
+    --mc-line-strong: #7c8696;
+    --mc-ink-1: #0b0f14;
+    --mc-ink-2: #3a424e;
+    --mc-ink-3: #566070;
+    --mc-accent: #0f766e;
+    --mc-accent-fg: #ffffff;
+    --mc-accent-soft: rgba(15, 118, 110, 0.1);
+    --mc-flag: #4338ca;
+    --mc-flag-soft: rgba(67, 56, 202, 0.1);
+    --mc-overlay: rgba(11, 15, 20, 0.4);
+    --mc-focus: #0f766e;
+    --mc-color-scheme: light;
+  }
+}
+
+:root[data-theme="light"] {
+  --mc-bg: #f6f7f9;
+  --mc-surface: #ffffff;
+  --mc-surface-2: #eef0f4;
+  --mc-line: #d3d9e1;
+  --mc-line-strong: #7c8696;
+  --mc-ink-1: #0b0f14;
+  --mc-ink-2: #3a424e;
+  --mc-ink-3: #566070;
+  --mc-accent: #0f766e;
+  --mc-accent-fg: #ffffff;
+  --mc-accent-soft: rgba(15, 118, 110, 0.1);
+  --mc-flag: #4338ca;
+  --mc-flag-soft: rgba(67, 56, 202, 0.1);
+  --mc-overlay: rgba(11, 15, 20, 0.4);
+  --mc-focus: #0f766e;
+  --mc-color-scheme: light;
+}
