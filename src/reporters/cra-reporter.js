@@ -8,10 +8,11 @@
 const fs = require('fs');
 const path = require('path');
 const PKG_VERSION = require('../../package.json').version;
-const crypto = require('crypto');
-const { buildProvenance, signatureFor, canonicalJson } =require('../core/report-provenance');
+const { buildProvenance, signatureFor, packClaimDigests } = require('../core/report-provenance');
 const { buildCycloneDx } = require('../core/sbom-cyclonedx');
 const { resolveReportDir } = require('../core/report-paths');
+
+const CRA_CLAIM_FIELDS = Object.freeze(['framework', 'sbom', 'notChecked', 'notAssessed']);
 
 const NOT_ASSESSED = Object.freeze([
   'Conformity with the EU Cyber Resilience Act is NOT certified or assessed by this pack; it is supporting evidence only.',
@@ -43,16 +44,16 @@ class CraReporter {
     fs.mkdirSync(absDir, { recursive: true });
     const pack = buildCraPack(this.config.projectRoot, { timestamp: summary.timestamp });
     const provenance = buildProvenance(summary, { projectRoot: this.config.projectRoot });
-    // The SBOM digest rides inside the signed provenance; verifyReport checks it.
-    if (pack.sbom.document) provenance.artifacts = { sbomSha256: crypto.createHash('sha256').update(canonicalJson(pack.sbom.document)).digest('hex') };
-    const signature = signatureFor(provenance);
     const report = {
       gatetest: { version: PKG_VERSION, timestamp: summary.timestamp, gateStatus: summary.gateStatus, kind: 'cra-evidence' },
       ...pack,
       results: summary.results,
       provenance,
-      signature,
     };
+    // Every claim-carrying field rides inside the signed provenance; verifyReport checks each.
+    provenance.artifacts = { packClaims: packClaimDigests(report, CRA_CLAIM_FIELDS) };
+    const signature = signatureFor(provenance);
+    report.signature = signature;
     const stamp = String(summary.timestamp || new Date().toISOString()).replace(/[:.]/g, '-');
     const body = JSON.stringify(report, null, 2);
     const jsonPath = path.join(absDir, `gatetest-cra-${stamp}.json`);

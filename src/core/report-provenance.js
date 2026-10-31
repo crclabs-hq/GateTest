@@ -72,6 +72,29 @@ function canonicalJson(value) {
   return JSON.stringify(value === undefined ? null : value);
 }
 
+const LEGACY_WARNING = 'legacy pack: changeDetection, notChecked and notAssessed are not covered by the signature';
+
+/** Digest of one claim-carrying field of an evidence pack (missing counts as null, never as absent). */
+function claimDigest(report, field) {
+  return sha256(canonicalJson(report ? report[field] : undefined));
+}
+
+/**
+ * The map {field: sha256} that goes under the signature: every field of an
+ * evidence pack that carries a claim. verifyReport recomputes each one.
+ */
+function packClaimDigests(report, fields) {
+  const out = {};
+  for (const f of fields) out[f] = claimDigest(report, f);
+  return out;
+}
+
+function verifyPackClaims(report, claims) {
+  const bad = Object.keys(claims).filter((f) => claimDigest(report, f) !== claims[f]);
+  if (bad.length) return { ok: false, reason: `evidence pack field(s) do not match the signed digest — edited after signing: ${bad.join(', ')}` };
+  return { ok: true, reason: `signature, findings digest and evidence-pack claims verified (${Object.keys(claims).join(', ')})` };
+}
+
 /**
  * @param {object} summary        the runner's suite:end summary
  * @param {{projectRoot?:string, env?:NodeJS.ProcessEnv}} [opts]
@@ -172,19 +195,20 @@ function verifyReport(report, key) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
   const digest = sha256(fingerprintFindings(report.results).join('\n'));
   if (digest !== report.provenance.findings.sha256) return { ok: false, reason: 'findings digest does not match the results — the findings were edited' };
-  // A pack that carries a signed artifact digest (the CRA pack's SBOM) must
-  // still match it: the signature covers the digest, the digest covers the document.
   const art = report.provenance.artifacts;
+  if (art && art.packClaims) return verifyPackClaims(report, art.packClaims);
+  // Legacy packs (before packClaims) signed only the SBOM or the PCI inventory.
+  // They still verify, but the reason says what the signature does not cover.
   if (art && art.sbomSha256) {
     const doc = report.sbom && report.sbom.document;
     if (!doc || sha256(canonicalJson(doc)) !== art.sbomSha256) return { ok: false, reason: 'SBOM does not match the signed digest — the SBOM was edited' };
-    return { ok: true, reason: 'signature, findings digest and SBOM digest verified' };
+    return { ok: true, reason: `signature, findings digest and SBOM digest verified; ${LEGACY_WARNING}` };
   }
   if (art && art.pciInventorySha256) {
     if (!report.inventory || sha256(canonicalJson(report.inventory)) !== art.pciInventorySha256) return { ok: false, reason: 'PCI inventory does not match the signed digest — the inventory was edited' };
-    return { ok: true, reason: 'signature, findings digest and PCI inventory digest verified' };
+    return { ok: true, reason: `signature, findings digest and PCI inventory digest verified; ${LEGACY_WARNING}` };
   }
   return { ok: true, reason: 'signature and findings digest verified' };
 }
 
-module.exports = { fingerprintFindings, buildProvenance, signProvenance, signatureFor, verifyReport, canonicalJson };
+module.exports = { fingerprintFindings, buildProvenance, signProvenance, signatureFor, verifyReport, canonicalJson, packClaimDigests };

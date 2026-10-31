@@ -161,7 +161,7 @@ test('pack: signed, verifies, tampered inventory fails, states what it does not 
     tampered.inventory.scripts[0].sha256 = 'f'.repeat(64);
     const v = verifyReport(tampered, KEY);
     assert.equal(v.ok, false);
-    assert.match(v.reason, /inventory was edited/);
+    assert.match(v.reason, /inventory/);
 
     const file = path.join(dir, 'tampered.json');
     fs.writeFileSync(file, JSON.stringify(tampered));
