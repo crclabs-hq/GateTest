@@ -16,6 +16,7 @@
 const fs = require('fs');
 const os = require('os');
 const { gitSync } = require('./hosted-mode');
+const { scrubbedSuiteEnv, sandboxGitEnv } = require('./suite-env');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
 const { WALK_EXCLUDES } = require('./walk-excludes');
@@ -75,7 +76,7 @@ function copyTreeForSandbox(projectRoot, opts = {}) {
 
   const carryTracked = () => {
     let listed = '';
-    try { listed = gitSync(['ls-files', '-z'], { hosted: false, cwd: root, encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 }); } catch { return; } // error-ok — no index: nothing is known to be tracked
+    try { listed = gitSync(['ls-files', '-z'], { hosted: false, cwd: root, env: scrubbedSuiteEnv(), encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 }); } catch { return; } // error-ok — no index: nothing is known to be tracked
     for (const rel of listed.split('\0').filter(Boolean)) {
       const segs = rel.split('/');
       if (!segs.slice(0, -1).some((n) => SKIP.has(n)) || segs.includes('node_modules')) continue;
@@ -110,11 +111,11 @@ function copyTreeForSandbox(projectRoot, opts = {}) {
  * @returns {{ok:true}|{ok:false, reason:string}}
  */
 function initSandboxIndex(dir) {
-  const run = (args) => gitSync(args, { hosted: false, cwd: dir, stdio: 'pipe', timeout: 120000 });
+  const run = (args) => gitSync(args, { hosted: false, cwd: dir, env: sandboxGitEnv(dir), stdio: 'pipe', timeout: 120000 });
   try {
     run(['init', '-q']);
     run(['add', '-A']);
-    run(['-c', 'user.name=gatetest', '-c', 'user.email=gatetest@invalid', 'commit', '-q', '--no-gpg-sign', '--no-verify', '-m', 'sandbox snapshot']);
+    run(['commit', '-q', '--no-gpg-sign', '--no-verify', '-m', 'sandbox snapshot']);
     return { ok: true };
   } catch (err) {
     return { ok: false, reason: String(err.stderr || err.message).trim().split('\n')[0].slice(0, 160) };
