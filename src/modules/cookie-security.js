@@ -151,7 +151,15 @@ const JS_SECURE_FALSE_RE = /\bsecure\s*:\s*false\b/;
 // payloads, self-scan 2026-07-15).
 const JS_WEAK_SECRET_SHAPE_RE = /\bsecret\s*:\s*['"]/;
 const JS_WEAK_SECRET_RE =
-  /\bsecret\s*:\s*['"](changeme|secret|default|password|keyboard cat|test|mysecret|sessionsecret|session-secret|abcd1234|foo|bar|change[_-]?me|your[_-]?secret[_-]?here|replace[_-]?me)['"]/iy;
+  /\bsecret\s*:\s*['"](changeme|secret|default|password|keyboard cat|test|mysecret|sessionsecret|session-secret|abcd1234|foo|bar|change[_-]?me|your[_-]?secret[_-]?here|replace[_-]?me|abc|abc123|abcdef|1234|123456|12345678|qwerty)['"]/iy;
+
+// A short display label is not a secret: a UI map entry `secret: "Secret"`
+// (Tallrig KindBadge.tsx, #17805) is Capitalised word(s) with nothing after
+// the first letter but lowercase. Real placeholders are written lowercase
+// (`secret: "secret"`, `"changeme"`); a Capitalised one beside a label map is
+// the sentence-case word on a badge. The placeholder match is case-insensitive,
+// so this is where capitalisation is told apart.
+const DISPLAY_LABEL_RE = /^[A-Z][a-z]+(?: [A-Za-z][a-z]*)*$/;
 
 const JS_RULES = [
   { re: JS_HTTPONLY_FALSE_RE, id: 'js-httponly-false', sev: 'err', message: '`httpOnly: false` on a session cookie — readable from JS. XSS becomes session takeover.' },
@@ -579,7 +587,7 @@ class CookieSecurityModule extends BaseModule {
       }
 
       const weakMatch = this._matchOnRaw(code, line, JS_WEAK_SECRET_SHAPE_RE, JS_WEAK_SECRET_RE);
-      if (weakMatch) {
+      if (weakMatch && !DISPLAY_LABEL_RE.test(weakMatch[1])) {
         result.addCheck(`cookie-sec:js-weak-secret:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: `Session secret is a known-weak placeholder ("${weakMatch[1]}") — replace before deploy.`,
