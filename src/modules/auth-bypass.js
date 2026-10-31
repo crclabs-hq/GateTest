@@ -538,6 +538,30 @@ function credentialEnforced(text) {
   return gatesWithReject(text, isCompare, isCompare);
 }
 
+/**
+ * A named auth/admin/loopback guard in an `if` whose body does nothing
+ * (`if (!(await isAdmin(req))) {}`, a lone `;`, or only comments and logging)
+ * is a guard that cannot reject. Its condition is blanked (offsets kept) before
+ * the auth vocabulary is applied, so the name no longer counts as a mention.
+ * A body with any other statement is left alone: `if (await isAdmin(req)) { work() }`
+ * is a positive gate.
+ */
+function withoutInertGuards(text) {
+  const INERT_BODY_RE = /^\{?\s*(?:\/\/[^\n]*\s*|\/\*[\s\S]*?\*\/\s*|(?:console|logger)\.\w+\([^;]*\);?\s*)*\}?\s*;?$/;
+  const chars = text.split('');
+  const ifRe = /\bif\s*\(/g;
+  let m;
+  while ((m = ifRe.exec(text)) !== null) {
+    const open = m.index + m[0].length - 1;
+    const cond = balancedArgs(text, open);
+    const body = consequentAt(text, open + cond.length + 2).trim();
+    if (!INERT_BODY_RE.test(body)) continue;
+    if (!(AUTH_SIGNAL_RE.test(cond) || LOOPBACK_GUARD_RE.test(cond) || COMPARE_FN_RE.test(cond))) continue;
+    for (let i = open + 1; i < open + 1 + cond.length; i += 1) chars[i] = ' ';
+  }
+  return chars.join('');
+}
+
 /** `hasAuth`: the strong vocabulary, or an enforced credential compare. */
 function hasAuth(text) {
   return AUTH_SIGNAL_RE.test(text) || credentialEnforced(text);
@@ -1025,7 +1049,7 @@ class AuthBypassDetector extends BaseModule {
         if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
 
         const body = extractHandlerBody(content, matchIdx);
-        if (hasAuth(body)) continue;
+        if (hasAuth(withoutInertGuards(stripComments(body)))) continue;
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
@@ -1129,7 +1153,7 @@ class AuthBypassDetector extends BaseModule {
         // A loopback guard's own 401/403 rejection is not a credential check,
         // so it is cut out before the auth vocabulary is applied.
         const handlerText = loopbackGated ? withoutLoopbackGuard(all) : all;
-        if (hasAuth(stripComments(handlerText)) ) continue;
+        if (hasAuth(withoutInertGuards(stripComments(handlerText)))) continue;
 
         // The path is the credential and the handler verifies it.
         if (pathTokenVerified(routePath, all)) continue;

@@ -248,3 +248,28 @@ describe('authBypass — "public by design" needs a recognised reason', () => {
     assert.deepEqual(ids(f), []);
   });
 });
+
+describe('authBypass — an awaited admin gate must reject, and an empty-body guard is inert', () => {
+  const NEXT = 'src/app/api/scan/fleet/route.ts';
+  const next = (...body) => ['export async function POST(req) {', ...body, '  return Response.json({ ok: true });', '}'].join('\n');
+  const nextIds = (f) => f.map((x) => x.id);
+
+  it('Next route: `if (!(await isAdminRequestSameOriginAsync(req))) return 403` is enforcement (quiet)', async () => {
+    const f = await findings(next('  if (!(await isAdminRequestSameOriginAsync(req))) {', '    return Response.json({ error: "Admin only" }, { status: 403 });', '  }'), NEXT);
+    assert.deepEqual(nextIds(f), []);
+  });
+
+  it('CONTROL: the same gate with an EMPTY body fires (Next and Express shapes)', async () => {
+    const f = await findings(next('  if (!(await isAdmin(req))) {}'), NEXT);
+    assert.deepEqual(nextIds(f), ['auth-bypass:' + NEXT]);
+    const g = await findings(HONO + 'app.post("/ingest", async (c) => { if (!(await isAdmin(c))) {} return c.json({}); });\n');
+    assert.deepEqual(ids(g), FIRES);
+    const h = await findings(next('  if (!(await isAdmin(req))) { console.log("not admin"); }'), NEXT);
+    assert.deepEqual(nextIds(h), ['auth-bypass:' + NEXT]);
+  });
+
+  it('a positive gate that does work inside the branch is not mistaken for an empty guard', async () => {
+    const f = await findings(next('  if (await isAdmin(req)) { await run(); }'), NEXT);
+    assert.deepEqual(nextIds(f), []);
+  });
+});
