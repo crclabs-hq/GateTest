@@ -104,6 +104,14 @@
  *            `.fetch()`, `.send()`, `await*`) with NO `await` and NO
  *            `.then(` / `.catch(` — fire-and-forget
  *            (rule: `error-swallow:floating-promise:<rel>:<line>`)
+ *   warning: compensation outside the try (#17804, src/core/compensation-scope.js):
+ *            a create/provision call placed BEFORE the `try` whose `catch`
+ *            undoes it (`dropRole`, `DROP ROLE`, `deleteX`) — the undo is
+ *            unreachable when the create throws part-way or the code between
+ *            them throws; or a catch that undoes only some of the same-kind
+ *            resources its try created. Not reported in test/benchmark code.
+ *            (rules: `error-swallow:compensation-before-try:<rel>:<line>`,
+ *            `error-swallow:compensation-partial:<rel>:<line>`)
  *
  * TODO(gluecron): Once Gluecron runs first-party CI and ships its own
  * SDK, extend floating-promise detection to the Gluecron API client
@@ -117,6 +125,7 @@ const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { classifyEmptyCatch, enclosingContext, enclosingBlocks, isTeardownName, nameWords, tryBlockBefore } = require('../core/guarded-catch');
 const { createNeverRejects } = require('../core/never-rejects');
+const { compensationScopeFindings } = require('../core/compensation-scope');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -613,7 +622,26 @@ class ErrorSwallowModule extends BaseModule {
       }
     }
 
+    this._result = result;
+    if (!isHarness) issues += this._compensationScope(masked, lines, rel);
     return issues;
+  }
+
+  _compensationScope(masked, lines, rel) {
+    let n = 0;
+    for (const f of compensationScopeFindings(masked, lines)) {
+      const before = f.kind === 'before';
+      n += this._flag(this._result, `error-swallow:compensation-${before ? 'before-try' : 'partial'}:${rel}:${f.line}`, {
+        severity: 'warning', file: rel, line: f.line,
+        message: before
+          ? `\`${f.callee}\` runs BEFORE the \`try\` at line ${f.tryLine}, but the catch at line ${f.catchLine} undoes it with \`${f.undo}\`: if the create throws part-way, or anything between them throws, the catch never runs and the resource is orphaned`
+          : `\`${f.callee}\` inside the try has no undo in the catch at line ${f.catchLine}, which undoes a sibling resource of the same kind (\`${f.undo}\`): when this create succeeds and a later step throws, only some of what was made is rolled back`,
+        suggestion: before
+          ? 'Move the create inside the try (and make the undo idempotent: DROP ... IF EXISTS), or wrap the create+use in one compensating scope.'
+          : 'Undo every resource the try creates, in reverse order, each idempotently.',
+      });
+    }
+    return n;
   }
 
   /**
