@@ -22,6 +22,8 @@
  * use is invisible to it, and so is the same name in a sibling function.
  */
 const { STATIC_LITERAL } = require('./static-literal');
+const { sanitisedKind, holeIsSanitised } = require('./sql-sanitizers');
+const { splitTopLevel } = require('./source-strip');
 
 const LOOKBACK = 150;
 const MAX_DEPTH = 4;
@@ -89,20 +91,135 @@ function onlyInTemplateHoles(code, word) {
 }
 
 /**
- * Is the expression `expr` made only of fixed strings, numbers and inert
- * identifiers (recursively)? `at` is the line index it appears on.
+ * Split `a ? b : c` at depth 0 (outside strings/templates). Null when `e` is
+ * not a conditional. A `?.`, `??` or a `?` that is a TS optional marker never
+ * splits: only a `?` followed later by a depth-0 `:` does.
  */
-function exprIsInert(rawLines, maskedLines, at, expr, depth) {
+function splitTernary(e) {
+  let depth = 0;
+  let q = -1;
+  let nested = 0;
+  for (let k = 0; k < e.length; k += 1) {
+    const ch = e[k];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      for (k += 1; k < e.length && e[k] !== ch; k += 1) if (e[k] === '\\') k += 1;
+    } else if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
+    else if (depth === 0 && ch === '?' && e[k + 1] !== '.' && e[k + 1] !== '?' && e[k - 1] !== '?') {
+      if (q === -1) q = k; else nested += 1;
+    } else if (depth === 0 && ch === ':' && q !== -1) {
+      if (nested > 0) nested -= 1;
+      else return [e.slice(0, q), e.slice(q + 1, k), e.slice(k + 1)];
+    }
+  }
+  return null;
+}
+
+/**
+ * Is the expression `expr` made only of fixed strings, numbers, inert
+ * identifiers, sanitising calls, a conditional between such parts, or the
+ * join of a clause array that only ever receives such parts (recursively)?
+ * `at` is the line index it appears on.
+ */
+function exprIsInert(rawLines, maskedLines, at, expr, depth, self) {
   const e = expr.trim();
   if (!e) return false;
   if (NUMBER_RE.test(e) || STATIC_LITERAL.test(e)) return true;
+  if (self && e === self) return true;
   if (IDENT_RE.test(e)) return depth < MAX_DEPTH && bindingIsInert(rawLines, maskedLines, at, e, depth + 1);
   if (e.startsWith('`') && e.endsWith('`')) {
-    const holes = [...e.matchAll(/\$\{([^{}]*)\}/g)].map((m) => m[1]);
+    const holes = [...e.matchAll(/\$\{([^{}]*)\}/g)];
     if (/\$\{[^{}]*\{/.test(e)) return false; // nested braces: do not guess
-    return holes.every((h) => exprIsInert(rawLines, maskedLines, at, h, depth));
+    // A hole is clear when inert, or a sanitising call the slot it sits in allows.
+    return holes.every((h) => exprIsInert(rawLines, maskedLines, at, h[1], depth, self)
+      || holeIsSanitised(e, h.index, h.index + h[0].length, h[1]));
   }
+  const t = splitTernary(e);
+  if (t) return [t[1], t[2]].every((b) => exprIsInert(rawLines, maskedLines, at, b, depth, self));
+  const join = /^([A-Za-z_$][\w$]*)\s*\.\s*join\s*\(\s*((?:'[^']*'|"[^"]*"))\s*\)$/.exec(e);
+  if (join) return depth < MAX_DEPTH && clauseListIsFixed(rawLines, maskedLines, at, join[1]);
   return false;
+}
+
+/**
+ * Lines where `ident` is mentioned as a whole word, from its declaration line
+ * `from` to the end of the block that declaration sits in (so a same-named
+ * variable in a sibling function is never read), at most 2*LOOKBACK lines.
+ */
+function mentions(maskedLines, from, ident) {
+  const word = new RegExp(`(?<![\\w$.])${esc(ident)}(?![\\w$])`);
+  const out = [];
+  let depth = 0;
+  const end = Math.min(maskedLines.length, from + 2 * LOOKBACK);
+  for (let l = from; l < end; l += 1) {
+    const code = maskedLines[l] || '';
+    if (word.test(code)) out.push(l);
+    for (const ch of code) { if (ch === '{') depth += 1; else if (ch === '}') depth -= 1; }
+    if (depth < 0) break;
+  }
+  return out;
+}
+
+/** The nearest line at or above `at` that matches `re` on the raw text, or -1. */
+function declLineAbove(rawLines, at, re) {
+  for (let l = at; l >= Math.max(0, at - LOOKBACK); l -= 1) if (re.test(rawLines[l] || '')) return l;
+  return -1;
+}
+
+/**
+ * `const clauses: string[] = []` that only ever receives fixed fragments
+ * (`clauses.push("ts >= ?")`) and is otherwise only read (`.length`, `.join`):
+ * its join is a fixed-fragment string, the query-builder shape that keeps every
+ * value in a bound parameter (prisma/bun sqlite stores, Tallrig 2026-10-31).
+ */
+function clauseListIsFixed(rawLines, maskedLines, at, ident) {
+  const n = esc(ident);
+  const decl = new RegExp(`\\bconst\\s+${n}\\b\\s*(?::[^=;]+)?=\\s*\\[\\s*\\]\\s*;?\\s*$`);
+  const push = new RegExp(`^\\s*${n}\\s*\\.\\s*push\\s*\\((.*)\\)\\s*;?\\s*$`);
+  const read = new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*(?:length|join)\\b`);
+  const from = declLineAbove(rawLines, at, decl);
+  if (from === -1) return false;
+  let declared = false;
+  for (const l of mentions(maskedLines, from, ident)) {
+    const code = maskedLines[l];
+    const raw = rawLines[l] || '';
+    if (decl.test(raw)) { declared = true; continue; }
+    const p = push.exec(raw);
+    if (p) {
+      if (splitTopLevel(p[1], ',').length !== 1 || !exprIsInert(rawLines, maskedLines, l, p[1], MAX_DEPTH - 1)) return false;
+      continue;
+    }
+    const rest = code.replace(new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*(?:length|join)\\b`, 'g'), ' ');
+    if (new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(rest) || !read.test(code)) return false;
+  }
+  return declared;
+}
+
+/**
+ * `let where = "1=1"` that is only ever re-assigned fixed fragments
+ * (`where = \`${where} AND k > ?\``, `where += " AND x = ?"`): it can only hold
+ * a concatenation of the author's own strings.
+ */
+function accumulatorIsFixed(rawLines, maskedLines, at, ident, from) {
+  const n = esc(ident);
+  const decl = new RegExp(`\\blet\\s+${n}\\b\\s*(?::[^=;]+)?=\\s*([^;]*?)\\s*;?\\s*$`);
+  const assign = new RegExp(`^\\s*${n}\\s*(\\+?=)\\s*([^;]*?)\\s*;?\\s*$`);
+  let declared = false;
+  for (const l of mentions(maskedLines, from, ident)) {
+    const raw = rawLines[l] || '';
+    const d = decl.exec(raw);
+    if (d) {
+      if (declared || !declIsComplete(rawLines, maskedLines, l) || !exprIsInert(rawLines, maskedLines, l, d[1], MAX_DEPTH - 1, ident)) return false;
+      declared = true;
+      continue;
+    }
+    const a = assign.exec(raw);
+    if (a && declIsComplete(rawLines, maskedLines, l) && exprIsInert(rawLines, maskedLines, l, a[2], MAX_DEPTH - 1, ident)) continue;
+    // A bare read of the name (`${where}`, `query(where)`) is fine; a write is not.
+    const code = maskedLines[l] || '';
+    if (lineBindsName(code, ident) && l !== at) return false;
+  }
+  return declared;
 }
 
 /**
@@ -131,7 +248,9 @@ function bindingIsInert(rawLines, maskedLines, at, ident, depth = 0) {
       if (counter.test(code)) return true;
       const m = decl.exec(rawLines[l] || '');
       // Only `const`: a `let`/`var` may be reassigned between here and the use.
-      return Boolean(m) && m[1] === 'const' && declIsComplete(rawLines, maskedLines, l) && exprIsInert(rawLines, maskedLines, l, m[2], depth);
+      if (m && m[1] === 'const') return declIsComplete(rawLines, maskedLines, l) && exprIsInert(rawLines, maskedLines, l, m[2], depth);
+      // A `let` that is only ever given fixed fragments is the same promise.
+      return accumulatorIsFixed(rawLines, maskedLines, at, ident, l);
     }
     // Walk the line right to left: a `}` enters a closed block, a `{` leaves
     // one (the opener of the block the use sits in).
@@ -143,4 +262,29 @@ function bindingIsInert(rawLines, maskedLines, at, ident, depth = 0) {
   return false;
 }
 
-module.exports = { bindingIsInert };
+/**
+ * The quoting kind ('ident' | 'literal' | 'mixed') of `ident` when its nearest
+ * visible declaration is `const ident = <one sanitising call>`, else null. The
+ * caller decides whether the slot it interpolates into allows that kind.
+ */
+function bindingSanitisedKind(rawLines, maskedLines, at, ident) {
+  if (!IDENT_RE.test(ident) || lineBindsName(maskedLines[at] || '', ident)) return null;
+  const word = new RegExp(`(?<![\\w$.])${esc(ident)}(?![\\w$])`);
+  const decl = declRe(ident);
+  let level = 0;
+  let min = 0;
+  for (let l = at - 1; l >= Math.max(0, at - LOOKBACK); l -= 1) {
+    const code = maskedLines[l] || '';
+    if (level === min && word.test(code) && !onlyInTemplateHoles(code, word)) {
+      const m = decl.exec(rawLines[l] || '');
+      return m && m[1] === 'const' && declIsComplete(rawLines, maskedLines, l) ? sanitisedKind(m[2]) : null;
+    }
+    for (let k = code.length - 1; k >= 0; k -= 1) {
+      if (code[k] === '}') level += 1;
+      else if (code[k] === '{') { level -= 1; if (level < min) min = level; }
+    }
+  }
+  return null;
+}
+
+module.exports = { bindingIsInert, bindingSanitisedKind };
