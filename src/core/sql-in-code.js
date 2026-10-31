@@ -14,7 +14,12 @@
  * CONNECT rule, the compensation rule) goes through here.
  */
 
-const SQL_CALLEE_RE = /(?:^|[.\s(])(?:query|exec|execInDatabase|execute|executeRaw|queryRaw|unsafe|raw|run|sql)\s*\(/;
+// Any call whose name says SQL: query, exec, execute, runSql, execInDatabase, this.pool.query, and a
+// tagged template (postgres.js `sql`...``).
+const SQL_CALLEE_RE = /(?:^|[.\s(])[\w$]*(?:sql|query|exec|unsafe)[\w$]*\s*[(`]/i;
+// 'CREATE ROLE ' + role + ' LOGIN'  ->  'CREATE ROLE ${role} LOGIN' (so the value it names is a key).
+const CONCAT_MID_RE = /(['"])\s*\+\s*([A-Za-z_$][\w$.]*)\s*\+\s*(['"])/g;
+const CONCAT_END_RE = /(['"])\s*\+\s*([A-Za-z_$][\w$.]*)(?=\s*[,)])/g;
 const SQL_WORD_RE = /\b(?:CREATE|DROP|ALTER|GRANT|REVOKE|SELECT|INSERT|SET)\b/i;
 
 /** Quoted-literal pieces of `text` (', ", `), with their contents. */
@@ -55,7 +60,8 @@ function keysOf(sql) {
  */
 function sqlInStatement(masked, raw) {
   if (!SQL_CALLEE_RE.test(masked)) return [];
-  return literals(raw)
+  const joined = raw.replace(CONCAT_MID_RE, '${$2}').replace(CONCAT_END_RE, '${$2}$1');
+  return literals(joined)
     .filter((l) => SQL_WORD_RE.test(l.body))
     .map((l) => ({ sql: l.body, keys: keysOf(l.body) }));
 }

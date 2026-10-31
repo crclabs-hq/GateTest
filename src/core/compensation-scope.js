@@ -35,6 +35,7 @@ const UNDO_VERBS = new Set(['delete', 'del', 'remove', 'destroy', 'drop', 'revok
 const ONE_WORD_UNDO = new Set(['delete', 'del', 'remove', 'destroy', 'drop', 'revoke', 'terminate']);
 const SQL_KINDS = 'ROLE|USER|DATABASE|SCHEMA|EXTENSION|BUCKET|TABLE|VIEW|INDEX|SEQUENCE|SERVER|SUBSCRIPTION|PUBLICATION';
 const SQL_OP_RE = new RegExp(`\\b(CREATE|DROP)\\s+(${SQL_KINDS})\\b`, 'i');
+const TAGGED_RE = /^(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await\s+)?[\w$.]*sql[\w$]*\s*`/i;
 const HEAD_RE = /^(?:(?:const|let|var)\s+([\w$]+)(?:\s*:\s*[^=]+)?\s*=\s*|([\w$.]+)\s*=\s*)?(?:return\s+)?(?:await\s+)?(?:void\s+)?((?:[\w$]+\??\.)*[\w$]+)\s*(?:<[^>()]*>)?\(/;
 const FN_HEAD_RE = /^(?:export\s+)?(?:async\s+)?function\b|^(?:(?:public|private|protected|static|async|get|set)\s+)*(?!if\b|for\b|while\b|switch\b|catch\b|with\b)[\w$]+\s*\([^)]*\)\s*(?::\s*[^{]+)?$|^(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*$/;
 const LOG_RE = /^(?:await\s+)?(?:console|logger|log)\b/;
@@ -55,7 +56,7 @@ function isDeclaration(st) {
 function opsOf(st, vars = new Map()) {
   if (isDeclaration(st)) return [];
   const text = st.m.replace(IF_PREFIX_RE, '');
-  const h = HEAD_RE.exec(text);
+  const h = HEAD_RE.exec(text) || (TAGGED_RE.test(text) ? { 0: '', 3: 'sql' } : null);
   if (!h) return [];
   const callee = h[3];
   const segs = callee.replace(/\?/g, '').split('.');
@@ -123,14 +124,21 @@ function definitions(flat) {
   return defs;
 }
 
-/** Nouns a named helper undoes, read one level into its body; null when not defined here. */
-function helperNouns(name, ctx) {
+/**
+ * Nouns a named helper undoes, read into its body (two levels: cleanupTenant ->
+ * dropEverything -> DROP ROLE); null when it is not defined in this file.
+ */
+function helperNouns(name, ctx, depth = 2) {
   const { defs, flat } = ctx;
   const def = defs.get(name);
   if (!def) return null;
   const nouns = new Set();
   for (let i = def.idx + 1; i <= def.last; i += 1) {
-    opsOf(flat[i], ctx.vars).filter((o) => o.op === 'undo').forEach((o) => nouns.add(o.noun));
+    for (const o of opsOf(flat[i], ctx.vars).filter((x) => x.op === 'undo')) {
+      const inner = o.helper && depth > 1 ? helperNouns(o.callee.split('.').pop(), ctx, depth - 1) : null;
+      if (inner) inner.forEach((n) => nouns.add(n));
+      else nouns.add(o.noun);
+    }
   }
   return nouns;
 }
@@ -170,7 +178,9 @@ function undoScopes(flat, ctx) {
   return scopes;
 }
 
-const throwing = (n) => /\bawait\b/.test(n.m) && !/^\s*throw\b/.test(n.m) && !LOG_RE.test(n.m) && !/^(?:export\s+)?(?:async\s+)?function\b/.test(n.m);
+// An await that cannot throw is not a hazard: Promise.resolve(...), await null / undefined.
+const CANNOT_THROW_RE = /^(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?await\s+(?:Promise\.resolve\s*\(|null\b|undefined\b|void\s+0\b)/;
+const throwing = (n) => /\bawait\b/.test(n.m) && !CANNOT_THROW_RE.test(n.m) && !/^\s*throw\b/.test(n.m) && !LOG_RE.test(n.m) && !/^(?:export\s+)?(?:async\s+)?function\b/.test(n.m);
 
 function betweenFindings(scope, creates, flat) {
   const out = [];
@@ -245,7 +255,7 @@ function emptyCatchHead(st, flat) {
   if (!parent || parent.m !== 'try') return false;
   const sibs = parent.parent.items;
   const next = sibs[sibs.indexOf(parent) + 1];
-  return Boolean(next && /^catch\b/.test(next.m) && next.items.length === 0 && flat.length > 0);
+  return Boolean(next && /^catch\b/.test(next.m) && Array.isArray(next.items) && next.items.length === 0 && flat.length > 0);
 }
 
 /**

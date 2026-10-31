@@ -1147,6 +1147,9 @@ class GateTestRunner extends EventEmitter {
       }
     } catch (err) {
       result.fail(err);
+      // A throw is not a finding: reporters must say the module did not finish
+      // (NOT CHECKED), whatever it had already recorded before it threw.
+      result.crashed = true;
     }
 
     this.emit('module:end', result);
@@ -1773,7 +1776,7 @@ class GateTestRunner extends EventEmitter {
       try {
         rootCause = require('./root-cause').buildRootCause({
           results: resultsJson,
-          failedModules: failed.map(r => ({ module: r.module, error: String(r.error), failedChecks: r.failedChecks })),
+          failedModules: failed.map(r => ({ module: r.module, error: String(r.error), failedChecks: r.failedChecks, crashed: r.crashed === true })),
           diffOnly: this.options.diffOnly,
           changedFiles: this.options.changedFiles,
           confidenceThreshold: this._blockThreshold,
@@ -1977,6 +1980,7 @@ class GateTestRunner extends EventEmitter {
         module: r.module,
         error: String(r.error),
         failedChecks: r.failedChecks,
+        crashed: r.crashed === true,
       })),
     };
   }

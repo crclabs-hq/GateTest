@@ -29,7 +29,7 @@ const TYPE_ANNOTATION_RE = /\)\s*:\s*[\w$.<>[\]| ,]+$/;
 function isBlockOpen(buf) {
   const t = buf.trimEnd();
   if (t === '') return true;
-  if (/(?:^|[\s;}])(?:try|else|finally|do)$/.test(t)) return true;
+  if (/(?:^|[\s;}])(?:try|else|finally|do|catch)$/.test(t)) return true;
   if (/^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:class|interface|enum|namespace)\b/.test(t)) return true;
   if (/\)\s*$/.test(t) || /=>\s*$/.test(t) || TYPE_ANNOTATION_RE.test(t)) return true;
   return false;

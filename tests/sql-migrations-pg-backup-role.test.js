@@ -63,23 +63,21 @@ describe('pg-rls-dump-role: the exit status is what matters', () => {
     assert.doesNotMatch(cs[0].message, /zero rows/);
   });
 
-  it('control: the same role with the status CHECKED (set -e, ||, if, $?) is only info', async () => {
+  it('control: the same role with the status CHECKED (set -e, ||, if, $?) is silent: the failure is loud', async () => {
     for (const script of [
       '#!/bin/bash\nset -euo pipefail\npg_dump -U backup db > x.sql\n',
       '#!/bin/bash\npg_dump -U backup db > x.sql || exit 1\n',
       '#!/bin/bash\nif ! pg_dump -U backup db > x.sql; then exit 1; fi\n',
       '#!/bin/bash\npg_dump -U backup db > x.sql\nif [ $? -ne 0 ]; then exit 1; fi\n',
     ]) {
-      const cs = await scan({ ...RLS, ...NO_BYPASS, 'ops/backup.sh': script });
-      assert.deepStrictEqual(ids(cs), ['pg-rls-dump-role'], script);
-      assert.strictEqual(cs[0].severity, 'info', script);
+      assert.deepStrictEqual(await scan({ ...RLS, ...NO_BYPASS, 'ops/backup.sh': script }), [], script);
     }
   });
 
   it('control: a pipe needs pipefail for set -e to see the failure', async () => {
     const piped = (head) => `#!/bin/bash\n${head}pg_dump -U backup db | gzip > x.gz\n`;
     assert.strictEqual((await scan({ ...RLS, ...NO_BYPASS, 'ops/b.sh': piped('set -e\n') }))[0].severity, 'warning');
-    assert.strictEqual((await scan({ ...RLS, ...NO_BYPASS, 'ops/b.sh': piped('set -euo pipefail\n') }))[0].severity, 'info');
+    assert.deepStrictEqual(await scan({ ...RLS, ...NO_BYPASS, 'ops/b.sh': piped('set -euo pipefail\n') }), []);
   });
 
   it('QUIET: superuser, owner without FORCE, BYPASSRLS via ALTER ROLE; FIRES again for an owner under FORCE', async () => {
@@ -135,4 +133,30 @@ describe('SQL in application code (one extractor)', () => {
     const other = await scan({ 'migrations/001.sql': 'SELECT 1;\n', 'src/mk.ts': create('  await client.query(`REVOKE ALL ON DATABASE ${client.escapeIdentifier(roleN)} FROM PUBLIC`);\n') });
     assert.deepStrictEqual(ids(other), ['pg-open-connect']);
   });
+});
+
+// The Tallrig lead's second adversarial review: copies under fixtures/pg-recall/adv-pg.
+describe('adversarial fixtures (backup role, SQL in code)', () => {
+  const ADV = path.join(FIX, 'adv-pg');
+  const EXPECT = {
+    f12_tagged: ['pg-open-connect'], // sql`CREATE DATABASE ${sql(db)}`, no migration tree at all
+    f13_concat: ['pg-open-connect'], // 'CREATE DATABASE ' + db
+    f16_dump: ['pg-rls-dump-role'],
+    f21_pipe: ['pg-rls-dump-role'], // set -e without pipefail does not see a failing pg_dump | gzip
+    f22_uri: ['pg-rls-dump-role'], // literal URI user
+    f24_echo_then_dump: ['pg-rls-dump-role'], // echo "pg_dump" is prose, PGUSER=backup pg_dump is the command
+    i17_dump_sete: [], // set -euo pipefail: failure is loud, nothing to say
+    q14_comment: [],
+    q15_testfile: [],
+    q18_bypass: [],
+    q19_schema: [],
+    q23_noRLSrepo: [],
+    q25_bypass_in_code: [], // BYPASSRLS granted in application code
+    u20_unres: ['pg-rls-dump-role-unchecked'],
+  };
+  for (const [dir, want] of Object.entries(EXPECT)) {
+    it(`${dir}: ${want.length ? want.join(',') : 'quiet'}`, async () => {
+      assert.deepStrictEqual(ids(await scanRoot(path.join(ADV, dir))), want);
+    });
+  }
 });

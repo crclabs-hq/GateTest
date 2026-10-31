@@ -115,10 +115,11 @@ function backupRoleFindings({ rls, scripts, units, roleIndex }) {
         out.push({ id: 'pg-rls-dump-role-unchecked', file: f.rel, line: at + 1, severity: 'info', message: `NOT CHECKED: row-level security is on (${where}) and pg_dump runs as \`${who.role}\` (${who.how}), but the repo never defines that role, so BYPASSRLS cannot be read`, suggestion: 'Define the role in SQL the repo carries (`CREATE ROLE ... BYPASSRLS`).' });
         return;
       }
-      const checked = statusChecked(lines, at, f.text);
+      // A checked exit status makes the failure loud: nothing to report here.
+      if (statusChecked(lines, at, f.text)) return;
       out.push({
-        id: 'pg-rls-dump-role', file: f.rel, line: at + 1, severity: checked ? 'info' : 'warning',
-        message: `pg_dump runs as \`${who.role}\` (${who.how}); row-level security is on (${where}) and that role has no BYPASSRLS, is not a superuser${rls.force ? ' and FORCE ROW LEVEL SECURITY applies to owners too' : ' and does not own the tables'}: pg_dump will fail on the first protected table. ${checked ? 'The script checks the exit status, so the failure is visible.' : 'The script ignores pg_dump\'s exit status (no `set -e`, no `||` handler, no `$?` test), so the backup is silently missing.'}`,
+        id: 'pg-rls-dump-role', file: f.rel, line: at + 1, severity: 'warning',
+        message: `pg_dump runs as \`${who.role}\` (${who.how}); row-level security is on (${where}) and that role has no BYPASSRLS, is not a superuser${rls.force ? ' and FORCE ROW LEVEL SECURITY applies to owners too' : ' and does not own the tables'}: pg_dump will fail on the first protected table. The script ignores pg_dump's exit status (no \`set -e\`, no \`||\` handler, no \`$?\` test), so the backup is silently missing.`,
         suggestion: `\`ALTER ROLE ${who.role} BYPASSRLS;\` (or dump as a superuser), and fail the script on a non-zero pg_dump (\`set -euo pipefail\`).`,
       });
     });

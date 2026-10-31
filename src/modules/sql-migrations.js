@@ -78,8 +78,12 @@ class SqlMigrationsModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('sql:no-files', true, {
         severity: 'info',
-        message: 'No SQL migration files found — skipping',
+        message: 'No SQL migration files found — skipping the migration rules',
       });
+      // SQL that lives in application code (a provisioner that runs CREATE
+      // DATABASE through client.query) is still read: no migration tree is
+      // not "no SQL".
+      this._pgPrivileges([], projectRoot, result);
       return;
     }
 

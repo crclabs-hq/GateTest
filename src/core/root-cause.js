@@ -88,7 +88,9 @@ function classifyRootCause({ results, failedModules, diffOnly, changedFiles, con
   //     already visible via `results`/checks below, NOT a config error.
   // `failedChecks` (present on every summary.failedModules entry) is the
   // one signal that tells them apart: a crash records zero checks.
-  const crashed = failed.filter((f) => !Array.isArray(f.failedChecks) || f.failedChecks.length === 0);
+  // `crashed: true` (set by the runner's catch) wins: a module that recorded
+  // findings and THEN threw is a crash, not a clean finding list.
+  const crashed = failed.filter((f) => f.crashed === true || !Array.isArray(f.failedChecks) || f.failedChecks.length === 0);
 
   // Rule 1: config/usage error — a module could not run at all. A crashed
   // module (bad .gatetest.json, missing dependency, malformed invocation)
@@ -96,7 +98,7 @@ function classifyRootCause({ results, failedModules, diffOnly, changedFiles, con
   const configFailures = crashed.filter((f) => !TIMEOUT_ERROR_RE.test(f.error || ''));
   if (configFailures.length > 0) {
     const f = configFailures[0];
-    return { class: 'config-error', why: `config error: ${f.module} — ${truncate(f.error, 120)}`, hits: [] };
+    return { class: 'config-error', why: `config error: ${f.module} — ${f.crashed === true ? 'NOT CHECKED, the module crashed: ' : ''}${truncate(f.error, 120)}`, hits: [] };
   }
 
   // Rule 2: budget-limited — a module hit its wall-clock timeout

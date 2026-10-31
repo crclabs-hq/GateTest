@@ -519,7 +519,7 @@ class ConsoleReporter {
       console.log('');
       console.log(`${COLORS.red}  Failed modules:${COLORS.reset}`);
       for (const fm of summary.failedModules) {
-        console.log(`    ${COLORS.red}- ${fm.module}: ${fm.error}${COLORS.reset}`);
+        console.log(`    ${COLORS.red}- ${fm.module}: ${fm.crashed === true ? 'NOT CHECKED (the module crashed) — ' : ''}${fm.error}${COLORS.reset}`);
       }
     }
 

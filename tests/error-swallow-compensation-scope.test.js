@@ -164,3 +164,34 @@ async function run(plan: string) {
     assert.deepStrictEqual(await scanSource('src/e.ts', UNDO('')), []);
   });
 });
+
+// The Tallrig lead's second adversarial review: tests/fixtures/pg-recall/adv-comp.
+// File suffix: _F fires, _Q quiet; a *.spec.* / tests/ copy of a firing file is quiet.
+describe('adversarial fixtures (adv-comp)', () => {
+  const ADV = path.join(__dirname, 'fixtures', 'pg-recall', 'adv-comp');
+  const read = (rel) => fs.readFileSync(path.join(ADV, rel), 'utf-8');
+  const KIND = { c13_catch_noop_F: 'swallowed', c14_catch_noop_q_param_F: 'swallowed', c15_catch_comment_swallow_F: 'swallowed' };
+  for (const f of fs.readdirSync(path.join(ADV, 'src')).filter((n) => /_[FQ]\.ts$/.test(n))) {
+    const fires = /_F\.ts$/.test(f);
+    const stem = f.replace(/\.ts$/, '');
+    it(`${f}: ${fires ? `FIRES ${KIND[stem] || 'between'}` : 'quiet'}`, async () => {
+      const cs = await scanSource(`src/${f}`, read(`src/${f}`));
+      assert.deepStrictEqual(kinds(cs), fires ? [KIND[stem] || 'between'] : []);
+    });
+  }
+
+  it('a spec file and a tests/ copy of a firing file are quiet', async () => {
+    assert.deepStrictEqual(await scanSource('src/c16_dup.spec.ts', read('src/c16_dup.spec.ts')), []);
+    assert.deepStrictEqual(await scanSource('tests/provision.test.ts', read('tests/provision.test.ts')), []);
+  });
+
+  it('REGRESSION (crash): an undo inside try { } catch {} must not throw', async () => {
+    const cs = await scanSource('src/x.ts', `
+export async function p(n: string) {
+  const role = await createRole(n);
+  try { await useRole(role) } catch (e) { try { await dropRole(role) } catch {} throw e }
+}
+`);
+    assert.deepStrictEqual(kinds(cs), ['swallowed']);
+  });
+});
