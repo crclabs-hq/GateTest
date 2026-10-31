@@ -416,6 +416,56 @@
                               "where": "Reply in session",
                               "priority": 3,
                               "done": false
+                    },
+                    {
+                              "id": "gluecron-schedules-not-firing",
+                              "title": "Gluecron has fired no scheduled workflow for ccantynz/gatetest since 2026-10-26 19:07Z: the precision, E2E, mutation, fleet-crawl and estate-probe nightlies are silent",
+                              "since": "2026-10-31",
+                              "unblocks": "The checks that judge what the merge gate does not (Doctrine §2 precision corpus, website E2E, mutation, the daily site crawl, readiness probe). Measured 2026-10-31 with gluecron_list_workflow_runs event=schedule: the newest schedule run of any workflow is cron-ticks run 4124 at 2026-10-26T19:07Z (cron-ticks was deleted that day, D-F); no fleet-crawl run exists at all. A manual dispatch works: the session dispatched precision.yml on main at 08:59Z (run 90656412, commit 967347ed).",
+                              "step": "On the Gluecron side, check why the schedule trigger stopped for this repository after cron-ticks.yml was deleted (the scheduler may have been registered per workflow file and dropped the rest). Until it is fixed, a session can dispatch the nightlies by hand; GT-F.29, F.64 and F.79 wait on real runs.",
+                              "where": "Gluecron scheduler for ccantynz/gatetest",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "gt-d0-audit-dispositions",
+                              "title": "Give every finding in the GT-D.0 pre-publication audit a disposition (keep, move private, strip, rotate)",
+                              "since": "2026-10-31",
+                              "unblocks": "GT-D.0 closes; the source can go public; GT-D.2 can re-add the open-source/MIT claim; GT-D.6 listings. Report: docs/plans/GT-D.0-prepublication-audit.md (PR 7568). No live secret found in the tree or history; four items to rotate or confirm (R1 a CRON_SECRET once pasted into chat ~2026-10-19, R2 an AKIA-shaped test fixture, R3/R4 the docker-compose default Postgres password and its history); high: third-party personal data in docs/trainer, chat logs with personal content, the production infrastructure map across 18+ files, personal author emails on every commit, and the root MIT licence vs the Terms (H5). Recommendation: keep Gluecron private as the code of record and publish a squashed, scrubbed mirror under a neutral identity.",
+                              "step": "Read the report, mark each finding keep / move / strip / rotate, decide the licence (H5) and where the public source lives. Rotate R1 if not already rotated.",
+                              "where": "docs/plans/GT-D.0-prepublication-audit.md",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "adr-003-approve",
+                              "title": "Approve ADR-003 (one schema home and a forward-only migration runner) and supply a read-only production schema dump",
+                              "since": "2026-10-31",
+                              "unblocks": "GT-4.3 execution: 59 tables created by 82 CREATE TABLE sites in 39 files today. Phase 4 also needs dated gateEvidence (measured row counts and growth) before any phase-4 item can start.",
+                              "step": "Read docs/plans/ADR-003-schema-and-migrations.md (PR 7571). Reply approve or change; then run pg_dump --schema-only against production yourself and put the file where the session can read it (it holds no data). Stage 3 (db:migrate in the deploy path, with a snapshot first) needs your go separately.",
+                              "where": "docs/plans/ADR-003-schema-and-migrations.md",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "legal-open-source-mit-copy",
+                              "title": "Decide the Terms and Refunds wording that still says the engine is open source under the MIT License while the repository is private",
+                              "since": "2026-10-31",
+                              "unblocks": "Legal copy matches the repo state (PR 7587 removed every other open-source claim). Lines: website/app/legal/terms/terms-content.ts:28,57; terms-content-2.ts:80,91; refunds-content.ts:109. Also H5 in the GT-D.0 audit (the MIT root licence vs the Terms clause forbidding copying the hosted Service).",
+                              "step": "Choose: keep (if the source goes public under MIT soon), or approve wording that drops the claim until then.",
+                              "where": "website/app/legal/",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "support-inbound-enable",
+                              "title": "Inbound support mail (GT-F.12) is merged but OFF: three things before GATETEST_SUPPORT_INBOUND_ENABLED=1",
+                              "since": "2026-10-31",
+                              "unblocks": "Mail to support creates a ticket in the Ops Support tab and /admin/support (PR 7583: authenticated, 64 KB cap before buffering, fail-closed rate limit, replay dedupe). Off means 404 with no database touch.",
+                              "step": "(1) The real-PostgreSQL heavy test of its SQL must be green in the merge gate (follow-up PR in flight 2026-10-31). (2) Wire Tallrig inbound mail to POST /api/support/inbound with GATETEST_SUPPORT_INBOUND_SECRET (contract: JSON {from, subject, text}; bearer or X-Signal-Signature HMAC over the raw body). (3) Decide whether to send an auto-reply (public communication, Boss Rule 9). Then set the flag in the Tallrig secrets panel.",
+                              "where": "Tallrig mail routing and secrets panel",
+                              "priority": 3,
+                              "done": false
                     }
           ]
 }
