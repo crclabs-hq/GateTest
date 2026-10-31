@@ -77,7 +77,11 @@ describe('UnitTestsModule — toolchain detection beyond Node', () => {
 
   it('runs the customer suite with GATETEST_* scrubbed from the environment', () => {
     const src = fs2.readFileSync(path2.join(__dirname, '..', 'src', 'modules', 'unit-tests.js'), 'utf8');
-    assert.match(src, /if \(\/\^GATETEST_\/\.test\(k\)\) delete env\[k\]/);
+    // One definition (src/core/suite-env.js), imported by unitTests and mutation.
+    assert.match(src, /scrubbedSuiteEnv\(\)/);
+    const { scrubbedSuiteEnv } = require('../src/core/suite-env');
+    const env = scrubbedSuiteEnv({ GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_DIR: '/x', NODE_TEST_CONTEXT: 'child', PATH: '/bin' });
+    assert.deepStrictEqual(env, { PATH: '/bin' });
   });
 });
 
