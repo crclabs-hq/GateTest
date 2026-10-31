@@ -155,3 +155,5 @@ jobs:
           rc=$(cat docs-audit.exit 2>/dev/null || echo 2)
           echo "docs audit exit code: $rc (0 clean, 1 findings, 2 not checked; a missing file counts as 2)"
           [ "$rc" = "0" ]
+# Schedule re-sync (2026-10-31): Gluecron had never fired this file's cron (its stored
+# schedule list was never populated); a push touching the file re-syncs it. See docs/ops/off-github.md.

@@ -287,6 +287,26 @@ box's systemd timer is the primary — and failing for the missing `CRON_SECRET`
 (2026-10-26: the Gluecron `cron-ticks.yml` was deleted under decision D-F, so
 that registration retires with it; the systemd timers are the only driver.)
 
+## Most native schedules have never fired (measured 2026-10-31)
+
+Measured by the Gluecron session on 2026-10-31 against every `event=schedule`
+run this repo has had: only three workflow ids ever fired on a schedule —
+Cron Ticks (355 runs, 2026-10-12 to 2026-10-26 19:05Z), Empire smoke (56, last
+2026-10-26 12:34Z) and Readiness probe (9, 2026-10-24/25) — and all three files
+are now deleted, so their silence is correct. `precision.yml`,
+`mutation-nightly.yml`, `flywheel-train.yml`, `estate-probe.yml`,
+`fleet-crawl.yml` and `e2e.yml` have **zero** scheduled runs ever;
+`estate-probe.yml` was created 2026-10-26 16:41Z with a valid `11,41 * * * *`
+and has never fired. The scheduler itself is alive (another repo's schedule
+fired 03:17Z the same day). Gluecron's leading hypothesis: the stored cron list
+for these workflows was never populated, so the tick never selects them;
+confirming needs a production read on Gluecron's side. Workaround applied the
+same day: one commit touching every scheduled file in `.gluecron/workflows`
+(a trailing comment) to force the push sync to rewrite the stored list. Until
+a scheduled run of each is read, every nightly here is NOT CHECKED unless it
+was dispatched by hand (Precision #23 and the 2026-10-31 fleet-crawl and
+mutation dispatches were).
+
 ## Source of truth
 
 The 2026-10-11 page left Craig a choice: Gluecron primary, or GitHub
