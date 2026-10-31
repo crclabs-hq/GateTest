@@ -43,7 +43,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething } = require('../core/secret-value-shape');
+const { valueNamesSomething, connectionStringIsInert } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -158,6 +158,8 @@ function connectionStringIsDevDefault(matchedText) {
   const password = userinfo.slice(colon + 1);
   if (!password) return false;
   if (PLACEHOLDER_PASSWORD_RE.test(password)) return true;
+  // `.invalid` host / HTML-escaped `&lt;password&gt;`: src/core/secret-value-shape.js.
+  if (connectionStringIsInert(matchedText)) return true;
   const host = matchedText.slice(at + 1).split(/[/:?#]/)[0];
   return user === password && LOCAL_HOST_RE.test(host);
 }

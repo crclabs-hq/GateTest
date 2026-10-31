@@ -72,10 +72,50 @@ function isCredentialShaped(value) {
     && /[0-9+/=]/.test(value);
 }
 
+
+// An environment-variable NAME used as a value: `apiKey: "VULTR_API_KEY"`, an
+// alias map `VAPRON_API_KEY: "TALLRIG_API_KEY"`. Upper-case words joined by
+// `_`, at least two, each a run of letters with at most one trailing digit
+// (`S3_BUCKET`, `OAUTH2_TOKEN`). A random upper-case key mixes digits through
+// its segments, and the entropy guard bounds the long ones anyway.
+const ENV_NAME_VALUE_RE = /^[A-Z]+[0-9]?(?:_[A-Z]+[0-9]?)+$/;
+// A sentinel constant: `"__gluecron_secret_undecryptable__"`. Dunder-wrapped.
+const SENTINEL_VALUE_RE = /^__[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*__$/;
+// Prose describing an env var: `"app installation token"`. Two or more plain
+// words, letters only: no digit, no symbol, nothing key-shaped.
+const PROSE_WORD_RE = /^[A-Za-z][A-Za-z'’-]*[.,;:!?]?$/;
+// A negative-probe token: lowercase words, one of which says it is not real
+// (`glcr_garbage`). Tests plant these to prove a credential is rejected.
+const NEGATIVE_PROBE_RE = /^[a-z]+(?:[_-][a-z]+){1,3}$/;
+const NEGATIVE_PROBE_WORD_RE = /(?:^|[_-])(?:garbage|invalid|bogus|fake|dummy|nonexistent|nonsense|malformed|junk|notreal|notatoken|expired|revoked)(?:[_-]|$)/;
+// The role words an ALL_CAPS env-var slot can hold as a label:
+// `POSTGRES_PASSWORD: "password"` names the role, it is not a secret.
+const ROLE_LABEL_VALUE_RE = /^(?:password|passwd|pwd|pass|secret|token|key)$/i;
+const ENV_SLOT_NAME_RE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
+// RFC 6761: `.invalid` never resolves, so a credential for a host on it
+// authenticates nothing.
+const INVALID_HOST_RE = /^(?:[a-z0-9-]+\.)*[a-z0-9-]+\.invalid$/i;
+// `&lt;password&gt;` / `&#60;password&#62;`: a fill-this-in placeholder that
+// went through HTML escaping.
+const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i;
+const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
+
+/** True when `value` is an upper-case env-var name (classes a and i). */
+function isEnvVarNameValue(value) {
+  return typeof value === 'string' && ENV_NAME_VALUE_RE.test(value);
+}
+
+/** Two or more plain words separated by spaces: a description, not a credential. */
+function isProseValue(value) {
+  if (typeof value !== 'string' || !/\s/.test(value.trim())) return false;
+  const words = value.trim().split(/\s+/);
+  return words.length >= 2 && words.every((w) => PROSE_WORD_RE.test(w));
+}
+
 /**
- * True when `value` (the text between the quotes) names a file or a
- * credential slot instead of holding a credential: a FILENAME_VALUE_RE
- * filename, or a LABEL_VALUE_RE slug with a credential word — and never
+ * True when `value` (the text between the quotes) names something instead of
+ * holding a credential: a filename, a credential-word slug, an env-var name,
+ * a dunder sentinel, a prose description, or a negative-probe token. Never
  * when it is credential-shaped.
  * @param {string} value
  * @returns {boolean}
@@ -84,7 +124,39 @@ function valueNamesSomething(value) {
   if (typeof value !== 'string' || !value) return false;
   if (isCredentialShaped(value)) return false;
   if (FILENAME_VALUE_RE.test(value)) return true;
+  if (ENV_NAME_VALUE_RE.test(value) || SENTINEL_VALUE_RE.test(value)) return true;
+  if (isProseValue(value)) return true;
+  if (NEGATIVE_PROBE_RE.test(value) && NEGATIVE_PROBE_WORD_RE.test(value)) return true;
   return LABEL_VALUE_RE.test(value) && LABEL_CREDENTIAL_WORD_RE.test(value);
+}
+
+/**
+ * Key-aware form: `valueNamesSomething`, plus an ALL_CAPS env-var slot
+ * (`POSTGRES_PASSWORD`, at least one underscore) holding a role word
+ * (`"password"`). A lower-case account field (`password: 'password'`) is a weak
+ * default and still fires (tests/secrets-corpus6-precision.test.js).
+ * @param {string} identifier the full assigned name
+ * @param {string} value
+ * @returns {boolean}
+ */
+function assignmentNamesSomething(identifier, value) {
+  if (valueNamesSomething(value)) return true;
+  return typeof identifier === 'string' && ENV_SLOT_NAME_RE.test(identifier)
+    && typeof value === 'string' && ROLE_LABEL_VALUE_RE.test(value);
+}
+
+/**
+ * A connection string whose credential cannot authenticate anywhere: the host
+ * is on the reserved `.invalid` TLD, or the password is an HTML-escaped
+ * `<placeholder>`.
+ * @param {string} url
+ * @returns {boolean}
+ */
+function connectionStringIsInert(url) {
+  const m = CONNECTION_PARTS_RE.exec(url || '');
+  if (!m) return false;
+  if (INVALID_HOST_RE.test(m[3])) return true;
+  return Boolean(m[2]) && ESCAPED_PLACEHOLDER_RE.test(m[2]);
 }
 
 module.exports = {
@@ -92,5 +164,9 @@ module.exports = {
   CREDENTIAL_SHAPE_MIN_LENGTH,
   shannonEntropy,
   isCredentialShaped,
+  isEnvVarNameValue,
+  isProseValue,
   valueNamesSomething,
+  assignmentNamesSomething,
+  connectionStringIsInert,
 };

@@ -257,7 +257,8 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // FILENAME_VALUE_RE, isCredentialShaped and the label shape: one definition,
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
-  FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, valueNamesSomething,
+  FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
+  connectionStringIsInert,
 } = require('../core/secret-value-shape');
 
 /**
@@ -549,6 +550,9 @@ class SecretsModule extends BaseModule {
     // :27017/nodegoat` recall floor). A real `redis://default:p4ssw0rd@host`
     // still carries the `@` this test checks for and falls through to it.
     if (/^redis:\/\//i.test(url) && !url.includes('@')) return true;
+    // A host on the reserved `.invalid` TLD, or an HTML-escaped
+    // `&lt;password&gt;` - one definition, src/core/secret-value-shape.js.
+    if (connectionStringIsInert(url)) return true;
     const parts = url.match(DB_URL_PARTS_RE);
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;
@@ -629,9 +633,43 @@ class SecretsModule extends BaseModule {
    * @param {string} match - the full regex match, identifier through value
    * @returns {boolean}
    */
-  _isLabelValue(match) {
+  _isLabelValue(match, scanLine, m) {
     const q = match.match(/['"]([^'"]*)$/);
-    return q ? valueNamesSomething(q[1]) : false;
+    if (!q) return false;
+    // The full assigned name: what precedes the keyword on the line, then the
+    // keyword. Called with the match alone, only the keyword is known.
+    const before = scanLine ? (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0] : '';
+    const named = match.match(/^[\w$]*/)[0];
+    return assignmentNamesSomething(before + named, q[1]);
+  }
+
+  /**
+   * True when the quote that opens an identifier-keyed match's value actually
+   * CLOSES a string literal begun earlier on the line, so the "assignment" is
+   * the tail of a string: `cookie.indexOf('csrf_token=') > -1 ? "a" : "b"`
+   * matched `token=') > -1 ? ` as a value. A small quote-state walk (both
+   * quote kinds and backtick, backslash escapes) rather than a count, so the
+   * apostrophe in `"it's"` does not flip the answer.
+   *
+   * @param {string} scanLine
+   * @param {RegExpExecArray} m
+   * @returns {boolean}
+   */
+  _valueQuoteClosesString(scanLine, m) {
+    const q = m[0].match(/(['"])[^'"]*$/);
+    if (!q) return false;
+    const openIdx = m.index + m[0].length - q[0].length;
+    let delim = null;
+    for (let i = 0; i < openIdx; i++) {
+      const ch = scanLine[i];
+      if (delim) {
+        if (ch === '\\') i++;
+        else if (ch === delim) delim = null;
+      } else if (ch === '"' || ch === "'" || ch === '`') {
+        delim = ch;
+      }
+    }
+    return delim === q[1];
   }
 
   /**
@@ -885,6 +923,39 @@ class SecretsModule extends BaseModule {
     return words.every((w) => /^[A-Za-z0-9''""«»,.;:!?()\-—–/&%]+$/.test(w));
   }
 
+  /**
+   * file -> Set(line) that `security:secret` reports, when this run is a named
+   * suite containing both modules (every suite holding `security` also holds
+   * `secrets`). A bare `--module secrets` run, a `smart` selection or a
+   * unit-test call has no such guarantee, and nothing is deferred there.
+   * Detection is security.js's own rule run once more over the tree: its
+   * result is only read, never reported from here.
+   *
+   * @returns {Map<string, Set<number>>}
+   */
+  _linesSecurityReports(projectRoot, config) {
+    const owned = new Map();
+    const suite = config && config._runnerOptions && config._runnerOptions.suite;
+    if (!suite || suite === 'smart' || typeof config.getSuite !== 'function') return owned;
+    try {
+      const members = config.getSuite(suite);
+      if (!Array.isArray(members) || !members.includes('security') || !members.includes('secrets')) return owned;
+      const SecurityModule = require('./security');
+      const checks = [];
+      const sink = { checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } };
+      new SecurityModule()._scanForSecrets(projectRoot, sink);
+      for (const c of checks) {
+        if (c.passed || !String(c.name).startsWith('security:secret:') || !c.file || !c.line) continue;
+        const key = String(c.file).replace(/\\/g, '/');
+        if (!owned.has(key)) owned.set(key, new Set());
+        owned.get(key).add(c.line);
+      }
+    } catch {
+      return new Map();
+    }
+    return owned;
+  }
+
   async run(result, config) {
     const projectRoot = config.projectRoot;
     const sourceExtensions = ['.js', '.ts', '.jsx', '.tsx', '.py', '.rb', '.go', '.rs',
@@ -909,6 +980,7 @@ class SecretsModule extends BaseModule {
       ...KEY_FILE_EXTENSIONS];
 
     const files = this._collectFiles(projectRoot, sourceExtensions);
+    const securityOwns = this._linesSecurityReports(projectRoot, config);
     let totalSecrets = 0;
     // Key files this scan has already judged — reported as private key
     // material, or recognised as public. The .gitignore hygiene check below
@@ -1099,7 +1171,8 @@ class SecretsModule extends BaseModule {
                 // inside a TSDoc example — none is a credential. Vendor-shaped
                 // matches never reach here: an AKIA key in a comment is still
                 // a key.
-                if (this._isLabelValue(m[0])) continue;
+                if (this._isLabelValue(m[0], scanLine, m)) continue;
+                if (this._valueQuoteClosesString(scanLine, m)) continue;
                 if (this._isOAuthEnumValue(scanLine, m)) continue;
                 if (DOCTEST_LINE_RE.test(line)) continue;
                 if (masked && this._inDocContext(lines, masked, i, python)) continue;
@@ -1121,6 +1194,14 @@ class SecretsModule extends BaseModule {
             });
           }
         }
+      }
+
+      // ONE DETECTOR PER LINE: a line `security:secret` reports in this same
+      // run is reported there, per line (the diff-only comment attributes a
+      // finding by its own line; this module names the file's first match).
+      const ownedHere = securityOwns.get(relUnix);
+      if (ownedHere) {
+        for (let k = found.length - 1; k >= 0; k--) if (ownedHere.has(found[k].line)) found.splice(k, 1);
       }
 
       if (found.length > 0) {
@@ -1442,5 +1523,6 @@ module.exports = SecretsModule;
 // reported it as "Potential AWS Access Key" in src/modules/secrets.js:166,
 // which blocked the full suite on this repository (2026-09-14).
 module.exports.PUBLISHED_EXAMPLE_CREDENTIALS = PUBLISHED_EXAMPLE_CREDENTIALS;
+module.exports.VENDOR_SHAPED_TYPES = VENDOR_SHAPED_TYPES;
 module.exports.buildSecretPatterns = buildSecretPatterns;
 module.exports.redactSecrets = redactSecrets;
