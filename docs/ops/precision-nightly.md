@@ -331,3 +331,14 @@ runner's wall time per shard; which toolchains the runner has (and so how
 many `unit-tests:run` findings are environment there); whether the runner
 user is root; the determinism step's wall time on the runner; the artifact
 upload on a shared-checkout runner.
+
+## Nightly record (GT-F.29, GT-F.79)
+
+| Date read | What was read | Result |
+|---|---|---|
+| 2026-10-31 | `gluecron_list_workflow_runs` for `ccantynz/gatetest`, `event=schedule`, `branch=main` (newest 100 and the `failure` filter at offset 150) | **NOT CHECKED.** The tool has no workflow filter, and every row returned belongs to workflow `48526966` — the 5-minute cron-ticks workflow (deleted by PR 7088; last run 2026-10-26 19:05Z, run 4124). No "Precision corpus" run, commit, conclusion or NodeGoat count was read, so the 2026-10-26 05:00Z night and the nights since are unrecorded. |
+
+NodeGoat's floor stays at 40 (GT-F.79): it is ratcheted to 43 only after a
+Precision corpus run on main is read at 43 blocking. Next read: get the
+Precision workflow's id and list its runs, then record per run the date,
+commit, conclusion, NodeGoat blocking count and any repo over its ceiling.
