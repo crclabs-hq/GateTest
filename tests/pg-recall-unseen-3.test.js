@@ -121,7 +121,7 @@ ${defs}
   });
 
   it('a file over the work cap is NOT CHECKED for compensation, and the rest of the module still ran on it', async () => {
-    const filler = 'const x = 1;\n'.repeat(5100);
+    const filler = 'const x = 1;\n'.repeat(20100);
     const code = `try { await a(); } catch (e) { await b(); }\n${filler}`;
     assert.deepStrictEqual(await scan(code), ['compensation-unchecked@1']);
   });

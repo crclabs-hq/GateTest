@@ -31,7 +31,7 @@ const { buildTree, flatten } = require('./code-tree');
 const { sqlInStatement, literals, keysOf, isSqlShaped, hasSqlCallee, sqlTagPath } = require('./sql-in-code');
 
 /** Over this many lines a file is NOT CHECKED for compensation (the analysis is not linear). */
-const MAX_LINES = 5000;
+const MAX_LINES = 20000;
 const HELPER_DEPTH = 3;
 
 const CREATE_VERBS = new Set(['create', 'provision', 'allocate', 'register', 'spawn', 'mint', 'issue']);
