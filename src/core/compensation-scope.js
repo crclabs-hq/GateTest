@@ -28,11 +28,25 @@
  */
 
 const { buildTree, flatten } = require('./code-tree');
-const { sqlInStatement, literals, keysOf, isSqlShaped, hasSqlCallee, sqlTagPath } = require('./sql-in-code');
+const { sqlInStatement, literals, keysOf, isSqlShaped, hasSqlCallee, sqlTagPath, detectSqlTags } = require('./sql-in-code');
 
 /** Over this many lines a file is NOT CHECKED for compensation (the analysis is not linear). */
 const MAX_LINES = 20000;
 const HELPER_DEPTH = 3;
+/**
+ * Per-file work budget: abstract steps (deterministic; a wall clock would make the
+ * same file NOT CHECKED on a loaded machine and checked on an idle one). 15M steps
+ * is about half a second. Over it, the file is NOT CHECKED (RangeError -> caller).
+ */
+const MAX_STEPS = 15000000;
+
+function makeBudget() {
+  let steps = 0;
+  return (n = 1) => {
+    steps += n;
+    if (steps > MAX_STEPS) throw new RangeError(`compensation analysis stopped after ${MAX_STEPS} steps (work budget)`);
+  };
+}
 
 const CREATE_VERBS = new Set(['create', 'provision', 'allocate', 'register', 'spawn', 'mint', 'issue']);
 const UNDO_VERBS = new Set(['delete', 'del', 'remove', 'destroy', 'drop', 'revoke', 'deprovision', 'teardown', 'cleanup', 'deallocate', 'unregister', 'terminate', 'rollback', 'undo']);
@@ -64,11 +78,11 @@ function isDeclaration(st) {
 
 /** SQL a statement runs: literal arguments, or the literals of the variable it passes (`query(ddl)`). */
 function sqlOf(st, args, vars) {
-  const direct = sqlInStatement(st.m, st.r);
+  const direct = sqlInStatement(st.m, st.r, vars.tags);
   if (direct.length) return direct;
   const arg = /^\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(args);
   const def = arg && vars.get(arg[1]);
-  return def && hasSqlCallee(st.m) ? def : [];
+  return def && hasSqlCallee(st.m, vars.tags) ? def : [];
 }
 
 /** The called path of a statement (`a.b.c`), or null. */
@@ -108,7 +122,7 @@ function opsOf(st, vars) {
 function computeOps(st, vars) {
   if (isDeclaration(st)) return [];
   const text = st.m.replace(IF_PREFIX_RE, '');
-  const h = HEAD_RE.exec(text) || (sqlTagPath(text) ? { 0: '', 3: 'sql' } : null);
+  const h = HEAD_RE.exec(text) || (sqlTagPath(text, vars.tags) ? { 0: '', 3: 'sql' } : null);
   if (!h) return [];
   const args = text.slice(h[0].length);
   const argKeys = new Set(idents(args));
@@ -126,7 +140,7 @@ function computeOps(st, vars) {
 }
 
 /** `const ddl = \`CREATE ROLE ...\`` -> name -> its SQL literals, so `query(ddl)` can be read. */
-function variables(flat) {
+function variables(flat, tags) {
   const vars = new Map();
   for (const n of flat) {
     const m = /^(?:const|let|var)\s+([\w$]+)(?:\s*:\s*[^=]+)?\s*=/.exec(n.m);
@@ -134,6 +148,7 @@ function variables(flat) {
     const lits = literals(n.r).filter((l) => isSqlShaped(l.body) && /\b(?:CREATE|DROP)\b/i.test(l.body));
     if (lits.length) vars.set(m[1], lits.map((l) => ({ sql: l.body, keys: keysOf(l.body) })));
   }
+  vars.tags = tags;
   return vars;
 }
 
@@ -155,12 +170,21 @@ function definitions(flat) {
  * not followed), or null when the helper is not defined here.
  */
 function closure(name, ctx, depth = 1, seen = new Set()) {
+  const top = depth === 1 && seen.size === 0;
+  if (top && ctx.closures.has(name)) return ctx.closures.get(name);
+  const result = closureUncached(name, ctx, depth, seen);
+  if (top) ctx.closures.set(name, result);
+  return result;
+}
+
+function closureUncached(name, ctx, depth, seen) {
   const def = ctx.defs.get(name);
   if (!def) return null;
   const out = { nouns: new Set(), exhausted: false };
   if (seen.has(name)) return out;
   seen.add(name);
   for (let i = def.idx + 1; i <= def.last; i += 1) {
+    ctx.tick();
     const node = ctx.flat[i];
     const callee = headCallee(node);
     const inner = callee && callee.split('.').pop() !== name && ctx.defs.has(callee.split('.').pop()) ? callee.split('.').pop() : null;
@@ -177,6 +201,7 @@ function closure(name, ctx, depth = 1, seen = new Set()) {
 
 /** 'yes' | 'no' | 'unknown': does undo `u` answer create `c`? */
 function cover(u, c, ctx) {
+  ctx.tick();
   const same = u.noun === c.noun && keysMatch(u.keys, c.keys);
   if (u.sql || !u.helper) return same ? 'yes' : 'no';
   const cl = closure(u.callee.split('.').pop(), ctx);
@@ -187,10 +212,16 @@ function cover(u, c, ctx) {
   return (same || (u.keys.size > 0 && keysMatch(u.keys, c.keys))) ? 'yes' : 'no';
 }
 
+// A callback passed as an ARGUMENT and not awaited / returned (`process.once('SIGTERM', async () => {...})`,
+// `emitter.on('x', async () => ...)`) does not run inline: its awaits are not between anything.
+const CALLBACK_ARG_RE = /\(.*(?:=>|function\s*\([^)]*\))\s*$/;
+const INLINE_HEAD_RE = /^(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await|return|yield)\b/;
+const isDeferredCallback = (n) => n.kind === 'block' && CALLBACK_ARG_RE.test(n.m) && !INLINE_HEAD_RE.test(n.m) && !FN_HEAD_RE.test(n.m);
+
 const fnRoot = (node) => {
   if (node._root !== undefined) return node._root;
   let r = null;
-  for (let n = node.parent; n; n = n.parent) if (!n.parent || FN_HEAD_RE.test(n.m)) { r = n; break; }
+  for (let n = node.parent; n; n = n.parent) if (!n.parent || FN_HEAD_RE.test(n.m) || isDeferredCallback(n)) { r = n; break; }
   node._root = r;
   return r;
 };
@@ -256,16 +287,24 @@ function scopeCover(scope, c) {
   return best;
 }
 
+/** Scopes whose try contains the create (computed once per create). */
+function ownersOf(c, scopes) {
+  if (!c._owners) c._owners = scopes.filter((o) => insideTry(c.st, o));
+  return c._owners;
+}
+
 function betweenFindings(scope, creates, scopes, flat) {
   const out = [];
   for (const c of creates) {
+    scope.ctx.tick();
     if (c.st.idx > scope.start || insideTry(c.st, scope)) continue;
     const cov = scopeCover(scope, c);
     if (cov === 'no') continue;
     // A create inside ANOTHER scope's try that undoes it is that scope's business.
-    if (scopes.some((o) => o !== scope && insideTry(c.st, o) && scopeCover(o, c) === 'yes')) continue;
+    if (ownersOf(c, scopes).some((o) => o !== scope && scopeCover(o, c) === 'yes')) continue;
     let first = null;
     for (let i = c.st.idx + 1; i < scope.start; i += 1) {
+      scope.ctx.tick();
       const n = flat[i];
       // An await inside a function only DEFINED here (never called inline) does not run between.
       if (throwing(n) && fnRoot(n) === scope.root) { first = n; break; }
@@ -288,34 +327,63 @@ function betweenFindings(scope, creates, scopes, flat) {
  */
 function hardeningFindings(scopes, flat, ctx) {
   const out = [];
+  // Index once: the throwing hardening steps outside every try, in order (binary-searched per scope).
+  const steps = [];
+  for (let i = 0; i < flat.length; i += 1) {
+    ctx.tick();
+    if (!ctx.mask[i] && throwing(flat[i])) {
+      const harden = opsOf(flat[i], ctx.vars).find((o) => o.op === 'harden' && o.keys.size > 0);
+      if (harden) steps.push({ idx: i, node: flat[i], step: harden, root: fnRoot(flat[i]) });
+    }
+  }
+  if (steps.length === 0) return out;
   for (const s of scopes) {
     if (!s.tryNode) continue;
     const made = [];
-    for (let i = s.tryNode.idx + 1; i <= s.tryNode.last; i += 1) made.push(...opsOf(flat[i], ctx.vars).filter((o) => o.op === 'create'));
+    for (let i = s.tryNode.idx + 1; i <= s.tryNode.last; i += 1) { ctx.tick(); made.push(...opsOf(flat[i], ctx.vars).filter((o) => o.op === 'create')); }
     if (made.length === 0) continue;
-    for (let i = s.end + 1; i < flat.length; i += 1) {
-      const n = flat[i];
-      if (fnRoot(n) !== s.root || !throwing(n) || scopes.some((o) => insideTry(n, o))) continue;
-      const step = opsOf(n, ctx.vars).find((o) => o.op === 'harden' && o.keys.size > 0 && made.some((c) => keysMatch(c.keys, o.keys)));
-      if (!step) continue;
-      const c = made.find((m) => keysMatch(m.keys, step.keys));
-      out.push({ kind: 'after', line: step.line, callee: `${step.callee} (after ${c.callee} at line ${c.line})`, undo: s.undos[0].callee, tryLine: flat[s.start].line + 1, throwLine: step.line });
+    let lo = 0;
+    let hi = steps.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (steps[mid].idx <= s.end) lo = mid + 1; else hi = mid; }
+    for (let k = lo; k < steps.length; k += 1) {
+      ctx.tick();
+      const h = steps[k];
+      if (h.root !== s.root) continue;
+      const c = made.find((m) => keysMatch(m.keys, h.step.keys));
+      if (!c) continue;
+      out.push({ kind: 'after', line: h.step.line, callee: `${h.step.callee} (after ${c.callee} at line ${c.line})`, undo: s.undos[0].callee, tryLine: flat[s.start].line + 1, throwLine: h.step.line });
       break;
     }
   }
   return out;
 }
 
-function afterFindings(scopes, creates, flat) {
+function afterFindings(scopes, creates, flat, ctx) {
   const out = [];
+  const scopesByRoot = new Map();
+  for (const sc of scopes) { if (!scopesByRoot.has(sc.root)) scopesByRoot.set(sc.root, []); scopesByRoot.get(sc.root).push(sc); }
+  const throwingByRoot = new Map();
+  for (let i = 0; i < flat.length; i += 1) {
+    if (!throwing(flat[i])) continue;
+    const r = fnRoot(flat[i]);
+    if (!throwingByRoot.has(r)) throwingByRoot.set(r, []);
+    throwingByRoot.get(r).push(i);
+  }
   for (const c of creates) {
+    ctx.tick();
     const root = fnRoot(c.st);
-    const prior = scopes.filter((s) => s.end < c.st.idx && s.root === root);
+    const mine = scopesByRoot.get(root) || [];
+    const prior = mine.filter((sc) => sc.end < c.st.idx);
     if (!prior.length) continue;
-    if (scopes.some((s) => s.root === root && scopeCover(s, c) !== 'no' && (insideTry(c.st, s) || s.start > c.st.idx))) continue;
-    if (scopes.some((s) => insideTry(c.st, s))) continue;
-    const later = flat.slice(c.st.idx + 1).find((n) => throwing(n) && fnRoot(n) === root);
-    if (later) out.push({ kind: 'after', line: c.line, callee: c.callee, undo: prior[0].undos[0].callee, tryLine: flat[prior[0].start].line + 1, throwLine: later.line + 1 });
+    if (ctx.mask[c.st.idx]) continue;
+    if (mine.some((sc) => scopeCover(sc, c) !== 'no' && (insideTry(c.st, sc) || sc.start > c.st.idx))) continue;
+    const list = throwingByRoot.get(root) || [];
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] <= c.st.idx) lo = mid + 1; else hi = mid; }
+    if (lo < list.length) {
+      out.push({ kind: 'after', line: c.line, callee: c.callee, undo: prior[0].undos[0].callee, tryLine: flat[prior[0].start].line + 1, throwLine: flat[list[lo]].line + 1 });
+    }
   }
   return out;
 }
@@ -353,16 +421,19 @@ function swallowedFindings(scopes, flat, creates) {
 function compensationScopeFindings(masked, raw) {
   if (masked.length > MAX_LINES) throw new RangeError(`${masked.length} lines, over the ${MAX_LINES}-line compensation cap`);
   const flat = flatten(buildTree(masked, raw));
-  const ctx = { defs: definitions(flat), flat, vars: variables(flat) };
+  const ctx = { defs: definitions(flat), flat, vars: variables(flat, detectSqlTags(raw.join('\n'))), closures: new Map(), tick: makeBudget(), mask: null };
   const scopes = undoScopes(flat, ctx);
   if (scopes.length === 0) return [];
+  // mask[i]: node i sits inside SOME compensating try (one sweep, not a scan per node)
+  ctx.mask = new Uint8Array(flat.length);
+  for (const sc of scopes) if (sc.tryNode) ctx.mask.fill(1, sc.tryNode.idx + 1, sc.tryNode.last + 1);
   const creates = [];
   for (const n of flat) creates.push(...opsOf(n, ctx.vars).filter((o) => o.op === 'create'));
   const out = [];
   const seen = new Set();
   const push = (f) => { const key = `${f.kind}:${f.line}`; if (!seen.has(key)) { seen.add(key); out.push(f); } };
   for (const s of scopes) betweenFindings(s, creates.filter((c) => fnRoot(c.st) === s.root), scopes, flat).forEach(push);
-  [...afterFindings(scopes, creates, flat), ...hardeningFindings(scopes, flat, ctx)].forEach(push);
+  [...afterFindings(scopes, creates, flat, ctx), ...hardeningFindings(scopes, flat, ctx)].forEach(push);
   swallowedFindings(scopes, flat, creates).forEach(push);
   return out.sort((a, b) => a.line - b.line);
 }

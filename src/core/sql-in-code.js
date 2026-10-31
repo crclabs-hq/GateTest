@@ -26,14 +26,14 @@ const GENERIC_VERBS = new Set(['query', 'execute', 'exec', 'raw', 'unsafe']);
 const NAMED_RUNNERS_RE = /^(?:run|exec|execute)(?:sql|query)$|^execindatabase$|^\$(?:execute|query)raw(?:unsafe)?$/i;
 const SQL_TAGS = new Set(['sql', 'postgres', 'pg']);
 // Single letters / short forms are the usual name of the client a withClient(async (c) => ...) callback receives.
-const DB_RECEIVER_RE = /^(?:this|c|cx|cn|cl|q|t|client|pool|db|conn|connection|tx|trx|knex|sequelize|prisma|sql|pg|pgpool|database|session|admin|transaction|[\w$]*(?:client|pool|conn|connection|knex|db))$/i;
+const DB_RECEIVER_RE = /^(?:this|c|cx|cn|cl|q|t|client|pool|db|conn|connection|tx|trx|knex|sequelize|prisma|sql|pg|pgpool|database|session|admin|transaction|[\w$]*(?:client|pool|conn|connection|knex|db|datasource|queryrunner|manager))$/i;
 
 /** Is the call path (`a.b.c`) one that runs SQL? `delim` is '(' or '`'. */
-function isDbCallee(path, delim) {
+function isDbCallee(path, delim, extraTags) {
   const segs = path.replace(/\?/g, '').split('.');
   const last = segs[segs.length - 1];
   if (NAMED_RUNNERS_RE.test(last)) return true;
-  if (delim === '`' && SQL_TAGS.has(last.toLowerCase())) return true;
+  if (delim === '`' && (SQL_TAGS.has(last.toLowerCase()) || (extraTags && extraTags.has(last)))) return true;
   if (GENERIC_VERBS.has(last.toLowerCase())) return segs.length > 1 && DB_RECEIVER_RE.test(segs[segs.length - 2]);
   return false;
 }
@@ -51,19 +51,26 @@ function isSqlShaped(body) {
 }
 
 /** Is there a call to a database runner (allowlist above) in this masked statement? */
-function hasSqlCallee(masked) {
+function hasSqlCallee(masked, extraTags) {
   CALL_PATH_RE.lastIndex = 0;
   let m;
   while ((m = CALL_PATH_RE.exec(masked)) !== null) {
-    if (isDbCallee(m[1], m[2])) return true;
+    if (isDbCallee(m[1], m[2], extraTags)) return true;
   }
   return false;
 }
 
 /** The runner path when the statement is a tagged template on a database tag, else null. */
-function sqlTagPath(masked) {
+function sqlTagPath(masked, extraTags) {
   const m = /^(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await\s+)?((?:[\w$]+\??\.)*[\w$]+)\s*`/.exec(masked.trim());
-  return m && isDbCallee(m[1], '`') ? m[1] : null;
+  return m && isDbCallee(m[1], '`', extraTags) ? m[1] : null;
+}
+
+/** Names bound to a postgres.js instance in this file (`const admin = postgres(url)`), usable as tags. */
+function detectSqlTags(text) {
+  const tags = new Set();
+  for (const m of String(text).matchAll(/(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?(?:postgres|pg|neon)\s*\(/g)) tags.add(m[1]);
+  return tags;
 }
 
 /** Quoted-literal pieces of `text` (', ", `), with their contents. */
@@ -102,8 +109,8 @@ function keysOf(sql) {
  * @param {string} raw    the same statement, raw
  * @returns {Array<{sql:string, keys:Set<string>}>}
  */
-function sqlInStatement(masked, raw) {
-  if (!hasSqlCallee(masked)) return [];
+function sqlInStatement(masked, raw, extraTags) {
+  if (!hasSqlCallee(masked, extraTags)) return [];
   const joined = raw.replace(CONCAT_MID_RE, '${$2}').replace(CONCAT_END_RE, '${$2}$1');
   return literals(joined)
     .filter((l) => isSqlShaped(l.body))
@@ -111,12 +118,12 @@ function sqlInStatement(masked, raw) {
 }
 
 /** Every SQL string in a file's raw lines, with its 1-based line. */
-function sqlInSource(masked, raw, statements) {
+function sqlInSource(masked, raw, statements, extraTags) {
   const out = [];
   for (const st of statements) {
-    for (const s of sqlInStatement(st.m, st.r)) out.push({ ...s, line: st.line + 1 });
+    for (const s of sqlInStatement(st.m, st.r, extraTags)) out.push({ ...s, line: st.line + 1 });
   }
   return out;
 }
 
-module.exports = { sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee, isDbCallee, sqlTagPath };
+module.exports = { sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee, isDbCallee, sqlTagPath, detectSqlTags };

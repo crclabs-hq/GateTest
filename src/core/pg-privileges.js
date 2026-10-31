@@ -200,7 +200,7 @@ function classifyRole(ctx, role) {
 
 /** Databases revoked from PUBLIC anywhere in the migrations (names, or a dynamic marker). */
 const lastIdent = (expr) => (String(expr).match(/[A-Za-z_$][\w$]*/g) || ['?']).pop().toLowerCase();
-const CODE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*|\$\{[^}]*\}|\?{1,2}|\$\d+)/gi;
+const CODE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|(?!IF\b)[A-Za-z_][\w$]*|\$\{[^}]*\}|\?{1,2}|\$\d+)/gi;
 /** A database named in SQL-in-code: a literal name, or `$key` for `${expr}` (the value it names). */
 const dbKey = (token) => (token.startsWith('${') ? `$${lastIdent(token)}` : unquote(token).toLowerCase());
 
@@ -217,7 +217,8 @@ function collectRevokedDatabases(texts, codeSql = []) {
   for (const item of codeSql) {
     for (const { m } of matchesWithLine(item.sql, REVOKE_DB_RE)) {
       const key = dbKey(m[1].replace(/''/g, ''));
-      names.add(key);
+      // A value-keyed REVOKE (`${name}`) is that FILE's: the same expression in another file is another variable.
+      names.add(key.startsWith('$') ? `${item.rel}|${key}` : key);
       if (key.startsWith('$')) codeKeyedFiles.add(item.rel);
     }
   }
@@ -259,7 +260,9 @@ function openConnectInCode(codeSql, ctx) {
   for (const item of codeSql) {
     for (const { m } of matchesWithLine(item.sql, CODE_DB_RE)) {
       const key = dbKey(m[1]);
-      if (ctx.revokedDbs.names.has(key)) continue;
+      // MySQL / MariaDB spell identifiers with backticks: not a PostgreSQL database.
+      if (/CREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?\\?`/i.test(item.sql)) continue;
+      if (ctx.revokedDbs.names.has(key.startsWith('$') ? `${item.rel}|${key}` : key)) continue;
       if (recreatesThrowawayDatabase(codeSql, item, key)) continue;
       // A REVOKE in this FILE (another function, another parameter name) cannot be paired by name: NOT CHECKED, not a warning.
       if (ctx.revokedDbs.unresolved || (key.startsWith('$') && ctx.revokedDbs.codeKeyedFiles.has(item.rel))) { out.push(openConnectUnchecked(key, item.line, item.rel)); continue; }

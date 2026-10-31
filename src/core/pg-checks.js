@@ -11,12 +11,16 @@
 const fs = require('fs');
 const { repoRelative } = require('./repo-path');
 const { buildTree, flatten } = require('./code-tree');
-const { sqlInSource, hasSqlCallee } = require('./sql-in-code');
+const { sqlInSource, hasSqlCallee, detectSqlTags } = require('./sql-in-code');
 const { pgPrivilegeFindings, buildRoleIndex } = require('./pg-privileges');
 const { backupRoleFindings, findRls } = require('./pg-backup-role');
 
 // Cheap pre-filter: parse a source file only if it mentions DDL we care about.
 const DDL_HINT_RE = /\b(?:CREATE|ALTER)\s+(?:ROLE|USER|DATABASE|EXTENSION)\b|ROW\s+LEVEL\s+SECURITY|\bREVOKE\b[^;`'"]*\bDATABASE\b|\breadFile(?:Sync)?\s*\(/i;
+
+// Files that talk to another SQL dialect: the PostgreSQL rules do not apply to their CREATE DATABASE / GRANT.
+const OTHER_DIALECT_RE = /(?:from\s+|require\(\s*|import\(\s*)['"](?:mysql2?(?:\/promise)?|mariadb|bun:sqlite|better-sqlite3|sqlite3?|sql\.js|@libsql\/client)['"]/;
+const READFILE_ASSIGN_RE = /^(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?(?:[\w$]+\.)*readFile(?:Sync)?\s*\(/;
 
 const readSafe = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
 
@@ -28,15 +32,20 @@ function codeSqlOf(projectRoot, sourceFiles, mask) {
   const out = [];
   for (const file of sourceFiles) {
     const text = readSafe(file);
-    if (text === null || !DDL_HINT_RE.test(text)) continue;
+    if (text === null || !DDL_HINT_RE.test(text) || OTHER_DIALECT_RE.test(text)) continue;
     const raw = text.split(/\r?\n/);
     const flat = flatten(buildTree(mask(text), raw));
     const rel = repoRelative(projectRoot, file);
     const stmts = flat.filter((n) => n.kind === 'stmt' || n.kind === 'block');
-    for (const item of sqlInSource(null, raw, stmts)) out.push({ ...item, rel });
+    const tags = detectSqlTags(text);
+    for (const item of sqlInSource(null, raw, stmts, tags)) out.push({ ...item, rel });
+    const fileVars = new Set();
+    for (const st of stmts) { const rf = READFILE_ASSIGN_RE.exec(st.m); if (rf) fileVars.add(rf[1]); }
     // SQL read from a file at run time (`client.query(readFileSync('x.sql'))`) cannot be read here.
     for (const st of stmts) {
-      if (hasSqlCallee(st.m) && /\breadFile(?:Sync)?\s*\(/.test(st.m)) (out.fromFile = out.fromFile || []).push({ rel, line: st.line + 1 });
+      if (!hasSqlCallee(st.m, tags)) continue;
+      const firstArg = /\(\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(st.m);
+      if (/\breadFile(?:Sync)?\s*\(/.test(st.m) || (firstArg && fileVars.has(firstArg[1]))) (out.fromFile = out.fromFile || []).push({ rel, line: st.line + 1 });
     }
   }
   return out;
