@@ -205,12 +205,12 @@ function literalHostBlockReason(hostname) {
  * at connect time, so the address that is dialled is the address that was
  * checked (a name that passed validation and then rebinds is refused).
  */
-function makeGuardedLookup({ allowAddresses = [], lookup = dnsCallbacks.lookup } = {}) {
+function makeGuardedLookup({ allowAddresses = [], lookup = null } = {}) {
   const allowed = new Set(allowAddresses);
   return function guardedLookupWith(hostname, options, callback) {
     const opts = typeof options === "function" ? {} : options;
     const done = typeof options === "function" ? options : callback;
-    lookup(hostname, opts, (err, address, family) => {
+    (lookup || dnsCallbacks.lookup)(hostname, opts, (err, address, family) => {
       if (err) return done(err);
       const list = Array.isArray(address) ? address : [{ address, family }];
       for (const a of list) {

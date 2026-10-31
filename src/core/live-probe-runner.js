@@ -97,7 +97,7 @@ class LiveProbeRunner {
     this.scope = null;
     this.expiresAt = Infinity;
     this.allowIps = new Set();
-    this._lookup = null;
+    this._lookup = makeGuardedLookup({ lookup: this.opts.dnsLookup || undefined });
   }
 
   /**
@@ -110,6 +110,10 @@ class LiveProbeRunner {
   }
 
   async _authorizeOnce() {
+    // Benign mode (apiHealth: plain GETs to endpoints of the site being scanned, no payloads)
+    // needs no pen-test authorization. It keeps the whole egress deny (no private or reserved
+    // address, ever) and it refuses any payload; it has no scope, so no host list applies.
+    if (this.opts.benign === true) return { granted: true, receipt: null };
     const a = this.opts.authorization;
     if (!a || typeof a !== 'object') {
       const e = new AuthorizationRefusedError('no-authorization');
@@ -198,6 +202,7 @@ class LiveProbeRunner {
     // even if the caller asks. This is the last-line backstop — the
     // payload library should never produce these but we never trust input.
     // (Programmer errors throw before anything is sent, authorized or not.)
+    if (this.opts.benign === true && payload !== null) throw new Error('Benign runner mode sends no payloads');
     if (payload !== null && isForbiddenPayload(payload)) {
       throw new Error(`Forbidden payload pattern; refused to transmit: ${String(payload).slice(0, 80)}`);
     }
@@ -212,14 +217,14 @@ class LiveProbeRunner {
     }
 
     // Kill switch: read on every request, fail-closed, immediate.
-    if (isKilled()) {
+    if (this.opts.benign !== true && isKilled()) {
       this.aborted = true;
       this.abortReason = 'kill-switch';
       return this._notTested('kill switch engaged', { aborted: true });
     }
     const gate = await this.ensureAuthorized();
     if (!gate.granted) return this._notTested(gate.notTested.replace(/^not tested: /, ''), { refusal: gate.reason });
-    if (Date.now() >= this.expiresAt) {
+    if (this.opts.benign !== true && Date.now() >= this.expiresAt) {
       this.aborted = true;
       this.abortReason = 'authorization-expired';
       return this._notTested('authorization token has expired', { aborted: true });
@@ -233,7 +238,7 @@ class LiveProbeRunner {
     // resolution, at connect time, on the address that is actually dialled (`lookup` in _send).
     const blocked = this._blockReason(parsed.hostname);
     if (blocked) return this._notTested(blocked, { blocked: true });
-    const inScope = Array.isArray(this.scope.hosts) && this.scope.hosts.map((h) => String(h).toLowerCase()).includes(parsed.hostname.toLowerCase());
+    const inScope = !this.scope || (Array.isArray(this.scope.hosts) && this.scope.hosts.map((h) => String(h).toLowerCase()).includes(parsed.hostname.toLowerCase()));
     if (!inScope) return this._notTested(`blocked-host: ${parsed.hostname} is outside the signed scope`, { blocked: true });
 
     await this._waitForRateLimit(parsed.hostname);
@@ -337,9 +342,9 @@ class LiveProbeRunner {
     if (!(res.statusCode >= 300 && res.statusCode < 400) || !res.headers.location) return null;
     let next;
     try { next = new URL(res.headers.location, from); } catch { return { location: String(res.headers.location), followed: false, refused: 'unparseable redirect target' }; }
-    const hosts = (this.scope.hosts || []).map((h) => String(h).toLowerCase());
+    const hosts = this.scope ? (this.scope.hosts || []).map((h) => String(h).toLowerCase()) : null;
     const why = this._blockReason(next.hostname)
-      || (hosts.includes(next.hostname.toLowerCase()) ? null : `blocked-host: ${next.hostname} is outside the signed scope`);
+      || (!hosts || hosts.includes(next.hostname.toLowerCase()) ? null : `blocked-host: ${next.hostname} is outside the signed scope`);
     return { location: next.href, followed: false, refused: why };
   }
 
@@ -362,6 +367,7 @@ class LiveProbeRunner {
 async function prepareLiveRunner(cfg, moduleName, baseUrl) {
   const runner = cfg.runner || new LiveProbeRunner({
     ...(cfg.runnerOpts || {}),
+    benign: false, // config can never opt a pen-test module out of the gate
     authorization: {
       url: baseUrl, consent: cfg.consent, actorId: cfg.actorId, actorIp: cfg.actorIp, moduleName,
       dnsResolver: cfg.dnsResolver, auditDir: cfg.auditDir,
