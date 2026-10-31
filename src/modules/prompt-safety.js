@@ -126,10 +126,21 @@ const ENV_READ_BEFORE_RE = /(?:process\s*\.\s*env|import\s*\.\s*meta\s*\.\s*env)
 // equality check is deliberately NOT in this list — see #713.
 const CLIENT_SINK_RE = /\b(?:window|globalThis)\s*(?:\?\s*\.)?\s*\.\s*[\w$.]*\s*=(?!=)|(?:client|public)[A-Za-z0-9_]*Config\b\s*[:=]|\bheaders\s*[:=]|\bAuthorization\b|\bfetch\s*\(|\baxios(?:\s*\.\s*\w+)?\s*\(|\.request\s*\(|\bnew\s+Request\s*\(|\bhttp\.request\s*\(|\bXMLHttpRequest\b/i;
 
-// "Exported from a client bundle path" — the other #713 fire condition.
-// Matched against the repo-relative path when the identifier's own line
-// also carries an `export`.
-const CLIENT_BUNDLE_PATH_RE = /(?:^|\/)(?:client|frontend|browser|web|public|components|pages)(?:\/|$)/i;
+// #17805: a bare PUBLIC_*_KEY constant in server code that signs a request
+// (`headers: { Authorization: PUBLIC_API_KEY }` in a gateway module) ships to
+// nobody. Evidence the file reaches a browser: a `'use client'` directive, a
+// bundle under `public/`, or a client / frontend / browser directory. A
+// bundler-inlined prefix (NEXT_PUBLIC_, VITE_, REACT_APP_, EXPO_PUBLIC_) names
+// its own destination and needs none; only the bare `PUBLIC_` prefix does.
+// Also the "exported from a client bundle path" #713 fire condition, matched
+// against the repo-relative path when the identifier's line carries `export`.
+const CLIENT_SHIPPED_PATH_RE = /(?:^|\/)(?:client|frontend|browser|public)(?:\/|$)/i;
+const USE_CLIENT_RE = /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*\s*['"]use client['"]/;
+const SELF_SHIPPING_PREFIX = /^(?:NEXT_PUBLIC_|VITE_|REACT_APP_|EXPO_PUBLIC_)/;
+
+function isClientShippedFile(rel, content) {
+  return CLIENT_SHIPPED_PATH_RE.test(rel.replace(/\\/g, '/')) || USE_CLIENT_RE.test(content);
+}
 
 // How many lines of slack around an identifier's own line count toward
 // "passed to a request" / "assigned into client config" — a `fetch(...)`
@@ -835,6 +846,7 @@ class PromptSafetyModule extends BaseModule {
         const tok = pm[0];
         if (!(PUBLIC_ENV_PREFIX.test(tok) && KEYISH_SUFFIX.test(tok) && isCode(i, pm.index))) continue;
         const isEnvRead = ENV_READ_BEFORE_RE.test(line.slice(0, pm.index));
+        if (!isEnvRead && !SELF_SHIPPING_PREFIX.test(tok) && !isClientShippedFile(rel, content)) continue;
         if (!isEnvRead && !this._publicIdentifierFlowsToClient(tok, lines, isCode, rel)) continue;
         issues += this._flag(result, `prompt-safety:public-api-key:${rel}:${i + 1}`, {
           severity: isTest ? 'warning' : 'error',
@@ -952,7 +964,7 @@ class PromptSafetyModule extends BaseModule {
    */
   _publicIdentifierFlowsToClient(tok, lines, isCode, rel) {
     const wordRe = new RegExp(`\\b${tok}\\b`, 'g');
-    const isClientPath = CLIENT_BUNDLE_PATH_RE.test(rel.replace(/\\/g, '/'));
+    const isClientPath = CLIENT_SHIPPED_PATH_RE.test(rel.replace(/\\/g, '/'));
     for (let j = 0; j < lines.length; j += 1) {
       const line = lines[j];
       wordRe.lastIndex = 0;

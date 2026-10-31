@@ -14,6 +14,7 @@ import { getDb } from "../../../lib/db";
 import { deriveAdminToken } from "../../../lib/admin-auth";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { SITE_URL } from "@/app/lib/site-url";
+import { beat } from "@/app/lib/control/stores/heartbeats";
 import {
   resolveRepoAuth,
   resolveBaseBranchSha,
@@ -637,10 +638,20 @@ export async function GET(req: NextRequest) {
     adoptionRetention = { ran: false, state: "not_checked", reason: `errored: ${err instanceof Error ? err.message : String(err)}` };
   }
 
+  // Mission Control S0 heartbeats. Failures are reported, never thrown.
+  const watchesBeat = await beat(sql, "watches_tick", "ok", { checked: due.length });
+  const medicRan = (medic as { ran?: boolean; reason?: string } | null)?.ran === true;
+  const medicErrored = (medic as { reason?: string } | null)?.reason === "sweep errored";
+  // A "swept recently" skip is not a new sweep, so it is not a beat.
+  const medicBeat = medicRan || medicErrored
+    ? await beat(sql, "medic", medicRan ? "ok" : "error", {})
+    : { state: "ok" as const, skipped: "no new sweep this tick" };
+
   return NextResponse.json({
     checked: due.length,
     results,
     medic,
+    persistence: watchesBeat.state === "ok" && medicBeat.state === "ok" ? { state: "ok" } : { watches_tick: watchesBeat, medic: medicBeat },
     adoptionRetention,
     timestamp: new Date().toISOString(),
   });

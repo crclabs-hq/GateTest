@@ -107,6 +107,26 @@ function classifyProbe(run, timeoutSeconds) {
   };
 }
 
+/**
+ * What the crawl JSON says about politeness and time, carried to the fleet result unchanged in meaning.
+ * `null` is "the document did not say" (an older engine): never a quiet zero.
+ */
+function crawlPoliteness(doc) {
+  const t = doc.timing && typeof doc.timing === 'object' ? doc.timing : null;
+  const p = doc.politeness && typeof doc.politeness === 'object' ? doc.politeness : null;
+  return {
+    timing: t ? {
+      medianTtfbMs: t.medianTtfbMs ?? null, p95TtfbMs: t.p95TtfbMs ?? null, totalCrawlMs: t.totalCrawlMs ?? null,
+      pages: t.pages ?? null, http429: t.http429 ?? 0, breakdownMs: t.breakdownMs || null,
+    } : null,
+    http429Urls: t ? (Array.isArray(t.http429Urls) ? t.http429Urls.slice(0, 50) : []) : null,
+    // Pages only: assets and links the crawl skipped are counted apart in the crawl JSON.
+    robotsSkipped: p ? (p.robotsSkippedPages || 0) : null,
+    sensitiveSkipped: p ? (p.sensitiveAuthSkipped || 0) : null,
+    crawlDelay: p ? (p.crawlDelay || null) : null,
+  };
+}
+
 /** Crawl JSON ({ pagesScanned, findings, pageChecks }) to a crawl verdict. */
 function classifyCrawl(run, timeoutSeconds) {
   const failure = runFailure(run, 'crawl', timeoutSeconds);
@@ -119,7 +139,7 @@ function classifyCrawl(run, timeoutSeconds) {
   if (findings.length === 0 && run.exitCode !== 0) {
     findings.push({ id: 'crawl:exit', severity: 'warning', message: `crawl exited ${run.exitCode} with no itemised finding`, url: run.target });
   }
-  const base = { miss: false, exitCode: run.exitCode, durationMs: run.durationMs ?? null, pagesScanned: pages, result: doc.result || null };
+  const base = { miss: false, exitCode: run.exitCode, durationMs: run.durationMs ?? null, pagesScanned: pages, result: doc.result || null, ...crawlPoliteness(doc) };
   if (pages === 0 && findings.length === 0) return notChecked('crawl reached 0 pages and reported nothing', base);
   return { ...base, state: findings.length > 0 ? 'found' : 'clean', findings: findings.slice(0, MAX_FINDINGS_KEPT), findingsTotal: findings.length };
 }
@@ -132,7 +152,13 @@ function combineVerdict(...checks) {
 }
 
 function finalizePlatform(p) {
-  return { ...p, verdict: combineVerdict(p.probe, p.crawl), miss: p.probe.miss === true };
+  const c = p.crawl || {};
+  return {
+    ...p, verdict: combineVerdict(p.probe, p.crawl), miss: p.probe.miss === true,
+    // Per platform, from its crawl: null when the crawl did not report it.
+    timing: c.timing ?? null, http429Urls: c.http429Urls ?? null,
+    robotsSkipped: c.robotsSkipped ?? null, sensitiveSkipped: c.sensitiveSkipped ?? null,
+  };
 }
 
 /** A step cut off by its time-box leaves entries "pending"; say so, do not drop them. */
@@ -161,5 +187,5 @@ const escalationTitle = (name) => `fleet-crawl: ${name} unreachable two days run
 module.exports = {
   TARGETS_PATH, RESULT_FILE, ARTIFACT_NAME, SCHEMA,
   loadTargets, buildInvocations, commandLine, newPlatform, classifyProbe, classifyCrawl,
-  combineVerdict, finalizePlatform, resolvePending, consecutiveMisses, escalationTitle, notChecked,
+  combineVerdict, finalizePlatform, crawlPoliteness, resolvePending, consecutiveMisses, escalationTitle, notChecked,
 };

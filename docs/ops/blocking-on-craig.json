@@ -288,12 +288,32 @@
                               "done": false
                     },
                     {
-                              "id": "tallrig-gatetest-platform-key",
-                              "title": "Give the box a GateTest platform key from Tallrig so it can pull its runtime secrets",
-                              "since": "2026-10-28",
-                              "unblocks": "GT-F.96 reading fresh and the box pull running (D-AT, ADR-002 rev 2). GT-F.95 and GT-F.96 are merged (PR 7350); nothing pulls until the key is on the box and the installer has run with CONFIRM=1.",
-                              "step": "In Tallrig, mint a GateTest-tenant platform key under \"Connected apps\". On the box, append it to the env file without echoing it: read -rs K && printf '\\nTALLRIG_ENV_PULL_KEY=%s\\n' \"$K\" | sudo tee -a /opt/gatetest/website/.env.local >/dev/null; unset K; sudo chmod 600 /opt/gatetest/website/.env.local (bash; that is the whole command; the pull key has its own name because TALLRIG_API_KEY is the mail transport's key). GT-F.95 is merged (PR 7350, e740a2e0); once it has deployed, the installer previews first: run sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh to see what it would do and change nothing, then sudo CONFIRM=1 bash /opt/gatetest/scripts/deploy/install-env-pull.sh to install and enable it. Then open /admin/secrets and check it reads fresh. Never paste the key into chat.",
-                              "where": "Tallrig \"Connected apps\", then the Tallrig box env file (keyboard to env file only)",
+                              "id": "secrets-separation-revoke-tallrig-key",
+                              "title": "Revoke the GateTest-tenant platform key in Tallrig (secrets separation, ADR-007)",
+                              "since": "2026-10-31",
+                              "unblocks": "Closing the last credential GateTest ever held for Tallrig's tenant secrets. The pull is removed from the code; the key is now unused.",
+                              "step": "In Tallrig, open the GateTest tenant's platform keys (Connected apps) and revoke the key that was minted for the box's env pull. Nothing needs to be typed or pasted.",
+                              "where": "Tallrig Connected apps",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "secrets-separation-delete-tallrig-copies",
+                              "title": "Delete GateTest's secrets from Tallrig's tenant panel, AFTER the import is confirmed (ADR-007)",
+                              "since": "2026-10-31",
+                              "unblocks": "No copy of GateTest's secrets remains in Tallrig. Do this only once the deploy log line reads [tallrig-env-import] state=imported (or done) and the site is healthy.",
+                              "step": "Confirm the line in the box's deploy journal (journalctl -u gatetest-pull-deploy.service, look for state=imported or state=done). Then delete the GateTest tenant's secrets in Tallrig's tenant secrets panel. If the line reads state=not_checked, do NOT delete anything: the reason names the fix.",
+                              "where": "Tallrig tenant secrets panel, after the box journal shows state=imported",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "secrets-separation-remove-pull-key",
+                              "title": "Remove TALLRIG_ENV_PULL_KEY from the box env file (ADR-007)",
+                              "since": "2026-10-31",
+                              "unblocks": "The box env file keeps only its bootstrap set; no Tallrig credential for secrets remains on the box.",
+                              "step": "On the box, edit /opt/gatetest/website/.env.local (chmod 600) and delete the line that begins TALLRIG_ENV_PULL_KEY (and any VAPRON_ or CRONTECH_ spelling of it). Do not paste its value anywhere. Also delete /var/lib/gatetest/unit-env/tallrig.env.migrated after a day of healthy running.",
+                              "where": "The box env file, by keyboard",
                               "priority": 2,
                               "done": false
                     },
@@ -362,8 +382,8 @@
                               "title": "Decide the daily ceiling for server-key AI calls (D-C; proposed $10/day)",
                               "since": "2026-10-31",
                               "unblocks": "GT-F.104. Until GATETEST_DAILY_API_BUDGET_USD is set there is no daily ceiling on the automatic callers (website/app/lib/server-spend-guard.js).",
-                              "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in the Tallrig secrets panel yourself.",
-                              "where": "Reply in session; Tallrig /dashboard/secrets",
+                              "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in GateTest's own panel at /admin/secrets yourself.",
+                              "where": "Reply in session; GateTest /admin/secrets",
                               "priority": 2,
                               "done": false
                     },
