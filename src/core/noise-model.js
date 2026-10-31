@@ -21,6 +21,8 @@
 const fs = require('fs');
 const { resolveSeededRead } = require('./report-paths');
 
+const { remoteDismissals, REASON_PREFIX } = require('./noise-remote');
+
 let persistentMemory = null;
 try { persistentMemory = require('./persistent-memory'); } catch { /* optional */ } // error-ok
 
@@ -66,6 +68,10 @@ function getNoiseReport(projectRoot) {
   const root = projectRoot || process.cwd();
   const mem = persistentMemory ? safeLoad(root) : { modules: {} };
   const dismissals = _dismissalsByModule(root);
+  // GT-F.44 part 2: the key owner's website dismissals, an extra source that
+  // can only raise a module's count (merged with max, like suppressions).
+  const remote = remoteDismissals(root).byModule;
+  for (const [mod, n] of Object.entries(remote)) dismissals[mod] = Math.max(dismissals[mod] || 0, n);
 
   const names = new Set([
     ...Object.keys((mem && mem.modules) || {}),
@@ -145,6 +151,10 @@ function noiseStatus(projectRoot) {
       return { checked: false, reason: `${name} unreadable` };
     }
     try { JSON.parse(raw); } catch { return { checked: false, reason: `${name} is not valid JSON` }; }
+  }
+  const remote = remoteDismissals(root);
+  if (remote.state === 'not_checked') {
+    return { checked: false, reason: `${REASON_PREFIX}${remote.reason}` };
   }
   return { checked: true, reason: null };
 }

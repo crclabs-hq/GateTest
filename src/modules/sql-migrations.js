@@ -187,7 +187,10 @@ class SqlMigrationsModule extends BaseModule {
       const addCol = upper.match(/ADD\s+COLUMN\s+\S+\s+([^,;]+)/);
       if (addCol) {
         const defn = addCol[1];
-        if (/\bNOT\s+NULL\b/.test(defn) && !/\bDEFAULT\b/.test(defn)) {
+        // serial types and identity columns carry their own default (a sequence
+        // backfills every existing row), so NOT NULL there is safe.
+        const implicitDefault = /\b(?:SMALL|BIG)?SERIAL(?:[248])?\b/.test(defn) || /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/.test(defn);
+        if (/\bNOT\s+NULL\b/.test(defn) && !/\bDEFAULT\b/.test(defn) && !implicitDefault) {
           issues += this._flag(result, `sql:add-notnull-no-default:${rel}:${i + 1}`, {
             severity: 'error',
             file: rel,

@@ -9,6 +9,7 @@ const path = require('path');
 const { looksLikeMissingToolchain, isPassingTestLine, looksLikeToolchainBuildFailure, firstToolchainErrorLine } = require('../core/toolchain-signals');
 const { repoRelative } = require('../core/repo-path');
 const { planTestRun } = require('../core/test-impact');
+const { customerSuiteEnv } = require('../core/suite-env');
 const flakyLedger = require('../core/flaky-ledger');
 const { parseTestOutcomes } = require('../core/test-outcomes');
 
@@ -94,9 +95,7 @@ class UnitTestsModule extends BaseModule {
     // a subtest of the OUTER runner instead of a standalone process, which exits
     // 0 regardless of its own failures (same fix already applied to the fix
     // engine's own test runner in cli-fix-orchestrator.js's _runTests).
-    const env = { ...process.env };
-    for (const k of Object.keys(env)) if (/^GATETEST_/.test(k)) delete env[k];
-    delete env.NODE_TEST_CONTEXT;
+    const env = customerSuiteEnv();
     // `--diff`: run only the test files the import graph says the diff can
     // touch (src/core/test-impact.js). Null when the scan is not narrowed.
     let command = testCommand.command;

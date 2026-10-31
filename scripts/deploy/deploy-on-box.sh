@@ -252,7 +252,7 @@ if [ "$BRANCH" != "main" ]; then
 fi
 SELF_DIRTIED='package-lock.json website/app/data/build-info.json website/app/data/changelog.json website/app/data/fp-ledger-stats.json website/package-lock.json'
 UNEXPECTED="$(git status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
-  case " $SELF_DIRTIED " in *" $f "*) ;; *) echo "$f" ;; esac
+  case " $SELF_DIRTIED " in (*" $f "*) ;; (*) echo "$f" ;; esac
 done)"
 if [ -n "$UNEXPECTED" ]; then
   echo "[deploy] ERROR: unexpected uncommitted changes on the box — resolve manually first." >&2

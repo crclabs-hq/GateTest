@@ -19,6 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
+const { describeUnknownKey } = require('./config-keys');
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('./anthropic-config');
 
 // ANSI colour codes — terminal-only; html-aware viewers will see plain text.
@@ -131,6 +132,27 @@ function inspectGateWorkflow(projectRoot) {
 }
 
 /**
+ * Validate `.gatetest.json`: list every key this version ignores (the loader's
+ * own report, config.js — one definition). The loader's stderr warning is
+ * muted here because the doctor prints the same entries itself.
+ */
+function inspectConfig(projectRoot) {
+  const { GateTestConfig } = require('./config');
+  const original = console.error;
+  const warned = [];
+  console.error = (...args) => warned.push(args.join(' '));
+  try {
+    const cfg = new GateTestConfig(projectRoot);
+    const present = fs.existsSync(path.join(projectRoot, '.gatetest.json'))
+      || fs.existsSync(path.join(projectRoot, '.gatetest', 'config.json'));
+    const parseError = warned.find((w) => /Failed to parse/.test(w)) || null;
+    return { present, parseError, entries: cfg.unknownKeyEntries || [] };
+  } finally {
+    console.error = original;
+  }
+}
+
+/**
  * Run the full doctor sweep. Returns a structured result; the caller renders
  * to the terminal.
  *
@@ -163,6 +185,19 @@ async function runDoctor(opts = {}) {
     record('ok', `git repo — on branch ${branch.output || '(detached)'}`);
   } else {
     record('warn', `not a git repository at ${projectRoot}`, 'cd to a git repo (auto-PR requires git)');
+  }
+
+  // ── 1b. .gatetest.json ────────────────────────────────────────────
+  const cfgReport = inspectConfig(projectRoot);
+  if (!cfgReport.present) {
+    record('info', 'no .gatetest.json (defaults apply)');
+  } else if (cfgReport.parseError) {
+    record('bad', `.gatetest.json could not be parsed: ${cfgReport.parseError}`, 'Fix the JSON; until then defaults apply');
+  } else if (cfgReport.entries.length === 0) {
+    record('ok', '.gatetest.json: every key is recognised');
+  } else {
+    record('warn', `.gatetest.json: ${cfgReport.entries.length} key(s) not recognised and ignored`,
+      cfgReport.entries.map(describeUnknownKey).join('\n'));
   }
 
   // ── 2. gh CLI ─────────────────────────────────────────────────────
@@ -263,6 +298,21 @@ async function runDoctor(opts = {}) {
       'Set DATABASE_URL=postgres://... in your deploy host\'s env vars');
   }
 
+  // ── 6c. Website dismissals reach the noise model (GT-F.44 part 2) ─────
+  if (process.env.GATETEST_API_KEY) {
+    let remote = null;
+    try { remote = require('./noise-remote').resolveRemote(projectRoot); } catch { /* error-ok: reported below */ }
+    if (remote) {
+      record('ok', 'GATETEST_API_KEY set: your website dismissals soften the same module here (rule ids and counts only)');
+    } else {
+      record('warn',
+        'GATETEST_API_KEY is set but website dismissals will not be fetched (telemetry is off, the key is malformed, or the API host is not the telemetry host)',
+        'Enable telemetry (GATETEST_TELEMETRY=1) or unset GATETEST_NO_TELEMETRY to sync dismissals');
+    }
+  } else {
+    record('info', 'GATETEST_API_KEY not set (optional: syncs your website dismissals into the noise model)');
+  }
+
   // ── 7. Disk space (lightweight check — Vercel /tmp + local) ───────
   try {
     const diskCheck = trySh('df -h .', { cwd: projectRoot });
@@ -315,4 +365,4 @@ function renderDoctor(result) {
   return out.join('\n');
 }
 
-module.exports = { runDoctor, renderDoctor, inspectGateWorkflow };
+module.exports = { runDoctor, renderDoctor, inspectGateWorkflow, inspectConfig };

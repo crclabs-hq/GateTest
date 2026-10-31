@@ -243,6 +243,14 @@ function isGuardedRead(raw, end) {
     || /\b(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"][A-Z0-9_]+['"]\s*,/.test(raw);
 }
 
+// An assignment TO the key: `= v`, `||= v`, `??= v`, `+= v` (never `==`, `===`
+// or `=>`), or `delete process.env.X`. Python's `os.environ["X"] = v` leaves
+// the closing bracket in the tail.
+function isEnvWrite(raw, start, end) {
+  return /^\s*\]?\s*(?:\*\*|\?\?|\|\||&&|<<|>>>?|[-+*/%|&^])?=(?![=>])/.test(raw.slice(end))
+    || /\bdelete\s+$/.test(raw.slice(0, start));
+}
+
 // JS reads whose absent value only selects a branch: compared (`=== "1"`,
 // `!== "1"`), negated or coerced (`!X`, `!!X`, `Boolean(X)`), the whole
 // condition of an `if`/`while`, or the left of `&&`. (2026-10-03: 30 of the
@@ -341,7 +349,7 @@ class EnvVarsModule extends BaseModule {
       // program needs configured — `GIT_TERMINAL_PROMPT: '0'` on a spawn is
       // an output, and nothing boots broken when it is absent from
       // `.env.example`. It still counts as a use above (unused-in-code).
-      if (refs.every((r) => r.form === 'child-env')) continue;
+      if (refs.every((r) => r.form === 'child-env' || r.form === 'write')) continue;
       const firstRef = refs[0];
       const unguardedRefs = refs.filter((r) => !r.guarded);
       const unguarded = unguardedRefs.length > 0;
@@ -628,6 +636,13 @@ class EnvVarsModule extends BaseModule {
         // So is a presence check (`=== "1"`, `!X`, `if (X)`) and a binding
         // the next lines test before use (`const s = X; if (!s) …`): an
         // absent key takes the branch the code wrote for it.
+        // `process.env.X = "0"` / `||=` / `delete process.env.X` WRITES the key:
+        // the program is configuring its own environment (or a child's), not
+        // reading a value somebody must supply. It still counts as a use.
+        if (isEnvWrite(raw, start, end)) {
+          record(key, { file: rel, line: i + 1, guarded: true, lang, form: 'write' });
+          continue;
+        }
         const guarded = alias || isGuardedRead(raw, end)
           || (isJs && (isPresenceCheck(raw, start, end) || boundThenChecked(raw, start, end, masked, i)));
         record(key, { file: rel, line: i + 1, guarded, lang });

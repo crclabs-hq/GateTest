@@ -116,12 +116,17 @@ const OPAQUE_STATEMENT_RE =/^\s*[A-Za-z_$][\w$]*(?:\s*[.?]\s*[A-Za-z_$][\w$]*|\s
 // loop (the callback's body is the loop body).
 const LOOP_OPENERS = [
   // Block-form: `for (...)`, `while (...)`, `do {`
-  { re: /\bfor\s*\(/, kind: 'block' },
+  { re: /\bfor\s*(?:await\s*)?\(/, kind: 'block' },
   { re: /\bwhile\s*\(/, kind: 'block' },
   { re: /\bdo\s*\{/, kind: 'block' },
   // Callback-form: `.map(`, `.forEach(`, `.filter(`, `.reduce(`,
   // `.some(`, `.every(`, `.flatMap(`
   { re: /\.(?:map|forEach|filter|reduce|some|every|flatMap)\s*\(/, kind: 'callback' },
+  // Function boundaries that DEFER their body (a test registration, a
+  // declaration): a query inside one is not run once per iteration of a loop
+  // that merely encloses it lexically. Not loops themselves.
+  { re: /(?<![.\w$])(?:describe|it|test|before(?:Each|All)|after(?:Each|All))(?:\.\w+)*\s*\(/, kind: 'barrier' },
+  { re: /\bfunction\s*\*?\s*[\w$]+\s*\(/, kind: 'barrier-fn' },
 ];
 
 // Every deciding regex runs on the MASKED line (BaseModule._maskedLines:
@@ -137,6 +142,25 @@ function knexTableCall(code, line) {
   if (!m) return null;
   const open = m.index + m[0].search(/['"`]/) + 1;
   return /^[\w]+['"`]/.test(line.slice(open)) ? m : null;
+}
+
+// The statement a query line belongs to, read RAW (the SQL literal is inside
+// quotes): from this line to the first `;`, at most five lines.
+function statementText(lines, i) {
+  const out = [];
+  for (let k = i; k < lines.length && k < i + 5; k += 1) {
+    out.push(lines[k]);
+    if (lines[k].includes(';')) break;
+  }
+  return out.join('\n');
+}
+
+// One SET-BASED statement per pass: a bulk `.values(list)` insert,
+// `inArray(...)`, `= ANY($1)`, `IN (...)` / `whereIn(...)`. Narrow on
+// purpose: a per-row `WHERE id = $1` has none of these.
+function isSetBasedStatement(lines, i) {
+  const text = statementText(lines, i);
+  return /\binArray\s*\(|=\s*ANY\s*\(|\bwhereIn\s*\(|\bIN\s*\(|\.values\s*\(\s*[\w$.]+(?:\.slice\([^)]*\))?\s*\)/i.test(text);
 }
 
 class NPlusOneModule extends BaseModule {
@@ -188,15 +212,16 @@ class NPlusOneModule extends BaseModule {
     // Build a depth-map: for each character index, how many braces
     // deep inside a loop we are. This lets us ask "is line N inside a
     // loop?" without parsing.
-    const loopRanges = this._findLoopRanges(masked);
+    const loopRanges = this._findLoopRanges(masked, this._isTestPath(rel));
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];      // raw: the SQL literal, the knex table name
       const code = masked[i] || ''; // masked: every pattern match
       if (!code.trim()) continue;
 
-      const loopStart = this._enclosingLoopStart(loopRanges, i);
-      if (loopStart == null) continue;
+      const loop = this._enclosingLoop(loopRanges, i, masked);
+      if (loop == null) continue;
+      const loopStart = loop.start;
 
       // Must be an awaited/chained call (to keep false-positive rate
       // low — synchronous reads of in-memory data aren't N+1).
@@ -231,7 +256,7 @@ class NPlusOneModule extends BaseModule {
           severity: 'info',
           file: rel,
           line: i + 1,
-          loopStart: loopStart + 1,
+          loopStart: loop.headerStart + 1,
           message: `${rel}:${i + 1} query inside \`Promise.all(arr.map(...))\` — batched-parallel, not an N+1`,
         });
         continue;
@@ -242,8 +267,12 @@ class NPlusOneModule extends BaseModule {
       // fix; over a literal bound (`attempt < 5`) it is a retry, a constant
       // number of queries. Neither grows with the data (Gluecron deps.ts,
       // symbols.ts, ledger-import.ts, gists.tsx, 2026-10-03).
-      const header = masked.slice(Math.max(0, loopStart - 1), loopStart + 1).join('\n');
+      const header = masked.slice(Math.max(0, loop.headerStart - 1), loopStart + 1).join('\n');
+      const setBased = isSetBasedStatement(lines, i);
       const chunked = /\+=\s*[\w.]*(?:CHUNK|BATCH|chunk|batch|Chunk|Batch|PAGE_SIZE|pageSize)\w*/.test(header)
+        || (/\+=\s*\d{2,}\s*\)/.test(header) && (setBased || /\.slice\s*\(/.test(statementText(lines, i))))
+        || (setBased && /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+[\w$.]*(?:chunks|batches|slices|pages)\s*\)/i.test(header))
+        || (setBased && /\b(?:while|do)\b/.test(header) && /\blimit\b/i.test(statementText(lines, i)))
         || /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+(?:await\s+)?(?:[\w$.]+\.)?(?:chunk|chunks|chunked|batches|inChunks|chunkArray)\s*\(/.test(header);
       const bounded = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*;/i.test(header);
       if (chunked || bounded) {
@@ -251,7 +280,7 @@ class NPlusOneModule extends BaseModule {
           severity: 'info',
           file: rel,
           line: i + 1,
-          loopStart: loopStart + 1,
+          loopStart: loop.headerStart + 1,
           message: `${rel}:${i + 1} query inside a loop over ${chunked ? 'chunks — the batched fix shape' : 'a small literal bound (a retry)'}, not an N+1`,
         });
         continue;
@@ -268,13 +297,13 @@ class NPlusOneModule extends BaseModule {
       const isHarness = this._isTestPath(rel) || HARNESS_DIR_RE.test(rel.replace(/\\/g, '/'));
       const severity = isHarness || opaque || constantList ? 'warning' : 'error';
       const why = opaque
-        ? `executes a pre-built statement per iteration (loop opens at line ${loopStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`
-        : `database query inside a loop body (loop opens at line ${loopStart + 1}) — every iteration hits the database, producing an N+1 pattern that is fast in staging and slow in prod`;
+        ? `executes a pre-built statement per iteration (loop opens at line ${loop.headerStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`
+        : `database query inside a loop body (loop opens at line ${loop.headerStart + 1}) — every iteration hits the database, producing an N+1 pattern that is fast in staging and slow in prod`;
       issues += this._flag(result, `n-plus-one:query-in-loop:${rel}:${i + 1}`, {
         severity,
         file: rel,
         line: i + 1,
-        loopStart: loopStart + 1,
+        loopStart: loop.headerStart + 1,
         match: matched.slice(0, 60),
         ...(isHarness ? { harness: true } : {}),
         ...(opaque ? { opaque: true } : {}),
@@ -329,105 +358,122 @@ class NPlusOneModule extends BaseModule {
     return OPAQUE_STATEMENT_RE.test(code.slice(argStart)) ? 'opaque' : 'lookup';
   }
 
-  // Find all loop ranges in the file. Returns an array of
-  // { start, end } line indices (inclusive start, exclusive end —
-  // the range represents the loop body). Handles both:
-  //   - block-form `for (...) {`: body = brace-matched block
-  //   - callback-form `.map(async (x) => { ... })`: body = the
-  //     arrow-function's block body (or a single-expression arrow)
-  _findLoopRanges(masked) {
+  // Find all loop ranges in the file. Each is { start, headerStart, end }
+  // (line indices; the body is lines start+1..end). Block-form loops are
+  // resolved on the TOKEN stream: the header's parentheses are balanced, and
+  // the body is whatever STATEMENT follows: a `{...}` block, or a braceless
+  // single statement ending at its own `;`. The old scan took "the first `{`
+  // after the header", so `for (x of xs) await q(x);` borrowed the next
+  // `try {` or function body and blamed it.
+  _findLoopRanges(masked, isTestFile) {
     const ranges = [];
-
-    // Walk line-by-line looking for loop openers.
     for (let i = 0; i < masked.length; i += 1) {
-      const line = masked[i];
       for (const { re, kind } of LOOP_OPENERS) {
-        const m = line.match(re);
+        const m = re.exec(masked[i]);
         if (!m) continue;
-
+        // Test registrations defer their body only in test files; in shipped code
+        // `test(async () => …)` inside a loop is just a call.
+        if (kind === 'barrier' && !isTestFile) continue;
         if (kind === 'block') {
-          // Find the `{` that opens the body. For `for`/`while` this
-          // is the first `{` at depth 0 after the matching `)`. For
-          // `do`, it's the `{` on this line.
-          const braceLine = this._findOpenBraceLine(masked, i);
-          if (braceLine < 0) continue;
-          const end = this._findMatchingBrace(masked, braceLine);
-          if (end < 0) continue;
-          ranges.push({ start: braceLine, end });
+          const isDo = /^do\b/.test(m[0]);
+          const col = isDo ? m.index + m[0].length - 1 : m.index + m[0].length - 1;
+          const range = this._blockLoopRange(masked, i, col, isDo);
+          if (range) ranges.push(range);
+        } else if (kind === 'barrier-fn') {
+          const range = this._blockLoopRange(masked, i, m.index + m[0].length - 1, false);
+          if (range) ranges.push({ ...range, barrier: true, fnName: /([\w$]+)\s*\($/.exec(m[0])[1] });
         } else {
-          // Callback form: the body is inside the method's parens.
-          // We use the paren-matching approach: from the `(` after the
-          // method name, walk forward, balancing parens, and accept
-          // either a `{...}` block body or a single-line arrow.
           const end = this._findCallbackEnd(masked, i, m.index + m[0].length - 1);
           if (end < 0) continue;
-          ranges.push({ start: i, end });
+          ranges.push({ start: i, headerStart: i, end, ...(kind === 'barrier' ? { barrier: true } : {}) });
         }
       }
     }
     return ranges;
   }
 
-  _findOpenBraceLine(masked, startLine) {
-    let depthParen = 0;
-    let seenOpenParen = false;
-    for (let i = startLine; i < masked.length && i < startLine + 30; i += 1) {
-      const line = masked[i];
-      for (let j = 0; j < line.length; j += 1) {
-        const ch = line[j];
-        if (ch === '(') { depthParen += 1; seenOpenParen = true; }
-        else if (ch === ')') { depthParen -= 1; }
-        else if (ch === '{' && (depthParen === 0 || !seenOpenParen)) {
-          return i;
-        }
+  // Walk characters from (line, col). `visit(ch, line, col)` returns true to
+  // stop; the walk returns the stop position, or null past the limit.
+  _walk(masked, line, col, visit) {
+    for (let i = line; i < masked.length && i < line + 200; i += 1) {
+      const text = masked[i];
+      for (let j = i === line ? col : 0; j < text.length; j += 1) {
+        if (visit(text[j], i, j)) return { line: i, col: j };
       }
+      if (visit('\n', i, text.length)) return { line: i, col: text.length };
     }
-    return -1;
+    return null;
   }
 
-  _findMatchingBrace(masked, braceLine) {
-    let depth = 0;
-    let started = false;
-    for (let i = braceLine; i < masked.length && i < braceLine + 200; i += 1) {
-      const line = masked[i];
-      for (let j = 0; j < line.length; j += 1) {
-        const ch = line[j];
-        if (ch === '{') { depth += 1; started = true; }
-        else if (ch === '}') {
-          depth -= 1;
-          if (started && depth === 0) return i;
-        }
-      }
+  _blockLoopRange(masked, line, col, isDo) {
+    let at = { line, col };
+    if (!isDo) {
+      let depth = 0;
+      const close = this._walk(masked, line, col, (ch) => {
+        if (ch === '(') depth += 1;
+        else if (ch === ')') { depth -= 1; return depth === 0; }
+        return false;
+      });
+      if (!close) return null;
+      at = { line: close.line, col: close.col + 1 };
     }
-    return -1;
+    // The first significant character after the header decides the body form.
+    let first = null;
+    this._walk(masked, at.line, at.col, (ch, l, c) => {
+      if (/\s/.test(ch)) return false;
+      first = { ch, line: l, col: c };
+      return true;
+    });
+    if (!first) return null;
+    if (first.ch === '{') return this._bracedRange(masked, line, first);
+    // `do { } while (c);` closes with an empty body; `for (…);` too.
+    if (first.ch === ';' || first.ch === '}') return { start: line, headerStart: line, end: line };
+    // Braceless: one statement, ended by `;` at depth 0 or by a block that closes back to depth 0.
+    let depth = 0;
+    const end = this._walk(masked, first.line, first.col, (ch) => {
+      if ('([{'.includes(ch)) depth += 1;
+      else if (')]}'.includes(ch)) { depth -= 1; return depth <= 0 && ch === '}'; }
+      return ch === ';' && depth === 0;
+    });
+    return end ? { start: line, headerStart: line, end: end.line } : null;
+  }
+
+  _bracedRange(masked, headerLine, open) {
+    let depth = 0;
+    const end = this._walk(masked, open.line, open.col, (ch) => {
+      if (ch === '{') depth += 1;
+      else if (ch === '}') { depth -= 1; return depth === 0; }
+      return false;
+    });
+    return end ? { start: open.line, headerStart: headerLine, end: end.line } : null;
+  }
+
+  _namedAgain(masked, loop, decl) {
+    const re = new RegExp(`(?<![\\w$.])${decl.fnName.replace(/\$/g, '\\$')}(?![\\w$])`, 'g');
+    const body = masked.slice(loop.start, loop.end + 1).join('\n');
+    return (body.match(re) || []).length > 1;
   }
 
   _findCallbackEnd(masked, startLine, openParenIdx) {
     let depth = 0;
-    let started = false;
-    for (let i = startLine; i < masked.length && i < startLine + 200; i += 1) {
-      const line = masked[i];
-      const startCol = i === startLine ? openParenIdx : 0;
-      for (let j = startCol; j < line.length; j += 1) {
-        const ch = line[j];
-        if (ch === '(') { depth += 1; started = true; }
-        else if (ch === ')') {
-          depth -= 1;
-          if (started && depth === 0) return i;
-        }
-      }
-    }
-    return -1;
+    const end = this._walk(masked, startLine, openParenIdx, (ch) => {
+      if (ch === '(') depth += 1;
+      else if (ch === ')') { depth -= 1; return depth === 0; }
+      return false;
+    });
+    return end ? end.line : -1;
   }
 
-  _enclosingLoopStart(ranges, lineIdx) {
-    // Return the start line of the INNERMOST loop that strictly
-    // encloses `lineIdx`, or null.
+  _enclosingLoop(ranges, lineIdx, masked) {
+    // The INNERMOST loop that strictly encloses `lineIdx`, or null.
     let best = null;
+    const barriers = ranges.filter((r) => r.barrier && r.headerStart <= lineIdx && lineIdx <= r.end);
     for (const r of ranges) {
-      if (r.start < lineIdx && lineIdx <= r.end) {
-        if (best == null || r.start > best) best = r.start;
-      }
+      if (r.barrier || !(r.start < lineIdx && lineIdx <= r.end)) continue;
+      // A deferred function sits between loop and query. A declaration the
+      // same loop also names (calls) is not deferred: it runs per iteration.
+      if (barriers.some((b) => b.headerStart > r.start && !(b.fnName && this._namedAgain(masked, r, b)))) continue;
+      if (best == null || r.start > best.start) best = r;
     }
     return best;
   }

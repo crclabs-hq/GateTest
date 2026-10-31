@@ -169,7 +169,10 @@ describe('bashSafety — tolerant exits vs. real swallows', () => {
   });
 
   test('negative control: set +e restored by a later set -e', async () => {
-    const errors = await scanShell('#!/bin/bash\nset +e\nnode probe.js\nset -e\necho done\n');
+    // The status is captured before errexit comes back: a bare `set +e; cmd;
+    // set -e` drops the exit code and is a swallow (bash-safety scopes the
+    // check to the region `set +e` governs).
+    const errors = await scanShell('#!/bin/bash\nset +e\nnode probe.js\nrc=$?\nset -e\necho "done $rc"\n');
     assert.equal(errors.length, 0, `got: ${errors.map(e => e.name).join(', ')}`);
   });
 

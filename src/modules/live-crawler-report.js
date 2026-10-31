@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const { URL } = require('url');
 const { resolveReportDir, artifactsDisabled } = require('../core/report-paths');
+const { timingLine } = require('./live-crawler-timing');
 
 /**
  * The crawl report's directory (move 17): the report dir like every other
@@ -267,6 +268,11 @@ function generateFeedbackReport(config, data) {
   // bin/gatetest.js's --crawl exit code reads via crawlExitCode() (issue
   // #677 item 2), so the report and the exit code can never disagree.
   if (notChecked) lines.push(`# Not checked: ${notChecked}`);
+  if (data.indexability && data.indexability.skippedPages > 0) {
+    lines.push(`# SEO indexability checks: ${data.indexability.skippedPages} pages skipped (noindex or robots-disallowed)`);
+  }
+  if (data.indexability && data.indexability.note) lines.push(`# SEO indexability checks: ${data.indexability.note}`);
+  if (data.timing) lines.push(`# Timing: ${timingLine(data.timing)}`);
   lines.push(`# Generated: ${new Date().toISOString()}`);
   lines.push('');
 

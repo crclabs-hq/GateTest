@@ -6,10 +6,24 @@
  *
  * Fetches all repos from the org, runs a quick scan on each,
  * returns a fleet-wide health report with grades and comparison.
+ *
+ * ADMIN ONLY. The GitHub request carries the operator's server token and each
+ * inner scan is paid work, so an anonymous caller gets neither. A repo whose
+ * scan was refused or returned no result is "not_checked": no score, no grade,
+ * and it is left out of the average (the response says how many).
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { SITE_URL } from "@/app/lib/site-url";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+
+// Up to 20 sequential paid scans per request: an unmetered request spends real
+// work, so a store failure denies (fail closed).
+const _fleetLimiter = dbLimiter({ namespace: "scan-fleet", preset: "scanRun", failMode: "closed" });
+
+// GitHub's own login rule: 1-39 chars, alphanumeric or inner hyphens.
+const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 
 export const maxDuration = 60;
 
@@ -20,7 +34,7 @@ interface RepoHealth {
   score: number | null;
   grade: string;
   issues: number;
-  status: "scanned" | "partial" | "failed" | "skipped";
+  status: "scanned" | "partial" | "failed" | "skipped" | "not_checked";
   error?: string;
   duration: number;
 }
@@ -41,15 +55,37 @@ function scoreToGrade(score: number): string {
   return "F";
 }
 
+function notCheckedReason(status: number): string {
+  if (status === 402) return "payment required";
+  if (status === 401 || status === 403) return "not authorised";
+  if (status === 429) return "rate limited";
+  return "scan failed";
+}
+
 export async function POST(req: NextRequest) {
+  // The server token and the paid inner scans are the operator's: admin only.
+  if (!(await isAdminRequestSameOriginAsync(req))) {
+    return NextResponse.json({ error: "Admin only" }, { status: 403 });
+  }
+  const rl = await _fleetLimiter.guard(req);
+  if (!rl.allowed) {
+    return NextResponse.json(rl.body, {
+      status: rl.status ?? 429,
+      headers: rl.headers as Record<string, string>,
+    });
+  }
+
   let body: { org?: string; tier?: string };
   try { body = await req.json(); } catch {
     return NextResponse.json({ error: "Invalid request" }, { status: 400 });
   }
 
-  const org = (body.org || "").trim();
+  const org = (typeof body.org === "string" ? body.org : "").trim();
   const tier = body.tier || "quick";
   if (!org) return NextResponse.json({ error: "org required" }, { status: 400 });
+  if (!GITHUB_LOGIN.test(org)) {
+    return NextResponse.json({ error: "Invalid org name" }, { status: 400 });
+  }
 
   const token = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
 
@@ -62,19 +98,29 @@ export async function POST(req: NextRequest) {
     };
     if (token) headers["Authorization"] = `Bearer ${token}`;
 
-    const res = await fetch(`https://api.github.com/users/${org}/repos?per_page=100&sort=updated`, { headers });
+    const res = await fetch(`https://api.github.com/users/${encodeURIComponent(org)}/repos?per_page=100&sort=updated`, { headers });
     if (!res.ok) {
-      return NextResponse.json({ error: `GitHub API error: ${res.status}` }, { status: 502 });
+      return NextResponse.json({ error: "GitHub repo list unavailable" }, { status: 502 });
     }
-    repos = await res.json() as typeof repos;
-  } catch (err) {
-    return NextResponse.json({ error: `Failed to fetch repos: ${(err as Error).message}` }, { status: 502 });
+    const parsed = await res.json();
+    if (!Array.isArray(parsed)) {
+      return NextResponse.json({ error: "GitHub repo list unavailable" }, { status: 502 });
+    }
+    repos = parsed as typeof repos;
+  } catch {
+    return NextResponse.json({ error: "GitHub repo list unavailable" }, { status: 502 });
   }
 
   // Filter out archived and forked repos
   const activeRepos = repos.filter((r) => !r.archived && !r.fork).slice(0, 20); // Cap at 20
 
   const baseUrl = SITE_URL;
+  // The inner scan is paid work: carry the caller's admin credential to it.
+  const innerHeaders: Record<string, string> = { "Content-Type": "application/json" };
+  const adminToken = req.headers.get("x-admin-token");
+  const cookie = req.headers.get("cookie");
+  if (adminToken) innerHeaders["x-admin-token"] = adminToken;
+  if (cookie) innerHeaders["cookie"] = cookie;
 
   // Scan each repo (sequential to avoid overwhelming the API)
   const results: RepoHealth[] = [];
@@ -83,10 +129,27 @@ export async function POST(req: NextRequest) {
     try {
       const scanRes = await fetch(`${baseUrl}/api/scan/run`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: innerHeaders,
         body: JSON.stringify({ repoUrl: repo.html_url, tier }),
       });
-      const data = await scanRes.json();
+      // fetch does not throw on 402/5xx: a refused scan has no result, so it
+      // is not checked, never "scanned" with a default 100.
+      const data = scanRes.ok ? await scanRes.json().catch(() => null) : null;
+      const cutRun = data && (data.checked === "partial" || data.checked === "not_checked");
+      if (!scanRes.ok || !data || (!cutRun && !Array.isArray(data.modules))) {
+        results.push({
+          name: repo.name,
+          fullName: repo.full_name,
+          url: repo.html_url,
+          score: null,
+          grade: "?",
+          issues: 0,
+          status: "not_checked",
+          error: scanRes.ok ? "scan returned no result" : notCheckedReason(scanRes.status),
+          duration: Date.now() - start,
+        });
+        continue;
+      }
       const totalIssues = Number(data.totalIssues || 0);
       // GT-3.12: a scan the time budget cut short has no honest score. A grade
       // over modules that never started would rank an unchecked repo above a
@@ -122,7 +185,7 @@ export async function POST(req: NextRequest) {
         status: "scanned",
         duration: Date.now() - start,
       });
-    } catch (err) {
+    } catch {
       results.push({
         name: repo.name,
         fullName: repo.full_name,
@@ -131,7 +194,7 @@ export async function POST(req: NextRequest) {
         grade: "?",
         issues: 0,
         status: "failed",
-        error: (err as Error).message,
+        error: "scan failed",
         duration: Date.now() - start,
       });
     }
@@ -140,15 +203,21 @@ export async function POST(req: NextRequest) {
   // Sort by score (lowest first — worst repos at top)
   results.sort((a, b) => (a.score ?? -1) - (b.score ?? -1));
 
-  const avgScore = results.filter((r) => r.score !== null).reduce((s, r) => s + (r.score || 0), 0) / Math.max(1, results.filter((r) => r.score !== null).length);
+  const graded = results.filter((r) => r.status === "scanned" && r.score !== null);
+  const notChecked = results.length - graded.length;
+  const avgScore = graded.length > 0 ? graded.reduce((s, r) => s + (r.score || 0), 0) / graded.length : null;
   const totalIssues = results.reduce((s, r) => s + r.issues, 0);
 
   return NextResponse.json({
     org,
-    reposScanned: results.length,
+    reposScanned: graded.length,
+    reposNotChecked: notChecked,
     totalRepos: repos.length,
-    averageScore: Math.round(avgScore),
-    averageGrade: scoreToGrade(Math.round(avgScore)),
+    averageScore: avgScore === null ? null : Math.round(avgScore),
+    averageGrade: avgScore === null ? "?" : scoreToGrade(Math.round(avgScore)),
+    averageBasis: avgScore === null
+      ? "not checked: no repo returned a result"
+      : `average over ${graded.length} checked repo(s); ${notChecked} not checked and left out`,
     totalIssues,
     repos: results,
   });

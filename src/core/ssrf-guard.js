@@ -121,6 +121,35 @@ function isPrivateV6(ip) {
   return false;
 }
 
+const METADATA_V4 = new Set(["100.100.100.200"]); // Alibaba; the rest of the family is 169.254.0.0/16
+const METADATA_NAMES = new Set(["metadata.google.internal", "metadata", "instance-data"]);
+
+/**
+ * Cloud-metadata address, by canonical parse: the whole 169.254.0.0/16 link-local range
+ * (AWS/GCP/Azure/ECS task metadata), 100.100.100.200, fd00:ec2::254, and any of those carried
+ * inside IPv4-mapped (::ffff:), NAT64 (64:ff9b::/96) or 6to4 (2002::/16) IPv6. The ONE
+ * definition (Doctrine 4): denied unconditionally, before any scope exemption. Unreadable = false
+ * here; the private-range predicate already fails closed on those.
+ */
+function isMetadataAddress(ip) {
+  if (!ip || typeof ip !== "string") return false;
+  const host = ip.replace(/^\[|\]$/g, "");
+  if (!host.includes(":")) return isCanonicalV4(host) && (host.startsWith("169.254.") || METADATA_V4.has(host));
+  const g = parseIPv6(host);
+  if (!g) return false;
+  if (g[0] === 0xfd00 && g[1] === 0x0ec2 && g.slice(2, 7).every((n) => n === 0) && g[7] === 0x254) return true;
+  if (g.slice(0, 5).every((n) => n === 0) && g[5] === 0xffff) return isMetadataAddress(v4FromGroups(g[6], g[7]));
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((n) => n === 0)) return isMetadataAddress(v4FromGroups(g[6], g[7]));
+  if (g[0] === 0x2002) return isMetadataAddress(v4FromGroups(g[1], g[2]));
+  return false;
+}
+
+/** A metadata host: by address (any spelling) or by well-known name. */
+function isMetadataHost(host) {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return METADATA_NAMES.has(h) || isMetadataAddress(h);
+}
+
 /**
  * @param {string} ip
  * @returns {boolean}
@@ -205,18 +234,25 @@ function literalHostBlockReason(hostname) {
  * at connect time, so the address that is dialled is the address that was
  * checked (a name that passed validation and then rebinds is refused).
  */
-function guardedLookup(hostname, options, callback) {
-  const opts = typeof options === "function" ? {} : options;
-  const done = typeof options === "function" ? options : callback;
-  dnsCallbacks.lookup(hostname, opts, (err, address, family) => {
-    if (err) return done(err);
-    const list = Array.isArray(address) ? address : [{ address, family }];
-    for (const a of list) {
-      if (isPrivateOrReservedIp(a.address)) return done(new Error("resolves-to-private-address"));
-    }
-    return done(null, address, family);
-  });
+function makeGuardedLookup({ allowAddresses = [], lookup = null } = {}) {
+  const allowed = new Set(allowAddresses);
+  return function guardedLookupWith(hostname, options, callback) {
+    const opts = typeof options === "function" ? {} : options;
+    const done = typeof options === "function" ? options : callback;
+    (lookup || dnsCallbacks.lookup)(hostname, opts, (err, address, family) => {
+      if (err) return done(err);
+      const list = Array.isArray(address) ? address : [{ address, family }];
+      for (const a of list) {
+        if (isMetadataAddress(a.address)) return done(new Error("resolves-to-private-address")); // never exempt
+        if (isPrivateOrReservedIp(a.address) && !allowed.has(a.address)) return done(new Error("resolves-to-private-address"));
+      }
+      return done(null, address, family);
+    });
+  };
 }
+
+/** The default guard: no private or reserved address is ever dialled. */
+const guardedLookup = makeGuardedLookup();
 
 /**
  * Make a Playwright browser context refuse every network request, redirect hops included,
@@ -325,8 +361,11 @@ const NODE_EGRESS_GUARD = Object.freeze({ lookup: guardedLookup, blockReason: li
 module.exports = {
   resolveAndValidateUrl,
   isPrivateOrReservedIp,
+  isMetadataAddress,
+  isMetadataHost,
   literalHostBlockReason,
   guardedLookup,
+  makeGuardedLookup,
   NODE_EGRESS_GUARD,
   guardBrowserContext,
   guardBrowser,
