@@ -260,6 +260,11 @@ class TestResult {
    */
   addCheck(name, passed, details = {}) {
     let severity = details.severity || (passed ? Severity.INFO : Severity.ERROR);
+    // A ROLLUP summarises per-file findings that are already counted on their
+    // own ("Found 6 potential SQL injection pattern(s)"). Counting it too made
+    // one defect two blocking units, so a failing rollup is a note: it keeps
+    // the count visible and never adds a blocker (report honesty, 2026-10-31).
+    if (!passed && details.rollup === true) severity = Severity.INFO;
     // Only a failing error/warning is re-levelled; an info note stays a note.
     if (!passed && this._severityOverride && (severity === Severity.ERROR || severity === Severity.WARNING)) {
       severity = this._severityOverride;
