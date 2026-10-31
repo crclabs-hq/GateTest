@@ -9,7 +9,7 @@
     "dev": "bun --watch run src/index.ts"
   },
   "dependencies": {
-    "hono": "^4.6.0"
+    "hono": "^4.12.25"
   },
   "engines": {
     "bun": ">=1.1.0"
