@@ -6,41 +6,72 @@
  * encrypted at rest; DB down refuses.
  */
 
-const { describe, it, beforeEach } = require('node:test');
+const { describe, it, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const { fakeStepupDb } = require('./helpers/control-stepup-db');
 
+const SAVED_KEY = process.env.GATETEST_SECRETS_MASTER_KEY;
 process.env.GATETEST_SECRETS_MASTER_KEY = crypto.randomBytes(32).toString('hex');
+after(() => { if (SAVED_KEY === undefined) delete process.env.GATETEST_SECRETS_MASTER_KEY; else process.env.GATETEST_SECRETS_MASTER_KEY = SAVED_KEY; });
 const DIR = 'app/lib/control/stepup/';
 const T0 = Date.parse('2026-11-01T00:00:00Z');
 const STEP = 30000;
 
-describe('TOTP primitives (RFC 6238 appendix B, SHA1, 8-digit vectors truncated to 6)', () => {
-  const totp = loadTsRoute(DIR + 'totp.ts', { './db': fakeStepupDb().module });
-  const secret = Buffer.from('12345678901234567890');
-  it('matches the published vectors', () => {
-    // RFC 6238: T=59 -> 94287082, T=1111111109 -> 07081804, T=1234567890 -> 89005924 (last 6 digits).
-    assert.equal(totp.codeForStep(secret, Math.floor(59 / 30)), '287082');
-    assert.equal(totp.codeForStep(secret, Math.floor(1111111109 / 30)), '081804');
-    assert.equal(totp.codeForStep(secret, Math.floor(1234567890 / 30)), '005924');
+// An independent RFC 4226/6238 oracle, so the module is checked against code it did not write.
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function b32decode(text) {
+  let bits = 0, value = 0;
+  const out = [];
+  for (const ch of text) {
+    value = (value << 5) | B32.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  return Buffer.from(out);
+}
+function hotp(secret, step) {
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(step));
+  const mac = crypto.createHmac('sha1', secret).update(msg).digest();
+  const off = mac[19] & 15;
+  return String((mac.readUInt32BE(off) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+
+describe('TOTP against the RFC 6238 appendix B SHA1 vectors (last 6 of the 8-digit codes)', () => {
+  const vault = require('../website/app/lib/secrets/crypto.js');
+  const rfcSecret = Buffer.from('12345678901234567890');
+  async function verifyAt(seconds, code) {
+    const db = fakeStepupDb();
+    const totp = loadTsRoute(DIR + 'totp.ts', { './db': db.module });
+    const rec = vault.encrypt(vault.loadKeyring(), 'control-totp:vec', rfcSecret.toString('base64'));
+    db.totp.set('vec', { login: 'vec', secret_ct: rec.ciphertext, secret_iv: rec.iv, secret_tag: rec.tag, key_version: rec.keyVersion, confirmed_at: null, last_step: 0 });
+    return totp.verifyTotp('vec', code, seconds * 1000);
+  }
+  it('accepts the published codes at their times', async () => {
+    assert.equal((await verifyAt(59, '287082')).ok, true);
+    assert.equal((await verifyAt(1111111109, '081804')).ok, true);
+    assert.equal((await verifyAt(1234567890, '005924')).ok, true);
   });
-  it('control: a wrong code does not match; base32 round-trips', () => {
-    assert.equal(totp.matchStep(secret, '000000', 59000), null);
-    assert.deepEqual(totp.base32Decode(totp.base32Encode(secret)), secret);
+  it('control: the right code at the wrong time, and a wrong code at the right time, are refused', async () => {
+    assert.equal((await verifyAt(1234567890 + 120, '005924')).ok, false);
+    assert.equal((await verifyAt(59, '287083')).ok, false);
+  });
+  it('the oracle agrees with the vectors', () => {
+    assert.equal(hotp(rfcSecret, Math.floor(59 / 30)), '287082');
   });
 });
 
 describe('TOTP enrolment, verification and replay', () => {
   let db, totp, secret;
-  const codeAt = (offsetSteps, now = T0) => totp.codeForStep(secret, Math.floor(now / STEP) + offsetSteps);
+  const codeAt = (offsetSteps, now = T0) => hotp(secret, Math.floor(now / STEP) + offsetSteps);
   beforeEach(async () => {
     db = fakeStepupDb();
     totp = loadTsRoute(DIR + 'totp.ts', { './db': db.module });
     const enrolled = await totp.enrollTotp('craig', 'GateTest');
     assert.equal(enrolled.ok, true);
-    secret = totp.base32Decode(enrolled.secret);
+    secret = b32decode(enrolled.secret);
   });
 
   it('the secret is encrypted at rest and never stored as plaintext or base32', () => {

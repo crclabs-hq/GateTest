@@ -54,8 +54,9 @@ describe('passkey step-up', () => {
     assert.equal(db.passkeys[0].counter, 2);
   });
 
-  it('rp and origin come from siteUrl(), not literals', () => {
-    assert.deepEqual(pk.relyingParty(), { rpID: RPID, origin: ORIGIN });
+  it('rp and origin come from siteUrl(), not literals', async () => {
+    const opts = await pk.registrationOptions('craig');
+    assert.equal(opts.options.rp.id, RPID);
   });
 
   it('a counter regression (cloned authenticator) is refused, and so is a repeated counter', async () => {

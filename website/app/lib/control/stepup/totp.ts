@@ -14,15 +14,15 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { q } from "./db";
 import { decrypt, encrypt, loadKeyring } from "../../secrets/crypto";
 
-export const STEP_SECONDS = 30;
-export const DIGITS = 6;
-export const RECOVERY_CODE_COUNT = 10;
+const STEP_SECONDS = 30;
+const DIGITS = 6;
+const RECOVERY_CODE_COUNT = 10;
 
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-export type Result = { ok: boolean; reason?: string };
+type Result = { ok: boolean; reason?: string };
 
-export function base32Encode(buf: Buffer): string {
+function base32Encode(buf: Buffer): string {
   let bits = 0, value = 0, out = "";
   for (const byte of buf) {
     value = (value << 8) | byte;
@@ -33,7 +33,7 @@ export function base32Encode(buf: Buffer): string {
   return out;
 }
 
-export function base32Decode(text: string): Buffer {
+function base32Decode(text: string): Buffer {
   let bits = 0, value = 0;
   const out: number[] = [];
   for (const ch of text.replace(/=+$/, "").toUpperCase()) {
@@ -47,7 +47,7 @@ export function base32Decode(text: string): Buffer {
 }
 
 /** The code for a given step counter (RFC 4226 dynamic truncation). */
-export function codeForStep(secret: Buffer, step: number): string {
+function codeForStep(secret: Buffer, step: number): string {
   const msg = Buffer.alloc(8);
   msg.writeBigUInt64BE(BigInt(step));
   const mac = createHmac("sha1", secret).update(msg).digest();
@@ -62,7 +62,7 @@ function same(a: string, b: string): boolean {
 }
 
 /** The step (within +-1 of now) whose code matches, or null. Constant work over all three. */
-export function matchStep(secret: Buffer, code: string, nowMs: number): number | null {
+function matchStep(secret: Buffer, code: string, nowMs: number): number | null {
   const base = Math.floor(nowMs / 1000 / STEP_SECONDS);
   let hit: number | null = null;
   for (const d of [-1, 0, 1]) if (same(codeForStep(secret, base + d), code)) hit = base + d;

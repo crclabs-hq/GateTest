@@ -6,5 +6,3 @@ CREATE TABLE IF NOT EXISTS control_recovery_codes (
   used_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
---#
-CREATE INDEX IF NOT EXISTS control_recovery_codes_lookup_idx ON control_recovery_codes (login, code_hash);

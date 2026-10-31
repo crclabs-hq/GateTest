@@ -17,13 +17,13 @@ import {
 import { q } from "./db";
 import { siteUrl } from "../../site-url";
 
-export const CHALLENGE_TTL_SECONDS = 300;
-export const RP_NAME = "GateTest Mission Control";
+const CHALLENGE_TTL_SECONDS = 300;
+const RP_NAME = "GateTest Mission Control";
 
-type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-export type Result = { ok: boolean; reason?: string };
+type Json = Record<string, unknown>;
+type Result = { ok: boolean; reason?: string };
 
-export function relyingParty(): { rpID: string; origin: string } {
+function relyingParty(): { rpID: string; origin: string } {
   const u = new URL(siteUrl());
   return { rpID: u.hostname, origin: u.origin };
 }
@@ -39,7 +39,8 @@ async function saveChallenge(challenge: string, login: string, kind: "register" 
 /** The challenge the browser signed, read from clientDataJSON (verified later by the library). */
 function challengeOf(response: Json): string | null {
   try {
-    const raw = Buffer.from(String(response?.response?.clientDataJSON), "base64url").toString("utf8");
+    const inner = (response?.response ?? {}) as Json;
+    const raw = Buffer.from(String(inner.clientDataJSON), "base64url").toString("utf8");
     const c = JSON.parse(raw).challenge;
     return typeof c === "string" && c ? c : null;
   } catch {
@@ -77,7 +78,7 @@ export async function registrationOptions(login: string): Promise<Result & { opt
       authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
     });
     await saveChallenge(options.challenge, login, "register");
-    return { ok: true, options: options as Json };
+    return { ok: true, options: options as unknown as Json };
   } catch {
     return { ok: false, reason: "store_unavailable" };
   }
@@ -118,7 +119,7 @@ export async function authenticationOptions(login: string): Promise<Result & { o
       rpID: relyingParty().rpID, allowCredentials: creds, userVerification: "required",
     });
     await saveChallenge(options.challenge, login, "auth");
-    return { ok: true, options: options as Json };
+    return { ok: true, options: options as unknown as Json };
   } catch {
     return { ok: false, reason: "store_unavailable" };
   }

@@ -7,11 +7,11 @@
 import { createHash } from "node:crypto";
 import { q } from "./db";
 
-export const MAX_FAILURES = 5;
-export const WINDOW_MINUTES = 15;
-export const LOCKOUT_HOURS = 24;
+const MAX_FAILURES = 5;
+const WINDOW_MINUTES = 15;
+const LOCKOUT_HOURS = 24;
 
-export type RateVerdict = { ok: true } | { ok: false; reason: "locked" | "rate_unavailable" };
+type RateVerdict = { ok: true } | { ok: false; reason: "locked" | "rate_unavailable" };
 
 function ipHash(ip: string): string {
   return createHash("sha256").update(`gatetest-stepup-ip:v1:${ip}`).digest("hex");

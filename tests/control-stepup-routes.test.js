@@ -5,16 +5,32 @@
  * by a mock actor; the shim itself is also proven fail-closed.
  */
 
-const { describe, it, beforeEach } = require('node:test');
+const { describe, it, beforeEach, afterEach, after, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const { fakeStepupDb } = require('./helpers/control-stepup-db');
 
+const SAVED_KEY = process.env.GATETEST_SECRETS_MASTER_KEY;
 process.env.GATETEST_SECRETS_MASTER_KEY = crypto.randomBytes(32).toString('hex');
+after(() => { if (SAVED_KEY === undefined) delete process.env.GATETEST_SECRETS_MASTER_KEY; else process.env.GATETEST_SECRETS_MASTER_KEY = SAVED_KEY; });
 const D = 'app/lib/control/stepup/';
 const R = 'app/api/control/stepup/';
 const HASH = crypto.createHash('sha256').update('payload').digest('hex');
+const NOW = Date.parse('2026-11-01T00:00:00Z');
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function b32decode(text) {
+  let bits = 0, value = 0;
+  const out = [];
+  for (const ch of text) { value = (value << 5) | B32.indexOf(ch); bits += 5; if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; } }
+  return Buffer.from(out);
+}
+function hotp(secret, step) {
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(step));
+  const mac = crypto.createHmac('sha1', secret).update(msg).digest();
+  return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
 const ACTOR = { login: 'craig', role: 'owner', sessionId: 'sess-1' };
 
 function world() {
@@ -41,13 +57,14 @@ const call = async (h, body) => { const r = await h(post(body)); return { status
 
 describe('step-up routes', () => {
   let w;
-  beforeEach(() => { w = world(); });
+  beforeEach(() => { mock.timers.enable({ apis: ['Date'], now: NOW }); w = world(); });
+  afterEach(() => { mock.timers.reset(); });
 
   async function enrolled() {
     const e = await call(w.route('totp/enroll'), {});
     assert.equal(e.status, 200);
-    const secret = w.totp.base32Decode(e.body.secret);
-    const code = () => w.totp.codeForStep(secret, Math.floor(Date.now() / 30000));
+    const secret = b32decode(e.body.secret);
+    const code = () => hotp(secret, Math.floor(NOW / 30000));
     return { secret, code };
   }
 

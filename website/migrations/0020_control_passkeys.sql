@@ -8,5 +8,3 @@ CREATE TABLE IF NOT EXISTS control_passkeys (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_used_at TIMESTAMPTZ
 );
---#
-CREATE INDEX IF NOT EXISTS control_passkeys_login_idx ON control_passkeys (login);

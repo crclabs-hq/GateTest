@@ -6,8 +6,6 @@ CREATE TABLE IF NOT EXISTS control_stepup_attempts (
   failed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 --#
-CREATE INDEX IF NOT EXISTS control_stepup_attempts_lookup_idx ON control_stepup_attempts (login, ip_hash, failed_at);
---#
 CREATE TABLE IF NOT EXISTS control_stepup_lockouts (
   login TEXT NOT NULL,
   ip_hash TEXT NOT NULL,

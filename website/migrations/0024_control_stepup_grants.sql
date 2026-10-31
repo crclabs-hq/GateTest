@@ -8,5 +8,3 @@ CREATE TABLE IF NOT EXISTS control_stepup_grants (
   used_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
---#
-CREATE INDEX IF NOT EXISTS control_stepup_grants_lookup_idx ON control_stepup_grants (session_id, action, input_sha256);

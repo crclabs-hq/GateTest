@@ -11,12 +11,12 @@ import { checkAllowed, recordFailure } from "./rate";
 import { hasPasskey } from "./passkey";
 import { hasConfirmedTotp } from "./totp";
 
-export type Body = Record<string, unknown>;
-export type Ctx = { login: string; role: string; sessionId: string; ip: string; body: Body };
-export type Outcome = { ok: boolean; reason?: string };
+type Body = Record<string, unknown>;
+type Ctx = { login: string; role: string; sessionId: string; ip: string; body: Body };
+type Outcome = { ok: boolean; reason?: string };
 
 const MAX_BODY_BYTES = 32 * 1024;
-export const ENROLL_ACTION = "stepup.enroll";
+const ENROLL_ACTION = "stepup.enroll";
 
 export function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -25,7 +25,7 @@ export function json(body: unknown, status = 200, extra: Record<string, string> 
   });
 }
 
-export function sha256Hex(text: string): string {
+function sha256Hex(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
