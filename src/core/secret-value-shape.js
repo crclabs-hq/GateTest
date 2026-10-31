@@ -73,39 +73,67 @@ function isCredentialShaped(value) {
 }
 
 
-// An environment-variable NAME used as a value: `apiKey: "VULTR_API_KEY"`, an
-// alias map `VAPRON_API_KEY: "TALLRIG_API_KEY"`. Upper-case words joined by
-// `_`, at least two, each a run of letters with at most one trailing digit
-// (`S3_BUCKET`, `OAUTH2_TOKEN`). A random upper-case key mixes digits through
-// its segments, and the entropy guard bounds the long ones anyway.
-const ENV_NAME_VALUE_RE = /^[A-Z]+[0-9]?(?:_[A-Z]+[0-9]?)+$/;
 // A sentinel constant: `"__gluecron_secret_undecryptable__"`. Dunder-wrapped.
 const SENTINEL_VALUE_RE = /^__[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*__$/;
-// Prose describing an env var: `"app installation token"`. Two or more plain
-// words, letters only: no digit, no symbol, nothing key-shaped.
+// A recognised negative-probe FIXTURE literal: `glcr_garbage`, `invalid-token`,
+// `fake`, `dummy_key`. At most one prefix word, a probe word, at most one
+// trailing credential word. `prod-revoked-pass` is not one: a real-looking
+// password with an incidental word in it must keep firing.
+const NEGATIVE_PROBE_RE = /^(?:[a-z]+[_-])?(?:garbage|invalid|bogus|fake|dummy|nonexistent|nonsense|malformed|junk|notreal|notatoken)(?:[_-](?:token|key|secret|password|value))?$/;
+// An environment-variable NAME: upper-case words joined by `_`, at least two,
+// each a run of letters with at most one trailing digit (`S3_BUCKET`).
+const ENV_NAME_VALUE_RE = /^[A-Z]+[0-9]?(?:_[A-Z]+[0-9]?)+$/;
+// Prose words: letters only, so no digit, no symbol, nothing key-shaped.
 const PROSE_WORD_RE = /^[A-Za-z][A-Za-z'’-]*[.,;:!?]?$/;
-// A negative-probe token: lowercase words, one of which says it is not real
-// (`glcr_garbage`). Tests plant these to prove a credential is rejected.
-const NEGATIVE_PROBE_RE = /^[a-z]+(?:[_-][a-z]+){1,3}$/;
-const NEGATIVE_PROBE_WORD_RE = /(?:^|[_-])(?:garbage|invalid|bogus|fake|dummy|nonexistent|nonsense|malformed|junk|notreal|notatoken|expired|revoked)(?:[_-]|$)/;
-// The role words an ALL_CAPS env-var slot can hold as a label:
-// `POSTGRES_PASSWORD: "password"` names the role, it is not a secret.
+// Words that make prose a SENTENCE or a description of a credential rather
+// than a passphrase: a diceware passphrase is nouns, a description of a
+// credential says "the", "is", "token", "key".
+const SENTENCE_WORDS = new Set([
+  'the', 'a', 'an', 'is', 'are', 'was', 'be', 'to', 'of', 'for', 'in', 'on', 'at', 'by', 'and', 'or', 'not',
+  'never', 'when', 'with', 'from', 'that', 'this', 'it', 'as', 'used', 'your', 'my', 'our', 'set', 'see',
+  'token', 'tokens', 'key', 'keys', 'secret', 'secrets', 'password', 'credential', 'credentials', 'passphrase',
+]);
 const ROLE_LABEL_VALUE_RE = /^(?:password|passwd|pwd|pass|secret|token|key)$/i;
 const ENV_SLOT_NAME_RE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
-// RFC 6761: `.invalid` never resolves, so a credential for a host on it
-// authenticates nothing.
+// RFC 6761: `.invalid` never resolves.
 const INVALID_HOST_RE = /^(?:[a-z0-9-]+\.)*[a-z0-9-]+\.invalid$/i;
-// `&lt;password&gt;` / `&#60;password&#62;`: a fill-this-in placeholder that
-// went through HTML escaping.
+// `&lt;password&gt;` / `&#60;password&#62;`: an HTML-escaped placeholder.
 const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i;
 const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
 
-/** True when `value` is an upper-case env-var name (classes a and i). */
+// What the NAME of the assigned slot says about its value. The head noun of
+// the slot (its last word) decides: `install_description` is a description,
+// `install_token` is a token, `apiKeyEnv` names an env var.
+const DESCRIPTION_HEADS = new Set([
+  'description', 'desc', 'label', 'title', 'help', 'hint', 'message', 'msg', 'placeholder', 'name',
+  'display', 'text', 'note', 'notes', 'comment', 'tooltip', 'caption', 'summary', 'error',
+]);
+const REFERENCE_HEADS = new Set(['env', 'name', 'var', 'variable', 'envvar', 'ref', 'reference']);
+
+function slotWords(identifier) {
+  return String(identifier || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+}
+
+/** `description`, `label`, `*_desc`, `displayName`...: a field that holds words for people. */
+function isDescriptionSlot(identifier) {
+  const w = slotWords(identifier);
+  return w.length > 0 && (DESCRIPTION_HEADS.has(w[w.length - 1]) || w[0] === 'display');
+}
+
+/** `envVar`, `apiKeyEnv`, `key_name`, `ENV_*`: a field that names an env var. */
+function isReferenceSlot(identifier) {
+  const w = slotWords(identifier);
+  return w.length > 0 && (REFERENCE_HEADS.has(w[w.length - 1]) || w[0] === 'env');
+}
+
+/** True when `value` is an upper-case env-var name. */
 function isEnvVarNameValue(value) {
   return typeof value === 'string' && ENV_NAME_VALUE_RE.test(value);
 }
 
-/** Two or more plain words separated by spaces: a description, not a credential. */
+/** Two or more plain words separated by spaces. */
 function isProseValue(value) {
   if (typeof value !== 'string' || !/\s/.test(value.trim())) return false;
   const words = value.trim().split(/\s+/);
@@ -113,10 +141,49 @@ function isProseValue(value) {
 }
 
 /**
- * True when `value` (the text between the quotes) names something instead of
- * holding a credential: a filename, a credential-word slug, an env-var name,
- * a dunder sentinel, a prose description, or a negative-probe token. Never
- * when it is credential-shaped.
+ * May prose sit in this slot without being a credential? In a description or
+ * label field, always. In any other slot (password, secret, token, key, pass,
+ * pwd, credential, auth ...) only when the prose is a sentence or a
+ * description of a credential (it says "the", "is", "token", "key"): a
+ * diceware passphrase (`correct horse battery staple`) is a credential.
+ * @param {string} identifier
+ * @param {string} value
+ * @returns {boolean}
+ */
+function proseIsExemptForSlot(identifier, value) {
+  if (!isProseValue(value)) return false;
+  if (isDescriptionSlot(identifier)) return true;
+  return value.trim().toLowerCase().split(/\s+/).some((w) => SENTENCE_WORDS.has(w.replace(/[.,;:!?]$/, '')));
+}
+
+/** Env-var names the file reads (`process.env.X`, `os.environ["X"]`, `getenv("X")`). */
+function envNamesReadIn(text) {
+  const names = new Set();
+  const re = /(?:process\.env\.|process\.env\[\s*['"]|environ(?:\.get)?\s*[([]\s*['"]|getenv\(\s*['"]|Deno\.env\.get\(\s*['"]|\$\{?)([A-Z][A-Z0-9_]+)/g;
+  let m;
+  while ((m = re.exec(text || '')) !== null) names.add(m[1]);
+  return names;
+}
+
+function envNameIsReference(identifier, value, readNames) {
+  if (!ENV_NAME_VALUE_RE.test(value)) return false;
+  if (isReferenceSlot(identifier)) return true;
+  if (readNames && readNames.has(value)) return true;
+  const slot = slotWords(identifier);
+  const val = value.toLowerCase().split('_');
+  const norm = (a) => a.join('');
+  if (slot.length > 0 && norm(val).includes(norm(slot))) return true; // apiKey: "VULTR_API_KEY"
+  let shared = 0; // alias map: VAPRON_API_KEY -> TALLRIG_API_KEY
+  while (shared < slot.length && shared < val.length && slot[slot.length - 1 - shared] === val[val.length - 1 - shared]) shared += 1;
+  return shared >= 2;
+}
+
+/**
+ * Value-only form: true when `value` (the text between the quotes) names a
+ * file, a credential slot, a dunder sentinel, or is a recognised negative-probe
+ * fixture literal, instead of holding a credential. Never when it is
+ * credential-shaped. The decisions that need the NAME of the slot (prose, env
+ * names, role words) are in `assignmentNamesSomething`.
  * @param {string} value
  * @returns {boolean}
  */
@@ -124,25 +191,30 @@ function valueNamesSomething(value) {
   if (typeof value !== 'string' || !value) return false;
   if (isCredentialShaped(value)) return false;
   if (FILENAME_VALUE_RE.test(value)) return true;
-  if (ENV_NAME_VALUE_RE.test(value) || SENTINEL_VALUE_RE.test(value)) return true;
-  if (isProseValue(value)) return true;
-  if (NEGATIVE_PROBE_RE.test(value) && NEGATIVE_PROBE_WORD_RE.test(value)) return true;
+  if (SENTINEL_VALUE_RE.test(value) || NEGATIVE_PROBE_RE.test(value)) return true;
   return LABEL_VALUE_RE.test(value) && LABEL_CREDENTIAL_WORD_RE.test(value);
 }
 
 /**
- * Key-aware form: `valueNamesSomething`, plus an ALL_CAPS env-var slot
- * (`POSTGRES_PASSWORD`, at least one underscore) holding a role word
- * (`"password"`). A lower-case account field (`password: 'password'`) is a weak
- * default and still fires (tests/secrets-corpus6-precision.test.js).
+ * Slot-aware form. `valueNamesSomething`, plus, by what the slot is:
+ *   - prose in a description slot, or a sentence about a credential (not a
+ *     passphrase) anywhere;
+ *   - an env-var NAME in a reference slot, a self-describing slot
+ *     (`apiKey: "VULTR_API_KEY"`), an alias map, or a name the file reads;
+ *   - a role word (`"password"`) in an ALL_CAPS env slot. A lower-case account
+ *     field (`password: 'password'`) is a weak default and still fires.
  * @param {string} identifier the full assigned name
  * @param {string} value
+ * @param {{readNames?: Set<string>}} [ctx]
  * @returns {boolean}
  */
-function assignmentNamesSomething(identifier, value) {
+function assignmentNamesSomething(identifier, value, ctx) {
+  if (typeof value !== 'string' || !value) return false;
   if (valueNamesSomething(value)) return true;
-  return typeof identifier === 'string' && ENV_SLOT_NAME_RE.test(identifier)
-    && typeof value === 'string' && ROLE_LABEL_VALUE_RE.test(value);
+  if (isCredentialShaped(value)) return false;
+  if (proseIsExemptForSlot(identifier, value)) return true;
+  if (envNameIsReference(identifier, value, ctx && ctx.readNames)) return true;
+  return typeof identifier === 'string' && ENV_SLOT_NAME_RE.test(identifier) && ROLE_LABEL_VALUE_RE.test(value);
 }
 
 /**
@@ -166,6 +238,10 @@ module.exports = {
   isCredentialShaped,
   isEnvVarNameValue,
   isProseValue,
+  isDescriptionSlot,
+  isReferenceSlot,
+  proseIsExemptForSlot,
+  envNamesReadIn,
   valueNamesSomething,
   assignmentNamesSomething,
   connectionStringIsInert,

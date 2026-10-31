@@ -67,14 +67,34 @@ const fires = async (body, why) => assert.ok((await scan(body)).all.length >= 1,
 
 describe('class a/i: an env-var name as the value', () => {
   it('quiet: apiKey: "VULTR_API_KEY"', () => quiet('const c = { apiKey: "VULTR_API_KEY" };\n'));
-  it('quiet: an alias map of env names', () => quiet('const A = { OLD_API_KEY: "NEW_API_KEY", OLD_TOKEN: "NEW_TOKEN" };\n'));
+  it('quiet: an alias map of env names', () => quiet('const A = { OLD_API_KEY: "NEW_API_KEY", LEGACY_AUTH_TOKEN: "CURRENT_AUTH_TOKEN" };\n'));
   it('fires: a real key in the same slot', () => fires(`const c = { apiKey: "${REAL_KEY}" };\n`));
+  it('fires: a real-looking upper-case value in a plain key slot', () => fires('const API_KEY = "SOME_REAL_LOOKING_KEY";\n'));
+  it('quiet: a name slot, or a name the file reads', async () => {
+    await quiet('const c = { keyName: "SOME_REAL_LOOKING_KEY", apiKeyEnv: "VENDOR_SECRET_X" };\n');
+    await quiet('const API_KEY = "SOME_REAL_LOOKING_KEY";\nconst v = process.env.SOME_REAL_LOOKING_KEY;\n');
+  });
   it('fires: an upper-case value that is key-shaped', () => fires('const c = { apiKey: "SK_LIVE_9F2B7C1D4E6A8B0C2D4E6F" };\n'));
 });
 
 describe('class b: prose describing a credential', () => {
   it('quiet: install_token: "app installation token"', () => quiet('const c = { install_token: "app installation token" };\n'));
   it('fires: a value with digits among words is key-shaped', () => fires(`const c = { install_token: "${REAL_KEY}" };\n`));
+  it('quiet: prose in a description or label slot', () =>
+    quiet('const c = { description: "summer sunshine river", label: "blue monkey dance" };\n'));
+  it('fires: a diceware passphrase in a credential slot', async () => {
+    await fires('const secret = "blue monkey dance";\n');
+    await fires('const token = "alpha bravo charlie";\n');
+    await fires('const o = { password: "correct horse battery staple" };\n');
+    await fires('const o = { DB_PASSWORD: "summer sunshine river" };\n');
+  });
+  it('fires: an unquoted multi-word dotenv value', async () => {
+    assert.ok((await scan('ADMIN_PASSWORD=orbit cactus lantern velvet\n', 'config.env')).all.length >= 1);
+    assert.ok((await scan('DB_PASSWORD=summer sunshine river\n', 'config.env')).all.length >= 1);
+  });
+  it('quiet: an unquoted sentence in a dotenv value', async () => {
+    assert.deepStrictEqual((await scan('CRON_SECRET=the scan queue is never drained\n', 'config.env')).all, []);
+  });
   it('classifier: one word and digit-bearing text are not prose', () => {
     assert.strictEqual(shape.isProseValue('installation'), false);
     assert.strictEqual(shape.isProseValue('hunter2 hunter3'), false);
@@ -131,6 +151,7 @@ describe('class g: hosts on the reserved .invalid TLD', () => {
 
 describe('class h: negative-probe tokens', () => {
   it('quiet: token: "glcr_garbage"', () => quiet('const t = { token: "glcr_garbage" };\n'));
+  it('fires: a real-looking password with an incidental probe-ish word', () => fires('const password = "prod-revoked-pass";\n'));
   it('fires: a prefixed token that is not a probe word', () => fires(`const t = { token: "glcr_${REAL_PW}" };\n`));
 });
 

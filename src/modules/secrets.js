@@ -252,13 +252,16 @@ function identifierKeyed(name) {
 const OAUTH_ENUM_VALUES = new Set([
   'refresh_token', 'authorization_code', 'client_credentials', 'password', 'bearer', 'code', 'token',
 ]);
+// `KEY=value with spaces` in a dotenv file, the key naming a credential.
+const UNQUOTED_DOTENV_SECRET_RE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API_?KEY)[A-Za-z0-9_]*)\s*=\s*([^'"\s#$`][^#\r\n$`]*?)\s*$/i;
+const isProseLike = (v) => /^[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*)+$/.test(v) && v.length >= 8;
 const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 
 // FILENAME_VALUE_RE, isCredentialShaped and the label shape: one definition,
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert,
+  connectionStringIsInert, proseIsExemptForSlot, envNamesReadIn,
 } = require('../core/secret-value-shape');
 
 /**
@@ -640,7 +643,7 @@ class SecretsModule extends BaseModule {
     // keyword. Called with the match alone, only the keyword is known.
     const before = scanLine ? (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0] : '';
     const named = match.match(/^[\w$]*/)[0];
-    return assignmentNamesSomething(before + named, q[1]);
+    return assignmentNamesSomething(before + named, q[1], { readNames: this._readNames });
   }
 
   /**
@@ -906,7 +909,7 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
-  _looksLikeProse(match) {
+  _looksLikeProse(match, scanLine, m) {
     const q = match.match(/['"]([^'"]*)$/);
     if (!q) return false;
     const value = q[1];
@@ -920,7 +923,12 @@ class SecretsModule extends BaseModule {
     // Every word must be plain language: letters, digits, and ordinary
     // sentence punctuation. Underscores, braces, brackets and backslashes
     // signal code, so a value containing them is not treated as prose.
-    return words.every((w) => /^[A-Za-z0-9''""«»,.;:!?()\-—–/&%]+$/.test(w));
+    if (!words.every((w) => /^[A-Za-z0-9''""«»,.;:!?()\-—–/&%]+$/.test(w))) return false;
+    // Prose is exempt only where words are expected: a description field, or
+    // a sentence about a credential. `password: "correct horse battery
+    // staple"` is a passphrase, i.e. a credential (shared rule, one home).
+    const before = scanLine && m ? (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0] : '';
+    return proseIsExemptForSlot(before + match.match(/^[\w$]*/)[0], value);
   }
 
   /**
@@ -1023,11 +1031,13 @@ class SecretsModule extends BaseModule {
       const content = fs.readFileSync(file, 'utf-8');
       const lines = content.split(/\r?\n/);
       const found = [];
+      this._readNames = envNamesReadIn(content);
       // Block-comment / docstring / regex-literal context, from the shared
       // stripper — only for the languages it parses (DOC_CONTEXT_EXTENSIONS).
       const ext = path.extname(file).toLowerCase();
       const masked = DOC_CONTEXT_EXTENSIONS.has(ext) ? this._maskedLines(content, relUnix) : null;
       const python = ext === '.py';
+      const dotenvFile = /(?:^|[\\/])\.env(?:\.[\w.-]+)?$|\.env$/i.test(relUnix);
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -1110,6 +1120,21 @@ class SecretsModule extends BaseModule {
         // Skip comment lines
         if (isFullLineComment) continue;
 
+        // An UNQUOTED multi-word value in a dotenv file: `ADMIN_PASSWORD=orbit
+        // cactus lantern velvet`. Every pattern below needs a quote, so a
+        // passphrase written the way dotenv writes values was invisible.
+        if (dotenvFile && !isFullLineComment) {
+          const un = UNQUOTED_DOTENV_SECRET_RE.exec(line);
+          if (un && isProseLike(un[2]) && !PLACEHOLDER_VALUE_RE.test(un[2]) && !proseIsExemptForSlot(un[1], un[2])) {
+            found.push({
+              type: 'Password/Secret',
+              line: i + 1,
+              preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : ''),
+              live: true,
+            });
+          }
+        }
+
         for (const pattern of this.patterns) {
           // Reset regex lastIndex for global regexes
           pattern.regex.lastIndex = 0;
@@ -1149,7 +1174,7 @@ class SecretsModule extends BaseModule {
               // the name matches the rule, the value is an English sentence.
               // Credentials are contiguous high-entropy strings; sentences
               // are not. See _looksLikeProse for the exact test.
-              if (this._looksLikeProse(m[0])) continue;
+              if (this._looksLikeProse(m[0], scanLine, m)) continue;
               // Skip values that READ a secret rather than contain one.
               // See _looksLikeReference for the exact test.
               if (this._looksLikeReference(m[0])) continue;
