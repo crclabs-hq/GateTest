@@ -1,0 +1,154 @@
+'use strict';
+
+// Precision from the 2026-10-31 full scans of two platforms (synthetic
+// fixtures, not their code). Each exemption is a control pair: the shape that
+// must go quiet, and the neighbouring shape that must keep firing.
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const AuthBypass = require('../src/modules/auth-bypass');
+
+async function findings(content, rel = 'src/server.ts') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-authbypass-scoped-'));
+  try {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+    const checks = [];
+    await new AuthBypass().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); } }, { projectRoot: root });
+    return checks.filter((c) => !c.passed);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const ids = (f) => f.map((x) => x.id.split(':').slice(0, 2).join(':'));
+const HONO = 'import { Hono } from "hono";\nconst app = new Hono();\n';
+
+describe('authBypass — credential checked inside the handler', () => {
+  it('named handler with a constant-time token compare returning 404 is protected', async () => {
+    const f = await findings(HONO + [
+      'function handleSetup(c) {',
+      '  if (!setupTokenMatches(c.req.header("x-setup"))) return c.text("not found", 404);',
+      '  return c.json({ ok: true });',
+      '}',
+      'app.post("/setup/init", handleSetup);',
+    ].join('\n'));
+    assert.deepEqual(ids(f), []);
+  });
+
+  it('arrow-const handler comparing with timingSafeEqual is protected', async () => {
+    const f = await findings(HONO + [
+      'const handle = async (c) => {',
+      '  const ok = crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));',
+      '  if (!ok) return c.json({}, 401);',
+      '  return c.json({ ok });',
+      '};',
+      'app.post("/jobs/run", handle);',
+    ].join('\n'));
+    assert.deepEqual(ids(f), []);
+  });
+
+  it('CONTROL: a named handler with no check still fires', async () => {
+    const f = await findings(HONO + [
+      'function handleSetup(c) { return c.json({ ok: true }); }',
+      'app.post("/setup/init", handleSetup);',
+    ].join('\n'));
+    assert.deepEqual(ids(f), ['auth-bypass:src/server.ts']);
+  });
+
+  it('CONTROL: a mutating inline route with no auth anywhere fires', async () => {
+    const f = await findings(HONO + 'app.post("/orders", async (c) => c.json(await create(await c.req.json())));\n');
+    assert.deepEqual(ids(f), ['auth-bypass:src/server.ts']);
+  });
+});
+
+describe('authBypass — loopback', () => {
+  it('a route behind an isOnBoxCaller guard is quiet when it is not a control route', async () => {
+    const f = await findings(HONO + [
+      'app.post("/internal/ingest", async (c) => {',
+      '  if (!isOnBoxCaller(c)) return c.text("no", 403);',
+      '  return c.json({ ok: true });',
+      '});',
+    ].join('\n'));
+    assert.deepEqual(ids(f), []);
+  });
+
+  it('a loopback bind visible in the module silences ordinary routes', async () => {
+    const f = await findings(HONO + [
+      'app.post("/ingest", async (c) => c.json({ ok: true }));',
+      'Bun.serve({ hostname: "127.0.0.1", port: 8080, fetch: app.fetch });',
+    ].join('\n'));
+    assert.deepEqual(ids(f), []);
+  });
+
+  it('CONTROL: loopback guard in front of /deploy is a distinct lower-confidence finding', async () => {
+    const f = await findings(HONO + [
+      'app.post("/deploy", async (c) => {',
+      '  if (!isOnBoxCaller(c)) return c.text("no", 403);',
+      '  return c.json({ started: true });',
+      '});',
+    ].join('\n'));
+    assert.deepEqual(ids(f), ['auth-bypass:loopback-only']);
+    assert.equal(f[0].meta.severity, 'warning');
+    assert.match(f[0].meta.message, /control route relies only on loopback; reachable by any process on the host/);
+  });
+
+  it('CONTROL: a loopback bind does not excuse /rollback either', async () => {
+    const f = await findings(HONO + [
+      'app.post("/rollback", async (c) => c.json({ ok: true }));',
+      'serve({ hostname: "127.0.0.1", fetch: app.fetch });',
+    ].join('\n'));
+    assert.deepEqual(ids(f), ['auth-bypass:loopback-only']);
+  });
+
+  it('CONTROL: a control route with a bearer check is plainly protected (no finding at all)', async () => {
+    const f = await findings(HONO + [
+      'app.post("/deploy", async (c) => {',
+      '  if (!isOnBoxCaller(c)) return c.text("no", 403);',
+      '  if (c.req.header("authorization") !== `Bearer ${process.env.DEPLOY_TOKEN}`) return c.text("no", 401);',
+      '  return c.json({ started: true });',
+      '});',
+    ].join('\n'));
+    assert.deepEqual(ids(f), []);
+  });
+});
+
+describe('authBypass — path token and "public by design"', () => {
+  it('an unguessable token in the path that the handler reads is the credential', async () => {
+    const f = await findings(HONO + [
+      'app.get("/handoff/:token", async (c) => {',
+      '  const row = await lookup(c.req.param("token"));',
+      '  return row ? c.json(row) : c.notFound();',
+      '});',
+    ].join('\n'));
+    assert.deepEqual(ids(f), []);
+  });
+
+  it('CONTROL: a token param the handler never reads, and an :id param, still fire', async () => {
+    const a = await findings(HONO + 'app.post("/handoff/:token", async (c) => c.json({ ok: true }));\n');
+    assert.deepEqual(ids(a), ['auth-bypass:src/server.ts']);
+    const b = await findings(HONO + 'app.post("/users/:id", async (c) => c.json(await del(c.req.param("id"))));\n');
+    assert.deepEqual(ids(b), ['auth-bypass:src/server.ts']);
+  });
+
+  it('"public by design" with a stated reason suppresses', async () => {
+    const f = await findings(HONO + [
+      '// Public by design: usernames are public on every profile page.',
+      'app.post("/lookup", async (c) => c.json(await find(await c.req.json())));',
+    ].join('\n'));
+    assert.deepEqual(ids(f), []);
+  });
+
+  it('CONTROL: a bare "public by design" does not suppress', async () => {
+    const f = await findings(HONO + [
+      '// public by design',
+      'app.post("/lookup", async (c) => c.json(await find(await c.req.json())));',
+    ].join('\n'));
+    assert.deepEqual(ids(f), ['auth-bypass:src/server.ts']);
+  });
+});
