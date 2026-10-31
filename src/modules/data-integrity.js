@@ -13,6 +13,34 @@ const { repoRelative } = require('../core/repo-path');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 
+/** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
+ *  not matched: only the literal builders). */
+const DRIZZLE_TABLE_RE = /\b(?:pgTable|sqliteTable|mysqlTable)\s*\(/g;
+const DRIZZLE_IMPORT_RE = /(?:from\s+|require\s*\(\s*|import\s+)['"]drizzle-orm(?:\/[^'"]*)?['"]/;
+/** A real primary key: `.primaryKey(` on a column or a composite `primaryKey({`. A column
+ *  merely NAMED primaryKey-something is not one. */
+const DRIZZLE_PK_RE = /\.primaryKey\s*\(|\bprimaryKey\s*\(\s*\{/;
+
+/** Drizzle tables in one file: `{ index, body }` where body is the text inside
+ *  the balanced parentheses of the table call. Empty unless the file imports
+ *  drizzle-orm (a function called pgTable elsewhere is not a Drizzle table). */
+function drizzleTables(content) {
+  if (!DRIZZLE_IMPORT_RE.test(content)) return [];
+  const tables = [];
+  const re = new RegExp(DRIZZLE_TABLE_RE.source, 'g');
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    let depth = 1;
+    let j = re.lastIndex;
+    for (; j < content.length && depth > 0; j += 1) {
+      if (content[j] === '(') depth += 1;
+      else if (content[j] === ')') depth -= 1;
+    }
+    tables.push({ index: m.index, body: content.slice(re.lastIndex, j) });
+  }
+  return tables;
+}
+
 const SENSITIVE_WORD_RE = /password|secret|token/i;
 
 /** Every `JSON.stringify(` call on one line, with the text inside its own
@@ -222,8 +250,23 @@ class DataIntegrityModule extends BaseModule {
     // Mongoose
     const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS_NO_JSX);
     let hasMongoose = false;
+    let drizzleTableCount = 0;
     for (const file of jsFiles) {
       const content = fs.readFileSync(file, 'utf-8');
+      const tables = drizzleTables(content);
+      drizzleTableCount += tables.length;
+      for (const t of tables) {
+        if (DRIZZLE_PK_RE.test(t.body)) continue;
+        const relPath = repoRelative(projectRoot, file);
+        const line = content.slice(0, t.index).split(/\r?\n/).length;
+        result.addCheck(`data:drizzle-no-primary-key:${relPath}:${line}`, false, {
+          file: relPath,
+          line,
+          severity: 'warning',
+          message: 'Drizzle table defined without a primary key',
+          suggestion: 'Add .primaryKey() to an id column, or a composite primaryKey({ columns }) for a join table',
+        });
+      }
       if (content.includes('mongoose.Schema') || content.includes('new Schema(')) {
         hasMongoose = true;
         const relPath = repoRelative(projectRoot, file);
@@ -240,7 +283,14 @@ class DataIntegrityModule extends BaseModule {
       }
     }
 
-    if (!hasMongoose && !hasPrisma) {
+    if (drizzleTableCount > 0) {
+      result.addCheck('data:drizzle-schema', true, {
+        severity: 'info',
+        message: `Drizzle schema checked: ${drizzleTableCount} table(s)`,
+      });
+    }
+
+    if (!hasMongoose && !hasPrisma && drizzleTableCount === 0) {
       result.addCheck('data:models', true, {
         message: 'No ORM schema detected — skipping',
         severity: 'info',

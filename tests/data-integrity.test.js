@@ -562,3 +562,82 @@ describe('DataIntegrityModule — operator CLIs printing what they were told to 
     ]);
   });
 });
+
+/**
+ * Drizzle schemas in a workspace package (packages/db/src/schema.ts) used to
+ * read as "No ORM schema detected" because only Prisma and Mongoose were
+ * recognised. Now they are checked (tables without a primary key), and the
+ * Prisma / Mongoose paths are untouched.
+ */
+describe('data-integrity — Drizzle schemas are checked, not "no ORM"', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-di-drizzle-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  function plant(rel, content) {
+    const abs = path.join(tmp, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+  }
+  async function scan() {
+    plant('package.json', '{"name":"t","version":"1.0.0"}\n');
+    const result = makeResult();
+    await new DataIntegrityModule().run(result, { projectRoot: tmp });
+    return result.checks;
+  }
+  const IMPORT = "import { pgTable, text, uuid, primaryKey } from 'drizzle-orm/pg-core';\n";
+
+  it('POSITIVE (now checks): a workspace package pgTable schema is detected and a PK-less table fires', async () => {
+    plant('packages/db/src/schema.ts', IMPORT + [
+      "export const users = pgTable('users', { id: uuid('id').primaryKey(), name: text('name') });",
+      "export const events = pgTable('events', { name: text('name') });",
+    ].join('\n'));
+    const checks = await scan();
+    assert.ok(!checks.some((c) => c.name === 'data:models'), 'must not say "No ORM schema detected"');
+    assert.ok(checks.some((c) => c.name === 'data:drizzle-schema' && c.passed));
+    const fired = checks.filter((c) => c.name.startsWith('data:drizzle-no-primary-key') && !c.passed);
+    assert.equal(fired.length, 1);
+    assert.match(fired[0].name, /schema\.ts:3$/);
+  });
+
+  it('NEGATIVE (stays quiet): composite primaryKey and sqlite/mysql builders pass', async () => {
+    plant('packages/db/src/schema.ts', [
+      "import { sqliteTable, mysqlTable, integer, primaryKey } from 'drizzle-orm/sqlite-core';",
+      "export const a = sqliteTable('a', { x: integer('x'), y: integer('y') }, (t) => ({ pk: primaryKey({ columns: [t.x, t.y] }) }));",
+      "export const b = mysqlTable('b', { id: integer('id').primaryKey() });",
+    ].join('\n'));
+    const checks = await scan();
+    assert.ok(checks.some((c) => c.name === 'data:drizzle-schema'));
+    assert.ok(!checks.some((c) => c.name.startsWith('data:drizzle-no-primary-key')));
+  });
+
+  it('CONTROL: a column merely NAMED primaryKey-something is not a primary key (still fires)', async () => {
+    plant('packages/db/src/schema.ts', IMPORT + "export const t = pgTable('t', { primaryKeyHolder: text('primaryKeyHolder') });");
+    const checks = await scan();
+    assert.equal(checks.filter((c) => c.name.startsWith('data:drizzle-no-primary-key') && !c.passed).length, 1);
+  });
+
+  it('a CommonJS require("drizzle-orm/pg-core") schema is detected too', async () => {
+    plant('packages/db/src/schema.js', "const { pgTable, uuid } = require('drizzle-orm/pg-core');\nexports.u = pgTable('u', { id: uuid('id').primaryKey() });");
+    const checks = await scan();
+    assert.ok(checks.some((c) => c.name === 'data:drizzle-schema'));
+    assert.ok(!checks.some((c) => c.name === 'data:models'));
+  });
+
+  it('CONTROL: a pgTable() call in a file that does not import drizzle-orm is not a Drizzle table', async () => {
+    plant('src/own.ts', "function pgTable(n: string) { return n; }\nexport const t = pgTable('x');\n");
+    const checks = await scan();
+    assert.ok(checks.some((c) => c.name === 'data:models'), 'still "No ORM schema detected"');
+    assert.ok(!checks.some((c) => c.name.startsWith('data:drizzle')));
+  });
+
+  it('Prisma and Mongoose detection still work beside Drizzle', async () => {
+    plant('prisma/schema.prisma', 'model User { id Int @id\n email String @unique }');
+    plant('src/models/user.js', "const mongoose = require('mongoose');\nconst S = new mongoose.Schema({ email: String });\n");
+    plant('packages/db/src/schema.ts', IMPORT + "export const u = pgTable('u', { id: uuid('id').primaryKey() });");
+    const checks = await scan();
+    assert.ok(checks.some((c) => c.name === 'data:prisma-schema'));
+    assert.ok(checks.some((c) => c.name === 'data:mongoose-validation:src/models/user.js' && !c.passed));
+    assert.ok(checks.some((c) => c.name === 'data:drizzle-schema'));
+  });
+});
