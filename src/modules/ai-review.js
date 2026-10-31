@@ -98,6 +98,7 @@ class AiReviewModule extends BaseModule {
     if (!apiKey) {
       result.addCheck('ai-review:not-configured', true, {
         severity: 'info',
+        notChecked: true,
         message: 'AI code review skipped — set ANTHROPIC_API_KEY to enable',
       });
       return;
@@ -124,6 +125,7 @@ class AiReviewModule extends BaseModule {
     if (filesToReview.length === 0) {
       result.addCheck('ai-review:no-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No files to review',
       });
       return;
@@ -151,6 +153,7 @@ class AiReviewModule extends BaseModule {
     if (fileContents.length === 0) {
       result.addCheck('ai-review:empty', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No reviewable file content found',
       });
       return;

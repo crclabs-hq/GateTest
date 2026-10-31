@@ -1,0 +1,4 @@
+SET ROLE postgres;
+CREATE EXTENSION vector;
+RESET ROLE;
+CREATE EXTENSION postgis;

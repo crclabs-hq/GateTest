@@ -23,15 +23,13 @@ export function Mark({ shape, ink }: { shape: "dot" | "ring"; ink: "accent" | "i
 
 const LOCAL_SUB =
   "Infrastructure secrets for this service. Values are typed here by the owner, encrypted at rest, written to the service env file on Apply, and never shown back — only an 8-character fingerprint.";
-const TALLRIG_SUB =
-  "Runtime secrets for this service. Tallrig is the source of truth: edit them there and the box pulls them. Values are never shown here — only an 8-character fingerprint.";
 
-export function Header({ children, tallrigSource = false }: { children?: ReactNode; tallrigSource?: boolean }) {
+export function Header({ children }: { children?: ReactNode }) {
   return (
     <div className="gs-head">
       <div>
         <h1 className="gs-title">Secrets</h1>
-        <p className="gs-sub">{tallrigSource ? TALLRIG_SUB : LOCAL_SUB}</p>
+        <p className="gs-sub">{LOCAL_SUB}</p>
       </div>
       {children ? <div className="gs-head-actions">{children}</div> : null}
     </div>

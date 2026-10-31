@@ -164,6 +164,8 @@ const FLAG_SPEC = [
   // (bin/gatetest.js), same pattern as every other explicit-flag-beats-env
   // case in this file.
   { flags: ['--budget'], key: 'budget', type: 'int' },
+  // Request the sensitive auth URLs the crawl otherwise never touches (logout, password reset, ...): the owner's own authenticated runs only.
+  { flags: ['--crawl-allow-sensitive-auth'], key: 'crawlAllowSensitiveAuth', type: 'boolean' },
   { flags: ['--crawl-max'], key: 'crawlMax', type: 'int' },
   { flags: ['--crawl-page-timeout'], key: 'crawlPageTimeout', type: 'int' },
   // How many crawled pages the page-level modules audit under --crawl

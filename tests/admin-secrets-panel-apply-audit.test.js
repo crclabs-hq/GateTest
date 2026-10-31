@@ -124,7 +124,7 @@ describe('b. out_of_sync is pending, not a failure', () => {
   it('the panel renders a neutral notice with Apply for out_of_sync, and the status card drops the problem weight', () => {
     const panel = read('SecretsPanel.tsx');
     assert.match(panel, /reason === "out_of_sync" \? \(\s*<PendingApplyNotice[\s\S]*?onApply=\{\(\) => void onApply\(\)\}/);
-    assert.match(panel, /\{localOpen && data\.applyState\?\.applied === false/, 'the local Apply sits behind the break-glass disclosure while Tallrig is live');
+    assert.match(panel, /\{data\.applyState\?\.applied === false/, 'the pending-apply notice is always available: the vault is the only source (ADR-007)');
     const header = read('PanelHeader.tsx');
     const notice = header.slice(header.indexOf('export function PendingApplyNotice'));
     assert.match(notice, /className="gs-notice neutral gs-notice-row"/);

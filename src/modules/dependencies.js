@@ -76,6 +76,7 @@ class DependenciesModule extends BaseModule {
     if (manifests.length === 0) {
       result.addCheck('dependencies:no-manifests', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No dependency manifests found — skipping',
       });
       return;
