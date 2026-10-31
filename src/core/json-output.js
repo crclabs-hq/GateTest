@@ -252,6 +252,9 @@ function buildJsonOutput(summary, ctx) {
     // root keys — never a placeholder object. See src/core/config.js
     // getUnknownKeysCheck() for the one definition of this shape.
     configCheck: summary.configCheck || null,
+    // Doctrine #1: the keys this scan ignored, always an array (`[]` says
+    // "none"); same list as configCheck.keys, one definition.
+    config: { ignoredKeys: (summary.configCheck && summary.configCheck.keys) || [] },
     failedModules: Array.isArray(summary.failedModules) ? summary.failedModules : [],
     report: ctx.reportPath || null,
     issues,

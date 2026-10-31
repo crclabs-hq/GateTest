@@ -70,6 +70,8 @@ class JsonReporter {
         // budget was set (runner.js `_buildSummary`; `gateStatus` is then
         // PARTIAL or NOT_CHECKED, never PASSED).
         budget: summary.budget || null,
+        // `.gatetest.json` keys this scan ignored; always an array.
+        config: { ignoredKeys: (summary.configCheck && summary.configCheck.keys) || [] },
         // Root cause on every red run (move 12) — why, which commit
         // introduced the first blocking finding (or an honest "not
         // checked"/"unknown"), and the exact replay command. Null on a

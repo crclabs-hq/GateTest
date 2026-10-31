@@ -14,6 +14,7 @@ const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
 const { budgetBannerLines, modulesLine, emptyScanVerdictLine } = require('../core/gate-status');
+const { configIgnoredLine } = require('../core/config-keys');
 const { NEEDS_HISTORY } = require('../core/history-checks');
 const _noiseRemote = require('../core/noise-remote');
 
@@ -140,6 +141,8 @@ class ConsoleReporter {
     console.log(`${COLORS.bold}${COLORS.cyan}  GATETEST - Quality Assurance Gate${COLORS.reset}`);
     console.log(`${COLORS.bold}${COLORS.cyan}========================================${COLORS.reset}`);
     console.log(`${COLORS.dim}  Modules: ${data.modules.join(', ')}${COLORS.reset}`);
+    const ignoredLine = configIgnoredLine(this.runner && this.runner.config);
+    if (ignoredLine) console.log(`${COLORS.yellow}  ${ignoredLine}${COLORS.reset}`);
     console.log('');
 
     // Issue #630 — in --parallel mode every module "starts" in the same
