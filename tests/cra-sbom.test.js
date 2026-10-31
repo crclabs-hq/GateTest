@@ -85,7 +85,7 @@ test('control: a tampered SBOM, tampered provenance or wrong key fails verificat
   sbomEdit.sbom.document.components.pop();
   assert.equal(verifyReport(sbomEdit, KEY).ok, false);
   const provEdit = JSON.parse(JSON.stringify(pack));
-  provEdit.provenance.artifacts.sbomSha256 = '0'.repeat(64);
+  provEdit.provenance.artifacts.packClaims.sbom = '0'.repeat(64);
   assert.equal(verifyReport(provEdit, KEY).ok, false);
   assert.equal(verifyReport(pack, 'z'.repeat(32)).ok, false);
 });

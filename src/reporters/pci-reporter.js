@@ -7,11 +7,13 @@
  */
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const PKG_VERSION = require('../../package.json').version;
-const { buildProvenance, signatureFor, canonicalJson } = require('../core/report-provenance');
+const { buildProvenance, signatureFor, packClaimDigests, PACK_KINDS } = require('../core/report-provenance');
 const { inventoryPage, diffInventories } = require('../core/pci-script-inventory');
 const { resolveReportDir } = require('../core/report-paths');
+
+// Every field that carries a claim; all of them go under the signature.
+const PCI_CLAIM_FIELDS = PACK_KINDS['pci-evidence'];
 
 const NOT_ASSESSED = Object.freeze([
   'Not a PCI DSS assessment: this is not a QSA assessment and not PCI compliance certification; it is supporting evidence only.',
@@ -51,8 +53,6 @@ async function writePciPack(config, url, opts = {}) {
   const timestamp = new Date().toISOString();
   const summary = { timestamp, gateStatus: inventory.status === 'inventoried' ? 'PASSED' : 'NOT_CHECKED', results: [] };
   const provenance = buildProvenance(summary, { projectRoot: config.projectRoot });
-  provenance.artifacts = { pciInventorySha256: crypto.createHash('sha256').update(canonicalJson(inventory)).digest('hex') };
-  const signature = signatureFor(provenance);
   const report = {
     gatetest: { version: PKG_VERSION, timestamp, gateStatus: summary.gateStatus, kind: 'pci-evidence' },
     framework: 'PCI DSS v4.0 requirements 6.4.3 and 11.6.1, payment-page script inventory',
@@ -62,8 +62,9 @@ async function writePciPack(config, url, opts = {}) {
     notAssessed: NOT_ASSESSED,
     results: [],
     provenance,
-    signature,
   };
+  provenance.artifacts = { packClaims: packClaimDigests(report, PCI_CLAIM_FIELDS) };
+  report.signature = signatureFor(provenance);
   const body = JSON.stringify(report, null, 2);
   const jsonPath = path.join(absDir, `gatetest-pci-${timestamp.replace(/[:.]/g, '-')}.json`);
   fs.writeFileSync(jsonPath, body);
