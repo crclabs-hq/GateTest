@@ -24,6 +24,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { checkTyposquat } = require('../core/supply-chain/typosquat');
 const { scanInstallScripts } = require('../core/supply-chain/install-scripts');
@@ -532,7 +533,7 @@ class DependenciesModule extends BaseModule {
     };
 
     const skipped = [];
-    for (const m of manifests) {
+    for (const m of [...manifests, ...this._workspaceManifests(projectRoot)]) {
       const list = manifestPackages(m.kind, m.content);
       if (list.notChecked) { skipped.push(`${m.rel} (${m.kind})`); continue; }
       for (const pkg of list) consider(pkg, m.rel, `declared in ${pkg.block}`);
@@ -550,6 +551,18 @@ class DependenciesModule extends BaseModule {
       severity: 'info',
       message: `dependency policy: ${policy.deny.length} denied name(s) checked against ${manifests.length} manifest(s) and ${lockfiles} root lockfile(s)${skipped.length ? `; NOT checked: ${skipped.join(', ')}` : ''}`,
     });
+  }
+
+  /** Nested package.json files (workspaces): where a monorepo declares what it really uses. */
+  _workspaceManifests(projectRoot) {
+    const out = [];
+    for (const full of this._collectFiles(projectRoot, ['.json'])) {
+      if (path.basename(full) !== 'package.json') continue;
+      const rel = repoRelative(projectRoot, full);
+      if (rel === 'package.json') continue;
+      try { out.push({ kind: 'npm', rel, content: fs.readFileSync(full, 'utf-8') }); } catch { /* unreadable: not part of the policy set */ }
+    }
+    return out;
   }
 
   _reportPolicyHit(result, v, pkg, rel, via) {

@@ -12,7 +12,7 @@
  * INVALID and exempts nothing. Once expired it stops exempting and says so on
  * the denial. Pure functions over text: the module reads the files.
  *
- * Lockfiles read: package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock,
+ * Lockfiles read: package-lock.json, yarn.lock, pnpm-lock.yaml, bun.lock (text; binary bun.lockb is not read), poetry.lock,
  * uv.lock, Cargo.lock, go.sum, Gemfile.lock, composer.lock. Manifest kinds
  * with no extractor here are returned in `notChecked`, never skipped silently.
  */
@@ -106,6 +106,16 @@ function yarnLock(text) {
   return found;
 }
 
+/** bun.lock (text, JSONC): each `"key": ["name@version", ...]` line in `packages`. */
+function bunLock(text) {
+  const found = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s+"[^"]+":\s*\["((?:@[^/"@]+\/)?[^@"]+)@([^"]+)"/.exec(line);
+    if (m) found.push(out('npm', m[1], m[2]));
+  }
+  return found;
+}
+
 function pnpmLock(text) {
   const found = [];
   let section = '';
@@ -160,6 +170,7 @@ const LOCKFILES = {
   'package-lock.json': npmLock,
   'yarn.lock': yarnLock,
   'pnpm-lock.yaml': pnpmLock,
+  'bun.lock': bunLock,
   'poetry.lock': (t) => tomlPackages(t, 'pypi'),
   'uv.lock': (t) => tomlPackages(t, 'pypi'),
   'Cargo.lock': (t) => tomlPackages(t, 'cargo'),

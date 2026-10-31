@@ -112,6 +112,19 @@ describe('dependencyPolicy — manifests and lockfiles', () => {
     assert.deepStrictEqual(p, ['@playwright/test', 'playwright-core']);
   });
 
+  it('Tallrig shape: playwright-core in a WORKSPACE package.json and in bun.lock', async () => {
+    fs.rmSync(path.join(tmp, 'package-lock.json'));
+    fs.mkdirSync(path.join(tmp, 'apps', 'web-v3'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'apps', 'web-v3', 'package.json'), JSON.stringify({ name: 'web-v3', devDependencies: { 'playwright-core': '1.60.0' } }));
+    write('bun.lock', '{\n  "lockfileVersion": 1,\n  "packages": {\n    "express": ["express@4.19.2", "", {}, "sha512-x"],\n    "playwright-core": ["playwright-core@1.60.0", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-y"],\n    "web-v3/@playwright/test": ["@playwright/test@1.60.0", "", {}, "sha512-z"],\n  }\n}\n');
+    const r = await run(tmp, { deny: DENY });
+    const hits = denied(r).map((c) => `${c.name.split(':')[3]}@${c.file}`).sort();
+    assert.ok(hits.includes('playwright-core@apps/web-v3/package.json'), hits.join());
+    assert.ok(hits.includes('playwright-core@bun.lock'));
+    assert.ok(hits.includes('@playwright/test@bun.lock'));
+    assert.ok(!hits.some((h) => h.startsWith('express')));
+  });
+
   it('says what it could not check (maven manifest)', async () => {
     write('pom.xml', '<project></project>');
     const r = await run(tmp, { deny: DENY });
