@@ -249,7 +249,7 @@ function cleanForeign(f) {
   const n = (v) => Math.max(0, Math.floor(Number(v) || 0));
   const byMarker = {};
   for (const [k, v] of Object.entries((f && f.byMarker) || {})) if (n(v) > 0) byMarker[k] = n(v);
-  return { honoured: n(f && f.honoured), notHonoured: n(f && f.notHonoured), refused: n(f && f.refused), byMarker, lineWide: n(f && f.lineWide) };
+  return { honoured: n(f && f.honoured), notHonoured: n(f && f.notHonoured), refused: n(f && f.refused), ineffective: n(f && f.ineffective), byMarker, lineWide: n(f && f.lineWide) };
 }
 
 /** The foreign-marker sentence(s) of a `summary.trust`, or null. */
@@ -262,11 +262,23 @@ function foreignSentence(trust) {
     out.push(`${plural(f.notHonoured)} ${f.notHonoured === 1 ? 'carries' : 'carry'} a foreign suppression marker that this untrusted scan did not honour.`);
   }
   if (trust.mode === TRUST.TRUSTED && f.honoured > 0) {
-    const by = Object.entries(f.byMarker).map(([k, v]) => `${k} x${v}`).join(', ');
-    out.push(`${plural(f.honoured)} suppressed by inline markers from other tools (${by})${f.lineWide > 0 ? '; NOSONAR silences every rule on its line, as in Sonar' : ''}.`);
+    const by = Object.entries(f.byMarker).map(([k, v]) => `${k}: ${v}${k === 'NOSONAR' ? ' line-wide' : ''}`).join(', ');
+    out.push(`${plural(f.honoured)} suppressed by inline markers (${by}).`);
   }
-  if (f.refused > 0) out.push(`${plural(f.refused)} not suppressed: suppression refused, high-confidence live credential or credential type not classified.`);
+  if (f.refused > 0) out.push(`${f.refused} suppression${f.refused === 1 ? '' : 's'} refused (high-confidence live credential, or credential type not classified).`);
+  if (f.ineffective > 0) out.push(`${f.ineffective} inline marker${f.ineffective === 1 ? '' : 's'} present but not effective (wrong rule family, another rule, partial lines or JSX text).`);
   return out.length ? out.join(' ') : null;
+}
+
+/**
+ * The foreign-marker note for a console or plain summary, in ANY mode (an
+ * untrusted run's full disclosure already contains it): null when no marker was
+ * seen. Console, JSON `disclosure` and the PR comment all read this sentence.
+ * @param {{mode?: string, foreignMarkers?: object}|null|undefined} trust a `summary.trust`
+ * @returns {string|null}
+ */
+function foreignMarkerNote(trust) {
+  return foreignSentence(trust);
 }
 
 /**
@@ -315,5 +327,6 @@ module.exports = {
   buildTrustRecord,
   disclosureSentence,
   untrustedDisclosure,
+  foreignMarkerNote,
   totalOf,
 };

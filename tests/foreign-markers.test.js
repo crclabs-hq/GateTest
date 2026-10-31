@@ -93,7 +93,7 @@ describe('security-family markers', () => {
   it('NOSONAR covers every family, and says it is line-wide', () => {
     const c = run(code('// NOSONAR'));
     assert.equal(c.suppressed, true);
-    assert.match(trust.disclosureSentence({ mode: 'trusted', total: 0, foreignMarkers: fm.summarize([{ checks: [c] }]) }), /NOSONAR silences every rule on its line/);
+    assert.match(trust.disclosureSentence({ mode: 'trusted', total: 0, foreignMarkers: fm.summarize([{ checks: [c] }]) }), /NOSONAR: 1 line-wide/);
     assert.equal(run("const k = 'x'; // NOSONAR\n", { module: 'secrets', line: 1, details: [{ type: 'Generic', line: 1 }] }).suppressed, true);
   });
   it('a lower-case nosonar is not Sonar\'s marker', () => {
@@ -128,7 +128,7 @@ describe('secret-family markers and the live-credential refusal', () => {
     const src = "a = 'x' // gitleaks:allow\nb = 'y'\n";
     const c = run(src, { module: 'secrets', line: 1, details: [{ type: 'Generic', line: 1 }, { type: 'Generic', line: 2 }] });
     assert.equal(c.suppressed, undefined);
-    assert.equal(c.foreignMarker, undefined);
+    assert.equal(c.foreignMarker.status, 'ineffective');
   });
   it('without a classifier, or without a type, a secret is not suppressed (not checked)', () => {
     const noClass = secret('// gitleaks:allow', [{ type: 'Generic', line: 1 }], { cls: null });
@@ -152,7 +152,7 @@ describe('the summary and the disclosure sentence', () => {
     assert.equal(s.honoured, 2);
     assert.deepEqual(s.byMarker, { nosec: 1, NOSONAR: 1 });
     const rec = trust.buildTrustRecord({ mode: 'trusted', reason: null }, {}, null, s);
-    assert.match(rec.disclosure, /2 findings suppressed by inline markers from other tools \(nosec x1, NOSONAR x1\)/);
+    assert.match(rec.disclosure, /2 findings suppressed by inline markers \(nosec: 1, NOSONAR: 1 line-wide\)/);
   });
   it('untrusted says how many it did not honour, with the exact sentence', () => {
     const s = fm.summarize([{ checks: [run(code('// nosec'), { trusted: false })] }]);
@@ -162,6 +162,95 @@ describe('the summary and the disclosure sentence', () => {
   });
   it('a record with no markers says nothing new', () => {
     assert.equal(trust.buildTrustRecord({ mode: 'trusted', reason: null }, {}, null, fm.summarize([])).disclosure, null);
+  });
+});
+
+describe('JSX text is not a comment', () => {
+  const jsx = (line) => `const a = 1;\n${line}\n`;
+  const at = (src, file) => run(src, { line: 2, file });
+  it('FIRES control: a real // comment after code in a .jsx file suppresses', () => {
+    assert.equal(at(jsx('const x = eval(y); // nosec'), 'src/a.jsx').suppressed, true);
+  });
+  it('a // inside JSX text does not suppress (the reviewer fixture)', () => {
+    const c = at(jsx('const x = <p>// nosec</p>; eval(y)'), 'src/a.jsx');
+    assert.equal(c.suppressed, undefined);
+    assert.match(c.foreignMarker.reason, /not suppressed: .*JSX text/);
+  });
+  it('a /* */ in JSX text does not suppress either', () => {
+    assert.equal(at(jsx('const x = <p>/* nosec */</p>; eval(y)'), 'src/a.tsx').suppressed, undefined);
+  });
+  it('JSX text on its own line above does not suppress', () => {
+    assert.equal(run("const a = (\n  <p>\n    // nosec\n  </p>\n);\neval(y);\n", { line: 3, file: 'src/a.jsx' }).suppressed, undefined);
+  });
+  it('a {/* */} JSX expression comment is a comment', () => {
+    assert.equal(run('const a = (\n  <p>\n    {/* nosec */}\n    {eval(y)}\n  </p>\n);\n', { line: 4, file: 'src/a.jsx' }).suppressed, true);
+  });
+  it('comparisons and generics are not elements', () => {
+    assert.equal(at(jsx('if (a < b && c > d) eval(y); // nosec'), 'src/a.tsx').suppressed, true);
+    assert.equal(at(jsx('const m: Map<string, number> = eval(y); // nosec'), 'src/a.tsx').suppressed, true);
+  });
+});
+
+describe('markers that are present but do nothing say so', () => {
+  it('the security module\'s secret rule is a secret rule, with the same refusal', () => {
+    const c = run("const k = 'x'; // gitleaks:allow\n", { name: 'security:secret:src/a.js:1', line: 1 });
+    assert.equal(c.suppressed, undefined);
+    assert.equal(c.foreignMarker.status, 'refused');
+    assert.equal(c.foreignMarker.reason, fm.REFUSED_UNCLASSIFIED);
+  });
+  it('a wrong-family marker is reported as not effective, with the reason', () => {
+    const c = run(code('// gitleaks:allow'));
+    assert.equal(c.suppressed, undefined);
+    assert.equal(c.foreignMarker.status, 'ineffective');
+    assert.match(c.foreignMarker.reason, /^not suppressed: gitleaks:allow does not cover this rule family/);
+  });
+  it('another rule id and partial coverage are reported too', () => {
+    assert.match(run(code('// nosemgrep: other-rule')).foreignMarker.reason, /names a different rule/);
+    const c = run("a = 'x' // gitleaks:allow\nb = 'y'\n", { module: 'secrets', line: 1, details: [{ type: 'Generic', line: 1 }, { type: 'Generic', line: 2 }] });
+    assert.match(c.foreignMarker.reason, /covers 1 of 2 lines/);
+  });
+  it('no marker, nothing said', () => {
+    assert.equal(run(code('// ordinary comment')).foreignMarker, undefined);
+  });
+  it('the ineffective count is summarised', () => {
+    assert.equal(fm.summarize([{ checks: [run(code('// gitleaks:allow'))] }]).ineffective, 1);
+  });
+});
+
+describe('the live-credential classifier composes with the secrets module export', () => {
+  it('reads VENDOR_SHAPED_TYPES when the secrets module exports it, else fails closed', () => {
+    const exported = require('../src/modules/secrets').VENDOR_SHAPED_TYPES;
+    const classify = fm.defaultLiveClassifier();
+    if (exported instanceof Set) {
+      assert.equal(typeof classify, 'function');
+      const live = [...exported][0];
+      assert.equal(classify(live), true);
+      assert.equal(classify('Generic Password'), false);
+      const c = run("const k = 'x'; // gitleaks:allow\n", { module: 'secrets', line: 1, details: [{ type: live, line: 1 }], cls: classify });
+      assert.equal(c.foreignMarker.reason, fm.REFUSED_LIVE);
+    } else {
+      assert.equal(classify, null, 'no export yet: the classifier is absent and secrets fail closed');
+    }
+  });
+});
+
+describe('console, JSON and PR comment agree on the foreign-marker line', () => {
+  const { foreignMarkerNote } = trust;
+  const publicComment = require('../lib/public-pr-comment');
+  const results = [{ checks: [run(code('// NOSONAR')), run(code('// NOSONAR')), run(code('// nosec'))] }];
+  const rec = trust.buildTrustRecord({ mode: 'trusted', reason: null }, {}, null, fm.summarize(results));
+  it('trusted: one sentence, NOSONAR visibly line-wide', () => {
+    assert.equal(foreignMarkerNote(rec), '3 findings suppressed by inline markers (NOSONAR: 2 line-wide, nosec: 1).');
+    assert.ok(rec.disclosure.includes(foreignMarkerNote(rec)), 'the JSON disclosure carries the same sentence');
+  });
+  it('refused suppressions are counted on the same line', () => {
+    const r2 = trust.buildTrustRecord({ mode: 'trusted', reason: null }, {}, null, { honoured: 1, refused: 2, byMarker: { nosec: 1 } });
+    assert.match(foreignMarkerNote(r2), /1 finding suppressed by inline markers \(nosec: 1\)\. 2 suppressions refused/);
+  });
+  it('the public comment note counts honoured markers as hidden findings', () => {
+    const view = publicComment.publicView([], { ...rec, counts: {}, suppressed: [], suppressedTotal: 0 });
+    assert.ok(view.note.line, 'the note is not null');
+    assert.match(view.note.line, /it hid 3 findings/);
   });
 });
 
@@ -195,6 +284,25 @@ describe('end to end through the engine', () => {
     assert.equal(s.gateStatus, 'BLOCKED');
     assert.equal(s.trust.foreignMarkers.notHonoured, 1);
     assert.match(s.trust.disclosure, /foreign suppression marker that this untrusted scan did not honour/);
+  });
+  it('the console and the plain summary print the line on a trusted scan, matching the JSON', async () => {
+    const { EventEmitter } = require('node:events');
+    const { ConsoleReporter } = require('../src/reporters/console-reporter');
+    const { plainSummaryLines } = require('../src/core/plain-summary');
+    const summary = (r => r.summary || r)(await scan(repo(`${EVAL} // NOSONAR`), {}));
+    const note = trust.foreignMarkerNote(summary.trust);
+    assert.equal(note, '1 finding suppressed by inline markers (NOSONAR: 1 line-wide).');
+    assert.ok(summary.trust.disclosure.includes(note), 'JSON');
+    const runner = new EventEmitter();
+    runner.options = {};
+    new ConsoleReporter(runner);
+    const lines = [];
+    const orig = console.log;
+    console.log = (...a) => lines.push(a.join(' '));
+    try { runner.emit('suite:end', summary); } finally { console.log = orig; }
+    const strip = (t) => t.replace(/\u001b\[[0-9;]*m/g, '');
+    assert.ok(strip(lines.join('\n')).includes(note), 'console');
+    assert.ok(strip(plainSummaryLines(summary, {}, { color: false }).join('\n')).includes(note), 'plain summary');
   });
   it('a marker in a string leaves the gate blocked even when trusted', async () => {
     assert.equal(status(await scan(repo("function run(input) { return eval(input, '// nosec'); }"), {})), 'BLOCKED');
