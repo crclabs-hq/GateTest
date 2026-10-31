@@ -52,7 +52,7 @@ describe('GT-D.2 distribution facts', () => {
     assert.match(code(path.join(APP, 'lib', 'gluecron-door.ts')), /Not available yet/);
   });
 
-  it('no public page calls the GitHub App a "private beta"', () => {
+  it('no public page calls the GitHub App a "private beta" (absence, not a replacement claim)', () => {
     const compare = fs.readdirSync(path.join(APP, 'compare'))
       .map((d) => path.join(APP, 'compare', d, 'page.tsx')).filter((p) => fs.existsSync(p));
     assert.deepStrictEqual(hits(/private beta/i, compare), []);
