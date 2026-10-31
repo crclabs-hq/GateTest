@@ -48,8 +48,16 @@ describe('error-swallow catch-noop: a typed fallback the caller branches on', ()
     const c = await scan({ 'src/a.ts': 'export async function f() {\n  const mod: unknown = await import("./x").catch(() => null);\n  const fn = (mod as { run?: () => void } | null)?.run;\n  return fn;\n}\n' });
     assert.strictEqual(blocking(c, 'catch-noop').length, 0);
   });
-  it('QUIET: member target stores the fallback on an object the caller reads', async () => {
-    const c = await scan({ 'src/a.ts': 'export async function f(out: Out, deps: Deps) {\n  if (deps.first) {\n    out.baseSha = await deps.first(out.sha).catch(() => null);\n  }\n}\n' });
+  it('QUIET: member target that is read later', async () => {
+    const c = await scan({ 'src/a.ts': 'export async function f(out: Out, deps: Deps) {\n  if (deps.first) {\n    out.baseSha = await deps.first(out.sha).catch(() => null);\n  }\n  return out.baseSha ?? "none";\n}\n' });
+    assert.strictEqual(blocking(c, 'catch-noop').length, 0);
+  });
+  it('FIRES: member target that is never read (a swallowed charge)', async () => {
+    const c = await scan({ 'src/a.ts': 'export async function f(o: Order) {\n  o.paid = await chargeCard(o).catch(() => null);\n  return o.id;\n}\n' });
+    assert.strictEqual(blocking(c, 'catch-noop').length, 1);
+  });
+  it('QUIET: `this.x` read by another method of the file', async () => {
+    const c = await scan({ 'src/a.ts': 'class A {\n  async load() {\n    this.cfg = await read().catch(() => null);\n  }\n  get() {\n    return this.cfg;\n  }\n}\n' });
     assert.strictEqual(blocking(c, 'catch-noop').length, 0);
   });
   it('QUIET: single-line `if (c) name = await f().catch(() => null)` then read', async () => {

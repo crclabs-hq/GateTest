@@ -727,7 +727,19 @@ class ErrorSwallowModule extends BaseModule {
     // statement: the caller reads it through that object, so there is no local
     // name to chase and the value is consumed by construction.
     if (asg && /[.]/.test(asg[1])) {
-      return { guarded: true, shape: 'consumed-sentinel', context: `the \`${asg[1]}\` property`, consumerLine: lineIdx + 1 };
+      // Consumed only if THAT member is read later, like a local: `o.paid =
+      // await charge(o).catch(() => null)` with `o.paid` never read again is a
+      // swallowed charge. `this.x` is read from other methods, so the whole
+      // file is searched for those; any other object, the next 40 lines.
+      const target = asg[1].replace(/\?\./g, '.').replace(/[.$]/g, '\\$&');
+      const readRe = new RegExp(`(?<![\\w$.])${target}(?![\\w$])(?!\\s*=(?![=>]))`);
+      const lastLine = /^(?:this|self)\./.test(asg[1]) ? masked.length : Math.min(masked.length, lineIdx + SENTINEL_READ_LINES);
+      const firstLine = /^(?:this|self)\./.test(asg[1]) ? 0 : lineIdx;
+      for (let k = firstLine; k < lastLine; k += 1) {
+        if (k === lineIdx) { if (readRe.test(rest)) return { guarded: true, shape: 'consumed-sentinel', context: asg[1], consumerLine: k + 1 }; continue; }
+        if (readRe.test(masked[k] || '')) return { guarded: true, shape: 'consumed-sentinel', context: asg[1], consumerLine: k + 1 };
+      }
+      return { guarded: false };
     }
     if (asg) {
       const name = asg[1].replace(/\$/g, '\\$');
