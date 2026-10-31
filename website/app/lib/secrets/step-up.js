@@ -7,7 +7,7 @@
  * after the admin password is typed again. A machine-held credential cannot
  * produce one:
  *
- *   - isAdminRequest() also accepts an `X-Admin-Token` header (server-to-server
+ *   - isAdminRequestAsync() also accepts an `X-Admin-Token` header (server-to-server
  *     calls). That token is HMAC(password, "gatetest-admin-v1") — the same
  *     bytes as the admin cookie. The fresh cookie is signed with a DIFFERENT
  *     derivation, HMAC(password, "gatetest-admin-step-up-v1"), so holding the

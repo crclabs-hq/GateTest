@@ -104,7 +104,7 @@ beforeEach(async () => {
   route = loadTs(ROUTE, {
     'next/server': fakeNextServer,
     '@/app/lib/admin-guard': {
-      requireAdminRoute: (req, opts) => {
+      requireAdminRouteAsync: (req, opts) => {
         gateCalls.push(opts);
         return gate;
       },
@@ -190,7 +190,7 @@ describe('DELETE /api/admin/notify — the removal', () => {
     const failing = () => Promise.reject(new Error('connection refused'));
     route = loadTs(ROUTE, {
       'next/server': fakeNextServer,
-      '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+      '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
       '@/app/lib/db': { getDb: () => failing },
       '@/app/lib/notify-store': Store,
     });

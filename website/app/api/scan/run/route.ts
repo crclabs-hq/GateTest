@@ -16,7 +16,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import https from "https";
-import { isAdminRequestSameOrigin } from "@/app/lib/admin-auth-origin";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
@@ -323,7 +323,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
 
   // Admin bypass: if the request carries a valid admin cookie, we skip all
   // Stripe interaction entirely. Admin scans never create or capture charges.
-  const isAdmin = isAdminRequestSameOrigin(req);
+  const isAdmin = await isAdminRequestSameOriginAsync(req);
 
   // Rate-limit AFTER body parsing + admin check, BEFORE any Gluecron/Stripe calls.
   // Admin requests bypass the limiter — they are internal and authenticated.

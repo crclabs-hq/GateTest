@@ -9,14 +9,14 @@
  */
 
 import { NextRequest } from "next/server";
-import { actorOf, requireAdmin, noStoreJson, openStore, paths, storeUnavailable } from "@/app/lib/secrets/http";
+import { actorOfAsync, requireAdminAsync, noStoreJson, openStore, paths, storeUnavailable } from "@/app/lib/secrets/http";
 import { applyNow } from "@/app/lib/secrets/panel";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdmin(req, { mutating: true, fresh: true });
+  const refused = await requireAdminAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   const store = openStore();
   if (!store) return storeUnavailable();
@@ -27,6 +27,6 @@ export async function POST(req: NextRequest) {
   } catch {
     allowRemoving = [];
   }
-  const result = await applyNow({ store, unitEnvFile: paths().unitEnvFile, allowRemoving, ctx: actorOf(req) });
+  const result = await applyNow({ store, unitEnvFile: paths().unitEnvFile, allowRemoving, ctx: await actorOfAsync(req) });
   return noStoreJson(result);
 }

@@ -1,7 +1,7 @@
 /**
  * SSH Auto-Heal — runs diagnostic playbooks on OUR server over SSH.
  *
- * POST /api/heal/ssh — admin-only, same-origin (requireAdminRoute).
+ * POST /api/heal/ssh — admin-only, same-origin (requireAdminRouteAsync).
  * Body: {
  *   hostname: string,   // the scanned hostname; must be in GATETEST_SSH_HOSTNAMES
  *   dryRun?: boolean,   // true → only answer whether heal is available for it
@@ -25,7 +25,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { platformServicePrefix } from "@/app/lib/platform-config";
 import { runHeal } from "@/app/lib/ssh-heal";
 
@@ -80,7 +80,7 @@ async function connectSsh(config: Record<string, unknown>): Promise<SshSession> 
 }
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
   let body: unknown;

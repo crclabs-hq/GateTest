@@ -251,7 +251,7 @@ describe('/api/admin/stats: the list shows no number for a cut scan and the aver
     const sql = fixtureSql(rows);
     const route = loadTsRoute('app/api/admin/stats/route.ts', {
       'next/server': nextServer,
-      '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+      '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
       '../../../lib/db': { getDb: () => sql },
       '../../../lib/marketplace-purchase-store': { summarize: async () => ({ activeInstalls: 0 }) },
     });
@@ -296,7 +296,7 @@ describe('the admin pipeline-trace stream sends no number for a cut scan', () =>
     const sql = fixtureSql(rows);
     const route = loadTsRoute('app/api/admin/pipeline-trace/stream/route.ts', {
       'next/server': nextServer,
-      '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+      '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
       '@/app/lib/db': { getDb: () => sql },
     });
     const res = await route.GET({});

@@ -211,7 +211,7 @@ export function getCustomerAdminStatus(cookieStore: CookieReader): {
  * Every /admin/* route and page had re-implemented the check once
  * (repos/route.ts's own comment called it out: "copied verbatim from
  * /api/admin/repos/route.ts"); the admin shell layout, the /admin page and
- * requireAdminRoute (admin-guard.ts) all call this one.
+ * requireAdminRouteAsync (admin-guard.ts) all call this one.
  */
 export function getAdminLoginFromCookies(cookieStore: CookieReader): string | null {
   const oauthStatus = getAdminConfig();

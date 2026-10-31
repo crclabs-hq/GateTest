@@ -25,7 +25,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
-import { isAdminRequestSameOrigin } from "@/app/lib/admin-auth-origin";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { runScan } from "@/app/lib/scan-executor";
 import { sendGluecronCallback } from "@/app/lib/gluecron-callback";
 import { sendGithubCallback, buildMarkdownComment } from "@/app/lib/github-callback";
@@ -170,7 +170,7 @@ export async function POST(req: NextRequest) {
     const authHeader = req.headers.get("authorization") || "";
     const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
     const cronHeader = req.headers.get("x-vercel-cron-secret") || bearer || null;
-    const isAdmin = isAdminRequestSameOrigin(req);
+    const isAdmin = await isAdminRequestSameOriginAsync(req);
 
     const authed = scanWorker.isAuthorisedTick({
       cronHeader,

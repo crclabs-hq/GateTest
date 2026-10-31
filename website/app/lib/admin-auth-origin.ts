@@ -1,7 +1,7 @@
 /**
  * The admin privilege for MUTATING public routes (GT-F.111).
  *
- * `isAdminRequest` accepts the `gt_admin` cookie, which a browser attaches to
+ * `isAdminRequestAsync` accepts the `gt_admin` cookie, which a browser attaches to
  * any request, including one a hostile page makes cross-site. On a route that
  * spends money or runs a forensic tier that is a CSRF. So the cookie counts
  * only with the one same-origin check (`csrfOk`, fail-closed). The
@@ -12,11 +12,11 @@
  */
 
 import type { NextRequest } from "next/server";
-import { adminCredentialKind } from "./admin-auth";
+import { adminCredentialKindAsync } from "./admin-auth";
 import { csrfOk } from "./password-auth-http";
 
-export function isAdminRequestSameOrigin(req: NextRequest): boolean {
-  const kind = adminCredentialKind(req);
+export async function isAdminRequestSameOriginAsync(req: NextRequest): Promise<boolean> {
+  const kind = await adminCredentialKindAsync(req);
   if (kind === "token") return true;
   if (kind === "cookie") return csrfOk(req);
   return false;

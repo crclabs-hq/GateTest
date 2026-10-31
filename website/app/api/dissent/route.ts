@@ -29,7 +29,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
  
 const dissentStore = require("@/app/lib/dissent-store.js") as {
@@ -72,7 +72,7 @@ interface DissentRequestBody {
 }
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
   let input: DissentRequestBody;

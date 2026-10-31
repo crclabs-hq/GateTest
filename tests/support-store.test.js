@@ -442,8 +442,8 @@ describe('/admin/support report', () => {
 
   it('the admin API is behind the one admin gate, POST same-origin checked', () => {
     const src = fs.readFileSync(path.join(ROOT, 'website/app/api/admin/support/route.ts'), 'utf8');
-    assert.match(src, /export async function GET\(req: NextRequest\) \{\n  const refused = requireAdminRoute\(req\);/);
-    assert.match(src, /export async function POST\(req: NextRequest\) \{\n  const refused = requireAdminRoute\(req, \{ mutating: true \}\);/);
+    assert.match(src, /export async function GET\(req: NextRequest\) \{\n  const refused = await requireAdminRouteAsync\(req\);/);
+    assert.match(src, /export async function POST\(req: NextRequest\) \{\n  const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);/);
     const shell = fs.readFileSync(path.join(ROOT, 'website/app/admin/AdminShell.tsx'), 'utf8');
     assert.match(shell, /\{ href: "\/admin\/support", label: "Support" \}/);
   });

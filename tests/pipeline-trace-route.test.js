@@ -35,12 +35,12 @@ test("pipeline-trace route: file exists at the contracted path", () => {
 
 test("pipeline-trace route: imports the shared admin gate", () => {
   const src = readRoute();
-  assert.match(src, /import \{ requireAdminRoute \} from "@\/app\/lib\/admin-guard"/);
+  assert.match(src, /import \{ requireAdminRouteAsync \} from "@\/app\/lib\/admin-guard"/);
 });
 
 test("pipeline-trace route: the gate is the first statement, same-origin on this POST", () => {
   const src = readRoute();
-  assert.match(src, /export async function POST\(req: NextRequest\) \{\s*const refused = requireAdminRoute\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
+  assert.match(src, /export async function POST\(req: NextRequest\) \{\s*const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
 });
 
 test("pipeline-trace route: no local copy of the admin check (401 comes from the gate)", () => {

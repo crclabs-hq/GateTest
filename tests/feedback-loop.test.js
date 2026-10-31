@@ -87,7 +87,7 @@ describe('feedback redaction', () => {
   it('redacts identifier-keyed values, URL userinfo and PEM blocks', () => {
     assert.strictEqual(redactFeedbackText('password=hunter22 broke'), 'password=[redacted] broke');
     assert.strictEqual(redactFeedbackText('db is postgres://admin:s3cret@db.internal/x'), 'db is postgres://[redacted]@db.internal/x');
-    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----';
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----'; // gluecron:allow-secret
     assert.strictEqual(redactFeedbackText(`key ${pem} end`), 'key [redacted] end');
   });
 
@@ -385,8 +385,8 @@ describe('GET /api/admin/feedback — route shape', () => {
 
   it('rejects unauthenticated callers with 401 using the shared admin gate', () => {
     assert.match(src, /export\s+async\s+function\s+GET\(req: NextRequest\)/);
-    assert.match(src, /import \{ requireAdminRoute \} from "@\/app\/lib\/admin-guard"/);
-    assert.match(src, /const refused = requireAdminRoute\(req\);\s*if \(refused\) return refused;/);
+    assert.match(src, /import \{ requireAdminRouteAsync \} from "@\/app\/lib\/admin-guard"/);
+    assert.match(src, /const refused = await requireAdminRouteAsync\(req\);\s*if \(refused\) return refused;/);
   });
 
   it('returns the last 200 rows and 7 / 30-day counts per surface', () => {

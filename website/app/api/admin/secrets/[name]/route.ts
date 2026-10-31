@@ -12,7 +12,7 @@
 
 import { NextRequest, after } from "next/server";
 import {
-  actorOf, auditQuietly, errorResponse, requireAdmin, nameParam, noStoreJson, openStore, paths, storeUnavailable,
+  actorOfAsync, auditQuietly, errorResponse, requireAdminAsync, nameParam, noStoreJson, openStore, paths, storeUnavailable,
 } from "@/app/lib/secrets/http";
 import { applyNow, verifyOne, PROOF_ON_SAVE_TIMEOUT_MS } from "@/app/lib/secrets/panel";
 import { checkName } from "@/app/lib/secrets/reserved";
@@ -23,12 +23,12 @@ export const runtime = "nodejs";
 type Ctx = { params: Promise<{ name: string }> };
 
 export async function PUT(req: NextRequest, ctx: Ctx) {
-  const refused = requireAdmin(req, { mutating: true, fresh: true });
+  const refused = await requireAdminAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   const name = await nameParam(ctx);
   const store = openStore();
   if (!store) return storeUnavailable();
-  const who = actorOf(req);
+  const who = await actorOfAsync(req);
   let body: { value?: unknown } = {};
   try {
     body = await req.json();
@@ -57,12 +57,12 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
 }
 
 export async function DELETE(req: NextRequest, ctx: Ctx) {
-  const refused = requireAdmin(req, { mutating: true, fresh: true });
+  const refused = await requireAdminAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   const name = await nameParam(ctx);
   const store = openStore();
   if (!store) return storeUnavailable();
-  const who = actorOf(req);
+  const who = await actorOfAsync(req);
   let removed: boolean;
   try {
     removed = (await store.remove(name, who)).removed;

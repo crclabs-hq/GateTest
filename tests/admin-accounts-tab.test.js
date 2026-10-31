@@ -28,14 +28,14 @@ const TAB = read('app/admin/tabs/AccountsTab.tsx');
 const LIB = read('app/lib/admin-github-profiles.ts');
 
 describe('/api/admin/github-profiles uses the shared admin gate', () => {
-  it('imports requireAdminRoute and never reads a password header', () => {
-    assert.match(ROUTE, /import \{ requireAdminRoute \} from "@\/app\/lib\/admin-guard"/);
+  it('imports requireAdminRouteAsync and never reads a password header', () => {
+    assert.match(ROUTE, /import \{ requireAdminRouteAsync \} from "@\/app\/lib\/admin-guard"/);
     assert.doesNotMatch(ROUTE, /x-admin-password/i);
     assert.doesNotMatch(ROUTE, /verifyAdminPassword/);
   });
 
   it('GET gates first; POST and DELETE gate first with the same-origin check', () => {
-    for (const [method, opts] of [['GET', /requireAdminRoute\(req\)/], ['POST', /requireAdminRoute\(req, \{ mutating: true \}\)/], ['DELETE', /requireAdminRoute\(req, \{ mutating: true \}\)/]]) {
+    for (const [method, opts] of [['GET', /requireAdminRouteAsync\(req\)/], ['POST', /requireAdminRouteAsync\(req, \{ mutating: true \}\)/], ['DELETE', /requireAdminRouteAsync\(req, \{ mutating: true \}\)/]]) {
       const body = ROUTE.slice(ROUTE.indexOf(`export async function ${method}(`)).split(/\nexport /)[0];
       assert.ok(body.length > 0, `${method} handler exists`);
       const first = body.split('\n')[1].trim();

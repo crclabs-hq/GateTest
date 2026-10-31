@@ -20,7 +20,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute, type AdminRefusal } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync, type AdminRefusal } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
  
 const fingerprintStore = require("@/app/lib/scan-fingerprint-store.js") as {
@@ -83,7 +83,7 @@ interface IntelligenceResponse {
 }
 
 export async function GET(req: NextRequest): Promise<NextResponse<IntelligenceResponse | AdminRefusal>> {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   const url = new URL(req.url);

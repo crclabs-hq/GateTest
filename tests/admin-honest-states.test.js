@@ -418,7 +418,7 @@ describe('8. listAdminPlatforms propagates a read failure', () => {
 describe('9. /api/admin/integrations/tallrig reports an unreadable ledger', () => {
   const load = (listRecent) => loadTs(app('api/admin/integrations/tallrig/route.ts'), {
     'next/server': fakeNextServer,
-    '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+    '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
     '@/app/lib/tallrig-push-event-store': { listRecent },
   });
   const quiet = (fn) => async () => {

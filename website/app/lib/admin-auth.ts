@@ -86,7 +86,7 @@ export function buildAdminClearCookieHeader(): string {
  * Says WHICH credential matched: the header cannot be sent cross-site without
  * a CORS preflight, the cookie can be ridden by any page the admin visits.
  */
-export function adminCredentialKind(req: NextRequest): "token" | "cookie" | null {
+export async function adminCredentialKindAsync(req: NextRequest): Promise<"token" | "cookie" | null> {
   const expectedPassword = process.env.GATETEST_ADMIN_PASSWORD || "";
   if (!expectedPassword) return null;
 
@@ -106,11 +106,11 @@ export function adminCredentialKind(req: NextRequest): "token" | "cookie" | null
 
 /**
  * Cookie-or-token admin check for READ-ONLY callers. Mutating routes must use
- * isAdminRequestSameOrigin (lib/admin-auth-origin.ts) so a cross-site page
+ * isAdminRequestSameOriginAsync (lib/admin-auth-origin.ts) so a cross-site page
  * cannot ride the admin's cookie (GT-F.111).
  */
-export function isAdminRequest(req: NextRequest): boolean {
-  return adminCredentialKind(req) !== null;
+export async function isAdminRequestAsync(req: NextRequest): Promise<boolean> {
+  return await adminCredentialKindAsync(req) !== null;
 }
 
 /**

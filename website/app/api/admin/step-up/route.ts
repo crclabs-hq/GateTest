@@ -10,7 +10,7 @@
 
 import { NextRequest } from "next/server";
 import { verifyAdminPassword } from "@/app/lib/admin-auth";
-import { actorOf, auditQuietly, requireAdmin, noStoreJson, openStore, storeUnavailable } from "@/app/lib/secrets/http";
+import { actorOfAsync, auditQuietly, requireAdminAsync, noStoreJson, openStore, storeUnavailable } from "@/app/lib/secrets/http";
 import {
   STEP_UP_MAX_ATTEMPTS, STEP_UP_WINDOW_MS, buildFreshCookieHeader, freshKey, mintFreshToken, throttleKey,
 } from "@/app/lib/secrets/step-up";
@@ -19,11 +19,11 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdmin(req, { mutating: true });
+  const refused = await requireAdminAsync(req, { mutating: true });
   if (refused) return refused;
   const store = openStore();
   if (!store) return storeUnavailable();
-  const who = actorOf(req);
+  const who = await actorOfAsync(req);
   const key = throttleKey(who.ip);
   const now = Date.now();
   let attempts: number;

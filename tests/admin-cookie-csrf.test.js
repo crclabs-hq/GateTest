@@ -71,27 +71,27 @@ after(() => {
 
 const cookie = { gt_admin: TOKEN };
 
-describe('isAdminRequestSameOrigin', () => {
-  it('admin cookie + Sec-Fetch-Site same-origin is admin', () => {
-    assert.equal(origin.isAdminRequestSameOrigin(fakeReq({ cookies: cookie, headers: { 'sec-fetch-site': 'same-origin' } })), true);
+describe('isAdminRequestSameOriginAsync', () => {
+  it('admin cookie + Sec-Fetch-Site same-origin is admin', async () => {
+    assert.equal((await origin.isAdminRequestSameOriginAsync(fakeReq({ cookies: cookie, headers: { 'sec-fetch-site': 'same-origin' } }))), true);
   });
-  it('admin cookie + matching Origin is admin', () => {
-    assert.equal(origin.isAdminRequestSameOrigin(fakeReq({ cookies: cookie, headers: { origin: 'https://' + HOST, host: HOST } })), true);
+  it('admin cookie + matching Origin is admin', async () => {
+    assert.equal((await origin.isAdminRequestSameOriginAsync(fakeReq({ cookies: cookie, headers: { origin: 'https://' + HOST, host: HOST } }))), true);
   });
-  it('admin cookie + cross-site is NOT admin', () => {
-    assert.equal(origin.isAdminRequestSameOrigin(fakeReq({ cookies: cookie, headers: { 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' } })), false);
+  it('admin cookie + cross-site is NOT admin', async () => {
+    assert.equal((await origin.isAdminRequestSameOriginAsync(fakeReq({ cookies: cookie, headers: { 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' } }))), false);
   });
-  it('admin cookie + no origin signal is NOT admin (fail closed)', () => {
-    assert.equal(origin.isAdminRequestSameOrigin(fakeReq({ cookies: cookie })), false);
+  it('admin cookie + no origin signal is NOT admin (fail closed)', async () => {
+    assert.equal((await origin.isAdminRequestSameOriginAsync(fakeReq({ cookies: cookie }))), false);
   });
-  it('X-Admin-Token header stays admin without any origin signal', () => {
-    assert.equal(origin.isAdminRequestSameOrigin(fakeReq({ headers: { 'x-admin-token': TOKEN } })), true);
+  it('X-Admin-Token header stays admin without any origin signal', async () => {
+    assert.equal((await origin.isAdminRequestSameOriginAsync(fakeReq({ headers: { 'x-admin-token': TOKEN } }))), true);
   });
-  it('wrong cookie, same-origin: not admin', () => {
-    assert.equal(origin.isAdminRequestSameOrigin(fakeReq({ cookies: { gt_admin: 'x' }, headers: { 'sec-fetch-site': 'same-origin' } })), false);
+  it('wrong cookie, same-origin: not admin', async () => {
+    assert.equal((await origin.isAdminRequestSameOriginAsync(fakeReq({ cookies: { gt_admin: 'x' }, headers: { 'sec-fetch-site': 'same-origin' } }))), false);
   });
-  it('a CRON_SECRET bearer is not an admin credential here (the tick reads it separately)', () => {
-    assert.equal(origin.isAdminRequestSameOrigin(fakeReq({ headers: { authorization: 'Bearer s3cret' } })), false);
+  it('a CRON_SECRET bearer is not an admin credential here (the tick reads it separately)', async () => {
+    assert.equal((await origin.isAdminRequestSameOriginAsync(fakeReq({ headers: { authorization: 'Bearer s3cret' } }))), false);
   });
 });
 
@@ -102,36 +102,36 @@ describe('every mutating route uses the same-origin variant', () => {
     ...fs.readdirSync(LIB).filter((f) => /\.ts$/.test(f)).map((f) => path.join(LIB, f)),
   ];
   const helpers = new Set(['admin-auth.ts', 'admin-auth-origin.ts', 'admin-guard.ts']);
-  // Admin routes own their csrf check (requireAdminRoute). Routes with no
+  // Admin routes own their csrf check (requireAdminRouteAsync). Routes with no
   // mutating method may keep the read-only variant. Shared libs are mutating
   // by assumption (their callers are POST routes).
   const offenders = (list) => list.filter((f) => {
     const rel = path.relative(WEB, f).split(path.sep).join('/');
     if (rel.startsWith('app/api/admin/') || helpers.has(path.basename(f))) return false;
     const src = read(f).replace(/\/\*[\s\S]*?\*\//g, '');
-    if (!/\bisAdminRequest\(/.test(src)) return false;
+    if (!/\bisAdminRequestAsync\(/.test(src)) return false;
     return /export (async )?function (POST|PUT|PATCH|DELETE)\b/.test(src) || !/route\.ts$/.test(f);
   });
-  it('planted control: a POST route calling isAdminRequest( is flagged', () => {
+  it('planted control: a POST route calling isAdminRequestAsync( is flagged', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f111-'));
     const tmp = path.join(dir, 'route.ts');
-    fs.writeFileSync(tmp, 'export async function POST(req){ return isAdminRequest(req); }');
+    fs.writeFileSync(tmp, 'export async function POST(req){ return isAdminRequestAsync(req); }');
     const quiet = path.join(dir, 'ok-route.ts');
-    fs.writeFileSync(quiet, 'export async function POST(req){ return isAdminRequestSameOrigin(req); }');
+    fs.writeFileSync(quiet, 'export async function POST(req){ return isAdminRequestSameOriginAsync(req); }');
     try {
       assert.equal(offenders([tmp]).length, 1);
       assert.equal(offenders([quiet]).length, 0);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
-  it('no mutating route or shared helper calls the bare cookie check', () => {
+  it('no mutating route or shared helper calls the bare cookie check', async () => {
     assert.deepEqual(offenders(files).map((f) => path.relative(ROOT, f)), []);
   });
   for (const r of ['scan/run', 'scan/fix', 'scan/server-fix', 'scan/worker/tick']) {
-    it(`${r} grants admin through isAdminRequestSameOrigin`, () => {
-      assert.match(read(path.join(API, r, 'route.ts')), /isAdminRequestSameOrigin\(req\)/);
+    it(`${r} grants admin through isAdminRequestSameOriginAsync`, async () => {
+      assert.match(read(path.join(API, r, 'route.ts')), /isAdminRequestSameOriginAsync\(req\)/);
     });
   }
-  it('the tick still accepts the CRON_SECRET bearer', () => {
+  it('the tick still accepts the CRON_SECRET bearer', async () => {
     assert.match(read(path.join(API, 'scan/worker/tick/route.ts')), /authHeader\.startsWith\("Bearer "\)/);
   });
 });

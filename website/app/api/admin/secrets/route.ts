@@ -14,7 +14,7 @@
  */
 
 import { NextRequest } from "next/server";
-import { actorOf, appEnvMap, auditQuietly, requireAdmin, noStoreJson, openStore, paths } from "@/app/lib/secrets/http";
+import { actorOfAsync, appEnvMap, auditQuietly, requireAdminAsync, noStoreJson, openStore, paths } from "@/app/lib/secrets/http";
 import { buildListing, unavailableStore } from "@/app/lib/secrets/panel";
 import { withTallrigSource } from "@/app/lib/secrets/tallrig-source";
 import { PLATFORM_SITE_URL } from "@/app/lib/platform-config";
@@ -23,7 +23,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdmin(req);
+  const refused = await requireAdminAsync(req);
   if (refused) return refused;
   const store = openStore();
   const runtimeEnv = process.env as Record<string, string | undefined>;
@@ -35,6 +35,6 @@ export async function GET(req: NextRequest) {
     unitEnvFile: paths().unitEnvFile,
   });
   const body = withTallrigSource(listing, { env: process.env, runtimeEnv, appEnv, siteUrl: PLATFORM_SITE_URL });
-  await auditQuietly(store, { ...actorOf(req), action: "list", outcome: "ok", detail: `items=${body.items.length}` });
+  await auditQuietly(store, { ...await actorOfAsync(req), action: "list", outcome: "ok", detail: `items=${body.items.length}` });
   return noStoreJson(body);
 }

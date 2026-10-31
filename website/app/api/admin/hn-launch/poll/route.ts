@@ -16,7 +16,7 @@
  *   7. Return the structured drafts — client renders + tracks seen IDs
  *
  * Boss-Rule respect:
- *   - Admin-only (requireAdminRoute — the gt_admin cookie or the OAuth
+ *   - Admin-only (requireAdminRouteAsync — the gt_admin cookie or the OAuth
  *     admin session) and same-origin: a poll spends paid API budget.
  *   - Every reply is a DRAFT with the [DRAFT — REVIEW BEFORE POSTING]
  *     banner. We never post anywhere.
@@ -26,7 +26,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 
 const {
   pollForNewComments,
@@ -81,7 +81,7 @@ export async function GET(req: NextRequest) {
   try {
     // A GET, but each poll drafts replies through the paid AI API — the
     // same-origin check keeps a cross-site link from spending the budget.
-    const refused = requireAdminRoute(req, { mutating: true });
+    const refused = await requireAdminRouteAsync(req, { mutating: true });
     if (refused) return refused;
 
     const { searchParams } = new URL(req.url);

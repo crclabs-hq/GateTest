@@ -6,7 +6,7 @@
  * and 30 days. Rendered by /admin/feedback and linked from every issue the
  * escalation opens.
  *
- * Auth: requireAdminRoute (app/lib/admin-guard.ts) — the one admin gate
+ * Auth: requireAdminRouteAsync (app/lib/admin-guard.ts) — the one admin gate
  * every /api/admin/* route uses. Returns 401 if not authenticated.
  *
  *   200 { ok: true, rows: [...], counts: { d7: [...], d30: [...] }, generatedAt }
@@ -15,7 +15,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 
 type Sql = ReturnType<typeof getDb>;
@@ -31,7 +31,7 @@ export const runtime = "nodejs";
 const RECENT_ROWS = 200;
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
   if (!process.env.DATABASE_URL) {
     return NextResponse.json(

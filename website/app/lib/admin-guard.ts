@@ -1,11 +1,11 @@
 /**
  * The one admin gate for API routes.
  *
- *   const refused = requireAdminRoute(req, { mutating: true });
+ *   const refused = requireAdminRouteAsync(req, { mutating: true });
  *   if (refused) return refused;
  *
  * A request is the admin when EITHER
- *   - isAdminRequest(req) (lib/admin-auth.ts) — the `gt_admin` password
+ *   - isAdminRequestAsync(req) (lib/admin-auth.ts) — the `gt_admin` password
  *     cookie, or the same HMAC token in `X-Admin-Token` for server-to-server
  *     calls; or
  *   - getAdminLoginFromCookies(req.cookies) (lib/admin-session.ts) — the
@@ -35,7 +35,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { isAdminRequest } from "./admin-auth";
+import { isAdminRequestAsync } from "./admin-auth";
 import { getAdminLoginFromCookies } from "./admin-session";
 import { csrfOk } from "./password-auth-http";
 
@@ -51,16 +51,16 @@ export interface AdminRouteOptions {
 }
 
 /** True when the request carries a valid admin credential (either method). */
-export function isAdminRouteRequest(req: NextRequest): boolean {
-  return isAdminRequest(req) || Boolean(getAdminLoginFromCookies(req.cookies));
+export async function isAdminRouteRequestAsync(req: NextRequest): Promise<boolean> {
+  return await isAdminRequestAsync(req) || Boolean(getAdminLoginFromCookies(req.cookies));
 }
 
 /**
  * Who the admin is, for routes that record it (e.g. watches.owner_login):
  * the GitHub login of an OAuth admin session, the email of an allowlisted
- * customer sign-in, else "admin" (password cookie or the internal token). Call only after requireAdminRoute has passed.
+ * customer sign-in, else "admin" (password cookie or the internal token). Call only after requireAdminRouteAsync has passed.
  */
-export function adminLoginOf(req: NextRequest): string {
+export async function adminLoginOfAsync(req: NextRequest): Promise<string> {
   return getAdminLoginFromCookies(req.cookies) || "admin";
 }
 
@@ -73,8 +73,8 @@ function refuse(error: AdminRefusal["error"], status: number): NextResponse<Admi
  * Gate an admin API route. Returns the response to send when refused, or
  * null when the caller is the admin (and, for writes, same-origin).
  */
-export function requireAdminRoute(req: NextRequest, opts: AdminRouteOptions = {}): NextResponse<AdminRefusal> | null {
-  if (!isAdminRouteRequest(req)) return refuse("unauthorized", 401);
+export async function requireAdminRouteAsync(req: NextRequest, opts: AdminRouteOptions = {}): Promise<NextResponse<AdminRefusal> | null> {
+  if (!await isAdminRouteRequestAsync(req)) return refuse("unauthorized", 401);
   const mutating = opts.mutating ?? !SAFE_METHODS.has(String(req.method || "GET").toUpperCase());
   if (mutating && !csrfOk(req)) return refuse("cross_origin", 403);
   return null;

@@ -7,7 +7,7 @@ import type { GitHubProfile } from "@/app/lib/admin-github-profiles";
 // whose orgs list matches the repo owner when the admin triggers a scan.
 
 // Same-origin fetches: the browser attaches the HttpOnly gt_admin session
-// cookie itself and the route checks it with requireAdminRoute. (This tab
+// cookie itself and the route checks it with requireAdminRouteAsync. (This tab
 // used to read a cookie JavaScript cannot see and send it as a password
 // header, so every call was refused and the list read "none".)
 
