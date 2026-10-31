@@ -28,7 +28,7 @@
  */
 
 const { buildTree, flatten, isAncestor } = require('./code-tree');
-const { sqlInStatement, literals, keysOf } = require('./sql-in-code');
+const { sqlInStatement, literals, keysOf, isSqlShaped, hasSqlCallee } = require('./sql-in-code');
 
 const CREATE_VERBS = new Set(['create', 'provision', 'allocate', 'register', 'spawn', 'mint', 'issue']);
 const UNDO_VERBS = new Set(['delete', 'del', 'remove', 'destroy', 'drop', 'revoke', 'deprovision', 'teardown', 'cleanup', 'deallocate', 'unregister', 'terminate', 'rollback', 'undo']);
@@ -95,7 +95,7 @@ function sqlOf(st, args, vars) {
   if (direct.length) return direct;
   const arg = /^\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(args);
   const def = arg && vars.get(arg[1]);
-  return def && /(?:^|[.\s(])(?:query|exec|execInDatabase|execute|run|unsafe)\s*\(/.test(st.m) ? def : [];
+  return def && hasSqlCallee(st.m) ? def : [];
 }
 
 const keysMatch = (a, b) => a.size === 0 || b.size === 0 || [...a].some((k) => b.has(k));
@@ -106,7 +106,7 @@ function variables(flat) {
   for (const n of flat) {
     const m = /^(?:const|let|var)\s+([\w$]+)(?:\s*:\s*[^=]+)?\s*=/.exec(n.m);
     if (!m) continue;
-    const lits = literals(n.r).filter((l) => /\b(?:CREATE|DROP)\b/i.test(l.body));
+    const lits = literals(n.r).filter((l) => isSqlShaped(l.body) && /\b(?:CREATE|DROP)\b/i.test(l.body));
     if (lits.length) vars.set(m[1], lits.map((l) => ({ sql: l.body, keys: keysOf(l.body) })));
   }
   return vars;

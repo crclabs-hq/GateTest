@@ -16,11 +16,36 @@
 
 // Any call whose name says SQL: query, exec, execute, runSql, execInDatabase, this.pool.query, and a
 // tagged template (postgres.js `sql`...``).
-const SQL_CALLEE_RE = /(?:^|[.\s(])[\w$]*(?:sql|query|exec|unsafe)[\w$]*\s*[(`]/i;
+const SQL_CALLEE_RE = /(?:^|[\s(!])((?:[\w$]+\??\.)*[\w$]*(?:sql|query|exec|unsafe)[\w$]*)\s*[(`]/gi;
+// Names that contain sql/query/exec and are NOT database calls: DOM lookups, process spawners,
+// a data-fetching hook, and RegExp.exec (any receiver named like a pattern).
+const NOT_SQL_CALLEES = new Set(['queryselector', 'queryselectorall', 'execfile', 'execfilesync', 'usequery', 'execa', 'execasync', 'execasynchronous']);
+const REGEXP_RECEIVER_RE = /^(?:regexp|re|regex|pattern|[\w$]*(?:re|regex|regexp|pattern))$/i;
+// A string is SQL when, after whitespace and comments, it starts with a SQL verb.
+const SQL_START_RE = /^(?:CREATE|ALTER|DROP|GRANT|REVOKE|INSERT|UPDATE|DELETE|SELECT|SET|RESET|COMMENT|BEGIN)\b/i;
 // 'CREATE ROLE ' + role + ' LOGIN'  ->  'CREATE ROLE ${role} LOGIN' (so the value it names is a key).
 const CONCAT_MID_RE = /(['"])\s*\+\s*([A-Za-z_$][\w$.]*)\s*\+\s*(['"])/g;
 const CONCAT_END_RE = /(['"])\s*\+\s*([A-Za-z_$][\w$.]*)(?=\s*[,)])/g;
-const SQL_WORD_RE = /\b(?:CREATE|DROP|ALTER|GRANT|REVOKE|SELECT|INSERT|SET)\b/i;
+
+/** Does this literal read as SQL: starts, after whitespace / comments, with a SQL verb? */
+function isSqlShaped(body) {
+  const stripped = String(body).replace(/^(?:\s+|\/\*[\s\S]*?\*\/|--[^\n]*(?:\n|$)|\/\/[^\n]*(?:\n|$))+/, '');
+  return SQL_START_RE.test(stripped);
+}
+
+/** Is there a database-looking call (callee name says sql/query/exec) that is not on the denylist? */
+function hasSqlCallee(masked) {
+  SQL_CALLEE_RE.lastIndex = 0;
+  let m;
+  while ((m = SQL_CALLEE_RE.exec(masked)) !== null) {
+    const segs = m[1].replace(/\?/g, '').split('.');
+    const last = segs[segs.length - 1].toLowerCase();
+    if (NOT_SQL_CALLEES.has(last)) continue;
+    if (last === 'exec' && segs.length > 1 && REGEXP_RECEIVER_RE.test(segs[segs.length - 2])) continue;
+    return true;
+  }
+  return false;
+}
 
 /** Quoted-literal pieces of `text` (', ", `), with their contents. */
 function literals(text) {
@@ -59,10 +84,10 @@ function keysOf(sql) {
  * @returns {Array<{sql:string, keys:Set<string>}>}
  */
 function sqlInStatement(masked, raw) {
-  if (!SQL_CALLEE_RE.test(masked)) return [];
+  if (!hasSqlCallee(masked)) return [];
   const joined = raw.replace(CONCAT_MID_RE, '${$2}').replace(CONCAT_END_RE, '${$2}$1');
   return literals(joined)
-    .filter((l) => SQL_WORD_RE.test(l.body))
+    .filter((l) => isSqlShaped(l.body))
     .map((l) => ({ sql: l.body, keys: keysOf(l.body) }));
 }
 
@@ -75,4 +100,4 @@ function sqlInSource(masked, raw, statements) {
   return out;
 }
 
-module.exports = { sqlInStatement, sqlInSource, keysOf, literals };
+module.exports = { sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee };
