@@ -123,4 +123,30 @@ function safeLoad(root) {
   catch { return { modules: {} }; }
 }
 
-module.exports = { computePenalties, getNoiseReport, MIN_RUNS, MIN_DISMISSALS };
+/**
+ * Whether the noise model's inputs could be read (Doctrine #6). A missing file
+ * is "no history yet" (checked, nothing to soften); a file that exists but does
+ * not parse, or a model that cannot load, is NOT CHECKED — the scan must say so
+ * instead of reporting zero softened.
+ * @param {string} projectRoot
+ * @returns {{checked: boolean, reason: string|null}}
+ */
+function noiseStatus(projectRoot) {
+  const root = projectRoot || process.cwd();
+  if (!persistentMemory) return { checked: false, reason: 'persistent memory unavailable' };
+  const inputs = [
+    ['memory.json', resolveSeededRead(root, 'memory.json')],
+    ['false-positives.json', resolveSeededRead(root, 'memory', 'false-positives.json')],
+  ];
+  for (const [name, file] of inputs) {
+    let raw;
+    try { raw = fs.readFileSync(file, 'utf-8'); } catch (e) {
+      if (e && e.code === 'ENOENT') continue;
+      return { checked: false, reason: `${name} unreadable` };
+    }
+    try { JSON.parse(raw); } catch { return { checked: false, reason: `${name} is not valid JSON` }; }
+  }
+  return { checked: true, reason: null };
+}
+
+module.exports = { computePenalties, getNoiseReport, noiseStatus, MIN_RUNS, MIN_DISMISSALS };
