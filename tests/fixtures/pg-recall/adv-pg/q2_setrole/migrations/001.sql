@@ -1,0 +1,3 @@
+SET ROLE postgres;
+CREATE EXTENSION vector;
+RESET ROLE;
