@@ -440,8 +440,73 @@ function recordBrokenLink(brokenLinks, entry) {
 // callers report that page as "not checked", never as a broken page.
 const RATE_LIMIT_MAX_WAIT_MS = 10000;
 const RATE_LIMIT_RETRIES = 2;
-const hostDelayMs = new Map(); // host -> politeness delay after a 429, for this process's crawl
+// Global politeness: at most this many of OUR requests in flight to one host (the engines are
+// sequential, and withRateLimitRetry enforces the same bound for any caller).
+const MAX_CONCURRENT_REQUESTS_PER_HOST = 1;
+const BACKOFF_FIRST_MS = 250;
+const BACKOFF_MAX_MS = 2000;
+
+// Backoff belongs to the rate-limit BUCKET that answered 429, not to the host: one strict endpoint
+// (/forgot-password) must not slow /pricing. A bucket is the one named by the response's
+// RateLimit-Policy / X-RateLimit-Policy / X-RateLimit-Bucket / X-RateLimit-Resource header, else the URL path.
+const hostDelayMs = new Map(); // bucket key -> politeness delay after a 429, for this process's crawl
+const bucketNotBefore = new Map(); // bucket key -> epoch ms before which its Retry-After forbids a request
+const pathBucket = new Map(); // host+path -> the named bucket a response said it belongs to
+const hostPacing = new Map(); // host -> { intervalMs, lastAt }: robots.txt Crawl-delay
+const hostLane = new Map(); // host -> tail of the promise chain that serialises requests to it
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function hostAndPath(url) {
+  try { const u = new URL(url); return { host: u.host, path: u.host + u.pathname }; } catch { return { host: '', path: String(url) }; }
+}
+
+function headerOf(headers, name) {
+  const h = headers || {};
+  const v = h[name] !== undefined ? h[name] : h[name.replace(/(^|-)([a-z])/g, (m, d, c) => d + c.toUpperCase())];
+  return Array.isArray(v) ? v.join(',') : v;
+}
+
+/** The bucket name a response declares for itself, or null. `"burst";q=100;w=60` names "burst". */
+function declaredBucket(headers) {
+  const policy = headerOf(headers, 'ratelimit-policy') || headerOf(headers, 'x-ratelimit-policy');
+  if (policy) {
+    const named = /^\s*"([^"]+)"/.exec(String(policy));
+    return `policy:${named ? named[1] : String(policy).trim()}`;
+  }
+  const named = headerOf(headers, 'x-ratelimit-bucket') || headerOf(headers, 'x-ratelimit-resource');
+  return named ? `bucket:${String(named).trim()}` : null;
+}
+
+/** The backoff key for a URL: its learned named bucket if a response ever declared one, else its path. */
+function bucketKeyFor(url) {
+  const { path } = hostAndPath(url);
+  return pathBucket.get(path) || `path:${path}`;
+}
+
+function learnBucket(url, headers) {
+  const declared = declaredBucket(headers);
+  if (!declared) return null;
+  const { host, path } = hostAndPath(url);
+  const key = `${host}|${declared}`;
+  pathBucket.set(path, key);
+  return key;
+}
+
+/** robots.txt Crawl-delay: at least `intervalMs` between our requests to this URL's host (0 clears it). */
+function setHostPacing(url, intervalMs) {
+  const { host } = hostAndPath(url);
+  if (!host) return;
+  if (intervalMs > 0) hostPacing.set(host, { intervalMs, lastAt: 0 }); else hostPacing.delete(host);
+}
+
+async function paceHost(url, meter) {
+  const { host } = hostAndPath(url);
+  const pace = hostPacing.get(host);
+  if (!pace) return;
+  const wait = pace.lastAt + pace.intervalMs - Date.now();
+  if (wait > 0) await timedSleep(wait, meter, 'politenessMs');
+  pace.lastAt = Date.now();
+}
 
 function isRateLimited(res) {
   if (!res) return false;
@@ -465,34 +530,65 @@ function retryAfterMs(res, attempt) {
 // `meter` (live-crawler-timing.js createMeter) is optional: when given, it is told
 // how long each request took, how long the two sleeps below lasted, and what the
 // site answered with, so a crawl can show where its time went.
+// Politeness (backoff after a 429, robots.txt Crawl-delay) may never eat the whole crawl: once a crawl has
+// slept `capMs` of it, further politeness sleeps are skipped and the cap is reported. Reset per crawl.
+const politenessBudget = { capMs: Infinity, usedMs: 0, hit: false };
+function setPolitenessBudget(capMs) {
+  politenessBudget.capMs = capMs > 0 ? capMs : Infinity;
+  politenessBudget.usedMs = 0;
+  politenessBudget.hit = false;
+}
+const politenessBudgetState = () => ({ capMs: Number.isFinite(politenessBudget.capMs) ? politenessBudget.capMs : null, usedMs: politenessBudget.usedMs, hit: politenessBudget.hit });
+
 async function timedSleep(ms, meter, field) {
+  if (field === 'politenessMs') {
+    const left = politenessBudget.capMs - politenessBudget.usedMs;
+    if (ms > left) { politenessBudget.hit = true; ms = Math.max(0, left); }
+    politenessBudget.usedMs += ms;
+    if (ms <= 0) return;
+  }
   const t = Date.now();
   await sleep(ms);
   if (meter) meter[field] += Date.now() - t;
 }
 
 async function withRateLimitRetry(url, once, meter) {
-  let host = '';
-  try { host = new URL(url).host; } catch { /* malformed: the request itself reports it */ }
+  const { host } = hostAndPath(url);
+  const previous = hostLane.get(host) || Promise.resolve();
+  const turn = previous.then(() => attemptsWithBackoff(url, once, meter), () => attemptsWithBackoff(url, once, meter));
+  hostLane.set(host, turn.catch(() => {}));
+  return turn;
+}
+
+async function attemptsWithBackoff(url, once, meter) {
   let res;
   for (let attempt = 0; ; attempt += 1) {
-    const delay = hostDelayMs.get(host) || 0;
+    const key = bucketKeyFor(url);
+    // This bucket's own Retry-After (set by an earlier 429), never another bucket's.
+    const forbiddenFor = Math.min((bucketNotBefore.get(key) || 0) - Date.now(), RATE_LIMIT_MAX_WAIT_MS);
+    if (forbiddenFor > 0) await timedSleep(forbiddenFor, meter, 'retryAfterMs');
+    const delay = hostDelayMs.get(key) || 0;
     if (delay) await timedSleep(delay, meter, 'politenessMs');
+    await paceHost(url, meter);
     const startedAt = Date.now();
     try { res = await once(); } finally {
       if (meter) { meter.networkMs += Date.now() - startedAt; meter.requests += 1; }
     }
+    const declared = learnBucket(url, res && res.headers);
     if (!isRateLimited(res)) return res;
+    const limitedKey = declared || bucketKeyFor(url);
     if (meter) {
       meter.rateLimitResponses += 1;
       if (res.status === 429) meter.http429 += 1;
       const h = res.headers || {};
       if (h['retry-after'] !== undefined) meter.retryAfter.push(String(h['retry-after']));
+      meter.limited.push({ url, status: res.status, retryAfter: h['retry-after'] !== undefined ? String(h['retry-after']) : null });
     }
     const wait = retryAfterMs(res, attempt);
-    hostDelayMs.set(host, Math.min(Math.max(delay * 2, 250), 2000));
+    const current = hostDelayMs.get(limitedKey) || 0;
+    hostDelayMs.set(limitedKey, Math.min(Math.max(current * 2, BACKOFF_FIRST_MS), BACKOFF_MAX_MS));
+    bucketNotBefore.set(limitedKey, Date.now() + wait);
     if (attempt >= RATE_LIMIT_RETRIES) return { ...res, rateLimited: true };
-    await timedSleep(wait, meter, 'retryAfterMs');
   }
 }
 
@@ -531,6 +627,8 @@ module.exports = {
   extractTitle, extractDeclaredIconHref,
   normaliseCrawlUrl, extractCanonicalHref, aliasTarget,
   isRateLimited, retryAfterMs, _hostDelayMs: hostDelayMs,
+  setHostPacing, paceHost, setPolitenessBudget, politenessBudgetState, bucketKeyFor, declaredBucket, MAX_CONCURRENT_REQUESTS_PER_HOST, RATE_LIMIT_MAX_WAIT_MS,
+  _resetBackoff: () => { hostDelayMs.clear(); bucketNotBefore.clear(); pathBucket.clear(); hostPacing.clear(); setPolitenessBudget(0); },
   errorContentTypes, ERROR_PATTERNS,
   createExternalLinkChecker, recordBrokenLink,
 };

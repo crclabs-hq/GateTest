@@ -2,9 +2,10 @@
 
 const {
   normaliseCrawlUrl, aliasTarget, errorContentTypes,
-  createExternalLinkChecker, recordBrokenLink,
+  createExternalLinkChecker, recordBrokenLink, paceHost,
 } = require('./live-crawler-http-helpers');
 const { createMeter } = require('./live-crawler-timing');
+const { createPolicy } = require('./live-crawler-politeness');
 const { sameOrigin, parseCookiesForBrowser } = require('./live-crawler-auth');
 const { guardBrowserContext } = require('../core/ssrf-guard');
 
@@ -24,7 +25,7 @@ function recordBrowserTiming({ url, response, status, body, startedAt, pageTimin
   const totalMs = Date.now() - startedAt;
   pageMeter.networkMs += totalMs;
   pageMeter.requests += 1;
-  if (limited) { pageMeter.rateLimitResponses += 1; pageMeter.http429 += 1; if (retryAfter) pageMeter.retryAfter.push(String(retryAfter)); }
+  if (limited) { pageMeter.rateLimitResponses += 1; pageMeter.http429 += 1; if (retryAfter) pageMeter.retryAfter.push(String(retryAfter)); pageMeter.limited.push({ url, status, retryAfter: retryAfter ? String(retryAfter) : null }); }
   pageTimings.push({
     url, status, ttfbMs, totalMs, bytes: Buffer.byteLength(body || ''), requests: 1,
     rateLimited: limited ? { responses: 1, http429: 1, retryAfter: retryAfter ? [String(retryAfter)] : [] } : null,
@@ -40,7 +41,13 @@ async function crawlWithBrowser(playwright, ctx) {
     aliasOf = new Map(), // #806: canonical alias URL -> the canonical it was folded into
     rateLimited = [], guard,
     pageTimings = [], pageMeter = createMeter(), meter = createMeter(),
+    // What may be requested at all (live-crawler-politeness.js): robots.txt Disallow, sensitive auth URLs.
+    robots = null,
+    policy = createPolicy({ baseUrl, robots }),
+    subrequestsNotRun = { count: 0 },
   } = ctx;
+  // URLs the policy declined to request: kept in `visited` (never retried) but not charged to the page budget.
+  let skippedPages = 0;
   const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard, meter);
 
   let budgetExhausted = false;
@@ -92,10 +99,10 @@ async function crawlWithBrowser(playwright, ctx) {
       jsErrors.push({ message: err.message, url: page.url() });
     });
 
-    while (queue.length > 0 && visited.size < maxPages) {
+    while (queue.length > 0 && visited.size - skippedPages < maxPages) {
       // Crawl-wide wall-clock budget (#640) — same deadline, reasoning, and
       // always-attempt-the-first-page exception as the HTTP engine.
-      if (crawlDeadlineTs && visited.size > 0 && Date.now() + pageTimeout > crawlDeadlineTs) {
+      if (crawlDeadlineTs && visited.size - skippedPages > 0 && Date.now() + pageTimeout > crawlDeadlineTs) {
         budgetExhausted = true;
         break;
       }
@@ -104,7 +111,10 @@ async function crawlWithBrowser(playwright, ctx) {
       const url = rawUrl && normaliseCrawlUrl(rawUrl);
       if (!url || visited.has(url)) continue;
       visited.add(url);
+      // Not requested: robots.txt Disallow or a sensitive auth URL (recorded by the policy, reported as not fetched).
+      if (policy.check(url)) { skippedPages += 1; continue; }
 
+      await paceHost(url, pageMeter);
       const pageStartedAt = Date.now();
       try {
         // Same per-page budget as the HTTP engine (live-crawler.js's
@@ -173,6 +183,12 @@ async function crawlWithBrowser(playwright, ctx) {
           brokenImages.push({ page: url, image: imgSrc, status: 'failed-to-render' });
         }
 
+        // A link the page marks as non-GET (data-method, data-turbo-method, hx-post...) is never requested.
+        policy.markPostOnly(await page.evaluate(() => Array.from(document.querySelectorAll(
+          'a[href][data-method], a[href][data-turbo-method], a[href][hx-post], a[href][hx-put], a[href][hx-patch], a[href][hx-delete]'))
+          .filter((a) => /^(post|put|patch|delete)$/i.test(a.getAttribute('data-method') || a.getAttribute('data-turbo-method') || 'post'))
+          .map((a) => a.href)));
+
         const renderedLinks = await page.evaluate((base) => {
           return Array.from(document.querySelectorAll('a[href]'))
             .map(a => a.href)
@@ -189,7 +205,8 @@ async function crawlWithBrowser(playwright, ctx) {
               .map(a => a.href)
               .filter(href => href.startsWith('http') && !href.startsWith(base));
           }, baseUrl);
-          for (const extLink of extLinks.slice(0, 20)) {
+          for (const extLink of extLinks.filter((l) => !policy.check(l, { kind: 'external-link' })).slice(0, 20)) {
+            if (crawlDeadlineTs && Date.now() > crawlDeadlineTs) { subrequestsNotRun.count += 1; continue; }
             const linkResult = await checkExternalLink(extLink);
             if (linkResult.error) {
               recordBrokenLink(brokenLinks, { page: url, link: extLink, status: 'timeout/error', type: 'external' });

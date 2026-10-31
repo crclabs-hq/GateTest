@@ -73,3 +73,12 @@ authBypass@website/app/api/scans/claim/route.ts
 # Surfaced 2026-10-29 by the full-tree quick self-scan (the merge gate scans
 # the diff, so it never saw them).
 syntax@docs/handoff/briefs/*-workflow.js
+
+# packages/mcp-remote: authentication is enforced DOWNSTREAM, not in this thin
+# Hono edge. GET /mcp returns 405 (no endpoint); POST /mcp forwards to
+# website/app/lib/mcp-remote-core.cjs, which refuses every non-free tool without
+# a valid gtmcp_ key (mcp-remote-core.cjs:456-466). The free tools (check_health,
+# list_modules, get_badge, scan_url, scan_repo) are public by design.
+# Whole-file scope; this file is a single-purpose forwarder to mcp-remote-core.cjs;
+# re-check if routes are added here.
+authBypass:*@packages/mcp-remote/src/index.ts

@@ -303,7 +303,6 @@ const ALLOWLIST = new Map([
   ['website/app/api/admin/secrets/[name]/reveal/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/history/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up on restore)'],
   ['website/app/api/admin/secrets/[name]/verify/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync'],
-  ['website/app/api/admin/secrets/pull/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up); asks the box to pull from Tallrig (GT-F.96)'],
 
   ['website/app/api/admin/app/pair/route.ts', 'Ops iPhone app pairing endpoint: the phone has no token yet, so it is authenticated by the single-use, rate-limited pairing code inside appApi.pair, not by requireDeviceAuth; tests/ops-app-wiring.test.js pins the exception'],
   ['website/app/api/admin/app/overview/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in this file by requireDeviceAuth (requireCronSecret for the cron tick) from lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that each route.ts calls the guard'],

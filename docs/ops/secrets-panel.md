@@ -4,52 +4,33 @@ Owner directive 2026-09-30: "we need our own infra secrets panel in admin — co
 Tallrig's setup." This is that panel, with the holes found in Tallrig's version
 closed rather than copied.
 
-## Source of truth: Tallrig (GT-F.96, Craig 2026-10-28)
+## Source of truth: GateTest's own vault (ADR-007, Craig 2026-10-31)
 
-Runtime secrets are edited in Tallrig's tenant secrets page
-(`/dashboard/secrets` on the platform's site, the page `GET
-/api/platform/self/env` serves). A box timer pulls them into
-`/var/lib/gatetest/unit-env/tallrig.env`; a changed pull triggers the existing
-blue/green restart. The panel's top card shows that source, in plain words:
+This panel and the encrypted store behind it are the single source of truth for
+GateTest's runtime secrets. Tallrig and Gluecron hold none, nothing is pulled
+from them, and the panel links nowhere into them ("these platforms need to be
+kept separate mandatory end of story"). Decision record:
+`docs/plans/ADR-007-secrets-platform-separation.md`.
 
-- **Fresh** (pass mark): the last pull succeeded and the env file matches Tallrig.
-- **Stale** (half-filled mark; this panel never uses an amber hue): the last
-  pull failed. The box keeps the last good pull, and the card says why.
-- **Not set up** (hollow, grey): no pull has ever succeeded. The card lists the
-  setup steps: mint a GateTest-tenant platform key in Tallrig, add
-  `TALLRIG_ENV_PULL_KEY` to the box env file, run the installer (see
-  `docs/ops/tallrig-env-pull.md`). The local controls work as before.
+Each row's Source column says where its live value comes from: **Local store
+(platform.env)**, **Env file (.env.local)**, **Process environment** or **Not
+set**.
 
-The card reads one file, `tallrig-pull.json`, whose paths and shape are defined
-once in `website/app/lib/secrets/tallrig-pull-contract.js`
-(`lib/secrets/tallrig-source.js` reads it). It holds names, fingerprints and
-the outcome of the last attempt, never a value, and the panel never opens
-`tallrig.env`. A missing, unreadable, malformed or newer-version file reads as
-"not set up" with the reason, never as fresh. A fresh or stale status whose
-`tallrig.env` is gone reads as stale (`env_file_missing`).
+### Moving off the retired Tallrig pull
 
-Each row's Source column says where its live value comes from: **Tallrig**
-(its fingerprint matches the status file; "waiting for the restart" until the
-running process holds it), **Local override (platform.env)**, **Env file
-(.env.local)**, **Process environment** or **Not set**. A name Tallrig holds
-that the catalogue does not know is listed too.
+Boxes that ran the former pull may still hold `/var/lib/gatetest/unit-env/tallrig.env`.
+`deploy-on-box.sh` runs `scripts/deploy/import-tallrig-env.js` once per box
+(marker `.tallrig-env-imported`): names the vault lacks are stored (audit actor
+`migration:tallrig-env`), `platform.env` is rendered so no live value changes,
+and only then is `tallrig.env` renamed to `tallrig.env.migrated`. Read the
+deploy log line `[tallrig-env-import] state=...`:
 
-While the source is fresh or stale, the local vault's Set, Reveal, Delete, Add
-and Apply controls are hidden behind **Local break-glass override**: "Tallrig
-is the source of truth; a local value overrides it until removed." While it is
-not set up, they behave as they always did.
-
-- **Pull now** (step-up) writes a timestamp to `.pull-request` in the unit-env
-  directory (temp file, then rename); the box's path unit runs the pull. The
-  answer is 202 "requested", and the panel re-reads the status file, the only
-  proof a pull ran. An unwritable directory is a 503 with the reason, never a
-  fake success. Pulls are limited to one every 2 minutes (`rate_limited`).
-- **Apply removals** (step-up) appears when a pull stopped with
-  `would_drop_keys`: it lists the names that would be removed and writes the
-  request file with the exact content `allow-drop`.
-- Refused names show their plain reason. `not_in_catalogue` means the name is
-  not in GateTest's env catalogue: add it to `GATETEST_TALLRIG_EXTRA_NAMES` on
-  the box, or remove it in Tallrig.
+- `imported` or `done`: finished. Delete `tallrig.env.migrated` after a day.
+- `nothing_to_import`: the box never had the file.
+- `not_checked`: the file stays and keeps loading, so nothing is lost; the
+  `reason` names why (`store_not_ready:*` means the master key or database is
+  missing, `names_refused` lists names the vault will not store). Fix it and
+  redeploy.
 
 ## What it is
 
@@ -66,9 +47,7 @@ not set up, they behave as they always did.
   `/var/lib/gatetest/unit-env/platform.env`, which the web unit loads last.
   A path unit sees the file change and runs the existing blue/green restart.
   The web process never restarts itself and never needs sudo.
-- Tallrig is the source of truth for runtime secrets; the box also pulls them
-  into `tallrig.env`, which this panel's `platform.env` overrides (break-glass).
-  See `docs/ops/tallrig-env-pull.md`.
+- GateTest's vault is the source of truth for runtime secrets (ADR-007); `platform.env` is the last file the web unit loads.
 
 ## How a value reaches the running site
 
@@ -229,8 +208,7 @@ All under `/api/admin/`, admin-only, same-origin checked when mutating,
 ## What the panel's messages mean
 
 Every reason the panel can give for a store that is not ready has a plain-words
-entry in `website/app/lib/secrets/reasons.js` (the Tallrig pull's reason codes
-are there too). The status card names the actual cause and links here.
+entry in `website/app/lib/secrets/reasons.js`. The status card names the actual cause and links here.
 
 ### The master key is not set
 

@@ -97,6 +97,7 @@ class ZodSchemaPresence extends BaseModule {
     if (!rootHasLib && ![...memberHasLib.values()].some(Boolean)) {
       result.addCheck('zod-schema:not-installed', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'Zod is not installed (root or any workspace member) — schema presence check skipped. Consider adding zod for runtime prop validation.',
       });
       return;

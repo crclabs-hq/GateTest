@@ -42,8 +42,9 @@ const HTTP = read(path.join(WEB, 'app', 'lib', 'secrets', 'http.ts'));
 const GUARD = read(path.join(WEB, 'app', 'lib', 'admin-guard.ts'));
 
 describe('every secrets route is admin-gated, same-origin checked when mutating, and no-store', () => {
-  it('finds all nine route files (anti-vacuity)', () => {
-    assert.equal(ROUTES.length, 9, ROUTES.join('\n'));
+  it('finds all eight route files (anti-vacuity)', () => {
+    assert.equal(ROUTES.length, 8, ROUTES.join('
+'));
   });
 
   it('the shared guard checks the admin session first and every answer is no-store', () => {
@@ -77,13 +78,13 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
     });
   }
 
-  it('set, delete, reveal, apply and pull require step-up; list, verify, audit and step-up itself do not', () => {
+  it('set, delete, reveal and apply require step-up; list, verify, audit and step-up itself do not', () => {
     const fresh = (rel) => read(path.join(WEB, 'app', 'api', 'admin', ...rel.split('/'), 'route.ts')).match(/requireAdminAsync\(req, \{[^}]*fresh: true/g) || [];
     assert.equal(fresh('secrets/[name]').length, 2, 'PUT and DELETE');
     assert.equal(fresh('secrets/[name]/reveal').length, 1);
     assert.equal(fresh('secrets/[name]/history').length, 1, 'restore (POST); the GET listing is metadata only');
     assert.equal(fresh('secrets/apply').length, 1);
-    assert.equal(fresh('secrets/pull').length, 1, 'Pull now / Apply removals');
+    assert.equal(fs.existsSync(path.join(WEB, 'app', 'api', 'admin', 'secrets', 'pull')), false, 'the Tallrig pull route is retired (ADR-007)');
     assert.equal(fresh('secrets').length, 0);
     assert.equal(fresh('secrets/[name]/verify').length, 0);
     assert.equal(fresh('secrets/audit').length, 0);
@@ -231,14 +232,10 @@ describe('systemd: credentials only via EnvironmentFile, and the store file is t
       for (const l of refs) {
         const allowed = (u === 'gatetest-web@.service' && /^EnvironmentFile=-/.test(l))
           || (u === 'gatetest-secrets-apply.path' && /^PathChanged=/.test(l))
-          // GT-F.95: the Tallrig pull is the one helper that WRITES the directory, so it
-          // is the one unit that cannot hide it. It gets a read-only file system instead.
-          || (u === 'gatetest-env-pull.path' && /^PathChanged=\/var\/lib\/gatetest\/unit-env\/\.pull-request$/.test(l))
-          || (u === 'gatetest-env-pull.service' && /^ReadWritePaths=\/var\/lib\/gatetest\/unit-env$/.test(l))
           || /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/.test(l);
         assert.ok(allowed, `${u}: ${l}`);
       }
-      if (u.endsWith('.service') && u !== 'gatetest-web@.service' && u !== 'gatetest-env-pull.service') {
+      if (u.endsWith('.service') && u !== 'gatetest-web@.service') {
         assert.match(src, /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/m, `${u} must hide the rendered secrets`);
       }
     }

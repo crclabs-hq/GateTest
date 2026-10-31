@@ -50,6 +50,7 @@ class AgenticModule extends BaseModule {
     if (!apiKey) {
       result.addCheck('agentic:not-configured', true, {
         severity: 'info',
+        notChecked: true,
         message: 'Agentic exploration skipped — set ANTHROPIC_API_KEY to enable',
       });
       return;
@@ -59,6 +60,7 @@ class AgenticModule extends BaseModule {
     if (!memory) {
       result.addCheck('agentic:no-memory', true, {
         severity: 'info',
+        notChecked: true,
         message: 'Agentic skipped — memory module must run first',
       });
       return;
@@ -69,6 +71,7 @@ class AgenticModule extends BaseModule {
     if (sourceFiles.length === 0) {
       result.addCheck('agentic:no-source', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'Agentic skipped — no source files found',
       });
       return;

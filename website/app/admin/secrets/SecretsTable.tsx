@@ -22,7 +22,7 @@ import {
 } from "./logic";
 import { Mark } from "./PanelHeader";
 import { runningMark } from "./running-logic";
-import { reasonText } from "./source-logic";
+import { originView, reasonText } from "./source-logic";
 import { controlReason } from "../../lib/secrets/reasons";
 
 const COLUMNS = 7;
@@ -37,6 +37,7 @@ export function SecretsTable({
   storeReady,
   storeError = null,
   verifyingName,
+  onRestored,
   onSet,
   onReveal,
   onDelete,
@@ -48,10 +49,8 @@ export function SecretsTable({
   storeReady: boolean;
   /** Why the store is not ready (the listing's storeError code), worded by reasons.js on each disabled control. */
   storeError?: string | null;
-  /** Accepted and ignored: callers that still pass it keep compiling until the Tallrig decoupling lands. */
-  sourceState?: unknown;
-  /** Accepted and ignored (see sourceState): the vault is GateTest's own, its actions are always drawn. */
-  localOpen?: boolean;
+  /** Called after a history version was restored, so the caller can reload the list. */
+  onRestored?: () => void;
   verifyingName: string | null;
   onSet: (item: SecretItem) => void;
   onReveal: (name: string) => void;
@@ -108,7 +107,7 @@ export function SecretsTable({
           </tbody>
         ))}
       </table>
-      {drawer?.kind === "history" ? <HistoryDrawer name={drawer.name} onClose={() => setDrawer(null)} /> : null}
+      {drawer?.kind === "history" ? <HistoryDrawer name={drawer.name} onClose={() => setDrawer(null)} onRestored={onRestored} /> : null}
       {drawer?.kind === "audit" ? <AuditDrawer name={drawer.name} onClose={() => setDrawer(null)} /> : null}
     </div>
   );
@@ -147,7 +146,8 @@ function SecretRow({
   const inStore = item.source === "store" || item.source === "both";
   const updated = item.updatedAt ? relativeTime(item.updatedAt, now) : "";
   const running = runningMark(item.running);
-  const shownFp = fp;
+  const origin = originView(item.origin);
+  const shownFp = fp || origin.fingerprint;
   // Why each control is off, in words (reasons.js): never a bare code.
   const ctx = { storeReady, storeError, inStore, state: item.state };
   const setWhy = reasonText(controlReason("set", ctx));
@@ -175,7 +175,8 @@ function SecretRow({
           </span>
         </td>
         <td data-label="Source">
-          {sourceLabel(item.source)}
+          {origin.label || sourceLabel(item.source)}
+          {origin.detail ? <div className="gs-small">{origin.detail}</div> : null}
           {running ? (
             <div className="gs-small gs-running" data-running={item.running ?? "unknown"}>
               <StatusLabel kind={running.kind}>{running.label}</StatusLabel>

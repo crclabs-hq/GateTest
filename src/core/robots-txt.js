@@ -36,6 +36,11 @@ function parseRobots(text) {
     } else if ((field === 'allow' || field === 'disallow') && current) {
       sawRule = true;
       current.rules.push({ allow: field === 'allow', pattern: value });
+    } else if (field === 'crawl-delay' && current) {
+      sawRule = true;
+      // Seconds between requests; a non-numeric or negative value is ignored (not guessed at).
+      const secs = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
+      if (Number.isFinite(secs) && current.crawlDelay === undefined) current.crawlDelay = secs;
     }
   }
   return { groups };
@@ -75,21 +80,31 @@ function patternMatches(pattern, path) {
   return new RegExp(`^${source}${anchored ? '$' : ''}`).test(path);
 }
 
-function rulesFor(parsed, userAgent) {
+function matchingGroups(parsed, userAgent) {
   // The crawler's product token ("GateTest" from "GateTest/1.0 (...)"); an agent line
   // matches the WHOLE token, so `User-agent: Gate` does not apply to GateTest.
   const ua = String(userAgent || '').toLowerCase().split(/[\s/]/)[0];
   let bestLen = -1;
-  let rules = [];
+  let groups = [];
   for (const g of parsed.groups) {
     for (const agent of g.agents) {
       if (agent === '*' || !agent || ua !== agent) continue;
-      if (agent.length > bestLen) { bestLen = agent.length; rules = []; }
-      if (agent.length === bestLen) rules = rules.concat(g.rules);
+      if (agent.length > bestLen) { bestLen = agent.length; groups = []; }
+      if (agent.length === bestLen && !groups.includes(g)) groups.push(g);
     }
   }
-  if (bestLen >= 0) return rules;
-  return parsed.groups.filter((g) => g.agents.includes('*')).flatMap((g) => g.rules);
+  if (bestLen >= 0) return groups;
+  return parsed.groups.filter((g) => g.agents.includes('*'));
+}
+
+function rulesFor(parsed, userAgent) {
+  return matchingGroups(parsed, userAgent).flatMap((g) => g.rules);
+}
+
+/** The Crawl-delay (seconds) the group for `userAgent` asks for, or null. Not part of RFC 9309; widely honoured. */
+function crawlDelaySeconds(parsed, userAgent) {
+  for (const g of matchingGroups(parsed, userAgent)) if (g.crawlDelay !== undefined) return g.crawlDelay;
+  return null;
 }
 
 /**
@@ -112,4 +127,4 @@ function isAllowed(parsed, userAgent, pathAndQuery) {
   return !winner || winner.allow;
 }
 
-module.exports = { parseRobots, isAllowed, patternMatches };
+module.exports = { parseRobots, isAllowed, patternMatches, crawlDelaySeconds };
