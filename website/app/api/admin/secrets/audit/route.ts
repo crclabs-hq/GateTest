@@ -20,9 +20,12 @@ export async function GET(req: NextRequest) {
   if (refused) return refused;
   const store = openStore();
   if (!store) return storeUnavailable();
-  const limit = Number(new URL(req.url).searchParams.get("limit") || 50);
+  const params = new URL(req.url).searchParams;
+  const limit = Number(params.get("limit") || 50);
+  // ?name=X is the per-row trail (one secret's own history of actions).
+  const name = params.get("name") || undefined;
   try {
-    const rows = await store.listAudit(limit);
+    const rows = await store.listAudit(limit, name);
     const chain = verifyAuditChain(await store.allAudit());
     await auditQuietly(store, { ...await actorOfAsync(req), action: "audit_read", outcome: "ok", detail: `limit=${rows.length}` });
     return noStoreJson({

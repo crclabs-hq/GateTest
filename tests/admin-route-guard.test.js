@@ -301,6 +301,7 @@ const ALLOWLIST = new Map([
   ['website/app/api/admin/secrets/apply/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/reveal/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
+  ['website/app/api/admin/secrets/[name]/history/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up on restore)'],
   ['website/app/api/admin/secrets/[name]/verify/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync'],
   ['website/app/api/admin/secrets/pull/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up); asks the box to pull from Tallrig (GT-F.96)'],
 

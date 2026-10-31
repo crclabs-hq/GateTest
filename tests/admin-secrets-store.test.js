@@ -34,7 +34,7 @@ describe('crypto: AES-256-GCM with the name bound into the AAD', () => {
     assert.notEqual(a.iv, b.iv);
     assert.notEqual(a.ciphertext, b.ciphertext);
     assert.equal(sc.decrypt(ring, 'STRIPE_SECRET_KEY', a), 'sk_' + 'live_round_trip_value_123');
-    assert.match(a.keyVersion, /^v1:[0-9a-f]{16}$/);
+    assert.match(a.keyVersion, /^v2:[0-9a-f]{16}$/);
   });
 
   it('a ciphertext made for name A does NOT decrypt as name B (AAD binding)', () => {

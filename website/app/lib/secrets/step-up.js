@@ -18,8 +18,12 @@
  * Cookie: `<expiresAtSeconds>.<hex hmac>`, HttpOnly, SameSite=Strict,
  * Path=/api/admin, Max-Age 15 min, Secure in production.
  *
- * Attempts are throttled in Postgres (5 per 15 min per client IP, hashed) via
- * the store adapter — never in memory.
+ * Proof accepted by POST /api/admin/step-up (Tallrig parity): the admin
+ * password, an authenticator code or unused recovery code (totp.js), or an
+ * admin sign-in that happened within the last 15 minutes (isRecentSignIn).
+ * Failures are capped at 5 per 10 minutes per actor, reveals at 10 per 10
+ * minutes, and repeated capping locks the actor out for 24 h with a critical
+ * alert (reveal-guard.js). All of it is counted in Postgres, never in memory.
  */
 
 const crypto = require('node:crypto');
@@ -28,6 +32,8 @@ const FRESH_COOKIE_NAME = 'gt_admin_fresh';
 const FRESH_TTL_SECONDS = 15 * 60;
 const STEP_UP_WINDOW_MS = 15 * 60 * 1000;
 const STEP_UP_MAX_ATTEMPTS = 5;
+/** A sign-in younger than this stands in for the password (the session row's created_at). */
+const RECENT_SIGNIN_MS = 15 * 60 * 1000;
 const DERIVATION = 'gatetest-admin-step-up-v1';
 
 /** Signing key for fresh cookies, or null when admin auth is not configured. */
@@ -77,6 +83,14 @@ function buildFreshCookieHeader(token, production) {
   return parts.join('; ');
 }
 
+/** True when the admin session was created within RECENT_SIGNIN_MS (a small clock skew allowed). */
+function isRecentSignIn(createdAtIso, nowMs = Date.now()) {
+  const t = Date.parse(createdAtIso || '');
+  if (!Number.isFinite(t)) return false;
+  const age = nowMs - t;
+  return age >= -60000 && age <= RECENT_SIGNIN_MS;
+}
+
 /** One throttle key per client IP, hashed so the table holds no address. */
 function throttleKey(ip) {
   return crypto.createHash('sha256').update(`gatetest-step-up|${ip || 'unknown'}`).digest('hex');
@@ -85,4 +99,5 @@ function throttleKey(ip) {
 module.exports = {
   FRESH_COOKIE_NAME, FRESH_TTL_SECONDS, STEP_UP_WINDOW_MS, STEP_UP_MAX_ATTEMPTS,
   freshKey, mintFreshToken, verifyFreshToken, buildFreshCookieHeader, throttleKey,
+  RECENT_SIGNIN_MS, isRecentSignIn,
 };
