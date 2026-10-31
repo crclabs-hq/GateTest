@@ -73,6 +73,15 @@ const SOFT_STATE_COL_RE = /\b(?:status|removedAt|deletedAt|removed_at|deleted_at
 const SOFT_STATE_PRED_RE = /\b(?:status|removed\w*|deleted\w*|archived\w*|disabled\w*|isNull|isNotNull)\b|\bne\s*\(/i;
 const SOFT_STATE_TEST_RE = /\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\b\s*(?:[!=]==?|\)|&&|\|\||\?)|\b(?:status|removedAt|deletedAt)\s*[!=]==/;
 
+// `status: row.status` / `removedAt: r.removedAt` inside the returned object.
+const SOFT_STATE_EXPOSED_RE = /\b(?:status|removedAt|deletedAt|archivedAt|disabledAt)\s*:\s*[\w$.[\]?]+\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\b/;
+// A comparison of a soft-state field to a STATE LITERAL, or an allow-list
+// `.includes(x.status)`; `res.status === 200` is a number, not a state.
+const STATE_LITERAL_TEST_RE = /\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\s*[!=]==?\s*["'`]|["'`]\s*[!=]==?\s*[\w$.]+\.(?:status|removedAt|deletedAt)\b|\.(?:includes|has)\s*\(\s*[\w$.]+\.status\s*\)/;
+function callerDecidesInFile(raw, lookupLine) {
+  return raw.some((l, k) => k !== lookupLine && !/^\s*(?:\/\/|\*)/.test(l) && STATE_LITERAL_TEST_RE.test(l));
+}
+
 function softStateUnfiltered(relPath, masked) {
   const findings = [];
   masked.forEach((line, i) => {
@@ -93,6 +102,11 @@ function softStateUnfiltered(relPath, masked) {
     if (!/\.select\s*\(/.test(selected) || !SOFT_STATE_COL_RE.test(selected)) return;
     const later = masked.slice(i + 1, i + 26).join('\n');
     if (SOFT_STATE_TEST_RE.test(later)) return;
+    // The lookup is an accessor: it hands the soft-state field to its caller
+    // by name (`return { id, status: row.status }`), or a caller in this file
+    // compares it to a state literal. Either way the caller decides.
+    if (/\breturn\b/.test(later) && SOFT_STATE_EXPOSED_RE.test(later)) return;
+    if (callerDecidesInFile(masked.raw, i)) return;
     findings.push({
       rule: 'soft-state-unfiltered',
       line: i + 1,
