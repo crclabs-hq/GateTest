@@ -79,28 +79,18 @@ though the HTTP status is 200 — that combination is exactly how the broken
 `q.host` column stayed invisible for weeks. A red unit in
 `systemctl list-timers` is the point.
 
-## The Tallrig env pull (`gatetest-env-pull.*`)
+## Secrets: GateTest's own vault (ADR-007)
 
-Tallrig stores GateTest's runtime secrets and its admin panel edits them. The
-box pulls them with its own platform key; nothing is pushed in.
+GateTest holds its runtime secrets in its own encrypted vault, edited at
+`/admin/secrets` and rendered to `/var/lib/gatetest/unit-env/platform.env`
+(`docs/ops/secrets-panel.md`). Tallrig and Gluecron never hold them. The
+former Tallrig pull (`gatetest-env-pull.*`) is retired.
 
-| Unit | Does |
-|---|---|
-| `gatetest-env-pull.service` | oneshot: `scripts/deploy/tallrig-env-pull.js`. Reads `TALLRIG_ENV_PULL_KEY` (a dedicated key, never the mail transport's `TALLRIG_API_KEY`) from `.env.local` (no leading `-`, so a missing file fails loudly). Writes `/var/lib/gatetest/unit-env/tallrig.env` and `tallrig-pull.json`. The one helper that cannot hide `unit-env`, so it has a read-only file system except that directory instead. |
-| `gatetest-env-pull.timer` | boot + 30 s, then every 5 minutes. About 8 pulls per 10 minutes in the worst case, against Tallrig's alarm above 20 per key. |
-| `gatetest-env-pull.path` | the admin panel's "Pull now" touches `.pull-request`; the script allows one real pull per 2 minutes. |
-| `gatetest-secrets-apply.path` | also watches `tallrig.env`, so a changed pull runs the blue/green restart. An unchanged pull writes nothing and restarts nothing. |
-| `gatetest-web@.service` | `Wants=` + `After=` the pull so a boot pulls first (a failed pull never stops the site), and reads `.env.local`, then `tallrig.env`, then `platform.env` (break-glass, last). |
-
-Install from the box, as root (needs `TALLRIG_ENV_PULL_KEY` in the app env file
-first; the script checks by name and refuses otherwise). The first run is a
-preview: it runs `tallrig-env-pull.js --dry-run`, prints names only (what would
-be written or removed, and which `.env.local` values Tallrig would override),
-installs nothing, and stops. Re-run with `CONFIRM=1` to enable:
-
-```bash
-sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh            # preview, changes nothing
-sudo CONFIRM=1 bash /opt/gatetest/scripts/deploy/install-env-pull.sh  # install and enable
-```
-
-Runbook, reason codes and rollback: `docs/ops/tallrig-env-pull.md`.
+`gatetest-web@.service` still lists `tallrig.env` as an optional
+`EnvironmentFile=-` line, before `platform.env`. It is a migration shim only:
+`scripts/deploy/import-tallrig-env.js` (called once by `deploy-on-box.sh`,
+marker `.tallrig-env-imported`) copies any names in that file into the vault,
+renders them into `platform.env`, and renames the file to `tallrig.env.migrated`.
+If the import is not proved, the file stays and keeps loading. The retired
+pull's installed units are removed by the same deploy step after a successful
+import. `gatetest-secrets-apply.path` watches `platform.env` only.
