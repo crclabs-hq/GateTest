@@ -24,7 +24,7 @@ export const runtime = "nodejs";
 const NO_STORE = { "cache-control": "no-store" } as const;
 
 export async function GET(req: NextRequest) {
-  const auth = await requireActor(req, { role: "viewer", mutating: false });
+  const auth = await requireActor(req, { role: "viewer", mutating: false, touch: false });
   if (!auth.ok) return auth.response;
   const { login, role, sessionId } = auth.actor;
   return NextResponse.json({ state: "ok", data: { login, role, sessionId } }, { headers: NO_STORE });

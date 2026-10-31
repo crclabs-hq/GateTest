@@ -19,7 +19,7 @@
 
 import fs from "fs";
 import path from "path";
-import { errMessage, sha256Hex, type Query, type Sql } from "./contracts";
+import { logFailure, sha256Hex, type Query, type Sql } from "./contracts";
 
 export interface MigrateResult {
   state: "ok" | "not_checked";
@@ -69,9 +69,9 @@ export async function ensureMigrated(sql: Sql, opts: { dir?: string } = {}): Pro
   try {
     names = fs.readdirSync(dir).filter((f) => FILE.test(f)).sort();
   } catch (err) {
-    return stop(`migrations directory unreadable: ${errMessage(err)}`, []);
+    return stop(logFailure("migrations_directory_unreadable", err), []);
   }
-  if (names.length === 0) return stop(`no migration files in ${dir}`, []);
+  if (names.length === 0) return stop("no_migration_files", []);
   const files = names.map((name) => ({ name, content: fs.readFileSync(path.join(dir, name), "utf8") }));
   const applied: string[] = [];
   try {
@@ -90,6 +90,6 @@ export async function ensureMigrated(sql: Sql, opts: { dir?: string } = {}): Pro
     }
     return { state: "ok", applied };
   } catch (err) {
-    return stop(`migration failed: ${errMessage(err)}`, applied);
+    return stop(logFailure("migration_failed", err), applied);
   }
 }

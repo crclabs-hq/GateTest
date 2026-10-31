@@ -84,6 +84,8 @@ describe('SSE stream', () => {
     let t = 0;
     const body = await drain(events.sseStream(fake.sql, 0, opts({ now: () => (t += 60) })));
     assert.match(body, /event: not_checked/);
+    assert.match(body, /events_unreadable/);
+    assert.equal(body.includes('connection refused'), false, 'driver text stays in the server log');
   });
 
   it('the route refuses an anonymous reader (no session, or no database: never a stream)', async () => {

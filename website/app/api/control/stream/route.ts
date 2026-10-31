@@ -15,7 +15,7 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 export async function GET(req: NextRequest) {
-  const auth = await requireActor(req, { role: "viewer", mutating: false });
+  const auth = await requireActor(req, { role: "viewer", mutating: false, touch: false });
   if (!auth.ok) return auth.response;
   const cursor = parseCursor(req.headers.get("last-event-id"), req.nextUrl.searchParams.get("cursor"));
   return new Response(sseStream(auth.sql, cursor), {

@@ -83,6 +83,30 @@ describe('requireActor: session lifetime and binding', () => {
     assert.match(gone.response.body.reason, /expired/);
   });
 
+  it('stream reconnects do NOT keep a session alive: 31 minutes of touch:false loads and it idles out', async () => {
+    const o = await open('owner');
+    const poll = (min) => authz.requireActor(makeReq({ cookie: o.token }), { role: 'viewer', mutating: false, touch: false }, { sql: o.sql, now: at(min * 60_000) });
+    for (const m of [1, 2, 3, 10, 20, 29]) assert.equal((await poll(m)).ok, true, `minute ${m}`);
+    const idle = await poll(31);
+    assert.equal(idle.ok, false);
+    assert.match(idle.response.body.reason, /idle/);
+  });
+
+  it('an action (touching request) within 30 minutes keeps the session alive (control for the above)', async () => {
+    const o = await open('owner');
+    const act = (min) => authz.requireActor(makeReq({ cookie: o.token }), { role: 'viewer', mutating: false }, { sql: o.sql, now: at(min * 60_000) });
+    assert.equal((await act(20)).ok, true);
+    assert.equal((await act(40)).ok, true, 'idle clock restarted at minute 20');
+  });
+
+  it('a store failure reaches the response as a stable code, never the driver text', async () => {
+    const o = await open('owner');
+    o.flags.down = true;
+    const down = await authz.requireActor(makeReq({ cookie: o.token }), { role: 'viewer', mutating: false }, { sql: o.sql, now: T0 });
+    assert.equal(down.response.body.reason, 'sessions_unavailable');
+    assert.equal(JSON.stringify(down.response.body).includes('connection refused'), false);
+  });
+
   it('a different user-agent is refused (control: same UA)', async () => {
     const o = await open('owner');
     const bad = await get(o, makeReq({ cookie: o.token, headers: { 'user-agent': 'UA-2' } }), T0);

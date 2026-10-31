@@ -5,7 +5,7 @@
  * standing grant.
  */
 
-import { empty, errMessage, notChecked, ok, type ReadResult, type Role, type Sql } from "./contracts";
+import { empty, logFailure, notChecked, ok, type ReadResult, type Role, type Sql } from "./contracts";
 import { getAdminAllowlist } from "../admin-allowlist";
 
 const RANK: Record<Role, number> = { viewer: 1, operator: 2, owner: 3 };
@@ -42,6 +42,6 @@ export async function resolveRole(
     if (isRole(role)) return ok(role);
     return empty("no role for this login");
   } catch (err) {
-    return notChecked(`roles unavailable: ${errMessage(err)}`);
+    return notChecked(logFailure("roles_unavailable", err));
   }
 }

@@ -18,7 +18,8 @@ import { controlSql, type Actor, type Role, type Sql } from "./contracts";
 import { atLeast } from "./roles";
 import { CONSOLE_COOKIE, loadSession } from "./session";
 
-export interface AuthzOptions { role: Role; mutating: boolean; stepUp?: string }
+/** `touch:false` for reads that are not user activity (the stream, the session poll): they must not reset the idle clock. */
+export interface AuthzOptions { role: Role; mutating: boolean; stepUp?: string; touch?: boolean }
 export interface AuthzDeps { sql?: Sql | null; now?: Date }
 export type AuthResult = { ok: true; actor: Actor; sql: Sql } | { ok: false; response: NextResponse };
 
@@ -62,7 +63,7 @@ export async function requireActor(
   const ua = req.headers.get("user-agent") || "";
   const ip = clientIp(req);
   const token = cookieValue(req.headers.get("cookie"), CONSOLE_COOKIE);
-  const found = await loadSession(sql, token, { ua, ip, now: deps.now ?? new Date() });
+  const found = await loadSession(sql, token, { ua, ip, now: deps.now ?? new Date() }, { touch: opts.touch });
   if (found.state === "not_checked") return { ok: false, response: refuse(503, "not_checked", found.reason) };
   if (found.state === "empty" || !found.data) return { ok: false, response: refuse(401, "unauthorized", found.reason) };
   if (!atLeast(found.data.role, opts.role)) return { ok: false, response: refuse(403, "forbidden", `requires ${opts.role}`) };

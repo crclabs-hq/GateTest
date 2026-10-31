@@ -51,7 +51,8 @@ describe('ensureMigrated', () => {
     fake.flags.failTransaction = true;
     const r = await migrate.ensureMigrated(fake.sql, { dir });
     assert.equal(r.state, 'not_checked');
-    assert.match(r.reason, /migration failed/);
+    assert.equal(r.reason, 'migration_failed');
+    assert.equal(/refused/.test(r.reason), false, 'raw driver text is not in the reason');
     assert.equal(fake.db.ledger.size, 0);
     assert.equal((await migrate.ensureMigrated(makeFakeSql().sql, { dir: dirWith({}) })).state, 'not_checked');
     assert.equal((await migrate.ensureMigrated(makeFakeSql().sql, { dir: path.join(dir, 'nope') })).state, 'not_checked');

@@ -12,7 +12,7 @@
 
 import crypto from "crypto";
 import {
-  empty, errMessage, notChecked, ok, sha256Hex,
+  empty, logFailure, notChecked, ok, sha256Hex,
   type ReadResult, type Role, type Row, type Sql,
 } from "./contracts";
 import { isRole } from "./roles";
@@ -63,7 +63,7 @@ export async function createSession(
         ${b.now.toISOString()}, ${b.now.toISOString()}, ${expiresAt.toISOString()})`;
     return ok({ token, id, expiresAt });
   } catch (err) {
-    return notChecked(`session not recorded: ${errMessage(err)}`);
+    return notChecked(logFailure("session_not_recorded", err));
   }
 }
 
@@ -76,8 +76,13 @@ function refusal(row: Row, b: Binding): string | null {
   return null;
 }
 
-/** Look a cookie token up. `empty` carries why the session is not usable; `not_checked` means the store failed. */
-export async function loadSession(sql: Sql, token: string, b: Binding): Promise<ReadResult<SessionInfo>> {
+/** Look a cookie token up. `touch:false` leaves the idle clock alone (streams and polls are not activity). `empty` carries why the session is not usable; `not_checked` means the store failed. */
+export async function loadSession(
+  sql: Sql,
+  token: string,
+  b: Binding,
+  opts: { touch?: boolean } = {},
+): Promise<ReadResult<SessionInfo>> {
   if (!token) return empty("no session cookie");
   const id = sessionIdOf(token);
   try {
@@ -88,13 +93,13 @@ export async function loadSession(sql: Sql, token: string, b: Binding): Promise<
     const why = refusal(row, b);
     if (why) return empty(why);
     if (!isRole(row.role)) return empty("session has an invalid role");
-    await sql`UPDATE control_sessions SET last_seen_at = ${b.now.toISOString()} WHERE id = ${id} AND revoked_at IS NULL`;
+    if (opts.touch !== false) await sql`UPDATE control_sessions SET last_seen_at = ${b.now.toISOString()} WHERE id = ${id} AND revoked_at IS NULL`;
     return ok({
       id, login: String(row.login), role: row.role,
       createdAt: new Date(String(row.created_at)), expiresAt: new Date(String(row.expires_at)),
     });
   } catch (err) {
-    return notChecked(`sessions unavailable: ${errMessage(err)}`);
+    return notChecked(logFailure("sessions_unavailable", err));
   }
 }
 
@@ -116,6 +121,6 @@ export async function rotateSession(
     await revokeQuery(sql, oldId, b.now);
     return fresh;
   } catch (err) {
-    return notChecked(`old session not revoked: ${errMessage(err)}`);
+    return notChecked(logFailure("old_session_not_revoked", err));
   }
 }

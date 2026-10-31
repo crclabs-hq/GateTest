@@ -117,6 +117,12 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** Log the store error for the operator and answer with a stable code only: raw driver text never reaches a response. */
+export function logFailure(code: string, err: unknown): string {
+  console.warn(`[control] ${code}:`, errMessage(err));
+  return code;
+}
+
 export function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }

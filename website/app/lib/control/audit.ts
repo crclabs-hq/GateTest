@@ -12,7 +12,7 @@
 
 import crypto from "crypto";
 import {
-  errMessage, notChecked, ok, empty, sha256Hex, stableStringify,
+  logFailure, notChecked, ok, empty, sha256Hex, stableStringify,
   type AuditEntry, type Query, type ReadResult, type Role, type Row, type Sql,
 } from "./contracts";
 
@@ -44,7 +44,7 @@ export async function readHead(sql: Sql): Promise<ReadResult<Head>> {
     if (rows.length === 0) return empty("no audit rows yet");
     return ok({ seq: Number(rows[0].seq), hash: String(rows[0].entry_hash) });
   } catch (err) {
-    return notChecked(`audit head unreadable: ${errMessage(err)}`);
+    return notChecked(logFailure("audit_head_unreadable", err));
   }
 }
 
@@ -68,7 +68,6 @@ export async function append(
 ): Promise<ReadResult<{ seq: number }>> {
   const key = auditKey(env);
   if (!key) return notChecked("CONTROL_AUDIT_KEY is not set: audit writes refused");
-  let last = "";
   for (let attempt = 0; attempt < 3; attempt++) {
     const head = await readHead(sql);
     if (head.state === "not_checked") return notChecked(head.reason || "audit head unreadable");
@@ -76,10 +75,10 @@ export async function append(
       await insertQuery(sql, key, head.data ?? null, entry);
       return ok({ seq: (head.data ? head.data.seq : 0) + 1 });
     } catch (err) {
-      last = errMessage(err);
+      logFailure("audit_write_failed", err);
     }
   }
-  return notChecked(`audit write failed: ${last}`);
+  return notChecked("audit_write_failed");
 }
 
 function rowEntry(r: Row): ChainFields {
@@ -126,7 +125,7 @@ export async function verify(
     }
     return checked === 0 ? empty("no audit rows in range") : ok({ checked });
   } catch (err) {
-    return notChecked(`audit unreadable: ${errMessage(err)}`);
+    return notChecked(logFailure("audit_unreadable", err));
   }
 }
 

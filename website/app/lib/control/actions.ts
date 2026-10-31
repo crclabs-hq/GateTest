@@ -13,7 +13,7 @@
  */
 
 import {
-  errMessage, isRecord, sha256Hex, stableStringify,
+  isRecord, logFailure, sha256Hex, stableStringify,
   type Actor, type ActionSpec, type AuditEntry, type Query, type Sql, type Validated,
 } from "./contracts";
 import { auditKey, insertQuery, readHead } from "./audit";
@@ -68,7 +68,7 @@ export const sessionRevoke = defineAction<{ sessionId: string }, { id: string; l
       if (r.revoked_at) return { state: "empty", reason: "session already revoked" };
       return { state: "ok", data: { id: String(r.id), login: String(r.login), role: String(r.role) } };
     } catch (err) {
-      return { state: "not_checked", reason: `session unreadable: ${errMessage(err)}` };
+      return { state: "not_checked", reason: logFailure("sessions_unreadable", err) };
     }
   },
   apply(sql, input, before) {
@@ -107,7 +107,6 @@ async function prepare(name: string, raw: unknown, actor: Actor, d: ExecDeps): P
 
 async function commit(p: Plan, actor: Actor, key: string, d: ExecDeps): Promise<ExecResult> {
   const at = (d.now ?? new Date()).toISOString();
-  let last = "";
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const head = await readHead(d.sql);
     if (head.state === "not_checked") return fail(503, "audit_unavailable", head.reason);
@@ -123,10 +122,10 @@ async function commit(p: Plan, actor: Actor, key: string, d: ExecDeps): Promise<
       await d.sql.transaction([...queries, audit, event]);
       return { ok: true, action: p.spec.name, after, description };
     } catch (err) {
-      last = errMessage(err);
+      logFailure("audit_batch_failed", err);
     }
   }
-  return fail(503, "audit_failed", `not applied: ${last}`);
+  return fail(503, "audit_failed", "not applied");
 }
 
 export async function executeAction(name: string, raw: unknown, actor: Actor, d: ExecDeps): Promise<ExecResult> {

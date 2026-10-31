@@ -8,7 +8,7 @@
  */
 
 import {
-  errMessage, empty, notChecked, ok, stableStringify,
+  logFailure, empty, notChecked, ok, stableStringify,
   type ControlEvent, type Host, type Query, type ReadResult, type Row, type Sql,
 } from "./contracts";
 
@@ -28,7 +28,7 @@ export async function appendEvent(sql: Sql, ev: NewEvent): Promise<ReadResult<tr
     await eventQuery(sql, ev);
     return ok(true);
   } catch (err) {
-    return notChecked(`event not written: ${errMessage(err)}`);
+    return notChecked(logFailure("event_not_written", err));
   }
 }
 
@@ -44,7 +44,7 @@ export async function readSince(sql: Sql, cursor: number, limit = DEFAULT_LIMIT)
     const rows = await sql`SELECT id, at, kind, actor, host, data FROM control_events WHERE id > ${after} ORDER BY id ASC LIMIT ${n}`;
     return rows.length === 0 ? empty("no newer events") : ok(rows.map(toEvent));
   } catch (err) {
-    return notChecked(`events unreadable: ${errMessage(err)}`);
+    return notChecked(logFailure("events_unreadable", err));
   }
 }
 
