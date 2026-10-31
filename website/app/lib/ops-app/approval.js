@@ -100,7 +100,10 @@ const looksLikeMergeOfMain = (c) => Array.isArray(c.parentShas) && c.parentShas.
 async function isMergeOfMain(commit, isOnMain) {
   if (!looksLikeMergeOfMain(commit) || typeof isOnMain !== 'function') return false;
   for (const parent of commit.parentShas.slice(1)) {
-    if (!(await isOnMain(String(parent).toLowerCase()))) return false;
+    const onMain = await isOnMain(String(parent).toLowerCase());
+    // null is "not in the window I read, and the window is not all of main": not checked, never a verdict.
+    if (onMain === null) throw Object.assign(new Error('parent older than the main window'), { code: 'outside_window' });
+    if (!onMain) return false;
   }
   return true;
 }
@@ -137,7 +140,8 @@ async function assessApproval({ comments, head, getCommit, isOnMain }) {
     for (const h of heads) {
       if (await reachesThroughMainMerges(h, last.sha, getCommit, isOnMain)) return { ...result, onHead: true };
     }
-  } catch {
+  } catch (err) {
+    if (err && err.code === 'outside_window') return { ...result, notChecked: true, reason: 'not checked: approval older than the window' };
     return { ...result, reason: 'could not read the commits between the approved sha and the head, or main\'s history' };
   }
   return { ...result, reason: `approved ${last.sha}, head ${heads[0].slice(0, 8)} adds more than merges of main` };
