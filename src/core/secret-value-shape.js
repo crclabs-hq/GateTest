@@ -151,7 +151,17 @@ function isProseValue(value) {
  * @returns {boolean}
  */
 function proseIsExemptForSlot(identifier, value) {
-  if (!isProseValue(value)) return false;
+  return isProseValue(value) && slotAllowsProse(identifier, value);
+}
+
+/**
+ * The slot half of the question, for a value the caller already judged prose
+ * (secrets.js `_looksLikeProse`: four plain words, punctuation allowed).
+ * @param {string} identifier
+ * @param {string} value
+ * @returns {boolean}
+ */
+function slotAllowsProse(identifier, value) {
   if (isDescriptionSlot(identifier)) return true;
   return value.trim().toLowerCase().split(/\s+/).some((w) => SENTENCE_WORDS.has(w.replace(/[.,;:!?]$/, '')));
 }
@@ -241,6 +251,7 @@ module.exports = {
   isDescriptionSlot,
   isReferenceSlot,
   proseIsExemptForSlot,
+  slotAllowsProse,
   envNamesReadIn,
   valueNamesSomething,
   assignmentNamesSomething,

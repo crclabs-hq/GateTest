@@ -261,7 +261,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, proseIsExemptForSlot, envNamesReadIn,
+  connectionStringIsInert, proseIsExemptForSlot, slotAllowsProse, envNamesReadIn,
 } = require('../core/secret-value-shape');
 
 /**
@@ -928,7 +928,7 @@ class SecretsModule extends BaseModule {
     // a sentence about a credential. `password: "correct horse battery
     // staple"` is a passphrase, i.e. a credential (shared rule, one home).
     const before = scanLine && m ? (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0] : '';
-    return proseIsExemptForSlot(before + match.match(/^[\w$]*/)[0], value);
+    return slotAllowsProse(before + match.match(/^[\w$]*/)[0], value);
   }
 
   /**
