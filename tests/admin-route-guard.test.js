@@ -26,6 +26,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const crypto = require('node:crypto');
+const { fakeAdminSessionDb } = require('./helpers/admin-session-db');
 
 const ROOT = path.join(__dirname, '..');
 const WEB = path.join(ROOT, 'website');
@@ -73,13 +74,16 @@ function fakeReq({ method = 'GET', cookies = {}, headers = {} } = {}) {
 
 const ENV_KEYS = [
   'GATETEST_ADMIN_PASSWORD', 'GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'NEXT_PUBLIC_BASE_URL',
-  'GITHUB_OAUTH_REDIRECT_URI', 'SESSION_SECRET', 'GATETEST_ADMIN_USERNAMES', 'GATETEST_ADMIN_EMAILS',
+  'GITHUB_OAUTH_REDIRECT_URI', 'SESSION_SECRET', 'GATETEST_ADMIN_USERNAMES', 'GATETEST_ADMIN_EMAILS', 'DATABASE_URL',
 ];
 const PASSWORD = 'route-guard-test-' + crypto.randomBytes(6).toString('hex');
 const SESSION_SECRET = crypto.randomBytes(24).toString('hex');
 const passwordToken = (pw) => crypto.createHmac('sha256', pw).update('gatetest-admin-v1').digest('hex');
 
-let guard, session, saved;
+let guard, session, saved, db;
+
+/** A real session: a row in the (fake) admin_sessions table plus the cookie that names it. */
+const mint = async (login, kind) => (await session.issueAdminSession(login, kind)).token;
 
 before(() => {
   saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -104,14 +108,18 @@ before(() => {
       forwardedProto: h.get('x-forwarded-proto'),
     }, siteUrl()).ok;
   };
-  const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': fakeNextServer });
   // admin-session.ts also reads the email allowlist and the customer session
-  // (admin access by provider-verified email — tests/admin-verified-email.test.js).
+  // (admin access by provider-verified email — tests/admin-verified-email.test.js)
+  // and the admin_sessions store (in-memory stand-in: tests/helpers/admin-session-db.js).
+  process.env.DATABASE_URL = 'postgres://fake';
+  db = fakeAdminSessionDb();
+  const store = loadTs(path.join(LIB, 'admin-session-store.ts'), { './db': db.module });
   const allowlist = loadTs(path.join(LIB, 'admin-allowlist.ts'), {});
   const customerSession = loadTs(path.join(LIB, 'customer-session.ts'), {});
   session = loadTs(path.join(LIB, 'admin-session.ts'), {
-    './admin-auth': auth, './admin-allowlist': allowlist, './customer-session': customerSession,
+    './admin-allowlist': allowlist, './customer-session': customerSession, './admin-session-store': store,
   });
+  const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': fakeNextServer, './admin-session': session });
   guard = loadTs(path.join(LIB, 'admin-guard.ts'), {
     'next/server': fakeNextServer,
     './admin-auth': auth,
@@ -148,8 +156,13 @@ describe('requireAdminRouteAsync — who gets in', () => {
     assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies: { gt_admin: passwordToken('not-the-password') } }))).status, 401);
   });
 
-  it('gt_admin with the HMAC of the admin password → passes (GET)', async () => {
-    assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies: { gt_admin: passwordToken(PASSWORD) } }))), null);
+  it('gt_admin with the HMAC of the admin password is no longer a credential → 401 (GT-3.4)', async () => {
+    assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies: { gt_admin: passwordToken(PASSWORD) } }))).status, 401);
+  });
+
+  it('the password sign-in session (a live admin_sessions row) → passes (GET)', async () => {
+    const cookies = { gatetest_admin_session: await mint('admin', 'password') };
+    assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies }))), null);
   });
 
   it('X-Admin-Token with the same HMAC (server-to-server) → passes (GET)', async () => {
@@ -157,19 +170,19 @@ describe('requireAdminRouteAsync — who gets in', () => {
   });
 
   it('the GitHub OAuth admin session on the allowlist → passes; off the allowlist → 401', async () => {
-    const ok = session.signSession('owner-login', SESSION_SECRET);
+    const ok = await mint('owner-login', 'github');
     assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies: { gatetest_admin_session: ok } }))), null);
-    const stranger = session.signSession('someone-else', SESSION_SECRET);
+    const stranger = await mint('someone-else', 'github');
     assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies: { gatetest_admin_session: stranger } }))).status, 401);
-    const forged = session.signSession('owner-login', 'wrong-secret');
+    const forged = session.signSession('owner-login', 'wrong-secret', 'any-jti');
     assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies: { gatetest_admin_session: forged } }))).status, 401);
   });
 
-  it('with GATETEST_ADMIN_PASSWORD unset, the password cookie opens nothing', async () => {
-    const cookie = passwordToken(PASSWORD);
+  it('with GATETEST_ADMIN_PASSWORD unset, the password session opens nothing', async () => {
+    const cookie = await mint('admin', 'password');
     delete process.env.GATETEST_ADMIN_PASSWORD;
     try {
-      assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies: { gt_admin: cookie } }))).status, 401);
+      assert.equal((await guard.requireAdminRouteAsync(fakeReq({ cookies: { gatetest_admin_session: cookie } }))).status, 401);
     } finally {
       process.env.GATETEST_ADMIN_PASSWORD = PASSWORD;
     }
@@ -177,20 +190,20 @@ describe('requireAdminRouteAsync — who gets in', () => {
 });
 
 describe('requireAdminRouteAsync — writes must be same-origin', () => {
-  const admin = () => ({ gt_admin: passwordToken(PASSWORD) });
+  const admin = async () => ({ gatetest_admin_session: await mint('admin', 'password') });
 
   it('POST from this site (sec-fetch-site: same-origin) → passes', async () => {
-    const req = fakeReq({ method: 'POST', cookies: admin(), headers: { 'sec-fetch-site': 'same-origin' } });
+    const req = fakeReq({ method: 'POST', cookies: await admin(), headers: { 'sec-fetch-site': 'same-origin' } });
     assert.equal((await guard.requireAdminRouteAsync(req, { mutating: true })), null);
   });
 
   it('POST with a matching Origin and no sec-fetch-site → passes', async () => {
-    const req = fakeReq({ method: 'POST', cookies: admin(), headers: { origin: 'https://gatetest.example', host: 'gatetest.example' } });
+    const req = fakeReq({ method: 'POST', cookies: await admin(), headers: { origin: 'https://gatetest.example', host: 'gatetest.example' } });
     assert.equal((await guard.requireAdminRouteAsync(req, { mutating: true })), null);
   });
 
   it('POST from another site → 403 cross_origin, no-store', async () => {
-    const req = fakeReq({ method: 'POST', cookies: admin(), headers: { 'sec-fetch-site': 'cross-site' } });
+    const req = fakeReq({ method: 'POST', cookies: await admin(), headers: { 'sec-fetch-site': 'cross-site' } });
     const r = (await guard.requireAdminRouteAsync(req, { mutating: true }));
     assert.equal(r.status, 403);
     assert.deepEqual(r.body, { error: 'cross_origin' });
@@ -198,24 +211,24 @@ describe('requireAdminRouteAsync — writes must be same-origin', () => {
   });
 
   it('POST with no origin evidence at all → 403', async () => {
-    const req = fakeReq({ method: 'POST', cookies: admin() });
+    const req = fakeReq({ method: 'POST', cookies: await admin() });
     assert.equal((await guard.requireAdminRouteAsync(req, { mutating: true })).status, 403);
   });
 
   it('the method decides when `mutating` is left out: DELETE cross-site → 403, GET cross-site → passes', async () => {
-    const del = fakeReq({ method: 'DELETE', cookies: admin(), headers: { 'sec-fetch-site': 'cross-site' } });
+    const del = fakeReq({ method: 'DELETE', cookies: await admin(), headers: { 'sec-fetch-site': 'cross-site' } });
     assert.equal((await guard.requireAdminRouteAsync(del)).status, 403);
-    const get = fakeReq({ method: 'GET', cookies: admin(), headers: { 'sec-fetch-site': 'cross-site' } });
+    const get = fakeReq({ method: 'GET', cookies: await admin(), headers: { 'sec-fetch-site': 'cross-site' } });
     assert.equal((await guard.requireAdminRouteAsync(get)), null);
   });
 
   it('a GET that spends money opts in: { mutating: true } refuses a cross-site GET', async () => {
-    const get = fakeReq({ method: 'GET', cookies: admin(), headers: { 'sec-fetch-site': 'cross-site' } });
+    const get = fakeReq({ method: 'GET', cookies: await admin(), headers: { 'sec-fetch-site': 'cross-site' } });
     assert.equal((await guard.requireAdminRouteAsync(get, { mutating: true })).status, 403);
   });
 
   it('an explicit { mutating: false } is honoured (the secrets gate passes its own flag through)', async () => {
-    const post = fakeReq({ method: 'POST', cookies: admin(), headers: { 'sec-fetch-site': 'cross-site' } });
+    const post = fakeReq({ method: 'POST', cookies: await admin(), headers: { 'sec-fetch-site': 'cross-site' } });
     assert.equal((await guard.requireAdminRouteAsync(post, { mutating: false })), null);
   });
 
@@ -227,9 +240,10 @@ describe('requireAdminRouteAsync — writes must be same-origin', () => {
 
 describe('adminLoginOfAsync', () => {
   it('names the OAuth login, else "admin"', async () => {
-    const ok = session.signSession('owner-login', SESSION_SECRET);
+    const ok = await mint('owner-login', 'github');
     assert.equal((await guard.adminLoginOfAsync(fakeReq({ cookies: { gatetest_admin_session: ok } }))), 'owner-login');
-    assert.equal((await guard.adminLoginOfAsync(fakeReq({ cookies: { gt_admin: passwordToken(PASSWORD) } }))), 'admin');
+    const pw = await mint('admin', 'password');
+    assert.equal((await guard.adminLoginOfAsync(fakeReq({ cookies: { gatetest_admin_session: pw } }))), 'admin');
   });
 });
 

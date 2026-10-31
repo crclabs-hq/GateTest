@@ -2,11 +2,13 @@
  * Admin authentication endpoint.
  *
  *   POST /api/admin/auth   → { password } → 200 + Set-Cookie  | 401 | 429
- *   DELETE /api/admin/auth → clears admin cookie (logout)
+ *   DELETE /api/admin/auth → revokes THIS session and clears its cookie (logout)
  *
  * Password is compared in constant time against the `GATETEST_ADMIN_PASSWORD`
- * environment variable. On success we set an httpOnly, SameSite=Lax cookie
- * derived from the password via HMAC — see app/lib/admin-auth.ts.
+ * environment variable. On success we record a session in admin_sessions and
+ * set an httpOnly, SameSite=Lax cookie that names it (app/lib/admin-session.ts),
+ * so logout revokes that one session and no other (GT-3.4). If the session
+ * cannot be recorded the sign-in is refused (503): no row, no session.
  *
  * Brute-force protection (Manifest #20):
  *   - Per-IP lockout backed by Neon. After 5 failures in a 15-minute
@@ -20,11 +22,13 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { verifyAdminPassword, buildAdminClearCookieHeader } from "@/app/lib/admin-auth";
 import {
-  verifyAdminPassword,
-  buildAdminCookieHeader,
-  buildAdminClearCookieHeader,
-} from "@/app/lib/admin-auth";
+  issueAdminSession,
+  buildAdminSessionCookieHeader,
+  buildAdminSessionClearCookieHeader,
+  revokeCurrentAdminSession,
+} from "@/app/lib/admin-session";
 import { clientIp, clientKey } from "@lib/client-ip";
 import {
   checkLockout,
@@ -98,8 +102,15 @@ export async function POST(req: NextRequest) {
   // Success — clear failure counter, write audit row.
   await recordSuccess(key, userAgent, ip);
 
+  const session = await issueAdminSession("admin", "password");
+  if (!session) {
+    return NextResponse.json(
+      { error: "Sessions are unavailable right now, try again shortly" },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
   const response = NextResponse.json({ ok: true });
-  response.headers.set("Set-Cookie", buildAdminCookieHeader());
+  response.headers.set("Set-Cookie", buildAdminSessionCookieHeader(session.token));
   return response;
 }
 
@@ -111,7 +122,11 @@ export async function DELETE(req: NextRequest) {
   if (!csrfOk(req)) {
     return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
   }
-  const response = NextResponse.json({ ok: true });
-  response.headers.set("Set-Cookie", buildAdminClearCookieHeader());
+  // Revoke first, clear the cookie either way: a cookie we cannot revoke
+  // (store down) is still removed from this browser, and `revoked` says which.
+  const revoked = await revokeCurrentAdminSession(req.cookies);
+  const response = NextResponse.json({ ok: true, revoked });
+  response.headers.append("Set-Cookie", buildAdminSessionClearCookieHeader());
+  response.headers.append("Set-Cookie", buildAdminClearCookieHeader());
   return response;
 }

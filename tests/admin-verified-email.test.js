@@ -9,7 +9,7 @@
  * session opened /admin; a customer sign-in never did.
  *
  * The one allowlist is website/app/lib/admin-allowlist.ts; the one "who is
- * the admin" answer is getAdminLoginFromCookies (admin-session.ts), shared by
+ * the admin" answer is getAdminLoginFromCookiesAsync (admin-session.ts), shared by
  * the /admin page, the admin layout and requireAdminRouteAsync (admin-guard.ts).
  *
  * Every module is the real source, transpiled with the vendored `typescript`
@@ -24,6 +24,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const crypto = require('node:crypto');
+const { fakeAdminSessionDb } = require('./helpers/admin-session-db');
 
 const ROOT = path.join(__dirname, '..');
 const WEB = path.join(ROOT, 'website');
@@ -94,13 +95,14 @@ const BASE = 'https://gatetest.example';
 const ENV_KEYS = [
   'GATETEST_ADMIN_PASSWORD', 'GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'NEXT_PUBLIC_BASE_URL',
   'GITHUB_OAUTH_REDIRECT_URI', 'SESSION_SECRET', 'GATETEST_ADMIN_USERNAMES', 'GATETEST_ADMIN_EMAILS',
-  'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
+  'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'DATABASE_URL',
 ];
 const PASSWORD = 'verified-email-test-' + crypto.randomBytes(6).toString('hex');
 const SESSION_SECRET = crypto.randomBytes(24).toString('hex');
 const passwordToken = (pw) => crypto.createHmac('sha256', pw).update('gatetest-admin-v1').digest('hex');
 
 let allowlistMod, cs, session, guard, saved;
+const mint = async (login, kind) => (await session.issueAdminSession(login, kind)).token;
 
 before(() => {
   saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -126,12 +128,14 @@ before(() => {
       forwardedHost: h.get('x-forwarded-host'), forwardedProto: h.get('x-forwarded-proto'),
     }, siteUrl()).ok;
   };
-  const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': fakeNextServer });
+  process.env.DATABASE_URL = 'postgres://fake';
+  const store = loadTs(path.join(LIB, 'admin-session-store.ts'), { './db': fakeAdminSessionDb().module });
   allowlistMod = loadTs(path.join(LIB, 'admin-allowlist.ts'));
   cs = loadTs(path.join(LIB, 'customer-session.ts'));
   session = loadTs(path.join(LIB, 'admin-session.ts'), {
-    './admin-auth': auth, './admin-allowlist': allowlistMod, './customer-session': cs,
+    './admin-allowlist': allowlistMod, './customer-session': cs, './admin-session-store': store,
   });
+  const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': fakeNextServer, './admin-session': session });
   guard = loadTs(path.join(LIB, 'admin-guard.ts'), {
     'next/server': fakeNextServer, './admin-auth': auth, './admin-session': session,
     './password-auth-http': { csrfOk },
@@ -149,16 +153,16 @@ after(() => {
 function customerCookie(email, verified, { login = 'someone', secret = SESSION_SECRET } = {}) {
   return cs.signCustomerSession(login, email, secret, undefined, verified);
 }
-const adminOf = (cookies) => session.getAdminLoginFromCookies(cookieReader(cookies));
+const adminOf = (cookies) => session.getAdminLoginFromCookiesAsync(cookieReader(cookies));
 const withCustomer = (token) => ({ gatetest_customer: token });
 
-function withEnv(over, fn) {
+async function withEnv(over, fn) {
   const before = Object.fromEntries(Object.keys(over).map((k) => [k, process.env[k]]));
   for (const [k, v] of Object.entries(over)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  try { return fn(); } finally {
+  try { return await fn(); } finally {
     for (const [k, v] of Object.entries(before)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -197,41 +201,41 @@ describe('getAdminAllowlist — one definition, two variables', () => {
 
 // ─── 2. who is the admin ────────────────────────────────────────────────────
 
-describe('getAdminLoginFromCookies — customer sign-in with a verified, allowlisted email', () => {
+describe('getAdminLoginFromCookiesAsync — customer sign-in with a verified, allowlisted email', () => {
   it('allowlisted + provider-verified (a Google session) → admin, labelled by the email', async () => {
-    assert.equal(adminOf(withCustomer(customerCookie(OWNER_EMAIL, true))), OWNER_EMAIL);
+    assert.equal(await adminOf(withCustomer(customerCookie(OWNER_EMAIL, true))), OWNER_EMAIL);
   });
 
   it('the address matches case-insensitively and is reported lower-cased', async () => {
-    assert.equal(adminOf(withCustomer(customerCookie('Owner@Example.COM', true))), OWNER_EMAIL);
+    assert.equal(await adminOf(withCustomer(customerCookie('Owner@Example.COM', true))), OWNER_EMAIL);
   });
 
   it('allowlisted but NOT verified → not admin (flag false, and flag absent)', async () => {
-    assert.equal(adminOf(withCustomer(customerCookie(OWNER_EMAIL, false))), null);
-    assert.equal(adminOf(withCustomer(cs.signCustomerSession('someone', OWNER_EMAIL, SESSION_SECRET))), null);
+    assert.equal(await adminOf(withCustomer(customerCookie(OWNER_EMAIL, false))), null);
+    assert.equal(await adminOf(withCustomer(cs.signCustomerSession('someone', OWNER_EMAIL, SESSION_SECRET))), null);
   });
 
   it('verified but NOT allowlisted → not admin', async () => {
-    assert.equal(adminOf(withCustomer(customerCookie(STRANGER_EMAIL, true))), null);
+    assert.equal(await adminOf(withCustomer(customerCookie(STRANGER_EMAIL, true))), null);
   });
 
   it('the email entry inside GATETEST_ADMIN_USERNAMES works; GATETEST_ADMIN_EMAILS works too', async () => {
-    assert.equal(adminOf(withCustomer(customerCookie(OWNER_EMAIL, true))), OWNER_EMAIL);
-    withEnv({ GATETEST_ADMIN_EMAILS: SECOND_EMAIL }, () => {
-      assert.equal(adminOf(withCustomer(customerCookie(SECOND_EMAIL, true))), SECOND_EMAIL);
+    assert.equal(await adminOf(withCustomer(customerCookie(OWNER_EMAIL, true))), OWNER_EMAIL);
+    await withEnv({ GATETEST_ADMIN_EMAILS: SECOND_EMAIL }, async () => {
+      assert.equal(await adminOf(withCustomer(customerCookie(SECOND_EMAIL, true))), SECOND_EMAIL);
     });
-    assert.equal(adminOf(withCustomer(customerCookie(SECOND_EMAIL, true))), null, 'only while listed');
+    assert.equal(await adminOf(withCustomer(customerCookie(SECOND_EMAIL, true))), null, 'only while listed');
   });
 
   it('a verified session signed with another secret, or no SESSION_SECRET at all → not admin', async () => {
     const forged = customerCookie(OWNER_EMAIL, true, { secret: crypto.randomBytes(24).toString('hex') });
-    assert.equal(adminOf(withCustomer(forged)), null);
+    assert.equal(await adminOf(withCustomer(forged)), null);
     const good = customerCookie(OWNER_EMAIL, true);
-    withEnv({ SESSION_SECRET: undefined }, () => assert.equal(adminOf(withCustomer(good)), null));
+    await withEnv({ SESSION_SECRET: undefined }, async () => assert.equal(await adminOf(withCustomer(good)), null));
   });
 
   it('CONTROL — a customer sign-in whose LOGIN is allowlisted is still not admin (logins admit only the GitHub admin OAuth)', async () => {
-    assert.equal(adminOf(withCustomer(customerCookie(STRANGER_EMAIL, true, { login: OWNER_LOGIN }))), null);
+    assert.equal(await adminOf(withCustomer(customerCookie(STRANGER_EMAIL, true, { login: OWNER_LOGIN }))), null);
   });
 
   it('getCustomerAdminStatus says "signed in, not admin" for a non-admin session and nothing when signed out', async () => {
@@ -241,11 +245,11 @@ describe('getAdminLoginFromCookies — customer sign-in with a verified, allowli
   });
 });
 
-describe('getAdminLoginFromCookies — the GitHub admin OAuth and the password cookie behave as before', () => {
+describe('getAdminLoginFromCookiesAsync — the GitHub admin OAuth and the password cookie behave as before', () => {
   it('GitHub admin session on the login allowlist → the login; off it → null; forged → null', async () => {
-    assert.equal(adminOf({ gatetest_admin_session: session.signSession(OWNER_LOGIN, SESSION_SECRET) }), OWNER_LOGIN);
-    assert.equal(adminOf({ gatetest_admin_session: session.signSession('someone-else', SESSION_SECRET) }), null);
-    assert.equal(adminOf({ gatetest_admin_session: session.signSession(OWNER_LOGIN, 'wrong-secret') }), null);
+    assert.equal(await adminOf({ gatetest_admin_session: await mint(OWNER_LOGIN, 'github') }), OWNER_LOGIN);
+    assert.equal(await adminOf({ gatetest_admin_session: await mint('someone-else', 'github') }), null);
+    assert.equal(await adminOf({ gatetest_admin_session: session.signSession(OWNER_LOGIN, 'wrong-secret', 'any-jti') }), null);
   });
 
   it('getAdminConfig().allowlist holds the GitHub logins (the email entry is not a login)', async () => {
@@ -254,23 +258,23 @@ describe('getAdminLoginFromCookies — the GitHub admin OAuth and the password c
     assert.deepEqual(status.config.allowlist, [OWNER_LOGIN]);
   });
 
-  it('the password cookie → "admin"; a wrong one → null; with the password unset → null', async () => {
-    assert.equal(adminOf({ gt_admin: passwordToken(PASSWORD) }), 'admin');
-    assert.equal(adminOf({ gt_admin: passwordToken('not-the-password') }), null);
-    withEnv({ GATETEST_ADMIN_PASSWORD: undefined }, () => assert.equal(adminOf({ gt_admin: passwordToken(PASSWORD) }), null));
+  it('the password sign-in session → "admin"; the retired gt_admin cookie → null; with the password unset → null', async () => {
+    const pw = await mint('admin', 'password');
+    assert.equal(await adminOf({ gatetest_admin_session: pw }), 'admin');
+    assert.equal(await adminOf({ gt_admin: passwordToken(PASSWORD) }), null);
+    await withEnv({ GATETEST_ADMIN_PASSWORD: undefined }, async () => assert.equal(await adminOf({ gatetest_admin_session: pw }), null));
   });
 
-  it('a GitHub admin session wins over a customer email, which wins over the password cookie (the label)', async () => {
+  it('the admin session wins over a customer email (the label); with no admin session the email names the admin', async () => {
     const all = {
-      gatetest_admin_session: session.signSession(OWNER_LOGIN, SESSION_SECRET),
+      gatetest_admin_session: await mint(OWNER_LOGIN, 'github'),
       gatetest_customer: customerCookie(OWNER_EMAIL, true),
-      gt_admin: passwordToken(PASSWORD),
     };
-    assert.equal(adminOf(all), OWNER_LOGIN);
+    assert.equal(await adminOf(all), OWNER_LOGIN);
     delete all.gatetest_admin_session;
-    assert.equal(adminOf(all), OWNER_EMAIL);
-    delete all.gatetest_customer;
-    assert.equal(adminOf(all), 'admin');
+    assert.equal(await adminOf(all), OWNER_EMAIL);
+    all.gatetest_admin_session = await mint('admin', 'password');
+    assert.equal(await adminOf(all), 'admin');
   });
 });
 
@@ -403,20 +407,20 @@ describe('"Sign in with Google" on /admin: next=/admin rides through the OAuth r
     const { landing, token } = await roundTrip({ email: OWNER_EMAIL, verified_email: true, name: 'Owner' });
     assert.equal(landing, `${BASE}/admin`);
     assert.ok(token, 'a session cookie was set');
-    assert.equal(adminOf(withCustomer(token)), OWNER_EMAIL);
+    assert.equal(await adminOf(withCustomer(token)), OWNER_EMAIL);
   });
 
   it('allowlisted but verified_email:false → lands on /admin, NOT the admin, "not an admin" state', async () => {
     const { landing, token } = await roundTrip({ email: OWNER_EMAIL, verified_email: false, name: 'Owner' });
     assert.equal(landing, `${BASE}/admin`);
-    assert.equal(adminOf(withCustomer(token)), null);
+    assert.equal(await adminOf(withCustomer(token)), null);
     assert.deepEqual(session.getCustomerAdminStatus(cookieReader(withCustomer(token))), { signedIn: true, email: null });
   });
 
   it('not allowlisted → lands on /admin, never the admin', async () => {
     const { landing, token } = await roundTrip({ email: STRANGER_EMAIL, verified_email: true, name: 'Someone' });
     assert.equal(landing, `${BASE}/admin`);
-    assert.equal(adminOf(withCustomer(token)), null);
+    assert.equal(await adminOf(withCustomer(token)), null);
   });
 
   it('CONTROL — an off-site next is dropped by safeNext: the landing is /dashboard', async () => {

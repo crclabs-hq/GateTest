@@ -405,6 +405,6 @@ describe('the page: buttons not clickable divs, no colour states, gated server-s
   });
 
   it('the page checks the admin session on the server before mounting either panel', () => {
-    assert.match(read('app/admin/health/page.tsx'), /getAdminLoginFromCookies\(await cookies\(\)\)/);
+    assert.match(read('app/admin/health/page.tsx'), /getAdminLoginFromCookiesAsync\(await cookies\(\)\)/);
   });
 });

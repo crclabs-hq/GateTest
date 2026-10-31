@@ -50,7 +50,7 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
     // Steps 1-2 delegate to the one admin gate (app/lib/admin-guard.ts),
     // with `mutating` passed through as an explicit boolean — no behaviour change.
     assert.match(HTTP, /export async function requireAdminAsync\([\s\S]*?const refused = await requireAdminRouteAsync\(req, \{ mutating: Boolean\(opts\.mutating\) \}\);\s*if \(refused\) return refused;/);
-    assert.match(GUARD, /return await isAdminRequestAsync\(req\) \|\| Boolean\(getAdminLoginFromCookies\(req\.cookies\)\)/);
+    assert.match(GUARD, /return await isAdminRequestAsync\(req\) \|\| Boolean\(await getAdminLoginFromCookiesAsync\(req\.cookies\)\)/);
     assert.match(GUARD, /if \(!await isAdminRouteRequestAsync\(req\)\) return refuse\("unauthorized", 401\)/);
     assert.match(GUARD, /if \(mutating && !csrfOk\(req\)\) return refuse\("cross_origin", 403\)/);
     assert.match(GUARD, /"cache-control": "no-store"/);
