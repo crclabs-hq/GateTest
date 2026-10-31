@@ -15,7 +15,7 @@ const noise = require('../src/core/noise-model');
 const remote = require('../src/core/noise-remote');
 const { EventEmitter } = require('events');
 const { ConsoleReporter } = require('../src/reporters/console-reporter');
-const { handleDismissals, ownerHashFor, ownerHashFromRequest } = require('../website/app/lib/noise-dismissals');
+const { handleDismissals, ownerHashFor, ownerHashFromRequest, ownerForDismissal } = require('../website/app/lib/noise-dismissals');
 
 const KEY_A = 'gtmcp_' + 'a'.repeat(64);
 const KEY_B = 'gtmcp_' + 'b'.repeat(64);
@@ -187,7 +187,7 @@ describe('GT-F.44 part 2: website dismissals reach the CLI', () => {
   it('the dismiss route and store use the shared owner derivation (one definition)', () => {
     const route = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', 'finding', 'dismiss', 'route.ts'), 'utf8');
     const store = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'finding-feedback-store.ts'), 'utf8');
-    assert.match(route, /ownerHashFromRequest\(req, authenticateTelemetryKey\)/);
+    assert.match(route, /ownerForDismissal\(\{[\s\S]*authenticate: authenticateTelemetryKey[\s\S]*scanId: body\.scanId/);
     assert.match(store, /insertDismissal\(/);
     assert.doesNotMatch(store, /INSERT INTO finding_dismissals/);
   });
@@ -211,5 +211,38 @@ describe('GT-F.44 part 2: website dismissals reach the CLI', () => {
     const whole = consoleOut({ softened: 0, checked: false, reason: 'memory.json is not valid JSON' });
     assert.match(whole, /Noise model: not checked \(memory\.json is not valid JSON\)/);
     assert.doesNotMatch(whole, /local softening applied/);
+  });
+
+  describe('a website dismissal (no key) takes the owner stored for its scan', () => {
+    const { accountKeyForEmail } = require('../website/app/lib/usage-ledger');
+    const LEDGER = { pi_A: accountKeyForEmail('a@example.com'), pi_B: accountKeyForEmail('b@example.com'), pi_X: 'checkout:cs_1' };
+    const sqlFor = () => ({ calls: [], async query(text, params) { this.calls.push({ text, params }); return LEDGER[params[0]] ? [{ account_key: LEDGER[params[0]] }] : []; } });
+    const noKey = { headers: {} };
+    const owner = (scanId, req = noKey, sql = sqlFor()) => ownerForDismissal({ req, authenticate, getSql: () => sql, scanId });
+
+    it('control pair: a scan owned by A is in A\'s list and not B\'s; an ownerless scan stays NULL', async () => {
+      assert.strictEqual(await owner('pi_A'), ownerHashFor(OWNERS[KEY_A]), 'same string as the key path');
+      assert.notStrictEqual(await owner('pi_A'), ownerHashFor(OWNERS[KEY_B]));
+      assert.strictEqual(await owner('pi_unknown'), null);
+      assert.strictEqual(await owner('pi_X'), null, 'an identity no key can present is ownerless');
+      assert.strictEqual(await owner(undefined), null);
+      // The row, as the route stores it, lands in A's key-scoped read and not B's.
+      const store = makeStore([{ owner_hash: await owner('pi_A'), rule: 'security:eval', file: 'src/a.js' }]);
+      assert.deepStrictEqual((await call(store, `Bearer ${KEY_A}`)).body.rules, [{ rule: 'security:eval', count: 1 }]);
+      assert.deepStrictEqual((await call(store, `Bearer ${KEY_B}`)).body.rules, []);
+    });
+
+    it('a valid key wins over the scan owner; a bad key falls back to the scan owner', async () => {
+      assert.strictEqual(await owner('pi_A', { headers: { authorization: `Bearer ${KEY_B}` } }), ownerHashFor(OWNERS[KEY_B]));
+      assert.strictEqual(await owner('pi_A', { headers: { authorization: 'Bearer nope' } }), ownerHashFor(OWNERS[KEY_A]));
+    });
+
+    it('the scan id is a bound parameter; an unreadable ledger is anonymous, with no error text', async () => {
+      const sql = sqlFor();
+      await owner("pi_A' OR '1'='1", noKey, sql);
+      assert.ok(!sql.calls[0].text.includes('pi_A'), 'parameterised');
+      const boom = { query: async () => { throw new Error('secret db detail'); } };
+      assert.strictEqual(await owner('pi_A', noKey, boom), null);
+    });
   });
 });

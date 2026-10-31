@@ -20,8 +20,8 @@
  * node tests drive the real handler; route.ts is the thin NextResponse shell.
  */
 
-const crypto = require('crypto');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
+const { accountKeysForApiKey } = require('./usage-ledger');
 
 const WINDOW_DAYS = 365;
 const MAX_RULES = 500;
@@ -30,12 +30,32 @@ const RULE_SHAPE = /^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+){0,3}$/;
 const REASON_STORE = 'the dismissal store could not be read';
 const REASON_AUTH = 'the key could not be checked';
 
-/** SHA-256 of the owner identity: the e-mail when the key has one, else the key id. */
+/**
+ * The owner of a key, as the usage ledger's account key (usage-ledger.js
+ * accountKeysForApiKey: `em:<hash of e-mail>` first, else `apikey:<id>`). The
+ * ledger already keys every scan on this identity, so a scan's owner and a
+ * key's owner are the same string and need no second derivation.
+ */
 function ownerHashFor(key) {
-  const email = key && typeof key.customer_email === 'string' ? key.customer_email.trim().toLowerCase() : '';
-  const identity = email || String((key && key.id) || '');
-  if (!identity) return null;
-  return crypto.createHash('sha256').update(`gatetest-noise-owner:${identity}`).digest('hex');
+  const keys = accountKeysForApiKey(key || {});
+  return keys.length ? keys[0] : null;
+}
+
+const SELECT_SCAN_OWNER = 'SELECT account_key FROM usage_events WHERE scan_id = $1 ORDER BY id DESC LIMIT 1';
+
+/**
+ * The stored owner of a scan (the ledger row written when the scan ran), or
+ * null. Only an identity a key can also present (`em:` or `apikey:`) counts.
+ * The scan id is the only client input and it is a bound parameter; no
+ * client-sent owner or e-mail is ever read.
+ */
+async function ownerOfScan(sql, scanId) {
+  if (typeof scanId !== 'string' || !scanId.trim() || scanId.length > 80) return null;
+  try {
+    const rows = await sql.query(SELECT_SCAN_OWNER, [scanId.trim()]);
+    const k = rows && rows[0] && rows[0].account_key;
+    return typeof k === 'string' && /^(em|apikey):/.test(k) ? k : null;
+  } catch { return null; } // error-ok: no readable ledger means an ownerless dismissal, as before
 }
 
 /** A rule id the response may carry: module:rule[:detail], no path-shaped part. */
@@ -80,6 +100,17 @@ async function ownerHashFromRequest(req, authenticate) {
     return auth && auth.ok ? ownerHashFor(auth.key) : null;
   } catch { return null; } // error-ok: a key check that cannot run is an anonymous dismissal
 }
+
+/**
+ * Who a dismissal belongs to. A valid key wins; else the owner stored for the
+ * scan the dismissal names; else null (anonymous, as before).
+ */
+async function ownerForDismissal({ req, authenticate, getSql, scanId }) {
+  const fromKey = await ownerHashFromRequest(req, authenticate);
+  if (fromKey) return fromKey;
+  try { return await ownerOfScan(getSql(), scanId); } catch { return null; } // error-ok: anonymous
+}
+
 const SELECT_OWNER_RULES = `SELECT rule, file, COUNT(*)::int AS n FROM finding_dismissals
   WHERE owner_hash = $1 AND ts >= $2 GROUP BY rule, file LIMIT $3`;
 
@@ -129,4 +160,4 @@ async function handleDismissals({ req, authenticate, getSql, limiter }) {
   }
 }
 
-module.exports = { handleDismissals, ownerHashFor, ownerHashFromRequest, ensureOwnerColumn, insertDismissal, cleanRule, REASON_STORE };
+module.exports = { handleDismissals, ownerHashFor, ownerHashFromRequest, ownerForDismissal, ownerOfScan, ensureOwnerColumn, insertDismissal, cleanRule, REASON_STORE };

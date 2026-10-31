@@ -8,6 +8,8 @@
 //   - the additive ALTER ... ADD COLUMN IF NOT EXISTS and the (owner_hash, ts)
 //     index are idempotent (run twice, one column, one index)
 //   - the write stores owner_hash, and NULL for an anonymous dismissal
+//   - a website dismissal (no key) takes the owner of the scan it names, from
+//     the real usage_events ledger; an ownerless scan stays NULL
 //   - the read returns only the key owner's rules, never another owner's,
 //     never an anonymous row, and never a path
 // When no PostgreSQL 16+ is installed the suite says NOT CHECKED, never a pass;
@@ -22,8 +24,9 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const {
-  handleDismissals, ownerHashFor, ensureOwnerColumn, insertDismissal,
+  handleDismissals, ownerHashFor, ensureOwnerColumn, insertDismissal, ownerForDismissal,
 } = require(path.join(ROOT, 'website', 'app', 'lib', 'noise-dismissals.js'));
+const usageLedger = require(path.join(ROOT, 'website', 'app', 'lib', 'usage-ledger.js'));
 const { startLocalPg } = require('../helpers/pg-local');
 
 const pg = startLocalPg();
@@ -108,5 +111,28 @@ suite('finding_dismissals owner scoping on a real PostgreSQL', () => {
 
     const nobody = await read({ id: 'mcp-sub_C', customer_email: 'c@example.com' });
     assert.deepEqual(nobody.body.rules, [], 'an owner with no dismissals gets none, not the anonymous rows');
+  });
+
+  it('a website dismissal on a scan takes that scan\'s ledger owner; an ownerless scan stays NULL', async () => {
+    const eventFor = (owner, scanId) => ({
+      accountKey: usageLedger.resolveAccountKey({ email: owner.customer_email }), surface: 'web', scanId,
+    });
+    await usageLedger.recordUsage(pg.sql, eventFor(OWNER_A, 'pi_owned_by_A'));
+    await usageLedger.recordUsage(pg.sql, { accountKey: 'checkout:cs_anon', surface: 'web', scanId: 'pi_ownerless' });
+    const noKey = { req: { headers: {} }, authenticate: async () => ({ ok: false }), getSql: () => db };
+
+    const ownerA = await ownerForDismissal({ ...noKey, scanId: 'pi_owned_by_A' });
+    assert.equal(ownerA, ownerHashFor(OWNER_A), 'the ledger key and the API-key owner are one string');
+    await insertDismissal(db, { rule: 'web:site-rule', file: 'x.js', scanId: 'pi_owned_by_A', ownerHash: ownerA });
+    const none = await ownerForDismissal({ ...noKey, scanId: 'pi_ownerless' });
+    assert.equal(none, null);
+    await insertDismissal(db, { rule: 'web:ownerless', file: 'x.js', scanId: 'pi_ownerless', ownerHash: none });
+
+    const read = (owner) => handleDismissals({ req: { headers: {} }, authenticate: async () => ({ ok: true, key: owner }), getSql: () => db });
+    assert.ok((await read(OWNER_A)).body.rules.some((r) => r.rule === 'web:site-rule'), 'in A\'s list');
+    assert.ok(!(await read(OWNER_B)).body.rules.some((r) => r.rule === 'web:site-rule'), 'not in B\'s list');
+    for (const o of [OWNER_A, OWNER_B]) assert.ok(!(await read(o)).body.rules.some((r) => r.rule === 'web:ownerless'));
+    const nulls = await pg.sql`SELECT COUNT(*) AS n FROM finding_dismissals WHERE rule = 'web:ownerless' AND owner_hash IS NULL`;
+    assert.equal(Number(nulls[0].n), 1);
   });
 });

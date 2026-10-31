@@ -26,7 +26,8 @@ import { recordDismissal, VALID_REASONS } from "@/app/lib/finding-feedback-store
 import { clientIp } from "@lib/client-ip";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { authenticateTelemetryKey } from "@/app/lib/api-key";
-import { ownerHashFromRequest } from "@/app/lib/noise-dismissals";
+import { getDb } from "@/app/lib/db";
+import { ownerForDismissal } from "@/app/lib/noise-dismissals";
 
 const _dismissLimiter = dbLimiter({ namespace: "finding-dismiss", preset: "dismiss", failMode: "open" });
 
@@ -81,8 +82,14 @@ export async function POST(req: NextRequest) {
   }
 
   const ip = clientIp(req);
-  // Owner only when the request presents a valid key; otherwise anonymous, as before.
-  const ownerHash = await ownerHashFromRequest(req, authenticateTelemetryKey);
+  // Owner: a valid key wins; else the owner stored for the named scan (never a
+  // client-sent owner); else anonymous, as before.
+  const ownerHash = await ownerForDismissal({
+    req,
+    authenticate: authenticateTelemetryKey,
+    getSql: getDb,
+    scanId: body.scanId,
+  });
 
   const result = await recordDismissal({
     scanId: body.scanId,
