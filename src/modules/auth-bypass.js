@@ -539,31 +539,63 @@ function credentialEnforced(text) {
 }
 
 /**
- * A guard's FAILURE branch enforces only if execution cannot fall through to the
- * work: it must contain `return`, `throw`, `next(err | new Error..)` or
- * `process.exit`. `res.status(403).json(..)` / `.end()` count only when
- * returned (the `return` is what is matched). A failure branch that logs, counts
- * a metric, sets a status without returning, or is empty is inert: the named
- * guard in its condition is blanked (offsets kept) before the auth vocabulary is
- * applied, so the name no longer counts as a mention. The success form
- * (`if (await isAdmin(req)) { work() }`) and an `if ... else` are left alone.
+ * A named guard counts only if failing it stops the handler. Three inert shapes
+ * are blanked (offsets kept) before the auth vocabulary is applied:
+ *
+ *  1. A failure branch (`if (!guard()) ...`, `!==`, `=== false`) that cannot
+ *     exit: it must contain `return`, `throw`, `next(err | new Error..)` or
+ *     `process.exit`. `res.status(403).json(..)` / `.end()` count only when
+ *     returned. A no-argument `next()` (or `next('route')`) hands the request on,
+ *     so a branch that calls it is inert even if it also returns.
+ *  2. The success form with an `else`: `if (guard()) { work } else { other }` --
+ *     the else is the failure path and must itself exit.
+ *  3. An expression-statement guard that is not returned:
+ *     `guard() || res.status(403).end();`, `guard() ? a : res.status(403).end();`,
+ *     `const ok = guard() ? true : res.status(403).end();`. Nothing stops the
+ *     handler. `return guard() || res.status(403).end();` exits, so it stays a
+ *     guard, and an `if (!(guard() || reject)) {}` is judged by shape 1.
+ *
+ * The success form without an else (`if (await isAdmin(req)) { work() }`) and
+ * a failure branch with an else are left alone.
  */
 function withoutInertGuards(text) {
   const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
+  const PASSES_ON_RE = /\bnext\s*\(\s*(?:['"`]\w*['"`])?\s*\)/;
   const FAILURE_COND_RE = /(?:^|[^=!<>&|])!(?!=)|!==?|===?\s*(?:false|null|undefined)\b/;
+  const RESPONSE_RE = /\bres\.|\.status\s*\(|\.end\s*\(|\.send\w*\s*\(|\.json\s*\(|\bredirect\s*\(|\bthrow\b|\bc\.(?:text|json|body)\s*\(/;
+  const isGuardName = (n) => AUTH_SIGNAL_RE.test(n) || LOOPBACK_GUARD_RE.test(n) || COMPARE_FN_RE.test(n);
+  const exits = (body) => ENFORCES_RE.test(body) && !PASSES_ON_RE.test(body);
   const chars = text.split('');
-  const ifRe = /\bif\s*\(/g;
+  const blank = (from, len) => { for (let i = from; i < from + len; i += 1) chars[i] = ' '; };
+
+  // 3. expression-statement guards that nothing returns
+  const exprRe = /((?:await\s+)?([A-Za-z_$][\w$.]*)\s*\((?:[^()]|\([^()]*\))*\))\s*(\|\||&&|\?(?![.?:]))([^;]*)/g;
   let m;
-  while ((m = ifRe.exec(text)) !== null) {
+  while ((m = exprRe.exec(text)) !== null) {
+    if (!isGuardName(m[2]) || !RESPONSE_RE.test(m[4])) continue;
+    const stmt = text.slice(0, m.index).split(/[;{}\n]/).pop();
+    if (/\breturn\s*$/.test(stmt) || /\b(?:if|while)\s*\(/.test(stmt)) continue;
+    blank(m.index, m[1].length);
+  }
+
+  // 1 + 2. `if` guards, judged on the text with shape 3 already blanked
+  const cur = chars.join('');
+  const ifRe = /\bif\s*\(/g;
+  while ((m = ifRe.exec(cur)) !== null) {
     const open = m.index + m[0].length - 1;
-    const cond = balancedArgs(text, open);
-    if (!FAILURE_COND_RE.test(cond)) continue;
+    const cond = balancedArgs(cur, open);
     if (!(AUTH_SIGNAL_RE.test(cond) || LOOPBACK_GUARD_RE.test(cond) || COMPARE_FN_RE.test(cond))) continue;
     const start = open + cond.length + 2;
-    const body = consequentAt(text, start);
-    if (ENFORCES_RE.test(body)) continue;
-    if (/^\s*else\b/.test(text.slice(start + body.length, start + body.length + 40))) continue;
-    for (let i = open + 1; i < open + 1 + cond.length; i += 1) chars[i] = ' ';
+    const body = consequentAt(cur, start);
+    const afterIdx = start + cur.slice(start).match(/^\s*/)[0].length + body.length;
+    const elseM = /^\s*else\b\s*/.exec(cur.slice(afterIdx, afterIdx + 60));
+    if (FAILURE_COND_RE.test(cond)) {
+      if (exits(body) || elseM) continue;
+    } else {
+      if (!elseM || /^if\b/.test(cur.slice(afterIdx + elseM[0].length, afterIdx + elseM[0].length + 3))) continue;
+      if (exits(consequentAt(cur, afterIdx + elseM[0].length))) continue;
+    }
+    blank(open + 1, cond.length);
   }
   return chars.join('');
 }

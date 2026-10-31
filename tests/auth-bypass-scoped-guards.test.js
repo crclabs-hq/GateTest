@@ -295,6 +295,48 @@ describe('authBypass — an awaited admin gate must reject, and an empty-body gu
     }
   });
 
+  it('CONTROL: a no-argument next() passes the request on, so it is not enforcement (even with a return)', async () => {
+    for (const branch of ['{ return next(); }', '{ next(); return; }', "{ return next('route'); }"]) {
+      const f = await findings(next(`  if (!isAdmin(req)) ${branch}`), NEXT);
+      assert.deepEqual(nextIds(f), ['auth-bypass:' + NEXT], branch);
+    }
+    const ok = await findings(next("  if (!isAdmin(req)) { return next(new Error('no')); }"), NEXT);
+    assert.deepEqual(nextIds(ok), []);
+  });
+
+  it('CONTROL: expression-statement guards with no early exit fire', async () => {
+    for (const stmt of [
+      '  isAdmin(req) || res.status(403).end();',
+      '  isAdmin(req) ? null : res.status(403).end();',
+      '  const ok = isAdmin(req) ? true : res.status(403).end();',
+      '  await isAdmin(req) || res.status(403).end();',
+    ]) {
+      const f = await findings(next(stmt), NEXT);
+      assert.deepEqual(nextIds(f), ['auth-bypass:' + NEXT], stmt);
+    }
+  });
+
+  it('decision: a RETURNED guard expression exits the handler, so it stays a guard; an if-wrapped one is judged as an if', async () => {
+    const r = await findings(next('  return isAdmin(req) || res.status(403).end();'), NEXT);
+    assert.deepEqual(nextIds(r), []);
+    const w = await findings(next('  if (!(isAdmin(req) || res.status(403).end())) {}'), NEXT);
+    assert.deepEqual(nextIds(w), ['auth-bypass:' + NEXT]);
+  });
+
+  it('CONTROL: success form with an else -- the else is the failure path and must exit', async () => {
+    const bad = await findings(next('  if (await isAdmin(req)) { doWork(); } else { doWork(); }'), NEXT);
+    assert.deepEqual(nextIds(bad), ['auth-bypass:' + NEXT]);
+    const good = await findings(next('  if (await isAdmin(req)) { doWork(); } else { return res.status(403).end(); }'), NEXT);
+    assert.deepEqual(nextIds(good), []);
+  });
+
+  it('`return void 0;` and `return res;` are exits', async () => {
+    for (const branch of ['{ return void 0; }', '{ return res; }']) {
+      const f = await findings(next(`  if (!isAdmin(req)) ${branch}`), NEXT);
+      assert.deepEqual(nextIds(f), [], branch);
+    }
+  });
+
   it('a positive gate that does work inside the branch is not mistaken for an empty guard', async () => {
     const f = await findings(next('  if (await isAdmin(req)) { await run(); }'), NEXT);
     assert.deepEqual(nextIds(f), []);
