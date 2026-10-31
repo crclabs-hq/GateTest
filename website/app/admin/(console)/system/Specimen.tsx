@@ -8,7 +8,7 @@ export function Specimen() {
   const [done, setDone] = useState(false);
   return (
     <div>
-      <ActionButton label="Specimen action" role="owner" stepUp={false} confirmPhrase="CONFIRM" onRun={() => setDone(true)} />
+      <ActionButton label="Specimen action" action="specimen.noop" inputSha256="" role="owner" stepUp={false} confirmPhrase="CONFIRM" onRun={() => setDone(true)} />
       <p role="status">{done ? "Confirmation passed. No action was taken." : "Not confirmed."}</p>
     </div>
   );

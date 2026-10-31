@@ -12,30 +12,43 @@ legacy admin, and the console routes answer 404. `1`: `/admin` is the console Ov
 signed-in admin (a signed-out visitor still gets the legacy login), and the legacy panel is
 also at `/admin/legacy`. Turning it off is the rollback.
 
-**Shell.** Left nav (Overview, Fleet, Modules, Triad, Tenants, Security, Secrets), a fixed
-status bar, Cmd/Ctrl+K palette, `g o|f|m|t|n|s` and `?`. It renders fixed over the viewport
-because `admin/layout.tsx` still wraps every `/admin` route in the legacy sidebar. Fleet,
-Modules, Triad, Tenants and Security pages ship in later stages; until then their routes 404.
-`/admin/system` is the design-system specimen page (not in the nav, acts on nothing).
+**Shell.** Left nav, a fixed status bar, Cmd/Ctrl+K palette, `g o` and `?`. The console draws
+its own shell on its own routes: with the flag on, `admin/layout.tsx` passes
+`consoleOwnsRoutes` to `AdminShell`, which then leaves its sidebar off the paths in
+`_ui/lib/routes.js` (flag off passes `false`, so the legacy output is unchanged). A pillar whose
+page is not built (Fleet and Modules Stage 2, Triad and Tenants Stage 3, Security Stage 1) is
+shown disabled with its stage in the nav and the palette, and has no shortcut; the one
+definition is `GO_SEQUENCES` in `_ui/lib/shortcuts.js`, and a test fails if an enabled pillar
+has no page. `/admin/system` is the design-system specimen page (not in the nav, acts on
+nothing).
 
 **Honest states.** Every tile is `LIVE`, `FLAGGED`, `NOT CHECKED` or `EMPTY`, shown as a shape
-plus a word. The Overview is all `NOT CHECKED` until the Stage 1 read models exist. The
-status bar shows `NOT CHECKED` for deploy SHA, health, queue depth and last tick until
-`/api/control/stream` sends them (`status` events with `deploySha`, `health`, `queueDepth`,
-`lastTickAt`). The stream client reconnects with exponential backoff (1s to 30s, jittered)
-and resumes with `?lastEventId=`.
+plus a word. The Overview is all `NOT CHECKED` until the Stage 1 read models exist. The status
+bar shows Deploy, Health, Queue and Last tick as `NOT CHECKED (no event carries it yet)`: the
+outbox holds `action.*` events only. It does show the last event received and the stream phase.
 
-**Contract assumptions** (change the constant, not the call sites, if the control API differs):
-`GET /api/control/actions` returns `{ actions: [{ id, label, role, stepUp, href? }] }`
-(`_ui/commands.ts`); step-up verify is `POST /api/control/stepup/verify` with
-`{ method: "totp", code }` (`_ui/StepUpPrompt.tsx`). Session auth uses the legacy admin check
-until `GET /api/control/session` exists (`ConsoleRoot.tsx`).
+**Contracts consumed** (real, from PR 7691 `console/s0-core` and PR 7683 `console/s0-stepup`):
+- Stream `GET /api/control/stream`: frames `id: N / event: <kind> / data: ControlEvent`
+  (`lib/control/contracts.ts`), plus `event: not_checked` with `{reason}`; closes at 55 s. The
+  client (`useControlStream`) is a fetch reader, not `EventSource`, because events are named
+  `action.<name>` and `EventSource` can only hear names given in advance. It reconnects with
+  jittered exponential backoff (1 s to 30 s) and sends `Last-Event-ID`.
+- Step-up (`_ui/stepup-client.ts`), every call bound to `{ action, inputSha256 }`:
+  `passkey/auth/options` then `passkey/auth/verify` `{ response }` (via `@simplewebauthn/browser`
+  14.0.0 `startAuthentication`), `totp/verify` `{ code }`, `recovery/verify` `{ code }`. A 404 from
+  passkey options means none is enrolled and the prompt moves to the authenticator code. This PR
+  carries the same `package.json` and lockfile lines as 7683 and must merge after it.
+- There is no `GET /api/control/actions` yet, so the palette is navigation only
+  ("actions arrive with Stage 1") and never calls it.
+- Session auth still uses the legacy admin check (`ConsoleRoot.tsx`); `GET /api/control/session`
+  exists in 7691 and can replace it.
 
 **Tokens.** `_ui/tokens.css` (`--mc-*`), dark first, light by `prefers-color-scheme` or
 `data-theme="light"`. No warm hue (admin hue law). Contrast is pinned by
 `tests/console-ui-tokens.test.js`; logic by `tests/console-ui-logic.test.js`.
 
-**E2E.** `website/e2e/console-flag.spec.ts` (run once per flag state, each skips the other) and
-`console-shell.spec.ts` (flag on). Run with `E2E_SERVER=start GATETEST_CONSOLE=1 npx playwright test ... --project=system`
-against a build made with the fixture env. The specs need an admin session, which needs the
-database's `admin_sessions` table; the fixture database does not provide one.
+**E2E.** `website/e2e/console-flag.spec.ts` (run once per flag state; the other state's cases are
+not registered) and `console-shell.spec.ts` (flag on). Run with
+`E2E_SERVER=start GATETEST_CONSOLE=1 npx playwright test ... --project=system` against a build made
+with the fixture env. The specs need an admin session, which needs the database's `admin_sessions`
+table; the fixture database does not provide one.

@@ -41,9 +41,13 @@ export function ShortcutLayer() {
         <h2 id="mc-help-title">Keyboard shortcuts</h2>
         <div className="mc-help">
           <span><Kbd>Ctrl/Cmd K</Kbd></span><span>Command palette</span>
-          {Object.entries(GO_SEQUENCES).map(([key, t]) => (
-            <Row key={key} keys={`g ${key}`} text={`Go to ${t.label}`} />
-          ))}
+          {Object.entries(GO_SEQUENCES).map(([key, t]) =>
+            t.stage ? (
+              <Row key={key} keys="" text={`${t.label}: ${t.stage}, no shortcut yet`} />
+            ) : (
+              <Row key={key} keys={`g ${key}`} text={`Go to ${t.label}`} />
+            ),
+          )}
           <span><Kbd>?</Kbd></span><span>This help</span>
         </div>
         <div className="mc-actions">
@@ -57,7 +61,7 @@ export function ShortcutLayer() {
 function Row({ keys, text }: { keys: string; text: string }) {
   return (
     <>
-      <span><Kbd>{keys}</Kbd></span>
+      <span>{keys ? <Kbd>{keys}</Kbd> : null}</span>
       <span>{text}</span>
     </>
   );

@@ -2,86 +2,104 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { backoffDelay } from "./lib/backoff";
+import { createSseParser, readControlEvent } from "./lib/sse";
 
 export const STREAM_URL = "/api/control/stream";
 
-/** What the status bar needs. A field is undefined until the stream has actually said it. */
-export interface ControlStatus {
-  deploySha?: string;
-  health?: string;
-  queueDepth?: number;
-  lastTickAt?: string;
+/** The control event shape (website/app/lib/control/contracts.ts ControlEvent). */
+export interface ControlEvent {
+  id: number;
+  at: string;
+  kind: string;
+  actor: string;
+  host: "gluecron" | "github" | null;
+  data: unknown;
 }
 
 export type StreamPhase = "connecting" | "open" | "reconnecting";
 
 export interface StreamState {
   phase: StreamPhase;
-  status: ControlStatus;
-  /** Seconds until the next attempt while reconnecting. */
+  /** The newest event received this session; null until one arrives (EMPTY, not zero). */
+  lastEvent: ControlEvent | null;
+  /** Why the stream could not be read, when it could not (a `not_checked` frame or a failed connect). */
+  notChecked: string | null;
   retryInMs?: number;
 }
 
-const initial: StreamState = { phase: "connecting", status: {} };
+const initial: StreamState = { phase: "connecting", lastEvent: null, notChecked: null };
 const Ctx = createContext<StreamState>(initial);
 
-/** Keep only well-typed fields: a malformed frame must not become a displayed value. */
-export function readStatus(raw: unknown): ControlStatus {
-  const o = (raw ?? {}) as Record<string, unknown>;
-  const out: ControlStatus = {};
-  if (typeof o.deploySha === "string") out.deploySha = o.deploySha;
-  if (typeof o.health === "string") out.health = o.health;
-  if (typeof o.queueDepth === "number" && Number.isFinite(o.queueDepth)) out.queueDepth = o.queueDepth;
-  if (typeof o.lastTickAt === "string") out.lastTickAt = o.lastTickAt;
-  return out;
+type Patch = (fn: (s: StreamState) => StreamState) => void;
+
+function handleFrame(f: { event: string; data: string }, set: Patch, onId: (id: number) => void) {
+  if (f.event === "not_checked") {
+    let reason = "the server could not read the event outbox";
+    try {
+      const r = (JSON.parse(f.data) as { reason?: unknown }).reason;
+      if (typeof r === "string") reason = r;
+    } catch {
+      // keep the generic reason
+    }
+    set((s) => ({ ...s, notChecked: reason }));
+    return;
+  }
+  const ev = readControlEvent(f.data);
+  if (!ev) return;
+  onId(ev.id);
+  set((s) => ({ ...s, lastEvent: ev, notChecked: null }));
+}
+
+/** Reads one connection to its end (the server closes it at 55 s). Throws on a refused or broken connect. */
+async function readOnce(lastId: number, signal: AbortSignal, set: Patch, onId: (id: number) => void) {
+  const res = await fetch(STREAM_URL, {
+    credentials: "same-origin",
+    cache: "no-store",
+    signal,
+    headers: lastId > 0 ? { "Last-Event-ID": String(lastId) } : {},
+  });
+  if (!res.ok || !res.body) throw new Error(`stream answered ${res.status}`);
+  set((s) => ({ ...s, phase: "open", notChecked: null, retryInMs: undefined }));
+  const parser = createSseParser();
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    for (const f of parser.feed(value)) handleFrame(f, set, onId);
+  }
 }
 
 /**
- * Provider: one EventSource per mounted console (state lives in React context,
- * never a module singleton). Reconnects with exponential backoff and resumes
- * from the last event id, passed as ?lastEventId= because a re-created
- * EventSource cannot set the Last-Event-ID header itself.
+ * Provider: one stream per mounted console, in React context (no module
+ * singleton). A closed or failed connection reconnects with exponential
+ * backoff and resumes after the last event id via the Last-Event-ID header.
  */
 export function ControlStreamProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<StreamState>(initial);
 
   useEffect(() => {
-    let es: EventSource | null = null;
+    const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastId = 0;
     let attempt = 0;
-    let lastId = "";
-    let closed = false;
 
-    const connect = () => {
-      const url = lastId ? `${STREAM_URL}?lastEventId=${encodeURIComponent(lastId)}` : STREAM_URL;
-      es = new EventSource(url, { withCredentials: true });
-      es.onopen = () => {
+    const connect = async () => {
+      let failure: string | null = null;
+      try {
+        await readOnce(lastId, ctl.signal, setState, (id) => (lastId = Math.max(lastId, id)));
         attempt = 0;
-        setState((s) => ({ ...s, phase: "open", retryInMs: undefined }));
-      };
-      const onFrame = (ev: MessageEvent) => {
-        if (ev.lastEventId) lastId = ev.lastEventId;
-        try {
-          const patch = readStatus(JSON.parse(ev.data));
-          setState((s) => ({ ...s, phase: "open", status: { ...s.status, ...patch } }));
-        } catch {
-          // Unparseable frame: ignore it. The field stays NOT CHECKED rather than guessed.
-        }
-      };
-      es.addEventListener("status", onFrame as EventListener);
-      es.onmessage = onFrame;
-      es.onerror = () => {
-        es?.close();
-        if (closed) return;
-        const wait = backoffDelay(attempt++);
-        setState((s) => ({ ...s, phase: "reconnecting", retryInMs: wait }));
-        timer = setTimeout(connect, wait);
-      };
+      } catch (err) {
+        if (ctl.signal.aborted) return;
+        failure = err instanceof Error ? err.message : "stream failed";
+        attempt += 1;
+      }
+      const wait = backoffDelay(Math.max(0, attempt - 1));
+      setState((s) => ({ ...s, phase: "reconnecting", retryInMs: wait, notChecked: failure ?? s.notChecked }));
+      timer = setTimeout(connect, wait);
     };
-    connect();
+    void connect();
     return () => {
-      closed = true;
-      es?.close();
+      ctl.abort();
       if (timer) clearTimeout(timer);
     };
   }, []);

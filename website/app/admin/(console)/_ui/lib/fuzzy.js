@@ -45,7 +45,7 @@ function fuzzyMatch(query, label) {
  * tie-break.
  * @template T
  * @param {string} query
- * @param {T[]} items
+ * @param {ReadonlyArray<T>} items
  * @param {(item: T) => string[]} keys
  * @returns {Array<{ item: T, score: number }>}
  */

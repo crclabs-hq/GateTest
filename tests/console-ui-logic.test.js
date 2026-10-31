@@ -12,6 +12,10 @@ const LIB = path.join(__dirname, '..', 'website', 'app', 'admin', '(console)', '
 const { fuzzyMatch, rank } = require(path.join(LIB, 'fuzzy.js'));
 const { createSequenceParser, isTypingContext, GO_SEQUENCES, SEQUENCE_TIMEOUT_MS } = require(path.join(LIB, 'shortcuts.js'));
 const { backoffDelay, CAP_MS, BASE_MS } = require(path.join(LIB, 'backoff.js'));
+const { createSseParser, readControlEvent } = require(path.join(LIB, 'sse.js'));
+const { isConsolePath, CONSOLE_PATHS } = require(path.join(LIB, 'routes.js'));
+const fs = require('node:fs');
+const ADMIN = path.join(__dirname, '..', 'website', 'app', 'admin');
 
 describe('fuzzy match', () => {
   it('matches characters in order and reports their indices', () => {
@@ -39,18 +43,29 @@ describe('fuzzy match', () => {
 });
 
 describe('shortcut parser', () => {
-  it('g then f navigates to Fleet', () => {
+  it('g then o navigates to Overview', () => {
     const p = createSequenceParser();
     assert.deepEqual(p.feed('g', 0), { type: 'pending' });
-    const hit = p.feed('f', 200);
+    const hit = p.feed('o', 200);
     assert.equal(hit.type, 'go');
-    assert.equal(hit.target.href, '/admin/fleet');
+    assert.equal(hit.target.href, '/admin');
   });
-  it('every documented sequence resolves to a pillar route', () => {
-    for (const key of ['o', 'f', 'm', 't', 'n', 's']) {
+  it('control: a pillar whose page is not built (g f) does not navigate', () => {
+    const p = createSequenceParser();
+    p.feed('g', 0);
+    assert.equal(p.feed('f', 1), null);
+  });
+  it('a shortcut fires only for a pillar whose page exists, and every unbuilt pillar names its stage', () => {
+    const pageExists = (href) => {
+      const rest = href === '/admin' ? '' : href.replace('/admin/', '');
+      return [path.join(ADMIN, rest, 'page.tsx'), path.join(ADMIN, '(console)', rest, 'page.tsx')].some((f) => fs.existsSync(f));
+    };
+    for (const [key, t] of Object.entries(GO_SEQUENCES)) {
       const p = createSequenceParser();
       p.feed('g', 0);
-      assert.equal(p.feed(key, 1).target, GO_SEQUENCES[key]);
+      const hit = p.feed(key, 1);
+      if (t.stage === null) assert.ok(pageExists(t.href) && hit && hit.type === 'go', `${t.label} is enabled but has no page`);
+      else assert.ok(hit === null && /^Stage \d$/.test(t.stage) && !pageExists(t.href), `${t.label} is disabled but ${t.stage} looks wrong or the page exists`);
     }
   });
   it('control: the second key after the timeout does not navigate', () => {
@@ -95,5 +110,43 @@ describe('reconnect backoff', () => {
   it('control: nonsense attempts fall back to the first delay', () => {
     assert.equal(backoffDelay(-3, mid), BASE_MS);
     assert.equal(backoffDelay(NaN, mid), BASE_MS);
+  });
+});
+
+describe('SSE framing and the control event contract', () => {
+  const frame = 'retry: 2000\n\nid: 7\nevent: action.fleet.retry\ndata: {"id":7,"at":"2026-10-31T00:00:00.000Z","kind":"action.fleet.retry","actor":"admin","host":"gluecron","data":{}}\n\n';
+  it('parses a named frame split across chunks, ignores retry and keep-alive comments', () => {
+    const p = createSseParser();
+    const got = [...p.feed(frame.slice(0, 40)), ...p.feed(frame.slice(40)), ...p.feed(': keep-alive\n\n')];
+    assert.equal(got.length, 1);
+    assert.equal(got[0].event, 'action.fleet.retry');
+    assert.equal(got[0].id, '7');
+  });
+  it('a not_checked frame carries its reason', () => {
+    const got = createSseParser().feed('event: not_checked\ndata: {"reason":"events_unreadable"}\n\n');
+    assert.equal(got[0].event, 'not_checked');
+  });
+  it('control: an incomplete frame yields nothing until its blank line', () => {
+    assert.deepEqual(createSseParser().feed('event: x\ndata: {}'), []);
+  });
+  it('readControlEvent accepts the contract shape and nulls an unknown host', () => {
+    const ev = readControlEvent('{"id":3,"at":"t","kind":"k","actor":"a","host":"gitlab","data":1}');
+    assert.equal(ev.id, 3);
+    assert.equal(ev.host, null);
+  });
+  it('control: a frame that is not a ControlEvent is not displayed', () => {
+    assert.equal(readControlEvent('{"id":"3","at":"t","kind":"k","actor":"a"}'), null);
+    assert.equal(readControlEvent('not json'), null);
+    assert.equal(readControlEvent('null'), null);
+  });
+});
+
+describe('console route ownership (legacy sidebar)', () => {
+  it('owns the console screens, not the legacy sections', () => {
+    for (const p of ['/admin', '/admin/overview', '/admin/system', '/admin/fleet']) assert.equal(isConsolePath(p), true, p);
+    for (const p of ['/admin/secrets', '/admin/legacy', '/admin/triage', '/admin/health', '', null]) assert.equal(isConsolePath(p), false, String(p));
+  });
+  it('every console path is under /admin', () => {
+    assert.ok(CONSOLE_PATHS.every((p) => p === '/admin' || p.startsWith('/admin/')));
   });
 });

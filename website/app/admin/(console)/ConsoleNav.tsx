@@ -16,12 +16,24 @@ export function ConsoleNav() {
   return (
     <nav className="mc-nav" aria-label="Console sections">
       <div className="mc-brand">Mission Control</div>
-      {NAV_COMMANDS.map((c) => (
-        <Link key={c.id} href={c.href} aria-current={isCurrent(pathname, c.href) ? "page" : undefined}>
-          {c.label.replace("Go to ", "")}
-          {c.hint ? <Kbd>{c.hint}</Kbd> : null}
-        </Link>
-      ))}
+      {NAV_COMMANDS.map((c) => {
+        const name = c.label.replace("Go to ", "");
+        // A pillar whose page is not built is shown, disabled, with its stage: never a link to a 404.
+        if (c.stage) {
+          return (
+            <span key={c.id} className="mc-nav-off" aria-disabled="true">
+              {name}
+              <span>{c.stage}</span>
+            </span>
+          );
+        }
+        return (
+          <Link key={c.id} href={c.href} aria-current={isCurrent(pathname, c.href) ? "page" : undefined}>
+            {name}
+            {c.hint ? <Kbd>{c.hint}</Kbd> : null}
+          </Link>
+        );
+      })}
     </nav>
   );
 }

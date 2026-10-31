@@ -34,11 +34,11 @@ test("every Overview tile says NOT CHECKED and why, with no figures", async ({ p
   await page.screenshot({ path: path.join(SHOTS, "overview.png") });
 });
 
-test("status bar values are NOT CHECKED until the stream provides them", async ({ page }) => {
+test("status bar values are NOT CHECKED, each with its reason, until an event carries them", async ({ page }) => {
   await open(page);
   const bar = page.getByLabel("Status bar");
   for (const name of ["Deploy", "Health", "Queue", "Last tick"]) {
-    await expect(bar).toContainText(new RegExp(`${name}: NOT CHECKED`));
+    await expect(bar).toContainText(new RegExp(`${name}: NOT CHECKED \\(no event carries it yet\\)`));
   }
 });
 
@@ -47,27 +47,46 @@ test("Cmd/Ctrl+K opens the palette, filters and navigates", async ({ page }) => 
   await page.keyboard.press(`${MOD}+k`);
   const box = page.getByRole("combobox", { name: "Type a command" });
   await expect(box).toBeFocused();
-  await box.fill("sec");
+  await box.fill("secr");
   const options = page.getByRole("option");
-  await expect(options.filter({ hasText: "Go to Security" })).toBeVisible();
+  await expect(options.filter({ hasText: "Go to Secrets" })).toBeVisible();
   await expect(options.filter({ hasText: "Go to Fleet" })).toHaveCount(0);
   await page.screenshot({ path: path.join(SHOTS, "palette.png") });
   await box.press("Enter");
-  await expect(page).toHaveURL(/\/admin\/security$/);
+  await expect(page).toHaveURL(/\/admin\/secrets$/);
 });
 
-test("the palette says it is navigation only when actions metadata is unavailable", async ({ page }) => {
-  await page.route("**/api/control/actions", (r) => r.fulfill({ status: 404, body: "" }));
+test("the palette is navigation only and says when actions arrive; it calls no actions route", async ({ page }) => {
+  const calls: string[] = [];
+  page.on("request", (r) => calls.push(new URL(r.url()).pathname));
   await open(page);
   await page.keyboard.press(`${MOD}+k`);
-  await expect(page.getByRole("status").filter({ hasText: "Navigation only" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "actions arrive with Stage 1" })).toBeVisible();
+  expect(calls.filter((c) => c === "/api/control/actions")).toEqual([]);
 });
 
-test("g f navigates to Fleet; typing in a field does not", async ({ page }) => {
+test("unbuilt pillars are disabled with their stage, in the nav and the palette, and never navigate", async ({ page }) => {
   await open(page);
+  const nav = page.getByRole("navigation", { name: "Console sections" });
+  await expect(nav.locator("a", { hasText: "Fleet" })).toHaveCount(0);
+  await expect(nav.locator('[aria-disabled="true"]', { hasText: "Fleet" })).toContainText("Stage 2");
+  await expect(nav.locator('[aria-disabled="true"]', { hasText: "Tenants" })).toContainText("Stage 3");
+  await page.keyboard.press(`${MOD}+k`);
+  const fleet = page.getByRole("option").filter({ hasText: "Go to Fleet" });
+  await expect(fleet).toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("combobox", { name: "Type a command" }).fill("fleet");
+  await page.getByRole("combobox", { name: "Type a command" }).press("Enter");
+  await expect(page).toHaveURL(/\/admin$/);
+});
+
+test("g o navigates to Overview; g f (Stage 2) does nothing", async ({ page }) => {
+  await open(page, "/admin/system");
   await page.keyboard.press("g");
   await page.keyboard.press("f");
-  await expect(page).toHaveURL(/\/admin\/fleet$/);
+  await expect(page).toHaveURL(/\/admin\/system$/);
+  await page.keyboard.press("g");
+  await page.keyboard.press("o");
+  await expect(page).toHaveURL(/\/admin$/);
 });
 
 test("? opens the help overlay", async ({ page }) => {
