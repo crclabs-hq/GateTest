@@ -9,20 +9,12 @@
  * admin-secrets-reasons.test.js reads those files and fails when a code is
  * emitted that has no entry here.
  *
- * The Tallrig pull (GT-F.96) adds a second family: the reason codes the box's
- * pull script writes into its status file (the one definition of the file is
- * ./tallrig-pull-contract.js), the per-name refusal codes, and the three ways
- * the panel's own "Pull now" request can fail. tests/admin-secrets-reasons.test.js
- * pins the list of pull codes.
- *
- * Each entry: { title, fix, runbook }. For a store code `runbook` is a heading
- * anchor in docs/ops/secrets-panel.md (the test checks the heading exists); for
- * a pull code it is docs/ops/tallrig-env-pull.md. Nothing here ever sees a
- * secret value.
+ * Each entry: { title, fix, runbook }. `runbook` is a heading anchor in
+ * docs/ops/secrets-panel.md (the test checks the heading exists). Nothing here
+ * ever sees a secret value.
  */
 
 const RUNBOOK_FILE = 'docs/ops/secrets-panel.md';
-const PULL_RUNBOOK_FILE = 'docs/ops/tallrig-env-pull.md';
 const link = (anchor) => `${RUNBOOK_FILE}#${anchor}`;
 
 const KEY_SLOTS = {
@@ -103,68 +95,6 @@ function buildEntries() {
 
 const REASONS = Object.freeze(buildEntries());
 
-const pull = (title, fix) => ({ title, fix, runbook: PULL_RUNBOOK_FILE });
-const KEEPS = 'The box keeps the last good pull.';
-
-/**
- * Why a pull did not land, as the status file's `reason` spells it. Plain
- * words for each; an unlisted code is shown honestly by reasonFor (kind 'pull').
- */
-const PULL_REASONS = Object.freeze({
-  tenant_mismatch: pull('Tallrig answered for a different tenant than this box expects', `${KEEPS} The platform key on this box belongs to another tenant. Mint a GateTest-tenant platform key in Tallrig, put it in TALLRIG_ENV_PULL_KEY, then Pull now.`),
-  tenant_unverifiable: pull('Tallrig did not say which tenant the answer was for, so it was refused', `${KEEPS} Check that the box key is a tenant platform key, then Pull now. If it keeps happening, tell whoever runs Tallrig.`),
-  empty_response: pull('Tallrig sent an empty list, so nothing was changed', `${KEEPS} An empty list would have removed every secret. Add the secrets in Tallrig, or check which tenant the key belongs to.`),
-  http_401: pull('Tallrig refused the key on this box', `${KEEPS} TALLRIG_ENV_PULL_KEY is wrong, revoked or expired. Mint a new GateTest-tenant platform key in Tallrig, put it in the box env file, then Pull now.`),
-  http_5xx: pull('Tallrig had an error of its own', `${KEEPS} Nothing is wrong on this box. The timer tries again by itself; Pull now retries straight away.`),
-  network: pull('The box could not reach Tallrig', `${KEEPS} Check that the box can reach Tallrig over the network (DNS and outbound HTTPS), then Pull now.`),
-  timeout: pull('Tallrig did not answer in time', `${KEEPS} It will try again on the next timer run. Pull now retries straight away.`),
-  bad_json: pull('Tallrig answered with something the box could not read', `${KEEPS} This is a fault on the Tallrig side or something in between. Pull now to retry; if it repeats, tell whoever runs Tallrig.`),
-  rate_limited: pull('Pulls are limited to one every 2 minutes', `${KEEPS} Wait two minutes before pressing Pull now again.`),
-  would_drop_keys: pull('This pull would remove names the box has now, so it stopped', `${KEEPS} The names are listed below. If Tallrig is right to drop them, press Apply removals; otherwise put them back in Tallrig.`),
-  status_missing: pull('No pull has been recorded on this box', 'The pull has not run yet, or it is not installed. Follow the setup steps below.'),
-  status_schema_unknown: pull('The pull status file is from a different version', 'The pull script and this panel disagree about the file. Update both to the same release, then Pull now.'),
-  status_unreadable: pull('The pull status file exists but cannot be read', 'The panel could not open or parse it, so it cannot say what the box holds. Check the file in the unit-env directory, then reload. Nothing was assumed.'),
-  never_pulled: pull('No pull has ever succeeded on this box', 'Follow the setup steps below, then Pull now.'),
-  last_pull_failed: pull('The last pull failed and the script did not say why', `${KEEPS} Look at the pull's log on the box for the cause, then Pull now.`),
-  env_file_missing: pull('The status file says keys were pulled, but their env file is not on this box', 'The values Tallrig sent are not there to load. Pull now writes them again.'),
-  pull_overdue: pull('No pull has been attempted for over 15 minutes', `${KEEPS} The pull timer may have stopped. On the box, check gatetest-env-pull.timer is active, then Pull now.`),
-  unreadable_keys: pull('Some values in Tallrig could not be read, so their last good values were kept', 'The names are listed below. Re-enter those values in Tallrig, then Pull now.'),
-  http_403: pull('Tallrig accepted the key but refused this request', `${KEEPS} The key lacks permission to read this tenant's secrets. Mint a GateTest-tenant platform key in Tallrig, put it in TALLRIG_ENV_PULL_KEY, then Pull now.`),
-  http_429: pull('Tallrig is rate-limiting this key', `${KEEPS} Wait a few minutes; the timer retries by itself. Pressing Pull now repeatedly makes it worse.`),
-  http_4xx: pull('Tallrig rejected the request', `${KEEPS} Check the box key and the platform URL, then Pull now. If it repeats, tell whoever runs Tallrig.`),
-  bad_api_url: pull('The platform URL on this box is not a valid https address', `${KEEPS} Fix the platform URL in the box env file (https only), then Pull now.`),
-  no_pull_key: pull('This box has no Tallrig pull key', 'Add TALLRIG_ENV_PULL_KEY to the box env file (setup steps below), then Pull now.'),
-  env_file_unreadable: pull('The box could not read its current Tallrig env file', `${KEEPS} Check the file in the unit-env directory is readable by root, then Pull now.`),
-  write_failed: pull('The box could not write the new env file', `${KEEPS} Check free disk space and permissions on the unit-env directory, then Pull now.`),
-});
-
-/** Why one name from Tallrig was not written to the env file. */
-const REFUSED_REASONS = Object.freeze({
-  reserved_name: pull('A reserved name: it may only be set in the box env file', 'Remove it from Tallrig, or set it in the box env file by hand.'),
-  not_in_catalogue: pull('Not in GateTest\'s env catalogue, so the box did not write it', 'Add the name to GATETEST_TALLRIG_EXTRA_NAMES on the box, or remove it in Tallrig.'),
-  invalid_name: pull('Not a valid environment variable name', 'Rename it in Tallrig to UPPER_SNAKE_CASE: capital letters, digits and underscores, starting with a letter.'),
-  value_empty: pull('The value in Tallrig is empty', 'Enter a value in Tallrig, or delete the entry there.'),
-  value_too_long: pull('The value in Tallrig is too long for the env file', 'Shorten it in Tallrig.'),
-  bootstrap_name: pull('A name the box needs before it can pull (its key, the platform URL, or CRON_SECRET)', 'Keep it in the box env file only, and remove it from Tallrig.'),
-  value_not_string: pull('The value in Tallrig is not text', 'Re-enter it in Tallrig as plain text.'),
-  value_invalid_chars: pull('The value in Tallrig holds characters an env file cannot carry (for example a line break)', 'Remove them in Tallrig.'),
-});
-
-/** A name Tallrig sent whose value the box could not decrypt or read. The status file lists the name only. */
-const UNREADABLE_REASON = pull('Tallrig sent this value but the box could not read it', 'The box did not write it. Re-enter the value in Tallrig, then Pull now.');
-
-/** Why "Pull now" itself could not ask the box to pull. Never a pretend success. */
-const REQUEST_REASONS = Object.freeze({
-  pull_dir_missing: pull('The pull directory does not exist on this box', 'The pull is not installed here. Run the installer from the setup steps, then try again.'),
-  pull_dir_not_writable: pull('The web service cannot write the pull request into the pull directory', 'Nothing was requested. Check that directory belongs to the service user (the same one the env file is written in), then try again.'),
-  pull_request_failed: pull('The pull request could not be written', 'Nothing was requested. Check the disk and the service log, then try again.'),
-});
-
-const KIND_TABLES = {
-  store: [REASONS],
-  pull: [PULL_REASONS, REQUEST_REASONS, REFUSED_REASONS],
-};
-
 /**
  * `database_unavailable: connection refused` carries a detail after a colon; the
  * code is the part before it. Any 5xx status code reads as http_5xx.
@@ -176,23 +106,13 @@ function codeOf(raw) {
 
 /**
  * @param {unknown} raw  a storeError / reason code, possibly with a ": detail" tail
- * @param {'store'|'pull'} [kind]  which family of codes; decides the honest wording for an unknown one
  * @returns {{ code:string, known:boolean, title:string, fix:string, runbook:string, detail?:string }}
  */
-function reasonFor(raw, kind = 'store') {
+function reasonFor(raw) {
   const code = codeOf(raw);
   const detail = typeof raw === 'string' && raw.includes(':') ? raw.slice(raw.indexOf(':') + 1).trim().slice(0, 120) : '';
-  const tables = KIND_TABLES[kind] || KIND_TABLES.store;
-  const table = code ? tables.find((t) => Object.prototype.hasOwnProperty.call(t, code)) : null;
-  if (table) return { code, known: true, ...table[code], ...(detail ? { detail } : {}) };
-  if (kind === 'pull') {
-    return {
-      code: code || 'unknown',
-      known: false,
-      title: code ? `The Tallrig pull reported a problem (code ${code})` : 'The Tallrig pull reported a problem (it gave no code)',
-      fix: 'This code has no plain-words description yet. Look at the pull\'s log on the box and the runbook, then Pull now.',
-      runbook: PULL_RUNBOOK_FILE,
-    };
+  if (code && Object.prototype.hasOwnProperty.call(REASONS, code)) {
+    return { code, known: true, ...REASONS[code], ...(detail ? { detail } : {}) };
   }
   return {
     code: code || 'unknown',
@@ -204,8 +124,8 @@ function reasonFor(raw, kind = 'store') {
 }
 
 /** One sentence for a tooltip or a line of text: the title, then what fixes it. */
-function reasonLine(raw, kind = 'store') {
-  const r = reasonFor(raw, kind);
+function reasonLine(raw) {
+  const r = reasonFor(raw);
   return `${r.title}. ${r.fix}`;
 }
 
@@ -237,6 +157,5 @@ function controlReason(control, ctx) {
 }
 
 module.exports = {
-  RUNBOOK_FILE, PULL_RUNBOOK_FILE, REASONS, PULL_REASONS, REFUSED_REASONS, REQUEST_REASONS, UNREADABLE_REASON,
-  reasonFor, reasonLine, controlReason,
+  RUNBOOK_FILE, REASONS, reasonFor, reasonLine, controlReason,
 };

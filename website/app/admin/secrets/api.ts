@@ -17,10 +17,8 @@ type ShadowWinner = "app-env-file" | "process-env";
 /** Is the stored value the one in the running process (lib/secrets/panel.js runningStateOf)? */
 type RunningState = "live" | "pending_restart" | "shadowed" | "not_stored";
 
-/** Where a row's live value comes from (lib/secrets/tallrig-source.js originOf). Fingerprints only. */
-type SecretOrigin =
-  | { kind: "tallrig"; fingerprint: string; live: boolean }
-  | { kind: "local-override" | "env-file" | "process" | "none" };
+/** Where a row's live value comes from. Fingerprints only. */
+type SecretOrigin = { kind: "local-override" | "env-file" | "process" | "none" };
 
 export interface SecretItem {
   name: string;
@@ -38,7 +36,7 @@ export interface SecretItem {
   liveness: Liveness;
   lastVerifiedAt?: string;
   reserved: boolean;
-  /** Optional on the wire: a server older than GT-F.96 does not send it. */
+  /** Optional on the wire: an older server does not send it. */
   origin?: SecretOrigin;
 }
 
@@ -48,34 +46,8 @@ interface ApplyState {
   reason?: string;
 }
 
-/** A reason in plain words (lib/secrets/reasons.js); `code` is kept so nothing is ever a bare code. */
-interface PlainReason {
-  code: string;
-  title: string;
-  fix: string;
-  runbook?: string;
-  detail?: string;
-}
-
-export type SourceState = "fresh" | "stale" | "never";
-
-/** Tallrig, the source of truth: what the box's last pull recorded (lib/secrets/tallrig-source.js buildSource). Names, fingerprints, reasons — never a value. */
-export interface TallrigSource {
-  state: SourceState;
-  reason: PlainReason | null;
-  pulledAt: string | null;
-  lastAttemptAt: string | null;
-  tenant: string | null;
-  counts: { live: number; unreadable: number; refused: number };
-  keys: { name: string; fingerprint: string }[];
-  /** With reason would_drop_keys: the names the stopped pull would have removed. */
-  wouldDrop: string[];
-  unreadable: { name: string; code: string; title: string; fix: string }[];
-  refused: { name: string; code: string; title: string; fix: string }[];
-  pullRequestedAt: string | null;
-  editUrl: string | null;
-  runbook: string;
-}
+/** The vault is the only source of truth (ADR-007), so a row's source state is always "never". Kept for the table's prop. */
+export type SourceState = "never";
 
 export interface SecretsList {
   storeReady: boolean;
@@ -84,8 +56,6 @@ export interface SecretsList {
   unitEnvPath: string;
   applyState: ApplyState;
   items: SecretItem[];
-  /** Optional on the wire: a server older than GT-F.96 does not send it, and the panel then shows no Tallrig card. */
-  source?: TallrigSource;
 }
 
 interface ApplyOutcome {
@@ -142,7 +112,7 @@ interface StepUpResult {
 export class SecretsApiError extends Error {
   readonly status: number;
   readonly code: string;
-  /** The contract's `reason`, when the body carried one (pull_not_requested says why). */
+  /** The contract's `reason`, when the body carried one (for example why a step-up was refused). */
   readonly reason?: string;
   constructor(status: number, code: string, reason?: string) {
     super(code);
@@ -216,14 +186,6 @@ export function verifySecret(name: string): Promise<VerifyResult> {
 export function applySecrets(allowRemoving?: readonly string[]): Promise<ApplyResult> {
   const body = allowRemoving && allowRemoving.length > 0 ? { allowRemoving: [...allowRemoving] } : undefined;
   return call<ApplyResult>(`${BASE}/apply`, { method: "POST", body });
-}
-
-/** Ask the box to pull Tallrig's secrets now. 202 is a request, not a result: re-read the listing to see the outcome. */
-export function pullNow(allowDrop = false): Promise<{ ok: boolean; requested: boolean; requestedAt: string }> {
-  return call<{ ok: boolean; requested: boolean; requestedAt: string }>(`${BASE}/pull`, {
-    method: "POST",
-    body: allowDrop ? { allowDrop: true } : undefined,
-  });
 }
 
 export function listAudit(limit = 50): Promise<{ entries: AuditEntry[]; chain?: AuditChain }> {
