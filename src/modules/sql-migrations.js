@@ -37,6 +37,15 @@
  *   warning: ALTER TABLE ... ADD CONSTRAINT without NOT VALID
  *   info:    TRUNCATE                               — destructive, rarely wanted
  *
+ * Postgres privileges (#17804, src/core/pg-privileges.js):
+ *   warning: pg-untrusted-extension  — CREATE EXTENSION of one PostgreSQL does not
+ *            mark trusted (generated list: src/core/pg-trusted-extensions.json),
+ *            run by a role the repo shows is not a superuser
+ *   warning: pg-open-connect         — CREATE DATABASE with no REVOKE CONNECT ... FROM PUBLIC
+ *   error:   pg-rls-dump-role        — migrations enable RLS, and the role running
+ *            pg_dump has no BYPASSRLS, is not a superuser and not the owner
+ *   info:    NOT CHECKED lines when the role cannot be resolved (never clean)
+ *
  * Pattern-keyed names (`sql:drop-column:<rel>:<line>` etc.) so the
  * memory module can cluster fixes over time.
  *
@@ -50,6 +59,8 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { findMigrationDirs, isUnderMigrationDir } = require('../core/migration-dirs');
+const { pgPrivilegeFindings, CONFIG_EXT_RE } = require('../core/pg-privileges');
+const { isShellScript } = require('../core/shell-files');
 
 class SqlMigrationsModule extends BaseModule {
   constructor() {
@@ -78,10 +89,37 @@ class SqlMigrationsModule extends BaseModule {
       totalIssues += this._scanFile(file, projectRoot, result);
     }
 
+    totalIssues += this._pgPrivileges(files, projectRoot, result);
+
     result.addCheck('sql:summary', true, {
       severity: 'info',
       message: `SQL migration scan: ${files.length} file(s), ${totalIssues} issue(s)`,
     });
+  }
+
+  // Postgres privilege rules (#17804): untrusted CREATE EXTENSION, CREATE
+  // DATABASE without REVOKE CONNECT, RLS with a pg_dump role that cannot read
+  // the rows. Logic lives in src/core/pg-privileges.js; this only gathers the
+  // files (one shared walk) and reports.
+  _pgPrivileges(migrations, projectRoot, result) {
+    const files = { migrations, allSql: [], scripts: [], units: [], configs: [] };
+    for (const f of this._collectFiles(projectRoot, ['*'])) {
+      const rel = repoRelative(projectRoot, f);
+      if (this._isTestPath(rel)) continue;
+      if (/\.sql$/i.test(f)) files.allSql.push(f);
+      if (/\.service$/i.test(f)) { files.units.push(f); files.scripts.push(f); }
+      else if (isShellScript(f, rel) || /\.(?:cron|ya?ml)$|(?:^|\/)(?:crontab|Dockerfile[\w.-]*)$/i.test(rel)) files.scripts.push(f);
+      if (CONFIG_EXT_RE.test(rel)) files.configs.push(f);
+    }
+    let n = 0;
+    for (const f of pgPrivilegeFindings(projectRoot, files)) {
+      const unchecked = f.id.endsWith('-unchecked');
+      result.addCheck(`sql:${f.id}:${f.file}:${f.line}`, false, {
+        severity: f.severity, file: f.file, line: f.line, message: f.message, suggestion: f.suggestion,
+      });
+      if (!unchecked) n += 1;
+    }
+    return n;
   }
 
   _findMigrations(projectRoot) {
