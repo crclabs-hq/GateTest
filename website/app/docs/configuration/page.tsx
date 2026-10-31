@@ -119,6 +119,20 @@ export default function ConfigurationDocs() {
             run, crossing <code className="font-mono text-xs">/</code>) and{" "}
             <code className="font-mono text-xs">?</code> (one character).
           </p>
+          <p className="text-muted text-sm leading-relaxed mt-4">
+            Inline markers from other tools are honoured on trusted scans, on the
+            finding&apos;s line or the comment-only line above it:{" "}
+            <code className="font-mono text-xs">gitleaks:allow</code> and{" "}
+            <code className="font-mono text-xs">gluecron:allow-secret</code> (secret
+            detectors), <code className="font-mono text-xs">nosec</code>,{" "}
+            <code className="font-mono text-xs">nosemgrep</code> and{" "}
+            <code className="font-mono text-xs">gluecron:allow-static-scan</code> (static
+            security rules), <code className="font-mono text-xs">selfcheck-ignore</code>{" "}
+            (the rule named, else secret and security rules) and{" "}
+            <code className="font-mono text-xs">NOSONAR</code> (every rule on the line).
+            A live credential is never suppressed by a marker, and an untrusted scan
+            honours none and says how many it saw.
+          </p>
           <div className="mt-4">
             <Callout>
               <strong className="text-[var(--v2-fg)]">Suppressed is not hidden.</strong>{" "}

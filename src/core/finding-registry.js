@@ -401,7 +401,7 @@ function propagateOverrides(results, opts = {}) {
 }
 
 /** The `suppressReason` values a repository's own committed softening sets (runner.js TestResult.addCheck). */
-const COMMITTED_SUPPRESS_REASONS = Object.freeze({ gatetestignore: 'ignore', baseline: 'baseline' });
+const COMMITTED_SUPPRESS_REASONS = Object.freeze({ gatetestignore: 'ignore', baseline: 'baseline', 'foreign-marker': 'marker' });
 /** Longest message a suppressed record carries. */
 const SUPPRESSED_MESSAGE_MAX = 300;
 

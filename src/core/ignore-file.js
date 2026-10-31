@@ -285,4 +285,8 @@ function formatWarning(w) {
   return `${w.file} line ${w.line} ignored (${w.reason}) — it suppresses nothing: ${w.text}`;
 }
 
-module.exports = { parse, load, suggestLine, formatWarning, IGNORE_FILENAME, _globToRegExp };
+// The inline spelling of the ignore line (other tools' markers): its one table
+// lives in foreign-markers.js and is re-exported here, the ignore line's home.
+const foreign = require('./foreign-markers');
+
+module.exports = { parse, load, suggestLine, formatWarning, IGNORE_FILENAME, _globToRegExp, foreign };
