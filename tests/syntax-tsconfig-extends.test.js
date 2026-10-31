@@ -64,3 +64,27 @@ test('extends cycle does not hang', () => {
   write(root, 'tsconfig.json', '{ "extends": "./a.json", "compilerOptions": { "strict": true } }');
   assert.deepEqual(new SyntaxModule()._discoverTsconfigs(root).dirs, []);
 });
+
+test('CONTROL: an extends outside the project is "not checked (outside the project)", identical whether or not the file exists', () => {
+  const outer = makeTempDir('ts-ext-out-');
+  const root = path.join(outer, 'proj');
+  write(outer, 'real-base.json', '{ "compilerOptions": { "target": "ES2022" } }');
+  write(root, 'tsconfig.json', '{ "extends": "../real-base.json", "compilerOptions": { "strict": true } }');
+  const existing = new SyntaxModule()._discoverTsconfigs(root);
+  write(root, 'tsconfig.json', '{ "extends": "../no-such-base.json", "compilerOptions": { "strict": true } }');
+  const missing = new SyntaxModule()._discoverTsconfigs(root);
+  assert.deepEqual(existing.dirs, []);
+  assert.deepEqual(missing.dirs, []);
+  assert.match(existing.unresolved[0].reason, /not checked \(outside the project\)/);
+  assert.equal(existing.unresolved[0].reason.replace('real-base', 'X'), missing.unresolved[0].reason.replace('no-such-base', 'X'));
+});
+
+test('CONTROL: the node_modules walk stops at the project root', () => {
+  const outer = makeTempDir('ts-ext-out-');
+  const root = path.join(outer, 'proj');
+  write(outer, 'node_modules/@x/base/tsconfig.json', '{ "compilerOptions": { "target": "ES2022" } }');
+  write(root, 'tsconfig.json', '{ "extends": "@x/base/tsconfig.json", "compilerOptions": { "strict": true } }');
+  const found = new SyntaxModule()._discoverTsconfigs(root);
+  assert.deepEqual(found.dirs, [], 'a package above the project root must not be read');
+  assert.equal(found.unresolved.length, 1);
+});

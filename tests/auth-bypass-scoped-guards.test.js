@@ -123,7 +123,8 @@ describe('authBypass — path token and "public by design"', () => {
     const f = await findings(HONO + [
       'app.get("/handoff/:token", async (c) => {',
       '  const row = await lookup(c.req.param("token"));',
-      '  return row ? c.json(row) : c.notFound();',
+      '  if (!row) return c.notFound();',
+      '  return c.json(row);',
       '});',
     ].join('\n'));
     assert.deepEqual(ids(f), []);
@@ -139,7 +140,7 @@ describe('authBypass — path token and "public by design"', () => {
   it('"public by design" with a stated reason suppresses', async () => {
     const f = await findings(HONO + [
       '// Public by design: usernames are public on every profile page.',
-      'app.post("/lookup", async (c) => c.json(await find(await c.req.json())));',
+      'app.get("/lookup", async (c) => c.json(await find(c.req.query())));',
     ].join('\n'));
     assert.deepEqual(ids(f), []);
   });
@@ -150,5 +151,100 @@ describe('authBypass — path token and "public by design"', () => {
       'app.post("/lookup", async (c) => c.json(await find(await c.req.json())));',
     ].join('\n'));
     assert.deepEqual(ids(f), ['auth-bypass:src/server.ts']);
+  });
+});
+
+// Review of PR 7636 (security rule: every exemption needs an enforcement, not a
+// mention). Each fixture below is the must-FIRE half of a control pair.
+const FIRES = ['auth-bypass:src/server.ts'];
+
+describe('authBypass — a loopback bind belongs to the route\'s own server', () => {
+  it('CONTROL: a DB/Redis client host:"localhost" does not silence an admin route', async () => {
+    const f = await findings(HONO + [
+      'const db = connect({ host: "localhost", port: 5432 });',
+      'app.post("/admin/users/delete", async (c) => c.json(await db.del(await c.req.json())));',
+    ].join('\n'));
+    assert.deepEqual(ids(f), FIRES);
+  });
+
+  it('CONTROL: app on 0.0.0.0 plus an internal server on 127.0.0.1 -- the route on app fires', async () => {
+    const f = await findings([
+      'const express = require("express");',
+      'const app = express(); const internal = express();',
+      'app.post("/orders", (req, res) => res.json({ ok: true }));',
+      'app.listen(3000, "0.0.0.0");',
+      'internal.listen(8080, "127.0.0.1");',
+    ].join('\n'), 'src/server.js');
+    assert.deepEqual(ids(f), ['auth-bypass:src/server.js']);
+  });
+
+  it('a route on the loopback-bound server object is quiet', async () => {
+    const f = await findings([
+      'const express = require("express");',
+      'const internal = express();',
+      'internal.post("/ingest", (req, res) => res.json({ ok: true }));',
+      'internal.listen(8080, "127.0.0.1");',
+    ].join('\n'), 'src/server.js');
+    assert.deepEqual(ids(f), []);
+  });
+});
+
+describe('authBypass — a guard counts only when it gates', () => {
+  const route = (...body) => HONO + ['app.post("/ingest", async (c) => {', ...body, '  return c.json({ ok: true });', '});'].join('\n');
+  it('CONTROL: an alias, an ignored call and a comment of isOnBoxCaller all fire', async () => {
+    assert.deepEqual(ids(await findings(route('  const x = isOnBoxCaller;'))), FIRES);
+    assert.deepEqual(ids(await findings(route('  isOnBoxCaller(c);'))), FIRES);
+    assert.deepEqual(ids(await findings(route('  // isOnBoxCaller(c) would reject here'))), FIRES);
+  });
+  it('`if (!isOnBoxCaller(c)) return` and middleware in the arguments gate', async () => {
+    assert.deepEqual(ids(await findings(route('  if (!isOnBoxCaller(c)) return c.text("no", 403);'))), []);
+    assert.deepEqual(ids(await findings(HONO + 'app.post("/ingest", isOnBoxCaller, async (c) => c.json({}));\n')), []);
+  });
+});
+
+describe('authBypass — a credential mention is not enforcement', () => {
+  const route = (...body) => HONO + ['app.post("/ingest", async (c) => {', ...body, '  return c.json({ ok: true });', '});'].join('\n');
+  it('CONTROL: Bearer / authorization in a log line, or read and never compared, fire', async () => {
+    assert.deepEqual(ids(await findings(route('  console.log("Bearer", c.req.header("authorization"));'))), FIRES);
+    assert.deepEqual(ids(await findings(route('  const auth = c.req.header("authorization");'))), FIRES);
+    assert.deepEqual(ids(await findings(route('  // requires a Bearer token'))), FIRES);
+  });
+  it('CONTROL: a token compare whose result is ignored fires', async () => {
+    assert.deepEqual(ids(await findings(route('  const ok = timingSafeEqual(a, b);'))), FIRES);
+    assert.deepEqual(ids(await findings(route('  timingSafeEqual(a, b);'))), FIRES);
+  });
+  it('a compare whose result reaches a rejecting branch is enforcement', async () => {
+    assert.deepEqual(ids(await findings(route('  const ok = timingSafeEqual(a, b);', '  if (!ok) return c.json({}, 401);'))), []);
+    assert.deepEqual(ids(await findings(route('  if (c.req.header("authorization") !== expected) throw new Error("no");'))), []);
+  });
+});
+
+describe('authBypass — path token must be verified, not merely read', () => {
+  it('CONTROL: :token read but never compared fires; so do :key, :code and :ticket', async () => {
+    const read = HONO + 'app.get("/handoff/:token", async (c) => { const t = c.req.param("token"); return c.json({ t }); });\n';
+    assert.deepEqual(ids(await findings(read)), FIRES);
+    for (const p of ['key', 'code', 'ticket']) {
+      const src = HONO + `app.post("/x/:${p}", async (c) => { if (!(await check(c.req.param("${p}")))) return c.text("no", 404); return c.json({}); });\n`;
+      assert.deepEqual(ids(await findings(src)), FIRES, p);
+    }
+  });
+  it('a :token passed to a verify call with a rejecting branch is the credential', async () => {
+    const src = HONO + 'app.post("/redeem/:token", async (c) => { const ok = await verifyRedeem(c.req.param("token")); if (!ok) return c.notFound(); return c.json({}); });\n';
+    assert.deepEqual(ids(await findings(src)), []);
+  });
+});
+
+describe('authBypass — "public by design" needs a recognised reason', () => {
+  it('CONTROL: filler words do not suppress', async () => {
+    const f = await findings(HONO + '// public by design, trust me it is fine\napp.get("/lookup", async (c) => c.json({}));\n');
+    assert.deepEqual(ids(f), FIRES);
+  });
+  it('CONTROL: a read-only reason does not excuse a mutating route', async () => {
+    const f = await findings(HONO + '// public by design: public read of usernames\napp.post("/lookup", async (c) => c.json({}));\n');
+    assert.deepEqual(ids(f), FIRES);
+  });
+  it('a recognised reason suppresses (webhook signature verified, any method)', async () => {
+    const f = await findings(HONO + '// public by design: webhook signature verified upstream\napp.post("/intake", async (c) => c.json({}));\n');
+    assert.deepEqual(ids(f), []);
   });
 });

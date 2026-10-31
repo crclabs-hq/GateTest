@@ -611,6 +611,19 @@ describe('data-integrity — Drizzle schemas are checked, not "no ORM"', () => {
     assert.ok(!checks.some((c) => c.name.startsWith('data:drizzle-no-primary-key')));
   });
 
+  it('CONTROL: a column merely NAMED primaryKey-something is not a primary key (still fires)', async () => {
+    plant('packages/db/src/schema.ts', IMPORT + "export const t = pgTable('t', { primaryKeyHolder: text('primaryKeyHolder') });");
+    const checks = await scan();
+    assert.equal(checks.filter((c) => c.name.startsWith('data:drizzle-no-primary-key') && !c.passed).length, 1);
+  });
+
+  it('a CommonJS require("drizzle-orm/pg-core") schema is detected too', async () => {
+    plant('packages/db/src/schema.js', "const { pgTable, uuid } = require('drizzle-orm/pg-core');\nexports.u = pgTable('u', { id: uuid('id').primaryKey() });");
+    const checks = await scan();
+    assert.ok(checks.some((c) => c.name === 'data:drizzle-schema'));
+    assert.ok(!checks.some((c) => c.name === 'data:models'));
+  });
+
   it('CONTROL: a pgTable() call in a file that does not import drizzle-orm is not a Drizzle table', async () => {
     plant('src/own.ts', "function pgTable(n: string) { return n; }\nexport const t = pgTable('x');\n");
     const checks = await scan();

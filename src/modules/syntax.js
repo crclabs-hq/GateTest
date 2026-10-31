@@ -87,24 +87,41 @@ function readTsconfigJson(configPath) {
   } catch { return null; }
 }
 
-/** Where one `extends` entry points: a relative file, or a package config
- *  found by walking node_modules upward. null when it cannot be found. */
-function resolveTsconfigExtends(spec, fromDir) {
+/** True when `target` is `root` or inside it (lexically). */
+function insideRoot(target, root) {
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Where one `extends` entry points, confined to the project: a relative or
+ * absolute spec that leaves `root` is `{ outside: true }` WITHOUT touching the
+ * filesystem (so the answer cannot reveal whether the file exists), and the
+ * node_modules walk stops at `root`. A package config that is a symlink out of
+ * the project is also `{ outside: true }`. Not found: null.
+ */
+function resolveTsconfigExtends(spec, fromDir, root) {
   const candidates = [];
   if (spec.startsWith('.') || path.isAbsolute(spec)) {
     const base = path.resolve(fromDir, spec);
+    if (!insideRoot(base, root)) return { outside: true };
     candidates.push(base, `${base}.json`, path.join(base, 'tsconfig.json'));
   } else {
-    for (let dir = fromDir; ; dir = path.dirname(dir)) {
+    for (let dir = fromDir; insideRoot(dir, root); dir = path.dirname(dir)) {
       const pkg = path.join(dir, 'node_modules', spec);
       candidates.push(pkg, `${pkg}.json`, path.join(pkg, 'tsconfig.json'));
       const pj = readTsconfigJson(path.join(pkg, 'package.json'));
       if (pj && typeof pj.tsconfig === 'string') candidates.push(path.join(pkg, pj.tsconfig));
-      if (path.dirname(dir) === dir) break;
+      if (dir === root || path.dirname(dir) === dir) break;
     }
   }
+  let realRoot = root;
+  try { realRoot = fs.realpathSync(root); } catch { /* error-ok — root unreadable: lexical root stands */ }
   for (const c of candidates) {
-    try { if (fs.statSync(c).isFile()) return c; } catch { /* error-ok — candidate absent, try the next */ }
+    try {
+      if (!fs.statSync(c).isFile()) continue;
+      return insideRoot(fs.realpathSync(c), realRoot) ? { file: c } : { outside: true };
+    } catch { /* error-ok — candidate absent, try the next */ }
   }
   return null;
 }
@@ -115,7 +132,7 @@ function resolveTsconfigExtends(spec, fromDir) {
  * `options` is null when the file has no own compilerOptions object (a stub);
  * `unresolved` lists each base that could not be found or parsed.
  */
-function resolveTsconfigOptions(configPath, seen = new Set()) {
+function resolveTsconfigOptions(configPath, seen = new Set(), root = path.dirname(configPath)) {
   const cfg = readTsconfigJson(configPath);
   if (!cfg) return { options: null, unresolved: [] };
   const own = cfg.compilerOptions && typeof cfg.compilerOptions === 'object' ? cfg.compilerOptions : null;
@@ -125,10 +142,12 @@ function resolveTsconfigOptions(configPath, seen = new Set()) {
   const unresolved = [];
   const specs = [].concat(cfg.extends || []).filter((x) => typeof x === 'string');
   for (const spec of specs) {
-    const target = resolveTsconfigExtends(spec, path.dirname(configPath));
-    if (!target) { unresolved.push(`extends "${spec}" could not be resolved`); continue; }
+    const found = resolveTsconfigExtends(spec, path.dirname(configPath), root);
+    if (found && found.outside) { unresolved.push(`extends "${spec}" not checked (outside the project)`); continue; }
+    if (!found) { unresolved.push(`extends "${spec}" could not be resolved`); continue; }
+    const target = found.file;
     if (seen.has(target)) continue;
-    const base = resolveTsconfigOptions(target, seen);
+    const base = resolveTsconfigOptions(target, seen, root);
     if (base.options === null && !readTsconfigJson(target)) unresolved.push(`extends "${spec}" is unreadable`);
     options = { ...options, ...(base.options || {}) };
     unresolved.push(...base.unresolved);
@@ -734,7 +753,7 @@ class SyntaxModule extends BaseModule {
     const skip = WALK_EXCLUDE_SET;
 
     const isRealConfig = (configPath) => {
-      const r = resolveTsconfigOptions(configPath);
+      const r = resolveTsconfigOptions(configPath, new Set(), projectRoot);
       if (r.options === null) return false;
       const co = r.options;
       if (co.target || co.module || co.jsx || co.lib || co.outDir || co.rootDir) return true;

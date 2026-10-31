@@ -16,7 +16,10 @@ const { isOperatorCliFile } = require('../core/operator-cli');
 /** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
  *  not matched: only the literal builders). */
 const DRIZZLE_TABLE_RE = /\b(?:pgTable|sqliteTable|mysqlTable)\s*\(/g;
-const DRIZZLE_IMPORT_RE = /from\s+['"]drizzle-orm(?:\/[^'"]*)?['"]/;
+const DRIZZLE_IMPORT_RE = /(?:from\s+|require\s*\(\s*|import\s+)['"]drizzle-orm(?:\/[^'"]*)?['"]/;
+/** A real primary key: `.primaryKey(` on a column or a composite `primaryKey({`. A column
+ *  merely NAMED primaryKey-something is not one. */
+const DRIZZLE_PK_RE = /\.primaryKey\s*\(|\bprimaryKey\s*\(\s*\{/;
 
 /** Drizzle tables in one file: `{ index, body }` where body is the text inside
  *  the balanced parentheses of the table call. Empty unless the file imports
@@ -253,7 +256,7 @@ class DataIntegrityModule extends BaseModule {
       const tables = drizzleTables(content);
       drizzleTableCount += tables.length;
       for (const t of tables) {
-        if (/primaryKey/.test(t.body)) continue;
+        if (DRIZZLE_PK_RE.test(t.body)) continue;
         const relPath = repoRelative(projectRoot, file);
         const line = content.slice(0, t.index).split(/\r?\n/).length;
         result.addCheck(`data:drizzle-no-primary-key:${relPath}:${line}`, false, {

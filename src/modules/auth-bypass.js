@@ -70,12 +70,12 @@ const AUTH_READS = [
   'getServerSession', 'getSession\\(', 'currentUser\\(', 'verifyJwt',
   'getAuth\\(', 'auth\\(\\)', 'useAuth\\(', 'createServerComponentClient',
   'createRouteHandlerClient', 'createClient\\(', 'supabaseClient',
-  'jwt\\.verify', 'jsonwebtoken', '\\b[Bb]earer\\b', 'Authorization',
-  // A header read of the credential, in any case: `c.req.header("authorization")`,
-  // `req.get('x-deploy-token')`.
-  "['\"`](?:[Aa]uthorization|x-[a-z0-9-]*(?:token|secret|key))['\"`]",
-  'headers\\.authorization', 'headers\\.get\\([\'"]authorization',
-  'context\\.user', 'ctx\\.user', 'ctx\\.state\\.user',
+  // `Bearer`, `Authorization`, header reads and constant-time compares are NOT
+  // here: mentioning a credential is not enforcing it (a log line names them).
+  // They count only when the result reaches a rejecting branch -- see
+  // credentialEnforced() below.
+  'jwt\\.verify', 'jsonwebtoken',
+    'context\\.user', 'ctx\\.user', 'ctx\\.state\\.user',
   // Evidence the handler ENFORCES something itself — a 401/403 response,
   // a cookie/session read, an HMAC/signature or API-key/secret comparison.
   // Absent from the original list, which is why five admin routes on this
@@ -88,7 +88,7 @@ const AUTH_READS = [
   // Express `status: 401` / `res.status(401)` spellings were known.
   '\\.(?:json|text|body|html|newResponse)\\([^;]*,\\s*40[13]\\s*\\)',
   'cookies\\(\\)', 'cookieStore', '_COOKIE_NAME', 'SESSION_COOKIE',
-  'getAdminUser', 'x-admin-token', 'timingSafeEqual', 'safeEqual\\(',
+  'getAdminUser',
   'authenticateApiKey', 'apiKey', 'API_KEY', 'CRON_SECRET', 'SIGNING_SECRET',
   'WEBHOOK_SECRET', 'verifySignature', 'verifyHmac', 'x-hub-signature',
   'stripe-signature', 'x-signature', 'checkPwCookie', 'requireSession',
@@ -106,7 +106,7 @@ const AUTH_READS = [
 // up with how teams name their guards — GateTest's own admin API uses
 // `isAdminRequest`, which `\bisAdmin\b` never matched, so the module reported
 // 83 "unprotected" admin routes on this repo (2026-08-18 audit).
-const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensure|need|needs|with|must|guard|enforce|validate|authorize|authorise|protect)(?:[A-Z][A-Za-z0-9]*?)?(?:Auth|Admin|Access|Session|Permission|Perm|User|Owner|Role|Login|Logged|Token|Scope|Api[Kk]ey|Secret|Signature|Signed|Cron|Tick|Bearer|Credential|Identity|Principal|Member|Tenant|Account)\w*\b|\b\w*(?:Token|Secret|Key|Signature|Credential)s?(?:Match(?:es)?|Equals?|Valid|Ok|Verified|Check)\b|\b(?:compare|match|equals?)\w*(?:Token|Secret|Key|Signature)\w*\b|\bpassport\.authenticate\b|\bauthenticate[A-Z]\w*\b|\bresolve\w*Access\b|\b(?:auth|authn|authz|authGuard|jwtGuard|apiKeyGuard|adminOnly|adminGuard|requireAdmin|isAuthorisedTick|isAuthorizedTick)\b/;
+const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensure|need|needs|with|must|guard|enforce|validate|authorize|authorise|protect)(?:[A-Z][A-Za-z0-9]*?)?(?:Auth|Admin|Access|Session|Permission|Perm|User|Owner|Role|Login|Logged|Token|Scope|Api[Kk]ey|Secret|Signature|Signed|Cron|Tick|Bearer|Credential|Identity|Principal|Member|Tenant|Account)\w*\b|\bpassport\.authenticate\b|\bauthenticate[A-Z]\w*\b|\bresolve\w*Access\b|\b(?:auth|authn|authz)\s*\(|\b(?:authGuard|jwtGuard|apiKeyGuard|adminOnly|adminGuard|requireAdmin|isAuthorisedTick|isAuthorizedTick)\b/;
 
 const AUTH_SIGNAL_RE = new RegExp(
   [
@@ -350,7 +350,7 @@ function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth
     if (seen.has(callee) || !bodies.has(callee)) continue;
     seen.add(callee);
     const { body: calleeBody, param: calleeParam } = bodies.get(callee);
-    if (AUTH_SIGNAL_RE.test(calleeBody)) return true;
+    if (hasAuth(calleeBody)) return true;
     if (delegatedAuth(content, calleeBody, calleeParam || paramName, bodies, seen, depth + 1)) return true;
   }
   return false;
@@ -370,7 +370,7 @@ function routerLevelAuthOffset(content) {
   const re = /\.use\s*\(/g;
   let m;
   while ((m = re.exec(content)) !== null) {
-    if (AUTH_SIGNAL_RE.test(balancedArgs(content, re.lastIndex - 1))) return m.index;
+    if (hasAuth(balancedArgs(content, re.lastIndex - 1))) return m.index;
   }
   return -1;
 }
@@ -437,13 +437,23 @@ function handlerIsForwardedParameter(content, callExpr, matchIdx) {
 
 // A guard that admits only a caller on the same machine.
 const LOOPBACK_GUARD_RE = /\b(?:isOnBoxCaller|isOnBox\w*|isLoopback\w*|loopbackOnly|onlyLoopback|requireLoopback|isLocalhost\w*|isLocalCaller|isLocalRequest|isInternalCaller|requireLocal\w*)\b|remoteAddress[^;\n]{0,80}(?:127\.0\.0\.1|::1|localhost)|(?:127\.0\.0\.1|::1)[^;\n]{0,80}remoteAddress/;
-// The server in this module binds only a loopback address.
-const LOOPBACK_BIND_RE = /(?:\b(?:hostname|host|bindAddress|bind)\s*:\s*|\.listen\s*\([^)]*?)['"`](?:127(?:\.\d{1,3}){3}|localhost|::1)['"`]/;
+const LOOPBACK_HOST_RE = /['"`](?:127(?:\.\d{1,3}){3}|localhost|::1)['"`]/;
+const ANY_HOST_RE = /['"`](?:0\.0\.0\.0|::|\d{1,3}(?:\.\d{1,3}){3}|[a-z][\w.-]*)['"`]/i;
 // Routes that change what is deployed or running: "any process on the host"
 // is a real exposure there, so loopback alone is reported (lower confidence).
 const CONTROL_ROUTE_RE = /(?:^|[/_-])(?:deploy|rollback|restart|quarantine|promote|shutdown|reload|control|provision|migrate)(?:$|[/_:.-])/i;
 // A path parameter that is itself the credential.
-const TOKEN_PARAM_RE = /token|secret|nonce|signature|^sig$|^code$|invite|ticket|key/i;
+const TOKEN_PARAM_RE = /token|secret|signature/i;
+// A call that compares, verifies or looks up a credential.
+const COMPARE_FN_RE = /\b(?:timingSafeEqual|safeEqual|safeCompare|constantTimeEqual)\b|\b\w*(?:Token|Secret|Key|Signature|Credential)s?(?:Match(?:es)?|Equals?|Valid|Ok|Verified|Check)\b|\b(?:compare|match|equals?|verify|validate)\w*(?:Token|Secret|Key|Signature|Hmac)\w*\b/;
+const CRED_WORD_RE = /auth|bearer|token|secret|signature|credential|apikey|api[-_]key|password/i;
+const REJECT_RE = /\b(?:return|throw)\b|\bnext\s*\(\s*(?:new\s+)?[A-Za-z]/;
+const PARAM_CHECK_FN_RE = /\b\w*(?:verify|compare|equal|match|valid|check|lookup|find|redeem|consume|resolve)\w*/i;
+// Reasons "public by design" may state. A word count is not a safeguard; a
+// recognised reason is greppable and reviewable. Anything else belongs in
+// .gatetestignore, which is reviewed config rather than a free-text comment.
+const READ_ONLY_REASON_RE = /\b(?:public read(?:-only)?|static assets?|usernames? are public)\b/i;
+const ANY_METHOD_REASON_RE = /\b(?:health[- ]?check|webhook signature (?:is )?verified)\b/i;
 
 function isControlRoute(route) { return CONTROL_ROUTE_RE.test(route); }
 
@@ -453,30 +463,116 @@ function commentsIn(text) {
 }
 
 /**
- * "public by design" is honoured only WITH a stated reason: the comment must
- * say why in at least three more words ("public by design: usernames are
- * public"). A bare marker is how a missing check gets waved through.
+ * "public by design" is honoured only with a RECOGNISED reason on the same
+ * comment line (READ_ONLY_REASON_RE for a non-mutating route, ANY_METHOD_REASON_RE
+ * for any). A word count let `public by design, trust me ok` through; a bare
+ * marker never suppresses. Justification: a small closed vocabulary can be
+ * grepped and reviewed; free text cannot.
  */
-function hasPublicByDesignReason(commentText) {
+function hasPublicByDesignReason(commentText, method = 'GET') {
   const re = /public[- ]by[- ]design/i;
+  const mutating = MUTATING.has(String(method).toUpperCase());
   for (const line of commentText.split(/\r?\n/)) {
     if (!re.test(line)) continue;
-    const rest = line.replace(re, ' ').replace(/^\s*(?:\/\/+|\/\*+|\*+)/, '').replace(/\*\/\s*$/, '');
-    if ((rest.match(/[A-Za-z]{2,}/g) || []).length >= 3) return true;
+    const rest = line.replace(re, ' ');
+    if (ANY_METHOD_REASON_RE.test(rest)) return true;
+    if (!mutating && READ_ONLY_REASON_RE.test(rest)) return true;
   }
   return false;
 }
 
+/** Comments removed (strings left), so a guard named in a comment is not a guard. */
+function stripComments(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1');
+}
+
+/** The statement an `if (...)` guards: its braces, or up to the next `;`. */
+function consequentAt(src, pos) {
+  let i = pos;
+  while (i < src.length && /\s/.test(src[i])) i += 1;
+  if (src[i] === '{') {
+    let depth = 0;
+    for (let j = i; j < src.length; j += 1) {
+      if (src[j] === '{') depth += 1;
+      else if (src[j] === '}' && (depth -= 1) === 0) return src.slice(i, j + 1);
+    }
+    return src.slice(i, i + 400);
+  }
+  const semi = src.indexOf(';', i);
+  return src.slice(i, semi === -1 ? i + 300 : Math.min(semi + 1, i + 400));
+}
+
+/** Variables assigned from an expression satisfying `test`. */
+function assignedFrom(src, test) {
+  const names = [];
+  const re = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]*)/g;
+  let m;
+  while ((m = re.exec(src)) !== null) if (test(m[2])) names.push(m[1]);
+  return names;
+}
+
 /**
- * An unguessable token in the URL path (`/handoff/:token`) that the handler
- * then reads: the path IS the credential, verified in the handler. A path
- * parameter the handler never touches (or an `:id`) does not count.
+ * Does some `if (<cond>)` in `text` hold a condition satisfying `condTest`
+ * (directly, or through a variable assigned from `valueTest`) whose body
+ * REJECTS (return / throw / next(err))? Enforcement is the result reaching a
+ * rejecting branch; a call whose result is ignored, a const alias and a
+ * comment all fail this.
+ */
+function gatesWithReject(text, condTest, valueTest) {
+  const src = stripComments(text);
+  const vars = valueTest ? assignedFrom(src, valueTest) : [];
+  const ifRe = /\bif\s*\(/g;
+  while (ifRe.exec(src) !== null) {
+    const open = ifRe.lastIndex - 1;
+    const cond = balancedArgs(src, open);
+    const viaVar = vars.some((v) => new RegExp(`(?<![\\w$.])${v.replace(/\$/g, '\\$')}(?![\\w$])`).test(cond));
+    if (!viaVar && !condTest(cond)) continue;
+    if (REJECT_RE.test(consequentAt(src, open + cond.length + 2))) return true;
+  }
+  return false;
+}
+
+/** A credential compared/verified with the failure path rejecting. */
+function credentialEnforced(text) {
+  const isCompare = (t) => COMPARE_FN_RE.test(t) || (CRED_WORD_RE.test(t) && /[!=]==?/.test(t));
+  return gatesWithReject(text, isCompare, isCompare);
+}
+
+/** `hasAuth`: the strong vocabulary, or an enforced credential compare. */
+function hasAuth(text) {
+  return AUTH_SIGNAL_RE.test(text) || credentialEnforced(text);
+}
+
+/** A loopback guard whose result gates the handler. */
+function loopbackEnforced(text) {
+  const isGuard = (t) => LOOPBACK_GUARD_RE.test(t);
+  return gatesWithReject(text, isGuard, isGuard);
+}
+
+/** Route middleware arguments (bare identifiers after the path). */
+function bareArgs(callExpr) {
+  const firstComma = callExpr.indexOf(',');
+  if (firstComma === -1) return [];
+  return callExpr.slice(firstComma + 1).replace(/\)\s*$/, '').split(',')
+    .map((a) => a.trim().replace(/\s+as\s+[\s\S]*$/, '').trim())
+    .filter((a) => /^[A-Za-z_$][\w$]*$/.test(a));
+}
+
+/**
+ * An unguessable token in the URL path (`/handoff/:token`): the handler must
+ * pass that parameter to a compare / verify / lookup call whose result reaches
+ * a rejecting branch. Reading the parameter is not verifying it, and only
+ * token / secret / signature names qualify (not :id, :key, :code, :ticket).
  */
 function pathTokenVerified(routePath, handlerText) {
   const names = [...routePath.matchAll(/:([A-Za-z_]\w*)/g)].map((m) => m[1]).filter((n) => TOKEN_PARAM_RE.test(n));
   if (names.length === 0) return false;
   const text = handlerText.split(routePath).join(' ');
-  return names.some((n) => new RegExp(`\\b${n}\\b`).test(text));
+  return names.some((n) => {
+    const word = new RegExp(`\\b${n}\\b`);
+    const mentions = (t) => word.test(t) && PARAM_CHECK_FN_RE.test(t);
+    return gatesWithReject(text, mentions, mentions);
+  });
 }
 
 let namedFnContent = null;
@@ -536,14 +632,59 @@ function withoutLoopbackGuard(text) {
   return out.join('\n');
 }
 
-/** Offset of a router-level `.use(<loopback guard>)`, or -1. */
+/** Offset of a router-level `.use(<loopback guard>)` that gates, or -1. */
 function routerLevelLoopbackOffset(content) {
   const re = /\.use\s*\(/g;
   let m;
   while ((m = re.exec(content)) !== null) {
-    if (LOOPBACK_GUARD_RE.test(balancedArgs(content, re.lastIndex - 1))) return m.index;
+    const args = balancedArgs(content, re.lastIndex - 1);
+    if (!LOOPBACK_GUARD_RE.test(args)) continue;
+    const bare = args.split(',').map((a) => a.trim()).some((a) => /^[A-Za-z_$][\w$]*$/.test(a) && LOOPBACK_GUARD_RE.test(a));
+    if (bare || loopbackEnforced(args)) return m.index;
   }
   return -1;
+}
+
+/**
+ * Is the server that registers routes on `receiver` bound to loopback only?
+ * Only a listen/serve/createServer that names that receiver counts; a DB or
+ * client `connect({ host: "localhost" })` never does. Any non-loopback bind of
+ * the same receiver cancels it (`app.listen(3000, "0.0.0.0")`).
+ */
+function loopbackBoundFor(content, receiver) {
+  const code = stripComments(content);
+  const r = receiver.replace(/\$/g, '\\$');
+  const named = new RegExp(`(?<![\\w$.])${r}(?![\\w$])`);
+  let loopback = false;
+  let open = false;
+  const consider = (hostText) => {
+    if (LOOPBACK_HOST_RE.test(hostText)) loopback = true;
+    else if (ANY_HOST_RE.test(hostText)) open = true;
+    else open = open || false;
+  };
+  // receiver.listen(port, "host")
+  const listenRe = new RegExp(`(?<![\\w$.])${r}\\s*\\.listen\\s*\\(`, 'g');
+  while (listenRe.exec(code) !== null) {
+    const args = balancedArgs(code, listenRe.lastIndex - 1);
+    const hostArg = args.split(',').slice(1).join(',');
+    if (hostArg.trim()) consider(hostArg); else open = true;
+  }
+  // serve({ hostname, fetch: receiver.fetch }) / createServer(receiver).listen(port, host)
+  const serveRe = /\b(?:Bun\.serve|Deno\.serve|serve|createServer)\s*\(/g;
+  while (serveRe.exec(code) !== null) {
+    const args = balancedArgs(code, serveRe.lastIndex - 1);
+    if (!named.test(args)) continue;
+    const host = args.match(/\b(?:hostname|host)\s*:\s*(['"`][^'"`]*['"`])/);
+    if (host) { consider(host[1]); continue; }
+    const after = code.slice(serveRe.lastIndex + args.length + 1, serveRe.lastIndex + args.length + 200);
+    const chained = after.match(/^\s*\.listen\s*\(/);
+    if (chained) {
+      const la = balancedArgs(after, after.indexOf('('));
+      const hostArg = la.split(',').slice(1).join(',');
+      if (hostArg.trim()) consider(hostArg); else open = true;
+    } else open = true;
+  }
+  return loopback && !open;
 }
 
 // ─── module ────────────────────────────────────────────────────────────────
@@ -884,8 +1025,8 @@ class AuthBypassDetector extends BaseModule {
         if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
 
         const body = extractHandlerBody(content, matchIdx);
-        if (AUTH_SIGNAL_RE.test(body)) continue;
-        if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body))) continue;
+        if (hasAuth(body)) continue;
+        if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
         if (isMethodNotAllowedStub(body)) continue;
@@ -919,7 +1060,6 @@ class AuthBypassDetector extends BaseModule {
     // (the per-framework regexes used to overlap and list each route 2–3×).
     const routePatterns = [{ re: EXPRESS_ROUTE_RE, framework: 'express' }];
     const guardedFrom = routerLevelAuthOffset(content);
-    const loopbackBound = LOOPBACK_BIND_RE.test(content);
     const guardedLoopbackFrom = routerLevelLoopbackOffset(content);
     const seen = new Set();
     // Strings, regex literals and comments blanked to spaces, offsets kept
@@ -977,21 +1117,30 @@ class AuthBypassDetector extends BaseModule {
 
         // The check may live in a same-file function passed by name.
         const named = namedHandlerBodies(content, body);
+        const all = body + '\n' + named;
+        // A loopback guard counts only when its result gates the handler: an
+        // `if (!guard(..)) return`, or middleware passed in the route's
+        // arguments. A referenced, aliased or ignored guard is nothing.
+        const loopbackGated = loopbackEnforced(all) || bareArgs(body).some((a) => {
+          if (!LOOPBACK_GUARD_RE.test(a)) return false;
+          const def = namedFunctionBodies(content).get(a);
+          return def === undefined || loopbackEnforced(def);
+        });
         // A loopback guard's own 401/403 rejection is not a credential check,
         // so it is cut out before the auth vocabulary is applied.
-        const handlerText = withoutLoopbackGuard(body + '\n' + named);
-        if (AUTH_SIGNAL_RE.test(handlerText)) continue;
+        const handlerText = loopbackGated ? withoutLoopbackGuard(all) : all;
+        if (hasAuth(stripComments(handlerText)) ) continue;
 
-        // The path is the credential and the handler reads it.
-        if (pathTokenVerified(routePath, body + '\n' + named)) continue;
+        // The path is the credential and the handler verifies it.
+        if (pathTokenVerified(routePath, all)) continue;
 
-        // "public by design" with a stated reason, above the route or in it.
-        if (hasPublicByDesignReason(precedingCommentBlock(lines, lineNo) + '\n' + lineText + '\n' + commentsIn(body + '\n' + named))) continue;
+        // "public by design" with a recognised reason, above the route or in it.
+        if (hasPublicByDesignReason(precedingCommentBlock(lines, lineNo) + '\n' + lineText + '\n' + commentsIn(all), method)) continue;
 
-        // Loopback-only: a guard in the chain, a router-level one, or a bind
-        // visible in this module. Quiet for ordinary routes; a CONTROL route
-        // is reported once, as a lower-confidence finding of its own.
-        const loopback = LOOPBACK_GUARD_RE.test(body + '\n' + named) || loopbackBound ||
+        // Loopback-only: an enforced guard, an enforced router-level one, or a
+        // bind of THIS route's server. Quiet for ordinary routes; a CONTROL
+        // route is reported once, as a lower-confidence finding of its own.
+        const loopback = loopbackGated || loopbackBoundFor(content, receiver) ||
           (guardedLoopbackFrom !== -1 && matchIdx > guardedLoopbackFrom);
         if (loopback) {
           if (isControlRoute(routePath)) issues.push({ method, route: routePath, line: lineNo, kind: 'loopback-only' });
