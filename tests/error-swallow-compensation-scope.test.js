@@ -130,6 +130,19 @@ async function f(n: string) {
     assert.deepStrictEqual(kinds(cs), ['swallowed']);
   });
 
+  it('QUIET: tearing down a connection is not an undo of a create (prisma supabase-runtime shape)', async () => {
+    const cs = await scanSource('src/conn.ts', `
+async function run(plan: string) {
+  const conn = await pool.acquire();
+  try { await conn.execute(plan); } catch (err) {
+    await conn.destroy(err).catch(() => undefined);
+    throw err;
+  }
+}
+`);
+    assert.deepStrictEqual(cs, []);
+  });
+
   it('QUIET: the undo failure is recorded', async () => {
     assert.deepStrictEqual(await scanSource('src/d.ts', UNDO('.catch((err) => log.error(err))')), []);
     assert.deepStrictEqual(await scanSource('src/e.ts', UNDO('')), []);

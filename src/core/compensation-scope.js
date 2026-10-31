@@ -195,10 +195,14 @@ function afterFindings(scopes, creates, flat) {
   return out;
 }
 
-function swallowedFindings(scopes, flat) {
+// Only an undo that answers a create in the same function counts: tearing down
+// a connection (`conn.destroy(err).catch(() => undefined)`, prisma) deletes
+// nothing anyone created, so swallowing it orphans nothing.
+function swallowedFindings(scopes, flat, creates) {
   const out = [];
   for (const s of scopes) {
     for (const u of s.undos) {
+      if (!creates.some((c) => fnRoot(c.st) === s.root && covers(u, c, s.ctx))) continue;
       const wrapped = NOOP_CATCH_RE.test(u.st.m) || emptyCatchHead(u.st, flat);
       if (wrapped) out.push({ kind: 'swallowed', line: u.line, callee: u.callee, undo: u.callee });
     }
@@ -238,7 +242,7 @@ function compensationScopeFindings(masked, raw) {
     }
   }
   for (const f of afterFindings(scopes, creates, flat)) if (!seen.has(`${f.kind}:${f.line}`)) out.push(f);
-  out.push(...swallowedFindings(scopes, flat));
+  out.push(...swallowedFindings(scopes, flat, creates));
   return out.sort((a, b) => a.line - b.line);
 }
 
