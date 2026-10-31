@@ -22,7 +22,7 @@
  * use is invisible to it, and so is the same name in a sibling function.
  */
 const { STATIC_LITERAL } = require('./static-literal');
-const { isSanitisedExpr } = require('./sql-sanitizers');
+const { sanitisedKind, holeIsSanitised } = require('./sql-sanitizers');
 const { splitTopLevel } = require('./source-strip');
 
 const LOOKBACK = 150;
@@ -127,11 +127,12 @@ function exprIsInert(rawLines, maskedLines, at, expr, depth, self) {
   if (NUMBER_RE.test(e) || STATIC_LITERAL.test(e)) return true;
   if (self && e === self) return true;
   if (IDENT_RE.test(e)) return depth < MAX_DEPTH && bindingIsInert(rawLines, maskedLines, at, e, depth + 1);
-  if (isSanitisedExpr(e)) return true;
   if (e.startsWith('`') && e.endsWith('`')) {
-    const holes = [...e.matchAll(/\$\{([^{}]*)\}/g)].map((m) => m[1]);
+    const holes = [...e.matchAll(/\$\{([^{}]*)\}/g)];
     if (/\$\{[^{}]*\{/.test(e)) return false; // nested braces: do not guess
-    return holes.every((h) => exprIsInert(rawLines, maskedLines, at, h, depth, self));
+    // A hole is clear when inert, or a sanitising call the slot it sits in allows.
+    return holes.every((h) => exprIsInert(rawLines, maskedLines, at, h[1], depth, self)
+      || holeIsSanitised(e, h.index, h.index + h[0].length, h[1]));
   }
   const t = splitTernary(e);
   if (t) return [t[1], t[2]].every((b) => exprIsInert(rawLines, maskedLines, at, b, depth, self));
@@ -261,4 +262,29 @@ function bindingIsInert(rawLines, maskedLines, at, ident, depth = 0) {
   return false;
 }
 
-module.exports = { bindingIsInert };
+/**
+ * The quoting kind ('ident' | 'literal' | 'mixed') of `ident` when its nearest
+ * visible declaration is `const ident = <one sanitising call>`, else null. The
+ * caller decides whether the slot it interpolates into allows that kind.
+ */
+function bindingSanitisedKind(rawLines, maskedLines, at, ident) {
+  if (!IDENT_RE.test(ident) || lineBindsName(maskedLines[at] || '', ident)) return null;
+  const word = new RegExp(`(?<![\\w$.])${esc(ident)}(?![\\w$])`);
+  const decl = declRe(ident);
+  let level = 0;
+  let min = 0;
+  for (let l = at - 1; l >= Math.max(0, at - LOOKBACK); l -= 1) {
+    const code = maskedLines[l] || '';
+    if (level === min && word.test(code) && !onlyInTemplateHoles(code, word)) {
+      const m = decl.exec(rawLines[l] || '');
+      return m && m[1] === 'const' && declIsComplete(rawLines, maskedLines, l) ? sanitisedKind(m[2]) : null;
+    }
+    for (let k = code.length - 1; k >= 0; k -= 1) {
+      if (code[k] === '}') level += 1;
+      else if (code[k] === '{') { level -= 1; if (level < min) min = level; }
+    }
+  }
+  return null;
+}
+
+module.exports = { bindingIsInert, bindingSanitisedKind };

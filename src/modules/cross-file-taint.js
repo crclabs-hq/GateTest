@@ -93,7 +93,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { splitTopLevel } = require('../core/source-strip');
-const { taintReachesSqlText, blankSanitised } = require('../core/sql-sanitizers');
+const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -286,6 +286,9 @@ const MEMBERSHIP_GUARD_RE = /\bif\s*\(\s*!\s*(?:await\s+)?[\w$.]+(?:\([^)]*\))?\
 const HANDLER_HEAD_RE =
   /\.\s*(?:get|post|put|patch|delete|all|use|route|on|head|options)\s*\(|^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/;
 const GUARD_WALK_LIMIT = 80;
+
+const SQL_REASSIGN_RE = (v) => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`);
+const SQL_DECL_RE = (v) => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`);
 
 const SUPPRESS_TAINT_OK_RE = /\/\/\s*taint-ok\b/;
 
@@ -586,11 +589,13 @@ class CrossFileTaintModule extends BaseModule {
     // Tainted names that went through a SQL sanitiser call (`const q =
     // escapeIdentifier(input)`): still tainted for every other sink, not for
     // the SQL one (src/core/sql-sanitizers.js, the one table).
-    const sqlSafe = new Set();
+    const sqlSafe = new Map(); // name -> quoting kind its value may sit in
     let blankedLine = '';
+    let curRaw = '';
     const markTainted = (name, line) => {
       tainted.add(name);
-      if (TAINT_SOURCE_RES.some((re) => re.test(blankedLine))) sqlSafe.delete(name); else sqlSafe.add(name);
+      if (TAINT_SOURCE_RES.some((re) => re.test(blankedLine))) sqlSafe.delete(name);
+      else sqlSafe.set(name, sanitisedKind(curRaw.slice(curRaw.length - ((TAINT_ASSIGN_RE.exec(line) || [])[2] || '').length)) || 'literal');
       if (ROUTE_PARAM_SOURCE_RE.test(line) && !NON_PARAM_SOURCE_RE.test(line)) paramOnly.add(name);
       else paramOnly.delete(name);
       if (SAFE_REDIRECT_CALL_RE.test(line)) redirectSafe.add(name);
@@ -612,6 +617,11 @@ class CrossFileTaintModule extends BaseModule {
       // into a query template was invisible to the reference check.
       const sinkSafeLine = masked[i] || '';
       blankedLine = blankSanitised(sinkSafeLine, raw);
+      curRaw = raw;
+      // A re-assignment (`q = req.query.b`) ends a name's sanitised status.
+      for (const v of Array.from(sqlSafe.keys())) {
+        if (SQL_REASSIGN_RE(v).test(sinkSafeLine) && !SQL_DECL_RE(v).test(sinkSafeLine)) sqlSafe.delete(v);
+      }
 
       // ----------------------------------------------------------------
       // Collect imports (top-level only — stop at first blank-ish line
@@ -726,7 +736,7 @@ class CrossFileTaintModule extends BaseModule {
           const name = assignProp[1];
           tainted.add(name);
           const blankRhs = (TAINT_ASSIGN_RE.exec(blankedLine) || [])[2] || '';
-          if (carried.every((v) => sqlSafe.has(v) || !this._lineReferencesVar(blankRhs, v))) sqlSafe.add(name); else sqlSafe.delete(name);
+          if (carried.every((v) => sqlSafe.has(v) || !this._lineReferencesVar(blankRhs, v))) sqlSafe.set(name, 'literal'); else sqlSafe.delete(name);
           if (carried.every((v) => paramOnly.has(v))) paramOnly.add(name); else paramOnly.delete(name);
           if (SAFE_REDIRECT_CALL_RE.test(rhs) || carried.every((v) => redirectSafe.has(v))) redirectSafe.add(name);
           else redirectSafe.delete(name);
@@ -773,12 +783,12 @@ class CrossFileTaintModule extends BaseModule {
         // Only bound values / sanitising calls reach the query: not an injection.
         const isSql = sink.name === 'sql-query';
         if (isSql) {
-          const refs = Array.from(tainted).filter((v) => this._lineReferencesVar(sinkSafeLine, v) && !sqlSafe.has(v));
+          const refs = Array.from(tainted).filter((v) => this._lineReferencesVar(sinkSafeLine, v) && !this._sqlSafeHere(raw, sinkSafeLine, sink, v, sqlSafe.get(v)));
           if (refs.length === 0 || this._sqlTaintIsBound(raw, sinkSafeLine, sink, refs)) continue;
         }
         // Is a tainted var present on this line?
         for (const v of tainted) {
-          if (isSql && sqlSafe.has(v)) continue;
+          if (isSql && this._sqlSafeHere(raw, sinkSafeLine, sink, v, sqlSafe.get(v))) continue;
           if (this._lineReferencesVar(sinkSafeLine, v)) {
             const contextLines = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
             data.sinkHits.push({
@@ -977,6 +987,20 @@ class CrossFileTaintModule extends BaseModule {
     return !taintReachesSqlText(code.slice(open + 1, close), raw.slice(open + 1, close), mentions);
   }
 
+  // A tainted name that went through a SQL sanitiser (`kind`) is clear at the
+  // sink only where EVERY occurrence sits in a quote slot that kind allows:
+  // `'${q}'` around an escapeIdentifier result is still an injection.
+  _sqlSafeHere(raw, code, sink, name, kind) {
+    if (!kind) return false;
+    const from = Math.max(0, (sink.re.exec(code) || { index: 0 }).index);
+    const re = new RegExp(`(?<![\\w$.])${name}(?![\\w$])`, 'g');
+    let m;
+    while ((m = re.exec(code)) !== null) {
+      if (!slotAllows(kind, sqlStateBefore(raw, m.index, from))) return false;
+    }
+    return true;
+  }
+
   _lineReferencesVar(line, varName) {
     // The variable as a whole token — not part of a longer identifier, and
     // not a PROPERTY of the same name: `c.redirect(` is not a use of a
@@ -1071,7 +1095,7 @@ class CrossFileTaintModule extends BaseModule {
       if (HANDLER_HEAD_RE.test(line)) return false;
       const g = REDIRECT_VERIFY_GUARD_RE.exec(line);
       if (!g) {
-        if (this._hashBoundGuard(masked, j, line, varName)) return true;
+        if (this._hashBoundGuard(masked, j, line, varName, lineIdx)) return true;
         continue;
       }
       if (!this._lineReferencesVar(g[1], varName)) continue;
@@ -1079,28 +1103,101 @@ class CrossFileTaintModule extends BaseModule {
       // line itself or on one of the next two lines (the usual
       // `if (!ok) {\n  return res.status(400)…` layout).
       const body = [line, masked[j + 1] || '', masked[j + 2] || ''].join('\n');
-      if (GUARD_EXIT_RE.test(body)) return true;
+      if (GUARD_EXIT_RE.test(body) && !this._reassignedBetween(masked, j + 1, lineIdx, varName)) return true;
     }
     return false;
+  }
+
+  // `name` is written (`=`, `+=`, `++`) on any of lines [from, to] (masked).
+  _reassignedBetween(masked, from, to, name) {
+    const w = `(?<![\\w$.])${name}`;
+    const re = new RegExp(`${w}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|${w}\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*${name}(?![\\w$])`);
+    for (let l = Math.max(0, from); l <= to && l < masked.length; l += 1) if (re.test(masked[l] || '')) return true;
+    return false;
+  }
+
+  // Lines [from, to) (masked), starting at column `col` of the first: no `}`
+  // closes a block that was open at the start, i.e. what is declared or
+  // guarded at `from` is still in scope at `to`.
+  _scopeStaysOpen(masked, from, col, to) {
+    let depth = 0;
+    for (let l = from; l < to && l < masked.length; l += 1) {
+      const text = l === from ? (masked[l] || '').slice(col) : (masked[l] || '');
+      for (const ch of text) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}' && --depth < 0) return false;
+      }
+    }
+    return true;
+  }
+
+  // `init` hashes exactly `target`: `sha256Hex(target)`, `hash(salt, target)`,
+  // `createHash("sha256").update(target).digest("hex")`. A hash of part of the
+  // target (`target.slice(0, 1)`) or of something else binds nothing.
+  _isHashOf(init, target) {
+    const e = init.trim().replace(/^await\s+/, '');
+    if (new RegExp(`^createHash\\s*\\([^()]*\\)\\s*\\.\\s*update\\s*\\(\\s*${target}\\s*\\)`).test(e)) return true;
+    const call = /^(?:[\w$]+\.)*[\w$]*(?:sha\d*|hash|digest|hmac)[\w$]*\s*\(/i.exec(e);
+    if (!call) return false;
+    const open = call[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let k = open; k < e.length; k += 1) {
+      if (e[k] === '(') depth += 1;
+      else if (e[k] === ')' && --depth === 0) { close = k; break; }
+    }
+    if (close === -1) return false;
+    return splitTopLevel(e.slice(open + 1, close), ',').some((a) => a.trim() === target);
+  }
+
+  // The OTHER side of the compare must be stored data: not request input, not
+  // a value derived from the target or its hash, and, when it is a local, the
+  // result of a lookup (`const looked = await lookupToken(...)`). A name this
+  // handler never declares (a module constant, a parameter) is stored data
+  // unless it is the request itself.
+  _isStoredSide(masked, j, other, target, hashVar) {
+    if (TAINT_SOURCE_RES.some((re) => re.test(other))) return false;
+    const root = (/^[A-Za-z_$][\w$]*/.exec(other) || [])[0];
+    if (!root || /^(?:req|request|ctx|c|event|body|query|params|headers)$/.test(root)) return false;
+    if (this._lineReferencesVar(other, target) || this._lineReferencesVar(other, hashVar)) return false;
+    const decl = new RegExp(`\\b(?:const|let|var)\\s+(?:${root}\\b|\\{[^}]*\\b${root}\\b[^}]*\\})\\s*(?::[^=]+)?=\\s*(?:await\\s+)?([^;]*)`);
+    for (let k = j - 1; k >= Math.max(0, j - GUARD_WALK_LIMIT); k -= 1) {
+      if (HANDLER_HEAD_RE.test(masked[k] || '')) break;
+      const d = decl.exec(masked[k] || '');
+      if (!d) continue;
+      const init = d[1];
+      if (this._lineReferencesVar(init, target) || this._lineReferencesVar(init, hashVar)) return false;
+      return /^(?:[\w$]+\.)*[\w$]*(?:lookup|find|get|fetch|load|select|read|query|retrieve|resolve)[\w$]*\s*\(/i.test(init.trim());
+    }
+    return !this._reassignedBetween(masked, Math.max(0, j - GUARD_WALK_LIMIT), j, root);
   }
 
   // `if (… || !constantTimeEqual(stored, H)) return` where `H` was computed
   // from `varName` above the guard in the same handler. Both arguments must be
   // different values (comparing a hash with itself proves nothing), and the
   // guard leaves the handler. Control pair: tests/cross-file-taint-sanitizers.test.js.
-  _hashBoundGuard(masked, j, line, varName) {
+  _hashBoundGuard(masked, j, line, varName, sinkIdx) {
     const g = CONSTANT_TIME_GUARD_RE.exec(line);
     if (!g || line.includes('&&')) return false;
     const args = splitTopLevel(g[1], ',').map((a) => a.trim());
     if (args.length !== 2 || args[0] === args[1]) return false;
     if (!GUARD_EXIT_RE.test([line, masked[j + 1] || '', masked[j + 2] || ''].join('\n'))) return false;
+    if (!this._scopeStaysOpen(masked, j, 0, sinkIdx)) return false;
     const floor = Math.max(0, j - GUARD_WALK_LIMIT);
-    for (const h of args.filter((a) => /^[A-Za-z_$][\w$]*$/.test(a))) {
+    for (const [hi, oi] of [[0, 1], [1, 0]]) {
+      const h = args[hi];
+      if (!/^[A-Za-z_$][\w$]*$/.test(h)) continue;
       const decl = new RegExp(`\\b(?:const|let|var)\\s+${h}\\b[^=]*=\\s*(?:await\\s+)?([^;]*)`);
       for (let k = j - 1; k >= floor; k -= 1) {
         if (HANDLER_HEAD_RE.test(masked[k] || '')) break;
         const d = decl.exec(masked[k] || '');
-        if (d && HASH_FN_RE.test(d[1]) && this._lineReferencesVar(d[1], varName)) return true;
+        if (!d) continue;
+        if (this._isHashOf(d[1], varName)
+          && this._scopeStaysOpen(masked, k, d.index, sinkIdx)
+          && !this._reassignedBetween(masked, k + 1, sinkIdx, varName)
+          && !this._reassignedBetween(masked, k + 1, j, h)
+          && this._isStoredSide(masked, j, args[oi], varName, h)) return true;
+        break;
       }
     }
     return false;
@@ -1128,7 +1225,7 @@ class CrossFileTaintModule extends BaseModule {
     // At a SQL sink the table's sanitising calls were already judged
     // structurally (which name they cover); the generic `escape…(` pattern
     // must not let `escapeIdentifier(a)` vouch for a neighbouring `${b}`.
-    const clean = sinkName === 'sql-query' ? (l) => blankSanitised(l) : (l) => l;
+    const clean = sinkName === 'sql-query' ? (l) => blankSanitiserCalls(l) : (l) => l;
     const stripped = this._stripComments(clean(rawLine));
     const ctxStripped = (contextLines || '')
       .split(/\r?\n/)

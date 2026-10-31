@@ -189,3 +189,58 @@ describe('undefinedRef — one masker', () => {
     assert.strictEqual(f.length, 1, JSON.stringify(f));
   });
 });
+
+// Review of the first head (e0544db6): both sides of the compare, the binding
+// to the redirected value, and the quote slot a sanitised hole sits in.
+describe('crossFileTaint — hash-bound redirect must stay bound', () => {
+  const rd = (lines) => handler(lines.join('\n') + '\n  return res.redirect(t);');
+  const head = ['  const t = req.query.u;', '  const h = await sha256Hex(t);'];
+  const stored = '  if (!constantTimeEqual(row.hash, h)) { return res.status(400).end(); }';
+  it('quiet: hash of the target against a looked-up row', async () => {
+    assert.deepStrictEqual(await taint(rd([...head, '  const row = await findToken(db, req.query.t);', stored]), 'redirect'), []);
+  });
+  it('FIRES: the attacker supplies both sides (req.query.h against sha256(t))', async () => {
+    assert.strictEqual((await taint(rd([...head, '  if (!constantTimeEqual(req.query.h, h)) { return res.status(400).end(); }']), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd([...head, '  const given = decodeURIComponent(req.query.h);', '  if (!constantTimeEqual(given, h)) { return res.status(400).end(); }']), 'redirect')).length, 1);
+  });
+  it('FIRES: two hashes of the same target, or a self-compare through an alias', async () => {
+    assert.strictEqual((await taint(rd([...head, '  const g = await sha256Hex(t);', '  if (!constantTimeEqual(g, h)) { return res.status(400).end(); }']), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd([...head, '  const g = h.toString();', '  if (!constantTimeEqual(g, h)) { return res.status(400).end(); }']), 'redirect')).length, 1);
+  });
+  it('FIRES: the target is reassigned after the guard', async () => {
+    const src = handler(['  let t = req.query.u;', '  const h = await sha256Hex(t);', stored, '  t = req.query.v;', '  return res.redirect(t);'].join('\n'));
+    assert.strictEqual((await taint(src, 'redirect')).length, 1);
+  });
+  it('FIRES: the hash was declared in a block that is out of scope at the compare', async () => {
+    const src = rd(['  const t0 = 1;', '  const t = req.query.u;', '  if (t0) { const h = await sha256Hex(t); }', stored]);
+    assert.strictEqual((await taint(src, 'redirect')).length, 1);
+  });
+  it('FIRES: the guard sits in a block that closed before the redirect', async () => {
+    const src = rd([...head, '  if (flag) {', stored, '  }']);
+    assert.strictEqual((await taint(src, 'redirect')).length, 1);
+  });
+});
+
+describe('quote slot of a sanitised SQL hole', () => {
+  it('quiet: identifier escaper unquoted or in double quotes; literal escaper unquoted', async () => {
+    assert.deepStrictEqual(await sqlInj('async function f(c, a) {\n  await c.query(`SELECT * FROM ${c.escapeIdentifier(a)}`);\n  await c.query(`SELECT * FROM "${c.escapeIdentifier(a)}"`);\n  await c.query(`SELECT * FROM t WHERE n = ${c.escapeLiteral(a)}`);\n}\n'), []);
+  });
+  it('FIRES: escapeLiteral inside quotes (it adds its own)', async () => {
+    assert.strictEqual((await sqlInj("async function f(c, a) {\n  await c.query(`SELECT * FROM t WHERE n = '${c.escapeLiteral(a)}'`);\n}\n")).length, 1);
+  });
+  it('FIRES: escapeIdentifier inside single quotes', async () => {
+    assert.strictEqual((await sqlInj("async function f(c, a) {\n  await c.query(`SELECT * FROM t WHERE n = '${c.escapeIdentifier(a)}'`);\n}\n")).length, 1);
+  });
+  it('FIRES: quote-doubled name wrapped in single quotes', async () => {
+    assert.strictEqual((await sqlInj("async function f(c, a) {\n  await c.query(`SELECT * FROM t WHERE n = '\"${a.replace(/\"/g, '\"\"')}\"'`);\n}\n")).length, 1);
+  });
+  it('FIRES: the same slots through a const binding and through concatenation', async () => {
+    assert.strictEqual((await sqlInj("async function f(c, a) {\n  const q = c.escapeLiteral(a);\n  await c.query(`SELECT * FROM t WHERE n = '${q}'`);\n}\n")).length, 1);
+    assert.strictEqual((await sqlInj('async function f(c, a) {\n  await c.query("SELECT * FROM t WHERE n = \'" + c.escapeLiteral(a) + "\'");\n}\n')).length, 1);
+  });
+  it('crossFileTaint FIRES: a sanitised value in a quote slot its kind does not allow', async () => {
+    assert.strictEqual((await taint(handler("  const a = req.body.a;\n  await db.query(`SELECT * FROM t WHERE n = '${db.escapeLiteral(a)}'`);"), 'sql-query')).length, 1);
+    assert.strictEqual((await taint(handler("  const q = db.escapeIdentifier(req.body.a);\n  await db.query(`SELECT * FROM t WHERE n = '${q}'`);"), 'sql-query')).length, 1);
+    assert.strictEqual((await taint(handler("  let q = db.escapeIdentifier(req.body.a);\n  q = req.body.b;\n  await db.query('SELECT * FROM ' + q);"), 'sql-query')).length, 1);
+  });
+});
