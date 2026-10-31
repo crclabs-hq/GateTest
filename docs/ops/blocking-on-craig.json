@@ -1,5 +1,5 @@
 {
-          "updated": "2026-10-30",
+          "updated": "2026-10-31",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -331,7 +331,7 @@
                               "id": "investigate-unreviewed-merge-actor",
                               "title": "Find what merged PR 7351 before its review was recorded, and require an approval on the exact head",
                               "since": "2026-10-28",
-                              "unblocks": "The merge contract (green gate and an independent review on the exact head, then the orchestrator merges) holds for every merge. PR 7351 was merged into its stacked base at 04:21Z on 2026-10-28 by an actor that was not the builder or reviewer session, before its review was recorded; the same happened to PRs 6803 and 6795 on 2026-10-22.",
+                              "unblocks": "The merge contract (green gate and an independent review on the exact head, then the orchestrator merges) holds for every merge. PR 7351 was merged into its stacked base at 04:21Z on 2026-10-28 by an actor that was not the builder or reviewer session, before its review was recorded; the same happened to PRs 6803 and 6795 on 2026-10-22. 2026-10-31: a second case, GT-F.108 pushed straight to main as baeb60b1 with no PR; branch protection on main (branch-protection-no-red-merges) closes both paths.",
                               "step": "In Gluecron, check the audit log for the merge actor on PR 7351 (and 6803, 6795): a session, an automation or a token. Then make any other merging session or automation require an approval on the exact head, or revoke its merge scope. Never paste a token into chat.",
                               "where": "Gluecron audit log and token settings for ccantynz/gatetest",
                               "priority": 2,
