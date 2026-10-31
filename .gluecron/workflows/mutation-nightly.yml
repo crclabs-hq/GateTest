@@ -306,3 +306,5 @@ jobs:
           }
           process.exit(verdict === 'pass' ? 0 : 1);
           JS
+# Schedule re-sync (2026-10-31): Gluecron had never fired this file's cron (its stored
+# schedule list was never populated); a push touching the file re-syncs it. See docs/ops/off-github.md.

@@ -47,6 +47,8 @@ goes to **draft**:
    that means "done". The PR is not done until that output is recorded.
 5. **Rollback** — the exact undo and what it leaves behind.
 
+A PR that ships a customer-facing capability also adds or updates its row in `docs/marketing/CAPABILITY-REGISTER.md`, with the PR or commit as evidence.
+
 ## 3. Nothing may report success that did not happen
 
 - Every success path has a false-success test (partial input, dependency

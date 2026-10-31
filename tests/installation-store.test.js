@@ -91,6 +91,7 @@ describe('persistInstallation', () => {
       '12345',
       'alice@example.com',
       'alice',
+      null, // account_login: not supplied, so COALESCE keeps any stored value
       'install',
     ]);
   });
@@ -112,7 +113,23 @@ describe('persistInstallation', () => {
       null,
       null,
       null,
+      null,
     ]);
+  });
+
+  it('records account_login and COALESCEs it so an anonymous re-install cannot wipe it', async () => {
+    const sql = makeFakeSql();
+    await persistInstallation({ installationId: '5', accountLogin: 'acme', sql });
+    assert.ok(sql.calls[0].values.includes('acme'));
+    assert.match(sql.calls[0].text, /COALESCE\(EXCLUDED\.account_login/);
+  });
+
+  it('ensure adds account_login additively (ADD COLUMN IF NOT EXISTS, no DROP)', async () => {
+    const sql = makeFakeSql();
+    await ensureInstallationsTable(sql);
+    const all = sql.calls.map((c) => c.text).join('\n');
+    assert.match(all, /ALTER TABLE installations ADD COLUMN IF NOT EXISTS account_login TEXT/);
+    assert.ok(!/DROP/i.test(all));
   });
 
   it('preserves linked customer on anonymous re-install (COALESCE in UPSERT)', async () => {

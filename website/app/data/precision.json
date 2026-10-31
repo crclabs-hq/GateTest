@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-10-26T13:55:10.681Z",
+  "generatedAt": "2026-10-31T16:29:22.011Z",
   "source": "scripts/real-world-precision.js",
   "note": "Measured on every run against pinned commits of repositories we do not control. Ceilings only ratchet down. Do not hand-edit — run the script.",
   "engineVersion": "1.62.0",
-  "engineCommit": "978495b0",
+  "engineCommit": "ce00dcf9",
   "repos": [
     {
       "name": "express",
@@ -117,7 +117,7 @@
       "why": "Ruby at scale — instance_eval in the routes loader, backtick-quoted words in error messages that a naive shell-interp rule read as commands",
       "blocking": 9,
       "liveAdvisories": 0,
-      "environmentFindings": 0,
+      "environmentFindings": 1,
       "softLiveAdvisories": 0,
       "softEnvironmentFindings": 0,
       "ceiling": 9,
@@ -155,7 +155,7 @@
       "why": "Go — the ignored-error idiom the go module could not see until 2026-09-04",
       "blocking": 0,
       "liveAdvisories": 0,
-      "environmentFindings": 1,
+      "environmentFindings": 0,
       "softLiveAdvisories": 0,
       "softEnvironmentFindings": 0,
       "ceiling": 0,
@@ -303,12 +303,12 @@
       "url": "https://github.com/OWASP/NodeGoat.git",
       "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
       "why": "OWASP's deliberately vulnerable app — the recall floor",
-      "blocking": 40,
+      "blocking": 43,
       "liveAdvisories": 12,
       "environmentFindings": 0,
       "softLiveAdvisories": 0,
       "softEnvironmentFindings": 0,
-      "floor": 40,
+      "floor": 43,
       "ok": true,
       "folds": [
         {
@@ -384,8 +384,11 @@
           "a2-plaintext-password-compared",
           "a2-session-not-regenerated",
           "a2-weak-password-policy",
+          "a3-session-cookie-flags",
+          "a6-insecure-http",
           "a7-benefits-get-no-admin-check",
-          "a7-benefits-post-no-admin-check"
+          "a7-benefits-post-no-admin-check",
+          "a9-marked-sanitize-option"
         ],
         "missing": []
       },
@@ -1177,6 +1180,19 @@
       "controlPairs": 1
     },
     {
+      "rule": "unit-tests:run",
+      "module": "unitTests",
+      "findings": 1,
+      "onZeroCeilingRepos": 0,
+      "repos": [
+        {
+          "name": "rails",
+          "sha": "1ec64ce82451c52d7407fa665ea5f95291430c23"
+        }
+      ],
+      "controlPairs": 0
+    },
+    {
       "rule": "dockerfile:curl-pipe-sh",
       "module": "dockerfile",
       "findings": 1,
@@ -1211,19 +1227,6 @@
         {
           "name": "spring-petclinic",
           "sha": "818c4136ea971c21674525f9053de0d9c7ad8cfe"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
-      "rule": "unit-tests:run",
-      "module": "unitTests",
-      "findings": 1,
-      "onZeroCeilingRepos": 1,
-      "repos": [
-        {
-          "name": "gin",
-          "sha": "dcaa4296d111981ffb31ac3eba90bb63e1eb5ab9"
         }
       ],
       "controlPairs": 0
@@ -1580,6 +1583,19 @@
       "controlPairs": 2
     },
     {
+      "rule": "security:marked-sanitize-option",
+      "module": "security",
+      "findings": 1,
+      "onZeroCeilingRepos": 0,
+      "repos": [
+        {
+          "name": "NodeGoat",
+          "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
+        }
+      ],
+      "controlPairs": 0
+    },
+    {
       "rule": "secret-rotation:stale:private-key",
       "module": "secretRotation",
       "findings": 1,
@@ -1632,6 +1648,32 @@
       "controlPairs": 2
     },
     {
+      "rule": "cookie-sec:js-session-cleartext",
+      "module": "cookieSecurity",
+      "findings": 1,
+      "onZeroCeilingRepos": 0,
+      "repos": [
+        {
+          "name": "NodeGoat",
+          "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
+        }
+      ],
+      "controlPairs": 2
+    },
+    {
+      "rule": "cookie-sec:js-session-cleartext-listener",
+      "module": "cookieSecurity",
+      "findings": 1,
+      "onZeroCeilingRepos": 0,
+      "repos": [
+        {
+          "name": "NodeGoat",
+          "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
+        }
+      ],
+      "controlPairs": 2
+    },
+    {
       "rule": "auth-bypass:session-fixation",
       "module": "authBypass",
       "findings": 1,
@@ -1665,7 +1707,7 @@
       {
         "confidence": 1,
         "precision": 68,
-        "recall": 60,
+        "recall": 63,
         "rules": {
           "precision": {
             "python:exec": 3,
@@ -1681,6 +1723,7 @@
             "python:sql-concat": 3,
             "python:eval": 1,
             "quality:innerHTML assignment detected — use textContent or sanitize": 1,
+            "unit-tests:run": 1,
             "security:innerHTML assignment": 1,
             "dockerfile:curl-pipe-sh": 1,
             "ruby:system-interp": 1,
@@ -1689,7 +1732,6 @@
             "a11y:input-label": 3,
             "a11y:contrast-static": 1,
             "k8s:image-tag": 1,
-            "unit-tests:run": 1,
             "security:npm-audit:ws": 1,
             "security:npm-audit": 2,
             "ci-security:shell-injection": 1,
@@ -1730,11 +1772,14 @@
             "security:plaintext-password-stored": 1,
             "security:plaintext-password-compare": 1,
             "security:weak-password-policy": 1,
+            "security:marked-sanitize-option": 1,
             "links:dead-links": 1,
             "secret-rotation:stale:private-key": 1,
             "ssrf:tainted-url": 1,
             "redos:nested-quantifier": 1,
             "log-pii:log-injection": 1,
+            "cookie-sec:js-session-cleartext": 1,
+            "cookie-sec:js-session-cleartext-listener": 1,
             "taint:sink:eval": 3,
             "auth-bypass:session-fixation": 1,
             "auth-bypass:admin-gate-unapplied": 2,
@@ -1842,61 +1887,61 @@
       {
         "threshold": 0.5,
         "precisionBlocking": 127,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       },
       {
         "threshold": 0.6,
         "precisionBlocking": 127,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       },
       {
         "threshold": 0.65,
         "precisionBlocking": 68,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       },
       {
         "threshold": 0.7,
         "precisionBlocking": 68,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": true
       },
       {
         "threshold": 0.75,
         "precisionBlocking": 68,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       },
       {
         "threshold": 0.8,
         "precisionBlocking": 68,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       },
       {
         "threshold": 0.85,
         "precisionBlocking": 68,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       },
       {
         "threshold": 0.9,
         "precisionBlocking": 68,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       },
       {
         "threshold": 0.95,
         "precisionBlocking": 68,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       },
       {
         "threshold": 1,
         "precisionBlocking": 68,
-        "recallBlocking": 60,
+        "recallBlocking": 63,
         "shipped": false
       }
     ],
@@ -1908,15 +1953,15 @@
       "precisionTotal": 228,
       "precisionBlocking": 68,
       "precisionSoftened": 160,
-      "recallTotal": 60,
-      "recallBlocking": 60,
+      "recallTotal": 63,
+      "recallBlocking": 63,
       "recallLost": 0
     },
     "recallRepos": [
       {
         "name": "NodeGoat",
-        "blocking": 60,
-        "floor": 40,
+        "blocking": 63,
+        "floor": 43,
         "held": true
       }
     ]
