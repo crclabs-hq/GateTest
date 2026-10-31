@@ -286,72 +286,13 @@ class UndefinedRefModule extends BaseModule {
   }
 
   // ─── Comment / string stripping (line-number-preserving) ──────────
+  // ONE masker (Doctrine 4): src/core/source-strip.js. Strings, templates
+  // (text only; `${ … }` holes stay code), regex literals and comments become
+  // spaces, so `"vite:preloadError"` or `"minio: completeMultipart"` is never
+  // read as `key: value`. This module used to carry a private copy that
+  // drifted from the shared one (regex literals, comments inside holes).
   _stripCommentsAndStrings(src) {
-    // Replace string / template / comment contents with same-length
-    // spaces (preserve line breaks). Line numbers are stable and
-    // identifier-shaped substrings inside strings/comments don't get
-    // mis-parsed as code.
-    //
-    // Template literals: entire contents (INCLUDING `${...}` expressions)
-    // are stripped. We lose the ability to detect undefined refs inside
-    // template expressions, but the Tallrig bug class is plain
-    // `{ key: undefinedName }` object literals — not template
-    // interpolations. Preserving template expressions was attempted in
-    // V1 but tracking template-brace nesting across multi-line literals
-    // had subtle bugs (eating the line after a template). Trade-off:
-    // bias toward false-NEGATIVE (miss template-expression bugs) over
-    // false-POSITIVE (flag legitimate const declarations).
-    let out = '';
-    let i = 0;
-    const len = src.length;
-    let state = 'code'; // code | line-comment | block-comment | string | template
-    let stringChar = '';
-    let lastSig = ''; // last non-whitespace code char, to tell `/re/` from `a / b`
-
-    while (i < len) {
-      const ch = src[i];
-      const next = src[i + 1];
-
-      if (state === 'code') {
-        if (ch === '/' && next === '/') { state = 'line-comment'; out += '  '; i += 2; continue; }
-        if (ch === '/' && next === '*') { state = 'block-comment'; out += '  '; i += 2; continue; }
-        if (ch === '"' || ch === "'") { state = 'string'; stringChar = ch; out += ' '; i += 1; continue; }
-        if (ch === '`') { state = 'template'; out += ' '; i += 1; continue; }
-        // A regex literal is blanked like a string: `.replace(/"/g, "")`
-        // opened a "string" at its quote and inverted the rest of the file
-        // (Tallrig minio.ts: a message inside `new Error("…")` became code).
-        // Same regex-context test as _walkCode.
-        if (ch === '/') {
-          const word = (src.slice(Math.max(0, i - 12), i).match(/([A-Za-z_$][\w$]*)\s*$/) || [])[1];
-          if (lastSig === '' || REGEX_PRECEDERS.has(lastSig) || REGEX_PRECEDING_WORDS.has(word)) {
-            const end = UndefinedRefModule._skipRegex(src, i);
-            if (end !== -1) { out += ' '.repeat(end - i); i = end; lastSig = '/'; continue; }
-          }
-        }
-        if (!/\s/.test(ch)) lastSig = ch;
-        out += ch; i += 1; continue;
-      }
-      if (state === 'line-comment') {
-        if (ch === '\n') { state = 'code'; out += '\n'; i += 1; continue; }
-        out += ' '; i += 1; continue;
-      }
-      if (state === 'block-comment') {
-        if (ch === '*' && next === '/') { state = 'code'; out += '  '; i += 2; continue; }
-        out += ch === '\n' ? '\n' : ' '; i += 1; continue;
-      }
-      if (state === 'string') {
-        if (ch === '\\' && next !== undefined) { out += '  '; i += 2; continue; }
-        if (ch === stringChar) { state = 'code'; out += ' '; i += 1; continue; }
-        out += ch === '\n' ? '\n' : ' '; i += 1; continue;
-      }
-      if (state === 'template') {
-        if (ch === '\\' && next !== undefined) { out += '  '; i += 2; continue; }
-        if (ch === '`') { state = 'code'; out += ' '; i += 1; continue; }
-        out += ch === '\n' ? '\n' : ' '; i += 1; continue;
-      }
-      i += 1;
-    }
-    return out;
+    return stripStringsAndComments(src);
   }
 
   // ─── Pass 1: harvest in-scope names ───────────────────────────────
@@ -541,7 +482,9 @@ class UndefinedRefModule extends BaseModule {
    * `serverLogger` was never declared and blocked.
    */
   _harvestParamList(params, scope) {
-    for (const piece of this._splitParams(params)) {
+    // Comments between parameters carry commas and colons of their own; the
+    // split must see code only (one masker: src/core/source-strip.js).
+    for (const piece of this._splitParams(stripStringsAndComments(params))) {
       // Normalize whitespace FIRST — multi-line TS parameter lists have
       // newlines inside each piece and `.replace(/:.*$/, '')` doesn't span
       // them.

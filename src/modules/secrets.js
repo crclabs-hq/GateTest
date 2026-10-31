@@ -108,7 +108,7 @@ const JSX_FILE_RE = /\.[jt]sx$/i;
  * that says nothing about `admin` or `write`:
  *
  *   trpc/trpc  www/docusaurus.config.ts:48
- *       algolia: { appId: 'BTGPSR4MOE', apiKey: 'ed8b3896f8e3e2b421e4c38834b915a8', indexName: 'trpc' }
+ *       algolia: { appId: 'BTGPSR4MOE', apiKey: '<32-hex search-only key>', indexName: 'trpc' }
  *
  * Docusaurus's own template comments that line "Public API key: it is safe
  * to commit it". A search-only key cannot read, write or list indices.
@@ -550,7 +550,7 @@ class SecretsModule extends BaseModule {
     // whatever the host is called. Mongo/Postgres/MySQL keep the stricter
     // rule below — those normally DO require auth, so a credential-less URL
     // to a NAMED host stays reported there (NodeGoat's `mongodb://mongo
-    // :27017/nodegoat` recall floor). A real `redis://default:p4ssw0rd@host`
+    // :27017/nodegoat` recall floor). A real `redis://default:<password>@host`
     // still carries the `@` this test checks for and falls through to it.
     if (/^redis:\/\//i.test(url) && !url.includes('@')) return true;
     // A host on the reserved `.invalid` TLD, or an HTML-escaped

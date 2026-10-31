@@ -73,6 +73,34 @@ const SOFT_STATE_COL_RE = /\b(?:status|removedAt|deletedAt|removed_at|deleted_at
 const SOFT_STATE_PRED_RE = /\b(?:status|removed\w*|deleted\w*|archived\w*|disabled\w*|isNull|isNotNull)\b|\bne\s*\(/i;
 const SOFT_STATE_TEST_RE = /\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\b\s*(?:[!=]==?|\)|&&|\|\||\?)|\b(?:status|removedAt|deletedAt)\s*[!=]==/;
 
+// `status: row.status` / `removedAt: r.removedAt` inside the returned object.
+const SOFT_STATE_EXPOSED_RE = /\b(?:status|removedAt|deletedAt|archivedAt|disabledAt)\s*:\s*[\w$.[\]?]+\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\b/;
+// The decider is the CALLER of the function that returns the unfiltered row:
+// `const hit = await lookup(…)` followed by a compare of `hit.status` to a
+// state literal. A status compare on anything else in the file is not it.
+const FN_NAME_RE = /\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\(|function)/;
+function enclosingFunctionName(masked, i) {
+  for (let k = i; k >= Math.max(0, i - 40); k -= 1) {
+    const m = FN_NAME_RE.exec(masked[k]);
+    if (m) return m[1] || m[2];
+  }
+  return null;
+}
+function callerDecidesInFile(masked, i) {
+  const name = enclosingFunctionName(masked, i);
+  if (!name) return false;
+  const id = name.replace(/\$/g, '\\$');
+  const assign = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*(?:await\\s+)?(?:[\\w$.]+\\.)?${id}\\s*\\(`);
+  for (let k = 0; k < masked.length; k += 1) {
+    const m = assign.exec(masked[k]);
+    if (!m || FN_NAME_RE.test(masked[k])) continue;
+    const v = m[1].replace(/\$/g, '\\$');
+    const decides = new RegExp(`\\b${v}\\??\\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\\s*[!=]==?\\s*["'\`]|["'\`]\\s*[!=]==?\\s*${v}\\??\\.status\\b|\\.(?:includes|has)\\s*\\(\\s*${v}\\??\\.status\\s*\\)`);
+    if (masked.raw.slice(k + 1, k + 26).some((l) => decides.test(l))) return true;
+  }
+  return false;
+}
+
 function softStateUnfiltered(relPath, masked) {
   const findings = [];
   masked.forEach((line, i) => {
@@ -93,6 +121,13 @@ function softStateUnfiltered(relPath, masked) {
     if (!/\.select\s*\(/.test(selected) || !SOFT_STATE_COL_RE.test(selected)) return;
     const later = masked.slice(i + 1, i + 26).join('\n');
     if (SOFT_STATE_TEST_RE.test(later)) return;
+    // The lookup is an accessor: it hands the soft-state field to its caller
+    // by name (`return { id, status: row.status }`), or a caller in this file
+    // compares it to a state literal. Either way the caller decides.
+    // …in THIS block: the next functions in the file are other code's returns.
+    const own = restOfBlock(masked, i + 1).join('\n');
+    if (/\breturn\b/.test(own) && SOFT_STATE_EXPOSED_RE.test(own)) return;
+    if (callerDecidesInFile(masked, i)) return;
     findings.push({
       rule: 'soft-state-unfiltered',
       line: i + 1,

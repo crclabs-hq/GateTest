@@ -18,7 +18,7 @@ The full competitive tool-replacement table — which of the 121 modules replace
 | hadolint / dockle / docker bench | `gatetest --module dockerfile` |
 | actionlint / StepSecurity / zizmor | `gatetest --module ciSecurity` |
 | shellcheck / bashate / shfmt | `gatetest --module shell` |
-| squawk / gh-ost safety checks / pg-osc / Strong Migrations | `gatetest --module sqlMigrations` |
+| squawk / gh-ost safety checks / pg-osc / Strong Migrations; plus Postgres privilege checks (`CREATE EXTENSION` an unprivileged role cannot run, `CREATE DATABASE` left open to PUBLIC) none of them make | `gatetest --module sqlMigrations` |
 | tfsec / Checkov / Terrascan / KICS | `gatetest --module terraform` |
 | kube-score / kubeaudit / Polaris / Kubesec | `gatetest --module kubernetes` |
 | LLM Guard / Lakera Guard / Rebuff (static config + prompt-shape slice — bundled keys, no max_tokens, deprecated models, injection-surface templates) | `gatetest --module promptSafety` |

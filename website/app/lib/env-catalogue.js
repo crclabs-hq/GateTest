@@ -108,7 +108,7 @@ const OPTIONAL = [
   // Added 2026-10-01: read through an injected `env` object or platformEnv(),
   // which the drift test could not see until then — TALLRIG_PUSH_SECRET was
   // read in production and listed nowhere.
-  "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "TALLRIG_ENV_PULL_KEY", "GATETEST_TALLRIG_TENANT", "GATETEST_TALLRIG_EXTRA_NAMES", "MAIL_PROVIDER", "MAIL_FROM",
+  "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "MAIL_PROVIDER", "MAIL_FROM",
   "GATETEST_HMAC_SECRET", "GATETEST_ADMIN_ORGS",
   "SENTRY_ORG", "SENTRY_PROJECT", "DATADOG_APP_KEY", "DD_SITE", "DD_SERVICE",
   // The GateTest Ops iPhone app's push sender (lib/ops-app/apns.js, 2026-10-22).
@@ -139,9 +139,6 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SALES_PAUSED", why: "the sales switch: paid checkout is CLOSED unless this is exactly 0 — unset keeps every paid plan off sale (Craig 2026-10-01)" },
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
-  { name: "TALLRIG_ENV_PULL_KEY", why: "BOX-ONLY bootstrap secret: the dedicated key gatetest-env-pull.service uses to pull these secrets from Tallrig. Lives in .env.local only (reserved: the panel and the pull both refuse to store or deliver it); never falls back to TALLRIG_API_KEY (docs/ops/tallrig-env-pull.md)" },
-  { name: "GATETEST_TALLRIG_TENANT", why: "BOX-ONLY: the Tallrig tenant slug the env pull must see from whoami (default gatetest); a different tenant pulls and writes nothing. Set in .env.local, never delivered by Tallrig" },
-  { name: "GATETEST_TALLRIG_EXTRA_NAMES", why: "BOX-ONLY: comma-separated names the env pull may accept from Tallrig beyond this catalogue (everything else is refused as not_in_catalogue). Set in .env.local, never delivered by Tallrig" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
   { name: "MAIL_FROM", why: "From-address for outgoing mail — unset uses watchdog@ on the site domain" },
   { name: "GATETEST_HMAC_SECRET", why: "alternative to GLUECRON_CALLBACK_SECRET: signs scan-result callbacks to Gluecron with X-GateTest-Signature" },
@@ -275,7 +272,7 @@ const IGNORED = [
   },
   {
     reason: "the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",
-    names: ['GATETEST_UNIT_ENV_PATH', 'GATETEST_APP_ENV_PATH', 'GATETEST_UNIT_ENV_DIR'],
+    names: ['GATETEST_UNIT_ENV_PATH', 'GATETEST_APP_ENV_PATH'],
   },
 ];
 

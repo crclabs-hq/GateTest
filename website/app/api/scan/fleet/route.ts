@@ -17,6 +17,54 @@ import { NextRequest, NextResponse } from "next/server";
 import { SITE_URL } from "@/app/lib/site-url";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { getDb } from "@/app/lib/db";
+import { recordRun, upsertFindings, findingKey, type FindingInput, type RunState } from "@/app/lib/control/stores/estate";
+import type { Persistence } from "@/app/lib/control/stores/migrate-contract";
+
+interface Persist { fullName: string; state: RunState; complete: boolean; durationMs: number; modulesRun: number | null; findings: FindingInput[]; totalIssues: number }
+
+// First `path[:line]` token in a module detail line. NOT CHECKED: the inner
+// report carries no check name, so the fleet fingerprint is module + path (the
+// shape of src/core/baseline.js `fingerprint` with an empty check name).
+const DETAIL_PATH = /([\w@.\-/]+\.[A-Za-z0-9]+)(?::(\d+))?/;
+
+function findingsOf(fullName: string, modules: Array<{ name?: string; status: string; details?: string[] }>): FindingInput[] {
+  const out: FindingInput[] = [];
+  for (const m of modules) {
+    if (m.status !== "failed" || !m.name) continue;
+    const details = Array.isArray(m.details) && m.details.length > 0 ? m.details : [""];
+    for (const d of details.slice(0, 200)) {
+      const hit = typeof d === "string" ? DETAIL_PATH.exec(d) : null;
+      const file = hit ? hit[1] : "";
+      out.push({
+        fingerprint: findingKey("gatetest", m.name, fullName, `${m.name.toLowerCase()}::${file.toLowerCase()}`),
+        ruleId: m.name,
+        file: file || null,
+        line: hit && hit[2] ? Number(hit[2]) : null,
+        severity: "error",
+      });
+    }
+  }
+  return out;
+}
+
+/** Record every repo's run and findings. Never throws; says not_checked. */
+async function persistFleet(persist: Persist[]): Promise<Persistence> {
+  let sql;
+  try { sql = getDb(); } catch { return { state: "not_checked", reason: "database not configured" }; }
+  let worst: Persistence = { state: "ok" };
+  for (const p of persist) {
+    const run = await recordRun(sql, {
+      source: "fleet", platform: "github", repo: p.fullName, state: p.state, complete: p.complete,
+      findingsTotal: p.totalIssues, modulesRun: p.modulesRun, durationMs: p.durationMs,
+    });
+    if (run.persistence.state !== "ok") { worst = run.persistence; continue; }
+    if (p.state === "not_checked") continue;
+    const up = await upsertFindings(sql, { platform: "github", repo: p.fullName, runId: run.runId, complete: p.complete, findings: p.findings });
+    if (up.persistence.state !== "ok") worst = up.persistence;
+  }
+  return worst;
+}
 
 // Up to 20 sequential paid scans per request: an unmetered request spends real
 // work, so a store failure denies (fail closed).
@@ -124,6 +172,7 @@ export async function POST(req: NextRequest) {
 
   // Scan each repo (sequential to avoid overwhelming the API)
   const results: RepoHealth[] = [];
+  const persist: Persist[] = [];
   for (const repo of activeRepos) {
     const start = Date.now();
     try {
@@ -148,6 +197,7 @@ export async function POST(req: NextRequest) {
           error: scanRes.ok ? "scan returned no result" : notCheckedReason(scanRes.status),
           duration: Date.now() - start,
         });
+        persist.push({ fullName: repo.full_name, state: "not_checked", complete: false, durationMs: Date.now() - start, modulesRun: null, findings: [], totalIssues: 0 });
         continue;
       }
       const totalIssues = Number(data.totalIssues || 0);
@@ -166,6 +216,7 @@ export async function POST(req: NextRequest) {
           error: typeof data.partial?.sentence === "string" ? data.partial.sentence : `scan ${data.checked}`,
           duration: Date.now() - start,
         });
+        persist.push({ fullName: repo.full_name, state: "partial", complete: false, durationMs: Date.now() - start, modulesRun: null, findings: [], totalIssues });
         continue;
       }
       const modules = (data.modules as Array<{ issues: number; status: string; details?: string[] }>) || [];
@@ -185,6 +236,10 @@ export async function POST(req: NextRequest) {
         status: "scanned",
         duration: Date.now() - start,
       });
+      persist.push({
+        fullName: repo.full_name, state: "ok", complete: true, durationMs: Date.now() - start,
+        modulesRun: modules.length, findings: findingsOf(repo.full_name, modules as Array<{ name?: string; status: string; details?: string[] }>), totalIssues,
+      });
     } catch {
       results.push({
         name: repo.name,
@@ -197,6 +252,7 @@ export async function POST(req: NextRequest) {
         error: "scan failed",
         duration: Date.now() - start,
       });
+      persist.push({ fullName: repo.full_name, state: "not_checked", complete: false, durationMs: Date.now() - start, modulesRun: null, findings: [], totalIssues: 0 });
     }
   }
 
@@ -208,8 +264,11 @@ export async function POST(req: NextRequest) {
   const avgScore = graded.length > 0 ? graded.reduce((s, r) => s + (r.score || 0), 0) / graded.length : null;
   const totalIssues = results.reduce((s, r) => s + r.issues, 0);
 
+  const persistence = await persistFleet(persist);
+
   return NextResponse.json({
     org,
+    persistence,
     reposScanned: graded.length,
     reposNotChecked: notChecked,
     totalRepos: repos.length,
