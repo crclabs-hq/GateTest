@@ -123,6 +123,12 @@ describe('SQL in application code (one extractor)', () => {
     assert.deepStrictEqual(await scan({ 'migrations/001.sql': 'SELECT 1;\n', 'src/setup.ts': code, 'ops/b.sh': '#!/bin/bash\npg_dump -U backup db > x.sql\n' }), []);
   });
 
+  it('QUIET: a throwaway database dropped and recreated by the same name (prisma scripts/record.ts shape); control: another name still fires', async () => {
+    const harness = (dropped) => `export async function pool(client) {\n  const dbName = 'x';\n  await client.query(\`DROP DATABASE IF EXISTS \${${dropped}}\`);\n  await client.query(\`CREATE DATABASE \${dbName}\`);\n}\n`;
+    assert.deepStrictEqual(await scan({ 'migrations/001.sql': 'SELECT 1;\n', 'scripts/record.ts': harness('dbName') }), []);
+    assert.deepStrictEqual(ids(await scan({ 'migrations/001.sql': 'SELECT 1;\n', 'scripts/record.ts': harness('other') })), ['pg-open-connect']);
+  });
+
   it('pg-open-connect from code, paired by the value it names (the database being created)', async () => {
     const create = (tail) => `export async function mk(client, dbN, roleN) {\n  await client.query(\`CREATE DATABASE \${client.escapeIdentifier(dbN)} OWNER x\`);\n${tail}}\n`;
     const open = await scan({ 'migrations/001.sql': 'SELECT 1;\n', 'src/mk.ts': create('') });

@@ -235,6 +235,19 @@ function openConnectUnchecked(name, line, file) {
   };
 }
 
+const DROP_DB_RE = /\bDROP\s+DATABASE\s+(?:IF\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*|\$\{[^}]*\})/gi;
+
+/**
+ * `DROP DATABASE IF EXISTS x` straight before `CREATE DATABASE x` in the same
+ * file is the throwaway-database idiom (a test or recording harness, prisma's
+ * scripts/record.ts): the name is dropped and recreated per run, there is no
+ * tenant to protect. Evidence is the DROP of the SAME name within 3 lines.
+ */
+function recreatesThrowawayDatabase(codeSql, item, key) {
+  return codeSql.some((o) => o.rel === item.rel && item.line - o.line >= 0 && item.line - o.line <= 3 && o !== item
+    && matchesWithLine(o.sql, DROP_DB_RE).some(({ m }) => dbKey(m[1]) === key));
+}
+
 /** CREATE DATABASE issued from application code (Tallrig's provisioners), paired by the value it names. */
 function openConnectInCode(codeSql, ctx) {
   const out = [];
@@ -242,6 +255,7 @@ function openConnectInCode(codeSql, ctx) {
     for (const { m } of matchesWithLine(item.sql, CODE_DB_RE)) {
       const key = dbKey(m[1]);
       if (ctx.revokedDbs.names.has(key)) continue;
+      if (recreatesThrowawayDatabase(codeSql, item, key)) continue;
       if (ctx.revokedDbs.unresolved) { out.push(openConnectUnchecked(key, item.line, item.rel)); continue; }
       out.push({
         id: 'pg-open-connect', severity: 'warning', line: item.line, file: item.rel,
