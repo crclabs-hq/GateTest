@@ -24,7 +24,7 @@ const KEY_HINTS = {
 };
 
 /** Sections whose child keys are fixed by DEFAULT_CONFIG, so a typo inside is detectable. */
-const CLOSED_SECTIONS = ['reporting', 'scanning', 'gate', 'flaky', 'incremental', 'paths'];
+const CLOSED_SECTIONS = ['reporting', 'scanning', 'gate', 'flaky', 'incremental', 'paths', 'ci', 'dependencyPolicy'];
 
 /** Optimal-string-alignment distance (insert, delete, substitute, adjacent swap). */
 function editDistance(a, b) {

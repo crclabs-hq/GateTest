@@ -65,6 +65,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { discoverCi, KNOWN_HOSTS } = require('../core/ci-hosts');
 
 // Pinned short SHA or full SHA — 7-40 hex chars.
 const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
@@ -85,6 +86,9 @@ const DANGEROUS_PR_REF = /github\.event\.pull_request\.head\.(sha|ref)|github\.h
 const HOSTS = {
   github: { label: 'GitHub event', keys: ['run'], template: null,
     env: 'GITHUB_(?:HEAD_REF|REF_NAME|REF)' },
+  // Woodpecker: shell lives under `commands:`.
+  woodpecker: { label: 'Woodpecker CI', keys: ['commands'], template: null,
+    env: 'CI_(?:COMMIT_(?:BRANCH|TAG|MESSAGE|AUTHOR)|PULL_REQUEST_TITLE)' },
   gitlab: { label: 'GitLab CI', keys: ['script', 'before_script', 'after_script'], template: null,
     env: 'CI_(?:COMMIT_(?:REF_NAME|REF_SLUG|BRANCH|TAG|MESSAGE|TITLE|DESCRIPTION|AUTHOR)|MERGE_REQUEST_(?:SOURCE_BRANCH_NAME|TARGET_BRANCH_NAME|TITLE|DESCRIPTION|LABELS))' },
   circleci: { label: 'CircleCI pipeline', keys: ['run', 'command'],
@@ -124,12 +128,29 @@ class CiSecurityModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const files = this._findWorkflows(projectRoot);
+    const declared = typeof config.get === 'function' ? config.get('ci.host') : undefined;
+    const { live: files, retired, unknownHosts } = discoverCi(projectRoot, declared);
+
+    if (unknownHosts.length > 0) {
+      result.addCheck('ci-security:unknown-ci-host', false, {
+        severity: 'warning',
+        message: `.gatetest.json ci.host names unknown CI host(s): ${unknownHosts.join(', ')} (known: ${[...KNOWN_HOSTS].join(', ')})`,
+        suggestion: 'Use one of the known host ids; until then liveness is not declared and every CI location is scanned.',
+      });
+    }
+    const retiredCount = retired.reduce((n, r) => n + r.files.length, 0);
+    if (retiredCount > 0) {
+      // Reported once, as not-checked: never a pass, never scanned as live.
+      result.addCheck('ci-security:retired-ci-not-scanned', true, {
+        severity: 'info',
+        message: `${retiredCount} workflow(s) in a retired CI host, not scanned (${retired.map((r) => `${r.host}: ${r.files.length}`).join(', ')}); live CI per .gatetest.json ci.host: ${[].concat(declared).join(', ')}`,
+      });
+    }
 
     if (files.length === 0) {
       result.addCheck('ci-security:no-files', true, {
         severity: 'info',
-        message: 'No CI workflow files found — skipping',
+        message: retiredCount > 0 ? 'No live CI workflow files found — skipping' : 'No CI workflow files found — skipping',
       });
       return;
     }
@@ -150,25 +171,11 @@ class CiSecurityModule extends BaseModule {
     });
   }
 
-  _findWorkflows(projectRoot) {
-    const out = [];
-    for (const dir of [['.github', 'workflows'], ['.circleci'], ['.buildkite']]) {
-      const abs = path.join(projectRoot, ...dir);
-      if (!fs.existsSync(abs)) continue;
-      for (const name of fs.readdirSync(abs)) {
-        if (/\.ya?ml$/i.test(name)) out.push(path.join(abs, name));
-      }
-    }
-    for (const name of ['.gitlab-ci.yml', 'azure-pipelines.yml', 'azure-pipelines.yaml', 'bitbucket-pipelines.yml']) {
-      const abs = path.join(projectRoot, name);
-      if (fs.existsSync(abs)) out.push(abs);
-    }
-    return out;
-  }
-
   /** Which CI host owns this file — decides the shell grammar and which rules apply. */
   static hostOf(rel) {
-    if (/(?:^|\/)\.github\/workflows\/[^/]+$/.test(rel)) return 'github';
+    // Gluecron workflows are GitHub-Actions syntax (docs/ops/off-github.md): same parser, same rules.
+    if (/(?:^|\/)\.(?:github|gluecron)\/workflows\/[^/]+$/.test(rel)) return 'github';
+    if (/(?:^|\/)\.woodpecker\/[^/]+$/.test(rel)) return 'woodpecker';
     if (/(?:^|\/)\.circleci\/[^/]+$/.test(rel)) return 'circleci';
     if (/(?:^|\/)\.buildkite\/[^/]+$/.test(rel)) return 'buildkite';
     if (/(?:^|\/)azure-pipelines\.ya?ml$/.test(rel)) return 'azure';
@@ -193,6 +200,9 @@ class CiSecurityModule extends BaseModule {
     let hasCheckoutPrHead = false;
     const host = HOSTS[CiSecurityModule.hostOf(rel)];
     const isGitHubActions = host === HOSTS.github;
+    // GITHUB_TOKEN scopes (`permissions:`, actions: read) exist only on GitHub: a Gluecron
+    // workflow shares the syntax and every shell rule, but has no such token to narrow.
+    const hasGithubToken = isGitHubActions && !/(?:^|\/)\.gluecron\/workflows\//.test(rel);
     // `workflow_run` trigger downstream of another workflow needs explicit
     // `actions: read` to fetch the upstream run's logs/artifacts via API.
     // Default GITHUB_TOKEN omits the `actions:` scope.
@@ -242,12 +252,12 @@ class CiSecurityModule extends BaseModule {
         hasPullRequestTarget = true;
       }
       // Downstream workflow trigger — silent-403 footgun if no actions: read.
-      if (isGitHubActions && /^\s*workflow_run\s*:/.test(line)) {
+      if (hasGithubToken && /^\s*workflow_run\s*:/.test(line)) {
         hasWorkflowRunTrigger = true;
       }
       // codeql-action/upload-sarif — same actions:read requirement as
       // workflow_run, different failure mode. Matches any version pin.
-      if (isGitHubActions && /github\/codeql-action\/upload-sarif@/.test(line)) {
+      if (hasGithubToken && /github\/codeql-action\/upload-sarif@/.test(line)) {
         hasCodeqlSarifUpload = true;
       }
 
@@ -356,7 +366,7 @@ class CiSecurityModule extends BaseModule {
       }
     }
 
-    if (isGitHubActions && !hasPermissionsBlock) {
+    if (hasGithubToken && !hasPermissionsBlock) {
       issues += this._flag(result, `ci-security:no-permissions:${rel}`, {
         severity: 'warning',
         file: rel,

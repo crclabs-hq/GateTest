@@ -1,5 +1,6 @@
 {
   "owner": "crclabs-hq",
+  "ci": { "host": "gluecron" },
   "modules": {
     "prSize": {
       "maxLinesChangedWarning": 1000,
