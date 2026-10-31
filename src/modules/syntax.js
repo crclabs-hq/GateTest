@@ -77,6 +77,65 @@ function hostedTscCommand(ownTsc) {
   return ownTsc ? { file: process.execPath, args: [ownTsc.tscJs, '--noEmit'], shell: false } : null;
 }
 
+/** Parse a JSONC tsconfig; null when unreadable or not an object. */
+function readTsconfigJson(configPath) {
+  try {
+    const raw = fs.readFileSync(configPath, 'utf-8');
+    const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/,(\s*[}\]])/g, '$1');
+    const cfg = JSON.parse(stripped);
+    return cfg && typeof cfg === 'object' ? cfg : null;
+  } catch { return null; }
+}
+
+/** Where one `extends` entry points: a relative file, or a package config
+ *  found by walking node_modules upward. null when it cannot be found. */
+function resolveTsconfigExtends(spec, fromDir) {
+  const candidates = [];
+  if (spec.startsWith('.') || path.isAbsolute(spec)) {
+    const base = path.resolve(fromDir, spec);
+    candidates.push(base, `${base}.json`, path.join(base, 'tsconfig.json'));
+  } else {
+    for (let dir = fromDir; ; dir = path.dirname(dir)) {
+      const pkg = path.join(dir, 'node_modules', spec);
+      candidates.push(pkg, `${pkg}.json`, path.join(pkg, 'tsconfig.json'));
+      const pj = readTsconfigJson(path.join(pkg, 'package.json'));
+      if (pj && typeof pj.tsconfig === 'string') candidates.push(path.join(pkg, pj.tsconfig));
+      if (path.dirname(dir) === dir) break;
+    }
+  }
+  for (const c of candidates) {
+    try { if (fs.statSync(c).isFile()) return c; } catch { /* error-ok — candidate absent, try the next */ }
+  }
+  return null;
+}
+
+/**
+ * The compilerOptions a tsconfig effectively has: its own, over those of every
+ * config in its `extends` chain (string or array, relative or package).
+ * `options` is null when the file has no own compilerOptions object (a stub);
+ * `unresolved` lists each base that could not be found or parsed.
+ */
+function resolveTsconfigOptions(configPath, seen = new Set()) {
+  const cfg = readTsconfigJson(configPath);
+  if (!cfg) return { options: null, unresolved: [] };
+  const own = cfg.compilerOptions && typeof cfg.compilerOptions === 'object' ? cfg.compilerOptions : null;
+  if (!own && seen.size === 0) return { options: null, unresolved: [] };
+  seen.add(configPath);
+  let options = {};
+  const unresolved = [];
+  const specs = [].concat(cfg.extends || []).filter((x) => typeof x === 'string');
+  for (const spec of specs) {
+    const target = resolveTsconfigExtends(spec, path.dirname(configPath));
+    if (!target) { unresolved.push(`extends "${spec}" could not be resolved`); continue; }
+    if (seen.has(target)) continue;
+    const base = resolveTsconfigOptions(target, seen);
+    if (base.options === null && !readTsconfigJson(target)) unresolved.push(`extends "${spec}" is unreadable`);
+    options = { ...options, ...(base.options || {}) };
+    unresolved.push(...base.unresolved);
+  }
+  return { options: { ...options, ...(own || {}) }, unresolved };
+}
+
 class SyntaxModule extends BaseModule {
   constructor() {
     super('syntax', 'Syntax & Compilation Checks');
@@ -477,7 +536,8 @@ class SyntaxModule extends BaseModule {
     // exist only as `extends`-only or empty-shell configs; running
     // `npx tsc` against them produces TS6142 "jsx not set" / TS6053 "no
     // inputs found" noise that drowns out real findings.
-    const tscDirs = this._discoverRealTsconfigs(projectRoot);
+    const discovered = this._discoverTsconfigs(projectRoot);
+    const tscDirs = discovered.dirs;
 
     // A workspace monorepo's root tsconfig is the shared BASE its packages
     // extend, not a project: compiled from the root, every package loses
@@ -580,6 +640,16 @@ class SyntaxModule extends BaseModule {
       return;
     }
 
+    if (discovered.unresolved.length > 0) {
+      result.addCheck('typescript-strict:extends-not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        details: discovered.unresolved.map((u) => `${repoRelative(projectRoot, u.configPath)}: ${u.reason}`),
+        message: `${discovered.unresolved.length} tsconfig(s) NOT type-checked: the base they extend could not be resolved ` +
+          '(install dependencies so the base config is present). This is not "no TypeScript project".',
+      });
+    }
+
     if (skippedDirs.length > 0) {
       const shown = skippedDirs.slice(0, 5).map((d) => repoRelative(projectRoot, d) || '.');
       result.addCheck('typescript-strict:budget', true, {
@@ -619,7 +689,9 @@ class SyntaxModule extends BaseModule {
       result.addCheck('typescript-strict', true, {
         message: skippedDirs.length > 0
           ? 'The tsc time budget was reached before any project could be checked — see typescript-strict:budget above'
-          : 'No real tsconfig.json found (stub configs without compilerOptions are skipped)',
+          : discovered.unresolved.length > 0
+            ? 'No type-checkable tsconfig.json: see typescript-strict:extends-not-checked above'
+            : 'No real tsconfig.json found (stub configs without compilerOptions are skipped)',
         severity: 'info',
       });
     } else if (skippedDirs.length > 0) {
@@ -646,21 +718,30 @@ class SyntaxModule extends BaseModule {
    * descending into node_modules / build output.
    */
   _discoverRealTsconfigs(projectRoot) {
+    return this._discoverTsconfigs(projectRoot).dirs;
+  }
+
+  /**
+   * Same discovery as _discoverRealTsconfigs, plus the configs whose
+   * `extends` chain could not be resolved (Doctrine 1/6: a config we could not
+   * judge is "not checked" with the reason, never "not applicable"). A config
+   * is real when its own or INHERITED compilerOptions set target / module /
+   * jsx / lib / outDir / rootDir.
+   */
+  _discoverTsconfigs(projectRoot) {
     const found = new Set();
+    const unresolved = [];
     const skip = WALK_EXCLUDE_SET;
 
     const isRealConfig = (configPath) => {
-      try {
-        const raw = fs.readFileSync(configPath, 'utf-8');
-        // Strip block + line comments (tsconfig is JSONC).
-        const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-        const cfg = JSON.parse(stripped);
-        const co = cfg && cfg.compilerOptions;
-        if (!co || typeof co !== 'object') return false;
-        // A real config sets at least one of these. Stub configs that
-        // only exist to extend a base get filtered out.
-        return Boolean(co.target || co.module || co.jsx || co.lib || co.outDir || co.rootDir);
-      } catch { return false; }
+      const r = resolveTsconfigOptions(configPath);
+      if (r.options === null) return false;
+      const co = r.options;
+      if (co.target || co.module || co.jsx || co.lib || co.outDir || co.rootDir) return true;
+      // No real option seen AND part of the chain was unreadable: we cannot
+      // say the config is a stub, so it is reported as not checked.
+      if (r.unresolved.length > 0) unresolved.push({ configPath, reason: r.unresolved[0] });
+      return false;
     };
 
     const visit = (dir, depth) => {
@@ -682,7 +763,7 @@ class SyntaxModule extends BaseModule {
     };
 
     visit(projectRoot, 0);
-    return [...found];
+    return { dirs: [...found], unresolved };
   }
 
   _checkImportResolution(projectRoot, jsFiles, result) {
