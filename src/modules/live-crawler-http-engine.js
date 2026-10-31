@@ -7,6 +7,8 @@ const {
   createExternalLinkChecker, recordBrokenLink,
 } = require('./live-crawler-http-helpers');
 const { authHeadersFor } = require('./live-crawler-auth');
+const { classifyIndexability } = require('./live-crawler-indexability');
+const { createMeter, addMeter } = require('./live-crawler-timing');
 const { extractVisibleText, extractTopHeadings } = require('../core/html-extract');
 const { isApiEndpointPath } = require('../core/api-path');
 
@@ -28,6 +30,35 @@ function hasHeadTag(html, tag, match, need) {
 
 
 
+// The URL a fetched page really is: the final URL of a same-origin redirect (a
+// protected page that bounced to /login is the login screen), else the one asked for.
+function judgedUrlFor(url, pageResult) {
+  if (!pageResult.redirected || pageResult.offSiteRedirect || !pageResult.finalUrl) return url;
+  return normaliseCrawlUrl(pageResult.finalUrl);
+}
+
+// One page's timing: status, TTFB and total time (network only, redirect hops and
+// retries included), body bytes, what the site said about rate limits, and the time
+// this crawler spent sleeping before / between attempts. `subrequestMs` is filled in
+// once the page's own images, scripts, stylesheets and links have been checked.
+function pageTimingRecord(url, pageResult, meter) {
+  return {
+    url,
+    ...(pageResult.finalUrl && pageResult.finalUrl !== url ? { finalUrl: pageResult.finalUrl } : {}),
+    status: pageResult.status,
+    ttfbMs: Number.isFinite(pageResult.ttfbMs) ? pageResult.ttfbMs : null,
+    totalMs: meter.networkMs,
+    bytes: Number.isFinite(pageResult.bytes) ? pageResult.bytes : null,
+    requests: meter.requests,
+    rateLimited: meter.rateLimitResponses > 0
+      ? { responses: meter.rateLimitResponses, http429: meter.http429, retryAfter: meter.retryAfter.slice() }
+      : null,
+    politenessDelayMs: meter.politenessMs,
+    retryAfterWaitMs: meter.retryAfterMs,
+    subrequestMs: 0,
+  };
+}
+
 async function crawlWithHttp(ctx) {
   const {
     baseUrl, maxPages, timeout, pageTimeout, checkExternal,
@@ -47,10 +78,16 @@ async function crawlWithHttp(ctx) {
     auth,
     // #806: canonical alias URL -> the canonical it was folded into
     aliasOf = new Map(),
+    // The parsed robots.txt (null: none fetched), fetched ONCE per crawl by live-crawler.js.
+    robots = null,
+    // Indexability and timing collectors (live-crawler.js; the report reads them).
+    indexabilitySkipped = [], pageTimings = [],
+    pageMeter: pageMeterTotal = createMeter(), meter = createMeter(),
+    timing = { subrequestWallMs: 0 },
   } = ctx;
 
   let budgetExhausted = false;
-  const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard);
+  const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard, ctx.meter);
 
   while (queue.length > 0 && visited.size < maxPages) {
     // Crawl-wide wall-clock budget (#640): stop taking new pages once there
@@ -78,7 +115,15 @@ async function crawlWithHttp(ctx) {
       // `timeout` (used below for per-asset/per-link HEAD checks) — a page
       // that stalls must cost at most one bounded slot in the queue, not an
       // unbounded share of the module's overall wall-clock ceiling.
-      const pageResult = await fetchPage(url, pageTimeout, authHeadersFor(url, auth), guard);
+      const pageMeter = createMeter();
+      let pageResult;
+      try {
+        pageResult = await fetchPage(url, pageTimeout, authHeadersFor(url, auth), guard, pageMeter);
+      } finally {
+        addMeter(pageMeterTotal, pageMeter);
+      }
+      const record = pageTimingRecord(url, pageResult, pageMeter);
+      pageTimings.push(record);
 
       // #806: a page whose <link rel="canonical"> names a DIFFERENT page on
       // this host is that page's alias (`/index.html`, `/?utm=…`, a trailing-
@@ -136,23 +181,39 @@ async function crawlWithHttp(ctx) {
           message: `Page appears blank or nearly empty (${textContent.length} chars of text)` });
       }
 
+      // The page is judged as the page it ACTUALLY is: a URL that redirected to
+      // /login is the login screen, so its SEO findings belong to /login (once),
+      // never to the URL that was requested.
+      const judgedUrl = judgedUrlFor(url, pageResult);
+      const indexability = classifyIndexability({ url: judgedUrl, body, headers: pageResult.headers, robots });
+      if (!indexability.indexable) {
+        indexabilitySkipped.push({ url, ...(judgedUrl !== url ? { judgedAs: judgedUrl } : {}), reasons: indexability.reasons });
+      }
+
       const title = extractTitle(body);
       if (!title) {
-        errors.push({ url, type: 'missing-title', message: 'Page has no <title> or title is empty' });
-      } else {
-        titlesByUrl.set(url, title);
+        if (!errors.some((e) => e.type === 'missing-title' && e.url === judgedUrl)) {
+          errors.push({ url: judgedUrl, type: 'missing-title', message: 'Page has no <title> or title is empty' });
+        }
+      } else if (indexability.indexable) {
+        // Duplicate titles only matter between pages search engines index.
+        titlesByUrl.set(judgedUrl, title);
       }
 
       // An API endpoint that happens to answer HTML (a GraphQL explorer at
       // /api/graphql — gluecron.com, 2026-10-04) is not a page search
       // engines index: no description or canonical is owed. One definition
       // of "API path", shared with the a11y and SEO live checks.
-      if (!isApiEndpointPath(url)) {
-        if (!hasHeadTag(body, 'meta', { name: 'description' }, 'content')) {
-          missingMetaDescription.push({ url, message: 'No meta description tag' });
+      // Neither is owed on a page that is not indexable (noindex, X-Robots-Tag,
+      // robots.txt Disallow): a canonical would contradict the noindex.
+      if (!isApiEndpointPath(url) && indexability.indexable) {
+        if (!hasHeadTag(body, 'meta', { name: 'description' }, 'content')
+          && !missingMetaDescription.some((m) => m.url === judgedUrl)) {
+          missingMetaDescription.push({ url: judgedUrl, message: 'No meta description tag' });
         }
-        if (!hasHeadTag(body, 'link', { rel: 'canonical' }, 'href')) {
-          missingCanonical.push({ url, message: 'No <link rel="canonical"> tag' });
+        if (!hasHeadTag(body, 'link', { rel: 'canonical' }, 'href')
+          && !missingCanonical.some((m) => m.url === judgedUrl)) {
+          missingCanonical.push({ url: judgedUrl, message: 'No <link rel="canonical"> tag' });
         }
       }
 
@@ -194,11 +255,12 @@ async function crawlWithHttp(ctx) {
         if (!visited.has(link.href) && !queue.includes(link.href)) queue.push(link.href);
       }
 
+      const subrequestsStartedAt = Date.now();
       const images = extractImages(body, baseUrl, url);
       for (const imgUrl of images) {
         try {
           // authHeadersFor is same-origin gated — external images get no auth
-          const imgResult = await checkUrl(imgUrl, timeout, authHeadersFor(imgUrl, auth), guard);
+          const imgResult = await checkUrl(imgUrl, timeout, authHeadersFor(imgUrl, auth), guard, meter);
           if (imgResult.rateLimited) {
             rateLimited.push({ url: imgResult.url, status: imgResult.status, kind: 'image' });
           } else if (imgResult.status >= 400) {
@@ -210,7 +272,7 @@ async function crawlWithHttp(ctx) {
         }
       }
 
-      await collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited, { guard, blocked });
+      await collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited, { guard, blocked, meter });
 
       if (checkExternal) {
         for (const link of links.external.slice(0, 20)) {
@@ -226,6 +288,9 @@ async function crawlWithHttp(ctx) {
           }
         }
       }
+
+      record.subrequestMs = Date.now() - subrequestsStartedAt;
+      timing.subrequestWallMs += record.subrequestMs;
 
       if (url.startsWith('https://')) {
         const httpResources = body.match(/(?:src|href|action)\s*=\s*["']http:\/\//gi);
@@ -252,7 +317,7 @@ async function crawlWithHttp(ctx) {
 }
 
 async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited = [], egress = {}) {
-  const { guard = null, blocked = [] } = egress;
+  const { guard = null, blocked = [], meter } = egress;
   const scriptRegex = /<script[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
   const scriptUrls = new Set();
   let scriptMatch;
@@ -264,7 +329,7 @@ async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenSty
   }
   for (const scriptUrl of scriptUrls) {
     try {
-      const r = await checkUrl(scriptUrl, timeout, authHeadersFor(scriptUrl, auth), guard);
+      const r = await checkUrl(scriptUrl, timeout, authHeadersFor(scriptUrl, auth), guard, meter);
       if (r.rateLimited) rateLimited.push({ url: r.url, status: r.status, kind: 'script' });
       else if (r.status >= 400) brokenScripts.push({ page: url, script: scriptUrl, status: r.status });
     } catch (err) {
@@ -284,7 +349,7 @@ async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenSty
   }
   for (const styleUrl of styleUrls) {
     try {
-      const r = await checkUrl(styleUrl, timeout, authHeadersFor(styleUrl, auth), guard);
+      const r = await checkUrl(styleUrl, timeout, authHeadersFor(styleUrl, auth), guard, meter);
       if (r.rateLimited) rateLimited.push({ url: r.url, status: r.status, kind: 'stylesheet' });
       else if (r.status >= 400) brokenStylesheets.push({ page: url, stylesheet: styleUrl, status: r.status });
     } catch (err) {
@@ -295,4 +360,4 @@ async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenSty
 }
 
 module.exports = {
-  hasHeadTag, crawlWithHttp };
+  hasHeadTag, crawlWithHttp, pageTimingRecord, judgedUrlFor };

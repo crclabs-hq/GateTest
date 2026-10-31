@@ -123,7 +123,9 @@ function fetchPageOnce(url, timeout, extraHeaders, _originHost, guard) {
       }
 
       let body = '';
-      res.on('data', chunk => { body += chunk; });
+      let bytes = 0;
+      const ttfbMs = Date.now() - startedAt;
+      res.on('data', chunk => { body += chunk; bytes += chunk.length; });
       res.on('end', () => {
         resolve({
           url,
@@ -137,6 +139,9 @@ function fetchPageOnce(url, timeout, extraHeaders, _originHost, guard) {
           body,
           redirected: false,
           responseMs: Date.now() - startedAt,
+          // Time to the response headers, and the body's size in bytes (this hop).
+          ttfbMs,
+          bytes,
         });
       });
     });
@@ -401,8 +406,8 @@ function errorContentTypes({ title = '', headings = [], visibleText = '' }) {
 // same URL ~105 times on gatetest.io and reported it 105 times (2026-10-03).
 // The result is cached for the crawl, and a broken URL is ONE entry that
 // lists the pages linking to it.
-function createExternalLinkChecker(timeout, check, guard) {
-  const run = check || ((href, t) => checkUrl(href, t, undefined, guard));
+function createExternalLinkChecker(timeout, check, guard, meter) {
+  const run = check || ((href, t) => checkUrl(href, t, undefined, guard, meter));
   const cache = new Map(); // href -> Promise<{status, rateLimited?} | {error, blocked?}>
   return function checkExternal(href) {
     if (!cache.has(href)) {
@@ -457,24 +462,42 @@ function retryAfterMs(res, attempt) {
   return Math.min(ms, RATE_LIMIT_MAX_WAIT_MS);
 }
 
-async function withRateLimitRetry(url, once) {
+// `meter` (live-crawler-timing.js createMeter) is optional: when given, it is told
+// how long each request took, how long the two sleeps below lasted, and what the
+// site answered with, so a crawl can show where its time went.
+async function timedSleep(ms, meter, field) {
+  const t = Date.now();
+  await sleep(ms);
+  if (meter) meter[field] += Date.now() - t;
+}
+
+async function withRateLimitRetry(url, once, meter) {
   let host = '';
   try { host = new URL(url).host; } catch { /* malformed: the request itself reports it */ }
   let res;
   for (let attempt = 0; ; attempt += 1) {
     const delay = hostDelayMs.get(host) || 0;
-    if (delay) await sleep(delay);
-    res = await once();
+    if (delay) await timedSleep(delay, meter, 'politenessMs');
+    const startedAt = Date.now();
+    try { res = await once(); } finally {
+      if (meter) { meter.networkMs += Date.now() - startedAt; meter.requests += 1; }
+    }
     if (!isRateLimited(res)) return res;
+    if (meter) {
+      meter.rateLimitResponses += 1;
+      if (res.status === 429) meter.http429 += 1;
+      const h = res.headers || {};
+      if (h['retry-after'] !== undefined) meter.retryAfter.push(String(h['retry-after']));
+    }
     const wait = retryAfterMs(res, attempt);
     hostDelayMs.set(host, Math.min(Math.max(delay * 2, 250), 2000));
     if (attempt >= RATE_LIMIT_RETRIES) return { ...res, rateLimited: true };
-    await sleep(wait);
+    await timedSleep(wait, meter, 'retryAfterMs');
   }
 }
 
-function fetchPage(url, timeout, extraHeaders, guard) {
-  return withRateLimitRetry(url, () => fetchPageOnce(url, timeout, extraHeaders, undefined, guard));
+function fetchPage(url, timeout, extraHeaders, guard, meter) {
+  return withRateLimitRetry(url, () => fetchPageOnce(url, timeout, extraHeaders, undefined, guard), meter);
 }
 
 // A bot challenge is the site refusing a scanner, not the page being gone:
@@ -489,13 +512,13 @@ function isBotChallenge(res) {
   return res.status === 403 && (/^cloudflare$|akamaighost|^ddos-guard/.test(server) || h['x-amzn-waf-action'] !== undefined);
 }
 
-async function checkUrl(url, timeout, extraHeaders, guard) {
-  let res = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders, 'HEAD', guard));
+async function checkUrl(url, timeout, extraHeaders, guard, meter) {
+  let res = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders, 'HEAD', guard), meter);
   // Some servers answer HEAD with 404/405/403 for a page a browser's GET
   // gets fine (marketplace.visualstudio.com/items: HEAD 404, GET 200). A
   // link is broken only if a GET fails too.
   if (res && !res.rateLimited && res.status >= 400) {
-    const viaGet = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders, 'GET', guard));
+    const viaGet = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders, 'GET', guard), meter);
     if (viaGet) res = viaGet;
   }
   if (res && !res.rateLimited && isBotChallenge(res)) return { ...res, rateLimited: true, reason: 'bot-challenge' };

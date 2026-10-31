@@ -22,6 +22,8 @@ const { crawlWithBrowser } = require('./live-crawler-browser-engine');
 const { crawlWithHttp } = require('./live-crawler-http-engine');
 const { generateFeedbackReport } = require('./live-crawler-report');
 const { resolveAuth, authHeadersFor, isLoginUrl } = require('./live-crawler-auth');
+const { createMeter, summariseTiming } = require('./live-crawler-timing');
+const { loadRobots } = require('./live-crawler-indexability');
 const { retainPagesForChecks } = require('../core/live-scan-config');
 const { NODE_EGRESS_GUARD } = require('../core/ssrf-guard');
 
@@ -148,6 +150,13 @@ class LiveCrawlerModule extends BaseModule {
       offSiteRedirects: [],
       rateLimited: [],
       blocked: [],
+      // Indexability and timing (live-crawler-indexability.js, live-crawler-timing.js).
+      robots: null,
+      indexabilitySkipped: [],
+      pageTimings: [],
+      pageMeter: createMeter(),
+      meter: createMeter(),
+      timing: { subrequestWallMs: 0 },
     };
 
     let playwright = null;
@@ -198,6 +207,15 @@ class LiveCrawlerModule extends BaseModule {
       ...collectors,
     };
 
+    // robots.txt, once for the whole crawl: it decides which pages the SEO
+    // indexability checks apply to.
+    const robotsStartedAt = Date.now();
+    const robotsInfo = await loadRobots(baseUrl, {
+      timeout, headers: authHeadersFor(baseUrl, auth), guard, meter: collectors.meter,
+    });
+    collectors.timing.subrequestWallMs += Date.now() - robotsStartedAt;
+    engineCtx.robots = robotsInfo.robots;
+
     let crawlOutcome;
     if (useBrowser) {
       crawlOutcome = await crawlWithBrowser(playwright, engineCtx);
@@ -221,6 +239,12 @@ class LiveCrawlerModule extends BaseModule {
     // here too would double-print the same finding.
     const warnings = [];
     this._emitChecks(result, baseUrl, collectors, warnings);
+    const timingSummary = summariseTiming({
+      totalCrawlMs: collectors.crawlElapsedMs, pageTimings: collectors.pageTimings,
+      pageMeter: collectors.pageMeter, subMeter: collectors.meter,
+      subrequestWallMs: collectors.timing.subrequestWallMs,
+    });
+    const indexability = this._emitIndexabilityChecks(result, collectors, robotsInfo);
     this._emitAuthWallCheck(result, collectors, auth, warnings);
     this._retainPagesForChecks(result, collectors.pages, crawlConfig.checkPages);
 
@@ -232,7 +256,7 @@ class LiveCrawlerModule extends BaseModule {
       if (crawlConfig.checkSitemap !== false) await this._checkAuxUrl(result, baseUrl, '/sitemap.xml', timeout,
         'crawl:sitemap-missing', 'warning', 'No /sitemap.xml found',
         'Generate a sitemap.xml. Most frameworks have a plugin for this.', auth, warnings);
-      if (crawlConfig.checkRobotsTxt !== false) await this._checkAuxUrl(result, baseUrl, '/robots.txt', timeout,
+      if (crawlConfig.checkRobotsTxt !== false && robotsInfo.state !== 'fetched') await this._checkAuxUrl(result, baseUrl, '/robots.txt', timeout,
         'crawl:robots-missing', 'info', 'No /robots.txt found',
         'Add a /robots.txt even if it just says "User-agent: *\\nAllow: /" — signals intentionality.', auth, warnings);
       if (crawlConfig.checkFavicon !== false) await this._checkFavicon(result, baseUrl, timeout, auth, collectors.pages);
@@ -256,8 +280,42 @@ class LiveCrawlerModule extends BaseModule {
       budgetExhausted: collectors.budgetExhausted,
       maxPages: collectors.maxPages,
       crawlElapsedMs: collectors.crawlElapsedMs,
+      pageTimings: collectors.pageTimings,
+      timing: timingSummary,
+      indexability,
       warnings,
     });
+  }
+
+  /**
+   * Say what the SEO indexability checks did and did not judge (doctrine #1, #6).
+   * Returns the `indexability` block for the report. Timing is deliberately NOT a check:
+   * milliseconds differ run to run and checks must be byte-identical for an unchanged site
+   * (live-crawler-determinism.test.js); it goes to the report and the JSON only.
+   */
+  _emitIndexabilityChecks(result, c, robotsInfo) {
+    const skipped = c.indexabilitySkipped;
+    const indexability = {
+      robotsTxt: robotsInfo.state,
+      ...(robotsInfo.reason ? { robotsTxtReason: robotsInfo.reason } : {}),
+      skippedPages: skipped.length,
+      skipped: skipped.slice(0, 100),
+      checksSkipped: ['crawl:missing-canonical', 'crawl:duplicate-titles', 'crawl:missing-meta-description'],
+    };
+    if (skipped.length > 0) {
+      result.addCheck('crawl:seo-indexability', true, {
+        severity: 'info',
+        message: `SEO indexability checks: ${skipped.length} page(s) skipped (noindex or robots-disallowed) — canonical, duplicate-title and meta-description checks only apply to pages search engines index`,
+        details: indexability.skipped.slice(0, 30),
+      });
+    }
+    if (robotsInfo.state === 'not-checked') {
+      result.addCheck('crawl:robots-txt:not-checked', true, {
+        severity: 'info',
+        message: `robots.txt was not checked (${robotsInfo.reason}) — pages it might disallow were judged on noindex alone`,
+      });
+    }
+    return indexability;
   }
 
   /**
