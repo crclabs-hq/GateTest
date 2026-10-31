@@ -146,6 +146,19 @@ function proseIsExemptForSlot(identifier, value) {
 }
 
 /**
+ * A text template, not a literal: more than one word and a format
+ * placeholder (`%(password)s`, `%s`, `{name}`, `${name}`) such as
+ * `ALTER USER %(user)s IDENTIFIED BY "%(password)s"`. Judged by the
+ * placeholder, never by the words around it.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isFormatTemplate(value) {
+  return typeof value === 'string' && /\s/.test(value.trim())
+    && /%\(\w+\)[sd]|%[sd](?![A-Za-z0-9])|\{\w+\}|\$\{[^}]+\}/.test(value);
+}
+
+/**
  * Is line `i` an entry of a DESCRIPTION MAP: a run of at least three
  * consecutive `ENV_NAME: "long sentence"` entries (every value six or more
  * words), the way a docs table keyed by env-var name looks? Judged by the
@@ -235,7 +248,7 @@ function assignmentNamesSomething(identifier, value, ctx) {
   if (typeof value !== 'string' || !value) return false;
   if (valueNamesSomething(value)) return true;
   if (isCredentialShaped(value)) return false;
-  if (proseIsExemptForSlot(identifier, value)) return true;
+  if (proseIsExemptForSlot(identifier, value) || isFormatTemplate(value)) return true;
   if (envNameIsReference(identifier, value, ctx && ctx.readNames)) return true;
   return typeof identifier === 'string' && ENV_SLOT_NAME_RE.test(identifier) && ROLE_LABEL_VALUE_RE.test(value);
 }
@@ -266,6 +279,7 @@ module.exports = {
   proseIsExemptForSlot,
   slotAllowsProse,
   isDescriptionMapEntry,
+  isFormatTemplate,
   envNamesReadIn,
   valueNamesSomething,
   assignmentNamesSomething,

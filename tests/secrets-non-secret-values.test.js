@@ -126,6 +126,12 @@ describe('class b: prose describing a credential', () => {
   });
 });
 
+describe('structure, not words: a text template', () => {
+  it('quiet: an SQL template with a format placeholder', () =>
+    quiet("set_password = 'ALTER USER %(user)s IDENTIFIED BY \"%(password)s\"'\n".replace('set_password', 'const setPassword').replace(/^/, '')));
+  it('fires: the same words with no placeholder', () => fires('const setPassword = "alter user bob identified by hunter";\n'));
+});
+
 describe('class c: a role label in an env slot', () => {
   it('quiet: POSTGRES_PASSWORD: "password"', () => quiet('const env = { POSTGRES_PASSWORD: "password" };\n'));
   it('fires: a lower-case account field keeps its weak-default finding', async () => {
