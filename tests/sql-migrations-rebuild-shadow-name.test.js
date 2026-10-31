@@ -58,4 +58,12 @@ describe('sql: rebuild idiom with a suffix-named shadow table (#17805)', () => {
     const sql = 'ALTER TABLE users RENAME TO users_old;\nCREATE TABLE users(id int);\nINSERT INTO users SELECT * FROM users_old;\nDROP TABLE users_old;\n';
     assert.ok(!(await names(sql)).includes('error sql:drop-table'));
   });
+  it('FIRES: a copy filtered through a JOIN is not a full copy (re-review)', async () => {
+    const sql = 'ALTER TABLE users RENAME TO users_old;\nINSERT INTO users SELECT u.* FROM users_old u INNER JOIN keep k ON k.id=u.id;\nDROP TABLE users_old;\n';
+    assert.ok((await names(sql)).includes('error sql:drop-table'));
+  });
+  it('FIRES: a DISTINCT / GROUP BY copy is not a full copy (re-review)', async () => {
+    const sql = 'ALTER TABLE users RENAME TO users_old;\nINSERT INTO users SELECT DISTINCT email FROM users_old GROUP BY email;\nDROP TABLE users_old;\n';
+    assert.ok((await names(sql)).includes('error sql:drop-table'));
+  });
 });

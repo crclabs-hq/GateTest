@@ -352,25 +352,81 @@ const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+((?:[A-Z][A-Z0-9_]*_)?DEFAU
 const KNOWN_ENV_HELPER_RE = /^(?:env|getEnv|getenv|readEnv|requireEnv|optionalEnv|requiredEnv|envOr|envString|envInt|envVar|loadEnv)$/i;
 const ENV_READ_RE = /\b(?:process|Bun)\.env\b|\bimport\.meta\.env\b/;
 
+/** Source with // and /* *\/ comments blanked (strings respected), so a comment never declares a fallback. */
+function stripComments(src) {
+  let out = '';
+  let q = null;
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (q) {
+      out += c;
+      if (c === '\\') { out += d || ''; i += 1; } else if (c === q) q = null;
+    } else if (c === '"' || c === "'" || c === '`') { q = c; out += c; }
+    else if (c === '/' && d === '/') { while (i < src.length && src[i] !== '\n') i += 1; out += '\n'; }
+    else if (c === '/' && d === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') out += '\n'; i += 1; }
+      i += 1;
+    } else out += c;
+  }
+  return out;
+}
+
+/** The function's OWN body: the brace block after its declaration, or an arrow expression. Never a look-ahead window. */
+function functionBody(source, from) {
+  const rest = source.slice(from);
+  const arrow = /=>\s*/.exec(rest);
+  const brace = rest.indexOf('{');
+  if (arrow && (brace < 0 || arrow.index < brace) && rest[arrow.index + arrow[0].length] !== '{') {
+    const exprStart = arrow.index + arrow[0].length;
+    const end = rest.slice(exprStart).search(/;|\n/);
+    return rest.slice(exprStart, end < 0 ? undefined : exprStart + end);
+  }
+  if (brace < 0) return '';
+  let depth = 0;
+  for (let k = brace; k < rest.length; k += 1) {
+    if (rest[k] === '{') depth += 1;
+    else if (rest[k] === '}' && (depth -= 1) === 0) return rest.slice(brace, k + 1);
+  }
+  return rest.slice(brace);
+}
+
 function helperReadsEnv(name, source) {
   if (KNOWN_ENV_HELPER_RE.test(name)) return true;
-  const decl = new RegExp(String.raw`(?:function\s+${name.replace(/\$/g, '\\$')}\b|(?:const|let|var)\s+${name.replace(/\$/g, '\\$')}\s*=)`).exec(source);
-  return !!decl && ENV_READ_RE.test(source.slice(decl.index, decl.index + 600));
+  const n = name.replace(/\$/g, '\\$');
+  const decl = new RegExp(String.raw`(?:function\s+${n}\b|(?:const|let|var)\s+${n}\s*=)`).exec(source);
+  return !!decl && ENV_READ_RE.test(functionBody(source, decl.index + decl[0].length));
 }
 
-/** Is the `DEFAULT_*` constant itself an operand of an env read's `??` / `||`? */
+/**
+ * Judge every USE of the `DEFAULT_*` constant: advisory only when each use
+ * (other than its declaration) is an operand of an env read's `??` / `||`.
+ * One direct use (`fetch(DEFAULT_API)`) keeps it an error.
+ */
 function constantIsEnvFallback(name, source) {
   const n = name.replace(/\$/g, '\\$');
-  const bracket = new RegExp(String.raw`\b(?:process|Bun)\.env\s*(?:\?\.)?\s*\[[^\]]*\]\s*(?:\|\||\?\?)\s*${n}\b`);
-  const dotted = new RegExp(String.raw`\b(?:process|Bun)\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*${n}\b`);
-  if (bracket.test(source) || dotted.test(source)) return true;
-  const call = new RegExp(String.raw`\b([A-Za-z_$][\w$]*)\s*\(\s*['"\x60][A-Z][A-Z0-9_]*['"\x60]\s*\)\s*(?:\?\?|\|\|)\s*${n}\b`, 'g');
+  const use = new RegExp(String.raw`\b${n}\b`, 'g');
+  const fallbackBefore = [
+    /\b(?:process|Bun)\.env\s*(?:\?\.)?\s*\[[^\]]*\]\s*(?:\|\||\?\?)\s*$/,
+    /\b(?:process|Bun)\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*$/,
+  ];
   let m;
-  while ((m = call.exec(source)) !== null) if (helperReadsEnv(m[1], source)) return true;
-  return false;
+  let fallbackUses = 0;
+  while ((m = use.exec(source)) !== null) {
+    const before = source.slice(Math.max(0, m.index - 160), m.index);
+    if (new RegExp(String.raw`\b(?:const|let|var)\s+$`).test(before)) continue; // the declaration
+    let ok = fallbackBefore.some((re) => re.test(before));
+    const call = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*$/.exec(before);
+    if (!ok && call && helperReadsEnv(call[1], source)) ok = true;
+    if (!ok) return false;
+    fallbackUses += 1;
+  }
+  return fallbackUses > 0;
 }
 
-function isLoopbackEnvOverride(rawBefore, source) {
+function isLoopbackEnvOverride(rawBefore, rawSource) {
+  const source = stripComments(rawSource);
   if (ENV_BRACKET_FALLBACK_RE.test(rawBefore)) return true;
   const h = ENV_HELPER_CALL_RE.exec(rawBefore);
   if (h) return helperReadsEnv(h[1], source);

@@ -237,12 +237,19 @@ function budgetBound(body, pre) {
 }
 
 function signalBound(body, pre) {
+  const all = `${pre}\n${body}`;
   for (const re of SIGNAL_RES) {
     const m = re.exec(body);
     if (!m) continue;
     const r = root(m[1]);
-    const local = new RegExp(String.raw`\b(?:const|let|var)\s+${esc(r)}\s*=\s*new\s+AbortController\b`).test(`${pre}\n${body}`);
-    if (!local || new RegExp(String.raw`\b${esc(r)}\.abort\s*\(`).test(`${pre}\n${body}`)) return true;
+    // The signal may be an alias of a local controller's: follow one level
+    // (`const ctrl = new AbortController(); const signal = ctrl.signal;`).
+    const names = [r];
+    const alias = new RegExp(String.raw`\b(?:const|let|var)\s+${esc(r)}\s*=\s*([A-Za-z_$][\w$]*)\.signal\b`).exec(all);
+    if (alias) names.push(alias[1]);
+    const local = names.some((n) => new RegExp(String.raw`\b(?:const|let|var)\s+${esc(n)}\s*=\s*new\s+AbortController\b`).test(all));
+    const aborted = names.some((n) => new RegExp(String.raw`\b${esc(n)}\.abort\s*\(`).test(all));
+    if (!local || aborted) return true;
   }
   return false;
 }

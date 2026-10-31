@@ -108,4 +108,29 @@ describe('retryHygiene: elapsed-time and abort bounds (#17805)', () => {
       '}',
     ]), 1);
   });
+  it('FIRES: a signal aliased from a local controller nothing aborts (re-review)', async () => {
+    assert.strictEqual(await unbounded('src/i.ts', [
+      'async function f() {',
+      '  const ctrl = new AbortController();',
+      '  const signal = ctrl.signal;',
+      '  while (true) {',
+      '    if (signal.aborted) { return; }',
+      '    await fetch(u);',
+      '  }',
+      '}',
+    ]), 1);
+  });
+  it('QUIET: a signal aliased from a local controller that is aborted', async () => {
+    assert.strictEqual(await unbounded('src/j.ts', [
+      'async function f() {',
+      '  const ctrl = new AbortController();',
+      '  const signal = ctrl.signal;',
+      '  setTimeout(() => ctrl.abort(), 5000);',
+      '  while (true) {',
+      '    if (signal.aborted) { return; }',
+      '    await fetch(u);',
+      '  }',
+      '}',
+    ]), 0);
+  });
 });
