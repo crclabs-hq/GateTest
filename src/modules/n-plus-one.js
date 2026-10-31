@@ -212,14 +212,14 @@ class NPlusOneModule extends BaseModule {
     // Build a depth-map: for each character index, how many braces
     // deep inside a loop we are. This lets us ask "is line N inside a
     // loop?" without parsing.
-    const loopRanges = this._findLoopRanges(masked);
+    const loopRanges = this._findLoopRanges(masked, this._isTestPath(rel));
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];      // raw: the SQL literal, the knex table name
       const code = masked[i] || ''; // masked: every pattern match
       if (!code.trim()) continue;
 
-      const loop = this._enclosingLoop(loopRanges, i);
+      const loop = this._enclosingLoop(loopRanges, i, masked);
       if (loop == null) continue;
       const loopStart = loop.start;
 
@@ -270,7 +270,7 @@ class NPlusOneModule extends BaseModule {
       const header = masked.slice(Math.max(0, loop.headerStart - 1), loopStart + 1).join('\n');
       const setBased = isSetBasedStatement(lines, i);
       const chunked = /\+=\s*[\w.]*(?:CHUNK|BATCH|chunk|batch|Chunk|Batch|PAGE_SIZE|pageSize)\w*/.test(header)
-        || /\+=\s*\d{2,}\s*\)/.test(header)
+        || (/\+=\s*\d{2,}\s*\)/.test(header) && (setBased || /\.slice\s*\(/.test(statementText(lines, i))))
         || (setBased && /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+[\w$.]*(?:chunks|batches|slices|pages)\s*\)/i.test(header))
         || (setBased && /\b(?:while|do)\b/.test(header) && /\blimit\b/i.test(statementText(lines, i)))
         || /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+(?:await\s+)?(?:[\w$.]+\.)?(?:chunk|chunks|chunked|batches|inChunks|chunkArray)\s*\(/.test(header);
@@ -365,12 +365,15 @@ class NPlusOneModule extends BaseModule {
   // single statement ending at its own `;`. The old scan took "the first `{`
   // after the header", so `for (x of xs) await q(x);` borrowed the next
   // `try {` or function body and blamed it.
-  _findLoopRanges(masked) {
+  _findLoopRanges(masked, isTestFile) {
     const ranges = [];
     for (let i = 0; i < masked.length; i += 1) {
       for (const { re, kind } of LOOP_OPENERS) {
         const m = re.exec(masked[i]);
         if (!m) continue;
+        // Test registrations defer their body only in test files; in shipped code
+        // `test(async () => …)` inside a loop is just a call.
+        if (kind === 'barrier' && !isTestFile) continue;
         if (kind === 'block') {
           const isDo = /^do\b/.test(m[0]);
           const col = isDo ? m.index + m[0].length - 1 : m.index + m[0].length - 1;
@@ -378,7 +381,7 @@ class NPlusOneModule extends BaseModule {
           if (range) ranges.push(range);
         } else if (kind === 'barrier-fn') {
           const range = this._blockLoopRange(masked, i, m.index + m[0].length - 1, false);
-          if (range) ranges.push({ ...range, barrier: true });
+          if (range) ranges.push({ ...range, barrier: true, fnName: /([\w$]+)\s*\($/.exec(m[0])[1] });
         } else {
           const end = this._findCallbackEnd(masked, i, m.index + m[0].length - 1);
           if (end < 0) continue;
@@ -445,6 +448,12 @@ class NPlusOneModule extends BaseModule {
     return end ? { start: open.line, headerStart: headerLine, end: end.line } : null;
   }
 
+  _namedAgain(masked, loop, decl) {
+    const re = new RegExp(`(?<![\\w$.])${decl.fnName.replace(/\$/g, '\\$')}(?![\\w$])`, 'g');
+    const body = masked.slice(loop.start, loop.end + 1).join('\n');
+    return (body.match(re) || []).length > 1;
+  }
+
   _findCallbackEnd(masked, startLine, openParenIdx) {
     let depth = 0;
     const end = this._walk(masked, startLine, openParenIdx, (ch) => {
@@ -455,13 +464,15 @@ class NPlusOneModule extends BaseModule {
     return end ? end.line : -1;
   }
 
-  _enclosingLoop(ranges, lineIdx) {
+  _enclosingLoop(ranges, lineIdx, masked) {
     // The INNERMOST loop that strictly encloses `lineIdx`, or null.
     let best = null;
     const barriers = ranges.filter((r) => r.barrier && r.headerStart <= lineIdx && lineIdx <= r.end);
     for (const r of ranges) {
       if (r.barrier || !(r.start < lineIdx && lineIdx <= r.end)) continue;
-      if (barriers.some((b) => b.headerStart > r.start)) continue; // a deferred function sits between loop and query
+      // A deferred function sits between loop and query. A declaration the
+      // same loop also names (calls) is not deferred: it runs per iteration.
+      if (barriers.some((b) => b.headerStart > r.start && !(b.fnName && this._namedAgain(masked, r, b)))) continue;
       if (best == null || r.start > best.start) best = r;
     }
     return best;

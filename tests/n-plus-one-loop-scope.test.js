@@ -10,11 +10,11 @@ const path = require('path');
 const os = require('os');
 const NPlusOneModule = require('../src/modules/n-plus-one');
 
-async function findings(body) {
+async function findings(body, file = 'src/x.ts') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-n1-scope-'));
   try {
     fs.mkdirSync(path.join(root, 'src'));
-    fs.writeFileSync(path.join(root, 'src/x.ts'), body);
+    fs.writeFileSync(path.join(root, file), body);
     const checks = [];
     await new NPlusOneModule().run({ addCheck(n, p, d = {}) { checks.push({ name: n, passed: p, ...d }); } }, { projectRoot: root });
     return checks.filter((c) => /query-in-loop/.test(c.name)).map((c) => ({ line: c.line, loopStart: c.loopStart, severity: c.severity }));
@@ -156,7 +156,7 @@ describe('nPlusOne — loop scope', () => {
       '      await prisma.order.create({ data: { id: 1 } });',
       '    });',
       '  });',
-      '}')), []);
+      '}'), 'src/x.test.ts'), []);
   });
 
   it('fires (pair): a non-deferred callback inside a for loop is still per-iteration', async () => {
@@ -169,6 +169,82 @@ describe('nPlusOne — loop scope', () => {
       '  }',
       '}'));
     assert.strictEqual(f.length, 1);
+  });
+
+  it('fires (pair): a numeric step is not chunking when the query is still per-row', async () => {
+    const f = await findings(src(
+      'export async function load(rows) {',
+      '  for (let i = 0; i < rows.length; i += 10) {',
+      "    await db.query('SELECT * FROM users WHERE id = $1', [rows[i].id]);",
+      '  }',
+      '}'));
+    assert.strictEqual(f.length, 1);
+  });
+
+  it('quiet (pair): the same numeric step with a slice passed to an ANY() statement', async () => {
+    assert.deepStrictEqual(await findings(src(
+      'export async function load(rows) {',
+      '  for (let i = 0; i < rows.length; i += 10) {',
+      "    await db.query('SELECT * FROM users WHERE id = ANY($1)', [rows.slice(i, i + 10)]);",
+      '  }',
+      '}')), []);
+  });
+
+  it('fires (pair): a function declared in the loop AND called in it is per-iteration', async () => {
+    const f = await findings(src(
+      'export async function load(rows) {',
+      '  for (const r of rows) {',
+      '    async function q() {',
+      "      await db.query('SELECT * FROM users WHERE id = $1', [r.id]);",
+      '    }',
+      '    await q();',
+      '  }',
+      '}'));
+    assert.strictEqual(f.length, 1);
+  });
+
+  it('quiet (pair): a function declared in the loop and never called there is deferred', async () => {
+    // pushed, so the loop names it again: reported
+    assert.strictEqual((await findings(src(
+      'export function make(rows) {',
+      '  const out = [];',
+      '  for (const r of rows) {',
+      '    async function q() {',
+      "      await db.query('SELECT * FROM users WHERE id = $1', [r.id]);",
+      '    }',
+      '    out.push(q);',
+      '  }',
+      '  return out;',
+      '}'))).length, 1);
+    assert.deepStrictEqual(await findings(src(
+      'export function make(rows) {',
+      '  for (const r of rows) {',
+      '    async function q() {',
+      "      await db.query('SELECT * FROM users WHERE id = $1', [1]);",
+      '    }',
+      '  }',
+      '}')), []);
+  });
+
+  it('fires (pair): test(async …) in a loop in production code is just a call', async () => {
+    const f = await findings(src(
+      'export async function load(rows) {',
+      '  for (const r of rows) {',
+      '    test(async () => {',
+      "      await db.query('SELECT * FROM users WHERE id = $1', [r.id]);",
+      '    });',
+      '  }',
+      '}'));
+    assert.strictEqual(f.length, 1);
+  });
+
+  it('quiet (pair): the same test(async …) in a test file is deferred', async () => {
+    assert.deepStrictEqual(await findings(src(
+      'for (const r of rows) {',
+      '  test("x", async () => {',
+      "    await db.query('SELECT * FROM users WHERE id = $1', [r.id]);",
+      '  });',
+      '}'), 'src/x.test.ts'), []);
   });
 
   it('fires (pair): per-row query over a chunks array without a set-based statement', async () => {
