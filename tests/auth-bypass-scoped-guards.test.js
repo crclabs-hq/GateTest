@@ -268,6 +268,33 @@ describe('authBypass — an awaited admin gate must reject, and an empty-body gu
     assert.deepEqual(nextIds(h), ['auth-bypass:' + NEXT]);
   });
 
+  it('CONTROL: a failure branch that logs, counts or sets a status WITHOUT returning falls through and fires', async () => {
+    for (const branch of [
+      "{ log('x'); }",
+      '{ metrics.inc(); }',
+      '{ res.status(403); }',
+      '{ res.status(403).end(); }',
+      '{ res.status(403).json({ error: "no" }); }',
+    ]) {
+      const f = await findings(next(`  if (!isAdmin(req)) ${branch}`), NEXT);
+      assert.deepEqual(nextIds(f), ['auth-bypass:' + NEXT], branch);
+    }
+  });
+
+  it('a failure branch that exits is enforcement: return, throw, return res.status().json(), next(err), process.exit', async () => {
+    for (const branch of [
+      '{ return; }',
+      '{ throw new Error("no"); }',
+      '{ return res.status(403).json({ error: "no" }); }',
+      '{ metrics.inc(); return; }',
+      '{ next(new Error("no")); return; }',
+      '{ process.exit(1); }',
+    ]) {
+      const f = await findings(next(`  if (!isAdmin(req)) ${branch}`), NEXT);
+      assert.deepEqual(nextIds(f), [], branch);
+    }
+  });
+
   it('a positive gate that does work inside the branch is not mistaken for an empty guard', async () => {
     const f = await findings(next('  if (await isAdmin(req)) { await run(); }'), NEXT);
     assert.deepEqual(nextIds(f), []);

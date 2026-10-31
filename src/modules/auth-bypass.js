@@ -539,24 +539,30 @@ function credentialEnforced(text) {
 }
 
 /**
- * A named auth/admin/loopback guard in an `if` whose body does nothing
- * (`if (!(await isAdmin(req))) {}`, a lone `;`, or only comments and logging)
- * is a guard that cannot reject. Its condition is blanked (offsets kept) before
- * the auth vocabulary is applied, so the name no longer counts as a mention.
- * A body with any other statement is left alone: `if (await isAdmin(req)) { work() }`
- * is a positive gate.
+ * A guard's FAILURE branch enforces only if execution cannot fall through to the
+ * work: it must contain `return`, `throw`, `next(err | new Error..)` or
+ * `process.exit`. `res.status(403).json(..)` / `.end()` count only when
+ * returned (the `return` is what is matched). A failure branch that logs, counts
+ * a metric, sets a status without returning, or is empty is inert: the named
+ * guard in its condition is blanked (offsets kept) before the auth vocabulary is
+ * applied, so the name no longer counts as a mention. The success form
+ * (`if (await isAdmin(req)) { work() }`) and an `if ... else` are left alone.
  */
 function withoutInertGuards(text) {
-  const INERT_BODY_RE = /^\{?\s*(?:\/\/[^\n]*\s*|\/\*[\s\S]*?\*\/\s*|(?:console|logger)\.\w+\([^;]*\);?\s*)*\}?\s*;?$/;
+  const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
+  const FAILURE_COND_RE = /(?:^|[^=!<>&|])!(?!=)|!==?|===?\s*(?:false|null|undefined)\b/;
   const chars = text.split('');
   const ifRe = /\bif\s*\(/g;
   let m;
   while ((m = ifRe.exec(text)) !== null) {
     const open = m.index + m[0].length - 1;
     const cond = balancedArgs(text, open);
-    const body = consequentAt(text, open + cond.length + 2).trim();
-    if (!INERT_BODY_RE.test(body)) continue;
+    if (!FAILURE_COND_RE.test(cond)) continue;
     if (!(AUTH_SIGNAL_RE.test(cond) || LOOPBACK_GUARD_RE.test(cond) || COMPARE_FN_RE.test(cond))) continue;
+    const start = open + cond.length + 2;
+    const body = consequentAt(text, start);
+    if (ENFORCES_RE.test(body)) continue;
+    if (/^\s*else\b/.test(text.slice(start + body.length, start + body.length + 40))) continue;
     for (let i = open + 1; i < open + 1 + cond.length; i += 1) chars[i] = ' ';
   }
   return chars.join('');
