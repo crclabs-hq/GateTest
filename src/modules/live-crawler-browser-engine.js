@@ -4,10 +4,33 @@ const {
   normaliseCrawlUrl, aliasTarget, errorContentTypes,
   createExternalLinkChecker, recordBrokenLink,
 } = require('./live-crawler-http-helpers');
+const { createMeter } = require('./live-crawler-timing');
 const { sameOrigin, parseCookiesForBrowser } = require('./live-crawler-auth');
 const { guardBrowserContext } = require('../core/ssrf-guard');
 
 
+
+// A browser load has no per-attempt request meter: `totalMs` is the whole navigation
+// (it waits for the network to go idle), TTFB is Chromium's own responseStart. The
+// browser engine does not back off on a 429, so a 429 is recorded, never waited on.
+function recordBrowserTiming({ url, response, status, body, startedAt, pageTimings, pageMeter }) {
+  let ttfbMs = null;
+  try {
+    const t = response && response.request().timing();
+    if (t && t.responseStart >= 0) ttfbMs = Math.round(t.responseStart);
+  } catch { /* error-ok — timing is advisory; a missing figure is reported as null */ }
+  const limited = status === 429;
+  const retryAfter = limited && response && response.headers()['retry-after'];
+  const totalMs = Date.now() - startedAt;
+  pageMeter.networkMs += totalMs;
+  pageMeter.requests += 1;
+  if (limited) { pageMeter.rateLimitResponses += 1; pageMeter.http429 += 1; if (retryAfter) pageMeter.retryAfter.push(String(retryAfter)); }
+  pageTimings.push({
+    url, status, ttfbMs, totalMs, bytes: Buffer.byteLength(body || ''), requests: 1,
+    rateLimited: limited ? { responses: 1, http429: 1, retryAfter: retryAfter ? [String(retryAfter)] : [] } : null,
+    politenessDelayMs: 0, retryAfterWaitMs: 0, subrequestMs: 0,
+  });
+}
 
 async function crawlWithBrowser(playwright, ctx) {
   const {
@@ -16,8 +39,9 @@ async function crawlWithBrowser(playwright, ctx) {
     redirects, timedOutPages, auth, crawlDeadlineTs,
     aliasOf = new Map(), // #806: canonical alias URL -> the canonical it was folded into
     rateLimited = [], guard,
+    pageTimings = [], pageMeter = createMeter(), meter = createMeter(),
   } = ctx;
-  const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard);
+  const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard, meter);
 
   let budgetExhausted = false;
 
@@ -89,6 +113,7 @@ async function crawlWithBrowser(playwright, ctx) {
         const response = await page.goto(url, { timeout: pageTimeout, waitUntil: 'networkidle' });
         const status = response?.status() || 0;
         const body = await page.content();
+        recordBrowserTiming({ url, response, status, body, startedAt: pageStartedAt, pageTimings, pageMeter });
 
         // #806: same canonical-alias fold as the HTTP engine — one definition
         // (aliasTarget), fed the rendered DOM's canonical link.

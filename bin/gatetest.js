@@ -2159,6 +2159,9 @@ async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = f
           ...(Array.isArray(f.pages) ? { pages: f.pages } : {}),
         })),
       ],
+      // Where the crawl's time went, per page and in total, and what the SEO indexability checks skipped.
+      ...(data.timing ? { timing: data.timing, pageTimings: data.pageTimings || [] } : {}),
+      ...(data.indexability ? { indexability: data.indexability } : {}),
       ...(selection.requestedBy ? { modules: { ran: ['liveCrawler', ...extraModules], notCrawlCapable: selection.skipped } } : {}),
       ...(pageChecks ? { pageChecks: { crawled: pageChecks.crawled, checked: pageChecks.checked, notChecked: pageChecks.notChecked, cap: pageChecks.cap } } : {}),
     };
