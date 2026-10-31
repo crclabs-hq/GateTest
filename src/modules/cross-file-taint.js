@@ -277,7 +277,6 @@ const GUARD_EXIT_RE = /\b(?:return|throw)\b/;
 // of its arguments must be a hash computed from the redirect target.
 const CONSTANT_TIME_GUARD_RE =
   /\bif\s*\([^&]*!\s*(?:await\s+)?(?:[\w$]+\s*\.\s*)*(?:constantTime\w*|timingSafe\w*|safeEqual\w*|secureCompare\w*)\s*\(([^()]*)\)/i;
-const HASH_FN_RE = /(?:sha\d*|hash|digest|hmac|createHash|createHmac)/i;
 const MEMBERSHIP_GUARD_RE = /\bif\s*\(\s*!\s*(?:await\s+)?[\w$.]+(?:\([^)]*\))?\.(?:includes|has)\s*\(\s*([\w$]+)\s*\)\s*\)/;
 // Where the backward walk for the guard stops: the enclosing route
 // registration or function head. `.catch(() => {` / `.then(` are not
