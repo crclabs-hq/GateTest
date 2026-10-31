@@ -255,7 +255,7 @@ class DataIntegrityModule extends BaseModule {
       for (const t of tables) {
         if (/primaryKey/.test(t.body)) continue;
         const relPath = repoRelative(projectRoot, file);
-        const line = content.slice(0, t.index).split('\n').length;
+        const line = content.slice(0, t.index).split(/\r?\n/).length;
         result.addCheck(`data:drizzle-no-primary-key:${relPath}:${line}`, false, {
           file: relPath,
           line,

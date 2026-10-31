@@ -527,7 +527,7 @@ function namedHandlerBodies(content, callExpr) {
  *  it opens a block or continues, the line after it (the rejection). */
 function withoutLoopbackGuard(text) {
   if (!LOOPBACK_GUARD_RE.test(text)) return text;
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
   const out = [];
   for (let i = 0; i < lines.length; i += 1) {
     if (!LOOPBACK_GUARD_RE.test(lines[i])) { out.push(lines[i]); continue; }
