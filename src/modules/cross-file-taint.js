@@ -93,6 +93,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { splitTopLevel } = require('../core/source-strip');
+const { taintReachesSqlText, blankSanitised } = require('../core/sql-sanitizers');
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -267,6 +268,16 @@ const REDIRECT_TEMPLATE_ARG_RE = /\b(?:res|ctx|c)\.redirect\s*\(\s*`/;
 const REDIRECT_VERIFY_GUARD_RE =
   /\bif\s*\(\s*!\s*(?:await\s+)?(?:[\w$]+\s*\.\s*)*(?:verif|validat|check|assert|isValid|isSafe|isAllowed|isTrusted)[\w$]*\s*\(([^)]*)\)/i;
 const GUARD_EXIT_RE = /\b(?:return|throw)\b/;
+// Hash-bound target (Tallrig email/tracking.ts:350, ccantynz/gatetest#17805):
+//   const targetHash = await sha256Hex(targetUrl);
+//   if (!looked.targetHash || !constantTimeEqual(looked.targetHash, targetHash)) return …;
+//   return c.redirect(targetUrl, 302);
+// The stored hash came from the DB row the token selects, so the target is the
+// one the server stored; the guard must negate a constant-time compare and one
+// of its arguments must be a hash computed from the redirect target.
+const CONSTANT_TIME_GUARD_RE =
+  /\bif\s*\([^&]*!\s*(?:await\s+)?(?:[\w$]+\s*\.\s*)*(?:constantTime\w*|timingSafe\w*|safeEqual\w*|secureCompare\w*)\s*\(([^()]*)\)/i;
+const HASH_FN_RE = /(?:sha\d*|hash|digest|hmac|createHash|createHmac)/i;
 const MEMBERSHIP_GUARD_RE = /\bif\s*\(\s*!\s*(?:await\s+)?[\w$.]+(?:\([^)]*\))?\.(?:includes|has)\s*\(\s*([\w$]+)\s*\)\s*\)/;
 // Where the backward walk for the guard stops: the enclosing route
 // registration or function head. `.catch(() => {` / `.then(` are not
@@ -343,7 +354,7 @@ class CrossFileTaintModule extends BaseModule {
 
       for (const hit of data.sinkHits) {
         if (SUPPRESS_TAINT_OK_RE.test(hit.rawLine)) continue;
-        if (this._hasSanitiser(hit.rawLine, hit.contextLines)) continue;
+        if (this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) continue;
 
         // Find which tainted var triggered this sink hit
         const triggerVar = Array.from(data.localTaintedVars).find(
@@ -395,7 +406,7 @@ class CrossFileTaintModule extends BaseModule {
           // Does the sink line reference any of our tainted imports?
           for (const binding of taintedImports) {
             if (this._lineReferencesVar(hit.rawLine, binding)) {
-              if (!this._hasSanitiser(hit.rawLine, hit.contextLines)) {
+              if (!this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) {
                 const importeeRel = repoRelative(projectRoot, importee);
                 let severity = isTest ? 'warning' : 'error';
                 if (hit.sink === 'sql-query' && data.hasParameterisedOrm) {
@@ -572,8 +583,14 @@ class CrossFileTaintModule extends BaseModule {
     // Assigned straight from a same-origin redirect helper
     // (`const redirect = safeRedirect(c.req.query("redirect"), "/")`).
     const redirectSafe = new Set();
+    // Tainted names that went through a SQL sanitiser call (`const q =
+    // escapeIdentifier(input)`): still tainted for every other sink, not for
+    // the SQL one (src/core/sql-sanitizers.js, the one table).
+    const sqlSafe = new Set();
+    let blankedLine = '';
     const markTainted = (name, line) => {
       tainted.add(name);
+      if (TAINT_SOURCE_RES.some((re) => re.test(blankedLine))) sqlSafe.delete(name); else sqlSafe.add(name);
       if (ROUTE_PARAM_SOURCE_RE.test(line) && !NON_PARAM_SOURCE_RE.test(line)) paramOnly.add(name);
       else paramOnly.delete(name);
       if (SAFE_REDIRECT_CALL_RE.test(line)) redirectSafe.add(name);
@@ -594,6 +611,7 @@ class CrossFileTaintModule extends BaseModule {
       // that also blanked `${…}` holes, so a tainted variable interpolated
       // into a query template was invisible to the reference check.
       const sinkSafeLine = masked[i] || '';
+      blankedLine = blankSanitised(sinkSafeLine, raw);
 
       // ----------------------------------------------------------------
       // Collect imports (top-level only — stop at first blank-ish line
@@ -707,6 +725,8 @@ class CrossFileTaintModule extends BaseModule {
         if (carried.length > 0 && /^\w+$/.test(assignProp[1])) {
           const name = assignProp[1];
           tainted.add(name);
+          const blankRhs = (TAINT_ASSIGN_RE.exec(blankedLine) || [])[2] || '';
+          if (carried.every((v) => sqlSafe.has(v) || !this._lineReferencesVar(blankRhs, v))) sqlSafe.add(name); else sqlSafe.delete(name);
           if (carried.every((v) => paramOnly.has(v))) paramOnly.add(name); else paramOnly.delete(name);
           if (SAFE_REDIRECT_CALL_RE.test(rhs) || carried.every((v) => redirectSafe.has(v))) redirectSafe.add(name);
           else redirectSafe.delete(name);
@@ -750,8 +770,15 @@ class CrossFileTaintModule extends BaseModule {
           if (refs.length > 0 && this._redirectCannotBeOpen(raw, masked, i, refs)) continue;
           paramOnlyRedirect = refs.length > 0 && refs.every((v) => paramOnly.has(v));
         }
+        // Only bound values / sanitising calls reach the query: not an injection.
+        const isSql = sink.name === 'sql-query';
+        if (isSql) {
+          const refs = Array.from(tainted).filter((v) => this._lineReferencesVar(sinkSafeLine, v) && !sqlSafe.has(v));
+          if (refs.length === 0 || this._sqlTaintIsBound(raw, sinkSafeLine, sink, refs)) continue;
+        }
         // Is a tainted var present on this line?
         for (const v of tainted) {
+          if (isSql && sqlSafe.has(v)) continue;
           if (this._lineReferencesVar(sinkSafeLine, v)) {
             const contextLines = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
             data.sinkHits.push({
@@ -840,10 +867,14 @@ class CrossFileTaintModule extends BaseModule {
         for (const sink of SINKS) {
           if (!sink.re.test(codeLine)) continue;
           if (sink.not && sink.not.test(codeLine)) continue;
+          if (sink.name === 'sql-query') {
+            const refs = Array.from(activeFn.origin.keys()).filter((v) => this._lineReferencesVar(codeLine, v));
+            if (refs.length > 0 && this._sqlTaintIsBound(raw, codeLine, sink, refs)) continue;
+          }
           for (const [name, idx] of activeFn.origin) {
             if (!this._lineReferencesVar(codeLine, name)) continue;
             const contextLines = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
-            if (!this._hasSanitiser(raw, contextLines)) {
+            if (!this._hasSanitiser(raw, contextLines, sink.name)) {
               activeFn.hits.push({
                 paramIndex: idx,
                 // Report the ORIGINAL parameter name (not the derived local,
@@ -919,10 +950,31 @@ class CrossFileTaintModule extends BaseModule {
     if (close === -1) return false;
     const hasSource = (text) => TAINT_SOURCE_RES.some((re) => re.test(text));
     if (hasSource(rhs.slice(0, open)) || hasSource(rhs.slice(close + 1))) return false;
-    const args = splitTopLevel(rhs.slice(open + 1, close), ',');
     const preparedStatement = /(?:[Ss]tmt|[Ss]tatement)\s*\.\s*(?:execute|run|all)\s*\($/.test(m[0]);
-    const sqlText = preparedStatement ? [] : args.slice(0, 1);
-    return !sqlText.some(hasSource);
+    const inner = rhs.slice(open + 1, close);
+    return !taintReachesSqlText(inner, inner, hasSource, preparedStatement);
+  }
+
+  // The same question at a sink: does a tainted name reach the SQL TEXT of
+  // `query(text, [values])`, or only the bound values / a sanitising call
+  // (ccantynz/gatetest#17805)? `raw` and `code` share offsets. Unknown (the
+  // call runs past the line) is "yes": the finding stands.
+  _sqlTaintIsBound(raw, code, sink, refs) {
+    const m = sink.re.exec(code);
+    if (!m) return false;
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let k = open; k < code.length; k += 1) {
+      if (code[k] === '(') depth += 1;
+      else if (code[k] === ')' && --depth === 0) { close = k; break; }
+    }
+    if (close === -1) return false;
+    const mentions = (t) => refs.some((v) => this._lineReferencesVar(t, v));
+    if (mentions(code.slice(0, open)) || mentions(code.slice(close + 1))) return false;
+    // The first argument is the text (`stmt.run(x)` is therefore still a sink:
+    // pinned by cross-file-taint-receivers); later ones are bound values.
+    return !taintReachesSqlText(code.slice(open + 1, close), raw.slice(open + 1, close), mentions);
   }
 
   _lineReferencesVar(line, varName) {
@@ -1018,13 +1070,38 @@ class CrossFileTaintModule extends BaseModule {
       const line = masked[j] || '';
       if (HANDLER_HEAD_RE.test(line)) return false;
       const g = REDIRECT_VERIFY_GUARD_RE.exec(line);
-      if (!g) continue;
+      if (!g) {
+        if (this._hashBoundGuard(masked, j, line, varName)) return true;
+        continue;
+      }
       if (!this._lineReferencesVar(g[1], varName)) continue;
       // The guard has to leave the handler: `return`/`throw` on the guard
       // line itself or on one of the next two lines (the usual
       // `if (!ok) {\n  return res.status(400)…` layout).
       const body = [line, masked[j + 1] || '', masked[j + 2] || ''].join('\n');
       if (GUARD_EXIT_RE.test(body)) return true;
+    }
+    return false;
+  }
+
+  // `if (… || !constantTimeEqual(stored, H)) return` where `H` was computed
+  // from `varName` above the guard in the same handler. Both arguments must be
+  // different values (comparing a hash with itself proves nothing), and the
+  // guard leaves the handler. Control pair: tests/cross-file-taint-sanitizers.test.js.
+  _hashBoundGuard(masked, j, line, varName) {
+    const g = CONSTANT_TIME_GUARD_RE.exec(line);
+    if (!g || line.includes('&&')) return false;
+    const args = splitTopLevel(g[1], ',').map((a) => a.trim());
+    if (args.length !== 2 || args[0] === args[1]) return false;
+    if (!GUARD_EXIT_RE.test([line, masked[j + 1] || '', masked[j + 2] || ''].join('\n'))) return false;
+    const floor = Math.max(0, j - GUARD_WALK_LIMIT);
+    for (const h of args.filter((a) => /^[A-Za-z_$][\w$]*$/.test(a))) {
+      const decl = new RegExp(`\\b(?:const|let|var)\\s+${h}\\b[^=]*=\\s*(?:await\\s+)?([^;]*)`);
+      for (let k = j - 1; k >= floor; k -= 1) {
+        if (HANDLER_HEAD_RE.test(masked[k] || '')) break;
+        const d = decl.exec(masked[k] || '');
+        if (d && HASH_FN_RE.test(d[1]) && this._lineReferencesVar(d[1], varName)) return true;
+      }
     }
     return false;
   }
@@ -1045,13 +1122,17 @@ class CrossFileTaintModule extends BaseModule {
     return false;
   }
 
-  _hasSanitiser(rawLine, contextLines) {
+  _hasSanitiser(rawLine, contextLines, sinkName) {
     // Strip comments BEFORE matching — a `// uses sql\`...\` here` doc
     // comment shouldn't falsely suppress a real injection finding.
-    const stripped = this._stripComments(rawLine);
+    // At a SQL sink the table's sanitising calls were already judged
+    // structurally (which name they cover); the generic `escape…(` pattern
+    // must not let `escapeIdentifier(a)` vouch for a neighbouring `${b}`.
+    const clean = sinkName === 'sql-query' ? (l) => blankSanitised(l) : (l) => l;
+    const stripped = this._stripComments(clean(rawLine));
     const ctxStripped = (contextLines || '')
       .split(/\r?\n/)
-      .map((l) => this._stripComments(l))
+      .map((l) => this._stripComments(clean(l)))
       .join('\n');
     const combined = ctxStripped + '\n' + stripped;
     return SANITISE_RES.some((re) => re.test(combined));

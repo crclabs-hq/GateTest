@@ -23,6 +23,7 @@ const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
 const { bindingIsInert } = require('../core/inert-binding');
+const { holeIsSanitised, sanitisedSpans } = require('../core/sql-sanitizers');
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
@@ -285,8 +286,10 @@ function sqlSpliceIsConstantOnly(line, match, inert = () => false) {
   const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || (SQL_PLAIN_IDENT_RE.test(s.trim()) && inert(s.trim()));
   const text = match[0];
   if (text.startsWith('`')) {
-    const splices = [...text.matchAll(/\$\{([^}]*)\}/g)].map((s) => s[1]);
-    return splices.length > 0 && splices.every(isInert);
+    // A hole is clear when it is inert OR a sanitising call / quote-doubled
+    // identifier (src/core/sql-sanitizers.js, the one table).
+    const holes = [...text.matchAll(/\$\{([^}]*)\}/g)];
+    return holes.length > 0 && holes.every((h) => isInert(h[1]) || holeIsSanitised(text, h.index, h.index + h[0].length, h[1]));
   }
   // Concat form: the match ends at the first `+ ident`; walk the rest of the
   // `+` chain on the line. Anything that is not a constant, a literal or a
@@ -297,6 +300,10 @@ function sqlSpliceIsConstantOnly(line, match, inert = () => false) {
   const piece = /^\s*\+\s*(?:([A-Za-z_$][\w.$]*)|'[^']*'|"[^"]*"|`[^`$]*`|\d+(?:\.\d+)?)/;
   let sawIdent = false;
   for (;;) {
+    // `+ escapeIdentifier(x)`: a sanitising call is a whole operand.
+    const plus = /^\s*\+\s*/.exec(rest);
+    const call = plus && sanitisedSpans(rest.slice(plus[0].length)).find((sp) => sp.start === 0);
+    if (call) { sawIdent = true; rest = rest.slice(plus[0].length + call.end); continue; }
     const p = piece.exec(rest);
     if (!p) break;
     if (p[1] !== undefined) {
