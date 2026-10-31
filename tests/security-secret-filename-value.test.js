@@ -86,8 +86,7 @@ describe('security:secret — filename values (django djangodocs.py:287)', () =>
   it('POSITIVE CONTROL: a credential-shaped value wearing a file extension still fires', async () => {
     const r = await scan({ 'src/a.py': `token = "${RANDOM16}.json"\n` });
     assert.deepStrictEqual(r.lines, ['src/a.py:1']);
-    // The rollup is a note since 2026-10-31: the per-file finding is the blocking unit.
-    assert.ok(!isBlockingCheck(r.rollup));
+    assert.strictEqual(isBlockingCheck(r.rollup), false, 'the rollup is a note; the per-file finding blocks');
   });
 
   it('POSITIVE CONTROL: a path (with slashes) is not a filename value', async () => {

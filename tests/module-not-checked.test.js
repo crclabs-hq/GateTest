@@ -147,3 +147,15 @@ describe('the nine modules from the audit, on a tree with nothing for them to ch
     assert.notStrictEqual(byName.dependencies.status, 'skipped');
   });
 });
+
+describe('TestResult - a failing rollup check is a note whatever severity it asks for', () => {
+  const { TestResult } = require('../src/core/runner');
+  it('rollup: true forces info and does not block; the same check without the flag still blocks', () => {
+    const result = new TestResult('t', {});
+    result.start();
+    result.addCheck('x:rollup', false, { rollup: true, severity: 'error', message: 'Found 3' });
+    result.addCheck('x:plain', false, { severity: 'error', message: 'Found 3' });
+    assert.strictEqual(result.checks[0].severity, 'info');
+    assert.deepStrictEqual(result.blockingErrorChecks.map((c) => c.name), ['x:plain']);
+  });
+});

@@ -880,7 +880,7 @@ class SecurityModule extends BaseModule {
       result.addCheck('security:sql-injection-scan', false, {
         message: `Found ${reported} potential SQL injection pattern(s)`,
         suggestion: 'Use parameterised queries (placeholders + a values array) or a tagged-template SQL builder instead of concatenating/interpolating identifiers into SQL text',
-        ...this._rollupStrength(),
+        ...this._rollupStrength(result, 'security:sql-injection:'),
       });
     }
   }
@@ -912,20 +912,49 @@ class SecurityModule extends BaseModule {
   }
 
   /**
-   * `addCheck` details every pathless rollup (`security:secrets-scan`,
-   * `security:sql-injection-scan`) carries.
+   * The strongest live (unsuppressed, failing) constituent under `prefix`,
+   * as `{ severity, confidence }`, or null when there is none — the ONE
+   * definition both pathless rollups (`security:secrets-scan`,
+   * `security:sql-injection-scan`) take their severity and confidence from.
    *
-   * A rollup is a count, not new evidence: the per-file findings it
-   * summarises are the blocking units. Until 2026-10-31 it inherited the
-   * strongest constituent's severity, so it blocked IN ADDITION to them and
-   * one defect counted twice in the blocking total (a large TypeScript repo
-   * scan: 6 SQL injections and 2 secrets, plus two extra blockers). The
-   * runner files a failing `rollup: true` check as a note.
+   * A rollup is a count, not new evidence. With no file it was scored 1.0
+   * and defaulted to `error`, so it blocked on constituents the gate had
+   * already judged too weak to block: prisma @HEAD (2026-10-24 verdicts,
+   * #93) BLOCKED on "Found 7 potential SQL injection pattern(s)" where six
+   * were test-file hits at 0.6, and django's secrets rollup took
+   * confidence 1.0 from one finding while 17 were test-file warnings.
+   *
+   * "Strongest" is ONE constituent, chosen by severity first (error, then
+   * warning, then info) and confidence second — never the maximum of each
+   * taken separately, which would build an error at 1.0 out of an error at
+   * 0.6 and a warning at 1.0, a rollup stronger than anything it counts.
+   * The rollup therefore blocks exactly when at least one constituent
+   * blocks, and is never more severe or more confident than that one.
+   * `confidence` is null when the chosen constituent carries none (a bare
+   * stub result in unit tests); the caller then leaves the default.
    */
-  _rollupStrength() {
-    // `rollup: true` makes the runner file it as a note: the per-file findings
-    // it counts are the blocking units, never the count itself.
-    return { rollup: true };
+  _strongestLiveConstituent(result, prefix) {
+    if (!result || !Array.isArray(result.checks)) return null;
+    const RANK = { error: 0, warning: 1, info: 2 };
+    const rank = (c) => (RANK[c.severity] === undefined ? RANK.error : RANK[c.severity]);
+    const conf = (c) => (typeof c.confidence === 'number' ? c.confidence : null);
+    let best = null;
+    for (const c of result.checks) {
+      if (!c || c.passed !== false || c.suppressed) continue;
+      if (typeof c.name !== 'string' || !c.name.startsWith(prefix)) continue;
+      if (!best || rank(c) < rank(best)
+        || (rank(c) === rank(best) && (conf(c) ?? -1) > (conf(best) ?? -1))) best = c;
+    }
+    if (!best) return null;
+    return { severity: Object.keys(RANK)[rank(best)], confidence: conf(best) };
+  }
+
+  /** `addCheck` details a rollup inherits from `_strongestLiveConstituent`. */
+  _rollupStrength(result, prefix) {
+    const s = this._strongestLiveConstituent(result, prefix);
+    if (!s) return {};
+    // `rollup: true`: the runner files it as a note, so it never blocks IN ADDITION to the per-file findings it counts.
+    return { rollup: true, severity: s.severity, ...(s.confidence === null ? {} : { confidence: s.confidence }) };
   }
 
   _reportSqlInjection(result, relPath, lineNo) {
@@ -1577,7 +1606,7 @@ class SecurityModule extends BaseModule {
       result.addCheck('security:secrets-scan', false, {
         message: `Found ${reported} potential secret(s) across scanned files`,
         suggestion: 'Review all findings and move secrets to environment variables or a secrets manager',
-        ...this._rollupStrength(),
+        ...this._rollupStrength(result, 'security:secret:'),
       });
     }
   }

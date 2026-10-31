@@ -24,7 +24,6 @@ const os = require('os');
 const path = require('path');
 
 const SecurityModule = require('../src/modules/security');
-const { isBlockingCheck } = require('../src/core/confidence');
 const { TestResult } = require('../src/core/runner');
 
 // AKIA + 16 that is neither the published example nor a typed run.
@@ -90,21 +89,32 @@ describe('security — the source of a regex literal describes a shape', () => {
   });
 });
 
-describe('security — the rollup is a note, the per-file findings are the blocking units', () => {
-  it('a soft per-file finding leaves neither it nor the rollup blocking', async () => {
+describe('security — the rollup never blocks harder than its constituents', () => {
+  it('inherits the confidence of its most confident live finding', async () => {
+    // A key in an example-data-named file scores below the block threshold;
+    // the rollup used to score 1.0 on its own and block anyway.
     const r = await security({ 'src/sample-data.js': `const KEY = '${AWS_KEY}';\n` });
     assert.strictEqual(r.perFile.length, 1);
-    assert.ok(!isBlockingCheck(r.perFile[0]), 'a sample-data key is below the block threshold');
+    assert.ok(r.perFile[0].confidence < 0.7, `expected a soft per-file finding, got ${r.perFile[0].confidence}`);
     assert.strictEqual(r.rollup.passed, false, 'the rollup still reports the count');
-    assert.ok(!isBlockingCheck(r.rollup));
+    assert.strictEqual(r.rollup.confidence, r.perFile[0].confidence,
+      'the rollup must not block harder than the finding it counts');
   });
 
-  it('POSITIVE CONTROL: one defect is one blocking unit, the per-file finding and not its rollup', async () => {
+  it('POSITIVE CONTROL: a confident finding keeps the rollup confident', async () => {
     const r = await security({ 'src/db.js': `const KEY = '${AWS_KEY}';\n` });
     assert.strictEqual(r.perFile.length, 1);
-    assert.ok(isBlockingCheck(r.perFile[0]), 'the per-file finding blocks');
-    assert.strictEqual(r.rollup.passed, false);
-    assert.strictEqual(r.rollup.severity, 'info');
-    assert.ok(!isBlockingCheck(r.rollup), 'the rollup must not be a second blocker');
+    assert.strictEqual(r.rollup.confidence, r.perFile[0].confidence);
+    assert.ok(r.rollup.confidence >= 0.7, `expected a blocking rollup, got ${r.rollup.confidence}`);
+  });
+
+  it('takes the MAX across findings, so one confident leak is not diluted by soft ones', async () => {
+    const r = await security({
+      'src/sample-data.js': `const KEY = '${AWS_KEY}';\n`,
+      'src/db.js': `const KEY = '${AWS_KEY}';\n`,
+    });
+    assert.strictEqual(r.perFile.length, 2);
+    assert.strictEqual(r.rollup.confidence, Math.max(...r.perFile.map((c) => c.confidence)));
+    assert.ok(r.rollup.confidence >= 0.7);
   });
 });
