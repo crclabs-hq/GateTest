@@ -251,6 +251,6 @@ describe('7. wiring — one read, no stats bar, links that resolve', () => {
     assert.match(page, /nameForCatalogueId/);
     assert.match(page, /secrets\/reserved/);
     assert.match(page, /notFound\(\)/);
-    assert.match(page, /getAdminLoginFromCookies/);
+    assert.match(page, /getAdminLoginFromCookiesAsync/);
   });
 });

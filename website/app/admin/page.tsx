@@ -1,7 +1,7 @@
 /**
  * Admin Page — server-rendered entry point.
  *
- * Signed in as the admin (getAdminLoginFromCookies, lib/admin-session.ts)
+ * Signed in as the admin (getAdminLoginFromCookiesAsync, lib/admin-session.ts)
  * when ANY of:
  *   1. GitHub OAuth admin session — HMAC-signed cookie, allowlisted by login
  *   2. Customer sign-in (Google, GitHub, Gluecron, email + password) whose
@@ -15,7 +15,7 @@
  */
 
 import { cookies } from "next/headers";
-import { getAdminConfig, getAdminLoginFromCookies, getCustomerAdminStatus } from "../lib/admin-session";
+import { getAdminConfig, getAdminLoginFromCookiesAsync, getCustomerAdminStatus } from "../lib/admin-session";
 import { getGoogleOAuthConfig } from "../lib/customer-session";
 import AdminPanel from "./AdminPanel";
 import AdminLogin from "./AdminLogin";
@@ -28,7 +28,7 @@ export default async function AdminPage({
   const cookieStore = await cookies();
   const params = await searchParams;
 
-  const adminLogin = getAdminLoginFromCookies(cookieStore);
+  const adminLogin = await getAdminLoginFromCookiesAsync(cookieStore);
   if (adminLogin) {
     // `?tab=` is how the Overview's numbers link to their lists until PR 4 routes them.
     const tab = Array.isArray(params.tab) ? params.tab[0] : params.tab;

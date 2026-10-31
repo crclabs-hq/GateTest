@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const crypto = require('node:crypto');
+const { fakeAdminSessionDb } = require('./helpers/admin-session-db');
 
 const ROOT = path.join(__dirname, '..');
 const WEB = path.join(ROOT, 'website');
@@ -79,14 +80,13 @@ function fakeSql(route) {
 describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET', () => {
   const ENV_KEYS = [
     'GATETEST_ADMIN_PASSWORD', 'CRON_SECRET', 'NODE_ENV', 'NEXT_PUBLIC_BASE_URL', 'SESSION_SECRET',
-    'GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'GATETEST_ADMIN_USERNAMES', 'GATETEST_ADMIN_EMAILS',
+    'GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'GATETEST_ADMIN_USERNAMES', 'GATETEST_ADMIN_EMAILS', 'DATABASE_URL',
   ];
   const PASSWORD = 'tick-test-' + crypto.randomBytes(6).toString('hex');
   const CRON = 'cron-' + crypto.randomBytes(8).toString('hex');
-  const adminCookie = crypto.createHmac('sha256', PASSWORD).update('gatetest-admin-v1').digest('hex');
-  let route, saved;
+  let route, saved, adminCookie;
 
-  before(() => {
+  before(async () => {
     saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
     process.env.GATETEST_ADMIN_PASSWORD = PASSWORD;
     process.env.CRON_SECRET = CRON;
@@ -108,12 +108,15 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
         forwardedHost: h.get('x-forwarded-host'), forwardedProto: h.get('x-forwarded-proto'),
       }, siteUrl()).ok;
     };
-    const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': fakeNextServer });
+    process.env.DATABASE_URL = 'postgres://fake';
+    const store = loadTs(path.join(LIB, 'admin-session-store.ts'), { './db': fakeAdminSessionDb().module });
     const allowlist = loadTs(path.join(LIB, 'admin-allowlist.ts'), {});
     const customerSession = loadTs(path.join(LIB, 'customer-session.ts'), {});
     const session = loadTs(path.join(LIB, 'admin-session.ts'), {
-      './admin-auth': auth, './admin-allowlist': allowlist, './customer-session': customerSession,
+      './admin-allowlist': allowlist, './customer-session': customerSession, './admin-session-store': store,
     });
+    const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': fakeNextServer, './admin-session': session });
+    adminCookie = (await session.issueAdminSession('admin', 'password')).token;
     const guard = loadTs(path.join(LIB, 'admin-guard.ts'), {
       'next/server': fakeNextServer, './admin-auth': auth, './admin-session': session,
       './password-auth-http': { csrfOk },
@@ -162,7 +165,7 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
 
   it('the admin cookie from the admin panel (same-origin POST) runs the tick — was a 401', async () => {
     const r = await route.POST(fakeReq({
-      method: 'POST', cookies: { gt_admin: adminCookie }, headers: { 'sec-fetch-site': 'same-origin' },
+      method: 'POST', cookies: { gatetest_admin_session: adminCookie }, headers: { 'sec-fetch-site': 'same-origin' },
     }));
     assert.equal(r.status, 200, `admin "Run Tick Now" must run the tick, got ${r.status} ${JSON.stringify(r.body)}`);
     assert.equal(r.body.checked, 0);
@@ -175,7 +178,7 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
 
   it('the admin cookie from another site → 403 (a tick spends budget, so writes are same-origin)', async () => {
     const r = await route.POST(fakeReq({
-      method: 'POST', cookies: { gt_admin: adminCookie }, headers: { 'sec-fetch-site': 'cross-site' },
+      method: 'POST', cookies: { gatetest_admin_session: adminCookie }, headers: { 'sec-fetch-site': 'cross-site' },
     }));
     assert.equal(r.status, 403);
   });

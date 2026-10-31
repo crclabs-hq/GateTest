@@ -5,13 +5,13 @@
  *   if (refused) return refused;
  *
  * A request is the admin when EITHER
- *   - isAdminRequestAsync(req) (lib/admin-auth.ts) — the `gt_admin` password
- *     cookie, or the same HMAC token in `X-Admin-Token` for server-to-server
+ *   - isAdminRequestAsync(req) (lib/admin-auth.ts) — the admin session cookie
+ *     (live in admin_sessions), or the same HMAC token in `X-Admin-Token` for server-to-server
  *     calls; or
- *   - getAdminLoginFromCookies(req.cookies) (lib/admin-session.ts) — the
+ *   - getAdminLoginFromCookiesAsync(req.cookies) (lib/admin-session.ts) — the
  *     GitHub OAuth admin session on the allowlist, a customer sign-in whose
  *     provider-verified email is on the allowlist (lib/admin-allowlist.ts),
- *     or the password cookie.
+ *     or the password sign-in session.
  * Those are the same two answers the /admin pages use to decide whether to
  * render, so a page that renders never gets a 401 from its own API.
  *
@@ -36,7 +36,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminRequestAsync } from "./admin-auth";
-import { getAdminLoginFromCookies } from "./admin-session";
+import { getAdminLoginFromCookiesAsync } from "./admin-session";
 import { csrfOk } from "./password-auth-http";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
@@ -52,7 +52,7 @@ export interface AdminRouteOptions {
 
 /** True when the request carries a valid admin credential (either method). */
 export async function isAdminRouteRequestAsync(req: NextRequest): Promise<boolean> {
-  return await isAdminRequestAsync(req) || Boolean(getAdminLoginFromCookies(req.cookies));
+  return await isAdminRequestAsync(req) || Boolean(await getAdminLoginFromCookiesAsync(req.cookies));
 }
 
 /**
@@ -61,7 +61,7 @@ export async function isAdminRouteRequestAsync(req: NextRequest): Promise<boolea
  * customer sign-in, else "admin" (password cookie or the internal token). Call only after requireAdminRouteAsync has passed.
  */
 export async function adminLoginOfAsync(req: NextRequest): Promise<string> {
-  return getAdminLoginFromCookies(req.cookies) || "admin";
+  return await getAdminLoginFromCookiesAsync(req.cookies) || "admin";
 }
 
 /** A no-store JSON refusal. */

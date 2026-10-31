@@ -12,6 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const crypto = require('node:crypto');
+const { fakeAdminSessionDb } = require('./helpers/admin-session-db');
 
 const ROOT = path.join(__dirname, '..');
 const WEB = path.join(ROOT, 'website');
@@ -44,10 +45,12 @@ function fakeReq({ cookies = {}, headers = {} } = {}) {
 const PASSWORD = 'csrf-test-' + crypto.randomBytes(6).toString('hex');
 const TOKEN = crypto.createHmac('sha256', PASSWORD).update('gatetest-admin-v1').digest('hex');
 const HOST = 'gatetest.example';
-let origin, saved;
+let origin, saved, cookie;
 
-before(() => {
-  saved = [process.env.GATETEST_ADMIN_PASSWORD, process.env.NEXT_PUBLIC_BASE_URL];
+before(async () => {
+  saved = [process.env.GATETEST_ADMIN_PASSWORD, process.env.NEXT_PUBLIC_BASE_URL, process.env.DATABASE_URL, process.env.SESSION_SECRET];
+  process.env.DATABASE_URL = 'postgres://fake';
+  process.env.SESSION_SECRET = 'csrf-test-secret-' + crypto.randomBytes(6).toString('hex');
   process.env.GATETEST_ADMIN_PASSWORD = PASSWORD;
   process.env.NEXT_PUBLIC_BASE_URL = 'https://' + HOST;
   const policy = require(path.join(LIB, 'password-auth-policy.js'));
@@ -60,16 +63,24 @@ before(() => {
       forwardedHost: h.get('x-forwarded-host'), forwardedProto: h.get('x-forwarded-proto'),
     }, siteUrl()).ok;
   };
-  const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': {} });
+  const store = loadTs(path.join(LIB, 'admin-session-store.ts'), { './db': fakeAdminSessionDb().module });
+  const session = loadTs(path.join(LIB, 'admin-session.ts'), {
+    './admin-allowlist': loadTs(path.join(LIB, 'admin-allowlist.ts'), {}),
+    './customer-session': loadTs(path.join(LIB, 'customer-session.ts'), {}),
+    './admin-session-store': store,
+  });
+  const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': {}, './admin-session': session });
+  cookie = { gatetest_admin_session: (await session.issueAdminSession('admin', 'password')).token };
   origin = loadTs(path.join(LIB, 'admin-auth-origin.ts'), { './admin-auth': auth, './password-auth-http': { csrfOk } });
 });
 after(() => {
-  const [pw, base] = saved;
+  const [pw, base, dbUrl, secret] = saved;
+  if (dbUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = dbUrl;
+  if (secret === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = secret;
   if (pw === undefined) delete process.env.GATETEST_ADMIN_PASSWORD; else process.env.GATETEST_ADMIN_PASSWORD = pw;
   if (base === undefined) delete process.env.NEXT_PUBLIC_BASE_URL; else process.env.NEXT_PUBLIC_BASE_URL = base;
 });
 
-const cookie = { gt_admin: TOKEN };
 
 describe('isAdminRequestSameOriginAsync', () => {
   it('admin cookie + Sec-Fetch-Site same-origin is admin', async () => {

@@ -12,7 +12,7 @@ import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import {
   getAdminConfig,
-  signSession,
+  issueAdminSession,
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
 } from "../../../lib/admin-session";
@@ -126,7 +126,7 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const { clientId, clientSecret, redirectUri, sessionSecret, allowlist } =
+  const { clientId, clientSecret, redirectUri, allowlist } =
     status.config;
 
   const code = req.nextUrl.searchParams.get("code");
@@ -157,7 +157,11 @@ export async function GET(req: NextRequest) {
     return errorRedirect(req, "not_authorized");
   }
 
-  const session = signSession(login, sessionSecret);
+  // No stored session, no sign-in: the cookie is honoured only while its
+  // admin_sessions row is live (lib/admin-session-store.ts).
+  const issued = await issueAdminSession(login, "github");
+  if (!issued) return errorRedirect(req, "session_unavailable");
+  const session = issued.token;
   const res = NextResponse.redirect(siteUrl("/admin"));
   res.cookies.set(SESSION_COOKIE_NAME, session, {
     httpOnly: true,

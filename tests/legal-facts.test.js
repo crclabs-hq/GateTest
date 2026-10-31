@@ -44,8 +44,8 @@ describe('legal facts match the code that enforces them', () => {
   });
 
   it('admin cookie lifetime', () => {
-    const secs = arith(extract('website/app/lib/admin-auth.ts', /COOKIE_MAX_AGE\s*=\s*([^;]+);/));
-    assert.strictEqual(facts.ADMIN_COOKIE_HOURS * 3600, secs);
+    const secs = arith(extract('website/app/lib/admin-session.ts', /SESSION_MAX_AGE_SECONDS\s*=\s*([^;]+);/));
+    assert.strictEqual(facts.ADMIN_SESSION_DAYS * 86400, secs);
   });
 
   it('audit log retention', () => {

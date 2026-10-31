@@ -38,7 +38,7 @@ const LIABILITY_LOOKBACK_MONTHS = 12;
 /** Retention windows that are ENFORCED by code (each has a drift test). */
 const SESSION_DAYS = 30; // customer-session.ts CUSTOMER_MAX_AGE_SECONDS
 const OAUTH_STATE_MINUTES = 10; // api/auth/*/route.ts maxAge 600
-const ADMIN_COOKIE_HOURS = 24; // admin-auth.ts COOKIE_MAX_AGE
+const ADMIN_SESSION_DAYS = 7; // admin-session.ts SESSION_MAX_AGE_SECONDS
 const AUDIT_LOG_YEARS = 7; // audit-log-store.js DEFAULT_RETENTION_YEARS
 const REPO_SNAPSHOT_SECONDS = 120; // gluecron-client.ts SNAPSHOT_TTL_MS
 const AI_PROVIDER_RETENTION_DAYS = 30; // engine-models.js — standard retention, NOT zero-data-retention
@@ -109,7 +109,7 @@ const COOKIES = [
   { name: 'gh_oauth_state / gl_oauth_state / goog_oauth_state / glc_oauth_state', kind: 'cookie', purpose: 'One-time anti-forgery token while you sign in with GitHub, GitLab, Google or Gluecron.', duration: `${OAUTH_STATE_MINUTES} minutes`, essential: true },
   { name: 'glc_oauth_pkce', kind: 'cookie', purpose: 'One-time code verifier (PKCE) while you sign in with Gluecron. Sent only to Gluecron, once, to finish the sign-in; readable by no script.', duration: `${OAUTH_STATE_MINUTES} minutes`, essential: true },
   { name: 'gh_oauth_next / gl_oauth_next / goog_oauth_next / glc_oauth_next', kind: 'cookie', purpose: 'The page on this site to return you to after sign-in. A same-origin path only; never set when you came straight to /login.', duration: `${OAUTH_STATE_MINUTES} minutes`, essential: true },
-  { name: 'gt_admin, gatetest_admin_session', kind: 'cookie', purpose: 'Operator console sessions. Only set for GateTest staff.', duration: `${ADMIN_COOKIE_HOURS} hours / 7 days`, essential: true },
+  { name: 'gatetest_admin_session', kind: 'cookie', purpose: 'Operator console sessions. Only set for GateTest staff.', duration: `${ADMIN_SESSION_DAYS} days`, essential: true },
   { name: 'gatetest-chat-history-v1', kind: 'localStorage', purpose: 'Keeps your on-site support chat transcript in your own browser: while you are signed in, in session storage for this tab only; signed out, in local storage. Cleared when you sign out. Never sent to us as a whole.', duration: 'Signed in: until you close the tab. Signed out: until you clear site data', essential: false },
   { name: 'Sentry session replay', kind: 'localStorage', purpose: 'Our error-monitoring provider may store a short buffer to reconstruct what happened before an error.', duration: 'Session', essential: false },
 ];
@@ -118,7 +118,7 @@ module.exports = {
   SUPPORT_EMAIL, siteUrl, siteHost,
   LEGAL_ENTITY, POSTAL_ADDRESS, GOVERNING_LAW, VENUE, ARBITRATION_SEAT,
   EFFECTIVE_DATE, LIABILITY_FLOOR_USD, LIABILITY_LOOKBACK_MONTHS,
-  SESSION_DAYS, OAUTH_STATE_MINUTES, ADMIN_COOKIE_HOURS, AUDIT_LOG_YEARS,
+  SESSION_DAYS, OAUTH_STATE_MINUTES, ADMIN_SESSION_DAYS, AUDIT_LOG_YEARS,
   REPO_SNAPSHOT_SECONDS, AI_PROVIDER_RETENTION_DAYS, ADOPTION_RETENTION_MONTHS,
   TELEMETRY_OPT_OUT_ENV, TELEMETRY_OPT_OUT_CONFIG, TELEMETRY_ACCOUNT_KEY_ENV, TELEMETRY_INSTALL_ID_PATH,
   HOSTED_UNSAFE_MODULES, SUB_PROCESSORS, COOKIES,

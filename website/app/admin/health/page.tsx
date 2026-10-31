@@ -16,7 +16,7 @@
 
 import { cookies } from "next/headers";
 import Link from "next/link";
-import { getAdminLoginFromCookies } from "../../lib/admin-session";
+import { getAdminLoginFromCookiesAsync } from "../../lib/admin-session";
 import { DeployPanel } from "./DeployPanel";
 import { SelfTestPanel } from "./SelfTestPanel";
 import "./health.css";
@@ -29,7 +29,7 @@ export const metadata = {
 };
 
 export default async function AdminHealthPage() {
-  const adminLogin = getAdminLoginFromCookies(await cookies());
+  const adminLogin = await getAdminLoginFromCookiesAsync(await cookies());
   if (!adminLogin) {
     return (
       <div className="gt-admin-page gt-health">

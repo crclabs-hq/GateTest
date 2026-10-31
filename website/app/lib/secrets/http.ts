@@ -6,7 +6,7 @@
  *   1. isAdminRequestAsync()          — the admin password cookie (or the internal
  *      admin token); the GitHub-OAuth admin session and the allowlisted,
  *      provider-verified customer email the /admin pages also accept
- *      (getAdminLoginFromCookies) are honoured too, so a page that
+ *      (getAdminLoginFromCookiesAsync) are honoured too, so a page that
  *      renders never answers 401 on its own API. Neither is enough to write:
  *   2. csrfOk() on every mutating request — the same-origin check the password
  *      routes use (app/lib/password-auth-http.ts), imported, not re-written
@@ -20,7 +20,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
-import { getAdminLoginFromCookies } from "@/app/lib/admin-session";
+import { getAdminLoginFromCookiesAsync } from "@/app/lib/admin-session";
 import { clientIp } from "@lib/client-ip";
 import { getDb } from "@/app/lib/db";
 import { createSecretsStore } from "./store";
@@ -57,7 +57,7 @@ export async function requireAdminAsync(req: NextRequest, opts: { mutating?: boo
 }
 
 export async function actorOfAsync(req: NextRequest): Promise<{ actor: string; ip: string }> {
-  const login = getAdminLoginFromCookies(req.cookies);
+  const login = await getAdminLoginFromCookiesAsync(req.cookies);
   // An allowlisted customer sign-in is labelled by its email (admin-session.ts).
   const actor = !login || login === "admin" ? "admin" : login.includes("@") ? `email:${login}` : `github:${login}`;
   return { actor, ip: clientIp(req) };

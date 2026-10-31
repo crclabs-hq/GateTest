@@ -2,13 +2,13 @@
  * /admin/devices — pair and manage the GateTest Ops iPhone app.
  *
  * Server-rendered gate: the same helper the admin layout and every
- * /api/admin/* route use (`getAdminLoginFromCookies`). Signed out, the panel
+ * /api/admin/* route use (`getAdminLoginFromCookiesAsync`). Signed out, the panel
  * never mounts, so no request for the device list is made.
  */
 
 import { cookies } from "next/headers";
 import Link from "next/link";
-import { getAdminLoginFromCookies } from "../../lib/admin-session";
+import { getAdminLoginFromCookiesAsync } from "../../lib/admin-session";
 import DevicesPanel from "./DevicesPanel";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ export const metadata = {
 };
 
 export default async function AdminDevicesPage() {
-  const adminLogin = getAdminLoginFromCookies(await cookies());
+  const adminLogin = await getAdminLoginFromCookiesAsync(await cookies());
   if (!adminLogin) {
     return (
       <div>
