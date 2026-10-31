@@ -59,7 +59,7 @@ class EaaReporter {
       const a = pack.accessibility;
       console.log(`\n  [GateTest] EAA evidence: ${path.relative(this.config.projectRoot, jsonPath)}`);
       console.log(a.status === 'checked'
-        ? `  ${a.findings.length} finding(s) mapped to WCAG 2.1 criteria, ${a.criteria.length} criteria checked${signature.signature ? ' · signed' : ' · unsigned'} · accessibility statement is a DRAFT`
+        ? `  ${a.findings.length} finding(s) mapped to WCAG 2.1 criteria, ${a.criteria.length} A/AA criteria checked${signature.signature ? ' · signed' : ' · unsigned'} · accessibility statement is a DRAFT`
         : `  ACCESSIBILITY NOT CHECKED: ${a.reason}`);
     }
   }

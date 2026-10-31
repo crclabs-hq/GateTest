@@ -38,9 +38,10 @@ const RULE_CRITERIA = Object.freeze({
   'focus-outline': ['2.4.7'],
   'reduced-motion-css': ['2.3.3'],
   'reduced-motion-js': ['2.3.3'],
-  // The module's threshold is the enhanced 7:1 ratio, so a finding may sit above the AA 4.5:1 floor.
-  'contrast-static': ['1.4.3', '1.4.6'],
-  'contrast-live': ['1.4.3', '1.4.6'],
+  // The module's threshold is the enhanced 7:1 ratio: every contrast finding evidences 1.4.6;
+  // 1.4.3 (AA) is added per finding from its measured ratio (see criteriaFor).
+  'contrast-static': ['1.4.6'],
+  'contrast-live': ['1.4.6'],
 });
 
 const NOT_ASSESSED = Object.freeze([
@@ -54,6 +55,21 @@ const NOT_ASSESSED = Object.freeze([
 
 const ruleOf = (name) => { const p = String(name || '').split(':'); return p[0] === 'a11y' ? p[1] : null; };
 const criterion = (id) => ({ id, ...CRITERIA[id] });
+/**
+ * The criteria ONE finding is evidence against. Contrast adds 1.4.3 (AA) only
+ * when the measured ratio is under the AA floor: under 3 for any size, or under
+ * 4.5 when the text is KNOWN to be normal size (the live path knows; static does not).
+ * No parsable ratio: 1.4.6 only.
+ */
+function criteriaFor(rule, check) {
+  const ids = [...RULE_CRITERIA[rule]];
+  if (rule === 'contrast-static' || rule === 'contrast-live') {
+    const ratio = typeof check.contrastRatio === 'number' && Number.isFinite(check.contrastRatio) ? check.contrastRatio : null;
+    if (ratio !== null && (ratio < 3 || (ratio < 4.5 && check.isLargeText === false))) ids.unshift('1.4.3');
+  }
+  return ids;
+}
+
 const NOTHING_RE = /skipp|not applicable|nothing to audit|SPA shell|No URL|No HTML\/template/i;
 
 /** Messages saying part (or all) of the audit did not happen, from passing info checks and not-checked markers. */
@@ -70,7 +86,7 @@ function limitationsOf(mod) {
 /** Pure: the evidence object from a run's `results`. */
 function buildEaaEvidence(results) {
   const mod = (results || []).find((r) => r && r.module === 'accessibility');
-  const base = { standard: 'WCAG 2.1 AA (EN 301 549 v3.2.1 clause 9)', criteria: [], findings: [], unmapped: [], limitations: [] };
+  const base = { standard: 'WCAG 2.1 AA (EN 301 549 v3.2.1 clause 9)', criteria: [], beyondAaBaseline: [], findings: [], unmapped: [], limitations: [] };
   if (!mod || mod.status === 'skipped') {
     return { ...base, status: 'not_checked', reason: 'the accessibility module did not run in this scan (not selected, or skipped); no accessibility evidence was produced' };
   }
@@ -88,21 +104,25 @@ function buildEaaEvidence(results) {
   const unmapped = [];
   for (const c of fails) {
     const rule = ruleOf(c.name);
-    const ids = RULE_CRITERIA[rule];
+    const ids = RULE_CRITERIA[rule] && criteriaFor(rule, c);
     const f = { rule, check: c.name, file: c.file || null, line: c.line || null, severity: c.severity || null, message: String(c.message || '').slice(0, 300) };
     if (!ids) { unmapped.push(f); continue; }
     for (const id of ids) counts[id] = (counts[id] || 0) + 1;
     findings.push({ ...f, criteria: ids.map(criterion) });
   }
-  const tested = [...new Set(Object.values(RULE_CRITERIA).flat())].sort();
-  return { ...base, status: 'checked', reason: null, criteria: tested.map((id) => ({ ...criterion(id), findings: counts[id] || 0 })), findings, unmapped, limitations };
+  // 1.4.3 is added per finding by criteriaFor, so it is not in RULE_CRITERIA but is looked at.
+  const tested = [...new Set([...Object.values(RULE_CRITERIA).flat(), '1.4.3'])].sort();
+  const rows = tested.map((id) => ({ ...criterion(id), findings: counts[id] || 0 }));
+  // A and AA are the EN 301 549 baseline; AAA is reported apart so it is never read as a baseline claim.
+  return { ...base, status: 'checked', reason: null, criteria: rows.filter((r) => r.level !== 'AAA'), beyondAaBaseline: rows.filter((r) => r.level === 'AAA'), findings, unmapped, limitations };
 }
 
 /** The DRAFT accessibility statement; every [TO COMPLETE] is the customer's to fill. */
 function buildStatementDraft(evidence) {
   const withFindings = evidence.criteria.filter((c) => c.findings > 0);
+  const beyond = evidence.beyondAaBaseline.filter((c) => c.findings > 0);
   const automated = evidence.status === 'checked'
-    ? `An automated source check (GateTest accessibility module) looked at ${evidence.criteria.length} WCAG criteria and recorded ${evidence.findings.length} finding(s)${withFindings.length ? ` against: ${withFindings.map((c) => c.id).join(', ')}` : ''}. It says nothing about criteria it did not check. [TO COMPLETE: add manual and assistive-technology results]`
+    ? `An automated source check (GateTest accessibility module) looked at ${evidence.criteria.length} WCAG 2.1 A/AA criteria (the EN 301 549 baseline) and recorded ${withFindings.reduce((n, c) => n + c.findings, 0)} finding-to-criterion mapping(s)${withFindings.length ? ` against: ${withFindings.map((c) => c.id).join(', ')}` : ''}. Beyond that baseline it also looked at AAA criteria ${evidence.beyondAaBaseline.map((c) => c.id).join(', ')}${beyond.length ? `, with findings against: ${beyond.map((c) => c.id).join(', ')}` : ''}. It says nothing about criteria it did not check. [TO COMPLETE: add manual and assistive-technology results]`
     : `Automated evidence was not produced: ${evidence.reason}. [TO COMPLETE: add the results of your own assessment]`;
   return {
     status: 'DRAFT',

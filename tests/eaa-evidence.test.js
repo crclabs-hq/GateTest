@@ -133,3 +133,47 @@ test('tamper: one edited claim fails verify-report, by field name', async () => 
   extra.verdict = 'ok';
   assert.equal(verifyReport(extra, KEY).ok, false);
 });
+
+// Contrast controls: 1.4.3 (AA) is evidenced only by a ratio under the AA floor.
+const { buildEaaEvidence, buildStatementDraft } = require('../src/core/eaa-evidence');
+function contrast(name, d) {
+  const results = [{ module: 'accessibility', status: 'failed', error: '1 error(s)', checks: [{ name, passed: false, severity: 'warning', message: 'm', ...d }] }];
+  const ev = buildEaaEvidence(results);
+  const all = [...ev.criteria, ...ev.beyondAaBaseline];
+  return { ids: ev.findings[0].criteria.map((c) => c.id), n143: all.find((c) => c.id === '1.4.3').findings, n146: all.find((c) => c.id === '1.4.6').findings, ev };
+}
+
+test('contrast: static 5:1 evidences 1.4.6 only; 1.4.3 has 0 findings', () => {
+  const r = contrast('a11y:contrast-static:a.css:1', { contrastRatio: 5 });
+  assert.deepEqual(r.ids, ['1.4.6']);
+  assert.equal(r.n143, 0);
+  assert.equal(r.n146, 1);
+});
+test('contrast: static 2.5:1 evidences both', () => {
+  const r = contrast('a11y:contrast-static:a.css:1', { contrastRatio: 2.5 });
+  assert.deepEqual(r.ids, ['1.4.3', '1.4.6']);
+  assert.equal(r.n143, 1);
+});
+test('contrast: static 4:1 (size unknown) is 1.4.6 only', () => {
+  assert.deepEqual(contrast('a11y:contrast-static:a.css:1', { contrastRatio: 4 }).ids, ['1.4.6']);
+});
+test('contrast: live normal-size 4:1 evidences both', () => {
+  assert.deepEqual(contrast('a11y:contrast-live:1', { contrastRatio: 4, isLargeText: false }).ids, ['1.4.3', '1.4.6']);
+});
+test('contrast: live large-size 3.5:1 evidences 1.4.6 only', () => {
+  const r = contrast('a11y:contrast-live:1', { contrastRatio: 3.5, isLargeText: true });
+  assert.deepEqual(r.ids, ['1.4.6']);
+  assert.equal(r.n143, 0);
+});
+test('contrast: a missing ratio evidences 1.4.6 only', () => {
+  assert.deepEqual(contrast('a11y:contrast-static:a.css:1', {}).ids, ['1.4.6']);
+});
+
+test('AA baseline and AAA are separate groups; the statement counts AA only and names AAA apart', () => {
+  const ev = contrast('a11y:contrast-static:a.css:1', { contrastRatio: 5 }).ev;
+  assert.ok(ev.criteria.every((c) => c.level === 'A' || c.level === 'AA'));
+  assert.deepEqual(ev.beyondAaBaseline.map((c) => c.id), ['1.4.6', '2.3.3']);
+  const text = buildStatementDraft(ev).sections.automatedEvidence;
+  assert.match(text, new RegExp(`${ev.criteria.length} WCAG 2\\.1 A/AA criteria`));
+  assert.match(text, /AAA criteria 1\.4\.6, 2\.3\.3/);
+});
