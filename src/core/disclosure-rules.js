@@ -176,9 +176,104 @@ function guardedClasses(lines, i, back = 3) {
   const text = lines.slice(Math.max(0, i - back), i + 1).join('\n');
   return [...text.matchAll(INSTANCEOF_RE)].map((m) => m[1]);
 }
+const NEGATED_GUARD_RE = /\bif\s*\(\s*!\s*\(?\s*[\w$]+\s+instanceof\s+([A-Z][\w$]*)\s*\)?\s*\)/;
+// The guards that still hold at line i inside one catch: a negated rethrow
+// above (`if (!(e instanceof QuotaError)) throw e;` — everything after it is
+// typed), or an `if (e instanceof QuotaError) {` whose block is still open.
+function enclosingGuardClasses(lines, i, reach = 40) {
+  const out = [];
+  let depthBelow = 0; // net braces from the guard line to just before line i
+  for (let j = i - 1; j >= Math.max(0, i - reach); j--) {
+    for (const ch of lines[j]) { if (ch === '{') depthBelow -= 1; else if (ch === '}') depthBelow += 1; }
+    if (/\bcatch\s*\(/.test(lines[j])) break;
+    const neg = NEGATED_GUARD_RE.exec(lines[j]);
+    if (neg && /\b(?:throw|return)\b/.test(lines.slice(j, j + 2).join(' '))) { out.push(neg[1]); continue; }
+    // Walking upward, braces opened on line j and still unclosed by i leave depthBelow < 0 after counting line j.
+    if (depthBelow < 0) {
+      for (const m of lines[j].matchAll(INSTANCEOF_RE)) out.push(m[1]);
+      depthBelow = 0;
+    }
+  }
+  return out;
+}
+function typedClassesAt(lines, i) {
+  return [...guardedClasses(lines, i), ...enclosingGuardClasses(lines, i)];
+}
 function typedErrorGuard(lines, i) {
-  const classes = guardedClasses(lines, i);
+  const classes = typedClassesAt(lines, i);
   return classes.length > 0 && classes.every((c) => c !== 'Error');
+}
+
+// A handler is trusted when the SERVER OBJECT it is registered on is bound to
+// loopback by its own `listen` / `serve` call, and no other bind of that same
+// object is wider. A `host:` on a database pool or an HTTP client is not a
+// bind, and a second server on 0.0.0.0 in the same file does not inherit it.
+const LOOPBACK = '["\'`](?:127\\.0\\.0\\.1|localhost|::1)["\'`]';
+const LOOPBACK_RE = new RegExp(LOOPBACK);
+const LOOPBACK_DEFAULT_RE = new RegExp(`\\b([\\w$]+)\\s*=\\s*[^;\\n]*(?:\\?\\?|\\|\\|)\\s*${LOOPBACK}`);
+const LISTEN_RE = /\b([\w$]+)\s*\.\s*listen\s*\(/;
+const SERVE_OBJ_RE = /\b(?:Bun\s*\.\s*)?serve\s*\(\s*\{|\bexport\s+default\s+\{/;
+const REGISTER_RE = /\b([\w$]+)\s*\.\s*(?:get|post|put|patch|delete|all|use|onError|route|on)\s*\(/;
+
+function balanced(lines, i, open, close, cap = 60, from = 0) {
+  let depth = 0; let started = false; const out = [];
+  for (let k = i; k < Math.min(lines.length, i + cap); k++) {
+    const ln = k === i ? lines[k].slice(from) : lines[k];
+    out.push(ln);
+    for (const ch of ln) { if (ch === open) { depth++; started = true; } else if (ch === close) depth--; }
+    if (started && depth <= 0) break;
+  }
+  return out.join('\n');
+}
+
+/** Map: server object name → true when EVERY bind of it is loopback. */
+function serverBinds(lines) {
+  const defaults = new Set();
+  for (const l of lines) { const d = LOOPBACK_DEFAULT_RE.exec(l); if (d && !isComment(l)) defaults.add(d[1]); }
+  // A host expression that can also evaluate to a wildcard is not loopback.
+  const isLoop = (txt) => !/["'`](?:0\.0\.0\.0|::)["'`]/.test(txt) && (LOOPBACK_RE.test(txt) || [...txt.matchAll(/[\w$]+/g)].some((m) => defaults.has(m[0])));
+  const binds = new Map();
+  const note = (name, loop) => binds.set(name, (binds.has(name) ? binds.get(name) : true) && loop);
+  lines.forEach((line, i) => {
+    if (isComment(line)) return;
+    const l = LISTEN_RE.exec(line);
+    if (l) note(l[1], isLoop(balanced(lines, i, '(', ')', 4, l.index + l[0].length - 1)));
+    const s = SERVE_OBJ_RE.exec(line);
+    if (!s) return;
+    const obj = balanced(lines, i, '{', '}', 60, s.index + s[0].length - 1);
+    const f = /\bfetch\s*:\s*([\w$]+)\s*\.\s*fetch\b/.exec(obj);
+    if (!f) return;
+    const host = /\b(?:hostname|host)\s*:\s*([^,}\n]+)/.exec(obj);
+    note(f[1], !!host && isLoop(host[1]));
+  });
+  return binds;
+}
+
+/** The server object the route / procedure enclosing line i is registered on. */
+function handlerServer(lines, i) {
+  for (let j = i; j >= Math.max(0, i - 250); j--) {
+    if (TOP_LEVEL_FN_RE.test(lines[j])) return null;
+    if (isComment(lines[j]) || /^\s*import\b/.test(lines[j])) continue;
+    const r = REGISTER_RE.exec(lines[j]);
+    if (r) return r[1];
+  }
+  return null;
+}
+function trustedLoopbackHandler(lines, i, binds) {
+  if (binds.size === 0) return false;
+  const server = handlerServer(lines, i);
+  return !!server && binds.get(server) === true;
+}
+
+// `err.message` used to DECIDE (compared, tested, truthiness) carries no text
+// to the response: `err.message.includes("duplicate") ? "Exists" : "Failed"`.
+function isDecisionUse(line, start, end) {
+  const after = line.slice(end);
+  const before = line.slice(0, start);
+  if (/^(?:\s*\.\s*(?:toLowerCase|toUpperCase|trim)\(\s*\))*\s*\.\s*(?:includes|startsWith|endsWith|match|test|indexOf|search)\s*\(/.test(after)) return true;
+  if (/^\s*[!=]==?\s*["'`]/.test(after) || /["'`]\s*[!=]==?\s*$/.test(before)) return true;
+  if (/\.\s*test\(\s*$/.test(before)) return true;
+  return /^\s*\?(?![.?])/.test(after) && /(?:^|[(\s!&|])$/.test(before);
 }
 
 // An explicit suppression on the line or the line above, for a surface the
@@ -201,6 +296,7 @@ function caughtMessageOn(line, lines, i) {
   const shapes = [/(?<![\w$.])([\w$]+)\.message\b/g, /\(\s*([\w$]+)\s+as\s+[\w$.]+\s*\)\.message\b/g, /\bString\(\s*([\w$]+)\s*\)/g];
   for (const re of shapes) {
     for (const m of line.matchAll(re)) {
+      if (isDecisionUse(line, m.index, m.index + m[0].length)) continue;
       if (isCaughtError(m[1], lines, i)) return m[1];
     }
   }
@@ -225,12 +321,14 @@ function enclosingCall(lines, i, re, back = 8) {
 function errorDetailLeak(relPath, lines) {
   const out = [];
   if (OPERATOR_PATH_RE.test(String(relPath).replace(/\\/g, '/'))) return out;
+  const binds = serverBinds(lines);
   const throwsEnvName = lines.some((l) => !isComment(l) && THROW_ENV_RE.test(l) && ENV_NAME_RE.test(l))
     || lines.some((l, i) => !isComment(l) && THROW_ENV_RE.test(l) && ENV_NAME_RE.test(lines.slice(i, i + 3).join(' ')));
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (isComment(line) || LOG_LINE_RE.test(line)) continue;
     if (LEAK_OK_RE.test(line) || (i > 0 && LEAK_OK_RE.test(lines[i - 1]))) continue;
+    if (trustedLoopbackHandler(lines, i, binds)) continue;
     const facing = FACING_KEY_RE.exec(line);
     if (facing && ENV_NAME_RE.test(line.slice(facing.index))) {
       const tail = line.slice(facing.index);
@@ -372,7 +470,12 @@ function buildDisclosureContext(files) {
         const code = call.replace(/(['"])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
         if (UPSTREAM_TEXT_RE.test(call) || /\b(?:detail|body|responseText)\b/.test(code)) leaky.add(m[1]);
       }
-      if (/\berrorFormatter\b/.test(lines[i]) && lines.slice(i, i + 12).some((l) => /INTERNAL_SERVER_ERROR/.test(l) && /\bcause\b/.test(l))) scrubsInternal = true;
+      if (/\berrorFormatter\b/.test(lines[i])) {
+        const win = lines.slice(i, i + 12);
+        // The formatter scrubs INTERNAL errors that carry a cause (the code and the
+        // cause test may sit on neighbouring lines of one condition).
+        if (win.some((l) => /INTERNAL_SERVER_ERROR/.test(l)) && win.some((l) => /\bcause\b/.test(l))) scrubsInternal = true;
+      }
     }
   }
   const curatedErrors = new Set([...defined].filter((c) => !leaky.has(c)));
@@ -381,6 +484,8 @@ function buildDisclosureContext(files) {
 
 function upstreamErrorLeak(relPath, lines, ctx = null) {
   const out = [];
+  // Alone (a unit test, a single file) the rule still knows this file's own classes.
+  if (!ctx) ctx = buildDisclosureContext([{ content: lines.join('\n') }]);
   const curated = (classes) => ctx && classes.length > 0 && classes.every((c) => ctx.curatedErrors.has(c));
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -397,9 +502,9 @@ function upstreamErrorLeak(relPath, lines, ctx = null) {
       if (SANITISE_CALL_RE.test(lines.slice(i + 1, i + 4).join('\n'))) continue;
     }
     if (trpc) {
-      if (curated(guardedClasses(lines, i, 6).filter((c) => c !== 'TRPCError'))) continue;
+      if (curated([...guardedClasses(lines, i, 6), ...enclosingGuardClasses(lines, i)].filter((c) => c !== 'TRPCError'))) continue;
       const block = lines.slice(Math.max(0, i - 4) + trpcStart, i + 4).join('\n');
-      if (ctx && ctx.scrubsInternal && /INTERNAL_SERVER_ERROR/.test(block) && /\bcause\s*[:,}]/.test(block)) continue;
+      if (ctx && /INTERNAL_SERVER_ERROR/.test(block) && (ctx.scrubsInternal && /\bcause\s*[:,}]/.test(block))) continue;
     }
     out.push({
       rule: 'upstream-error-leak',
