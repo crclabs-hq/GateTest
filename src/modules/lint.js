@@ -232,11 +232,13 @@ class LintModule extends BaseModule {
 
     let errorCount = 0;
     let warningCount = 0;
+    let located = [];
     try {
       const results = JSON.parse(stdout);
       for (const fileResult of results) {
         errorCount += fileResult.errorCount;
         warningCount += fileResult.warningCount;
+        located = located.concat(this._eslintLocatedErrors(fileResult, projectRoot));
       }
     } catch {
       // ESLint exited non-zero AND we couldn't parse JSON, and it wasn't
@@ -275,21 +277,76 @@ class LintModule extends BaseModule {
           : 'ESLint passed with zero issues',
       });
     } else {
-      result.addCheck('lint:eslint', false, {
-        message: `ESLint: ${errorCount} error(s), ${warningCount} warning(s)`,
-        suggestion: 'Run "npx eslint . --fix" to auto-fix, then manually resolve remaining issues',
-        autoFix: () => {
-          const fix = this._exec('npx eslint . --fix 2>/dev/null', { cwd: projectRoot, timeout: 120000 });
-          return {
-            fixed: fix.exitCode === 0,
-            description: fix.exitCode === 0
-              ? 'ESLint auto-fixed all issues'
-              : 'ESLint --fix applied partial fixes (some issues remain)',
-            filesChanged: [],
-          };
-        },
-      });
+      this._reportEslintErrors(result, projectRoot, { errorCount, located });
     }
+  }
+
+  /**
+   * The error-severity messages ESLint attached to one file, each with the
+   * file, line, column and rule ESLint printed. Until 2026-10-31 only the
+   * counts were read, so a blocking "ESLint: 1 error(s)" carried no file,
+   * line or rule: nothing to fix and nothing to ignore.
+   */
+  _eslintLocatedErrors(fileResult, projectRoot) {
+    if (!fileResult || !Array.isArray(fileResult.messages) || typeof fileResult.filePath !== 'string') return [];
+    const file = path.relative(projectRoot, fileResult.filePath).split(path.sep).join('/');
+    return fileResult.messages
+      .filter((m) => m && m.severity === 2)
+      .map((m) => ({
+        file,
+        line: Number.isInteger(m.line) ? m.line : undefined,
+        column: Number.isInteger(m.column) ? m.column : undefined,
+        rule: m.ruleId || (m.fatal ? 'parse-error' : 'unknown'),
+        text: String(m.message || '').slice(0, 200),
+      }));
+  }
+
+  /**
+   * One check per file with errors, each located. When ESLint reported an
+   * error count but no message could be located, the count is NOT a finding
+   * anyone can act on: it is reported as not checked (a warning that says
+   * so), never as an unlocated blocker (Doctrine 1 and 6).
+   */
+  _reportEslintErrors(result, projectRoot, { errorCount, located }) {
+    if (located.length === 0) {
+      result.addCheck('lint:eslint', false, {
+        severity: 'warning',
+        message: `NOT CHECKED: ESLint reported ${errorCount} error(s) but gave no file, line or rule for them, so none can be acted on`,
+        suggestion: 'Run "npx eslint ." in the project to see them',
+      });
+      return;
+    }
+    const byFile = new Map();
+    for (const e of located) {
+      if (!byFile.has(e.file)) byFile.set(e.file, []);
+      byFile.get(e.file).push(e);
+    }
+    let first = true;
+    for (const [file, errs] of byFile) {
+      const head = errs[0];
+      const more = errs.length > 1 ? ` (+${errs.length - 1} more in this file)` : '';
+      result.addCheck('lint:eslint', false, {
+        file,
+        line: head.line,
+        column: head.column,
+        message: `ESLint ${head.rule}: ${head.text}${more}`,
+        details: errs.map((e) => `${e.line || '?'}:${e.column || '?'} ${e.rule} ${e.text}`),
+        suggestion: 'Run "npx eslint . --fix" to auto-fix, then manually resolve remaining issues',
+        ...(first ? { autoFix: () => this._eslintAutoFix(projectRoot) } : {}),
+      });
+      first = false;
+    }
+  }
+
+  _eslintAutoFix(projectRoot) {
+    const fix = this._exec('npx eslint . --fix 2>/dev/null', { cwd: projectRoot, timeout: 120000 });
+    return {
+      fixed: fix.exitCode === 0,
+      description: fix.exitCode === 0
+        ? 'ESLint auto-fixed all issues'
+        : 'ESLint --fix applied partial fixes (some issues remain)',
+      filesChanged: [],
+    };
   }
 
   _runStylelint(projectRoot, result) {
