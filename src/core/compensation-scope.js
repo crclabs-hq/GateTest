@@ -1,0 +1,245 @@
+'use strict';
+
+/**
+ * compensationScope (#17804) — resources created where a failure cannot reach
+ * their undo. Three hazards, all measured on Tallrig's tenant provisioner:
+ *
+ *   between   A statement that can throw (an `await`) sits BETWEEN a create
+ *             and the try / finally / `.catch` that undoes it. `CREATE ROLE`
+ *             ran, then `CREATE DATABASE` threw inside the same callback, and
+ *             the rollback below never ran: an orphan login role per failure.
+ *   after     A create placed AFTER the compensating scope, covered by no
+ *             undo, with a later `await` that can throw.
+ *   swallowed The undo itself is wrapped so its failure vanishes
+ *             (`.catch(() => {})`, an empty catch around the delete): the
+ *             orphan is left and nothing records it.
+ *
+ * QUIET by design: `const r = await create(); try { use(r) } catch { undo(r) }`
+ * with NOTHING between create and try. That is the idiom; if the create throws
+ * there is nothing to undo.
+ *
+ * Reads the statement tree (code-tree.js) so a create inside a callback
+ * (`withAdminClient(async c => { CREATE ROLE })`), a multi-line call and a
+ * one-line `try { } catch { }` all resolve. SQL comes from the one extractor
+ * (sql-in-code.js). A helper undo (`cleanupTenant(x)`, `deleteTenantProject`)
+ * is followed ONE level into its definition in the same file; a helper defined
+ * elsewhere cannot be read and is assumed to cover creates that share a value
+ * with its arguments.
+ */
+
+const { buildTree, flatten, isAncestor } = require('./code-tree');
+const { sqlInStatement, literals, keysOf } = require('./sql-in-code');
+
+const CREATE_VERBS = new Set(['create', 'provision', 'allocate', 'register', 'spawn', 'mint', 'issue']);
+const UNDO_VERBS = new Set(['delete', 'del', 'remove', 'destroy', 'drop', 'revoke', 'deprovision', 'teardown', 'cleanup', 'deallocate', 'unregister', 'terminate', 'rollback', 'undo']);
+const ONE_WORD_UNDO = new Set(['delete', 'del', 'remove', 'destroy', 'drop', 'revoke', 'terminate']);
+const SQL_KINDS = 'ROLE|USER|DATABASE|SCHEMA|EXTENSION|BUCKET|TABLE|VIEW|INDEX|SEQUENCE|SERVER|SUBSCRIPTION|PUBLICATION';
+const SQL_OP_RE = new RegExp(`\\b(CREATE|DROP)\\s+(${SQL_KINDS})\\b`, 'i');
+const HEAD_RE = /^(?:(?:const|let|var)\s+([\w$]+)(?:\s*:\s*[^=]+)?\s*=\s*|([\w$.]+)\s*=\s*)?(?:return\s+)?(?:await\s+)?(?:void\s+)?((?:[\w$]+\??\.)*[\w$]+)\s*(?:<[^>()]*>)?\(/;
+const FN_HEAD_RE = /^(?:export\s+)?(?:async\s+)?function\b|^(?:(?:public|private|protected|static|async|get|set)\s+)*(?!if\b|for\b|while\b|switch\b|catch\b|with\b)[\w$]+\s*\([^)]*\)\s*(?::\s*[^{]+)?$|^(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*$/;
+const LOG_RE = /^(?:await\s+)?(?:console|logger|log)\b/;
+const NOOP_CATCH_RE = /\.catch\(\s*(?:noop|(?:async\s*)?\(\s*[\w$]*\s*\)\s*=>\s*(?:null|undefined|void 0|\{\s*\}))\s*\)/;
+
+const norm = (w) => (w === 'user' ? 'role' : w.replace(/ies$/, 'y').replace(/s$/, ''));
+const words = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split('_').filter(Boolean);
+const idents = (t) => (t.match(/[A-Za-z_$][\w$]*/g) || []).filter((w) => !['await', 'new', 'this', 'const', 'let', 'var', 'true', 'false', 'null', 'undefined', 'async'].includes(w));
+
+/** Creates and undos a statement performs: [{ op, noun, keys, callee, helper, line }]. */
+/** A type-level member (`removeContainer(id: string): Promise<void>` in an interface) is not a call. */
+function isDeclaration(st) {
+  if (!/\bawait\b|=/.test(st.m) && /\)\s*\??:\s*\S/.test(st.m)) return true;
+  for (let n = st.parent; n; n = n.parent) if (/^(?:export\s+)?(?:declare\s+)?(?:interface|type|enum|namespace)\b/.test(n.m)) return true;
+  return false;
+}
+
+function opsOf(st, vars = new Map()) {
+  if (isDeclaration(st)) return [];
+  const text = st.m.replace(IF_PREFIX_RE, '');
+  const h = HEAD_RE.exec(text);
+  if (!h) return [];
+  const callee = h[3];
+  const segs = callee.replace(/\?/g, '').split('.');
+  const last = segs[segs.length - 1];
+  const args = text.slice(h[0].length);
+  const argKeys = new Set(idents(args));
+  const assigned = h[1] || h[2];
+  const base = { callee, line: st.line + 1, st };
+  const out = [];
+  for (const q of sqlOf(st, args, vars)) {
+    const m = SQL_OP_RE.exec(q.sql);
+    if (m) out.push({ ...base, op: m[1].toUpperCase() === 'CREATE' ? 'create' : 'undo', noun: norm(m[2].toLowerCase()), keys: new Set([...q.keys, ...argKeys]), callee: `${m[1].toUpperCase()} ${m[2].toUpperCase()}`, sql: true });
+  }
+  if (out.length) return out;
+  const w = words(last);
+  const lone = w.length === 1 && segs.length > 1;
+  const noun = norm(lone ? segs[segs.length - 2].toLowerCase() : w[w.length - 1] || '');
+  if ((w.length >= 2 || lone) && CREATE_VERBS.has(w[0])) {
+    const keys = new Set(argKeys);
+    if (assigned) keys.add(assigned);
+    return [{ ...base, op: 'create', noun, keys }];
+  }
+  if ((w.length >= 2 && UNDO_VERBS.has(w[0])) || (lone && ONE_WORD_UNDO.has(w[0]))) {
+    return [{ ...base, op: 'undo', noun, keys: argKeys, helper: w.length >= 2 }];
+  }
+  return [];
+}
+
+const IF_PREFIX_RE = /^(?:else\s+)?if\s*\((?:[^()]|\([^()]*\))*\)\s*/;
+
+/** SQL a statement runs: literal arguments, or the literals of the variable it passes (`query(roleDdl)`). */
+function sqlOf(st, args, vars) {
+  const direct = sqlInStatement(st.m, st.r);
+  if (direct.length) return direct;
+  const arg = /^\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(args);
+  const def = arg && vars.get(arg[1]);
+  return def && /(?:^|[.\s(])(?:query|exec|execInDatabase|execute|run|unsafe)\s*\(/.test(st.m) ? def : [];
+}
+
+const keysMatch = (a, b) => a.size === 0 || b.size === 0 || [...a].some((k) => b.has(k));
+
+/** `const ddl = \`CREATE ROLE ...\`` -> name -> its SQL literals, so `query(ddl)` can be read. */
+function variables(flat) {
+  const vars = new Map();
+  for (const n of flat) {
+    const m = /^(?:const|let|var)\s+([\w$]+)(?:\s*:\s*[^=]+)?\s*=/.exec(n.m);
+    if (!m) continue;
+    const lits = literals(n.r).filter((l) => /\b(?:CREATE|DROP)\b/i.test(l.body));
+    if (lits.length) vars.set(m[1], lits.map((l) => ({ sql: l.body, keys: keysOf(l.body) })));
+  }
+  return vars;
+}
+
+/** Function definitions in the file by name -> block node. */
+function definitions(flat) {
+  const defs = new Map();
+  for (const n of flat) {
+    if (n.kind !== 'block') continue;
+    const m = /^(?:export\s+)?(?:async\s+)?function\s+([\w$]+)|^(?:(?:public|private|protected|static|async)\s+)*([\w$]+)\s*\(|^(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?\(/.exec(n.m);
+    const name = m && (m[1] || m[2] || m[3]);
+    if (name && FN_HEAD_RE.test(n.m)) defs.set(name, n);
+  }
+  return defs;
+}
+
+/** Nouns a named helper undoes, read one level into its body; null when not defined here. */
+function helperNouns(name, ctx) {
+  const { defs, flat } = ctx;
+  const def = defs.get(name);
+  if (!def) return null;
+  const nouns = new Set();
+  for (let i = def.idx + 1; i <= def.last; i += 1) {
+    opsOf(flat[i], ctx.vars).filter((o) => o.op === 'undo').forEach((o) => nouns.add(o.noun));
+  }
+  return nouns;
+}
+
+function covers(u, c, ctx) {
+  if (!u.helper && u.noun === c.noun && keysMatch(u.keys, c.keys)) return true;
+  if (u.sql) return u.noun === c.noun && keysMatch(u.keys, c.keys);
+  const nouns = helperNouns(u.callee.split('.').pop(), ctx);
+  if (nouns) return nouns.has(c.noun);
+  return keysMatch(u.keys, c.keys) && u.keys.size > 0;
+}
+
+const fnRoot = (node) => { for (let n = node.parent; n; n = n.parent) if (!n.parent || FN_HEAD_RE.test(n.m)) return n; return null; };
+
+/** Undo scopes: catch / finally blocks (scope starts at their try) and `.catch(` callbacks. */
+function undoScopes(flat, ctx) {
+  const scopes = [];
+  for (const n of flat) {
+    if (n.kind !== 'block') continue;
+    const isCatchBlock = /^(?:catch\b|finally\b)/.test(n.m);
+    const isPromiseCatch = /\.catch\(\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*$/.test(n.m);
+    if (!isCatchBlock && !isPromiseCatch) continue;
+    let tryNode = null;
+    if (isCatchBlock) {
+      const sibs = n.parent.items;
+      for (let i = sibs.indexOf(n) - 1; i >= 0; i -= 1) {
+        if (sibs[i].m === 'try') { tryNode = sibs[i]; break; }
+        if (!/^catch\b/.test(sibs[i].m)) break;
+      }
+      if (!tryNode) continue;
+    }
+    const undos = [];
+    for (let i = n.idx + 1; i <= n.last; i += 1) undos.push(...opsOf(flat[i], ctx.vars).filter((o) => o.op === 'undo'));
+    if (undos.length === 0) continue;
+    scopes.push({ block: n, tryNode, start: tryNode ? tryNode.idx : n.idx, end: n.last, undos, root: fnRoot(n), ctx });
+  }
+  return scopes;
+}
+
+const throwing = (n) => /\bawait\b/.test(n.m) && !/^\s*throw\b/.test(n.m) && !LOG_RE.test(n.m) && !/^(?:export\s+)?(?:async\s+)?function\b/.test(n.m);
+
+function betweenFindings(scope, creates, flat) {
+  const out = [];
+  for (const c of creates) {
+    if (c.st.idx > scope.start || (scope.tryNode && c.st.idx > scope.tryNode.idx && c.st.idx <= scope.tryNode.last)) continue;
+    if (!scope.undos.some((u) => covers(u, c, scope.ctx))) continue;
+    const mid = flat.slice(c.st.idx + 1, scope.start).filter((n) => throwing(n) && !isAncestor(n, c.st));
+    if (mid.length) out.push({ kind: 'between', line: c.line, callee: c.callee, undo: scope.undos[0].callee, tryLine: flat[scope.start].line + 1, throwLine: mid[0].line + 1 });
+  }
+  return out;
+}
+
+function afterFindings(scopes, creates, flat) {
+  const out = [];
+  for (const c of creates) {
+    const prior = scopes.filter((s) => s.end < c.st.idx && s.root === fnRoot(c.st));
+    if (!prior.length) continue;
+    const covered = scopes.some((s) => s.root === fnRoot(c.st) && s.undos.some((u) => covers(u, c, s.ctx))
+      && ((s.tryNode && c.st.idx > s.tryNode.idx && c.st.idx <= s.tryNode.last) || s.start > c.st.idx));
+    if (covered) continue;
+    const later = flat.slice(c.st.idx + 1).find((n) => throwing(n) && fnRoot(n) === fnRoot(c.st));
+    if (later) out.push({ kind: 'after', line: c.line, callee: c.callee, undo: prior[0].undos[0].callee, tryLine: flat[prior[0].start].line + 1, throwLine: later.line + 1 });
+  }
+  return out;
+}
+
+function swallowedFindings(scopes, flat) {
+  const out = [];
+  for (const s of scopes) {
+    for (const u of s.undos) {
+      const wrapped = NOOP_CATCH_RE.test(u.st.m) || emptyCatchHead(u.st, flat);
+      if (wrapped) out.push({ kind: 'swallowed', line: u.line, callee: u.callee, undo: u.callee });
+    }
+  }
+  return out;
+}
+
+/** `await undo().catch(() => {` + an empty body, or the undo inside a try whose catch is empty. */
+function emptyCatchHead(st, flat) {
+  if (/\.catch\(\s*(?:async\s*)?\([^)]*\)\s*=>\s*$/.test(st.m) && st.kind === 'block') return st.items.length === 0;
+  const parent = st.parent;
+  if (!parent || parent.m !== 'try') return false;
+  const sibs = parent.parent.items;
+  const next = sibs[sibs.indexOf(parent) + 1];
+  return Boolean(next && /^catch\b/.test(next.m) && next.items.length === 0 && flat.length > 0);
+}
+
+/**
+ * @param {string[]} masked lines with strings and comments blanked
+ * @param {string[]} raw    the same lines, raw
+ * @returns {Array<{kind:'between'|'after'|'swallowed', line:number, callee:string, undo:string, tryLine?:number, throwLine?:number}>} 1-based
+ */
+function compensationScopeFindings(masked, raw) {
+  const root = buildTree(masked, raw);
+  const flat = flatten(root);
+  const ctx = { defs: definitions(flat), flat, vars: variables(flat) };
+  const scopes = undoScopes(flat, ctx);
+  if (scopes.length === 0) return [];
+  const creates = [];
+  for (const n of flat) creates.push(...opsOf(n, ctx.vars).filter((o) => o.op === 'create'));
+  const out = [];
+  const seen = new Set();
+  for (const s of scopes) {
+    for (const f of betweenFindings(s, creates.filter((c) => fnRoot(c.st) === s.root), flat)) {
+      const key = `${f.kind}:${f.line}`;
+      if (!seen.has(key)) { seen.add(key); out.push(f); }
+    }
+  }
+  for (const f of afterFindings(scopes, creates, flat)) if (!seen.has(`${f.kind}:${f.line}`)) out.push(f);
+  out.push(...swallowedFindings(scopes, flat));
+  return out.sort((a, b) => a.line - b.line);
+}
+
+module.exports = { compensationScopeFindings };

@@ -104,6 +104,16 @@
  *            `.fetch()`, `.send()`, `await*`) with NO `await` and NO
  *            `.then(` / `.catch(` — fire-and-forget
  *            (rule: `error-swallow:floating-promise:<rel>:<line>`)
+ *   warning: compensation scope (#17804, src/core/compensation-scope.js): a
+ *            create whose undo (a catch / finally / `.catch` below it) can be
+ *            skipped. `compensation-between`: an `await` sits between the
+ *            create and the try that undoes it; `compensation-after`: a create
+ *            after the compensating try is covered by nothing;
+ *            `compensation-swallowed`: the undo's own failure is swallowed.
+ *            The idiom `const r = await create(); try { use(r) } catch {
+ *            undo(r) }` with nothing between stays quiet. Not reported in
+ *            test/benchmark code.
+ *            (rules: `error-swallow:compensation-<kind>:<rel>:<line>`)
  *
  * TODO(gluecron): Once Gluecron runs first-party CI and ships its own
  * SDK, extend floating-promise detection to the Gluecron API client
@@ -117,6 +127,7 @@ const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { classifyEmptyCatch, enclosingContext, enclosingBlocks, isTeardownName, nameWords, tryBlockBefore } = require('../core/guarded-catch');
 const { createNeverRejects } = require('../core/never-rejects');
+const { compensationScopeFindings } = require('../core/compensation-scope');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -613,7 +624,27 @@ class ErrorSwallowModule extends BaseModule {
       }
     }
 
+    this._result = result;
+    if (!isHarness) issues += this._compensationScope(masked, lines, rel);
     return issues;
+  }
+
+  _compensationScope(masked, lines, rel) {
+    const WHY = {
+      between: (f) => `\`${f.callee}\` is created, then an \`await\` at line ${f.throwLine} can throw before the try at line ${f.tryLine} that undoes it with \`${f.undo}\`: the undo never runs and the resource is orphaned`,
+      after: (f) => `\`${f.callee}\` is created after the compensating try at line ${f.tryLine} (\`${f.undo}\`), so nothing undoes it if the await at line ${f.throwLine} throws`,
+      swallowed: (f) => `the undo \`${f.callee}\` has its own failure swallowed: when the delete fails the orphan stays and nothing records it`,
+    };
+    let n = 0;
+    for (const f of compensationScopeFindings(masked, lines)) {
+      n += this._flag(this._result, `error-swallow:compensation-${f.kind}:${rel}:${f.line}`, {
+        severity: 'warning', file: rel, line: f.line, message: WHY[f.kind](f),
+        suggestion: f.kind === 'swallowed'
+          ? 'Log the failed undo by resource name and record it for a reconciler; never `.catch(() => {})` a delete that cleans up after a failure.'
+          : 'Put the create inside the try (or register the undo BEFORE the create runs) and make the undo idempotent (DROP ... IF EXISTS).',
+      });
+    }
+    return n;
   }
 
   /**

@@ -1,0 +1,56 @@
+'use strict';
+
+/**
+ * Orchestrates the Postgres rules of sqlMigrations (#17804): the migration
+ * rules in pg-privileges.js, the backup-role rule in pg-backup-role.js, and
+ * the SQL that lives in application code (sql-in-code.js), which feeds the
+ * role index, the CONNECT rule and the RLS detection. One walk's file lists in,
+ * findings out.
+ */
+
+const fs = require('fs');
+const { repoRelative } = require('./repo-path');
+const { buildTree, flatten } = require('./code-tree');
+const { sqlInSource } = require('./sql-in-code');
+const { pgPrivilegeFindings, buildRoleIndex } = require('./pg-privileges');
+const { backupRoleFindings, findRls } = require('./pg-backup-role');
+
+// Cheap pre-filter: parse a source file only if it mentions DDL we care about.
+const DDL_HINT_RE = /\b(?:CREATE|ALTER)\s+(?:ROLE|USER|DATABASE|EXTENSION)\b|ROW\s+LEVEL\s+SECURITY|\bREVOKE\b[^;`'"]*\bDATABASE\b/i;
+
+const readSafe = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
+
+/**
+ * SQL strings in application source: [{ sql, keys, line, rel }].
+ * `mask` turns file text into masked lines (BaseModule._maskedLines).
+ */
+function codeSqlOf(projectRoot, sourceFiles, mask) {
+  const out = [];
+  for (const file of sourceFiles) {
+    const text = readSafe(file);
+    if (text === null || !DDL_HINT_RE.test(text)) continue;
+    const raw = text.split(/\r?\n/);
+    const flat = flatten(buildTree(mask(text), raw));
+    const rel = repoRelative(projectRoot, file);
+    for (const item of sqlInSource(null, raw, flat.filter((n) => n.kind === 'stmt' || n.kind === 'block'))) out.push({ ...item, rel });
+  }
+  return out;
+}
+
+/**
+ * @param {string} projectRoot
+ * @param {{migrations:string[], allSql:string[], configs:string[], scripts:string[], units:string[]}} files
+ * @param {Array} codeSql from codeSqlOf
+ */
+function pgFindings(projectRoot, files, codeSql) {
+  const out = pgPrivilegeFindings(projectRoot, files, codeSql);
+  const load = (list) => list.map((f) => ({ rel: repoRelative(projectRoot, f), text: readSafe(f) })).filter((x) => x.text !== null);
+  const migrations = load(files.migrations);
+  const codeSources = codeSql.map((c) => ({ rel: c.rel, text: c.sql }));
+  const rls = findRls([...migrations, ...codeSources]);
+  if (!rls) return out;
+  const roleIndex = buildRoleIndex([...load(files.allSql).map((x) => x.text), ...codeSql.map((c) => c.sql)]);
+  return [...out, ...backupRoleFindings({ rls, scripts: load(files.scripts), units: load(files.units), roleIndex })];
+}
+
+module.exports = { pgFindings, codeSqlOf };

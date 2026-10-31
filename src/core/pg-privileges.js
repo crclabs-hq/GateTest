@@ -196,9 +196,17 @@ function classifyRole(ctx, role) {
 }
 
 /** Databases revoked from PUBLIC anywhere in the migrations (names, or a dynamic marker). */
-function collectRevokedDatabases(texts) {
+const lastIdent = (expr) => (String(expr).match(/[A-Za-z_$][\w$]*/g) || ['?']).pop().toLowerCase();
+const CODE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*|\$\{[^}]*\})/gi;
+/** A database named in SQL-in-code: a literal name, or `$key` for `${expr}` (the value it names). */
+const dbKey = (token) => (token.startsWith('${') ? `$${lastIdent(token)}` : unquote(token).toLowerCase());
+
+function collectRevokedDatabases(texts, codeSql = []) {
   const names = new Set();
   let dynamic = false;
+  for (const item of codeSql) {
+    for (const { m } of matchesWithLine(item.sql, REVOKE_DB_RE)) names.add(dbKey(m[1].replace(/''/g, '')));
+  }
   for (const raw of texts) {
     for (const { m } of matchesWithLine(stripSqlComments(raw), REVOKE_DB_RE)) {
       const target = unquote(m[1]).replace(/''/g, '');
@@ -207,6 +215,23 @@ function collectRevokedDatabases(texts) {
     }
   }
   return { names, dynamic };
+}
+
+/** CREATE DATABASE issued from application code (Tallrig's provisioners), paired by the value it names. */
+function openConnectInCode(codeSql, ctx) {
+  const out = [];
+  for (const item of codeSql) {
+    for (const { m } of matchesWithLine(item.sql, CODE_DB_RE)) {
+      const key = dbKey(m[1]);
+      if (ctx.revokedDbs.names.has(key) || ctx.revokedDbs.dynamic) continue;
+      out.push({
+        id: 'pg-open-connect', severity: 'warning', line: item.line, file: item.rel,
+        message: `\`CREATE DATABASE ${m[1]}\` runs from code with no \`REVOKE CONNECT ... ON DATABASE\` of the same database from PUBLIC anywhere in the repo: PostgreSQL grants CONNECT to PUBLIC by default, so every role in the cluster can open it`,
+        suggestion: 'Run `REVOKE ALL ON DATABASE <db> FROM PUBLIC` straight after the CREATE and GRANT CONNECT only to the owner and the backup role.',
+      });
+    }
+  }
+  return out;
 }
 
 function openConnectFindings(text, ctx) {
@@ -253,14 +278,14 @@ function templateExtensions(sqlTexts) {
  * Run the rules. `files` = { migrations: [abs .sql in migration dirs],
  * allSql, configs }. Returns findings with `file`/`line`.
  */
-function pgPrivilegeFindings(projectRoot, files) {
+function pgPrivilegeFindings(projectRoot, files, codeSql = []) {
   const load = (list) => list.map((f) => ({ rel: repoRelative(projectRoot, f), text: readSafe(f) })).filter((x) => x.text !== null);
   const migrations = load(files.migrations);
-  const allSqlTexts = load(files.allSql).map((x) => x.text);
+  const allSqlTexts = [...load(files.allSql).map((x) => x.text), ...codeSql.map((x) => x.sql)];
   const ctx = {
     roleIndex: buildRoleIndex(allSqlTexts),
     migrationRole: resolveMigrationRole(load(files.configs)),
-    revokedDbs: collectRevokedDatabases(migrations.map((x) => x.text)),
+    revokedDbs: collectRevokedDatabases(migrations.map((x) => x.text), codeSql),
     preinstalled: templateExtensions(allSqlTexts),
   };
   const out = [];
@@ -268,6 +293,7 @@ function pgPrivilegeFindings(projectRoot, files) {
     const text = stripSqlComments(mig.text);
     for (const f of [...untrustedExtensionFindings(text, ctx), ...openConnectFindings(text, ctx)]) out.push({ ...f, file: mig.rel });
   }
+  out.push(...openConnectInCode(codeSql, ctx));
   return out;
 }
 
@@ -275,6 +301,8 @@ module.exports = {
   pgPrivilegeFindings,
   buildRoleIndex,
   isSuperuser,
+  matchesWithLine,
+  lineOf,
   resolveMigrationRole,
   stripSqlComments,
   blankSqlLiterals,

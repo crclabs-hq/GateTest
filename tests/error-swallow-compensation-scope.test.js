@@ -1,0 +1,137 @@
+'use strict';
+
+// #17804 compensationScope. Cases (a) between, (b) after, (c) swallowed undo.
+// tests/fixtures/pg-recall/compensation/*.ts are the Tallrig lead's
+// reproductions (minimised, no secrets): the file name says what it is.
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+const ErrorSwallowModule = require('../src/modules/error-swallow');
+
+const FIX = path.join(__dirname, 'fixtures', 'pg-recall', 'compensation');
+
+async function scanSource(rel, code) {
+  const root = makeTempDir('gt-comp-');
+  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), code);
+  const checks = [];
+  await new ErrorSwallowModule().run({ addCheck: (name, passed, d = {}) => checks.push({ name, passed, ...d }) }, { projectRoot: root });
+  return checks.filter((c) => c.name.includes('compensation-'));
+}
+const kinds = (cs) => cs.map((c) => c.name.split(':')[1].replace('compensation-', ''));
+const fixture = (name) => scanSource(`src/${name}`, fs.readFileSync(path.join(FIX, name), 'utf-8'));
+
+describe('compensationScope (a): an await between the create and the undo', () => {
+  const FIRES = ['b_finally.ts', 'c_helper.ts', 'd_multiline.ts', 'e_onewordapi.ts', 'h_callback.ts', 'i_nested.ts', 'j_comment_brace.ts', 'k_catch_no_binding_promise.ts', 'l_python_like_class.ts'];
+  for (const name of FIRES) {
+    it(`FIRES (warning): ${name}`, async () => {
+      const cs = await fixture(name);
+      assert.deepStrictEqual(kinds(cs), ['between']);
+      assert.strictEqual(cs[0].severity, 'warning');
+    });
+  }
+
+  it('QUIET: the correct idiom, nothing between create and try (a_correct_idiom.ts)', async () => {
+    assert.deepStrictEqual(await fixture('a_correct_idiom.ts'), []);
+  });
+
+  it('QUIET: the undo is only named inside a log string (g_logstring.ts)', async () => {
+    assert.deepStrictEqual(await fixture('g_logstring.ts'), []);
+  });
+
+  it('QUIET: a helper defined in the file that undoes a DIFFERENT resource kind', async () => {
+    const cs = await scanSource('src/x.ts', `
+async function deleteSession(id: string) { await db.query(\`DROP TABLE IF EXISTS sess_\${id}\`); }
+async function f(name: string) {
+  const user = await createUser(name);
+  await audit(user);
+  try { await work(user); } catch (e) { await deleteSession(name); throw e; }
+}
+`);
+    assert.deepStrictEqual(cs, []);
+  });
+
+  it('FIRES: a helper defined in the file that DOES undo this kind (followed one level)', async () => {
+    const cs = await scanSource('src/x.ts', `
+async function removeAccount(id: string) { await db.query(\`DROP ROLE IF EXISTS \${id}\`); }
+async function f(name: string) {
+  const user = await createUser(name);
+  await audit(user);
+  try { await work(user); } catch (e) { await removeAccount(name); throw e; }
+}
+`);
+    assert.deepStrictEqual(kinds(cs), ['between']);
+  });
+
+  it('QUIET: the create is inside the try, a catch with no undo, and a test file', async () => {
+    assert.deepStrictEqual(await scanSource('src/a.ts', `
+async function f(n: string) {
+  try { await createRole(n); await work(n); } catch (e) { await dropRole(n); throw e; }
+}
+`), []);
+    assert.deepStrictEqual(await scanSource('src/b.ts', `
+async function f(n: string) {
+  const r = await createRole(n);
+  await audit(r);
+  try { await work(r); } catch (e) { log(e); throw e; }
+}
+`), []);
+    const fx = fs.readFileSync(path.join(FIX, 'b_finally.ts'), 'utf-8');
+    assert.deepStrictEqual(await scanSource('tests/x.test.ts', fx), []);
+  });
+});
+
+describe('compensationScope (b): a create after the compensating try', () => {
+  const AFTER = `
+async function f(n: string, m: string) {
+  try { await createRole(n); await work(n); } catch (e) { await dropRole(n); throw e; }
+  await createBucket(m);
+  await publish(m);
+}
+`;
+  it('FIRES: createBucket after the try, covered by no undo, with a later await', async () => {
+    assert.deepStrictEqual(kinds(await scanSource('src/a.ts', AFTER)), ['after']);
+  });
+
+  it('QUIET: the later create is covered by its own try, or nothing can throw after it', async () => {
+    assert.deepStrictEqual(await scanSource('src/b.ts', AFTER.replace('  await createBucket(m);\n  await publish(m);', '  try { await createBucket(m); await publish(m); } catch (e) { await deleteBucket(m); throw e; }')), []);
+    assert.deepStrictEqual(await scanSource('src/c.ts', AFTER.replace('  await publish(m);\n', '')), []);
+  });
+});
+
+describe('compensationScope (c): an undo whose failure is swallowed', () => {
+  const UNDO = (tail) => `
+async function f(n: string) {
+  try { await createRole(n); await work(n); } catch (e) {
+    await dropRole(n)${tail};
+    throw e;
+  }
+}
+`;
+  it('FIRES: .catch(() => {}) and .catch(() => null) on the undo', async () => {
+    assert.deepStrictEqual(kinds(await scanSource('src/a.ts', UNDO('.catch(() => {})'))), ['swallowed']);
+    assert.deepStrictEqual(kinds(await scanSource('src/b.ts', UNDO('.catch(() => null)'))), ['swallowed']);
+  });
+
+  it('FIRES: multi-line empty callback with only a comment (the neon-provisioning shape)', async () => {
+    const cs = await scanSource('src/c.ts', `
+async function f(n: string) {
+  try { await createRole(n); await work(n); } catch (e) {
+    await dropRole(n).catch(() => {
+      /* best effort */
+    });
+    throw e;
+  }
+}
+`);
+    assert.deepStrictEqual(kinds(cs), ['swallowed']);
+  });
+
+  it('QUIET: the undo failure is recorded', async () => {
+    assert.deepStrictEqual(await scanSource('src/d.ts', UNDO('.catch((err) => log.error(err))')), []);
+    assert.deepStrictEqual(await scanSource('src/e.ts', UNDO('')), []);
+  });
+});
