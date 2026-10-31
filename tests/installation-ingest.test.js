@@ -122,3 +122,22 @@ describe('account_login trust (GT-F.66 follow-up)', () => {
     assert.match(q.text, /account_login IS NULL AND LOWER\(customer_login\)/);
   });
 });
+
+describe('installation inspector yields account.login (GT-F.66 writer)', () => {
+  const adoptionRef = require(path.join(lib, 'adoption-ref.js'));
+  const gh = (status, data) => ({ createAppJwt: () => 'x', githubApi: async () => ({ status, data }) });
+
+  it('verified install returns account.login; the bare verifier is unchanged', async () => {
+    const ok = await adoptionRef.makeInstallationInspector(gh(200, { id: 777, account: { login: 'acme' } }))('777');
+    assert.deepStrictEqual(ok, { verdict: 'verified', accountLogin: 'acme' });
+    assert.strictEqual(await adoptionRef.makeInstallationVerifier(gh(200, { id: 777, account: { login: 'acme' } }))('777'), 'verified');
+    assert.deepStrictEqual(await adoptionRef.makeInstallationInspector(gh(200, { id: 777 }))('777'), { verdict: 'verified', accountLogin: null });
+  });
+
+  it('every failure stores null (control)', async () => {
+    assert.deepStrictEqual(await adoptionRef.makeInstallationInspector(gh(404, { account: { login: 'x' } }))('777'), { verdict: 'not_verified', accountLogin: null });
+    assert.deepStrictEqual(await adoptionRef.makeInstallationInspector(gh(500, {}))('777'), { verdict: 'not_checked', accountLogin: null });
+    const boom = { createAppJwt: () => { throw new Error('no key'); }, githubApi: async () => ({ status: 200, data: { id: 777, account: { login: 'acme' } } }) };
+    assert.deepStrictEqual(await adoptionRef.makeInstallationInspector(boom)('777'), { verdict: 'not_checked', accountLogin: null });
+  });
+});
