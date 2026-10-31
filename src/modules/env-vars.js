@@ -194,6 +194,23 @@ const MANIFEST_MIN_ENTRIES = 3;
 const MANIFEST_MAX_BYTES = 2 * 1024 * 1024;
 const MANIFEST_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json']);
 
+// A file is a manifest candidate only when its PATH says so: a basename that
+// pairs env with manifest / schema / registry / catalog / variables, a bare
+// `env` or `manifest` file, or a file inside an `env` / `config/env` directory.
+// Structure alone is not enough: any config array of `{ name, description }`
+// rows would otherwise declare variables and silence real findings. Test,
+// fixture and spec paths never qualify (the caller applies `_isTestPath`).
+const MANIFEST_BASENAME_RE = /^(?:env(?:ironment)?[-_.]?(?:manifest|schema|registry|catalog|vars|variables|spec)|(?:manifest|schema|registry)[-_.]?env(?:ironment)?|env(?:ironment)?|manifest)(?:\.(?:schema|d))?$/i;
+const MANIFEST_DIR_RE = /(?:^|\/)(?:env|environment|config\/env)\//i;
+
+function isManifestPath(rel) {
+  const norm = rel.replace(/\\/g, '/');
+  const base = path.basename(norm).replace(/\.[^.]+$/, '');
+  if (/(?:^|\/)(?:tests?|__tests__|spec|specs|fixtures?|__fixtures__|e2e)(?:\/|$)/i.test(norm)) return false;
+  if (/\.(?:test|spec)\.[^/]+$/i.test(norm)) return false;
+  return MANIFEST_BASENAME_RE.test(base) || MANIFEST_DIR_RE.test(norm);
+}
+
 /**
  * Keys an env manifest declares, or null when the text is not one. Pure.
  * @returns {{ keys: string[], prefixes: string[] } | null}
@@ -478,7 +495,8 @@ class EnvVarsModule extends BaseModule {
         this._harvestConfigFile(full, declared);
       } else if (full.replace(/\\/g, '/').includes('.github/workflows/') && CI_WORKFLOW_RE.test(name)) {
         this._harvestWorkflowFile(full, declared);
-      } else if (MANIFEST_EXTS.has(path.extname(name).toLowerCase())) {
+      } else if (MANIFEST_EXTS.has(path.extname(name).toLowerCase())
+        && isManifestPath(repoRelative(projectRoot, full)) && !this._isTestPath(repoRelative(projectRoot, full))) {
         this._harvestManifestFile(full, declared, declaredPrefixes);
       }
     }
@@ -770,3 +788,4 @@ class EnvVarsModule extends BaseModule {
 
 module.exports = EnvVarsModule;
 module.exports.harvestManifestKeys = harvestManifestKeys;
+module.exports.isManifestPath = isManifestPath;

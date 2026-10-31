@@ -50,4 +50,12 @@ describe('sql: rebuild idiom with a suffix-named shadow table (#17805)', () => {
     const sql = 'CREATE TABLE users_new (id INT);\nINSERT INTO users_new SELECT id FROM other;\nDROP TABLE users;\nALTER TABLE users_new RENAME TO users;\n';
     assert.ok((await names(sql)).includes('error sql:drop-table'));
   });
+  it('FIRES: a copy with a WHERE filter loses rows (review G5)', async () => {
+    const sql = 'ALTER TABLE users RENAME TO users_old;\nINSERT INTO users SELECT * FROM users_old WHERE active=1;\nDROP TABLE users_old;\n';
+    assert.ok((await names(sql)).includes('error sql:drop-table'));
+  });
+  it('QUIET: an unconditional copy is a rebuild (review G6)', async () => {
+    const sql = 'ALTER TABLE users RENAME TO users_old;\nCREATE TABLE users(id int);\nINSERT INTO users SELECT * FROM users_old;\nDROP TABLE users_old;\n';
+    assert.ok(!(await names(sql)).includes('error sql:drop-table'));
+  });
 });

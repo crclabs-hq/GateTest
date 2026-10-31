@@ -345,14 +345,37 @@ function isConfigDerived(before, maskedContent) {
 // Read on the RAW text before the URL: the masked line blanks the key inside
 // the quotes. A bare `fetch("http://localhost:3000")` matches none of these.
 const ENV_BRACKET_FALLBACK_RE = /\b(?:process|Bun)\.env\s*(?:\?\.)?\s*\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]\s*(?:\|\||\?\?)\s*['"`]$/;
-const ENV_HELPER_FALLBACK_RE = /\b[A-Za-z_$][\w$]*\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
-const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+(?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*\s*(?::\s*string\s*)?=\s*['"`]$/;
-const FILE_READS_ENV_RE = /\b(?:process|Bun)\.env\b|\bimport\.meta\.env\b/;
+const ENV_HELPER_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
+const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+((?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*['"`]$/;
+// Env helpers by name; any other function counts only if its own body reads
+// the environment (`notEnv("ABC") ?? ...` is not an env read).
+const KNOWN_ENV_HELPER_RE = /^(?:env|getEnv|getenv|readEnv|requireEnv|optionalEnv|requiredEnv|envOr|envString|envInt|envVar|loadEnv)$/i;
+const ENV_READ_RE = /\b(?:process|Bun)\.env\b|\bimport\.meta\.env\b/;
 
-function isLoopbackEnvOverride(rawBefore, maskedAll) {
-  return ENV_BRACKET_FALLBACK_RE.test(rawBefore)
-    || ENV_HELPER_FALLBACK_RE.test(rawBefore)
-    || (NAMED_DEFAULT_DECL_RE.test(rawBefore) && FILE_READS_ENV_RE.test(maskedAll));
+function helperReadsEnv(name, source) {
+  if (KNOWN_ENV_HELPER_RE.test(name)) return true;
+  const decl = new RegExp(String.raw`(?:function\s+${name.replace(/\$/g, '\\$')}\b|(?:const|let|var)\s+${name.replace(/\$/g, '\\$')}\s*=)`).exec(source);
+  return !!decl && ENV_READ_RE.test(source.slice(decl.index, decl.index + 600));
+}
+
+/** Is the `DEFAULT_*` constant itself an operand of an env read's `??` / `||`? */
+function constantIsEnvFallback(name, source) {
+  const n = name.replace(/\$/g, '\\$');
+  const bracket = new RegExp(String.raw`\b(?:process|Bun)\.env\s*(?:\?\.)?\s*\[[^\]]*\]\s*(?:\|\||\?\?)\s*${n}\b`);
+  const dotted = new RegExp(String.raw`\b(?:process|Bun)\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*${n}\b`);
+  if (bracket.test(source) || dotted.test(source)) return true;
+  const call = new RegExp(String.raw`\b([A-Za-z_$][\w$]*)\s*\(\s*['"\x60][A-Z][A-Z0-9_]*['"\x60]\s*\)\s*(?:\?\?|\|\|)\s*${n}\b`, 'g');
+  let m;
+  while ((m = call.exec(source)) !== null) if (helperReadsEnv(m[1], source)) return true;
+  return false;
+}
+
+function isLoopbackEnvOverride(rawBefore, source) {
+  if (ENV_BRACKET_FALLBACK_RE.test(rawBefore)) return true;
+  const h = ENV_HELPER_CALL_RE.exec(rawBefore);
+  if (h) return helperReadsEnv(h[1], source);
+  const d = NAMED_DEFAULT_DECL_RE.exec(rawBefore);
+  return !!d && constantIsEnvFallback(d[1], source);
 }
 
 /** The text of the call whose argument list encloses `pos` (masked source, up to 12 lines). */
@@ -528,7 +551,7 @@ class HardcodedUrlModule extends BaseModule {
               continue;
             }
           }
-          const envOverride = !offRecord && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), maskedAll);
+          const envOverride = !offRecord && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content);
           issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
             severity: offRecord || envOverride ? 'info' : 'error',
             file: rel,

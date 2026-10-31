@@ -77,4 +77,35 @@ describe('retryHygiene: elapsed-time and abort bounds (#17805)', () => {
       '}',
     ]), 1);
   });
+  it('FIRES: start reset inside the loop is not a bound (review D2)', async () => {
+    assert.strictEqual(await unbounded('src/f.ts', [
+      'async function f() {',
+      '  while (true) {',
+      '    const start = Date.now();',
+      '    if (Date.now() - start > 5000) { return; }',
+      '    await fetch(u);',
+      '  }',
+      '}',
+    ]), 1);
+  });
+  it('FIRES: a signal from a local controller nothing aborts (review D3)', async () => {
+    assert.strictEqual(await unbounded('src/g.ts', [
+      'async function f() {',
+      '  const signal = new AbortController().signal;',
+      '  while (true) {',
+      '    if (signal.aborted) { return; }',
+      '    await fetch(u);',
+      '  }',
+      '}',
+    ]), 1);
+  });
+  it('FIRES: elapsed/budget never defined nor advanced (review D5)', async () => {
+    assert.strictEqual(await unbounded('src/h.ts', [
+      'async function f() {',
+      '  while (true) {',
+      '    try { return await fetch(u); } catch (e) { if (elapsed > budget) { break; } }',
+      '  }',
+      '}',
+    ]), 1);
+  });
 });

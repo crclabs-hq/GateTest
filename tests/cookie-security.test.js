@@ -127,6 +127,15 @@ describe('CookieSecurityModule — JS weak-secret', () => {
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('cookie-sec:js-weak-secret:')));
   });
 
+  // Review of PR 7674: the label exemption must not swallow real placeholders.
+  for (const v of ['Changeme', 'Password', 'Secret', 'Default', 'Test', 'Keyboard cat']) {
+    it(`errors on session secret: "${v}" (placeholder, any case)`, async () => {
+      write(tmp, 'src/a.js', `app.use(session({ secret: "${v}" }));\n`);
+      const r = await run(tmp);
+      assert.ok(r.checks.find((c) => c.name && c.name.startsWith('cookie-sec:js-weak-secret:')), v);
+    });
+  }
+
   it('errors on secret: "keyboard cat"', async () => {
     write(tmp, 'src/a.js', "app.use(session({ secret: 'keyboard cat' }));\n");
     const r = await run(tmp);

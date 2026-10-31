@@ -56,4 +56,19 @@ describe('envVars: env manifest is a declaration source', () => {
     const map = 'export default {\n  API_URL: { description: "x", default: "y" },\n  API_KEY: { description: "x" },\n  API_TTL: { description: "x" },\n};\n';
     assert.deepStrictEqual(await missing({ 'config/env.schema.js': map, 'src/a.js': 'module.exports = process.env.API_KEY;\n' }), []);
   });
+  it('FIRES: structure alone is not enough, a config array not marked as a manifest declares nothing (review E1)', async () => {
+    const cfg = 'module.exports=[{name:"FOO_BAR",description:"a"},{name:"BAZ_QUX",description:"b"},{name:"REAL_UNDECLARED",description:"c"}];\n';
+    assert.deepStrictEqual(await missing({ 'src/cfg.js': cfg, 'src/a.js': 'const x = process.env.REAL_UNDECLARED;\n' }), ['env-vars:missing-from-example:REAL_UNDECLARED']);
+  });
+  it('FIRES: a test fixture shaped like a manifest declares nothing (review E2)', async () => {
+    const fx = 'const rows=[{name:"A_B",required:true},{name:"C_D",required:true},{name:"REAL_UNDECLARED",required:false}];\n';
+    assert.deepStrictEqual(await missing({ 'tests/fx.test.js': fx, 'src/a.js': 'const x = process.env.REAL_UNDECLARED;\n' }), ['env-vars:missing-from-example:REAL_UNDECLARED']);
+  });
+  it('FIRES: map form in an unmarked file declares nothing (review E3)', async () => {
+    const m = 'const m = {\n  AAA: { default: 1 },\n  BBB: { default: 2 },\n  REAL_UNDECLARED: { default: 3 },\n};\n';
+    assert.deepStrictEqual(await missing({ 'src/cfg.js': m, 'src/a.js': 'const x = process.env.REAL_UNDECLARED;\n' }), ['env-vars:missing-from-example:REAL_UNDECLARED']);
+  });
+  it('FIRES: a manifest-named file under tests/ declares nothing', async () => {
+    assert.deepStrictEqual(await missing({ 'tests/env-manifest.ts': MANIFEST, 'src/app.ts': 'export const a = process.env.SESSION_SECRET;\n' }), ['env-vars:missing-from-example:SESSION_SECRET']);
+  });
 });

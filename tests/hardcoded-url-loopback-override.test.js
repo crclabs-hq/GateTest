@@ -27,7 +27,7 @@ describe('hardcodedUrl: env-overridable loopback default is advisory (#17805)', 
     assert.deepStrictEqual(out, ['info']);
   });
   it('ADVISORY: env helper call ?? loopback', async () => {
-    const out = await severities('src/cfg.ts', 'export const c = {\n  orchestratorUrl: trimmed("ORCHESTRATOR_URL") ?? "http://127.0.0.1:9002",\n};\n');
+    const out = await severities('src/cfg.ts', 'const trimmed = (k) => (process.env[k] ?? "").trim() || undefined;\nexport const c = {\n  orchestratorUrl: trimmed("ORCHESTRATOR_URL") ?? "http://127.0.0.1:9002",\n};\n');
     assert.deepStrictEqual(out, ['info']);
   });
   it('ADVISORY: DEFAULT_* constant in a file that reads the environment', async () => {
@@ -39,5 +39,12 @@ describe('hardcodedUrl: env-overridable loopback default is advisory (#17805)', 
   });
   it('FIRES (error): a DEFAULT_* constant in a file that never reads the environment', async () => {
     assert.deepStrictEqual(await severities('src/d.ts', 'const DEFAULT_URL = "http://127.0.0.1:9002";\nexport const go = () => fetch(DEFAULT_URL);\n'), ['error']);
+  });
+  it('FIRES (error): DEFAULT_* constant used raw while the file reads an unrelated env var (review A)', async () => {
+    const out = await severities('src/a.js', 'const DEFAULT_API = "http://localhost:3000";\nconst k = process.env.API_KEY;\nasync function go(){ return fetch(DEFAULT_API + "/x"); }\n');
+    assert.deepStrictEqual(out, ['error']);
+  });
+  it('FIRES (error): a non-env function call ?? loopback (review C)', async () => {
+    assert.deepStrictEqual(await severities('src/c.js', 'const u = notEnv("ABC") ?? "http://localhost:3000";\nfetch(u);\n'), ['error']);
   });
 });
