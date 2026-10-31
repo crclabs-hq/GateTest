@@ -57,7 +57,7 @@ interface PlainReason {
   detail?: string;
 }
 
-export type SourceState = "fresh" | "stale" | "never";
+type SourceState = "fresh" | "stale" | "never";
 
 /** Tallrig, the source of truth: what the box's last pull recorded (lib/secrets/tallrig-source.js buildSource). Names, fingerprints, reasons — never a value. */
 export interface TallrigSource {
