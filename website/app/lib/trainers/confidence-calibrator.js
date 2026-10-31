@@ -129,19 +129,20 @@ async function calibrate(opts = {}) {
     notChecked.push({ input, reason: 'DATABASE_URL is not set, so no finding_dismissals were read' });
   } else {
     try {
-      // The store is TypeScript; it loads only where a compile step ran
-      // (.next/). Under plain `node` this require fails, and that is a
-      // NOT CHECKED, not an empty table.
-      const load = typeof opts._loadStore === 'function'
-        ? opts._loadStore
+      // The TypeScript store cannot load under plain `node`; the trainer
+      // reads the same table through its own dependency-free reader. A
+      // reader that cannot reach the database is a NOT CHECKED, not an
+      // empty table.
+      const make = typeof opts._makeReader === 'function'
+        ? opts._makeReader
         // eslint-disable-next-line global-require
-        : () => require('../finding-feedback-store');
-      statsByRule = load().statsByRule;
-      if (typeof statsByRule !== 'function') throw new Error('it exports no statsByRule');
+        : (o) => require('./dismissals-reader.js').makeStatsByRule(o);
+      statsByRule = make({ databaseUrl: env.DATABASE_URL, fetchImpl: opts.fetchImpl });
+      if (typeof statsByRule !== 'function') throw new Error('the reader exports no statsByRule');
     } catch (err) {
       statsByRule = null;
       const msg = String((err && err.message) || err).split('\n')[0];
-      notChecked.push({ input, reason: `the finding-feedback store could not be loaded (${msg}), so no finding_dismissals were read` });
+      notChecked.push({ input, reason: `the finding_dismissals store could not be read (${msg}), so no finding_dismissals were read` });
     }
   }
 
