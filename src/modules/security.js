@@ -43,7 +43,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething } = require('../core/secret-value-shape');
+const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -158,6 +158,8 @@ function connectionStringIsDevDefault(matchedText) {
   const password = userinfo.slice(colon + 1);
   if (!password) return false;
   if (PLACEHOLDER_PASSWORD_RE.test(password)) return true;
+  // `.invalid` host / HTML-escaped `&lt;password&gt;`: src/core/secret-value-shape.js.
+  if (connectionStringIsInert(matchedText)) return true;
   const host = matchedText.slice(at + 1).split(/[/:?#]/)[0];
   return user === password && LOCAL_HOST_RE.test(host);
 }
@@ -1445,9 +1447,13 @@ class SecurityModule extends BaseModule {
     // entropy guard means no credential-shaped value is ever quieted.
     // LABEL_RE stays this rule's own: it also accepts the bare word
     // (`password = "secret"`), which secrets.js deliberately keeps firing.
-    const labelValue = (matched) => {
+    // `ctx` carries the full assigned name (the text before the keyword) and
+    // the env-var names the file reads, for the slot-aware decisions.
+    const labelValue = (matched, ctx) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
-      return q ? LABEL_RE.test(q[1]) || valueNamesSomething(q[1]) : false;
+      if (!q) return false;
+      if (LABEL_RE.test(q[1]) || valueNamesSomething(q[1])) return true;
+      return assignmentNamesSomething(((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0], q[1], ctx);
     };
 
     let totalFindings = 0;
@@ -1474,6 +1480,7 @@ class SecurityModule extends BaseModule {
         continue;
       }
       const lines = content.split(/\r?\n/);
+      const readNames = envNamesReadIn(content);
       // Regex-literal context for the JS family (the one stripper that knows
       // a regex from a string): `/AKIA[0-9A-Z]{16}/` in a pattern table is a
       // description of a key's shape, not a key.
@@ -1541,7 +1548,7 @@ class SecurityModule extends BaseModule {
             // password position is checked explicitly.
             if (credentialIsFullyExpanded(match[0])) continue;
             if (connectionStringIsDevDefault(match[0])) continue;
-            if (pattern.identifierKeyed && labelValue(match[0])) continue;
+            if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
             // knew that (PUBLISHED_EXAMPLE_CREDENTIALS) — this rule reported
