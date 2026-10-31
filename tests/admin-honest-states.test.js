@@ -128,6 +128,7 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
       '../../../lib/admin-auth': auth,
       '@/app/lib/admin-guard': guard,
       '@/app/lib/site-url': { SITE_URL: 'https://gatetest.example' },
+      '@/app/lib/control/stores/heartbeats': { beat: async () => ({ state: 'ok' }) },
       '@/app/lib/engine-models': { CHEAP_MODEL: 'cheap-model' },
       '@/app/lib/anthropic-config': { apiUrl: () => 'http://127.0.0.1:9/never', apiVersion: () => 'x' },
       '@/app/lib/server-spend-guard': {

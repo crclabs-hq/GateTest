@@ -15,6 +15,8 @@
 import { NextResponse } from "next/server";
 
 const selfScanStatus = require("@/app/lib/self-scan-status");
+import * as selfScanStore from "@/app/lib/control/stores/self-scan";
+import { getDb } from "@/app/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -22,9 +24,13 @@ export const dynamic = "force-dynamic";
 // Writes are the signed POST on /api/internal/self-scan-status; this read is the
 // same data the badge already shows anonymously.
 export async function GET(): Promise<NextResponse> {
-  const history = selfScanStatus.getHistory();
+  let sql = null;
+  try { sql = getDb(); } catch { /* error-ok: the durable read reports not_checked and falls back to memory */ }
+  const { history, source, persistence } = await selfScanStatus.getHistoryDurable({ store: selfScanStore, sql });
   return NextResponse.json(
     {
+      source,
+      persistence,
       count: history.length,
       limit: selfScanStatus.HISTORY_LIMIT,
       history,
