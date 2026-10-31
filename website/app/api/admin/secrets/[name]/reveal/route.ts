@@ -9,7 +9,7 @@
 
 import { NextRequest } from "next/server";
 import {
-  actorOf, auditQuietly, errorResponse, requireAdmin, nameParam, noStoreJson, openStore, storeUnavailable,
+  actorOfAsync, auditQuietly, errorResponse, requireAdminAsync, nameParam, noStoreJson, openStore, storeUnavailable,
 } from "@/app/lib/secrets/http";
 import { checkName } from "@/app/lib/secrets/reserved";
 
@@ -19,12 +19,12 @@ export const runtime = "nodejs";
 type Ctx = { params: Promise<{ name: string }> };
 
 export async function POST(req: NextRequest, ctx: Ctx) {
-  const refused = requireAdmin(req, { mutating: true, fresh: true });
+  const refused = await requireAdminAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   const name = await nameParam(ctx);
   const store = openStore();
   if (!store) return storeUnavailable();
-  const who = actorOf(req);
+  const who = await actorOfAsync(req);
   try {
     const value = await store.reveal(name, who);
     return noStoreJson({ value });

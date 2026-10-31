@@ -9,12 +9,12 @@
  *         not sufficient: GATETEST_SUPPORT_DAILY_AI_BUDGET_USD must also be
  *         set, and the report says so.
  *
- * Auth: requireAdminRoute (lib/admin-guard.ts), the one admin gate; POST is
+ * Auth: requireAdminRouteAsync (lib/admin-guard.ts), the one admin gate; POST is
  * mutating, so it is also same-origin checked. Every answer is no-store.
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute, adminLoginOf } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync, adminLoginOfAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 
 const { supportReport } = require("@/app/lib/support/admin-report") as {
@@ -31,7 +31,7 @@ export const runtime = "nodejs";
 const NO_STORE = { "cache-control": "no-store" };
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
   if (!process.env.DATABASE_URL) {
     return NextResponse.json({ ok: false, error: "persistence unavailable (DATABASE_URL unset)" }, { status: 503, headers: NO_STORE });
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
   let body: { model?: unknown };
   try {
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
   try {
     const sql = getDb();
     await store.ensureSupportSchema(sql);
-    const value = await store.setModelControl(sql, { on: body.model === "on", by: adminLoginOf(req) });
+    const value = await store.setModelControl(sql, { on: body.model === "on", by: await adminLoginOfAsync(req) });
     return NextResponse.json({ ok: true, model: value }, { headers: NO_STORE });
   } catch (err) {
     console.warn("[admin/support] control write failed:", err instanceof Error ? err.message : String(err));

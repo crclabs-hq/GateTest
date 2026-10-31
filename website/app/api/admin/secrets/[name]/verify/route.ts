@@ -8,7 +8,7 @@
  */
 
 import { NextRequest } from "next/server";
-import { actorOf, auditQuietly, requireAdmin, nameParam, noStoreJson, openStore } from "@/app/lib/secrets/http";
+import { actorOfAsync, auditQuietly, requireAdminAsync, nameParam, noStoreJson, openStore } from "@/app/lib/secrets/http";
 import { unavailableStore, verifyOne } from "@/app/lib/secrets/panel";
 import { checkName } from "@/app/lib/secrets/reserved";
 
@@ -18,7 +18,7 @@ export const runtime = "nodejs";
 type Ctx = { params: Promise<{ name: string }> };
 
 export async function POST(req: NextRequest, ctx: Ctx) {
-  const refused = requireAdmin(req, { mutating: true });
+  const refused = await requireAdminAsync(req, { mutating: true });
   if (refused) return refused;
   const name = await nameParam(ctx);
   const shape = checkName(name);
@@ -29,6 +29,6 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     name,
     runtimeEnv: process.env,
   });
-  await auditQuietly(store, { ...actorOf(req), action: "verify", name, outcome: result.liveness });
+  await auditQuietly(store, { ...await actorOfAsync(req), action: "verify", name, outcome: result.liveness });
   return noStoreJson({ liveness: result.liveness, checkedAt: result.checkedAt });
 }

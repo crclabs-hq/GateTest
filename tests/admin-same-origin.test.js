@@ -2,7 +2,7 @@
 /**
  * GT-3.4 part 1: every mutating admin route is same-origin or explicitly exempt.
  *
- * tests/admin-route-guard.test.js proves the gate (requireAdminRoute) refuses a
+ * tests/admin-route-guard.test.js proves the gate (requireAdminRouteAsync) refuses a
  * cross-origin write and passes a same-origin one. This file proves nothing
  * mutating can be left outside it, by omission:
  *
@@ -15,8 +15,8 @@
  *    for real: cross-origin refused 403, same-origin proceeds.
  *
  * Classes:
- *   gate    first statement of every mutating handler is requireAdminRoute(req, { mutating: true })
- *   secrets requireAdmin(req, { mutating: true, ... }) from lib/secrets/http.ts (delegates to the gate)
+ *   gate    first statement of every mutating handler is requireAdminRouteAsync(req, { mutating: true })
+ *   secrets requireAdminAsync(req, { mutating: true, ... }) from lib/secrets/http.ts (delegates to the gate)
  *   bearer  no cookie auth at all: a device bearer token or the CRON_SECRET authenticates the caller,
  *           so a browser cannot be made to send it cross-site
  *   login   POST /api/admin/auth: credentials are the password in the body, not a cookie; logout
@@ -74,7 +74,7 @@ const CHECKS = {
     if (!hs.length) problems.push('no mutating handler found');
     for (const h of hs) {
       const [a, b] = firstLines(h.body);
-      if (!/^const refused = requireAdminRoute\(req, \{ mutating: true \}\);$/.test(a || '')) {
+      if (!/^const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);$/.test(a || '')) {
         problems.push(`${h.method}: first statement is not the same-origin gate (${a})`);
       } else if (b !== 'if (refused) return refused;') problems.push(`${h.method}: refusal not returned`);
     }
@@ -86,8 +86,8 @@ const CHECKS = {
     if (!hs.length) problems.push('no mutating handler found');
     for (const h of hs) {
       const [a] = firstLines(h.body);
-      if (!/^const refused = requireAdmin\(req, \{ mutating: true\b[^}]*\}\);$/.test(a || '')) {
-        problems.push(`${h.method}: first statement is not requireAdmin(req, { mutating: true }) (${a})`);
+      if (!/^const refused = await requireAdminAsync\(req, \{ mutating: true\b[^}]*\}\);$/.test(a || '')) {
+        problems.push(`${h.method}: first statement is not requireAdminAsync(req, { mutating: true }) (${a})`);
       }
     }
     return problems;
@@ -148,21 +148,21 @@ describe('planted controls: a route that skips its check fails the structural te
     `import { NextRequest, NextResponse } from "next/server";\n${decl} {\n  ${first}\n  return NextResponse.json({ ok: true });\n}\n`;
 
   it('gate: the real shape passes; no gate, a read-only gate, and a gate whose refusal is dropped all fail', () => {
-    const good = 'const refused = requireAdminRoute(req, { mutating: true });\n  if (refused) return refused;';
+    const good = 'const refused = await requireAdminRouteAsync(req, { mutating: true });\n  if (refused) return refused;';
     assert.deepEqual(CHECKS.gate(planted('export async function POST(req: NextRequest)', good)), []);
     assert.notDeepEqual(CHECKS.gate(planted('export async function POST(req: NextRequest)', 'await doWork();')), []);
-    assert.notDeepEqual(CHECKS.gate(planted('export async function DELETE(req: NextRequest)', 'const refused = requireAdminRoute(req);\n  if (refused) return refused;')), []);
-    assert.notDeepEqual(CHECKS.gate(planted('export async function PUT(req: NextRequest)', 'const refused = requireAdminRoute(req, { mutating: true });\n  doWork();')), []);
+    assert.notDeepEqual(CHECKS.gate(planted('export async function DELETE(req: NextRequest)', 'const refused = await requireAdminRouteAsync(req);\n  if (refused) return refused;')), []);
+    assert.notDeepEqual(CHECKS.gate(planted('export async function PUT(req: NextRequest)', 'const refused = await requireAdminRouteAsync(req, { mutating: true });\n  doWork();')), []);
   });
 
   it('gate: a GET-only file has nothing to check and is reported, not passed silently', () => {
     assert.deepEqual(CHECKS.gate(planted('export async function GET(req: NextRequest)', 'x();')), ['no mutating handler found']);
   });
 
-  it('secrets: requireAdmin with mutating passes; without it fails', () => {
+  it('secrets: requireAdminAsync with mutating passes; without it fails', () => {
     const d = 'export async function POST(req: NextRequest)';
-    assert.deepEqual(CHECKS.secrets(planted(d, 'const refused = requireAdmin(req, { mutating: true, fresh: true });')), []);
-    assert.notDeepEqual(CHECKS.secrets(planted(d, 'const refused = requireAdmin(req);')), []);
+    assert.deepEqual(CHECKS.secrets(planted(d, 'const refused = await requireAdminAsync(req, { mutating: true, fresh: true });')), []);
+    assert.notDeepEqual(CHECKS.secrets(planted(d, 'const refused = await requireAdminAsync(req);')), []);
   });
 
   it('bearer: a device-bearer route passes; one with no auth, or one reading a cookie, fails', () => {

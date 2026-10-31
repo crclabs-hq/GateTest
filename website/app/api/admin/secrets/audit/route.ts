@@ -7,7 +7,7 @@
  */
 
 import { NextRequest } from "next/server";
-import { actorOf, auditQuietly, requireAdmin, noStoreJson, openStore, storeUnavailable } from "@/app/lib/secrets/http";
+import { actorOfAsync, auditQuietly, requireAdminAsync, noStoreJson, openStore, storeUnavailable } from "@/app/lib/secrets/http";
 import { verifyAuditChain } from "@/app/lib/secrets/audit";
 
 type AuditRow = { at: string; actor: string; action: string; name: string | null; ip: string | null; outcome: string };
@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdmin(req);
+  const refused = await requireAdminAsync(req);
   if (refused) return refused;
   const store = openStore();
   if (!store) return storeUnavailable();
@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
   try {
     const rows = await store.listAudit(limit);
     const chain = verifyAuditChain(await store.allAudit());
-    await auditQuietly(store, { ...actorOf(req), action: "audit_read", outcome: "ok", detail: `limit=${rows.length}` });
+    await auditQuietly(store, { ...await actorOfAsync(req), action: "audit_read", outcome: "ok", detail: `limit=${rows.length}` });
     return noStoreJson({
       entries: rows.map((r: AuditRow) => ({ at: r.at, actor: r.actor, action: r.action, name: r.name, ip: r.ip, outcome: r.outcome })),
       chain,

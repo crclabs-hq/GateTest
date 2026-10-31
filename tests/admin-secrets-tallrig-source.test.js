@@ -290,7 +290,7 @@ describe('Pull now: the request file', () => {
 describe('the pull route is guarded like the other mutating routes', () => {
   const route = read(path.join(WEB, 'app', 'api', 'admin', 'secrets', 'pull', 'route.ts'));
   it('admin + same-origin + step-up first; 202 on a request, 503 with the reason when it cannot be written', () => {
-    assert.match(route, /export async function POST\(req: NextRequest\) \{\s*\n\s*const refused = requireAdmin\(req, \{ mutating: true, fresh: true \}\);\s*\n\s*if \(refused\) return refused;/);
+    assert.match(route, /export async function POST\(req: NextRequest\) \{\s*\n\s*const refused = await requireAdminAsync\(req, \{ mutating: true, fresh: true \}\);\s*\n\s*if \(refused\) return refused;/);
     assert.match(route, /requestPull\(\{ env: process\.env, allowDrop \}\)/);
     assert.match(route, /allowDrop = \(\(await req\.json\(\)\) as \{ allowDrop\?: unknown \}\)\.allowDrop === true/);
     assert.match(route, /if \(!result\.ok\) return noStoreJson\(\{ error: "pull_not_requested", reason: result\.reason \}, 503\)/);

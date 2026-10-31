@@ -6,12 +6,12 @@
  * list so the admin Watchdog panel can show which repos are red and queue
  * GateTest scans on them.
  *
- * Auth: requireAdminRoute (app/lib/admin-guard.ts), like every /api/admin/* route.
+ * Auth: requireAdminRouteAsync (app/lib/admin-guard.ts), like every /api/admin/* route.
  * Token: GATETEST_GITHUB_TOKEN or GITHUB_TOKEN (read:repo + workflow scope).
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getBestGitHubToken } from "@/app/lib/admin-github-profiles";
 
 export const dynamic = "force-dynamic";
@@ -58,7 +58,7 @@ interface RepoInfo {
 }
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   const token = await getBestGitHubToken();

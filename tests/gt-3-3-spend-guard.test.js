@@ -599,7 +599,7 @@ describe('admin health AI probe under the daily ceiling', () => {
       return req;
     });
     ({ GET } = loadRoute('website/app/api/admin/health/route.ts', {
-      '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+      '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
       '@/app/lib/admin-session': { getAdminConfig: () => ({ ok: true, missing: [] }) },
       '@/app/lib/db': { getDb: () => { throw new Error('no db in this test'); } },
       '@/app/lib/gluecron-client': { gluecronApi: async () => ({}), pingGluecron: async () => ({ ok: false }) },

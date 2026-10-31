@@ -4,7 +4,7 @@
  * anthropic-error.js is (this repo has no ts-node/tsx loader registered,
  * so .ts lib files can't be required directly from tests). The TS wrapper
  * (full-report-auth.ts) does the Next.js-specific I/O (reading the
- * request, calling isAdminRequest, hitting the real Stripe API) and
+ * request, calling isAdminRequestAsync, hitting the real Stripe API) and
  * delegates the actual yes/no decision here.
  */
 

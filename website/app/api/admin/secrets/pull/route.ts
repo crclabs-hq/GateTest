@@ -14,14 +14,14 @@
  */
 
 import { NextRequest } from "next/server";
-import { actorOf, auditQuietly, requireAdmin, noStoreJson, openStore } from "@/app/lib/secrets/http";
+import { actorOfAsync, auditQuietly, requireAdminAsync, noStoreJson, openStore } from "@/app/lib/secrets/http";
 import { requestPull } from "@/app/lib/secrets/tallrig-source";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdmin(req, { mutating: true, fresh: true });
+  const refused = await requireAdminAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   let allowDrop = false;
   try {
@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
   }
   const result = requestPull({ env: process.env, allowDrop });
   await auditQuietly(openStore(), {
-    ...actorOf(req),
+    ...await actorOfAsync(req),
     action: "pull",
     outcome: result.ok ? "requested" : result.reason,
     detail: allowDrop ? "allow-drop" : null,

@@ -230,7 +230,7 @@ describe('wiring', () => {
   const tab = fs.readFileSync(path.join(ROOT, 'website', 'app', 'admin', 'tabs', 'NuclearScanTab.tsx'), 'utf8');
 
   it('the route delegates to runHeal after the admin gate and opens ssh2 only inside connect', () => {
-    assert.match(route, /const refused = requireAdminRoute\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
+    assert.match(route, /const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
     assert.match(route, /await runHeal\(\{ env: process\.env, body, svc: platformServicePrefix\(\), connect: connectSsh \}\)/);
     assert.equal((route.match(/require\(modName\)/g) || []).length, 1);
     assert.ok(route.indexOf('require(modName)') > route.indexOf('async function connectSsh'), 'ssh2 loads inside connectSsh');

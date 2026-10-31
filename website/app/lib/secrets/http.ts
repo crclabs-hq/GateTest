@@ -1,9 +1,9 @@
 /**
  * HTTP glue shared by every /api/admin/secrets/** route and /api/admin/step-up.
  *
- * One gate for all of them, in this order (1 and 2 are requireAdminRoute in
+ * One gate for all of them, in this order (1 and 2 are requireAdminRouteAsync in
  * app/lib/admin-guard.ts, the gate every admin route shares):
- *   1. isAdminRequest()          — the admin password cookie (or the internal
+ *   1. isAdminRequestAsync()          — the admin password cookie (or the internal
  *      admin token); the GitHub-OAuth admin session and the allowlisted,
  *      provider-verified customer email the /admin pages also accept
  *      (getAdminLoginFromCookies) are honoured too, so a page that
@@ -19,7 +19,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getAdminLoginFromCookies } from "@/app/lib/admin-session";
 import { clientIp } from "@lib/client-ip";
 import { getDb } from "@/app/lib/db";
@@ -42,12 +42,12 @@ export function noStoreJson(body: unknown, status = 200, headers: Record<string,
  * Authenticate a request. Returns a response to send when refused, or null.
  * `mutating` adds the same-origin check; `fresh` adds the step-up check.
  */
-export function requireAdmin(req: NextRequest, opts: { mutating?: boolean; fresh?: boolean } = {}): NextResponse | null {
+export async function requireAdminAsync(req: NextRequest, opts: { mutating?: boolean; fresh?: boolean } = {}): Promise<NextResponse | null> {
   // Steps 1 and 2 are the one admin gate every admin route uses
   // (lib/admin-guard.ts): 401 unauthorized / 403 cross_origin, no-store.
   // `mutating` is passed as an explicit boolean so this gate behaves exactly
   // as before — same-origin only when the route asks for it.
-  const refused = requireAdminRoute(req, { mutating: Boolean(opts.mutating) });
+  const refused = await requireAdminRouteAsync(req, { mutating: Boolean(opts.mutating) });
   if (refused) return refused;
   if (opts.fresh) {
     const verdict = verifyFreshToken(req.cookies.get(FRESH_COOKIE_NAME)?.value || "", freshKey(process.env), Date.now());
@@ -56,7 +56,7 @@ export function requireAdmin(req: NextRequest, opts: { mutating?: boolean; fresh
   return null;
 }
 
-export function actorOf(req: NextRequest): { actor: string; ip: string } {
+export async function actorOfAsync(req: NextRequest): Promise<{ actor: string; ip: string }> {
   const login = getAdminLoginFromCookies(req.cookies);
   // An allowlisted customer sign-in is labelled by its email (admin-session.ts).
   const actor = !login || login === "admin" ? "admin" : login.includes("@") ? `email:${login}` : `github:${login}`;

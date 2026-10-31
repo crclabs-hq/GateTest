@@ -15,7 +15,7 @@
  */
 
 import { NextRequest } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 
 // A scan that may not wear a score streams a null one, with `grade_withheld`
@@ -48,7 +48,7 @@ function toIso(v: Date | string): string {
 }
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   let sql: ReturnType<typeof getDb>;

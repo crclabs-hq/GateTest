@@ -35,13 +35,13 @@ test("triage route: file exists at the contracted path", () => {
 test("triage route: imports the shared admin gate", () => {
   const src = readRoute();
   // The real admin cookie is gt_admin (plus the OAuth admin session);
-  // requireAdminRoute checks both — tests/admin-route-guard.test.js.
-  assert.match(src, /import \{ requireAdminRoute \} from "@\/app\/lib\/admin-guard"/);
+  // requireAdminRouteAsync checks both — tests/admin-route-guard.test.js.
+  assert.match(src, /import \{ requireAdminRouteAsync \} from "@\/app\/lib\/admin-guard"/);
 });
 
 test("triage route: the gate is the first statement, same-origin on this POST", () => {
   const src = readRoute();
-  assert.match(src, /export async function POST\(req: NextRequest\) \{\s*const refused = requireAdminRoute\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
+  assert.match(src, /export async function POST\(req: NextRequest\) \{\s*const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
 });
 
 test("triage route: no local copy of the admin check (401 comes from the gate)", () => {

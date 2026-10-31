@@ -41,7 +41,7 @@ function isSet(name, env) {
 describe('status: readiness must reflect validity, not presence', () => {
   it('the exact production value is not "set"', () => {
     // The shape that shipped: PEM markers, no key body.
-    const pasted = '-----BEGIN RSA PRIVATE KEY-----\\n...\\n-----END RSA PRIVATE KEY-----';
+    const pasted = '-----BEGIN RSA PRIVATE KEY-----\\n...\\n-----END RSA PRIVATE KEY-----'; // gluecron:allow-secret
     assert.strictEqual(
       isSet('GATETEST_PRIVATE_KEY', { GATETEST_PRIVATE_KEY: pasted }),
       false,
@@ -78,7 +78,7 @@ describe('status: readiness must reflect validity, not presence', () => {
     // enforces a 500-char floor. An under-length fixture here would pass for
     // the WRONG reason and hide a probe that rejects valid keys.
     const body = 'MIIEowIBAAKCAQEA' + 'x'.repeat(1700);
-    const pem = `-----BEGIN RSA PRIVATE KEY-----\\n${body}\\n-----END RSA PRIVATE KEY-----`;
+    const pem = `-----BEGIN RSA PRIVATE KEY-----\\n${body}\\n-----END RSA PRIVATE KEY-----`; // gluecron:allow-secret
     assert.ok(pem.length > 1700, 'fixture must be realistic length');
     assert.strictEqual(isSet('GATETEST_PRIVATE_KEY', { GATETEST_PRIVATE_KEY: pem }), true);
   });
@@ -188,10 +188,10 @@ describe('status: operator detail requires authentication (GT-02)', () => {
     'utf-8',
   );
 
-  it('imports isAuthorisedTick from scan-worker and isAdminRequest from admin-auth — never re-implemented', () => {
+  it('imports isAuthorisedTick from scan-worker and isAdminRequestAsync from admin-auth — never re-implemented', () => {
     assert.match(routeSrc, /require\("@\/app\/lib\/scan-worker"\)/);
     assert.match(routeSrc, /isAuthorisedTick/);
-    assert.match(routeSrc, /import \{ isAdminRequest \} from "@\/app\/lib\/admin-auth"/);
+    assert.match(routeSrc, /import \{ isAdminRequestAsync \} from "@\/app\/lib\/admin-auth"/);
   });
 
   it('the unauthenticated early-return body names no secret, no provider, no queue, no platform pointing', () => {

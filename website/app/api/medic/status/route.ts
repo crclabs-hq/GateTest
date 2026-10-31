@@ -13,7 +13,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "../../../lib/db";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 
 const medicStore = require("@/app/lib/medic/store") as {
   ensureMedicTables: (sql: unknown) => Promise<void>;
@@ -25,7 +25,7 @@ const medicStore = require("@/app/lib/medic/store") as {
 };
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   const sql = getDb();

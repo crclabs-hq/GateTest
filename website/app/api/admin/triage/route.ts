@@ -8,7 +8,7 @@
  * normalises each into a ScanLayer, hands them to the pure correlator,
  * and returns the localised verdict + a renderable markdown block.
  *
- * Auth: requireAdminRoute (app/lib/admin-guard.ts) — the one admin gate
+ * Auth: requireAdminRouteAsync (app/lib/admin-guard.ts) — the one admin gate
  * every /api/admin/* route uses; same-origin on this POST. Returns 401 if
  * not authenticated.
  *
@@ -20,7 +20,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { deriveAdminToken } from "@/app/lib/admin-auth";
 
 export const dynamic = "force-dynamic";
@@ -170,7 +170,7 @@ function outcomeToLayer(outcome: FetchOutcome, source: LayerSource): ScanLayer {
 // ----------------------------------------------------------------------------
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
   const startedAt = Date.now();

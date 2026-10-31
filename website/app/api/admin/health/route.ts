@@ -1,7 +1,7 @@
 /**
  * End-to-end self-test — a live preflight of every subsystem.
  *
- * GET /api/admin/health — admin only (requireAdminRoute).
+ * GET /api/admin/health — admin only (requireAdminRouteAsync).
  *
  * Per check: "ok" (it answered and works), "warn" (not configured or
  * degraded, the site still runs) or "fail" (configured but broken, or
@@ -21,7 +21,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import https from "https";
 import crypto from "crypto";
 import { getAdminConfig } from "@/app/lib/admin-session";
@@ -303,7 +303,7 @@ async function runOne(id: string): Promise<Check> {
 }
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   const started = Date.now();

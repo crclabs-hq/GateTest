@@ -7,7 +7,7 @@
  * to IndexNow (Bing / Yandex / Seznam / Naver in one call) + pings
  * Bing and Yandex sitemap endpoints in parallel.
  *
- * Auth: admin only, same-origin — requireAdminRoute (app/lib/admin-guard.ts).
+ * Auth: admin only, same-origin — requireAdminRouteAsync (app/lib/admin-guard.ts).
  *
  * Boss-Rule respect: this is admin-only; the public never triggers a
  * submission. The IndexNow key comes from env var (no secret in code).
@@ -16,7 +16,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { submitUrls, isValidKey } = require("@/app/lib/seo/indexnow.js") as {
@@ -43,7 +43,7 @@ export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   try {
-    const refused = requireAdminRoute(req, { mutating: true });
+    const refused = await requireAdminRouteAsync(req, { mutating: true });
     if (refused) return refused;
 
     const key = process.env.INDEXNOW_KEY;

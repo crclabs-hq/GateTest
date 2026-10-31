@@ -8,7 +8,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "../../../lib/db";
 // Single source of truth for the scan_queue schema + its migrations.
 // Same require-style as /api/webhook's `queueStore` import — the store is CJS.
@@ -20,7 +20,7 @@ const { ensureScanQueueTable } = require("@/app/lib/scan-queue-store");
 const { ensureSchema: ensurePasswordAuthSchema } = require("@/app/lib/password-auth-store");
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
   try {

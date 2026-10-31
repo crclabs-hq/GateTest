@@ -7,7 +7,7 @@
  * ledger the receiver route writes to (tallrig-push-event-store.js);
  * nothing here re-verifies or re-derives anything, it's a plain read.
  *
- * Auth: requireAdminRoute (app/lib/admin-guard.ts) — the one admin gate
+ * Auth: requireAdminRouteAsync (app/lib/admin-guard.ts) — the one admin gate
  * every /api/admin/* route uses. Signed-out users get 401, never the event
  * list.
  *
@@ -17,7 +17,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 
 // CommonJS interop — helper is .js using require-style exports.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -29,7 +29,7 @@ export const runtime = "nodejs";
 const RECENT_EVENTS = 50;
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   let events: unknown[];

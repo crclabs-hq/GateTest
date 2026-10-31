@@ -49,9 +49,9 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
   it('the shared guard checks the admin session first and every answer is no-store', () => {
     // Steps 1-2 delegate to the one admin gate (app/lib/admin-guard.ts),
     // with `mutating` passed through as an explicit boolean — no behaviour change.
-    assert.match(HTTP, /export function requireAdmin\([\s\S]*?const refused = requireAdminRoute\(req, \{ mutating: Boolean\(opts\.mutating\) \}\);\s*if \(refused\) return refused;/);
-    assert.match(GUARD, /return isAdminRequest\(req\) \|\| Boolean\(getAdminLoginFromCookies\(req\.cookies\)\)/);
-    assert.match(GUARD, /if \(!isAdminRouteRequest\(req\)\) return refuse\("unauthorized", 401\)/);
+    assert.match(HTTP, /export async function requireAdminAsync\([\s\S]*?const refused = await requireAdminRouteAsync\(req, \{ mutating: Boolean\(opts\.mutating\) \}\);\s*if \(refused\) return refused;/);
+    assert.match(GUARD, /return await isAdminRequestAsync\(req\) \|\| Boolean\(getAdminLoginFromCookies\(req\.cookies\)\)/);
+    assert.match(GUARD, /if \(!await isAdminRouteRequestAsync\(req\)\) return refuse\("unauthorized", 401\)/);
     assert.match(GUARD, /if \(mutating && !csrfOk\(req\)\) return refuse\("cross_origin", 403\)/);
     assert.match(GUARD, /"cache-control": "no-store"/);
     assert.match(HTTP, /opts\.fresh[\s\S]*?verifyFreshToken\(/);
@@ -62,14 +62,14 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
   for (const file of ROUTES) {
     const rel = path.relative(ROOT, file).split(path.sep).join('/');
     const src = stripComments(read(file));
-    it(`${rel}: each handler calls requireAdmin() first and answers only through noStoreJson`, () => {
+    it(`${rel}: each handler calls requireAdminAsync() first and answers only through noStoreJson`, () => {
       const handlers = [...src.matchAll(/export async function (GET|POST|PUT|DELETE|PATCH)\(/g)].map((m) => m[1]);
       assert.ok(handlers.length > 0, 'at least one handler');
       for (const h of handlers) {
         const body = src.slice(src.indexOf(`export async function ${h}(`)).split(/\nexport /)[0];
         const sig = /\)\s*\{\s*\n/.exec(body);
         const firstStmt = body.slice(sig.index + sig[0].length).trim().split('\n')[0];
-        assert.match(firstStmt, /const refused = requireAdmin\(req/, `${h} must start with requireAdmin()`);
+        assert.match(firstStmt, /const refused = await requireAdminAsync\(req/, `${h} must start with requireAdminAsync()`);
         if (h !== 'GET') assert.match(firstStmt, /mutating: true/, `${h} must run the same-origin check`);
       }
       assert.doesNotMatch(src, /NextResponse\.json\(|new Response\(/, 'no response bypasses noStoreJson');
@@ -78,7 +78,7 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
   }
 
   it('set, delete, reveal, apply and pull require step-up; list, verify, audit and step-up itself do not', () => {
-    const fresh = (rel) => read(path.join(WEB, 'app', 'api', 'admin', ...rel.split('/'), 'route.ts')).match(/requireAdmin\(req, \{[^}]*fresh: true/g) || [];
+    const fresh = (rel) => read(path.join(WEB, 'app', 'api', 'admin', ...rel.split('/'), 'route.ts')).match(/requireAdminAsync\(req, \{[^}]*fresh: true/g) || [];
     assert.equal(fresh('secrets/[name]').length, 2, 'PUT and DELETE');
     assert.equal(fresh('secrets/[name]/reveal').length, 1);
     assert.equal(fresh('secrets/apply').length, 1);
