@@ -21,7 +21,7 @@
 const fs = require('fs');
 const { resolveSeededRead } = require('./report-paths');
 
-const { remoteDismissals } = require('./noise-remote');
+const { remoteDismissals, REASON_PREFIX } = require('./noise-remote');
 
 let persistentMemory = null;
 try { persistentMemory = require('./persistent-memory'); } catch { /* optional */ } // error-ok
@@ -154,7 +154,7 @@ function noiseStatus(projectRoot) {
   }
   const remote = remoteDismissals(root);
   if (remote.state === 'not_checked') {
-    return { checked: false, reason: `website dismissals: ${remote.reason}` };
+    return { checked: false, reason: `${REASON_PREFIX}${remote.reason}` };
   }
   return { checked: true, reason: null };
 }

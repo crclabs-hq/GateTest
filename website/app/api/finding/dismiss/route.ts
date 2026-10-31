@@ -25,11 +25,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { recordDismissal, VALID_REASONS } from "@/app/lib/finding-feedback-store";
 import { clientIp } from "@lib/client-ip";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { authenticateTelemetryKey } from "@/app/lib/api-key";
+import { ownerHashFromRequest } from "@/app/lib/noise-dismissals";
 
 const _dismissLimiter = dbLimiter({ namespace: "finding-dismiss", preset: "dismiss", failMode: "open" });
 
-// auth-public — customer feedback ingest. Customers dismiss a noisy finding
-// without an account (CLI, MCP and the free funnel all have no session); the
+// auth-public — customer feedback ingest. A key, when presented, only attributes
+// the dismissal to its owner (noise-dismissals.js); it never gates or rejects.
+// Customers dismiss a noisy finding without an account (CLI, MCP and the free funnel all have no session); the
 // endpoint returns nobody's data and is per-IP rate limited above.
 export async function POST(req: NextRequest) {
   const _rl = await _dismissLimiter.guard(req);
@@ -78,6 +81,8 @@ export async function POST(req: NextRequest) {
   }
 
   const ip = clientIp(req);
+  // Owner only when the request presents a valid key; otherwise anonymous, as before.
+  const ownerHash = await ownerHashFromRequest(req, authenticateTelemetryKey);
 
   const result = await recordDismissal({
     scanId: body.scanId,
@@ -87,6 +92,7 @@ export async function POST(req: NextRequest) {
     reason: body.reason,
     comment: body.comment,
     ip,
+    ownerHash,
   });
 
   if (!result.ok) {

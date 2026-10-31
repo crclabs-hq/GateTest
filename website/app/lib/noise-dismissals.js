@@ -45,12 +45,47 @@ function cleanRule(rule, file) {
 }
 
 const ENSURE_COLUMN = 'ALTER TABLE finding_dismissals ADD COLUMN IF NOT EXISTS owner_hash TEXT';
+const ENSURE_INDEX = 'CREATE INDEX IF NOT EXISTS finding_dismissals_owner_ts_idx ON finding_dismissals(owner_hash, ts DESC)';
+const INSERT_DISMISSAL = `INSERT INTO finding_dismissals (scan_id, rule, file, line, reason, comment, ip, owner_hash)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`;
+
+/** Additive, idempotent DDL: the owner column and the index the read uses. */
+async function ensureOwnerColumn(sql) {
+  await sql.query(ENSURE_COLUMN, []);
+  await sql.query(ENSURE_INDEX, []);
+}
+
+/**
+ * The ONE insert into finding_dismissals (the store calls this). ownerHash is
+ * null for an unauthenticated dismissal: such a row is never in anyone's list.
+ */
+async function insertDismissal(sql, f) {
+  const rows = await sql.query(INSERT_DISMISSAL, [
+    f.scanId ?? null, f.rule, f.file ?? null, f.line ?? null, f.reason ?? null, f.comment ?? null, f.ip ?? null, f.ownerHash ?? null,
+  ]);
+  return rows && rows[0] ? rows[0].id : undefined;
+}
+
+/**
+ * The dismissing request's owner hash, or null. Only a request that presents a
+ * key is checked; an absent, invalid or unverifiable key means an anonymous
+ * dismissal exactly as before (never an error, never an owner).
+ */
+async function ownerHashFromRequest(req, authenticate) {
+  const h = req && req.headers;
+  const get = (n) => (h && typeof h.get === 'function' ? h.get(n) : (h && h[n]) || null);
+  if (!get('authorization') && !get('x-api-key')) return null;
+  try {
+    const auth = await authenticate(req);
+    return auth && auth.ok ? ownerHashFor(auth.key) : null;
+  } catch { return null; } // error-ok: a key check that cannot run is an anonymous dismissal
+}
 const SELECT_OWNER_RULES = `SELECT rule, file, COUNT(*)::int AS n FROM finding_dismissals
   WHERE owner_hash = $1 AND ts >= $2 GROUP BY rule, file LIMIT $3`;
 
 /** @returns {Promise<Array<{rule: string, count: number}>>} */
 async function readOwnerRules(sql, ownerHash) {
-  await sql.query(ENSURE_COLUMN, []);
+  await ensureOwnerColumn(sql);
   const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
   const rows = await sql.query(SELECT_OWNER_RULES, [ownerHash, since, 5000]);
   const counts = new Map();
@@ -94,4 +129,4 @@ async function handleDismissals({ req, authenticate, getSql, limiter }) {
   }
 }
 
-module.exports = { handleDismissals, ownerHashFor, cleanRule, REASON_STORE };
+module.exports = { handleDismissals, ownerHashFor, ownerHashFromRequest, ensureOwnerColumn, insertDismissal, cleanRule, REASON_STORE };

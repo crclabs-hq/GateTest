@@ -15,6 +15,7 @@ const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
 const { budgetBannerLines, modulesLine, emptyScanVerdictLine } = require('../core/gate-status');
 const { NEEDS_HISTORY } = require('../core/history-checks');
+const _noiseRemote = require('../core/noise-remote');
 
 class ConsoleReporter {
   /**
@@ -446,7 +447,11 @@ class ConsoleReporter {
     }
     // Doctrine #6: a noise model that could not be read is "not checked", never 0.
     const nm = summary.checks.noiseModel;
-    if (nm && nm.checked === false) {
+    const remotePrefix = _noiseRemote.REASON_PREFIX;
+    if (nm && nm.checked === false && typeof nm.reason === 'string' && nm.reason.startsWith(remotePrefix)) {
+      // Only the website half failed: the local history was read and applied.
+      console.log(`  ${COLORS.dim}Noise model: website dismissals not checked (${nm.reason.slice(remotePrefix.length)}); local softening applied${COLORS.reset}`);
+    } else if (nm && nm.checked === false) {
       console.log(`  ${COLORS.dim}Noise model: not checked (${nm.reason || 'unreadable'}) — softening from your dismissal history was not applied or counted${COLORS.reset}`);
     }
     // Accepted-risk overrides (move 3, docs/LAUNCH_BOARD.md) — recorded,

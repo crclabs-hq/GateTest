@@ -13,7 +13,9 @@ const http = require('http');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const noise = require('../src/core/noise-model');
 const remote = require('../src/core/noise-remote');
-const { handleDismissals, ownerHashFor } = require('../website/app/lib/noise-dismissals');
+const { EventEmitter } = require('events');
+const { ConsoleReporter } = require('../src/reporters/console-reporter');
+const { handleDismissals, ownerHashFor, ownerHashFromRequest } = require('../website/app/lib/noise-dismissals');
 
 const KEY_A = 'gtmcp_' + 'a'.repeat(64);
 const KEY_B = 'gtmcp_' + 'b'.repeat(64);
@@ -143,7 +145,7 @@ describe('GT-F.44 part 2: website dismissals reach the CLI', () => {
     const text = JSON.stringify(r.body);
     for (const leak of ['src/', 'passwd', 'secret note', 'pi_1', 'example.com']) assert.ok(!text.includes(leak), leak);
     for (const c of store.calls) {
-      assert.ok(/owner_hash = \$1|ALTER TABLE/.test(c.text), 'owner-scoped, parameterised');
+      assert.ok(/owner_hash = \$1|ALTER TABLE|CREATE INDEX IF NOT EXISTS/.test(c.text), 'owner-scoped, parameterised');
       assert.ok(!c.text.includes(ownerHashFor(OWNERS[KEY_A])), 'the owner is a parameter, never inlined');
     }
   });
@@ -168,5 +170,46 @@ describe('GT-F.44 part 2: website dismissals reach the CLI', () => {
       await assert.rejects(remote.fetchBody(url, KEY_B), /key not accepted/);
     } finally { server.close(); }
     await assert.rejects(remote.fetchBody('http://127.0.0.1:1/x', KEY_A, 500), /unreachable/);
+  });
+
+  it('write side: only a valid key attributes an owner; anonymous stays NULL and never authenticates', async () => {
+    let checked = 0;
+    const auth = async (req) => { checked++; return authenticate(req); };
+    assert.strictEqual(await ownerHashFromRequest({ headers: {} }, auth), null);
+    assert.strictEqual(checked, 0, 'no key presented: no key check');
+    assert.strictEqual(await ownerHashFromRequest({ headers: { authorization: 'Bearer nope' } }, auth), null);
+    assert.strictEqual(await ownerHashFromRequest({ headers: { authorization: `Bearer ${KEY_A}` } }, auth), ownerHashFor(OWNERS[KEY_A]));
+    assert.notStrictEqual(ownerHashFor(OWNERS[KEY_A]), ownerHashFor(OWNERS[KEY_B]));
+    const boom = async () => { throw new Error('db down'); };
+    assert.strictEqual(await ownerHashFromRequest({ headers: { authorization: `Bearer ${KEY_A}` } }, boom), null);
+  });
+
+  it('the dismiss route and store use the shared owner derivation (one definition)', () => {
+    const route = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', 'finding', 'dismiss', 'route.ts'), 'utf8');
+    const store = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'finding-feedback-store.ts'), 'utf8');
+    assert.match(route, /ownerHashFromRequest\(req, authenticateTelemetryKey\)/);
+    assert.match(store, /insertDismissal\(/);
+    assert.doesNotMatch(store, /INSERT INTO finding_dismissals/);
+  });
+
+  function consoleOut(noiseModel) {
+    const lines = [];
+    const orig = console.log;
+    console.log = (...a) => lines.push(a.join(' '));
+    try {
+      const em = new EventEmitter();
+      new ConsoleReporter(em);
+      em.emit('suite:end', { gateStatus: 'passed', checks: { noiseModel }, modules: [], fixes: { total: 0 }, duration: 1, failedModules: [] });
+    } finally { console.log = orig; }
+    return lines.join('\n');
+  }
+
+  it('reporter: remote-only failure says local softening applied; whole-store failure keeps the old line', () => {
+    const remoteOnly = consoleOut({ softened: 0, checked: false, reason: 'website dismissals: unreachable' });
+    assert.match(remoteOnly, /Noise model: website dismissals not checked \(unreachable\); local softening applied/);
+    assert.doesNotMatch(remoteOnly, /Noise model: not checked/);
+    const whole = consoleOut({ softened: 0, checked: false, reason: 'memory.json is not valid JSON' });
+    assert.match(whole, /Noise model: not checked \(memory\.json is not valid JSON\)/);
+    assert.doesNotMatch(whole, /local softening applied/);
   });
 });

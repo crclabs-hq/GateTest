@@ -25,6 +25,7 @@
 const { spawnSync } = require('child_process');
 const { apiBaseUrl } = require('./site-url');
 
+const REASON_PREFIX = 'website dismissals: ';
 const PATH = '/api/noise/dismissals';
 const TIMEOUT_MS = 3000;
 const MAX_RULES = 500;
@@ -131,4 +132,4 @@ if (require.main === module && process.argv[2] === '--fetch') {
     .catch((e) => { process.stdout.write(JSON.stringify({ error: e && e.message ? e.message : 'failed' })); });
 }
 
-module.exports = { remoteDismissals, resolveRemote, parseBody, fetchBody, _resetForTests };
+module.exports = { REASON_PREFIX, remoteDismissals, resolveRemote, parseBody, fetchBody, _resetForTests };
