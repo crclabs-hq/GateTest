@@ -102,6 +102,22 @@ async function f(n: string, m: string) {
   });
 });
 
+describe('compensationScope (b): a REVOKE / GRANT after the compensating try (Tallrig provisioners.ts:590)', () => {
+  it('FIRES: m_harden_after_try.ts, REVOKE ... FROM PUBLIC after the try that created the database', async () => {
+    const cs = await fixture('m_harden_after_try.ts');
+    assert.deepStrictEqual(kinds(cs), ['after']);
+    assert.strictEqual(cs[0].line, 12);
+  });
+
+  it('QUIET: the REVOKE sits inside the try, or hardens something the try did not create', async () => {
+    const src = fs.readFileSync(path.join(FIX, 'm_harden_after_try.ts'), 'utf-8');
+    const inside = src.replace("    await this.exec(`CREATE DATABASE ${quoteIdent(database)} OWNER ${quoteIdent(role)}`);\n", "    await this.exec(`CREATE DATABASE ${quoteIdent(database)} OWNER ${quoteIdent(role)}`);\n    await this.exec(`REVOKE ALL ON DATABASE ${quoteIdent(database)} FROM PUBLIC`);\n").replace(/  await this\.exec\(`REVOKE[^\n]*\n  await this\.exec\(`GRANT[^\n]*\n/, '');
+    assert.deepStrictEqual(await scanSource('src/a.ts', inside), []);
+    const other = src.replace(/ON DATABASE \$\{quoteIdent\(database\)\} FROM PUBLIC/, 'ON DATABASE ${quoteIdent(elsewhere)} FROM PUBLIC').replace(/ON DATABASE \$\{quoteIdent\(database\)\} TO \$\{quoteIdent\(role\)\}/, 'ON DATABASE ${quoteIdent(elsewhere)} TO ${quoteIdent(someone)}');
+    assert.deepStrictEqual(await scanSource('src/b.ts', other), []);
+  });
+});
+
 describe('compensationScope (c): an undo whose failure is swallowed', () => {
   const UNDO = (tail) => `
 async function f(n: string) {

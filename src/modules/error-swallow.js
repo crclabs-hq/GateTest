@@ -632,7 +632,7 @@ class ErrorSwallowModule extends BaseModule {
   _compensationScope(masked, lines, rel) {
     const WHY = {
       between: (f) => `\`${f.callee}\` is created, then an \`await\` at line ${f.throwLine} can throw before the try at line ${f.tryLine} that undoes it with \`${f.undo}\`: the undo never runs and the resource is orphaned`,
-      after: (f) => `\`${f.callee}\` is created after the compensating try at line ${f.tryLine} (\`${f.undo}\`), so nothing undoes it if the await at line ${f.throwLine} throws`,
+      after: (f) => `\`${f.callee}\` runs after the compensating try at line ${f.tryLine} (\`${f.undo}\`) and is covered by no undo: if the await at line ${f.throwLine} throws, what the try created stays behind (a failed REVOKE leaves the database open to PUBLIC)`,
       swallowed: (f) => `the undo \`${f.callee}\` has its own failure swallowed: when the delete fails the orphan stays and nothing records it`,
     };
     let n = 0;

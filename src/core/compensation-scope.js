@@ -67,7 +67,9 @@ function opsOf(st, vars = new Map()) {
   const out = [];
   for (const q of sqlOf(st, args, vars)) {
     const m = SQL_OP_RE.exec(q.sql);
-    if (m) out.push({ ...base, op: m[1].toUpperCase() === 'CREATE' ? 'create' : 'undo', noun: norm(m[2].toLowerCase()), keys: new Set([...q.keys, ...argKeys]), callee: `${m[1].toUpperCase()} ${m[2].toUpperCase()}`, sql: true });
+    const hard = !m && /^\s*(REVOKE|GRANT|ALTER)\b/i.exec(q.sql);
+    if (hard) out.push({ ...base, op: 'harden', noun: '', keys: q.keys.size ? q.keys : argKeys, callee: `${hard[1].toUpperCase()}`, sql: true });
+    if (m) out.push({ ...base, op: m[1].toUpperCase() === 'CREATE' ? 'create' : 'undo', noun: norm(m[2].toLowerCase()), keys: q.keys.size ? q.keys : argKeys, callee: `${m[1].toUpperCase()} ${m[2].toUpperCase()}`, sql: true });
   }
   if (out.length) return out;
   const w = words(last);
@@ -181,6 +183,32 @@ function betweenFindings(scope, creates, flat) {
   return out;
 }
 
+/**
+ * A step that locks down or finishes a resource the compensating try just
+ * made (`REVOKE ALL ON DATABASE d FROM PUBLIC`, `GRANT ... TO role`) and sits
+ * AFTER the try: if it throws, the resource stays, open, and no undo runs.
+ * Paired by the value the CREATE named. One finding per scope, the first step.
+ */
+function hardeningFindings(scopes, flat, ctx) {
+  const out = [];
+  for (const s of scopes) {
+    if (!s.tryNode) continue;
+    const made = [];
+    for (let i = s.tryNode.idx + 1; i <= s.tryNode.last; i += 1) made.push(...opsOf(flat[i], ctx.vars).filter((o) => o.op === 'create'));
+    if (made.length === 0) continue;
+    for (let i = s.end + 1; i < flat.length; i += 1) {
+      const n = flat[i];
+      if (fnRoot(n) !== s.root || !throwing(n)) continue;
+      const step = opsOf(n, ctx.vars).find((o) => o.op === 'harden' && made.some((c) => keysMatch(c.keys, o.keys) && o.keys.size > 0));
+      if (!step) continue;
+      const c = made.find((m) => keysMatch(m.keys, step.keys));
+      out.push({ kind: 'after', line: step.line, callee: `${step.callee} (after ${c.callee} at line ${c.line})`, undo: s.undos[0].callee, tryLine: flat[s.start].line + 1, throwLine: step.line });
+      break;
+    }
+  }
+  return out;
+}
+
 function afterFindings(scopes, creates, flat) {
   const out = [];
   for (const c of creates) {
@@ -241,7 +269,7 @@ function compensationScopeFindings(masked, raw) {
       if (!seen.has(key)) { seen.add(key); out.push(f); }
     }
   }
-  for (const f of afterFindings(scopes, creates, flat)) if (!seen.has(`${f.kind}:${f.line}`)) out.push(f);
+  for (const f of [...afterFindings(scopes, creates, flat), ...hardeningFindings(scopes, flat, ctx)]) if (!seen.has(`${f.kind}:${f.line}`)) { seen.add(`${f.kind}:${f.line}`); out.push(f); }
   out.push(...swallowedFindings(scopes, flat, creates));
   return out.sort((a, b) => a.line - b.line);
 }
