@@ -122,6 +122,11 @@ function _loadIgnoreMatcher(projectRoot, config) {
   catch { return null; }
 }
 
+function _noiseModelStatus(projectRoot) {
+  try { return _noiseModel ? _noiseModel.noiseStatus(projectRoot) : { checked: false, reason: 'noise model unavailable' }; }
+  catch { return { checked: false, reason: 'noise model failed to load' }; }
+}
+
 function _loadConfidencePenalties(projectRoot) {
   try { return _noiseModel ? _noiseModel.computePenalties(projectRoot) : null; }
   catch { return null; }
@@ -722,6 +727,7 @@ class GateTestRunner extends EventEmitter {
     this._trust = _trustContext.resolveTrust(options);
     const ignoreLoaded = _loadIgnoreMatcher(projectRoot, config);
     const penaltiesLoaded = _loadConfidencePenalties(projectRoot);
+    this._noiseStatus = _noiseModelStatus(projectRoot);
     // Accepted-risk overrides (move 3, docs/LAUNCH_BOARD.md): the caller
     // (bin/gatetest.js) already merged the `.gatetest/accepted-risks.json`
     // file with any `--accept-risk` CLI flags — this only builds the
@@ -1943,6 +1949,8 @@ class GateTestRunner extends EventEmitter {
         warnings: totalWarnings,
         softWarnings: totalSoftWarnings,
         flywheelSoftened: totalFlywheelSoftened,
+        // Doctrine #6: the softened count AND whether the noise model could be read.
+        noiseModel: { softened: totalFlywheelSoftened, checked: this._noiseStatus.checked, reason: this._noiseStatus.reason },
         demoted: totalDemoted,
         infoFindings: totalInfoFindings,
         baselined: totalBaselined,

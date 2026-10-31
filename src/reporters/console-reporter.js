@@ -444,6 +444,11 @@ class ConsoleReporter {
     if (typeof softened === 'number' && softened > 0) {
       console.log(`  ${COLORS.dim}Softened: ${softened} finding(s) down-weighted from your .gatetestignore history — see ${COLORS.reset}gatetest --noise`);
     }
+    // Doctrine #6: a noise model that could not be read is "not checked", never 0.
+    const nm = summary.checks.noiseModel;
+    if (nm && nm.checked === false) {
+      console.log(`  ${COLORS.dim}Noise model: not checked (${nm.reason || 'unreadable'}) — softening from your dismissal history was not applied or counted${COLORS.reset}`);
+    }
     // Accepted-risk overrides (move 3, docs/LAUNCH_BOARD.md) — recorded,
     // never silent: a run that carried one says so here even though the
     // finding itself no longer blocks. Full detail (reason/by/until) lives
