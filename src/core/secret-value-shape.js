@@ -249,8 +249,9 @@ function valueNamesSomething(value) {
 const WEAK_WORD_RE = /^(?:password|passwd|passw0rd|secret|admin|administrator|changeme|letmein|welcome|qwerty|default|guest|hunter|master|monkey|dragon|sunshine|princess|football|iloveyou|trustno|abc)/i;
 
 /**
- * A short brand or product word in a TOKEN or KEY slot: `UA_TOKEN = 'GateTest'`
- * is a user-agent product name. One word, letters only, 4 to 11 characters,
+ * A short brand or product word in a TOKEN or KEY slot that names a product
+ * or user-agent identity (`UA_TOKEN`, `USER_AGENT_TOKEN`, `PRODUCT_KEY`,
+ * `BRAND_TOKEN`, `APP_NAME_TOKEN`): `UA_TOKEN = 'GateTest'` is a product name. One word, letters only, 4 to 11 characters,
  * at most two capitals (Capitalised or CamelCase of two words; `kQzXpLmR` has
  * four), not a word people use as a password. Password, secret, pass, pwd and
  * credential slots never take this exemption: a short word there is a weak
@@ -263,6 +264,13 @@ function isBrandWordInTokenSlot(identifier, value) {
   const w = slotWords(identifier);
   if (w.length === 0 || !(w[w.length - 1] === 'token' || w[w.length - 1] === 'key')) return false;
   if (w.some((x) => ['password', 'passwd', 'pwd', 'pass', 'passphrase', 'secret', 'credential'].includes(x))) return false;
+  // Only a slot that names a product or user-agent IDENTITY. A bare API_KEY or
+  // AUTH_TOKEN keeps firing: ten random letters are not told from a word by
+  // their shape, so the slot has to say what the value is.
+  const named = (i) => w[i] === 'user' && w[i + 1] === 'agent';
+  const identity = w.some((x, i) => x === 'ua' || x === 'useragent' || x === 'product' || x === 'brand'
+    || named(i) || ((x === 'app' || x === 'client') && w[i + 1] === 'name'));
+  if (!identity) return false;
   if (!/^[A-Za-z]{4,11}$/.test(value) || WEAK_WORD_RE.test(value)) return false;
   return (value.match(/[A-Z]/g) || []).length <= 2;
 }
@@ -287,7 +295,22 @@ function assignmentNamesSomething(identifier, value, ctx) {
   if (proseIsExemptForSlot(identifier, value) || isFormatTemplate(value)) return true;
   if (isBrandWordInTokenSlot(identifier, value)) return true;
   if (envNameIsReference(identifier, value, ctx && ctx.readNames)) return true;
-  return typeof identifier === 'string' && ENV_SLOT_NAME_RE.test(identifier) && ROLE_LABEL_VALUE_RE.test(value);
+  return isRoleMapping(identifier, value);
+}
+
+/**
+ * `POSTGRES_PASSWORD: "password"`: an ALL_CAPS env slot whose value is, in
+ * lower case and exactly, one of the slot's OWN words, so the value names the
+ * role the slot plays. Any other weak-password literal (`SECRET_TOKEN =
+ * 'Password'`, `API_TOKEN = 'secret'`, `DB_PASSWORD = 'admin'`) is a weak
+ * password and always fires, whatever its case. This is checked on the value
+ * and the slot only: no file type decides it, so a `.ts` object and a compose
+ * file are judged the same.
+ */
+function isRoleMapping(identifier, value) {
+  if (typeof identifier !== 'string' || !ENV_SLOT_NAME_RE.test(identifier)) return false;
+  if (!ROLE_LABEL_VALUE_RE.test(value) || value !== value.toLowerCase()) return false;
+  return slotWords(identifier).includes(value);
 }
 
 /**

@@ -148,6 +148,12 @@ describe('a short brand word in a token slot', () => {
     await fires("const TOKEN = 'hunter22';\n");
     await fires("const DB_PASSWORD = 'Summer2024!';\n");
   });
+  it('quiet: identity slots (USER_AGENT_TOKEN, PRODUCT_KEY); fires: a bare API_KEY / AUTH_TOKEN with the same shape', async () => {
+    await quiet("const USER_AGENT_TOKEN = 'GateTest';\nconst PRODUCT_KEY = 'Fabrikam';\n");
+    await fires("const api_key = 'Kjhgfdsapo';\n");
+    await fires("const API_KEY = 'GateTest';\n");
+    await fires("const AUTH_TOKEN = 'Fabrikam';\n");
+  });
   it('fires: the same word in a password or secret slot, and a weak-password word in a token slot', async () => {
     await fires("const UA_PASSWORD = 'GateTest';\n");
     await fires("const UA_SECRET = 'GateTest';\n");
@@ -159,6 +165,13 @@ describe('a short brand word in a token slot', () => {
 });
 
 describe('class c: a role label in an env slot', () => {
+  it('quiet: the slot\'s own role word, lower case; fires: any other weak literal or case', async () => {
+    await quiet('const env = { POSTGRES_PASSWORD: "password", SERVICE_TOKEN: "token" };\n');
+    await fires("const SECRET_TOKEN = 'Password';\n");
+    await fires("const SECRET_TOKEN = 'password';\n");
+    await fires('const env = { POSTGRES_PASSWORD: "PASSWORD" };\n');
+    await fires('const env = { API_TOKEN: "secretxx" };\n');
+  });
   it('quiet: POSTGRES_PASSWORD: "password"', () => quiet('const env = { POSTGRES_PASSWORD: "password" };\n'));
   it('fires: a lower-case account field keeps its weak-default finding', async () => {
     const r = await scan("const u = {\n  password: 'password',\n};\n");
