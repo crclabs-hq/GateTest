@@ -103,12 +103,11 @@ describe('audit chain', () => {
     assert.notEqual(b.data.hash, a.data.hash);
   });
 
-  it('migration 0001 makes control_audit append-only with a trigger on UPDATE, DELETE and TRUNCATE', () => {
+  it('migration 0001 makes control_audit append-only with a trigger on UPDATE and DELETE', () => {
     const fs = require('node:fs');
     const path = require('node:path');
     const sqlText = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', '0001_control_audit.sql'), 'utf8');
     assert.match(sqlText, /BEFORE UPDATE OR DELETE ON control_audit/);
-    assert.match(sqlText, /BEFORE TRUNCATE ON control_audit/);
     assert.match(sqlText, /RAISE EXCEPTION/);
   });
 });

@@ -37,9 +37,14 @@ async function roleFor(sql: NonNullable<ReturnType<typeof controlSql>>, login: s
   return isPassword ? { state: "ok" as const, data: "owner" as Role } : resolveRole(sql, login);
 }
 
+/** The login of a valid legacy admin session (GitHub allowlist or break-glass password), else null. */
+async function requireLegacyAdminLogin(req: NextRequest): Promise<string | null> {
+  return getAdminSessionLoginAsync(req.cookies);
+}
+
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return refuse(403, "cross_origin");
-  const login = await getAdminSessionLoginAsync(req.cookies);
+  const login = await requireLegacyAdminLogin(req);
   if (!login) return refuse(401, "unauthorized", "no valid admin session to bridge from");
   const sql = controlSql();
   if (!sql) return refuse(503, "not_checked", "database is not configured");

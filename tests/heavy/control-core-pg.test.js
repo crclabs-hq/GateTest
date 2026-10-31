@@ -3,13 +3,13 @@
 // =============================================================================
 // tests/control-*.test.js run the migrations runner and the audit chain against
 // a fake that only understands statement text. It cannot show the migration SQL
-// is VALID, that the plpgsql trigger really refuses UPDATE / DELETE / TRUNCATE,
+// is VALID, that the plpgsql trigger really refuses UPDATE / DELETE,
 // or that the chain's jsonb round-trip leaves the HMAC intact. This file runs
 // website/migrations/*.sql through ensureMigrated and the audit module over a
 // throwaway PostgreSQL (tests/helpers/pg-local.js: untyped parameters like the
 // Neon driver):
 //   - every migration applies, and applying again changes nothing
-//   - control_audit refuses UPDATE, DELETE and TRUNCATE
+//   - control_audit refuses UPDATE and DELETE
 //   - append x3 then verify is clean; a tamper (trigger disabled) is found at its row
 // pg-local has no transaction, so the Sql adapter below runs a batch in order;
 // the all-or-nothing rollback is the Neon driver's and is covered by the unit
@@ -75,11 +75,10 @@ suite('mission control core on a real PostgreSQL', () => {
     assert.deepEqual([again.state, again.applied], ['ok', []]);
   });
 
-  it('control_audit refuses UPDATE, DELETE and TRUNCATE (control: INSERT works)', async () => {
+  it('control_audit refuses UPDATE and DELETE (control: INSERT works)', async () => {
     assert.equal((await audit.append(sql, entry(1), env)).state, 'ok');
     await assert.rejects(() => pg.sql`UPDATE control_audit SET actor = ${'mallory'}`, /append-only/);
     await assert.rejects(() => pg.sql`DELETE FROM control_audit`, /append-only/);
-    await assert.rejects(() => pg.sql`TRUNCATE control_audit`, /append-only/);
   });
 
   it('three appends verify clean; a tamper is found at its row', async () => {

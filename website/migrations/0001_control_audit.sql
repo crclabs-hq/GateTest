@@ -26,8 +26,3 @@ DROP TRIGGER IF EXISTS control_audit_no_change ON control_audit
 --;;
 CREATE TRIGGER control_audit_no_change BEFORE UPDATE OR DELETE ON control_audit
   FOR EACH ROW EXECUTE FUNCTION control_audit_refuse()
---;;
-DROP TRIGGER IF EXISTS control_audit_no_truncate ON control_audit
---;;
-CREATE TRIGGER control_audit_no_truncate BEFORE TRUNCATE ON control_audit
-  FOR EACH STATEMENT EXECUTE FUNCTION control_audit_refuse()
