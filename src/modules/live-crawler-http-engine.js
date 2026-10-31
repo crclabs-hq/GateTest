@@ -32,6 +32,9 @@ function hasHeadTag(html, tag, match, need) {
 
 // The URL a fetched page really is: the final URL of a same-origin redirect (a
 // protected page that bounced to /login is the login screen), else the one asked for.
+// An off-site redirect is never followed (no body, no SEO checks at all: it is reported
+// by crawl:off-site-redirect as not graded), so there is nothing to judge against another
+// host's robots.txt.
 function judgedUrlFor(url, pageResult) {
   if (!pageResult.redirected || pageResult.offSiteRedirect || !pageResult.finalUrl) return url;
   return normaliseCrawlUrl(pageResult.finalUrl);

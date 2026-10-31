@@ -41,21 +41,49 @@ function parseRobots(text) {
   return { groups };
 }
 
+/**
+ * RFC 9309 §2.2.2: compare paths after normalising percent-encoding. Escapes of unreserved
+ * characters are decoded, every other escape is uppercased, and non-ASCII characters are
+ * UTF-8 percent-encoded, so `/~foo` = `/%7Efoo` and `/é` = `/%C3%A9`. `*` and `$` pass through.
+ */
+function normalizeEncoding(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const hex = str[i] === '%' ? /^[0-9a-fA-F]{2}/.exec(str.slice(i + 1, i + 3)) : null;
+    if (hex) {
+      const ch = String.fromCharCode(parseInt(hex[0], 16));
+      out += /[A-Za-z0-9\-._~]/.test(ch) ? ch : `%${hex[0].toUpperCase()}`;
+      i += 2;
+    } else {
+      const cp = str.codePointAt(i);
+      const ch = String.fromCodePoint(cp);
+      if (cp > 127) {
+        out += Array.from(Buffer.from(ch, 'utf8'), (b) => `%${b.toString(16).toUpperCase().padStart(2, '0')}`).join('');
+        if (ch.length === 2) i += 1;
+      } else out += ch;
+    }
+  }
+  return out;
+}
+
 /** Does `pattern` (with `*` and a trailing `$`) match the start of `path`? */
 function patternMatches(pattern, path) {
   const anchored = pattern.endsWith('$');
-  const body = anchored ? pattern.slice(0, -1) : pattern;
+  const body = normalizeEncoding(anchored ? pattern.slice(0, -1) : pattern);
+  path = normalizeEncoding(path);
   const source = body.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
   return new RegExp(`^${source}${anchored ? '$' : ''}`).test(path);
 }
 
 function rulesFor(parsed, userAgent) {
-  const ua = String(userAgent || '').toLowerCase();
+  // The crawler's product token ("GateTest" from "GateTest/1.0 (...)"); an agent line
+  // matches the WHOLE token, so `User-agent: Gate` does not apply to GateTest.
+  const ua = String(userAgent || '').toLowerCase().split(/[\s/]/)[0];
   let bestLen = -1;
   let rules = [];
   for (const g of parsed.groups) {
     for (const agent of g.agents) {
-      if (agent === '*' || !agent || !ua.startsWith(agent)) continue;
+      if (agent === '*' || !agent || ua !== agent) continue;
       if (agent.length > bestLen) { bestLen = agent.length; rules = []; }
       if (agent.length === bestLen) rules = rules.concat(g.rules);
     }

@@ -81,4 +81,22 @@ describe('robots.txt parser', () => {
     assert.strictEqual(allowed('User-agent: *\nDisallow: /login\n', 'https://x.test/login?r=1'), false);
     assert.strictEqual(allowed('User-agent: *\nDisallow: /login\n', 'https://x.test/'), true);
   });
+
+  it('percent-encoding is normalised on both sides (RFC 9309 2.2.2)', () => {
+    assert.strictEqual(allowed('User-agent: *\nDisallow: /~foo\n', '/%7Efoo'), false);
+    assert.strictEqual(allowed('User-agent: *\nDisallow: /%7Efoo\n', '/~foo'), false);
+    assert.strictEqual(allowed('User-agent: *\nDisallow: /\u00e9\n', '/%C3%A9'), false);
+    assert.strictEqual(allowed('User-agent: *\nDisallow: /%c3%a9\n', '/\u00e9'), false);
+    assert.strictEqual(allowed('User-agent: *\nDisallow: /%c3%a9\n', '/%C3%A9'), false);
+    // controls: a different path stays allowed, and %2F is NOT a slash
+    assert.strictEqual(allowed('User-agent: *\nDisallow: /~foo\n', '/%7Ebar'), true);
+    assert.strictEqual(allowed('User-agent: *\nDisallow: /a/b\n', '/a%2Fb'), true);
+  });
+
+  it('a user-agent line matches the whole product token, not a prefix', () => {
+    const txt = 'User-agent: Gate\nDisallow: /\n';
+    assert.strictEqual(allowed(txt, '/x', 'GateTest'), true);
+    assert.strictEqual(allowed('User-agent: GateTest\nDisallow: /\n', '/x', 'GateTest/1.0 (QA)'), false);
+    assert.strictEqual(allowed('User-agent: GATETEST\nDisallow: /\n', '/x', 'gatetest'), false);
+  });
 });

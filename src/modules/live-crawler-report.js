@@ -271,6 +271,7 @@ function generateFeedbackReport(config, data) {
   if (data.indexability && data.indexability.skippedPages > 0) {
     lines.push(`# SEO indexability checks: ${data.indexability.skippedPages} pages skipped (noindex or robots-disallowed)`);
   }
+  if (data.indexability && data.indexability.note) lines.push(`# SEO indexability checks: ${data.indexability.note}`);
   if (data.timing) lines.push(`# Timing: ${timingLine(data.timing)}`);
   lines.push(`# Generated: ${new Date().toISOString()}`);
   lines.push('');

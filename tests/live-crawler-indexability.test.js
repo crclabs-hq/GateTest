@@ -123,6 +123,30 @@ describe('crawl: indexability gates the indexable-only SEO checks', () => {
     assert.deepStrictEqual(canonicalUrls(checks), ['/login']);
   });
 
+  it('a noindex meta inside a comment, script, style or noscript does not make an indexable page non-indexable', async () => {
+    const decoys = [
+      '<!-- <meta name="robots" content="noindex"> -->',
+      '<script>var s=\'<meta name="robots" content="noindex">\'</script>',
+      '<noscript><meta name="robots" content="noindex"></noscript>',
+      '<template><meta name="robots" content="noindex"></template>',
+    ];
+    const checks = await crawl({
+      '/': root(decoys.map((_, i) => `/d${i}`)),
+      ...Object.fromEntries(decoys.map((d, i) => [`/d${i}`, { body: html({ title: `D${i}`, head: d }) }])),
+    });
+    assert.deepStrictEqual(canonicalUrls(checks), decoys.map((_, i) => `/d${i}`), 'positive control: all four still fire');
+    assert.strictEqual(named(checks, 'crawl:seo-indexability'), undefined);
+  });
+
+  it('an off-site redirect gets no SEO findings and is reported by the off-site check', async () => {
+    const checks = await crawl({
+      '/': root(['/away']),
+      '/away': { status: 302, headers: { Location: 'http://127.0.0.2:9/x' }, body: '' },
+    });
+    assert.deepStrictEqual(canonicalUrls(checks), []);
+    assert.ok(named(checks, 'crawl:off-site-redirect'));
+  });
+
   it('robots.txt unreachable is said, not assumed allowed', async () => {
     const checks = await crawl({ '/': { body: html({ title: 'Home' }) } }, undefined, 500);
     assert.match(named(checks, 'crawl:robots-txt:not-checked').details.message, /HTTP 500/);
@@ -131,6 +155,10 @@ describe('crawl: indexability gates the indexable-only SEO checks', () => {
 
 describe('classifyIndexability: unit controls', () => {
   const base = { url: '/p', body: '<html></html>', headers: {}, robots: null };
+  it('a real meta in <head> beside a commented decoy is still non-indexable', () => {
+    const body = '<head><!-- x --><meta name="robots" content="noindex"></head>';
+    assert.deepStrictEqual(classifyIndexability({ ...base, body }).reasons, ['meta-noindex']);
+  });
   it('quiet for a plain page; each signal alone makes a page non-indexable', () => {
     assert.deepStrictEqual(classifyIndexability(base), { indexable: true, reasons: [] });
     assert.deepStrictEqual(classifyIndexability({ ...base, body: '<meta content="NoIndex" name="Robots">' }).reasons, ['meta-noindex']);

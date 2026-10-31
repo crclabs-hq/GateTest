@@ -15,7 +15,7 @@
  */
 
 const { parseRobots, isAllowed } = require('../core/robots-txt');
-const { fetchPage } = require('./live-crawler-http-helpers');
+const { fetchPage, stripNonNavigableRegions } = require('./live-crawler-http-helpers');
 
 const BOT_NAMES = new Set(['robots', 'googlebot', 'gatetest']);
 const UA_TOKEN = 'GateTest';
@@ -26,7 +26,10 @@ function hasNoindex(directives) {
 
 function metaRobotsDirectives(html) {
   const out = [];
-  for (const m of String(html || '').matchAll(/<meta\b([^>]*)>/gi)) {
+  // Only a real tag counts: a `<meta>` inside a comment, <script>, <style>, <template>
+  // or <noscript> is text, not an instruction to search engines.
+  const live = stripNonNavigableRegions(String(html || '')).replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '');
+  for (const m of live.matchAll(/<meta\b([^>]*)>/gi)) {
     const attrs = {};
     for (const a of m[1].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
       attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4] ?? '';

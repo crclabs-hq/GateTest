@@ -244,7 +244,7 @@ class LiveCrawlerModule extends BaseModule {
       pageMeter: collectors.pageMeter, subMeter: collectors.meter,
       subrequestWallMs: collectors.timing.subrequestWallMs,
     });
-    const indexability = this._emitIndexabilityChecks(result, collectors, robotsInfo);
+    const indexability = this._emitIndexabilityChecks(result, collectors, robotsInfo, useBrowser);
     this._emitAuthWallCheck(result, collectors, auth, warnings);
     this._retainPagesForChecks(result, collectors.pages, crawlConfig.checkPages);
 
@@ -293,9 +293,13 @@ class LiveCrawlerModule extends BaseModule {
    * milliseconds differ run to run and checks must be byte-identical for an unchanged site
    * (live-crawler-determinism.test.js); it goes to the report and the JSON only.
    */
-  _emitIndexabilityChecks(result, c, robotsInfo) {
+  _emitIndexabilityChecks(result, c, robotsInfo, useBrowser) {
     const skipped = c.indexabilitySkipped;
     const indexability = {
+      // The canonical, duplicate-title and meta-description checks (and so this gating)
+      // belong to the HTTP engine; the browser engine raises none of them.
+      engine: useBrowser ? 'browser' : 'http',
+      ...(useBrowser ? { note: 'browser engine: the indexability-gated SEO checks (canonical, duplicate titles, meta description) are not run; the noindex skip applies to the HTTP engine only' } : {}),
       robotsTxt: robotsInfo.state,
       ...(robotsInfo.reason ? { robotsTxtReason: robotsInfo.reason } : {}),
       skippedPages: skipped.length,

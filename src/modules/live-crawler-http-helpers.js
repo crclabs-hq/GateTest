@@ -526,7 +526,7 @@ async function checkUrl(url, timeout, extraHeaders, guard, meter) {
 }
 
 module.exports = {
-  isBotChallenge,
+  isBotChallenge, stripNonNavigableRegions,
   fetchPage, checkUrl, extractLinks, extractImages, getSuggestion,
   extractTitle, extractDeclaredIconHref,
   normaliseCrawlUrl, extractCanonicalHref, aliasTarget,
