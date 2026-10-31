@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "generatedBy": "scripts/quick-gate-mutation.js",
+  "date": "2026-10-31",
+  "commit": "98779acc90b95cc68838b24e00ca799201aabfaf",
+  "suite": "quick",
+  "planted": 18,
+  "caught": 0,
+  "floor": 0,
+  "inputsSha": "7c595eb2a86c1f3f",
+  "baselineFindings": 6,
+  "notCovered": [
+    "relational-boundary",
+    "relational-flip",
+    "arithmetic-swap",
+    "off-by-one-loop",
+    "off-by-one-slice",
+    "logical-and-or",
+    "wrong-sign",
+    "wrong-divisor",
+    "inverted-guard",
+    "wrong-initial",
+    "removed-guard",
+    "constant-return",
+    "negated-return",
+    "dropped-await",
+    "swallowed-error",
+    "wrong-loop-start",
+    "strict-to-loose",
+    "wrong-variable"
+  ],
+  "bugs": [
+    {
+      "id": "relational-boundary",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "relational-flip",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "arithmetic-swap",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "off-by-one-loop",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "off-by-one-slice",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "logical-and-or",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "wrong-sign",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "wrong-divisor",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "inverted-guard",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "wrong-initial",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "removed-guard",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "constant-return",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "negated-return",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "dropped-await",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "swallowed-error",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "wrong-loop-start",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "strict-to-loose",
+      "caught": false,
+      "by": []
+    },
+    {
+      "id": "wrong-variable",
+      "caught": false,
+      "by": []
+    }
+  ],
+  "note": "Logic bugs (valid syntax, wrong behaviour) planted one at a time in a clean fixture. A bug is caught when the quick suite reports a finding the clean fixture does not. Behaviour bugs need tests that run; those are covered by the mutation module (full/nuclear suites, GitHub Action), which is not part of the quick suite."
+}
