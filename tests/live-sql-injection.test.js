@@ -9,6 +9,7 @@ const { bodyHasDbError, DB_ERROR_PATTERNS } = LiveSqlInjectionModule;
 const { ARMED_ENV } = require('../src/core/authorization-gate');
 
 const { armProcess } = require('./helpers/pentest-auth');
+const { LiveProbeRunner } = require('../src/core/live-probe-runner');
 const VALID_TOKEN = 'a'.repeat(64);
 
 function makeResult() {
@@ -22,13 +23,13 @@ function makeResult() {
 
 function makeFakeRunner(responses) {
   let i = 0;
-  return {
+  return Object.assign(new LiveProbeRunner({ benign: true }), {
     probe: async ({ url, method }) => {
       const r = responses[i++] || responses[responses.length - 1] || { ok: true, body: '', timeMs: 5 };
       return { url, method, ...r };
     },
     summary: () => ({ totalRequests: i, aborted: false, abortReason: null, durationMs: 100, hostsTouched: [] }),
-  };
+  });
 }
 
 describe('liveSqlInjection — DB error pattern detection', () => {

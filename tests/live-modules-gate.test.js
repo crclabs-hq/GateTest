@@ -65,6 +65,34 @@ describe('live modules — refusal is "not tested", never a pass', () => {
   });
 });
 
+describe('live modules — config cannot weaken the gate', () => {
+  let restore;
+  beforeEach(() => { restore = armProcess(); });
+  afterEach(() => restore());
+
+  it('a runner object without the gate is refused, not trusted (control: a real runner is accepted)', async () => {
+    const Mod = require('../src/modules/live-idor');
+    const base = 'https://a.example.com';
+    const r = makeResult();
+    await new Mod().run(r, cfgFor('liveIdor', base, { runner: { probe: async () => ({ ok: true, status: 200, body: '{"id":1}' }), summary: () => ({}) } }));
+    const c = r.checks.find((x) => x.name === 'live-idor:not-checked');
+    assert.match(c.message, /^not tested: /);
+    const { prepareLiveRunner, LiveProbeRunner } = require('../src/core/live-probe-runner');
+    const real = await prepareLiveRunner({ runner: new LiveProbeRunner({ benign: true }) }, 'liveIdor', base);
+    assert.ok(real.runner);
+  });
+
+  it('auditDir / revocationFile from repo config are ignored and disclosed', async () => {
+    const Mod = require('../src/modules/live-idor');
+    const base = 'https://a.example.com';
+    const r = makeResult();
+    await new Mod().run(r, cfgFor('liveIdor', base, { auditDir: '/nonexistent/x', revocationFile: '/nonexistent/y.json' }));
+    const d = r.checks.find((x) => x.name === 'live-idor:config-ignored');
+    assert.match(d.message, /auditDir, revocationFile/);
+    assert.ok(!fs.existsSync('/nonexistent/x'));
+  });
+});
+
 describe('live modules — control: a valid authorization probes the local stub through the runner', () => {
   let restore; let server; let hits;
   beforeEach(async () => {

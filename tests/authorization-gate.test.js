@@ -5,7 +5,7 @@ const path = require('path');
 
 const {
   authorize, generateCustomerToken, verifyDomainOwnership, MIN_TOKEN_SECRET_LENGTH,
-  AuthorizationRefusedError, ARMED_ENV, KILL_ENV, DNS_TXT_PREFIX,
+  AuthorizationRefusedError, ARMED_ENV, KILL_ENV, AUDIT_DIR_ENV, DNS_TXT_PREFIX,
   normalizeUrl, isFreshConsent,
 } = require('../src/core/authorization-gate');
 const tok = require('../src/core/pentest-auth-token');
@@ -111,6 +111,34 @@ describe('authorization-gate — our own HMAC token (ADR-005 stage 0)', () => {
     assert.strictEqual((await authorize({ ...other.authorization, revocationFile: file })).granted, true);
     // the database-backed hook
     assert.strictEqual((await refusalOf(authorize({ ...f.authorization, revocationCheck: async (n) => n === nonce }))).reason, 'token-revoked');
+  });
+
+  it('operator env wins: a revoked token stays revoked when a caller/repo config names an empty revocation file', async () => {
+    const f = makeAuthorization({ url: URL_A, scope: SCOPE_A });
+    const nonce = tok.verifyToken(f.token, TEST_KEY).payload.nonce;
+    const operator = path.join(tmp, 'operator-revoked.json');
+    const empty = path.join(tmp, 'empty.json');
+    fs.writeFileSync(operator, JSON.stringify([nonce]));
+    fs.writeFileSync(empty, '[]');
+    process.env[tok.REVOKED_FILE_ENV] = operator;
+    assert.strictEqual((await refusalOf(authorize({ ...f.authorization, revocationFile: empty }))).reason, 'token-revoked');
+    delete process.env[tok.REVOKED_FILE_ENV];
+    assert.strictEqual((await authorize({ ...f.authorization, revocationFile: empty })).granted, true, 'control: with no operator list the empty file means not revoked');
+  });
+
+  it('an audit directory named by a caller/repo config does not redirect the chain', async () => {
+    const f = makeAuthorization({ url: URL_A, scope: SCOPE_A });
+    const elsewhere = path.join(tmp, 'elsewhere');
+    await authorize({ ...f.authorization, auditDir: elsewhere });
+    assert.strictEqual(fs.existsSync(elsewhere), false);
+    assert.strictEqual(verifyChain(f.auditDir).entries, 1);
+  });
+
+  it('issueToken refuses to sign a scope naming a metadata address (any spelling)', () => {
+    for (const bad of ['169.254.169.254', '169.254.170.2', '[::ffff:a9fe:a9fe]', 'fd00:ec2::254', '100.100.100.200', 'metadata.google.internal']) {
+      assert.throws(() => tok.issueToken({ key: TEST_KEY, scope: { hosts: ['a.example.com'], allowIps: [bad] } }), /metadata/, bad);
+    }
+    assert.ok(tok.issueToken({ key: TEST_KEY, scope: { hosts: ['a.example.com'], allowIps: ['127.0.0.1'] } }), 'control: a loopback allow is signable');
   });
 
   it('an unreadable revocation list refuses (fail closed)', async () => {
@@ -223,8 +251,11 @@ describe('authorization-gate — hash-chained audit log', () => {
     const f = makeAuthorization({ url: URL_A, scope: SCOPE_A });
     const blocker = path.join(tmp, 'a-file');
     fs.writeFileSync(blocker, 'x');
-    const err = await refusalOf(authorize({ ...f.authorization, auditDir: path.join(blocker, 'nested') }));
+    const good = process.env[AUDIT_DIR_ENV];
+    process.env[AUDIT_DIR_ENV] = path.join(blocker, 'nested');
+    const err = await refusalOf(authorize(f.authorization));
     assert.strictEqual(err.reason, 'audit-write-failed');
+    process.env[AUDIT_DIR_ENV] = good;
     assert.strictEqual((await authorize(f.authorization)).granted, true);
   });
 });

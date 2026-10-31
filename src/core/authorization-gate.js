@@ -53,6 +53,7 @@ const { appendChained } = require('./pentest-audit-chain');
 
 const ARMED_ENV = 'GATETEST_PENTEST_ARMED';
 const KILL_ENV = 'GATETEST_PENTEST_KILL';
+const AUDIT_DIR_ENV = 'GATETEST_PENTEST_AUDIT_DIR';
 const MAX_CONSENT_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 const DNS_TXT_PREFIX = '_gatetest-auth';
 
@@ -166,7 +167,8 @@ async function verifyDomainOwnership(url, expectedToken, resolver) {
 
 /** Record a decision in the hash chain. Throws on failure; the caller decides what that means. */
 function audit(entry, dir) {
-  appendChained(entry, dir || AUDIT_LOG_DIR_DEFAULT, null);
+  // The operator's env wins: a repo's config must never redirect the hash chain.
+  appendChained(entry, process.env[AUDIT_DIR_ENV] || dir || AUDIT_LOG_DIR_DEFAULT, null);
 }
 
 /**
@@ -288,6 +290,7 @@ module.exports = {
   AuthorizationRefusedError,
   ARMED_ENV,
   KILL_ENV,
+  AUDIT_DIR_ENV,
   KEY_ENV: tok.KEY_ENV,
   DNS_TXT_PREFIX,
   MAX_CONSENT_AGE_MS,

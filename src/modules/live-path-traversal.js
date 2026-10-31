@@ -13,7 +13,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { prepareLiveRunner, recordNotTested } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 const { PATH_TRAVERSAL_PAYLOADS, PATH_TRAVERSAL_MARKERS } = require('../core/payload-library');
 
 function detectTraversalLeak(body, marker) {
@@ -45,6 +45,7 @@ class LivePathTraversalModule extends BaseModule {
 
     // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
     const prepared = await prepareLiveRunner(cfg, 'livePathTraversal', baseUrl);
+    noteIgnoredConfig(result, 'live-path-traversal', prepared);
     if (prepared.refusal) {
       recordNotTested(result, 'live-path-traversal', prepared.refusal);
       return;

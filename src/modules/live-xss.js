@@ -15,7 +15,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { prepareLiveRunner, recordNotTested } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 const { XSS_PAYLOADS } = require('../core/payload-library');
 
 const XSS_PROBE_MARKER = '__gatetest_xss_probe__';
@@ -57,6 +57,7 @@ class LiveXssModule extends BaseModule {
 
     // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
     const prepared = await prepareLiveRunner(cfg, 'liveXss', baseUrl);
+    noteIgnoredConfig(result, 'live-xss', prepared);
     if (prepared.refusal) {
       recordNotTested(result, 'live-xss', prepared.refusal);
       return;

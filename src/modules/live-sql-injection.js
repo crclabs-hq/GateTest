@@ -21,7 +21,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { prepareLiveRunner, recordNotTested } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 const { SQL_INJECTION_PAYLOADS } = require('../core/payload-library');
 
 // ─── Detection patterns ────────────────────────────────────────────────
@@ -83,6 +83,7 @@ class LiveSqlInjectionModule extends BaseModule {
     // ── Authorization gate — refuses if not all 3 keys present ──
     // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
     const prepared = await prepareLiveRunner(cfg, 'liveSqlInjection', baseUrl);
+    noteIgnoredConfig(result, 'live-sql-injection', prepared);
     if (prepared.refusal) {
       recordNotTested(result, 'live-sql-injection', prepared.refusal);
       return;

@@ -19,7 +19,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { prepareLiveRunner, recordNotTested } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 
 function looksLikeRecord(body) {
   if (typeof body !== 'string' || body.length === 0) return false;
@@ -58,6 +58,7 @@ class LiveIdorModule extends BaseModule {
 
     // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
     const prepared = await prepareLiveRunner(cfg, 'liveIdor', baseUrl);
+    noteIgnoredConfig(result, 'live-idor', prepared);
     if (prepared.refusal) {
       recordNotTested(result, 'live-idor', prepared.refusal);
       return;

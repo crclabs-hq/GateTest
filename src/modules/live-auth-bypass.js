@@ -18,7 +18,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { prepareLiveRunner, recordNotTested } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 const { AUTH_BYPASS_HEADERS } = require('../core/payload-library');
 
 function isAuthBlocked(status) {
@@ -51,6 +51,7 @@ class LiveAuthBypassModule extends BaseModule {
 
     // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
     const prepared = await prepareLiveRunner(cfg, 'liveAuthBypass', baseUrl);
+    noteIgnoredConfig(result, 'live-auth-bypass', prepared);
     if (prepared.refusal) {
       recordNotTested(result, 'live-auth-bypass', prepared.refusal);
       return;

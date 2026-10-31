@@ -142,11 +142,37 @@ describe('live-probe-runner — enforces authorization, scope and egress', () =>
     assert.strictEqual(stub.hits, 0);
   });
 
-  it('cloud metadata is refused even when the scope lists it', async () => {
-    const { runner } = mk({ hosts: ['127.0.0.1', '169.254.169.254'], allowIps: ['127.0.0.1', '169.254.169.254'] });
-    const res = await runner.probe({ url: 'http://169.254.169.254/latest/meta-data/' });
-    assert.strictEqual(res.blocked, true);
+  for (const url of ['http://169.254.169.254/x', 'http://[::ffff:169.254.169.254]/x', 'http://[::ffff:a9fe:a9fe]/x', 'http://[fd00:ec2::254]/x', 'http://100.100.100.200/x', 'http://169.254.170.2/x', 'http://169.254.1.1/x', 'http://[64:ff9b::a9fe:a9fe]/x', 'http://[2002:a9fe:a9fe::1]/x']) {
+    it(`cloud metadata ${url} is refused while a loopback allow is honoured`, async () => {
+      const { runner } = mk({ hosts: ['127.0.0.1'], allowIps: ['127.0.0.1'] });
+      const res = await runner.probe({ url });
+      assert.strictEqual(res.blocked, true);
+      assert.strictEqual(res.notTested, true);
+      assert.strictEqual(stub.hits, 0);
+    });
+  }
+
+  it('control: loopback with the same scope is not blocked as metadata', async () => {
+    const { runner, url } = mk({ hosts: ['127.0.0.1'], allowIps: ['127.0.0.1'] });
+    assert.strictEqual((await runner.probe({ url })).ok, true);
+  });
+
+  it('the connect-time lookup refuses a metadata answer even when the address is in the allow list', async () => {
+    const { makeGuardedLookup } = require('../src/core/ssrf-guard');
+    for (const addr of ['169.254.169.254', '::ffff:a9fe:a9fe', 'fd00:ec2::254', '100.100.100.200', '169.254.170.2']) {
+      const lookup = makeGuardedLookup({ allowAddresses: [addr, '127.0.0.1'], lookup: (h, o, cb) => cb(null, [{ address: addr, family: addr.includes(':') ? 6 : 4 }], 4) });
+      const err = await new Promise((r) => lookup('x.test', { all: true }, (e) => r(e)));
+      assert.match(err.message, /resolves-to-private-address/, addr);
+    }
+    const ok = makeGuardedLookup({ allowAddresses: ['127.0.0.1'], lookup: (h, o, cb) => cb(null, [{ address: '127.0.0.1', family: 4 }], 4) });
+    assert.strictEqual(await new Promise((r) => ok('x.test', { all: true }, (e) => r(e))), null, 'control: an allowed loopback passes');
+  });
+
+  it('kill switch also stops a benign runner (apiHealth)', async () => {
+    process.env[KILL_ENV] = '1';
+    const res = await new LiveProbeRunner({ benign: true }).probe({ url: 'http://example.org/x' });
     assert.strictEqual(res.notTested, true);
+    assert.match(res.message, /kill switch/);
   });
 
   it('a host outside the signed scope is refused; control: the in-scope host is not', async () => {

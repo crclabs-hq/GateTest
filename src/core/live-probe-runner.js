@@ -38,13 +38,8 @@
 const https = require('https');
 const http = require('http');
 const { siteUrl } = require('./site-url');
-const { makeGuardedLookup, isPrivateOrReservedIp, literalHostBlockReason } = require('./ssrf-guard');
+const { makeGuardedLookup, isPrivateOrReservedIp, isMetadataAddress, isMetadataHost, literalHostBlockReason } = require('./ssrf-guard');
 const { authorize, isKilled, AuthorizationRefusedError } = require('./authorization-gate');
-
-// Never reachable, even when a signed scope lists them: cloud metadata endpoints.
-const METADATA_HOSTS = new Set([
-  '169.254.169.254', 'metadata.google.internal', '100.100.100.200', 'fd00:ec2::254', '169.254.170.2',
-]);
 
 const DEFAULT_OPTS = {
   perRequestTimeoutMs: 10_000,
@@ -145,7 +140,7 @@ class LiveProbeRunner {
 
   _blockReason(host) {
     const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
-    if (!h || METADATA_HOSTS.has(h)) return `blocked-host: ${host}`;
+    if (!h || isMetadataHost(h)) return `blocked-host: ${host}`;
     if (this._isBlockedHost(h) && !this.allowIps.has(h)) return `blocked-host: ${host}`;
     if (literalHostBlockReason(h) && !this.allowIps.has(h)) return `blocked-host: ${host}`;
     return null;
@@ -217,7 +212,7 @@ class LiveProbeRunner {
     }
 
     // Kill switch: read on every request, fail-closed, immediate.
-    if (this.opts.benign !== true && isKilled()) {
+    if (isKilled()) {
       this.aborted = true;
       this.abortReason = 'kill-switch';
       return this._notTested('kill switch engaged', { aborted: true });
@@ -323,7 +318,7 @@ class LiveProbeRunner {
       // Pin: the socket's real peer must pass the same test as the lookup answer.
       req.on('socket', (sock) => sock.once('connect', () => {
         const peer = sock.remoteAddress;
-        if (peer && isPrivateOrReservedIp(peer) && !this.allowIps.has(peer)) req.destroy(new Error('resolves-to-private-address'));
+        if (peer && (isMetadataAddress(peer) || (isPrivateOrReservedIp(peer) && !this.allowIps.has(peer)))) req.destroy(new Error('resolves-to-private-address'));
       }));
       req.on('timeout', () => {
         req.destroy(new Error('request-timeout'));
@@ -365,20 +360,33 @@ class LiveProbeRunner {
  * `{ runner }`, or `{ refusal }` for the module to report as "not tested".
  */
 async function prepareLiveRunner(cfg, moduleName, baseUrl) {
+  // Security paths come ONLY from the operator's environment (GATETEST_PENTEST_AUDIT_DIR,
+  // GATETEST_PENTEST_REVOKED_FILE). A repo's config may name them; they are ignored and disclosed.
+  const ignoredConfig = ['auditDir', 'revocationFile'].filter((k) => cfg[k] !== undefined);
+  if (cfg.runner !== undefined && !(cfg.runner instanceof LiveProbeRunner)) {
+    const e = new AuthorizationRefusedError('runner-without-gate');
+    return { refusal: { granted: false, reason: e.reason, notTested: e.notTested }, ignoredConfig };
+  }
   const runner = cfg.runner || new LiveProbeRunner({
     ...(cfg.runnerOpts || {}),
     benign: false, // config can never opt a pen-test module out of the gate
     authorization: {
       url: baseUrl, consent: cfg.consent, actorId: cfg.actorId, actorIp: cfg.actorIp, moduleName,
-      dnsResolver: cfg.dnsResolver, auditDir: cfg.auditDir,
-      revocationFile: cfg.revocationFile, revocationCheck: cfg.revocationCheck,
+      dnsResolver: cfg.dnsResolver, revocationCheck: cfg.revocationCheck,
     },
   });
-  if (typeof runner.ensureAuthorized === 'function') {
-    const gate = await runner.ensureAuthorized();
-    if (!gate.granted) return { refusal: gate };
-  }
-  return { runner };
+  const gate = await runner.ensureAuthorized();
+  if (!gate.granted) return { refusal: gate, ignoredConfig };
+  return { runner, ignoredConfig };
+}
+
+/** Disclose repo-config values the runner ignored (Doctrine 6: say what was not honoured). */
+function noteIgnoredConfig(result, checkName, prepared) {
+  if (!prepared.ignoredConfig || prepared.ignoredConfig.length === 0) return;
+  result.addCheck(`${checkName}:config-ignored`, true, {
+    severity: 'info',
+    message: `Ignored from repo config (set by the operator's environment only): ${prepared.ignoredConfig.join(', ')}`,
+  });
 }
 
 /** A refusal is NOT a pass: three-state reporting, "not tested: <reason>" (Doctrine 1). */
@@ -391,6 +399,7 @@ function recordNotTested(result, checkName, refusal) {
 module.exports = {
   prepareLiveRunner,
   recordNotTested,
+  noteIgnoredConfig,
   LiveProbeRunner,
   isForbiddenPayload,
   FORBIDDEN_PATTERNS,
