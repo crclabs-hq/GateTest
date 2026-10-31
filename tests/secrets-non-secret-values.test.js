@@ -87,12 +87,18 @@ describe('class b: prose describing a credential', () => {
       "  WEBHOOK_TOKEN: 'inbound events are rejected unless they carry this shared value',",
       '};', ''].join('\n'));
   });
-  it('fires: the same sentence in a credential slot, and a map of fewer than three entries', async () => {
+  it('quiet: an error-code to message table (three capitalised sentences)', () => quiet([
+    'const MSG = {',
+    "  bad_password: 'That password is not correct.',",
+    "  throttled: 'Too many attempts. Wait a minute and try again.',",
+    "  unauthorized: 'Not signed in as admin. Sign in first.',",
+    '};', ''].join('\n')));
+  it('fires: the same sentence alone in a credential slot, and a lone env-keyed entry', async () => {
     await fires('const c = { install_token: "app installation token" };\n');
+    await fires("const c = { bad_password: 'That password is not correct.' };\n");
     await fires([
       'const DOCS = {',
       "  CRON_SECRET: 'the scan queue is never drained and no commit status is ever posted',",
-      "  SESSION_SECRET: 'every signed-in session is invalidated when this value changes',",
       '};', ''].join('\n'));
   });
   it('fires: passphrases with stopwords in credential slots', async () => {

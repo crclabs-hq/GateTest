@@ -159,26 +159,37 @@ function isFormatTemplate(value) {
 }
 
 /**
- * Is line `i` an entry of a DESCRIPTION MAP: a run of at least three
- * consecutive `ENV_NAME: "long sentence"` entries (every value six or more
- * words), the way a docs table keyed by env-var name looks? Judged by the
- * structure of the object, never by the words in a value.
+ * Is line `i` an entry of a DESCRIPTION MAP: a docs or message table whose
+ * values are written for people? Judged by the structure of the run of
+ * consecutive entries, never by the words in a value:
+ *   - env table: two or more `ENV_NAME: "value"` entries, every value six or
+ *     more words (a docs table keyed by env-var name);
+ *   - message table: three or more `key: "Sentence."` entries, every value
+ *     capitalised, ending in `.` `!` or `?`, four or more words (an error-code
+ *     to message table).
  * @param {string[]} lines
  * @param {number} i
  * @returns {boolean}
  */
 function isDescriptionMapEntry(lines, i) {
-  const ENTRY = /^\s*['"]?[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+['"]?\s*:\s*(['"`])(.+)\1\s*,?\s*(?:\/\/.*)?$/;
-  const ok = (idx) => {
-    const m = ENTRY.exec(lines[idx] || '');
-    return Boolean(m) && m[2].trim().split(/\s+/).length >= 6;
+  const ENTRY = /^\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*:\s*(['"`])(.+)\2\s*,?\s*(?:\/\/.*)?$/;
+  const words = (v) => v.trim().split(/\s+/).length;
+  const kinds = {
+    env: { min: 2, ok: (k, v) => /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(k) && words(v) >= 6 },
+    message: { min: 3, ok: (k, v) => /^[A-Z].*[.!?]$/.test(v.trim()) && words(v) >= 4 },
   };
-  if (!ok(i)) return false;
-  let lo = i;
-  let hi = i;
-  while (ok(lo - 1)) lo -= 1;
-  while (ok(hi + 1)) hi += 1;
-  return hi - lo + 1 >= 3;
+  const entryOk = (idx, kind) => {
+    const m = ENTRY.exec(lines[idx] || '');
+    return Boolean(m) && kinds[kind].ok(m[1], m[3]);
+  };
+  return Object.keys(kinds).some((kind) => {
+    if (!entryOk(i, kind)) return false;
+    let lo = i;
+    let hi = i;
+    while (entryOk(lo - 1, kind)) lo -= 1;
+    while (entryOk(hi + 1, kind)) hi += 1;
+    return hi - lo + 1 >= kinds[kind].min;
+  });
 }
 
 /**
@@ -188,7 +199,7 @@ function isDescriptionMapEntry(lines, i) {
  * @param {string} value
  * @returns {boolean}
  */
-function slotAllowsProse(identifier, value) {
+function slotAllowsProse(identifier, _value) {
   return isDescriptionSlot(identifier);
 }
 
