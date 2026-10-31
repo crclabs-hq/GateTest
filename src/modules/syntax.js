@@ -188,7 +188,7 @@ class SyntaxModule extends BaseModule {
       // (src/core/test-paths.js says so), and a docs script that is broken
       // should still be reported.
       if (FUNCTION_BODY_SCRIPT_RE.test(relPath)) {
-        const body = content.replace(/^#![^\n]*/, '');
+        const body = SyntaxModule.workflowBody(content);
         new (require('vm').Script)('(async function () { ' + body + '\n});', { filename: file });
         result.addCheck(`syntax:${relPath}`, true);
         return true;
@@ -242,6 +242,23 @@ class SyntaxModule extends BaseModule {
       result.addCheck(`syntax:${relPath}`, true);
       return false;
     }
+  }
+
+  /**
+   * The text a workflow runtime compiles: the script with the `export` keyword
+   * blanked (same width, so line and column numbers hold) from top-level
+   * declarations such as `export const meta = {...}`, which the runtime reads.
+   * Decided on the masked source, so an `export` inside a string, comment or
+   * template is left alone. `import` is not accepted: that still fails.
+   */
+  static workflowBody(content) {
+    const raw = String(content).replace(/^#![^\n]*/, '');
+    const masked = stripStringsAndComments(raw).split('\n');
+    return raw.split('\n').map((line, i) => {
+      const m = /^(\s*)export(\s+default)?(\s+)(?=(?:async\s+)?(?:function\b|class\b|const\b|let\b|var\b))/.exec(masked[i] || '');
+      if (!m) return line;
+      return m[1] + ' '.repeat(m[0].length - m[1].length) + line.slice(m[0].length);
+    }).join('\n');
   }
 
   /**

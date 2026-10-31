@@ -29,6 +29,16 @@ describe('syntax: workflow scripts are function bodies', () => {
   it('QUIET: top-level return and await in docs/**/x.workflow.js', async () => {
     assert.deepStrictEqual(await failures({ 'docs/handoff/audit.workflow.js': BODY }), []);
   });
+  it('QUIET: `export const meta = {...}` followed by a top-level return (the shape the runtime reads)', async () => {
+    const src = "export const meta = { name: 'x', phases: [{ title: 'A' }] }\nconst CTX = `\nexport const notCode = 1\n`\nconst r = await Promise.resolve(CTX);\nreturn { r };\n";
+    assert.deepStrictEqual(await failures({ 'docs/handoff/meta.workflow.js': src }), []);
+  });
+  it('FIRES: an import in a workflow script (not a shape the runtime accepts)', async () => {
+    assert.deepStrictEqual(await failures({ 'docs/handoff/imp.workflow.js': "import x from 'y';\nreturn x;\n" }), ['syntax:docs/handoff/imp.workflow.js']);
+  });
+  it('FIRES: export of a non-declaration is still an error', async () => {
+    assert.deepStrictEqual(await failures({ 'docs/handoff/e.workflow.js': "export { a };\nreturn 1;\n" }), ['syntax:docs/handoff/e.workflow.js']);
+  });
   it('FIRES: a real syntax error inside a workflow script', async () => {
     assert.deepStrictEqual(await failures({ 'docs/handoff/bad.workflow.js': 'const x = ;\nreturn x;\n' }), ['syntax:docs/handoff/bad.workflow.js']);
   });
