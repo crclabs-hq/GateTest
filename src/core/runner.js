@@ -30,6 +30,7 @@ const {
   wouldBlockFinding,
   foldBlockingChecks,
 } = require('./confidence');
+const { notCheckedVerdict } = require('./not-checked');
 
 // verdictSource classification (the Fifty, move 14) — ONE table (doctrine
 // #4) of which modules' findings are a model's judgment call rather than a
@@ -260,6 +261,11 @@ class TestResult {
    */
   addCheck(name, passed, details = {}) {
     let severity = details.severity || (passed ? Severity.INFO : Severity.ERROR);
+    // A ROLLUP summarises per-file findings that are already counted on their
+    // own ("Found 6 potential SQL injection pattern(s)"). Counting it too made
+    // one defect two blocking units, so a failing rollup is a note: it keeps
+    // the count visible and never adds a blocker (report honesty, 2026-10-31).
+    if (!passed && details.rollup === true) severity = Severity.INFO;
     // Only a failing error/warning is re-levelled; an info note stays a note.
     if (!passed && this._severityOverride && (severity === Severity.ERROR || severity === Severity.WARNING)) {
       severity = this._severityOverride;
@@ -635,6 +641,7 @@ class TestResult {
       checks: this.checks,
       appliedFixes: this.fixes,
       error: this.error ? String(this.error) : null,
+      ...(this.skipKind ? { skipKind: this.skipKind } : {}),
     };
   }
 }
@@ -973,6 +980,14 @@ class GateTestRunner extends EventEmitter {
 
     this._settleOverridesAcrossDuplicates();
 
+    // Every module that ran found nothing to check or could not check: the
+    // run checked nothing, and "You're good" over it is the lie Doctrine 1
+    // forbids. Same flag as the empty scan above, so --strict fails it too.
+    if (!this._nothingChecked && this.results.length > 0 && this.results.every((r) => r.status === 'skipped')) {
+      this._nothingChecked = true;
+      this._nothingCheckedWhy = 'every module that ran had nothing to check or could not check: each is listed as skipped with its reason';
+    }
+
     // Inject AI autoFix closures onto checks that lack one (requires API key + file ref)
     if (this.config && this.config.projectRoot && _aiFix) {
       try { _aiFix.injectAutoFixes(this.results, this.config.projectRoot); } catch { /* error-ok — AI auto-fix injection is an enrichment; the scan result stands without it */ }
@@ -1143,7 +1158,17 @@ class GateTestRunner extends EventEmitter {
         // The ONLY failure `resettleAfterFindingsChange` may undo.
         result.failedOnFindings = true;
       } else {
-        result.pass();
+        // Nothing to look at, or unable to look: never a green tick (the one
+        // definition is src/core/not-checked.js).
+        const verdict = notCheckedVerdict(result.checks);
+        if (verdict) {
+          result.skip(verdict.reason);
+          result.skipKind = verdict.kind;
+          result.endTime = Date.now();
+          result.duration = result.endTime - result.startTime;
+        } else {
+          result.pass();
+        }
       }
     } catch (err) {
       result.fail(err);

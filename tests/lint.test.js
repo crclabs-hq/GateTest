@@ -105,3 +105,62 @@ describe('LintModule — ESLint does not count gitignored / build-output directo
     assert.strictEqual(eslint.passed, false, JSON.stringify(eslint));
   });
 });
+
+// Report honesty: a blocking ESLint finding is located, and an ESLint error
+// count that cannot be located is NOT CHECKED, never an unlocated blocker.
+describe('LintModule — ESLint errors carry their location', () => {
+  const { isBlockingCheck } = require('../src/core/confidence');
+  const { TestResult } = require('../src/core/runner');
+  const mod = new LintModule();
+  const root = path.join(path.sep, 'proj');
+  const fileResult = {
+    filePath: path.join(root, 'src', 'a.js'),
+    messages: [
+      { ruleId: 'no-unused-vars', severity: 2, message: "'x' is defined but never used.", line: 3, column: 7 },
+      { ruleId: 'semi', severity: 1, message: 'Missing semicolon.', line: 4, column: 1 },
+    ],
+  };
+
+  it('POSITIVE: an error becomes a check with file, line, column and rule that blocks', () => {
+    const located = mod._eslintLocatedErrors(fileResult, root);
+    assert.strictEqual(located.length, 1, 'warnings are not errors');
+    const result = new TestResult('lint', { projectRoot: root });
+    result.start();
+    mod._reportEslintErrors(result, root, { errorCount: 1, located });
+    const c = result.checks[0];
+    assert.strictEqual(c.file, 'src/a.js');
+    assert.strictEqual(c.line, 3);
+    assert.strictEqual(c.column, 7);
+    assert.match(c.message, /no-unused-vars/);
+    assert.strictEqual(c.passed, false);
+    assert.strictEqual(c.severity, 'error');
+  });
+
+  it('CONTROL: a count with no locatable message is a warning saying NOT CHECKED, never a blocker', () => {
+    const result = new TestResult('lint');
+    result.start();
+    mod._reportEslintErrors(result, root, { errorCount: 1, located: [] });
+    const c = result.checks[0];
+    assert.match(c.message, /NOT CHECKED/);
+    assert.strictEqual(c.severity, 'warning');
+    assert.ok(!isBlockingCheck(c));
+    assert.strictEqual(result.blockingErrorChecks.length, 0);
+  });
+
+  it('CONTROL: 5 errors with only 1 located: the other 4 are counted as NOT CHECKED, never dropped', () => {
+    const located = mod._eslintLocatedErrors(fileResult, root);
+    const result = new TestResult('lint', { projectRoot: root });
+    result.start();
+    mod._reportEslintErrors(result, root, { errorCount: 5, located });
+    const note = result.checks.find((c) => c.severity === 'warning');
+    assert.ok(note, 'an unlocated-count warning is reported');
+    assert.match(note.message, /NOT CHECKED: 4 ESLint error\(s\) had no location/);
+    assert.strictEqual(isBlockingCheck(note), false);
+    assert.strictEqual(result.blockingErrorChecks.length, 1, 'the located one still blocks');
+  });
+
+  it('CONTROL: a result with no filePath or messages yields nothing to locate', () => {
+    assert.deepStrictEqual(mod._eslintLocatedErrors({ errorCount: 1 }, root), []);
+    assert.deepStrictEqual(mod._eslintLocatedErrors(null, root), []);
+  });
+});

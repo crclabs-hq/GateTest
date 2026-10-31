@@ -189,6 +189,8 @@ function buildJsonOutput(summary, ctx) {
       module: r.module,
       status: r.status,
       durationMs: typeof r.duration === 'number' ? r.duration : null,
+      // A module that did not check anything says why (src/core/not-checked.js).
+      ...(r.status === 'skipped' ? { notChecked: true, reason: r.error || null, kind: r.skipKind || null } : {}),
     }))
     : [];
   const gateStatus = summary.gateStatus || 'BLOCKED';

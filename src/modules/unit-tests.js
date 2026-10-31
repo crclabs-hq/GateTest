@@ -59,6 +59,7 @@ class UnitTestsModule extends BaseModule {
     if (testCommand.needsBinary && !this._binaryAvailable(testCommand.needsBinary)) {
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
+        notChecked: true,
         message: `Skipped — ${testCommand.name} runner (${testCommand.needsBinary}) is not available in this scan environment`,
         suggestion: 'Run the scan where the toolchain is installed (CI) to include test results',
       });
@@ -77,6 +78,7 @@ class UnitTestsModule extends BaseModule {
     if (this._dependenciesMissing(projectRoot)) {
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
+        notChecked: true,
         message: 'Skipped — dependencies are not installed, so the test runner cannot start',
         suggestion: 'Run "npm ci" (or your package manager\'s install) before scanning to include test results',
       });
@@ -105,6 +107,7 @@ class UnitTestsModule extends BaseModule {
       if (plan.command === null) {
         result.addCheck('unit-tests:run', true, {
           severity: 'info',
+          notChecked: true,
           message: `Not executed — no test file imports a changed file (0 of ${plan.impact.totalTestFiles} selected); the unchanged tests were not run`,
           suggestion: 'Run the full set with --all-tests (or without --diff) to include every test',
         });
@@ -139,6 +142,7 @@ class UnitTestsModule extends BaseModule {
       // suite (2026-09-05).
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
+        notChecked: true,
         message: `Not executed — the test command did not finish within ${Math.round(this._testTimeoutMs / 1000)}s here`,
         suggestion: 'Run the scan where the suite normally runs (CI) to include test results',
       });
@@ -147,6 +151,7 @@ class UnitTestsModule extends BaseModule {
       // environment, not the tests, failed.
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
+        notChecked: true,
         message: `Skipped — the test runner could not start in this environment (${this._firstLine(out)})`,
         suggestion: 'Install the project dependencies before scanning to include test results',
       });
@@ -748,6 +753,7 @@ class UnitTestsModule extends BaseModule {
           });
         } else {
           result.addCheck('unit-tests:coverage', true, {
+            evidence: true,
             message: `Line coverage: ${total?.lines?.pct || 'N/A'}%`,
           });
         }

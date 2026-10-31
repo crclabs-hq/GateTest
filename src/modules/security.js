@@ -955,7 +955,8 @@ class SecurityModule extends BaseModule {
   _rollupStrength(result, prefix) {
     const s = this._strongestLiveConstituent(result, prefix);
     if (!s) return {};
-    return { severity: s.severity, ...(s.confidence === null ? {} : { confidence: s.confidence }) };
+    // `rollup: true`: the runner files it as a note, so it never blocks IN ADDITION to the per-file findings it counts.
+    return { rollup: true, severity: s.severity, ...(s.confidence === null ? {} : { confidence: s.confidence }) };
   }
 
   _reportSqlInjection(result, relPath, lineNo) {
