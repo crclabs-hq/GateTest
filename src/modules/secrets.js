@@ -261,7 +261,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, proseIsExemptForSlot, slotAllowsProse, envNamesReadIn,
+  connectionStringIsInert, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
 } = require('../core/secret-value-shape');
 
 /**
@@ -909,7 +909,7 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
-  _looksLikeProse(match, scanLine, m) {
+  _looksLikeProse(match, scanLine, m, lines, lineIdx) {
     const q = match.match(/['"]([^'"]*)$/);
     if (!q) return false;
     const value = q[1];
@@ -928,7 +928,8 @@ class SecretsModule extends BaseModule {
     // a sentence about a credential. `password: "correct horse battery
     // staple"` is a passphrase, i.e. a credential (shared rule, one home).
     const before = scanLine && m ? (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0] : '';
-    return slotAllowsProse(before + match.match(/^[\w$]*/)[0], value);
+    return slotAllowsProse(before + match.match(/^[\w$]*/)[0], value)
+      || (Array.isArray(lines) && isDescriptionMapEntry(lines, lineIdx));
   }
 
   /**
@@ -1174,7 +1175,7 @@ class SecretsModule extends BaseModule {
               // the name matches the rule, the value is an English sentence.
               // Credentials are contiguous high-entropy strings; sentences
               // are not. See _looksLikeProse for the exact test.
-              if (this._looksLikeProse(m[0], scanLine, m)) continue;
+              if (this._looksLikeProse(m[0], scanLine, m, lines, i)) continue;
               // Skip values that READ a secret rather than contain one.
               // See _looksLikeReference for the exact test.
               if (this._looksLikeReference(m[0])) continue;

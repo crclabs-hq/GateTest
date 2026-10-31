@@ -85,14 +85,6 @@ const NEGATIVE_PROBE_RE = /^(?:[a-z]+[_-])?(?:garbage|invalid|bogus|fake|dummy|n
 const ENV_NAME_VALUE_RE = /^[A-Z]+[0-9]?(?:_[A-Z]+[0-9]?)+$/;
 // Prose words: letters only, so no digit, no symbol, nothing key-shaped.
 const PROSE_WORD_RE = /^[A-Za-z][A-Za-z'’-]*[.,;:!?]?$/;
-// Words that make prose a SENTENCE or a description of a credential rather
-// than a passphrase: a diceware passphrase is nouns, a description of a
-// credential says "the", "is", "token", "key".
-const SENTENCE_WORDS = new Set([
-  'the', 'a', 'an', 'is', 'are', 'was', 'be', 'to', 'of', 'for', 'in', 'on', 'at', 'by', 'and', 'or', 'not',
-  'never', 'when', 'with', 'from', 'that', 'this', 'it', 'as', 'used', 'your', 'my', 'our', 'set', 'see',
-  'token', 'tokens', 'key', 'keys', 'secret', 'secrets', 'password', 'credential', 'credentials', 'passphrase',
-]);
 const ROLE_LABEL_VALUE_RE = /^(?:password|passwd|pwd|pass|secret|token|key)$/i;
 const ENV_SLOT_NAME_RE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
 // RFC 6761: `.invalid` never resolves.
@@ -141,17 +133,39 @@ function isProseValue(value) {
 }
 
 /**
- * May prose sit in this slot without being a credential? In a description or
- * label field, always. In any other slot (password, secret, token, key, pass,
- * pwd, credential, auth ...) only when the prose is a sentence or a
- * description of a credential (it says "the", "is", "token", "key"): a
- * diceware passphrase (`correct horse battery staple`) is a credential.
+ * May prose sit in this slot without being a credential? Only in a
+ * description or label field. In any other slot (password, secret, token, key,
+ * pass, pwd, credential, auth ...) the words of the value never exempt it:
+ * a passphrase routinely contains stopwords (`my secret garden`).
  * @param {string} identifier
  * @param {string} value
  * @returns {boolean}
  */
 function proseIsExemptForSlot(identifier, value) {
   return isProseValue(value) && slotAllowsProse(identifier, value);
+}
+
+/**
+ * Is line `i` an entry of a DESCRIPTION MAP: a run of at least three
+ * consecutive `ENV_NAME: "long sentence"` entries (every value six or more
+ * words), the way a docs table keyed by env-var name looks? Judged by the
+ * structure of the object, never by the words in a value.
+ * @param {string[]} lines
+ * @param {number} i
+ * @returns {boolean}
+ */
+function isDescriptionMapEntry(lines, i) {
+  const ENTRY = /^\s*['"]?[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+['"]?\s*:\s*(['"`])(.+)\1\s*,?\s*(?:\/\/.*)?$/;
+  const ok = (idx) => {
+    const m = ENTRY.exec(lines[idx] || '');
+    return Boolean(m) && m[2].trim().split(/\s+/).length >= 6;
+  };
+  if (!ok(i)) return false;
+  let lo = i;
+  let hi = i;
+  while (ok(lo - 1)) lo -= 1;
+  while (ok(hi + 1)) hi += 1;
+  return hi - lo + 1 >= 3;
 }
 
 /**
@@ -162,8 +176,7 @@ function proseIsExemptForSlot(identifier, value) {
  * @returns {boolean}
  */
 function slotAllowsProse(identifier, value) {
-  if (isDescriptionSlot(identifier)) return true;
-  return value.trim().toLowerCase().split(/\s+/).some((w) => SENTENCE_WORDS.has(w.replace(/[.,;:!?]$/, '')));
+  return isDescriptionSlot(identifier);
 }
 
 /** Env-var names the file reads (`process.env.X`, `os.environ["X"]`, `getenv("X")`). */
@@ -252,6 +265,7 @@ module.exports = {
   isReferenceSlot,
   proseIsExemptForSlot,
   slotAllowsProse,
+  isDescriptionMapEntry,
   envNamesReadIn,
   valueNamesSomething,
   assignmentNamesSomething,

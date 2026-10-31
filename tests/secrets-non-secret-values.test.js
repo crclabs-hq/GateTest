@@ -78,7 +78,31 @@ describe('class a/i: an env-var name as the value', () => {
 });
 
 describe('class b: prose describing a credential', () => {
-  it('quiet: install_token: "app installation token"', () => quiet('const c = { install_token: "app installation token" };\n'));
+  it('quiet: prose in a description slot, and a docs map keyed by env-var names', async () => {
+    await quiet('const c = { install_description: "app installation token", description: "the token used for auth" };\n');
+    await quiet([
+      'const DOCS = {',
+      "  CRON_SECRET: 'the scan queue is never drained and no commit status is ever posted',",
+      "  SESSION_SECRET: 'every signed-in session is invalidated when this value changes',",
+      "  WEBHOOK_TOKEN: 'inbound events are rejected unless they carry this shared value',",
+      '};', ''].join('\n'));
+  });
+  it('fires: the same sentence in a credential slot, and a map of fewer than three entries', async () => {
+    await fires('const c = { install_token: "app installation token" };\n');
+    await fires([
+      'const DOCS = {',
+      "  CRON_SECRET: 'the scan queue is never drained and no commit status is ever posted',",
+      "  SESSION_SECRET: 'every signed-in session is invalidated when this value changes',",
+      '};', ''].join('\n'));
+  });
+  it('fires: passphrases with stopwords in credential slots', async () => {
+    for (const line of [
+      'const password = "my secret garden";', 'const token = "is this real";', 'const apiKey = "my api key";',
+      'const o = { DB_PASSWORD: "the quick brown fox" };', 'const o = { secret: "key to the kingdom" };',
+      'const password = "the password is hunter two";', 'const dbPassword = "river of golden sunshine";',
+      'const secret = "tiger in my garden";',
+    ]) await fires(line + '\n', line);
+  });
   it('fires: a value with digits among words is key-shaped', () => fires(`const c = { install_token: "${REAL_KEY}" };\n`));
   it('quiet: prose in a description or label slot', () =>
     quiet('const c = { description: "summer sunshine river", label: "blue monkey dance" };\n'));
@@ -92,8 +116,8 @@ describe('class b: prose describing a credential', () => {
     assert.ok((await scan('ADMIN_PASSWORD=orbit cactus lantern velvet\n', 'config.env')).all.length >= 1);
     assert.ok((await scan('DB_PASSWORD=summer sunshine river\n', 'config.env')).all.length >= 1);
   });
-  it('quiet: an unquoted sentence in a dotenv value', async () => {
-    assert.deepStrictEqual((await scan('CRON_SECRET=the scan queue is never drained\n', 'config.env')).all, []);
+  it('fires: an unquoted passphrase with stopwords', async () => {
+    assert.ok((await scan('ADMIN_PASSWORD=never gonna give\n', 'config.env')).all.length >= 1);
   });
   it('classifier: one word and digit-bearing text are not prose', () => {
     assert.strictEqual(shape.isProseValue('installation'), false);
