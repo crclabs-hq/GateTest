@@ -336,6 +336,86 @@
                               "where": "Gluecron audit log and token settings for ccantynz/gatetest",
                               "priority": 2,
                               "done": false
+                    },
+                    {
+                              "id": "admin-sign-in-again",
+                              "title": "Sign in to the admin pages again: admin session revocation went live (PR 7552), so the old session no longer works",
+                              "since": "2026-10-31",
+                              "unblocks": "Admin access. Old sessions were fixed-value cookies; every session now has its own id in admin_sessions and logout or revoke-all ends it.",
+                              "step": "Open gatetest.io/admin, sign in with the admin password. If you suspect any old cookie leaked, use Revoke all sessions afterwards.",
+                              "where": "gatetest.io/admin",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "gluecron-branch-protection-main",
+                              "title": "Turn on branch protection for main on Gluecron: require CI — merge gate and one approval on the exact head",
+                              "since": "2026-10-31",
+                              "unblocks": "No red, unreviewed or direct-pushed change can reach production. Read 2026-10-31 with gluecron_get_branch_protection: protected false (merge train on, batch 4). Closes the two cases in investigate-unreviewed-merge-actor; GT-0.5 (D-D). The GitHub item branch-protection-no-red-merges was for the frozen mirror.",
+                              "step": "Gluecron → ccantynz/gatetest → Settings → Branches → add a rule for main: required check \"CI — merge gate\", required approvals 1, block force-push and deletion, keep auto-merge and the merge train on. Save.",
+                              "where": "Gluecron settings for ccantynz/gatetest",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "decision-daily-ai-ceiling",
+                              "title": "Decide the daily ceiling for server-key AI calls (D-C; proposed $10/day)",
+                              "since": "2026-10-31",
+                              "unblocks": "GT-F.104. Until GATETEST_DAILY_API_BUDGET_USD is set there is no daily ceiling on the automatic callers (website/app/lib/server-spend-guard.js).",
+                              "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in the Tallrig secrets panel yourself.",
+                              "where": "Reply in session; Tallrig /dashboard/secrets",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "decision-stage-1a-host",
+                              "title": "Decide where production lives and order the host for ADR-001 stage 1a (D-B)",
+                              "since": "2026-10-31",
+                              "unblocks": "GT-3.5 (the stage-1a runbook) and every later ADR-001 stage.",
+                              "step": "Read docs/plans/ADR-001-production-architecture.md stage 1a, choose the host, and order it; tell the session which.",
+                              "where": "docs/plans/ADR-001-production-architecture.md",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "npm-token-secret",
+                              "title": "Add NPM_TOKEN as a Gluecron repo secret so releases and the MCP registry listings can publish (D-I)",
+                              "since": "2026-10-31",
+                              "unblocks": "GT-D.6 listings (official MCP Registry, GitHub MCP Registry, VS Code gallery) and npm releases from Gluecron.",
+                              "step": "On npmjs.com create a granular automation token for @gatetest packages; paste it into Gluecron → ccantynz/gatetest → Settings → Secrets as NPM_TOKEN. Never paste it into chat.",
+                              "where": "npmjs.com tokens; Gluecron repo secrets",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "review-pr-6663",
+                              "title": "Review PR 6663, the Learning Engine design (D-H)",
+                              "since": "2026-10-31",
+                              "unblocks": "The Learning Engine build; the PR is a design and stays open until you decide.",
+                              "step": "Read PR 6663 on Gluecron and reply approve, change or reject.",
+                              "where": "Gluecron PR 6663 on ccantynz/gatetest",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "close-gt-f106",
+                              "title": "Say whether GT-F.106 (engine boot latency) can close: measured, not built",
+                              "since": "2026-10-31",
+                              "unblocks": "Closes a build-plan item. Measured 2026-10-29/30: module loading is about 40 ms of a 197 ms CLI call, not the 0.4 s the item assumed, so lazy loading buys little.",
+                              "step": "Reply close or build.",
+                              "where": "Reply in session",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "gt-f105-docs-copy",
+                              "title": "Approve the docs-page copy that finishes GT-F.105 (flaky quarantine and trust)",
+                              "since": "2026-10-31",
+                              "unblocks": "GT-F.105 closes; its code parts merged in PR 7523. One real public-repo run is also still owed.",
+                              "step": "Approve or edit the proposed docs-page copy when the session puts it in front of you (brand copy is Boss Rule 8).",
+                              "where": "Reply in session",
+                              "priority": 3,
+                              "done": false
                     }
           ]
 }
