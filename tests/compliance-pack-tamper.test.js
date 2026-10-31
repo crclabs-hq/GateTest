@@ -100,3 +100,52 @@ test('legacy pack (signed inventory digest only) verifies with an explicit warni
   assert.equal(v.ok, true, v.reason);
   assert.match(v.reason, /legacy pack: changeDetection, notChecked and notAssessed are not covered by the signature/);
 });
+
+function mustFailWith(pack, edit, re) {
+  const p = clone(pack);
+  edit(p);
+  const v = verifyReport(p, KEY);
+  assert.equal(v.ok, false);
+  assert.match(v.reason, re);
+}
+
+test('the unsigned-looking envelope is signed: gateStatus and kind forged fail (both packs)', async () => {
+  for (const pack of [await pciPack(), craPack()]) {
+    const other = pack.gatetest.gateStatus === 'PASSED' ? 'FAILED' : 'PASSED';
+    mustFailWith(pack, (p) => { p.gatetest.gateStatus = other; }, /gate status in the report/);
+    mustFailWith(pack, (p) => { p.gatetest.kind = 'something-else'; }, /edited after signing: gatetest/);
+    mustFailWith(pack, (p) => { p.gatetest.version = '0.0.0'; }, /edited after signing: gatetest/);
+  }
+});
+
+test('gateStatus forged on a plain signed report is rejected too (not only packs)', () => {
+  const { buildProvenance, signatureFor: sf } = require('../src/core/report-provenance');
+  process.env.GATETEST_REPORT_SIGNING_KEY = KEY;
+  try {
+    const summary = { timestamp: 't', gateStatus: 'FAILED', results: [] };
+    const provenance = buildProvenance(summary, {});
+    const report = { gatetest: { gateStatus: 'FAILED' }, results: [], provenance, signature: sf(provenance) };
+    assert.equal(verifyReport(report, KEY).ok, true);
+    report.gatetest.gateStatus = 'PASSED';
+    assert.equal(verifyReport(report, KEY).ok, false);
+  } finally { delete process.env.GATETEST_REPORT_SIGNING_KEY; }
+});
+
+test('emptied or partial packClaims is refused, not "verified with zero checks"', async () => {
+  const pack = await pciPack();
+  const resign = (p) => { process.env.GATETEST_REPORT_SIGNING_KEY = KEY; try { p.signature = signatureFor(p.provenance); } finally { delete process.env.GATETEST_REPORT_SIGNING_KEY; } };
+  const empty = clone(pack); empty.provenance.artifacts.packClaims = {}; resign(empty);
+  const v = verifyReport(empty, KEY);
+  assert.equal(v.ok, false);
+  assert.match(v.reason, /do not cover required field/);
+  const partial = clone(pack); delete partial.provenance.artifacts.packClaims.notAssessed; resign(partial);
+  assert.match(verifyReport(partial, KEY).reason, /notAssessed/);
+});
+
+test('an extra top-level key fails naming it; null differs from deleted', async () => {
+  for (const pack of [await pciPack(), craPack()]) {
+    mustFailWith(pack, (p) => { p.certified = true; }, /unsigned top-level key\(s\).*certified/);
+  }
+  const pack = await pciPack();
+  mustFailWith(pack, (p) => { p.notChecked = null; }, /edited after signing: notChecked/);
+});

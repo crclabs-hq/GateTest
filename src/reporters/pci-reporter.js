@@ -8,12 +8,12 @@
 const fs = require('fs');
 const path = require('path');
 const PKG_VERSION = require('../../package.json').version;
-const { buildProvenance, signatureFor, packClaimDigests } = require('../core/report-provenance');
+const { buildProvenance, signatureFor, packClaimDigests, PACK_KINDS } = require('../core/report-provenance');
 const { inventoryPage, diffInventories } = require('../core/pci-script-inventory');
 const { resolveReportDir } = require('../core/report-paths');
 
 // Every field that carries a claim; all of them go under the signature.
-const PCI_CLAIM_FIELDS = Object.freeze(['framework', 'inventory', 'changeDetection', 'notChecked', 'notAssessed']);
+const PCI_CLAIM_FIELDS = PACK_KINDS['pci-evidence'];
 
 const NOT_ASSESSED = Object.freeze([
   'Not a PCI DSS assessment: this is not a QSA assessment and not PCI compliance certification; it is supporting evidence only.',

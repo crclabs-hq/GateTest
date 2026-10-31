@@ -8,11 +8,11 @@
 const fs = require('fs');
 const path = require('path');
 const PKG_VERSION = require('../../package.json').version;
-const { buildProvenance, signatureFor, packClaimDigests } = require('../core/report-provenance');
+const { buildProvenance, signatureFor, packClaimDigests, PACK_KINDS } = require('../core/report-provenance');
 const { buildCycloneDx } = require('../core/sbom-cyclonedx');
 const { resolveReportDir } = require('../core/report-paths');
 
-const CRA_CLAIM_FIELDS = Object.freeze(['framework', 'sbom', 'notChecked', 'notAssessed']);
+const CRA_CLAIM_FIELDS = PACK_KINDS['cra-evidence'];
 
 const NOT_ASSESSED = Object.freeze([
   'Conformity with the EU Cyber Resilience Act is NOT certified or assessed by this pack; it is supporting evidence only.',
