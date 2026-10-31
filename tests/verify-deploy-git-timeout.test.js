@@ -31,15 +31,19 @@ describe('defaultGit timeout', { skip: SKIP }, () => {
   });
 
   test('a hanging git is killed at the bound and throws', () => {
-    withFakeGit('sleep 30', () => {
+    withFakeGit('echo $$ > "$(dirname "$0")/pid"; exec sleep 30', () => {
       const t0 = Date.now();
       assert.throws(() => defaultGit(['fetch', '--unshallow'], 300));
       assert.ok(Date.now() - t0 < 5000, 'returned within the bound, not after the sleep');
+      // exec: the killed process IS the sleeper, so no orphan outlives the test.
+      const pid = Number(fs.readFileSync(path.join(process.env.PATH.split(path.delimiter)[0], 'pid'), 'utf8'));
+      assert.ok(pid > 0);
+      assert.throws(() => process.kill(pid, 0), 'the hung child is gone');
     });
   });
 
   test('the compare reads a hung git as a failure, never a pass', () => {
-    withFakeGit('sleep 30', () => {
+    withFakeGit('echo $$ > "$(dirname "$0")/pid"; exec sleep 30', () => {
       const r = core.compare({ deployed: DEPLOYED, expected: EXPECTED, git: (a) => defaultGit(a, 300) });
       assert.notStrictEqual(r.state, 'in-sync');
       assert.notStrictEqual(r.exitCode, 0);
