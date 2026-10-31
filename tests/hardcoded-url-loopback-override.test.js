@@ -1,0 +1,43 @@
+// hardcodedUrl: a loopback URL that is the default of an env-overridable
+// sibling-service address is advisory (info), not a blocking error. Shapes from
+// Tallrig (#17805): apps/api/src/trpc/procedures/workersKv.ts:12,
+// apps/api/src/automation/mock-fleet/config.ts:78, apps/api/src/email/platform-sender.ts:46.
+// A loopback URL with no override stays an error.
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const HardcodedUrlModule = require('../src/modules/hardcoded-url');
+
+async function severities(rel, code) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hu-lb-'));
+  try {
+    fs.mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), code);
+    const checks = [];
+    await new HardcodedUrlModule().run({ addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } }, { projectRoot: root });
+    return checks.filter((c) => !c.p && c.n.startsWith('hardcoded-url:localhost:')).map((c) => c.severity);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+describe('hardcodedUrl: env-overridable loopback default is advisory (#17805)', () => {
+  it('ADVISORY: process.env["X"] ?? loopback', async () => {
+    const out = await severities('src/kv.ts', 'export function kvUrl(): string {\n  return (process.env["WORKERS_KV_SERVICE_URL"] ?? "http://127.0.0.1:8096").replace(/\\/$/, "");\n}\n');
+    assert.deepStrictEqual(out, ['info']);
+  });
+  it('ADVISORY: env helper call ?? loopback', async () => {
+    const out = await severities('src/cfg.ts', 'export const c = {\n  orchestratorUrl: trimmed("ORCHESTRATOR_URL") ?? "http://127.0.0.1:9002",\n};\n');
+    assert.deepStrictEqual(out, ['info']);
+  });
+  it('ADVISORY: DEFAULT_* constant in a file that reads the environment', async () => {
+    const out = await severities('src/sender.ts', 'const DEFAULT_EMAIL_DOMAIN_URL = "http://127.0.0.1:8788";\nexport const url = process.env.EMAIL_DOMAIN_URL ?? DEFAULT_EMAIL_DOMAIN_URL;\n');
+    assert.deepStrictEqual(out, ['info']);
+  });
+  it('FIRES (error): loopback passed to fetch with no env override', async () => {
+    assert.deepStrictEqual(await severities('src/api.ts', 'export const r = () => fetch("http://localhost:3000/api/data");\n'), ['error']);
+  });
+  it('FIRES (error): a DEFAULT_* constant in a file that never reads the environment', async () => {
+    assert.deepStrictEqual(await severities('src/d.ts', 'const DEFAULT_URL = "http://127.0.0.1:9002";\nexport const go = () => fetch(DEFAULT_URL);\n'), ['error']);
+  });
+});

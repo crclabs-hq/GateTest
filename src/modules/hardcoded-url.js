@@ -336,6 +336,25 @@ function isConfigDerived(before, maskedContent) {
   return !!decl && (/\bprocess\.env\b|\bimport\.meta\.env\b|\bgetConfiguration\b/.test(decl[1]) || CONFIG_MEMBER_RE.test(decl[1]));
 }
 
+// #17805 (Tallrig): a loopback URL for a sibling service on the same box, with
+// an env override, is deliberate and advisory, not a leak:
+//   process.env["WORKERS_KV_SERVICE_URL"] ?? "http://127.0.0.1:8096"   (bracket read)
+//   trimmed("ORCHESTRATOR_URL") ?? "http://127.0.0.1:9002"             (env helper)
+//   const DEFAULT_EMAIL_DOMAIN_URL = "http://127.0.0.1:8788"           (named default,
+//     in a file that reads the environment)
+// Read on the RAW text before the URL: the masked line blanks the key inside
+// the quotes. A bare `fetch("http://localhost:3000")` matches none of these.
+const ENV_BRACKET_FALLBACK_RE = /\b(?:process|Bun)\.env\s*(?:\?\.)?\s*\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]\s*(?:\|\||\?\?)\s*['"`]$/;
+const ENV_HELPER_FALLBACK_RE = /\b[A-Za-z_$][\w$]*\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
+const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+(?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*\s*(?::\s*string\s*)?=\s*['"`]$/;
+const FILE_READS_ENV_RE = /\b(?:process|Bun)\.env\b|\bimport\.meta\.env\b/;
+
+function isLoopbackEnvOverride(rawBefore, maskedAll) {
+  return ENV_BRACKET_FALLBACK_RE.test(rawBefore)
+    || ENV_HELPER_FALLBACK_RE.test(rawBefore)
+    || (NAMED_DEFAULT_DECL_RE.test(rawBefore) && FILE_READS_ENV_RE.test(maskedAll));
+}
+
 /** The text of the call whose argument list encloses `pos` (masked source, up to 12 lines). */
 function enclosingCallText(masked, i, pos) {
   const text = `${masked[i].slice(pos)}\n${masked.slice(i + 1, i + 12).join('\n')}`;
@@ -509,13 +528,16 @@ class HardcodedUrlModule extends BaseModule {
               continue;
             }
           }
+          const envOverride = !offRecord && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), maskedAll);
           issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
-            severity: offRecord ? 'info' : 'error',
+            severity: offRecord || envOverride ? 'info' : 'error',
             file: rel,
             line: i + 1,
             host,
             kind: 'localhost',
-            message: offRecord
+            message: envOverride
+              ? `${rel}:${i + 1} loopback \`${scheme}://${host}\` is the default of an env-overridable address (a sibling service on this box); advisory only`
+              : offRecord
               ? `${rel}:${i + 1} hardcoded \`${scheme}://${host}\` ${where}; reported so the address is on record`
               : `${rel}:${i + 1} hardcoded \`${scheme}://${host}\` in source — localhost leaks break every non-developer machine the moment this ships`,
             suggestion: offRecord
