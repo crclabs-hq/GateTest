@@ -38,6 +38,10 @@ async function ensureInstallationsTable(sql) {
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE (host, installation_id)
   )`;
+  // GT-F.66: the GitHub account the installation belongs to (account.login),
+  // distinct from customer_login (the signed-in customer). Additive only; NULL
+  // on rows written before the column existed, until a re-install records it.
+  await sql`ALTER TABLE installations ADD COLUMN IF NOT EXISTS account_login TEXT`;
   await sql`CREATE INDEX IF NOT EXISTS idx_installations_host_id
     ON installations(host, installation_id)`;
   await sql`CREATE INDEX IF NOT EXISTS idx_installations_customer_email
@@ -57,6 +61,7 @@ async function ensureInstallationsTable(sql) {
  * @param {string|number} opts.installationId - from GitHub callback
  * @param {string|null} [opts.customerEmail]  - from customer session cookie
  * @param {string|null} [opts.customerLogin]  - from customer session cookie
+ * @param {string|null} [opts.accountLogin]   - installation account.login (GitHub's, not the session's)
  * @param {string} [opts.setupAction]         - 'install' | 'update'
  * @param {Function} opts.sql                 - tagged-template SQL function
  * @param {string} [opts.host]                - defaults to 'github'
@@ -66,6 +71,7 @@ async function persistInstallation({
   installationId,
   customerEmail = null,
   customerLogin = null,
+  accountLogin = null,
   setupAction = null,
   sql,
   host = HOST_GITHUB,
@@ -80,16 +86,18 @@ async function persistInstallation({
   const idStr = String(installationId);
   const email = customerEmail || null;
   const login = customerLogin || null;
+  const account = accountLogin || null;
   const action = setupAction || null;
 
   await sql`
     INSERT INTO installations
-      (host, installation_id, customer_email, customer_login, setup_action, created_at, updated_at)
+      (host, installation_id, customer_email, customer_login, account_login, setup_action, created_at, updated_at)
     VALUES
-      (${host}, ${idStr}, ${email}, ${login}, ${action}, NOW(), NOW())
+      (${host}, ${idStr}, ${email}, ${login}, ${account}, ${action}, NOW(), NOW())
     ON CONFLICT (host, installation_id) DO UPDATE SET
       customer_email = COALESCE(EXCLUDED.customer_email, installations.customer_email),
       customer_login = COALESCE(EXCLUDED.customer_login, installations.customer_login),
+      account_login  = COALESCE(EXCLUDED.account_login,  installations.account_login),
       setup_action   = COALESCE(EXCLUDED.setup_action,   installations.setup_action),
       updated_at     = NOW()
   `;
@@ -111,7 +119,7 @@ async function persistInstallation({
  * logins are). The newest row wins when an owner re-installed.
  *
  * Three states, never a silent success (Doctrine #1):
- *   { state: 'found', installationId, source: 'store_customer_login' }
+ *   { state: 'found', installationId, source: 'store_account_login' | 'store_customer_login' }
  *   { state: 'none' }                      - the store was read, no row
  *   { state: 'not_checked', reason }       - the store could not be read
  *
@@ -129,13 +137,21 @@ async function resolveInstallationForOwner({ owner, sql, host = HOST_GITHUB }) {
   }
   try {
     const rows = await sql`
-      SELECT installation_id FROM installations
-      WHERE host = ${host} AND LOWER(customer_login) = LOWER(${owner})
-      ORDER BY updated_at DESC
+      SELECT installation_id, account_login FROM installations
+      WHERE host = ${host}
+        AND (LOWER(account_login) = LOWER(${owner})
+             OR (account_login IS NULL AND LOWER(customer_login) = LOWER(${owner})))
+      ORDER BY (LOWER(account_login) = LOWER(${owner})) DESC NULLS LAST, updated_at DESC
       LIMIT 1
     `;
     if (Array.isArray(rows) && rows.length > 0 && rows[0].installation_id) {
-      return { state: 'found', installationId: String(rows[0].installation_id), source: 'store_customer_login' };
+      const al = rows[0].account_login;
+      const trusted = typeof al === 'string' && al.toLowerCase() === owner.toLowerCase();
+      return {
+        state: 'found',
+        installationId: String(rows[0].installation_id),
+        source: trusted ? 'store_account_login' : 'store_customer_login',
+      };
     }
     return { state: 'none' };
   } catch (err) { // error-ok - an unreadable store is reported as not_checked, never as "no installation"
@@ -147,11 +163,12 @@ async function resolveInstallationForOwner({ owner, sql, host = HOST_GITHUB }) {
 /**
  * Resolve the installation for a webhook delivery. The signed payload's
  * `installation.id` wins; the store is consulted only when it is absent.
- * A store id (source 'store_customer_login') is a hint only: customer_login is the
- * signed-in customer's login, not the installation's account, so it must not be used
- * for API calls until the installations table records the account login.
+ * A store id with source 'store_account_login' is trusted: the row's account_login
+ * (the installation's account.login) equals the repository owner. 'store_customer_login'
+ * is a hint only (customer_login is the signed-in customer, not the installation's
+ * account; the row has no account_login yet) and must not be used for API calls.
  *
- * @returns {Promise<{installationId: string|null, source: 'payload'|'store_customer_login'|'not_checked', reason?: string}>}
+ * @returns {Promise<{installationId: string|null, source: 'payload'|'store_account_login'|'store_customer_login'|'not_checked', reason?: string}>}
  */
 async function resolveWebhookInstallation({ payload, owner, sql }) {
   const inst = payload && typeof payload === 'object' ? payload.installation : null;
@@ -160,7 +177,7 @@ async function resolveWebhookInstallation({ payload, owner, sql }) {
     return { installationId: String(raw), source: 'payload' };
   }
   const r = await resolveInstallationForOwner({ owner, sql });
-  if (r.state === 'found') return { installationId: r.installationId, source: 'store_customer_login' };
+  if (r.state === 'found') return { installationId: r.installationId, source: r.source };
   return {
     installationId: null,
     source: 'not_checked',

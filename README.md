@@ -584,6 +584,20 @@ It states what it does not cover: CRA conformity is not certified, vulnerability
 processes are not assessed, no vulnerability data is included, and any other lockfile
 (Cargo.lock, yarn.lock, ...) is named as **not checked** rather than yielding an empty SBOM.
 
+### European Accessibility Act evidence pack
+
+```bash
+gatetest --module accessibility --eaa
+```
+
+Writes `.gatetest/reports/gatetest-eaa-<timestamp>.json`: the accessibility module's findings,
+each mapped to the WCAG 2.1 success criteria it is evidence against (EN 301 549 maps to WCAG 2.1
+AA), a **draft** accessibility statement for you to complete, and the same provenance + signature
+as every report, so `gatetest verify-report` verifies it. It is evidence, not a verdict. It lists
+what it does not cover: manual testing, assistive-technology testing, non-web content, and any
+criterion the module does not check. If the accessibility module did not run or had nothing to
+audit, the pack says **not checked** rather than reporting a clean result.
+
 ### PCI DSS payment-page script inventory
 
 ```bash

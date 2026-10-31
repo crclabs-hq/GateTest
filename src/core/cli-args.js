@@ -101,6 +101,7 @@ const FLAG_SPEC = [
   { flags: ['--offline'], key: 'offline', type: 'boolean' },
   { flags: ['--compliance'], key: 'compliance', type: 'boolean' },
   { flags: ['--cra'], key: 'cra', type: 'boolean' },
+  { flags: ['--eaa'], key: 'eaa', type: 'boolean' },
   { flags: ['--pci'], key: 'pci', type: 'value' },
   { flags: ['--pci-baseline'], key: 'pciBaseline', type: 'value' },
   // Complaint C22: every scan wrote reports + memory into the scanned
