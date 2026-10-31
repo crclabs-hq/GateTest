@@ -88,6 +88,7 @@ describe('runner — a module that checked nothing is skipped, never passed', ()
     assert.strictEqual(byName.skipper.status, 'skipped');
     assert.match(byName.skipper.error, /^not applicable: nothing here/);
     assert.strictEqual(byName.worker.status, 'passed');
+    assert.strictEqual(byName.skipper.toJSON().skipKind, 'not_applicable', 'the report carries the kind');
   });
 
   it('when EVERY module skipped the run is nothingChecked, not "You\'re good"', async () => {
