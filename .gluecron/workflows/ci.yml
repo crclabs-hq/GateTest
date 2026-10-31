@@ -288,8 +288,10 @@ jobs:
 
       # The admin session store (GT-3.4 part 2): revocation is SQL, and the unit
       # tests only see it through a stand-in. Same REQUIRE_PG rule as above.
-      - name: Admin session SQL holds on a real PostgreSQL
-        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js
+      # Also inbound support mail (GT-F.12): its partial unique index and
+      # ON CONFLICT insert had never run on a real server.
+      - name: Admin session and inbound mail SQL hold on a real PostgreSQL
+        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js
 
       # The pipelines `gatetest --ci-init` writes for customers (GitHub,
       # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on
