@@ -150,3 +150,32 @@ describe('pg-open-connect', () => {
     assert.deepStrictEqual(ids(cs), ['pg-open-connect']);
   });
 });
+
+// The Tallrig lead's second adversarial review (39 fixtures; the migration ones
+// here, copied so they outlive that session). Name prefix: f fires, q quiet, u unresolved.
+describe('adversarial fixtures (tests/fixtures/pg-recall/adv-pg)', () => {
+  const ADV = path.join(__dirname, 'fixtures', 'pg-recall', 'adv-pg');
+  const EXPECT = {
+    f3_reset: ['pg-untrusted-extension'], // SET ROLE postgres ... RESET ROLE; postgis is no longer superuser
+    f4_plain: ['pg-untrusted-extension'],
+    f5_pwlit: ['pg-untrusted-extension'], // PASSWORD 'x SUPERUSER y' is a literal, not an attribute
+    f7_commentlit: ['pg-untrusted-extension'], // COMMENT ON ROLE ... IS 'ALTER ROLE r SUPERUSER' is prose
+    f9_opendb: ['pg-open-connect'],
+    f11_dynmask: ['pg-open-connect-unchecked'], // REVOKE ... :dbname must not silence CREATE DATABASE reports
+    q1_template1: [],
+    q2_setrole: [], // SET ROLE postgres; CREATE EXTENSION; RESET ROLE
+    q6_pwsemi: [], // PASSWORD 'a;b' SUPERUSER keeps SUPERUSER
+    q10_revoked: [],
+    u8_unres: ['pg-untrusted-extension-unchecked'],
+  };
+  for (const [dir, want] of Object.entries(EXPECT)) {
+    it(`${dir}: ${want.length ? want.join(',') : 'quiet'}`, async () => {
+      assert.deepStrictEqual(ids(await scanDir(path.join(ADV, dir))), want);
+    });
+  }
+
+  it('REVOKE by the same :variable the CREATE uses is paired', async () => {
+    const cs = await scan({ 'migrations/001.sql': 'CREATE DATABASE :dbname;\nREVOKE CONNECT ON DATABASE :dbname FROM PUBLIC;\n' });
+    assert.deepStrictEqual(cs, []);
+  });
+});

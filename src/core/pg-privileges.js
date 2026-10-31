@@ -53,13 +53,14 @@ const lineOf = (text, index) => text.slice(0, index).split('\n').length;
 const ROLE_STMT_RE = /\b(CREATE|ALTER)\s+(?:ROLE|USER)\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*)([^;]*)/gi;
 
 /**
- * Blank the contents of single-quoted literals (a PASSWORD 'x' must not end
- * the option list), keeping length and newlines. A literal that itself holds a
- * role statement (`SELECT 'CREATE ROLE x BYPASSRLS' \gexec`) is kept: that
- * statement is real SQL.
+ * Blank the contents of EVERY single-quoted literal, keeping length and
+ * newlines: a PASSWORD 'x SUPERUSER' or COMMENT ON ROLE r IS 'ALTER ROLE r
+ * SUPERUSER' must not be read as a role statement, and 'a;b' must not end the
+ * option list. (The CONNECT rule reads the unblanked text: a `\gexec` string
+ * IS the statement there.)
  */
 function blankSqlLiterals(text) {
-  return text.replace(/'(?:[^']|'')*'/g, (m) => (/^'\s*(?:CREATE|ALTER)\b/i.test(m) ? m : `'${m.slice(1, -1).replace(/[^\n]/g, ' ')}'`));
+  return text.replace(/'(?:[^']|'')*'/g, (m) => `'${m.slice(1, -1).replace(/[^\n]/g, ' ')}'`);
 }
 const OWNER_RE = /\bALTER\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW)\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?[^;]*?\bOWNER\s+TO\s+("[^"]+"|[A-Za-z_][\w$]*)/gi;
 
@@ -104,7 +105,7 @@ function isSuperuser(index, role) {
 
 const EXTENSION_RE = /\bCREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$-]*)/gi;
 const SET_ROLE_RE = /\bSET\s+(?:SESSION\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)\s+("[^"]+"|'[^']+'|[A-Za-z_][\w$]*)/gi;
-const CREATE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*)/gi;
+const CREATE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|:"?\w+"?|[A-Za-z_][\w$]*)/gi;
 const REVOKE_DB_RE = /\bREVOKE\s+(?:ALL(?:\s+PRIVILEGES)?|[A-Z,\s]*\bCONNECT\b[A-Z,\s]*)\s+ON\s+DATABASE\s+([^\s;]+)\s+FROM\s+(?:[\w",\s]*,\s*)?PUBLIC\b/gi;
 
 /** Statements of `text`, each as every match of `re` with its 1-based line. */
@@ -116,13 +117,15 @@ function matchesWithLine(text, re) {
   return out;
 }
 
-/** The role a `SET ROLE` earlier in the same file switched to, or null. */
+const RESET_ROLE_RE = /\bRESET\s+(?:ROLE|SESSION\s+AUTHORIZATION)\b|\bSET\s+(?:SESSION\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)\s+(?:NONE|DEFAULT)\b/gi;
+
+/** The role in force at `before`: the LAST of SET ROLE / RESET ROLE in file order, or null. */
 function inFileRole(text, before) {
-  let role = null;
-  for (const { m, index } of matchesWithLine(text, SET_ROLE_RE)) {
-    if (index < before) role = unquote(m[1]);
-  }
-  return /\bRESET\s+ROLE\b/i.test(text.slice(0, before)) && !role ? null : role;
+  const events = [];
+  for (const { m, index } of matchesWithLine(text, SET_ROLE_RE)) if (index < before && !/^(?:NONE|DEFAULT)$/i.test(m[1])) events.push({ index, role: unquote(m[1]) });
+  for (const { index } of matchesWithLine(text, RESET_ROLE_RE)) if (index < before) events.push({ index, role: null });
+  events.sort((x, y) => x.index - y.index);
+  return events.length ? events[events.length - 1].role : null;
 }
 
 const CONN_USER_RE = /postgres(?:ql)?:\/\/([^:@/\s'"${}]+)[:@]/gi;
@@ -201,20 +204,35 @@ const CODE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Z
 /** A database named in SQL-in-code: a literal name, or `$key` for `${expr}` (the value it names). */
 const dbKey = (token) => (token.startsWith('${') ? `$${lastIdent(token)}` : unquote(token).toLowerCase());
 
+/**
+ * Databases REVOKEd from PUBLIC: literal names, `:var` / `$key` tokens (paired
+ * with a CREATE that uses the SAME token), and `unresolved` when a REVOKE names
+ * the database in a way that cannot be paired (current_database(), %I, ...).
+ * One dynamic REVOKE no longer silences every CREATE DATABASE.
+ */
 function collectRevokedDatabases(texts, codeSql = []) {
   const names = new Set();
-  let dynamic = false;
+  let unresolved = false;
   for (const item of codeSql) {
     for (const { m } of matchesWithLine(item.sql, REVOKE_DB_RE)) names.add(dbKey(m[1].replace(/''/g, '')));
   }
   for (const raw of texts) {
     for (const { m } of matchesWithLine(stripSqlComments(raw), REVOKE_DB_RE)) {
       const target = unquote(m[1]).replace(/''/g, '');
-      if (/^(?:current_database|:|%|\$|\{|<)/i.test(target)) dynamic = true;
+      if (/^:/.test(target)) { names.add(`:${target.replace(/^:"?|"$/g, '').toLowerCase()}`); unresolved = true; }
+      else if (/^(?:current_database|%|\$|\{|<)/i.test(target)) unresolved = true;
       else names.add(target.toLowerCase());
     }
   }
-  return { names, dynamic };
+  return { names, unresolved };
+}
+
+function openConnectUnchecked(name, line, file) {
+  return {
+    id: 'pg-open-connect-unchecked', severity: 'info', line, ...(file ? { file } : {}),
+    message: `NOT CHECKED: \`CREATE DATABASE ${name}\`; a REVOKE ... FROM PUBLIC exists but names its database in a way that cannot be paired with this one (current_database(), a format placeholder)`,
+    suggestion: 'REVOKE by the same literal name or the same :variable the CREATE uses.',
+  };
 }
 
 /** CREATE DATABASE issued from application code (Tallrig's provisioners), paired by the value it names. */
@@ -223,7 +241,8 @@ function openConnectInCode(codeSql, ctx) {
   for (const item of codeSql) {
     for (const { m } of matchesWithLine(item.sql, CODE_DB_RE)) {
       const key = dbKey(m[1]);
-      if (ctx.revokedDbs.names.has(key) || ctx.revokedDbs.dynamic) continue;
+      if (ctx.revokedDbs.names.has(key)) continue;
+      if (ctx.revokedDbs.unresolved) { out.push(openConnectUnchecked(key, item.line, item.rel)); continue; }
       out.push({
         id: 'pg-open-connect', severity: 'warning', line: item.line, file: item.rel,
         message: `\`CREATE DATABASE ${m[1]}\` runs from code with no \`REVOKE CONNECT ... ON DATABASE\` of the same database from PUBLIC anywhere in the repo: PostgreSQL grants CONNECT to PUBLIC by default, so every role in the cluster can open it`,
@@ -237,8 +256,9 @@ function openConnectInCode(codeSql, ctx) {
 function openConnectFindings(text, ctx) {
   const out = [];
   for (const { m, line } of matchesWithLine(text, CREATE_DB_RE)) {
-    const name = unquote(m[1]).toLowerCase();
-    if (ctx.revokedDbs.names.has(name) || ctx.revokedDbs.dynamic) continue;
+    const name = /^:/.test(m[1]) ? `:${m[1].replace(/^:"?|"$/g, '').toLowerCase()}` : unquote(m[1]).toLowerCase();
+    if (ctx.revokedDbs.names.has(name)) continue;
+    if (ctx.revokedDbs.unresolved) { out.push(openConnectUnchecked(name, line)); continue; }
     out.push({
       id: 'pg-open-connect', severity: 'warning', line,
       message: `\`CREATE DATABASE ${name}\` with no \`REVOKE CONNECT ON DATABASE ${name} FROM PUBLIC\` in the migrations: PostgreSQL grants CONNECT to PUBLIC by default, so every role in the cluster can open this database`,
