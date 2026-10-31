@@ -401,6 +401,7 @@ describe('header: Install Gluecron replaces Install GitHub App', () => {
     assert.doesNotMatch(navbar, /NAV_ACTIONS\.install/);
     assert.ok(fs.existsSync(path.join(WEB, 'app', 'connect', 'gluecron', 'page.tsx')), 'the door page exists');
     assert.doesNotMatch(navbar, /target="_blank"/, 'no header action opens a new tab');
+    assert.doesNotMatch(nav, /install: \{[^}]*external: true/, 'the header action never leaves the site');
     assert.doesNotMatch(nav, /Install GitHub App/);
   });
 
@@ -411,7 +412,7 @@ describe('header: Install Gluecron replaces Install GitHub App', () => {
   });
 
   // Onboarding audit 2026-10-08 (PR 1b) supersedes the 30 Sep hero order:
-  // the hero has ONE primary action, the scan box.   // the GitHub App is the hero's second, outlined button.
+  // the hero has ONE primary action, the scan box; the GitHub App is the hero's second, outlined button.
   it('the home hero has one primary button, the scan box; the GitHub App is second', () => {
     const home = read('app/page.tsx');
     const hero = read('app/components/HeroScan.tsx');
