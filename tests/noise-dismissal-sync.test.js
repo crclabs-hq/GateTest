@@ -1,0 +1,172 @@
+'use strict';
+
+// =============================================================================
+// GT-F.44 part 2 — a dismissal made on the website softens the same module in
+// the CLI, scoped to the key owner, rule ids and counts only.
+// =============================================================================
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { makeTempDir } = require('./helpers/tmp-dir');
+const noise = require('../src/core/noise-model');
+const remote = require('../src/core/noise-remote');
+const { handleDismissals, ownerHashFor } = require('../website/app/lib/noise-dismissals');
+
+const KEY_A = 'gtmcp_' + 'a'.repeat(64);
+const KEY_B = 'gtmcp_' + 'b'.repeat(64);
+const OWNERS = {
+  [KEY_A]: { id: 'mcp-sub_A', customer_email: 'a@example.com' },
+  [KEY_B]: { id: 'mcp-sub_B', customer_email: 'b@example.com' },
+};
+
+// Fake store: rows carry owner_hash; the fake answers only what the handler's
+// parameterised query asks for (WHERE owner_hash = $1).
+function makeStore(rows) {
+  const calls = [];
+  return {
+    calls,
+    getSql: () => ({
+      async query(text, params) {
+        calls.push({ text, params });
+        if (/ALTER TABLE/.test(text)) return [];
+        const agg = new Map();
+        for (const r of rows.filter((x) => x.owner_hash === params[0])) {
+          const k = `${r.rule}\0${r.file || ''}`;
+          agg.set(k, { rule: r.rule, file: r.file || null, n: ((agg.get(k) || {}).n || 0) + 1 });
+        }
+        return [...agg.values()];
+      },
+    }),
+  };
+}
+
+const authenticate = async (req) => {
+  const key = (req.headers.authorization || '').replace(/^Bearer /, '');
+  return OWNERS[key] ? { ok: true, key: OWNERS[key] } : { ok: false, status: 401, error: 'Invalid API key' };
+};
+const call = (store, auth) => handleDismissals({ req: { headers: auth ? { authorization: auth } : {} }, authenticate, getSql: store.getSql });
+
+const rowsFor = (key, rule, n, file) => Array.from({ length: n }, () => ({
+  owner_hash: ownerHashFor(OWNERS[key]), rule, file, comment: 'secret note', scan_id: 'pi_1',
+}));
+
+function seedMemory(root) {
+  fs.mkdirSync(path.join(root, '.gatetest', 'memory'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.gatetest', 'memory.json'),
+    JSON.stringify({ version: 2, modules: { security: { runs: 20, fires: 18, fireRate: 0.9, suppressions: 0 } } }));
+}
+
+// The CLI's sync runner, answered by the REAL handler behind the real key check
+// (answers are computed ahead because the handler is async).
+async function prepared(store) {
+  const out = {};
+  for (const key of [KEY_A, KEY_B]) out[key] = { body: (await call(store, `Bearer ${key}`)).body };
+  return (t) => out[t.key] || { error: 'unreachable' };
+}
+
+const ENV = ['GATETEST_API_KEY', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_API_BASE_URL', 'NEXT_PUBLIC_BASE_URL', 'GATETEST_PUBLIC_BASE_URL'];
+let saved; let root;
+beforeEach(() => {
+  saved = {};
+  for (const k of ENV) { saved[k] = process.env[k]; delete process.env[k]; }
+  root = makeTempDir('noise-sync-');
+  seedMemory(root);
+  remote._resetForTests();
+});
+afterEach(() => {
+  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  remote._resetForTests();
+});
+
+describe('GT-F.44 part 2: website dismissals reach the CLI', () => {
+  it('control pair: the key owner\'s dismissals soften the module; another owner\'s do not', async () => {
+    const store = makeStore(rowsFor(KEY_A, 'security:eval', 6, 'src/a.js'));
+    process.env.GATETEST_API_KEY = KEY_A;
+    remote._resetForTests(await prepared(store));
+    assert.ok(noise.computePenalties(root).security < 1, 'owner A dismissed 6 times: softened');
+
+    process.env.GATETEST_API_KEY = KEY_B;
+    remote._resetForTests(await prepared(store));
+    assert.deepStrictEqual(noise.computePenalties(root), {}, 'owner B has none: not softened');
+    assert.deepStrictEqual(noise.noiseStatus(root), { checked: true, reason: null });
+  });
+
+  it('no key: no fetch at all and the output is unchanged', () => {
+    let fetched = 0;
+    remote._resetForTests(() => { fetched++; return { error: 'x' }; });
+    assert.deepStrictEqual(noise.computePenalties(root), {});
+    assert.deepStrictEqual(noise.noiseStatus(root), { checked: true, reason: null });
+    assert.strictEqual(fetched, 0);
+  });
+
+  it('telemetry off: no fetch even with a key', () => {
+    process.env.GATETEST_API_KEY = KEY_A;
+    process.env.GATETEST_NO_TELEMETRY = '1';
+    let fetched = 0;
+    remote._resetForTests(() => { fetched++; return { error: 'x' }; });
+    noise.computePenalties(root);
+    assert.strictEqual(fetched, 0);
+  });
+
+  it('a self-hosted API host never receives the key', () => {
+    assert.strictEqual(remote.resolveRemote(root, { GATETEST_API_KEY: KEY_A, GATETEST_API_BASE_URL: 'https://example.invalid' }), null);
+    assert.ok(remote.resolveRemote(root, { GATETEST_API_KEY: KEY_A }), 'default host is allowed');
+  });
+
+  it('a fetch failure is a not-checked reason and the model still answers', () => {
+    process.env.GATETEST_API_KEY = KEY_A;
+    remote._resetForTests(() => ({ error: 'unreachable' }));
+    assert.deepStrictEqual(noise.computePenalties(root), {});
+    assert.deepStrictEqual(noise.noiseStatus(root), { checked: false, reason: 'website dismissals: unreachable' });
+  });
+
+  it('the route: no key is 401 and a bad key is 401, and the store is not touched', async () => {
+    const store = makeStore([]);
+    assert.strictEqual((await call(store, null)).status, 401);
+    assert.strictEqual((await call(store, 'Bearer nope')).status, 401);
+    assert.strictEqual(store.calls.length, 0);
+  });
+
+  it('the route: rule ids and counts only, no path, code or comment fields', async () => {
+    const store = makeStore([
+      ...rowsFor(KEY_A, 'security:eval', 2, 'src/a.js'),
+      ...rowsFor(KEY_A, 'lint:no-var:src/b.js:9', 1, 'src/b.js'),
+      ...rowsFor(KEY_A, 'weird:/etc/passwd', 1, null),
+    ]);
+    const r = await call(store, `Bearer ${KEY_A}`);
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(Object.keys(r.body).sort(), ['rules', 'scope', 'status']);
+    assert.deepStrictEqual(r.body.rules, [{ rule: 'security:eval', count: 2 }, { rule: 'lint:no-var', count: 1 }]);
+    const text = JSON.stringify(r.body);
+    for (const leak of ['src/', 'passwd', 'secret note', 'pi_1', 'example.com']) assert.ok(!text.includes(leak), leak);
+    for (const c of store.calls) {
+      assert.ok(/owner_hash = \$1|ALTER TABLE/.test(c.text), 'owner-scoped, parameterised');
+      assert.ok(!c.text.includes(ownerHashFor(OWNERS[KEY_A])), 'the owner is a parameter, never inlined');
+    }
+  });
+
+  it('the route: an unreadable store is not_checked with fixed text, never err.message', async () => {
+    const boom = { query: async () => { throw new Error('password=hunter2 at db.internal'); } };
+    const r = await handleDismissals({ req: { headers: { authorization: `Bearer ${KEY_A}` } }, authenticate, getSql: () => boom });
+    assert.deepStrictEqual(r.body, { status: 'not_checked', reason: 'the dismissal store could not be read' });
+    assert.ok(!JSON.stringify(r).includes('hunter2'));
+  });
+
+  it('the client fetch speaks to a real server and drops malformed rules', async () => {
+    const server = http.createServer((req, res) => {
+      if (req.headers.authorization !== `Bearer ${KEY_A}`) { res.statusCode = 401; res.end('{"status":"unauthorized"}'); return; }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ status: 'ok', scope: 'key-owner', rules: [{ rule: 'security:eval', count: 3 }, { rule: '../x', count: 5 }, { rule: 'a:b', count: -1 }] }));
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${server.address().port}/api/noise/dismissals`;
+    try {
+      assert.deepStrictEqual(remote.parseBody(await remote.fetchBody(url, KEY_A)), { byModule: { security: 3 } });
+      await assert.rejects(remote.fetchBody(url, KEY_B), /key not accepted/);
+    } finally { server.close(); }
+    await assert.rejects(remote.fetchBody('http://127.0.0.1:1/x', KEY_A, 500), /unreachable/);
+  });
+});

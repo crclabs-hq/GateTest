@@ -1,0 +1,97 @@
+'use strict';
+/**
+ * GET /api/noise/dismissals — the key owner's OWN website dismissals, as rule
+ * ids and counts, so the npm CLI's noise model (src/core/noise-remote.js) can
+ * soften the same rule (GT-F.44 part 2).
+ *
+ * Contract (each line has a test in tests/noise-dismissal-sync.test.js):
+ *   - 401/403 without a valid key (gt_live_ or gtmcp_, the one key check
+ *     /api/telemetry/scan uses: authenticateTelemetryKey).
+ *   - Scoped to the key's owner: rows are matched on owner_hash, a SHA-256 of
+ *     the owner identity. Nobody else's dismissals are ever selected.
+ *   - Rule ids and counts only. Paths, code, comments, scan ids and repo
+ *     names are never selected into the response; a rule string that still
+ *     looks like it embeds a path is dropped, not echoed.
+ *   - Fixed response shape; an error's message is never returned. An unreadable
+ *     store is { status: 'not_checked', reason: <fixed text> } (Doctrine #6).
+ *   - No state between requests; every call is one parameterised query.
+ *
+ * Kept as plain JS with injected seams (authenticate, getSql, limiter) so the
+ * node tests drive the real handler; route.ts is the thin NextResponse shell.
+ */
+
+const crypto = require('crypto');
+const { ruleIdentity } = require('../../../src/core/rule-identity');
+
+const WINDOW_DAYS = 365;
+const MAX_RULES = 500;
+const RULE_SHAPE = /^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+){0,3}$/;
+
+const REASON_STORE = 'the dismissal store could not be read';
+const REASON_AUTH = 'the key could not be checked';
+
+/** SHA-256 of the owner identity: the e-mail when the key has one, else the key id. */
+function ownerHashFor(key) {
+  const email = key && typeof key.customer_email === 'string' ? key.customer_email.trim().toLowerCase() : '';
+  const identity = email || String((key && key.id) || '');
+  if (!identity) return null;
+  return crypto.createHash('sha256').update(`gatetest-noise-owner:${identity}`).digest('hex');
+}
+
+/** A rule id the response may carry: module:rule[:detail], no path-shaped part. */
+function cleanRule(rule, file) {
+  const id = ruleIdentity({ name: String(rule || ''), file: file || '' });
+  return RULE_SHAPE.test(id) && id.length <= 120 ? id : null;
+}
+
+const ENSURE_COLUMN = 'ALTER TABLE finding_dismissals ADD COLUMN IF NOT EXISTS owner_hash TEXT';
+const SELECT_OWNER_RULES = `SELECT rule, file, COUNT(*)::int AS n FROM finding_dismissals
+  WHERE owner_hash = $1 AND ts >= $2 GROUP BY rule, file LIMIT $3`;
+
+/** @returns {Promise<Array<{rule: string, count: number}>>} */
+async function readOwnerRules(sql, ownerHash) {
+  await sql.query(ENSURE_COLUMN, []);
+  const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
+  const rows = await sql.query(SELECT_OWNER_RULES, [ownerHash, since, 5000]);
+  const counts = new Map();
+  for (const r of rows) {
+    const id = cleanRule(r.rule, r.file);
+    if (id) counts.set(id, (counts.get(id) || 0) + (Number(r.n) || 0));
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .slice(0, MAX_RULES)
+    .map(([rule, count]) => ({ rule, count }));
+}
+
+const notChecked = (status, reason) => ({ status, body: { status: 'not_checked', reason }, headers: {} });
+
+/**
+ * @param {object} o
+ * @param {object} o.req
+ * @param {(req: object) => Promise<{ok: boolean, status?: number, error?: string, key?: object}>} o.authenticate
+ * @param {() => {query: Function}} o.getSql   Neon client (has .query(text, params))
+ * @param {{guard: Function}} [o.limiter]
+ */
+async function handleDismissals({ req, authenticate, getSql, limiter }) {
+  if (limiter) {
+    const rl = await limiter.guard(req);
+    if (!rl.allowed) return { status: rl.status || 429, body: rl.body || { status: 'rate_limited' }, headers: rl.headers || {} };
+  }
+  let auth;
+  try { auth = await authenticate(req); } catch { return notChecked(503, REASON_AUTH); } // error-ok: fixed reason returned
+  if (!auth || !auth.ok) {
+    const status = auth && auth.status === 403 ? 403 : 401;
+    return { status, body: { status: 'unauthorized' }, headers: {} };
+  }
+  const ownerHash = ownerHashFor(auth.key);
+  if (!ownerHash) return { status: 401, body: { status: 'unauthorized' }, headers: {} };
+  try {
+    const rules = await readOwnerRules(getSql(), ownerHash);
+    return { status: 200, body: { status: 'ok', scope: 'key-owner', rules }, headers: {} };
+  } catch { // error-ok: the message is deliberately not returned
+    return notChecked(503, REASON_STORE);
+  }
+}
+
+module.exports = { handleDismissals, ownerHashFor, cleanRule, REASON_STORE };
