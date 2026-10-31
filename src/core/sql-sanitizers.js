@@ -67,7 +67,10 @@ function formatKind(rawArgs) {
 
 function stateOf(t) {
   let st = 'none';
-  for (const ch of t) {
+  for (let i = 0; i < t.length; i += 1) {
+    const ch = t[i];
+    if (st === 'none' && ch === '-' && t[i + 1] === '-') { const nl = t.indexOf('\n', i); if (nl === -1) return 'comment'; i = nl; continue; }
+    if (st === 'none' && ch === '/' && t[i + 1] === '*') { const end = t.indexOf('*/', i + 2); if (end === -1) return 'comment'; i = end + 1; continue; }
     if (ch === "'" && st !== 'double') st = st === 'single' ? 'none' : 'single';
     else if (ch === '"' && st !== 'single') st = st === 'double' ? 'none' : 'double';
   }

@@ -286,6 +286,10 @@ const HANDLER_HEAD_RE =
   /\.\s*(?:get|post|put|patch|delete|all|use|route|on|head|options)\s*\(|^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/;
 const GUARD_WALK_LIMIT = 80;
 
+// An argument that is the request itself (or a whole request part): a call handed
+// one returns what the request made it.
+const REQUEST_OBJECT_ARG_RE = /^(?:req|request|ctx|c|event)(?:\s*\.\s*(?:req|query|body|headers|params|searchParams|cookies))*$/;
+
 const SQL_REASSIGN_RE = (v) => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`);
 const SQL_DECL_RE = (v) => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`);
 
@@ -1159,14 +1163,29 @@ class CrossFileTaintModule extends BaseModule {
     const root = (/^[A-Za-z_$][\w$]*/.exec(other) || [])[0];
     if (!root || /^(?:req|request|ctx|c|event|body|query|params|headers)$/.test(root)) return false;
     if (this._lineReferencesVar(other, target) || this._lineReferencesVar(other, hashVar)) return false;
+    const isProperty = /^[A-Za-z_$][\w$]*\s*(?:\.|\[)/.test(other);
     const decl = new RegExp(`\\b(?:const|let|var)\\s+(?:${root}\\b|\\{[^}]*\\b${root}\\b[^}]*\\})\\s*(?::[^=]+)?=\\s*(?:await\\s+)?([^;]*)`);
     for (let k = j - 1; k >= Math.max(0, j - GUARD_WALK_LIMIT); k -= 1) {
       if (HANDLER_HEAD_RE.test(masked[k] || '')) break;
       const d = decl.exec(masked[k] || '');
       if (!d) continue;
-      const init = d[1];
+      const init = d[1].trim();
+      // By data flow: only a PROPERTY of a query result is stored data (the
+      // request merely selects the row). The call's own return value, or a
+      // call handed the whole request, is whatever the request made it.
+      if (!isProperty) return false;
       if (this._lineReferencesVar(init, target) || this._lineReferencesVar(init, hashVar)) return false;
-      return /^(?:[\w$]+\.)*[\w$]*(?:lookup|find|get|fetch|load|select|read|query|retrieve|resolve)[\w$]*\s*\(/i.test(init.trim());
+      const call = /^((?:[\w$]+\.)*[\w$]*(?:lookup|find|get|fetch|load|select|read|query|retrieve|resolve)[\w$]*)\s*\(/i.exec(init);
+      if (!call) return false;
+      const open = call[0].length - 1;
+      let depth = 0;
+      let close = -1;
+      for (let m = open; m < init.length; m += 1) {
+        if (init[m] === '(') depth += 1;
+        else if (init[m] === ')' && --depth === 0) { close = m; break; }
+      }
+      if (close === -1) return false;
+      return !splitTopLevel(init.slice(open + 1, close), ',').some((a) => REQUEST_OBJECT_ARG_RE.test(a.trim()));
     }
     return !this._reassignedBetween(masked, Math.max(0, j - GUARD_WALK_LIMIT), j, root);
   }

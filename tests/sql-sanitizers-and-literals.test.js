@@ -244,3 +244,34 @@ describe('quote slot of a sanitised SQL hole', () => {
     assert.strictEqual((await taint(handler("  let q = db.escapeIdentifier(req.body.a);\n  q = req.body.b;\n  await db.query('SELECT * FROM ' + q);"), 'sql-query')).length, 1);
   });
 });
+
+// Second review (2eaa1d17): the stored side is judged by data flow, and SQL
+// comments do not count as quotes.
+describe('stored side of the hash compare, by data flow', () => {
+  const rd = (pre, other) => handler([pre, '  const t = req.query.u;', '  const h = await sha256Hex(t);',
+    `  if (!constantTimeEqual(${other}, h)) { return res.status(400).end(); }`, '  return res.redirect(t);'].join('\n'));
+  it('quiet: a property of a query result selected by a request id', async () => {
+    assert.deepStrictEqual(await taint(rd('  const row = await db.find(req.query.id);', 'row.hash'), 'redirect'), []);
+  });
+  it('FIRES: the call\'s own return value is request-derived (getParam, readHeader, fetchFromQuery)', async () => {
+    assert.strictEqual((await taint(rd("  const given = getParam(req, 'h');", 'given'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const given = readHeader(req);', 'given'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const given = await fetchFromQuery(req.query);', 'given'), 'redirect')).length, 1);
+  });
+  it('FIRES: a property of a lookup-named call handed the whole request', async () => {
+    assert.strictEqual((await taint(rd('  const got = await fetchFromQuery(req.query);', 'got.h'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const got = getParam(req);', 'got.h'), 'redirect')).length, 1);
+  });
+});
+
+describe('SQL comments do not change quote parity', () => {
+  it('FIRES: an apostrophe in a block comment before a quoted escapeLiteral hole', async () => {
+    assert.strictEqual((await sqlInj("async function f(c, a) {\n  await c.query(`SELECT 1 /* ' */ WHERE n = '${c.escapeLiteral(a)}'`);\n}\n")).length, 1);
+  });
+  it('quiet: the same comment before an UNQUOTED escapeLiteral hole', async () => {
+    assert.deepStrictEqual(await sqlInj("async function f(c, a) {\n  await c.query(`SELECT 1 /* ' */ WHERE n = ${c.escapeLiteral(a)}`);\n}\n"), []);
+  });
+  it('FIRES: a hole inside an unterminated comment is ambiguous, so unsafe', async () => {
+    assert.strictEqual((await sqlInj('async function f(c, a) {\n  await c.query(`SELECT 1 /* ${c.escapeIdentifier(a)}`);\n}\n')).length, 1);
+  });
+});
