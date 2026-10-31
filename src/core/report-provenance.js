@@ -180,6 +180,10 @@ function verifyReport(report, key) {
     if (!doc || sha256(canonicalJson(doc)) !== art.sbomSha256) return { ok: false, reason: 'SBOM does not match the signed digest — the SBOM was edited' };
     return { ok: true, reason: 'signature, findings digest and SBOM digest verified' };
   }
+  if (art && art.pciInventorySha256) {
+    if (!report.inventory || sha256(canonicalJson(report.inventory)) !== art.pciInventorySha256) return { ok: false, reason: 'PCI inventory does not match the signed digest — the inventory was edited' };
+    return { ok: true, reason: 'signature, findings digest and PCI inventory digest verified' };
+  }
   return { ok: true, reason: 'signature and findings digest verified' };
 }
 
