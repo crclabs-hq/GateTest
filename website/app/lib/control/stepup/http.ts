@@ -30,7 +30,7 @@ function sha256Hex(text: string): string {
 }
 
 /** Authenticate (operator, mutating) and parse a bounded JSON body. */
-export async function begin(req: Request): Promise<{ ok: true; ctx: Ctx } | { ok: false; response: Response }> {
+export async function requireOperatorSession(req: Request): Promise<{ ok: true; ctx: Ctx } | { ok: false; response: Response }> {
   const auth = await requireActor(req, { role: "operator", mutating: true });
   if (!auth.ok) return auth;
   let body: Body = {};

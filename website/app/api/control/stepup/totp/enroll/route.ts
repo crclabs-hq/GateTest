@@ -1,4 +1,4 @@
-import { begin, enrollGate, json } from "@/app/lib/control/stepup/http";
+import { requireOperatorSession, enrollGate, json } from "@/app/lib/control/stepup/http";
 import { enrollTotp } from "@/app/lib/control/stepup/totp";
 
 export const dynamic = "force-dynamic";
@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 const ISSUER = "GateTest Mission Control";
 
 export async function POST(req: Request) {
-  const b = await begin(req);
+  const b = await requireOperatorSession(req);
   if (!b.ok) return b.response;
   const refused = await enrollGate(b.ctx);
   if (refused) return refused;

@@ -1,4 +1,4 @@
-import { begin, json, verifyAndGrant } from "@/app/lib/control/stepup/http";
+import { requireOperatorSession, json, verifyAndGrant } from "@/app/lib/control/stepup/http";
 import { generateRecoveryCodes, verifyTotp } from "@/app/lib/control/stepup/totp";
 
 export const dynamic = "force-dynamic";
@@ -6,7 +6,7 @@ export const runtime = "nodejs";
 
 /** The first good code confirms enrolment and returns the recovery codes exactly once. */
 export async function POST(req: Request) {
-  const b = await begin(req);
+  const b = await requireOperatorSession(req);
   if (!b.ok) return b.response;
   const code = String(b.ctx.body.code ?? "");
   let first = false;
