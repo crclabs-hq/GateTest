@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { FindingWrong } from "./FindingWrong";
+import { FindingDismiss } from "./FindingDismiss";
 
 interface ModuleResult {
   name: string;
@@ -392,6 +393,13 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
                       Fix this →
                     </button>
                   )}
+                  <FindingDismiss
+                    rule={f.module}
+                    file={f.file}
+                    line={f.line}
+                    scanId={scanId}
+                    className="shrink-0 ml-2 mt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 focus:opacity-100 transition-opacity"
+                  />
                   <FindingWrong
                     rule={f.module}
                     file={f.file}

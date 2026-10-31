@@ -263,6 +263,21 @@ async function runDoctor(opts = {}) {
       'Set DATABASE_URL=postgres://... in your deploy host\'s env vars');
   }
 
+  // ── 6c. Website dismissals reach the noise model (GT-F.44 part 2) ─────
+  if (process.env.GATETEST_API_KEY) {
+    let remote = null;
+    try { remote = require('./noise-remote').resolveRemote(projectRoot); } catch { /* error-ok: reported below */ }
+    if (remote) {
+      record('ok', 'GATETEST_API_KEY set: your website dismissals soften the same module here (rule ids and counts only)');
+    } else {
+      record('warn',
+        'GATETEST_API_KEY is set but website dismissals will not be fetched (telemetry is off, the key is malformed, or the API host is not the telemetry host)',
+        'Enable telemetry (GATETEST_TELEMETRY=1) or unset GATETEST_NO_TELEMETRY to sync dismissals');
+    }
+  } else {
+    record('info', 'GATETEST_API_KEY not set (optional: syncs your website dismissals into the noise model)');
+  }
+
   // ── 7. Disk space (lightweight check — Vercel /tmp + local) ───────
   try {
     const diskCheck = trySh('df -h .', { cwd: projectRoot });
