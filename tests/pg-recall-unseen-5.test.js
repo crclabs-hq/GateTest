@@ -88,6 +88,11 @@ describe('repros', () => {
     assert.deepStrictEqual(got, ['pg-dialect-unchecked@src/a.ts:4']);
   });
 
+  it('2. a dynamic import of another driver (`const { Database } = await import("bun:sqlite")`) counts as that driver (Tallrig restore-drill.ts)', async () => {
+    const { got } = await scan({ 'src/a.ts': 'import { readFile } from "node:fs/promises";\nexport async function f(p: string) {\n  const { Database } = await import("bun:sqlite");\n  const wdb = new Database(p);\n  wdb.exec(await readFile(p, "utf8"));\n}\n' });
+    assert.deepStrictEqual(got, []);
+  });
+
   it('3. flatten is iterative: 200000 nested nodes do not overflow the stack', () => {
     const root = { kind: 'block', m: '', items: [] };
     let cur = root;

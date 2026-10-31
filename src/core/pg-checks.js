@@ -23,7 +23,7 @@ const DDL_HINT_RE = /\b(?:CREATE|ALTER)\s+(?:ROLE|USER|DATABASE|EXTENSION)\b|ROW
 // is NOT CHECKED, never silently skipped and never silently judged.
 const PG_MOD_RE = /^(?:pg|postgres|pg-promise|pg-pool|@neondatabase\/serverless|@vercel\/postgres|slonik)(?:\/.*)?$/;
 const OTHER_MOD_RE = /^(?:mysql2?|mariadb|bun:sqlite|better-sqlite3|sqlite3?|sql\.js|@libsql\/client)(?:\/.*)?$/;
-const IMPORT_RE = /import\s+(?:type\s+)?([\w$]+)?\s*,?\s*(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*from\s*['"]([^'"]+)['"]|(?:const|let|var)\s+(?:([\w$]+)|\{([^}]*)\})\s*=\s*(?:await\s+)?require\(\s*['"]([^'"]+)['"]\s*\)/g;
+const IMPORT_RE = /import\s+(?:type\s+)?([\w$]+)?\s*,?\s*(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*from\s*['"]([^'"]+)['"]|(?:const|let|var)\s+(?:([\w$]+)|\{([^}]*)\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)/g;
 const DECL_RE = /(?:const|let|var)\s+([\w$]+)\s*(?::[^=]+)?=\s*(?:await\s+)?(?:new\s+)?([\w$]+)(?:\.[\w$]+)*\s*\(/g;
 
 function driverOfModule(mod) { return PG_MOD_RE.test(mod) ? 'pg' : OTHER_MOD_RE.test(mod) ? 'other' : null; }
