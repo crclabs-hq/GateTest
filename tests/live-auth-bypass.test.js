@@ -62,7 +62,7 @@ describe('liveAuthBypass — module', () => {
           auditDir: tmpDir,
         },
       });
-      assert.ok(r.checks.find((c) => c.name === 'live-auth-bypass:refused'));
+      assert.ok(r.checks.find((c) => c.name === 'live-auth-bypass:not-checked'));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

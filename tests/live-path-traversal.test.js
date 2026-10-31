@@ -63,7 +63,7 @@ describe('livePathTraversal — module', () => {
           auditDir: tmpDir,
         },
       });
-      assert.ok(r.checks.find((c) => c.name === 'live-path-traversal:refused'));
+      assert.ok(r.checks.find((c) => c.name === 'live-path-traversal:not-checked'));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

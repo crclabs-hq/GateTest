@@ -81,7 +81,7 @@ describe('liveIdor — module', () => {
           auditDir: tmpDir,
         },
       });
-      assert.ok(r.checks.find((c) => c.name === 'live-idor:refused'));
+      assert.ok(r.checks.find((c) => c.name === 'live-idor:not-checked'));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

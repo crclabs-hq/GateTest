@@ -8,6 +8,7 @@ const LiveSqlInjectionModule = require('../src/modules/live-sql-injection');
 const { bodyHasDbError, DB_ERROR_PATTERNS } = LiveSqlInjectionModule;
 const { ARMED_ENV } = require('../src/core/authorization-gate');
 
+const { armProcess } = require('./helpers/pentest-auth');
 const VALID_TOKEN = 'a'.repeat(64);
 
 function makeResult() {
@@ -106,13 +107,15 @@ describe('liveSqlInjection — authorization gate', () => {
         auditDir: tmpDir,
       },
     });
-    const refusal = r.checks.find((c) => c.name === 'live-sql-injection:refused');
-    assert.ok(refusal, 'should emit refused check');
+    const refusal = r.checks.find((c) => c.name === 'live-sql-injection:not-checked');
+    assert.ok(refusal, 'should emit a not-checked (not tested) check');
     assert.strictEqual(refusal.reason, 'process-not-armed');
   });
 
-  it('refuses when consent is missing', async () => {
+  it('refuses when consent is missing', async (t) => {
     process.env[ARMED_ENV] = '1';
+    const restoreKey = armProcess();
+    t.after(restoreKey);
     const m = new LiveSqlInjectionModule();
     const r = makeResult();
     await m.run(r, {
@@ -122,7 +125,7 @@ describe('liveSqlInjection — authorization gate', () => {
         auditDir: tmpDir,
       },
     });
-    const refusal = r.checks.find((c) => c.name === 'live-sql-injection:refused');
+    const refusal = r.checks.find((c) => c.name === 'live-sql-injection:not-checked');
     assert.ok(refusal);
     assert.strictEqual(refusal.reason, 'no-consent');
   });

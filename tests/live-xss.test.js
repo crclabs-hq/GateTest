@@ -67,7 +67,7 @@ describe('liveXss — module shape', () => {
           auditDir: tmpDir,
         },
       });
-      const refusal = r.checks.find((c) => c.name === 'live-xss:refused');
+      const refusal = r.checks.find((c) => c.name === 'live-xss:not-checked');
       assert.ok(refusal);
       assert.strictEqual(refusal.reason, 'process-not-armed');
     } finally {
