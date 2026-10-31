@@ -77,6 +77,8 @@ function hostedTscCommand(ownTsc) {
   return ownTsc ? { file: process.execPath, args: [ownTsc.tscJs, '--noEmit'], shell: false } : null;
 }
 
+const FUNCTION_BODY_SCRIPT_RE = /\.workflow\.(?:js|mjs|cjs)$/i;
+
 class SyntaxModule extends BaseModule {
   constructor() {
     super('syntax', 'Syntax & Compilation Checks');
@@ -175,6 +177,20 @@ class SyntaxModule extends BaseModule {
           file: relPath,
           message: `${relPath} is a Django/Jinja template that renders to JavaScript — not parsed as JavaScript`,
         });
+        return true;
+      }
+
+      // A `*.workflow.js` script is the BODY of an async function in the runtime
+      // that runs it (top-level `return` and `await` are its normal shape), not
+      // a CommonJS or ES module, so it is compiled as that body. Every other
+      // syntax error in it still fails. Decided by the script's own name, not
+      // by a docs/ path: docs/ is source in the one file-set definition
+      // (src/core/test-paths.js says so), and a docs script that is broken
+      // should still be reported.
+      if (FUNCTION_BODY_SCRIPT_RE.test(relPath)) {
+        const body = content.replace(/^#![^\n]*/, '');
+        new (require('vm').Script)('(async function () { ' + body + '\n});', { filename: file });
+        result.addCheck(`syntax:${relPath}`, true);
         return true;
       }
 
