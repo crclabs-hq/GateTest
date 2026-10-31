@@ -26,12 +26,7 @@ const RESERVED_LIST = Object.freeze([
   { name: 'GATETEST_ADMIN_EMAILS', reason: 'admin allowlist by verified email (app/lib/admin-allowlist.ts)' },
   { name: 'SESSION_SECRET', reason: 'signs customer and admin OAuth sessions' },
   { name: 'DATABASE_URL', reason: 'the store needs it to boot' },
-  { name: 'TALLRIG_ENV_PULL_KEY', reason: 'the box needs it BEFORE it can pull from Tallrig; Tallrig must never deliver or replace it (GT-F.95)' },
-  { name: 'VAPRON_ENV_PULL_KEY', reason: 'a legacy alias of TALLRIG_ENV_PULL_KEY (platform-config.js reads it too)' },
-  { name: 'CRONTECH_ENV_PULL_KEY', reason: 'a legacy alias of TALLRIG_ENV_PULL_KEY (platform-config.js reads it too)' }, // retired-ok: alias name the box may still carry
-  { name: 'GATETEST_TALLRIG_TENANT', reason: 'pins which Tallrig tenant the box pulls from; read from .env.local only, so a stored value would never take effect and must not be offered' },
-  { name: 'GATETEST_TALLRIG_EXTRA_NAMES', reason: "the pull's own allow-list; box config only, never stored in or delivered from Tallrig" },
-  { name: 'GATETEST_UNIT_ENV_DIR', reason: 'where the Tallrig pull writes — must not be redirectable from the store or from Tallrig' },
+  { name: 'GATETEST_UNIT_ENV_DIR', reason: 'where the unit env files live — must not be redirectable from the store' },
   { name: 'GATETEST_UNIT_ENV_PATH', reason: 'where the store writes — must not be redirectable from the store' },
   { name: 'GATETEST_APP_ENV_PATH', reason: 'where the shadow detector reads — must not be redirectable from the store' },
   { name: 'NODE_OPTIONS', reason: 'changes how the Node process loads code' },

@@ -1,3 +1,5 @@
+> **Superseded by ADR-007 (`docs/plans/ADR-007-secrets-platform-separation.md`), Craig 2026-10-31.** GateTest's own vault is the single source of truth again; nothing is pulled from Tallrig. Kept below as the record of what was proposed and measured.
+
 # ADR-002: GateTest's secrets, owned by the platform, built for the next decade
 
 **Status:** PROPOSED, revision 3, 2026-10-28.

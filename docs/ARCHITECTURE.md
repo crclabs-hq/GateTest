@@ -209,7 +209,7 @@ GateTest/
 
 ## ENVIRONMENT VARIABLES (production host — Tallrig; see `docs/deploy/VAPRON-DEPLOY.md`)
 
-**Where values live (ADR-002, 2026-10-28):** Tallrig's tenant secrets panel is the source of truth for runtime secrets. The box pulls them every 5 minutes (and on "Pull now" in `/admin/secrets`) into `tallrig.env`; only catalogued names are accepted. Load order for the web unit: `.env.local` (bootstrap only) → `tallrig.env` → `platform.env` (local break-glass override, wins). Box runbook: `docs/ops/tallrig-env-pull.md`.
+**Where values live (ADR-007, 2026-10-31):** GateTest's own encrypted vault, edited at `/admin/secrets`, is the single source of truth for runtime secrets; it renders `platform.env`, the web unit's last `EnvironmentFile=`. Tallrig and Gluecron hold none and nothing is pulled from them. Load order for the web unit: `.env.local` (bootstrap only) → legacy `tallrig.env` (migration shim, absent once `scripts/deploy/import-tallrig-env.js` has run) → `platform.env`. Runbook: `docs/ops/secrets-panel.md`; decision: `docs/plans/ADR-007-secrets-platform-separation.md`.
 
 | Variable | Purpose |
 |----------|---------|

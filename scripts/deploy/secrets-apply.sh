@@ -42,6 +42,6 @@ if [ -z "${PULL_DEPLOY_EXPECTED_COMMIT:-}" ] && [ -r "$ACTIVE_PORT_FILE" ]; then
   fi
 fi
 
-echo "[secrets-apply] platform.env or tallrig.env changed — blue/green restart (expected commit ${PULL_DEPLOY_EXPECTED_COMMIT:-HEAD})"
+echo "[secrets-apply] platform.env changed — blue/green restart (expected commit ${PULL_DEPLOY_EXPECTED_COMMIT:-HEAD})"
 # exec keeps fd 200 (the lock) open for the whole restart.
 exec /bin/bash "$APP_DIR/scripts/deploy/blue-green-restart.sh"
