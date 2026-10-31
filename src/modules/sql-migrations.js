@@ -314,9 +314,22 @@ class SqlMigrationsModule extends BaseModule {
     const text = lines.join('\n');
     const rebuilt = new Set();
 
+    // The idiom by what it DOES, not what the shadow is called (#17805: Tallrig
+    // 0247 names it `dns_audit_log_new`): table A is renamed to B, the file
+    // copied B's rows into A (`INSERT ... INTO A ... FROM B`), so a DROP of B
+    // lost nothing. The copy is the evidence; a rename with no copy is not it.
+    let m;
+    const anyRenameRe = /ALTER\s+TABLE\s+(?:`|"|\[)?([A-Za-z_][\w]*)(?:`|"|\])?\s+RENAME\s+TO\s+(?:`|"|\[)?([A-Za-z_][\w]*)/gi;
+    while ((m = anyRenameRe.exec(text)) !== null) {
+      const from = m[1];
+      const to = m[2];
+      if (from.toLowerCase() === to.toLowerCase()) continue;
+      const copyRe = new RegExp(`INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+(?:\`|"|\\[)?${from}(?:\`|"|\\])?[^;]*?\\bFROM\\s+(?:\`|"|\\[)?${to}(?:\`|"|\\])?(?![\\w])`, 'i');
+      if (copyRe.test(text)) rebuilt.add(to.toLowerCase());
+    }
+
     const createRe = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`|"|\[)?(?:__new_|new_)([A-Za-z_][\w]*)/gi;
     const created = new Set();
-    let m;
     while ((m = createRe.exec(text)) !== null) {
       created.add(m[1].toLowerCase());
     }
