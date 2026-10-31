@@ -1244,7 +1244,12 @@ class CrossFileTaintModule extends BaseModule {
     for (let l = Math.max(0, from); l < to && l < masked.length; l += 1) {
       const text = masked[l] || '';
       if (!new RegExp(`${w}|\\.\\.\\.\\s*${root}\\b`).test(text)) continue;
-      if (write.test(text) || bare.test(text)) return false;
+      // Existence tests (`if (!row)`, `row == null`) read nothing out of it.
+      const tested = text
+        .replace(new RegExp(`!\\s*${root}\\b(?!\\s*[.\\[(])`, 'g'), ' ')
+        .replace(new RegExp(`\\b(?:if|while)\\s*\\(\\s*${root}\\s*\\)`, 'g'), ' ')
+        .replace(new RegExp(`${w}\\s*(?:===?|!==?)\\s*(?:null|undefined)\\b`, 'g'), ' ');
+      if (write.test(text) || bare.test(tested)) return false;
     }
     return !this._reassignedBetween(masked, from, to, root);
   }
