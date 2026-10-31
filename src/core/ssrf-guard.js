@@ -205,18 +205,24 @@ function literalHostBlockReason(hostname) {
  * at connect time, so the address that is dialled is the address that was
  * checked (a name that passed validation and then rebinds is refused).
  */
-function guardedLookup(hostname, options, callback) {
-  const opts = typeof options === "function" ? {} : options;
-  const done = typeof options === "function" ? options : callback;
-  dnsCallbacks.lookup(hostname, opts, (err, address, family) => {
-    if (err) return done(err);
-    const list = Array.isArray(address) ? address : [{ address, family }];
-    for (const a of list) {
-      if (isPrivateOrReservedIp(a.address)) return done(new Error("resolves-to-private-address"));
-    }
-    return done(null, address, family);
-  });
+function makeGuardedLookup({ allowAddresses = [], lookup = dnsCallbacks.lookup } = {}) {
+  const allowed = new Set(allowAddresses);
+  return function guardedLookupWith(hostname, options, callback) {
+    const opts = typeof options === "function" ? {} : options;
+    const done = typeof options === "function" ? options : callback;
+    lookup(hostname, opts, (err, address, family) => {
+      if (err) return done(err);
+      const list = Array.isArray(address) ? address : [{ address, family }];
+      for (const a of list) {
+        if (isPrivateOrReservedIp(a.address) && !allowed.has(a.address)) return done(new Error("resolves-to-private-address"));
+      }
+      return done(null, address, family);
+    });
+  };
 }
+
+/** The default guard: no private or reserved address is ever dialled. */
+const guardedLookup = makeGuardedLookup();
 
 /**
  * Make a Playwright browser context refuse every network request, redirect hops included,
@@ -327,6 +333,7 @@ module.exports = {
   isPrivateOrReservedIp,
   literalHostBlockReason,
   guardedLookup,
+  makeGuardedLookup,
   NODE_EGRESS_GUARD,
   guardBrowserContext,
   guardBrowser,
