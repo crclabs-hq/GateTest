@@ -55,6 +55,7 @@ describe('SecretsModule — prose values are not credentials (self-scan false po
       'const REQUIRED = {',
       "  CRON_SECRET: 'the scan queue is never drained so no commit status is ever posted',",
       "  RESEND_API_KEY: 'transactional email cannot send and key delivery fails silently',",
+      "  SESSION_SECRET: 'every signed-in session is invalidated when this value changes',",
       '};',
       'module.exports = { REQUIRED };',
     ].join('\n'));
@@ -86,7 +87,8 @@ describe('SecretsModule — prose values are not credentials (self-scan false po
 
   it('_looksLikeProse only accepts plain-language values', () => {
     const mod = new SecretsModule();
-    assert.strictEqual(mod._looksLikeProse("SECRET: 'the queue is never drained"), true);
+    assert.strictEqual(mod._looksLikeProse("description: 'the queue is never drained"), true);
+    assert.strictEqual(mod._looksLikeProse("SECRET: 'the queue is never drained"), false, 'a credential slot is never excused by its words');
     assert.strictEqual(mod._looksLikeProse("secret: 'abc123def456ghi789jkl"), false);
     assert.strictEqual(mod._looksLikeProse("password: 'one two three"), false, '3 words is under the threshold');
     assert.strictEqual(mod._looksLikeProse("token: 'set FOO_BAR=1 then retry now"), false, 'code-ish chars are not prose');
