@@ -21,6 +21,12 @@
  */
 
 import { NextRequest } from "next/server";
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
+
+// The inner /api/scan/fix has its own limiter, but this wrapper is a second
+// front door onto paid work: meter it too, and deny when the store is unreadable.
+const _fixStreamLimiter = dbLimiter({ namespace: "scan-fix-stream", preset: "scanFix", failMode: "closed" });
 const { createEmitter } = require("@/app/lib/progress-emitter") as {
   createEmitter: (opts: { enabled: boolean }) => {
     enabled: boolean;
@@ -45,6 +51,16 @@ function formatElapsed(ms: number): string {
 }
 
 export async function POST(req: NextRequest) {
+  // Admin requests bypass the limiter, as on the inner route: they are internal.
+  if (!(await isAdminRequestSameOriginAsync(req))) {
+    const rl = await _fixStreamLimiter.guard(req);
+    if (!rl.allowed) {
+      return new Response(JSON.stringify(rl.body ?? { error: "Too many requests" }), {
+        status: rl.status ?? 429,
+        headers: { "Content-Type": "application/json", ...((rl.headers as Record<string, string>) ?? {}) },
+      });
+    }
+  }
   // Read the request body as raw text — we'll forward it verbatim
   // to the inner endpoint so any changes there don't drift.
   let body: string;

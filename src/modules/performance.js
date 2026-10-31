@@ -333,8 +333,12 @@ class PerformanceModule extends BaseModule {
         });
       }
 
-      // Check for setInterval without clearInterval
-      const setCount = this._leakyIntervalCount(content);
+      // setInterval without clearInterval. ONE rule owns a timer site: the
+      // resource-leak module judges every Node-side timer (unref, daemon entry
+      // point, request handler) with one definition of "lives for the
+      // process". This rule keeps only the browser lifecycle: a timer in code
+      // that touches the DOM or React, which must be cleared on unmount.
+      const setCount = this._isBrowserCode(content, raw, relPath) ? this._leakyIntervalCount(content) : 0;
       const clearCount = (content.match(/clearInterval\s*\(/g) || []).length;
 
       if (setCount > 0 && clearCount === 0) {
@@ -435,6 +439,15 @@ class PerformanceModule extends BaseModule {
    * stored in a module-level `let`/`var` (the start-once idiom,
    * `snapshotTimer = setInterval(…)` behind `if (started) return`).
    */
+  // `content` is masked (strings blank), so imports and directives are read
+  // from `raw`; DOM globals are read from the masked code.
+  _isBrowserCode(content, raw, relPath) {
+    return /\b(?:window|document|navigator)\s*\./.test(content)
+      || /^\s*(?:import\b[^;\n]*\bfrom\s+|(?:const|let|var)\b[^;\n]*=\s*require\(\s*)['"](?:react|preact|vue|solid-js|svelte)(?:\/[^'"]*)?['"]/m.test(raw)
+      || /^\s*['"]use client['"]/m.test(raw)
+      || /\.(?:jsx|vue|svelte)$/.test(relPath);
+  }
+
   _leakyIntervalCount(content) {
     let count = 0;
     const re = /setInterval\s*\(/g;

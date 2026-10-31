@@ -333,6 +333,14 @@ const HELP = `
                        every report (${DEFAULT_REPORT_DIR}/gatetest-cra-*).
                        Other lockfiles are listed as not checked; conformity
                        is not certified.
+    --eaa              Write the European Accessibility Act evidence pack from
+                       the accessibility module (add --module accessibility):
+                       findings mapped to WCAG 2.1 AA criteria, a DRAFT
+                       accessibility statement, and what is not covered
+                       (manual and assistive-technology testing, non-web
+                       content), signed like every report
+                       (${DEFAULT_REPORT_DIR}/gatetest-eaa-*). Evidence, not a
+                       verdict; not run means "not checked".
     --pci <url>        Write the PCI DSS 6.4.3 / 11.6.1 payment-page script
                        evidence pack for one page: every script (external,
                        inline, and runtime-added when a browser is present)
@@ -936,6 +944,7 @@ async function main() {
     junit: args.junit || false,
     compliance: args.compliance || false,
     cra: args.cra || false,
+    eaa: args.eaa || false,
     githubAnnotations: args.githubAnnotations || false,
     // Report-only mode — gate reports findings but never fails the
     // workflow on them. Strict mode (default OFF) reverses this and
@@ -2150,6 +2159,9 @@ async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = f
           ...(Array.isArray(f.pages) ? { pages: f.pages } : {}),
         })),
       ],
+      // Where the crawl's time went, per page and in total, and what the SEO indexability checks skipped.
+      ...(data.timing ? { timing: data.timing, pageTimings: data.pageTimings || [] } : {}),
+      ...(data.indexability ? { indexability: data.indexability } : {}),
       ...(selection.requestedBy ? { modules: { ran: ['liveCrawler', ...extraModules], notCrawlCapable: selection.skipped } } : {}),
       ...(pageChecks ? { pageChecks: { crawled: pageChecks.crawled, checked: pageChecks.checked, notChecked: pageChecks.notChecked, cap: pageChecks.cap } } : {}),
     };

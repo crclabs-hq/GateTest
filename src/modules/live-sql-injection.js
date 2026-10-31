@@ -10,8 +10,8 @@
  *   - Timing: response time stretches by the requested delay
  *
  * THIS MODULE WILL NOT RUN IN CUSTOMER SCANS. It is wired into the registry
- * but NOT registered in any suite. It requires authorize() from
- * authorization-gate to grant before a single payload is transmitted.
+ * but NOT registered in any suite. Its runner enforces the
+ * authorization gate (grant first) before a single payload is transmitted.
  *
  * Dormant — reserved for a future, separate penetration-testing product
  * (Craig 2026-10-01: not sold today), pending its legal build (lawyer + RoE +
@@ -21,9 +21,8 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { LiveProbeRunner } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 const { SQL_INJECTION_PAYLOADS } = require('../core/payload-library');
-const { authorize, AuthorizationRefusedError } = require('../core/authorization-gate');
 
 // ─── Detection patterns ────────────────────────────────────────────────
 
@@ -82,31 +81,16 @@ class LiveSqlInjectionModule extends BaseModule {
     }
 
     // ── Authorization gate — refuses if not all 3 keys present ──
-    try {
-      await authorize({
-        url: baseUrl,
-        consent: cfg.consent,
-        actorId: cfg.actorId,
-        actorIp: cfg.actorIp,
-        moduleName: 'liveSqlInjection',
-        dnsResolver: cfg.dnsResolver,
-        auditDir: cfg.auditDir,
-      });
-    } catch (err) {
-      if (err instanceof AuthorizationRefusedError) {
-        result.addCheck('live-sql-injection:refused', true, {
-          severity: 'info',
-          message: `Authorization refused: ${err.reason}`,
-          reason: err.reason,
-          details: err.details,
-        });
-        return;
-      }
-      throw err;
+    // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
+    const prepared = await prepareLiveRunner(cfg, 'liveSqlInjection', baseUrl);
+    noteIgnoredConfig(result, 'live-sql-injection', prepared);
+    if (prepared.refusal) {
+      recordNotTested(result, 'live-sql-injection', prepared.refusal);
+      return;
     }
 
     // ── Probe execution ──
-    const runner = cfg.runner || new LiveProbeRunner(cfg.runnerOpts || {});
+    const runner = prepared.runner;
     const findings = [];
 
     for (const target of targets.slice(0, cfg.maxTargets || 50)) {

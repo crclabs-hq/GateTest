@@ -208,7 +208,9 @@ signed report records the SHA-256 of both files (`gatetest verify-report` prints
 them), so two reports that disagree can be told apart by policy, not only by
 engine.
 
-Project-wide options live in `.gatetest.json` (suites, per-module config, severity overrides) — run `gatetest --init` to scaffold one.
+Project-wide options live in `.gatetest.json` (suites, per-module config and severity overrides via `modules.<name>.severity`, thresholds, paths) — run `gatetest --init` to scaffold one.
+
+A key this version does not read is reported, never silently dropped: the console header prints `config: N keys not recognised and ignored: a, b, c`, the JSON report carries `config.ignoredKeys`, and `gatetest --doctor` lists them, with a "did you mean" for near misses and dotted paths for keys nested in a known section. Unknown keys never change the gate verdict or exit code. There is no `gating.mode`: the gate blocks on error-severity findings; to run advisory use `--report-only`, or `"reportOnlyUntil": "YYYY-MM-DD"` for a time-boxed window.
 
 ### Deterministic vs. model-judged findings
 
@@ -569,6 +571,20 @@ same provenance + signature as every report, so `gatetest verify-report` verifie
 It states what it does not cover: CRA conformity is not certified, vulnerability-handling
 processes are not assessed, no vulnerability data is included, and any other lockfile
 (Cargo.lock, yarn.lock, ...) is named as **not checked** rather than yielding an empty SBOM.
+
+### European Accessibility Act evidence pack
+
+```bash
+gatetest --module accessibility --eaa
+```
+
+Writes `.gatetest/reports/gatetest-eaa-<timestamp>.json`: the accessibility module's findings,
+each mapped to the WCAG 2.1 success criteria it is evidence against (EN 301 549 maps to WCAG 2.1
+AA), a **draft** accessibility statement for you to complete, and the same provenance + signature
+as every report, so `gatetest verify-report` verifies it. It is evidence, not a verdict. It lists
+what it does not cover: manual testing, assistive-technology testing, non-web content, and any
+criterion the module does not check. If the accessibility module did not run or had nothing to
+audit, the pack says **not checked** rather than reporting a clean result.
 
 ### PCI DSS payment-page script inventory
 
