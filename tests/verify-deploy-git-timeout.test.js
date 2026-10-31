@@ -1,0 +1,54 @@
+// verify-deploy's git calls are bounded (GT-F.22 follow-up). Control pair:
+//   - a git that hangs is killed at the bound and THROWS, and the compare
+//     reads that as a failure (never in-sync, never exit 0);
+//   - a fast git still returns its output through the same adapter.
+'use strict';
+
+const { test, describe } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+const { defaultGit, GIT_TIMEOUT_MS } = require('../scripts/ops/verify-deploy');
+const core = require('../src/core/verify-deploy');
+
+const SKIP = process.platform === 'win32' ? 'fake git is a sh script' : false;
+const DEPLOYED = 'a'.repeat(40);
+const EXPECTED = 'b'.repeat(40);
+
+function withFakeGit(body, fn) {
+  const dir = makeTempDir('gt-fake-git-');
+  const bin = path.join(dir, 'git');
+  fs.writeFileSync(bin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${dir}${path.delimiter}${saved}`;
+  try { return fn(); } finally { process.env.PATH = saved; }
+}
+
+describe('defaultGit timeout', { skip: SKIP }, () => {
+  test('the default bound is finite and positive', () => {
+    assert.ok(Number.isFinite(GIT_TIMEOUT_MS) && GIT_TIMEOUT_MS > 0);
+  });
+
+  test('a hanging git is killed at the bound and throws', () => {
+    withFakeGit('sleep 30', () => {
+      const t0 = Date.now();
+      assert.throws(() => defaultGit(['fetch', '--unshallow'], 300));
+      assert.ok(Date.now() - t0 < 5000, 'returned within the bound, not after the sleep');
+    });
+  });
+
+  test('the compare reads a hung git as a failure, never a pass', () => {
+    withFakeGit('sleep 30', () => {
+      const r = core.compare({ deployed: DEPLOYED, expected: EXPECTED, git: (a) => defaultGit(a, 300) });
+      assert.notStrictEqual(r.state, 'in-sync');
+      assert.notStrictEqual(r.exitCode, 0);
+    });
+  });
+
+  test('control: a fast git still returns its trimmed output', () => {
+    withFakeGit('echo "  ok-from-git  "', () => {
+      assert.strictEqual(defaultGit(['rev-parse', 'HEAD'], 5000), 'ok-from-git');
+    });
+  });
+});
