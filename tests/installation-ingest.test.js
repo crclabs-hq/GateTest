@@ -51,7 +51,7 @@ describe('webhook installation resolution (GT-F.66)', () => {
     const sql = fakeSql([{ installation_id: '777' }]);
     const r = await ingest({}, sql);
     assert.strictEqual(r.status, 202);
-    assert.deepStrictEqual(r.body.installation, { id: '777', source: 'store' });
+    assert.deepStrictEqual(r.body.installation, { id: '777', source: 'store_customer_login' });
     assert.ok(sql.calls[0].values.includes('Alice'), 'looked up by the repository owner');
   });
 
@@ -63,10 +63,11 @@ describe('webhook installation resolution (GT-F.66)', () => {
     assert.match(r.body.installation.reason, /no installation/);
   });
 
-  it('unreadable store: not_checked with the reason, not "no installation"', async () => {
+  it('unreadable store: not_checked with a fixed reason (no error text), not "no installation"', async () => {
     const r = await ingest({}, fakeSql([], { throws: new Error('relation does not exist') }));
     assert.strictEqual(r.body.installation.source, 'not_checked');
-    assert.match(r.body.installation.reason, /unreadable.*relation does not exist/);
+    assert.strictEqual(r.body.installation.reason, 'installation store unreadable');
+    assert.ok(!JSON.stringify(r.body).includes('relation does not exist'), 'no error text in the body');
   });
 
   it('payload with installation: the payload id wins and the store is not read', async () => {
@@ -74,6 +75,14 @@ describe('webhook installation resolution (GT-F.66)', () => {
     const r = await ingest({ installation: { id: 4242 } }, sql);
     assert.deepStrictEqual(r.body.installation, { id: '4242', source: 'payload' });
     assert.strictEqual(sql.calls.length, 0);
+  });
+
+  it('a store hit is labelled store_customer_login, never plain "store"', async () => {
+    const r = await resolveWebhookInstallation({
+      payload: {}, owner: 'alice', sql: fakeSql([{ installation_id: '9' }]),
+    });
+    assert.strictEqual(r.source, 'store_customer_login');
+    assert.strictEqual(r.installationId, '9');
   });
 
   it('resolveWebhookInstallation: no owner is not_checked', async () => {

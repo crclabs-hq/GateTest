@@ -111,7 +111,7 @@ async function persistInstallation({
  * logins are). The newest row wins when an owner re-installed.
  *
  * Three states, never a silent success (Doctrine #1):
- *   { state: 'found', installationId, source: 'store' }
+ *   { state: 'found', installationId, source: 'store_customer_login' }
  *   { state: 'none' }                      - the store was read, no row
  *   { state: 'not_checked', reason }       - the store could not be read
  *
@@ -135,22 +135,23 @@ async function resolveInstallationForOwner({ owner, sql, host = HOST_GITHUB }) {
       LIMIT 1
     `;
     if (Array.isArray(rows) && rows.length > 0 && rows[0].installation_id) {
-      return { state: 'found', installationId: String(rows[0].installation_id), source: 'store' };
+      return { state: 'found', installationId: String(rows[0].installation_id), source: 'store_customer_login' };
     }
     return { state: 'none' };
   } catch (err) { // error-ok - an unreadable store is reported as not_checked, never as "no installation"
-    return {
-      state: 'not_checked',
-      reason: `installation store unreadable: ${err && err.message ? err.message : 'unknown error'}`,
-    };
+    console.error('[installation-store] lookup failed:', err && err.message ? err.message : err);
+    return { state: 'not_checked', reason: 'installation store unreadable' };
   }
 }
 
 /**
  * Resolve the installation for a webhook delivery. The signed payload's
  * `installation.id` wins; the store is consulted only when it is absent.
+ * A store id (source 'store_customer_login') is a hint only: customer_login is the
+ * signed-in customer's login, not the installation's account, so it must not be used
+ * for API calls until the installations table records the account login.
  *
- * @returns {Promise<{installationId: string|null, source: 'payload'|'store'|'not_checked', reason?: string}>}
+ * @returns {Promise<{installationId: string|null, source: 'payload'|'store_customer_login'|'not_checked', reason?: string}>}
  */
 async function resolveWebhookInstallation({ payload, owner, sql }) {
   const inst = payload && typeof payload === 'object' ? payload.installation : null;
@@ -159,7 +160,7 @@ async function resolveWebhookInstallation({ payload, owner, sql }) {
     return { installationId: String(raw), source: 'payload' };
   }
   const r = await resolveInstallationForOwner({ owner, sql });
-  if (r.state === 'found') return { installationId: r.installationId, source: 'store' };
+  if (r.state === 'found') return { installationId: r.installationId, source: 'store_customer_login' };
   return {
     installationId: null,
     source: 'not_checked',
