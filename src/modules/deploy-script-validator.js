@@ -67,6 +67,22 @@ function looksLikeFilePath(urlPath, extension) {
 const PROBE_PATH_WORD_RE = /health|ready|readiness|live|liveness|ping|alive|status/i;
 const MUTATING_METHOD_RE = /method\s*:\s*['"`](?:POST|PUT|PATCH|DELETE)['"`]/i;
 
+// A quoted `/path` is a URL only when something makes it one: a request tool
+// (curl, wget, fetch) is the call it is passed to, or the text before it holds
+// a `scheme://` URL. A bare keyword (`probe`, `liveness`, `health check`) near a
+// quoted filesystem path is prose or a path variable: Tallrig (#17805) had
+// `/usr/sbin` and `/opt/vapron/` read as health-check URLs, and a comment
+// "its own probe lives under `/__router/`" as a route. A path handed to an
+// output/credential flag (`curl -o "/opt/x"`) is a file, never the target.
+const REQUEST_TOOL_RE = /^(?:curl|wget|fetch)\b/i;
+const FILE_FLAG_BEFORE_RE = /(?:^|\s)(?:-o|-O|-K|--output|--config|--cacert|--cert|--key|--netrc-file|--dump-header|-D)(?:\s+|=)$/;
+
+function isUrlShaped(matched, quoteIndex) {
+  const lead = matched.slice(0, quoteIndex);
+  if (FILE_FLAG_BEFORE_RE.test(lead)) return false;
+  return REQUEST_TOOL_RE.test(matched) || /[a-z][a-z0-9+.-]*:\/\//i.test(lead);
+}
+
 function isNonProbeFetch(matched, urlPath, after) {
   if (!/^fetch\b/i.test(matched)) return false;
   if (!PROBE_PATH_WORD_RE.test(urlPath)) return true;
@@ -156,6 +172,7 @@ class DeployScriptValidator extends BaseModule {
         let m;
         HEALTH_URL_RE_QUOTED.lastIndex = 0;
         while ((m = HEALTH_URL_RE_QUOTED.exec(content)) !== null) {
+          if (!isUrlShaped(m[0], m[0].lastIndexOf(m[1] + m[2]))) continue;
           if (isNonProbeFetch(m[0], m[2], content.slice(m.index + m[0].length, m.index + m[0].length + 160))) continue;
           const url    = m[2].split('?')[0];
           const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
