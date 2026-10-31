@@ -43,8 +43,7 @@ const GUARD = read(path.join(WEB, 'app', 'lib', 'admin-guard.ts'));
 
 describe('every secrets route is admin-gated, same-origin checked when mutating, and no-store', () => {
   it('finds all eight route files (anti-vacuity)', () => {
-    assert.equal(ROUTES.length, 8, ROUTES.join('
-'));
+    assert.equal(ROUTES.length, 8, ROUTES.join('\n'));
   });
 
   it('the shared guard checks the admin session first and every answer is no-store', () => {
