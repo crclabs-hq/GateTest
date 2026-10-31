@@ -77,7 +77,17 @@ describe('UnitTestsModule — toolchain detection beyond Node', () => {
 
   it('runs the customer suite with GATETEST_* scrubbed from the environment', () => {
     const src = fs2.readFileSync(path2.join(__dirname, '..', 'src', 'modules', 'unit-tests.js'), 'utf8');
-    assert.match(src, /if \(\/\^GATETEST_\/\.test\(k\)\) delete env\[k\]/);
+    // One definition (src/core/suite-env.js), imported by unitTests and mutation.
+    assert.match(src, /customerSuiteEnv\(\)/);
+    const { customerSuiteEnv } = require('../src/core/suite-env');
+    const env = customerSuiteEnv({
+      GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_DIR: '/x', NODE_TEST_CONTEXT: 'child', PATH: '/bin',
+      GIT_DIR: '/r/.git', GIT_WORK_TREE: '/r', GIT_INDEX_FILE: '/r/.git/index', GIT_COMMON_DIR: '/c', GIT_OBJECT_DIRECTORY: '/o',
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: '/a', GIT_NAMESPACE: 'n', GIT_PREFIX: 'p',
+      GIT_AUTHOR_NAME: 'ci', GIT_COMMITTER_EMAIL: 'ci@x', GIT_SSH_COMMAND: 'ssh -i k', GIT_ASKPASS: '/bin/ask',
+    });
+    // Control pair: identity and transport reach the customer's suite, repo locators do not.
+    assert.deepStrictEqual(env, { PATH: '/bin', GIT_AUTHOR_NAME: 'ci', GIT_COMMITTER_EMAIL: 'ci@x', GIT_SSH_COMMAND: 'ssh -i k', GIT_ASKPASS: '/bin/ask' });
   });
 });
 

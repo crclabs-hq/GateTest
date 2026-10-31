@@ -176,7 +176,7 @@ function runStep(name, cwd, env = {}) {
   const { NODE_TEST_CONTEXT: _ctx, ...plain } = process.env;
   const r = spawnSync('bash', ['-c', STEPS[name].run], {
     cwd,
-    env: { ...plain, GATETEST_NO_TELEMETRY: '1', ...env },
+    env: { ...plain, GATETEST_NO_TELEMETRY: '1', GT_REPO_ROOT: ROOT, ...env },
     encoding: 'utf8',
     timeout: 120000,
   });
@@ -206,7 +206,7 @@ function verdict(setup) {
   const d = tmpWork();
   fs.writeFileSync(path.join(d, STATE, 'installed'), '');
   setup(d);
-  const r = runStep('Verdict — what was NOT checked', d);
+  const r = runStep('Verdict — what was NOT checked', d, { GT_REPO_ROOT: ROOT });
   fs.rmSync(d, { recursive: true, force: true });
   return r;
 }
