@@ -25,8 +25,13 @@ const PROMPT_PLACEHOLDER_OK = /\bplaceholder\b(?!\s+(?:prompt|text|content)\b)/i
 
 const JSX_EXTS = new Set(['.jsx', '.tsx', '.js', '.mjs']);
 const JSX_TEXT_RE = /(?<=>)([^<>{}]+)(?=<)/g;
-const RESPONSE_RE = /\b(?:res|response|reply|ctx|c)\s*\.\s*(?:send|json|end|write)\s*\(|\b(?:Next)?Response(?:\.json)?\s*\(|\bjson\s*\(\s*\{|\bsendResponse\s*\(/;
-const PROMPT_KEY_RE = /[Pp]rompt\b|[Pp]rompt\w*\s*[:=]|SYSTEM_|systemMessage|\bsystem\s*[:=]|role\s*:\s*['"`](?:system|user)\b|\binstructions\s*[:=]/;
+const RESPONSE_RE = /\b(?:res|response|reply|ctx|c)\s*\.\s*(?:send|json|end|write)\s*\(|\b(?:Next)?Response(?:\.json)?\s*\(|\bjson\s*\(\s*\{|\bsendResponse\s*\(|\bnew\s+(?:TRPCError|HTTPException)\s*\(|\bcreateError\s*\(/;
+// The key's value must be (or begin) a string: `prompts: 12` is a count, not a prompt.
+const PROMPT_KEY_RE = /\b\w*prompt\w*\s*[:=]\s*(?:["'`]|$)/i;
+const PROMPT_OTHER_RE = /SYSTEM_|systemMessage|\bsystem\s*[:=]|role\s*:\s*['"`](?:system|user)\b|\binstructions\s*[:=]/;
+// Copy-bearing keys in component files: `label: "Coming soon"`, `description="..."`.
+const COPY_RE = /\b(?:label|title|description|body|text|heading|subtitle|caption|tagline|summary|cta)\s*[:=]/;
+const COPY_EXTS = new Set(['.tsx', '.jsx']);
 const STRING_RE = /(["'`])((?:\\.|(?!\1).)*?)\1/g;
 
 function phraseIn(text, kind) {
@@ -62,7 +67,10 @@ function windowSites(lines, maskedLines, kind, openRe, span, ok) {
   const out = [];
   for (let i = 0; i < lines.length; i += 1) {
     if (!openRe.test(lines[i])) continue;
-    for (let j = i; j < Math.min(lines.length, i + span); j += 1) {
+    // A long window only when the opener leaves a template literal open (a multi-line prompt).
+    const open = ((lines[i].match(/`/g) || []).length % 2) === 1;
+    const reach = open ? span : Math.min(span, 6);
+    for (let j = i; j < Math.min(lines.length, i + reach); j += 1) {
       for (const m of lines[j].matchAll(STRING_RE)) {
         const phrase = phraseIn(m[2], kind);
         if (phrase && ok(j, m.index)) out.push({ line: j + 1, kind, phrase });
@@ -83,7 +91,7 @@ function windowSites(lines, maskedLines, kind, openRe, span, ok) {
  * @param {string[]} lines        raw lines
  * @param {string[]} maskedLines  the masked twin (source-strip.stripStringsAndComments)
  * @param {string} ext            lower-case extension with the dot
- * @returns {Array<{line:number, kind:'jsx'|'response'|'prompt', phrase:string}>} one per line
+ * @returns {Array<{line:number, kind:'jsx'|'response'|'prompt'|'copy', phrase:string}>} one per line
  */
 function findStubText(lines, maskedLines, ext) {
   const ok = (i, col) => {
@@ -92,8 +100,9 @@ function findStubText(lines, maskedLines, ext) {
   };
   const all = [
     ...jsxSites(lines, ext, ok),
-    ...windowSites(lines, maskedLines, 'response', RESPONSE_RE, 4, ok),
-    ...windowSites(lines, maskedLines, 'prompt', PROMPT_KEY_RE, 12, ok),
+    ...windowSites(lines, maskedLines, 'response', RESPONSE_RE, 6, ok),
+    ...windowSites(lines, maskedLines, 'prompt', { test: (l) => PROMPT_KEY_RE.test(l) || PROMPT_OTHER_RE.test(l) }, 80, ok),
+    ...(COPY_EXTS.has(ext) ? windowSites(lines, maskedLines, 'copy', COPY_RE, 3, ok) : []),
   ];
   const seen = new Set();
   return all.filter((s) => (seen.has(s.line) ? false : (seen.add(s.line), true))).sort((a, b) => a.line - b.line);

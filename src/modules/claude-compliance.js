@@ -17,7 +17,7 @@
  *
  *      The same unfinished work reaching a person or a model: "coming
  *      soon", "not implemented", "TODO", "lorem ipsum" and "placeholder"
- *      in a JSX text node, an HTTP response body or an LLM prompt string
+ *      in a JSX text node, a component's copy string, an HTTP response body or an LLM prompt string
  *      (rule `stub-text`, warning; src/core/stub-text.js; issue #17804).
  *      The ratchet is the repo baseline: `gatetest --baseline`.
  *
@@ -108,7 +108,7 @@ const STUB_PATTERNS = [
   { re: /#\s*TODO:?\s*implement\b/i, label: '"TODO: implement" placeholder', commentOnly: true },
 ];
 
-const STUB_TEXT_WHERE = { jsx: 'a JSX text node', response: 'an HTTP response body', prompt: 'an LLM prompt string' };
+const STUB_TEXT_WHERE = { jsx: 'a JSX text node', response: 'an HTTP response body', prompt: 'an LLM prompt string', copy: 'a user-facing copy string' };
 
 /**
  * True when the match at [start, end) on `line` sits inside a backtick

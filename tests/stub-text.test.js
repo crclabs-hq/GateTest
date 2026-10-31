@@ -63,6 +63,22 @@ describe('stubText: fires', () => {
   });
 });
 
+describe('stubText: fires (Tallrig shapes)', () => {
+  it('component copy key, tRPC error message and a multi-line system prompt', async () => {
+    const f = await stubText({
+      'app/waf.tsx': 'export const rows = [\n  { label: "Coming soon", href: "/x" },\n];\n',
+      'api/sms.ts': 'throw new TRPCError({\n  code: "X",\n  message:\n    "Provisioning is not implemented yet.",\n});\n',
+      'api/chat.ts': 'const VAPRON_SYSTEM_PROMPT = `You are an assistant.\n- Coming soon: autoscale\nTone: concise.`;\n',
+    });
+    assert.deepStrictEqual(f.map((c) => `${c.file}:${c.line}`).sort(), ['api/chat.ts:2', 'api/sms.ts:4', 'app/waf.tsx:2']);
+  });
+
+  it('control: product data that merely mentions "prompts" is not a prompt window', async () => {
+    const f = await stubText({ 'data/p.ts': 'export const p = {\n  name: "Prompts library",\n  prompts: 12,\n  a: 1,\n  b: 2,\n  c: 3,\n  d: 4,\n  note: "coming soon",\n};\n' });
+    assert.deepStrictEqual(f, []);
+  });
+});
+
 describe('stubText: control pair (quiet)', () => {
   it('comments and regex literals are not shipped text', async () => {
     const f = await stubText({ 'lib/a.js': [

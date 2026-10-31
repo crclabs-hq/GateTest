@@ -74,8 +74,13 @@ function configDefaults(text, rel, base, out) {
 function listenFeeds(text) {
   const ports = new Set();
   const vars = new Set();
-  for (const m of text.matchAll(/\blisten\s*\(([^)]*)\)/g)) {
-    const arg = m[1];
+  const args = [];
+  for (const m of text.matchAll(/\blisten\s*\(([^)]*)\)/g)) args.push(m[1]);
+  // Bun.serve({ port: PORT, fetch }) / Deno.serve({ port }) / serve({ port: 3000 })
+  for (const m of text.matchAll(/\b(?:Bun|Deno)?\.?serve\s*\(\s*\{[^}]*?\bport\s*(?::\s*([^,}\n]+))?[,}\n]/g)) args.push(m[1] || 'port');
+  // startDeployApi(PORT, ...) / serveMetrics(port) / listenOn(PORT): a starter handed the port.
+  for (const m of text.matchAll(/\b(?:start|serve|listen|bind)[A-Za-z]*\s*\(\s*([A-Za-z_$]*[Pp][Oo][Rr][Tt][A-Za-z_$]*)\b/g)) args.push(m[1]);
+  for (const arg of args) {
     for (const n of arg.matchAll(/\b(\d{4,5})\b/g)) ports.add(Number(n[1]));
     for (const e of arg.matchAll(/process\.env\.(\w+)/g)) vars.add(e[1]);
     for (const id of arg.matchAll(/\b([A-Za-z_$][\w$]*)\b/g)) vars.add(id[1]);
@@ -99,7 +104,7 @@ function codeListeners(text, listeners, listenVars) {
 
 function configListeners(text, base, listeners) {
   const add = (n) => { if (Number(n) > 0) listeners.add(Number(n)); };
-  for (const m of text.matchAll(/(?:^|\s)(?:-p|--port|--listen-port)[\s=]+(\d{2,5})\b/g)) add(m[1]);
+  for (const m of text.matchAll(/(?:^|\s)(?:-p|--port|--listen-port)[\s=]+(\d{2,5})(?![\d.])/g)) add(m[1]);
   for (const m of text.matchAll(/\bPORT=(\d{2,5})\b/g)) add(m[1]);
   for (const m of text.matchAll(/^\s*EXPOSE\s+([\d\s/a-z]+)$/gim)) for (const n of m[1].matchAll(/\d+/g)) add(n[0]);
   for (const m of text.matchAll(/^\s*Listen(?:Stream|Datagram)\s*=\s*(?:[^\s:]*:)?(\d+)/gim)) add(m[1]);
