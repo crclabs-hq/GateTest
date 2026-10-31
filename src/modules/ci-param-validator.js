@@ -151,6 +151,7 @@ class CiParamValidator extends BaseModule {
     if (!fs.existsSync(workflowDir)) {
       result.addCheck('ci-param-validator:no-workflows', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No .github/workflows directory — CI param validation skipped',
       });
       return;
@@ -168,6 +169,7 @@ class CiParamValidator extends BaseModule {
     if (workflowFiles.length === 0) {
       result.addCheck('ci-param-validator:no-workflow-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No workflow files found',
       });
       return;

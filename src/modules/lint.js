@@ -289,7 +289,13 @@ class LintModule extends BaseModule {
    */
   _eslintLocatedErrors(fileResult, projectRoot) {
     if (!fileResult || !Array.isArray(fileResult.messages) || typeof fileResult.filePath !== 'string') return [];
-    const file = path.relative(projectRoot, fileResult.filePath).split(path.sep).join('/');
+    // ESLint prints real paths; a project root reached through a symlink
+    // (macOS /var -> /private/var) must be compared as a real path too, or the
+    // relative path climbs out of the project and the finding is scoped away.
+    const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+    let file = path.relative(projectRoot, fileResult.filePath);
+    if (file.startsWith('..')) file = path.relative(real(projectRoot), real(fileResult.filePath));
+    file = file.split(path.sep).join('/');
     return fileResult.messages
       .filter((m) => m && m.severity === 2)
       .map((m) => ({

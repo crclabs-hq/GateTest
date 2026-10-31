@@ -70,6 +70,7 @@ class MonorepoConstraints extends BaseModule {
     if (members.length < 2) {
       result.addCheck('monorepo-constraints:not-monorepo', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No monorepo structure detected (workspaces, apps/, packages/, libs/) — constraint check skipped',
       });
       return;
