@@ -60,6 +60,14 @@ function hasSqlCallee(masked, extraTags) {
   return false;
 }
 
+/** The path of the first database runner call in the statement (`pool.query`, `admin`), or null. */
+function dbCalleePath(masked, extraTags) {
+  CALL_PATH_RE.lastIndex = 0;
+  let m;
+  while ((m = CALL_PATH_RE.exec(masked)) !== null) if (isDbCallee(m[1], m[2], extraTags)) return m[1];
+  return null;
+}
+
 /** The runner path when the statement is a tagged template on a database tag, else null. */
 function sqlTagPath(masked, extraTags) {
   const m = /^(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await\s+)?((?:[\w$]+\??\.)*[\w$]+)\s*`/.exec(masked.trim());
@@ -126,4 +134,4 @@ function sqlInSource(masked, raw, statements, extraTags) {
   return out;
 }
 
-module.exports = { sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee, isDbCallee, sqlTagPath, detectSqlTags };
+module.exports = { sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee, isDbCallee, sqlTagPath, detectSqlTags, dbCalleePath };

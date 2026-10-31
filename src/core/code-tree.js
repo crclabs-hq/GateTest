@@ -103,13 +103,25 @@ function buildTree(masked, raw) {
 
 /** Preorder list of every node; assigns `idx` and each block's `last`. */
 function flatten(root) {
+  // Iterative: a file with thousands of nested braces must not overflow the call stack.
   const flat = [];
-  (function walk(node) {
-    node.idx = flat.length;
-    flat.push(node);
-    for (const it of node.items || []) walk(it);
-    node.last = flat.length - 1;
-  }(root));
+  const stack = [{ node: root, next: 0 }];
+  root.idx = 0;
+  flat.push(root);
+  while (stack.length) {
+    const top = stack[stack.length - 1];
+    const items = top.node.items || [];
+    if (top.next < items.length) {
+      const child = items[top.next];
+      top.next += 1;
+      child.idx = flat.length;
+      flat.push(child);
+      stack.push({ node: child, next: 0 });
+    } else {
+      top.node.last = flat.length - 1;
+      stack.pop();
+    }
+  }
   return flat;
 }
 

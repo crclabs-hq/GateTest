@@ -216,13 +216,23 @@ function cover(u, c, ctx) {
 // `emitter.on('x', async () => ...)`) does not run inline: its awaits are not between anything.
 const CALLBACK_ARG_RE = /\(.*(?:=>|function\s*\([^)]*\))\s*$/;
 const INLINE_HEAD_RE = /^(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await|return|yield)\b/;
-const isDeferredCallback = (n) => n.kind === 'block' && CALLBACK_ARG_RE.test(n.m) && !INLINE_HEAD_RE.test(n.m) && !FN_HEAD_RE.test(n.m);
+const isDeferredCallback = (n) => CALLBACK_ARG_RE.test(n.m) && !INLINE_HEAD_RE.test(n.m) && !FN_HEAD_RE.test(n.m);
+// Where a callback argument starts (block- or expression-bodied): awaits after this point do not run inline.
+const CALLBACK_START_RE = /(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>|(?:async\s+)?function\s*\(/;
 
+const isRootHead = (n) => !n.parent || FN_HEAD_RE.test(n.m) || (n.kind === 'block' && isDeferredCallback(n));
+
+// Iterative with path caching: thousands of nested blocks neither overflow the stack nor re-climb per node.
 const fnRoot = (node) => {
   if (node._root !== undefined) return node._root;
+  const path = [node];
   let r = null;
-  for (let n = node.parent; n; n = n.parent) if (!n.parent || FN_HEAD_RE.test(n.m) || isDeferredCallback(n)) { r = n; break; }
-  node._root = r;
+  for (let n = node.parent; n; n = n.parent) {
+    if (n._root !== undefined && !isRootHead(n)) { r = n._root; break; }
+    if (isRootHead(n)) { r = n; break; }
+    path.push(n);
+  }
+  for (const p of path) p._root = r;
   return r;
 };
 
@@ -267,9 +277,16 @@ function undoScopes(flat, ctx) {
   return scopes;
 }
 
+// An await after the start of a callback ARGUMENT (`bus.on('x', async () => await f())`) is not inline.
+const awaitsInline = (m) => {
+  if (INLINE_HEAD_RE.test(m)) return /\bawait\b/.test(m);
+  const cut = m.search(CALLBACK_START_RE);
+  return /\bawait\b/.test(cut >= 0 ? m.slice(0, cut) : m);
+};
+
 const throwing = (n) => {
   if (n._thr === undefined) {
-    n._thr = /\bawait\b/.test(n.m) && !CANNOT_THROW_RE.test(n.m) && !/^\s*throw\b/.test(n.m) && !LOG_RE.test(n.m) && !/^(?:export\s+)?(?:async\s+)?function\b/.test(n.m);
+    n._thr = awaitsInline(n.m) && !CANNOT_THROW_RE.test(n.m) && !/^\s*throw\b/.test(n.m) && !LOG_RE.test(n.m) && !/^(?:export\s+)?(?:async\s+)?function\b/.test(n.m);
   }
   return n._thr;
 };
