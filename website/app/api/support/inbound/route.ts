@@ -17,12 +17,11 @@ export async function POST(req: NextRequest) {
   if (!inbound.inboundEnabled(process.env)) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
-  let rawBody = "";
-  try {
-    rawBody = await req.text();
-  } catch {
-    return NextResponse.json({ error: "malformed: cannot read body" }, { status: 400 });
-  }
+  // Capped read: a declared or streamed body over 64 KB is refused before it is buffered.
+  const body = await inbound.readBodyCapped(req);
+  if (body.tooLarge) return NextResponse.json({ error: "mail too large" }, { status: 413 });
+  if (body.error) return NextResponse.json({ error: "malformed: cannot read body" }, { status: 400 });
+  const rawBody: string = body.text;
   const result = await inbound.handleInbound({
     rawBody,
     authorization: req.headers.get("authorization"),
