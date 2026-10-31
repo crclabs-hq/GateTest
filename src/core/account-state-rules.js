@@ -32,6 +32,38 @@ const { maskSource } = require('./source-strip');
 const AUTH_PATH_RE = /(?:^|\/)[^/]*(?:auth|credential|session|api-key|apikey|token|login|middleware|vendor)[^/]*(?:\/|\.[jt]sx?$)/i;
 const SHUT_OFF = 'suspended|disabled|banned|blocked|deactivated|inactive';
 
+// ── tokens, not substrings (Doctrine 5) ─────────────────────────────────
+// An identifier is read as its camelCase / snake_case segments, so
+// `loadAccountBlock` is {load, account, block} and `emailTrackingTokens` is
+// {email, tracking, tokens}: a word is evidence only as a whole segment.
+function identTokens(name) {
+  return String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[\s_$]+/).map((t) => t.toLowerCase()).filter(Boolean);
+}
+const IDENT_RE = /[A-Za-z_$][\w$]*/g;
+const OWNER_STATE_TOKEN_RE = /^(?:suspend\w*|removed|banned|blocked|disabled|deactivat\w*|offboard\w*|eligib\w*|active|inactive)$/;
+const OWNER_SUBJECT_TOKENS = new Set(['account', 'user', 'owner', 'tenant']);
+const STATE_NOUN_TOKENS = new Set(['block', 'blocks', 'state', 'status']);
+/** True when some identifier in `text` names an owner's account state, by segments. */
+function hasOwnerStateTokens(text) {
+  for (const id of String(text).match(IDENT_RE) || []) {
+    const toks = identTokens(id);
+    if (toks.some((t) => OWNER_STATE_TOKEN_RE.test(t))) return true;
+    if (toks.some((t) => OWNER_SUBJECT_TOKENS.has(t)) && toks.some((t) => STATE_NOUN_TOKENS.has(t))) return true;
+  }
+  return false;
+}
+const CRED_TOKENS = new Set(['key', 'keys', 'apikey', 'apikeys', 'bearer', 'credential', 'credentials', 'secret', 'secrets', 'pat']);
+const TOKEN_QUALIFIERS = new Set(['auth', 'access', 'api', 'bearer', 'session']);
+/** The code names a credential (an API key, a bearer or access token), not a single-purpose link token. */
+function hasCredentialTokens(text) {
+  for (const id of String(text).match(IDENT_RE) || []) {
+    const toks = identTokens(id);
+    if (toks.some((t) => CRED_TOKENS.has(t))) return true;
+    if (toks.includes('token') && toks.some((t) => TOKEN_QUALIFIERS.has(t))) return true;
+  }
+  return false;
+}
+
 /** Function-sized windows: from each line that opens a function to its closing brace. */
 function functionBodies(masked) {
   const out = [];
@@ -75,6 +107,21 @@ function identifierAsCredential(relPath, masked) {
   return findings;
 }
 
+// The receiver of a `X.status === "suspended"` comparison, and whether an
+// allow-list on the SAME `X.status` already refused above it: then the
+// comparison only picks the wording of a denial that has happened.
+const DENY_RECEIVER_RE = /([\w$][\w$.]*)\.status\s*(?:===|!==|==|!=)\s*["'`]|["'`]\s*(?:===|!==|==|!=)\s*([\w$][\w$.]*)\.status\b/;
+const ALLOW_STATE_RE = /["'`](?:active|provisioning|ok|enabled|live|ready|trialing|paid)["'`]/;
+function allowListAbove(raw, i, receiver) {
+  const subject = `${receiver}.status`;
+  for (let k = Math.max(0, i - 25); k < i; k += 1) {
+    const l = raw[k];
+    if (l.indexOf(subject) === -1) continue;
+    if (/\.(?:includes|has)\s*\(/.test(l) || (ALLOW_STATE_RE.test(l) && /(?:===|!==|==|!=)/.test(l))) return true;
+  }
+  return false;
+}
+
 function denyListStatus(relPath, masked) {
   if (!AUTH_PATH_RE.test(relPath)) return [];
   const re = new RegExp(`\\.status\\s*(?:===|!==|==|!=)\\s*["'\`](?:${SHUT_OFF})["'\`]|["'\`](?:${SHUT_OFF})["'\`]\\s*(?:===|!==|==|!=)\\s*[\\w$.]+\\.status\\b`);
@@ -84,6 +131,8 @@ function denyListStatus(relPath, masked) {
     // only where the masked line has the comparison shape.
     if (!/\.status\s*(?:===|!==|==|!=)\s*["'`]/.test(line) && !/["'`]\s*(?:===|!==|==|!=)\s*[\w$.]+\.status\b/.test(line)) return;
     if (!re.test(masked.raw[i])) return;
+    const who = DENY_RECEIVER_RE.exec(masked.raw[i]);
+    if (who && allowListAbove(masked.raw, i, who[1] || who[2])) return;
     findings.push({
       rule: 'deny-list-status',
       line: i + 1,
@@ -97,6 +146,37 @@ function denyListStatus(relPath, masked) {
 
 const OWNER_STATE_RE = /\b(?:suspend\w*|Suspend\w*|removed\w*|Removed\w*|blocked\w*|Blocked\w*|disabled\w*|deactivat\w*|accountBlock\w*|isUser\w*|userState|ownerState|isActive\w*|banned\w*)\b/;
 
+// A key door SETS THE PRINCIPAL from the key row: a request context write
+// (`c.set("userId", key.userId)`, `req.userId = key.userId`) or an answer a
+// caller trusts (`{ valid: true, userId: key.userId }`). A list, an insert, or
+// a one-shot link token that merely carries `userId` is not a door.
+const OWNER_FIELD = '(?:userId|ownerId|user_id|owner_id)';
+const ANSWER_OK_RE = /\b(?:valid|ok|authenticated|authorized|success)\s*:\s*true\b/;
+// A resolver handed the key's owner: its name says it loads / checks / guards.
+const RESOLVER_TOKENS = new Set(['resolve', 'load', 'check', 'assert', 'require', 'ensure', 'verify', 'authorize', 'validate', 'guard', 'principal', 'owner', 'live', 'eligible']);
+
+function principalSinkAt(body, rawKeyVar) {
+  const keyVar = rawKeyVar.replace(/\$/g, '\\$');
+  const set1 = new RegExp(`\\.set\\(\\s*["'\`][^"'\`]*["'\`]\\s*,\\s*${keyVar}\\.${OWNER_FIELD}\\b`);
+  const assign = new RegExp(`\\b(?:req|request|ctx|context|locals|auth)\\.[\\w.]*\\s*=\\s*${keyVar}\\.${OWNER_FIELD}\\b`);
+  const field = new RegExp(`\\buserId\\s*:\\s*${keyVar}\\.${OWNER_FIELD}\\b`);
+  const plain = new RegExp(`\\buserId\\s*=\\s*${keyVar}\\.${OWNER_FIELD}\\b`);
+  const text = body.join('\n');
+  return body.findIndex((l, j) => set1.test(l) || assign.test(l)
+    || (field.test(l) && ANSWER_OK_RE.test(body.slice(Math.max(0, j - 3), j + 4).join('\n')))
+    || (plain.test(l) && (/\.set\(\s*["'`]/.test(text) || ANSWER_OK_RE.test(text))));
+}
+
+/** The owner id reaches a resolver / loader / checker call whose name says so. */
+function ownerReachesResolver(text, rawKeyVar) {
+  const keyVar = rawKeyVar.replace(/\$/g, '\\$');
+  const call = new RegExp(`([A-Za-z_$][\\w$]*)\\s*\\([^()\\n]*\\b${keyVar}\\.${OWNER_FIELD}\\b`, 'g');
+  for (const m of text.matchAll(call)) {
+    if (identTokens(m[1]).some((t) => RESOLVER_TOKENS.has(t))) return true;
+  }
+  return false;
+}
+
 function keyDoorOwnerUnchecked(relPath, masked) {
   const findings = [];
   // The file as a whole is the last window: a middleware body is often an
@@ -106,11 +186,10 @@ function keyDoorOwnerUnchecked(relPath, masked) {
     const text = body.join('\n');
     const keyVar = (text.match(/\b([A-Za-z_$][\w$]*)\.(?:expiresAt|revokedAt|expires_at|revoked_at)\b/) || [])[1];
     if (!keyVar) continue;
-    const setAt = body.findIndex((l) => new RegExp(`(?:\\.set\\(\\s*["'\`]userId["'\`]\\s*,|\\buserId\\s*[:=])\\s*${keyVar}\\.(?:userId|ownerId|user_id|owner_id)\\b`).test(l)
-      // masking blanks the key name inside `c.set("userId", …)`; any quoted key counts
-      || new RegExp(`\\.set\\(\\s*["'\`][^"'\`]*["'\`]\\s*,\\s*${keyVar}\\.(?:userId|ownerId)\\b`).test(l));
+    const setAt = principalSinkAt(body, keyVar);
     if (setAt < 0) continue;
-    if (OWNER_STATE_RE.test(text)) continue;
+    if (!hasCredentialTokens(text)) continue;
+    if (OWNER_STATE_RE.test(text) || hasOwnerStateTokens(text) || ownerReachesResolver(text, keyVar)) continue;
     const line = start + setAt + 1;
     if (findings.some((f) => f.line === line)) continue;
     findings.push({
@@ -124,12 +203,29 @@ function keyDoorOwnerUnchecked(relPath, masked) {
   return findings;
 }
 
+const CLEARING_VALUE_RE = /^(?:null|false|undefined|0)$/;
+// Every key door refuses a blocked owner through ONE account-state module.
+function importsAccountStateModule(raw) {
+  return raw.some((l) => {
+    const m = /(?:\bfrom\s*|\brequire\(\s*|\bimport\(\s*)["'`]([^"'`]+)["'`]/.exec(l);
+    if (!m) return false;
+    const toks = m[1].split(/[\/\-_.]+/).map((t) => t.toLowerCase());
+    return toks.includes('account') && toks.some((t) => STATE_NOUN_TOKENS.has(t) || t === 'blocked');
+  });
+}
+
 function suspendKeepsKeys(relPath, masked) {
   const findings = [];
+  if (importsAccountStateModule(masked.raw)) return findings;
   for (const { start, end } of functionBodies(masked)) {
     const body = masked.slice(start, end + 1);
     const text = body.join('\n');
-    const flagAt = body.findIndex((l) => /\.set\(\s*\{[^}]*\b(?:suspendedAt|disabledAt|deactivatedAt|bannedAt|suspended|disabled)\s*:/.test(l));
+    // The flag must be WRITTEN to a blocking value: `suspendedAt: null` /
+    // `suspended: false` is the un-suspend path, which revokes nothing.
+    const flagAt = body.findIndex((l) => {
+      const m = /\.set\(\s*\{[^}]*\b(?:suspendedAt|disabledAt|deactivatedAt|bannedAt|suspended|disabled)\s*:\s*([^,}]*)/.exec(l);
+      return !!m && !CLEARING_VALUE_RE.test(m[1].trim());
+    });
     if (flagAt < 0) continue;
     if (!/\.delete\(\s*sessions\b|deleteSessions?\w*\(|revokeSessions?\w*\(/.test(text)) continue;
     if (/\b(?:api_?[Kk]eys?|[A-Za-z]*Keys?|tokens?|Tokens?|credentials?|Credentials?)\b(?![^(]*sessions)/.test(text.replace(/\.delete\(\s*sessions\b[^\n]*/g, '').replace(/\bsessions?\w*/gi, ''))) continue;
@@ -204,4 +300,4 @@ function scanAccountState(relPath, content) {
   ];
 }
 
-module.exports = { scanAccountState, identifierAsCredential, denyListStatus, keyDoorOwnerUnchecked, suspendKeepsKeys, unsetCredentialAllows };
+module.exports = { identTokens, hasOwnerStateTokens, hasCredentialTokens, scanAccountState, identifierAsCredential, denyListStatus, keyDoorOwnerUnchecked, suspendKeepsKeys, unsetCredentialAllows };
