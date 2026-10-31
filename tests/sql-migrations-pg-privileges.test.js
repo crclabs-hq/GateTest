@@ -1,10 +1,11 @@
 'use strict';
 
-// #17804 rules 1 and 2. Each rule has a control pair: the Tallrig fault shape
-// that must fire, and the idiom beside it that must stay quiet. Fixtures are
-// the shapes of Tallrig's 2026-10 faults: `CREATE EXTENSION vector` by a
-// non-superuser tenant-DB role, a managed database opened to PUBLIC, and a
-// nightly pg_dump role that RLS hides every row from.
+// #17804 pg-untrusted-extension and pg-open-connect. Each rule has a control
+// pair: the Tallrig fault shape that must fire, and the idiom beside it that
+// must stay quiet. Fixtures are the shapes of Tallrig's 2026-10 faults:
+// `CREATE EXTENSION vector` by a non-superuser tenant-DB role, and a managed
+// database opened to PUBLIC. tests/fixtures/pg-recall/p4 is the Tallrig lead's
+// reproduction, kept so the case outlives their session.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
@@ -20,9 +21,20 @@ function write(root, rel, content) {
   fs.writeFileSync(full, content);
 }
 
+async function scanDir(fixtureDir, overrides = {}) {
+  const root = makeTempDir('gt-pgpriv-');
+  fs.cpSync(fixtureDir, root, { recursive: true });
+  for (const [rel, body] of Object.entries(overrides)) write(root, rel, body);
+  return scanRoot(root);
+}
+
 async function scan(files) {
   const root = makeTempDir('gt-pgpriv-');
   for (const [rel, body] of Object.entries(files)) write(root, rel, body);
+  return scanRoot(root);
+}
+
+async function scanRoot(root) {
   const checks = [];
   await new SqlMigrationsModule().run({ addCheck: (name, passed, d = {}) => checks.push({ name, passed, ...d }) }, { projectRoot: root });
   return checks.filter((c) => c.name.startsWith('sql:pg-'));
@@ -33,10 +45,49 @@ const APP_ROLE = "CREATE ROLE tenant_app LOGIN PASSWORD 'x';\n";
 const ENV = 'MIGRATION_DATABASE_URL=postgres://tenant_app:pw@db:5432/app\n';
 
 describe('pg-untrusted-extension', () => {
-  it('the generated list carries its source and the PG version', () => {
-    assert.match(trusted.source, /postgres\/postgres/);
-    assert.match(trusted.postgresVersion, /^\d+\.\d+$/);
-    assert.ok(trusted.trusted.includes('pgcrypto') && !trusted.trusted.includes('vector'));
+  it('the generated list is keyed by major and carries its source tag', () => {
+    assert.deepStrictEqual(Object.keys(trusted.versions), ['16', '17']);
+    for (const v of Object.values(trusted.versions)) {
+      assert.match(v.source, /postgres\/postgres\/tree\/REL_\d+_\d+/);
+      assert.ok(v.trusted.includes('pgcrypto') && !v.trusted.includes('vector'));
+    }
+  });
+
+  it('labels per major: adminpack and old_snapshot are bundled-untrusted in 16 only', () => {
+    const { versions } = trusted;
+    assert.ok(versions['16'].bundledNotTrusted.includes('old_snapshot'));
+    assert.ok(!versions['17'].bundledNotTrusted.includes('old_snapshot'));
+    assert.ok(versions['16'].bundledNotTrusted.includes('adminpack'));
+    assert.ok(!versions['17'].bundledNotTrusted.includes('adminpack'));
+  });
+
+  it('messages name the majors, never a point release', async () => {
+    const cs = await scan({ '.env.example': ENV, 'db/roles.sql': APP_ROLE, 'migrations/001.sql': 'CREATE EXTENSION old_snapshot;\nCREATE EXTENSION vector;\n' });
+    assert.strictEqual(cs.length, 2);
+    assert.match(cs[0].message, /PostgreSQL 16 does not mark trusted/);
+    assert.match(cs[1].message, /third-party/);
+    for (const c of cs) assert.doesNotMatch(c.message, /\d+\.\d+/);
+  });
+
+  it('the Tallrig lead fixture p4 (vector + tenant_a): warns, and CREATE DATABASE has no REVOKE', async () => {
+    const cs = await scanDir(path.join(__dirname, 'fixtures', 'pg-recall', 'p4'));
+    assert.deepStrictEqual(ids(cs).sort(), ['pg-open-connect', 'pg-untrusted-extension']);
+  });
+
+  it('QUIET: the repo installs the extension in template1, or runs the migration as a superuser (p4 variants)', async () => {
+    const p4 = path.join(__dirname, 'fixtures', 'pg-recall', 'p4');
+    const withTemplate = await scanDir(p4, { 'db/init.sql': '\\c template1\nCREATE EXTENSION IF NOT EXISTS vector;\n' });
+    assert.deepStrictEqual(ids(withTemplate), ['pg-open-connect']);
+    const superuser = await scanDir(p4, { 'migrations/000_roles.sql': 'CREATE ROLE app LOGIN SUPERUSER;\n' });
+    assert.deepStrictEqual(ids(superuser), ['pg-open-connect']);
+    // control: an extension created in template1 does not excuse a DIFFERENT extension
+    const other = await scanDir(p4, { 'db/init.sql': '\\c template1\nCREATE EXTENSION IF NOT EXISTS postgis;\n' });
+    assert.ok(ids(other).includes('pg-untrusted-extension'));
+  });
+
+  it('QUIET: PASSWORD literal then SUPERUSER does not lose the attribute (quoted option list)', async () => {
+    const cs = await scan({ '.env.example': ENV, 'db/roles.sql': "CREATE ROLE tenant_app LOGIN PASSWORD 'x' SUPERUSER;\n", 'migrations/001.sql': 'CREATE EXTENSION vector;\n' });
+    assert.deepStrictEqual(cs, []);
   });
 
   it('FIRES: CREATE EXTENSION vector, migration role is a defined non-superuser', async () => {
@@ -97,75 +148,5 @@ describe('pg-open-connect', () => {
   it('FIRES: a REVOKE for a different database does not cover this one', async () => {
     const cs = await scan({ 'migrations/001.sql': 'CREATE DATABASE tenant;\nREVOKE CONNECT ON DATABASE other FROM PUBLIC;\n' });
     assert.deepStrictEqual(ids(cs), ['pg-open-connect']);
-  });
-});
-
-const RLS_MIG = { 'migrations/001.sql': 'CREATE TABLE notes (id int, tenant text);\nALTER TABLE notes ENABLE ROW LEVEL SECURITY;\nCREATE POLICY p ON notes USING (true);\n' };
-const BACKUP_SH = '#!/bin/bash\nset -eu\npg_dump -Fc -U pgbackup -f /var/backups/app.dump app\n';
-
-describe('pg-rls-dump-role', () => {
-  it('FIRES: RLS on, pg_dump role defined without BYPASSRLS (3 days of empty backups)', async () => {
-    const cs = await scan({ ...RLS_MIG, 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\nGRANT pg_read_all_data TO pgbackup;\n', 'ops/backup.sh': BACKUP_SH });
-    assert.deepStrictEqual(ids(cs), ['pg-rls-dump-role']);
-    assert.strictEqual(cs[0].file, 'ops/backup.sh');
-    assert.match(cs[0].message, /zero rows/);
-  });
-
-  it('FIRES: the role is the unit User= of the service that runs the script', async () => {
-    const cs = await scan({
-      ...RLS_MIG, 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n',
-      'ops/backup': '#!/bin/bash\npg_dump -Fc app > /tmp/app.dump\n',
-      'ops/backup.service': '[Service]\nUser=pgbackup\nExecStart=/usr/local/sbin/backup\n',
-    });
-    assert.deepStrictEqual(ids(cs), ['pg-rls-dump-role']);
-    assert.match(cs[0].message, /systemd User=/);
-  });
-
-  it('QUIET: BYPASSRLS, superuser, or table owner without FORCE', async () => {
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN BYPASSRLS;\n', 'ops/backup.sh': BACKUP_SH }), []);
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\nALTER ROLE pgbackup BYPASSRLS;\n', 'ops/backup.sh': BACKUP_SH }), []);
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, 'ops/backup.sh': BACKUP_SH.replace('pgbackup', 'postgres') }), []);
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\nALTER TABLE notes OWNER TO pgbackup;\n', 'ops/backup.sh': BACKUP_SH }), []);
-  });
-
-  it('FIRES: an owner is still subject to FORCE ROW LEVEL SECURITY', async () => {
-    const force = { 'migrations/001.sql': `${RLS_MIG['migrations/001.sql']}ALTER TABLE notes FORCE ROW LEVEL SECURITY;\n` };
-    const cs = await scan({ ...force, 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\nALTER TABLE notes OWNER TO pgbackup;\n', 'ops/backup.sh': BACKUP_SH });
-    assert.deepStrictEqual(ids(cs), ['pg-rls-dump-role']);
-  });
-
-  it('NOT CHECKED (never clean): role unresolved, or never defined in the repo', async () => {
-    const a = await scan({ ...RLS_MIG, 'ops/backup.sh': '#!/bin/bash\npg_dump -Fc app > /tmp/a.dump\n' });
-    assert.deepStrictEqual(ids(a), ['pg-rls-dump-role-unchecked']);
-    const b = await scan({ ...RLS_MIG, 'ops/backup.sh': BACKUP_SH });
-    assert.deepStrictEqual(ids(b), ['pg-rls-dump-role-unchecked']);
-    assert.match(b[0].message, /^NOT CHECKED/);
-    assert.strictEqual(b[0].severity, 'info');
-  });
-
-  it('QUIET: BYPASSRLS after a quoted PASSWORD literal (the option list is not cut at the quote)', async () => {
-    const dump = { 'ops/backup.sh': BACKUP_SH.replace('pgbackup', 'backup') };
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, ...dump, 'db/roles.sql': "CREATE ROLE backup LOGIN PASSWORD 'x' BYPASSRLS;\n" }), []);
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, ...dump, 'db/roles.sql': "CREATE ROLE backup LOGIN;\nALTER ROLE backup WITH PASSWORD 'x' BYPASSRLS;\n" }), []);
-  });
-
-  it('QUIET: pg_dump in prose is not a dump (echo string, trailing YAML comment)', async () => {
-    const roles = { 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n' };
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, ...roles, 'ops/notes.sh': '#!/bin/bash\necho "nightly pg_dump -U pgbackup runs at 3am"\n' }), []);
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, ...roles, '.ci/job.yml': 'steps:\n  - run: echo done # pg_dump -U pgbackup is on the box\n' }), []);
-  });
-
-  it('FIRES still: pg_dump in command position behind sudo, ExecStart= and a YAML run: key', async () => {
-    const roles = { 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n' };
-    for (const [rel, body] of [
-      ['ops/a.sh', '#!/bin/bash\nsudo -u pgbackup pg_dump -U pgbackup app > /tmp/a\n'],
-      ['ops/b.service', '[Service]\nExecStart=/usr/bin/pg_dump -U pgbackup app\n'],
-      ['.ci/c.yml', 'steps:\n  - run: pg_dump -U pgbackup app > a.sql\n'],
-    ]) assert.deepStrictEqual(ids(await scan({ ...RLS_MIG, ...roles, [rel]: body })), ['pg-rls-dump-role'], rel);
-  });
-
-  it('QUIET: no row-level security in the migrations, or a commented pg_dump', async () => {
-    assert.deepStrictEqual(await scan({ 'migrations/001.sql': 'CREATE TABLE t (id int);\n', 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n', 'ops/backup.sh': BACKUP_SH }), []);
-    assert.deepStrictEqual(await scan({ ...RLS_MIG, 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n', 'ops/backup.sh': '#!/bin/bash\n# pg_dump -U pgbackup app\necho hi\n' }), []);
   });
 });

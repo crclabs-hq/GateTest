@@ -18,7 +18,7 @@ The full competitive tool-replacement table — which of the 121 modules replace
 | hadolint / dockle / docker bench | `gatetest --module dockerfile` |
 | actionlint / StepSecurity / zizmor | `gatetest --module ciSecurity` |
 | shellcheck / bashate / shfmt | `gatetest --module shell` |
-| squawk / gh-ost safety checks / pg-osc / Strong Migrations; plus Postgres privilege checks (untrusted `CREATE EXTENSION`, `CREATE DATABASE` open to PUBLIC, RLS with a `pg_dump` role that reads zero rows) none of them make | `gatetest --module sqlMigrations` |
+| squawk / gh-ost safety checks / pg-osc / Strong Migrations; plus Postgres privilege checks (`CREATE EXTENSION` an unprivileged role cannot run, `CREATE DATABASE` left open to PUBLIC) none of them make | `gatetest --module sqlMigrations` |
 | tfsec / Checkov / Terrascan / KICS | `gatetest --module terraform` |
 | kube-score / kubeaudit / Polaris / Kubesec | `gatetest --module kubernetes` |
 | LLM Guard / Lakera Guard / Rebuff (static config + prompt-shape slice — bundled keys, no max_tokens, deprecated models, injection-surface templates) | `gatetest --module promptSafety` |
@@ -28,7 +28,7 @@ The full competitive tool-replacement table — which of the 121 modules replace
 | securityheaders.com / Mozilla Observatory / helmet | `gatetest --module webHeaders` |
 | type-coverage / `@typescript-eslint/no-explicit-any` / `tsc --noEmit` strictness audits | `gatetest --module typescriptStrictness` |
 | eslint-plugin-jest-no-focused-tests / eslint-plugin-jest-no-disabled-tests / flaky-test retry plugins | `gatetest --module flakyTests` |
-| eslint `no-empty` / `no-floating-promises` / `handle-callback-err` (fragmented across ESLint rules); plus compensation placed outside the `try` (a create before the `try` whose `catch` undoes it) | `gatetest --module errorSwallow` |
+| eslint `no-empty` / `no-floating-promises` / `handle-callback-err` (fragmented across ESLint rules) | `gatetest --module errorSwallow` |
 | New Relic / Datadog runtime N+1 profiling + prisma-lint-find-many (per-ORM, one-at-a-time) | `gatetest --module nPlusOne` |
 | (no direct equivalent — nobody statically scans for retry-backoff / retry-jitter / unbounded retry loops) | `gatetest --module retryHygiene` |
 | (no direct equivalent — SonarQube has 2 Java-specific concurrency rules, nobody scans JS/TS) | `gatetest --module raceCondition` |

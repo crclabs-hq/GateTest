@@ -3,33 +3,39 @@
 /**
  * PostgreSQL privilege rules for the sql-migrations module (issue #17804).
  *
- * Three faults GateTest missed on Tallrig in October 2026, each a privilege
- * the migration or the backup silently lacked:
+ * Two faults GateTest missed on Tallrig in October 2026, each a privilege the
+ * migration silently lacked:
  *
  *   pg-untrusted-extension   `CREATE EXTENSION vector` run by a role that is
  *                            not a superuser: "permission denied to create
  *                            extension" on every signup's managed database.
  *   pg-open-connect          `CREATE DATABASE` with no `REVOKE CONNECT ... FROM
  *                            PUBLIC`: every role can open the new database.
- *   pg-rls-dump-role         Row-level security is on, and the role that runs
- *                            `pg_dump` neither bypasses it nor owns the tables:
- *                            the dump contains zero rows and nothing fails.
  *
  * Every rule answers three ways (Doctrine #1): a finding, silence because the
  * privilege is there, or a NOT CHECKED line when the role cannot be resolved
  * from the repository. A role the repository never defines is NOT CHECKED, not
  * clean. The one definition of "which extensions are trusted" is the generated
- * `pg-trusted-extensions.json` (scripts/generate-pg-trusted-extensions.js).
+ * `pg-trusted-extensions.json`, keyed by PostgreSQL major
+ * (scripts/generate-pg-trusted-extensions.js). The role index is shared with
+ * the later backup-role rule.
  */
 
 const fs = require('fs');
-const path = require('path');
 const { repoRelative } = require('./repo-path');
 const TRUSTED_DOC = require('./pg-trusted-extensions.json');
 
-// plpgsql ships installed in every database; it has no contrib control file.
-const TRUSTED = new Set([...TRUSTED_DOC.trusted, 'plpgsql']);
-const BUNDLED = new Set([...TRUSTED_DOC.trusted, ...TRUSTED_DOC.bundledNotTrusted]);
+// An extension is trusted if ANY supported major marks it so (the repo does not
+// say which major it runs, so the rule must not warn where one major allows it).
+// plpgsql ships installed in every database and has no contrib control file.
+const MAJORS = Object.keys(TRUSTED_DOC.versions);
+const TRUSTED = new Set(['plpgsql']);
+const BUNDLED_IN = new Map(); // name -> majors where it is bundled but not trusted
+for (const major of MAJORS) {
+  const v = TRUSTED_DOC.versions[major];
+  v.trusted.forEach((n) => TRUSTED.add(n));
+  v.bundledNotTrusted.forEach((n) => BUNDLED_IN.set(n, [...(BUNDLED_IN.get(n) || []), major]));
+}
 const SUPERUSER_NAMES = new Set(['postgres']);
 
 /** SQL with `--` and block comments blanked, same length, same newlines. */
@@ -158,16 +164,17 @@ function untrustedExtensionFindings(text, ctx) {
   const out = [];
   for (const { m, line, index } of matchesWithLine(text, EXTENSION_RE)) {
     const name = unquote(m[1]).toLowerCase();
-    if (TRUSTED.has(name)) continue;
-    const kind = BUNDLED.has(name) ? 'a bundled extension PostgreSQL does not mark trusted' : 'a third-party extension';
+    if (TRUSTED.has(name) || ctx.preinstalled.has(name)) continue;
+    const bundled = BUNDLED_IN.get(name);
+    const kind = bundled ? `a bundled extension PostgreSQL ${bundled.join('/')} does not mark trusted` : 'a third-party extension';
     const role = inFileRole(text, index) || ctx.migrationRole.role;
     const verdict = classifyRole(ctx, role);
     if (verdict === 'superuser') continue;
     if (verdict === 'nonsuperuser') {
       out.push({
         id: 'pg-untrusted-extension', severity: 'warning', line,
-        message: `\`CREATE EXTENSION ${name}\` is ${kind} (not in PostgreSQL ${TRUSTED_DOC.postgresVersion}'s trusted list) and the migration role \`${role}\` is not a superuser: PostgreSQL answers "permission denied to create extension"`,
-        suggestion: `Create it once as a superuser (in template1 so every new database inherits it), or run this migration as a superuser role. Trusted list: src/core/pg-trusted-extensions.json (${TRUSTED_DOC.source}).`,
+        message: `\`CREATE EXTENSION ${name}\` is ${kind} (not on the trusted list of PostgreSQL ${MAJORS.join(' or ')}) and the migration role \`${role}\` is not a superuser: PostgreSQL answers "permission denied to create extension"`,
+        suggestion: `Create it once as a superuser (in template1 so every new database inherits it), or run this migration as a superuser role. Trusted list: src/core/pg-trusted-extensions.json.`,
       });
     } else {
       out.push({
@@ -216,135 +223,61 @@ function openConnectFindings(text, ctx) {
   return out;
 }
 
-// ── rule 2: RLS + the pg_dump role ──────────────────────────────────────────
-
-const RLS_RE = /\b(?:ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY\b|\bCREATE\s+POLICY\b/i;
-const FORCE_RLS_RE = /\bFORCE\s+ROW\s+LEVEL\s+SECURITY\b/i;
-// pg_dump as a COMMAND: the line start, a pipeline/list separator or `$(`, a
-// systemd ExecStart=, or a YAML run:/command: key, then optional sudo/env
-// wrappers and VAR=value prefixes. Tested on a line with quoted text and
-// trailing comments blanked, so `echo "pg_dump"` and `# pg_dump` are prose.
-const DUMP_RE = /(?:(?:^|[;&|(`]|\$\()\s*|^\s*(?:-\s+)?(?:run|command|script|cmd)\s*:\s*|^\s*ExecStart\s*=\s*-?\s*)(?:(?:sudo|exec|env|time|nice|command)(?:\s+-\S+(?:\s+[\w.-]+)?)*\s+|[A-Za-z_]\w*=\S*\s+)*(?:\S*\/)?pg_dump(?:all)?\b/;
-
-/** A shell/YAML/unit line with quoted text and trailing comments blanked. */
-function maskShellLine(line) {
-  const blanked = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (m) => `${m[0]}${' '.repeat(m.length - 2)}${m[0]}`);
-  return blanked.replace(/(^|\s)#.*$/, '$1');
-}
-
-/** First RLS statement across the migration texts: { file, line } or null. */
-function findRls(migrations) {
-  for (const { rel, text } of migrations) {
-    const stripped = stripSqlComments(text);
-    const m = RLS_RE.exec(stripped);
-    if (m) return { file: rel, line: lineOf(stripped, m.index), force: migrations.some((x) => FORCE_RLS_RE.test(stripSqlComments(x.text))) };
-  }
-  return null;
-}
-
-const DUMP_USER_RES = [
-  /pg_dump(?:all)?\b[^\n]*?(?:\s-U\s*|\s--username[=\s])["']?([\w.-]+)/,
-  /postgres(?:ql)?:\/\/([^:@/\s'"${}]+)[:@][^\n]*\bpg_dump|pg_dump(?:all)?\b[^\n]*postgres(?:ql)?:\/\/([^:@/\s'"${}]+)[:@]/,
-  /\bPGUSER=["']?([\w.-]+)/,
-  /pg_dump(?:all)?\b[^\n]*\s--role[=\s]["']?([\w.-]+)/,
-];
-
-/** The role a pg_dump runs as in this file, with the evidence; null when unresolved. */
-function dumpRoleIn(text, unitUser) {
-  for (const re of DUMP_USER_RES) {
-    const m = re.exec(text);
-    const name = m && (m[1] || m[2]);
-    if (name && !/^\$/.test(name)) return { role: name, how: 'named on the command line or in PGUSER' };
-  }
-  if (unitUser) return { role: unitUser, how: `systemd User= (peer authentication maps the OS user to the role)` };
-  return null;
-}
-
-/** `User=` of a unit whose ExecStart names this script's basename, or null. */
-function unitUserFor(scriptRel, units) {
-  const base = path.basename(scriptRel);
-  for (const u of units) {
-    if (!new RegExp(`ExecStart\\s*=[^\\n]*${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(u.text)) continue;
-    const user = /^\s*User\s*=\s*(\S+)/m.exec(u.text);
-    if (user) return user[1];
-  }
-  return null;
-}
-
-function dumpRoleVerdict(roleInfo, rls, roleIndex) {
-  const role = roleInfo.role;
-  const known = roleIndex.roles.get(role.toLowerCase());
-  if (isSuperuser(roleIndex, role) || (known && known.bypassrls)) return 'ok';
-  const owns = roleIndex.owners.has(role.toLowerCase());
-  if (owns && !rls.force) return 'ok';
-  if (known && known.defined) return 'fail';
-  if (owns && rls.force) return 'fail';
-  return 'unknown';
-}
-
-/**
- * Rule 2 over the dump scripts. `dumpFiles` = [{ rel, text }], `units` =
- * systemd unit texts. Returns findings with `file`.
- */
-function rlsDumpRoleFindings({ rls, dumpFiles, units, roleIndex }) {
-  const out = [];
-  for (const f of dumpFiles) {
-    const lines = f.text.split(/\r?\n/);
-    const at = lines.findIndex((l) => DUMP_RE.test(maskShellLine(l)));
-    if (at < 0) continue;
-    const roleInfo = dumpRoleIn(f.text, unitUserFor(f.rel, units) || (/^\s*User\s*=\s*(\S+)/m.exec(f.text) || [])[1]);
-    const where = `${rls.file}:${rls.line}`;
-    if (!roleInfo) {
-      out.push({ id: 'pg-rls-dump-role-unchecked', file: f.rel, severity: 'info', line: at + 1, message: `NOT CHECKED: the migrations enable row-level security (${where}) and this script runs pg_dump, but the role it runs as cannot be resolved (no -U, PGUSER, connection URL, or unit User=)`, suggestion: 'Pass the role explicitly (`pg_dump -U backup_role`) so GateTest can verify it has BYPASSRLS.' });
-      continue;
-    }
-    const verdict = dumpRoleVerdict(roleInfo, rls, roleIndex);
-    if (verdict === 'ok') continue;
-    if (verdict === 'unknown') {
-      out.push({ id: 'pg-rls-dump-role-unchecked', file: f.rel, severity: 'info', line: at + 1, message: `NOT CHECKED: the migrations enable row-level security (${where}) and pg_dump runs as \`${roleInfo.role}\`, but the repository never defines that role, so BYPASSRLS cannot be read`, suggestion: 'Define the role in a migration or provisioning SQL (`CREATE ROLE ... BYPASSRLS`) so it can be checked.' });
-      continue;
-    }
-    out.push({
-      id: 'pg-rls-dump-role', file: f.rel, severity: 'error', line: at + 1,
-      message: `\`pg_dump\` runs as \`${roleInfo.role}\` (${roleInfo.how}) but the migrations enable row-level security (${where}) and that role has no BYPASSRLS, is not a superuser${rls.force ? ', and FORCE ROW LEVEL SECURITY applies even to table owners' : ' and does not own the tables'}: PostgreSQL silently returns zero rows, so the backup is empty and nothing fails`,
-      suggestion: `\`ALTER ROLE ${roleInfo.role} BYPASSRLS;\` (or dump as a superuser). Then restore a dump and count rows to prove it.`,
-    });
-  }
-  return out;
-}
-
 // ── orchestration ───────────────────────────────────────────────────────────
 
 const readSafe = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
 
+const CONNECT_TEMPLATE_RE = /^\s*\\(?:c|connect)\s+"?(\w+)"?/i;
+
 /**
- * Run the three rules. `files` = { migrations: [abs .sql in migration dirs],
- * allSql, scripts, units, configs }. Returns findings with `file`/`line`.
+ * Extensions the repo's SQL installs into template1 (every database created
+ * afterwards inherits them, so a later CREATE EXTENSION is a no-op). Reads the
+ * psql `\c template1` context line by line.
+ */
+function templateExtensions(sqlTexts) {
+  const out = new Set();
+  for (const raw of sqlTexts) {
+    let db = null;
+    for (const line of stripSqlComments(raw).split(/\r?\n/)) {
+      const c = CONNECT_TEMPLATE_RE.exec(line);
+      if (c) db = c[1].toLowerCase();
+      EXTENSION_RE.lastIndex = 0;
+      const e = EXTENSION_RE.exec(line);
+      if (e && db === 'template1') out.add(unquote(e[1]).toLowerCase());
+    }
+  }
+  return out;
+}
+
+/**
+ * Run the rules. `files` = { migrations: [abs .sql in migration dirs],
+ * allSql, configs }. Returns findings with `file`/`line`.
  */
 function pgPrivilegeFindings(projectRoot, files) {
   const load = (list) => list.map((f) => ({ rel: repoRelative(projectRoot, f), text: readSafe(f) })).filter((x) => x.text !== null);
   const migrations = load(files.migrations);
-  const roleIndex = buildRoleIndex(load(files.allSql).map((x) => x.text));
+  const allSqlTexts = load(files.allSql).map((x) => x.text);
   const ctx = {
-    roleIndex,
+    roleIndex: buildRoleIndex(allSqlTexts),
     migrationRole: resolveMigrationRole(load(files.configs)),
     revokedDbs: collectRevokedDatabases(migrations.map((x) => x.text)),
+    preinstalled: templateExtensions(allSqlTexts),
   };
   const out = [];
   for (const mig of migrations) {
     const text = stripSqlComments(mig.text);
     for (const f of [...untrustedExtensionFindings(text, ctx), ...openConnectFindings(text, ctx)]) out.push({ ...f, file: mig.rel });
   }
-  const rls = findRls(migrations);
-  if (rls) out.push(...rlsDumpRoleFindings({ rls, dumpFiles: load(files.scripts), units: load(files.units), roleIndex }));
   return out;
 }
 
 module.exports = {
   pgPrivilegeFindings,
   buildRoleIndex,
+  isSuperuser,
   resolveMigrationRole,
   stripSqlComments,
+  blankSqlLiterals,
   CONFIG_EXT_RE,
   TRUSTED_EXTENSIONS: TRUSTED,
 };
