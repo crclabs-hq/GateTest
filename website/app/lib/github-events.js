@@ -38,6 +38,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { verifyGitHubSignature } = require('./github-signature');
+const { resolveWebhookInstallation } = require('./installation-store');
 // The ONE definition of "is this repository public" (GT-D.7): the signed
 // payload's `repository.private`, a real boolean or "not checked".
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -480,10 +481,24 @@ async function processGitHubEvent({
     }
   }
 
-  if (enq.duplicate) {
-    return { status: 200, body: { duplicate: true, eventId: payload.eventId } };
+  // Installation: the signed payload's id wins, the store fills the gap, and
+  // neither is an explicit "not checked" (GT-F.66), never a silent success.
+  const installation = await resolveWebhookInstallation({
+    payload: parsed,
+    owner: String(payload.repository || '').split('/')[0],
+    sql,
+  });
+  if (installation.source === 'not_checked') {
+    console.error('[github-webhook] installation not checked:', installation.reason);
   }
-  return { status: 202, body: { queued: true, eventId: payload.eventId } };
+  const installationBody = installation.installationId
+    ? { installation: { id: installation.installationId, source: installation.source } }
+    : { installation: { id: null, source: 'not_checked', reason: installation.reason } };
+
+  if (enq.duplicate) {
+    return { status: 200, body: { duplicate: true, eventId: payload.eventId, ...installationBody } };
+  }
+  return { status: 202, body: { queued: true, eventId: payload.eventId, ...installationBody } };
 }
 
 module.exports = {

@@ -102,8 +102,76 @@ async function persistInstallation({
   };
 }
 
+/**
+ * Resolve the stored installation for a repository owner.
+ *
+ * The table keys a row by (host, installation_id) and records the installing
+ * customer's login; for a personal or org install that login is the owner of
+ * the repos the installation covers. Matching is case-insensitive (GitHub
+ * logins are). The newest row wins when an owner re-installed.
+ *
+ * Three states, never a silent success (Doctrine #1):
+ *   { state: 'found', installationId, source: 'store_customer_login' }
+ *   { state: 'none' }                      - the store was read, no row
+ *   { state: 'not_checked', reason }       - the store could not be read
+ *
+ * @param {Object} opts
+ * @param {string} opts.owner
+ * @param {Function} opts.sql
+ * @param {string} [opts.host]
+ */
+async function resolveInstallationForOwner({ owner, sql, host = HOST_GITHUB }) {
+  if (!owner || typeof owner !== 'string') {
+    return { state: 'not_checked', reason: 'no repository owner to look up' };
+  }
+  if (!sql || typeof sql !== 'function') {
+    return { state: 'not_checked', reason: 'installation store unavailable (no database)' };
+  }
+  try {
+    const rows = await sql`
+      SELECT installation_id FROM installations
+      WHERE host = ${host} AND LOWER(customer_login) = LOWER(${owner})
+      ORDER BY updated_at DESC
+      LIMIT 1
+    `;
+    if (Array.isArray(rows) && rows.length > 0 && rows[0].installation_id) {
+      return { state: 'found', installationId: String(rows[0].installation_id), source: 'store_customer_login' };
+    }
+    return { state: 'none' };
+  } catch (err) { // error-ok - an unreadable store is reported as not_checked, never as "no installation"
+    console.error('[installation-store] lookup failed:', err && err.message ? err.message : err);
+    return { state: 'not_checked', reason: 'installation store unreadable' };
+  }
+}
+
+/**
+ * Resolve the installation for a webhook delivery. The signed payload's
+ * `installation.id` wins; the store is consulted only when it is absent.
+ * A store id (source 'store_customer_login') is a hint only: customer_login is the
+ * signed-in customer's login, not the installation's account, so it must not be used
+ * for API calls until the installations table records the account login.
+ *
+ * @returns {Promise<{installationId: string|null, source: 'payload'|'store_customer_login'|'not_checked', reason?: string}>}
+ */
+async function resolveWebhookInstallation({ payload, owner, sql }) {
+  const inst = payload && typeof payload === 'object' ? payload.installation : null;
+  const raw = inst && typeof inst === 'object' ? inst.id : null;
+  if ((typeof raw === 'number' && Number.isFinite(raw)) || (typeof raw === 'string' && raw !== '')) {
+    return { installationId: String(raw), source: 'payload' };
+  }
+  const r = await resolveInstallationForOwner({ owner, sql });
+  if (r.state === 'found') return { installationId: r.installationId, source: 'store_customer_login' };
+  return {
+    installationId: null,
+    source: 'not_checked',
+    reason: r.state === 'none' ? 'no installation: not in the payload and not in the store' : r.reason,
+  };
+}
+
 module.exports = {
   ensureInstallationsTable,
   persistInstallation,
+  resolveInstallationForOwner,
+  resolveWebhookInstallation,
   HOST_GITHUB,
 };
