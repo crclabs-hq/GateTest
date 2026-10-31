@@ -74,7 +74,7 @@ describe('money-float: capacity and layout maths', () => {
     assert.deepStrictEqual(await fired({ 'src/cart.ts': src }), ['money-float:arithmetic:src/cart.ts']);
   });
   it('QUIET: a bar height computed from a cents series', async () => {
-    const src = ['export function bars(series, max) {', '  return series.map((s) => {', '    const height = (s.cents / max) * 100;', '    return height;', '  });', '}'].join('\n');
+    const src = ['// draws an <svg> bar chart', 'export function bars(series, max) {', '  return series.map((s) => {', '    const height = (s.cents / max) * 100;', '    return height;', '  });', '}'].join('\n');
     assert.deepStrictEqual(await fired({ 'src/chart.tsx': src }), []);
   });
   it('QUIET: a cents ratio inside an SVG coordinate attribute', async () => {
@@ -84,5 +84,19 @@ describe('money-float: capacity and layout maths', () => {
   it('FIRES: cents divided into a stored total', async () => {
     const src = ['export function f(s, invoice) {', '  const total = invoice.price + (s.cents / 7);', '  return total;', '}'].join('\n');
     assert.ok((await fired({ 'src/g.ts': src })).length >= 1);
+  });
+  const money = [
+    ["x = price * qty in a file with a payment SDK", "import Stripe from 'stripe';\nexport function f(price, qty) {\n  const x = price * qty;\n  return x;\n}\n"],
+    ["h = amount * 0.2 in a file naming price and fee", "export function f(amount, price, fee) {\n  const h = amount * 0.2;\n  return h;\n}\n"],
+    ["pct = total * tax (corroborated generic name)", "export function f(total, tax) {\n  const pct = total * tax;\n  return pct;\n}\n"],
+    ["h = amount * 0.2 even inside an SVG chart file", "// <svg> chart\nexport function f(amount, price) {\n  const h = amount * 0.2;\n  return h;\n}\n"],
+    ["a rate (not a ratio) in an attribute position", "export const R = ({ price }) => (\n  <rect height={price * 1.2} />\n);\n"],
+    ["a ratio whose denominator is also money", "// <svg> chart\nexport function f(cents, total, price) {\n  const h = (cents / total) * 100;\n  return h;\n}\n"],
+  ];
+  money.forEach(([name, src], k) => {
+    it(`FIRES: ${name}`, async () => {
+      const out = await fired({ [`src/m${k}.tsx`]: src });
+      assert.ok(out.some((n) => n.startsWith('money-float:arithmetic:')), JSON.stringify(out));
+    });
   });
 });

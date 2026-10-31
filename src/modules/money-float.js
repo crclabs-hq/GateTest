@@ -283,18 +283,28 @@ function rhsIsAllMinorUnits(rhs) {
   return money.length > 0 && money.every(isMinorUnitsIdentifier);
 }
 
-// Layout maths is not currency: a bar height or an SVG coordinate computed from
-// a money-named series (`const h = (s.cents / max) * 100`, `<rect height={...}`)
-// is a ratio of two series fitted to a canvas. The TARGET names the use.
+// Layout maths is not currency: a bar height or an SVG coordinate that is the
+// RATIO of a money-named series to a normaliser (`const h = (s.cents / max) *
+// 100`, `<rect height={s.cents / max} />`) is a series fitted to a canvas.
+// It takes ALL of: (1) a division whose denominator is an identifier (a ratio,
+// not a rate: `amount * 0.2` and `total * 1.0825` are never exempt), (2) layout
+// context, either an attribute position (`height={...}`) or a layout-named
+// target in a file that draws (SVG / canvas / a chart library), and (3) no
+// OTHER money-named operand on the line.
+const LAYOUT_CONTEXT_RE = /<svg\b|\bviewBox\b|\bcreateElementNS\b|\bgetContext\s*\(|<canvas\b|\bfrom\s+['"](?:d3[\w-]*|recharts|chart\.js|victory[\w-]*|@visx\/[\w-]+|@nivo\/[\w-]+|react-chartjs-2)['"]|\brequire\(\s*['"](?:d3[\w-]*|chart\.js)['"]/i;
 const GEOMETRY_TARGET_WORDS = new Set([
   'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'w', 'h', 'width', 'height', 'pct', 'percent', 'percentage',
-  'ratio', 'fraction', 'radius', 'angle', 'left', 'top', 'bar', 'points', 'coord', 'coords',
+  'ratio', 'fraction', 'radius', 'angle', 'bar', 'points', 'coord', 'coords',
 ]);
 const GEOMETRY_ATTR_RE = /\b(?:x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|width|height|points|transform|strokeDasharray|strokeDashoffset)\s*=\s*\{[^}]*$/;
-function isGeometryUse(before) {
-  if (GEOMETRY_ATTR_RE.test(before)) return true;
+function isGeometryUse(code, mArith, opIdx, layout) {
+  if (mArith[2] !== '/' || !/^\s*\(?\s*[A-Za-z_$]/.test(code.slice(opIdx + 1))) return false;
+  const before = code.slice(0, mArith.index);
   const target = ASSIGN_TARGET_RE.exec(before);
-  return !!(target && nameWords(target[1]).some((w) => GEOMETRY_TARGET_WORDS.has(w)));
+  const placed = GEOMETRY_ATTR_RE.test(before)
+    || (layout && !!target && nameWords(target[1]).some((w) => GEOMETRY_TARGET_WORDS.has(w)));
+  if (!placed) return false;
+  return !hasCorroboratingMoneyIdentifier(code, mArith[1]);
 }
 
 // Capacity and scheduling code uses `cost`, `total` and `balance` for work
@@ -524,6 +534,7 @@ class MoneyFloatModule extends BaseModule {
     // strong/weak signal tiers this corroborates the bare mul/div
     // arithmetic rule below with.
     const fileHasMoneyContext = hasMoneyContext(text);
+    const layout = LAYOUT_CONTEXT_RE.test(text);
     const countKeys = sqlCountKeys(text);
     const intNames = integerNames(text);
     // issue #771 (GT-06): lines inside a toCents/fromMicros-shaped
@@ -534,7 +545,7 @@ class MoneyFloatModule extends BaseModule {
     for (let i = 0; i < lines.length; i += 1) {
       const code = masked[i] || '';
       if (!code.trim() || this._suppressed(lines, i) || conversionExempt[i]) continue;
-      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames };
+      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames, layout };
       if (!hasLibrary) {
         issues += this._castRule(code, at, result);
         issues += this._arithmeticRule(code, at, result);
@@ -629,7 +640,7 @@ class MoneyFloatModule extends BaseModule {
     // code (website/app/checkout/page.tsx:17, 2026-09-05). A value
     // that is assigned, returned bare, or passed to anything else
     // still fires.
-    if (isGeometryUse(code.slice(0, mArith.index))) return 0;
+    if (isGeometryUse(code, mArith, opIdx, at.layout)) return 0;
     const isDisplayOfMinorUnits = isMinorUnitsDisplay(code, mArith, opIdx);
     const isExactIntegerScale = isIntegerTimesConstant(code, mArith, opIdx, at.intNames);
     const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
