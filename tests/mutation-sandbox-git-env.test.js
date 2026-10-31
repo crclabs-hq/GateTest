@@ -15,7 +15,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const MutationModule = require('../src/modules/mutation');
-const { scrubbedSuiteEnv, sandboxGitEnv } = require('../src/core/suite-env');
+const { scrubbedSuiteEnv, customerSuiteEnv, sandboxGitEnv } = require('../src/core/suite-env');
 const { copyTreeForSandbox, initSandboxIndex, removeTree } = require('../src/core/tree-copy');
 
 const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
@@ -67,10 +67,38 @@ describe('mutation sandbox never acts on a repository named by GIT_* variables',
   it('scrubbedSuiteEnv strips every GIT_* and GATETEST_* variable; sandboxGitEnv pins to the sandbox', () => {
     const env = scrubbedSuiteEnv({ GIT_DIR: 'x', GIT_ALTERNATE_OBJECT_DIRECTORIES: 'y', GIT_AUTHOR_NAME: 'a', GIT_SSH: 's', GATETEST_X: '1', PATH: '/bin' });
     assert.deepEqual(env, { PATH: '/bin' });
-    const g = sandboxGitEnv('/tmp/sb/gt-1');
+    const g = sandboxGitEnv('/tmp/sb/gt-1', '/tmp/home-x');
+    assert.equal(g.HOME, '/tmp/home-x', 'git older than 2.32 ignores GIT_CONFIG_GLOBAL: HOME is the isolation there');
     assert.equal(g.GIT_DIR, path.join('/tmp/sb/gt-1', '.git'));
     assert.equal(g.GIT_WORK_TREE, '/tmp/sb/gt-1');
     assert.equal(g.GIT_CEILING_DIRECTORIES, '/tmp/sb');
+  });
+
+  it('control pair: the mutation path strips GIT_AUTHOR_NAME, the customer path keeps it; both strip GIT_DIR', () => {
+    const base = { GIT_AUTHOR_NAME: 'ci', GIT_DIR: '/r/.git', PATH: '/bin' };
+    assert.deepEqual(customerSuiteEnv(base), { GIT_AUTHOR_NAME: 'ci', PATH: '/bin' });
+    assert.deepEqual(scrubbedSuiteEnv(base), { PATH: '/bin' });
+  });
+
+  it('a hostile global config in HOME is not read by the sandbox git calls', () => {
+    const decoyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hostile-home-'));
+    const marker = path.join(decoyHome, 'ran');
+    fs.writeFileSync(path.join(decoyHome, '.gitconfig'), `[core]\n\thooksPath = ${decoyHome}/hooks\n`);
+    fs.mkdirSync(path.join(decoyHome, 'hooks'));
+    fs.writeFileSync(path.join(decoyHome, 'hooks', 'pre-commit'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+    const root = project();
+    const savedHome = process.env.HOME;
+    process.env.HOME = decoyHome;
+    let sb;
+    try {
+      sb = copyTreeForSandbox(root, { prefix: 'gt-home-' });
+      assert.deepEqual(initSandboxIndex(sb.dir), { ok: true });
+      assert.equal(fs.existsSync(marker), false, 'the user global config / hook ran');
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      if (sb && sb.dir) removeTree(sb.dir);
+      for (const d of [decoyHome, root]) fs.rmSync(d, { recursive: true, force: true });
+    }
   });
 
   for (const vars of [['GIT_DIR'], ['GIT_DIR', 'GIT_WORK_TREE'], ['GIT_INDEX_FILE'], ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']]) {

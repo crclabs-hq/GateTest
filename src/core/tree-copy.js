@@ -111,14 +111,19 @@ function copyTreeForSandbox(projectRoot, opts = {}) {
  * @returns {{ok:true}|{ok:false, reason:string}}
  */
 function initSandboxIndex(dir) {
-  const run = (args) => gitSync(args, { hosted: false, cwd: dir, env: sandboxGitEnv(dir), stdio: 'pipe', timeout: 120000 });
+  let home;
   try {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sbhome-'));
+    const env = sandboxGitEnv(dir, home);
+    const run = (args) => gitSync(args, { hosted: false, cwd: dir, env, stdio: 'pipe', timeout: 120000 });
     run(['init', '-q']);
     run(['add', '-A']);
     run(['commit', '-q', '--no-gpg-sign', '--no-verify', '-m', 'sandbox snapshot']);
     return { ok: true };
   } catch (err) {
     return { ok: false, reason: String(err.stderr || err.message).trim().split('\n')[0].slice(0, 160) };
+  } finally {
+    removeTree(home);
   }
 }
 
