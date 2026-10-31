@@ -24,8 +24,9 @@ import { getDb } from "./db";
 // Pure PII-rejection sanitizer, shared with the unit tests (plain JS so it's
 // require()-able from node --test without compiling TS).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { sanitizeRecord } = require("./scan-telemetry-sanitize") as {
+const { sanitizeRecord, PUBLIC_FIGURE_SOURCES } = require("./scan-telemetry-sanitize") as {
   sanitizeRecord: (raw: unknown) => SanitizeResult;
+  PUBLIC_FIGURE_SOURCES: readonly string[];
 };
 
 const MAX_RECORDS_PER_BATCH = 500;
@@ -168,6 +169,7 @@ export async function readRuleNoiseRows(opts: { days?: number; limit?: number } 
       SELECT ts, rules FROM scan_findings
       WHERE rules IS NOT NULL AND jsonb_array_length(rules) > 0
         AND ts > NOW() - (${windowDays} || ' days')::interval
+        AND source = ANY(${[...PUBLIC_FIGURE_SOURCES]})
       ORDER BY ts DESC
       LIMIT ${limit}
     `) as unknown as Array<{ ts: string | Date; rules: unknown }>;
