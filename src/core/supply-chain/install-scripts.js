@@ -55,8 +55,12 @@ function readSmall(file) {
 function referencedFile(pkgDir, cmd) {
   const m = /^\s*node\s+(?:--[\w-]+\s+)*['"]?(\.?\/?[\w@./-]+\.(?:c|m)?js)['"]?\s*$/.exec(cmd);
   if (!m) return null;
-  const abs = path.resolve(pkgDir, m[1]);
-  return abs.startsWith(pkgDir + path.sep) ? abs : null;
+  try {
+    // realpath both sides: a symlinked hook target outside the package is never read.
+    const real = fs.realpathSync(path.resolve(pkgDir, m[1]));
+    const base = fs.realpathSync(pkgDir);
+    return real.startsWith(base + path.sep) ? real : null;
+  } catch { return null; }
 }
 
 function inspectPackage(pkgDir, pkg) {
@@ -69,7 +73,7 @@ function inspectPackage(pkgDir, pkg) {
     let reasons = judgeText(cmd, { allowNetwork });
     const file = referencedFile(pkgDir, cmd);
     const body = file ? readSmall(file) : null;
-    if (body) reasons = reasons.concat(judgeText(body, { allowNetwork }).map((r) => `${r} (in ${path.relative(pkgDir, file)})`));
+    if (body) reasons = reasons.concat(judgeText(body, { allowNetwork }).map((r) => `${r} (in ${path.relative(fs.realpathSync(pkgDir), file)})`));
     if (reasons.length) out.push({ hook, command: cmd.slice(0, 200), reasons: [...new Set(reasons)] });
   }
   return out;

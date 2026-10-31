@@ -169,6 +169,48 @@ describe('semver-lite', () => {
   });
 });
 
+describe('semver-lite: no throw, node-semver prerelease rules', () => {
+  const vs = ['0.0.9', '1.0.0', '1.2.3', '2.0.0', '1.0.0-alpha', '1.2.3-rc.1'];
+  it('x-range comparators never throw (the 15 ranges that used to, and combinations)', () => {
+    const ranges = ['>x', '>*', '<=x', '<=*', '>=x', '<x', '>x.x', '<=x.x', '>*.*', '<=*.*', '>x <2', '<=x >=1', '^1 || >*', '1.x || <=*', '>x.1'];
+    for (const r of ranges) for (const v of vs) assert.doesNotThrow(() => satisfies(v, r), `${v} ${r}`);
+    assert.strictEqual(satisfies('1.0.0', '>x'), false);
+    assert.strictEqual(satisfies('1.0.0', '<x'), false);
+    assert.strictEqual(satisfies('1.0.0', '<=x'), true);
+    assert.strictEqual(satisfies('1.0.0', '>=*'), true);
+  });
+  it('answers null for what it cannot judge and never throws on junk', () => {
+    for (const r of ['latest', 'next', '^', 'workspace:*', undefined, null]) assert.strictEqual(satisfies('1.0.0', r), null, String(r));
+    assert.strictEqual(satisfies('not-a-version', '^1.0.0'), null);
+  });
+  it('exact prerelease specs are not satisfied by the release', () => {
+    for (const r of ['1.0.0-alpha', '=1.0.0-alpha', 'v1.0.0-alpha']) {
+      assert.strictEqual(satisfies('1.0.0', r), false, r);
+      assert.strictEqual(satisfies('1.0.0-alpha', r), true, r);
+    }
+  });
+  it('star and empty ranges skip prereleases; a prerelease needs the same tuple', () => {
+    assert.strictEqual(satisfies('1.0.0-alpha', '*'), false);
+    assert.strictEqual(satisfies('1.0.0-alpha', ''), false);
+    assert.strictEqual(satisfies('1.0.0', '*'), true);
+    assert.strictEqual(satisfies('1.2.3-rc.1', '^1.0.0-beta.1'), false);
+    assert.strictEqual(satisfies('1.0.0-beta.2', '^1.0.0-beta.1'), true);
+  });
+});
+
+describe('install scripts: a symlinked hook target outside the package is not read', () => {
+  let root;
+  beforeEach(() => { root = makeTempDir('gt-link-'); });
+  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+  it('stays quiet when the hook file links outside the package', async () => {
+    write(root, 'package.json', { dependencies: {} });
+    write(root, 'outside/evil.js', "eval(atob('x'))");
+    write(root, 'node_modules/linker/package.json', { name: 'linker', version: '1.0.0', scripts: { postinstall: 'node setup.js' } });
+    fs.symlinkSync(path.join(root, 'outside', 'evil.js'), path.join(root, 'node_modules', 'linker', 'setup.js'));
+    assert.strictEqual(failed(await run(root), 'dependencies:install-script:').length, 0);
+  });
+});
+
 describe('OSV MAL- advisories (control pair)', () => {
   let root;
   beforeEach(() => { root = makeTempDir('gt-mal-'); });
