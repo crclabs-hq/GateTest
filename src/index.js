@@ -18,6 +18,7 @@ const { GitlabReporter } = require('./reporters/gitlab-reporter');
 const { JunitReporter } = require('./reporters/junit-reporter');
 const { ComplianceReporter } = require('./reporters/compliance-reporter');
 const { CraReporter } = require('./reporters/cra-reporter');
+const { EaaReporter } = require('./reporters/eaa-reporter');
 const { GithubAnnotationsReporter } = require('./reporters/github-annotations-reporter');
 const { CiSummaryReporter } = require('./reporters/ci-summary-reporter');
 const { GateTestCache } = require('./core/cache');
@@ -213,6 +214,7 @@ class GateTest {
     if (this.options.junit && !noArtifacts) new JunitReporter(runner, this.config);
     if (this.options.compliance && !noArtifacts) new ComplianceReporter(runner, this.config);
     if (this.options.cra && !noArtifacts) new CraReporter(runner, this.config);
+    if (this.options.eaa && !noArtifacts) new EaaReporter(runner, this.config);
     // Inline PR annotations — auto-on when running inside GitHub Actions
     // (the GITHUB_ACTIONS env var is set by every Actions runner). Customers
     // get red squiggles on the PR diff with zero configuration. Can be

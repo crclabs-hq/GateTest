@@ -601,7 +601,7 @@ describe('an App install is booked only for an installation GitHub confirms', ()
   it('the callback books through the gate only (never trackFunnel), and asks GitHub once per callback', () => {
     const src = read('website/app/api/github/callback/route.ts');
     assert.doesNotMatch(src, /trackFunnel/);
-    assert.strictEqual((src.match(/verifyInstallation\(/g) || []).length, 1, 'one GitHub round trip, shared by both bookings');
+    assert.strictEqual((src.match(/makeInstallationInspector\(/g) || []).length, 1, 'one GitHub round trip, shared by both bookings');
     assert.ok(src.indexOf('memoVerify(installationId)') < src.indexOf('trackInstallation(req, "app_install"'));
   });
 });
