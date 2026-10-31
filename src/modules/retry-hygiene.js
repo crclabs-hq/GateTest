@@ -179,12 +179,32 @@ const DEADLINE_VAR_EXIT_RES = [
   new RegExp(String.raw`\b${DEADLINE_WORD}\s*(?:>=|<=|>|<)\s*(?:Date\.now\s*\(\s*\)|[A-Za-z_$][\w$.]*)[^\n{;]*?\)\s*\{?\s*(?:return|throw|break)\b`, 'i'),
 ];
 
+// Elapsed-time and abort bounds (Tallrig #17805, process-manager.test.ts:129):
+// `const started = Date.now(); for (;;) { if (done || Date.now() - started > ms)
+// return logs; ... }` is deadline-bounded though no operand is NAMED deadline.
+// Three more shapes, each requiring the comparison to EXIT (return/throw/break):
+//   - a clock difference compared with a limit: `Date.now() - t0 > ms`
+//   - a budget-shaped operand: `elapsed >= budget`, `waited > timeoutMs`
+//   - an AbortSignal check: `if (signal.aborted) throw`, `signal.throwIfAborted()`
+const CLOCK_NOW = String.raw`(?:Date\.now|performance\.now|hrtime\.bigint)\s*\(\s*\)`;
+const EXIT_TAIL = String.raw`[^\n{;]*?\)\s*\{?\s*(?:return|throw|break)\b`;
+const BUDGET_WORD = String.raw`[\w$.]*(?:elapsed|budget|timeout|timedOut|waited)\w*`;
+const ELAPSED_BOUND_RES = [
+  new RegExp(String.raw`${CLOCK_NOW}\s*-\s*[\w$.]+\s*(?:>=|<=|>|<)\s*[\w$.]+${EXIT_TAIL}`),
+  new RegExp(String.raw`[\w$.]+\s*(?:>=|<=|>|<)\s*${CLOCK_NOW}\s*-\s*[\w$.]+${EXIT_TAIL}`),
+  new RegExp(String.raw`\b${BUDGET_WORD}\s*(?:>=|<=|>|<)\s*[\w$.]+${EXIT_TAIL}`, 'i'),
+  new RegExp(String.raw`[\w$.]+\s*(?:>=|<=|>|<)\s*${BUDGET_WORD}\b${EXIT_TAIL}`, 'i'),
+  new RegExp(String.raw`[\w$.]*signal[\w$.]*\.aborted\b${EXIT_TAIL}`, 'i'),
+  /\.throwIfAborted\s*\(/,
+];
+
 function hasVisibleBound(body) {
   return /\b(?:attempts?|tries|retries|maxAttempts|MAX_[A-Z_]*)\b/.test(body)
     || COUNTER_BOUND_EXIT_RE.test(body)
     || hasCounterCompareBound(body)
     || DEADLINE_BOUND_RE.test(body)
-    || DEADLINE_VAR_EXIT_RES.some((re) => re.test(body));
+    || DEADLINE_VAR_EXIT_RES.some((re) => re.test(body))
+    || ELAPSED_BOUND_RES.some((re) => re.test(body));
 }
 
 class RetryHygieneModule extends BaseModule {
