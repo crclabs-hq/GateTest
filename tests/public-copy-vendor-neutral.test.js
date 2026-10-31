@@ -74,6 +74,8 @@ const SCOPE_FILES = [
   'README.md',
   'action.yml',
   'server.json',
+  // Registry and package metadata: the MCP registry and npm render these descriptions as the listing.
+  'packages/mcp-server/server.json',
   'packages/mcp-server/README.md',
   'packages/mcp-server/package.json',
   'packages/mcp-remote/README.md',
@@ -242,7 +244,7 @@ describe('public copy is vendor-neutral', () => {
     for (const must of ['website/app/page.tsx', 'website/app/layout.tsx', 'website/app/components/HeroScan.tsx',
       'website/app/mcp/page.tsx', 'website/app/how-it-works/page.tsx', 'website/app/llms.txt/route.ts',
       'website/app/robots.ts', 'README.md', 'action.yml', 'packages/mcp-server/README.md',
-      'integrations/github-actions/gatetest-gate.yml', 'wp-plugin/readme.txt', 'vscode-extension/package.json',
+      'integrations/github-actions/gatetest-gate.yml', 'wp-plugin/readme.txt', 'vscode-extension/package.json', 'server.json', 'packages/mcp-server/server.json', 'packages/mcp-server/package.json', 'packages/mcp-remote/package.json',
       'src/reporters/console-reporter.js', 'bin/gatetest.js',
       // the website's pricing / checkout copy — where "claude.ai" leaked (2026-09-15)
       'website/app/components/Pricing.tsx', 'website/app/pricing/page.tsx', 'website/app/lib/checkout-tiers.ts',
@@ -410,6 +412,50 @@ describe('engine output is vendor-neutral', () => {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       assert.match(src, /reason: `AI provider error: \$\{message\}`/, `${rel} must keep the neutral failure prefix`);
       assert.doesNotMatch(src, /Claude API error/, `${rel} must not reintroduce the vendor-named prefix`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Registry and listing metadata. The MCP registry, npm and the VS Code
+// Marketplace render these fields as the listing. The root package.json is
+// scanned by field (not whole file): its `keywords` are a discovery decision.
+// ---------------------------------------------------------------------------
+describe('registry and package descriptions are vendor-neutral', () => {
+  const METADATA = [
+    { rel: 'package.json', fields: ['description'] },
+    { rel: 'server.json', fields: ['description'] },
+    { rel: 'packages/mcp-server/server.json', fields: ['description'] },
+    { rel: 'packages/mcp-server/package.json', fields: ['description'] },
+    { rel: 'packages/mcp-remote/package.json', fields: ['description'] },
+    { rel: 'vscode-extension/package.json', fields: ['description', 'displayName'] },
+  ];
+  const strings = ({ rel, fields }) => {
+    const json = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+    return fields.map((f) => json[f]).filter((v) => typeof v === 'string').map((v) => ({ rel, v }));
+  };
+
+  it('every listing description names no vendor or model', () => {
+    const all = METADATA.flatMap(strings);
+    assert.ok(all.length >= 7, `anti-vacuity: expected the listing strings, got ${all.length}`);
+    const bad = all.filter(({ rel, v }) => FORBIDDEN.test(neutralise(rel, v))).map(({ rel, v }) => `${rel}: ${v.slice(0, 100)}`);
+    assert.deepStrictEqual(bad, []);
+  });
+
+  it('every nested server.json description (the env-var rows) is neutral too', () => {
+    const bad = [];
+    for (const rel of ['server.json', 'packages/mcp-server/server.json']) {
+      const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      for (const m of text.matchAll(/"description":\s*"((?:[^"\\]|\\.)*)"/g)) {
+        if (FORBIDDEN.test(neutralise(rel, m[1]))) bad.push(`${rel}: ${m[1].slice(0, 100)}`);
+      }
+    }
+    assert.deepStrictEqual(bad, []);
+  });
+
+  it('POSITIVE CONTROL: the strings that leaked are flagged', () => {
+    for (const c of ['Give Claude eyes (screenshot live pages)', 'Iterative Claude fix loop', 'Claude API key — enables fix_issue']) {
+      assert.match(neutralise('packages/mcp-server/server.json', c), FORBIDDEN, c);
     }
   });
 });
