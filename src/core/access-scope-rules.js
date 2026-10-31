@@ -124,7 +124,9 @@ function softStateUnfiltered(relPath, masked) {
     // The lookup is an accessor: it hands the soft-state field to its caller
     // by name (`return { id, status: row.status }`), or a caller in this file
     // compares it to a state literal. Either way the caller decides.
-    if (/\breturn\b/.test(later) && SOFT_STATE_EXPOSED_RE.test(later)) return;
+    // …in THIS block: the next functions in the file are other code's returns.
+    const own = restOfBlock(masked, i + 1).join('\n');
+    if (/\breturn\b/.test(own) && SOFT_STATE_EXPOSED_RE.test(own)) return;
     if (callerDecidesInFile(masked, i)) return;
     findings.push({
       rule: 'soft-state-unfiltered',

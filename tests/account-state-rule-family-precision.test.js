@@ -183,6 +183,22 @@ describe('key-door-owner-unchecked: a key door, not any userId+expiresAt select'
   it('fires (KEEP): verify returns valid for a key whose owner may be suspended', () => {
     assert.deepEqual(acct(verify(), REL), ['key-door-owner-unchecked']);
   });
+  it('fires (KEEP): the table is named first in a select projection (apiKeys.expiresAt), the key row is the one that sets the principal', () => {
+    assert.deepEqual(acct([
+      'export const apiKeys = {',
+      '  verify: protectedProcedure.mutation(async ({ ctx, input }) => {',
+      '    const results = await ctx.db',
+      '      .select({ id: apiKeys.id, userId: apiKeys.userId, expiresAt: apiKeys.expiresAt })',
+      '      .from(apiKeys)',
+      '      .where(eq(apiKeys.keyHash, input.hash));',
+      '    const key = results[0];',
+      '    if (!key) return { valid: false };',
+      '    if (key.expiresAt && key.expiresAt < new Date()) return { valid: false };',
+      '    return { valid: true, userId: key.userId, keyId: key.id };',
+      '  }),',
+      '};',
+    ].join('\n'), REL), ['key-door-owner-unchecked']);
+  });
   it('quiet: the owner is resolved through a resolver ~60 lines before the return', () => {
     const filler = Array.from({ length: 60 }, (_, i) => `    const step${i} = ${i};`);
     const withResolver = [
@@ -462,6 +478,9 @@ describe('error-detail-leak: raw caught text on a public handler, nothing else',
     ].join('\n'));
     assert.equal(leak(src), 0);
   });
+  it('fires: a host expression that can evaluate to the wildcard is not loopback', () => {
+    assert.equal(leak(handler(['    return c.json({ error: err.message }, 500);'], loopServer('serve({ fetch: app.fetch, port: 4100, hostname: isDev ? "127.0.0.1" : "0.0.0.0" });'))), 1);
+  });
   it('fires: a loopback bind on a server that also binds wide is not loopback-only', () => {
     assert.equal(leak(handler(['    return c.json({ error: err.message }, 500);'], ['app.listen(4100, "127.0.0.1");', 'app.listen(4101, "0.0.0.0");'])), 1);
   });
@@ -507,18 +526,20 @@ describe('upstream-error-leak: typed errors and a scrubbing formatter', () => {
     ].join('\n'));
     assert.equal(upstreamErrorLeak('a.ts', src).length, 1);
   });
-  it('quiet: a central formatter scrubs INTERNAL errors whether or not a cause is attached', () => {
-    const formatter = [{ content: [
+  it('quiet: a central formatter scrubs INTERNAL errors that carry a cause; others still fire', () => {
+    const ctx = buildDisclosureContext([{ content: [
       'export const t = initTRPC.create({',
       '  errorFormatter({ shape, error }) {',
-      '    if (error.code === "INTERNAL_SERVER_ERROR") return { ...shape, message: "Something went wrong" };',
+      '    if (error.code === "INTERNAL_SERVER_ERROR" && (error.cause != null)) return { ...shape, message: "Something went wrong" };',
       '    return shape;',
       '  },',
       '});',
-    ].join('\n') }];
-    const ctx = buildDisclosureContext(formatter);
-    const src = L('throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: err.message });');
-    assert.equal(upstreamErrorLeak('a.ts', L(['} catch (err) {', ...src].join('\n')), ctx).length, 0);
-    assert.equal(upstreamErrorLeak('a.ts', L(['} catch (err) {', 'throw new TRPCError({ code: "BAD_GATEWAY", message: err.message });'].join('\n')), ctx).length, 1);
+    ].join('\n') }]);
+    const withCause = L('} catch (err) {\nthrow new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: err.message, cause: err });');
+    const noCause = L('} catch (err) {\nthrow new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: err.message });');
+    const wrongCode = L('} catch (err) {\nthrow new TRPCError({ code: "BAD_GATEWAY", message: err.message, cause: err });');
+    assert.equal(upstreamErrorLeak('a.ts', withCause, ctx).length, 0);
+    assert.equal(upstreamErrorLeak('a.ts', noCause, ctx).length, 1);
+    assert.equal(upstreamErrorLeak('a.ts', wrongCode, ctx).length, 1);
   });
 });

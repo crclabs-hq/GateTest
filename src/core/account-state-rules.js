@@ -112,7 +112,7 @@ function identifierAsCredential(relPath, masked) {
 // the refusing branch of a negated allow-list, or the allow-list branch exits
 // (return / throw) before the comparison is reached. A ternary that picks a
 // label, or an allow-list branch that only counts something, gates nothing.
-const DENY_RECEIVER_RE = /([\w$][\w$.]*)\.status\s*(?:===|!==|==|!=)\s*["'`]|["'`]\s*(?:===|!==|==|!=)\s*([\w$][\w$.]*)\.status\b/;
+const DENY_RECEIVER_RE = /([\w$][\w$.[\]]*)\.status\s*(?:===|!==|==|!=)\s*["'`]|["'`]\s*(?:===|!==|==|!=)\s*([\w$][\w$.[\]]*)\.status\b/;
 const ALLOW_STATE_RE = /["'`](?:active|provisioning|ok|enabled|live|ready|trialing|paid)["'`]/;
 const EXIT_RE = /\b(?:return|throw)\b/;
 
@@ -252,10 +252,13 @@ function keyDoorOwnerUnchecked(relPath, masked) {
   for (const { start, end } of [...functionBodies(masked), { start: 0, end: masked.length - 1 }]) {
     const body = masked.slice(start, end + 1);
     const text = body.join('\n');
-    const keyVar = (text.match(/\b([A-Za-z_$][\w$]*)\.(?:expiresAt|revokedAt|expires_at|revoked_at)\b/) || [])[1];
-    if (!keyVar) continue;
-    const setAt = principalSinkAt(body, keyVar);
-    if (setAt < 0) continue;
+    // Every receiver whose expiry / revocation is read is a candidate key row:
+    // a select projection (`expiresAt: apiKeys.expiresAt`) names the table
+    // first, but the row the code goes on to trust is the one that sets the principal.
+    const candidates = [...new Set([...text.matchAll(/\b([A-Za-z_$][\w$]*)\.(?:expiresAt|revokedAt|expires_at|revoked_at)\b/g)].map((m) => m[1]))];
+    const hit = candidates.map((v) => ({ keyVar: v, setAt: principalSinkAt(body, v) })).find((c) => c.setAt >= 0);
+    if (!hit) continue;
+    const { keyVar, setAt } = hit;
     if (!hasCredentialTokens(text)) continue;
     if (OWNER_STATE_RE.test(text) || ownerCheckGates(body, keyVar, setAt, masked)) continue;
     const line = start + setAt + 1;

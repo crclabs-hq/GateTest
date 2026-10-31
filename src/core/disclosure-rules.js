@@ -230,7 +230,8 @@ function balanced(lines, i, open, close, cap = 60, from = 0) {
 function serverBinds(lines) {
   const defaults = new Set();
   for (const l of lines) { const d = LOOPBACK_DEFAULT_RE.exec(l); if (d && !isComment(l)) defaults.add(d[1]); }
-  const isLoop = (txt) => LOOPBACK_RE.test(txt) || [...txt.matchAll(/[\w$]+/g)].some((m) => defaults.has(m[0]));
+  // A host expression that can also evaluate to a wildcard is not loopback.
+  const isLoop = (txt) => !/["'`](?:0\.0\.0\.0|::)["'`]/.test(txt) && (LOOPBACK_RE.test(txt) || [...txt.matchAll(/[\w$]+/g)].some((m) => defaults.has(m[0])));
   const binds = new Map();
   const note = (name, loop) => binds.set(name, (binds.has(name) ? binds.get(name) : true) && loop);
   lines.forEach((line, i) => {
@@ -456,7 +457,6 @@ function buildDisclosureContext(files) {
   const defined = new Set();
   const leaky = new Set();
   let scrubsInternal = false;
-  let scrubsInternalByCode = false;
   for (const { content } of files) {
     const text = String(content);
     const lines = text.split(/\r?\n/);
@@ -472,14 +472,14 @@ function buildDisclosureContext(files) {
       }
       if (/\berrorFormatter\b/.test(lines[i])) {
         const win = lines.slice(i, i + 12);
-        if (win.some((l) => /INTERNAL_SERVER_ERROR/.test(l) && /\bcause\b/.test(l))) scrubsInternal = true;
-        // A formatter keyed on the code alone scrubs every INTERNAL error, cause or none.
-        else if (win.some((l) => /INTERNAL_SERVER_ERROR/.test(l)) && !win.some((l) => /\bcause\b/.test(l))) scrubsInternalByCode = true;
+        // The formatter scrubs INTERNAL errors that carry a cause (the code and the
+        // cause test may sit on neighbouring lines of one condition).
+        if (win.some((l) => /INTERNAL_SERVER_ERROR/.test(l)) && win.some((l) => /\bcause\b/.test(l))) scrubsInternal = true;
       }
     }
   }
   const curatedErrors = new Set([...defined].filter((c) => !leaky.has(c)));
-  return { curatedErrors, scrubsInternal, scrubsInternalByCode };
+  return { curatedErrors, scrubsInternal };
 }
 
 function upstreamErrorLeak(relPath, lines, ctx = null) {
@@ -504,7 +504,7 @@ function upstreamErrorLeak(relPath, lines, ctx = null) {
     if (trpc) {
       if (curated([...guardedClasses(lines, i, 6), ...enclosingGuardClasses(lines, i)].filter((c) => c !== 'TRPCError'))) continue;
       const block = lines.slice(Math.max(0, i - 4) + trpcStart, i + 4).join('\n');
-      if (ctx && /INTERNAL_SERVER_ERROR/.test(block) && (ctx.scrubsInternalByCode || (ctx.scrubsInternal && /\bcause\s*[:,}]/.test(block)))) continue;
+      if (ctx && /INTERNAL_SERVER_ERROR/.test(block) && (ctx.scrubsInternal && /\bcause\s*[:,}]/.test(block))) continue;
     }
     out.push({
       rule: 'upstream-error-leak',
