@@ -9,8 +9,7 @@
 import { guarded, type Persistence, type Sql, type StoreDeps } from "./migrate-contract";
 
 // One definition of the medic's staleness window (lib/medic/cases.js).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { HEARTBEAT_STALE_MINUTES: MEDIC_STALE } = require("@/app/lib/medic/cases") as { HEARTBEAT_STALE_MINUTES: number };
+import { HEARTBEAT_STALE_MINUTES as MEDIC_STALE } from "@/app/lib/medic/cases";
 
 /** Per-source staleness limits in minutes: a few times the timer period. */
 export const STALE_AFTER_MINUTES: Record<string, number> = {

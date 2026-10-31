@@ -9,8 +9,7 @@
  * querying tables it cannot prove exist (Doctrine 1: a third state, printed).
  */
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type Sql = (strings: TemplateStringsArray, ...values: any[]) => Promise<any>;
+export type Sql = (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
 
 export interface MigrateResult {
   state: "ok" | "not_checked";
