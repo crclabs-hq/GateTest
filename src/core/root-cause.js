@@ -77,8 +77,7 @@ function describeFindings(findings, inDiff) {
  * @returns {{class: string, why: string, hits: Array<{file:string,line:number}>}}
  */
 function classifyRootCause({ results, failedModules, diffOnly, changedFiles, confidenceThreshold }) {
-  // An ADVISORY crash (runner: crashAdvisory) never closed the gate: it is reported as NOT CHECKED beside the verdict, not named as its cause.
-  const failed = (Array.isArray(failedModules) ? failedModules : []).filter((f) => f.advisory !== true);
+  const failed = Array.isArray(failedModules) ? failedModules : [];
 
   // A module lands in `failedModules` for two very different reasons
   // (src/core/runner.js `_runModule`):

@@ -1149,13 +1149,11 @@ class GateTestRunner extends EventEmitter {
       result.fail(err);
       // A throw is not a finding: reporters must say the module did not finish
       // (NOT CHECKED), whatever it had already recorded before it threw.
+      // Every crash closes the gate: what a module recorded before it threw
+      // proves nothing about the files it never reached. (Advisory crash
+      // handling needs ONE module-level severity definition, e.g. a declared
+      // maxSeverity in the registry; the runner has none, so a crash fails closed.)
       result.crashed = true;
-      // ADVISORY crash: the module had recorded checks and NONE of them blocks
-      // (isBlockingCheck, the one definition of blocking in this engine, via
-      // blockingErrorChecks). It reads NOT CHECKED, loudly, and does not block
-      // the gate by itself. A crash with no checks recorded, or with a blocking
-      // check already recorded, fails closed: nothing shows it was advisory.
-      result.crashAdvisory = result.checks.length > 0 && result.blockingErrorChecks.length === 0;
     }
 
     this.emit('module:end', result);
@@ -1485,9 +1483,8 @@ class GateTestRunner extends EventEmitter {
 
     const passed = this.results.filter(r => r.status === 'passed');
     const failed = this.results.filter(r => r.status === 'failed');
-    // A crashed ADVISORY module is reported (notCheckedModules) but does not close the gate alone.
-    const blockingFailed = failed.filter(r => !(r.crashed === true && r.crashAdvisory === true));
-    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({ module: r.module, error: String(r.error), blocking: r.crashAdvisory !== true }));
+    // Modules that threw: named NOT CHECKED beside the verdict. They close the gate like any failed module.
+    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({ module: r.module, error: String(r.error) }));
     const skipped = this.results.filter(r => r.status === 'skipped');
 
     const totalChecks = this.results.reduce((sum, r) => sum + r.checks.length, 0);
@@ -1694,7 +1691,7 @@ class GateTestRunner extends EventEmitter {
     // exit code stays 0 (json-output.js `blocksGate`). A crashed module is
     // still BLOCKED — that is GateTest failing, not a finding.
     const reportOnlyActive = this.options.reportOnly === true || this._reportOnlyUntilActive;
-    const gateOpen = blockingFailed.length === 0 && totalBlockingErrors === 0 && !strictEmpty;
+    const gateOpen = failed.length === 0 && totalBlockingErrors === 0 && !strictEmpty;
     const rawGateStatus = resolveGateStatus({
       gateOpen,
       reportOnly: reportOnlyActive,
@@ -1785,7 +1782,7 @@ class GateTestRunner extends EventEmitter {
       try {
         rootCause = require('./root-cause').buildRootCause({
           results: resultsJson,
-          failedModules: failed.map(r => ({ module: r.module, error: String(r.error), failedChecks: r.failedChecks, crashed: r.crashed === true, advisory: r.crashAdvisory === true })),
+          failedModules: failed.map(r => ({ module: r.module, error: String(r.error), failedChecks: r.failedChecks, crashed: r.crashed === true })),
           diffOnly: this.options.diffOnly,
           changedFiles: this.options.changedFiles,
           confidenceThreshold: this._blockThreshold,
@@ -1990,7 +1987,6 @@ class GateTestRunner extends EventEmitter {
         error: String(r.error),
         failedChecks: r.failedChecks,
         crashed: r.crashed === true,
-        advisory: r.crashAdvisory === true,
       })),
       notCheckedModules,
     };

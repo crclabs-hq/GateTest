@@ -4,18 +4,21 @@
 //
 // Measured on main before this change: runner.js `_runModule` caught the throw
 // with `result.fail(err)` and nothing else, and `gateOpen = failed.length === 0
-// && ...`: EVERY crashed module closed the gate, advisory or not, and the root
-// cause named it only when it had recorded no failed check; a module that threw
-// after recording a finding printed "GATE: BLOCKED / why: unknown / 0 blocking".
-// There is no module-level "blocking module" set in the runner. The one
-// definition of blocking is the check-level `isBlockingCheck`
-// (`result.blockingErrorChecks`), so that is what separates the two cases:
-//   - a crash with a blocking check already recorded, or with NO checks
-//     recorded (nothing shows it was advisory): fail closed, BLOCKED;
-//   - a crash whose recorded checks are all non-blocking (warning / info /
-//     below-threshold): advisory, reported NOT CHECKED beside the verdict, and
-//     the gate stays open on its own.
-// Either way the summary says NOT CHECKED, never a green tick.
+// && ...`: EVERY crashed module closed the gate, and the root cause named it
+// only when it had recorded no failed check; a module that threw after
+// recording a finding printed "GATE: BLOCKED / why: unknown / 0 blocking".
+//
+// Decision (orchestrator, 2026-10-31): every crash still closes the gate. What
+// a module recorded before it threw proves nothing about the files it never
+// reached, and the runner has no module-level severity definition (only the
+// check-level isBlockingCheck), so an "advisory crash" cannot be told apart
+// soundly. What is fixed is the LIE: the crash is named as the cause, with the
+// error, as "NOT CHECKED, the module crashed", and listed in
+// summary.notCheckedModules.
+//
+// Follow-up: advisory crash handling needs ONE module-level severity
+// definition (e.g. a declared maxSeverity in the registry). Until then a crash
+// fails closed.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
@@ -35,7 +38,7 @@ function runnerWith(name, run) {
   return runner;
 }
 
-function console_(summary) {
+function consoleOut(summary) {
   const em = new EventEmitter();
   em.options = {};
   new ConsoleReporter(em);
@@ -46,53 +49,60 @@ function console_(summary) {
   return lines.join('\n').replace(ANSI_RE, '');
 }
 
-const why = (summary) => classifyRootCause({ results: summary.results, failedModules: summary.failedModules, diffOnly: false, changedFiles: null });
+const cause = (summary) => classifyRootCause({ results: summary.results, failedModules: summary.failedModules, diffOnly: false, changedFiles: null });
 
-describe('a crashed BLOCKING module still blocks (fail closed)', () => {
-  it('records a blocking finding, then throws: BLOCKED, named NOT CHECKED, error shown', async () => {
+function assertCrashBlocks(summary, name) {
+  assert.strictEqual(summary.gateStatus, 'BLOCKED');
+  assert.deepStrictEqual(summary.notCheckedModules, [{ module: name, error: String(BOOM()) }]);
+  assert.strictEqual(summary.failedModules[0].crashed, true);
+  const c = cause(summary);
+  assert.strictEqual(c.class, 'config-error');
+  assert.match(c.why, new RegExp(`${name} — NOT CHECKED, the module crashed: .*reading 'length'`));
+  assert.doesNotMatch(c.why, /^unknown/);
+  const out = consoleOut(summary);
+  assert.match(out, /GATE: BLOCKED/);
+  assert.match(out, new RegExp(`NOT CHECKED — ${name} crashed: .*reading 'length'`));
+  assert.match(out, /Failed modules:[\s\S]*NOT CHECKED \(the module crashed\)/);
+}
+
+describe('every crash blocks, and is named as the cause', () => {
+  it('a crash after a BLOCKING check blocks', async () => {
     const summary = await runnerWith('crashy', async (result) => {
       result.addCheck('real-finding', false, { severity: 'error', message: 'broken', file: 'a.js', line: 1 });
       throw BOOM();
     }).run(['crashy']);
-    assert.strictEqual(summary.gateStatus, 'BLOCKED');
-    assert.deepStrictEqual(summary.notCheckedModules, [{ module: 'crashy', error: String(BOOM()), blocking: true }]);
-    assert.match(why(summary).why, /crashy — NOT CHECKED, the module crashed: .*reading 'length'/);
-    const out = console_(summary);
-    assert.match(out, /GATE: BLOCKED/);
-    assert.match(out, /NOT CHECKED — crashy crashed \(blocking\): .*reading 'length'/);
+    assertCrashBlocks(summary, 'crashy');
   });
 
-  it('records NO checks, then throws: nothing shows it was advisory, so BLOCKED', async () => {
-    const summary = await runnerWith('silent', async () => { throw BOOM(); }).run(['silent']);
-    assert.strictEqual(summary.gateStatus, 'BLOCKED');
-    assert.strictEqual(summary.notCheckedModules[0].blocking, true);
-    assert.match(console_(summary), /NOT CHECKED — silent crashed \(blocking\)/);
+  it('a crash with NO checks recorded blocks', async () => {
+    assertCrashBlocks(await runnerWith('silent', async () => { throw BOOM(); }).run(['silent']), 'silent');
   });
-});
 
-describe('a crashed ADVISORY module warns and does not block by itself', () => {
-  it('records only a warning, then throws: gate PASSED, NOT CHECKED shown prominently, never a clean module', async () => {
-    const summary = await runnerWith('advisory', async (result) => {
-      result.addCheck('note', false, { severity: 'warning', message: 'a warning' });
+  it('a crash after only PASSED / INFO checks also blocks, with the crash named as the cause', async () => {
+    const summary = await runnerWith('quiet', async (result) => {
+      result.addCheck('scanning', true, { severity: 'info', message: 'Scanning 12 files' });
+      result.addCheck('note', false, { severity: 'info', message: 'an info note' });
       throw BOOM();
-    }).run(['advisory']);
-    assert.strictEqual(summary.gateStatus, 'PASSED');
-    assert.deepStrictEqual(summary.notCheckedModules, [{ module: 'advisory', error: String(BOOM()), blocking: false }]);
-    assert.strictEqual(summary.failedModules[0].crashed, true);
-    assert.strictEqual(summary.failedModules[0].advisory, true);
-    const out = console_(summary);
-    assert.match(out, /NOT CHECKED — advisory crashed \(advisory, does not block by itself\): .*reading 'length'/);
-    assert.match(out, /Failed modules:[\s\S]*NOT CHECKED \(the module crashed, advisory\)/);
+    }).run(['quiet']);
+    assertCrashBlocks(summary, 'quiet');
   });
 
-  it('control: an advisory crash next to a REAL blocking finding does not hide it, and is not named as the cause', async () => {
+  it('a crash after a WARNING (what used to print "why: unknown" with 0 blocking) blocks and is named', async () => {
+    const summary = await runnerWith('warny', async (result) => {
+      result.addCheck('note-before-crash', false, { severity: 'warning', message: 'a finding' });
+      throw BOOM();
+    }).run(['warny']);
+    assertCrashBlocks(summary, 'warny');
+  });
+
+  it('control: a crash beside a real finding in another module is still the named cause (not a hidden second block)', async () => {
     const runner = new GateTestRunner(new GateTestConfig(path.resolve(__dirname, '..')));
-    runner.register('advisory', { async run(result) { result.addCheck('note', false, { severity: 'warning', message: 'w' }); throw BOOM(); } });
+    runner.register('crashy', { async run(result) { result.addCheck('note', false, { severity: 'warning', message: 'w' }); throw BOOM(); } });
     runner.register('finder', { async run(result) { result.addCheck('real', false, { severity: 'error', message: 'broken', file: 'a.js', line: 1 }); } });
-    const summary = await runner.run(['advisory', 'finder']);
+    const summary = await runner.run(['crashy', 'finder']);
     assert.strictEqual(summary.gateStatus, 'BLOCKED');
-    assert.notStrictEqual(why(summary).class, 'config-error');
-    assert.match(console_(summary), /NOT CHECKED — advisory crashed \(advisory/);
+    assert.deepStrictEqual(summary.notCheckedModules.map((m) => m.module), ['crashy']);
+    assert.strictEqual(cause(summary).class, 'config-error');
   });
 });
 
@@ -104,15 +114,22 @@ describe('control: a module that FINISHES is never called a crash', () => {
     assert.strictEqual(summary.gateStatus, 'BLOCKED');
     assert.deepStrictEqual(summary.notCheckedModules, []);
     assert.strictEqual(summary.failedModules[0].crashed, false);
-    assert.doesNotMatch(console_(summary), /NOT CHECKED — /);
+    assert.notStrictEqual(cause(summary).class, 'config-error');
+    assert.doesNotMatch(consoleOut(summary), /NOT CHECKED — /);
   });
 
-  it('classifyRootCause: crashed:true wins over a non-empty failedChecks list; advisory:true is not the cause', () => {
-    const base = { results: [], diffOnly: false, changedFiles: null };
-    const c = classifyRootCause({ ...base, failedModules: [{ module: 'm', error: 'TypeError: boom', failedChecks: [{ name: 'x' }], crashed: true }] });
+  it('a clean module passes with an empty notCheckedModules', async () => {
+    const summary = await runnerWith('clean', async (result) => { result.addCheck('ok', true, { severity: 'info', message: 'fine' }); }).run(['clean']);
+    assert.strictEqual(summary.gateStatus, 'PASSED');
+    assert.deepStrictEqual(summary.notCheckedModules, []);
+  });
+
+  it('classifyRootCause: crashed:true wins over a non-empty failedChecks list', () => {
+    const c = classifyRootCause({
+      results: [], diffOnly: false, changedFiles: null,
+      failedModules: [{ module: 'm', error: 'TypeError: boom', failedChecks: [{ name: 'x' }], crashed: true }],
+    });
     assert.strictEqual(c.class, 'config-error');
     assert.match(c.why, /NOT CHECKED, the module crashed: TypeError: boom/);
-    const adv = classifyRootCause({ ...base, failedModules: [{ module: 'm', error: 'TypeError: boom', failedChecks: [{ name: 'x' }], crashed: true, advisory: true }] });
-    assert.notStrictEqual(adv.class, 'config-error');
   });
 });
