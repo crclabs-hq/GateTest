@@ -33,6 +33,8 @@ function load(rel, { admin = true, sqlMode = 'ok' } = {}) {
     '@/app/lib/site-url': { SITE_URL: 'https://site.test' },
     '@/app/lib/admin-auth-origin': { isAdminRequestSameOriginAsync: async () => admin },
     '@/app/lib/db-rate-limit': { dbLimiter: (o) => realDb.dbLimiter({ ...o, getSql: store(sqlMode) }) },
+    '@/app/lib/db': { getDb: () => { throw new Error('DATABASE_URL is not set'); } },
+    '@/app/lib/control/stores/estate': { recordRun: async () => ({}), upsertFindings: async () => ({}), findingKey: (...p) => p.join('|') },
     '@/app/lib/progress-emitter': { createEmitter: () => ({ emit() {}, end: async () => {}, response: new Response('stream') }) },
   };
   return loadTsRoute(rel, mocks);
