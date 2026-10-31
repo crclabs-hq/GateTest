@@ -75,11 +75,30 @@ const SOFT_STATE_TEST_RE = /\.(?:status|removedAt|deletedAt|archivedAt|disabledA
 
 // `status: row.status` / `removedAt: r.removedAt` inside the returned object.
 const SOFT_STATE_EXPOSED_RE = /\b(?:status|removedAt|deletedAt|archivedAt|disabledAt)\s*:\s*[\w$.[\]?]+\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\b/;
-// A comparison of a soft-state field to a STATE LITERAL, or an allow-list
-// `.includes(x.status)`; `res.status === 200` is a number, not a state.
-const STATE_LITERAL_TEST_RE = /\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\s*[!=]==?\s*["'`]|["'`]\s*[!=]==?\s*[\w$.]+\.(?:status|removedAt|deletedAt)\b|\.(?:includes|has)\s*\(\s*[\w$.]+\.status\s*\)/;
-function callerDecidesInFile(raw, lookupLine) {
-  return raw.some((l, k) => k !== lookupLine && !/^\s*(?:\/\/|\*)/.test(l) && STATE_LITERAL_TEST_RE.test(l));
+// The decider is the CALLER of the function that returns the unfiltered row:
+// `const hit = await lookup(…)` followed by a compare of `hit.status` to a
+// state literal. A status compare on anything else in the file is not it.
+const FN_NAME_RE = /\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\(|function)/;
+function enclosingFunctionName(masked, i) {
+  for (let k = i; k >= Math.max(0, i - 40); k -= 1) {
+    const m = FN_NAME_RE.exec(masked[k]);
+    if (m) return m[1] || m[2];
+  }
+  return null;
+}
+function callerDecidesInFile(masked, i) {
+  const name = enclosingFunctionName(masked, i);
+  if (!name) return false;
+  const id = name.replace(/\$/g, '\\$');
+  const assign = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*(?:await\\s+)?(?:[\\w$.]+\\.)?${id}\\s*\\(`);
+  for (let k = 0; k < masked.length; k += 1) {
+    const m = assign.exec(masked[k]);
+    if (!m || FN_NAME_RE.test(masked[k])) continue;
+    const v = m[1].replace(/\$/g, '\\$');
+    const decides = new RegExp(`\\b${v}\\??\\.(?:status|removedAt|deletedAt|archivedAt|disabledAt)\\s*[!=]==?\\s*["'\`]|["'\`]\\s*[!=]==?\\s*${v}\\??\\.status\\b|\\.(?:includes|has)\\s*\\(\\s*${v}\\??\\.status\\s*\\)`);
+    if (masked.raw.slice(k + 1, k + 26).some((l) => decides.test(l))) return true;
+  }
+  return false;
 }
 
 function softStateUnfiltered(relPath, masked) {
@@ -106,7 +125,7 @@ function softStateUnfiltered(relPath, masked) {
     // by name (`return { id, status: row.status }`), or a caller in this file
     // compares it to a state literal. Either way the caller decides.
     if (/\breturn\b/.test(later) && SOFT_STATE_EXPOSED_RE.test(later)) return;
-    if (callerDecidesInFile(masked.raw, i)) return;
+    if (callerDecidesInFile(masked, i)) return;
     findings.push({
       rule: 'soft-state-unfiltered',
       line: i + 1,

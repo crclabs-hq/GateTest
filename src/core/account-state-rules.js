@@ -108,16 +108,52 @@ function identifierAsCredential(relPath, masked) {
 }
 
 // The receiver of a `X.status === "suspended"` comparison, and whether an
-// allow-list on the SAME `X.status` already refused above it: then the
-// comparison only picks the wording of a denial that has happened.
+// allow-list `if` on the SAME `X.status` GATES it: the comparison sits inside
+// the refusing branch of a negated allow-list, or the allow-list branch exits
+// (return / throw) before the comparison is reached. A ternary that picks a
+// label, or an allow-list branch that only counts something, gates nothing.
 const DENY_RECEIVER_RE = /([\w$][\w$.]*)\.status\s*(?:===|!==|==|!=)\s*["'`]|["'`]\s*(?:===|!==|==|!=)\s*([\w$][\w$.]*)\.status\b/;
 const ALLOW_STATE_RE = /["'`](?:active|provisioning|ok|enabled|live|ready|trialing|paid)["'`]/;
-function allowListAbove(raw, i, receiver) {
+const EXIT_RE = /\b(?:return|throw)\b/;
+
+/** The if-body that starts on line k: its last line and its text. */
+function ifBody(masked, k) {
+  const line = masked[k];
+  const open = line.indexOf('{', Math.max(0, line.indexOf('if')));
+  if (open === -1) {
+    const rest = line.slice(line.lastIndexOf(')') + 1);
+    return /\S/.test(rest) ? { end: k, text: rest } : { end: k + 1, text: masked[k + 1] || '' };
+  }
+  let depth = 0;
+  const out = [];
+  for (let j = k; j < Math.min(masked.length, k + 80); j += 1) {
+    const ln = j === k ? line.slice(open) : masked[j];
+    out.push(ln);
+    for (const ch of ln) { if (ch === '{') depth += 1; else if (ch === '}') depth -= 1; }
+    if (depth <= 0) return { end: j, text: out.join('\n') };
+  }
+  return { end: k, text: out.join('\n') };
+}
+/** No `}` between lines a and b closes a scope the guard lives in. */
+function scopeKept(masked, a, b) {
+  let depth = 0;
+  for (let j = a; j < b; j += 1) {
+    for (const ch of masked[j]) { if (ch === '{') depth += 1; else if (ch === '}') depth -= 1; }
+    if (depth < 0) return false;
+  }
+  return true;
+}
+function allowListAbove(masked, i, receiver) {
   const subject = `${receiver}.status`;
   for (let k = Math.max(0, i - 25); k < i; k += 1) {
-    const l = raw[k];
-    if (l.indexOf(subject) === -1) continue;
-    if (/\.(?:includes|has)\s*\(/.test(l) || (ALLOW_STATE_RE.test(l) && /(?:===|!==|==|!=)/.test(l))) return true;
+    const l = masked.raw[k];
+    if (l.indexOf(subject) === -1 || !/\bif\s*\(/.test(masked[k])) continue;
+    const listed = /\.(?:includes|has)\s*\(/.test(l);
+    if (!listed && !(ALLOW_STATE_RE.test(l) && /(?:===|!==|==|!=)/.test(l))) continue;
+    const negated = listed ? /!\s*[^;]*?\.(?:includes|has)\s*\(/.test(l) : /!==?\s*["'`]/.test(l);
+    const { end, text } = ifBody(masked, k);
+    if (negated && i <= end) return true;
+    if (i > end && EXIT_RE.test(text) && scopeKept(masked, end + 1, i)) return true;
   }
   return false;
 }
@@ -132,7 +168,7 @@ function denyListStatus(relPath, masked) {
     if (!/\.status\s*(?:===|!==|==|!=)\s*["'`]/.test(line) && !/["'`]\s*(?:===|!==|==|!=)\s*[\w$.]+\.status\b/.test(line)) return;
     if (!re.test(masked.raw[i])) return;
     const who = DENY_RECEIVER_RE.exec(masked.raw[i]);
-    if (who && allowListAbove(masked.raw, i, who[1] || who[2])) return;
+    if (who && allowListAbove(masked, i, who[1] || who[2])) return;
     findings.push({
       rule: 'deny-list-status',
       line: i + 1,
@@ -167,12 +203,44 @@ function principalSinkAt(body, rawKeyVar) {
     || (plain.test(l) && (/\.set\(\s*["'`]/.test(text) || ANSWER_OK_RE.test(text))));
 }
 
-/** The owner id reaches a resolver / loader / checker call whose name says so. */
-function ownerReachesResolver(text, rawKeyVar) {
-  const keyVar = rawKeyVar.replace(/\$/g, '\\$');
-  const call = new RegExp(`([A-Za-z_$][\\w$]*)\\s*\\([^()\\n]*\\b${keyVar}\\.${OWNER_FIELD}\\b`, 'g');
-  for (const m of text.matchAll(call)) {
-    if (identTokens(m[1]).some((t) => RESOLVER_TOKENS.has(t))) return true;
+const CHECK_NAME_OK = (name) => identTokens(name).some((t) => RESOLVER_TOKENS.has(t)) || hasOwnerStateTokens(name);
+const escId = (id) => id.replace(/\$/g, '\\$');
+
+/** A same-file function that THROWS on a blocked owner: its discarded call still decides. */
+function throwsOnBlockedOwner(masked, name) {
+  const decl = new RegExp(`\\b(?:function\\s+${escId(name)}\\b|(?:const|let)\\s+${escId(name)}\\s*=)`);
+  const at = masked.findIndex((l) => decl.test(l));
+  if (at < 0) return false;
+  const win = masked.slice(at, at + 40).join('\n');
+  return /\bthrow\b/.test(win) && (OWNER_STATE_RE.test(win) || hasOwnerStateTokens(win.replace(new RegExp(`\\b${escId(name)}\\b`, 'g'), '')));
+}
+
+/**
+ * The owner check GATES the principal: a resolver / checker is handed
+ * `key.userId` and its result is used in a condition (inline, or through the
+ * variable it was assigned to) before the principal is set — or, if after,
+ * with no `next()` / `return` between the set and the decision. A call whose
+ * result is thrown away decides nothing, unless the callee is a same-file
+ * function that throws on a blocked owner.
+ */
+function ownerCheckGates(body, rawKeyVar, setAt, masked) {
+  const keyVar = escId(rawKeyVar);
+  const arg = new RegExp(`\\b${keyVar}\\.${OWNER_FIELD}\\b`);
+  for (let j = 0; j < body.length; j += 1) {
+    const call = new RegExp(`([A-Za-z_$][\\w$]*)\\s*\\([^()\\n]*\\b${keyVar}\\.${OWNER_FIELD}\\b`).exec(body[j]);
+    if (!call || !arg.test(body[j]) || !CHECK_NAME_OK(call[1])) continue;
+    const before = body[j].slice(0, call.index);
+    const assigned = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(before);
+    let decidedAt = -1;
+    if (/\b(?:if|while)\s*\(|!\s*(?:\(\s*)?(?:await\s+)?$|(?:\|\||&&|\?)\s*(?:await\s+)?$|\breturn\s+(?:await\s+)?$/.test(before)) decidedAt = j;
+    else if (assigned) {
+      const v = escId(assigned[1]);
+      const use = new RegExp(`\\b(?:if|while)\\s*\\([^)]*\\b${v}\\b|!\\s*${v}\\b|\\b${v}\\s*(?:\\?|&&|\\|\\|)|\\b${v}\\??\\.\\w+\\s*[!=]==?`);
+      decidedAt = body.findIndex((l, k) => k > j && use.test(l));
+    } else if (throwsOnBlockedOwner(masked, call[1])) decidedAt = j;
+    if (decidedAt < 0) continue;
+    if (decidedAt < setAt) return true;
+    if (!body.slice(setAt, decidedAt).some((l) => /\bnext\s*\(|\breturn\b/.test(l))) return true;
   }
   return false;
 }
@@ -189,7 +257,7 @@ function keyDoorOwnerUnchecked(relPath, masked) {
     const setAt = principalSinkAt(body, keyVar);
     if (setAt < 0) continue;
     if (!hasCredentialTokens(text)) continue;
-    if (OWNER_STATE_RE.test(text) || hasOwnerStateTokens(text) || ownerReachesResolver(text, keyVar)) continue;
+    if (OWNER_STATE_RE.test(text) || ownerCheckGates(body, keyVar, setAt, masked)) continue;
     const line = start + setAt + 1;
     if (findings.some((f) => f.line === line)) continue;
     findings.push({
@@ -204,19 +272,29 @@ function keyDoorOwnerUnchecked(relPath, masked) {
 }
 
 const CLEARING_VALUE_RE = /^(?:null|false|undefined|0)$/;
-// Every key door refuses a blocked owner through ONE account-state module.
-function importsAccountStateModule(raw) {
-  return raw.some((l) => {
+// Names imported from a central account-state module (path has account +
+// state / status / block). Importing one proves nothing: the suspend path has
+// to CALL it.
+function accountStateImports(raw) {
+  const names = new Set();
+  for (const l of raw) {
     const m = /(?:\bfrom\s*|\brequire\(\s*|\bimport\(\s*)["'`]([^"'`]+)["'`]/.exec(l);
-    if (!m) return false;
+    if (!m) continue;
     const toks = m[1].split(/[/\-_.]+/).map((t) => t.toLowerCase());
-    return toks.includes('account') && toks.some((t) => STATE_NOUN_TOKENS.has(t) || t === 'blocked');
-  });
+    if (!toks.includes('account') || !toks.some((t) => STATE_NOUN_TOKENS.has(t) || t === 'blocked')) continue;
+    const clause = (/\bimport\s+([^;]*?)\s+from\b/.exec(l) || /\b(?:const|let|var)\s+([^=]+?)\s*=\s*require/.exec(l) || [])[1] || '';
+    for (const id of clause.replace(/\bas\b/g, ' ').match(IDENT_RE) || []) if (id !== 'type') names.add(id);
+  }
+  return names;
+}
+function callsAny(text, names) {
+  for (const n of names) if (new RegExp(`\\b${escId(n)}\\s*(?:\\(|\\.)`).test(text)) return true;
+  return false;
 }
 
 function suspendKeepsKeys(relPath, masked) {
   const findings = [];
-  if (importsAccountStateModule(masked.raw)) return findings;
+  const central = accountStateImports(masked.raw);
   for (const { start, end } of functionBodies(masked)) {
     const body = masked.slice(start, end + 1);
     const text = body.join('\n');
@@ -227,6 +305,7 @@ function suspendKeepsKeys(relPath, masked) {
       return !!m && !CLEARING_VALUE_RE.test(m[1].trim());
     });
     if (flagAt < 0) continue;
+    if (callsAny(text, central)) continue;
     if (!/\.delete\(\s*sessions\b|deleteSessions?\w*\(|revokeSessions?\w*\(/.test(text)) continue;
     if (/\b(?:api_?[Kk]eys?|[A-Za-z]*Keys?|tokens?|Tokens?|credentials?|Credentials?)\b(?![^(]*sessions)/.test(text.replace(/\.delete\(\s*sessions\b[^\n]*/g, '').replace(/\bsessions?\w*/gi, ''))) continue;
     const line = start + flagAt + 1;

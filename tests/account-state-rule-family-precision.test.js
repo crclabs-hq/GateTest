@@ -82,6 +82,28 @@ describe('job-ignores-account-state: fires on a side effect, not on a name', () 
   });
 });
 
+describe('job-ignores-account-state: a function NAME never skips a side effect', () => {
+  const JOB = 'src/automation/digest.ts';
+  const fn = (name, effect) => [
+    `export async function ${name}(deps) {`,
+    '  const pending = await deps.db.select().from(digests).where(eq(digests.status, "queued"));',
+    `  for (const d of pending) ${effect}`,
+    '}',
+  ].join('\n');
+  it('fires: getNext that sends mail', () => {
+    assert.deepEqual(life(fn('getNext', 'await sendEmail(d);'), JOB), ['job-ignores-account-state']);
+  });
+  it('fires: loadAndRun that deploys', () => {
+    assert.deepEqual(life(fn('loadAndRun', 'await deployApp(d);'), JOB), ['job-ignores-account-state']);
+  });
+  it('fires: listDue that creates a Stripe charge', () => {
+    assert.deepEqual(life(fn('listDue', 'await stripe.charges.create({ amount: d.amount });'), JOB), ['job-ignores-account-state']);
+  });
+  it('quiet: the same names with no side effect', () => {
+    assert.deepEqual(life(fn('getNext', 'out.length += 1;'), JOB), []);
+  });
+});
+
 describe('stop-keeps-claim: fires on a handler that stops, not on a name', () => {
   const handler = (extra = []) => [
     'export const appUndeploy = adminProcedure.mutation(async ({ ctx, input }) => {',
@@ -121,15 +143,27 @@ describe('stop-keeps-claim: fires on a handler that stops, not on a name', () =>
       '}',
     ].join('\n'), 'src/loop.ts'), []);
   });
-  it('quiet: a client whose own file defines the release, in another method', () => {
+  const client = (teardownBody) => [
+    'export class DeployClient {',
+    '  async releasePortClaim(slug) { return this.post("/ports/release", { slug }); }',
+    '  async teardown(slug) {',
+    ...teardownBody,
+    '  }',
+    '}',
+  ].join('\n');
+  it('fires: the file DEFINES a release but the stop path never calls it', () => {
+    assert.deepEqual(life(client(['    await this.undeployApp(slug);']), 'src/client.ts'), ['stop-keeps-claim']);
+  });
+  it('quiet: the stop path calls the release defined in the same file', () => {
+    assert.deepEqual(life(client(['    await this.undeployApp(slug);', '    await this.releasePortClaim(slug);']), 'src/client.ts'), []);
+  });
+  it('fires: a timer clear in the body does not excuse a stop handed a tenant app', () => {
     assert.deepEqual(life([
-      'export class DeployClient {',
-      '  async releasePortClaim(slug) { return this.post("/ports/release", { slug }); }',
-      '  async teardown(slug) {',
-      '    await this.undeployApp(slug);',
-      '  }',
+      'export async function shutdownTenant(timer, appName) {',
+      '  clearInterval(timer);',
+      '  await undeployApp(appName);',
       '}',
-    ].join('\n'), 'src/client.ts'), []);
+    ].join('\n'), 'src/loop.ts'), ['stop-keeps-claim']);
   });
 });
 
@@ -157,6 +191,22 @@ describe('key-door-owner-unchecked: a key door, not any userId+expiresAt select'
       ...filler,
     ];
     assert.deepEqual(acct(verify(withResolver), REL), []);
+  });
+  it('fires: the resolver is called but its result is thrown away', () => {
+    assert.deepEqual(acct(verify(['    await resolveOwner(db, key.userId);']), REL), ['key-door-owner-unchecked']);
+  });
+  it('fires: the result is assigned and never tested', () => {
+    assert.deepEqual(acct(verify(['    const owner = await resolveOwner(db, key.userId);']), REL), ['key-door-owner-unchecked']);
+  });
+  it('quiet: a same-file checker that throws on a blocked owner decides even when discarded', () => {
+    const src = [
+      'async function assertOwnerLive(db, userId) {',
+      '  const u = await db.get(userId);',
+      '  if (u.suspendedAt) throw new Error("blocked");',
+      '}',
+      verify(['    await assertOwnerLive(db, key.userId);']),
+    ].join('\n');
+    assert.deepEqual(acct(src, REL), []);
   });
   it('quiet: the owner check goes through a central account-state read', () => {
     assert.deepEqual(acct(verify(['    if (await loadAccountBlock(db, key.userId)) return { valid: false };']), REL), []);
@@ -221,6 +271,16 @@ describe('soft-state-unfiltered: a lookup whose caller decides', () => {
   it('quiet: the lookup returns the status field explicitly for its caller', () => {
     assert.deepEqual(scope(lookup('return rows[0] ? { id: rows[0].id, port: rows[0].port, status: rows[0].status } : null;')), []);
   });
+  it('fires: a status compare on something unrelated in the file is not the decider', () => {
+    const filler = Array.from({ length: 30 }, (_, i) => `const pad${i} = ${i};`);
+    assert.deepEqual(scope(lookup('return rows[0];', [
+      ...filler,
+      'async function other(db, id) {',
+      '  const u = await loadUser(db, id);',
+      '  if (u.status === "active") return u;',
+      '}',
+    ])), ['soft-state-unfiltered']);
+  });
   it('quiet: a caller in the same file decides on the status', () => {
     assert.deepEqual(scope(lookup('return rows[0];', [
       'async function route(db, host) {',
@@ -251,8 +311,13 @@ describe('suspend-keeps-keys: a suspend, not an un-suspend', () => {
   it('quiet: a boolean flag cleared to false', () => {
     assert.deepEqual(acct(handler('new Date()').replace('suspendedAt: new Date()', 'suspended: false'), REL), []);
   });
-  it('quiet: every key door checks a central account-state module', () => {
-    assert.deepEqual(acct(handler('new Date()', ['import { isAccountBlocked } from "../auth/account-state";']), REL), []);
+  it('fires: the account-state module is imported but the suspend path never calls it', () => {
+    assert.deepEqual(acct(handler('new Date()', ['import { markAccountBlocked } from "../auth/account-state";']), REL), ['suspend-keeps-keys']);
+  });
+  it('quiet: the suspend path calls the central account-state function', () => {
+    const src = handler('new Date()', ['import { markAccountBlocked } from "../auth/account-state";'])
+      .replace("  return { ok: true };", "  await markAccountBlocked(ctx.db, input.userId);\n  return { ok: true };");
+    assert.deepEqual(acct(src, REL), []);
   });
 });
 
@@ -267,6 +332,32 @@ describe('deny-list-status: a message picker after an allow-list is not a gate',
       '  if (!["active", "provisioning"].includes(tenant.status)) {',
       '    return { error: tenant.status === "suspended" ? "Account suspended" : "Account unavailable" };',
       '  }',
+      '  return null;',
+      '}',
+    ].join('\n'), REL), []);
+  });
+  it('fires: an allow-list ternary that only picks a label gates nothing', () => {
+    assert.deepEqual(acct([
+      'function describe(user) {',
+      '  const label = ["active", "ok"].includes(user.status) ? "fine" : "check";',
+      '  if (user.status === "suspended") return null;',
+      '  return label;',
+      '}',
+    ].join('\n'), REL), ['deny-list-status']);
+  });
+  it('fires: an allow-list branch that only counts does not exit before the gate', () => {
+    assert.deepEqual(acct([
+      'function gate(user) {',
+      '  if (user.status === "active") { metrics.inc("active"); }',
+      '  if (user.status === "suspended") return null;',
+      '}',
+    ].join('\n'), REL), ['deny-list-status']);
+  });
+  it('quiet: an allow-list that returns before the comparison gates it', () => {
+    assert.deepEqual(acct([
+      'function gate(user) {',
+      '  if (user.status === "active") return user;',
+      '  if (user.status === "suspended") return null;',
       '  return null;',
       '}',
     ].join('\n'), REL), []);
@@ -340,17 +431,47 @@ describe('error-detail-leak: raw caught text on a public handler, nothing else',
   it('quiet: the message is only compared, the response is a constant', () => {
     assert.equal(leak(handler(['    return c.json({ error: err.message.includes("duplicate") ? "Already exists" : "Request failed" }, 409);'])), 0);
   });
-  it('quiet: a loopback-only service answers trusted callers', () => {
-    const head = ['serve({ fetch: app.fetch, port: 4100, hostname: "127.0.0.1" });'];
-    assert.equal(leak(handler(['    return c.json({ error: err.message }, 500);'], head)), 0);
+  const loopServer = (bind) => ['import { Hono } from "hono";', 'const app = new Hono();', bind];
+  it('quiet: a handler on a server object bound to loopback answers trusted callers', () => {
+    assert.equal(leak(handler(['    return c.json({ error: err.message }, 500);'], loopServer('serve({ fetch: app.fetch, port: 4100, hostname: "127.0.0.1" });'))), 0);
   });
-  it('quiet: an internal service route', () => {
-    assert.equal(leak(handler(['    return c.json({ error: err.message }, 500);']), 'src/internal/inbound.ts'), 0);
+  it('fires: a DB pool host of localhost says nothing about who calls the handler', () => {
+    assert.equal(leak(handler(['    return c.json({ error: err.message }, 500);'], ['const pool = new Pool({ host: "localhost" });'])), 1);
   });
-  it('env-name answer: fires on a public service, quiet on a loopback one', () => {
-    const body = ['return c.json({ error: "WORKERS_KV_API_KEY not configured" }, 503);'];
-    assert.equal(errorDetailLeak('src/auth.ts', body).length, 1);
-    assert.equal(errorDetailLeak('src/auth.ts', ['export default { port: 4101, hostname: "127.0.0.1", fetch };', ...body]).length, 0);
+  it('fires: the public server shares a file with a loopback metrics server', () => {
+    const src = L([
+      'publicApp.listen(8080, "0.0.0.0");',
+      'metricsApp.listen(9090, "127.0.0.1");',
+      'publicApp.get("/orders", async (c) => {',
+      '  try { return c.json(await list()); } catch (err) {',
+      '    return c.json({ error: err.message }, 500);',
+      '  }',
+      '});',
+    ].join('\n'));
+    assert.equal(leak(src), 1);
+  });
+  it('quiet: the same file, handler registered on the loopback metrics server', () => {
+    const src = L([
+      'publicApp.listen(8080, "0.0.0.0");',
+      'metricsApp.listen(9090, "127.0.0.1");',
+      'metricsApp.get("/stats", async (c) => {',
+      '  try { return c.json(await stats()); } catch (err) {',
+      '    return c.json({ error: err.message }, 500);',
+      '  }',
+      '});',
+    ].join('\n'));
+    assert.equal(leak(src), 0);
+  });
+  it('fires: a loopback bind on a server that also binds wide is not loopback-only', () => {
+    assert.equal(leak(handler(['    return c.json({ error: err.message }, 500);'], ['app.listen(4100, "127.0.0.1");', 'app.listen(4101, "0.0.0.0");'])), 1);
+  });
+  it('fires: a route under an internal/ directory is judged like any other route', () => {
+    assert.equal(leak(handler(['    return c.json({ error: err.message }, 500);']), 'src/internal/inbound.ts'), 1);
+  });
+  it('env-name answer: fires on a public server, quiet on a loopback-bound one', () => {
+    const route = ['app.get("/x", (c) => {', '  return c.json({ error: "WORKERS_KV_API_KEY not configured" }, 503);', '});'];
+    assert.equal(errorDetailLeak('src/auth.ts', route).length, 1);
+    assert.equal(errorDetailLeak('src/auth.ts', ['export default { port: 4101, hostname: "127.0.0.1", fetch: app.fetch };', ...route]).length, 0);
   });
 });
 

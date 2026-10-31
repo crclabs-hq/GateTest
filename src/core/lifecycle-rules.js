@@ -105,27 +105,21 @@ function deleteWithoutTeardown(relPath, masked) {
 // stops nothing for a tenant.
 const STOP_IDENT_RE = /\b((?:undeploy|stopApp|stopProcess|killProcess|stopContainer|undeployApp)\w*)\s*\(/g;
 function identStopCall(line) {
+  const hit = identStopMatch(line);
+  return hit;
+}
+/** null, or { args } — whether the stop call is handed anything (a tenant's app id) */
+function identStopMatch(line) {
   for (const m of line.matchAll(STOP_IDENT_RE)) {
     const before = line.slice(0, m.index).replace(/(?:[\w$]+\??\.)+$/, '');
     if (/\bfunction\s*\*?\s*$/.test(before)) continue;
     const afterCall = line.slice(m.index + m[0].length);
     if (/^\s*(?:(?:public|private|protected|static|async)\s+)*$/.test(before) && /^[^)]*\)\s*(?::[^{;]*)?\{\s*$/.test(afterCall)) continue;
-    if (before.trim() === '' || /(?:\bawait|\breturn|\bvoid|[;{}]|=>)\s*$/.test(before)) return true;
+    if (before.trim() === '' || /(?:\bawait|\breturn|\bvoid|[;{}]|=>)\s*$/.test(before)) return { args: !/^\s*\)/.test(afterCall) };
   }
-  return false;
+  return null;
 }
 const TIMER_CLEAR_RE = /\b(?:clearInterval|clearTimeout)\s*\(/;
-const RELEASE_TOKENS = new Set(['port', 'ports', 'host', 'hosts', 'hostname', 'hostnames', 'claim', 'claims', 'socket', 'sockets']);
-const DECL_NAME_RE = /(?:\bfunction\s*\*?\s+|^\s*(?:(?:export|public|private|protected|static|async)\s+)*)([A-Za-z_$][\w$]*)\s*(?:\(|=\s*(?:async\s*)?\()/;
-/** The file DEFINES a function that releases a port / host / socket claim. */
-function fileDefinesRelease(masked) {
-  return masked.some((l) => {
-    const d = DECL_NAME_RE.exec(l);
-    if (!d) return false;
-    const toks = identTokens(d[1]);
-    return (toks.includes('release') || toks.includes('free') || toks.includes('clear')) && toks.some((t) => RELEASE_TOKENS.has(t));
-  });
-}
 /** Same-file functions whose body releases a claim. */
 function releasingFunctions(masked) {
   const names = new Set();
@@ -139,16 +133,24 @@ function releasingFunctions(masked) {
 function stopKeepsClaim(relPath, masked) {
   const findings = [];
   const seen = new Set();
-  const definesRelease = fileDefinesRelease(masked);
   const releasers = releasingFunctions(masked);
-  for (const { start, end } of bodies(masked)) {
+  for (const { start, end } of bodies(masked, { methods: true, fragment: false })) {
     const body = masked.slice(start, end + 1);
     const raw = masked.raw.slice(start, end + 1);
     // A route literal (`"/undeploy"`) is read raw; a callee name on the masked line.
-    const at = body.findIndex((l, j) => l.trim() !== '' && ((/["'`]\/undeploy\b/.test(raw[j]) && /["'`]/.test(l)) || identStopCall(l)));
+    let stop = null;
+    const at = body.findIndex((l, j) => {
+      if (l.trim() === '') return false;
+      if (/["'`]\/undeploy\b/.test(raw[j]) && /["'`]/.test(l)) { stop = { args: true }; return true; }
+      stop = identStopCall(l);
+      return !!stop;
+    });
     if (at < 0) continue;
     const text = body.join('\n');
-    if (CLAIM_RELEASE_RE.test(text) || definesRelease || TIMER_CLEAR_RE.test(text)) continue;
+    // A release must be CALLED here (or by a same-file function called here);
+    // a release defined elsewhere in the file proves nothing about this path.
+    // Clearing a timer excuses only a stop that is handed no tenant argument.
+    if (CLAIM_RELEASE_RE.test(text) || (TIMER_CLEAR_RE.test(text) && !stop.args)) continue;
     // The handler hands the release to a same-file function that performs it.
     if ([...calledNames(text)].some((n) => releasers.has(n))) continue;
     const line = start + at + 1;
@@ -168,8 +170,7 @@ function stopKeepsClaim(relPath, masked) {
 // A job acts for an account when it performs a side effect: a write, a
 // network call, or a call whose name leads with an effect verb. A loader, a
 // count, a cache-key builder and an option builder do none of these.
-const EFFECT_VERBS = new Set(['send', 'deploy', 'provision', 'spawn', 'exec', 'execute', 'start', 'restart', 'stop', 'kill', 'charge', 'bill', 'notify', 'email', 'mail', 'sms', 'publish', 'dispatch', 'invoke', 'trigger', 'enqueue', 'run', 'deliver', 'push', 'post', 'fire', 'launch', 'sync', 'apply', 'process', 'delete', 'remove', 'update', 'insert', 'write', 'upsert', 'create']);
-const READ_ONLY_FIRST = new Set(['load', 'get', 'count', 'list', 'find', 'read', 'fetch', 'select', 'query', 'resolve', 'is', 'has', 'check', 'build', 'make', 'compute', 'format', 'parse', 'to', 'key']);
+const EFFECT_VERBS = new Set(['send', 'deploy', 'provision', 'spawn', 'exec', 'execute', 'start', 'restart', 'stop', 'kill', 'charge', 'bill', 'notify', 'email', 'mail', 'sms', 'publish', 'dispatch', 'invoke', 'trigger', 'enqueue', 'run', 'deliver', 'post', 'fire', 'launch', 'sync', 'process', 'delete', 'remove', 'update', 'insert', 'write', 'upsert', 'create']);
 const DB_WRITE_RE = /\.(?:insert|update|delete|upsert)\s*\(|\bfetch\s*\(/;
 function performsEffect(names, text) {
   if (DB_WRITE_RE.test(text)) return true;
@@ -195,7 +196,6 @@ function jobIgnoresAccountState(relPath, masked) {
     const fn = (head.match(JOB_FN_RE) || [])[1];
     if (!fn && !pathIsJob) continue;
     const name = bodyName(masked[start]);
-    if (READ_ONLY_FIRST.has(identTokens(name)[0])) continue;
     const body = masked.slice(start, end + 1);
     const text = body.join('\n');
     // Owned work being picked up: a queued/pending/scheduled select, or the

@@ -117,7 +117,7 @@ function urlCredentialParam(relPath, lines) {
 // Where the reader IS the operator — a CLI, a maintenance script, an audit
 // job, an admin-only route or an admin-named file — naming the variable to
 // set is the right message.
-const OPERATOR_PATH_RE = /(?:^|\/)(?:bin|scripts|cli|tools|audits|internal)\/|\/admin\/|(?:^|\/)admin[-_][^/]*$/;
+const OPERATOR_PATH_RE = /(?:^|\/)(?:bin|scripts|cli|tools|audits)\/|\/admin\/|(?:^|\/)admin[-_][^/]*$/;
 
 // The handler a line sits in is gated to operators: the nearest route or
 // procedure head above it names an admin guard (Tallrig 2026-10-03:
@@ -204,12 +204,64 @@ function typedErrorGuard(lines, i) {
   return classes.length > 0 && classes.every((c) => c !== 'Error');
 }
 
-// A file that binds only to loopback answers trusted callers on the box: the
-// reader of its error text is another service, not a customer.
+// A handler is trusted when the SERVER OBJECT it is registered on is bound to
+// loopback by its own `listen` / `serve` call, and no other bind of that same
+// object is wider. A `host:` on a database pool or an HTTP client is not a
+// bind, and a second server on 0.0.0.0 in the same file does not inherit it.
 const LOOPBACK = '["\'`](?:127\\.0\\.0\\.1|localhost|::1)["\'`]';
-const LOOPBACK_BIND_RE = new RegExp(`\\b(?:hostname|host)\\s*:\\s*[^,}]*${LOOPBACK}|\\.listen\\s*\\([^)]*${LOOPBACK}|\\b(?:HOST|HOSTNAME|BIND_?\\w*)\\s*(?:\\?\\?|\\|\\|)\\s*${LOOPBACK}`);
-function loopbackOnly(lines) {
-  return lines.some((l) => !isComment(l) && LOOPBACK_BIND_RE.test(l));
+const LOOPBACK_RE = new RegExp(LOOPBACK);
+const LOOPBACK_DEFAULT_RE = new RegExp(`\\b([\\w$]+)\\s*=\\s*[^;\\n]*(?:\\?\\?|\\|\\|)\\s*${LOOPBACK}`);
+const LISTEN_RE = /\b([\w$]+)\s*\.\s*listen\s*\(/;
+const SERVE_OBJ_RE = /\b(?:Bun\s*\.\s*)?serve\s*\(\s*\{|\bexport\s+default\s+\{/;
+const REGISTER_RE = /\b([\w$]+)\s*\.\s*(?:get|post|put|patch|delete|all|use|onError|route|on)\s*\(/;
+
+function balanced(lines, i, open, close, cap = 60, from = 0) {
+  let depth = 0; let started = false; const out = [];
+  for (let k = i; k < Math.min(lines.length, i + cap); k++) {
+    const ln = k === i ? lines[k].slice(from) : lines[k];
+    out.push(ln);
+    for (const ch of ln) { if (ch === open) { depth++; started = true; } else if (ch === close) depth--; }
+    if (started && depth <= 0) break;
+  }
+  return out.join('\n');
+}
+
+/** Map: server object name → true when EVERY bind of it is loopback. */
+function serverBinds(lines) {
+  const defaults = new Set();
+  for (const l of lines) { const d = LOOPBACK_DEFAULT_RE.exec(l); if (d && !isComment(l)) defaults.add(d[1]); }
+  const isLoop = (txt) => LOOPBACK_RE.test(txt) || [...txt.matchAll(/[\w$]+/g)].some((m) => defaults.has(m[0]));
+  const binds = new Map();
+  const note = (name, loop) => binds.set(name, (binds.has(name) ? binds.get(name) : true) && loop);
+  lines.forEach((line, i) => {
+    if (isComment(line)) return;
+    const l = LISTEN_RE.exec(line);
+    if (l) note(l[1], isLoop(balanced(lines, i, '(', ')', 4, l.index + l[0].length - 1)));
+    const s = SERVE_OBJ_RE.exec(line);
+    if (!s) return;
+    const obj = balanced(lines, i, '{', '}', 60, s.index + s[0].length - 1);
+    const f = /\bfetch\s*:\s*([\w$]+)\s*\.\s*fetch\b/.exec(obj);
+    if (!f) return;
+    const host = /\b(?:hostname|host)\s*:\s*([^,}\n]+)/.exec(obj);
+    note(f[1], !!host && isLoop(host[1]));
+  });
+  return binds;
+}
+
+/** The server object the route / procedure enclosing line i is registered on. */
+function handlerServer(lines, i) {
+  for (let j = i; j >= Math.max(0, i - 250); j--) {
+    if (TOP_LEVEL_FN_RE.test(lines[j])) return null;
+    if (isComment(lines[j]) || /^\s*import\b/.test(lines[j])) continue;
+    const r = REGISTER_RE.exec(lines[j]);
+    if (r) return r[1];
+  }
+  return null;
+}
+function trustedLoopbackHandler(lines, i, binds) {
+  if (binds.size === 0) return false;
+  const server = handlerServer(lines, i);
+  return !!server && binds.get(server) === true;
 }
 
 // `err.message` used to DECIDE (compared, tested, truthiness) carries no text
@@ -268,13 +320,14 @@ function enclosingCall(lines, i, re, back = 8) {
 function errorDetailLeak(relPath, lines) {
   const out = [];
   if (OPERATOR_PATH_RE.test(String(relPath).replace(/\\/g, '/'))) return out;
-  if (loopbackOnly(lines)) return out;
+  const binds = serverBinds(lines);
   const throwsEnvName = lines.some((l) => !isComment(l) && THROW_ENV_RE.test(l) && ENV_NAME_RE.test(l))
     || lines.some((l, i) => !isComment(l) && THROW_ENV_RE.test(l) && ENV_NAME_RE.test(lines.slice(i, i + 3).join(' ')));
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (isComment(line) || LOG_LINE_RE.test(line)) continue;
     if (LEAK_OK_RE.test(line) || (i > 0 && LEAK_OK_RE.test(lines[i - 1]))) continue;
+    if (trustedLoopbackHandler(lines, i, binds)) continue;
     const facing = FACING_KEY_RE.exec(line);
     if (facing && ENV_NAME_RE.test(line.slice(facing.index))) {
       const tail = line.slice(facing.index);
