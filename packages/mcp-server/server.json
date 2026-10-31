@@ -1,7 +1,7 @@
 {
   "name": "ai.gatetest.www/gatetest",
   "version": "1.2.1",
-  "description": "Give Claude eyes (screenshot live pages), ears (Sentry/Datadog/Rollbar errors + runtime checks), hands (verify fixes worked), and root-cause tools (source-map trace resolution, git regression blame), and debug tools (run tests, stream logs, query your DB, call APIs). 24 tools, 122-module engine. Scan, fix, screenshot, and prove the fix worked — all inside your AI assistant.",
+  "description": "Give your AI agent eyes (screenshot live pages), ears (Sentry/Datadog/Rollbar errors + runtime checks), hands (verify fixes worked), and root-cause tools (source-map trace resolution, git regression blame), and debug tools (run tests, stream logs, query your DB, call APIs). 24 tools, 122-module engine. Scan, fix, screenshot, and prove the fix worked — all inside your AI assistant.",
   "license": "MIT",
   "homepage": "https://gatetest.io",
   "repository": "https://github.com/crclabs-hq/gatetest",
@@ -46,7 +46,7 @@
         },
         {
           "name": "ANTHROPIC_API_KEY",
-          "description": "Claude API key — enables fix_issue and explain_finding tools (AI-driven auto-fix and diagnosis). Optional; all scan and screenshot tools work without it.",
+          "description": "AI provider API key — enables fix_issue and explain_finding tools (AI-driven auto-fix and diagnosis). Optional; all scan and screenshot tools work without it.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"
