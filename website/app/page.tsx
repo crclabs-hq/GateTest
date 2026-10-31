@@ -57,8 +57,7 @@ export default function Home() {
             {corpusSize} pinned third-party repositories and published, misses included.
           </p>
           {/* One primary action: the scan box (onboarding audit 2026-10-08,
-              PR 1b). Install Gluecron stays one click away in the header
-              (NAV_ACTIONS.install, owner directive 2026-09-29). */}
+              PR 1b). */}
           <div className="mt-8">
             <HeroScan />
           </div>

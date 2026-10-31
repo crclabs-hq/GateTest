@@ -265,7 +265,7 @@ export default function Pricing() {
         Pay per scan, not per seat
       </h2>
       <p className="text-[var(--muted)] text-center mb-10 max-w-2xl mx-auto text-sm leading-relaxed">
-        The engine is free and open-source if you run it yourself —{" "}
+        The engine is free if you run it yourself —{" "}
         <code className="bg-[var(--background-alt)] text-[var(--accent)] px-1.5 py-0.5 rounded text-xs font-mono border border-[var(--border)]">
           npx -p @gatetest/cli gatetest --suite full
         </code>

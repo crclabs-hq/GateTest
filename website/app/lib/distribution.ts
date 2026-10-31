@@ -106,7 +106,7 @@ const ALL_SURFACES: Surface[] = [
     id: "cli",
     where: "In your terminal",
     title: "CLI on npm",
-    pitch: "One command scans any folder and prints a verdict, the exact lines, and the fix for each. Open source, MIT.",
+    pitch: "One command scans any folder and prints a verdict, the exact lines, and the fix for each.",
     snippet: "npx --yes @gatetest/cli --suite quick",
     cta: { label: "@gatetest/cli on npm", href: NPM_CLI_URL, external: true },
     free: "Free forever. Runs offline.",

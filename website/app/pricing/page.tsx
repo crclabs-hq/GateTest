@@ -35,7 +35,7 @@ import { SalesGate } from "@/app/components/SalesGate";
 export const metadata: Metadata = contentMetadata({
   title: "GateTest pricing — pay per scan, not per seat",
   description:
-    "Every GateTest tier in one place: one-time scans billed per run, plus the Continuous and hosted MCP subscriptions. Charged upfront at checkout. The engine is free and open-source if you run it yourself.",
+    "Every GateTest tier in one place: one-time scans billed per run, plus the Continuous and hosted MCP subscriptions. Charged upfront at checkout. The engine is free if you run it yourself.",
   path: "/pricing",
   keywords: [
     "gatetest pricing",

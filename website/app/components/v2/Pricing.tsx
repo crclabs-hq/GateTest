@@ -61,7 +61,7 @@ export function Pricing() {
         </tbody>
       </table>
       <p className="mt-4 v2-kicker" data-free-public-repos>{FREE_PUBLIC_REPOS_LINE}</p>
-      <p className="mt-4 v2-kicker">Charged at checkout, no seats, no minimum. The engine is open source and free to run yourself; hosted runs are what is billed.</p>
+      <p className="mt-4 v2-kicker">Charged at checkout, no seats, no minimum. The engine is free to run yourself; hosted runs are what is billed.</p>
     </div>
   );
 }

@@ -42,11 +42,11 @@ const faqItems = [
   },
   {
     q: "Does GateTest post commit statuses and PR comments like SonarQube does?",
-    a: "Yes. Install the GateTest GitHub App (private beta today — the GitHub Action on the Marketplace runs the same gate in your CI now) and every push gets a commit status (pass/fail) and every PR gets a formatted comment with per-module results, severity counts, and direct links to the issues. Identical workflow integration — better results.",
+    a: "Yes. Install the GateTest GitHub App (free — the GitHub Action on the Marketplace runs the same gate in your CI now) and every push gets a commit status (pass/fail) and every PR gets a formatted comment with per-module results, severity counts, and direct links to the issues. Identical workflow integration — better results.",
   },
   {
     q: "Is GateTest harder to set up than SonarQube?",
-    a: "Dramatically easier. SonarQube requires running a server, configuring sonar-project.properties, setting up a scanner in CI, and managing database migrations. GateTest is zero-config: paste your repo URL, pay, get results. The GitHub App (private beta) or the Marketplace Action scans on every push with no configuration file required.",
+    a: "Dramatically easier. SonarQube requires running a server, configuring sonar-project.properties, setting up a scanner in CI, and managing database migrations. GateTest is zero-config: paste your repo URL, pay, get results. The GitHub App (free) or the Marketplace Action scans on every push with no configuration file required.",
   },
   {
     q: "Does GateTest support languages other than JavaScript and TypeScript?",

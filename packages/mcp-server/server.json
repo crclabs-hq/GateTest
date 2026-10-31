@@ -17,7 +17,7 @@
       "environmentVariables": [
         {
           "name": "GATETEST_API_KEY",
-          "description": "Premium MCP subscription key ($29/mo at gatetest.io/mcp), sent as Authorization: Bearer. Free tools work without it: check_health, list_modules, get_badge, scan_url, scan_repo.",
+          "description": "Hosted MCP subscription key ($29/mo at gatetest.io/mcp), sent as Authorization: Bearer; only the hosted endpoint needs it. Free tools work without it: check_health, list_modules, get_badge, scan_url, scan_repo.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"
@@ -39,7 +39,7 @@
       "environmentVariables": [
         {
           "name": "GATETEST_API_KEY",
-          "description": "Premium MCP subscription key ($29/mo at gatetest.io/mcp). Unlocks full 122-module scans, AI fix, Eyes (screenshot), Ears (production errors), Hands (verify_fix). Free tools work without a key: check_health, list_modules, get_badge, scan_url, scan_local (quick suite only).",
+          "description": "Not needed: this local stdio server is fully free and runs without a key. The key ($29/mo at gatetest.io/mcp) is only for the hosted endpoint.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"

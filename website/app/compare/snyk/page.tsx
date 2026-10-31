@@ -54,7 +54,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest work with private repos?",
-    a: "Yes. GateTest scans private repos via the GitHub App (private beta today; you install it once and scope it to the repos you choose — read access for scanning, write access only so a fix PR can push its branch), via the GitHub Action in your own CI, or via the GitHub API with a personal access token. All scans run server-side: your source is held only for the duration of the scan and never stored; the findings (message, file path, line) are kept in your scan history.",
+    a: "Yes. GateTest scans private repos via the GitHub App (free; you install it once and scope it to the repos you choose — read access for scanning, write access only so a fix PR can push its branch), via the GitHub Action in your own CI, or via the GitHub API with a personal access token. All scans run server-side: your source is held only for the duration of the scan and never stored; the findings (message, file path, line) are kept in your scan history.",
   },
 ];
 
