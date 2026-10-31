@@ -48,6 +48,28 @@ function loadOrEmpty(file) {
 
 const cell = (c) => `${ICON[c.state]}${c.miss ? ' (MISS)' : ''}`;
 
+const secs = (ms) => `${(ms / 1000).toFixed(1)}s`;
+
+/** One line of time for a platform: median / p95 TTFB, total, and where the rest went. */
+function timingSummaryLine(t) {
+  if (!t) return 'NOT REPORTED (the crawl printed no timing)';
+  const ttfb = t.medianTtfbMs === null || t.medianTtfbMs === undefined ? 'no TTFB recorded' : `TTFB median ${t.medianTtfbMs}ms, p95 ${t.p95TtfbMs}ms`;
+  const b = t.breakdownMs;
+  const parts = b ? `; page fetches ${secs(b.pageNetwork)}, asset/link checks ${secs(b.subrequestNetwork)}, politeness delay ${secs(b.politenessDelay)}, Retry-After waits ${secs(b.retryAfterWait)}, other ${secs(b.other)}` : '';
+  return `${t.pages ?? '?'} page(s) in ${t.totalCrawlMs === null || t.totalCrawlMs === undefined ? '?' : secs(t.totalCrawlMs)}, ${ttfb}, ${t.http429} HTTP 429${parts}`;
+}
+
+function limitedLine(urls) {
+  if (urls === null || urls === undefined) return '429s: NOT REPORTED';
+  if (urls.length === 0) return '429s: none';
+  return `429s: ${urls.map((u) => `${u.url} (Retry-After ${u.retryAfter ?? 'none'})`).join(', ')}`;
+}
+
+function notFetchedLine(p) {
+  const n = (v) => (v === null || v === undefined ? 'NOT REPORTED' : v);
+  return `Not fetched: ${n(p.robotsSkipped)} page(s) (robots.txt Disallow), ${n(p.sensitiveSkipped)} sensitive auth URL(s)`;
+}
+
 function platformSection(p) {
   const lines = [`### ${p.name} — ${ICON[p.verdict]}`, ''];
   for (const [label, c] of [['Server probe', p.probe], ['Crawl', p.crawl]]) {
@@ -55,6 +77,11 @@ function platformSection(p) {
     else lines.push(`- ${label}: **${ICON[c.state]}**${c.pagesScanned !== undefined ? `, ${c.pagesScanned} page(s) crawled` : ''}${c.findingsTotal ? `, ${c.findingsTotal} finding(s)` : ''}`);
     for (const f of (c.findings || []).slice(0, 10)) lines.push(`  - \`${f.id}\` ${f.severity}: ${f.message}`);
     if ((c.findingsTotal || 0) > 10) lines.push(`  - ... ${c.findingsTotal - 10} more in the run artifact`);
+  }
+  if (p.crawl.state !== 'not_checked' || p.timing) {
+    lines.push(`- Timing: ${timingSummaryLine(p.timing)}`);
+    lines.push(`- ${limitedLine(p.http429Urls)}`);
+    lines.push(`- ${notFetchedLine(p)}`);
   }
   return `${lines.join('\n')}\n`;
 }
@@ -99,4 +126,4 @@ if (require.main === module) {
   process.exitCode = 0;
 }
 
-module.exports = { main, renderSummary, parseArgs };
+module.exports = { main, renderSummary, parseArgs, timingSummaryLine, limitedLine };

@@ -292,6 +292,14 @@ gatetest --crawl https://app.example.com --crawl-storage-state state.json
 
 Session material is only ever sent to the target's own origin — never to third-party links, assets, or cross-origin redirects. Without a session, a crawl that hits a login wall tells you exactly which flag to add rather than silently skipping the protected pages. The hosted scanner at [gatetest.io](https://gatetest.io) accepts the same session auth.
 
+### A polite crawl
+
+The crawler fetches nothing robots.txt disallows for it. Pages are counted and reported as `N pages not fetched (robots.txt Disallow)`; disallowed images, scripts and stylesheets as `N assets not checked: robots.txt Disallow` (they are not looked at by the broken-asset checks). That is "not checked", never clean: a crawl with nothing else wrong reads `ALL CLEAR (N URLs not fetched: robots.txt / sensitive auth)`, never a bare ALL CLEAR, and the skips do not count toward the not-checked share that fails the exit code. They also do not use up `--crawl-max`. A `Crawl-delay` is applied up to 10 s and reported; all politeness waits together are capped at half the crawl's time budget (the report says when the cap is hit), and asset and link checks that the time budget cut off are counted.
+
+A 429 backs off only the rate-limit bucket that answered (the bucket named by `RateLimit-Policy` / `X-RateLimit-Policy` / `X-RateLimit-Bucket`, else the URL path) and honours that bucket's `Retry-After`; one request is in flight per host. Password reset, forgot-password, magic-link, 2FA/OTP, verify-email, unsubscribe, logout and delete-account URLs, and any link marked to require POST, are never requested and are reported as `N sensitive auth URLs not fetched`. For your own authenticated run, `--crawl-allow-sensitive-auth` lifts the URL patterns (never the POST rule). The JSON carries `timing` (median/p95 TTFB, the 429 URLs with their Retry-After) and `politeness`, which counts pages, assets and links apart.
+
+With the browser engine (Chromium, the default when Playwright is installed) the policy governs the pages the crawler navigates to and the external links it checks. What Chromium itself loads for a page (scripts, images, XHR) is outside the policy and is reported as "not checked", not as obeying robots.txt.
+
 ### Claude Code plugin — an agent can't say "done" until the work is
 
 ```
