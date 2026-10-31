@@ -77,6 +77,8 @@ function hostedTscCommand(ownTsc) {
   return ownTsc ? { file: process.execPath, args: [ownTsc.tscJs, '--noEmit'], shell: false } : null;
 }
 
+const FUNCTION_BODY_SCRIPT_RE = /\.workflow\.(?:js|mjs|cjs)$/i;
+
 class SyntaxModule extends BaseModule {
   constructor() {
     super('syntax', 'Syntax & Compilation Checks');
@@ -178,6 +180,20 @@ class SyntaxModule extends BaseModule {
         return true;
       }
 
+      // A `*.workflow.js` script is the BODY of an async function in the runtime
+      // that runs it (top-level `return` and `await` are its normal shape), not
+      // a CommonJS or ES module, so it is compiled as that body. Every other
+      // syntax error in it still fails. Decided by the script's own name, not
+      // by a docs/ path: docs/ is source in the one file-set definition
+      // (src/core/test-paths.js says so), and a docs script that is broken
+      // should still be reported.
+      if (FUNCTION_BODY_SCRIPT_RE.test(relPath)) {
+        const body = SyntaxModule.workflowBody(content);
+        new (require('vm').Script)('(async function () { ' + body + '\n});', { filename: file });
+        result.addCheck(`syntax:${relPath}`, true);
+        return true;
+      }
+
       // .mjs files are always ESM. .js files in a "type":"module" package are ESM.
       // .js files that contain top-level import/export are also ESM.
       // vm.Script rejects ESM syntax — use `node --check` for these.
@@ -226,6 +242,23 @@ class SyntaxModule extends BaseModule {
       result.addCheck(`syntax:${relPath}`, true);
       return false;
     }
+  }
+
+  /**
+   * The text a workflow runtime compiles: the script with the `export` keyword
+   * blanked (same width, so line and column numbers hold) from top-level
+   * declarations such as `export const meta = {...}`, which the runtime reads.
+   * Decided on the masked source, so an `export` inside a string, comment or
+   * template is left alone. `import` is not accepted: that still fails.
+   */
+  static workflowBody(content) {
+    const raw = String(content).replace(/^#![^\n]*/, '');
+    const masked = stripStringsAndComments(raw).split(/\r?\n/);
+    return raw.split(/\r?\n/).map((line, i) => {
+      const m = /^(\s*)export(\s+default)?(\s+)(?=(?:async\s+)?(?:function\b|class\b|const\b|let\b|var\b))/.exec(masked[i] || '');
+      if (!m) return line;
+      return m[1] + ' '.repeat(m[0].length - m[1].length) + line.slice(m[0].length);
+    }).join('\n');
   }
 
   /**
