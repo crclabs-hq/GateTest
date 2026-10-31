@@ -275,3 +275,30 @@ describe('SQL comments do not change quote parity', () => {
     assert.strictEqual((await sqlInj('async function f(c, a) {\n  await c.query(`SELECT 1 /* ${c.escapeIdentifier(a)}`);\n}\n')).length, 1);
   });
 });
+
+// Third review (e49c56ae): the stored row must be untouched and its lookup
+// arguments must only select, never filter on the hash field.
+describe('stored row: untouched, and selected (not filtered) by the request', () => {
+  const rd = (pre, other = 'row.hash') => handler([pre, '  const t = req.query.u;', '  const h = await sha256Hex(t);',
+    `  if (!constantTimeEqual(${other}, h)) { return res.status(400).end(); }`, '  return res.redirect(t);'].join('\n'));
+  it('quiet: the request only selects the row by id/slug, row untouched', async () => {
+    assert.deepStrictEqual(await taint(rd('  const row = await db.find({ id: req.query.id, slug: req.params.slug });'), 'redirect'), []);
+    assert.deepStrictEqual(await taint(rd('  const row = await db.find(req.query.id);\n  log(row.owner);'), 'redirect'), []);
+  });
+  it('FIRES: the row is mutated after a clean lookup', async () => {
+    assert.strictEqual((await taint(rd('  const row = await find(id);\n  row.hash = req.query.h;'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  let row = await find(id);\n  row = { hash: req.query.h };'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const row = await find(id);\n  Object.assign(row, req.query);'), 'redirect')).length, 1);
+  });
+  it('FIRES: the row is aliased, spread or handed to a function before the compare', async () => {
+    assert.strictEqual((await taint(rd('  const row = await find(id);\n  const copy = row;\n  copy.hash = req.query.h;'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const row = await find(id);\n  const merged = { ...row, hash: req.query.h };'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const row = await find(id);\n  applyPatch(row, req.body);'), 'redirect')).length, 1);
+  });
+  it('FIRES: a request-controlled lookup argument (alias, spread, hash-keyed filter)', async () => {
+    assert.strictEqual((await taint(rd('  const q = req.query;\n  const row = await db.find(q);'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const row = await db.find({...req.query});'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const row = await db.find({ id: req.query.id, hash: req.query.h });'), 'redirect')).length, 1);
+    assert.strictEqual((await taint(rd('  const given = req.query.h;\n  const row = await db.find({ id: req.query.id, token: given });'), 'redirect')).length, 1);
+  });
+});

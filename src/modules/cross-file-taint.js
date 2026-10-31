@@ -290,6 +290,8 @@ const GUARD_WALK_LIMIT = 80;
 // one returns what the request made it.
 const REQUEST_OBJECT_ARG_RE = /^(?:req|request|ctx|c|event)(?:\s*\.\s*(?:req|query|body|headers|params|searchParams|cookies))*$/;
 
+const HASH_KEY_RE = /hash|token|sig|signature|digest|secret|mac/i;
+
 const SQL_REASSIGN_RE = (v) => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`);
 const SQL_DECL_RE = (v) => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`);
 
@@ -1164,16 +1166,16 @@ class CrossFileTaintModule extends BaseModule {
     if (!root || /^(?:req|request|ctx|c|event|body|query|params|headers)$/.test(root)) return false;
     if (this._lineReferencesVar(other, target) || this._lineReferencesVar(other, hashVar)) return false;
     const isProperty = /^[A-Za-z_$][\w$]*\s*(?:\.|\[)/.test(other);
-    const decl = new RegExp(`\\b(?:const|let|var)\\s+(?:${root}\\b|\\{[^}]*\\b${root}\\b[^}]*\\})\\s*(?::[^=]+)?=\\s*(?:await\\s+)?([^;]*)`);
+    const decl = new RegExp(`\\b(const|let|var)\\s+(?:${root}\\b|\\{[^}]*\\b${root}\\b[^}]*\\})\\s*(?::[^=]+)?=\\s*(?:await\\s+)?([^;]*)`);
     for (let k = j - 1; k >= Math.max(0, j - GUARD_WALK_LIMIT); k -= 1) {
       if (HANDLER_HEAD_RE.test(masked[k] || '')) break;
       const d = decl.exec(masked[k] || '');
       if (!d) continue;
-      const init = d[1].trim();
+      const init = d[2].trim();
       // By data flow: only a PROPERTY of a query result is stored data (the
       // request merely selects the row). The call's own return value, or a
       // call handed the whole request, is whatever the request made it.
-      if (!isProperty) return false;
+      if (!isProperty || d[1] !== 'const') return false;
       if (this._lineReferencesVar(init, target) || this._lineReferencesVar(init, hashVar)) return false;
       const call = /^((?:[\w$]+\.)*[\w$]*(?:lookup|find|get|fetch|load|select|read|query|retrieve|resolve)[\w$]*)\s*\(/i.exec(init);
       if (!call) return false;
@@ -1185,9 +1187,66 @@ class CrossFileTaintModule extends BaseModule {
         else if (init[m] === ')' && --depth === 0) { close = m; break; }
       }
       if (close === -1) return false;
-      return !splitTopLevel(init.slice(open + 1, close), ',').some((a) => REQUEST_OBJECT_ARG_RE.test(a.trim()));
+      const args = splitTopLevel(init.slice(open + 1, close), ',').map((a) => a.trim());
+      return !args.some((a) => this._lookupArgIsRequestControlled(masked, k, a))
+        && this._rowUntouched(masked, k + 1, j, root);
     }
     return !this._reassignedBetween(masked, Math.max(0, j - GUARD_WALK_LIMIT), j, root);
+  }
+
+  // A lookup argument the request controls beyond choosing a row: the whole
+  // request or a part of it (also behind ONE alias, `const q = req.query`), a
+  // spread of either, or an object literal that puts a request value under a
+  // hash/token/signature/digest key (the attacker filters on the hash field).
+  // `{ id: req.query.id }` and a bare `req.query.id` only select.
+  _lookupArgIsRequestControlled(masked, k, arg, aliasDepth = 1) {
+    const a = arg.trim();
+    const isRequestValue = (v) => TAINT_SOURCE_RES.some((re) => re.test(v)) || REQUEST_OBJECT_ARG_RE.test(v.trim());
+    const resolve = (name) => {
+      if (aliasDepth < 1) return null;
+      const d = new RegExp(`\\b(?:const|let|var)\\s+${name}\\b\\s*(?::[^=]+)?=\\s*([^;]*)`);
+      for (let l = k - 1; l >= Math.max(0, k - GUARD_WALK_LIMIT); l -= 1) {
+        const m = d.exec(masked[l] || '');
+        if (m) return m[1].trim();
+        if (HANDLER_HEAD_RE.test(masked[l] || '')) break;
+      }
+      return null;
+    };
+    if (REQUEST_OBJECT_ARG_RE.test(a)) return true;
+    if (a.startsWith('{')) {
+      const inner = a.replace(/^\{/, '').replace(/\}$/, '');
+      return splitTopLevel(inner, ',').some((entry) => {
+        const e = entry.trim();
+        if (!e) return false;
+        if (e.startsWith('...')) return this._lookupArgIsRequestControlled(masked, k, e.slice(3), aliasDepth);
+        const kv = /^([A-Za-z_$][\w$]*)\s*:\s*([\s\S]*)$/.exec(e);
+        const key = kv ? kv[1] : e;
+        const val = kv ? kv[2].trim() : e;
+        if (!HASH_KEY_RE.test(key)) return false;
+        const init = /^[A-Za-z_$][\w$]*$/.test(val) ? resolve(val) : null;
+        return isRequestValue(val) || (init !== null && isRequestValue(init));
+      });
+    }
+    if (/^[A-Za-z_$][\w$]*$/.test(a)) {
+      const init = resolve(a);
+      return init !== null && (REQUEST_OBJECT_ARG_RE.test(init) || (init.startsWith('{') && this._lookupArgIsRequestControlled(masked, k, init, aliasDepth - 1)));
+    }
+    return false;
+  }
+
+  // `row` (a const holding a query result) is only ever READ between its
+  // lookup and the compare: no write to it or its properties, no spread, no
+  // alias, and it is never handed to a function (a mutator) as a bare value.
+  _rowUntouched(masked, from, to, root) {
+    const w = `(?<![\\w$.])${root}(?![\\w$])`;
+    const write = new RegExp(`${w}\\s*(?:\\.\\s*[\\w$]+|\\[[^\\]]*\\])*\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|${w}[^;]*(?:\\+\\+|--)|delete\\s+${root}\\b|\\.\\.\\.\\s*${root}\\b`);
+    const bare = new RegExp(`${w}(?!\\s*(?:\\?\\.|\\.|\\[))`);
+    for (let l = Math.max(0, from); l < to && l < masked.length; l += 1) {
+      const text = masked[l] || '';
+      if (!new RegExp(`${w}|\\.\\.\\.\\s*${root}\\b`).test(text)) continue;
+      if (write.test(text) || bare.test(text)) return false;
+    }
+    return !this._reassignedBetween(masked, from, to, root);
   }
 
   // `if (… || !constantTimeEqual(stored, H)) return` where `H` was computed
