@@ -126,6 +126,16 @@ const SETINTERVAL_BARE_RE = /(?:^|[;\s])setInterval\s*\(/;
 // not count, just the bare entrypoint-shaped names themselves.
 const PROCESS_ENTRYPOINT_NAMES = new Set(['start', 'startserver', 'startdaemon', 'main', 'run', 'init', 'bootstrap', 'listen']);
 
+// A process-lifetime daemon: a module that installs its own signal handler
+// (`process.on('SIGTERM', ...)`) is the entry point of a process, so a timer at
+// its top level, or in the function that owns its main loop (`runLoop`,
+// `heartbeat`, `agentMain`), lives exactly as long as the process. Judged by
+// that structural signal, not by a filename glob. A timer inside a request
+// handler or a component in the same file is NOT covered: only top level and
+// loop-owner functions are.
+const DAEMON_SIGNAL_RE = /\bprocess\s*\.\s*(?:on|once|addListener)\s*\(\s*['"`](?:SIGTERM|SIGINT|SIGHUP|beforeExit)\b/;
+const DAEMON_LOOP_WORDS = new Set(['loop', 'daemon', 'agent', 'heartbeat', 'poller', 'worker', 'main', 'start', 'run', 'init', 'bootstrap', 'listen']);
+
 class ResourceLeakModule extends BaseModule {
   constructor() {
     super(
@@ -175,6 +185,7 @@ class ResourceLeakModule extends BaseModule {
     // `setInterval(` quoted in a string, and a `handle.close()` that exists
     // only in a comment are all data. Line numbers index the raw file.
     const lines = this._maskedLines(content);
+    const rawLines = content.split('\n');
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -214,7 +225,7 @@ class ResourceLeakModule extends BaseModule {
         const cleared = this._isIntervalCleared(lines, i, varName);
         const returned = this._isReturnedOrExported(lines, i, varName);
         if (!cleared && !returned) {
-          const entrypoint = this._isProcessEntrypoint(lines, i);
+          const entrypoint = this._isProcessEntrypoint(lines, i, rawLines);
           issues += this._flag(result, `resource-leak:uncleared-interval:${rel}:${i + 1}`, {
             severity: (isTestFile || entrypoint) ? 'info' : 'warning',
             file: rel,
@@ -241,7 +252,7 @@ class ResourceLeakModule extends BaseModule {
       if (siBare && !SETINTERVAL_ASSIGNED_RE.test(line) && !/=\s*setInterval/.test(line)
         && !this._isInsideInterfaceDeclaration(lines, i)
         && !this._isUnrefdInterval(lines, i)) {
-        const entrypoint = this._isProcessEntrypoint(lines, i);
+        const entrypoint = this._isProcessEntrypoint(lines, i, rawLines);
         issues += this._flag(result, `resource-leak:setinterval:${rel}:${i + 1}`, {
           severity: (isTestFile || entrypoint) ? 'info' : 'error',
           file: rel,
@@ -293,7 +304,7 @@ class ResourceLeakModule extends BaseModule {
     // block process exit (AlecRae issue #771 GT-04). It is not a leak the
     // way a still-`ref`'d, never-cleared interval is, so it counts as
     // cleanup the same way `clearInterval` does.
-    const unrefRe = new RegExp(`\\b${escaped}\\s*\\??\\.\\s*unref\\s*\\(`);
+    const unrefRe = new RegExp(`\\b${escaped}\\s*\\??\\.\\s*unref\\s*(?:\\?\\.\\s*)?\\(`);
     const end = Math.min(lines.length, startLine + 200);
     for (let i = startLine; i < end; i += 1) {
       if (clearRe.test(lines[i]) || unrefRe.test(lines[i])) return true;
@@ -331,7 +342,7 @@ class ResourceLeakModule extends BaseModule {
           depth -= 1;
           if (depth === 0) {
             const rest = text.slice(c + 1) + ' ' + (lines[i + 1] || '');
-            if (/^\s*\??\.\s*unref\s*\(/.test(rest)) return true;
+            if (/^\s*\??\.\s*unref\s*(?:\?\.\s*)?\(/.test(rest)) return true;
             i = lines.length;
             break;
           }
@@ -370,9 +381,25 @@ class ResourceLeakModule extends BaseModule {
   // Whether the setInterval at `lines[index]` sits inside a function whose
   // name strongly suggests a process entrypoint (start/main/run/init/
   // bootstrap/listen and friends) — see PROCESS_ENTRYPOINT_NAMES above.
-  _isProcessEntrypoint(lines, index) {
+  _isProcessEntrypoint(lines, index, rawLines) {
     const name = this._enclosingFunctionName(lines, index);
-    return !!name && PROCESS_ENTRYPOINT_NAMES.has(name.toLowerCase());
+    if (name && PROCESS_ENTRYPOINT_NAMES.has(name.toLowerCase())) return true;
+    if (!rawLines || !this._isDaemonModule(lines, rawLines)) return false;
+    if (this._findEnclosingBraceLine(lines, index) === -1) return true;
+    return !!name && this._words(name).some((w) => DAEMON_LOOP_WORDS.has(w));
+  }
+
+  // The masked line proves `process.on(` is code; the raw line names the
+  // signal (the string is blank on the masked line).
+  _isDaemonModule(lines, rawLines) {
+    if (this._daemonCache && this._daemonCache.lines === lines) return this._daemonCache.value;
+    const value = lines.some((l, i) => /\bprocess\s*\.\s*(?:on|once|addListener)\s*\(/.test(l) && DAEMON_SIGNAL_RE.test(rawLines[i] || ''));
+    this._daemonCache = { lines, value };
+    return value;
+  }
+
+  _words(name) {
+    return String(name).replace(/([a-z0-9])([A-Z])/g, '$1_$2').split(/[_\-\s$]+/).map((w) => w.toLowerCase()).filter(Boolean);
   }
 
   // Walk outward through enclosing braces (on the already-masked lines, so
