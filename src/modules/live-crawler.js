@@ -17,11 +17,16 @@
 
 const BaseModule = require('./base-module');
 const { URL } = require('url');
-const { checkUrl, getSuggestion, extractDeclaredIconHref, normaliseCrawlUrl } = require('./live-crawler-http-helpers');
+const { checkUrl, setHostPacing, setPolitenessBudget, politenessBudgetState, getSuggestion, extractDeclaredIconHref, normaliseCrawlUrl } = require('./live-crawler-http-helpers');
 const { crawlWithBrowser } = require('./live-crawler-browser-engine');
 const { crawlWithHttp } = require('./live-crawler-http-engine');
 const { generateFeedbackReport } = require('./live-crawler-report');
 const { resolveAuth, authHeadersFor, isLoginUrl } = require('./live-crawler-auth');
+const { createMeter, summariseTiming } = require('./live-crawler-timing');
+const { loadRobots } = require('./live-crawler-indexability');
+const { createPolicy } = require('./live-crawler-politeness');
+
+const POLITENESS_BUDGET_SHARE = 0.5;
 const { retainPagesForChecks } = require('../core/live-scan-config');
 const { NODE_EGRESS_GUARD } = require('../core/ssrf-guard');
 
@@ -148,6 +153,14 @@ class LiveCrawlerModule extends BaseModule {
       offSiteRedirects: [],
       rateLimited: [],
       blocked: [],
+      // Indexability and timing (live-crawler-indexability.js, live-crawler-timing.js).
+      robots: null,
+      indexabilitySkipped: [],
+      pageTimings: [],
+      pageMeter: createMeter(),
+      meter: createMeter(),
+      timing: { subrequestWallMs: 0 },
+      subrequestsNotRun: { count: 0 },
     };
 
     let playwright = null;
@@ -198,6 +211,22 @@ class LiveCrawlerModule extends BaseModule {
       ...collectors,
     };
 
+    // robots.txt, once for the whole crawl: it decides which pages the SEO
+    // indexability checks apply to.
+    // Politeness waits (429 backoff, Crawl-delay) may use at most half of the crawl's time budget.
+    setPolitenessBudget(Math.floor(assignedTimeoutMs * POLITENESS_BUDGET_SHARE));
+    const robotsStartedAt = Date.now();
+    const robotsInfo = await loadRobots(baseUrl, {
+      timeout, headers: authHeadersFor(baseUrl, auth), guard, meter: collectors.meter,
+    });
+    collectors.timing.subrequestWallMs += Date.now() - robotsStartedAt;
+    engineCtx.robots = robotsInfo.robots;
+    // What the crawl may request: robots.txt Disallow and sensitive auth URLs are not fetched (and are
+    // reported), and a robots.txt Crawl-delay paces every later request to the host (capped, reported).
+    const policy = createPolicy({ baseUrl, robots: robotsInfo.robots, allowSensitiveAuth: crawlConfig.allowSensitiveAuth === true });
+    engineCtx.policy = policy;
+    setHostPacing(baseUrl, policy.crawlDelay ? policy.crawlDelay.appliedMs : 0);
+
     let crawlOutcome;
     if (useBrowser) {
       crawlOutcome = await crawlWithBrowser(playwright, engineCtx);
@@ -221,6 +250,13 @@ class LiveCrawlerModule extends BaseModule {
     // here too would double-print the same finding.
     const warnings = [];
     this._emitChecks(result, baseUrl, collectors, warnings);
+    const timingSummary = summariseTiming({
+      totalCrawlMs: collectors.crawlElapsedMs, pageTimings: collectors.pageTimings,
+      pageMeter: collectors.pageMeter, subMeter: collectors.meter,
+      subrequestWallMs: collectors.timing.subrequestWallMs,
+    });
+    const indexability = this._emitIndexabilityChecks(result, collectors, robotsInfo, useBrowser);
+    const politeness = this._emitPolitenessChecks(result, policy, useBrowser, collectors.subrequestsNotRun.count);
     this._emitAuthWallCheck(result, collectors, auth, warnings);
     this._retainPagesForChecks(result, collectors.pages, crawlConfig.checkPages);
 
@@ -232,7 +268,7 @@ class LiveCrawlerModule extends BaseModule {
       if (crawlConfig.checkSitemap !== false) await this._checkAuxUrl(result, baseUrl, '/sitemap.xml', timeout,
         'crawl:sitemap-missing', 'warning', 'No /sitemap.xml found',
         'Generate a sitemap.xml. Most frameworks have a plugin for this.', auth, warnings);
-      if (crawlConfig.checkRobotsTxt !== false) await this._checkAuxUrl(result, baseUrl, '/robots.txt', timeout,
+      if (crawlConfig.checkRobotsTxt !== false && robotsInfo.state !== 'fetched') await this._checkAuxUrl(result, baseUrl, '/robots.txt', timeout,
         'crawl:robots-missing', 'info', 'No /robots.txt found',
         'Add a /robots.txt even if it just says "User-agent: *\\nAllow: /" — signals intentionality.', auth, warnings);
       if (crawlConfig.checkFavicon !== false) await this._checkFavicon(result, baseUrl, timeout, auth, collectors.pages);
@@ -256,8 +292,113 @@ class LiveCrawlerModule extends BaseModule {
       budgetExhausted: collectors.budgetExhausted,
       maxPages: collectors.maxPages,
       crawlElapsedMs: collectors.crawlElapsedMs,
+      pageTimings: collectors.pageTimings,
+      timing: timingSummary,
+      indexability,
+      politeness,
       warnings,
     });
+  }
+
+  /**
+   * Say what the SEO indexability checks did and did not judge (doctrine #1, #6).
+   * Returns the `indexability` block for the report. Timing is deliberately NOT a check:
+   * milliseconds differ run to run and checks must be byte-identical for an unchanged site
+   * (live-crawler-determinism.test.js); it goes to the report and the JSON only.
+   */
+  _emitIndexabilityChecks(result, c, robotsInfo, useBrowser) {
+    const skipped = c.indexabilitySkipped;
+    const indexability = {
+      // The canonical, duplicate-title and meta-description checks (and so this gating)
+      // belong to the HTTP engine; the browser engine raises none of them.
+      engine: useBrowser ? 'browser' : 'http',
+      ...(useBrowser ? { note: 'browser engine: the indexability-gated SEO checks (canonical, duplicate titles, meta description) are not run; the noindex skip applies to the HTTP engine only' } : {}),
+      robotsTxt: robotsInfo.state,
+      ...(robotsInfo.reason ? { robotsTxtReason: robotsInfo.reason } : {}),
+      skippedPages: skipped.length,
+      skipped: skipped.slice(0, 100),
+      checksSkipped: ['crawl:missing-canonical', 'crawl:duplicate-titles', 'crawl:missing-meta-description'],
+    };
+    if (skipped.length > 0) {
+      result.addCheck('crawl:seo-indexability', true, {
+        severity: 'info',
+        message: `SEO indexability checks: ${skipped.length} page(s) skipped (noindex or robots-disallowed) — canonical, duplicate-title and meta-description checks only apply to pages search engines index`,
+        details: indexability.skipped.slice(0, 30),
+      });
+    }
+    if (robotsInfo.state === 'not-checked') {
+      result.addCheck('crawl:robots-txt:not-checked', true, {
+        severity: 'info',
+        message: `robots.txt was not checked (${robotsInfo.reason}) — pages it might disallow were judged on noindex alone`,
+      });
+    }
+    return indexability;
+  }
+
+  /**
+   * Say what the crawl did NOT request (doctrine #1, #6): robots.txt Disallow, sensitive auth URLs, and any
+   * Crawl-delay it paced itself by. Counts and URLs only, so the checks stay byte-identical run to run.
+   */
+  _emitPolitenessChecks(result, policy, useBrowser, subrequestsNotRun) {
+    const p = policy.summary();
+    const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+    if (p.robotsSkippedPages > 0) {
+      result.addCheck('crawl:robots-not-fetched', true, {
+        severity: 'info',
+        message: `${n(p.robotsSkippedPages, 'page', 'pages')} not fetched (robots.txt Disallow) — NOT CHECKED, not clean`,
+        details: p.robotsSkipped.filter((s) => s.kind === 'page').slice(0, 30),
+      });
+    }
+    if (p.robotsSkippedAssets > 0) {
+      result.addCheck('crawl:assets-not-checked', true, {
+        severity: 'info',
+        message: `${n(p.robotsSkippedAssets, 'asset', 'assets')} not checked: robots.txt Disallow — the broken image / script / stylesheet checks did not look at them`,
+        details: p.robotsSkipped.filter((s) => s.kind !== 'page' && s.kind !== 'external-link').slice(0, 30),
+      });
+    }
+    if (p.sensitiveAuthSkipped > 0) {
+      result.addCheck('crawl:sensitive-auth-not-fetched', true, {
+        severity: 'info',
+        message: `${n(p.sensitiveAuthSkipped, 'sensitive auth URL', 'sensitive auth URLs')} not fetched (${p.sensitiveAuthSkippedPages} page(s), ${p.sensitiveAuthSkippedAssets} asset(s), ${p.sensitiveAuthSkippedLinks} link(s); password reset, magic link, 2FA/OTP, verify-email, unsubscribe, logout, delete-account, POST-only links) — NOT CHECKED`,
+        details: p.sensitiveAuthSkippedUrls.slice(0, 30),
+      });
+    }
+    if (p.sensitiveAuthFetchedByOptIn > 0) {
+      result.addCheck('crawl:sensitive-auth-opt-in', true, {
+        severity: 'info',
+        message: `${n(p.sensitiveAuthFetchedByOptIn, 'sensitive auth URL was', 'sensitive auth URLs were')} requested because allowSensitiveAuth (--crawl-allow-sensitive-auth) is on`,
+      });
+    }
+    if (p.crawlDelay) {
+      result.addCheck('crawl:crawl-delay', true, {
+        severity: 'info',
+        message: `robots.txt asks for a Crawl-delay of ${p.crawlDelay.requestedSeconds}s; applied ${p.crawlDelay.appliedMs / 1000}s between requests${p.crawlDelay.capped ? ' (capped)' : ''}`,
+      });
+    }
+    const budget = politenessBudgetState();
+    p.politenessBudget = budget;
+    if (budget.hit) {
+      result.addCheck('crawl:politeness-budget-hit', true, {
+        severity: 'info',
+        message: `politeness waits (429 backoff, Crawl-delay) reached their cap of ${Math.round(budget.capMs / 1000)}s (half the crawl budget); later waits were skipped, so later requests went out faster than the site asked`,
+      });
+    }
+    p.subrequestsNotRun = subrequestsNotRun;
+    if (subrequestsNotRun > 0) {
+      result.addCheck('crawl:subrequests-budget', true, {
+        severity: 'info',
+        message: `${n(subrequestsNotRun, 'asset / link check was', 'asset / link checks were')} not run: the crawl time budget ran out — NOT CHECKED`,
+      });
+    }
+    // The browser engine's page loads and external links go through the policy; what Chromium itself
+    // loads for a page (scripts, images, XHR) does not, and is not checked against robots.txt.
+    p.browserSubresources = useBrowser
+      ? 'not checked: Chromium loads a page\'s scripts, images and XHR itself, outside the robots.txt and sensitive-auth policy'
+      : null;
+    if (useBrowser) {
+      result.addCheck('crawl:browser-subresources-not-checked', true, { severity: 'info', message: p.browserSubresources });
+    }
+    return p;
   }
 
   /**

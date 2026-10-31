@@ -14,7 +14,9 @@ const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
 const { budgetBannerLines, modulesLine, emptyScanVerdictLine } = require('../core/gate-status');
+const { configIgnoredLine } = require('../core/config-keys');
 const { NEEDS_HISTORY } = require('../core/history-checks');
+const _noiseRemote = require('../core/noise-remote');
 
 class ConsoleReporter {
   /**
@@ -139,6 +141,8 @@ class ConsoleReporter {
     console.log(`${COLORS.bold}${COLORS.cyan}  GATETEST - Quality Assurance Gate${COLORS.reset}`);
     console.log(`${COLORS.bold}${COLORS.cyan}========================================${COLORS.reset}`);
     console.log(`${COLORS.dim}  Modules: ${data.modules.join(', ')}${COLORS.reset}`);
+    const ignoredLine = configIgnoredLine(this.runner && this.runner.config);
+    if (ignoredLine) console.log(`${COLORS.yellow}  ${ignoredLine}${COLORS.reset}`);
     console.log('');
 
     // Issue #630 — in --parallel mode every module "starts" in the same
@@ -183,6 +187,12 @@ class ConsoleReporter {
     const errors = result.errorChecks.length;
     const warnings = result.warningChecks.length;
     const fixes = result.fixes.length;
+
+    // Nothing to check, or unable to check: said out loud, never a green tick.
+    if (result.status === 'skipped') {
+      console.log(`${COLORS.yellow}[SKIP]${COLORS.reset} ${COLORS.dim}(${result.error || 'not checked'})${COLORS.reset}`);
+      return;
+    }
 
     if (result.status === 'passed') {
       const checkCount = result.checks.length;
@@ -446,7 +456,11 @@ class ConsoleReporter {
     }
     // Doctrine #6: a noise model that could not be read is "not checked", never 0.
     const nm = summary.checks.noiseModel;
-    if (nm && nm.checked === false) {
+    const remotePrefix = _noiseRemote.REASON_PREFIX;
+    if (nm && nm.checked === false && typeof nm.reason === 'string' && nm.reason.startsWith(remotePrefix)) {
+      // Only the website half failed: the local history was read and applied.
+      console.log(`  ${COLORS.dim}Noise model: website dismissals not checked (${nm.reason.slice(remotePrefix.length)}); local softening applied${COLORS.reset}`);
+    } else if (nm && nm.checked === false) {
       console.log(`  ${COLORS.dim}Noise model: not checked (${nm.reason || 'unreadable'}) — softening from your dismissal history was not applied or counted${COLORS.reset}`);
     }
     // Accepted-risk overrides (move 3, docs/LAUNCH_BOARD.md) — recorded,

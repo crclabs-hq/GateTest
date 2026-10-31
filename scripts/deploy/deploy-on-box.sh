@@ -252,7 +252,7 @@ if [ "$BRANCH" != "main" ]; then
 fi
 SELF_DIRTIED='package-lock.json website/app/data/build-info.json website/app/data/changelog.json website/app/data/fp-ledger-stats.json website/package-lock.json'
 UNEXPECTED="$(git status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
-  case " $SELF_DIRTIED " in *" $f "*) ;; *) echo "$f" ;; esac
+  case " $SELF_DIRTIED " in (*" $f "*) ;; (*) echo "$f" ;; esac
 done)"
 if [ -n "$UNEXPECTED" ]; then
   echo "[deploy] ERROR: unexpected uncommitted changes on the box — resolve manually first." >&2
@@ -401,6 +401,25 @@ npm install --no-audit --no-fund
 rm -rf website/.next/dev website/.next/types website/.next-staging
 step npm-install-website
 (cd website && npm install --no-audit --no-fund)
+# ADR-007 secrets migration (one time per box, marker-guarded). Moves any
+# secrets still in the legacy /var/lib/gatetest/unit-env/tallrig.env into
+# GateTest's own vault BEFORE anything stops reading that file. Three states,
+# never silent: exit 0 = done / nothing to import / imported (the retired pull
+# units are then switched off); exit 2 = NOT CHECKED (the web unit keeps
+# loading tallrig.env, so no secret is lost; the deploy continues and the next
+# one retries). The importer prints names and counts only, never a value.
+IMPORT_RC=0
+node scripts/deploy/import-tallrig-env.js || IMPORT_RC=$?
+if [ "$IMPORT_RC" -eq 0 ]; then
+  # Switch the retired pull off AND delete its installed units: the installed
+  # web unit still Wants= the service, which would otherwise pull again and
+  # re-create tallrig.env at the next restart.
+  systemctl disable --now gatetest-env-pull.timer gatetest-env-pull.path 2>/dev/null || true
+  rm -f /etc/systemd/system/gatetest-env-pull.service /etc/systemd/system/gatetest-env-pull.timer /etc/systemd/system/gatetest-env-pull.path
+  systemctl daemon-reload || echo "[deploy] WARNING: systemctl daemon-reload failed after removing the retired pull units" >&2
+elif [ "$IMPORT_RC" -ne 0 ]; then
+  echo "[deploy] WARNING: secrets import NOT CHECKED (exit $IMPORT_RC) - tallrig.env stays in place and keeps loading; fix the reason printed above" >&2
+fi
 step prebuild
 (cd website && npm run prebuild)
 step build

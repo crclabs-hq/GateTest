@@ -10,8 +10,12 @@
  *   - missing lockfile alongside a manifest
  *   - duplicate dependencies declared in both prod + dev blocks
  *   - obviously stale major version pins for frameworks we know
+ *   - typosquats of popular npm / PyPI names (offline, dated list)
+ *   - lockfile drift (package.json vs package-lock.json / yarn.lock / pnpm-lock.yaml)
+ *   - malware-shaped install scripts in packages already in node_modules
+ *     (OSV `MAL-` advisories are matched by the cve-feed module)
  *
- * Zero dependencies, zero network calls. This is pattern + heuristic only —
+ * Zero dependencies, zero network calls (nothing is installed or executed). This is pattern + heuristic only —
  * the paid-for network CVE lookups are the `security` module's job.
  *
  * TODO(gluecron): dependency graph data will eventually ship via HostBridge
@@ -21,6 +25,9 @@
 const fs = require('fs');
 const path = require('path');
 const BaseModule = require('./base-module');
+const { checkTyposquat } = require('../core/supply-chain/typosquat');
+const { scanInstallScripts } = require('../core/supply-chain/install-scripts');
+const { npmLockDrift, yarnLockDrift, pnpmLockDrift } = require('../core/supply-chain/lockfile-drift');
 
 // ---------------------------------------------------------------------------
 // Known-bad package catalog (curated, static — NO network calls).
@@ -66,6 +73,7 @@ class DependenciesModule extends BaseModule {
     if (manifests.length === 0) {
       result.addCheck('dependencies:no-manifests', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No dependency manifests found — skipping',
       });
       return;
@@ -161,6 +169,8 @@ class DependenciesModule extends BaseModule {
     const optional = pkg.optionalDependencies || {};
 
     this._checkLockfile(manifest, projectRoot, result);
+    this._checkLockfileDrift(pkg, manifest, projectRoot, result);
+    this._checkInstallScripts(projectRoot, result);
 
     for (const block of [
       ['dependencies', prod],
@@ -222,6 +232,8 @@ class DependenciesModule extends BaseModule {
       } else if (spec.startsWith('==')) {
         hasAnyPin = true;
       }
+
+      this._flagTyposquat('pypi', name, spec, manifest, 'requirements', result, lineNo);
 
       if (DEPRECATED_PACKAGES[name.toLowerCase()]) {
         result.addCheck(`dependencies:deprecated:pip:${name}`, false, {
@@ -507,6 +519,8 @@ class DependenciesModule extends BaseModule {
       });
     }
 
+    this._flagTyposquat(ecosystem, name, trimmedSpec, manifest, blockName, result);
+
     if (WILDCARD_SPECIFIERS.has(trimmedSpec)) {
       result.addCheck(`dependencies:wildcard:${ecosystem}:${name}`, false, {
         severity: 'warning',
@@ -521,6 +535,91 @@ class DependenciesModule extends BaseModule {
         message: `"${name}": "${trimmedSpec}" resolves outside the registry — confirm this is intentional`,
       });
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Supply-chain checks (offline; see src/core/supply-chain/)
+  // -------------------------------------------------------------------------
+
+  _flagTyposquat(ecosystem, name, spec, manifest, blockName, result, line) {
+    if (ecosystem !== 'npm' && ecosystem !== 'pypi') return;
+    if (ecosystem === 'npm' && /^(workspace:|file:|link:|npm:|git|https?:|github:)/i.test(spec)) return;
+    const hit = checkTyposquat(ecosystem, name);
+    if (!hit) return;
+    result.addCheck(`dependencies:typosquat:${ecosystem}:${name}`, false, {
+      severity: 'warning',
+      file: manifest.rel,
+      ...(line ? { line } : {}),
+      message: `"${name}" (${blockName}) looks like a typosquat of "${hit.target}" (${hit.kind}) - typosquats are a common way malware reaches a build`,
+      suggestion: `If you meant "${hit.target}", fix the name. If "${name}" is deliberate (a private or genuinely different package), confirm it on the registry and silence this check name in .gatetestignore.`,
+    });
+  }
+
+  _checkLockfileDrift(pkg, manifest, projectRoot, result) {
+    const lockfiles = [
+      ['package-lock.json', npmLockDrift],
+      ['yarn.lock', yarnLockDrift],
+      ['pnpm-lock.yaml', pnpmLockDrift],
+    ];
+    let any = false;
+    for (const [file, drift] of lockfiles) {
+      const full = path.join(projectRoot, file);
+      if (!fs.existsSync(full)) continue;
+      any = true;
+      const found = drift(pkg, fs.readFileSync(full, 'utf-8'));
+      if (found.notChecked) {
+        result.addCheck(`dependencies:lockfile-drift:not-checked:${file}`, true, {
+          severity: 'info',
+          file,
+          message: `lockfile drift: not checked for ${file} (${found.notChecked})`,
+        });
+        continue;
+      }
+      for (const f of found) this._reportDrift(f, file, manifest, result);
+    }
+    if (!any && fs.existsSync(path.join(projectRoot, 'bun.lockb'))) {
+      result.addCheck('dependencies:lockfile-drift:not-checked:bun.lockb', true, { severity: 'info', file: 'bun.lockb', message: 'lockfile drift: not checked for bun.lockb (binary lockfile)' });
+    }
+  }
+
+  _reportDrift(f, file, manifest, result) {
+    const text = {
+      missing: `"${f.name}" ("${f.spec}") is declared in ${manifest.rel} but missing from ${file} - the lockfile is stale and a clean install will resolve it fresh`,
+      mismatch: `"${f.name}" drifted: ${f.detail}`,
+      orphan: `${file} locks "${f.name}" (${f.spec}) but nothing in ${manifest.rel} reaches it - an orphaned entry installs code nobody asked for`,
+    }[f.kind];
+    result.addCheck(`dependencies:lockfile-drift:${f.kind}:${f.name}`, false, {
+      severity: 'warning',
+      file,
+      message: text,
+      suggestion: f.kind === 'orphan'
+        ? 'Regenerate the lockfile (npm install) and review the diff; an orphan you cannot explain deserves a look.'
+        : 'Re-run the package manager install and commit the updated lockfile so CI installs exactly what you tested.',
+    });
+  }
+
+  _checkInstallScripts(projectRoot, result) {
+    const scan = scanInstallScripts(projectRoot);
+    if (scan.notChecked) {
+      result.addCheck('dependencies:install-script:not-checked', true, {
+        severity: 'info',
+        message: `install-script check: not checked (${scan.notChecked})`,
+      });
+      return;
+    }
+    for (const f of scan.findings) {
+      result.addCheck(`dependencies:install-script:${f.name}`, false, {
+        severity: 'warning',
+        file: `${f.dir}/package.json`,
+        message: `${f.name}@${f.version} runs a "${f.hook}" script that ${f.reasons.join('; ')} - the shape of install-time malware`,
+        details: [`${f.hook}: ${f.command}`],
+        suggestion: `Read what ${f.name} runs at install time. If it is not expected, remove it and rotate secrets present on any machine that installed it; otherwise install with --ignore-scripts.`,
+      });
+    }
+    result.addCheck('dependencies:install-script:checked', true, {
+      severity: 'info',
+      message: `install-script check: ${scan.checked} installed package(s) inspected, ${scan.findings.length} flagged`,
+    });
   }
 
   _checkLockfile(manifest, projectRoot, result) {

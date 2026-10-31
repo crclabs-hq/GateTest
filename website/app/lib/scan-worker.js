@@ -522,6 +522,7 @@ async function runWorkerTick({
   sendCallback,
   continuousStore,
   usageStore,
+  recordModuleStats,
   tier = 'deterministic',
   env = process.env,
   timers,
@@ -551,7 +552,7 @@ async function runWorkerTick({
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
 
   const result = await claimAndRunNextJob({
-    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed, timers,
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, tier, env, reclaimed, timers,
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
@@ -562,7 +563,7 @@ async function runWorkerTick({
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
 async function claimAndRunNextJob({
-  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed, timers,
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, tier, env, reclaimed, timers,
 }) {
 
   // The outcome form says WHY nothing was claimed: idle (nothing due) and
@@ -788,6 +789,18 @@ async function claimAndRunNextJob({
       }
     }
 
+    // Per-module latency and finding counts (Mission Control S0). Never fails
+    // the tick: a lost write is reported as persistence: not_checked.
+    let persistence;
+    if (typeof recordModuleStats === 'function') {
+      try {
+        persistence = await recordModuleStats(job.event_id || String(job.id), scanResult.modules);
+      } catch (err) { // error-ok — reported in the tick response below
+        console.warn('[scan-worker] module stats write failed (continuing):', err && err.message ? err.message : err);
+        persistence = { state: 'not_checked', reason: 'module stats write threw' };
+      }
+    }
+
     // Fire callback with the real result, retried through transient
     // failures — a lost callback makes a perfect scan look like it never
     // ran. Still never throws to the tick.
@@ -810,7 +823,9 @@ async function claimAndRunNextJob({
       );
     }
 
-    return { ok: true, ran: job.id, reclaimed };
+    return persistence
+      ? { ok: true, ran: job.id, reclaimed, persistence }
+      : { ok: true, ran: job.id, reclaimed };
   }
 
   // Scan failed. Decide whether to retry or dead-letter.

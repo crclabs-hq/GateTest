@@ -15,9 +15,8 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { LiveProbeRunner } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 const { XSS_PAYLOADS } = require('../core/payload-library');
-const { authorize, AuthorizationRefusedError } = require('../core/authorization-gate');
 
 const XSS_PROBE_MARKER = '__gatetest_xss_probe__';
 
@@ -56,23 +55,15 @@ class LiveXssModule extends BaseModule {
       return;
     }
 
-    try {
-      await authorize({
-        url: baseUrl, consent: cfg.consent, actorId: cfg.actorId,
-        actorIp: cfg.actorIp, moduleName: 'liveXss',
-        dnsResolver: cfg.dnsResolver, auditDir: cfg.auditDir,
-      });
-    } catch (err) {
-      if (err instanceof AuthorizationRefusedError) {
-        result.addCheck('live-xss:refused', true, {
-          severity: 'info', message: `Authorization refused: ${err.reason}`, reason: err.reason,
-        });
-        return;
-      }
-      throw err;
+    // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
+    const prepared = await prepareLiveRunner(cfg, 'liveXss', baseUrl);
+    noteIgnoredConfig(result, 'live-xss', prepared);
+    if (prepared.refusal) {
+      recordNotTested(result, 'live-xss', prepared.refusal);
+      return;
     }
 
-    const runner = cfg.runner || new LiveProbeRunner(cfg.runnerOpts || {});
+    const runner = prepared.runner;
     const findings = [];
 
     for (const target of targets.slice(0, cfg.maxTargets || 50)) {

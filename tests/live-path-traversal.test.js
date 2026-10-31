@@ -8,14 +8,15 @@ const LivePathTraversalModule = require('../src/modules/live-path-traversal');
 const { detectTraversalLeak } = LivePathTraversalModule;
 const { ARMED_ENV } = require('../src/core/authorization-gate');
 
+const { LiveProbeRunner } = require('../src/core/live-probe-runner');
 const VALID_TOKEN = 'a'.repeat(64);
 const makeResult = () => ({ checks: [], addCheck(n, p, d = {}) { this.checks.push({ name: n, passed: p, ...d }); } });
 const makeFakeRunner = (responses) => {
   let i = 0;
-  return {
+  return Object.assign(new LiveProbeRunner({ benign: true }), {
     probe: async () => responses[i++] || responses[responses.length - 1] || { ok: true, body: '', timeMs: 5 },
     summary: () => ({ totalRequests: i, aborted: false, abortReason: null, durationMs: 100, hostsTouched: [] }),
-  };
+  });
 };
 
 describe('livePathTraversal — leak detection', () => {
@@ -63,7 +64,7 @@ describe('livePathTraversal — module', () => {
           auditDir: tmpDir,
         },
       });
-      assert.ok(r.checks.find((c) => c.name === 'live-path-traversal:refused'));
+      assert.ok(r.checks.find((c) => c.name === 'live-path-traversal:not-checked'));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -463,6 +463,7 @@ const HELP = `
                        and the human report go to stderr instead. Shape:
                          { url, pagesScanned, generatedAt, result, exitCode,
                            findings: [ { type, severity, message, url, pages? } ],
+                           timing?, pageTimings?, indexability?, politeness?,
                            pageChecks?: { crawled, checked, notChecked, cap } }
                        Default (no flag): unchanged text output.
                        --crawl alone runs the crawl (liveCrawler) only.
@@ -497,6 +498,20 @@ const HELP = `
     --crawl-storage-state <file>   Playwright storage-state JSON for a fully
                        logged-in browser crawl (export via
                        npx playwright codegen --save-storage=state.json <url>)
+    --crawl-allow-sensitive-auth  Also request the sensitive auth URLs a crawl never
+                       touches by default (password reset, forgot-password,
+                       magic link, 2FA/OTP, verify-email, unsubscribe, logout,
+                       delete-account). For the owner's own authenticated runs;
+                       a link that requires POST is never requested. Without it
+                       the report says "N sensitive auth URLs not fetched".
+                       robots.txt Disallow is always honoured for fetching
+                       ("N pages not fetched (robots.txt Disallow)", assets as
+                       "N assets not checked"); skipped URLs make the result
+                       "ALL CLEAR (N URLs not fetched: ...)", never a bare
+                       ALL CLEAR. A Crawl-delay is applied up to 10s and
+                       reported. With the browser engine, what Chromium loads
+                       for a page itself is outside this policy and reported
+                       as not checked.
     --hosts a.example,b.example  Extra hosts for the estate module (--module estate; URL from
                        modules.estate.url in .gatetest.json)
     --feedback         Show the latest crawl feedback report
@@ -1929,6 +1944,7 @@ function crawlAuthFromArgs(args) {
   }
   if (args.crawlCookie) auth.cookie = args.crawlCookie;
   if (args.crawlStorageState) auth.storageState = args.crawlStorageState;
+  if (args.crawlAllowSensitiveAuth) auth.allowSensitiveAuth = true;
   return auth;
 }
 
@@ -2159,6 +2175,11 @@ async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = f
           ...(Array.isArray(f.pages) ? { pages: f.pages } : {}),
         })),
       ],
+      // Where the crawl's time went, per page and in total, and what the SEO indexability checks skipped.
+      ...(data.timing ? { timing: data.timing, pageTimings: data.pageTimings || [] } : {}),
+      ...(data.indexability ? { indexability: data.indexability } : {}),
+      // What the crawl chose not to request: robots.txt Disallow, sensitive auth URLs, and any Crawl-delay applied.
+      ...(data.politeness ? { politeness: data.politeness } : {}),
       ...(selection.requestedBy ? { modules: { ran: ['liveCrawler', ...extraModules], notCrawlCapable: selection.skipped } } : {}),
       ...(pageChecks ? { pageChecks: { crawled: pageChecks.crawled, checked: pageChecks.checked, notChecked: pageChecks.notChecked, cap: pageChecks.cap } } : {}),
     };

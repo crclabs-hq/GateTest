@@ -311,6 +311,9 @@ async function ensureSchema(sql) {
   // per account so one customer's ids can never suppress another's rows.
   await sql`ALTER TABLE usage_events
     ADD COLUMN IF NOT EXISTS source_event_id TEXT`;
+  // Owner-of-scan lookups (noise-dismissals.js ownerOfScan) read by scan_id.
+  await sql`CREATE INDEX IF NOT EXISTS idx_usage_events_scan_id
+    ON usage_events (scan_id)`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event
     ON usage_events (account_key, source_event_id)
     WHERE source_event_id IS NOT NULL`;

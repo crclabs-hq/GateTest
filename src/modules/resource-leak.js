@@ -114,8 +114,18 @@ const ACQUIRE_PATTERNS = [
 
 // setInterval specifically — different rule (we check return-value
 // capture and `clearInterval`).
-const SETINTERVAL_ASSIGNED_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*setInterval\s*\(/;
-const SETINTERVAL_BARE_RE = /(?:^|[;\s])setInterval\s*\(/;
+// `global.setInterval` / `globalThis.setInterval` / `window.setInterval` is the
+// same timer as the bare call.
+const SI = '(?:(?:global|globalThis|window|self)\\s*\\.\\s*)?setInterval\\s*\\(';
+const SETINTERVAL_ASSIGNED_RE = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*${SI}`);
+// `this.t = setInterval(...)` / `self.timer = ...`: the handle lives on an object.
+const SETINTERVAL_PROP_RE = new RegExp(`(?<![\\w$.])((?:this|[A-Za-z_$][\\w$]*)(?:\\s*\\.\\s*[A-Za-z_$][\\w$]*)+)\\s*=(?!=)\\s*${SI}`);
+// `t = setInterval(...)` on an already-declared binding.
+const SETINTERVAL_REASSIGN_RE = new RegExp(`(?<![\\w$.])([A-Za-z_$][\\w$]*)\\s*=(?!=)\\s*${SI}`);
+// `timers.push(setInterval(...))`: the handle goes into a collection.
+const SETINTERVAL_COLLECT_RE = new RegExp(`\\.\\s*(?:push|unshift|add|set)\\s*\\([^()]*?${SI}`);
+const SETINTERVAL_BARE_RE = new RegExp(`(?:^|[;\\s])${SI}`);
+const SETINTERVAL_ANY_ASSIGN_RE = new RegExp(`=(?!=)\\s*${SI}`);
 
 // Issue #633 (Tallrig false-positive report): a setInterval that lives
 // inside a process-entrypoint function — start/startServer/main/run/init/
@@ -125,6 +135,22 @@ const SETINTERVAL_BARE_RE = /(?:^|[;\s])setInterval\s*\(/;
 // function. Whole-word match only — `startupCheck` or `startTicker` do
 // not count, just the bare entrypoint-shaped names themselves.
 const PROCESS_ENTRYPOINT_NAMES = new Set(['start', 'startserver', 'startdaemon', 'main', 'run', 'init', 'bootstrap', 'listen']);
+
+// A process-lifetime daemon: a module that installs its own signal handler
+// (`process.on('SIGTERM', ...)`) is the entry point of a process, so a timer at
+// its top level, or in the function that owns its main loop (`runLoop`,
+// `heartbeat`, `agentMain`), lives exactly as long as the process. Judged by
+// that structural signal, not by a filename glob. A timer inside a request
+// handler or a component in the same file is NOT covered: only top level and
+// loop-owner functions are.
+const DAEMON_SIGNAL_RE = /\bprocess\s*\.\s*(?:on|once|addListener)\s*\(\s*['"`](?:SIGTERM|SIGINT|SIGHUP|beforeExit)\b/;
+// A scope is a request / route / connection / event HANDLER when it is passed
+// to a registering call (`app.get('/x', (req, res) => {`, `ws.on('message', ...)`)
+// or takes request-shaped parameters. A timer in a handler runs once per
+// request or connection, so a signal handler elsewhere in the module does not
+// make it process-lifetime.
+const HANDLER_REGISTER_RE = /\.\s*(?:get|post|put|patch|delete|head|options|all|use|route|on|once|addListener|handle|ws|addEventListener|subscribe|listen|setRequestHandler|createServer)\s*\(/;
+const HANDLER_PARAM_RE = /^(?:req|res|request|response|ctx|context|reply|socket|ws|conn|connection|client|c|next|event|evt|stream|channel)$/;
 
 class ResourceLeakModule extends BaseModule {
   constructor() {
@@ -175,6 +201,7 @@ class ResourceLeakModule extends BaseModule {
     // `setInterval(` quoted in a string, and a `handle.close()` that exists
     // only in a comment are all data. Line numbers index the raw file.
     const lines = this._maskedLines(content);
+    const rawLines = content.split(/\r?\n/);
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -207,14 +234,14 @@ class ResourceLeakModule extends BaseModule {
       }
 
       // --- setInterval — captured but not cleared ---
-      const siAssigned = SETINTERVAL_ASSIGNED_RE.exec(line);
+      const siAssigned = SETINTERVAL_ASSIGNED_RE.exec(line) || this._propOrReassign(lines, line);
       if (siAssigned && this._isInsideInterfaceDeclaration(lines, i)) continue;
       if (siAssigned) {
-        const varName = siAssigned[1];
+        const varName = siAssigned[1].replace(/\s+/g, '');
         const cleared = this._isIntervalCleared(lines, i, varName);
-        const returned = this._isReturnedOrExported(lines, i, varName);
+        const returned = this._isReturnedOrExported(lines, i, varName, siAssigned.index + siAssigned[0].length);
         if (!cleared && !returned) {
-          const entrypoint = this._isProcessEntrypoint(lines, i);
+          const entrypoint = this._isProcessEntrypoint(lines, i, rawLines, siAssigned.index + siAssigned[0].length - 1);
           issues += this._flag(result, `resource-leak:uncleared-interval:${rel}:${i + 1}`, {
             severity: (isTestFile || entrypoint) ? 'info' : 'warning',
             file: rel,
@@ -238,10 +265,21 @@ class ResourceLeakModule extends BaseModule {
       // named like a timer — a type declaration never runs, so it cannot
       // leak a handle (AlecRae issue #771 GT-04: `interface Scheduler {
       // setInterval(fn: () => void, ms: number): NodeJS.Timeout; }`).
-      if (siBare && !SETINTERVAL_ASSIGNED_RE.test(line) && !/=\s*setInterval/.test(line)
+      const collected = SETINTERVAL_COLLECT_RE.exec(line);
+      if (collected && !this._isInsideInterfaceDeclaration(lines, i) && !lines.some((l) => /\bclearInterval\b/.test(l))) {
+        issues += this._flag(result, `resource-leak:uncleared-interval:${rel}:${i + 1}`, {
+          severity: isTestFile ? 'info' : 'warning',
+          file: rel,
+          line: i + 1,
+          message: `${rel}:${i + 1} \`setInterval(...)\` handle is stored in a collection and nothing in this file ever calls \`clearInterval\` — the interval keeps the event loop alive forever`,
+          suggestion: 'Clear every stored handle on shutdown: `for (const t of timers) clearInterval(t)`.',
+        });
+        continue;
+      }
+      if (siBare && !collected && !SETINTERVAL_ANY_ASSIGN_RE.test(line)
         && !this._isInsideInterfaceDeclaration(lines, i)
         && !this._isUnrefdInterval(lines, i)) {
-        const entrypoint = this._isProcessEntrypoint(lines, i);
+        const entrypoint = this._isProcessEntrypoint(lines, i, rawLines, siBare.index + siBare[0].length - 1);
         issues += this._flag(result, `resource-leak:setinterval:${rel}:${i + 1}`, {
           severity: (isTestFile || entrypoint) ? 'info' : 'error',
           file: rel,
@@ -293,7 +331,7 @@ class ResourceLeakModule extends BaseModule {
     // block process exit (AlecRae issue #771 GT-04). It is not a leak the
     // way a still-`ref`'d, never-cleared interval is, so it counts as
     // cleanup the same way `clearInterval` does.
-    const unrefRe = new RegExp(`\\b${escaped}\\s*\\??\\.\\s*unref\\s*\\(`);
+    const unrefRe = new RegExp(`\\b${escaped}\\s*\\??\\.\\s*unref\\s*(?:\\?\\.\\s*)?\\(`);
     const end = Math.min(lines.length, startLine + 200);
     for (let i = startLine; i < end; i += 1) {
       if (clearRe.test(lines[i]) || unrefRe.test(lines[i])) return true;
@@ -331,7 +369,7 @@ class ResourceLeakModule extends BaseModule {
           depth -= 1;
           if (depth === 0) {
             const rest = text.slice(c + 1) + ' ' + (lines[i + 1] || '');
-            if (/^\s*\??\.\s*unref\s*\(/.test(rest)) return true;
+            if (/^\s*\??\.\s*unref\s*(?:\?\.\s*)?\(/.test(rest)) return true;
             i = lines.length;
             break;
           }
@@ -349,7 +387,7 @@ class ResourceLeakModule extends BaseModule {
     return false;
   }
 
-  _isReturnedOrExported(lines, startLine, varName) {
+  _isReturnedOrExported(lines, startLine, varName, startCol = 0) {
     const escaped = this._escapeRegex(varName);
     const returnRe = new RegExp(`\\breturn\\s+[^;]*\\b${escaped}\\b`);
     const exportRe = new RegExp(`\\bmodule\\.exports\\b|\\bexport\\b[^;]*\\b${escaped}\\b|\\bexports\\.\\w+\\s*=\\s*${escaped}\\b`);
@@ -361,18 +399,110 @@ class ResourceLeakModule extends BaseModule {
     const pushRe = new RegExp(`\\.(?:push|unshift|set|add)\\s*\\([^)]*\\b${escaped}\\b`);
     const end = Math.min(lines.length, startLine + 80);
     for (let i = startLine; i < end; i += 1) {
-      const ln = lines[i];
+      // On the declaring line only the text AFTER the acquisition counts: the
+      // statement's own `this.t = ` / `exports.handler = ` is not an escape.
+      const ln = i === startLine ? lines[i].slice(startCol) : lines[i];
       if (returnRe.test(ln) || exportRe.test(ln) || propAssignRe.test(ln) || pushRe.test(ln)) return true;
     }
     return false;
   }
 
-  // Whether the setInterval at `lines[index]` sits inside a function whose
-  // name strongly suggests a process entrypoint (start/main/run/init/
-  // bootstrap/listen and friends) — see PROCESS_ENTRYPOINT_NAMES above.
-  _isProcessEntrypoint(lines, index) {
-    const name = this._enclosingFunctionName(lines, index);
-    return !!name && PROCESS_ENTRYPOINT_NAMES.has(name.toLowerCase());
+  // `x.y = setInterval(` / `x = setInterval(` as a regex match shaped like the
+  // declaration match (index, [0], [1]). A bare `x = ` on a name declared at
+  // module level (`let timer;` at column 0) is the start-once idiom.
+  _propOrReassign(lines, line) {
+    const prop = SETINTERVAL_PROP_RE.exec(line);
+    if (prop) return prop;
+    const re = SETINTERVAL_REASSIGN_RE.exec(line);
+    if (!re) return null;
+    const n = this._escapeRegex(re[1]);
+    if (lines.some((l) => new RegExp(`^(?:export\\s+)?(?:let|var)\\s+${n}\\b`).test(l))) return null;
+    return re;
+  }
+
+  // Is the setInterval at `lines[index]` (offset `col`) a timer that lives for
+  // the whole process? Two ways to be one:
+  //  1. a legacy entrypoint-named plain function (start/main/run/init/...), and
+  //  2. in a module that installs its own signal handler (a daemon): a timer at
+  //     module top level, or inside a function the module CALLS at top level
+  //     (`main()`).
+  // Either way, NOTHING enclosing it may be a request / route / connection /
+  // event handler (see HANDLER_REGISTER_RE), and a function name alone never
+  // proves anything: `startUpload(req, res)` is a handler whatever its name.
+  _isProcessEntrypoint(lines, index, rawLines, col) {
+    const scopes = this._scopesAt(lines, index, col);
+    if (scopes.some((sc) => sc.handler)) return false;
+    const fns = scopes.filter((sc) => sc.isFn);
+    const outer = fns[fns.length - 1];
+    const legacy = fns.length > 0 && fns.some((sc) => sc.name && !sc.method && PROCESS_ENTRYPOINT_NAMES.has(sc.name.toLowerCase()));
+    if (legacy) return true;
+    if (!rawLines || !this._isDaemonModule(lines, rawLines)) return false;
+    if (!outer) return true;
+    return !!outer.name && !outer.method && this._calledAtTop(lines, outer.name, outer.line);
+  }
+
+  // Every enclosing `{` of (index, col), innermost first. Scanned character by
+  // character so a handler whose braces open AND close on the timer's own line
+  // (`app.get('/x', (req, res) => { setInterval(...); })`) is seen.
+  _scopesAt(lines, index, col) {
+    const scopes = [];
+    let balance = 0;
+    for (let i = index; i >= 0; i -= 1) {
+      const text = lines[i] || '';
+      const from = i === index && col != null ? Math.min(col, text.length) : text.length;
+      for (let c = from - 1; c >= 0; c -= 1) {
+        if (text[c] === '}') balance += 1;
+        else if (text[c] === '{') {
+          if (balance > 0) { balance -= 1; continue; }
+          scopes.push(this._describeScope(lines, i, c));
+        }
+      }
+    }
+    return scopes;
+  }
+
+  // What opens at `lines[line][col]`: the statement text before the brace
+  // (back to the previous `;`, `{` or `}`), up to two lines of it.
+  _describeScope(lines, line, col) {
+    let head = (lines[line] || '').slice(0, col);
+    for (let k = line - 1; k >= Math.max(0, line - 2) && !/[;{}]/.test(head); k -= 1) head = (lines[k] || '') + '\n' + head;
+    head = head.slice(Math.max(head.lastIndexOf(';'), head.lastIndexOf('{'), head.lastIndexOf('}')) + 1);
+    const control = /^\s*(?:\}\s*)?(?:if|for|while|switch|try|catch|else|do|finally|with)\b/.test(head) || /^\s*$/.test(head) || /^\s*(?:\)\s*)?$/.test(head);
+    const method = /^\s*(?:(?:static|async|get|set|public|private|protected)\s+)*\*?\s*[A-Za-z_$][\w$]*\s*\([^)]*\)\s*(?::\s*[^={]+)?\s*$/.test(head) && !control;
+    const isFn = !control && (/\bfunction\b|=>/.test(head) || method);
+    const handler = isFn && (HANDLER_REGISTER_RE.test(head) || this._hasRequestParams(head));
+    const name = isFn ? this._extractFnNameFromLine(lines[line]) : null;
+    return { line, isFn, handler, method, name };
+  }
+
+  _hasRequestParams(head) {
+    const m = /\(([^()]*)\)\s*(?::\s*[^={]+)?\s*(?:=>)?\s*$/.exec(head) || /([A-Za-z_$][\w$]*)\s*=>\s*$/.exec(head);
+    if (!m) return false;
+    return m[1].split(',').some((p) => HANDLER_PARAM_RE.test(p.trim().replace(/^\.\.\./, '').split(/[:=?\s]/)[0]));
+  }
+
+  // Is `name(` called at module top level (outside every function), beyond its
+  // own declaration at `declLine`? `if (require.main === module) main();` and
+  // `main().catch(...)` count; `x.main(` and a call inside another function
+  // do not.
+  _calledAtTop(lines, name, declLine) {
+    const re = new RegExp(`(?<![\\w$.])${this._escapeRegex(name)}\\s*\\(`);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (i === declLine) continue;
+      const m = re.exec(lines[i] || '');
+      if (!m || /\bfunction\s*\*?\s*$/.test((lines[i] || '').slice(0, m.index))) continue;
+      if (this._scopesAt(lines, i, m.index).every((sc) => !sc.isFn && !sc.handler)) return true;
+    }
+    return false;
+  }
+
+  // The masked line proves `process.on(` is code; the raw line names the
+  // signal (the string is blank on the masked line).
+  _isDaemonModule(lines, rawLines) {
+    if (this._daemonCache && this._daemonCache.lines === lines) return this._daemonCache.value;
+    const value = lines.some((l, i) => /\bprocess\s*\.\s*(?:on|once|addListener)\s*\(/.test(l) && DAEMON_SIGNAL_RE.test(rawLines[i] || ''));
+    this._daemonCache = { lines, value };
+    return value;
   }
 
   // Walk outward through enclosing braces (on the already-masked lines, so

@@ -288,12 +288,32 @@
                               "done": false
                     },
                     {
-                              "id": "tallrig-gatetest-platform-key",
-                              "title": "Give the box a GateTest platform key from Tallrig so it can pull its runtime secrets",
-                              "since": "2026-10-28",
-                              "unblocks": "GT-F.96 reading fresh and the box pull running (D-AT, ADR-002 rev 2). GT-F.95 and GT-F.96 are merged (PR 7350); nothing pulls until the key is on the box and the installer has run with CONFIRM=1.",
-                              "step": "In Tallrig, mint a GateTest-tenant platform key under \"Connected apps\". On the box, append it to the env file without echoing it: read -rs K && printf '\\nTALLRIG_ENV_PULL_KEY=%s\\n' \"$K\" | sudo tee -a /opt/gatetest/website/.env.local >/dev/null; unset K; sudo chmod 600 /opt/gatetest/website/.env.local (bash; that is the whole command; the pull key has its own name because TALLRIG_API_KEY is the mail transport's key). GT-F.95 is merged (PR 7350, e740a2e0); once it has deployed, the installer previews first: run sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh to see what it would do and change nothing, then sudo CONFIRM=1 bash /opt/gatetest/scripts/deploy/install-env-pull.sh to install and enable it. Then open /admin/secrets and check it reads fresh. Never paste the key into chat.",
-                              "where": "Tallrig \"Connected apps\", then the Tallrig box env file (keyboard to env file only)",
+                              "id": "secrets-separation-revoke-tallrig-key",
+                              "title": "Revoke the GateTest-tenant platform key in Tallrig (secrets separation, ADR-007)",
+                              "since": "2026-10-31",
+                              "unblocks": "Closing the last credential GateTest ever held for Tallrig's tenant secrets. The pull is removed from the code; the key is now unused.",
+                              "step": "In Tallrig, open the GateTest tenant's platform keys (Connected apps) and revoke the key that was minted for the box's env pull. Nothing needs to be typed or pasted.",
+                              "where": "Tallrig Connected apps",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "secrets-separation-delete-tallrig-copies",
+                              "title": "Delete GateTest's secrets from Tallrig's tenant panel, AFTER the import is confirmed (ADR-007)",
+                              "since": "2026-10-31",
+                              "unblocks": "No copy of GateTest's secrets remains in Tallrig. Do this only once the deploy log line reads [tallrig-env-import] state=imported (or done) and the site is healthy.",
+                              "step": "Confirm the line in the box's deploy journal (journalctl -u gatetest-pull-deploy.service, look for state=imported or state=done). Then delete the GateTest tenant's secrets in Tallrig's tenant secrets panel. If the line reads state=not_checked, do NOT delete anything: the reason names the fix.",
+                              "where": "Tallrig tenant secrets panel, after the box journal shows state=imported",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "secrets-separation-remove-pull-key",
+                              "title": "Remove TALLRIG_ENV_PULL_KEY from the box env file (ADR-007)",
+                              "since": "2026-10-31",
+                              "unblocks": "The box env file keeps only its bootstrap set; no Tallrig credential for secrets remains on the box.",
+                              "step": "On the box, edit /opt/gatetest/website/.env.local (chmod 600) and delete the line that begins TALLRIG_ENV_PULL_KEY (and any VAPRON_ or CRONTECH_ spelling of it). Do not paste its value anywhere. Also delete /var/lib/gatetest/unit-env/tallrig.env.migrated after a day of healthy running.",
+                              "where": "The box env file, by keyboard",
                               "priority": 2,
                               "done": false
                     },
@@ -352,7 +372,7 @@
                               "title": "Turn on branch protection for main on Gluecron: require CI — merge gate and one approval on the exact head",
                               "since": "2026-10-31",
                               "unblocks": "No red, unreviewed or direct-pushed change can reach production. Read 2026-10-31 with gluecron_get_branch_protection: protected false (merge train on, batch 4). Closes the two cases in investigate-unreviewed-merge-actor; GT-0.5 (D-D). The GitHub item branch-protection-no-red-merges was for the frozen mirror.",
-                              "step": "Gluecron → ccantynz/gatetest → Settings → Branches → add a rule for main: required check \"CI — merge gate\", required approvals 1, block force-push and deletion, keep auto-merge and the merge train on. Save.",
+                              "step": "Call gluecron_set_branch_protection {owner:\"ccantynz\", repo:\"gatetest\", branch:\"main\", required_checks:[\"CI — merge gate\"], require_pr_run:true} (needs admin), or set the same rule in Gluecron → ccantynz/gatetest → Settings → Branches. Re-read 2026-10-31 18:09Z: eleven PRs merged today under the contract only; the rule is still not set.",
                               "where": "Gluecron settings for ccantynz/gatetest",
                               "priority": 1,
                               "done": false
@@ -362,8 +382,8 @@
                               "title": "Decide the daily ceiling for server-key AI calls (D-C; proposed $10/day)",
                               "since": "2026-10-31",
                               "unblocks": "GT-F.104. Until GATETEST_DAILY_API_BUDGET_USD is set there is no daily ceiling on the automatic callers (website/app/lib/server-spend-guard.js).",
-                              "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in the Tallrig secrets panel yourself.",
-                              "where": "Reply in session; Tallrig /dashboard/secrets",
+                              "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in GateTest's own panel at /admin/secrets yourself.",
+                              "where": "Reply in session; GateTest /admin/secrets",
                               "priority": 2,
                               "done": false
                     },
@@ -419,10 +439,10 @@
                     },
                     {
                               "id": "gluecron-schedules-not-firing",
-                              "title": "Gluecron has fired no scheduled workflow for ccantynz/gatetest since 2026-10-26 19:07Z: the precision, E2E, mutation, fleet-crawl and estate-probe nightlies are silent",
+                              "title": "Gluecron has never fired 6 scheduled workflows for ccantynz/gatetest on their schedule: the precision, E2E, mutation, fleet-crawl and estate-probe nightlies are silent",
                               "since": "2026-10-31",
-                              "unblocks": "The checks that judge what the merge gate does not (Doctrine §2 precision corpus, website E2E, mutation, the daily site crawl, readiness probe). Measured 2026-10-31 with gluecron_list_workflow_runs event=schedule: the newest schedule run of any workflow is cron-ticks run 4124 at 2026-10-26T19:07Z (cron-ticks was deleted that day, D-F); no fleet-crawl run exists at all. A manual dispatch works: the session dispatched precision.yml on main at 08:59Z (run 90656412, commit 967347ed).",
-                              "step": "On the Gluecron side, check why the schedule trigger stopped for this repository after cron-ticks.yml was deleted (the scheduler may have been registered per workflow file and dropped the rest). Until it is fixed, a session can dispatch the nightlies by hand; GT-F.29, F.64 and F.79 wait on real runs.",
+                              "unblocks": "The checks that judge what the merge gate does not (Doctrine §2 precision corpus, website E2E, mutation, the daily site crawl, readiness probe). Measured 2026-10-31 with gluecron_list_workflow_runs event=schedule: the newest schedule run of any workflow is cron-ticks run 4124 at 2026-10-26T19:07Z (cron-ticks was deleted that day, D-F); no fleet-crawl run exists at all. A manual dispatch works: the session dispatched precision.yml on main at 08:59Z (run 90656412, commit 967347ed). Re-measured by the Gluecron session 2026-10-31: 6 workflows have NEVER fired on a schedule (not \"stopped on 10-26\"). The client-side resync (PR 7609, which touched every scheduled workflow) was negative: estate-probe did not fire at the 16:41Z slot. Gluecron owns the fix; the cause is production state (schedule_crons, a pause stamp, or a tick error). Manual dispatch works: fleet-crawl run #23 (3f6e9bd3) succeeded 16:12-16:18Z.",
+                              "step": "Gluecron side: inspect schedule_crons, any pause stamp and the scheduler tick error for ccantynz/gatetest and fix the registration. Nothing is needed from this repo (PR 7609 proved the client-side resync does not help). Until fixed, a session dispatches the nightlies by hand; GT-F.2, F.29, F.64 and F.79 wait on real scheduled runs.",
                               "where": "Gluecron scheduler for ccantynz/gatetest",
                               "priority": 1,
                               "done": false
@@ -465,6 +485,106 @@
                               "step": "(1) The real-PostgreSQL heavy test of its SQL must be green in the merge gate (follow-up PR in flight 2026-10-31). (2) Wire Tallrig inbound mail to POST /api/support/inbound with GATETEST_SUPPORT_INBOUND_SECRET (contract: JSON {from, subject, text}; bearer or X-Signal-Signature HMAC over the raw body). (3) Decide whether to send an auto-reply (public communication, Boss Rule 9). Then set the flag in the Tallrig secrets panel.",
                               "where": "Tallrig mail routing and secrets panel",
                               "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "gluecron-dependency-reindex",
+                              "title": "Click Reindex on the Gluecron dependency graph for ccantynz/gatetest",
+                              "since": "2026-10-31",
+                              "unblocks": "Gluecron's security scan can then check our dependencies (it has no index to read today).",
+                              "step": "Open gluecron.com/ccantynz/gatetest/dependencies and click \"Reindex\".",
+                              "where": "gluecron.com/ccantynz/gatetest/dependencies",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "decision-adr-005-pentest-edition",
+                              "title": "Decide the pen-test edition (ADR-005): schedule, lawyer and insurance, pricing, a human head-to-head, lab apps, our own signed scope",
+                              "since": "2026-10-31",
+                              "unblocks": "ADR-005 stage 0 (the safety gate, PR 7638) can ship, but nothing beyond it may run against a target until these are decided. Pricing and new dependencies are Boss Rules 3 and 2.",
+                              "step": "Read the ADR-005 design under docs/plans/ and answer: (1) when to schedule it; (2) a lawyer for the rules of engagement, terms and AUP, plus insurance; (3) pricing; (4) commission a human pen test of Gluecron, Tallrig and GateTest for the head-to-head; (5) approve the lab vulnerable apps (Boss Rule 2); (6) sign the scope for our own estate.",
+                              "where": "docs/plans/ (ADR-005, merged in PR 7632)",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "decision-adr-006-soc2-evidence",
+                              "title": "Decide the SOC 2 evidence product (ADR-006): schedule, pricing, auditor relationship",
+                              "since": "2026-10-31",
+                              "unblocks": "ADR-006 stage 1 can start. No SOC 2 mapping is sold today (Craig 2026-10-01); this decides whether and when it becomes a product.",
+                              "step": "Read the ADR-006 design under docs/plans/ and answer the schedule, the price and whether to partner with an auditor.",
+                              "where": "docs/plans/ (ADR-006, merged in PR 7632)",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "confirm-999-pentest-figure",
+                              "title": "Confirm or remove the \"$999 Pen Test\" figure in docs/legal/pentest-compliance-plan.md (line 7)",
+                              "since": "2026-10-31",
+                              "unblocks": "The figure was never decided and sits in a legal plan as if it were a tier. Pricing is Boss Rule 3.",
+                              "step": "Say \"keep $999\" (then it is recorded as a decision) or \"remove it\" (the next docs pass strips it).",
+                              "where": "docs/legal/pentest-compliance-plan.md",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "review-gt-d8-grade-pages",
+                              "title": "Look at draft PR 7612 (GT-D.8 public grade pages, dark behind a flag) and answer two questions",
+                              "since": "2026-10-31",
+                              "unblocks": "GT-D.8 can go from dark to live. Approved as dark and flag-off; waiting for your look.",
+                              "step": "Answer: (1) pages only for requested scans? (2) accept \"grade not checked\" on a page until hosted scans run untrusted?",
+                              "where": "Gluecron PR ccantynz/gatetest#7612",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "decision-gating-mode-advisory",
+                              "title": "Decide whether .gatetest.json gating.mode \"advisory\" is supported (Forbidden #24 and #25)",
+                              "since": "2026-10-31",
+                              "unblocks": "Tallrig's config relies on gating.mode advisory; GateTest ignores the key and now reports it (PR 7634). A soft-fail mode touches the CI-gate rule and the admin rule.",
+                              "step": "Reply: support it for local hooks only, support it everywhere, or refuse it (then Tallrig drops the key).",
+                              "where": "Reply in session",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "route-tallrig-findings-15e8533c",
+                              "title": "Route the Tallrig findings from GateTest's read-only scan at 15e8533c (no Tallrig session exists)",
+                              "since": "2026-10-31",
+                              "unblocks": "Seven findings, one possibly high, sit unrouted. ADR-004 routes findings to the owner; there is no owner session to receive them.",
+                              "step": "Give them to whoever works on Tallrig: (1) the substrate systemd unit cannot start (ProtectHome=yes vs /root/.bun), high if in use; (2) object-storage delete orphans blobs (object-storage.ts:634, :944); (3) x-tenant-id picks the image-optimizer allowlist (handler.ts:180, server.ts:47); (4) the encryption key is a bare sha256(SESSION_SECRET) (crypto.ts:66); (5) deploy.sh hides failed installs with `|| true`; (6) 79 unlabelled form controls; (7) UNSURE, potentially high: the orchestrator deploy and rollback API relies only on loopback or on-box checks.",
+                              "where": "Tallrig repo (gluecron.com/ccantynz/tallrig)",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "tallrig-gatetest-json-keys",
+                              "title": "Tallrig .gatetest.json: move 8 ignored keys to supported ones",
+                              "since": "2026-10-31",
+                              "unblocks": "GateTest ignores 8 keys in Tallrig's config (now reported since PR 7634), so Tallrig believes settings are in force that are not.",
+                              "step": "Have the Tallrig side replace each reported key with the supported one (modules.<name>.severity etc.); run gatetest on Tallrig and read the unknown-keys notice.",
+                              "where": "Tallrig .gatetest.json",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "mutual-scanning-bot-tokens",
+                              "title": "Mutual scanning: create per-repo bot identities for cross-repo issue filing (ADR-004 stage 3)",
+                              "since": "2026-10-31",
+                              "unblocks": "Findings can route to the owning repo as issues; without separate bot identities GateTest would file as you.",
+                              "step": "Create one bot identity per repo (Gluecron, Tallrig, GateTest) with issue-write on the other two; put the tokens in the Tallrig secrets panel yourself, never in chat.",
+                              "where": "ADR-004 stage 3; Tallrig secrets panel",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "decision-marketing-honesty-table",
+                              "title": "Marketing copy decisions from the honesty table in docs/marketing/MARKET-PAIN-POINTS.md",
+                              "since": "2026-10-31",
+                              "unblocks": "Public comparison copy is Boss Rule 8. SonarQube \"Same rules\" and the Snyk comparison rows overstate what we prove; the Dependabot tile becomes true once PR 7637 merges (license risks are still missing).",
+                              "step": "For each row choose: keep, soften, or remove. Decide the Dependabot tile after 7637 merges.",
+                              "where": "docs/marketing/MARKET-PAIN-POINTS.md",
+                              "priority": 2,
                               "done": false
                     }
           ]

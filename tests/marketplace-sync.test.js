@@ -237,7 +237,7 @@ const NON_INSTALLATION_CALLS = {
   'website/app/api/auth/callback/route.ts': { token: "signed-in user's OAuth token", calls: ['GET /user', 'GET /user/emails'] },
   'website/app/api/github/admin-callback/route.ts': { token: "admin's OAuth token", calls: ['GET /user'] },
   'website/app/api/scan/fix/route.ts': { token: 'no token (public release list)', calls: ['GET /repos/{x}/{x}/releases'] },
-  'website/app/api/scan/fleet/route.ts': { token: 'operator PAT or none', calls: ['GET /users/{x}/repos'] },
+  'website/app/api/scan/fleet/route.ts': { token: 'operator PAT (admin callers only)', calls: ['GET /users/{x}/repos'] },
   'website/app/lib/admin-build-status.ts': { token: 'operator PAT or none', calls: ['GET /repos/{x}/{x}/compare/main...{x}'] },
 };
 

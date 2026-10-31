@@ -32,6 +32,38 @@ const { maskSource } = require('./source-strip');
 const AUTH_PATH_RE = /(?:^|\/)[^/]*(?:auth|credential|session|api-key|apikey|token|login|middleware|vendor)[^/]*(?:\/|\.[jt]sx?$)/i;
 const SHUT_OFF = 'suspended|disabled|banned|blocked|deactivated|inactive';
 
+// ── tokens, not substrings (Doctrine 5) ─────────────────────────────────
+// An identifier is read as its camelCase / snake_case segments, so
+// `loadAccountBlock` is {load, account, block} and `emailTrackingTokens` is
+// {email, tracking, tokens}: a word is evidence only as a whole segment.
+function identTokens(name) {
+  return String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[\s_$]+/).map((t) => t.toLowerCase()).filter(Boolean);
+}
+const IDENT_RE = /[A-Za-z_$][\w$]*/g;
+const OWNER_STATE_TOKEN_RE = /^(?:suspend\w*|removed|banned|blocked|disabled|deactivat\w*|offboard\w*|eligib\w*|active|inactive)$/;
+const OWNER_SUBJECT_TOKENS = new Set(['account', 'user', 'owner', 'tenant']);
+const STATE_NOUN_TOKENS = new Set(['block', 'blocks', 'state', 'status']);
+/** True when some identifier in `text` names an owner's account state, by segments. */
+function hasOwnerStateTokens(text) {
+  for (const id of String(text).match(IDENT_RE) || []) {
+    const toks = identTokens(id);
+    if (toks.some((t) => OWNER_STATE_TOKEN_RE.test(t))) return true;
+    if (toks.some((t) => OWNER_SUBJECT_TOKENS.has(t)) && toks.some((t) => STATE_NOUN_TOKENS.has(t))) return true;
+  }
+  return false;
+}
+const CRED_TOKENS = new Set(['key', 'keys', 'apikey', 'apikeys', 'bearer', 'credential', 'credentials', 'secret', 'secrets', 'pat']);
+const TOKEN_QUALIFIERS = new Set(['auth', 'access', 'api', 'bearer', 'session']);
+/** The code names a credential (an API key, a bearer or access token), not a single-purpose link token. */
+function hasCredentialTokens(text) {
+  for (const id of String(text).match(IDENT_RE) || []) {
+    const toks = identTokens(id);
+    if (toks.some((t) => CRED_TOKENS.has(t))) return true;
+    if (toks.includes('token') && toks.some((t) => TOKEN_QUALIFIERS.has(t))) return true;
+  }
+  return false;
+}
+
 /** Function-sized windows: from each line that opens a function to its closing brace. */
 function functionBodies(masked) {
   const out = [];
@@ -75,6 +107,57 @@ function identifierAsCredential(relPath, masked) {
   return findings;
 }
 
+// The receiver of a `X.status === "suspended"` comparison, and whether an
+// allow-list `if` on the SAME `X.status` GATES it: the comparison sits inside
+// the refusing branch of a negated allow-list, or the allow-list branch exits
+// (return / throw) before the comparison is reached. A ternary that picks a
+// label, or an allow-list branch that only counts something, gates nothing.
+const DENY_RECEIVER_RE = /([\w$][\w$.[\]]*)\.status\s*(?:===|!==|==|!=)\s*["'`]|["'`]\s*(?:===|!==|==|!=)\s*([\w$][\w$.[\]]*)\.status\b/;
+const ALLOW_STATE_RE = /["'`](?:active|provisioning|ok|enabled|live|ready|trialing|paid)["'`]/;
+const EXIT_RE = /\b(?:return|throw)\b/;
+
+/** The if-body that starts on line k: its last line and its text. */
+function ifBody(masked, k) {
+  const line = masked[k];
+  const open = line.indexOf('{', Math.max(0, line.indexOf('if')));
+  if (open === -1) {
+    const rest = line.slice(line.lastIndexOf(')') + 1);
+    return /\S/.test(rest) ? { end: k, text: rest } : { end: k + 1, text: masked[k + 1] || '' };
+  }
+  let depth = 0;
+  const out = [];
+  for (let j = k; j < Math.min(masked.length, k + 80); j += 1) {
+    const ln = j === k ? line.slice(open) : masked[j];
+    out.push(ln);
+    for (const ch of ln) { if (ch === '{') depth += 1; else if (ch === '}') depth -= 1; }
+    if (depth <= 0) return { end: j, text: out.join('\n') };
+  }
+  return { end: k, text: out.join('\n') };
+}
+/** No `}` between lines a and b closes a scope the guard lives in. */
+function scopeKept(masked, a, b) {
+  let depth = 0;
+  for (let j = a; j < b; j += 1) {
+    for (const ch of masked[j]) { if (ch === '{') depth += 1; else if (ch === '}') depth -= 1; }
+    if (depth < 0) return false;
+  }
+  return true;
+}
+function allowListAbove(masked, i, receiver) {
+  const subject = `${receiver}.status`;
+  for (let k = Math.max(0, i - 25); k < i; k += 1) {
+    const l = masked.raw[k];
+    if (l.indexOf(subject) === -1 || !/\bif\s*\(/.test(masked[k])) continue;
+    const listed = /\.(?:includes|has)\s*\(/.test(l);
+    if (!listed && !(ALLOW_STATE_RE.test(l) && /(?:===|!==|==|!=)/.test(l))) continue;
+    const negated = listed ? /!\s*[^;]*?\.(?:includes|has)\s*\(/.test(l) : /!==?\s*["'`]/.test(l);
+    const { end, text } = ifBody(masked, k);
+    if (negated && i <= end) return true;
+    if (i > end && EXIT_RE.test(text) && scopeKept(masked, end + 1, i)) return true;
+  }
+  return false;
+}
+
 function denyListStatus(relPath, masked) {
   if (!AUTH_PATH_RE.test(relPath)) return [];
   const re = new RegExp(`\\.status\\s*(?:===|!==|==|!=)\\s*["'\`](?:${SHUT_OFF})["'\`]|["'\`](?:${SHUT_OFF})["'\`]\\s*(?:===|!==|==|!=)\\s*[\\w$.]+\\.status\\b`);
@@ -84,6 +167,8 @@ function denyListStatus(relPath, masked) {
     // only where the masked line has the comparison shape.
     if (!/\.status\s*(?:===|!==|==|!=)\s*["'`]/.test(line) && !/["'`]\s*(?:===|!==|==|!=)\s*[\w$.]+\.status\b/.test(line)) return;
     if (!re.test(masked.raw[i])) return;
+    const who = DENY_RECEIVER_RE.exec(masked.raw[i]);
+    if (who && allowListAbove(masked, i, who[1] || who[2])) return;
     findings.push({
       rule: 'deny-list-status',
       line: i + 1,
@@ -97,6 +182,69 @@ function denyListStatus(relPath, masked) {
 
 const OWNER_STATE_RE = /\b(?:suspend\w*|Suspend\w*|removed\w*|Removed\w*|blocked\w*|Blocked\w*|disabled\w*|deactivat\w*|accountBlock\w*|isUser\w*|userState|ownerState|isActive\w*|banned\w*)\b/;
 
+// A key door SETS THE PRINCIPAL from the key row: a request context write
+// (`c.set("userId", key.userId)`, `req.userId = key.userId`) or an answer a
+// caller trusts (`{ valid: true, userId: key.userId }`). A list, an insert, or
+// a one-shot link token that merely carries `userId` is not a door.
+const OWNER_FIELD = '(?:userId|ownerId|user_id|owner_id)';
+const ANSWER_OK_RE = /\b(?:valid|ok|authenticated|authorized|success)\s*:\s*true\b/;
+// A resolver handed the key's owner: its name says it loads / checks / guards.
+const RESOLVER_TOKENS = new Set(['resolve', 'load', 'check', 'assert', 'require', 'ensure', 'verify', 'authorize', 'validate', 'guard', 'principal', 'owner', 'live', 'eligible']);
+
+function principalSinkAt(body, rawKeyVar) {
+  const keyVar = rawKeyVar.replace(/\$/g, '\\$');
+  const set1 = new RegExp(`\\.set\\(\\s*["'\`][^"'\`]*["'\`]\\s*,\\s*${keyVar}\\.${OWNER_FIELD}\\b`);
+  const assign = new RegExp(`\\b(?:req|request|ctx|context|locals|auth)\\.[\\w.]*\\s*=\\s*${keyVar}\\.${OWNER_FIELD}\\b`);
+  const field = new RegExp(`\\buserId\\s*:\\s*${keyVar}\\.${OWNER_FIELD}\\b`);
+  const plain = new RegExp(`\\buserId\\s*=\\s*${keyVar}\\.${OWNER_FIELD}\\b`);
+  const text = body.join('\n');
+  return body.findIndex((l, j) => set1.test(l) || assign.test(l)
+    || (field.test(l) && ANSWER_OK_RE.test(body.slice(Math.max(0, j - 3), j + 4).join('\n')))
+    || (plain.test(l) && (/\.set\(\s*["'`]/.test(text) || ANSWER_OK_RE.test(text))));
+}
+
+const CHECK_NAME_OK = (name) => identTokens(name).some((t) => RESOLVER_TOKENS.has(t)) || hasOwnerStateTokens(name);
+const escId = (id) => id.replace(/\$/g, '\\$');
+
+/** A same-file function that THROWS on a blocked owner: its discarded call still decides. */
+function throwsOnBlockedOwner(masked, name) {
+  const decl = new RegExp(`\\b(?:function\\s+${escId(name)}\\b|(?:const|let)\\s+${escId(name)}\\s*=)`);
+  const at = masked.findIndex((l) => decl.test(l));
+  if (at < 0) return false;
+  const win = masked.slice(at, at + 40).join('\n');
+  return /\bthrow\b/.test(win) && (OWNER_STATE_RE.test(win) || hasOwnerStateTokens(win.replace(new RegExp(`\\b${escId(name)}\\b`, 'g'), '')));
+}
+
+/**
+ * The owner check GATES the principal: a resolver / checker is handed
+ * `key.userId` and its result is used in a condition (inline, or through the
+ * variable it was assigned to) before the principal is set — or, if after,
+ * with no `next()` / `return` between the set and the decision. A call whose
+ * result is thrown away decides nothing, unless the callee is a same-file
+ * function that throws on a blocked owner.
+ */
+function ownerCheckGates(body, rawKeyVar, setAt, masked) {
+  const keyVar = escId(rawKeyVar);
+  const arg = new RegExp(`\\b${keyVar}\\.${OWNER_FIELD}\\b`);
+  for (let j = 0; j < body.length; j += 1) {
+    const call = new RegExp(`([A-Za-z_$][\\w$]*)\\s*\\([^()\\n]*\\b${keyVar}\\.${OWNER_FIELD}\\b`).exec(body[j]);
+    if (!call || !arg.test(body[j]) || !CHECK_NAME_OK(call[1])) continue;
+    const before = body[j].slice(0, call.index);
+    const assigned = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(before);
+    let decidedAt = -1;
+    if (/\b(?:if|while)\s*\(|!\s*(?:\(\s*)?(?:await\s+)?$|(?:\|\||&&|\?)\s*(?:await\s+)?$|\breturn\s+(?:await\s+)?$/.test(before)) decidedAt = j;
+    else if (assigned) {
+      const v = escId(assigned[1]);
+      const use = new RegExp(`\\b(?:if|while)\\s*\\([^)]*\\b${v}\\b|!\\s*${v}\\b|\\b${v}\\s*(?:\\?|&&|\\|\\|)|\\b${v}\\??\\.\\w+\\s*[!=]==?`);
+      decidedAt = body.findIndex((l, k) => k > j && use.test(l));
+    } else if (throwsOnBlockedOwner(masked, call[1])) decidedAt = j;
+    if (decidedAt < 0) continue;
+    if (decidedAt < setAt) return true;
+    if (!body.slice(setAt, decidedAt).some((l) => /\bnext\s*\(|\breturn\b/.test(l))) return true;
+  }
+  return false;
+}
+
 function keyDoorOwnerUnchecked(relPath, masked) {
   const findings = [];
   // The file as a whole is the last window: a middleware body is often an
@@ -104,13 +252,15 @@ function keyDoorOwnerUnchecked(relPath, masked) {
   for (const { start, end } of [...functionBodies(masked), { start: 0, end: masked.length - 1 }]) {
     const body = masked.slice(start, end + 1);
     const text = body.join('\n');
-    const keyVar = (text.match(/\b([A-Za-z_$][\w$]*)\.(?:expiresAt|revokedAt|expires_at|revoked_at)\b/) || [])[1];
-    if (!keyVar) continue;
-    const setAt = body.findIndex((l) => new RegExp(`(?:\\.set\\(\\s*["'\`]userId["'\`]\\s*,|\\buserId\\s*[:=])\\s*${keyVar}\\.(?:userId|ownerId|user_id|owner_id)\\b`).test(l)
-      // masking blanks the key name inside `c.set("userId", …)`; any quoted key counts
-      || new RegExp(`\\.set\\(\\s*["'\`][^"'\`]*["'\`]\\s*,\\s*${keyVar}\\.(?:userId|ownerId)\\b`).test(l));
-    if (setAt < 0) continue;
-    if (OWNER_STATE_RE.test(text)) continue;
+    // Every receiver whose expiry / revocation is read is a candidate key row:
+    // a select projection (`expiresAt: apiKeys.expiresAt`) names the table
+    // first, but the row the code goes on to trust is the one that sets the principal.
+    const candidates = [...new Set([...text.matchAll(/\b([A-Za-z_$][\w$]*)\.(?:expiresAt|revokedAt|expires_at|revoked_at)\b/g)].map((m) => m[1]))];
+    const hit = candidates.map((v) => ({ keyVar: v, setAt: principalSinkAt(body, v) })).find((c) => c.setAt >= 0);
+    if (!hit) continue;
+    const { keyVar, setAt } = hit;
+    if (!hasCredentialTokens(text)) continue;
+    if (OWNER_STATE_RE.test(text) || ownerCheckGates(body, keyVar, setAt, masked)) continue;
     const line = start + setAt + 1;
     if (findings.some((f) => f.line === line)) continue;
     findings.push({
@@ -124,13 +274,41 @@ function keyDoorOwnerUnchecked(relPath, masked) {
   return findings;
 }
 
+const CLEARING_VALUE_RE = /^(?:null|false|undefined|0)$/;
+// Names imported from a central account-state module (path has account +
+// state / status / block). Importing one proves nothing: the suspend path has
+// to CALL it.
+function accountStateImports(raw) {
+  const names = new Set();
+  for (const l of raw) {
+    const m = /(?:\bfrom\s*|\brequire\(\s*|\bimport\(\s*)["'`]([^"'`]+)["'`]/.exec(l);
+    if (!m) continue;
+    const toks = m[1].split(/[/\-_.]+/).map((t) => t.toLowerCase());
+    if (!toks.includes('account') || !toks.some((t) => STATE_NOUN_TOKENS.has(t) || t === 'blocked')) continue;
+    const clause = (/\bimport\s+([^;]*?)\s+from\b/.exec(l) || /\b(?:const|let|var)\s+([^=]+?)\s*=\s*require/.exec(l) || [])[1] || '';
+    for (const id of clause.replace(/\bas\b/g, ' ').match(IDENT_RE) || []) if (id !== 'type') names.add(id);
+  }
+  return names;
+}
+function callsAny(text, names) {
+  for (const n of names) if (new RegExp(`\\b${escId(n)}\\s*(?:\\(|\\.)`).test(text)) return true;
+  return false;
+}
+
 function suspendKeepsKeys(relPath, masked) {
   const findings = [];
+  const central = accountStateImports(masked.raw);
   for (const { start, end } of functionBodies(masked)) {
     const body = masked.slice(start, end + 1);
     const text = body.join('\n');
-    const flagAt = body.findIndex((l) => /\.set\(\s*\{[^}]*\b(?:suspendedAt|disabledAt|deactivatedAt|bannedAt|suspended|disabled)\s*:/.test(l));
+    // The flag must be WRITTEN to a blocking value: `suspendedAt: null` /
+    // `suspended: false` is the un-suspend path, which revokes nothing.
+    const flagAt = body.findIndex((l) => {
+      const m = /\.set\(\s*\{[^}]*\b(?:suspendedAt|disabledAt|deactivatedAt|bannedAt|suspended|disabled)\s*:\s*([^,}]*)/.exec(l);
+      return !!m && !CLEARING_VALUE_RE.test(m[1].trim());
+    });
     if (flagAt < 0) continue;
+    if (callsAny(text, central)) continue;
     if (!/\.delete\(\s*sessions\b|deleteSessions?\w*\(|revokeSessions?\w*\(/.test(text)) continue;
     if (/\b(?:api_?[Kk]eys?|[A-Za-z]*Keys?|tokens?|Tokens?|credentials?|Credentials?)\b(?![^(]*sessions)/.test(text.replace(/\.delete\(\s*sessions\b[^\n]*/g, '').replace(/\bsessions?\w*/gi, ''))) continue;
     const line = start + flagAt + 1;
@@ -204,4 +382,4 @@ function scanAccountState(relPath, content) {
   ];
 }
 
-module.exports = { scanAccountState, identifierAsCredential, denyListStatus, keyDoorOwnerUnchecked, suspendKeepsKeys, unsetCredentialAllows };
+module.exports = { identTokens, hasOwnerStateTokens, hasCredentialTokens, scanAccountState, identifierAsCredential, denyListStatus, keyDoorOwnerUnchecked, suspendKeepsKeys, unsetCredentialAllows };

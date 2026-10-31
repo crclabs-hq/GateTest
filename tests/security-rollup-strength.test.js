@@ -15,6 +15,8 @@
 //           WARNINGS; the rollup stayed an error and took confidence 1.0
 //           from the one blocking finding.
 //
+// UPDATE 2026-10-31: a rollup is also a NOTE (`rollup: true`, filed as info by the
+// runner), so it never blocks in addition to the findings it counts.
 // The rule: the rollup takes severity and confidence from ONE constituent —
 // the strongest by severity, then confidence — so it blocks exactly when a
 // constituent blocks. The positive controls are the half that matters.
@@ -79,8 +81,8 @@ describe('security:sql-injection-scan — inherits from its strongest constituen
     const r = await scan({ 'src/db.js': SQLI, 'test/utils/src/db.js': SQLI });
     const strong = r.sql.find((c) => c.file === 'src/db.js');
     assert.ok(strong && isBlockingCheck(strong), 'the src finding blocks');
-    assert.ok(isBlockingCheck(r.sqlRollup), 'the rollup blocks with it');
-    assert.strictEqual(r.sqlRollup.severity, 'error');
+    assert.strictEqual(isBlockingCheck(r.sqlRollup), false, 'the rollup is a note: the src finding is the one blocking unit');
+    assert.strictEqual(r.sqlRollup.severity, 'info');
     assert.strictEqual(r.sqlRollup.confidence, strong.confidence);
   });
 
@@ -88,7 +90,7 @@ describe('security:sql-injection-scan — inherits from its strongest constituen
     const r = await scan({ 'lib/users.js': SQLI });
     assert.strictEqual(r.sql.length, 1);
     assert.ok(isBlockingCheck(r.sql[0]));
-    assert.ok(isBlockingCheck(r.sqlRollup));
+    assert.strictEqual(isBlockingCheck(r.sqlRollup), false, 'one defect is one blocking unit, not two');
   });
 });
 
@@ -98,7 +100,7 @@ describe('security:secrets-scan — inherits severity as well as confidence', ()
     assert.strictEqual(r.secrets.length, 1);
     assert.strictEqual(r.secrets[0].severity, 'warning');
     assert.strictEqual(r.secretsRollup.passed, false, 'the rollup still reports the count');
-    assert.strictEqual(r.secretsRollup.severity, 'warning');
+    assert.strictEqual(r.secretsRollup.severity, 'info');
     assert.ok(!isBlockingCheck(r.secretsRollup));
   });
 
@@ -106,9 +108,9 @@ describe('security:secrets-scan — inherits severity as well as confidence', ()
     const r = await scan({ 'tests/auth/test_tokens.js': PASSWORD, 'src/config.js': PASSWORD });
     const strong = r.secrets.find((c) => c.file === 'src/config.js');
     assert.ok(strong && isBlockingCheck(strong));
-    assert.strictEqual(r.secretsRollup.severity, 'error');
+    assert.strictEqual(r.secretsRollup.severity, 'info');
     assert.strictEqual(r.secretsRollup.confidence, strong.confidence);
-    assert.ok(isBlockingCheck(r.secretsRollup));
+    assert.strictEqual(isBlockingCheck(r.secretsRollup), false, 'one defect is one blocking unit, not two');
   });
 });
 

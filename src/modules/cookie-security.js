@@ -151,7 +151,25 @@ const JS_SECURE_FALSE_RE = /\bsecure\s*:\s*false\b/;
 // payloads, self-scan 2026-07-15).
 const JS_WEAK_SECRET_SHAPE_RE = /\bsecret\s*:\s*['"]/;
 const JS_WEAK_SECRET_RE =
-  /\bsecret\s*:\s*['"](changeme|secret|default|password|keyboard cat|test|mysecret|sessionsecret|session-secret|abcd1234|foo|bar|change[_-]?me|your[_-]?secret[_-]?here|replace[_-]?me)['"]/iy;
+  /\bsecret\s*:\s*['"](changeme|secret|default|password|keyboard cat|test|mysecret|sessionsecret|session-secret|abcd1234|foo|bar|change[_-]?me|your[_-]?secret[_-]?here|replace[_-]?me|abc|abc123|abcdef|1234|123456|12345678|qwerty)['"]/iy;
+
+// A display label is not a secret: a UI map entry `secret: "Secret"` (Tallrig
+// KindBadge.tsx, #17805) is the key's OWN word, Capitalised, inside a label
+// map. Exempt only that, only in a label context: neighbouring lines are more
+// `key: "Text",` entries and nothing nearby configures a session/cookie. Any
+// other placeholder ("Changeme", "Password", "Default", "Test", "Keyboard cat")
+// keeps firing whatever its case.
+const LABEL_ENTRY_RE = /^\s*(?:[A-Za-z_$][\w$]*|["'][^"']+["'])\s*:\s*["'][^"']*["']\s*,?\s*$/;
+const SESSION_CONTEXT_RE = /session|cookie|csrf|jwt|auth|signing|hmac/i;
+
+function isLabelMapEntry(value, lines, i) {
+  if (value !== 'Secret') return false;
+  const near = lines.slice(Math.max(0, i - 3), i + 4);
+  const own = Math.min(3, i);
+  if (near.some((l, k) => k !== own && SESSION_CONTEXT_RE.test(l))) return false;
+  const neighbours = [lines[i - 1], lines[i + 1]].filter((l) => l !== undefined);
+  return neighbours.some((l) => LABEL_ENTRY_RE.test(l));
+}
 
 const JS_RULES = [
   { re: JS_HTTPONLY_FALSE_RE, id: 'js-httponly-false', sev: 'err', message: '`httpOnly: false` on a session cookie — readable from JS. XSS becomes session takeover.' },
@@ -579,7 +597,7 @@ class CookieSecurityModule extends BaseModule {
       }
 
       const weakMatch = this._matchOnRaw(code, line, JS_WEAK_SECRET_SHAPE_RE, JS_WEAK_SECRET_RE);
-      if (weakMatch) {
+      if (weakMatch && !isLabelMapEntry(weakMatch[1], lines, i)) {
         result.addCheck(`cookie-sec:js-weak-secret:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: `Session secret is a known-weak placeholder ("${weakMatch[1]}") — replace before deploy.`,

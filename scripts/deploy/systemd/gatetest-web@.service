@@ -1,12 +1,8 @@
 [Unit]
 Description=GateTest web app — blue/green instance on port %i
 Documentation=file:///opt/gatetest/docs/deploy/PULL-DEPLOY.md
-After=network-online.target gatetest-env-pull.service
+After=network-online.target
 Wants=network-online.target
-# A boot (or a blue/green start) pulls first so the first start sees fresh
-# secrets. Wants=, not Requires=: a failed or timed-out pull must never stop
-# the site starting; it then runs on the last good tallrig.env.
-Wants=gatetest-env-pull.service
 
 [Service]
 Type=simple
@@ -15,18 +11,19 @@ EnvironmentFile=/opt/gatetest/website/.env.local
 Environment=PORT=%i
 # Secrets, in the order systemd reads them (a later assignment of the same name
 # wins, and `next start` never overrides a variable already in process.env):
-#   1. .env.local: the box's bootstrap and local settings, including the
-#      platform key the pull itself needs.
-#   2. tallrig.env: Tallrig is the SOURCE OF TRUTH for runtime secrets. Its
-#      admin panel edits them; gatetest-env-pull.service pulls and renders
-#      this file (docs/ops/tallrig-env-pull.md).
-#   3. platform.env: the local admin secrets panel (docs/ops/secrets-panel.md)
-#      and the BREAK-GLASS override. It MUST stay the LAST EnvironmentFile=
-#      line, so a value stored here beats Tallrig's when Tallrig is wrong or
-#      unreachable.
-# The leading "-" is deliberate on this long-running service: tallrig.env and
-# platform.env do not exist until their first write, and a missing file must
-# not stop the site from starting.
+#   1. .env.local: the box's bootstrap and local settings (database URL, master
+#      key, CRON_SECRET).
+#   2. tallrig.env: LEGACY, MIGRATION ONLY (ADR-007). Nothing writes it any
+#      more. scripts/deploy/import-tallrig-env.js copies its names into the
+#      vault and renames it away once that is proved; until then an unmigrated
+#      box keeps loading it so no secret is lost. Remove this line in a later
+#      commit once every box shows the .tallrig-env-imported marker.
+#   3. platform.env: GateTest's own vault, rendered by /admin/secrets
+#      (docs/ops/secrets-panel.md). It is the source of truth and MUST stay
+#      the LAST EnvironmentFile= line.
+# The leading "-" is deliberate on this long-running service: the unit-env
+# files do not exist until their first write, and a missing file must not stop
+# the site from starting.
 EnvironmentFile=-/var/lib/gatetest/unit-env/tallrig.env
 EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
 # Bound to the same interior address the single-instance gatetest-web.service

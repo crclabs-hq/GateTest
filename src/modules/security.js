@@ -22,7 +22,8 @@ const BaseModule = require('./base-module');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
-const { bindingIsInert } = require('../core/inert-binding');
+const { bindingIsInert, bindingSanitisedKind } = require('../core/inert-binding');
+const { holeIsSanitised, sanitisedSpans, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
@@ -43,7 +44,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething } = require('../core/secret-value-shape');
+const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -158,6 +159,8 @@ function connectionStringIsDevDefault(matchedText) {
   const password = userinfo.slice(colon + 1);
   if (!password) return false;
   if (PLACEHOLDER_PASSWORD_RE.test(password)) return true;
+  // `.invalid` host / HTML-escaped `&lt;password&gt;`: src/core/secret-value-shape.js.
+  if (connectionStringIsInert(matchedText)) return true;
   const host = matchedText.slice(at + 1).split(/[/:?#]/)[0];
   return user === password && LOCAL_HOST_RE.test(host);
 }
@@ -279,29 +282,47 @@ const SQL_CONSTANT_SPLICE_RE = /^\s*(?:[A-Z][A-Z0-9_]+|\d+(?:\.\d+)?)\s*$/;
 
 const SQL_PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 
-function sqlSpliceIsConstantOnly(line, match, inert = () => false) {
+function sqlSpliceIsConstantOnly(line, match, inert = () => false, sanitisedBinding = () => null) {
   const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || (SQL_PLAIN_IDENT_RE.test(s.trim()) && inert(s.trim()));
+  // `const q = escapeLiteral(a)` is clear where its kind fits the quote slot.
+  const boundOk = (id, state) => SQL_PLAIN_IDENT_RE.test(id.trim()) && slotAllows(sanitisedBinding(id.trim()), state);
   const text = match[0];
   if (text.startsWith('`')) {
-    const splices = [...text.matchAll(/\$\{([^}]*)\}/g)].map((s) => s[1]);
-    return splices.length > 0 && splices.every(isInert);
+    // A hole is clear when it is inert OR a sanitising call / quote-doubled
+    // identifier the quote slot allows (src/core/sql-sanitizers.js, the one table).
+    const holes = [...text.matchAll(/\$\{([^}]*)\}/g)];
+    return holes.length > 0 && holes.every((h) => isInert(h[1])
+      || holeIsSanitised(text, h.index, h.index + h[0].length, h[1])
+      || boundOk(h[1], sqlStateBefore(text, h.index)));
   }
   // Concat form: the match ends at the first `+ ident`; walk the rest of the
   // `+` chain on the line. Anything that is not a constant, a literal or a
   // plain identifier ends the walk as "not constant" — conservative.
   const quote = text[0];
   const closeQuote = text.indexOf(quote, 1);
-  let rest = text.slice(closeQuote + 1) + line.slice(match.index + text.length);
+  let pos = match.index + closeQuote + 1; // absolute offset of `rest` in `line`
+  let rest = line.slice(pos);
   const piece = /^\s*\+\s*(?:([A-Za-z_$][\w.$]*)|'[^']*'|"[^"]*"|`[^`$]*`|\d+(?:\.\d+)?)/;
+  const advance = (n) => { rest = rest.slice(n); pos += n; };
   let sawIdent = false;
   for (;;) {
+    // `+ escapeIdentifier(x)`: a sanitising call is a whole operand, clear
+    // when the quote slot it lands in allows its kind.
+    const plus = /^\s*\+\s*/.exec(rest);
+    const call = plus && sanitisedSpans(rest.slice(plus[0].length)).find((sp) => sp.start === 0);
+    if (call) {
+      if (!slotAllows(call.quoting, sqlStateBefore(line, pos + plus[0].length, match.index))) return false;
+      sawIdent = true;
+      advance(plus[0].length + call.end);
+      continue;
+    }
     const p = piece.exec(rest);
     if (!p) break;
     if (p[1] !== undefined) {
       sawIdent = true;
-      if (!isInert(p[1])) return false;
+      if (!isInert(p[1]) && !boundOk(p[1], sqlStateBefore(line, pos + p[0].length - p[1].length, match.index))) return false;
     }
-    rest = rest.slice(p[0].length);
+    advance(p[0].length);
   }
   if (/^\s*\+/.test(rest)) return false; // a `+ something` we could not parse
   return sawIdent;
@@ -846,7 +867,7 @@ class SecurityModule extends BaseModule {
         // clean only when each one is (a constant-only first query used to
         // vouch for a request-input second one — review of #6803).
         const inert = (id) => bindingIsInert(lines, masked, i, id);
-        const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert));
+        const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert, (id) => bindingSanitisedKind(lines, masked, i, id)));
         if (!live) continue;
 
         // Built and used at a sink on the same line — flag directly.
@@ -953,7 +974,8 @@ class SecurityModule extends BaseModule {
   _rollupStrength(result, prefix) {
     const s = this._strongestLiveConstituent(result, prefix);
     if (!s) return {};
-    return { severity: s.severity, ...(s.confidence === null ? {} : { confidence: s.confidence }) };
+    // `rollup: true`: the runner files it as a note, so it never blocks IN ADDITION to the per-file findings it counts.
+    return { rollup: true, severity: s.severity, ...(s.confidence === null ? {} : { confidence: s.confidence }) };
   }
 
   _reportSqlInjection(result, relPath, lineNo) {
@@ -1445,9 +1467,13 @@ class SecurityModule extends BaseModule {
     // entropy guard means no credential-shaped value is ever quieted.
     // LABEL_RE stays this rule's own: it also accepts the bare word
     // (`password = "secret"`), which secrets.js deliberately keeps firing.
-    const labelValue = (matched) => {
+    // `ctx` carries the full assigned name (the text before the keyword) and
+    // the env-var names the file reads, for the slot-aware decisions.
+    const labelValue = (matched, ctx) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
-      return q ? LABEL_RE.test(q[1]) || valueNamesSomething(q[1]) : false;
+      if (!q) return false;
+      if (LABEL_RE.test(q[1]) || valueNamesSomething(q[1])) return true;
+      return assignmentNamesSomething(((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0], q[1], ctx);
     };
 
     let totalFindings = 0;
@@ -1474,6 +1500,7 @@ class SecurityModule extends BaseModule {
         continue;
       }
       const lines = content.split(/\r?\n/);
+      const readNames = envNamesReadIn(content);
       // Regex-literal context for the JS family (the one stripper that knows
       // a regex from a string): `/AKIA[0-9A-Z]{16}/` in a pattern table is a
       // description of a key's shape, not a key.
@@ -1541,7 +1568,7 @@ class SecurityModule extends BaseModule {
             // password position is checked explicitly.
             if (credentialIsFullyExpanded(match[0])) continue;
             if (connectionStringIsDevDefault(match[0])) continue;
-            if (pattern.identifierKeyed && labelValue(match[0])) continue;
+            if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
             // knew that (PUBLISHED_EXAMPLE_CREDENTIALS) — this rule reported

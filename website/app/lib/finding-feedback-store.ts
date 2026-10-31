@@ -30,6 +30,7 @@
  */
 
 import { getDb } from "./db";
+import { ensureOwnerColumn, insertDismissal } from "./noise-dismissals";
 
 const MAX_COMMENT_LEN = 500;
 const MAX_RULE_LEN = 200;
@@ -65,6 +66,7 @@ async function ensureSchema(): Promise<void> {
       )`;
       await sql`CREATE INDEX IF NOT EXISTS finding_dismissals_rule_idx ON finding_dismissals(rule)`;
       await sql`CREATE INDEX IF NOT EXISTS finding_dismissals_ts_idx ON finding_dismissals(ts DESC)`;
+      await ensureOwnerColumn(sql);
     } catch (err) { // error-ok — log-and-continue is intentional; failure here must not block the caller
       // eslint-disable-next-line no-console
       console.warn("[finding-feedback] schema init failed:", (err as Error)?.message);
@@ -96,6 +98,8 @@ export interface DismissalInput {
   reason?: string | null;
   comment?: string | null;
   ip?: string | null;
+  /** SHA-256 owner of the authenticated key (noise-dismissals.js ownerHashFor); null/absent = anonymous. */
+  ownerHash?: string | null;
 }
 
 export interface RecordResult {
@@ -130,12 +134,10 @@ export async function recordDismissal(input: DismissalInput): Promise<RecordResu
   try {
     await ensureSchema();
     const sql = getDb();
-    const rows = (await sql`
-      INSERT INTO finding_dismissals (scan_id, rule, file, line, reason, comment, ip)
-      VALUES (${scanId}, ${rule}, ${file}, ${line}, ${reason}, ${comment}, ${ip})
-      RETURNING id
-    `) as Array<{ id: string }>;
-    return { ok: true, id: rows[0]?.id };
+    const id = await insertDismissal(sql, {
+      scanId, rule, file, line, reason, comment, ip, ownerHash: input.ownerHash ?? null,
+    });
+    return { ok: true, id };
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn("[finding-feedback] recordDismissal failed:", (err as Error)?.message);

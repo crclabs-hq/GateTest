@@ -14,6 +14,9 @@ const { isImageRenderer, isNonUserFacingPage } = require('../core/scan-scope');
 // segment, `**` any depth, a bare prefix means everything under it. Applied to
 // link TARGETS here — `links.excludePatterns` (KI #52).
 const { compilePatterns } = require('../core/scan-paths');
+const { maskSource, literalKindAt } = require('../core/source-strip');
+
+const JS_COMMENT_EXTS = new Set(['.jsx', '.tsx']);
 
 // A docs-site route is written the way the SITE serves it, not the way the
 // repository stores it: `../getting-started`, `adapters/standalone`,
@@ -200,6 +203,7 @@ class LinksModule extends BaseModule {
 
       // Docs/examples that SHOW a placeholder href are not shipping one:
       // an MDX docs page demonstrating `<a href="#">` is documentation.
+      const jsFamily = JS_COMMENT_EXTS.has(ext);
       const isDocsExample = /(^|\/)(docs?|examples?|content|blog|stories|__stories__|fixtures?)\//i.test(relPath.replace(/\\/g, '/')) || ext === '.mdx' || ext === '.md';
       if (!isDocsExample) {
         const seenDead = new Set();
@@ -211,6 +215,10 @@ class LinksModule extends BaseModule {
             // link (Gluecron billing.tsx:832, issues.tsx:1653, claude-deploy.tsx:641).
             if (type.startsWith('href="#') && this._isScriptWired(projectRoot, content, dm.index)) continue;
             const line = content.substring(0, dm.index).split(/\r?\n/).length;
+            // A placeholder href inside a JS/TS comment (`// <a href="#">`,
+            // `{/* <a href="#"> */}`) is prose, not markup that ships. Markup
+            // inside a template literal is a string, and still counts.
+            if (jsFamily && this._inComment(content, relPath, dm.index, line)) continue;
             const key = `${relPath}:${line}:${type}`;
             if (seenDead.has(key)) continue; // one report per line, not one per repeat of the same href on that line
             seenDead.add(key);
@@ -379,6 +387,16 @@ class LinksModule extends BaseModule {
     this._scriptTextCache = text;
     this._scriptTextRoot = projectRoot;
     return text;
+  }
+
+  /** Is offset `idx` (on 1-based `line`) inside a comment of a JS/TS file? */
+  _inComment(content, relPath, idx, line) {
+    if (this._commentCache?.content !== content) {
+      this._commentCache = { content, raw: content.split(/\r?\n/), masked: maskSource(content, relPath).split(/\r?\n/) };
+    }
+    const { raw, masked } = this._commentCache;
+    const col = idx - (content.lastIndexOf('\n', idx - 1) + 1);
+    return literalKindAt(raw, masked, line - 1, col) === 'comment';
   }
 
   /**

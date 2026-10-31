@@ -182,10 +182,20 @@ describe('guardedLookup and literalHostBlockReason', () => {
 });
 
 describe('LiveProbeRunner (apiHealth, pen-test modules): the host check is the shared predicate, applied at connect', () => {
+  // Authorized runner (signed scope lists the hosts, nothing private) so the egress layer is what answers.
+  const { armProcess, makeAuthorization } = require('./helpers/pentest-auth');
+  let restore;
+  beforeEach(() => { restore = armProcess(); });
+  after(() => { if (restore) restore(); });
+  const authorized = (hosts, opts = {}) => {
+    const f = makeAuthorization({ url: `http://${hosts[0]}/`, scope: { hosts } });
+    return new LiveProbeRunner({ perRequestTimeoutMs: 500, authorization: f.authorization, ...opts });
+  };
+
   it('refuses IPv6 and tailnet literals the old name list never knew', async () => {
-    const runner = new LiveProbeRunner({ perRequestTimeoutMs: 500 });
-    for (const url of ['http://[::1]:9/', 'http://[::ffff:7f00:1]:9/', 'http://100.64.0.1:9/', 'http://[fd00::1]:9/']) {
-      const res = await runner.probe({ url });
+    const urls = ['http://[::1]:9/', 'http://[::ffff:7f00:1]:9/', 'http://100.64.0.1:9/', 'http://[fd00::1]:9/'];
+    for (const url of urls) {
+      const res = await authorized([new URL(url).hostname]).probe({ url });
       assert.equal(res.blocked, true, url);
     }
   });
@@ -194,7 +204,7 @@ describe('LiveProbeRunner (apiHealth, pen-test modules): the host check is the s
     const real = dns.lookup;
     dns.lookup = (host, opts, cb) => cb(null, opts && opts.all ? [{ address: '10.0.0.5', family: 4 }] : '10.0.0.5', 4);
     try {
-      const res = await new LiveProbeRunner({ perRequestTimeoutMs: 500 }).probe({ url: 'http://rebind.example.org/x' });
+      const res = await authorized(['rebind.example.org']).probe({ url: 'http://rebind.example.org/x' });
       assert.equal(res.blocked, true);
       assert.match(res.reason, /resolves to a private address/);
     } finally { dns.lookup = real; }
@@ -204,9 +214,18 @@ describe('LiveProbeRunner (apiHealth, pen-test modules): the host check is the s
     const real = dns.lookup;
     dns.lookup = (host, opts, cb) => cb(null, opts && opts.all ? [{ address: '192.0.2.1', family: 4 }] : '192.0.2.1', 4);
     try {
-      const res = await new LiveProbeRunner({ perRequestTimeoutMs: 300 }).probe({ url: 'http://public.example.org/x' });
+      const res = await authorized(['public.example.org'], { perRequestTimeoutMs: 300 }).probe({ url: 'http://public.example.org/x' });
       assert.notEqual(res.blocked, true);
       assert.equal(res.ok, false);
     } finally { dns.lookup = real; }
+  });
+
+  it('benign mode (apiHealth) keeps the egress deny and refuses payloads; config cannot select it for a pen-test module', async () => {
+    const benign = new LiveProbeRunner({ benign: true, perRequestTimeoutMs: 300 });
+    assert.equal((await benign.probe({ url: 'http://10.0.0.5/x' })).blocked, true);
+    await assert.rejects(benign.probe({ url: 'http://example.org/x', payload: 'x' }), /no payloads/);
+    const { prepareLiveRunner } = require('../src/core/live-probe-runner');
+    const { runner } = await prepareLiveRunner({ runnerOpts: { benign: true } }, 'liveIdor', 'https://a.example.com').then((r) => ({ runner: r.runner || null, refusal: r.refusal }));
+    assert.equal(runner, null, 'the gate still ran and refused (no consent)');
   });
 });

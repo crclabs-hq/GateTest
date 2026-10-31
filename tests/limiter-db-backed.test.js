@@ -105,6 +105,8 @@ const FAIL_CLOSED = {
   "scan-fix": "spends OUR paid-API key (up to the tier cap per request); an unmetered window is real money",
   "scan-server-fix": "same preset and same key as scan-fix (its Forensic branch)",
   "scan-guidance": "up to 20 model calls per request on OUR key",
+  "scan-fleet": "up to 20 sequential paid inner scans per request, and the request uses the operator's GitHub token",
+  "scan-fix-stream": "wrapper in front of scan-fix, which spends OUR paid-API key; same preset, same fail mode",
 };
 
 let scanned;

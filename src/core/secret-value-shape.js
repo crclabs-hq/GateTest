@@ -72,11 +72,167 @@ function isCredentialShaped(value) {
     && /[0-9+/=]/.test(value);
 }
 
+
+// A sentinel constant: `"__gluecron_secret_undecryptable__"`. Dunder-wrapped.
+const SENTINEL_VALUE_RE = /^__[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*__$/;
+// A recognised negative-probe FIXTURE literal: `glcr_garbage`, `invalid-token`,
+// `fake`, `dummy_key`. At most one prefix word, a probe word, at most one
+// trailing credential word. `prod-revoked-pass` is not one: a real-looking
+// password with an incidental word in it must keep firing.
+const NEGATIVE_PROBE_RE = /^(?:[a-z]+[_-])?(?:garbage|invalid|bogus|fake|dummy|nonexistent|nonsense|malformed|junk|notreal|notatoken)(?:[_-](?:token|key|secret|password|value))?$/;
+// An environment-variable NAME: upper-case words joined by `_`, at least two,
+// each a run of letters with at most one trailing digit (`S3_BUCKET`).
+const ENV_NAME_VALUE_RE = /^[A-Z]+[0-9]?(?:_[A-Z]+[0-9]?)+$/;
+// Prose words: letters only, so no digit, no symbol, nothing key-shaped.
+const PROSE_WORD_RE = /^[A-Za-z][A-Za-z'’-]*[.,;:!?]?$/;
+const ROLE_LABEL_VALUE_RE = /^(?:password|passwd|pwd|pass|secret|token|key)$/i;
+const ENV_SLOT_NAME_RE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
+// RFC 6761: `.invalid` never resolves.
+const INVALID_HOST_RE = /^(?:[a-z0-9-]+\.)*[a-z0-9-]+\.invalid$/i;
+// `&lt;password&gt;` / `&#60;password&#62;`: an HTML-escaped placeholder.
+const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i;
+const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
+
+// What the NAME of the assigned slot says about its value. The head noun of
+// the slot (its last word) decides: `install_description` is a description,
+// `install_token` is a token, `apiKeyEnv` names an env var.
+const DESCRIPTION_HEADS = new Set([
+  'description', 'desc', 'label', 'title', 'help', 'hint', 'message', 'msg', 'placeholder', 'name',
+  'display', 'text', 'note', 'notes', 'comment', 'tooltip', 'caption', 'summary', 'error',
+]);
+// `REASON_NO_API_KEY`, `errorMissingToken`, `label_password`: the slot is a text for people.
+const DESCRIPTION_LEADS = new Set(['display', 'reason', 'message', 'msg', 'label', 'title', 'error', 'hint', 'help', 'description']);
+const REFERENCE_HEADS = new Set(['env', 'name', 'var', 'variable', 'envvar', 'ref', 'reference']);
+
+function slotWords(identifier) {
+  return String(identifier || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+}
+
+/** `description`, `label`, `*_desc`, `displayName`...: a field that holds words for people. */
+function isDescriptionSlot(identifier) {
+  const w = slotWords(identifier);
+  return w.length > 0 && (DESCRIPTION_HEADS.has(w[w.length - 1]) || DESCRIPTION_LEADS.has(w[0]));
+}
+
+/** `envVar`, `apiKeyEnv`, `key_name`, `ENV_*`: a field that names an env var. */
+function isReferenceSlot(identifier) {
+  const w = slotWords(identifier);
+  return w.length > 0 && (REFERENCE_HEADS.has(w[w.length - 1]) || w[0] === 'env');
+}
+
+/** True when `value` is an upper-case env-var name. */
+function isEnvVarNameValue(value) {
+  return typeof value === 'string' && ENV_NAME_VALUE_RE.test(value);
+}
+
+/** Two or more plain words separated by spaces. */
+function isProseValue(value) {
+  if (typeof value !== 'string' || !/\s/.test(value.trim())) return false;
+  const words = value.trim().split(/\s+/);
+  return words.length >= 2 && words.every((w) => PROSE_WORD_RE.test(w));
+}
+
 /**
- * True when `value` (the text between the quotes) names a file or a
- * credential slot instead of holding a credential: a FILENAME_VALUE_RE
- * filename, or a LABEL_VALUE_RE slug with a credential word — and never
- * when it is credential-shaped.
+ * May prose sit in this slot without being a credential? Only in a
+ * description or label field. In any other slot (password, secret, token, key,
+ * pass, pwd, credential, auth ...) the words of the value never exempt it:
+ * a passphrase routinely contains stopwords (`my secret garden`).
+ * @param {string} identifier
+ * @param {string} value
+ * @returns {boolean}
+ */
+function proseIsExemptForSlot(identifier, value) {
+  return isProseValue(value) && slotAllowsProse(identifier, value);
+}
+
+/**
+ * A text template, not a literal: more than one word and a format
+ * placeholder (`%(password)s`, `%s`, `{name}`, `${name}`) such as
+ * `ALTER USER %(user)s IDENTIFIED BY "%(password)s"`. Judged by the
+ * placeholder, never by the words around it.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isFormatTemplate(value) {
+  return typeof value === 'string' && /\s/.test(value.trim())
+    && /%\(\w+\)[sd]|%[sd](?![A-Za-z0-9])|\{\w+\}|\$\{[^}]+\}/.test(value);
+}
+
+/**
+ * Is line `i` an entry of a DESCRIPTION MAP: a docs or message table whose
+ * values are written for people? Judged by the structure of the run of
+ * consecutive entries, never by the words in a value:
+ *   - env table: two or more `ENV_NAME: "value"` entries, every value six or
+ *     more words (a docs table keyed by env-var name);
+ *   - message table: three or more `key: "Sentence."` entries, every value
+ *     capitalised, ending in `.` `!` or `?`, four or more words (an error-code
+ *     to message table).
+ * @param {string[]} lines
+ * @param {number} i
+ * @returns {boolean}
+ */
+function isDescriptionMapEntry(lines, i) {
+  const ENTRY = /^\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*:\s*(['"`])(.+)\2\s*,?\s*(?:\/\/.*)?$/;
+  const words = (v) => v.trim().split(/\s+/).length;
+  const kinds = {
+    env: { min: 2, ok: (k, v) => /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(k) && words(v) >= 6 },
+    message: { min: 3, ok: (k, v) => /^[A-Z].*[.!?]$/.test(v.trim()) && words(v) >= 4 },
+  };
+  const entryOk = (idx, kind) => {
+    const m = ENTRY.exec(lines[idx] || '');
+    return Boolean(m) && kinds[kind].ok(m[1], m[3]);
+  };
+  return Object.keys(kinds).some((kind) => {
+    if (!entryOk(i, kind)) return false;
+    let lo = i;
+    let hi = i;
+    while (entryOk(lo - 1, kind)) lo -= 1;
+    while (entryOk(hi + 1, kind)) hi += 1;
+    return hi - lo + 1 >= kinds[kind].min;
+  });
+}
+
+/**
+ * The slot half of the question, for a value the caller already judged prose
+ * (secrets.js `_looksLikeProse`: four plain words, punctuation allowed).
+ * @param {string} identifier
+ * @param {string} value
+ * @returns {boolean}
+ */
+function slotAllowsProse(identifier, _value) {
+  return isDescriptionSlot(identifier);
+}
+
+/** Env-var names the file reads (`process.env.X`, `os.environ["X"]`, `getenv("X")`). */
+function envNamesReadIn(text) {
+  const names = new Set();
+  const re = /(?:process\.env\.|process\.env\[\s*['"]|environ(?:\.get)?\s*[([]\s*['"]|getenv\(\s*['"]|Deno\.env\.get\(\s*['"]|\$\{?)([A-Z][A-Z0-9_]+)/g;
+  let m;
+  while ((m = re.exec(text || '')) !== null) names.add(m[1]);
+  return names;
+}
+
+function envNameIsReference(identifier, value, readNames) {
+  if (!ENV_NAME_VALUE_RE.test(value)) return false;
+  if (isReferenceSlot(identifier)) return true;
+  if (readNames && readNames.has(value)) return true;
+  const slot = slotWords(identifier);
+  const val = value.toLowerCase().split('_');
+  const norm = (a) => a.join('');
+  if (slot.length > 0 && norm(val).includes(norm(slot))) return true; // apiKey: "VULTR_API_KEY"
+  let shared = 0; // alias map: VAPRON_API_KEY -> TALLRIG_API_KEY
+  while (shared < slot.length && shared < val.length && slot[slot.length - 1 - shared] === val[val.length - 1 - shared]) shared += 1;
+  return shared >= 2;
+}
+
+/**
+ * Value-only form: true when `value` (the text between the quotes) names a
+ * file, a credential slot, a dunder sentinel, or is a recognised negative-probe
+ * fixture literal, instead of holding a credential. Never when it is
+ * credential-shaped. The decisions that need the NAME of the slot (prose, env
+ * names, role words) are in `assignmentNamesSomething`.
  * @param {string} value
  * @returns {boolean}
  */
@@ -84,7 +240,91 @@ function valueNamesSomething(value) {
   if (typeof value !== 'string' || !value) return false;
   if (isCredentialShaped(value)) return false;
   if (FILENAME_VALUE_RE.test(value)) return true;
+  if (SENTINEL_VALUE_RE.test(value) || NEGATIVE_PROBE_RE.test(value)) return true;
   return LABEL_VALUE_RE.test(value) && LABEL_CREDENTIAL_WORD_RE.test(value);
+}
+
+// Short letters-only words that ARE what people use as passwords. A token or
+// key slot holding one still fires; the word is not a product name.
+const WEAK_WORD_RE = /^(?:password|passwd|passw0rd|secret|admin|administrator|changeme|letmein|welcome|qwerty|default|guest|hunter|master|monkey|dragon|sunshine|princess|football|iloveyou|trustno|abc)/i;
+
+/**
+ * A short brand or product word in a TOKEN or KEY slot that names a product
+ * or user-agent identity (`UA_TOKEN`, `USER_AGENT_TOKEN`, `PRODUCT_KEY`,
+ * `BRAND_TOKEN`, `APP_NAME_TOKEN`): `UA_TOKEN = 'GateTest'` is a product name. One word, letters only, 4 to 11 characters,
+ * at most two capitals (Capitalised or CamelCase of two words; `kQzXpLmR` has
+ * four), not a word people use as a password. Password, secret, pass, pwd and
+ * credential slots never take this exemption: a short word there is a weak
+ * password. Digits or symbols (`hunter22`, `Summer2024!`) are never a name.
+ * @param {string} identifier
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isBrandWordInTokenSlot(identifier, value) {
+  const w = slotWords(identifier);
+  if (w.length === 0 || !(w[w.length - 1] === 'token' || w[w.length - 1] === 'key')) return false;
+  if (w.some((x) => ['password', 'passwd', 'pwd', 'pass', 'passphrase', 'secret', 'credential'].includes(x))) return false;
+  // Only a slot that names a product or user-agent IDENTITY. A bare API_KEY or
+  // AUTH_TOKEN keeps firing: ten random letters are not told from a word by
+  // their shape, so the slot has to say what the value is.
+  const named = (i) => w[i] === 'user' && w[i + 1] === 'agent';
+  const identity = w.some((x, i) => x === 'ua' || x === 'useragent' || x === 'product' || x === 'brand'
+    || named(i) || ((x === 'app' || x === 'client') && w[i + 1] === 'name'));
+  if (!identity) return false;
+  if (!/^[A-Za-z]{4,11}$/.test(value) || WEAK_WORD_RE.test(value)) return false;
+  return (value.match(/[A-Z]/g) || []).length <= 2;
+}
+
+/**
+ * Slot-aware form. `valueNamesSomething`, plus, by what the slot is:
+ *   - prose in a description slot, or a sentence about a credential (not a
+ *     passphrase) anywhere;
+ *   - an env-var NAME in a reference slot, a self-describing slot
+ *     (`apiKey: "VULTR_API_KEY"`), an alias map, or a name the file reads;
+ *   - a role word (`"password"`) in an ALL_CAPS env slot. A lower-case account
+ *     field (`password: 'password'`) is a weak default and still fires.
+ * @param {string} identifier the full assigned name
+ * @param {string} value
+ * @param {{readNames?: Set<string>}} [ctx]
+ * @returns {boolean}
+ */
+function assignmentNamesSomething(identifier, value, ctx) {
+  if (typeof value !== 'string' || !value) return false;
+  if (valueNamesSomething(value)) return true;
+  if (isCredentialShaped(value)) return false;
+  if (proseIsExemptForSlot(identifier, value) || isFormatTemplate(value)) return true;
+  if (isBrandWordInTokenSlot(identifier, value)) return true;
+  if (envNameIsReference(identifier, value, ctx && ctx.readNames)) return true;
+  return isRoleMapping(identifier, value);
+}
+
+/**
+ * `POSTGRES_PASSWORD: "password"`: an ALL_CAPS env slot whose value is, in
+ * lower case and exactly, one of the slot's OWN words, so the value names the
+ * role the slot plays. Any other weak-password literal (`SECRET_TOKEN =
+ * 'Password'`, `API_TOKEN = 'secret'`, `DB_PASSWORD = 'admin'`) is a weak
+ * password and always fires, whatever its case. This is checked on the value
+ * and the slot only: no file type decides it, so a `.ts` object and a compose
+ * file are judged the same.
+ */
+function isRoleMapping(identifier, value) {
+  if (typeof identifier !== 'string' || !ENV_SLOT_NAME_RE.test(identifier)) return false;
+  if (!ROLE_LABEL_VALUE_RE.test(value) || value !== value.toLowerCase()) return false;
+  return slotWords(identifier).includes(value);
+}
+
+/**
+ * A connection string whose credential cannot authenticate anywhere: the host
+ * is on the reserved `.invalid` TLD, or the password is an HTML-escaped
+ * `<placeholder>`.
+ * @param {string} url
+ * @returns {boolean}
+ */
+function connectionStringIsInert(url) {
+  const m = CONNECTION_PARTS_RE.exec(url || '');
+  if (!m) return false;
+  if (INVALID_HOST_RE.test(m[3])) return true;
+  return Boolean(m[2]) && ESCAPED_PLACEHOLDER_RE.test(m[2]);
 }
 
 module.exports = {
@@ -92,5 +332,16 @@ module.exports = {
   CREDENTIAL_SHAPE_MIN_LENGTH,
   shannonEntropy,
   isCredentialShaped,
+  isEnvVarNameValue,
+  isProseValue,
+  isDescriptionSlot,
+  isReferenceSlot,
+  proseIsExemptForSlot,
+  slotAllowsProse,
+  isDescriptionMapEntry,
+  isFormatTemplate,
+  envNamesReadIn,
   valueNamesSomething,
+  assignmentNamesSomething,
+  connectionStringIsInert,
 };

@@ -336,6 +336,104 @@ function isConfigDerived(before, maskedContent) {
   return !!decl && (/\bprocess\.env\b|\bimport\.meta\.env\b|\bgetConfiguration\b/.test(decl[1]) || CONFIG_MEMBER_RE.test(decl[1]));
 }
 
+// #17805 (Tallrig): a loopback URL for a sibling service on the same box, with
+// an env override, is deliberate and advisory, not a leak:
+//   process.env["WORKERS_KV_SERVICE_URL"] ?? "http://127.0.0.1:8096"   (bracket read)
+//   trimmed("ORCHESTRATOR_URL") ?? "http://127.0.0.1:9002"             (env helper)
+//   const DEFAULT_EMAIL_DOMAIN_URL = "http://127.0.0.1:8788"           (named default,
+//     in a file that reads the environment)
+// Read on the RAW text before the URL: the masked line blanks the key inside
+// the quotes. A bare `fetch("http://localhost:3000")` matches none of these.
+const ENV_BRACKET_FALLBACK_RE = /\b(?:process|Bun)\.env\s*(?:\?\.)?\s*\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]\s*(?:\|\||\?\?)\s*['"`]$/;
+const ENV_HELPER_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
+const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+((?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*['"`]$/;
+// Env helpers by name; any other function counts only if its own body reads
+// the environment (`notEnv("ABC") ?? ...` is not an env read).
+const KNOWN_ENV_HELPER_RE = /^(?:env|getEnv|getenv|readEnv|requireEnv|optionalEnv|requiredEnv|envOr|envString|envInt|envVar|loadEnv)$/i;
+const ENV_READ_RE = /\b(?:process|Bun)\.env\b|\bimport\.meta\.env\b/;
+
+/** Source with // and /* *\/ comments blanked (strings respected), so a comment never declares a fallback. */
+function stripComments(src) {
+  let out = '';
+  let q = null;
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (q) {
+      out += c;
+      if (c === '\\') { out += d || ''; i += 1; } else if (c === q) q = null;
+    } else if (c === '"' || c === "'" || c === '`') { q = c; out += c; }
+    else if (c === '/' && d === '/') { while (i < src.length && src[i] !== '\n') i += 1; out += '\n'; }
+    else if (c === '/' && d === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') out += '\n'; i += 1; }
+      i += 1;
+    } else out += c;
+  }
+  return out;
+}
+
+/** The function's OWN body: the brace block after its declaration, or an arrow expression. Never a look-ahead window. */
+function functionBody(source, from) {
+  const rest = source.slice(from);
+  const arrow = /=>\s*/.exec(rest);
+  const brace = rest.indexOf('{');
+  if (arrow && (brace < 0 || arrow.index < brace) && rest[arrow.index + arrow[0].length] !== '{') {
+    const exprStart = arrow.index + arrow[0].length;
+    const end = rest.slice(exprStart).search(/;|\n/);
+    return rest.slice(exprStart, end < 0 ? undefined : exprStart + end);
+  }
+  if (brace < 0) return '';
+  let depth = 0;
+  for (let k = brace; k < rest.length; k += 1) {
+    if (rest[k] === '{') depth += 1;
+    else if (rest[k] === '}' && (depth -= 1) === 0) return rest.slice(brace, k + 1);
+  }
+  return rest.slice(brace);
+}
+
+function helperReadsEnv(name, source) {
+  if (KNOWN_ENV_HELPER_RE.test(name)) return true;
+  const n = name.replace(/\$/g, '\\$');
+  const decl = new RegExp(String.raw`(?:function\s+${n}\b|(?:const|let|var)\s+${n}\s*=)`).exec(source);
+  return !!decl && ENV_READ_RE.test(functionBody(source, decl.index + decl[0].length));
+}
+
+/**
+ * Judge every USE of the `DEFAULT_*` constant: advisory only when each use
+ * (other than its declaration) is an operand of an env read's `??` / `||`.
+ * One direct use (`fetch(DEFAULT_API)`) keeps it an error.
+ */
+function constantIsEnvFallback(name, source) {
+  const n = name.replace(/\$/g, '\\$');
+  const use = new RegExp(String.raw`\b${n}\b`, 'g');
+  const fallbackBefore = [
+    /\b(?:process|Bun)\.env\s*(?:\?\.)?\s*\[[^\]]*\]\s*(?:\|\||\?\?)\s*$/,
+    /\b(?:process|Bun)\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*$/,
+  ];
+  let m;
+  let fallbackUses = 0;
+  while ((m = use.exec(source)) !== null) {
+    const before = source.slice(Math.max(0, m.index - 160), m.index);
+    if (new RegExp(String.raw`\b(?:const|let|var)\s+$`).test(before)) continue; // the declaration
+    let ok = fallbackBefore.some((re) => re.test(before));
+    const call = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*$/.exec(before);
+    if (!ok && call && helperReadsEnv(call[1], source)) ok = true;
+    if (!ok) return false;
+    fallbackUses += 1;
+  }
+  return fallbackUses > 0;
+}
+
+function isLoopbackEnvOverride(rawBefore, rawSource) {
+  const source = stripComments(rawSource);
+  if (ENV_BRACKET_FALLBACK_RE.test(rawBefore)) return true;
+  const h = ENV_HELPER_CALL_RE.exec(rawBefore);
+  if (h) return helperReadsEnv(h[1], source);
+  const d = NAMED_DEFAULT_DECL_RE.exec(rawBefore);
+  return !!d && constantIsEnvFallback(d[1], source);
+}
+
 /** The text of the call whose argument list encloses `pos` (masked source, up to 12 lines). */
 function enclosingCallText(masked, i, pos) {
   const text = `${masked[i].slice(pos)}\n${masked.slice(i + 1, i + 12).join('\n')}`;
@@ -509,13 +607,16 @@ class HardcodedUrlModule extends BaseModule {
               continue;
             }
           }
+          const envOverride = !offRecord && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content);
           issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
-            severity: offRecord ? 'info' : 'error',
+            severity: offRecord || envOverride ? 'info' : 'error',
             file: rel,
             line: i + 1,
             host,
             kind: 'localhost',
-            message: offRecord
+            message: envOverride
+              ? `${rel}:${i + 1} loopback \`${scheme}://${host}\` is the default of an env-overridable address (a sibling service on this box); advisory only`
+              : offRecord
               ? `${rel}:${i + 1} hardcoded \`${scheme}://${host}\` ${where}; reported so the address is on record`
               : `${rel}:${i + 1} hardcoded \`${scheme}://${host}\` in source — localhost leaks break every non-developer machine the moment this ships`,
             suggestion: offRecord

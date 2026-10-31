@@ -19,8 +19,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { LiveProbeRunner } = require('../core/live-probe-runner');
-const { authorize, AuthorizationRefusedError } = require('../core/authorization-gate');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 
 function looksLikeRecord(body) {
   if (typeof body !== 'string' || body.length === 0) return false;
@@ -57,23 +56,15 @@ class LiveIdorModule extends BaseModule {
       return;
     }
 
-    try {
-      await authorize({
-        url: baseUrl, consent: cfg.consent, actorId: cfg.actorId,
-        actorIp: cfg.actorIp, moduleName: 'liveIdor',
-        dnsResolver: cfg.dnsResolver, auditDir: cfg.auditDir,
-      });
-    } catch (err) {
-      if (err instanceof AuthorizationRefusedError) {
-        result.addCheck('live-idor:refused', true, {
-          severity: 'info', message: `Authorization refused: ${err.reason}`, reason: err.reason,
-        });
-        return;
-      }
-      throw err;
+    // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
+    const prepared = await prepareLiveRunner(cfg, 'liveIdor', baseUrl);
+    noteIgnoredConfig(result, 'live-idor', prepared);
+    if (prepared.refusal) {
+      recordNotTested(result, 'live-idor', prepared.refusal);
+      return;
     }
 
-    const runner = cfg.runner || new LiveProbeRunner(cfg.runnerOpts || {});
+    const runner = prepared.runner;
     const findings = [];
 
     for (const target of targets.slice(0, cfg.maxTargets || 50)) {

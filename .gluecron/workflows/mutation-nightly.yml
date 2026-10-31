@@ -285,11 +285,13 @@ jobs:
               const total = (stats.mutants && stats.mutants.total) || 0;
               console.log(score.message);
               console.log(`mutants: ${total} generated, ${stats.mutants.killed} killed, ${stats.mutants.survived} survived, ${inconclusive} inconclusive (excluded from the score)`);
+              const cls = require(`${process.env.GT_REPO_ROOT || process.cwd()}/src/core/mutation-engine`).classifyScore({ score: stats.score, threshold: stats.threshold, truncated: /SAMPLE/.test(score.message) });
               if (total > 0 && inconclusive * 2 > total) {
                 note(`mutation: ${inconclusive} of ${total} mutants were inconclusive (timed out), so the score of ${stats.score}% rests on the minority that finished`);
-              } else if (stats.score < stats.threshold) {
+              } else if (cls !== 'pass') {
                 verdict = 'fail';
                 console.log(`FAIL: mutation score ${stats.score}% is below the ${stats.threshold}% threshold; survivors are in the mutation-nightly artifact`);
+                if (cls === 'sample-below') console.log('  (classified sample-below by src/core/mutation-engine.js classifyScore: the module reports a truncated run as a warning that cannot block a build; this job is not a build, so it stays red until a run finishes or the score clears the threshold)');
               } else {
                 verdict = 'pass';
                 console.log(`PASS: mutation score ${stats.score}% is at or above the ${stats.threshold}% threshold`);
