@@ -18,7 +18,8 @@ import { Mark } from "./PanelHeader";
 
 const IP_MAX = 20;
 
-export function AuditDrawer({ onClose }: { onClose: () => void }) {
+/** `name` shows one secret's own trail (the per-row audit); omit it for the whole panel. */
+export function AuditDrawer({ onClose, name }: { onClose: () => void; name?: string }) {
   const titleId = useId();
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const [chain, setChain] = useState<AuditChain | undefined>(undefined);
@@ -27,7 +28,7 @@ export function AuditDrawer({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let cancelled = false;
-    listAudit(50)
+    listAudit(50, name)
       .then((r) => {
         if (cancelled) return;
         setEntries(Array.isArray(r.entries) ? r.entries : []);
@@ -39,7 +40,7 @@ export function AuditDrawer({ onClose }: { onClose: () => void }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [name]);
 
   const loading = entries === null && error === null;
   const status = chainStatus(chain);
@@ -48,7 +49,7 @@ export function AuditDrawer({ onClose }: { onClose: () => void }) {
     <Modal labelledBy={titleId} onClose={onClose} className="gs-drawer">
       <div className="gs-dialog-body">
         <div className="gs-head">
-          <h2 id={titleId}>Audit log</h2>
+          <h2 id={titleId}>{name ? <>Audit log for <span className="gs-mono">{name}</span></> : "Audit log"}</h2>
           <button type="button" className="gs-btn small" onClick={onClose} data-autofocus>
             Close
           </button>
@@ -64,7 +65,7 @@ export function AuditDrawer({ onClose }: { onClose: () => void }) {
             </>
           )}
         </p>
-        <p>The last 50 actions on this panel. Names and outcomes only — values are never recorded.</p>
+        <p>{name ? "The last 50 actions on this secret." : "The last 50 actions on this panel."} Names and outcomes only — values are never recorded.</p>
         {error ? (
           <p className="gs-error" role="alert">
             {error}

@@ -5,7 +5,10 @@
  * secret, a shadow callout under a shadowed row. Presentational only.
  */
 
+import { useState } from "react";
 import { StatusLabel } from "../_ui";
+import { AuditDrawer } from "./AuditDrawer";
+import { HistoryDrawer } from "./HistoryDrawer";
 import type { SecretItem } from "./api";
 import {
   livenessDetail,
@@ -49,7 +52,11 @@ export function SecretsTable({
   /** Why the store is not ready (the listing's storeError code), worded by reasons.js on each disabled control. */
   storeError?: string | null;
   sourceState?: SourceState;
-  /** False while Tallrig is the source and the break-glass disclosure is closed: the local vault controls are not drawn. */
+  /**
+   * False while the break-glass disclosure is closed: Replace / Reveal / Delete are folded into one Edit
+   * button (GateTest's own edit action; the old "Edit in Tallrig" text cell is gone). History and Audit are
+   * read-only metadata and are always drawn.
+   */
   localOpen?: boolean;
   verifyingName: string | null;
   onSet: (item: SecretItem) => void;
@@ -57,6 +64,8 @@ export function SecretsTable({
   onDelete: (name: string) => void;
   onVerify: (name: string) => void;
 }) {
+  // The per-row drawers live here so the table is self-contained: History and Audit open on the row's name.
+  const [drawer, setDrawer] = useState<{ kind: "history" | "audit"; name: string } | null>(null);
   return groups.length === 0 ? (
     <div className="gs-empty">
       <p>No secrets are declared yet.</p>
@@ -100,11 +109,16 @@ export function SecretsTable({
                 onReveal={() => onReveal(item.name)}
                 onDelete={() => onDelete(item.name)}
                 onVerify={() => onVerify(item.name)}
+                onHistory={() => setDrawer({ kind: "history", name: item.name })}
+                onAudit={() => setDrawer({ kind: "audit", name: item.name })}
+                onEdit={() => onSet(item)}
               />
             ))}
           </tbody>
         ))}
       </table>
+      {drawer?.kind === "history" ? <HistoryDrawer name={drawer.name} onClose={() => setDrawer(null)} /> : null}
+      {drawer?.kind === "audit" ? <AuditDrawer name={drawer.name} onClose={() => setDrawer(null)} /> : null}
     </div>
   );
 }
@@ -122,6 +136,9 @@ function SecretRow({
   onReveal,
   onDelete,
   onVerify,
+  onHistory,
+  onAudit,
+  onEdit,
 }: {
   item: SecretItem;
   focused: boolean;
@@ -135,6 +152,9 @@ function SecretRow({
   onReveal: () => void;
   onDelete: () => void;
   onVerify: () => void;
+  onHistory: () => void;
+  onAudit: () => void;
+  onEdit: () => void;
 }) {
   const mark = stateMark(item.state);
   const live = livenessMark(item.liveness);
@@ -217,6 +237,14 @@ function SecretRow({
                 {verifying ? "Verifying…" : "Verify"}
                 {verifyWhy ? <span className="gs-sr-only"> unavailable: {verifyWhy}</span> : null}
               </button>
+              <button type="button" className="gs-btn small" disabled={!storeReady} onClick={onHistory}>
+                History
+                <span className="gs-sr-only"> of {item.name}</span>
+              </button>
+              <button type="button" className="gs-btn small" disabled={!storeReady} onClick={onAudit}>
+                Audit
+                <span className="gs-sr-only"> trail of {item.name}</span>
+              </button>
               {localOpen ? (
                 <>
                   <button type="button" className="gs-btn small" disabled={Boolean(setWhy)} title={setWhy || undefined} onClick={onSet}>
@@ -233,7 +261,9 @@ function SecretRow({
                   </button>
                 </>
               ) : (
-                <span className="gs-small">Edit in Tallrig</span>
+                <button type="button" className="gs-btn small" onClick={onEdit}>
+                  Edit
+                </button>
               )}
             </div>
           )}
