@@ -505,8 +505,13 @@ const HELP = `
                        a link that requires POST is never requested. Without it
                        the report says "N sensitive auth URLs not fetched".
                        robots.txt Disallow is always honoured for fetching
-                       ("N pages not fetched (robots.txt Disallow)") and a
-                       Crawl-delay is applied up to 10s and reported.
+                       ("N pages not fetched (robots.txt Disallow)", assets as
+                       "N assets not checked"); skipped URLs make the result
+                       "ALL CLEAR (N URLs not fetched: ...)", never a bare
+                       ALL CLEAR. A Crawl-delay is applied up to 10s and
+                       reported. With the browser engine, what Chromium loads
+                       for a page itself is outside this policy and reported
+                       as not checked.
     --hosts a.example,b.example  Extra hosts for the estate module (--module estate; URL from
                        modules.estate.url in .gatetest.json)
     --feedback         Show the latest crawl feedback report

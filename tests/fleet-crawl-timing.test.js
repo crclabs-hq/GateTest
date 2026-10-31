@@ -22,7 +22,7 @@ const TIMING = {
   breakdownMs: { pageNetwork: 900, subrequestNetwork: 1200, politenessDelay: 500, retryAfterWait: 1000, other: 600 },
 };
 const doc = (extra = {}) => ({ pagesScanned: 3, findings: [], result: 'ALL CLEAR', timing: TIMING,
-  politeness: { robotsSkipped: [{ url: 'https://x.test/p' }, { url: 'https://x.test/q' }], sensitiveAuthSkipped: 4 }, ...extra });
+  politeness: { robotsSkippedPages: 2, robotsSkippedAssets: 5, sensitiveAuthSkipped: 4 }, ...extra });
 const crawlRun = (d) => ({ status: 'ran', exitCode: 0, doc: d, durationMs: 5, target: 'https://x.test' });
 
 function resultFor(crawlDoc) {

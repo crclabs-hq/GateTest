@@ -16,19 +16,30 @@
 const { isAllowed, crawlDelaySeconds } = require('../core/robots-txt');
 const { UA_PRODUCT } = require('./live-crawler-indexability');
 
-// Matched against the lower-cased path, `_` folded to `-`, as `/seg/seg`. Whole segments only
+// Unambiguous: matched against the lower-cased path, `_` folded to `-`, as `/seg/seg`. Whole segments only
 // (doctrine #5): `/forgot-password` fires, `/blog/forgot-password-ux` and `/login` do not.
 const SEG = '(?:^|/)';
 const END = '(?=/|$)';
+const AUTHISH = '(?:auth|account|accounts|user|users|session|sessions|login|signin|settings|security)';
 const SENSITIVE_AUTH_PATTERNS = Object.freeze([
-  { id: 'password-reset', re: new RegExp(`${SEG}(?:forgot(?:ten)?(?:-?password)?|password-?(?:reset|recovery|forgot)|reset-?(?:your-?)?password|recover-?password|new-?password)${END}|${SEG}password/(?:reset|new|edit|forgot)${END}`) },
+  { id: 'password-reset', re: new RegExp(`${SEG}(?:forgot(?:ten)?(?:-?password)?|password-?(?:resets?|recovery|forgot)|reset-?(?:your-?)?password|recover-?password|new-?password)${END}|${SEG}password/(?:resets?|new|edit|forgot)${END}|^/reset/[^/]+|${SEG}${AUTHISH}/reset/[^/]+`) },
   { id: 'magic-link', re: new RegExp(`${SEG}(?:magic-?(?:link|login)|passwordless|email-?login|login-?link|sign-?in-?link)${END}|${SEG}(?:login|signin|auth)/(?:magic|email|token)${END}`) },
-  { id: 'two-factor-otp', re: new RegExp(`${SEG}(?:2fa|two-?factor|two-?step|mfa|otp|totp|webauthn|verify-?(?:code|otp|2fa))${END}`) },
-  { id: 'verify-email', re: new RegExp(`${SEG}(?:verify|verify-?email|email-?verif\\w*|confirm-?email|confirmation)${END}|${SEG}email/verify${END}`) },
+  { id: 'two-factor-otp', re: new RegExp(`${SEG}verify-?(?:code|otp|2fa)${END}`) },
+  { id: 'verify-email', re: new RegExp(`${SEG}(?:verify-?email|email-?verif\\w*|confirm-?email)${END}|${SEG}email/verify${END}`) },
   { id: 'unsubscribe', re: new RegExp(`${SEG}(?:un-?subscribe|opt-?out)${END}`) },
-  { id: 'logout', re: new RegExp(`${SEG}(?:log-?out|sign-?out|log-?off|sign-?off)${END}`) },
+  { id: 'logout', re: new RegExp(`${SEG}(?:log-?out|sign-?out|log-?off|sign-?off)${END}|${SEG}sessions?/(?:destroy|delete)${END}`) },
   { id: 'delete-account', re: new RegExp(`${SEG}(?:delete-?(?:my-?)?account|close-?account|deactivate(?:-?account)?|remove-?account)${END}|${SEG}account/delete${END}|${SEG}settings/(?:delete|danger)${END}`) },
 ]);
+
+// Ambiguous as a bare final segment (`/blog/verify`, `/docs/otp` are articles): sensitive only at the site root,
+// under an auth-ish parent segment, or with a token in the query.
+const AMBIGUOUS_SEGMENTS = new Map([
+  ['2fa', 'two-factor-otp'], ['two-factor', 'two-factor-otp'], ['two-step', 'two-factor-otp'], ['mfa', 'two-factor-otp'],
+  ['otp', 'two-factor-otp'], ['totp', 'two-factor-otp'], ['webauthn', 'two-factor-otp'],
+  ['verify', 'verify-email'], ['confirm', 'verify-email'], ['confirmation', 'verify-email'],
+]);
+const AUTHISH_PARENT = new RegExp(`^${AUTHISH}$`);
+const TOKEN_PARAM = /^(?:.*[-_])?(?:token|otp|code)$/i;
 const SENSITIVE_QUERY_ACTIONS = /^(?:log-?out|sign-?out|delete-?account|unsubscribe)$/;
 
 // A link the page marks as non-GET: Rails UJS `data-method`, Turbo `data-turbo-method`, htmx `hx-post|put|patch|delete`.
@@ -42,6 +53,12 @@ function sensitiveAuthId(url) {
   try { path = decodeURIComponent(u.pathname); } catch { path = u.pathname; }
   path = path.toLowerCase().replace(/_/g, '-');
   for (const { id, re } of SENSITIVE_AUTH_PATTERNS) if (re.test(path)) return id;
+  const segments = path.split('/').filter(Boolean);
+  const hasToken = [...u.searchParams.keys()].some((k) => TOKEN_PARAM.test(k));
+  for (let i = 0; i < segments.length; i += 1) {
+    const id = AMBIGUOUS_SEGMENTS.get(segments[i]);
+    if (id && (i === 0 || AUTHISH_PARENT.test(segments[i - 1]) || hasToken)) return id;
+  }
   const action = (u.searchParams.get('action') || '').toLowerCase().replace(/_/g, '-');
   return SENSITIVE_QUERY_ACTIONS.test(action) ? 'query-action' : null;
 }
@@ -108,12 +125,15 @@ function createPolicy({ baseUrl, robots = null, allowSensitiveAuth = false }) {
       }
       return null;
     },
-    /** The `politeness` block for the report and the JSON. */
+    /** The `politeness` block for the report and the JSON. Pages, assets and links are counted apart. */
     summary() {
+      const robots = countByKind(robotsSkipped);
+      const sensitive = countByKind(sensitiveSkipped);
       return {
-        robotsSkippedPages: robotsSkipped.filter((s) => s.kind === 'page').length,
+        robotsSkippedPages: robots.pages, robotsSkippedAssets: robots.assets, robotsSkippedLinks: robots.links,
         robotsSkipped: robotsSkipped.slice(0, 100),
         sensitiveAuthSkipped: sensitiveSkipped.length,
+        sensitiveAuthSkippedPages: sensitive.pages, sensitiveAuthSkippedAssets: sensitive.assets, sensitiveAuthSkippedLinks: sensitive.links,
         sensitiveAuthSkippedUrls: sensitiveSkipped.slice(0, 100),
         sensitiveAuthOptIn: !!allowSensitiveAuth,
         sensitiveAuthFetchedByOptIn: sensitiveFetchedByOptIn,
@@ -123,4 +143,15 @@ function createPolicy({ baseUrl, robots = null, allowSensitiveAuth = false }) {
   };
 }
 
-module.exports = { createPolicy, sensitiveAuthId, postOnlyHrefs, crawlDelayFor, SENSITIVE_AUTH_PATTERNS, CRAWL_DELAY_MAX_MS };
+/** Pages are `page` entries only; assets are images / scripts / stylesheets; links are external links. */
+function countByKind(list) {
+  const out = { pages: 0, assets: 0, links: 0 };
+  for (const e of list) {
+    if (e.kind === 'page') out.pages += 1;
+    else if (e.kind === 'external-link') out.links += 1;
+    else out.assets += 1;
+  }
+  return out;
+}
+
+module.exports = { createPolicy, countByKind, sensitiveAuthId, postOnlyHrefs, crawlDelayFor, SENSITIVE_AUTH_PATTERNS, CRAWL_DELAY_MAX_MS };

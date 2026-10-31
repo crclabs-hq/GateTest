@@ -141,16 +141,16 @@ describe('robots.txt Disallow is honoured for fetching', () => {
     const r = await crawl(site(pages, 'User-agent: *\nDisallow: /private/\n'));
     assert.ok(!r.requested.includes('/private/area'), 'the Disallowed path was never requested');
     assert.ok(r.requested.includes('/pricing'), 'control: the allowed path was');
-    assert.strictEqual(r.data.politeness.robotsSkipped.length, 1);
+    assert.strictEqual(r.data.politeness.robotsSkippedPages, 1);
     assert.match(r.report, /# Not fetched: 1 page not fetched \(robots\.txt Disallow\)/);
-    assert.ok(r.checks.some((c) => c.name === 'crawl:robots-not-fetched' && /1 URL not fetched \(robots\.txt Disallow\)/.test(c.details.message)));
+    assert.ok(r.checks.some((c) => c.name === 'crawl:robots-not-fetched' && /1 page not fetched \(robots\.txt Disallow\)/.test(c.details.message)));
     assert.strictEqual(r.data.pagesScanned, 2, 'the skipped page is not counted as scanned');
   });
 
   it('control: with no Disallow the same page is fetched and nothing is reported skipped', async () => {
     const r = await crawl(site(pages, 'User-agent: *\nDisallow:\n'));
     assert.ok(r.requested.includes('/private/area'));
-    assert.strictEqual(r.data.politeness.robotsSkipped.length, 0);
+    assert.strictEqual(r.data.politeness.robotsSkippedPages, 0);
     assert.ok(!r.checks.some((c) => c.name === 'crawl:robots-not-fetched'));
   });
 
@@ -183,7 +183,7 @@ describe('sensitive auth endpoints are never requested', () => {
     for (const u of ['/logout', '/forgot-password', '/login/2fa', '/account/remove']) assert.ok(!r.requested.includes(u), `${u} must not be requested`);
     assert.ok(r.requested.includes('/login') && r.requested.includes('/pricing'), 'control: /login and /pricing are');
     assert.strictEqual(r.data.politeness.sensitiveAuthSkipped, 4);
-    assert.match(r.report, /# Not fetched: 4 sensitive auth URLs not fetched/);
+    assert.match(r.report, /# Not fetched: 4 sensitive auth URLs not fetched \(4 page\(s\), 0 asset\(s\), 0 link\(s\)\)/);
     assert.deepStrictEqual(r.data.politeness.sensitiveAuthSkippedUrls.map((s) => s.reason).sort(), ['logout', 'password-reset', 'requires-post', 'two-factor-otp']);
   });
 
@@ -207,6 +207,6 @@ describe('sensitive auth endpoints are never requested', () => {
 
   it('notFetchedLines is empty for a crawl that skipped nothing', () => {
     assert.deepStrictEqual(notFetchedLines({}), []);
-    assert.deepStrictEqual(notFetchedLines({ politeness: { robotsSkipped: [], sensitiveAuthSkipped: 0 } }), []);
+    assert.deepStrictEqual(notFetchedLines({ politeness: { robotsSkippedPages: 0, robotsSkippedAssets: 0, sensitiveAuthSkipped: 0 } }), []);
   });
 });

@@ -530,7 +530,23 @@ function retryAfterMs(res, attempt) {
 // `meter` (live-crawler-timing.js createMeter) is optional: when given, it is told
 // how long each request took, how long the two sleeps below lasted, and what the
 // site answered with, so a crawl can show where its time went.
+// Politeness (backoff after a 429, robots.txt Crawl-delay) may never eat the whole crawl: once a crawl has
+// slept `capMs` of it, further politeness sleeps are skipped and the cap is reported. Reset per crawl.
+const politenessBudget = { capMs: Infinity, usedMs: 0, hit: false };
+function setPolitenessBudget(capMs) {
+  politenessBudget.capMs = capMs > 0 ? capMs : Infinity;
+  politenessBudget.usedMs = 0;
+  politenessBudget.hit = false;
+}
+const politenessBudgetState = () => ({ capMs: Number.isFinite(politenessBudget.capMs) ? politenessBudget.capMs : null, usedMs: politenessBudget.usedMs, hit: politenessBudget.hit });
+
 async function timedSleep(ms, meter, field) {
+  if (field === 'politenessMs') {
+    const left = politenessBudget.capMs - politenessBudget.usedMs;
+    if (ms > left) { politenessBudget.hit = true; ms = Math.max(0, left); }
+    politenessBudget.usedMs += ms;
+    if (ms <= 0) return;
+  }
   const t = Date.now();
   await sleep(ms);
   if (meter) meter[field] += Date.now() - t;
@@ -611,8 +627,8 @@ module.exports = {
   extractTitle, extractDeclaredIconHref,
   normaliseCrawlUrl, extractCanonicalHref, aliasTarget,
   isRateLimited, retryAfterMs, _hostDelayMs: hostDelayMs,
-  setHostPacing, paceHost, bucketKeyFor, declaredBucket, MAX_CONCURRENT_REQUESTS_PER_HOST, RATE_LIMIT_MAX_WAIT_MS,
-  _resetBackoff: () => { hostDelayMs.clear(); bucketNotBefore.clear(); pathBucket.clear(); hostPacing.clear(); },
+  setHostPacing, paceHost, setPolitenessBudget, politenessBudgetState, bucketKeyFor, declaredBucket, MAX_CONCURRENT_REQUESTS_PER_HOST, RATE_LIMIT_MAX_WAIT_MS,
+  _resetBackoff: () => { hostDelayMs.clear(); bucketNotBefore.clear(); pathBucket.clear(); hostPacing.clear(); setPolitenessBudget(0); },
   errorContentTypes, ERROR_PATTERNS,
   createExternalLinkChecker, recordBrokenLink,
 };

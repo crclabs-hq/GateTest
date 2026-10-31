@@ -120,7 +120,8 @@ function crawlPoliteness(doc) {
       pages: t.pages ?? null, http429: t.http429 ?? 0, breakdownMs: t.breakdownMs || null,
     } : null,
     http429Urls: t ? (Array.isArray(t.http429Urls) ? t.http429Urls.slice(0, 50) : []) : null,
-    robotsSkipped: p ? (p.robotsSkipped || []).length : null,
+    // Pages only: assets and links the crawl skipped are counted apart in the crawl JSON.
+    robotsSkipped: p ? (p.robotsSkippedPages || 0) : null,
     sensitiveSkipped: p ? (p.sensitiveAuthSkipped || 0) : null,
     crawlDelay: p ? (p.crawlDelay || null) : null,
   };
