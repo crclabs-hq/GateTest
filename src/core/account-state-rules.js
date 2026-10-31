@@ -209,7 +209,7 @@ function importsAccountStateModule(raw) {
   return raw.some((l) => {
     const m = /(?:\bfrom\s*|\brequire\(\s*|\bimport\(\s*)["'`]([^"'`]+)["'`]/.exec(l);
     if (!m) return false;
-    const toks = m[1].split(/[\/\-_.]+/).map((t) => t.toLowerCase());
+    const toks = m[1].split(/[/\-_.]+/).map((t) => t.toLowerCase());
     return toks.includes('account') && toks.some((t) => STATE_NOUN_TOKENS.has(t) || t === 'blocked');
   });
 }

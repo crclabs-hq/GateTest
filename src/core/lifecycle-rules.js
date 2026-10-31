@@ -31,7 +31,6 @@ const { identTokens, hasOwnerStateTokens } = require('./account-state-rules');
 
 const RUNNING_TABLE = '(?:projects?|apps?|applications?|deployments?|services?|workers?|containers?|instances?|sites?|functions?|machines?|servers?)';
 const TEARDOWN_RE = /\b(?:undeploy\w*|Undeploy\w*|teardown\w*|Teardown\w*|stop\w*|Stop\w*|kill\w*|terminate\w*|destroy\w*|deprovision\w*|Deprovision\w*|shutdown\w*|removeRoute\w*|deleteRoute\w*)\s*\(|["'`]\/(?:undeploy|stop|destroy|teardown)\b/;
-const STOP_CALL_RE = /["'`]\/undeploy\b|\b(?:undeploy|stopApp|stopProcess|killProcess|stopContainer|undeployApp)\w*\s*\(/;
 // A claim word as a token or a camelCase segment — never inside `export` / `import` / `report`.
 const CLAIM_RELEASE_RE = /\b(?:ports?|hostnames?|sockets?)\b|[a-z](?:Ports?|Hostnames?|Sockets?)(?:[A-Z_]|\b)|\b(?:release|Release|clearClaim|freeClaim)\w*/;
 const OWNER_STATE_RE = /\b(?:suspend\w*|Suspend\w*|SUSPEND\w*|removed\w*|Removed\w*|REMOVED\w*|eligib\w*|Eligib\w*|\w*(?:ACTIVE|Active)\w*|accountBlock\w*|accountState\w*|ownerState\w*|blocked\w*|Blocked\w*|offboard\w*|Offboard\w*|disabled\w*|banned\w*)\b/;
