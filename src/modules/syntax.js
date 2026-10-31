@@ -253,8 +253,8 @@ class SyntaxModule extends BaseModule {
    */
   static workflowBody(content) {
     const raw = String(content).replace(/^#![^\n]*/, '');
-    const masked = stripStringsAndComments(raw).split('\n');
-    return raw.split('\n').map((line, i) => {
+    const masked = stripStringsAndComments(raw).split(/\r?\n/);
+    return raw.split(/\r?\n/).map((line, i) => {
       const m = /^(\s*)export(\s+default)?(\s+)(?=(?:async\s+)?(?:function\b|class\b|const\b|let\b|var\b))/.exec(masked[i] || '');
       if (!m) return line;
       return m[1] + ' '.repeat(m[0].length - m[1].length) + line.slice(m[0].length);
