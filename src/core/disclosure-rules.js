@@ -117,7 +117,7 @@ function urlCredentialParam(relPath, lines) {
 // Where the reader IS the operator — a CLI, a maintenance script, an audit
 // job, an admin-only route or an admin-named file — naming the variable to
 // set is the right message.
-const OPERATOR_PATH_RE = /(?:^|\/)(?:bin|scripts|cli|tools|audits)\/|\/admin\/|(?:^|\/)admin[-_][^/]*$/;
+const OPERATOR_PATH_RE = /(?:^|\/)(?:bin|scripts|cli|tools|audits|internal)\/|\/admin\/|(?:^|\/)admin[-_][^/]*$/;
 
 // The handler a line sits in is gated to operators: the nearest route or
 // procedure head above it names an admin guard (Tallrig 2026-10-03:
@@ -176,9 +176,51 @@ function guardedClasses(lines, i, back = 3) {
   const text = lines.slice(Math.max(0, i - back), i + 1).join('\n');
   return [...text.matchAll(INSTANCEOF_RE)].map((m) => m[1]);
 }
+const NEGATED_GUARD_RE = /\bif\s*\(\s*!\s*\(?\s*[\w$]+\s+instanceof\s+([A-Z][\w$]*)\s*\)?\s*\)/;
+// The guards that still hold at line i inside one catch: a negated rethrow
+// above (`if (!(e instanceof QuotaError)) throw e;` — everything after it is
+// typed), or an `if (e instanceof QuotaError) {` whose block is still open.
+function enclosingGuardClasses(lines, i, reach = 40) {
+  const out = [];
+  let depthBelow = 0; // net braces from the guard line to just before line i
+  for (let j = i - 1; j >= Math.max(0, i - reach); j--) {
+    for (const ch of lines[j]) { if (ch === '{') depthBelow -= 1; else if (ch === '}') depthBelow += 1; }
+    if (/\bcatch\s*\(/.test(lines[j])) break;
+    const neg = NEGATED_GUARD_RE.exec(lines[j]);
+    if (neg && /\b(?:throw|return)\b/.test(lines.slice(j, j + 2).join(' '))) { out.push(neg[1]); continue; }
+    // Walking upward, braces opened on line j and still unclosed by i leave depthBelow < 0 after counting line j.
+    if (depthBelow < 0) {
+      for (const m of lines[j].matchAll(INSTANCEOF_RE)) out.push(m[1]);
+      depthBelow = 0;
+    }
+  }
+  return out;
+}
+function typedClassesAt(lines, i) {
+  return [...guardedClasses(lines, i), ...enclosingGuardClasses(lines, i)];
+}
 function typedErrorGuard(lines, i) {
-  const classes = guardedClasses(lines, i);
+  const classes = typedClassesAt(lines, i);
   return classes.length > 0 && classes.every((c) => c !== 'Error');
+}
+
+// A file that binds only to loopback answers trusted callers on the box: the
+// reader of its error text is another service, not a customer.
+const LOOPBACK = '["\'`](?:127\\.0\\.0\\.1|localhost|::1)["\'`]';
+const LOOPBACK_BIND_RE = new RegExp(`\\b(?:hostname|host)\\s*:\\s*[^,}]*${LOOPBACK}|\\.listen\\s*\\([^)]*${LOOPBACK}|\\b(?:HOST|HOSTNAME|BIND_?\\w*)\\s*(?:\\?\\?|\\|\\|)\\s*${LOOPBACK}`);
+function loopbackOnly(lines) {
+  return lines.some((l) => !isComment(l) && LOOPBACK_BIND_RE.test(l));
+}
+
+// `err.message` used to DECIDE (compared, tested, truthiness) carries no text
+// to the response: `err.message.includes("duplicate") ? "Exists" : "Failed"`.
+function isDecisionUse(line, start, end) {
+  const after = line.slice(end);
+  const before = line.slice(0, start);
+  if (/^(?:\s*\.\s*(?:toLowerCase|toUpperCase|trim)\(\s*\))*\s*\.\s*(?:includes|startsWith|endsWith|match|test|indexOf|search)\s*\(/.test(after)) return true;
+  if (/^\s*[!=]==?\s*["'`]/.test(after) || /["'`]\s*[!=]==?\s*$/.test(before)) return true;
+  if (/\.\s*test\(\s*$/.test(before)) return true;
+  return /^\s*\?(?![.?])/.test(after) && /(?:^|[(\s!&|])$/.test(before);
 }
 
 // An explicit suppression on the line or the line above, for a surface the
@@ -201,6 +243,7 @@ function caughtMessageOn(line, lines, i) {
   const shapes = [/(?<![\w$.])([\w$]+)\.message\b/g, /\(\s*([\w$]+)\s+as\s+[\w$.]+\s*\)\.message\b/g, /\bString\(\s*([\w$]+)\s*\)/g];
   for (const re of shapes) {
     for (const m of line.matchAll(re)) {
+      if (isDecisionUse(line, m.index, m.index + m[0].length)) continue;
       if (isCaughtError(m[1], lines, i)) return m[1];
     }
   }
@@ -225,6 +268,7 @@ function enclosingCall(lines, i, re, back = 8) {
 function errorDetailLeak(relPath, lines) {
   const out = [];
   if (OPERATOR_PATH_RE.test(String(relPath).replace(/\\/g, '/'))) return out;
+  if (loopbackOnly(lines)) return out;
   const throwsEnvName = lines.some((l) => !isComment(l) && THROW_ENV_RE.test(l) && ENV_NAME_RE.test(l))
     || lines.some((l, i) => !isComment(l) && THROW_ENV_RE.test(l) && ENV_NAME_RE.test(lines.slice(i, i + 3).join(' ')));
   for (let i = 0; i < lines.length; i++) {
@@ -359,6 +403,7 @@ function buildDisclosureContext(files) {
   const defined = new Set();
   const leaky = new Set();
   let scrubsInternal = false;
+  let scrubsInternalByCode = false;
   for (const { content } of files) {
     const text = String(content);
     const lines = text.split(/\r?\n/);
@@ -372,15 +417,22 @@ function buildDisclosureContext(files) {
         const code = call.replace(/(['"])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
         if (UPSTREAM_TEXT_RE.test(call) || /\b(?:detail|body|responseText)\b/.test(code)) leaky.add(m[1]);
       }
-      if (/\berrorFormatter\b/.test(lines[i]) && lines.slice(i, i + 12).some((l) => /INTERNAL_SERVER_ERROR/.test(l) && /\bcause\b/.test(l))) scrubsInternal = true;
+      if (/\berrorFormatter\b/.test(lines[i])) {
+        const win = lines.slice(i, i + 12);
+        if (win.some((l) => /INTERNAL_SERVER_ERROR/.test(l) && /\bcause\b/.test(l))) scrubsInternal = true;
+        // A formatter keyed on the code alone scrubs every INTERNAL error, cause or none.
+        else if (win.some((l) => /INTERNAL_SERVER_ERROR/.test(l)) && !win.some((l) => /\bcause\b/.test(l))) scrubsInternalByCode = true;
+      }
     }
   }
   const curatedErrors = new Set([...defined].filter((c) => !leaky.has(c)));
-  return { curatedErrors, scrubsInternal };
+  return { curatedErrors, scrubsInternal, scrubsInternalByCode };
 }
 
 function upstreamErrorLeak(relPath, lines, ctx = null) {
   const out = [];
+  // Alone (a unit test, a single file) the rule still knows this file's own classes.
+  if (!ctx) ctx = buildDisclosureContext([{ content: lines.join('\n') }]);
   const curated = (classes) => ctx && classes.length > 0 && classes.every((c) => ctx.curatedErrors.has(c));
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -397,9 +449,9 @@ function upstreamErrorLeak(relPath, lines, ctx = null) {
       if (SANITISE_CALL_RE.test(lines.slice(i + 1, i + 4).join('\n'))) continue;
     }
     if (trpc) {
-      if (curated(guardedClasses(lines, i, 6).filter((c) => c !== 'TRPCError'))) continue;
+      if (curated([...guardedClasses(lines, i, 6), ...enclosingGuardClasses(lines, i)].filter((c) => c !== 'TRPCError'))) continue;
       const block = lines.slice(Math.max(0, i - 4) + trpcStart, i + 4).join('\n');
-      if (ctx && ctx.scrubsInternal && /INTERNAL_SERVER_ERROR/.test(block) && /\bcause\s*[:,}]/.test(block)) continue;
+      if (ctx && /INTERNAL_SERVER_ERROR/.test(block) && (ctx.scrubsInternalByCode || (ctx.scrubsInternal && /\bcause\s*[:,}]/.test(block)))) continue;
     }
     out.push({
       rule: 'upstream-error-leak',
