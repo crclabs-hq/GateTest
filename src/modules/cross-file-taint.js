@@ -268,15 +268,6 @@ const REDIRECT_TEMPLATE_ARG_RE = /\b(?:res|ctx|c)\.redirect\s*\(\s*`/;
 const REDIRECT_VERIFY_GUARD_RE =
   /\bif\s*\(\s*!\s*(?:await\s+)?(?:[\w$]+\s*\.\s*)*(?:verif|validat|check|assert|isValid|isSafe|isAllowed|isTrusted)[\w$]*\s*\(([^)]*)\)/i;
 const GUARD_EXIT_RE = /\b(?:return|throw)\b/;
-// Hash-bound target (Tallrig email/tracking.ts:350, ccantynz/gatetest#17805):
-//   const targetHash = await sha256Hex(targetUrl);
-//   if (!looked.targetHash || !constantTimeEqual(looked.targetHash, targetHash)) return …;
-//   return c.redirect(targetUrl, 302);
-// The stored hash came from the DB row the token selects, so the target is the
-// one the server stored; the guard must negate a constant-time compare and one
-// of its arguments must be a hash computed from the redirect target.
-const CONSTANT_TIME_GUARD_RE =
-  /\bif\s*\([^&]*!\s*(?:await\s+)?(?:[\w$]+\s*\.\s*)*(?:constantTime\w*|timingSafe\w*|safeEqual\w*|secureCompare\w*)\s*\(([^()]*)\)/i;
 const MEMBERSHIP_GUARD_RE = /\bif\s*\(\s*!\s*(?:await\s+)?[\w$.]+(?:\([^)]*\))?\.(?:includes|has)\s*\(\s*([\w$]+)\s*\)\s*\)/;
 // Where the backward walk for the guard stops: the enclosing route
 // registration or function head. `.catch(() => {` / `.then(` are not
@@ -285,12 +276,6 @@ const MEMBERSHIP_GUARD_RE = /\bif\s*\(\s*!\s*(?:await\s+)?[\w$.]+(?:\([^)]*\))?\
 const HANDLER_HEAD_RE =
   /\.\s*(?:get|post|put|patch|delete|all|use|route|on|head|options)\s*\(|^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/;
 const GUARD_WALK_LIMIT = 80;
-
-// An argument that is the request itself (or a whole request part): a call handed
-// one returns what the request made it.
-const REQUEST_OBJECT_ARG_RE = /^(?:req|request|ctx|c|event)(?:\s*\.\s*(?:req|query|body|headers|params|searchParams|cookies))*$/;
-
-const HASH_KEY_RE = /hash|token|sig|signature|digest|secret|mac/i;
 
 const SQL_REASSIGN_RE = (v) => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`);
 const SQL_DECL_RE = (v) => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`);
@@ -1099,188 +1084,13 @@ class CrossFileTaintModule extends BaseModule {
       const line = masked[j] || '';
       if (HANDLER_HEAD_RE.test(line)) return false;
       const g = REDIRECT_VERIFY_GUARD_RE.exec(line);
-      if (!g) {
-        if (this._hashBoundGuard(masked, j, line, varName, lineIdx)) return true;
-        continue;
-      }
+      if (!g) continue;
       if (!this._lineReferencesVar(g[1], varName)) continue;
       // The guard has to leave the handler: `return`/`throw` on the guard
       // line itself or on one of the next two lines (the usual
       // `if (!ok) {\n  return res.status(400)…` layout).
       const body = [line, masked[j + 1] || '', masked[j + 2] || ''].join('\n');
-      if (GUARD_EXIT_RE.test(body) && !this._reassignedBetween(masked, j + 1, lineIdx, varName)) return true;
-    }
-    return false;
-  }
-
-  // `name` is written (`=`, `+=`, `++`) on any of lines [from, to] (masked).
-  _reassignedBetween(masked, from, to, name) {
-    const w = `(?<![\\w$.])${name}`;
-    const re = new RegExp(`${w}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|${w}\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*${name}(?![\\w$])`);
-    for (let l = Math.max(0, from); l <= to && l < masked.length; l += 1) if (re.test(masked[l] || '')) return true;
-    return false;
-  }
-
-  // Lines [from, to) (masked), starting at column `col` of the first: no `}`
-  // closes a block that was open at the start, i.e. what is declared or
-  // guarded at `from` is still in scope at `to`.
-  _scopeStaysOpen(masked, from, col, to) {
-    let depth = 0;
-    for (let l = from; l < to && l < masked.length; l += 1) {
-      const text = l === from ? (masked[l] || '').slice(col) : (masked[l] || '');
-      for (const ch of text) {
-        if (ch === '{') depth += 1;
-        else if (ch === '}' && --depth < 0) return false;
-      }
-    }
-    return true;
-  }
-
-  // `init` hashes exactly `target`: `sha256Hex(target)`, `hash(salt, target)`,
-  // `createHash("sha256").update(target).digest("hex")`. A hash of part of the
-  // target (`target.slice(0, 1)`) or of something else binds nothing.
-  _isHashOf(init, target) {
-    const e = init.trim().replace(/^await\s+/, '');
-    if (new RegExp(`^createHash\\s*\\([^()]*\\)\\s*\\.\\s*update\\s*\\(\\s*${target}\\s*\\)`).test(e)) return true;
-    const call = /^(?:[\w$]+\.)*[\w$]*(?:sha\d*|hash|digest|hmac)[\w$]*\s*\(/i.exec(e);
-    if (!call) return false;
-    const open = call[0].length - 1;
-    let depth = 0;
-    let close = -1;
-    for (let k = open; k < e.length; k += 1) {
-      if (e[k] === '(') depth += 1;
-      else if (e[k] === ')' && --depth === 0) { close = k; break; }
-    }
-    if (close === -1) return false;
-    return splitTopLevel(e.slice(open + 1, close), ',').some((a) => a.trim() === target);
-  }
-
-  // The OTHER side of the compare must be stored data: not request input, not
-  // a value derived from the target or its hash, and, when it is a local, the
-  // result of a lookup (`const looked = await lookupToken(...)`). A name this
-  // handler never declares (a module constant, a parameter) is stored data
-  // unless it is the request itself.
-  _isStoredSide(masked, j, other, target, hashVar) {
-    if (TAINT_SOURCE_RES.some((re) => re.test(other))) return false;
-    const root = (/^[A-Za-z_$][\w$]*/.exec(other) || [])[0];
-    if (!root || /^(?:req|request|ctx|c|event|body|query|params|headers)$/.test(root)) return false;
-    if (this._lineReferencesVar(other, target) || this._lineReferencesVar(other, hashVar)) return false;
-    const isProperty = /^[A-Za-z_$][\w$]*\s*(?:\.|\[)/.test(other);
-    const decl = new RegExp(`\\b(const|let|var)\\s+(?:${root}\\b|\\{[^}]*\\b${root}\\b[^}]*\\})\\s*(?::[^=]+)?=\\s*(?:await\\s+)?([^;]*)`);
-    for (let k = j - 1; k >= Math.max(0, j - GUARD_WALK_LIMIT); k -= 1) {
-      if (HANDLER_HEAD_RE.test(masked[k] || '')) break;
-      const d = decl.exec(masked[k] || '');
-      if (!d) continue;
-      const init = d[2].trim();
-      // By data flow: only a PROPERTY of a query result is stored data (the
-      // request merely selects the row). The call's own return value, or a
-      // call handed the whole request, is whatever the request made it.
-      if (!isProperty || d[1] !== 'const') return false;
-      if (this._lineReferencesVar(init, target) || this._lineReferencesVar(init, hashVar)) return false;
-      const call = /^((?:[\w$]+\.)*[\w$]*(?:lookup|find|get|fetch|load|select|read|query|retrieve|resolve)[\w$]*)\s*\(/i.exec(init);
-      if (!call) return false;
-      const open = call[0].length - 1;
-      let depth = 0;
-      let close = -1;
-      for (let m = open; m < init.length; m += 1) {
-        if (init[m] === '(') depth += 1;
-        else if (init[m] === ')' && --depth === 0) { close = m; break; }
-      }
-      if (close === -1) return false;
-      const args = splitTopLevel(init.slice(open + 1, close), ',').map((a) => a.trim());
-      return !args.some((a) => this._lookupArgIsRequestControlled(masked, k, a))
-        && this._rowUntouched(masked, k + 1, j, root);
-    }
-    return !this._reassignedBetween(masked, Math.max(0, j - GUARD_WALK_LIMIT), j, root);
-  }
-
-  // A lookup argument the request controls beyond choosing a row: the whole
-  // request or a part of it (also behind ONE alias, `const q = req.query`), a
-  // spread of either, or an object literal that puts a request value under a
-  // hash/token/signature/digest key (the attacker filters on the hash field).
-  // `{ id: req.query.id }` and a bare `req.query.id` only select.
-  _lookupArgIsRequestControlled(masked, k, arg, aliasDepth = 1) {
-    const a = arg.trim();
-    const isRequestValue = (v) => TAINT_SOURCE_RES.some((re) => re.test(v)) || REQUEST_OBJECT_ARG_RE.test(v.trim());
-    const resolve = (name) => {
-      if (aliasDepth < 1) return null;
-      const d = new RegExp(`\\b(?:const|let|var)\\s+${name}\\b\\s*(?::[^=]+)?=\\s*([^;]*)`);
-      for (let l = k - 1; l >= Math.max(0, k - GUARD_WALK_LIMIT); l -= 1) {
-        const m = d.exec(masked[l] || '');
-        if (m) return m[1].trim();
-        if (HANDLER_HEAD_RE.test(masked[l] || '')) break;
-      }
-      return null;
-    };
-    if (REQUEST_OBJECT_ARG_RE.test(a)) return true;
-    if (a.startsWith('{')) {
-      const inner = a.replace(/^\{/, '').replace(/\}$/, '');
-      return splitTopLevel(inner, ',').some((entry) => {
-        const e = entry.trim();
-        if (!e) return false;
-        if (e.startsWith('...')) return this._lookupArgIsRequestControlled(masked, k, e.slice(3), aliasDepth);
-        const kv = /^([A-Za-z_$][\w$]*)\s*:\s*([\s\S]*)$/.exec(e);
-        const key = kv ? kv[1] : e;
-        const val = kv ? kv[2].trim() : e;
-        if (!HASH_KEY_RE.test(key)) return false;
-        const init = /^[A-Za-z_$][\w$]*$/.test(val) ? resolve(val) : null;
-        return isRequestValue(val) || (init !== null && isRequestValue(init));
-      });
-    }
-    if (/^[A-Za-z_$][\w$]*$/.test(a)) {
-      const init = resolve(a);
-      return init !== null && (REQUEST_OBJECT_ARG_RE.test(init) || (init.startsWith('{') && this._lookupArgIsRequestControlled(masked, k, init, aliasDepth - 1)));
-    }
-    return false;
-  }
-
-  // `row` (a const holding a query result) is only ever READ between its
-  // lookup and the compare: no write to it or its properties, no spread, no
-  // alias, and it is never handed to a function (a mutator) as a bare value.
-  _rowUntouched(masked, from, to, root) {
-    const w = `(?<![\\w$.])${root}(?![\\w$])`;
-    const write = new RegExp(`${w}\\s*(?:\\.\\s*[\\w$]+|\\[[^\\]]*\\])*\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|${w}[^;]*(?:\\+\\+|--)|delete\\s+${root}\\b|\\.\\.\\.\\s*${root}\\b`);
-    const bare = new RegExp(`${w}(?!\\s*(?:\\?\\.|\\.|\\[))`);
-    for (let l = Math.max(0, from); l < to && l < masked.length; l += 1) {
-      const text = masked[l] || '';
-      if (!new RegExp(`${w}|\\.\\.\\.\\s*${root}\\b`).test(text)) continue;
-      // Existence tests (`if (!row)`, `row == null`) read nothing out of it.
-      const tested = text
-        .replace(new RegExp(`!\\s*${root}\\b(?!\\s*[.\\[(])`, 'g'), ' ')
-        .replace(new RegExp(`\\b(?:if|while)\\s*\\(\\s*${root}\\s*\\)`, 'g'), ' ')
-        .replace(new RegExp(`${w}\\s*(?:===?|!==?)\\s*(?:null|undefined)\\b`, 'g'), ' ');
-      if (write.test(text) || bare.test(tested)) return false;
-    }
-    return !this._reassignedBetween(masked, from, to, root);
-  }
-
-  // `if (… || !constantTimeEqual(stored, H)) return` where `H` was computed
-  // from `varName` above the guard in the same handler. Both arguments must be
-  // different values (comparing a hash with itself proves nothing), and the
-  // guard leaves the handler. Control pair: tests/cross-file-taint-sanitizers.test.js.
-  _hashBoundGuard(masked, j, line, varName, sinkIdx) {
-    const g = CONSTANT_TIME_GUARD_RE.exec(line);
-    if (!g || line.includes('&&')) return false;
-    const args = splitTopLevel(g[1], ',').map((a) => a.trim());
-    if (args.length !== 2 || args[0] === args[1]) return false;
-    if (!GUARD_EXIT_RE.test([line, masked[j + 1] || '', masked[j + 2] || ''].join('\n'))) return false;
-    if (!this._scopeStaysOpen(masked, j, 0, sinkIdx)) return false;
-    const floor = Math.max(0, j - GUARD_WALK_LIMIT);
-    for (const [hi, oi] of [[0, 1], [1, 0]]) {
-      const h = args[hi];
-      if (!/^[A-Za-z_$][\w$]*$/.test(h)) continue;
-      const decl = new RegExp(`\\b(?:const|let|var)\\s+${h}\\b[^=]*=\\s*(?:await\\s+)?([^;]*)`);
-      for (let k = j - 1; k >= floor; k -= 1) {
-        if (HANDLER_HEAD_RE.test(masked[k] || '')) break;
-        const d = decl.exec(masked[k] || '');
-        if (!d) continue;
-        if (this._isHashOf(d[1], varName)
-          && this._scopeStaysOpen(masked, k, d.index, sinkIdx)
-          && !this._reassignedBetween(masked, k + 1, sinkIdx, varName)
-          && !this._reassignedBetween(masked, k + 1, j, h)
-          && this._isStoredSide(masked, j, args[oi], varName, h)) return true;
-        break;
-      }
+      if (GUARD_EXIT_RE.test(body)) return true;
     }
     return false;
   }

@@ -131,7 +131,9 @@ describe('crossFileTaint — bound values and sanitisers at the SQL sink', () =>
   });
 });
 
-describe('crossFileTaint — hash-bound redirect (tracking.ts:350 shape)', () => {
+// The hash-bound redirect exemption was removed from this PR (needs a data-flow
+// design); these must fire exactly as on main.
+describe('crossFileTaint — redirects with a hash guard still fire', () => {
   const body = (guard, target = 'targetUrl') => handler([
     '  const encoded = req.query.u;',
     '  const targetUrl = decodeURIComponent(encoded);',
@@ -140,9 +142,6 @@ describe('crossFileTaint — hash-bound redirect (tracking.ts:350 shape)', () =>
     guard,
     `  return res.redirect(${target});`,
   ].join('\n'));
-  it('stored hash compared in constant time with the target hash', async () => {
-    assert.deepStrictEqual(await taint(body('  if (!looked.targetHash || !constantTimeEqual(looked.targetHash, targetHash)) {\n    return res.status(403).end();\n  }'), 'redirect'), []);
-  });
   it('FIRES: res.redirect(req.query.next), read into a name first (the module tracks names)', async () => {
     assert.strictEqual((await taint(handler('  const next = req.query.next;\n  res.redirect(next);'), 'redirect')).length, 1);
   });
@@ -196,9 +195,6 @@ describe('crossFileTaint — hash-bound redirect must stay bound', () => {
   const rd = (lines) => handler(lines.join('\n') + '\n  return res.redirect(t);');
   const head = ['  const t = req.query.u;', '  const h = await sha256Hex(t);'];
   const stored = '  if (!constantTimeEqual(row.hash, h)) { return res.status(400).end(); }';
-  it('quiet: hash of the target against a looked-up row', async () => {
-    assert.deepStrictEqual(await taint(rd([...head, '  const row = await findToken(db, req.query.t);', stored]), 'redirect'), []);
-  });
   it('FIRES: the attacker supplies both sides (req.query.h against sha256(t))', async () => {
     assert.strictEqual((await taint(rd([...head, '  if (!constantTimeEqual(req.query.h, h)) { return res.status(400).end(); }']), 'redirect')).length, 1);
     assert.strictEqual((await taint(rd([...head, '  const given = decodeURIComponent(req.query.h);', '  if (!constantTimeEqual(given, h)) { return res.status(400).end(); }']), 'redirect')).length, 1);
@@ -250,9 +246,6 @@ describe('quote slot of a sanitised SQL hole', () => {
 describe('stored side of the hash compare, by data flow', () => {
   const rd = (pre, other) => handler([pre, '  const t = req.query.u;', '  const h = await sha256Hex(t);',
     `  if (!constantTimeEqual(${other}, h)) { return res.status(400).end(); }`, '  return res.redirect(t);'].join('\n'));
-  it('quiet: a property of a query result selected by a request id', async () => {
-    assert.deepStrictEqual(await taint(rd('  const row = await db.find(req.query.id);', 'row.hash'), 'redirect'), []);
-  });
   it('FIRES: the call\'s own return value is request-derived (getParam, readHeader, fetchFromQuery)', async () => {
     assert.strictEqual((await taint(rd("  const given = getParam(req, 'h');", 'given'), 'redirect')).length, 1);
     assert.strictEqual((await taint(rd('  const given = readHeader(req);', 'given'), 'redirect')).length, 1);
@@ -281,10 +274,6 @@ describe('SQL comments do not change quote parity', () => {
 describe('stored row: untouched, and selected (not filtered) by the request', () => {
   const rd = (pre, other = 'row.hash') => handler([pre, '  const t = req.query.u;', '  const h = await sha256Hex(t);',
     `  if (!constantTimeEqual(${other}, h)) { return res.status(400).end(); }`, '  return res.redirect(t);'].join('\n'));
-  it('quiet: the request only selects the row by id/slug, row untouched', async () => {
-    assert.deepStrictEqual(await taint(rd('  const row = await db.find({ id: req.query.id, slug: req.params.slug });'), 'redirect'), []);
-    assert.deepStrictEqual(await taint(rd('  const row = await db.find(req.query.id);\n  log(row.owner);'), 'redirect'), []);
-  });
   it('FIRES: the row is mutated after a clean lookup', async () => {
     assert.strictEqual((await taint(rd('  const row = await find(id);\n  row.hash = req.query.h;'), 'redirect')).length, 1);
     assert.strictEqual((await taint(rd('  let row = await find(id);\n  row = { hash: req.query.h };'), 'redirect')).length, 1);
