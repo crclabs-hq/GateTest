@@ -18,7 +18,7 @@ const { parseRobots, isAllowed } = require('../core/robots-txt');
 const { fetchPage, stripNonNavigableRegions } = require('./live-crawler-http-helpers');
 
 const BOT_NAMES = new Set(['robots', 'googlebot', 'gatetest']);
-const UA_TOKEN = 'GateTest';
+const UA_PRODUCT = 'GateTest';
 
 function hasNoindex(directives) {
   return directives.some((d) => d === 'noindex' || d === 'none');
@@ -64,7 +64,7 @@ function classifyIndexability({ url, body, headers, robots }) {
   const reasons = [];
   if (hasNoindex(metaRobotsDirectives(body))) reasons.push('meta-noindex');
   if (hasNoindex(headerRobotsDirectives(headers))) reasons.push('x-robots-tag');
-  if (robots && !isAllowed(robots, UA_TOKEN, url)) reasons.push('robots-disallowed');
+  if (robots && !isAllowed(robots, UA_PRODUCT, url)) reasons.push('robots-disallowed');
   return { indexable: reasons.length === 0, reasons };
 }
 
@@ -89,4 +89,4 @@ async function loadRobots(baseUrl, { timeout, headers, guard, meter }) {
   }
 }
 
-module.exports = { loadRobots, classifyIndexability, metaRobotsDirectives, headerRobotsDirectives, UA_TOKEN };
+module.exports = { loadRobots, classifyIndexability, metaRobotsDirectives, headerRobotsDirectives, UA_PRODUCT };
