@@ -53,6 +53,14 @@ A screen for any of these would be a stub. **The backend has to come first.**
 - `client-ip.js` resists spoofing.
 - The secrets vault (being brought to parity with the Tallrig infra design under ADR-007) becomes a pillar of the new console as it stands.
 
+## 1a. Host model (Craig 2026-10-31: "the code lives on gluecron but we will have gatetest on the github market place")
+- **The code of record and all repo work live on Gluecron.** That covers PRs, merges, CI and the "promote rule" PRs opened from the sandbox, which go to Gluecron `ccantynz/gatetest`.
+- **GitHub is the customer distribution surface.** That means the Marketplace listing, the GitHub App, its installs and webhooks, and Marketplace purchases. The console treats both hosts as first-class through `HostBridge`.
+  - Tenants show GitHub App installations and Marketplace purchases alongside Gluecron customers.
+  - Fleet shows queue jobs from both `/api/webhook` (GitHub) and `/api/events/push` (Gluecron).
+  - Overview shows the Marketplace App's health: webhook delivery freshness, and whether the permissions declared in `github-app-permissions.js` match what the App uses.
+- No console action pushes code to GitHub.
+
 ## 2. Target architecture
 
 ### 2.1 Boundaries
