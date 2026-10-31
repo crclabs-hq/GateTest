@@ -155,3 +155,16 @@ describe('sessions: cookie, rotation, roles', () => {
     assert.equal(roles.atLeast('operator', 'operator'), true);
   });
 });
+
+describe('requireActor accepts a plain Request (the step-up shim signature)', () => {
+  it('reads gt_console from the Cookie header and returns {login, role, sessionId}', async () => {
+    const o = await open('operator');
+    const plain = new Request('https://example.test/api/control/stepup/x', {
+      method: 'POST', headers: { cookie: `a=b; gt_console=${o.token}`, 'sec-fetch-site': 'same-origin', 'user-agent': 'UA-1', 'x-forwarded-for': '203.0.113.7' },
+    });
+    const r = await authz.requireActor(plain, { role: 'operator', mutating: true }, { sql: o.sql, now: T0 });
+    assert.equal(r.ok, true);
+    assert.deepEqual([r.actor.login, r.actor.role, r.actor.sessionId], ['craig', 'operator', o.id]);
+    assert.equal(authz.cookieValue('x=1; gt_console_evil=2', 'gt_console'), '');
+  });
+});

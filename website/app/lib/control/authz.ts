@@ -10,7 +10,7 @@
  * grant is bound to the request body, so the executor consumes it.
  */
 
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { clientIp } from "@lib/client-ip";
 import { checkSameOrigin } from "../password-auth-policy.js";
 import { siteUrl } from "../site-url.js";
@@ -28,7 +28,7 @@ export function refuse(status: number, error: string, reason?: string): NextResp
   return NextResponse.json({ error, ...(reason ? { reason } : {}) }, { status, headers: NO_STORE });
 }
 
-export function sameOrigin(req: NextRequest): boolean {
+export function sameOrigin(req: Request): boolean {
   const h = req.headers;
   return checkSameOrigin(
     {
@@ -42,8 +42,17 @@ export function sameOrigin(req: NextRequest): boolean {
   ).ok;
 }
 
+/** One cookie from a Cookie header ("" when absent). Takes a plain Request so step-up routes can call requireActor too. */
+export function cookieValue(header: string | null, name: string): string {
+  for (const part of (header || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return "";
+}
+
 export async function requireActor(
-  req: NextRequest,
+  req: Request,
   opts: AuthzOptions,
   deps: AuthzDeps = {},
 ): Promise<AuthResult> {
@@ -52,7 +61,7 @@ export async function requireActor(
   if (!sql) return { ok: false, response: refuse(503, "not_checked", "database is not configured") };
   const ua = req.headers.get("user-agent") || "";
   const ip = clientIp(req);
-  const token = req.cookies.get(CONSOLE_COOKIE)?.value || "";
+  const token = cookieValue(req.headers.get("cookie"), CONSOLE_COOKIE);
   const found = await loadSession(sql, token, { ua, ip, now: deps.now ?? new Date() });
   if (found.state === "not_checked") return { ok: false, response: refuse(503, "not_checked", found.reason) };
   if (found.state === "empty" || !found.data) return { ok: false, response: refuse(401, "unauthorized", found.reason) };

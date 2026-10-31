@@ -128,6 +128,7 @@ function makeFakeSql(opts = {}) {
 
 function makeReq({ method = 'GET', headers = {}, cookie, body, url = 'https://example.test/api/control/x' } = {}) {
   const h = new Headers({ 'user-agent': 'UA-1', 'x-forwarded-for': '203.0.113.7', ...headers });
+  if (cookie) h.set('cookie', `other=1; gt_console=${cookie}`);
   return {
     method,
     headers: h,
