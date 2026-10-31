@@ -106,7 +106,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
             &copy; {new Date().getFullYear()} GateTest. All rights reserved.
           </p>
           <p className="text-xs text-muted">
-            Open-source engine. Hosted scans billed per run.
+            Hosted scans billed per run.
           </p>
         </div>
       </div>
