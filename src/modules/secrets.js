@@ -927,6 +927,9 @@ class SecretsModule extends BaseModule {
     // Prose is exempt only where words are expected: a description field, or
     // a sentence about a credential. `password: "correct horse battery
     // staple"` is a passphrase, i.e. a credential (shared rule, one home).
+    // Called with the match alone (no line context) it only answers whether the
+    // value is prose-shaped; the slot gate applies where the line is known.
+    if (!scanLine || !m) return true;
     const before = scanLine && m ? (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0] : '';
     return slotAllowsProse(before + match.match(/^[\w$]*/)[0], value)
       || (Array.isArray(lines) && isDescriptionMapEntry(lines, lineIdx));

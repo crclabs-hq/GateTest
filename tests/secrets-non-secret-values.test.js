@@ -140,6 +140,24 @@ describe('structure, not words: a text template', () => {
   it('fires: the same words with no placeholder', () => fires('const setPassword = "alter user bob identified by hunter";\n'));
 });
 
+describe('a short brand word in a token slot', () => {
+  it("quiet: const UA_TOKEN = 'GateTest'", () => quiet("const UA_TOKEN = 'GateTest';\n"));
+  it('fires: a provider-prefixed token, a mixed-case run, digits, symbols', async () => {
+    await fires(`const API_TOKEN = 'gtk_${REAL_KEY}';\n`);
+    await fires("const API_TOKEN = 'kQzXpLmRtV';\n");
+    await fires("const TOKEN = 'hunter22';\n");
+    await fires("const DB_PASSWORD = 'Summer2024!';\n");
+  });
+  it('fires: the same word in a password or secret slot, and a weak-password word in a token slot', async () => {
+    await fires("const UA_PASSWORD = 'GateTest';\n");
+    await fires("const UA_SECRET = 'GateTest';\n");
+    await fires("const API_TOKEN = 'sunshine';\n");
+  });
+  it("hunter2 (7 chars) is under the 8-character floor of both rules, as on main: documented, not exempted by this change", async () => {
+    assert.deepStrictEqual((await scan("const TOKEN = 'hunter2';\n")).all, []);
+  });
+});
+
 describe('class c: a role label in an env slot', () => {
   it('quiet: POSTGRES_PASSWORD: "password"', () => quiet('const env = { POSTGRES_PASSWORD: "password" };\n'));
   it('fires: a lower-case account field keeps its weak-default finding', async () => {

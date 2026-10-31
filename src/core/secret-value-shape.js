@@ -244,6 +244,29 @@ function valueNamesSomething(value) {
   return LABEL_VALUE_RE.test(value) && LABEL_CREDENTIAL_WORD_RE.test(value);
 }
 
+// Short letters-only words that ARE what people use as passwords. A token or
+// key slot holding one still fires; the word is not a product name.
+const WEAK_WORD_RE = /^(?:password|passwd|passw0rd|secret|admin|administrator|changeme|letmein|welcome|qwerty|default|guest|hunter|master|monkey|dragon|sunshine|princess|football|iloveyou|trustno|abc)/i;
+
+/**
+ * A short brand or product word in a TOKEN or KEY slot: `UA_TOKEN = 'GateTest'`
+ * is a user-agent product name. One word, letters only, 4 to 11 characters,
+ * at most two capitals (Capitalised or CamelCase of two words; `kQzXpLmR` has
+ * four), not a word people use as a password. Password, secret, pass, pwd and
+ * credential slots never take this exemption: a short word there is a weak
+ * password. Digits or symbols (`hunter22`, `Summer2024!`) are never a name.
+ * @param {string} identifier
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isBrandWordInTokenSlot(identifier, value) {
+  const w = slotWords(identifier);
+  if (w.length === 0 || !(w[w.length - 1] === 'token' || w[w.length - 1] === 'key')) return false;
+  if (w.some((x) => ['password', 'passwd', 'pwd', 'pass', 'passphrase', 'secret', 'credential'].includes(x))) return false;
+  if (!/^[A-Za-z]{4,11}$/.test(value) || WEAK_WORD_RE.test(value)) return false;
+  return (value.match(/[A-Z]/g) || []).length <= 2;
+}
+
 /**
  * Slot-aware form. `valueNamesSomething`, plus, by what the slot is:
  *   - prose in a description slot, or a sentence about a credential (not a
@@ -262,6 +285,7 @@ function assignmentNamesSomething(identifier, value, ctx) {
   if (valueNamesSomething(value)) return true;
   if (isCredentialShaped(value)) return false;
   if (proseIsExemptForSlot(identifier, value) || isFormatTemplate(value)) return true;
+  if (isBrandWordInTokenSlot(identifier, value)) return true;
   if (envNameIsReference(identifier, value, ctx && ctx.readNames)) return true;
   return typeof identifier === 'string' && ENV_SLOT_NAME_RE.test(identifier) && ROLE_LABEL_VALUE_RE.test(value);
 }
