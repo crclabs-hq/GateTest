@@ -314,14 +314,20 @@ class LintModule extends BaseModule {
    * so), never as an unlocated blocker (Doctrine 1 and 6).
    */
   _reportEslintErrors(result, projectRoot, { errorCount, located }) {
-    if (located.length === 0) {
+    // Every error is either located (a finding) or counted here as not
+    // checked; none is dropped. ESLint can report more errors than it
+    // attached messages for (a count of 5 with 1 message).
+    const unlocated = Math.max(0, errorCount - located.length);
+    if (unlocated > 0) {
       result.addCheck('lint:eslint', false, {
         severity: 'warning',
-        message: `NOT CHECKED: ESLint reported ${errorCount} error(s) but gave no file, line or rule for them, so none can be acted on`,
+        message: located.length === 0
+          ? `NOT CHECKED: ESLint reported ${errorCount} error(s) but gave no file, line or rule for them, so none can be acted on`
+          : `NOT CHECKED: ${unlocated} ESLint error(s) had no location (${located.length} of ${errorCount} are reported with file and line)`,
         suggestion: 'Run "npx eslint ." in the project to see them',
       });
-      return;
     }
+    if (located.length === 0) return;
     const byFile = new Map();
     for (const e of located) {
       if (!byFile.has(e.file)) byFile.set(e.file, []);

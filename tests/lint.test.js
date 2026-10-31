@@ -147,6 +147,18 @@ describe('LintModule — ESLint errors carry their location', () => {
     assert.strictEqual(result.blockingErrorChecks.length, 0);
   });
 
+  it('CONTROL: 5 errors with only 1 located: the other 4 are counted as NOT CHECKED, never dropped', () => {
+    const located = mod._eslintLocatedErrors(fileResult, root);
+    const result = new TestResult('lint', { projectRoot: root });
+    result.start();
+    mod._reportEslintErrors(result, root, { errorCount: 5, located });
+    const note = result.checks.find((c) => c.severity === 'warning');
+    assert.ok(note, 'an unlocated-count warning is reported');
+    assert.match(note.message, /NOT CHECKED: 4 ESLint error\(s\) had no location/);
+    assert.strictEqual(isBlockingCheck(note), false);
+    assert.strictEqual(result.blockingErrorChecks.length, 1, 'the located one still blocks');
+  });
+
   it('CONTROL: a result with no filePath or messages yields nothing to locate', () => {
     assert.deepStrictEqual(mod._eslintLocatedErrors({ errorCount: 1 }, root), []);
     assert.deepStrictEqual(mod._eslintLocatedErrors(null, root), []);
