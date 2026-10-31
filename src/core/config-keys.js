@@ -19,6 +19,8 @@ const KEY_HINTS = {
   gating: 'gate',
   output: 'reporting',
   artifacts: 'reporting.outputDir',
+  // Per-module severity overrides exist (runner.js honours modules.<name>.severity); only the root key is inert.
+  severity: 'modules.<name>.severity',
 };
 
 /** Sections whose child keys are fixed by DEFAULT_CONFIG, so a typo inside is detectable. */
