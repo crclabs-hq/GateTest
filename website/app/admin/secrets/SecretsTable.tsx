@@ -22,9 +22,8 @@ import {
 } from "./logic";
 import { Mark } from "./PanelHeader";
 import { runningMark } from "./running-logic";
-import { originView, reasonText } from "./source-logic";
+import { reasonText } from "./source-logic";
 import { controlReason } from "../../lib/secrets/reasons";
-import type { SourceState } from "./api";
 
 const COLUMNS = 7;
 
@@ -37,8 +36,6 @@ export function SecretsTable({
   now,
   storeReady,
   storeError = null,
-  sourceState = "never",
-  localOpen = true,
   verifyingName,
   onSet,
   onReveal,
@@ -51,12 +48,9 @@ export function SecretsTable({
   storeReady: boolean;
   /** Why the store is not ready (the listing's storeError code), worded by reasons.js on each disabled control. */
   storeError?: string | null;
-  sourceState?: SourceState;
-  /**
-   * False while the break-glass disclosure is closed: Replace / Reveal / Delete are folded into one Edit
-   * button (GateTest's own edit action; the old "Edit in Tallrig" text cell is gone). History and Audit are
-   * read-only metadata and are always drawn.
-   */
+  /** Accepted and ignored: callers that still pass it keep compiling until the Tallrig decoupling lands. */
+  sourceState?: unknown;
+  /** Accepted and ignored (see sourceState): the vault is GateTest's own, its actions are always drawn. */
   localOpen?: boolean;
   verifyingName: string | null;
   onSet: (item: SecretItem) => void;
@@ -102,8 +96,6 @@ export function SecretsTable({
                 now={now}
                 storeReady={storeReady}
                 storeError={storeError}
-                sourceState={sourceState}
-                localOpen={localOpen}
                 verifying={verifyingName === item.name}
                 onSet={() => onSet(item)}
                 onReveal={() => onReveal(item.name)}
@@ -111,7 +103,6 @@ export function SecretsTable({
                 onVerify={() => onVerify(item.name)}
                 onHistory={() => setDrawer({ kind: "history", name: item.name })}
                 onAudit={() => setDrawer({ kind: "audit", name: item.name })}
-                onEdit={() => onSet(item)}
               />
             ))}
           </tbody>
@@ -129,8 +120,6 @@ function SecretRow({
   now,
   storeReady,
   storeError,
-  sourceState,
-  localOpen,
   verifying,
   onSet,
   onReveal,
@@ -138,15 +127,12 @@ function SecretRow({
   onVerify,
   onHistory,
   onAudit,
-  onEdit,
 }: {
   item: SecretItem;
   focused: boolean;
   now: number;
   storeReady: boolean;
   storeError: string | null;
-  sourceState: SourceState;
-  localOpen: boolean;
   verifying: boolean;
   onSet: () => void;
   onReveal: () => void;
@@ -154,7 +140,6 @@ function SecretRow({
   onVerify: () => void;
   onHistory: () => void;
   onAudit: () => void;
-  onEdit: () => void;
 }) {
   const mark = stateMark(item.state);
   const live = livenessMark(item.liveness);
@@ -162,8 +147,7 @@ function SecretRow({
   const inStore = item.source === "store" || item.source === "both";
   const updated = item.updatedAt ? relativeTime(item.updatedAt, now) : "";
   const running = runningMark(item.running);
-  const origin = originView(item.origin, sourceState);
-  const shownFp = fp || origin.fingerprint;
+  const shownFp = fp;
   // Why each control is off, in words (reasons.js): never a bare code.
   const ctx = { storeReady, storeError, inStore, state: item.state };
   const setWhy = reasonText(controlReason("set", ctx));
@@ -191,8 +175,7 @@ function SecretRow({
           </span>
         </td>
         <td data-label="Source">
-          {origin.label || sourceLabel(item.source)}
-          {origin.detail ? <div className="gs-small">{origin.detail}</div> : null}
+          {sourceLabel(item.source)}
           {running ? (
             <div className="gs-small gs-running" data-running={item.running ?? "unknown"}>
               <StatusLabel kind={running.kind}>{running.label}</StatusLabel>
@@ -245,26 +228,18 @@ function SecretRow({
                 Audit
                 <span className="gs-sr-only"> trail of {item.name}</span>
               </button>
-              {localOpen ? (
-                <>
-                  <button type="button" className="gs-btn small" disabled={Boolean(setWhy)} title={setWhy || undefined} onClick={onSet}>
-                    {item.state === "set" ? "Replace" : "Set"}
-                    {setWhy ? <span className="gs-sr-only"> unavailable: {setWhy}</span> : null}
-                  </button>
-                  <button type="button" className="gs-btn small" disabled={Boolean(revealWhy)} title={revealWhy || undefined} onClick={onReveal}>
-                    Reveal
-                    {revealWhy ? <span className="gs-sr-only"> unavailable: {revealWhy}</span> : null}
-                  </button>
-                  <button type="button" className="gs-btn small destructive" disabled={Boolean(deleteWhy)} title={deleteWhy || undefined} onClick={onDelete}>
-                    Delete
-                    {deleteWhy ? <span className="gs-sr-only"> unavailable: {deleteWhy}</span> : null}
-                  </button>
-                </>
-              ) : (
-                <button type="button" className="gs-btn small" onClick={onEdit}>
-                  Edit
-                </button>
-              )}
+              <button type="button" className="gs-btn small" disabled={Boolean(setWhy)} title={setWhy || undefined} onClick={onSet}>
+                {item.state === "set" ? "Replace" : "Set"}
+                {setWhy ? <span className="gs-sr-only"> unavailable: {setWhy}</span> : null}
+              </button>
+              <button type="button" className="gs-btn small" disabled={Boolean(revealWhy)} title={revealWhy || undefined} onClick={onReveal}>
+                Reveal
+                {revealWhy ? <span className="gs-sr-only"> unavailable: {revealWhy}</span> : null}
+              </button>
+              <button type="button" className="gs-btn small destructive" disabled={Boolean(deleteWhy)} title={deleteWhy || undefined} onClick={onDelete}>
+                Delete
+                {deleteWhy ? <span className="gs-sr-only"> unavailable: {deleteWhy}</span> : null}
+              </button>
             </div>
           )}
         </td>

@@ -67,6 +67,20 @@ function evaluateEscalation(failureTimestamps) {
   return { cappedWindows: capped.length, escalatedAt };
 }
 
+/**
+ * Wait for a best-effort side effect (the alert mail, removing our own counter
+ * row) and report whether it worked. A failure here must never turn a refusal
+ * into a 500 or hide the refusal; the caller's answer is already decided.
+ */
+async function settle(promise) {
+  try {
+    await promise;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const secondsUntil = (ms, now) => Math.max(1, Math.ceil((ms - now) / 1000));
 
 /** Seconds until the in-window count drops below `cap` (timestamps ascending). */
@@ -97,7 +111,7 @@ async function assertNotLocked(adapter, actor, now, alert) {
     fresh = true; // marker unwritable: alert anyway, a duplicate beats silence
   }
   if (fresh && alert) {
-    await alert(`CRITICAL: repeated secret-reveal step-up lockouts. Actor ${actor} hit the failure cap in ${esc.cappedWindows} separate windows within 24h. Step-up and reveal are blocked for this actor for 24h. Someone is guessing the admin password or code through a live session. (Actor and count only; no credentials in this message.)`).catch(() => {});
+    await settle(alert(`CRITICAL: repeated secret-reveal step-up lockouts. Actor ${actor} hit the failure cap in ${esc.cappedWindows} separate windows within 24h. Step-up and reveal are blocked for this actor for 24h. Someone is guessing the admin password or code through a live session. (Actor and count only; no credentials in this message.)`));
   }
   throw new GuardRefusal('locked', 429, secondsUntil(esc.escalatedAt + ESCALATION_BLOCK_MS, now), 'step-up is locked for 24 hours after repeated failed attempts');
 }
@@ -118,7 +132,7 @@ async function beginAttempt(adapter, actor, now) {
     throw new GuardRefusal('limits_unavailable', 503, null, 'the attempt could not be counted, so it was refused');
   }
   if (times.length > MAX_FAILED_STEP_UPS) {
-    await adapter.removeStepUp(id).catch(() => {});
+    await settle(adapter.removeStepUp(id));
     throw new GuardRefusal('too_many_failed', 429, retryAfterSeconds(times.slice(0, -1), MAX_FAILED_STEP_UPS, now), 'too many failed confirmations');
   }
   return id;
@@ -152,7 +166,7 @@ async function claimReveal(adapter, actor, now, alert) {
     throw new GuardRefusal('limits_unavailable', 503, null, 'the reveal could not be counted, so it was refused');
   }
   if (times.length > MAX_REVEALS) {
-    await adapter.removeStepUp(id).catch(() => {});
+    await settle(adapter.removeStepUp(id));
     throw new GuardRefusal('rate_limited', 429, retryAfterSeconds(times.slice(0, -1), MAX_REVEALS, now), 'too many reveals in a short time');
   }
 }
