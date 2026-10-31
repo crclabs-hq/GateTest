@@ -20,6 +20,7 @@
  * node tests drive the real handler; route.ts is the thin NextResponse shell.
  */
 
+const crypto = require('crypto');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
 const { accountKeysForApiKey } = require('./usage-ledger');
 
@@ -41,19 +42,39 @@ function ownerHashFor(key) {
   return keys.length ? keys[0] : null;
 }
 
-const SELECT_SCAN_OWNER = 'SELECT account_key FROM usage_events WHERE scan_id = $1 ORDER BY id DESC LIMIT 1';
+const SELECT_SCAN_OWNER = 'SELECT scan_id, account_key FROM usage_events WHERE scan_id = $1 ORDER BY id DESC LIMIT 1';
 
 /**
- * The stored owner of a scan (the ledger row written when the scan ran), or
- * null. Only an identity a key can also present (`em:` or `apikey:`) counts.
- * The scan id is the only client input and it is a bound parameter; no
- * client-sent owner or e-mail is ever read.
+ * The capability that proves access to a scan: the Stripe checkout session id
+ * the result page itself is addressed by (/scan/status?id=cs_…, read by
+ * /api/scan/status). It is unguessable (Stripe-minted, ~58 random characters),
+ * so presenting it is exactly the proof the result page accepts. A numeric
+ * queue id, a delivery id or any other scan id is NOT such a capability and
+ * never attributes a dismissal: attribution softens the owner's rules, so a
+ * guessable id would let a stranger hide a victim's findings.
  */
-async function ownerOfScan(sql, scanId) {
-  if (typeof scanId !== 'string' || !scanId.trim() || scanId.length > 80) return null;
+const SCAN_CAPABILITY = /^cs_(test|live)_[A-Za-z0-9]{20,100}$/;
+
+function sameToken(a, b) {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+/**
+ * The stored owner of a scan, given the scan's access capability, or null. The
+ * stored scan id must equal the presented capability (constant-time), so a
+ * capability for scan X can never attribute a dismissal to scan Y. Only an
+ * identity a key can also present (`em:` or `apikey:`) counts. The capability
+ * is a bound parameter; no client-sent owner or e-mail is ever read.
+ */
+async function ownerOfScan(sql, capability) {
+  if (typeof capability !== 'string' || !SCAN_CAPABILITY.test(capability)) return null;
   try {
-    const rows = await sql.query(SELECT_SCAN_OWNER, [scanId.trim()]);
-    const k = rows && rows[0] && rows[0].account_key;
+    const rows = await sql.query(SELECT_SCAN_OWNER, [capability]);
+    const row = rows && rows[0];
+    if (!row || !sameToken(row.scan_id, capability)) return null;
+    const k = row.account_key;
     return typeof k === 'string' && /^(em|apikey):/.test(k) ? k : null;
   } catch { return null; } // error-ok: no readable ledger means an ownerless dismissal, as before
 }
@@ -160,4 +181,4 @@ async function handleDismissals({ req, authenticate, getSql, limiter }) {
   }
 }
 
-module.exports = { handleDismissals, ownerHashFor, ownerHashFromRequest, ownerForDismissal, ownerOfScan, ensureOwnerColumn, insertDismissal, cleanRule, REASON_STORE };
+module.exports = { SCAN_CAPABILITY, handleDismissals, ownerHashFor, ownerHashFromRequest, ownerForDismissal, ownerOfScan, ensureOwnerColumn, insertDismissal, cleanRule, REASON_STORE };

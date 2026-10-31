@@ -213,36 +213,70 @@ describe('GT-F.44 part 2: website dismissals reach the CLI', () => {
     assert.doesNotMatch(whole, /local softening applied/);
   });
 
-  describe('a website dismissal (no key) takes the owner stored for its scan', () => {
+  describe('a website dismissal (no key) takes the owner of the scan it holds the capability for', () => {
     const { accountKeyForEmail } = require('../website/app/lib/usage-ledger');
-    const LEDGER = { pi_A: accountKeyForEmail('a@example.com'), pi_B: accountKeyForEmail('b@example.com'), pi_X: 'checkout:cs_1' };
-    const sqlFor = () => ({ calls: [], async query(text, params) { this.calls.push({ text, params }); return LEDGER[params[0]] ? [{ account_key: LEDGER[params[0]] }] : []; } });
+    const CAP_A = 'cs_test_' + 'A'.repeat(40);
+    const CAP_B = 'cs_test_' + 'B'.repeat(40);
+    const LEDGER = { [CAP_A]: accountKeyForEmail('a@example.com'), [CAP_B]: accountKeyForEmail('b@example.com'), '42': accountKeyForEmail('a@example.com'), 'webhook:abc': accountKeyForEmail('a@example.com') };
+    const sqlFor = (rowFor) => ({
+      calls: [],
+      async query(text, params) {
+        this.calls.push({ text, params });
+        if (rowFor) return rowFor(params[0]);
+        return LEDGER[params[0]] ? [{ scan_id: params[0], account_key: LEDGER[params[0]] }] : [];
+      },
+    });
     const noKey = { headers: {} };
     const owner = (scanId, req = noKey, sql = sqlFor()) => ownerForDismissal({ req, authenticate, getSql: () => sql, scanId });
 
-    it('control pair: a scan owned by A is in A\'s list and not B\'s; an ownerless scan stays NULL', async () => {
-      assert.strictEqual(await owner('pi_A'), ownerHashFor(OWNERS[KEY_A]), 'same string as the key path');
-      assert.notStrictEqual(await owner('pi_A'), ownerHashFor(OWNERS[KEY_B]));
-      assert.strictEqual(await owner('pi_unknown'), null);
-      assert.strictEqual(await owner('pi_X'), null, 'an identity no key can present is ownerless');
+    it('control pair: the right capability attributes; a guessed id without it does not', async () => {
+      assert.strictEqual(await owner(CAP_A), ownerHashFor(OWNERS[KEY_A]), 'same string as the key path');
+      assert.notStrictEqual(await owner(CAP_A), ownerHashFor(OWNERS[KEY_B]));
+      const sql = sqlFor();
+      assert.strictEqual(await owner('42', noKey, sql), null, 'a numeric queue id is not a capability');
+      assert.strictEqual(await owner('webhook:abc', noKey, sql), null, 'a delivery id is not a capability');
+      assert.strictEqual(await owner('cs_test_short', noKey, sql), null);
+      assert.strictEqual(sql.calls.length, 0, 'a non-capability never reaches the ledger');
       assert.strictEqual(await owner(undefined), null);
-      // The row, as the route stores it, lands in A's key-scoped read and not B's.
-      const store = makeStore([{ owner_hash: await owner('pi_A'), rule: 'security:eval', file: 'src/a.js' }]);
+      assert.strictEqual(await owner('cs_test_' + 'Z'.repeat(40)), null, 'a well-formed id the ledger does not know');
+    });
+
+    it('a capability for scan X used against scan Y does not attribute', async () => {
+      // Even if the lookup answered with another scan\'s row, the stored id must equal the presented one.
+      const wrongRow = sqlFor(() => [{ scan_id: CAP_B, account_key: LEDGER[CAP_B] }]);
+      assert.strictEqual(await owner(CAP_A, noKey, wrongRow), null);
+      assert.strictEqual(await owner(CAP_B), ownerHashFor(OWNERS[KEY_B]));
+    });
+
+    it('end to end: a dismissal on A\'s scan is in A\'s list and not B\'s; an ownerless one stays NULL', async () => {
+      const store = makeStore([{ owner_hash: await owner(CAP_A), rule: 'security:eval', file: 'src/a.js' }, { owner_hash: await owner('42'), rule: 'lint:x', file: null }]);
       assert.deepStrictEqual((await call(store, `Bearer ${KEY_A}`)).body.rules, [{ rule: 'security:eval', count: 1 }]);
       assert.deepStrictEqual((await call(store, `Bearer ${KEY_B}`)).body.rules, []);
     });
 
     it('a valid key wins over the scan owner; a bad key falls back to the scan owner', async () => {
-      assert.strictEqual(await owner('pi_A', { headers: { authorization: `Bearer ${KEY_B}` } }), ownerHashFor(OWNERS[KEY_B]));
-      assert.strictEqual(await owner('pi_A', { headers: { authorization: 'Bearer nope' } }), ownerHashFor(OWNERS[KEY_A]));
+      assert.strictEqual(await owner(CAP_A, { headers: { authorization: `Bearer ${KEY_B}` } }), ownerHashFor(OWNERS[KEY_B]));
+      assert.strictEqual(await owner(CAP_A, { headers: { authorization: 'Bearer nope' } }), ownerHashFor(OWNERS[KEY_A]));
     });
 
-    it('the scan id is a bound parameter; an unreadable ledger is anonymous, with no error text', async () => {
+    it('the capability is a bound parameter; an unreadable ledger is anonymous, with no error text', async () => {
       const sql = sqlFor();
-      await owner("pi_A' OR '1'='1", noKey, sql);
-      assert.ok(!sql.calls[0].text.includes('pi_A'), 'parameterised');
+      await owner(CAP_A, noKey, sql);
+      assert.ok(!sql.calls[0].text.includes('cs_test'), 'parameterised');
       const boom = { query: async () => { throw new Error('secret db detail'); } };
-      assert.strictEqual(await owner('pi_A', noKey, boom), null);
+      assert.strictEqual(await owner(CAP_A, noKey, boom), null);
     });
+  });
+
+  it('the dismiss button is wired: component posts the capability, panel renders it, ledger indexes scan_id', () => {
+    const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
+    const comp = read('website', 'app', 'components', 'FindingDismiss.tsx');
+    assert.match(comp, /fetch\("\/api\/finding\/dismiss"/);
+    assert.match(comp, /scanId: scanId \|\| undefined/);
+    assert.match(comp, /aria-label=\{`Mark the/);
+    for (const stage of ['pending', 'done', 'failed']) assert.ok(comp.includes(`"${stage}"`), stage);
+    assert.doesNotMatch(comp, /#[0-9a-fA-F]{3,8}\b|rgb\(/, 'no colour literals');
+    assert.match(read('website', 'app', 'components', 'FindingsPanel.tsx'), /<FindingDismiss[\s\S]*scanId=\{scanId\}/);
+    assert.match(read('website', 'app', 'lib', 'usage-ledger.js'), /CREATE INDEX IF NOT EXISTS idx_usage_events_scan_id/);
   });
 });

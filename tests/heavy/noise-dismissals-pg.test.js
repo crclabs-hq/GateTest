@@ -55,6 +55,8 @@ function neonLike(sql) {
   };
 }
 
+const CAP_A = 'cs_test_' + 'A'.repeat(40);
+const CAP_NONE = 'cs_test_' + 'N'.repeat(40);
 const OWNER_A = { id: 'mcp-sub_A', customer_email: 'a@example.com' };
 const OWNER_B = { id: 'mcp-sub_B', customer_email: 'b@example.com' };
 
@@ -117,16 +119,17 @@ suite('finding_dismissals owner scoping on a real PostgreSQL', () => {
     const eventFor = (owner, scanId) => ({
       accountKey: usageLedger.resolveAccountKey({ email: owner.customer_email }), surface: 'web', scanId,
     });
-    await usageLedger.recordUsage(pg.sql, eventFor(OWNER_A, 'pi_owned_by_A'));
-    await usageLedger.recordUsage(pg.sql, { accountKey: 'checkout:cs_anon', surface: 'web', scanId: 'pi_ownerless' });
+    await usageLedger.recordUsage(pg.sql, eventFor(OWNER_A, CAP_A));
+    await usageLedger.recordUsage(pg.sql, { accountKey: 'checkout:cs_anon', surface: 'web', scanId: CAP_NONE });
     const noKey = { req: { headers: {} }, authenticate: async () => ({ ok: false }), getSql: () => db };
 
-    const ownerA = await ownerForDismissal({ ...noKey, scanId: 'pi_owned_by_A' });
+    const ownerA = await ownerForDismissal({ ...noKey, scanId: CAP_A });
     assert.equal(ownerA, ownerHashFor(OWNER_A), 'the ledger key and the API-key owner are one string');
-    await insertDismissal(db, { rule: 'web:site-rule', file: 'x.js', scanId: 'pi_owned_by_A', ownerHash: ownerA });
-    const none = await ownerForDismissal({ ...noKey, scanId: 'pi_ownerless' });
+    await insertDismissal(db, { rule: 'web:site-rule', file: 'x.js', scanId: CAP_A, ownerHash: ownerA });
+    assert.equal(await ownerForDismissal({ ...noKey, scanId: '1' }), null, 'a guessed numeric id does not attribute');
+    const none = await ownerForDismissal({ ...noKey, scanId: CAP_NONE });
     assert.equal(none, null);
-    await insertDismissal(db, { rule: 'web:ownerless', file: 'x.js', scanId: 'pi_ownerless', ownerHash: none });
+    await insertDismissal(db, { rule: 'web:ownerless', file: 'x.js', scanId: CAP_NONE, ownerHash: none });
 
     const read = (owner) => handleDismissals({ req: { headers: {} }, authenticate: async () => ({ ok: true, key: owner }), getSql: () => db });
     assert.ok((await read(OWNER_A)).body.rules.some((r) => r.rule === 'web:site-rule'), 'in A\'s list');
