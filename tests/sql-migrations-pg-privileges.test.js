@@ -143,6 +143,27 @@ describe('pg-rls-dump-role', () => {
     assert.strictEqual(b[0].severity, 'info');
   });
 
+  it('QUIET: BYPASSRLS after a quoted PASSWORD literal (the option list is not cut at the quote)', async () => {
+    const dump = { 'ops/backup.sh': BACKUP_SH.replace('pgbackup', 'backup') };
+    assert.deepStrictEqual(await scan({ ...RLS_MIG, ...dump, 'db/roles.sql': "CREATE ROLE backup LOGIN PASSWORD 'x' BYPASSRLS;\n" }), []);
+    assert.deepStrictEqual(await scan({ ...RLS_MIG, ...dump, 'db/roles.sql': "CREATE ROLE backup LOGIN;\nALTER ROLE backup WITH PASSWORD 'x' BYPASSRLS;\n" }), []);
+  });
+
+  it('QUIET: pg_dump in prose is not a dump (echo string, trailing YAML comment)', async () => {
+    const roles = { 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n' };
+    assert.deepStrictEqual(await scan({ ...RLS_MIG, ...roles, 'ops/notes.sh': '#!/bin/bash\necho "nightly pg_dump -U pgbackup runs at 3am"\n' }), []);
+    assert.deepStrictEqual(await scan({ ...RLS_MIG, ...roles, '.ci/job.yml': 'steps:\n  - run: echo done # pg_dump -U pgbackup is on the box\n' }), []);
+  });
+
+  it('FIRES still: pg_dump in command position behind sudo, ExecStart= and a YAML run: key', async () => {
+    const roles = { 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n' };
+    for (const [rel, body] of [
+      ['ops/a.sh', '#!/bin/bash\nsudo -u pgbackup pg_dump -U pgbackup app > /tmp/a\n'],
+      ['ops/b.service', '[Service]\nExecStart=/usr/bin/pg_dump -U pgbackup app\n'],
+      ['.ci/c.yml', 'steps:\n  - run: pg_dump -U pgbackup app > a.sql\n'],
+    ]) assert.deepStrictEqual(ids(await scan({ ...RLS_MIG, ...roles, [rel]: body })), ['pg-rls-dump-role'], rel);
+  });
+
   it('QUIET: no row-level security in the migrations, or a commented pg_dump', async () => {
     assert.deepStrictEqual(await scan({ 'migrations/001.sql': 'CREATE TABLE t (id int);\n', 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n', 'ops/backup.sh': BACKUP_SH }), []);
     assert.deepStrictEqual(await scan({ ...RLS_MIG, 'db/roles.sql': 'CREATE ROLE pgbackup LOGIN;\n', 'ops/backup.sh': '#!/bin/bash\n# pg_dump -U pgbackup app\necho hi\n' }), []);

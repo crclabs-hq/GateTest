@@ -44,7 +44,17 @@ const lineOf = (text, index) => text.slice(0, index).split('\n').length;
 
 // ── role index ──────────────────────────────────────────────────────────────
 
-const ROLE_STMT_RE = /\b(CREATE|ALTER)\s+(?:ROLE|USER)\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*)([^;'$]*)/gi;
+const ROLE_STMT_RE = /\b(CREATE|ALTER)\s+(?:ROLE|USER)\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*)([^;]*)/gi;
+
+/**
+ * Blank the contents of single-quoted literals (a PASSWORD 'x' must not end
+ * the option list), keeping length and newlines. A literal that itself holds a
+ * role statement (`SELECT 'CREATE ROLE x BYPASSRLS' \gexec`) is kept: that
+ * statement is real SQL.
+ */
+function blankSqlLiterals(text) {
+  return text.replace(/'(?:[^']|'')*'/g, (m) => (/^'\s*(?:CREATE|ALTER)\b/i.test(m) ? m : `'${m.slice(1, -1).replace(/[^\n]/g, ' ')}'`));
+}
 const OWNER_RE = /\bALTER\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW)\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?[^;]*?\bOWNER\s+TO\s+("[^"]+"|[A-Za-z_][\w$]*)/gi;
 
 /**
@@ -61,7 +71,7 @@ function buildRoleIndex(sqlTexts) {
     return roles.get(key);
   };
   for (const raw of sqlTexts) {
-    const text = stripSqlComments(raw);
+    const text = blankSqlLiterals(stripSqlComments(raw));
     let m;
     ROLE_STMT_RE.lastIndex = 0;
     while ((m = ROLE_STMT_RE.exec(text)) !== null) {
@@ -210,7 +220,17 @@ function openConnectFindings(text, ctx) {
 
 const RLS_RE = /\b(?:ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY\b|\bCREATE\s+POLICY\b/i;
 const FORCE_RLS_RE = /\bFORCE\s+ROW\s+LEVEL\s+SECURITY\b/i;
-const DUMP_RE = /(?:^|[\s;&|(`'"/])pg_dump(?:all)?\b/;
+// pg_dump as a COMMAND: the line start, a pipeline/list separator or `$(`, a
+// systemd ExecStart=, or a YAML run:/command: key, then optional sudo/env
+// wrappers and VAR=value prefixes. Tested on a line with quoted text and
+// trailing comments blanked, so `echo "pg_dump"` and `# pg_dump` are prose.
+const DUMP_RE = /(?:(?:^|[;&|(`]|\$\()\s*|^\s*(?:-\s+)?(?:run|command|script|cmd)\s*:\s*|^\s*ExecStart\s*=\s*-?\s*)(?:(?:sudo|exec|env|time|nice|command)(?:\s+-\S+(?:\s+[\w.-]+)?)*\s+|[A-Za-z_]\w*=\S*\s+)*(?:\S*\/)?pg_dump(?:all)?\b/;
+
+/** A shell/YAML/unit line with quoted text and trailing comments blanked. */
+function maskShellLine(line) {
+  const blanked = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (m) => `${m[0]}${' '.repeat(m.length - 2)}${m[0]}`);
+  return blanked.replace(/(^|\s)#.*$/, '$1');
+}
 
 /** First RLS statement across the migration texts: { file, line } or null. */
 function findRls(migrations) {
@@ -270,7 +290,7 @@ function rlsDumpRoleFindings({ rls, dumpFiles, units, roleIndex }) {
   const out = [];
   for (const f of dumpFiles) {
     const lines = f.text.split(/\r?\n/);
-    const at = lines.findIndex((l) => !/^\s*#/.test(l) && DUMP_RE.test(l));
+    const at = lines.findIndex((l) => DUMP_RE.test(maskShellLine(l)));
     if (at < 0) continue;
     const roleInfo = dumpRoleIn(f.text, unitUserFor(f.rel, units) || (/^\s*User\s*=\s*(\S+)/m.exec(f.text) || [])[1]);
     const where = `${rls.file}:${rls.line}`;
