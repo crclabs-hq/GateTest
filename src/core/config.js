@@ -8,6 +8,7 @@ const path = require('path');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe } = require('./inner-html-safety');
 const { everyEvalIsFixedLiteral } = require('./static-literal');
 const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR } = require('./report-paths');
+const { findUnknownKeys, describeUnknownKey } = require('./config-keys');
 
 /**
  * Modules a suite deliberately does NOT run, and where they run instead.
@@ -911,24 +912,6 @@ const KNOWN_ROOT_KEYS = new Set([
   'protected', 'do_not_remove', 'integration_version',
 ]);
 
-/**
- * "Did you mean X?" for a root key that is not read — keyed on the exact
- * unknown key. Kept deliberately small and explicit: a guess that is WRONG
- * is worse than "no equivalent in this version", so this only names a
- * substitute when the mapping is genuinely close (the same concept, a
- * different key name), never a fuzzy string match.
- *
- * `severity` has no entry on purpose — there is no per-module severity
- * override mechanism in this version (only the field-measured demotions in
- * rule-demotion.js, which are not user-configurable), so a customer setting
- * it gets an honest "no equivalent" rather than a guess.
- */
-const KEY_HINTS = {
-  gating: 'gate',
-  output: 'reporting',
-  artifacts: 'reporting.outputDir',
-};
-
 class GateTestConfig {
   constructor(projectRoot) {
     this.projectRoot = projectRoot || process.cwd();
@@ -1015,9 +998,8 @@ class GateTestConfig {
    */
   _reportUnknownKeys(fileConfig, sourcePath) {
     this.unknownKeyHints = {};
+    this.unknownKeyEntries = [];
     if (!fileConfig || typeof fileConfig !== 'object' || Array.isArray(fileConfig)) return [];
-    const unknown = Object.keys(fileConfig).filter((key) => !key.startsWith('$') && !KNOWN_ROOT_KEYS.has(key));
-    if (unknown.length === 0) return [];
 
     let moduleNames;
     try {
@@ -1026,19 +1008,18 @@ class GateTestConfig {
       moduleNames = new Set();
     }
 
-    const hintFor = (key) => (moduleNames.has(key) ? `modules.${key}` : (KEY_HINTS[key] || null));
-    const described = unknown.map((key) => {
-      const hint = hintFor(key);
-      this.unknownKeyHints[key] = hint;
-      if (moduleNames.has(key)) return `${key} (module config belongs under "modules.${key}")`;
-      return hint ? `${key} (did you mean "${hint}"?)` : `${key} (no equivalent in this version)`;
-    });
+    // The schema's one home is this file (KNOWN_ROOT_KEYS + DEFAULT_CONFIG);
+    // config-keys.js only walks it.
+    const entries = findUnknownKeys(fileConfig, { rootKeys: KNOWN_ROOT_KEYS, defaults: DEFAULT_CONFIG, moduleNames });
+    if (entries.length === 0) return [];
+    this.unknownKeyEntries = entries;
+    for (const e of entries) this.unknownKeyHints[e.path] = e.hint;
 
     console.error(
-      `[GateTest] Warning: ${sourcePath} sets ${unknown.length} key(s) GateTest does not read: `
-      + `${described.join(', ')}. They have no effect on this scan.`
+      `[GateTest] Warning: ${sourcePath} sets ${entries.length} key(s) GateTest does not read: `
+      + `${entries.map(describeUnknownKey).join('; ')}. They have no effect on this scan.`
     );
-    return unknown;
+    return entries.map((e) => e.path);
   }
 
   /**
@@ -1055,16 +1036,17 @@ class GateTestConfig {
   getUnknownKeysCheck() {
     if (!Array.isArray(this.unknownKeys) || this.unknownKeys.length === 0) return null;
     const hints = this.unknownKeyHints || {};
-    const parts = this.unknownKeys.map((key) => (
-      hints[key] ? `${key} (did you mean "${hints[key]}"?)` : `${key} (no equivalent in this version)`
-    ));
+    const entries = this.unknownKeyEntries || [];
+    const parts = entries.map(describeUnknownKey);
+    const n = this.unknownKeys.length;
     return {
       name: 'config:unknown-keys',
       passed: false,
       severity: 'info',
-      message: `.gatetest.json sets ${this.unknownKeys.length} key(s) this version does not read: ${parts.join(', ')}. They have no effect on this scan.`,
+      message: `.gatetest.json sets ${n} key(s) this version does not read: ${parts.join('; ')}. They have no effect on this scan.`,
       keys: [...this.unknownKeys],
       hints: { ...hints },
+      notes: entries.filter((e) => e.note).map((e) => ({ key: e.path, note: e.note })),
     };
   }
 
@@ -1198,6 +1180,6 @@ function unknownNameError(kind, name, valid) {
 }
 
 module.exports = {
-  GateTestConfig, unknownNameError, DEFAULT_CONFIG, SUITE_DEFERRALS, CRAWL_CAPABLE_MODULES, partitionCrawlSelection,
+  GateTestConfig, KNOWN_ROOT_KEYS, unknownNameError, DEFAULT_CONFIG, SUITE_DEFERRALS, CRAWL_CAPABLE_MODULES, partitionCrawlSelection,
   CRAWL_PAGE_MODULES, DEFAULT_CRAWL_CHECK_PAGES,
 };

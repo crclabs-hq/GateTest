@@ -208,7 +208,9 @@ signed report records the SHA-256 of both files (`gatetest verify-report` prints
 them), so two reports that disagree can be told apart by policy, not only by
 engine.
 
-Project-wide options live in `.gatetest.json` (suites, per-module config, severity overrides) — run `gatetest --init` to scaffold one.
+Project-wide options live in `.gatetest.json` (suites, per-module config, thresholds, paths) — run `gatetest --init` to scaffold one.
+
+A key this version does not read is reported, never silently dropped: the console header prints `config: N keys not recognised and ignored: a, b, c`, the JSON report carries `config.ignoredKeys`, and `gatetest --doctor` lists them, with a "did you mean" for near misses and dotted paths for keys nested in a known section. Unknown keys never change the gate verdict or exit code. There is no `gating.mode`: the gate blocks on error-severity findings; to run advisory use `--report-only`, or `"reportOnlyUntil": "YYYY-MM-DD"` for a time-boxed window.
 
 ### Deterministic vs. model-judged findings
 
