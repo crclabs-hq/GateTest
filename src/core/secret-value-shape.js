@@ -100,6 +100,8 @@ const DESCRIPTION_HEADS = new Set([
   'description', 'desc', 'label', 'title', 'help', 'hint', 'message', 'msg', 'placeholder', 'name',
   'display', 'text', 'note', 'notes', 'comment', 'tooltip', 'caption', 'summary', 'error',
 ]);
+// `REASON_NO_API_KEY`, `errorMissingToken`, `label_password`: the slot is a text for people.
+const DESCRIPTION_LEADS = new Set(['display', 'reason', 'message', 'msg', 'label', 'title', 'error', 'hint', 'help', 'description']);
 const REFERENCE_HEADS = new Set(['env', 'name', 'var', 'variable', 'envvar', 'ref', 'reference']);
 
 function slotWords(identifier) {
@@ -111,7 +113,7 @@ function slotWords(identifier) {
 /** `description`, `label`, `*_desc`, `displayName`...: a field that holds words for people. */
 function isDescriptionSlot(identifier) {
   const w = slotWords(identifier);
-  return w.length > 0 && (DESCRIPTION_HEADS.has(w[w.length - 1]) || w[0] === 'display');
+  return w.length > 0 && (DESCRIPTION_HEADS.has(w[w.length - 1]) || DESCRIPTION_LEADS.has(w[0]));
 }
 
 /** `envVar`, `apiKeyEnv`, `key_name`, `ENV_*`: a field that names an env var. */

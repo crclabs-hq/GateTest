@@ -101,6 +101,8 @@ describe('class b: prose describing a credential', () => {
       "  CRON_SECRET: 'the scan queue is never drained and no commit status is ever posted',",
       '};', ''].join('\n'));
   });
+  it('quiet: a REASON_* / message-led constant holds words for people', () =>
+    quiet("const REASON_NO_API_KEY = 'no platform API key';\n"));
   it('fires: passphrases with stopwords in credential slots', async () => {
     for (const line of [
       'const password = "my secret garden";', 'const token = "is this real";', 'const apiKey = "my api key";',
