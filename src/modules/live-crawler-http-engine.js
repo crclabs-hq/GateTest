@@ -9,6 +9,7 @@ const {
 const { authHeadersFor } = require('./live-crawler-auth');
 const { classifyIndexability } = require('./live-crawler-indexability');
 const { createMeter, addMeter } = require('./live-crawler-timing');
+const { createPolicy, postOnlyHrefs } = require('./live-crawler-politeness');
 const { extractVisibleText, extractTopHeadings } = require('../core/html-extract');
 const { isApiEndpointPath } = require('../core/api-path');
 
@@ -87,6 +88,8 @@ async function crawlWithHttp(ctx) {
     indexabilitySkipped = [], pageTimings = [],
     pageMeter: pageMeterTotal = createMeter(), meter = createMeter(),
     timing = { subrequestWallMs: 0 },
+    // What may be requested at all (live-crawler-politeness.js): robots.txt Disallow, sensitive auth URLs.
+    policy = createPolicy({ baseUrl, robots }),
   } = ctx;
 
   let budgetExhausted = false;
@@ -112,6 +115,9 @@ async function crawlWithHttp(ctx) {
     const url = rawUrl && normaliseCrawlUrl(rawUrl);
     if (!url || visited.has(url)) continue;
     visited.add(url);
+    // Not requested: robots.txt Disallow or a sensitive auth URL. The policy records it, the report says
+    // "not fetched" — it is neither a page checked nor a page that failed.
+    if (policy.check(url)) continue;
 
     try {
       // The main page fetch uses its OWN budget (pageTimeout), separate from
@@ -253,6 +259,8 @@ async function crawlWithHttp(ctx) {
         errors.push({ url, type, message: `Error pattern detected on page: "${type}"` });
       }
 
+      // A link that requires POST (data-method, hx-post...) is never requested; it is queued so the skip is counted.
+      policy.markPostOnly(postOnlyHrefs(body, url));
       const links = extractLinks(body, baseUrl, url);
       for (const link of links.internal) {
         if (!visited.has(link.href) && !queue.includes(link.href)) queue.push(link.href);
@@ -261,6 +269,7 @@ async function crawlWithHttp(ctx) {
       const subrequestsStartedAt = Date.now();
       const images = extractImages(body, baseUrl, url);
       for (const imgUrl of images) {
+        if (policy.check(imgUrl, { kind: 'image' })) continue;
         try {
           // authHeadersFor is same-origin gated — external images get no auth
           const imgResult = await checkUrl(imgUrl, timeout, authHeadersFor(imgUrl, auth), guard, meter);
@@ -275,10 +284,10 @@ async function crawlWithHttp(ctx) {
         }
       }
 
-      await collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited, { guard, blocked, meter });
+      await collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited, { guard, blocked, meter, policy });
 
       if (checkExternal) {
-        for (const link of links.external.slice(0, 20)) {
+        for (const link of links.external.filter((l) => !policy.check(l.href, { kind: 'external-link' })).slice(0, 20)) {
           const linkResult = await checkExternalLink(link.href);
           if (linkResult.blocked) {
             if (!blocked.some((b) => b.url === link.href)) blocked.push({ url: link.href, kind: 'external-link', reason: linkResult.reason });
@@ -320,7 +329,7 @@ async function crawlWithHttp(ctx) {
 }
 
 async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenStylesheets, auth, rateLimited = [], egress = {}) {
-  const { guard = null, blocked = [], meter } = egress;
+  const { guard = null, blocked = [], meter, policy = null } = egress;
   const scriptRegex = /<script[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
   const scriptUrls = new Set();
   let scriptMatch;
@@ -331,6 +340,7 @@ async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenSty
     } catch { /* error-ok — malformed script src — nothing to fetch */ }
   }
   for (const scriptUrl of scriptUrls) {
+    if (policy && policy.check(scriptUrl, { kind: 'script' })) continue;
     try {
       const r = await checkUrl(scriptUrl, timeout, authHeadersFor(scriptUrl, auth), guard, meter);
       if (r.rateLimited) rateLimited.push({ url: r.url, status: r.status, kind: 'script' });
@@ -351,6 +361,7 @@ async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenSty
     } catch { /* error-ok — malformed stylesheet href — nothing to fetch */ }
   }
   for (const styleUrl of styleUrls) {
+    if (policy && policy.check(styleUrl, { kind: 'stylesheet' })) continue;
     try {
       const r = await checkUrl(styleUrl, timeout, authHeadersFor(styleUrl, auth), guard, meter);
       if (r.rateLimited) rateLimited.push({ url: r.url, status: r.status, kind: 'stylesheet' });

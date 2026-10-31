@@ -96,6 +96,26 @@ function notCheckedLine(data) {
   return `${count} page${count === 1 ? '' : 's'} not checked (${notCheckedReason(data) || 'unknown'})`;
 }
 
+/**
+ * What the crawl chose not to request, as lines for the report: robots.txt Disallow and sensitive
+ * auth URLs are NOT CHECKED (never clean), a Crawl-delay it paced itself by is stated. Empty when none.
+ */
+function notFetchedLines(data) {
+  const p = data.politeness;
+  if (!p) return [];
+  const out = [];
+  const robots = (p.robotsSkipped || []).length;
+  if (robots > 0) out.push(`${robots} page${robots === 1 ? '' : 's'} not fetched (robots.txt Disallow)`);
+  if (p.sensitiveAuthSkipped > 0) {
+    out.push(`${p.sensitiveAuthSkipped} sensitive auth URL${p.sensitiveAuthSkipped === 1 ? '' : 's'} not fetched`);
+  }
+  if (p.sensitiveAuthFetchedByOptIn > 0) out.push(`${p.sensitiveAuthFetchedByOptIn} sensitive auth URL(s) fetched by opt-in (--crawl-allow-sensitive-auth)`);
+  if (p.crawlDelay) {
+    out.push(`robots.txt Crawl-delay ${p.crawlDelay.requestedSeconds}s, applied ${p.crawlDelay.appliedMs / 1000}s${p.crawlDelay.capped ? ' (capped)' : ''}`);
+  }
+  return out;
+}
+
 /** Total hard (error-severity) findings — the ones that always fail the crawl regardless of the not-checked share. */
 function hardFindingCount(data) {
   return (data.errors || []).length
@@ -198,6 +218,16 @@ function buildCrawlFindings(data) {
       url: r.url || null,
     });
   }
+  // Not requested on purpose (info): one finding each, so the JSON states what was NOT CHECKED.
+  const politeness = data.politeness || {};
+  if ((politeness.robotsSkipped || []).length > 0) {
+    findings.push({ type: 'robots-not-fetched', severity: 'info', url: null,
+      message: `${politeness.robotsSkipped.length} page${politeness.robotsSkipped.length === 1 ? '' : 's'} not fetched (robots.txt Disallow)` });
+  }
+  if (politeness.sensitiveAuthSkipped > 0) {
+    findings.push({ type: 'sensitive-auth-not-fetched', severity: 'info', url: null,
+      message: `${politeness.sensitiveAuthSkipped} sensitive auth URL${politeness.sensitiveAuthSkipped === 1 ? '' : 's'} not fetched` });
+  }
   if (data.budgetExhausted) {
     findings.push({
       type: 'budget-exhausted',
@@ -272,6 +302,7 @@ function generateFeedbackReport(config, data) {
     lines.push(`# SEO indexability checks: ${data.indexability.skippedPages} pages skipped (noindex or robots-disallowed)`);
   }
   if (data.indexability && data.indexability.note) lines.push(`# SEO indexability checks: ${data.indexability.note}`);
+  for (const l of notFetchedLines(data)) lines.push(`# Not fetched: ${l}`);
   if (data.timing) lines.push(`# Timing: ${timingLine(data.timing)}`);
   lines.push(`# Generated: ${new Date().toISOString()}`);
   lines.push('');
@@ -371,6 +402,7 @@ module.exports = {
   buildCrawlFindings,
   crawlFindingIds,
   notCheckedLine,
+  notFetchedLines,
   notCheckedCount,
   hardFindingCount,
   NOT_CHECKED_BLOCK_SHARE,

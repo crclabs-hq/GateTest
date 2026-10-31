@@ -17,13 +17,14 @@
 
 const BaseModule = require('./base-module');
 const { URL } = require('url');
-const { checkUrl, getSuggestion, extractDeclaredIconHref, normaliseCrawlUrl } = require('./live-crawler-http-helpers');
+const { checkUrl, setHostPacing, getSuggestion, extractDeclaredIconHref, normaliseCrawlUrl } = require('./live-crawler-http-helpers');
 const { crawlWithBrowser } = require('./live-crawler-browser-engine');
 const { crawlWithHttp } = require('./live-crawler-http-engine');
 const { generateFeedbackReport } = require('./live-crawler-report');
 const { resolveAuth, authHeadersFor, isLoginUrl } = require('./live-crawler-auth');
 const { createMeter, summariseTiming } = require('./live-crawler-timing');
 const { loadRobots } = require('./live-crawler-indexability');
+const { createPolicy } = require('./live-crawler-politeness');
 const { retainPagesForChecks } = require('../core/live-scan-config');
 const { NODE_EGRESS_GUARD } = require('../core/ssrf-guard');
 
@@ -215,6 +216,11 @@ class LiveCrawlerModule extends BaseModule {
     });
     collectors.timing.subrequestWallMs += Date.now() - robotsStartedAt;
     engineCtx.robots = robotsInfo.robots;
+    // What the crawl may request: robots.txt Disallow and sensitive auth URLs are not fetched (and are
+    // reported), and a robots.txt Crawl-delay paces every later request to the host (capped, reported).
+    const policy = createPolicy({ baseUrl, robots: robotsInfo.robots, allowSensitiveAuth: crawlConfig.allowSensitiveAuth === true });
+    engineCtx.policy = policy;
+    setHostPacing(baseUrl, policy.crawlDelay ? policy.crawlDelay.appliedMs : 0);
 
     let crawlOutcome;
     if (useBrowser) {
@@ -245,6 +251,7 @@ class LiveCrawlerModule extends BaseModule {
       subrequestWallMs: collectors.timing.subrequestWallMs,
     });
     const indexability = this._emitIndexabilityChecks(result, collectors, robotsInfo, useBrowser);
+    const politeness = this._emitPolitenessChecks(result, policy);
     this._emitAuthWallCheck(result, collectors, auth, warnings);
     this._retainPagesForChecks(result, collectors.pages, crawlConfig.checkPages);
 
@@ -283,6 +290,7 @@ class LiveCrawlerModule extends BaseModule {
       pageTimings: collectors.pageTimings,
       timing: timingSummary,
       indexability,
+      politeness,
       warnings,
     });
   }
@@ -320,6 +328,41 @@ class LiveCrawlerModule extends BaseModule {
       });
     }
     return indexability;
+  }
+
+  /**
+   * Say what the crawl did NOT request (doctrine #1, #6): robots.txt Disallow, sensitive auth URLs, and any
+   * Crawl-delay it paced itself by. Counts and URLs only, so the checks stay byte-identical run to run.
+   */
+  _emitPolitenessChecks(result, policy) {
+    const p = policy.summary();
+    if (p.robotsSkipped.length > 0) {
+      result.addCheck('crawl:robots-not-fetched', true, {
+        severity: 'info',
+        message: `${p.robotsSkipped.length} URL${p.robotsSkipped.length === 1 ? '' : 's'} not fetched (robots.txt Disallow) — NOT CHECKED, not clean`,
+        details: p.robotsSkipped.slice(0, 30),
+      });
+    }
+    if (p.sensitiveAuthSkipped > 0) {
+      result.addCheck('crawl:sensitive-auth-not-fetched', true, {
+        severity: 'info',
+        message: `${p.sensitiveAuthSkipped} sensitive auth URL${p.sensitiveAuthSkipped === 1 ? '' : 's'} not fetched (password reset, magic link, 2FA/OTP, verify-email, unsubscribe, logout, delete-account, POST-only links) — NOT CHECKED`,
+        details: p.sensitiveAuthSkippedUrls.slice(0, 30),
+      });
+    }
+    if (p.sensitiveAuthFetchedByOptIn > 0) {
+      result.addCheck('crawl:sensitive-auth-opt-in', true, {
+        severity: 'info',
+        message: `${p.sensitiveAuthFetchedByOptIn} sensitive auth URL${p.sensitiveAuthFetchedByOptIn === 1 ? ' was' : 's were'} requested because allowSensitiveAuth (--crawl-allow-sensitive-auth) is on`,
+      });
+    }
+    if (p.crawlDelay) {
+      result.addCheck('crawl:crawl-delay', true, {
+        severity: 'info',
+        message: `robots.txt asks for a Crawl-delay of ${p.crawlDelay.requestedSeconds}s; applied ${p.crawlDelay.appliedMs / 1000}s between requests${p.crawlDelay.capped ? ' (capped)' : ''}`,
+      });
+    }
+    return p;
   }
 
   /**

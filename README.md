@@ -292,6 +292,10 @@ gatetest --crawl https://app.example.com --crawl-storage-state state.json
 
 Session material is only ever sent to the target's own origin — never to third-party links, assets, or cross-origin redirects. Without a session, a crawl that hits a login wall tells you exactly which flag to add rather than silently skipping the protected pages. The hosted scanner at [gatetest.io](https://gatetest.io) accepts the same session auth.
 
+### A polite crawl
+
+The crawler fetches nothing robots.txt disallows for it: those pages are counted and reported as `N pages not fetched (robots.txt Disallow)` (not checked, never clean), and a `Crawl-delay` is applied up to 10 s and reported. A 429 backs off only the rate-limit bucket that answered (the bucket named by `RateLimit-Policy` / `X-RateLimit-Bucket`, else the URL path) and honours that bucket's `Retry-After`; one request is in flight per host. Password reset, forgot-password, magic-link, 2FA/OTP, verify-email, unsubscribe, logout and delete-account URLs, and any link that requires POST, are never requested and are reported as `N sensitive auth URLs not fetched`. For your own authenticated run, `--crawl-allow-sensitive-auth` lifts the URL patterns (never the POST rule). The JSON carries `timing` (median/p95 TTFB, the 429 URLs with their Retry-After) and `politeness`.
+
 ### Claude Code plugin — an agent can't say "done" until the work is
 
 ```
