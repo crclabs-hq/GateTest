@@ -28,6 +28,8 @@ const { GateTestRunner } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
 const { classifyRootCause } = require('../src/core/root-cause');
 const { ConsoleReporter } = require('../src/reporters/console-reporter');
+const { SarifReporter } = require('../src/reporters/sarif-reporter');
+const { buildJsonOutput } = require('../src/core/json-output');
 
 const ANSI_RE = /\u001b\[[0-9;]*m/g;
 const BOOM = () => new TypeError('Cannot read properties of undefined (reading \'length\')');
@@ -131,5 +133,57 @@ describe('control: a module that FINISHES is never called a crash', () => {
     });
     assert.strictEqual(c.class, 'config-error');
     assert.match(c.why, /NOT CHECKED, the module crashed: TypeError: boom/);
+  });
+});
+
+describe('--json and SARIF say the module crashed', () => {
+  async function crashWithFinding() {
+    const runner = new GateTestRunner(new GateTestConfig(path.resolve(__dirname, '..')));
+    runner.register('crashy', { async run(result) { result.addCheck('real', false, { severity: 'error', message: 'found before the crash', file: 'a.js', line: 1 }); throw BOOM(); } });
+    runner.register('fine', { async run(result) { result.addCheck('ok', true, { severity: 'info', message: 'fine' }); } });
+    return runner.run(['crashy', 'fine']);
+  }
+
+  it('JSON: notCheckedModules, a crashed flag on the module (status stays "failed"), partial findings, and the headline names both', async () => {
+    const out = buildJsonOutput(await crashWithFinding(), { projectRoot: process.cwd(), suite: 'standard', exitCode: 1 });
+    assert.deepStrictEqual(out.notCheckedModules, [{ module: 'crashy', error: String(BOOM()) }]);
+    const crashy = out.modules.list.find((m) => m.module === 'crashy');
+    const fine = out.modules.list.find((m) => m.module === 'fine');
+    assert.strictEqual(crashy.status, 'failed');
+    assert.strictEqual(crashy.crashed, true);
+    assert.strictEqual(crashy.notChecked, true);
+    assert.strictEqual(fine.crashed, false);
+    const found = out.issues.find((i) => i.message === 'found before the crash');
+    assert.ok(found, 'the finding recorded before the crash is still reported');
+    assert.strictEqual(found.partial, true);
+    assert.match(out.summary, /1 error/);
+    assert.match(out.summary, /NOT CHECKED: crashy crashed \(findings from it are partial\)/);
+  });
+
+  it('JSON control: no crash means an empty notCheckedModules and partial:false', async () => {
+    const runner = new GateTestRunner(new GateTestConfig(path.resolve(__dirname, '..')));
+    runner.register('finder', { async run(result) { result.addCheck('real', false, { severity: 'error', message: 'broken', file: 'a.js', line: 1 }); } });
+    const out = buildJsonOutput(await runner.run(['finder']), { projectRoot: process.cwd(), suite: 'standard', exitCode: 1 });
+    assert.deepStrictEqual(out.notCheckedModules, []);
+    assert.ok(out.issues.every((i) => i.partial === false));
+    assert.doesNotMatch(out.summary, /NOT CHECKED/);
+  });
+
+  it('SARIF: one toolExecutionNotification per crash, and the invocation is not successful', async () => {
+    const summary = await crashWithFinding();
+    const reporter = new SarifReporter({ on() {}, projectRoot: process.cwd() }, { projectRoot: process.cwd() });
+    const inv = reporter._buildSarif(summary).runs[0].invocations[0];
+    assert.strictEqual(inv.executionSuccessful, false);
+    assert.strictEqual(inv.toolExecutionNotifications.length, 1);
+    assert.strictEqual(inv.toolExecutionNotifications[0].level, 'error');
+    assert.match(inv.toolExecutionNotifications[0].message.text, /NOT CHECKED — the crashy module crashed: .*reading 'length'/);
+    assert.strictEqual(inv.toolExecutionNotifications[0].properties.module, 'crashy');
+  });
+
+  it('SARIF control: no crash, no notifications', async () => {
+    const runner = new GateTestRunner(new GateTestConfig(path.resolve(__dirname, '..')));
+    runner.register('fine', { async run(result) { result.addCheck('ok', true, { severity: 'info', message: 'fine' }); } });
+    const reporter = new SarifReporter({ on() {}, projectRoot: process.cwd() }, { projectRoot: process.cwd() });
+    assert.deepStrictEqual(reporter._buildSarif(await runner.run(['fine'])).runs[0].invocations[0].toolExecutionNotifications, []);
   });
 });

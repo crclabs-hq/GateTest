@@ -200,7 +200,7 @@ function classifyRole(ctx, role) {
 
 /** Databases revoked from PUBLIC anywhere in the migrations (names, or a dynamic marker). */
 const lastIdent = (expr) => (String(expr).match(/[A-Za-z_$][\w$]*/g) || ['?']).pop().toLowerCase();
-const CODE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*|\$\{[^}]*\})/gi;
+const CODE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*|\$\{[^}]*\}|\?{1,2}|\$\d+)/gi;
 /** A database named in SQL-in-code: a literal name, or `$key` for `${expr}` (the value it names). */
 const dbKey = (token) => (token.startsWith('${') ? `$${lastIdent(token)}` : unquote(token).toLowerCase());
 
@@ -213,8 +213,13 @@ const dbKey = (token) => (token.startsWith('${') ? `$${lastIdent(token)}` : unqu
 function collectRevokedDatabases(texts, codeSql = []) {
   const names = new Set();
   let unresolved = false;
+  const codeKeyedFiles = new Set(); // files where a REVOKE names its database by a value (`${target}`) that may be another function's parameter
   for (const item of codeSql) {
-    for (const { m } of matchesWithLine(item.sql, REVOKE_DB_RE)) names.add(dbKey(m[1].replace(/''/g, '')));
+    for (const { m } of matchesWithLine(item.sql, REVOKE_DB_RE)) {
+      const key = dbKey(m[1].replace(/''/g, ''));
+      names.add(key);
+      if (key.startsWith('$')) codeKeyedFiles.add(item.rel);
+    }
   }
   for (const raw of texts) {
     for (const { m } of matchesWithLine(stripSqlComments(raw), REVOKE_DB_RE)) {
@@ -224,7 +229,7 @@ function collectRevokedDatabases(texts, codeSql = []) {
       else names.add(target.toLowerCase());
     }
   }
-  return { names, unresolved };
+  return { names, unresolved, codeKeyedFiles };
 }
 
 function openConnectUnchecked(name, line, file) {
@@ -256,7 +261,8 @@ function openConnectInCode(codeSql, ctx) {
       const key = dbKey(m[1]);
       if (ctx.revokedDbs.names.has(key)) continue;
       if (recreatesThrowawayDatabase(codeSql, item, key)) continue;
-      if (ctx.revokedDbs.unresolved) { out.push(openConnectUnchecked(key, item.line, item.rel)); continue; }
+      // A REVOKE in this FILE (another function, another parameter name) cannot be paired by name: NOT CHECKED, not a warning.
+      if (ctx.revokedDbs.unresolved || (key.startsWith('$') && ctx.revokedDbs.codeKeyedFiles.has(item.rel))) { out.push(openConnectUnchecked(key, item.line, item.rel)); continue; }
       out.push({
         id: 'pg-open-connect', severity: 'warning', line: item.line, file: item.rel,
         message: `\`CREATE DATABASE ${m[1]}\` runs from code with no \`REVOKE CONNECT ... ON DATABASE\` of the same database from PUBLIC anywhere in the repo: PostgreSQL grants CONNECT to PUBLIC by default, so every role in the cluster can open it`,

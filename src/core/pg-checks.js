@@ -11,12 +11,12 @@
 const fs = require('fs');
 const { repoRelative } = require('./repo-path');
 const { buildTree, flatten } = require('./code-tree');
-const { sqlInSource } = require('./sql-in-code');
+const { sqlInSource, hasSqlCallee } = require('./sql-in-code');
 const { pgPrivilegeFindings, buildRoleIndex } = require('./pg-privileges');
 const { backupRoleFindings, findRls } = require('./pg-backup-role');
 
 // Cheap pre-filter: parse a source file only if it mentions DDL we care about.
-const DDL_HINT_RE = /\b(?:CREATE|ALTER)\s+(?:ROLE|USER|DATABASE|EXTENSION)\b|ROW\s+LEVEL\s+SECURITY|\bREVOKE\b[^;`'"]*\bDATABASE\b/i;
+const DDL_HINT_RE = /\b(?:CREATE|ALTER)\s+(?:ROLE|USER|DATABASE|EXTENSION)\b|ROW\s+LEVEL\s+SECURITY|\bREVOKE\b[^;`'"]*\bDATABASE\b|\breadFile(?:Sync)?\s*\(/i;
 
 const readSafe = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
 
@@ -32,7 +32,12 @@ function codeSqlOf(projectRoot, sourceFiles, mask) {
     const raw = text.split(/\r?\n/);
     const flat = flatten(buildTree(mask(text), raw));
     const rel = repoRelative(projectRoot, file);
-    for (const item of sqlInSource(null, raw, flat.filter((n) => n.kind === 'stmt' || n.kind === 'block'))) out.push({ ...item, rel });
+    const stmts = flat.filter((n) => n.kind === 'stmt' || n.kind === 'block');
+    for (const item of sqlInSource(null, raw, stmts)) out.push({ ...item, rel });
+    // SQL read from a file at run time (`client.query(readFileSync('x.sql'))`) cannot be read here.
+    for (const st of stmts) {
+      if (hasSqlCallee(st.m) && /\breadFile(?:Sync)?\s*\(/.test(st.m)) (out.fromFile = out.fromFile || []).push({ rel, line: st.line + 1 });
+    }
   }
   return out;
 }
@@ -44,6 +49,13 @@ function codeSqlOf(projectRoot, sourceFiles, mask) {
  */
 function pgFindings(projectRoot, files, codeSql) {
   const out = pgPrivilegeFindings(projectRoot, files, codeSql);
+  for (const f of codeSql.fromFile || []) {
+    out.push({
+      id: 'pg-sql-file-unchecked', severity: 'info', file: f.rel, line: f.line,
+      message: 'NOT CHECKED: this database call runs SQL read from a file at run time; the statements in it (CREATE DATABASE without a REVOKE, an untrusted CREATE EXTENSION) are not read by the Postgres rules',
+      suggestion: 'Run the same rules over the .sql file by keeping it in a migrations directory, or inline the DDL.',
+    });
+  }
   const load = (list) => list.map((f) => ({ rel: repoRelative(projectRoot, f), text: readSafe(f) })).filter((x) => x.text !== null);
   const migrations = load(files.migrations);
   const codeSources = codeSql.map((c) => ({ rel: c.rel, text: c.sql }));

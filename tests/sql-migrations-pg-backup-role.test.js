@@ -137,7 +137,8 @@ describe('SQL in application code (one extractor)', () => {
     const closed = await scan({ 'migrations/001.sql': 'SELECT 1;\n', 'src/mk.ts': create('  await client.query(`REVOKE ALL ON DATABASE ${client.escapeIdentifier(dbN)} FROM PUBLIC`);\n') });
     assert.deepStrictEqual(closed, []);
     const other = await scan({ 'migrations/001.sql': 'SELECT 1;\n', 'src/mk.ts': create('  await client.query(`REVOKE ALL ON DATABASE ${client.escapeIdentifier(roleN)} FROM PUBLIC`);\n') });
-    assert.deepStrictEqual(ids(other), ['pg-open-connect']);
+    // a REVOKE in the same file under another name cannot be paired by name: NOT CHECKED, not a warning
+    assert.deepStrictEqual(ids(other), ['pg-open-connect-unchecked']);
   });
 });
 

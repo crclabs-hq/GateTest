@@ -14,13 +14,30 @@
  * CONNECT rule, the compensation rule) goes through here.
  */
 
-// Any call whose name says SQL: query, exec, execute, runSql, execInDatabase, this.pool.query, and a
-// tagged template (postgres.js `sql`...``).
-const SQL_CALLEE_RE = /(?:^|[\s(!])((?:[\w$]+\??\.)*[\w$]*(?:sql|query|exec|unsafe)[\w$]*)\s*[(`]/gi;
-// Names that contain sql/query/exec and are NOT database calls: DOM lookups, process spawners,
-// a data-fetching hook, and RegExp.exec (any receiver named like a pattern).
-const NOT_SQL_CALLEES = new Set(['queryselector', 'queryselectorall', 'execfile', 'execfilesync', 'usequery', 'execa', 'execasync', 'execasynchronous']);
-const REGEXP_RECEIVER_RE = /^(?:regexp|re|regex|pattern|[\w$]*(?:re|regex|regexp|pattern))$/i;
+// Every call path in a statement: `client.query(`, `this.runSql(`, `prisma.$executeRaw`...``.
+const CALL_PATH_RE = /(?:^|[\s(!;,=])((?:[\w$]+\??\.)*[\w$]+)\s*([(`])/g;
+// A database callee is an ALLOWLIST, not a name that happens to contain "sql" or "exec":
+//   - generic verbs (query, execute, exec, raw, unsafe) on a database-looking receiver;
+//   - methods whose whole name is the statement runner (runSql, runQuery, execSql, execInDatabase);
+//   - prisma's $executeRaw / $queryRaw (and the Unsafe forms), plain or tagged;
+//   - the tag `sql` / `postgres` / `pg` (postgres.js, drizzle).
+// highlightSql(), querySelector(), execFile(), useQuery(), execa(), RegExp.exec() are not on it.
+const GENERIC_VERBS = new Set(['query', 'execute', 'exec', 'raw', 'unsafe']);
+const NAMED_RUNNERS_RE = /^(?:run|exec|execute)(?:sql|query)$|^execindatabase$|^\$(?:execute|query)raw(?:unsafe)?$/i;
+const SQL_TAGS = new Set(['sql', 'postgres', 'pg']);
+// Single letters / short forms are the usual name of the client a withClient(async (c) => ...) callback receives.
+const DB_RECEIVER_RE = /^(?:this|c|cx|cn|cl|q|t|client|pool|db|conn|connection|tx|trx|knex|sequelize|prisma|sql|pg|pgpool|database|session|admin|transaction|[\w$]*(?:client|pool|conn|connection|knex|db))$/i;
+
+/** Is the call path (`a.b.c`) one that runs SQL? `delim` is '(' or '`'. */
+function isDbCallee(path, delim) {
+  const segs = path.replace(/\?/g, '').split('.');
+  const last = segs[segs.length - 1];
+  if (NAMED_RUNNERS_RE.test(last)) return true;
+  if (delim === '`' && SQL_TAGS.has(last.toLowerCase())) return true;
+  if (GENERIC_VERBS.has(last.toLowerCase())) return segs.length > 1 && DB_RECEIVER_RE.test(segs[segs.length - 2]);
+  return false;
+}
+
 // A string is SQL when, after whitespace and comments, it starts with a SQL verb.
 const SQL_START_RE = /^(?:CREATE|ALTER|DROP|GRANT|REVOKE|INSERT|UPDATE|DELETE|SELECT|SET|RESET|COMMENT|BEGIN)\b/i;
 // 'CREATE ROLE ' + role + ' LOGIN'  ->  'CREATE ROLE ${role} LOGIN' (so the value it names is a key).
@@ -33,18 +50,20 @@ function isSqlShaped(body) {
   return SQL_START_RE.test(stripped);
 }
 
-/** Is there a database-looking call (callee name says sql/query/exec) that is not on the denylist? */
+/** Is there a call to a database runner (allowlist above) in this masked statement? */
 function hasSqlCallee(masked) {
-  SQL_CALLEE_RE.lastIndex = 0;
+  CALL_PATH_RE.lastIndex = 0;
   let m;
-  while ((m = SQL_CALLEE_RE.exec(masked)) !== null) {
-    const segs = m[1].replace(/\?/g, '').split('.');
-    const last = segs[segs.length - 1].toLowerCase();
-    if (NOT_SQL_CALLEES.has(last)) continue;
-    if (last === 'exec' && segs.length > 1 && REGEXP_RECEIVER_RE.test(segs[segs.length - 2])) continue;
-    return true;
+  while ((m = CALL_PATH_RE.exec(masked)) !== null) {
+    if (isDbCallee(m[1], m[2])) return true;
   }
   return false;
+}
+
+/** The runner path when the statement is a tagged template on a database tag, else null. */
+function sqlTagPath(masked) {
+  const m = /^(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await\s+)?((?:[\w$]+\??\.)*[\w$]+)\s*`/.exec(masked.trim());
+  return m && isDbCallee(m[1], '`') ? m[1] : null;
 }
 
 /** Quoted-literal pieces of `text` (', ", `), with their contents. */
@@ -100,4 +119,4 @@ function sqlInSource(masked, raw, statements) {
   return out;
 }
 
-module.exports = { sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee };
+module.exports = { sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee, isDbCallee, sqlTagPath };
