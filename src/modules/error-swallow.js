@@ -115,7 +115,7 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
-const { classifyEmptyCatch, enclosingContext, isTeardownName, nameWords, tryBlockBefore } = require('../core/guarded-catch');
+const { classifyEmptyCatch, enclosingContext, enclosingBlocks, isTeardownName, nameWords, tryBlockBefore } = require('../core/guarded-catch');
 const { createNeverRejects } = require('../core/never-rejects');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
@@ -247,8 +247,14 @@ function isSingleCall(body, headRe) {
 // A stream reader being cancelled is teardown (fastify `reply.js:778,799`:
 // `reader.cancel().catch(noop)` from the response's end-of-stream handler).
 // The RECEIVER must name a stream by word — `reader`, `stream`, `readable` —
-// so a business `order.cancel()` and `spreader.cancel()` keep blocking.
-const STREAM_RECEIVER_WORDS = new Set(['reader', 'stream', 'readable']);
+// so a business `order.cancel()` and `spreader.cancel()` keep blocking. `body`
+// is a response/request body stream: `await res.body?.cancel().catch(() => undefined)`
+// releases the socket after the answer was read (measured on Gluecron 2026-10-31).
+const STREAM_RECEIVER_WORDS = new Set(['reader', 'stream', 'readable', 'body']);
+// `const x = …`, `const x: T = …`, `x = …`, `x ??= …`, `a.b = …`, and the same
+// after an `if (…)` / `else` on one line. Group 1 is the assigned target.
+const SENTINEL_ASSIGN_RE = /^\s*(?:(?:if|while)\s*\(.*\)\s*|else\s+)?(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=;]+?)?|([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*))\s*(?:\?\?|\|\||&&)?=(?![=>])/;
+const SENTINEL_READ_LINES = 41;
 const CANCEL_CALL_RE = /([A-Za-z_$][\w$]*)\s*\??\.cancel\s*\(\s*\)\s*$/;
 function isStreamCancel(before) {
   const m = CANCEL_CALL_RE.exec(before);
@@ -702,7 +708,7 @@ class ErrorSwallowModule extends BaseModule {
     let probe = mline;
     let open = balance(before);
     for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 12); k -= 1) {
-      if (open <= 0 && !/^\s*[.)]/.test(probe)) break;
+      if (open <= 0 && !/^\s*[.)?:]/.test(probe)) break;
       const prev = masked[k] || '';
       open += balance(prev);
       head = prev;
@@ -714,14 +720,34 @@ class ErrorSwallowModule extends BaseModule {
     // finding can cite the exact consumer line. A read is any reference that
     // is not a property of something else (`obj.NAME`) and not itself the
     // target of a new assignment (`NAME = other`).
-    const asg = head.match(/^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])/);
+    const asgMatch = head.match(SENTINEL_ASSIGN_RE);
+    const asg = asgMatch ? [asgMatch[0], asgMatch[1] || asgMatch[2]] : null;
+    // A member target (`out.baseSha = await f().catch(() => null)`,
+    // `this.cache = …`) stores the sentinel on an object that outlives the
+    // statement: the caller reads it through that object, so there is no local
+    // name to chase and the value is consumed by construction.
+    if (asg && /[.]/.test(asg[1])) {
+      // Consumed only if THAT member is read later, like a local: `o.paid =
+      // await charge(o).catch(() => null)` with `o.paid` never read again is a
+      // swallowed charge. `this.x` is read from other methods, so the whole
+      // file is searched for those; any other object, the next 40 lines.
+      const target = asg[1].replace(/\?\./g, '.').replace(/[.$]/g, '\\$&');
+      const readRe = new RegExp(`(?<![\\w$.])${target}(?![\\w$])(?!\\s*=(?![=>]))`);
+      const lastLine = /^(?:this|self)\./.test(asg[1]) ? masked.length : Math.min(masked.length, lineIdx + SENTINEL_READ_LINES);
+      const firstLine = /^(?:this|self)\./.test(asg[1]) ? 0 : lineIdx;
+      for (let k = firstLine; k < lastLine; k += 1) {
+        if (k === lineIdx) { if (readRe.test(rest)) return { guarded: true, shape: 'consumed-sentinel', context: asg[1], consumerLine: k + 1 }; continue; }
+        if (readRe.test(masked[k] || '')) return { guarded: true, shape: 'consumed-sentinel', context: asg[1], consumerLine: k + 1 };
+      }
+      return { guarded: false };
+    }
     if (asg) {
       const name = asg[1].replace(/\$/g, '\\$');
       const readRe = new RegExp(`(?<![\\w$.])${name}(?![\\w$])(?!\\s*=(?![=>]))`);
       if (readRe.test(rest)) {
         return { guarded: true, shape: 'consumed-sentinel', context: name, consumerLine: lineIdx + 1 };
       }
-      for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 13); k += 1) {
+      for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + SENTINEL_READ_LINES); k += 1) {
         if (readRe.test(masked[k] || '')) {
           return { guarded: true, shape: 'consumed-sentinel', context: name, consumerLine: k + 1 };
         }
@@ -1077,12 +1103,37 @@ class ErrorSwallowModule extends BaseModule {
     const call = /\bawait\s+(?:[\w$.]+\.)?((?:delete|drop|destroy|remove|purge|terminate|deprovision)\w*)\s*\(/i.exec(tryBody);
     if (!call) return null;
     const endIdx = catchIdx + (block.body.match(/\n/g) || []).length;
-    for (let j = endIdx + 1; j < Math.min(masked.length, endIdx + 13); j += 1) {
+    // Same function only: the record is "next" in the control flow, not in the
+    // file. A delete in the following function (a retention sweep under a
+    // destroy helper) is a different call, never reached from this catch.
+    const limit = Math.min(masked.length, endIdx + 13, this._functionEndLine(masked, tryIdx) + 1);
+    for (let j = endIdx + 1; j < limit; j += 1) {
       if (/\.delete\s*\(|\bDELETE\s+FROM\b|\.destroy\s*\(|\.deleteOne\s*\(|\.deleteMany\s*\(/i.test(masked[j] || '')) {
         return { call: call[1], deleteLine: j + 1 };
       }
     }
     return null;
+  }
+
+  /**
+   * The line holding the `}` that closes the function (named or anonymous
+   * callback; not an `if`/`for`/`try`/`finally` body) enclosing line `lineIdx`.
+   * Braces are counted on the masked text, so a brace in a string or comment
+   * is not one. Infinity when the line is not inside a function (top level).
+   */
+  _functionEndLine(masked, lineIdx) {
+    const col = Math.max(0, (masked[lineIdx] || '').search(/\btry\s*\{/));
+    const fn = enclosingBlocks(masked, lineIdx, col).find((b) => !b.control && !b.finally);
+    if (!fn) return Infinity;
+    let depth = 0;
+    for (let j = fn.line; j < masked.length; j += 1) {
+      const text = masked[j] || '';
+      for (let k = j === fn.line ? fn.col : 0; k < text.length; k += 1) {
+        if (text[k] === '{') depth += 1;
+        else if (text[k] === '}' && (depth -= 1) === 0) return j;
+      }
+    }
+    return Infinity;
   }
 
   // True if the catch body only contains `console.*` calls (or a
