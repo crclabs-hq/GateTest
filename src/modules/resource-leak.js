@@ -185,7 +185,7 @@ class ResourceLeakModule extends BaseModule {
     // `setInterval(` quoted in a string, and a `handle.close()` that exists
     // only in a comment are all data. Line numbers index the raw file.
     const lines = this._maskedLines(content);
-    const rawLines = content.split('\n');
+    const rawLines = content.split(/\r?\n/);
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
