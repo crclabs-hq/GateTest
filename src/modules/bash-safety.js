@@ -100,7 +100,35 @@ const TEARDOWN_OR_READONLY = new Set([
   'git remote rm', 'git remote remove', 'nft list', 'wg show', 'ip link',
   'userdel', 'groupdel', 'pkill', 'killall', 'fuser',
   'journalctl', 'dmesg', 'dig', 'ss', 'ls', 'df', 'free', 'uptime',
+  // Housekeeping (Gluecron scan 2026-10-31): signalling a process that may
+  // already have exited, removing what may already be gone, reaping a child
+  // whose status is read elsewhere, and listing local docker state.
+  'kill', 'rmdir', 'unlink', 'wait',
+  'docker image rm', 'docker network rm', 'docker volume rm', 'docker container rm',
+  'docker container stop', 'docker images', 'docker image ls',
 ]);
+// A stage that is a grep-family filter in a pipeline: grep exits 1 for "no
+// match" (`grep -c` prints 0 AND exits 1), and under pipefail that status is
+// the pipeline's. The `|| true` is the author keeping a legitimate zero alive.
+const GREP_STAGE_RE = /^(?:grep|egrep|fgrep|rg)(?:\s|$)/;
+/**
+ * `rm -f x`: forced single-file removal (no `-r`/`-R`, so a recursive delete of
+ * a computed path still blocks). Read on the flag TOKENS right after `rm`.
+ */
+function isForceRemove(command) {
+  const m = /(?:^|[\s;&|(])rm((?:\s+-[A-Za-z-]+)+)\s/.exec(command);
+  if (!m) return false;
+  const flags = m[1].trim().split(/\s+/);
+  const letters = flags.filter((f) => !f.startsWith('--')).join('').replace(/-/g, '');
+  return /f/.test(letters) && !/[rR]/.test(letters) && !flags.includes('--recursive');
+}
+// `pg_ctl -D data stop`: the server may already be down.
+const SERVICE_STOP_RE = /\b(?:pg_ctl|pg_ctlcluster)\b[^|;&]*\bstop\b/;
+// `[ "$(cmd || true)" = "x" ]`: the substitution's output is compared on the
+// same line, so the outcome is tested (a poll loop waiting for a value).
+const COMPARED_SUBSTITUTION_RE = /^\s*(?:\[\[?|test)\s+!?\s*"?\$\([^)]*\|\|\s*true\s*\)"?\s*(?:=|==|!=)\s/;
+// A bookkeeping write: `printf … >> "$RESULTS" 2>/dev/null || true`.
+const APPEND_WRITE_RE = /^\s*(?:printf|echo)\b[^|;&]*>>?\s*\S+/;
 
 /**
  * A YAML step whose `name:`/`id:` says it is CI plumbing, never the
@@ -227,6 +255,8 @@ function guardedCommandHead(masked) {
     .replace(/(^|\s)\d*(>>?|<)\s*\S+/g, ' ')  // drop redirections: > f, 2>/dev/null, 2>&1
     .replace(/[)"']+\s*$/, '');               // drop a closing $( ) / quote
   const parts = seg.split(/\|\||&&|\$\(|[|;&(`]/);
+  const stages = seg.split(/\|\||&&|\$\(|[;&(`]/).pop().split('|').map((t) => t.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, ''));
+  if (stages.length > 1 && stages.some((t) => GREP_STAGE_RE.test(t))) return 'grep';
   let last = (parts[parts.length - 1] || '').trim();
   last = last.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '');  // FOO=bar cmd
   last = last.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=)/, '');         // VAR=$(cmd
@@ -313,6 +343,7 @@ class BashSafetyModule extends BaseModule {
     try { content = fs.readFileSync(file, 'utf8'); } catch { return; }
 
     const lines = content.split(/\r?\n/);
+    const trapLines = mode === 'shell' ? this._trapHandlerLines(lines) : new Set();
     lines.forEach((rawLine, idx) => {
       const lineNum = idx + 1;
 
@@ -329,7 +360,7 @@ class BashSafetyModule extends BaseModule {
 
       for (const rule of RULES) {
         if (!rule.pattern.test(codeLine)) continue;
-        if (rule.swallowGuard && isTolerantSwallow(rawLine)) continue;
+        if (rule.swallowGuard && (isTolerantSwallow(rawLine) || isTolerantSwallow(this._continuedCommand(lines, idx)))) continue;
         if (rule.swallowGuard && isOptionalEnvSeed(this._continuedCommand(lines, idx))) continue;
         // `2>/dev/null || true` is reported once, as devnull-swallow — the
         // same line under pipe-true too doubled every such finding.
@@ -365,7 +396,13 @@ class BashSafetyModule extends BaseModule {
         const notifyOnly = rule.swallowGuard && !inspected && !tested && !bestEffort && !metadataOnly && !teardown
           && discardedHttpCall(this._continuedCommand(lines, idx));
         const selfReporting = guardedHead !== null && !metadataOnly && !teardown && !notifyOnly && this._selfReportingFunction(lines, guardedHead);
-        const downgraded = inspected || tested || bestEffort || metadataOnly || teardown || notifyOnly || selfReporting;
+        // Housekeeping the script cannot act on if it fails: anything inside a
+        // `trap` handler (cleanup must not abort cleanup), stopping a service
+        // that may already be down, a value compared on the same line, a
+        // bookkeeping append to a results file.
+        const housekeeping = (inspected || tested || bestEffort || metadataOnly || teardown || notifyOnly || selfReporting)
+          ? null : this._housekeepingReason(rawLine, this._continuedCommand(lines, idx), trapLines.has(idx));
+        const downgraded = inspected || tested || bestEffort || metadataOnly || teardown || notifyOnly || selfReporting || housekeeping !== null;
         result.addCheck(`bash-safety:${rule.code}:${rel}:${lineNum}`, false, {
           severity: downgraded ? 'warning' : rule.severity,
           file: rel,
@@ -377,11 +414,47 @@ class BashSafetyModule extends BaseModule {
             + (metadataOnly ? ` — ${guardedHead} only changes file metadata; a failure leaves the script's data and control flow unchanged, so this is best-effort, not a swallowed error` : '')
             + (teardown ? ` — ${contHead} removes or only reads something; a failure leaves nothing the script goes on to rely on` : '')
             + (notifyOnly ? ' — an HTTP call whose response is discarded (a ping or event post); the script reads nothing from it, so a failure changes nothing that follows' : '')
+            + (housekeeping !== null ? ` — ${housekeeping}` : '')
             + (selfReporting ? ` — ${guardedHead} is defined in this file and prints its own verdict before returning non-zero; the "|| true" keeps set -e from aborting the remaining checks` : ''),
           fix: `${rel}:${lineNum} — ${rule.message(rawLine)}\nFix: handle the error explicitly or add "# gatetest:swallow-ok reason=\\"<reason>\\"" if intentional.`,
         });
       }
     });
+  }
+
+  /** Why a swallow on this line is housekeeping rather than a hidden failure; null when it is not. */
+  _housekeepingReason(rawLine, command, inTrap) {
+    if (isForceRemove(command)) return 'rm -f is idempotent removal: the file may already be gone and nothing downstream relies on it';
+    if (inTrap) return 'inside a trap handler: cleanup that fails must not abort the rest of the cleanup';
+    if (SERVICE_STOP_RE.test(command) || SERVICE_STOP_RE.test(rawLine)) return 'stopping a service that may already be down; a failure leaves nothing the script relies on';
+    if (COMPARED_SUBSTITUTION_RE.test(rawLine)) return 'the substitution\'s output is compared on this line, so the outcome is tested';
+    if (APPEND_WRITE_RE.test(rawLine.replace(/\|\|\s*true\b.*$/, ''))) return 'a bookkeeping write of a line the script printed itself; nothing downstream reads it back as a result';
+    return null;
+  }
+
+  /**
+   * Line indexes that run inside a `trap` handler: an inline `trap '...' EXIT`
+   * line, and the body of every function a `trap name SIGNAL` registers.
+   */
+  _trapHandlerLines(lines) {
+    const out = new Set();
+    const names = new Set();
+    lines.forEach((raw, i) => {
+      if (!/^\s*trap\s/.test(stripShellLiterals(raw))) return;
+      out.add(i);
+      const m = /^\s*trap\s+(?:--\s+)?(['"]?)([A-Za-z_][\w-]*)\1\s+(?:EXIT|ERR|INT|TERM|HUP|QUIT|0)\b/.exec(raw);
+      if (m) names.add(m[2]);
+    });
+    lines.forEach((raw, i) => {
+      const m = raw.match(FUNCTION_DEF_RE);
+      if (!m || !names.has(m[1] || m[2])) return;
+      const defIndent = raw.match(/^\s*/)[0].length;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim() && lines[j].match(/^\s*/)[0].length <= defIndent && /^\s*\}/.test(lines[j])) break;
+        out.add(j);
+      }
+    });
+    return out;
   }
 
   /** The command ending at `idx`, joined back across `\` line continuations, literals stripped. */
@@ -426,12 +499,17 @@ class BashSafetyModule extends BaseModule {
    * "remember to set -e" cannot buy an exemption.
    */
   _errexitHandled(lines, idx, mode) {
-    const limit = Math.min(lines.length, idx + 60);
+    // A shell script is one unit of control flow: its handling can sit well
+    // past sixty lines. A YAML step is bounded by the next step.
+    const limit = mode === 'yaml' ? Math.min(lines.length, idx + 60) : lines.length;
     for (let i = idx + 1; i < limit; i++) {
       const raw = lines[i];
       // Stop at the next YAML step — a later step's `$?` proves nothing here.
       if (mode === 'yaml' && /^\s*-\s+(name|uses|run|id|if|with|env):/.test(raw)) break;
       if (/\$\?/.test(raw)) return true;
+      // `cmd || { echo "..."; return 1; }` and `if ! cmd; then` handle each
+      // error explicitly -- the design `set +e` exists for.
+      if (/\|\|\s*\{/.test(stripShellLiterals(raw)) || /^\s*(?:el)?if\s+!\s/.test(stripShellLiterals(raw))) return true;
       if (/\bset\s+-[a-zA-Z]*e/.test(stripShellLiterals(raw))) return true;
     }
     return false;
