@@ -106,7 +106,7 @@ const AUTH_READS = [
 // up with how teams name their guards — GateTest's own admin API uses
 // `isAdminRequest`, which `\bisAdmin\b` never matched, so the module reported
 // 83 "unprotected" admin routes on this repo (2026-08-18 audit).
-const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensure|need|needs|with|must|guard|enforce|validate|authorize|authorise|protect)(?:[A-Z][A-Za-z0-9]*?)?(?:Auth|Admin|Access|Session|Permission|Perm|User|Owner|Role|Login|Logged|Token|Scope|Api[Kk]ey|Secret|Signature|Signed|Cron|Tick|Bearer|Credential|Identity|Principal|Member|Tenant|Account)\w*\b|\bpassport\.authenticate\b|\bauthenticate[A-Z]\w*\b|\bresolve\w*Access\b|\b(?:auth|authn|authz)\s*\(|\b(?:authGuard|jwtGuard|apiKeyGuard|adminOnly|adminGuard|requireAdmin|isAuthorisedTick|isAuthorizedTick)\b/;
+const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensure|need|needs|with|must|guard|enforce|validate|authorize|authorise|protect)(?:[A-Z][A-Za-z0-9]*?)?(?:Auth|Admin|Access|Session|Permission|Perm|User|Owner|Role|Login|Logged|Token|Scope|Api[Kk]ey|Secret|Signature|Signed|Cron|Tick|Bearer|Credential|Identity|Principal|Member|Actor|Tenant|Account)\w*\b|\bpassport\.authenticate\b|\bauthenticate[A-Z]\w*\b|\bresolve\w*Access\b|\b(?:auth|authn|authz)\s*\(|\b(?:authGuard|jwtGuard|apiKeyGuard|adminOnly|adminGuard|requireAdmin|isAuthorisedTick|isAuthorizedTick)\b/;
 
 const AUTH_SIGNAL_RE = new RegExp(
   [
@@ -576,6 +576,37 @@ function withoutInertGuards(text) {
     const stmt = text.slice(0, m.index).split(/[;{}\n]/).pop();
     if (/\breturn\s*$/.test(stmt) || /\b(?:if|while)\s*\(/.test(stmt)) continue;
     blank(m.index, m[1].length);
+  }
+
+  // 4. a guard whose result is assigned (`const auth = await requireX(..)`) or
+  // discarded (`await requireX(..);`) is inert unless the result is tested and
+  // the failure branch exits. Shapes 1-2 already judge a guard named in an `if`.
+  const callRe = /(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?((?:await\s+)?([A-Za-z_$][\w$.]*)\s*\((?:[^()]|\([^()]*\))*\))\s*;/g;
+  const pre = chars.join('');
+  while ((m = callRe.exec(pre)) !== null) {
+    // `resolve*Access` returns a level the handler branches on, not a verdict, so
+    // the result need not gate the handler
+    if (!isGuardName(m[3]) || /(?:^|\.)resolve\w*Access$/.test(m[3])) continue;
+    const before = pre.slice(0, m.index).split(/[;{}\n]/).pop();
+    if (/\b(?:return|if|while)\b/.test(before) || (!m[1] && /\S/.test(before))) continue;
+    const v = m[1];
+    const tail = pre.slice(m.index + m[0].length);
+    const word = v ? new RegExp(`\\b${v}\\b`) : null;
+    let enforced = false;
+    const ifs = /\bif\s*\(/g;
+    let im;
+    while (word && (im = ifs.exec(tail)) !== null) {
+      const op = im.index + im[0].length - 1;
+      const cond = balancedArgs(tail, op);
+      if (!word.test(cond)) continue;
+      const at = op + cond.length + 2;
+      const body = consequentAt(tail, at);
+      const afterBody = at + tail.slice(at).match(/^\s*/)[0].length + body.length;
+      const elseM = /^\s*else\b\s*/.exec(tail.slice(afterBody, afterBody + 60));
+      // `if (!auth.ok) return ..`, `if (refused) return refused`, or `if (auth.ok) {..} else return ..`
+      if (exits(body) || (elseM && exits(consequentAt(tail, afterBody + elseM[0].length)))) { enforced = true; break; }
+    }
+    if (!enforced) blank(m.index, m[0].length - 1);
   }
 
   // 1 + 2. `if` guards, judged on the text with shape 3 already blanked
