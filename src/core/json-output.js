@@ -103,7 +103,7 @@ function plural(n, word) {
  * One line a status bar or output channel can show.
  * "quick scan BLOCKED — 2 errors, 3 warnings, 1 note across 12 modules (1.2s)"
  */
-function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget }) {
+function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, notChecked }) {
   const parts = [plural(counts.errors, 'error'), plural(counts.warnings, 'warning'), plural(counts.notes, 'note')];
   const where = files && files.length ? ` in ${plural(files.length, 'file')}` : '';
   const secs = typeof duration === 'number' ? ` (${(duration / 1000).toFixed(1)}s)` : '';
@@ -112,7 +112,11 @@ function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChec
   const cut = budget && budget.deferredCount > 0
     ? ` — ${budget.deferredCount} of ${plural(budget.intended, 'module')} never started (budget ${budget.seconds}s)`
     : '';
-  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}`;
+  // A module that crashed is said in the headline beside the findings, never behind them.
+  const crashed = Array.isArray(notChecked) && notChecked.length > 0
+    ? ` — NOT CHECKED: ${notChecked.map((m) => m.module).join(', ')} crashed (findings from ${notChecked.length === 1 ? 'it are' : 'them are'} partial)`
+    : '';
+  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${crashed}`;
 }
 
 /**
@@ -133,6 +137,11 @@ function buildJsonOutput(summary, ctx) {
   const checks = indexChecks(summary.results);
   const issues = [];
   let duplicatesCollapsed = 0;
+  // Modules that THREW (runner: result.crashed). Their status stays "failed" (they closed the gate and
+  // count in modules.failed); `crashed` / `notChecked` say it was not a finding, and every finding they
+  // recorded before the throw is `partial`: the module never finished its files.
+  const notChecked = Array.isArray(summary.notCheckedModules) ? summary.notCheckedModules : [];
+  const crashedNames = new Set(notChecked.map((m) => m.module));
   for (const f of Array.isArray(summary.findings) ? summary.findings : []) {
     if (f.duplicateOf) { duplicatesCollapsed++; continue; }
     const c = checks.get(f.id) || {};
@@ -162,6 +171,7 @@ function buildJsonOutput(summary, ctx) {
       fixable: hasFixer(c),
       suggestion: f.suggestion || null,
       ignoreLine: f.ignoreLine || null,
+      partial: crashedNames.has(f.module),
     });
   }
   const counts = {
@@ -188,6 +198,8 @@ function buildJsonOutput(summary, ctx) {
     ? summary.results.map((r) => ({
       module: r.module,
       status: r.status,
+      crashed: crashedNames.has(r.module),
+      notChecked: crashedNames.has(r.module),
       durationMs: typeof r.duration === 'number' ? r.duration : null,
       // A module that did not check anything says why (src/core/not-checked.js).
       ...(r.status === 'skipped' ? { notChecked: true, reason: r.error || null, kind: r.skipKind || null } : {}),
@@ -220,7 +232,7 @@ function buildJsonOutput(summary, ctx) {
     rawGateStatus: summary.rawGateStatus || gateStatus,
     exitCode: ctx.exitCode,
     nothingChecked: summary.nothingChecked === true,
-    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null }),
+    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, notChecked }),
     counts,
     modules: {
       total: modules.total || 0,
@@ -258,6 +270,8 @@ function buildJsonOutput(summary, ctx) {
     // "none"); same list as configCheck.keys, one definition.
     config: { ignoredKeys: (summary.configCheck && summary.configCheck.keys) || [] },
     failedModules: Array.isArray(summary.failedModules) ? summary.failedModules : [],
+    // Modules that threw: [{ module, error }]. Always an array; [] says none.
+    notCheckedModules: notChecked,
     report: ctx.reportPath || null,
     issues,
     // Accepted-risk overrides that applied this run (move 3,
