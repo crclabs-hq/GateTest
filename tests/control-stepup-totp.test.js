@@ -76,7 +76,8 @@ describe('TOTP enrolment, verification and replay', () => {
 
   it('the secret is encrypted at rest and never stored as plaintext or base32', () => {
     const row = db.totp.get('craig');
-    assert.match(row.key_version, /^v1:/);
+    // The current envelope format (v2 binds the key version into the AAD).
+    assert.match(row.key_version, /^v2:[0-9a-f]{16}$/);
     assert.ok(!JSON.stringify(row).includes(secret.toString('base64')));
     assert.ok(!JSON.stringify(row).includes(secret.toString('hex')));
   });
