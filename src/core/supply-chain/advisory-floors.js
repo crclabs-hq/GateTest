@@ -34,22 +34,21 @@ function nameOf(pkgPath) {
   return i === -1 ? null : pkgPath.slice(i + 'node_modules/'.length);
 }
 
-function readLock(root) {
-  const lockPath = path.join(root, 'package-lock.json');
-  if (!fs.existsSync(lockPath)) return { reason: 'no package-lock.json (yarn.lock and pnpm-lock.yaml are not parsed for advisory floors)' };
+/** Parse one lockfile. { packages } or { reason }. */
+function readLock(lockPath) {
   let lock;
-  try { lock = JSON.parse(fs.readFileSync(lockPath, 'utf-8')); } catch { return { reason: 'package-lock.json is not valid JSON' }; }
+  try { lock = JSON.parse(fs.readFileSync(lockPath, 'utf-8')); } catch { return { reason: 'not valid JSON' }; }
   if (!lock || typeof lock.packages !== 'object' || lock.packages === null) {
-    return { reason: 'package-lock.json has no "packages" map (lockfileVersion 1 is not supported)' };
+    return { reason: 'no "packages" map (lockfileVersion 1 is not supported)' };
   }
-  return { lock };
+  return { packages: lock.packages };
 }
 
-function mentionsTracked(root) {
+function manifestTracks(manifestPath, advisories) {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
+    const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
     const all = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies };
-    return ADVISORIES.some((a) => a.package in all);
+    return advisories.some((a) => a.package in all || a.companions.some((c) => c.package in all));
   } catch { return false; }
 }
 
@@ -73,17 +72,60 @@ function findingsFor(adv, entries, unparsed) {
   return out;
 }
 
-function checkAdvisoryFloors(root, advisories = ADVISORIES) {
-  const { lock, reason } = readLock(root);
-  if (!lock) return mentionsTracked(root) ? { state: 'not_checked', reason, findings: [] } : { state: 'ok', findings: [], silent: true };
+function entriesOf(packages, rel) {
   const entries = [];
-  for (const [p, info] of Object.entries(lock.packages)) {
+  for (const [p, info] of Object.entries(packages)) {
     const name = p ? nameOf(p) : null;
-    if (name && info && typeof info.version === 'string') entries.push({ name, version: info.version, path: p });
+    if (!name || !info) continue;
+    const version = typeof info.version === 'string' && !info.link ? info.version : null;
+    entries.push({ name, version, path: rel ? `${rel}/${p}` : p });
   }
+  return entries;
+}
+
+const posix = (p) => p.split(path.sep).join('/');
+const relDir = (root, file) => posix(path.relative(root, path.dirname(file)));
+const label = (root, file) => posix(path.relative(root, file));
+
+/** Does a lockfile sit in dir or an ancestor of it (workspace root)? */
+function covered(dir, lockDirs) {
+  for (let d = dir; ; d = path.posix.dirname(d)) {
+    if (lockDirs.has(d === '.' ? '' : d)) return true;
+    if (d === '.' || d === '' || d === '/') return false;
+  }
+}
+
+/**
+ * files: absolute paths from the project's one file walk (BaseModule._collectFiles);
+ * every package.json and package-lock.json in it is judged, each lockfile on its own.
+ * Returns { findings, unparsed, notChecked: [{path, reason}] }; nothing is ever silently skipped.
+ */
+function checkAdvisoryFloors(root, files, advisories = ADVISORIES) {
+  const findings = [];
   const unparsed = [];
-  const findings = advisories.flatMap((a) => findingsFor(a, entries, unparsed));
-  return { state: 'ok', findings, unparsed };
+  const notChecked = [];
+  const locks = files.filter((f) => path.basename(f) === 'package-lock.json');
+  const manifests = files.filter((f) => path.basename(f) === 'package.json');
+  const lockDirs = new Set(locks.map((f) => relDir(root, f)));
+  for (const lock of locks) {
+    const { packages, reason } = readLock(lock);
+    const rel = relDir(root, lock);
+    if (!packages) {
+      if (manifestTracks(path.join(path.dirname(lock), 'package.json'), advisories)) notChecked.push({ path: label(root, lock), reason });
+      continue;
+    }
+    const entries = entriesOf(packages, rel);
+    const tracked = new Set(advisories.flatMap((a) => [a.package, ...a.companions.map((c) => c.package)]));
+    for (const e of entries) if (e.version === null && tracked.has(e.name)) unparsed.push(`${e.name} (no resolved version) at ${e.path}`);
+    findings.push(...advisories.flatMap((a) => findingsFor(a, entries.filter((e) => e.version !== null), unparsed)));
+  }
+  for (const m of manifests) {
+    const dir = relDir(root, m);
+    if (manifestTracks(m, advisories) && !covered(dir, lockDirs)) {
+      notChecked.push({ path: label(root, m), reason: 'names a tracked package but no package-lock.json covers it (yarn.lock and pnpm-lock.yaml are not parsed for advisory floors)' });
+    }
+  }
+  return { findings, unparsed, notChecked };
 }
 
 module.exports = { ADVISORIES, checkAdvisoryFloors };
