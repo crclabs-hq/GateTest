@@ -23,6 +23,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -196,10 +197,10 @@ describe('computedHiddenCall — judged on the per-file state', () => {
     assert.ok(state.hiddenWhy.why.includes(COMPUTED_ACCESS_WHY));
   });
 
-  it('is cheap on a file of many distinct keys (the lookup budget bounds the work)', () => {
-    const body = Array.from({ length: 3000 }, (_, i) => `v${i}[k${i}]`).join(';\n');
-    const t0 = Date.now();
-    assert.strictEqual(computedHiddenCall(st(body)), false);
-    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+  it('stays linear on a file of many distinct keys (the lookup budget bounds the work)', async () => {
+    const bodyOf = (n) => Array.from({ length: n }, (_, i) => `v${i}[k${i}]`).join(';\n');
+    assert.strictEqual(computedHiddenCall(st(bodyOf(3000))), false);
+    // Growth, not a wall clock: 8x the keys must cost about 8x, not 64x.
+    await assertNotSuperlinear(assert, 'computedHiddenCall', (n) => { const s = st(bodyOf(n)); return () => computedHiddenCall(s); }, { sizes: [375, 3000] });
   });
 });

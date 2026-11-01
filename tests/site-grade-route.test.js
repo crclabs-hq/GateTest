@@ -126,16 +126,15 @@ async function scanStream(url, impl) {
 }
 
 describe('POST /api/web/scan carries siteGrade (GT-D.9)', () => {
-  it('a hardened page: an A, four categories checked, all clean, in under a minute', async () => {
+  it('a hardened page: an A, four categories checked, all clean', async () => {
     state.tls = TLS_OK;
-    const { res, ms } = await scanJson('https://site.example', fakeFetch(HARDENED, PAGE_OK));
+    const { res } = await scanJson('https://site.example', fakeFetch(HARDENED, PAGE_OK));
     assert.equal(res.status, 200);
     const g = res.body.siteGrade;
     assert.equal(g.grade, 'A', g.summary);
     assert.equal(g.checkedCount, 4);
     assert.deepEqual(g.notChecked, []);
     for (const c of ['headers', 'tls', 'a11y', 'perf']) assert.equal(g.categories[c].score, 100, `${c}: ${JSON.stringify(g.categories[c])}`);
-    assert.ok(ms < 60_000, `${ms} ms`);
     assert.equal(g.categories.perf.measured.contentEncoding, 'br', 'performance was measured from the fetched response');
   });
 

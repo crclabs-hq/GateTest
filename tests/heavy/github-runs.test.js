@@ -75,12 +75,10 @@ test('fetchRun — 429 with Retry-After is honored and retried', async () => {
     { status: 429, body: { message: 'rate limited' }, headers: { 'retry-after': '0' } },
     { status: 200, body: { id: 1, name: 'CI' } },
   ]);
-  const t0 = Date.now();
   const run = await fetchRun({ owner: 'o', repo: 'r', runId: '1', token: 't', transport });
-  const elapsed = Date.now() - t0;
   assert.equal(run.id, 1);
-  // We honored Retry-After:0 which is ~0ms, total under 200ms easily.
-  assert.ok(elapsed < 2000, `elapsed=${elapsed}ms too slow`);
+  // No clock: Retry-After:0 versus the 250 ms default back-off is not a difference a loaded runner
+  // can resolve. What is pinned is that the 429 was retried and the retry's answer returned.
   assert.equal(transport._calls.length, 2);
 });
 
