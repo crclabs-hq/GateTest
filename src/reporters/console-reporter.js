@@ -290,6 +290,11 @@ class ConsoleReporter {
     }
 
     console.log('');
+    // A module that CRASHED did not check anything: say so beside the verdict,
+    // with the error. It blocks the gate; never a green tick for work that did not happen.
+    for (const nc of summary.notCheckedModules || []) {
+      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module} crashed: ${nc.error}${COLORS.reset}`);
+    }
     // Never let an empty scan read as a clean one: no source file under the
     // root means every module passed by default, and this is said beside
     // the verdict, not buried in a module line (src/core/scan-scope.js).
@@ -525,7 +530,7 @@ class ConsoleReporter {
       console.log('');
       console.log(`${COLORS.red}  Failed modules:${COLORS.reset}`);
       for (const fm of summary.failedModules) {
-        console.log(`    ${COLORS.red}- ${fm.module}: ${fm.error}${COLORS.reset}`);
+        console.log(`    ${COLORS.red}- ${fm.module}: ${fm.crashed === true ? 'NOT CHECKED (the module crashed) — ' : ''}${fm.error}${COLORS.reset}`);
       }
     }
 

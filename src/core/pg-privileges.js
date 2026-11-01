@@ -199,15 +199,29 @@ function classifyRole(ctx, role) {
 }
 
 /** Databases revoked from PUBLIC anywhere in the migrations (names, or a dynamic marker). */
+const lastIdent = (expr) => (String(expr).match(/[A-Za-z_$][\w$]*/g) || ['?']).pop().toLowerCase();
+const CODE_DB_RE = /\bCREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|(?!IF\b)[A-Za-z_][\w$]*|\$\{[^}]*\}|\?{1,2}|\$\d+)/gi;
+/** A database named in SQL-in-code: a literal name, or `$key` for `${expr}` (the value it names). */
+const dbKey = (token) => (token.startsWith('${') ? `$${lastIdent(token)}` : unquote(token).toLowerCase());
+
 /**
  * Databases REVOKEd from PUBLIC: literal names, `:var` / `$key` tokens (paired
  * with a CREATE that uses the SAME token), and `unresolved` when a REVOKE names
  * the database in a way that cannot be paired (current_database(), %I, ...).
  * One dynamic REVOKE no longer silences every CREATE DATABASE.
  */
-function collectRevokedDatabases(texts) {
+function collectRevokedDatabases(texts, codeSql = []) {
   const names = new Set();
   let unresolved = false;
+  const codeKeyedFiles = new Set(); // files where a REVOKE names its database by a value (`${target}`) that may be another function's parameter
+  for (const item of codeSql) {
+    for (const { m } of matchesWithLine(item.sql, REVOKE_DB_RE)) {
+      const key = dbKey(m[1].replace(/''/g, ''));
+      // A value-keyed REVOKE (`${name}`) is that FILE's: the same expression in another file is another variable.
+      names.add(key.startsWith('$') ? `${item.rel}|${key}` : key);
+      if (key.startsWith('$')) codeKeyedFiles.add(item.rel);
+    }
+  }
   for (const raw of texts) {
     for (const { m } of matchesWithLine(stripSqlComments(raw), REVOKE_DB_RE)) {
       const target = unquote(m[1]).replace(/''/g, '');
@@ -216,7 +230,7 @@ function collectRevokedDatabases(texts) {
       else names.add(target.toLowerCase());
     }
   }
-  return { names, unresolved };
+  return { names, unresolved, codeKeyedFiles };
 }
 
 function openConnectUnchecked(name, line, file) {
@@ -225,6 +239,41 @@ function openConnectUnchecked(name, line, file) {
     message: `NOT CHECKED: \`CREATE DATABASE ${name}\`; a REVOKE ... FROM PUBLIC exists but names its database in a way that cannot be paired with this one (current_database(), a format placeholder)`,
     suggestion: 'REVOKE by the same literal name or the same :variable the CREATE uses.',
   };
+}
+
+const DROP_DB_RE = /\bDROP\s+DATABASE\s+(?:IF\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][\w$]*|\$\{[^}]*\})/gi;
+
+/**
+ * `DROP DATABASE IF EXISTS x` straight before `CREATE DATABASE x` in the same
+ * file is the throwaway-database idiom (a test or recording harness, prisma's
+ * scripts/record.ts): the name is dropped and recreated per run, there is no
+ * tenant to protect. Evidence is the DROP of the SAME name within 3 lines.
+ */
+function recreatesThrowawayDatabase(codeSql, item, key) {
+  return codeSql.some((o) => o.rel === item.rel && item.line - o.line >= 0 && item.line - o.line <= 3 && o !== item
+    && matchesWithLine(o.sql, DROP_DB_RE).some(({ m }) => dbKey(m[1]) === key));
+}
+
+/** CREATE DATABASE issued from application code (Tallrig's provisioners), paired by the value it names. */
+function openConnectInCode(codeSql, ctx) {
+  const out = [];
+  for (const item of codeSql) {
+    for (const { m } of matchesWithLine(item.sql, CODE_DB_RE)) {
+      const key = dbKey(m[1]);
+      // MySQL / MariaDB spell identifiers with backticks: not a PostgreSQL database.
+      if (/CREATE\s+DATABASE\s+(?:IF\s+NOT\s+EXISTS\s+)?\\?`/i.test(item.sql)) continue;
+      if (ctx.revokedDbs.names.has(key.startsWith('$') ? `${item.rel}|${key}` : key)) continue;
+      if (recreatesThrowawayDatabase(codeSql, item, key)) continue;
+      // A REVOKE in this FILE (another function, another parameter name) cannot be paired by name: NOT CHECKED, not a warning.
+      if (ctx.revokedDbs.unresolved || (key.startsWith('$') && ctx.revokedDbs.codeKeyedFiles.has(item.rel))) { out.push(openConnectUnchecked(key, item.line, item.rel)); continue; }
+      out.push({
+        id: 'pg-open-connect', severity: 'warning', line: item.line, file: item.rel,
+        message: `\`CREATE DATABASE ${m[1]}\` runs from code with no \`REVOKE CONNECT ... ON DATABASE\` of the same database from PUBLIC anywhere in the repo: PostgreSQL grants CONNECT to PUBLIC by default, so every role in the cluster can open it`,
+        suggestion: 'Run `REVOKE ALL ON DATABASE <db> FROM PUBLIC` straight after the CREATE and GRANT CONNECT only to the owner and the backup role.',
+      });
+    }
+  }
+  return out;
 }
 
 function openConnectFindings(text, ctx) {
@@ -272,14 +321,14 @@ function templateExtensions(sqlTexts) {
  * Run the rules. `files` = { migrations: [abs .sql in migration dirs],
  * allSql, configs }. Returns findings with `file`/`line`.
  */
-function pgPrivilegeFindings(projectRoot, files) {
+function pgPrivilegeFindings(projectRoot, files, codeSql = []) {
   const load = (list) => list.map((f) => ({ rel: repoRelative(projectRoot, f), text: readSafe(f) })).filter((x) => x.text !== null);
   const migrations = load(files.migrations);
-  const allSqlTexts = load(files.allSql).map((x) => x.text);
+  const allSqlTexts = [...load(files.allSql).map((x) => x.text), ...codeSql.map((x) => x.sql)];
   const ctx = {
     roleIndex: buildRoleIndex(allSqlTexts),
     migrationRole: resolveMigrationRole(load(files.configs)),
-    revokedDbs: collectRevokedDatabases(migrations.map((x) => x.text)),
+    revokedDbs: collectRevokedDatabases(migrations.map((x) => x.text), codeSql),
     preinstalled: templateExtensions(allSqlTexts),
   };
   const out = [];
@@ -287,6 +336,7 @@ function pgPrivilegeFindings(projectRoot, files) {
     const text = stripSqlComments(mig.text);
     for (const f of [...untrustedExtensionFindings(text, ctx), ...openConnectFindings(text, ctx)]) out.push({ ...f, file: mig.rel });
   }
+  out.push(...openConnectInCode(codeSql, ctx));
   return out;
 }
 
@@ -294,6 +344,8 @@ module.exports = {
   pgPrivilegeFindings,
   buildRoleIndex,
   isSuperuser,
+  matchesWithLine,
+  lineOf,
   resolveMigrationRole,
   stripSqlComments,
   blankSqlLiterals,

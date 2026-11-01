@@ -43,6 +43,10 @@
  *            run by a role the repo shows is not a superuser, unless the repo
  *            installs it in template1
  *   warning: pg-open-connect         — CREATE DATABASE with no REVOKE CONNECT ... FROM PUBLIC
+ *   warning: pg-rls-dump-role        — the repo enables RLS, a non-schema-only pg_dump in a
+ *            shell script runs as a role KNOWN to lack BYPASSRLS, and the script ignores
+ *            pg_dump's exit status (visible failure: info). pg_dump errors in that case;
+ *            it never dumps zero rows
  *   info:    NOT CHECKED lines when the role cannot be resolved (never clean)
  *
  * Pattern-keyed names (`sql:drop-column:<rel>:<line>` etc.) so the
@@ -58,7 +62,9 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { findMigrationDirs, isUnderMigrationDir } = require('../core/migration-dirs');
-const { pgPrivilegeFindings, CONFIG_EXT_RE } = require('../core/pg-privileges');
+const { CONFIG_EXT_RE } = require('../core/pg-privileges');
+const { pgFindings, codeSqlOf } = require('../core/pg-checks');
+const { isShellScript } = require('../core/shell-files');
 
 class SqlMigrationsModule extends BaseModule {
   constructor() {
@@ -72,8 +78,12 @@ class SqlMigrationsModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('sql:no-files', true, {
         severity: 'info',
-        message: 'No SQL migration files found — skipping',
+        message: 'No SQL migration files found — skipping the migration rules',
       });
+      // SQL that lives in application code (a provisioner that runs CREATE
+      // DATABASE through client.query) is still read: no migration tree is
+      // not "no SQL".
+      this._pgPrivileges([], projectRoot, result);
       return;
     }
 
@@ -96,18 +106,23 @@ class SqlMigrationsModule extends BaseModule {
   }
 
   // Postgres privilege rules (#17804): untrusted CREATE EXTENSION, CREATE
-  // DATABASE without REVOKE CONNECT. Logic lives in src/core/pg-privileges.js; this only gathers the
+  // DATABASE without REVOKE CONNECT, row-level security with a pg_dump role that
+  // lacks BYPASSRLS (SQL in application code is read through sql-in-code.js). Logic lives in src/core/pg-privileges.js; this only gathers the
   // files (one shared walk) and reports.
   _pgPrivileges(migrations, projectRoot, result) {
-    const files = { migrations, allSql: [], configs: [] };
+    const files = { migrations, allSql: [], configs: [], scripts: [], units: [], source: [] };
     for (const f of this._collectFiles(projectRoot, ['*'])) {
       const rel = repoRelative(projectRoot, f);
       if (this._isTestPath(rel)) continue;
       if (/\.sql$/i.test(f)) files.allSql.push(f);
+      else if (/\.(?:[cm]?[jt]s|tsx)$/i.test(f)) files.source.push(f);
+      if (/\.service$/i.test(f)) files.units.push(f);
+      else if (isShellScript(f, rel)) files.scripts.push(f);
       if (CONFIG_EXT_RE.test(rel)) files.configs.push(f);
     }
     let n = 0;
-    for (const f of pgPrivilegeFindings(projectRoot, files)) {
+    const codeSql = codeSqlOf(projectRoot, files.source, (t) => this._maskedLines(t));
+    for (const f of pgFindings(projectRoot, files, codeSql)) {
       const unchecked = f.id.endsWith('-unchecked');
       result.addCheck(`sql:${f.id}:${f.file}:${f.line}`, false, {
         severity: f.severity, file: f.file, line: f.line, message: f.message, suggestion: f.suggestion,

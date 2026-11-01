@@ -1175,6 +1175,13 @@ class GateTestRunner extends EventEmitter {
       }
     } catch (err) {
       result.fail(err);
+      // A throw is not a finding: reporters must say the module did not finish
+      // (NOT CHECKED), whatever it had already recorded before it threw.
+      // Every crash closes the gate: what a module recorded before it threw
+      // proves nothing about the files it never reached. (Advisory crash
+      // handling needs ONE module-level severity definition, e.g. a declared
+      // maxSeverity in the registry; the runner has none, so a crash fails closed.)
+      result.crashed = true;
     }
 
     this.emit('module:end', result);
@@ -1504,6 +1511,8 @@ class GateTestRunner extends EventEmitter {
 
     const passed = this.results.filter(r => r.status === 'passed');
     const failed = this.results.filter(r => r.status === 'failed');
+    // Modules that threw: named NOT CHECKED beside the verdict. They close the gate like any failed module.
+    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({ module: r.module, error: String(r.error) }));
     const skipped = this.results.filter(r => r.status === 'skipped');
 
     const totalChecks = this.results.reduce((sum, r) => sum + r.checks.length, 0);
@@ -1801,7 +1810,7 @@ class GateTestRunner extends EventEmitter {
       try {
         rootCause = require('./root-cause').buildRootCause({
           results: resultsJson,
-          failedModules: failed.map(r => ({ module: r.module, error: String(r.error), failedChecks: r.failedChecks })),
+          failedModules: failed.map(r => ({ module: r.module, error: String(r.error), failedChecks: r.failedChecks, crashed: r.crashed === true })),
           diffOnly: this.options.diffOnly,
           changedFiles: this.options.changedFiles,
           confidenceThreshold: this._blockThreshold,
@@ -2005,7 +2014,9 @@ class GateTestRunner extends EventEmitter {
         module: r.module,
         error: String(r.error),
         failedChecks: r.failedChecks,
+        crashed: r.crashed === true,
       })),
+      notCheckedModules,
     };
   }
 }
