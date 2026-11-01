@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ThemeToggle } from "./ThemeToggle";
 import { BuildStatusBar } from "./BuildStatusBar";
+import { isConsolePath } from "./(console)/_ui/lib/routes";
 
 interface NavItem {
   href: string;
@@ -42,8 +43,18 @@ async function signOut() {
   }
 }
 
-export function AdminShell({ adminLogin, children }: { adminLogin: string; children: ReactNode }) {
+export function AdminShell({
+  adminLogin,
+  consoleOwnsRoutes = false,
+  children,
+}: {
+  adminLogin: string;
+  /** GATETEST_CONSOLE=1: the console draws its own shell on its own routes (never set when the flag is off). */
+  consoleOwnsRoutes?: boolean;
+  children: ReactNode;
+}) {
   const pathname = usePathname();
+  if (consoleOwnsRoutes && isConsolePath(pathname)) return <>{children}</>;
 
   return (
     <div className="gt-admin-root">

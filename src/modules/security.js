@@ -22,7 +22,8 @@ const BaseModule = require('./base-module');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
-const { bindingIsInert } = require('../core/inert-binding');
+const { bindingIsInert, bindingSanitisedKind } = require('../core/inert-binding');
+const { holeIsSanitised, sanitisedSpans, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
@@ -281,29 +282,47 @@ const SQL_CONSTANT_SPLICE_RE = /^\s*(?:[A-Z][A-Z0-9_]+|\d+(?:\.\d+)?)\s*$/;
 
 const SQL_PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 
-function sqlSpliceIsConstantOnly(line, match, inert = () => false) {
+function sqlSpliceIsConstantOnly(line, match, inert = () => false, sanitisedBinding = () => null) {
   const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || (SQL_PLAIN_IDENT_RE.test(s.trim()) && inert(s.trim()));
+  // `const q = escapeLiteral(a)` is clear where its kind fits the quote slot.
+  const boundOk = (id, state) => SQL_PLAIN_IDENT_RE.test(id.trim()) && slotAllows(sanitisedBinding(id.trim()), state);
   const text = match[0];
   if (text.startsWith('`')) {
-    const splices = [...text.matchAll(/\$\{([^}]*)\}/g)].map((s) => s[1]);
-    return splices.length > 0 && splices.every(isInert);
+    // A hole is clear when it is inert OR a sanitising call / quote-doubled
+    // identifier the quote slot allows (src/core/sql-sanitizers.js, the one table).
+    const holes = [...text.matchAll(/\$\{([^}]*)\}/g)];
+    return holes.length > 0 && holes.every((h) => isInert(h[1])
+      || holeIsSanitised(text, h.index, h.index + h[0].length, h[1])
+      || boundOk(h[1], sqlStateBefore(text, h.index)));
   }
   // Concat form: the match ends at the first `+ ident`; walk the rest of the
   // `+` chain on the line. Anything that is not a constant, a literal or a
   // plain identifier ends the walk as "not constant" — conservative.
   const quote = text[0];
   const closeQuote = text.indexOf(quote, 1);
-  let rest = text.slice(closeQuote + 1) + line.slice(match.index + text.length);
+  let pos = match.index + closeQuote + 1; // absolute offset of `rest` in `line`
+  let rest = line.slice(pos);
   const piece = /^\s*\+\s*(?:([A-Za-z_$][\w.$]*)|'[^']*'|"[^"]*"|`[^`$]*`|\d+(?:\.\d+)?)/;
+  const advance = (n) => { rest = rest.slice(n); pos += n; };
   let sawIdent = false;
   for (;;) {
+    // `+ escapeIdentifier(x)`: a sanitising call is a whole operand, clear
+    // when the quote slot it lands in allows its kind.
+    const plus = /^\s*\+\s*/.exec(rest);
+    const call = plus && sanitisedSpans(rest.slice(plus[0].length)).find((sp) => sp.start === 0);
+    if (call) {
+      if (!slotAllows(call.quoting, sqlStateBefore(line, pos + plus[0].length, match.index))) return false;
+      sawIdent = true;
+      advance(plus[0].length + call.end);
+      continue;
+    }
     const p = piece.exec(rest);
     if (!p) break;
     if (p[1] !== undefined) {
       sawIdent = true;
-      if (!isInert(p[1])) return false;
+      if (!isInert(p[1]) && !boundOk(p[1], sqlStateBefore(line, pos + p[0].length - p[1].length, match.index))) return false;
     }
-    rest = rest.slice(p[0].length);
+    advance(p[0].length);
   }
   if (/^\s*\+/.test(rest)) return false; // a `+ something` we could not parse
   return sawIdent;
@@ -848,7 +867,7 @@ class SecurityModule extends BaseModule {
         // clean only when each one is (a constant-only first query used to
         // vouch for a request-input second one — review of #6803).
         const inert = (id) => bindingIsInert(lines, masked, i, id);
-        const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert));
+        const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert, (id) => bindingSanitisedKind(lines, masked, i, id)));
         if (!live) continue;
 
         // Built and used at a sink on the same line — flag directly.

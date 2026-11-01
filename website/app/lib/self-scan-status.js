@@ -314,6 +314,62 @@ function getHistory() {
 }
 
 /**
+ * Durable variants (Mission Control S0). `store` is
+ * lib/control/stores/self-scan.ts (injected by the routes); `sql` its client.
+ * The sync functions above remain the public API and are the documented
+ * memory FALLBACK, used only when the store says not_checked; the response
+ * then carries `persistence: { state: 'not_checked', reason }` and
+ * `source: 'memory'` so nobody reads a cold-instance answer as durable.
+ */
+async function processPublishStatusDurable({ rawBody, signatureHeader, env, nowMs, store, sql }) {
+  const out = processPublishStatus({ rawBody, signatureHeader, env, nowMs });
+  if (out.status !== 200 || !store) return out;
+  const row = _latest;
+  let persistence;
+  try {
+    persistence = await store.record(sql, row);
+  } catch (err) { // error-ok — reported in the response below
+    persistence = { state: 'not_checked', reason: err && err.message ? err.message : 'store threw' };
+  }
+  return { status: 200, body: { ...out.body, persistence } };
+}
+
+async function getLatestStatusDurable({ store, sql, nowMs }) {
+  let res;
+  try { res = await store.latest(sql); } catch { res = { persistence: { state: 'not_checked', reason: 'store threw' } }; }
+  if (res.persistence.state !== 'ok') {
+    return { ...getLatestStatus(nowMs), source: 'memory', persistence: res.persistence };
+  }
+  if (!res.run) {
+    return { status: 'no-data', message: 'Awaiting first self-scan on the main branch', persistence: res.persistence };
+  }
+  const now = typeof nowMs === 'number' ? nowMs : Date.now();
+  const r = res.run;
+  return {
+    gateStatus: r.gateStatus,
+    errorCount: r.errorCount,
+    warningCount: r.warningCount,
+    modulesPassedCount: r.modulesPassedCount,
+    modulesTotalCount: r.modulesTotalCount,
+    scannedAt: r.scannedAt,
+    commitSha: r.commitSha,
+    ageMinutes: Math.floor(Math.max(0, now - r.receivedAt) / 60000),
+    source: 'database',
+    persistence: res.persistence,
+  };
+}
+
+async function getHistoryDurable({ store, sql }) {
+  let res;
+  try { res = await store.history(sql, HISTORY_LIMIT); } catch { res = { persistence: { state: 'not_checked', reason: 'store threw' }, runs: [] }; }
+  if (res.persistence.state !== 'ok') {
+    return { history: getHistory(), source: 'memory', persistence: res.persistence };
+  }
+  const history = res.runs.map(({ receivedAt, ...rest }) => rest);
+  return { history, source: 'database', persistence: res.persistence };
+}
+
+/**
  * Reset module-level state. EXPORTED FOR TESTS ONLY — never call from
  * production code paths.
  */
@@ -409,6 +465,9 @@ module.exports = {
   processPublishStatus,
   getLatestStatus,
   getHistory,
+  processPublishStatusDurable,
+  getLatestStatusDurable,
+  getHistoryDurable,
   deriveBadgeState,
   _resetForTests,
 };

@@ -39,6 +39,8 @@ import {
 } from "@/app/lib/gluecron-client";
 import { computeGateVerdict } from "@/app/lib/gate-verdict";
 import { siteUrl } from "@/app/lib/site-url";
+import { beat } from "@/app/lib/control/stores/heartbeats";
+import { record as recordModuleStatsRows } from "@/app/lib/control/stores/module-stats";
 
 // CommonJS interop.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -213,9 +215,17 @@ export async function POST(req: NextRequest) {
       sendCallback: (args: CallbackArgs) => dispatchCallback(args),
       continuousStore,
       usageStore,
+      recordModuleStats: (scanId: string, modules: unknown[]) =>
+        recordModuleStatsRows(sql, scanId, modules as Parameters<typeof recordModuleStatsRows>[2]),
     });
 
-    return NextResponse.json(result, { status: 200 });
+    // Mission Control S0: the tick's own heartbeat. A failed write never
+    // changes the tick's outcome; it is reported as persistence: not_checked.
+    const heartbeat = await beat(sql, "worker_tick", result && result.ok === false ? "error" : "ok", {
+      ran: (result as { ran?: unknown })?.ran ?? null,
+    });
+    const persistence = (result as { persistence?: unknown })?.persistence ?? heartbeat;
+    return NextResponse.json({ ...result, persistence, heartbeat }, { status: 200 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "worker tick crashed";
     console.error("[scan-worker/tick] crashed:", msg);
