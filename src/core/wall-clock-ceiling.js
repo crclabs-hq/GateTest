@@ -1,62 +1,62 @@
 'use strict';
 /**
- * The one definition of "an assertion that puts a ceiling on elapsed wall-clock
- * time" (Doctrine 4). Two rules read it:
+ * Evidence that a deleted assertion was a wall-clock ceiling (Doctrine 4: one
+ * definition). test-integrity's `assertion-removed` reads it: deleting
+ * `assert.ok(ms < 2000)` is the fix for a test that fails whenever the runner is
+ * busy, not a test made to pass by asserting less. PR 7751's merge gate failed on
+ * exactly that line ("took 6473 ms") in a test of an analysis that already bounds
+ * its work in deterministic steps.
  *
- *   - flaky-tests: a TIGHT ceiling (under TIGHT_CEILING_MS) measures how busy the
- *     runner is, not what the code does, so it is a flake in waiting;
- *   - test-integrity (assertion-removed): deleting such an assertion is the fix
- *     for that flake, not a test made to pass by asserting less. The evidence is
- *     the removed line itself, which names a clock difference or an elapsed-time
- *     variable and compares it to a literal.
- *
- * Only a LITERAL ceiling counts: `elapsed < BUDGET + 1000` is a computed bound the
- * text cannot judge, and a lower bound (`elapsed >= 40`, a timer never fires early)
- * is not a ceiling. PR 7751's merge gate failed on `assert.ok(ms < 2000)` ("took
- * 6473 ms") on a runner at load 19, in a test of an analysis that already bounds
- * its own work in deterministic steps.
+ * The exemption rests on EVIDENCE, never on a name. The capped value must be
+ *   - itself a clock difference on the line (`Date.now() - t < 5000`,
+ *     `performance.now() - t`, `process.hrtime.bigint() - t`), or
+ *   - a bare variable whose assignment from a clock difference is REMOVED in the
+ *     SAME hunk (`const ms = Date.now() - t`, or a call to a timing helper the
+ *     hunk removes too). A variable merely called `ms` or `elapsed` proves nothing
+ *     (it may be a counter), and a member access (`result.ms`, `res.durationMs`)
+ *     is somebody else's number: both stay removed assertions.
+ * The ceiling is a literal or a bare CONSTANT (`BOUND_MS`); arithmetic on it is a
+ * computed bound the text cannot judge.
  */
 
-/** A ceiling under this many milliseconds is a load measurement; at or over it a bound only separates "gave up" from "waited on a hang". */
-const TIGHT_CEILING_MS = 10000;
-
-const NUM = '(\\d[\\d_]*)(?![\\d_.]|\\s*[*/+-])';
-// `x < 2000`, `x <= 5_000` (not `=>`, `<<`, `>=`), `.toBeLessThan(2000)`, `.lessThan(2000)`.
-const CEILING_RE = new RegExp(`(?<![=<>!])<=?\\s*${NUM}|\\bto(?:Be)?LessThan(?:OrEqual)?\\s*\\(\\s*${NUM}|\\blessThan\\s*\\(\\s*${NUM}`, 'g');
-// What is being capped: a clock difference, or a variable that names an elapsed time.
-const CLOCK_DIFF = '(?:Date|performance)\\.now\\s*\\(\\s*\\)\\s*-\\s*[\\w$.]+';
-const ELAPSED_NAME = '(?:\\w*[eE]lapsed\\w*|\\w*[tT]ook\\w*|\\w*[dD]uration\\w*|\\w*Ms|ms|wallMs|latencyMs)';
-// The ceiling is a literal, or a bare CONSTANT (`ms < BOUND_MS`): a bound the author named. Arithmetic
-// on it (`BUDGET_MS + 1000`) is a computed ceiling and is left alone.
+const CLOCK_READ_SOURCE = '(?:Date\\.now\\s*\\(\\s*\\)|performance\\.now\\s*\\(\\s*\\)|process\\.hrtime(?:\\.bigint)?\\s*\\([^)]*\\)|new\\s+Date\\s*\\(\\s*\\))';
+const CLOCK_DIFF = `${CLOCK_READ_SOURCE}\\s*-\\s*[\\w$.]+`;
 const LIMIT = '(?:\\d|[A-Z][A-Z0-9_]*(?![\\w$]|\\s*[-+*/]))';
-const CAPPED_RE = new RegExp(`(?:${CLOCK_DIFF}|(?<![\\w$])${ELAPSED_NAME})\\)?\\s*(?:<=?\\s*${LIMIT}|\\.?\\s*toBe(?:LessThan)(?:OrEqual)?\\s*\\(\\s*${LIMIT})`);
-const CLOCK_DIFF_TO_CEILING_RE = new RegExp(`${CLOCK_DIFF}\\)\\s*\\.\\s*toBeLessThan`);
+const NAME = '[A-Za-z_$][\\w$]*';
 
-/** Every literal millisecond ceiling in `text`. */
-function ceilingsMs(text) {
-  const out = [];
-  const re = new RegExp(CEILING_RE.source, 'g');
-  let m;
-  while ((m = re.exec(String(text || '')))) {
-    const n = Number(String(m[1] || m[2] || m[3]).replace(/_/g, ''));
-    if (n > 0) out.push(n);
+const DIFF_CEILING_RE = new RegExp(`${CLOCK_DIFF}\\)?\\s*(?:<=?\\s*${LIMIT}|\\.\\s*toBeLessThan(?:OrEqual)?\\s*\\(\\s*${LIMIT})`);
+// `ms < 2000` / `expect(ms).toBeLessThan(2000)`; the name is bare (not `x.ms`).
+const NAME_CEILING_RE = new RegExp(`(?<![\\w$.])(${NAME})\\s*<=?\\s*${LIMIT}|expect\\s*\\(\\s*(${NAME})\\s*\\)\\s*\\.\\s*toBeLessThan(?:OrEqual)?\\s*\\(\\s*${LIMIT}`, 'g');
+
+const hasClockDiff = (text) => new RegExp(CLOCK_DIFF).test(text);
+
+/** The removed line that assigns `name` from a clock difference (directly, or through a timing helper removed too), or null. */
+function clockAssignment(name, removedLines) {
+  const assign = new RegExp(`(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*([^;]+)`);
+  for (const line of removedLines) {
+    const m = assign.exec(line);
+    if (!m) continue;
+    if (hasClockDiff(m[1])) return line;
+    for (const call of m[1].matchAll(new RegExp(`(?<![\\w$.])(${NAME})\\s*\\(`, 'g'))) {
+      const decl = new RegExp(`(?:const|let|var|function)\\s+${call[1].replace(/\$/g, '\\$')}\\b`);
+      if (removedLines.some((l) => decl.test(l) && hasClockDiff(l))) return line;
+    }
   }
-  return out;
-}
-
-/** Does the assertion text cap a measured duration at a literal under TIGHT_CEILING_MS? */
-function hasTightCeiling(text) {
-  return ceilingsMs(text).some((ms) => ms < TIGHT_CEILING_MS);
+  return null;
 }
 
 /**
- * Is this one source line an assertion that caps elapsed wall-clock time at a
- * literal or named-constant ceiling of any size? Judged from the line alone, so it is usable on a
- * removed diff line.
+ * Is `line` (a removed assertion) a ceiling on elapsed wall-clock time? Returns the
+ * evidence line, or null. `removedLines` are the lines the SAME hunk removes.
  */
-function isWallClockCeilingAssertion(line) {
+function wallClockEvidence(line, removedLines) {
   const text = String(line || '');
-  return CAPPED_RE.test(text) || CLOCK_DIFF_TO_CEILING_RE.test(text);
+  if (DIFF_CEILING_RE.test(text)) return text.trim();
+  for (const m of text.matchAll(NAME_CEILING_RE)) {
+    const found = clockAssignment(m[1] || m[2], removedLines || []);
+    if (found) return found.trim();
+  }
+  return null;
 }
 
-module.exports = { TIGHT_CEILING_MS, ceilingsMs, hasTightCeiling, isWallClockCeilingAssertion };
+module.exports = { CLOCK_READ_SOURCE, wallClockEvidence };
