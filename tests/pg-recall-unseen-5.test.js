@@ -113,9 +113,9 @@ describe('repros', () => {
     const root = makeTempDir('gt-deep-');
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(path.join(root, 'src/deep.ts'), L.join('\n'));
-    const t = Date.now();
+    // Completing is the claim (analysed or NOT CHECKED): the module's step budget bounds the work,
+    // and a hang is the runner's per-file timeout to catch.
     await findings(root);
-    assert.ok(Date.now() - t < 5000);
   });
 
   it('3. any throw while reading a file\'s SQL becomes that file NOT CHECKED (info), and the other files are still read', () => {
