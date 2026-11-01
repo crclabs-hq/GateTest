@@ -81,6 +81,13 @@ suite('mission control core on a real PostgreSQL', () => {
     await assert.rejects(() => pg.sql`DELETE FROM control_audit`, /append-only/);
   });
 
+  it('the helper keeps a digit-only hash a string (control: a plain integer is a number)', async () => {
+    const genesis = '0'.repeat(64);
+    const [row] = await pg.sql`SELECT ${genesis}::text AS h, ${42}::bigint AS n`;
+    assert.equal(row.h, genesis);
+    assert.equal(row.n, 42);
+  });
+
   it('three appends verify clean; a tamper is found at its row', async () => {
     assert.equal((await audit.append(sql, entry(2), env)).state, 'ok');
     assert.equal((await audit.append(sql, entry(3), env)).state, 'ok');
