@@ -129,7 +129,16 @@ class CodeQualityModule extends BaseModule {
    * version map 1:1 to original line numbers. Handles MULTI-LINE block comments.
    */
   _neutraliseContent(content) {
-    let out = "";
+    // Output is collected as chunks, with the last few characters kept apart for the
+    // regex-context lookback: `out += c` then `out.slice(-24)` made V8 flatten the whole
+    // concatenation string on every `/`, which is O(n^2) again (found 2026-11-01 by the
+    // growth check in tests/code-quality.test.js, 88 ms at 270 KB and 4x per doubling).
+    const parts = [];
+    let tailBuf = "";
+    const emit = (piece) => {
+      parts.push(piece);
+      tailBuf = (tailBuf + piece).slice(-24);
+    };
     let i = 0;
     const n = content.length;
     let state = "code"; // code | str | tpl | regex | lineCmt | blockCmt
@@ -141,49 +150,49 @@ class CodeQualityModule extends BaseModule {
       const next = content[i + 1];
 
       if (state === "blockCmt") {
-        if (c === "*" && next === "/") { state = "code"; out += "  "; i += 2; continue; }
-        out += c === "\n" ? "\n" : " ";
+        if (c === "*" && next === "/") { state = "code"; emit("  "); i += 2; continue; }
+        emit(c === "\n" ? "\n" : " ");
         i++;
         continue;
       }
       if (state === "lineCmt") {
-        if (c === "\n") { state = "code"; out += "\n"; i++; continue; }
-        out += " ";
+        if (c === "\n") { state = "code"; emit("\n"); i++; continue; }
+        emit(" ");
         i++;
         continue;
       }
       if (state === "str") {
-        if (c === "\\" && i + 1 < n) { out += "  "; i += 2; continue; }
-        if (c === stringChar) { state = "code"; out += c; i++; continue; }
-        if (c === "\n") { state = "code"; out += "\n"; i++; continue; } // unterminated
-        out += " ";
+        if (c === "\\" && i + 1 < n) { emit("  "); i += 2; continue; }
+        if (c === stringChar) { state = "code"; emit(c); i++; continue; }
+        if (c === "\n") { state = "code"; emit("\n"); i++; continue; } // unterminated
+        emit(" ");
         i++;
         continue;
       }
       if (state === "tpl") {
-        if (c === "\\" && i + 1 < n) { out += "  "; i += 2; continue; }
-        if (c === "`") { state = "code"; out += c; i++; continue; }
-        if (c === "$" && next === "{") { tplDepth++; out += "  "; i += 2; continue; }
-        if (c === "}" && tplDepth > 0) { tplDepth--; out += " "; i++; continue; }
-        if (tplDepth > 0) { out += c; i++; continue; }
-        out += c === "\n" ? "\n" : " ";
+        if (c === "\\" && i + 1 < n) { emit("  "); i += 2; continue; }
+        if (c === "`") { state = "code"; emit(c); i++; continue; }
+        if (c === "$" && next === "{") { tplDepth++; emit("  "); i += 2; continue; }
+        if (c === "}" && tplDepth > 0) { tplDepth--; emit(" "); i++; continue; }
+        if (tplDepth > 0) { emit(c); i++; continue; }
+        emit(c === "\n" ? "\n" : " ");
         i++;
         continue;
       }
       if (state === "regex") {
-        if (c === "\\" && i + 1 < n) { out += "  "; i += 2; continue; }
-        if (c === "/") { state = "code"; out += c; i++; continue; }
-        if (c === "\n") { state = "code"; out += "\n"; i++; continue; }
-        out += " ";
+        if (c === "\\" && i + 1 < n) { emit("  "); i += 2; continue; }
+        if (c === "/") { state = "code"; emit(c); i++; continue; }
+        if (c === "\n") { state = "code"; emit("\n"); i++; continue; }
+        emit(" ");
         i++;
         continue;
       }
 
       // state === "code"
-      if (c === "/" && next === "/") { state = "lineCmt"; out += "  "; i += 2; continue; }
-      if (c === "/" && next === "*") { state = "blockCmt"; out += "  "; i += 2; continue; }
-      if (c === '"' || c === "'") { state = "str"; stringChar = c; out += c; i++; continue; }
-      if (c === "`") { state = "tpl"; tplDepth = 0; out += c; i++; continue; }
+      if (c === "/" && next === "/") { state = "lineCmt"; emit("  "); i += 2; continue; }
+      if (c === "/" && next === "*") { state = "blockCmt"; emit("  "); i += 2; continue; }
+      if (c === '"' || c === "'") { state = "str"; stringChar = c; emit(c); i++; continue; }
+      if (c === "`") { state = "tpl"; tplDepth = 0; emit(c); i++; continue; }
       if (c === "/" && next !== "/" && next !== "*") {
         // Bounded lookback (last ~24 chars), NOT `out.trim()`/`out.replace(...)`
         // on the full accumulated string. TSX/JSX files are dense with `/`
@@ -194,16 +203,16 @@ class CodeQualityModule extends BaseModule {
         // found via the Gluecron.com repro 2026-07-16 — this was never an
         // async hang, so the runner's per-module timeout couldn't catch it;
         // it blocks the synchronous event loop).
-        const tail = this._trimEnd(out.slice(-24));
+        const tail = this._trimEnd(tailBuf);
         const prev = tail.slice(-1);
         const isRegexContext = !prev || /[=(,:;!?&|{[]/.test(prev) ||
           tail.endsWith("return") || tail.endsWith("typeof");
-        if (isRegexContext) { state = "regex"; out += c; i++; continue; }
+        if (isRegexContext) { state = "regex"; emit(c); i++; continue; }
       }
-      out += c;
+      emit(c);
       i++;
     }
-    return out;
+    return parts.join("");
   }
 
   /** Strip trailing whitespace from a short bounded string — O(1) vs `.replace(/\s+$/, "")` on a large one. */
