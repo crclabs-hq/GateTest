@@ -215,7 +215,7 @@ function totalOf(counts) {
  *   so a public comment can list it. Empty when nothing was hidden or the scan was
  *   untrusted (it hid nothing); `null` on a trusted run whose list was not built.
  */
-function buildTrustRecord(resolved, counts, suppressed) {
+function buildTrustRecord(resolved, counts, suppressed, foreign) {
   const clean = {};
   for (const { id } of COMMITTED_SOFTENING) clean[id] = Math.max(0, Math.floor(Number(counts && counts[id]) || 0));
   const total = totalOf(clean);
@@ -226,7 +226,8 @@ function buildTrustRecord(resolved, counts, suppressed) {
     softeningApplied: !isUntrusted && total > 0,
     counts: clean,
     total,
-    disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total }),
+    foreignMarkers: cleanForeign(foreign),
+    disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total, foreignMarkers: cleanForeign(foreign) }),
     // Untrusted: it hid nothing, so the list is empty. Trusted: the list the run
     // built, or null when it could not be built (a failure is "not listed", which
     // a public comment says out loud; it is never an empty list that reads clean).
@@ -237,6 +238,50 @@ function buildTrustRecord(resolved, counts, suppressed) {
 }
 
 /**
+ * Inline markers from other tools (`gitleaks:allow`, `nosec`, `NOSONAR`, ...;
+ * src/core/foreign-markers.js). Trusted: `honoured` findings were suppressed,
+ * `byMarker` says by which. Untrusted: `notHonoured` findings carry a marker
+ * that was not believed. Either mode: `refused` were not suppressed because the
+ * value is a live credential (or could not be ruled out as one).
+ * @returns {{honoured:number, notHonoured:number, refused:number, byMarker:Object<string,number>, lineWide:number}}
+ */
+function cleanForeign(f) {
+  const n = (v) => Math.max(0, Math.floor(Number(v) || 0));
+  const byMarker = {};
+  for (const [k, v] of Object.entries((f && f.byMarker) || {})) if (n(v) > 0) byMarker[k] = n(v);
+  return { honoured: n(f && f.honoured), notHonoured: n(f && f.notHonoured), refused: n(f && f.refused), ineffective: n(f && f.ineffective), byMarker, lineWide: n(f && f.lineWide) };
+}
+
+/** The foreign-marker sentence(s) of a `summary.trust`, or null. */
+function foreignSentence(trust) {
+  const f = trust && trust.foreignMarkers;
+  if (!f || typeof f !== 'object') return null;
+  const out = [];
+  const plural = (n) => `${n} finding${n === 1 ? '' : 's'}`;
+  if (trust.mode === TRUST.UNTRUSTED && f.notHonoured > 0) {
+    out.push(`${plural(f.notHonoured)} ${f.notHonoured === 1 ? 'carries' : 'carry'} a foreign suppression marker that this untrusted scan did not honour.`);
+  }
+  if (trust.mode === TRUST.TRUSTED && f.honoured > 0) {
+    const by = Object.entries(f.byMarker).map(([k, v]) => `${k}: ${v}${k === 'NOSONAR' ? ' line-wide' : ''}`).join(', ');
+    out.push(`${plural(f.honoured)} suppressed by inline markers (${by}).`);
+  }
+  if (f.refused > 0) out.push(`${f.refused} suppression${f.refused === 1 ? '' : 's'} refused (high-confidence live credential, or credential type not classified).`);
+  if (f.ineffective > 0) out.push(`${f.ineffective} inline marker${f.ineffective === 1 ? '' : 's'} present but not effective (wrong rule family, another rule, partial lines or JSX text).`);
+  return out.length ? out.join(' ') : null;
+}
+
+/**
+ * The foreign-marker note for a console or plain summary, in ANY mode (an
+ * untrusted run's full disclosure already contains it): null when no marker was
+ * seen. Console, JSON `disclosure` and the PR comment all read this sentence.
+ * @param {{mode?: string, foreignMarkers?: object}|null|undefined} trust a `summary.trust`
+ * @returns {string|null}
+ */
+function foreignMarkerNote(trust) {
+  return foreignSentence(trust);
+}
+
+/**
  * The one sentence every surface prints. Null when there is nothing to say.
  * @param {{mode?: string, total?: number, counts?: object}|null|undefined} trust a `summary.trust`
  * @returns {string|null}
@@ -244,12 +289,13 @@ function buildTrustRecord(resolved, counts, suppressed) {
 function disclosureSentence(trust) {
   if (!trust || typeof trust !== 'object') return null;
   const total = Number.isInteger(trust.total) ? trust.total : totalOf(trust.counts);
-  if (total <= 0) return null;
+  const foreign = foreignSentence(trust);
+  const join = (base) => (base && foreign ? `${base} ${foreign}` : (base || foreign));
   if (trust.mode === TRUST.UNTRUSTED) {
-    return `Repository-committed softening was not applied (${total} rule${total === 1 ? '' : 's'}): this scan does not take the repository's word for its own findings.`;
+    return join(total > 0 ? `Repository-committed softening was not applied (${total} rule${total === 1 ? '' : 's'}): this scan does not take the repository's word for its own findings.` : null);
   }
   if (trust.mode === TRUST.TRUSTED) {
-    return `Repository-committed softening was applied to ${total} finding${total === 1 ? '' : 's'} in this run.`;
+    return join(total > 0 ? `Repository-committed softening was applied to ${total} finding${total === 1 ? '' : 's'} in this run.` : null);
   }
   return null;
 }
@@ -281,5 +327,6 @@ module.exports = {
   buildTrustRecord,
   disclosureSentence,
   untrustedDisclosure,
+  foreignMarkerNote,
   totalOf,
 };

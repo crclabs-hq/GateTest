@@ -362,9 +362,26 @@ class SqlMigrationsModule extends BaseModule {
     const text = lines.join('\n');
     const rebuilt = new Set();
 
+    // The idiom by what it DOES, not what the shadow is called (#17805: Tallrig
+    // 0247 names it `dns_audit_log_new`): table A is renamed to B, the file
+    // copied ALL of B's rows into A (`INSERT ... INTO A ... FROM B`, no WHERE,
+    // LIMIT, JOIN, DISTINCT or GROUP BY), so a DROP of B lost nothing. The copy is the evidence; a rename with no copy is not it.
+    let m;
+    const anyRenameRe = /ALTER\s+TABLE\s+(?:`|"|\[)?([A-Za-z_][\w]*)(?:`|"|\])?\s+RENAME\s+TO\s+(?:`|"|\[)?([A-Za-z_][\w]*)/gi;
+    while ((m = anyRenameRe.exec(text)) !== null) {
+      const from = m[1];
+      const to = m[2];
+      if (from.toLowerCase() === to.toLowerCase()) continue;
+      const copyRe = new RegExp(`INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+(?:\`|"|\\[)?${from}(?:\`|"|\\])?([^;]*?)\\bFROM\\s+(?:\`|"|\\[)?${to}(?:\`|"|\\])?(?![\\w])([^;]*)`, 'i');
+      // An unconditional copy only: a WHERE / LIMIT / JOIN / GROUP BY after the FROM, or a DISTINCT, drops rows, so
+      // the later DROP does lose data. (A WHERE inside a select-list subquery,
+      // before the FROM, is not a filter on the copy.)
+      const cm = copyRe.exec(text);
+      if (cm && !/\b(?:WHERE|LIMIT|JOIN|GROUP\s+BY|HAVING|UNION|EXCEPT|INTERSECT)\b/i.test(cm[2]) && !/\bDISTINCT\b/i.test(cm[1])) rebuilt.add(to.toLowerCase());
+    }
+
     const createRe = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`|"|\[)?(?:__new_|new_)([A-Za-z_][\w]*)/gi;
     const created = new Set();
-    let m;
     while ((m = createRe.exec(text)) !== null) {
       created.add(m[1].toLowerCase());
     }

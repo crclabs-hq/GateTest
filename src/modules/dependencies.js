@@ -24,10 +24,12 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { checkTyposquat } = require('../core/supply-chain/typosquat');
 const { scanInstallScripts } = require('../core/supply-chain/install-scripts');
 const { npmLockDrift, yarnLockDrift, pnpmLockDrift } = require('../core/supply-chain/lockfile-drift');
+const { parsePolicy, judge, lockfilePackages, manifestPackages, LOCKFILES } = require('../core/supply-chain/policy');
 
 // ---------------------------------------------------------------------------
 // Known-bad package catalog (curated, static — NO network calls).
@@ -69,10 +71,12 @@ class DependenciesModule extends BaseModule {
   async run(result, config) {
     const projectRoot = config.projectRoot;
     const manifests = this._discoverManifests(projectRoot);
+    this._checkPolicy(manifests, projectRoot, config, result);
 
     if (manifests.length === 0) {
       result.addCheck('dependencies:no-manifests', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No dependency manifests found — skipping',
       });
       return;
@@ -500,6 +504,89 @@ class DependenciesModule extends BaseModule {
         });
       }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // dependencyPolicy (#17804): denylist over manifests AND lockfiles
+  // -------------------------------------------------------------------------
+
+  _checkPolicy(manifests, projectRoot, config, result) {
+    const raw = typeof config.get === 'function' ? config.get('dependencyPolicy') : undefined;
+    const policy = parsePolicy(raw);
+    for (const p of policy.problems) {
+      result.addCheck(`dependencies:policy-invalid:${p.slice(0, 60)}`, false, {
+        severity: 'warning',
+        message: `.gatetest.json dependencyPolicy: ${p}`,
+        suggestion: 'deny: [{ "name", "reason" }]; exempt: [{ "name", "owner", "expires": "YYYY-MM-DD", "reason" }].',
+      });
+    }
+    if (policy.deny.length === 0) return;
+
+    const now = new Date();
+    const seen = new Set();
+    const consider = (pkg, rel, via) => {
+      const v = judge(policy, pkg.ecosystem, pkg.name, now);
+      if (!v) return;
+      const key = `${pkg.ecosystem}:${pkg.name}:${rel}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      this._reportPolicyHit(result, v, pkg, rel, via);
+    };
+
+    const skipped = [];
+    for (const m of [...manifests, ...this._workspaceManifests(projectRoot)]) {
+      const list = manifestPackages(m.kind, m.content);
+      if (list.notChecked) { skipped.push(`${m.rel} (${m.kind})`); continue; }
+      for (const pkg of list) consider(pkg, m.rel, `declared in ${pkg.block}`);
+    }
+    let lockfiles = 0;
+    for (const file of Object.keys(LOCKFILES)) {
+      const full = path.join(projectRoot, file);
+      if (!fs.existsSync(full)) continue;
+      const list = lockfilePackages(file, fs.readFileSync(full, 'utf-8'));
+      if (list.notChecked) { skipped.push(`${file} (${list.notChecked})`); continue; }
+      lockfiles += 1;
+      for (const pkg of list) consider(pkg, file, 'locked, so possibly transitive');
+    }
+    result.addCheck('dependencies:policy-checked', true, {
+      severity: 'info',
+      message: `dependency policy: ${policy.deny.length} denied name(s) checked against ${manifests.length} manifest(s) and ${lockfiles} root lockfile(s)${skipped.length ? `; NOT checked: ${skipped.join(', ')}` : ''}`,
+    });
+  }
+
+  /** Nested package.json files (workspaces): where a monorepo declares what it really uses. */
+  _workspaceManifests(projectRoot) {
+    const out = [];
+    for (const full of this._collectFiles(projectRoot, ['.json'])) {
+      if (path.basename(full) !== 'package.json') continue;
+      const rel = repoRelative(projectRoot, full);
+      if (rel === 'package.json') continue;
+      try { out.push({ kind: 'npm', rel, content: fs.readFileSync(full, 'utf-8') }); } catch { /* unreadable: not part of the policy set */ }
+    }
+    return out;
+  }
+
+  _reportPolicyHit(result, v, pkg, rel, via) {
+    const label = `"${pkg.name}"${pkg.version ? `@${pkg.version}` : ''}`;
+    if (v.state === 'exempt') {
+      result.addCheck(`dependencies:policy-exempt:${pkg.ecosystem}:${pkg.name}:${rel}`, true, {
+        severity: 'info',
+        file: rel,
+        message: `${label} is denied (${v.rule.reason}) but exempt until ${v.exemption.expires}, owner ${v.exemption.owner}${v.exemption.reason ? `: ${v.exemption.reason}` : ''}`,
+      });
+      return;
+    }
+    const expired = v.state === 'expired'
+      ? ` Its exemption (owner ${v.exemption.owner}) EXPIRED on ${v.exemption.expires}.`
+      : '';
+    result.addCheck(`dependencies:policy-denied:${pkg.ecosystem}:${pkg.name}:${rel}`, false, {
+      severity: 'error',
+      file: rel,
+      message: `${label} is on the dependency denylist (${v.rule.reason}): ${via} in ${rel}.${expired}`,
+      suggestion: v.state === 'expired'
+        ? `Remove ${pkg.name}, or have ${v.exemption.owner} renew the exemption with a new "expires" date.`
+        : `Remove ${pkg.name} (and whatever pulls it in). A deliberate, time-boxed use takes dependencyPolicy.exempt: { "name", "owner", "expires", "reason" }.`,
+    });
   }
 
   // -------------------------------------------------------------------------

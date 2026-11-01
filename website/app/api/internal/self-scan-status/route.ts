@@ -17,6 +17,12 @@ import { NextRequest, NextResponse } from "next/server";
 // CommonJS interop — helper is .js with require-style exports so it
 // stays unit-testable via node:test from /tests.
 const selfScanStatus = require("@/app/lib/self-scan-status");
+import * as selfScanStore from "@/app/lib/control/stores/self-scan";
+import { getDb } from "@/app/lib/db";
+
+function dbOrNull() {
+  try { return getDb(); } catch { return null; }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -33,10 +39,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const signatureHeader = req.headers.get("x-internal-signature");
 
-  const result = selfScanStatus.processPublishStatus({
+  const result = await selfScanStatus.processPublishStatusDurable({
     rawBody,
     signatureHeader,
     env: process.env,
+    store: selfScanStore,
+    sql: dbOrNull(),
   });
 
   return NextResponse.json(result.body, { status: result.status });
@@ -46,7 +54,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 // /trust poll it from unauthenticated visitors. The WRITE side (POST above) is
 // HMAC-signed; only the read is open, and it publishes our own pass/fail counts.
 export async function GET(): Promise<NextResponse> {
-  let payload = selfScanStatus.getLatestStatus();
+  let payload = await selfScanStatus.getLatestStatusDurable({ store: selfScanStore, sql: dbOrNull() });
 
   // No live CI publish yet (fresh deploy / cold store) → serve the last
   // MEASURED result committed at build time instead of a dead "no-data".
@@ -68,6 +76,7 @@ export async function GET(): Promise<NextResponse> {
           Math.floor((Date.now() - Date.parse(fb.scannedAt)) / 60000),
         ),
         source: "fallback",
+        persistence: payload.persistence,
       };
     } catch {
       // error-ok: fallback file absent in some build shapes — the honest

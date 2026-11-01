@@ -105,6 +105,37 @@ describe('CookieSecurityModule — JS weak-secret', () => {
     assert.strictEqual(hit.value, 'changeme');
   });
 
+  // #17805 (Tallrig apps/web-v3/src/components/env/KindBadge.tsx:12): a UI
+  // label map entry `secret: "Secret"` is a display label, not a cookie secret.
+  it('does NOT flag a UI label map entry secret: "Secret" (#17805)', async () => {
+    write(tmp, 'src/KindBadge.tsx', 'export const KIND_LABEL = {\n  "database-url": "Database URL",\n  secret: "Secret",\n  url: "URL",\n};\n');
+    const r = await run(tmp);
+    assert.strictEqual(r.checks.filter((c) => c.name && c.name.startsWith('cookie-sec:js-weak-secret:')).length, 0);
+  });
+
+  it('errors on a real weak secret: "abc" (#17805 control)', async () => {
+    write(tmp, 'src/a.js', 'app.use(session({ secret: "abc" }));\n');
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name && c.name.startsWith('cookie-sec:js-weak-secret:'));
+    assert.ok(hit);
+    assert.strictEqual(hit.value, 'abc');
+  });
+
+  it('errors on lowercase secret: "secret" (#17805 control: only the Capitalised label is exempt)', async () => {
+    write(tmp, 'src/a.js', 'app.use(session({ secret: "secret" }));\n');
+    const r = await run(tmp);
+    assert.ok(r.checks.find((c) => c.name && c.name.startsWith('cookie-sec:js-weak-secret:')));
+  });
+
+  // Review of PR 7674: the label exemption must not swallow real placeholders.
+  for (const v of ['Changeme', 'Password', 'Secret', 'Default', 'Test', 'Keyboard cat']) {
+    it(`errors on session secret: "${v}" (placeholder, any case)`, async () => {
+      write(tmp, 'src/a.js', `app.use(session({ secret: "${v}" }));\n`);
+      const r = await run(tmp);
+      assert.ok(r.checks.find((c) => c.name && c.name.startsWith('cookie-sec:js-weak-secret:')), v);
+    });
+  }
+
   it('errors on secret: "keyboard cat"', async () => {
     write(tmp, 'src/a.js', "app.use(session({ secret: 'keyboard cat' }));\n");
     const r = await run(tmp);

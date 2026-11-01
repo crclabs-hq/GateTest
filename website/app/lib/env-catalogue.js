@@ -79,6 +79,7 @@ const IMPORTANT = [
 
 // Purely optional integrations.
 const OPTIONAL = [
+  "GATETEST_CONSOLE",
   "SLACK_WEBHOOK_URL",
   "GATETEST_SHARE_SIGNING_KEY",
   "GITLAB_CLIENT_ID", "GITLAB_CLIENT_SECRET",
@@ -98,6 +99,7 @@ const OPTIONAL = [
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY", "OPENAI_API_KEY",
   "SENTRY_CLIENT_ID", "SENTRY_CLIENT_SECRET", "SENTRY_WEBHOOK_SECRET_HEAL",
   "SLACK_SIGNING_SECRET", "RESEND_FROM", "GATETEST_ADMIN_USERNAMES", "GATETEST_ADMIN_EMAILS",
+  "GATETEST_ADMIN_TOTP_SECRET", "GATETEST_ADMIN_RECOVERY_CODES",
   "GATETEST_STATUS_TOKEN",
   "GATETEST_SSH_HOST", "GATETEST_SSH_PORT", "GATETEST_SSH_USER", "GATETEST_SSH_KEY", "GATETEST_SSH_PASSWORD",
   "GATETEST_SSH_HOSTNAMES",
@@ -107,7 +109,7 @@ const OPTIONAL = [
   // Added 2026-10-01: read through an injected `env` object or platformEnv(),
   // which the drift test could not see until then — TALLRIG_PUSH_SECRET was
   // read in production and listed nowhere.
-  "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "TALLRIG_ENV_PULL_KEY", "GATETEST_TALLRIG_TENANT", "GATETEST_TALLRIG_EXTRA_NAMES", "MAIL_PROVIDER", "MAIL_FROM",
+  "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "MAIL_PROVIDER", "MAIL_FROM",
   "GATETEST_HMAC_SECRET", "GATETEST_ADMIN_ORGS",
   "SENTRY_ORG", "SENTRY_PROJECT", "DATADOG_APP_KEY", "DD_SITE", "DD_SERVICE",
   // The GateTest Ops iPhone app's push sender (lib/ops-app/apns.js, 2026-10-22).
@@ -133,13 +135,11 @@ const OPTIONAL = [
 // object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
 // secrets module (and to every other scanner a customer runs on this repo).
 const OPTIONAL_WHY_LIST = [
+  { name: "GATETEST_CONSOLE", why: "set to 1 to serve the Mission Control console at /admin (the legacy admin moves to /admin/legacy); unset or anything else keeps the legacy admin and 404s the console routes (ADR-008)" },
   { name: "GATETEST_SHARE_SIGNING_KEY", why: "signs playground share links; unset, a key derived from SESSION_SECRET signs them" },
   { name: "GATETEST_SALES_PAUSED", why: "the sales switch: paid checkout is CLOSED unless this is exactly 0 — unset keeps every paid plan off sale (Craig 2026-10-01)" },
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
-  { name: "TALLRIG_ENV_PULL_KEY", why: "BOX-ONLY bootstrap secret: the dedicated key gatetest-env-pull.service uses to pull these secrets from Tallrig. Lives in .env.local only (reserved: the panel and the pull both refuse to store or deliver it); never falls back to TALLRIG_API_KEY (docs/ops/tallrig-env-pull.md)" },
-  { name: "GATETEST_TALLRIG_TENANT", why: "BOX-ONLY: the Tallrig tenant slug the env pull must see from whoami (default gatetest); a different tenant pulls and writes nothing. Set in .env.local, never delivered by Tallrig" },
-  { name: "GATETEST_TALLRIG_EXTRA_NAMES", why: "BOX-ONLY: comma-separated names the env pull may accept from Tallrig beyond this catalogue (everything else is refused as not_in_catalogue). Set in .env.local, never delivered by Tallrig" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
   { name: "MAIL_FROM", why: "From-address for outgoing mail — unset uses watchdog@ on the site domain" },
   { name: "GATETEST_HMAC_SECRET", why: "alternative to GLUECRON_CALLBACK_SECRET: signs scan-result callbacks to Gluecron with X-GateTest-Signature" },
@@ -195,6 +195,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "RESEND_FROM", why: "legacy From-address name for outgoing mail (MAIL_FROM is preferred)" },
   { name: "GATETEST_ADMIN_USERNAMES", why: "admin allowlist: GitHub logins for the admin GitHub OAuth; an entry with @ counts as an admin email — empty means nobody gets in that way" },
   { name: "GATETEST_ADMIN_EMAILS", why: "admin allowlist by email: a Google / GitHub / Gluecron / email+password sign-in whose provider-verified address is listed opens /admin — unset means only the password or the GitHub admin login do" },
+  { name: "GATETEST_ADMIN_TOTP_SECRET", why: "secrets-panel step-up by authenticator code is off — the admin password (or a sign-in under 15 minutes old) is the only proof" },
+  { name: "GATETEST_ADMIN_RECOVERY_CODES", why: "secrets-panel step-up by recovery code is off (comma-separated hashes of single-use codes)" },
   { name: "GATETEST_STATUS_TOKEN", why: "optional total lock in front of /api/status" },
   { name: "GATETEST_SSH_HOST", why: "self-heal SSH route disabled" },
   { name: "GATETEST_SSH_PORT", why: "self-heal SSH port — defaults to 22" },
@@ -273,7 +275,7 @@ const IGNORED = [
   },
   {
     reason: "the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",
-    names: ['GATETEST_UNIT_ENV_PATH', 'GATETEST_APP_ENV_PATH', 'GATETEST_UNIT_ENV_DIR'],
+    names: ['GATETEST_UNIT_ENV_PATH', 'GATETEST_APP_ENV_PATH'],
   },
 ];
 

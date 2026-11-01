@@ -71,7 +71,13 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       <div className={SCOPE_CLASS}>
         {/* One mark sprite per page; every <Mark> is a <use> of it (_ui/Mark.tsx). */}
         <MarkSprite />
-        {adminLogin ? <AdminShell adminLogin={adminLogin}>{children}</AdminShell> : children}
+        {adminLogin ? (
+          <AdminShell adminLogin={adminLogin} consoleOwnsRoutes={process.env.GATETEST_CONSOLE === "1"}>
+            {children}
+          </AdminShell>
+        ) : (
+          children
+        )}
       </div>
     </>
   );

@@ -15,6 +15,12 @@
  *      `throw new Error("TODO")`, function bodies that contain only a
  *      `// TODO: implement` comment. Ships when the agent quits mid-task.
  *
+ *      The same unfinished work reaching a person or a model: "coming
+ *      soon", "not implemented", "TODO", "lorem ipsum" and "placeholder"
+ *      in a JSX text node, a component's copy string, an HTTP response body or an LLM prompt string
+ *      (rule `stub-text`, warning; src/core/stub-text.js; issue #17804).
+ *      The ratchet is the repo baseline: `gatetest --baseline`.
+ *
  *   3. AI-comment-noise (WHAT-not-WHY) — comments that restate the next
  *      line in English: `// Loop through items`, `// Check if user exists`,
  *      `// Initialize the counter`. Reliable AI tell at density.
@@ -49,6 +55,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { literalKindAt } = require('../core/source-strip');
+const { findStubText } = require('../core/stub-text');
 
 const SCAN_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.py',
@@ -100,6 +107,8 @@ const STUB_PATTERNS = [
   { re: /\/\/\s*FIXME:?\s*implement\b/i, label: '"FIXME: implement" placeholder', commentOnly: true },
   { re: /#\s*TODO:?\s*implement\b/i, label: '"TODO: implement" placeholder', commentOnly: true },
 ];
+
+const STUB_TEXT_WHERE = { jsx: 'a JSX text node', response: 'an HTTP response body', prompt: 'an LLM prompt string', copy: 'a user-facing copy string' };
 
 /**
  * True when the match at [start, end) on `line` sits inside a backtick
@@ -264,6 +273,21 @@ class ClaudeComplianceModule extends BaseModule {
     const noiseLines = [];
     const maskedLines = ctx.masked || this._maskedLines(lines.join('\n'), rel);
     const kindAt = (i, col) => literalKindAt(lines, maskedLines, i, col);
+
+    if (!ctx.isTest && !ctx.isMockFile) {
+      for (const site of findStubText(lines, maskedLines, ctx.ext)) {
+        const l = site.line - 1;
+        if (SUPPRESS_RE.test(lines[l]) || SUPPRESS_RE.test(l > 0 ? lines[l - 1] : '')) continue;
+        result.addCheck(`claude-compliance:stub-text:${rel}:${site.line}`, false, {
+          severity: 'warning',
+          message: `User-visible stub text "${site.phrase}" in ${STUB_TEXT_WHERE[site.kind]}`,
+          file: rel,
+          line: site.line,
+          rule: 'stub-text',
+        });
+        issues++;
+      }
+    }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];

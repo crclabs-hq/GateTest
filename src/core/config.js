@@ -807,6 +807,32 @@ const DEFAULT_CONFIG = {
   // whichever shape the customer's file actually uses.
   ignore: [],
 
+  // Which CI host is LIVE (src/core/ci-hosts.js, the one definition of CI
+  // locations). A host id or a list: "github" | "gluecron" | "woodpecker" |
+  // "circleci" | "buildkite" | "gitlab" | "azure" | "bitbucket". null = no
+  // declaration: every CI location found is scanned as live. Set, any other
+  // CI location is a RETIRED host: counted once, never scanned as live.
+  ci: {
+    host: null,
+  },
+
+  // Retired domains / IPs (modules.hardcodedUrl, src/core/retired-hosts.js).
+  // Each entry is a bare host or IPv4 literal ("old.example.com",
+  // "203.0.113.7") or { host, replacement }. Flagged in EVERY text file of the
+  // scan (YAML, JSON, shell, env, config; not prose docs), a subdomain of a
+  // listed domain included. A line carrying `retired-ok:` is skipped.
+  retiredHosts: [],
+
+  // Dependency policy (modules.dependencies, src/core/supply-chain/policy.js).
+  // deny: [{ name, reason }] is matched against manifests AND lockfiles, so a
+  // transitive package counts. exempt: [{ name, owner, expires: "YYYY-MM-DD",
+  // reason }] silences one denied name until its expiry; an exemption with no
+  // owner or expiry is invalid, and an expired one fires.
+  dependencyPolicy: {
+    deny: [],
+    exempt: [],
+  },
+
   // Per-file size ceiling for content scanning (src/core/scan-limits.js):
   // bytes, or a string such as "4mb"; null = the default (1 MiB); 0 / "off"
   // removes it. A file over the ceiling is reported "not checked", never

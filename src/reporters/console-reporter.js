@@ -8,7 +8,7 @@ const COLORS = require('../core/color').palette();
 
 const { triageFindings, countFoldedDuplicates } = require('../core/finding-triage');
 const { suggestLine, formatWarning: formatIgnoreWarning } = require('../core/ignore-file');
-const { untrustedDisclosure } = require('../core/trust-context');
+const { untrustedDisclosure, foreignMarkerNote } = require('../core/trust-context');
 const { describeNotChecked } = require('../core/scan-limits');
 const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
@@ -187,6 +187,12 @@ class ConsoleReporter {
     const errors = result.errorChecks.length;
     const warnings = result.warningChecks.length;
     const fixes = result.fixes.length;
+
+    // Nothing to check, or unable to check: said out loud, never a green tick.
+    if (result.status === 'skipped') {
+      console.log(`${COLORS.yellow}[SKIP]${COLORS.reset} ${COLORS.dim}(${result.error || 'not checked'})${COLORS.reset}`);
+      return;
+    }
 
     if (result.status === 'passed') {
       const checkCount = result.checks.length;
@@ -383,7 +389,7 @@ class ConsoleReporter {
       console.log(`  ${COLORS.yellow}Warning: ${formatIgnoreWarning(w)}${COLORS.reset}`);
     }
     // GT-F.93: an untrusted scan ignored the repository's own softening; say so.
-    const notApplied = untrustedDisclosure(summary.trust);
+    const notApplied = untrustedDisclosure(summary.trust) || foreignMarkerNote(summary.trust);
     if (notApplied) console.log(`  ${COLORS.yellow}Note: ${notApplied}${COLORS.reset}`);
     if (summary.configCheck) {
       console.log(`  ${COLORS.dim}Config: ${summary.configCheck.message}${COLORS.reset}`);
