@@ -44,7 +44,7 @@ const withLib = (lib, imports, body) => ({ 'app/lib/guard.ts': lib, [ROUTE]: rou
 
 const VERDICT_LIB = [
   'export async function requireActor(req: Request, opts: { role: string }) {',
-  '  if (!req.url) return { ok: false as const, response: new Error("no") };',
+  '  if (!req.headers.get("x-actor")) return { ok: false as const, response: new Error("no") };',
   '  return { ok: true as const };',
   '}',
 ].join('\n');
@@ -56,7 +56,7 @@ const THROWING_LIB = [
 const RESPONDING_LIB = [
   'import { NextResponse } from "next/server";',
   'export async function requireAuth(req: Request) {',
-  '  if (!req.url) return NextResponse.json({}, { status: 401 });',
+  '  if (!req.headers.get("authorization")) return NextResponse.json({}, { status: 401 });',
   '  return null;',
   '}',
 ].join('\n');
@@ -170,7 +170,7 @@ describe('authBypass -- wrappers, Promise.reject and aliased imports', () => {
     `}`,
   ].join('\n');
   const INNER_THROWS = 'export async function requireAdmin(req: Request) { if (!req.url) throw new Error("no"); }\n';
-  const INNER_VERDICT = 'export async function requireAdmin(req: Request) { if (!req.url) return { ok: false }; return { ok: true }; }\n';
+  const INNER_VERDICT = 'export async function requireAdmin(req: Request) { if (!req.headers.get("a")) return { ok: false }; return { ok: true }; }\n';
   const files = (inner, wrapper) => ({ 'app/lib/inner.ts': inner, 'app/lib/guard.ts': wrapper, [ROUTE]: route(IMPORT_AUTH, '  await requireAuth(req);') });
 
   it('QUIET: wrapper awaits an in-repo throwing guard, result discarded', async () => {
@@ -227,7 +227,9 @@ describe('authBypass -- verdict must be PROVEN: throwing guards stay quiet', () 
   quiet('package call that throws (jsonwebtoken verify)', 'import { verify } from "jsonwebtoken";\nexport async function requireAuth(req: Request) {\n  verify(req.url, "k");\n}\n');
   quiet('package member call (import * as sdk)', 'import * as sdk from "auth-sdk";\nexport async function requireAuth(req: Request) {\n  await sdk.verify(req);\n}\n');
   quiet('verdict guard that also calls a package (Clerk getAuth) is unresolved', 'import { getAuth } from "@clerk/nextjs/server";\nexport async function requireAuth(req: Request) {\n  const a = getAuth(req);\n  if (!a) return null;\n  return a;\n}\n');
-  quiet('member call on an unresolved object', 'export async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) return null;\n  return true;\n}\n');
+  quiet('await req.json() can throw: the guard stays unresolved', 'export async function requireAuth(req: Request) {\n  const b = await req.json();\n  if (!b) return null;\n  return true;\n}\n');
+  quiet('req.formData() can throw: the guard stays unresolved', 'export async function requireAuth(req: Request) {\n  const b = await req.formData();\n  if (!b) return null;\n  return true;\n}\n');
+  quiet('a session-store call is never allow-listed', 'export async function requireAuth(req: Request) {\n  const row = await db.session.find(req.url);\n  if (!row) return null;\n  return true;\n}\n');
 });
 
 describe('authBypass -- verdict must be PROVEN: pure in-repo guards still fire', () => {
@@ -243,6 +245,35 @@ describe('authBypass -- verdict must be PROVEN: pure in-repo guards still fire',
 
   it('exposes the allow-list as one constant', () => {
     assert.ok(Array.isArray(AuthBypass.SAFE_BUILTIN_CALLS.dotted) && AuthBypass.SAFE_BUILTIN_CALLS.dotted.includes('JSON.stringify'));
+  });
+});
+
+describe('authBypass -- Web API reads that return null rather than throw', () => {
+  const run = (lib, imports = IMPORT_AUTH) => findings(withLib(lib, imports, '  await requireAuth(req);'));
+
+  it('FIRES: req.headers.get then return false / true, result discarded', async () => {
+    const lib = 'export async function requireAuth(req: Request) {\n  const t = req.headers.get("authorization");\n  if (!t) return false;\n  return true;\n}\n';
+    assert.equal((await run(lib)).length, 1);
+  });
+
+  it('QUIET: the same guard that also throws on failure', async () => {
+    const lib = 'export async function requireAuth(req: Request) {\n  const t = req.headers.get("authorization");\n  if (!t) throw new Error("no");\n  if (!t.length) return false;\n  return true;\n}\n';
+    assert.equal((await run(lib)).length, 0);
+  });
+
+  it('FIRES: cookies().get from next/headers, returns null on failure, result discarded', async () => {
+    const lib = 'import { cookies } from "next/headers";\nexport async function requireAuth(req: Request) {\n  const s = (await cookies()).get("s");\n  if (!s) return null;\n  return s;\n}\n';
+    assert.equal((await run(lib)).length, 1);
+  });
+
+  it('FIRES: headers().get / searchParams.get / nextUrl.searchParams.has / new URL reads', async () => {
+    const lib = 'import { headers } from "next/headers";\nexport async function requireAuth(req: Request & { nextUrl: URL }) {\n  const h = headers().get("x");\n  const q = new URL(req.url).searchParams.get("k");\n  const p = req.nextUrl.searchParams.has("p");\n  if (!h || !q || !p) return false;\n  return true;\n}\n';
+    assert.equal((await run(lib)).length, 1);
+  });
+
+  it('QUIET: cookies() NOT imported from next/headers is an unresolved call', async () => {
+    const lib = 'import { cookies } from "some-cookie-lib";\nexport async function requireAuth(req: Request) {\n  const s = cookies().get("s");\n  if (!s) return null;\n  return s;\n}\n';
+    assert.equal((await run(lib)).length, 0);
   });
 });
 

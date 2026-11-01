@@ -702,14 +702,20 @@ function navigationThrowers(content) {
  * SMALL: a call in a guard's body that is not an in-repo definition proven
  * non-stopping and not on this list makes the guard `unresolved` (it counts as
  * a guard, as on main), so growing the list trades recall for nothing but
- * speed. Member calls match by their full dotted name, or (ARRAY_METHODS) by
+ * speed. (`find` / `findIndex` are left out: they are also ORM and store lookups.) Member calls match by their full dotted name, or (ARRAY_METHODS) by
  * the method name on any receiver.
  */
 const SAFE_BUILTIN_CALLS = Object.freeze({
-  bare: ['String', 'Number', 'Boolean', 'Error', 'Response'],
+  bare: ['String', 'Number', 'Boolean', 'Error', 'Response', 'URL'],
   dotted: ['JSON.stringify', 'Response.json', 'NextResponse.json', 'Object.keys', 'Object.entries', 'Array.isArray'],
   roots: ['console'],
-  arrayMethods: ['map', 'filter', 'find', 'findIndex', 'some', 'every', 'includes', 'indexOf', 'join', 'slice', 'concat', 'push', 'flat', 'flatMap', 'reduce'],
+  // Web API reads that return null rather than throw. Matched as `<receiver>.<holder>.get|has(..)`
+  // on any receiver, and as `cookies().get|has(..)` / `headers().get|has(..)` when the
+  // defining file imports cookies / headers from next/headers. NOT here, because they can
+  // throw or reach a store: req.json(), req.formData(), jwt.verify, crypto.subtle.*, any
+  // DB or session-store call.
+  webReads: { holders: ['headers', 'cookies', 'searchParams'], methods: ['get', 'has'], nextHeaders: ['cookies', 'headers'] },
+  arrayMethods: ['map', 'filter', 'some', 'every', 'includes', 'indexOf', 'join', 'slice', 'concat', 'push', 'flat', 'flatMap', 'reduce'],
 });
 const CALL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await', 'async', 'void', 'new', 'super', 'import', 'delete', 'in', 'of', 'do', 'else', 'try', 'throw']);
 
@@ -725,7 +731,11 @@ function calleeChain(code, idx, name) {
     j -= 1;
     if (code[j] === '?') j -= 1;
     while (j >= 0 && /\s/.test(code[j])) j -= 1;
-    if (code[j] === ')' || code[j] === ']') { chain.unshift('?'); return chain; }
+    if (code[j] === ')' || code[j] === ']') {
+      const head = /\b(cookies|headers)\s*\(\s*\)\s*\)?\s*$/.exec(code.slice(0, j + 1));
+      chain.unshift(head ? `${head[1]}()` : '?');
+      return chain;
+    }
     let k = j;
     while (k >= 0 && /[\w$]/.test(code[k])) k -= 1;
     if (k === j) return chain;
@@ -746,8 +756,23 @@ function callsIn(code) {
   return out;
 }
 
-const isSafeBuiltin = (chain) => {
-  if (chain.length === 1) return SAFE_BUILTIN_CALLS.bare.includes(chain[0]);
+/** `cookies` / `headers` imported from next/headers in this file (aliases included, by imported name). */
+function nextHeadersImports(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return []; }
+  const out = [];
+  for (const st of statements) {
+    if (st.form !== 'import' || st.typeOnly || !/^next\/headers(?:\.js)?$/.test(st.spec)) continue;
+    for (const b of st.bindings) if (SAFE_BUILTIN_CALLS.webReads.nextHeaders.includes(b.imported)) out.push(b.local);
+  }
+  return out;
+}
+
+const isSafeBuiltin = (chain, nextHeaders = []) => {
+  const { holders, methods } = SAFE_BUILTIN_CALLS.webReads;
+  if (chain.length === 1) return SAFE_BUILTIN_CALLS.bare.includes(chain[0]) || nextHeaders.includes(chain[0]);
+  const [holder, method] = chain.slice(-2);
+  if (methods.includes(method) && (holders.includes(holder) || (/\(\)$/.test(holder) && nextHeaders.includes(holder.slice(0, -2))))) return true;
   return SAFE_BUILTIN_CALLS.dotted.includes(chain.join('.')) || SAFE_BUILTIN_CALLS.roots.includes(chain[0])
     || SAFE_BUILTIN_CALLS.arrayMethods.includes(chain[chain.length - 1]);
 };
@@ -823,7 +848,7 @@ function makeGuardClassifier(projectRoot, files) {
     if (throwsDirectly(code, def.text)) kind = 'stops';
     else {
       active.add(key);
-      const kinds = callsIn(code).filter((c) => !isSafeBuiltin(c.chain))
+      const kinds = callsIn(code).filter((c) => !isSafeBuiltin(c.chain, nextHeadersImports(def.text)))
         .map((c) => (c.chain.length === 1 && c.chain[0] !== def.name ? classify(def.file, def.text, c.chain[0], active) : 'unresolved'));
       active.delete(key);
       if (kinds.includes('stops')) kind = 'stops';
