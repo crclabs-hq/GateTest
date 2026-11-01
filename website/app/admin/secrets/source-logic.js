@@ -11,10 +11,9 @@
  * Where a row's live value comes from.
  *
  * @param {{ kind?:string }|undefined} origin
- * @param {string} [_sourceState]  accepted for the table's call; the vault is the only source (ADR-007)
  * @returns {{ label:string, detail:string, fingerprint:string }}
  */
-function originView(origin, _sourceState) {
+function originView(origin) {
   switch (origin && origin.kind) {
     case 'local-override':
       return { label: 'Local store (platform.env)', detail: '', fingerprint: '' };

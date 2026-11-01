@@ -46,8 +46,6 @@ interface ApplyState {
   reason?: string;
 }
 
-/** The vault is the only source of truth (ADR-007), so a row's source state is always "never". Kept for the table's prop. */
-export type SourceState = "never";
 
 export interface SecretsList {
   storeReady: boolean;
@@ -105,6 +103,7 @@ export type AuditChain = { ok: true; count: number } | { ok: false; brokenAt?: n
 
 interface StepUpResult {
   ok: boolean;
+  via?: "session" | "password" | "totp" | "recovery";
   freshUntil: string;
 }
 
@@ -188,10 +187,35 @@ export function applySecrets(allowRemoving?: readonly string[]): Promise<ApplyRe
   return call<ApplyResult>(`${BASE}/apply`, { method: "POST", body });
 }
 
-export function listAudit(limit = 50): Promise<{ entries: AuditEntry[]; chain?: AuditChain }> {
-  return call<{ entries: AuditEntry[]; chain?: AuditChain }>(`${BASE}/audit?limit=${Math.max(1, Math.min(50, Math.floor(limit)))}`);
+/** `name` narrows the trail to one secret's own actions (the per-row trail). */
+export function listAudit(limit = 50, name?: string): Promise<{ entries: AuditEntry[]; chain?: AuditChain }> {
+  const n = Math.max(1, Math.min(50, Math.floor(limit)));
+  return call<{ entries: AuditEntry[]; chain?: AuditChain }>(`${BASE}/audit?limit=${n}${name ? `&name=${encodeURIComponent(name)}` : ""}`);
 }
 
-export function stepUp(password: string): Promise<StepUpResult> {
-  return call<StepUpResult>(STEP_UP, { method: "POST", body: { password } });
+/** One kept previous version of a secret: metadata only, never a value. */
+export interface HistoryVersion {
+  id: number;
+  fingerprint: string;
+  replacedAt: string;
+  replacedBy: string | null;
+  /** False when the master key that sealed it is no longer loaded (run secrets-history-rekey). */
+  restorable: boolean;
+}
+
+export function listHistory(name: string): Promise<{ versions: HistoryVersion[] }> {
+  return call<{ versions: HistoryVersion[] }>(`${secretPath(name)}/history`);
+}
+
+export function restoreVersion(name: string, id: number): Promise<SetResult> {
+  return call<SetResult>(`${secretPath(name)}/history`, { method: "POST", body: { id } });
+}
+
+/**
+ * Confirm it is you. Send the admin password, or an authenticator / recovery
+ * `code`, or neither: a sign-in under 15 minutes old needs no credential.
+ */
+export function stepUp(proof: string | { password?: string; code?: string } = {}): Promise<StepUpResult> {
+  // A bare string is the admin password (the original signature).
+  return call<StepUpResult>(STEP_UP, { method: "POST", body: typeof proof === "string" ? { password: proof } : proof });
 }

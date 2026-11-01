@@ -280,3 +280,31 @@ check the service log.
 - The fingerprint is the first 8 hex of an unsalted SHA-256 — fine for
   high-entropy credentials, not a secret for low-entropy values.
 - `.env.local` lines are never removed automatically.
+
+## Parity with Tallrig's infra secrets panel (Craig 2026-10-31)
+
+Decision: the platforms stay fully separate. This panel is a copy of the
+*design and behaviour* of Tallrig's infra secrets panel, implemented entirely
+inside GateTest; nothing calls Tallrig at run time. Tallrig has no value
+history; GateTest adds one (listed below) because the brief asked for it.
+
+| Behaviour | Tallrig | GateTest |
+|---|---|---|
+| Name-bound envelope | `packages/platform-secrets/src/envelope.ts` psv2, AAD = name | `lib/secrets/crypto.js` v2, AAD = `gatetest-secret:v2:<key_version>:<NAME>` (name AND key version); v1 rows still read, chosen by the row's version, never retried |
+| Rotation and rekey | `platform-secrets-reencrypt.ts` | `scripts/ops/secrets-rekey.js` (moves v1 rows to v2 too) and `scripts/ops/secrets-history-rekey.js` for kept versions |
+| Value history, restore | none | `platform_secret_history` (additive table, last 10 versions), `store.history/restore`, `GET/POST /api/admin/secrets/[name]/history`; a change that cannot keep the old value is refused |
+| Step-up proof | password, TOTP or recovery code, or a sign-in within 15 minutes | `lib/secrets/step-up-flow.js`: admin password, `GATETEST_ADMIN_TOTP_SECRET` code, `GATETEST_ADMIN_RECOVERY_CODES` (hashed, single use), or an `admin_sessions` row under 15 minutes old |
+| Limits | 5 failures and 10 reveals per 10 minutes, counted in the audit log | `lib/secrets/reveal-guard.js`, counted in Postgres `admin_step_up_attempts` (no process memory) |
+| 24 h lockout and alarm | 3 capped windows in 24 h blocks step-up 24 h, critical alert once | same rule; alert over `lib/mail-transport.js` to the admin allowlist (else support), outcome audited as `lockout_alert` |
+| Audit fails closed | reveal refused when the grant row cannot persist | reveal, set, delete and restore take effect only with their audit row; an unwritable counter refuses |
+| Per-row audit | audit_logs rows per key | `GET /api/admin/secrets/audit?name=`, the Audit button on each row |
+
+Enrolling a second factor (owner, on the box): put a base32 seed in
+`GATETEST_ADMIN_TOTP_SECRET` and scan it into an authenticator app. Recovery
+codes: generate codes, store `totp.recoveryHash(code)` of each, comma-separated,
+in `GATETEST_ADMIN_RECOVERY_CODES`; the codes themselves are never stored. Not
+set means the password (or a fresh sign-in) is the only proof, and the dialog
+says so by failing the code path.
+
+Rolling back to a build older than this one is not safe: it cannot read v2
+rows. Roll forward, or run the rekey sweep after pinning the old build is gone.

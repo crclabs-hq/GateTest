@@ -256,6 +256,7 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
         storeReady={storeReady}
         storeError={data.storeError ?? null}
         verifyingName={busy?.startsWith("verify:") ? busy.slice("verify:".length) : null}
+        onRestored={() => void refresh()}
         onSet={(item) => setDialog({ kind: "set", mode: item.state === "set" ? "replace" : "set", name: item.name })}
         onReveal={(name) => setDialog({ kind: "reveal", name })}
         onDelete={(name) => setDialog({ kind: "delete", name })}

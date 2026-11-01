@@ -42,8 +42,8 @@ const HTTP = read(path.join(WEB, 'app', 'lib', 'secrets', 'http.ts'));
 const GUARD = read(path.join(WEB, 'app', 'lib', 'admin-guard.ts'));
 
 describe('every secrets route is admin-gated, same-origin checked when mutating, and no-store', () => {
-  it('finds all seven route files (anti-vacuity)', () => {
-    assert.equal(ROUTES.length, 7, ROUTES.join('\n'));
+  it('finds all eight route files (anti-vacuity)', () => {
+    assert.equal(ROUTES.length, 8, ROUTES.join('\n'));
   });
 
   it('the shared guard checks the admin session first and every answer is no-store', () => {
@@ -81,6 +81,7 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
     const fresh = (rel) => read(path.join(WEB, 'app', 'api', 'admin', ...rel.split('/'), 'route.ts')).match(/requireAdminAsync\(req, \{[^}]*fresh: true/g) || [];
     assert.equal(fresh('secrets/[name]').length, 2, 'PUT and DELETE');
     assert.equal(fresh('secrets/[name]/reveal').length, 1);
+    assert.equal(fresh('secrets/[name]/history').length, 1, 'restore (POST); the GET listing is metadata only');
     assert.equal(fresh('secrets/apply').length, 1);
     assert.equal(fs.existsSync(path.join(WEB, 'app', 'api', 'admin', 'secrets', 'pull')), false, 'the Tallrig pull route is retired (ADR-007)');
     assert.equal(fresh('secrets').length, 0);
@@ -96,8 +97,11 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
       .map((f) => path.relative(WEB, f).split(path.sep).join('/'));
     assert.deepEqual(minters.sort(), ['app/api/admin/step-up/route.ts', 'app/lib/secrets/step-up.js']);
     const src = stripComments(read(path.join(WEB, 'app', 'api', 'admin', 'step-up', 'route.ts')));
-    assert.ok(src.indexOf('verifyAdminPassword(password)') > 0 && src.indexOf('verifyAdminPassword(password)') < src.indexOf('mintFreshToken('));
-    assert.ok(src.indexOf('stepUpAttempts(') < src.indexOf('verifyAdminPassword('), 'the DB throttle runs before the password compare');
+    // The route hands the password check to the flow and mints only after the flow said ok.
+    assert.ok(src.indexOf('verifyPassword: verifyAdminPassword') > 0 && src.indexOf('confirmStepUp(') < src.indexOf('mintFreshToken('));
+    assert.ok(src.indexOf('if (!verdict.ok)') < src.indexOf('mintFreshToken('), 'a refusal returns before any cookie is minted');
+    const flow = read(path.join(WEB, 'app', 'lib', 'secrets', 'step-up-flow.js'));
+    assert.ok(flow.indexOf('assertNotLocked(') < flow.indexOf('beginAttempt(') && flow.indexOf('beginAttempt(') < flow.indexOf('a.verifyPassword('), 'lockout, then the counted attempt row, THEN the password compare');
   });
 });
 

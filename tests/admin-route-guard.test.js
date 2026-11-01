@@ -301,6 +301,7 @@ const ALLOWLIST = new Map([
   ['website/app/api/admin/secrets/apply/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/reveal/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
+  ['website/app/api/admin/secrets/[name]/history/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up on restore)'],
   ['website/app/api/admin/secrets/[name]/verify/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync'],
 
   ['website/app/api/admin/app/pair/route.ts', 'Ops iPhone app pairing endpoint: the phone has no token yet, so it is authenticated by the single-use, rate-limited pairing code inside appApi.pair, not by requireDeviceAuth; tests/ops-app-wiring.test.js pins the exception'],

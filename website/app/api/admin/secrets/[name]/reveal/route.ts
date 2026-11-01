@@ -30,7 +30,8 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     return noStoreJson({ value });
   } catch (err) {
     const e = err as { name?: string; code?: string };
-    if (e.name !== "SecretsError" || e.code !== "not_found") {
+    // not_found and a limit refusal are already audited by the store (one row, not two).
+    if (e.name !== "GuardRefusal" && (e.name !== "SecretsError" || e.code !== "not_found")) {
       await auditQuietly(store, { ...who, action: "reveal", name: checkName(name).ok ? name : null, outcome: e.code || "error" });
     }
     return errorResponse(err);
