@@ -203,6 +203,9 @@ describe('FlakyTestsModule — nondeterminism', () => {
       '  const elapsed = Date.now() - start;',
       '  assert.ok(elapsed < 30_000, `took ${elapsed}ms`);',
       '  assert.ok(elapsed < 10000);',
+      '  const t2 = performance.now();',
+      '  const took2 = performance.now() - t2;',
+      '  assert.ok(took2 < 30_000);',
       '  assert.ok(elapsed >= 40, "a timer never fires early");',
       '  assert.ok(elapsed < BUDGET_MS + 1000, "a computed ceiling is not judged");',
       // NOT exempt (2026-09-13): `(new Date(exp) - Date.now()) / 86400000 > 60`
@@ -236,15 +239,23 @@ describe('FlakyTestsModule — nondeterminism', () => {
       '  assert.ok(elapsed <= 5_000);',
       '  expect(Date.now() - start).toBeLessThan(170);',
       '  assert.ok(Date.now() - start < 400);',
+      '  const t1 = performance.now();',
+      '  work();',
+      '  const took = performance.now() - t1;',
+      '  assert.ok(took < 50);',
+      '  assert.ok(process.hrtime.bigint() - t1 < 50);',
       '});',
       '',
     ].join('\n'));
     const r = await run(tmp);
     const names = r.checks.filter((c) => c.name.startsWith('flaky-tests:real-clock:')).map((c) => c.name);
-    assert.strictEqual(names.length, 4, names.join(', '));
+    assert.strictEqual(names.length, 7, names.join(', '));
+    // the performance.now() / hrtime lines (11 and 13) are among them: those clocks entered the rule here
+    assert.ok(names.some((n) => n.endsWith(':11')) && names.some((n) => n.endsWith(':13')), names.join(', '));
     const one = r.checks.find((c) => c.name.startsWith('flaky-tests:real-clock:'));
     assert.match(one.message, /tight wall-clock ceiling/);
     assert.match(one.suggestion, /growth/);
+    assert.match(one.suggestion, /EARLY/);
   });
 
   // The 2026-09-13 note above says this shape is NOT exempt; it was never

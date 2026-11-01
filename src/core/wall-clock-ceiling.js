@@ -78,4 +78,4 @@ function wallClockEvidence(line, removedLines) {
   return null;
 }
 
-module.exports = { TIGHT_CEILING_MS, CLOCK_READ_RE, hasTightCeiling, wallClockEvidence };
+module.exports = { TIGHT_CEILING_MS, CLOCK_READ_SOURCE, CLOCK_READ_RE, hasTightCeiling, wallClockEvidence };
