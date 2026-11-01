@@ -268,7 +268,7 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
   });
 
   it('NEGATIVE: deleting a ceiling written as Date.now() - t < N, or .toBeLessThan(N), is not either', async () => {
-    for (const line of ['    assert.ok(Date.now() - t < 5000);', '    expect(Date.now() - t).toBeLessThan(5000);']) {
+    for (const line of ['    assert.ok(Date.now() - t < 5000);', '    expect(Date.now() - t).toBeLessThan(5000);', '    assert.ok(ms < BOUND_MS, `${ms} ms`);']) {
       const base = `describe('work', () => {\n  it('is bounded', () => {\n    const t = Date.now();\n${line}\n  });\n});\n`;
       const head = base.replace(`${line}\n`, '');
       const checks = await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head });

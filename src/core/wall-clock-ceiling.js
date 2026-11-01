@@ -26,7 +26,10 @@ const CEILING_RE = new RegExp(`(?<![=<>!])<=?\\s*${NUM}|\\bto(?:Be)?LessThan(?:O
 // What is being capped: a clock difference, or a variable that names an elapsed time.
 const CLOCK_DIFF = '(?:Date|performance)\\.now\\s*\\(\\s*\\)\\s*-\\s*[\\w$.]+';
 const ELAPSED_NAME = '(?:\\w*[eE]lapsed\\w*|\\w*[tT]ook\\w*|\\w*[dD]uration\\w*|\\w*Ms|ms|wallMs|latencyMs)';
-const CAPPED_RE = new RegExp(`(?:${CLOCK_DIFF}|(?<![\\w$])${ELAPSED_NAME})\\)?\\s*(?:<=?\\s*\\d|\\.?\\s*toBe(?:LessThan)(?:OrEqual)?\\s*\\(\\s*\\d)`);
+// The ceiling is a literal, or a bare CONSTANT (`ms < BOUND_MS`): a bound the author named. Arithmetic
+// on it (`BUDGET_MS + 1000`) is a computed ceiling and is left alone.
+const LIMIT = '(?:\\d|[A-Z][A-Z0-9_]*(?![\\w$]|\\s*[-+*/]))';
+const CAPPED_RE = new RegExp(`(?:${CLOCK_DIFF}|(?<![\\w$])${ELAPSED_NAME})\\)?\\s*(?:<=?\\s*${LIMIT}|\\.?\\s*toBe(?:LessThan)(?:OrEqual)?\\s*\\(\\s*${LIMIT})`);
 const CLOCK_DIFF_TO_CEILING_RE = new RegExp(`${CLOCK_DIFF}\\)\\s*\\.\\s*toBeLessThan`);
 
 /** Every literal millisecond ceiling in `text`. */
@@ -48,13 +51,12 @@ function hasTightCeiling(text) {
 
 /**
  * Is this one source line an assertion that caps elapsed wall-clock time at a
- * literal ceiling of any size? Judged from the line alone, so it is usable on a
+ * literal or named-constant ceiling of any size? Judged from the line alone, so it is usable on a
  * removed diff line.
  */
 function isWallClockCeilingAssertion(line) {
   const text = String(line || '');
-  return ceilingsMs(text).length > 0
-    && (CAPPED_RE.test(text) || CLOCK_DIFF_TO_CEILING_RE.test(text));
+  return CAPPED_RE.test(text) || CLOCK_DIFF_TO_CEILING_RE.test(text);
 }
 
 module.exports = { TIGHT_CEILING_MS, ceilingsMs, hasTightCeiling, isWallClockCeilingAssertion };
