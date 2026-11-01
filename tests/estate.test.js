@@ -365,6 +365,147 @@ describe('estate — one resolver saying NXDOMAIN is not a verdict (2026-09-28: 
   });
 });
 
+describe('estate — a CNAME to a target that does not exist is a takeover risk, not just a dead host', () => {
+  const dns = require('node:dns');
+  const RealResolver = dns.promises.Resolver;
+  const nx = () => Object.assign(new Error('x'), { code: 'ENOTFOUND' });
+  const nodata = () => Object.assign(new Error('x'), { code: 'ENODATA' });
+
+  /** Stub the whole resolver. zone: name -> { cname, a }; `by` overrides the zone per resolver address. */
+  async function runLive(zone, estate = {}, by = {}) {
+    dns.promises.Resolver = class {
+      setServers(l) { this.server = l[0]; }
+      view() {
+        const v = (this.server && by[this.server]) || zone;
+        if (typeof v === 'string') throw Object.assign(new Error(v), { code: v }); // a resolver that cannot answer
+        return v;
+      }
+      async resolveCname(h) {
+        const z = this.view()[h];
+        if (z && z.cname) return [z.cname];
+        throw z ? nodata() : nx();
+      }
+      async resolve4(h) {
+        // like a real resolver: follow the CNAME chain; a missing name anywhere is NXDOMAIN
+        const v = this.view();
+        let z = v[h];
+        for (let hop = 0; z && z.cname && hop < 8; hop++) z = v[z.cname];
+        if (z && z.a) return z.a;
+        throw z ? nodata() : nx();
+      }
+      async resolve6(h) { const v = this.view(); throw v[h] ? nodata() : nx(); }
+    };
+    const mod = new EstateModule({ probe: async () => ok200, fetchText: async () => ({ status: 404, text: '' }), tlsSans: async () => ({ san: '' }) });
+    const result = makeResult();
+    try { await mod.run(result, cfg({ hosts: ['bounce.example.com'], ...estate })); } finally { dns.promises.Resolver = RealResolver; }
+    return result;
+  }
+  const H = 'bounce.example.com';
+  const notChecked = (r, h) => r.checks.find((c) => c.name === `estate:not-checked:host:${h}`);
+
+  it('FIRES: CNAME to a third-party name that is NXDOMAIN, confirmed -> dangling-cname (error), not dead', async () => {
+    const result = await runLive({ [H]: { cname: 'bounce.alecrae.test' } });
+    assert.equal(finding(result, 'dead', H), undefined);
+    const f = finding(result, 'dangling-cname', H);
+    assert.ok(f, 'dangling-cname reported');
+    assert.equal(f.severity, 'error');
+    assert.match(f.message, /CNAME bounce\.example\.com -> bounce\.alecrae\.test ends at bounce\.alecrae\.test, which does not exist/);
+    assert.match(f.message, /takeover/i);
+    assert.match(f.message, /third-party/);
+    assert.match(f.message, /Evidence: resolve CNAME .*1\.1\.1\.1 ENOTFOUND/);
+    assert.match(f.suggestion, /Delete the CNAME .* or claim and publish bounce\.alecrae\.test/);
+  });
+
+  it('FIRES through a chain: names every hop and the dead target', async () => {
+    const result = await runLive({ [H]: { cname: 'mid.example.net' }, 'mid.example.net': { cname: 'gone.example.org' } });
+    const f = finding(result, 'dangling-cname', H);
+    assert.ok(f);
+    assert.match(f.message, /bounce\.example\.com -> mid\.example\.net -> gone\.example\.org ends at gone\.example\.org/);
+  });
+
+  it('a target under the same parent domain is still an error but not called third-party', async () => {
+    const result = await runLive({ [H]: { cname: 'old.example.com' } });
+    const f = finding(result, 'dangling-cname', H);
+    assert.ok(f);
+    assert.equal(f.severity, 'error');
+    assert.doesNotMatch(f.message, /third-party/);
+    assert.match(f.message, /same parent domain/);
+  });
+
+  it('QUIET: CNAME to a live target -> no finding (the host is probed as normal)', async () => {
+    const result = await runLive({ [H]: { cname: 'live.example.net' }, 'live.example.net': { a: ['203.0.113.9'] } });
+    assert.equal(finding(result, 'dangling-cname', H), undefined);
+    assert.equal(finding(result, 'dead', H), undefined);
+    assert.deepEqual(failing(result).filter((c) => c.host === H), [], 'nothing reported against the CNAME host');
+  });
+
+  it('QUIET: a chain whose final target resolves is not dangling', async () => {
+    const result = await runLive({ [H]: { cname: 'mid.example.net' }, 'mid.example.net': { cname: 'end.example.org' }, 'end.example.org': { a: ['203.0.113.9'] } });
+    assert.equal(finding(result, 'dangling-cname', H), undefined);
+    assert.deepEqual(failing(result).filter((c) => c.host === H), [], 'nothing reported against the CNAME host');
+  });
+
+  it('plain NXDOMAIN with no CNAME stays dead', async () => {
+    const result = await runLive({});
+    assert.equal(finding(result, 'dangling-cname', H), undefined);
+    assert.ok(finding(result, 'dead', H));
+  });
+
+  it('a CNAME target that exists but has no address (ENODATA) is not NXDOMAIN, so not dangling', async () => {
+    const result = await runLive({ [H]: { cname: 'empty.example.net' }, 'empty.example.net': {} });
+    assert.equal(finding(result, 'dangling-cname', H), undefined);
+  });
+
+  it('an independent resolver that DOES resolve the target wins -> not dangling', async () => {
+    const result = await runLive(
+      { [H]: { cname: 'flaky.example.net' } }, {},
+      { '1.1.1.1': { 'flaky.example.net': { a: ['203.0.113.9'] } } },
+    );
+    assert.equal(finding(result, 'dangling-cname', H), undefined);
+  });
+
+  it('target NXDOMAIN on the system resolver but no confirmer answers -> not-checked, never a verdict', async () => {
+    const result = await runLive(
+      { [H]: { cname: 'bounce.alecrae.test' } }, {},
+      { '1.1.1.1': 'ETIMEOUT', '8.8.8.8': 'ETIMEOUT' },
+    );
+    assert.equal(finding(result, 'dangling-cname', H), undefined);
+    assert.equal(finding(result, 'dead', H), undefined);
+    assert.ok(notChecked(result, H), 'reported as not checked');
+  });
+
+  it('resolvers: [] marks the verdict unconfirmed instead of dropping it', async () => {
+    const result = await runLive({ [H]: { cname: 'bounce.alecrae.test' } }, { resolvers: [] });
+    const f = finding(result, 'dangling-cname', H);
+    assert.ok(f);
+    assert.match(f.message, /system resolver only, unconfirmed/);
+  });
+
+  describe('through the resolveCname seam (no DNS stubbing)', () => {
+    const noAddr = { addresses: [], errors: { 4: 'ENOTFOUND', 6: 'ENOTFOUND' }, confirm: 'confirmed', checkedBy: ['system ENOTFOUND'] };
+    const base = { probe: async () => ok200, fetchText: async () => ({ status: 404, text: '' }), tlsSans: async () => ({ san: '' }) };
+    const go = async (extra) => { const r = makeResult(); await new EstateModule({ resolve: async () => noAddr, ...base, ...extra }).run(r, cfg({ hosts: [H] })); return r; };
+
+    it('dead CNAME target, confirmed -> dangling-cname', async () => {
+      const r = await go({ resolveCname: async () => ({ chain: ['t.example.net'], dead: true, confirm: 'confirmed', checkedBy: ['system ENOTFOUND', '1.1.1.1 ENOTFOUND'] }) });
+      assert.ok(finding(r, 'dangling-cname', H));
+    });
+    it('unavailable confirmation -> not-checked', async () => {
+      const r = await go({ resolveCname: async () => ({ chain: ['t.example.net'], dead: true, confirm: 'unavailable', checkedBy: ['system ENOTFOUND', '1.1.1.1 ETIMEOUT'] }) });
+      assert.equal(finding(r, 'dangling-cname', H), undefined);
+      assert.match(notChecked(r, H).message, /no independent resolver could confirm/);
+    });
+    it('no CNAME -> dead, as before', async () => {
+      const r = await go({ resolveCname: async () => ({ chain: [] }) });
+      assert.ok(finding(r, 'dead', H));
+    });
+    it('a stubbed resolve with no resolveCname seam never touches live DNS and stays dead', async () => {
+      const r = await go({});
+      assert.ok(finding(r, 'dead', H));
+    });
+  });
+});
+
 describe('estate — probe discipline', () => {
   it('one probe per host, never more than five in flight', async () => {
     const hosts = { 'app.example.com': {} };
