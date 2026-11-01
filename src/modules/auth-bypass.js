@@ -676,16 +676,44 @@ function pathTokenVerified(routePath, handlerText) {
   });
 }
 
-/** A failure path that stops the request by itself: throw, redirect, or a Response returned. */
-const SELF_STOPPING_RE = /\bthrow\b|\b(?:redirect|notFound|permanentRedirect)\s*\(|\breturn\s+(?:await\s+)?(?:new\s+)?(?:Next)?Response\b|\breturn\s+(?:Next)?Response\./;
+/**
+ * A failure path that stops the request by ITSELF is one that throws. A
+ * returned Response (or any returned value) stops nothing unless the caller
+ * returns it, so it is a verdict. next/navigation's redirect / notFound / ...
+ * throw; they are recognised by their import from it, never by name alone (a
+ * local `redirect` that returns a value is a verdict).
+ */
+const THROWING_NAVIGATION = new Set(['redirect', 'permanentRedirect', 'notFound', 'unauthorized', 'forbidden']);
+
+/** Local names bound to a throwing next/navigation helper in this file. */
+function navigationThrowers(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return []; }
+  const out = [];
+  for (const st of statements) {
+    if (st.form !== 'import' || st.typeOnly || !/^next\/navigation(?:\.js)?$/.test(st.spec)) continue;
+    // readImports keeps the local name only, so an alias of a non-throwing
+    // export is not recognised; the common spelling is the bare name.
+    for (const b of st.bindings) if (THROWING_NAVIGATION.has(b.local)) out.push(b.local);
+  }
+  return out;
+}
+
+/** Does this definition throw on its failure path? */
+function throwsOnFailure(body, definingContent) {
+  const code = maskOf(body);
+  if (/\bthrow\b/.test(code)) return true;
+  return navigationThrowers(definingContent).some((n) => new RegExp(`\\b${n}\\s*\\(`).test(code));
+}
 
 /**
  * What a guard does when it fails, read from its DEFINITION, which is found
  * through the one import graph (src/core/import-graph.js `edgesForFile`; the
  * binding names come from src/core/ts-tokens.js `readImports`, the same reader
  * the graph uses):
- *   'verdict'    -- defined in the repo, returns a value and never stops the request
- *   'stops'      -- defined in the repo and throws / redirects / returns a Response
+ *   'verdict'    -- defined in the repo; its failure path RETURNS a value (a Response
+ *                   included), so the caller must test it and exit
+ *   'stops'      -- defined in the repo and throws (incl. next/navigation redirect())
  *   'unresolved' -- a package import, a member call (`auth.protect`), or a name
  *                   with no definition we can read: counts as a guard, as before
  */
@@ -701,7 +729,7 @@ function makeGuardClassifier(projectRoot, files) {
     }
     return readCache.get(f);
   };
-  const kindOf = (body) => (SELF_STOPPING_RE.test(maskOf(body)) ? 'stops' : 'verdict');
+  const kindOf = (body, definingContent) => (throwsOnFailure(body, definingContent) ? 'stops' : 'verdict');
   const importedFrom = (file, content, name) => {
     let statements;
     try { ({ statements } = readImports(content)); } catch { return null; }
@@ -713,11 +741,11 @@ function makeGuardClassifier(projectRoot, files) {
   return (file, content) => (name) => {
     if (!/^[A-Za-z_$][\w$]*$/.test(name)) return 'unresolved';
     const own = namedFunctionBodies(content).get(name);
-    if (own !== undefined) return kindOf(own);
+    if (own !== undefined) return kindOf(own, content);
     const target = importedFrom(file, content, name);
     const text = target ? read(target) : null;
     const def = text === null ? undefined : namedFunctionBodies(text).get(name);
-    return def === undefined ? 'unresolved' : kindOf(def);
+    return def === undefined ? 'unresolved' : kindOf(def, text);
   };
 }
 

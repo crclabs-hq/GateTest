@@ -2,11 +2,13 @@
 
 // Guard shapes on a Next.js route. A guard's own definition decides whether a
 // discarded or untested result matters, read through the import graph:
-//   verdict  -- in the repo, returns a value, never stops the request
+//   verdict  -- in the repo, its failure path returns a value, Response included
 //               (requireActor returns { ok, response }): the result must be
 //               tested by an `if` that exits.
-//   stops    -- in the repo, throws / redirects / returns a Response: a guard
-//               whether the result is discarded or used.
+//   stops    -- in the repo, throws (or calls next/navigation redirect() and
+//               friends): a guard whether the result is discarded or used.
+//               A guard that RETURNS a Response is a verdict: the caller must
+//               return it.
 //   unresolved -- a package import or a member call (`auth.protect`): counts
 //               as a guard, as it always has; it never produces a finding.
 // Each rule has its control: the quiet shape and the neighbour that must fire.
@@ -49,6 +51,13 @@ const VERDICT_LIB = [
 const THROWING_LIB = [
   'export async function requireAuth(req: Request) {',
   '  if (!req.headers.get("authorization")) throw new Response("no", { status: 401 });',
+  '}',
+].join('\n');
+const RESPONDING_LIB = [
+  'import { NextResponse } from "next/server";',
+  'export async function requireAuth(req: Request) {',
+  '  if (!req.headers.get("authorization")) return NextResponse.json({}, { status: 401 });',
+  '  return null;',
   '}',
 ].join('\n');
 const IMPORT_LOCAL = 'import { requireActor } from "../../lib/guard";';
@@ -123,5 +132,32 @@ describe('authBypass -- guard judged by its definition: FIRES', () => {
   it('guard defined but never called', async () => {
     const f = await findings({ 'app/api/things/route.ts': 'async function requireActor(req: Request) { return { ok: true as const }; }\nexport async function POST(req: Request) { return Response.json({ ok: true }); }\n' });
     assert.equal(f.length, 1);
+  });
+
+  it('in-repo guard returning NextResponse 401, result discarded', async () => {
+    const f = await findings(withLib(RESPONDING_LIB, IMPORT_AUTH, '  await requireAuth(req);'));
+    assert.equal(f.length, 1);
+  });
+
+  it('local redirect() that returns a value, discarded', async () => {
+    const lib = 'function redirect(to: string) { return Response.redirect(to); }\nexport async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) return redirect("/login");\n}\n';
+    assert.equal((await findings(withLib(lib, IMPORT_AUTH, '  await requireAuth(req);'))).length, 1);
+  });
+});
+
+describe('authBypass -- a returned Response counts only when the caller returns it: QUIET', () => {
+  it('const r = await guard(req); if (r) return r;', async () => {
+    const f = await findings(withLib(RESPONDING_LIB, IMPORT_AUTH, '  const r = await requireAuth(req);\n  if (r) return r;'));
+    assert.equal(f.length, 0);
+  });
+
+  it('return (await guard(req)) ?? doWork() (the guard result is returned)', async () => {
+    const f = await findings({ 'app/lib/guard.ts': RESPONDING_LIB, [ROUTE]: `${IMPORT_AUTH}\nexport async function POST(req: Request) {\n  return (await requireAuth(req)) ?? Response.json({ ok: true });\n}\n` });
+    assert.equal(f.length, 0);
+  });
+
+  it('next/navigation redirect() inside the guard, discarded', async () => {
+    const lib = 'import { redirect } from "next/navigation";\nexport async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) redirect("/login");\n}\n';
+    assert.equal((await findings(withLib(lib, IMPORT_AUTH, '  await requireAuth(req);'))).length, 0);
   });
 });
