@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-16",
+  "generatedAt": "2026-11-01",
   "source": "scripts/generate-mcp-remote-modules.js — generated from src/core/registry.js, do not hand-edit",
   "count": 122,
   "modules": [
@@ -229,7 +229,7 @@
     },
     {
       "name": "estate",
-      "description": "Estate — discover sibling hosts (list, sitemap, TLS SAN, links) and give each a verdict: ok, gateway-up-app-dead, dead, unexpected-ip, redirects-off-estate, auth-wall"
+      "description": "Estate — discover sibling hosts (list, sitemap, TLS SAN, links) and give each a verdict: ok, gateway-up-app-dead, dead, dangling-cname, unexpected-ip, redirects-off-estate, auth-wall"
     },
     {
       "name": "typescriptStrictness",
