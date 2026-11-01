@@ -1,0 +1,109 @@
+/**
+ * Advisory companion floors (GHSA-2464-fhr4-w9xw): next patched, sharp still < 0.35.5.
+ * Each FIRES case has a QUIET twin; offline (no network).
+ */
+'use strict';
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+const { checkAdvisoryFloors, ADVISORIES } = require('../src/core/supply-chain/advisory-floors');
+const CveFeedModule = require('../src/modules/cve-feed.js');
+
+function repo(packages, { pkgJson = { dependencies: { next: '*' } }, raw } = {}) {
+  const dir = makeTempDir('advisory-floors-');
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkgJson));
+  const body = {};
+  for (const [k, v] of Object.entries(packages)) body[k] = { version: v };
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), raw !== undefined ? raw : JSON.stringify({ lockfileVersion: 3, packages: { '': {}, ...body } }));
+  return dir;
+}
+const bad = (r) => r.findings.map((f) => `${f.kind}:${f.pkg}:${f.path}`);
+
+describe('advisory companion floors', () => {
+  it('table: first entry is GHSA-2464-fhr4-w9xw with sharp 0.35.5', () => {
+    assert.equal(ADVISORIES[0].id, 'GHSA-2464-fhr4-w9xw');
+    assert.deepEqual(ADVISORIES[0].companions, [{ package: 'sharp', min: '0.35.5' }]);
+  });
+  it('FIRES: next 15.5.28 with sharp 0.34.5', () => {
+    const r = checkAdvisoryFloors(repo({ 'node_modules/next': '15.5.28', 'node_modules/sharp': '0.34.5' }));
+    assert.deepEqual(bad(r), ['companion:sharp:node_modules/sharp']);
+  });
+  it('QUIET: next 15.5.28 with sharp 0.35.5', () => {
+    assert.deepEqual(checkAdvisoryFloors(repo({ 'node_modules/next': '15.5.28', 'node_modules/sharp': '0.35.5' })).findings, []);
+  });
+  it('FIRES: nested sharp 0.34.5 under another package, with the path named', () => {
+    const r = checkAdvisoryFloors(repo({ 'node_modules/next': '16.4.1', 'node_modules/sharp': '0.35.5', 'node_modules/foo/node_modules/sharp': '0.34.5' }));
+    assert.deepEqual(bad(r), ['companion:sharp:node_modules/foo/node_modules/sharp']);
+  });
+  it('QUIET: nested sharp at the floor', () => {
+    assert.deepEqual(checkAdvisoryFloors(repo({ 'node_modules/next': '16.4.1', 'node_modules/foo/node_modules/sharp': '0.36.0' })).findings, []);
+  });
+  it('FIRES: next still affected (15.5.27 and 16.4.0)', () => {
+    for (const v of ['15.5.27', '16.4.0', '14.2.3']) {
+      assert.deepEqual(bad(checkAdvisoryFloors(repo({ 'node_modules/next': v, 'node_modules/sharp': '0.35.5' }))), ['affected:next:node_modules/next'], v);
+    }
+  });
+  it('QUIET: next outside the affected range (9.5.5 and 16.4.1)', () => {
+    for (const v of ['9.5.5', '16.4.1']) {
+      assert.deepEqual(checkAdvisoryFloors(repo({ 'node_modules/next': v, 'node_modules/sharp': '0.35.5' })).findings, [], v);
+    }
+  });
+  it('QUIET: no next, old sharp alone is not this advisory', () => {
+    assert.deepEqual(checkAdvisoryFloors(repo({ 'node_modules/sharp': '0.34.5' }, { pkgJson: { dependencies: { sharp: '*' } } })).findings, []);
+  });
+  it('QUIET: an override that the lockfile honours (resolved sharp 0.35.5 under overrides)', () => {
+    const dir = repo({ 'node_modules/next': '15.5.28', 'node_modules/sharp': '0.35.5' }, { pkgJson: { dependencies: { next: '15.5.28' }, overrides: { sharp: '^0.35.5' } } });
+    assert.deepEqual(checkAdvisoryFloors(dir).findings, []);
+  });
+  it('FIRES: an override declared but the lockfile still resolves sharp 0.34.5', () => {
+    const dir = repo({ 'node_modules/next': '15.5.28', 'node_modules/sharp': '0.34.5' }, { pkgJson: { dependencies: { next: '15.5.28' }, overrides: { sharp: '^0.35.5' } } });
+    assert.equal(checkAdvisoryFloors(dir).findings.length, 1);
+  });
+  it('NOT CHECKED: no lockfile, unparseable lockfile, v1 lockfile (when next is declared)', () => {
+    const none = makeTempDir('advisory-floors-');
+    fs.writeFileSync(path.join(none, 'package.json'), JSON.stringify({ dependencies: { next: '*' } }));
+    assert.equal(checkAdvisoryFloors(none).state, 'not_checked');
+    assert.equal(checkAdvisoryFloors(repo({}, { raw: '{nope' })).state, 'not_checked');
+    assert.equal(checkAdvisoryFloors(repo({}, { raw: JSON.stringify({ lockfileVersion: 1, dependencies: {} }) })).state, 'not_checked');
+  });
+  it('silent when there is no lockfile and no tracked package', () => {
+    const dir = makeTempDir('advisory-floors-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { lodash: '*' } }));
+    assert.equal(checkAdvisoryFloors(dir).state, 'ok');
+  });
+  it('real data: GateTest website lockfile is QUIET; sharp 0.34.5 copy FIRES', () => {
+    const real = path.join(__dirname, '..', 'website');
+    assert.deepEqual(checkAdvisoryFloors(real).findings, []);
+    const lock = JSON.parse(fs.readFileSync(path.join(real, 'package-lock.json'), 'utf-8'));
+    assert.equal(lock.packages['node_modules/sharp'].version, '0.35.5');
+    lock.packages['node_modules/sharp'].version = '0.34.5';
+    const dir = makeTempDir('advisory-floors-');
+    fs.copyFileSync(path.join(real, 'package.json'), path.join(dir, 'package.json'));
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock));
+    assert.deepEqual(bad(checkAdvisoryFloors(dir)), ['companion:sharp:node_modules/sharp']);
+  });
+});
+
+describe('cveFeed module wiring (offline lockfile-only run)', () => {
+  const run = async (dir) => {
+    const checks = [];
+    await new CveFeedModule()._reportAdvisoryFloors({ addCheck: (n, p, o) => checks.push({ name: n, passed: p, ...o }) }, dir, new Set());
+    return checks;
+  };
+  it('error check names the path; clean repo adds nothing; OSV-reported affected is not duplicated', async () => {
+    const c = await run(repo({ 'node_modules/next': '15.5.28', 'node_modules/sharp': '0.34.5' }));
+    assert.equal(c[0].severity, 'error');
+    assert.equal(c[0].passed, false);
+    assert.match(c[0].message, /node_modules\/sharp/);
+    assert.deepEqual(await run(repo({ 'node_modules/next': '16.4.1', 'node_modules/sharp': '0.35.5' })), []);
+    const checks = [];
+    new CveFeedModule()._reportAdvisoryFloors({ addCheck: (...a) => checks.push(a) }, repo({ 'node_modules/next': '15.5.1' }), new Set(['GHSA-2464-fhr4-w9xw']));
+    assert.equal(checks.length, 0);
+  });
+  it('prints the NOT checked line', async () => {
+    const c = await run(repo({}, { raw: '{nope' }));
+    assert.match(c[0].message, /NOT checked/);
+  });
+});
