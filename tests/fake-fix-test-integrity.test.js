@@ -257,6 +257,70 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     });
   }
 
+  // A wall-clock ceiling measures the runner's load (PR 7751: `ms < 2000` "took 6473 ms"), so
+  // deleting one is the fix for a flaky test. The exemption rests on EVIDENCE: a clock difference on
+  // the removed line, or the clock assignment removed in the same hunk. A name proves nothing.
+  const base = (...body) => `describe('work', () => {\n  it('is bounded', () => {\n${body.map((l) => `    ${l}\n`).join('')}  });\n});\n`;
+  const without = (src, line) => src.replace(`    ${line}\n`, '');
+  const removedFindings = (checks) => of(checks, 'assertion-removed');
+
+  it('NEGATIVE: the pg-recall shape (clock assignment and ceiling both removed) is quiet, and says so at info', async () => {
+    const t = 'const t = Date.now();';
+    const asg = 'const ms = Date.now() - t;';
+    const ceil = 'assert.ok(ms < 2000, `took ${ms} ms`);';
+    const b = base(t, 'const out = run();', asg, ceil, 'assert.ok(out.length > 0);');
+    const head = without(without(without(b, t), asg), ceil);
+    const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': head }));
+    assert.deepEqual(hits.filter((h) => h.severity !== 'info'), [], JSON.stringify(hits.map((h) => [h.severity, h.explanation])));
+    assert.equal(hits.filter((h) => h.severity === 'info').length, 1);
+    assert.match(hits.find((h) => h.severity === 'info').explanation, /clock evidence: const ms = Date\.now\(\) - t/);
+  });
+
+  it('NEGATIVE: a ceiling on a clock difference written inline (Date.now() - t, .toBeLessThan, BOUND_MS) is quiet', async () => {
+    for (const line of ['assert.ok(Date.now() - t < 5000);', 'expect(Date.now() - t).toBeLessThan(5000);', 'assert.ok(performance.now() - t < BOUND_MS);', 'assert.ok(process.hrtime.bigint() - t < 5000n);'.replace('5000n', '5000')]) {
+      const b = base('const t = Date.now();', line);
+      const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': without(b, line) })).filter((h) => h.severity !== 'info');
+      assert.equal(hits.length, 0, line);
+    }
+  });
+
+  // POSITIVE CONTROLS: each of these fires on main today and must keep firing.
+  const STILL_FIRES = [
+    'assert(elapsed < MAX);',
+    'assert.ok(result.ms < 100);',
+    'expect(duration).toBeLessThan(5);',
+    'assert.ok(res.durationMs < 10);',
+    'assert.ok(retryMs < 3);',
+    'assert.ok(attempts.took < 3);',
+    'assert.ok(tookCount <= 2);',
+    'assert.ok(balanceMs <= 0);',
+    'expect(rows.durationRows).toBeLessThan(3);',
+    'assert.ok(out.length < 2000);',
+    'assert.ok(ms < BUDGET_MS + 1000);',
+    'assert.equal(out.length, 3);',
+  ];
+  for (const line of STILL_FIRES) {
+    it(`POSITIVE: deleting \`${line}\` is still a removed assertion`, async () => {
+      const b = base('const out = run();', line);
+      const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': without(b, line) })).filter((h) => h.severity === 'error');
+      assert.equal(hits.length, 1, line);
+    });
+  }
+
+  it('POSITIVE: removing only the ceiling while `const ms = Date.now() - t` stays fires: the evidence was not removed with it', async () => {
+    const ceil = 'assert.ok(ms < 2000, `took ${ms} ms`);';
+    const b = base('const t = Date.now();', 'const ms = Date.now() - t;', ceil);
+    const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': without(b, ceil) })).filter((h) => h.severity === 'error');
+    assert.equal(hits.length, 1);
+  });
+
+  it('POSITIVE: a counter named elapsed, assigned from something else, fires even when a clock line is removed beside it', async () => {
+    const ceil = 'assert.ok(elapsed < 2000);';
+    const b = base('const t = Date.now();', 'const elapsed = steps.length;', ceil);
+    const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': without(without(b, 'const t = Date.now();'), ceil) })).filter((h) => h.severity === 'error');
+    assert.equal(hits.length, 1);
+  });
+
   it('NEGATIVE: a pure move leaves no finding of either rule; a superset elsewhere is quiet here and leaves the older warning', async () => {
     const base = "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    expect(r).toEqual({ sum: 3 });\n    const s = 1;\n  });\n});\n";
     const moved = "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    const s = 1;\n    expect(r).toEqual({ sum: 3 });\n  });\n});\n";

@@ -85,6 +85,27 @@ function coerce(v) {
   return v;
 }
 
+/**
+ * `<query> \bind <params> <terminator>` for text parameters (null = SQL NULL,
+ * inlined because psql's \bind has no NULL literal). `terminator` is the psql
+ * command that runs the statement; `\g` prints its rows.
+ */
+function bindStatement(q0, params, terminator = '\\g') {
+  let q = q0;
+  if (params.some((p) => p === null)) {
+    // psql's \bind has no NULL literal: inline NULL for those positions.
+    let n = 0;
+    const map = params.map((p) => (p === null ? null : (n += 1)));
+    q = q.replace(/\$(\d+)/g, (_, k) => (map[k - 1] === null ? 'NULL' : `$${map[k - 1]}`));
+  }
+  const kept = params.filter((p) => p !== null);
+  // psql meta-command quoting: inside '…', a quote is doubled and a
+  // backslash escapes (\\ for a literal backslash).
+  // A meta-command is one line, so newlines/tabs travel as escapes.
+  const bindArgs = kept.map((p) => `'${p.replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}'`).join(' ');
+  return { q, text: `${q.replace(/;\s*$/, '')} \\bind ${bindArgs} ${terminator}\n` };
+}
+
 function startLocalPg() {
   const initdb = findBin('initdb');
   const pgCtl = findBin('pg_ctl');
@@ -125,18 +146,7 @@ function startLocalPg() {
       if (Array.isArray(v)) return `{${v.map((x) => `"${String(x).replace(/"/g, '\\"')}"`).join(',')}}`;
       return String(v);
     });
-    if (params.some((p) => p === null)) {
-      // psql's \bind has no NULL literal: inline NULL for those positions.
-      let n = 0;
-      const map = params.map((p) => (p === null ? null : (n += 1)));
-      q = q.replace(/\$(\d+)/g, (_, k) => (map[k - 1] === null ? 'NULL' : `$${map[k - 1]}`));
-    }
-    const kept = params.filter((p) => p !== null);
-    // psql meta-command quoting: inside '…', a quote is doubled and a
-    // backslash escapes (\\ for a literal backslash).
-    // A meta-command is one line, so newlines/tabs travel as escapes.
-    const bindArgs = kept.map((p) => `'${p.replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}'`).join(' ');
-    return { q, text: `${q.replace(/;\s*$/, '')} \\bind ${bindArgs} \\g\n` };
+    return bindStatement(q, params);
   }
 
   function rowsOf(out) {
@@ -160,6 +170,25 @@ function startLocalPg() {
         return resolve(rowsOf(out));
       });
       child.stdin.end(text);
+    });
+  }
+
+  /**
+   * One psql run over a whole script (several statements, \\echo markers, a
+   * transaction), for callers that need psql's own output rather than a
+   * coerced row set. `args` are extra psql flags appended after the shared
+   * connection flags (so a later -v overrides an earlier one). Resolves
+   * `{ code, out, err }` and never rejects on a non-zero exit.
+   */
+  function runScript(textIn, args = []) {
+    return new Promise((resolve) => {
+      const child = spawn(psql, [...conn, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('close', (code) => resolve({ code, out, err }));
+      child.stdin.end(textIn);
     });
   }
 
@@ -237,7 +266,7 @@ function startLocalPg() {
     process.once(sig, onSignal);
   }
 
-  return { available: true, sql, openSession, stop };
+  return { available: true, sql, openSession, runScript, stop };
 }
 
-module.exports = { startLocalPg };
+module.exports = { startLocalPg, parseCsv, bindStatement };
