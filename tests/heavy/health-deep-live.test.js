@@ -41,11 +41,12 @@ describe('GET /api/health/deep against a running site', { skip }, () => {
     body = JSON.parse(text);
   }
 
-  it('answers JSON in under 6 s with 200 or 503 — never a hang, never a 500', async () => {
+  it('answers JSON with 200 or 503 — never a hang, never a 500', async () => {
     await load();
     assert.ok(res.status === 200 || res.status === 503, `got ${res.status}`);
     assert.match(res.headers.get('content-type') || '', /application\/json/);
-    assert.ok(elapsedMs < 6000, `took ${elapsedMs} ms`);
+    // A live endpoint over the real network: only "never answered" matters, and 30 s separates that from a slow link.
+    assert.ok(elapsedMs < 30_000, `took ${elapsedMs} ms`);
   });
 
   it('reports every sub-check with a status, latency and reason; `ok` ⇔ status "ok"; HTTP follows status', async () => {

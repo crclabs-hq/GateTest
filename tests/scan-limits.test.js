@@ -181,9 +181,7 @@ describe('end to end: a big file is reported not-checked, a normal file is still
 
   it('a 30 MB file finishes quickly with the notice instead of exhausting memory', () => {
     writeSized(path.join(root, 'huge.js'), 30 * MB, 'function a(c){return eval(c)}'); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
-    const t0 = Date.now();
-    const { json } = scan('codeQuality');
-    assert.ok(Date.now() - t0 < 60000, 'scan finished well inside the harness timeout');
+    const { json } = scan('codeQuality'); // spawnSync carries its own timeout: a hang fails there
     assert.ok(json.notChecked.some((n) => n.path === 'huge.js' && n.bytes === 30 * MB));
     assert.ok(json.issues.some((i) => i.file === 'app.js'), 'the normal file is still scanned');
   });

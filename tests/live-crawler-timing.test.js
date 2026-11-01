@@ -90,7 +90,9 @@ describe('crawl timing', () => {
     const res = await helpers.fetchPage(`http://127.0.0.1:${server.address().port}/`, 5000, undefined, null, meter);
     assert.strictEqual(res.status, 200);
     assert.ok(meter.retryAfterMs >= 900, `waited ~1s on Retry-After, got ${meter.retryAfterMs}`);
-    assert.ok(meter.networkMs < 900, `network time excludes the wait, got ${meter.networkMs}`);
+    // Relative, not absolute: the ~1 s wait must not be inside the network figure, so the network
+    // time stays below the wait it would otherwise have swallowed.
+    assert.ok(meter.networkMs < meter.retryAfterMs, `network time excludes the wait, got ${meter.networkMs} against a ${meter.retryAfterMs} ms wait`);
     assert.strictEqual(meter.http429, 1);
     helpers._hostDelayMs.clear();
   });
