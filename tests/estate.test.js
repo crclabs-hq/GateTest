@@ -423,6 +423,23 @@ describe('estate — a CNAME to a target that does not exist is a takeover risk,
     assert.match(f.message, /bounce\.example\.com -> mid\.example\.net -> gone\.example\.org ends at gone\.example\.org/);
   });
 
+  it('third-party is judged by registrable domain: a.example.co.uk -> b.other.co.uk is a different site, not one "co.uk" parent', async () => {
+    const host = 'a.example.co.uk';
+    const result = await runLive({ [host]: { cname: 'b.other.co.uk' } }, { hosts: [host] });
+    const f = finding(result, 'dangling-cname', host);
+    assert.ok(f);
+    assert.match(f.message, /third-party/);
+    assert.doesNotMatch(f.message, /same parent domain/);
+  });
+
+  it('a target on the same co.uk site stays same-parent: a.example.co.uk -> old.example.co.uk', async () => {
+    const host = 'a.example.co.uk';
+    const result = await runLive({ [host]: { cname: 'old.example.co.uk' } }, { hosts: [host] });
+    const f = finding(result, 'dangling-cname', host);
+    assert.ok(f);
+    assert.match(f.message, /same parent domain/);
+  });
+
   it('a target under the same parent domain is still an error but not called third-party', async () => {
     const result = await runLive({ [H]: { cname: 'old.example.com' } });
     const f = finding(result, 'dangling-cname', H);

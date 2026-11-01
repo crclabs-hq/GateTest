@@ -95,6 +95,7 @@ const {
   defaultFetchText,
   defaultTlsSans,
   pool,
+  registrableDomain,
 } = require('./estate-helpers');
 
 class EstateModule extends BaseModule {
@@ -457,7 +458,7 @@ class EstateModule extends BaseModule {
     if (cn.confirm === 'unavailable') {
       return { ...out, verdict: 'not-checked', message: `${host} is a CNAME to ${target}, which the system resolver says does not exist, but no independent resolver could confirm (${(cn.checkedBy || []).join('; ')}) — not a verdict` };
     }
-    const thirdParty = estateKey(host).split('.').slice(-2).join('.') !== target.split('.').slice(-2).join('.');
+    const thirdParty = registrableDomain(estateKey(host)) !== registrableDomain(target);
     const risk = thirdParty
       ? `${target} is under a different domain than ${host}, likely a third-party service suffix: anyone who can claim that name there serves content on ${host}, the highest-risk case`
       : `${target} is under the same parent domain, so only someone who can register or delegate it in your own zone could claim it`;
