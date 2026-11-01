@@ -156,7 +156,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
       { name: "trpcContract", description: "tRPC procedure definitions vs frontend call sites.", example: "Frontend calls trpc.user.delete — procedure removed in server" },
       { name: "monorepoConstraints", description: "Enforces package boundary rules in apps/ packages/ libs/.", example: "apps/web imports from apps/admin — boundary violation" },
       { name: "zodSchemaPresence", description: "React components without runtime prop validation.", example: "<Checkout> exported with no zod parse on prop input" },
-      { name: "dataIntegrity", description: "Migration safety, SQL injection patterns, PII in logs, database schema validation.", example: "Migration drops column 'email' with no backfill" },
+      { name: "dataIntegrity", description: "Migration safety, SQL injection patterns, PII in logs, credentials in web storage, relay accepts recorded as delivered, database schema validation.", example: "Migration drops column 'email' with no backfill" },
     ],
   },
   {
