@@ -348,17 +348,19 @@ class CompatibilityModule extends BaseModule {
   /**
    * compat:bun-fetch-hidden-deadline — a `fetch` that may rightly run past
    * 300 s on Bun without `timeout: false` (src/core/bun-fetch-deadline.js).
-   * Bun cuts every fetch at 300 s whatever signal it carries, so a longer
-   * deadline never applies (two incidents in Gluecron: runner /exec on
-   * 2026-09-30, the Incus operation wait on 2026-11-01).
+   * Bun fails a fetch once 300 s pass with no byte from the server, whatever
+   * signal it carries (an idle limit), so a longer deadline never applies to
+   * a call that is silent that long (two incidents in Gluecron: runner /exec
+   * on 2026-09-30, the Incus operation wait on 2026-11-01).
    *
    * A literal deadline over 300 s is a Bun question only where Bun runs the
    * file: the manifest that owns it says so (`packageManager: bun@…`, a `bun`
    * script, `@types/bun`, a `bun.lock` beside it). `unix` exists only in
    * Bun's fetch, so a unix call is judged wherever it is. Server code only:
    * test files and browser-shipped code are not judged. A literal deadline is
-   * an error (certain: it cannot apply); a unix call is a warning (a short
-   * `/_ping` is fine, which `// bun-timeout-ok: <why>` records).
+   * an error (certain: it cannot apply to a silent call); a unix call is a
+   * warning (a short `/_ping` is fine, which `// bun-timeout-ok: <why>`
+   * records).
    */
   _checkBunFetchDeadline(relPath, relFwd, content, result, projectRoot, owner, target) {
     if (target === 'browser' || this._isTestPath(relFwd) || !/\bfetch\s*\(/.test(content)) return;
@@ -372,8 +374,8 @@ class CompatibilityModule extends BaseModule {
         line: hit.line,
         severity: hit.kind === 'deadline' ? 'error' : 'warning',
         message: hit.kind === 'deadline'
-          ? `fetch asks for ${hit.ms} ms, but Bun cuts every fetch at ${BUN_FETCH_DEFAULT_TIMEOUT_MS} ms unless it passes \`timeout: false\`: this deadline never applies`
-          : 'fetch over a unix socket keeps Bun\'s hidden 300 s deadline: a long-poll to a local daemon (Docker, Incus) fails with "The operation timed out." while the daemon keeps working',
+          ? `fetch asks for ${hit.ms} ms, but Bun fails a fetch after ${BUN_FETCH_DEFAULT_TIMEOUT_MS} ms with no byte from the server unless it passes \`timeout: false\`: for a call silent that long, this deadline never applies`
+          : 'fetch over a unix socket keeps Bun\'s hidden 300 s idle limit: a long-poll to a local daemon (Docker, Incus) fails with "The operation timed out." while the daemon keeps working',
         suggestion: 'Pass `timeout: false` beside the call\'s one real deadline — `{ ...init, timeout: false, signal: AbortSignal.timeout(ceilingMs) }`, or a shared `fetchDeadline(ms)` helper that returns exactly that. A call that is always short can say so with `// bun-timeout-ok: <why>`.',
       });
     }

@@ -2,12 +2,22 @@
 /**
  * Bun's hidden fetch deadline: a long `fetch` cut short at 300 s.
  *
- * Bun's `fetch` throws `TimeoutError: The operation timed out.` once a
- * request has run 300 s, whatever `signal` the caller passes. A longer
- * `AbortSignal.timeout(ms)` or an AbortController timer never fires first.
- * The one opt-out is Bun's RequestInit extension `timeout: false`. Measured
- * on Bun 1.3.14 against a server that answers after 330 s: the default fails
- * at 300.002 s, `{ timeout: false }` returns at 330.001 s.
+ * Bun's `fetch` throws `TimeoutError: The operation timed out.` once 300 s
+ * pass with no byte from the server, headers or body, whatever `signal` the
+ * caller passes, so a longer `AbortSignal.timeout(ms)` or an AbortController
+ * timer never fires first. It is an idle limit, not a total one: a response
+ * that keeps sending lives as long as it needs. The one opt-out is Bun's
+ * RequestInit extension `timeout: false`. Measured on Bun 1.3.14 against a
+ * unix-socket server:
+ *   - no answer for 330 s:                         fails at 300.002 s
+ *   - headers at once, then a byte every 10 s:     completes at 330.025 s
+ *   - headers and a byte, then 330 s of silence:   fails at 300.002 s
+ * and with `timeout: false` the first returns at 330.001 s.
+ *
+ * So it reaches a call that can be silent for five minutes: a long-poll that
+ * answers only when something finishes, or a stream with a quiet stretch. A
+ * deadline written over 300 s therefore still cannot apply to a silent call,
+ * which is why the literal-deadline case below is reported as certain.
  *
  * It caused two incidents in ccantynz/Gluecron.com, both a call that is
  * silent until something slow finishes:
@@ -22,8 +32,9 @@
  *
  * A call is reported when its init is an object literal (read through `as` /
  * `satisfies` casts and parentheses) that does not opt out and either
- *   - has a `unix` option (a local daemon: Docker, Incus — where long-polls
- *     live; `unix` exists only in Bun's fetch), or
+ *   - has a `unix` option (a local daemon: Docker, Incus — where long-polls,
+ *     silent until an operation finishes, live; `unix` exists only in Bun's
+ *     fetch), or
  *   - has `signal: AbortSignal.timeout(<n>)` where n is a numeric literal, or
  *     a product/sum of literals (`10 * 60 * 1000`), over 300 000 ms.
  * Opting out is `timeout: false`, a spread of `NO_FETCH_TIMEOUT` or of

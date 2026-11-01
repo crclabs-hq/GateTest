@@ -2,9 +2,11 @@
 /**
  * compat:bun-fetch-hidden-deadline — a long Bun `fetch` cut short at 300 s.
  *
- * Bun's fetch throws "The operation timed out." at 300 s whatever signal is
- * passed; only `timeout: false` opts out (measured on Bun 1.3.14: default
- * fails at 300.002 s, `timeout: false` returns at 330.001 s). The first two
+ * Bun's fetch throws "The operation timed out." once 300 s pass with no byte
+ * from the server, whatever signal is passed (an idle limit); only
+ * `timeout: false` opts out. Measured on Bun 1.3.14: silent for 330 s fails at
+ * 300.002 s, a byte every 10 s completes at 330.025 s, and `timeout: false`
+ * returns the silent call at 330.001 s. The first two
  * FIRES cases are the exact shapes from Gluecron main before its fix (the
  * Incus transport that turned the golden image build RED on 2026-11-01, and
  * the broker's Docker call); the third is Tallrig's admin deploy proxy. Each
