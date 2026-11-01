@@ -43,6 +43,9 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
 const { isIllustrationPath } = require('../core/scan-scope');
+const { edgesForFile } = require('../core/import-graph');
+const { readImports } = require('../core/ts-tokens');
+const { workspacePackageMap } = require('../core/workspaces');
 const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
 const { isHttpClientCall } = require('../core/http-client-calls');
 const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
@@ -558,7 +561,7 @@ function credentialEnforced(text) {
  * The success form without an else (`if (await isAdmin(req)) { work() }`) and
  * a failure branch with an else are left alone.
  */
-function withoutInertGuards(text) {
+function withoutInertGuards(text, guardKind = () => 'unresolved') {
   const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
   const PASSES_ON_RE = /\bnext\s*\(\s*(?:['"`]\w*['"`])?\s*\)/;
   const FAILURE_COND_RE = /(?:^|[^=!<>&|])!(?!=)|!==?|===?\s*(?:false|null|undefined)\b/;
@@ -576,6 +579,42 @@ function withoutInertGuards(text) {
     const stmt = text.slice(0, m.index).split(/[;{}\n]/).pop();
     if (/\breturn\s*$/.test(stmt) || /\b(?:if|while)\s*\(/.test(stmt)) continue;
     blank(m.index, m[1].length);
+  }
+
+  // 4. a VERDICT guard (its definition is in the repo and, on failure, returns
+  // instead of throwing) whose result is assigned (`const auth = await
+  // requireActor(..)`) or discarded is inert unless the result is tested and the
+  // failure branch exits. Shapes 1-2 already judge a guard named in an `if`.
+  const callRe = /(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?((?:await\s+)?([A-Za-z_$][\w$.]*)\s*\((?:[^()]|\([^()]*\))*\))\s*;/g;
+  const pre = chars.join('');
+  while ((m = callRe.exec(pre)) !== null) {
+    // `resolve*Access` returns a level the handler branches on, not a verdict, so
+    // the result need not gate the handler
+    if (!isGuardName(m[3]) || /(?:^|\.)resolve\w*Access$/.test(m[3])) continue;
+    // Only a guard whose definition we read and which returns a verdict is
+    // judged here; one that throws / redirects / returns a Response stops the
+    // handler by itself, and one we cannot read keeps counting (not judged).
+    if (guardKind(m[3]) !== 'verdict') continue;
+    const before = pre.slice(0, m.index).split(/[;{}\n]/).pop();
+    if (/\b(?:return|if|while)\b/.test(before) || (!m[1] && /\S/.test(before))) continue;
+    const v = m[1];
+    const tail = pre.slice(m.index + m[0].length);
+    const word = v ? new RegExp(`\\b${v}\\b`) : null;
+    let enforced = false;
+    const ifs = /\bif\s*\(/g;
+    let im;
+    while (word && (im = ifs.exec(tail)) !== null) {
+      const op = im.index + im[0].length - 1;
+      const cond = balancedArgs(tail, op);
+      if (!word.test(cond)) continue;
+      const at = op + cond.length + 2;
+      const body = consequentAt(tail, at);
+      const afterBody = at + tail.slice(at).match(/^\s*/)[0].length + body.length;
+      const elseM = /^\s*else\b\s*/.exec(tail.slice(afterBody, afterBody + 60));
+      // `if (!auth.ok) return ..`, `if (refused) return refused`, or `if (auth.ok) {..} else return ..`
+      if (exits(body) || (elseM && exits(consequentAt(tail, afterBody + elseM[0].length)))) { enforced = true; break; }
+    }
+    if (!enforced) blank(m.index, m[0].length - 1);
   }
 
   // 1 + 2. `if` guards, judged on the text with shape 3 already blanked
@@ -637,6 +676,193 @@ function pathTokenVerified(routePath, handlerText) {
   });
 }
 
+/**
+ * A failure path that stops the request by ITSELF is one that throws. A
+ * returned Response (or any returned value) stops nothing unless the caller
+ * returns it, so it is a verdict. next/navigation's redirect / notFound / ...
+ * throw; they are recognised by their import from it, never by name alone (a
+ * local `redirect` that returns a value is a verdict).
+ */
+const THROWING_NAVIGATION = new Set(['redirect', 'permanentRedirect', 'notFound', 'unauthorized', 'forbidden']);
+
+/** Local names bound to a throwing next/navigation helper in this file (aliases included). */
+function navigationThrowers(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return []; }
+  const out = [];
+  for (const st of statements) {
+    if (st.form !== 'import' || st.typeOnly || !/^next\/navigation(?:\.js)?$/.test(st.spec)) continue;
+    for (const b of st.bindings) if (THROWING_NAVIGATION.has(b.imported)) out.push(b.local);
+  }
+  return out;
+}
+
+/**
+ * Calls that are known never to throw and never to stop a request. DELIBERATELY
+ * SMALL: a call in a guard's body that is not an in-repo definition proven
+ * non-stopping and not on this list makes the guard `unresolved` (it counts as
+ * a guard, as on main), so growing the list trades recall for nothing but
+ * speed. (`find` / `findIndex` are left out: they are also ORM and store lookups.) Member calls match by their full dotted name, or (ARRAY_METHODS) by
+ * the method name on any receiver.
+ */
+const SAFE_BUILTIN_CALLS = Object.freeze({
+  bare: ['String', 'Number', 'Boolean', 'Error', 'Response'],
+  dotted: ['JSON.stringify', 'Response.json', 'NextResponse.json', 'Object.keys', 'Object.entries', 'Array.isArray'],
+  roots: ['console'],
+  // Web API reads that return null rather than throw. Matched as `<receiver>.<holder>.get|has(..)`
+  // on any receiver, and as `cookies().get|has(..)` / `headers().get|has(..)` when the
+  // defining file imports cookies / headers from next/headers. NOT here, because they can
+  // throw or reach a store: req.json(), req.formData(), jwt.verify, crypto.subtle.*, any
+  // DB or session-store call.
+  webReads: { holders: ['headers', 'cookies', 'searchParams'], methods: ['get', 'has'], nextHeaders: ['cookies', 'headers'] },
+  arrayMethods: ['map', 'filter', 'some', 'every', 'includes', 'indexOf', 'join', 'slice', 'concat', 'push', 'flat', 'flatMap', 'reduce'],
+});
+const CALL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await', 'async', 'void', 'new', 'super', 'import', 'delete', 'in', 'of', 'do', 'else', 'try', 'throw']);
+
+/** Receiver chain of the call whose callee identifier starts at `idx` (`a.b.c(` -> ['a','b','c']; an unknown receiver is '?'). */
+function calleeChain(code, idx, name) {
+  const chain = [name];
+  let i = idx;
+  for (;;) {
+    let j = i - 1;
+    while (j >= 0 && /\s/.test(code[j])) j -= 1;
+    if (code[j] === '?' && code[j - 1] !== undefined && code[j + 1] === '.') j += 1;
+    if (code[j] !== '.') return chain;
+    j -= 1;
+    if (code[j] === '?') j -= 1;
+    while (j >= 0 && /\s/.test(code[j])) j -= 1;
+    if (code[j] === ')' || code[j] === ']') {
+      const head = /\b(cookies|headers)\s*\(\s*\)\s*\)?\s*$/.exec(code.slice(0, j + 1));
+      chain.unshift(head ? `${head[1]}()` : '?');
+      return chain;
+    }
+    let k = j;
+    while (k >= 0 && /[\w$]/.test(code[k])) k -= 1;
+    if (k === j) return chain;
+    chain.unshift(code.slice(k + 1, j + 1));
+    i = k + 1;
+  }
+}
+
+/** Every call in a masked body as [{ chain }] (control-flow keywords and the definition's own head excluded). */
+function callsIn(code) {
+  const out = [];
+  const re = /([A-Za-z_$][\w$]*)\s*\(/g;
+  let m;
+  while ((m = re.exec(code)) !== null) {
+    if (CALL_KEYWORDS.has(m[1]) && !/\.\s*$/.test(code.slice(0, m.index))) continue;
+    out.push({ chain: calleeChain(code, m.index, m[1]) });
+  }
+  return out;
+}
+
+/** `cookies` / `headers` imported from next/headers in this file (aliases included, by imported name). */
+function nextHeadersImports(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return []; }
+  const out = [];
+  for (const st of statements) {
+    if (st.form !== 'import' || st.typeOnly || !/^next\/headers(?:\.js)?$/.test(st.spec)) continue;
+    for (const b of st.bindings) if (SAFE_BUILTIN_CALLS.webReads.nextHeaders.includes(b.imported)) out.push(b.local);
+  }
+  return out;
+}
+
+const isSafeBuiltin = (chain, nextHeaders = []) => {
+  const { holders, methods } = SAFE_BUILTIN_CALLS.webReads;
+  if (chain.length === 1) return SAFE_BUILTIN_CALLS.bare.includes(chain[0]) || nextHeaders.includes(chain[0]);
+  const [holder, method] = chain.slice(-2);
+  if (methods.includes(method) && (holders.includes(holder) || (/\(\)$/.test(holder) && nextHeaders.includes(holder.slice(0, -2))))) return true;
+  return SAFE_BUILTIN_CALLS.dotted.includes(chain.join('.')) || SAFE_BUILTIN_CALLS.roots.includes(chain[0])
+    || SAFE_BUILTIN_CALLS.arrayMethods.includes(chain[chain.length - 1]);
+};
+
+/** Does a body throw or reject directly (or call a throwing next/navigation helper)? */
+function throwsDirectly(code, definingContent) {
+  if (/\bthrow\b|\bPromise\.reject\s*\(/.test(code)) return true;
+  return navigationThrowers(definingContent).some((n) => new RegExp(`\\b${n}\\s*\\(`).test(code));
+}
+
+/** An explicit failure return of a value: false / null / undefined / { ok: false } / a Response. */
+const FAILURE_RETURN_RE = /\breturn\s+(?:false|null|undefined)\b|\breturn\s*;|\b(?:ok|success|authorized|allowed|authenticated)\s*:\s*false\b|\breturn\s+(?:await\s+)?(?:new\s+)?(?:Next)?Response\b/;
+
+/**
+ * What a guard does when it fails, read from its DEFINITION, found through the
+ * one import graph (src/core/import-graph.js `edgesForFile`; binding names from
+ * src/core/ts-tokens.js `readImports`). `verdict` must be PROVEN; everything
+ * else is `unresolved`, which counts as a guard exactly as on main:
+ *   'stops'      a throw, Promise.reject or next/navigation redirect / notFound / ...
+ *                in the guard's body or in ANY resolved callee, whatever its name
+ *   'verdict'    ONLY IF (a) the definition resolves in the repo, (b) it has an
+ *                explicit failure return of a value (or inherits one from the
+ *                guard it wraps), (c) every call in it is an
+ *                in-repo definition itself proven `verdict`, or a SAFE_BUILTIN_CALLS
+ *                entry, and (d) no package call or member call on an unresolved
+ *                object appears in it or its callees
+ *   'unresolved' anything else, including a cycle
+ */
+function makeGuardClassifier(projectRoot, files) {
+  const fileSet = new Set(files);
+  const ctx = { projectRoot, workspaces: workspacePackageMap(projectRoot) };
+  const readCache = new Map();
+  const bodiesCache = new Map();
+  const memo = new Map();
+  const read = (f) => {
+    if (!readCache.has(f)) {
+      let t = null;
+      try { t = fs.readFileSync(f, 'utf-8'); } catch { /* unreadable: unresolved */ }
+      readCache.set(f, t);
+    }
+    return readCache.get(f);
+  };
+  const bodiesOf = (f, text) => {
+    if (!bodiesCache.has(f)) bodiesCache.set(f, new Map(namedFunctionBodies(text)));
+    return bodiesCache.get(f);
+  };
+  const importedFrom = (file, content, name) => {
+    let statements;
+    try { ({ statements } = readImports(content)); } catch { return null; }
+    let binding = null;
+    const st = statements.find((x) => x.form === 'import' && !x.typeOnly && x.bindings.some((b) => { if (b.local === name) binding = b; return b.local === name; }));
+    if (!st) return null;
+    const edge = edgesForFile(file, fileSet, ctx).find((e) => e.line >= st.line && e.line <= st.endLine);
+    return edge ? { target: edge.to, name: binding.imported || name } : null;
+  };
+  const locate = (file, content, name) => {
+    if (bodiesOf(file, content).get(name) !== undefined) return { file, text: content, name };
+    const imp = importedFrom(file, content, name);
+    const text = imp ? read(imp.target) : null;
+    return text === null ? null : { file: imp.target, text, name: imp.name };
+  };
+  const classify = (file, content, name, active) => {
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) return 'unresolved';
+    const def = locate(file, content, name);
+    if (!def) return 'unresolved';
+    const body = bodiesOf(def.file, def.text).get(def.name);
+    if (body === undefined) return 'unresolved';
+    const key = `${def.file}#${def.name}`;
+    if (memo.has(key)) return memo.get(key);
+    if (active.has(key)) return 'unresolved';
+    const code = maskOf(body);
+    let kind;
+    if (throwsDirectly(code, def.text)) kind = 'stops';
+    else {
+      active.add(key);
+      const kinds = callsIn(code).filter((c) => !isSafeBuiltin(c.chain, nextHeadersImports(def.text)))
+        .map((c) => (c.chain.length === 1 && c.chain[0] !== def.name ? classify(def.file, def.text, c.chain[0], active) : 'unresolved'));
+      active.delete(key);
+      if (kinds.includes('stops')) kind = 'stops';
+      else if (kinds.includes('unresolved')) kind = 'unresolved';
+      // every callee proven `verdict`: a wrapper inherits it; with no callee to inherit from the body needs its own failure return
+      else kind = kinds.length > 0 || FAILURE_RETURN_RE.test(code) ? 'verdict' : 'unresolved';
+    }
+    // a result reached through a cycle depends on the path; only top-level results are cached
+    if (active.size === 0) memo.set(key, kind);
+    return kind;
+  };
+  return (file, content) => (name) => classify(file, content, name, new Set());
+}
+
 let namedFnContent = null;
 let namedFnBodies = null;
 /** name -> body text for the functions and arrow consts defined in a file. */
@@ -650,7 +876,10 @@ function namedFunctionBodies(content) {
     const name = m[1] || m[2];
     if (out.has(name)) continue;
     const from = m.index + m[0].length;
-    const open = code.indexOf('{', from - 1);
+    // A function declaration ends its match at `(`: skip the parameter list, so
+    // `opts: { role: string }` is not read as the body.
+    const afterParams = m[1] ? from + balancedArgs(code, from - 1).length + 1 : from - 1;
+    const open = code.indexOf('{', afterParams);
     const stop = code.indexOf(';', from);
     if (open === -1 || (stop !== -1 && stop < open && m[2])) {
       out.set(name, content.slice(m.index, m.index + 300));
@@ -783,6 +1012,7 @@ class AuthBypassDetector extends BaseModule {
     };
 
     this._checkSessionFixationAndAdminGates(projectRoot, files, result);
+    this._guardClassifier = makeGuardClassifier(projectRoot, files);
 
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
@@ -1087,7 +1317,7 @@ class AuthBypassDetector extends BaseModule {
         if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
 
         const body = extractHandlerBody(content, matchIdx);
-        if (hasAuth(withoutInertGuards(stripComments(body)))) continue;
+        if (hasAuth(withoutInertGuards(stripComments(body), this._guardClassifier(file, content)))) continue;
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
@@ -1191,7 +1421,7 @@ class AuthBypassDetector extends BaseModule {
         // A loopback guard's own 401/403 rejection is not a credential check,
         // so it is cut out before the auth vocabulary is applied.
         const handlerText = loopbackGated ? withoutLoopbackGuard(all) : all;
-        if (hasAuth(withoutInertGuards(stripComments(handlerText)))) continue;
+        if (hasAuth(withoutInertGuards(stripComments(handlerText), this._guardClassifier(file, content)))) continue;
 
         // The path is the credential and the handler verifies it.
         if (pathTokenVerified(routePath, all)) continue;
@@ -1223,3 +1453,4 @@ class AuthBypassDetector extends BaseModule {
 }
 
 module.exports = AuthBypassDetector;
+module.exports.SAFE_BUILTIN_CALLS = SAFE_BUILTIN_CALLS;
