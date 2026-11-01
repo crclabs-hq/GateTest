@@ -170,9 +170,8 @@ describe('work budget: a giant single function is bounded', () => {
     const checks = [];
     await new ErrorSwallow().run({ addCheck: (n, p, d = {}) => checks.push({ n, p, ...d }) }, { projectRoot: root });
     const lines = fs.readFileSync(path.join(root, 'src/giant.ts'), 'utf-8').split('\n').length;
-    const nc = checks.find((c) => c.n.startsWith('error-swallow:compensation-unchecked:'));
     assert.ok(lines > MAX_LINES, `the fixture is over the cap (${lines} lines)`);
-    assert.ok(nc, 'the over-cap file is reported, not skipped silently');
-    assert.match(nc.message, /NOT CHECKED for compensation scope: .*cap/);
+    const nc = checks.find((c) => c.n.startsWith('error-swallow:compensation-unchecked:'));
+    assert.match(nc && nc.message, /NOT CHECKED for compensation scope: .*cap/);
   });
 });

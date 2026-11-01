@@ -22,6 +22,7 @@
 const lang = require('./test-integrity-lang');
 const { TITLE_BY_ID } = require('./test-integrity-catalog');
 const { testSubjectStem } = require('./test-paths');
+const { isWallClockCeilingAssertion } = require('./wall-clock-ceiling');
 
 const { prepareHunk, changeRun, tokensOf, groupByFile, removedLineBag, consumeFromBag, focusKind, skipKind } = lang;
 
@@ -186,6 +187,11 @@ function collectAssertions(prepared, out) {
       // The whole test went: test-count-drop says so once, at its opener, and the
       // older per-assertion warning inside it has nothing to add.
       if (insideRemovedTest(p, i) || openerDropped(out, p, i) || replacedBySkip(p, i)) { claim(out.claimed, p, i); continue; }
+      // A wall-clock ceiling (`ms < 2000`, `Date.now() - t < 5000`) measures the runner, not the
+      // code: deleting one is how a test stops failing on a busy machine, and the removed line
+      // itself is the evidence (it names the clock difference and a literal ceiling). The
+      // deterministic outcome beside it, if any, keeps being asserted.
+      if (isWallClockCeilingAssertion(p.raw[i])) { claim(out.claimed, p, i); continue; }
       const removed = new Set(tokensOf(p.raw[i]));
       // Moved, re-indented or strengthened: some added assertion carries every token.
       const moved = pools.get(p.file).find((e) => !e.used && [...removed].every((t) => e.tokens.has(t)));

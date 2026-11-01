@@ -257,6 +257,36 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     });
   }
 
+  // A wall-clock ceiling measures the runner's load (PR 7751: `ms < 2000` "took 6473 ms"), so
+  // deleting one is the fix for a flaky test. The evidence is the removed line itself.
+  const TIMED_BASE = "describe('work', () => {\n  it('is bounded', () => {\n    const t = Date.now();\n    const out = run();\n    const ms = Date.now() - t;\n    assert.ok(ms < 2000, `took ${ms} ms`);\n    assert.ok(out.length > 0);\n  });\n});\n";
+  it('NEGATIVE: deleting a wall-clock ceiling (ms < 2000) is not a removed assertion', async () => {
+    const head = TIMED_BASE.replace("    assert.ok(ms < 2000, `took ${ms} ms`);\n", '');
+    const checks = await scan({ 'tests/a.test.js': TIMED_BASE }, { 'tests/a.test.js': head });
+    assert.equal(of(checks, 'assertion-removed').length, 0, JSON.stringify(checks.map((c) => c.name)));
+    assert.equal(of(checks, 'assertion-deleted').length, 0, 'the older warning is superseded too');
+  });
+
+  it('NEGATIVE: deleting a ceiling written as Date.now() - t < N, or .toBeLessThan(N), is not either', async () => {
+    for (const line of ['    assert.ok(Date.now() - t < 5000);', '    expect(Date.now() - t).toBeLessThan(5000);']) {
+      const base = `describe('work', () => {\n  it('is bounded', () => {\n    const t = Date.now();\n${line}\n  });\n});\n`;
+      const head = base.replace(`${line}\n`, '');
+      const checks = await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head });
+      assert.equal(of(checks, 'assertion-removed').length, 0, line);
+    }
+  });
+
+  // POSITIVE CONTROL: the exemption is tied to the removed line's own text, not to the file or to
+  // any `<` comparison. A bound on a count, a computed ceiling and a plain equality still fire.
+  for (const line of ['    assert.ok(out.length < 2000);', '    assert.ok(ms < BUDGET_MS + 1000);', '    assert.equal(out.length, 3);']) {
+    it(`POSITIVE: deleting \`${line.trim()}\` is still a removed assertion`, async () => {
+      const base = TIMED_BASE.replace("    assert.ok(ms < 2000, `took ${ms} ms`);", line);
+      const head = base.replace(`${line}\n`, '');
+      const checks = await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head });
+      assert.equal(of(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+    });
+  }
+
   it('NEGATIVE: a pure move leaves no finding of either rule; a superset elsewhere is quiet here and leaves the older warning', async () => {
     const base = "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    expect(r).toEqual({ sum: 3 });\n    const s = 1;\n  });\n});\n";
     const moved = "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    const s = 1;\n    expect(r).toEqual({ sum: 3 });\n  });\n});\n";
