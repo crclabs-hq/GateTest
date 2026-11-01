@@ -63,6 +63,17 @@
  *               warn and let humans adjudicate)
  *               (rule: `flaky-tests:self-admitted:<rel>:<line>`)
  *
+ *   7. Shared mutable state (cross-file, via the one import graph)
+ *      warning: a non-test module keeps a top-level `Map` / `Set` /
+ *               array / object that it mutates, two or more test files
+ *               import it, and none of them resets it (`NAME.clear()`,
+ *               `NAME = ...`, a call to a reset/clear/flush function the
+ *               module defines, `jest.resetModules()`). Whatever one test
+ *               leaves in the collection the next one reads: the
+ *               order-dependent leak that blocked every Tallrig deploy for
+ *               two days (issue #17804). Medium false-positive risk.
+ *               (rule: `flaky-tests:test-state-leak:<rel>:<line>:<name>`)
+ *
  * Non-goals: we don't try to run the tests or parse their ASTs. This
  * is a line-heuristic scanner. False positives are tolerable because
  * every flag is reviewed — false negatives (a missed flaky pattern)
@@ -80,6 +91,8 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { stripStringsAndComments } = require('../core/source-strip');
+const { buildImportGraph, collectSourceFiles } = require('../core/import-graph');
+const { findTestStateLeaks } = require('../core/test-state-leak');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -372,10 +385,46 @@ class FlakyTestsModule extends BaseModule {
       issues += this._scanFile(file, projectRoot, result);
     }
 
+    issues += this._scanSharedState(files, projectRoot, result);
+
     result.addCheck('flaky-tests:summary', true, {
       severity: 'info',
       message: `Flaky tests scan: ${files.length} file(s), ${issues} issue(s)`,
     });
+  }
+
+  /** Rule 7: shared mutable module state (src/core/test-state-leak.js). */
+  _scanSharedState(testFiles, projectRoot, result) {
+    let leaks;
+    try {
+      const graph = buildImportGraph({ projectRoot, files: collectSourceFiles(projectRoot) });
+      leaks = findTestStateLeaks({
+        graph,
+        testFiles: new Set(testFiles),
+        isTestPath: (abs) => this._isTestPath(repoRelative(projectRoot, abs)),
+      });
+    } catch (err) {
+      result.addCheck('flaky-tests:test-state-leak:not-checked', true, {
+        severity: 'info',
+        message: `NOT CHECKED: shared test state (import graph unavailable: ${err && err.message})`,
+      });
+      return 0;
+    }
+    let n = 0;
+    for (const f of leaks.findings) {
+      const rel = repoRelative(projectRoot, f.module);
+      const tests = f.tests.map((t) => repoRelative(projectRoot, t));
+      n += this._flag(result, `flaky-tests:test-state-leak:${rel}:${f.line}:${f.name}`, {
+        severity: 'warning',
+        file: rel,
+        line: f.line,
+        message: `${rel}:${f.line} \`${f.name}\` is module-scope mutable state shared by ${tests.length} test files (${tests.slice(0, 3).join(', ')}${tests.length > 3 ? ', ...' : ''}) and none resets it: test order decides the result`,
+        suggestion: f.resetFns.length
+          ? `Call ${f.resetFns[0]}() in a beforeEach/afterEach in each of those tests.`
+          : `Export a reset function (\`${f.name}.clear()\`) and call it in a beforeEach/afterEach, or inject the collection instead of sharing it.`,
+      });
+    }
+    return n;
   }
 
   _isTestFile(full, projectRoot) {
