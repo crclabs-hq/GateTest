@@ -1,0 +1,84 @@
+name: Heavy suite — Nightly
+
+# 07:20 UTC and on demand: EVERY tests/heavy/*.test.js, with GATETEST_REQUIRE_PG=1.
+# NON-BLOCKING: it is not the merge gate (.gluecron/workflows/ci.yml) and no PR
+# waits on it.
+#
+# Why: the merge gate runs only the heavy files it names (package smoke, the
+# inert-fixture sweep, the PostgreSQL files, the CI templates). The rest ran
+# only in a developer's local sweep, and a file nobody runs rots silently:
+# tests/heavy/admin-signed-in-smoke.test.js failed on main for a day after
+# GT-3.4 PR-b (c9614c96) made sign-in record a session row and answer 503
+# without a database, and no workflow noticed. tests/heavy-coverage.test.js now
+# fails the fast suite for any heavy file no workflow runs; this file is the
+# catch-all that makes the list complete by construction (it runs the glob).
+#
+# What it relies on:
+#   - The website is built ONCE, before the shards; the smoke test reuses a
+#     build newer than website/app instead of building inside its own hook.
+#   - GATETEST_REQUIRE_PG=1 turns "not checked: no PostgreSQL binaries" into a
+#     failure in every pg-backed heavy file (the admin smoke included: it
+#     serves the site's Neon driver from a throwaway PostgreSQL,
+#     tests/helpers/neon-http-shim.js), so a runner that loses the server
+#     package goes red here instead of passing quietly.
+#   - A step is capped at 30 minutes (precision.yml cites it). The files are
+#     dealt round-robin into three shard steps (every file in exactly one),
+#     the CI-template file, which needs 15 minutes alone, has its own step,
+#     and each file has a 10-minute cap inside its step.
+#   - Every test step runs under `if: always()` so one red never hides the
+#     next; the run is red when any step is. This workflow references NO secrets.
+
+on:
+  schedule:
+    - cron: '20 7 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  heavy:
+    runs-on: self
+    timeout-minutes: 120
+    steps:
+      - name: Install all workspaces
+        run: bash scripts/install-workspaces.sh
+
+      # `npm run build`, not bare `next build`: the same build the merge gate
+      # makes (prebuild stamps build-info).
+      - name: Build the website once
+        run: cd website && npm run build
+
+      - name: Heavy files, shard 1 of 3
+        if: always()
+        run: |
+          export GATETEST_NO_TELEMETRY=1 GATETEST_REQUIRE_PG=1
+          mapfile -t files < <(ls tests/heavy/*.test.js | grep -v ci-templates-execute | awk 'NR % 3 == 0')
+          node scripts/run-tests.js --timeout 600000 "${files[@]}"
+
+      - name: Heavy files, shard 2 of 3
+        if: always()
+        run: |
+          export GATETEST_NO_TELEMETRY=1 GATETEST_REQUIRE_PG=1
+          mapfile -t files < <(ls tests/heavy/*.test.js | grep -v ci-templates-execute | awk 'NR % 3 == 1')
+          node scripts/run-tests.js --timeout 600000 "${files[@]}"
+
+      - name: Heavy files, shard 3 of 3
+        if: always()
+        run: |
+          export GATETEST_NO_TELEMETRY=1 GATETEST_REQUIRE_PG=1
+          mapfile -t files < <(ls tests/heavy/*.test.js | grep -v ci-templates-execute | awk 'NR % 3 == 2')
+          node scripts/run-tests.js --timeout 600000 "${files[@]}"
+
+      - name: Heavy file — customer CI templates
+        if: always()
+        run: GATETEST_NO_TELEMETRY=1 GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js
+
+      # Proves nothing about the code: leaves the shared checkout as found.
+      - name: Restore files the build rewrote (shared checkout)
+        if: always()
+        run: |
+          for f in website/AGENTS.md website/app/data/build-info.json website/app/data/changelog.json; do
+            if git checkout -- "$f" 2>/dev/null; then
+              echo "checked out $f"
+            else
+              echo "could not check out $f (not tracked here?)"
+            fi
+          done
