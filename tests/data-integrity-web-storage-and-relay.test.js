@@ -98,6 +98,37 @@ describe('tokens in web storage: QUIET', () => {
   });
 });
 
+describe('tokens in web storage: dynamic keys and other client stores', () => {
+  const one = async (src, name = 'm/x.js') => fired(await scan({ [name]: src + '\n' }, STORE));
+  it('FIRES: a credential word in a literal fragment of a computed key (main fired on both)', async () => {
+    assert.strictEqual((await one('localStorage.setItem(`${prefix}_token`, v);')).length, 1);
+    assert.strictEqual((await one("localStorage.setItem(prefix + '_token', v);")).length, 1);
+    assert.strictEqual((await one("localStorage.setItem(prefix.concat('_refresh_token'), v);")).length, 1);
+  });
+  it('QUIET: a preference fragment, and a CSRF fragment (same exemption as a literal key)', async () => {
+    assert.deepStrictEqual(await one('localStorage.setItem(`${prefix}_theme`, v);'), []);
+    assert.deepStrictEqual(await one('localStorage.setItem(`${prefix}_csrf_token`, v);'), []);
+  });
+  it('NOT CHECKED: a fully opaque key and value stays undecided', async () => {
+    const cs = await scan({ 'm/o.js': 'localStorage.setItem(k, v);\n' }, 'data:pii');
+    assert.deepStrictEqual(fired(cs), []);
+    assert.strictEqual(notChecked(cs).length, 1);
+  });
+  it('localforage: FIRES on a token key and on setItems entries, QUIET on a preference', async () => {
+    assert.strictEqual((await one("localforage.setItem('token', t);")).length, 1);
+    assert.strictEqual((await one('localforage.setItems({ accessToken: tok, theme: x });')).length, 1);
+    assert.deepStrictEqual(await one("localforage.setItem('theme', t);"), []);
+    assert.strictEqual((await one('const store = localforage.createInstance({});\nstore.setItem("refresh_token", r);')).length, 1);
+  });
+  it('idb-keyval: FIRES on set/setMany/namespace, QUIET on a preference and on an unrelated set()', async () => {
+    assert.strictEqual((await one('import { set } from "idb-keyval";\nawait set("refresh_token", r);')).length, 1);
+    assert.strictEqual((await one('import { setMany as sm } from "idb-keyval";\nawait sm([["theme", a], ["jwt", b]]);')).length, 1);
+    assert.strictEqual((await one('import * as idb from "idb-keyval";\nawait idb.set("session_token", r);')).length, 1);
+    assert.deepStrictEqual(await one('import { set } from "idb-keyval";\nawait set("theme", r);'), []);
+    assert.deepStrictEqual(await one('const set = makeSet();\nset("token", t);'), []);
+  });
+});
+
 describe('tokens in web storage: NOT CHECKED', () => {
   it('an unreadable key with an opaque value is said, not passed', async () => {
     const cs = await scan({ 'l/u.js': 'localStorage.setItem(K, compute(x));\n' }, 'data:pii');

@@ -457,7 +457,7 @@ class DataIntegrityModule extends BaseModule {
   /** First credential written to web storage in one file (src/core/web-storage-secrets.js),
    *  honouring the `// pii-ok` marker on the line or the line above. */
   _webStorageHit(content, lines, relPath) {
-    if (!/localStorage|sessionStorage|[sS]torage\b/.test(content)) return { hit: null, notChecked: [] };
+    if (!/[sS]torage\b|localforage|idb-keyval/i.test(content)) return { hit: null, notChecked: [] };
     const { writes, notChecked } = findWebStorageSecretWrites(content, relPath);
     const hit = writes.find((w) => !/\/\/\s*(pii-ok|data-ok)\b/.test(`${lines[w.line - 2] || ''}\n${lines[w.line - 1] || ''}`));
     return { hit: hit || null, notChecked };
