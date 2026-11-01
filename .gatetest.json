@@ -1,5 +1,13 @@
 {
   "owner": "crclabs-hq",
+  "ci": { "host": "gluecron" },
+  "retiredHosts": [
+    { "host": "gatetest.ai", "replacement": "gatetest.io (siteUrl())" },
+    { "host": "149.28.119.158", "replacement": "box B 64.177.13.38 (ssh tallrig)" },
+    { "host": "gluecron.vapron.ai", "replacement": "gluecron.com" },
+    { "host": "vercel.app", "replacement": "Tallrig (CLAUDE.md DEPLOYMENT DOCTRINE)" },
+    { "host": "onrender.com", "replacement": "Tallrig (CLAUDE.md DEPLOYMENT DOCTRINE)" }
+  ],
   "modules": {
     "prSize": {
       "maxLinesChangedWarning": 1000,

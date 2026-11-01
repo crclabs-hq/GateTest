@@ -82,3 +82,9 @@ syntax@docs/handoff/briefs/*-workflow.js
 # Whole-file scope; this file is a single-purpose forwarder to mcp-remote-core.cjs;
 # re-check if routes are added here.
 authBypass:*@packages/mcp-remote/src/index.ts
+
+# Retired-host references that are the point of the file, not a leak (recall #17804): the legacy-host
+# redirect list, the HN monitor's old-name search terms, and the dated changelog (evidence, never rewritten).
+hardcoded-url:retired-host@website/app/lib/legacy-site-hosts.js
+hardcoded-url:retired-host@website/app/lib/trainers/hacker-news-monitor.js
+hardcoded-url:retired-host@website/app/data/changelog.json
