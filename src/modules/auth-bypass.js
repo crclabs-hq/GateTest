@@ -43,6 +43,9 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
 const { isIllustrationPath } = require('../core/scan-scope');
+const { edgesForFile } = require('../core/import-graph');
+const { readImports } = require('../core/ts-tokens');
+const { workspacePackageMap } = require('../core/workspaces');
 const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
 const { isHttpClientCall } = require('../core/http-client-calls');
 const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
@@ -106,7 +109,7 @@ const AUTH_READS = [
 // up with how teams name their guards — GateTest's own admin API uses
 // `isAdminRequest`, which `\bisAdmin\b` never matched, so the module reported
 // 83 "unprotected" admin routes on this repo (2026-08-18 audit).
-const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensure|need|needs|with|must|guard|enforce|validate|authorize|authorise|protect)(?:[A-Z][A-Za-z0-9]*?)?(?:Auth|Admin|Access|Session|Permission|Perm|User|Owner|Role|Login|Logged|Token|Scope|Api[Kk]ey|Secret|Signature|Signed|Cron|Tick|Bearer|Credential|Identity|Principal|Member|Tenant|Account)\w*\b|\bpassport\.authenticate\b|\bauthenticate[A-Z]\w*\b|\bresolve\w*Access\b|\b(?:auth|authn|authz)\s*\(|\b(?:authGuard|jwtGuard|apiKeyGuard|adminOnly|adminGuard|requireAdmin|isAuthorisedTick|isAuthorizedTick)\b/;
+const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensure|need|needs|with|must|guard|enforce|validate|authorize|authorise|protect)(?:[A-Z][A-Za-z0-9]*?)?(?:Auth|Admin|Access|Session|Permission|Perm|User|Owner|Role|Login|Logged|Token|Scope|Api[Kk]ey|Secret|Signature|Signed|Cron|Tick|Bearer|Credential|Identity|Principal|Member|Actor|Tenant|Account)\w*\b|\bpassport\.authenticate\b|\bauthenticate[A-Z]\w*\b|\bresolve\w*Access\b|\b(?:auth|authn|authz)\s*\(|\b(?:authGuard|jwtGuard|apiKeyGuard|adminOnly|adminGuard|requireAdmin|isAuthorisedTick|isAuthorizedTick)\b/;
 
 const AUTH_SIGNAL_RE = new RegExp(
   [
@@ -558,7 +561,7 @@ function credentialEnforced(text) {
  * The success form without an else (`if (await isAdmin(req)) { work() }`) and
  * a failure branch with an else are left alone.
  */
-function withoutInertGuards(text) {
+function withoutInertGuards(text, guardKind = () => 'unresolved') {
   const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
   const PASSES_ON_RE = /\bnext\s*\(\s*(?:['"`]\w*['"`])?\s*\)/;
   const FAILURE_COND_RE = /(?:^|[^=!<>&|])!(?!=)|!==?|===?\s*(?:false|null|undefined)\b/;
@@ -576,6 +579,42 @@ function withoutInertGuards(text) {
     const stmt = text.slice(0, m.index).split(/[;{}\n]/).pop();
     if (/\breturn\s*$/.test(stmt) || /\b(?:if|while)\s*\(/.test(stmt)) continue;
     blank(m.index, m[1].length);
+  }
+
+  // 4. a VERDICT guard (its definition is in the repo and, on failure, returns
+  // instead of throwing) whose result is assigned (`const auth = await
+  // requireActor(..)`) or discarded is inert unless the result is tested and the
+  // failure branch exits. Shapes 1-2 already judge a guard named in an `if`.
+  const callRe = /(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?((?:await\s+)?([A-Za-z_$][\w$.]*)\s*\((?:[^()]|\([^()]*\))*\))\s*;/g;
+  const pre = chars.join('');
+  while ((m = callRe.exec(pre)) !== null) {
+    // `resolve*Access` returns a level the handler branches on, not a verdict, so
+    // the result need not gate the handler
+    if (!isGuardName(m[3]) || /(?:^|\.)resolve\w*Access$/.test(m[3])) continue;
+    // Only a guard whose definition we read and which returns a verdict is
+    // judged here; one that throws / redirects / returns a Response stops the
+    // handler by itself, and one we cannot read keeps counting (not judged).
+    if (guardKind(m[3]) !== 'verdict') continue;
+    const before = pre.slice(0, m.index).split(/[;{}\n]/).pop();
+    if (/\b(?:return|if|while)\b/.test(before) || (!m[1] && /\S/.test(before))) continue;
+    const v = m[1];
+    const tail = pre.slice(m.index + m[0].length);
+    const word = v ? new RegExp(`\\b${v}\\b`) : null;
+    let enforced = false;
+    const ifs = /\bif\s*\(/g;
+    let im;
+    while (word && (im = ifs.exec(tail)) !== null) {
+      const op = im.index + im[0].length - 1;
+      const cond = balancedArgs(tail, op);
+      if (!word.test(cond)) continue;
+      const at = op + cond.length + 2;
+      const body = consequentAt(tail, at);
+      const afterBody = at + tail.slice(at).match(/^\s*/)[0].length + body.length;
+      const elseM = /^\s*else\b\s*/.exec(tail.slice(afterBody, afterBody + 60));
+      // `if (!auth.ok) return ..`, `if (refused) return refused`, or `if (auth.ok) {..} else return ..`
+      if (exits(body) || (elseM && exits(consequentAt(tail, afterBody + elseM[0].length)))) { enforced = true; break; }
+    }
+    if (!enforced) blank(m.index, m[0].length - 1);
   }
 
   // 1 + 2. `if` guards, judged on the text with shape 3 already blanked
@@ -637,6 +676,106 @@ function pathTokenVerified(routePath, handlerText) {
   });
 }
 
+/**
+ * A failure path that stops the request by ITSELF is one that throws. A
+ * returned Response (or any returned value) stops nothing unless the caller
+ * returns it, so it is a verdict. next/navigation's redirect / notFound / ...
+ * throw; they are recognised by their import from it, never by name alone (a
+ * local `redirect` that returns a value is a verdict).
+ */
+const THROWING_NAVIGATION = new Set(['redirect', 'permanentRedirect', 'notFound', 'unauthorized', 'forbidden']);
+
+/** Local names bound to a throwing next/navigation helper in this file (aliases included). */
+function navigationThrowers(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return []; }
+  const out = [];
+  for (const st of statements) {
+    if (st.form !== 'import' || st.typeOnly || !/^next\/navigation(?:\.js)?$/.test(st.spec)) continue;
+    for (const b of st.bindings) if (THROWING_NAVIGATION.has(b.imported)) out.push(b.local);
+  }
+  return out;
+}
+
+/** Does this definition throw on its own failure path? `Promise.reject(..)` is a throw. */
+function throwsOnFailure(body, definingContent) {
+  const code = maskOf(body);
+  if (/\bthrow\b|\bPromise\.reject\s*\(/.test(code)) return true;
+  return navigationThrowers(definingContent).some((n) => new RegExp(`\\b${n}\\s*\\(`).test(code));
+}
+
+/** Names called inside a guard body that look like guards themselves (a wrapper's callees). */
+function nestedGuardCalls(body, self) {
+  const names = new Set();
+  const re = /(?<![\w$])([A-Za-z_$][\w$.]*)\s*\(/g;
+  const code = maskOf(body);
+  let m;
+  while ((m = re.exec(code)) !== null) if (m[1] !== self && AUTH_SIGNAL_RE.test(m[1])) names.add(m[1]);
+  return [...names];
+}
+
+/**
+ * What a guard does when it fails, read from its DEFINITION, which is found
+ * through the one import graph (src/core/import-graph.js `edgesForFile`; the
+ * binding names come from src/core/ts-tokens.js `readImports`, the same reader
+ * the graph uses):
+ *   'verdict'    -- defined in the repo; its failure path RETURNS a value (a Response
+ *                   included), so the caller must test it and exit
+ *   'stops'      -- defined in the repo and throws (incl. Promise.reject and
+ *                   next/navigation redirect())
+ *   'unresolved' -- a package import, a member call (`auth.protect`), a name with no
+ *                   definition we can read, or a cycle: counts as a guard, as before
+ * A wrapper that calls another guard inherits that guard's class (any throwing
+ * callee makes it `stops`; any unresolvable one makes it `unresolved`, never
+ * `verdict`); recursion is cycle-guarded.
+ */
+function makeGuardClassifier(projectRoot, files) {
+  const fileSet = new Set(files);
+  const ctx = { projectRoot, workspaces: workspacePackageMap(projectRoot) };
+  const readCache = new Map();
+  const read = (f) => {
+    if (!readCache.has(f)) {
+      let t = null;
+      try { t = fs.readFileSync(f, 'utf-8'); } catch { /* unreadable: unresolved */ }
+      readCache.set(f, t);
+    }
+    return readCache.get(f);
+  };
+  const importedFrom = (file, content, name) => {
+    let statements;
+    try { ({ statements } = readImports(content)); } catch { return null; }
+    let binding = null;
+    const st = statements.find((x) => x.form === 'import' && !x.typeOnly && x.bindings.some((b) => { if (b.local === name) binding = b; return b.local === name; }));
+    if (!st) return null;
+    const edge = edgesForFile(file, fileSet, ctx).find((e) => e.line >= st.line && e.line <= st.endLine);
+    return edge ? { target: edge.to, name: binding.imported || name } : null;
+  };
+  const classify = (file, content, name, active) => {
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) return 'unresolved';
+    let defFile = file;
+    let text = content;
+    let defName = name;
+    if (namedFunctionBodies(content).get(name) === undefined) {
+      const imp = importedFrom(file, content, name);
+      text = imp ? read(imp.target) : null;
+      if (text === null) return 'unresolved';
+      defFile = imp.target;
+      defName = imp.name;
+    }
+    const body = namedFunctionBodies(text).get(defName);
+    if (body === undefined) return 'unresolved';
+    if (throwsOnFailure(body, text)) return 'stops';
+    const key = `${defFile}#${defName}`;
+    if (active.has(key)) return 'unresolved';
+    active.add(key);
+    const kinds = nestedGuardCalls(body, defName).map((n) => classify(defFile, text, n, active));
+    active.delete(key);
+    if (kinds.includes('stops')) return 'stops';
+    return kinds.includes('unresolved') ? 'unresolved' : 'verdict';
+  };
+  return (file, content) => (name) => classify(file, content, name, new Set());
+}
+
 let namedFnContent = null;
 let namedFnBodies = null;
 /** name -> body text for the functions and arrow consts defined in a file. */
@@ -650,7 +789,10 @@ function namedFunctionBodies(content) {
     const name = m[1] || m[2];
     if (out.has(name)) continue;
     const from = m.index + m[0].length;
-    const open = code.indexOf('{', from - 1);
+    // A function declaration ends its match at `(`: skip the parameter list, so
+    // `opts: { role: string }` is not read as the body.
+    const afterParams = m[1] ? from + balancedArgs(code, from - 1).length + 1 : from - 1;
+    const open = code.indexOf('{', afterParams);
     const stop = code.indexOf(';', from);
     if (open === -1 || (stop !== -1 && stop < open && m[2])) {
       out.set(name, content.slice(m.index, m.index + 300));
@@ -783,6 +925,7 @@ class AuthBypassDetector extends BaseModule {
     };
 
     this._checkSessionFixationAndAdminGates(projectRoot, files, result);
+    this._guardClassifier = makeGuardClassifier(projectRoot, files);
 
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
@@ -1087,7 +1230,7 @@ class AuthBypassDetector extends BaseModule {
         if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
 
         const body = extractHandlerBody(content, matchIdx);
-        if (hasAuth(withoutInertGuards(stripComments(body)))) continue;
+        if (hasAuth(withoutInertGuards(stripComments(body), this._guardClassifier(file, content)))) continue;
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
@@ -1191,7 +1334,7 @@ class AuthBypassDetector extends BaseModule {
         // A loopback guard's own 401/403 rejection is not a credential check,
         // so it is cut out before the auth vocabulary is applied.
         const handlerText = loopbackGated ? withoutLoopbackGuard(all) : all;
-        if (hasAuth(withoutInertGuards(stripComments(handlerText)))) continue;
+        if (hasAuth(withoutInertGuards(stripComments(handlerText), this._guardClassifier(file, content)))) continue;
 
         // The path is the credential and the handler verifies it.
         if (pathTokenVerified(routePath, all)) continue;

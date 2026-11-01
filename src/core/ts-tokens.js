@@ -114,10 +114,11 @@ function readImportStatement(tokens, i, raw) {
       if (at(j).v === 'type' && at(j).t === 'id' && at(j + 1).t === 'id' && at(j + 1).v !== 'as' ) { bTypeOnly = true; j += 1; }
       else if (at(j).v === 'type' && at(j).t === 'id' && at(j + 1).v === 'as' && at(j + 2).t === 'id' && at(j + 3).v === 'as') { bTypeOnly = true; j += 1; }
       if (at(j).t !== 'id' && at(j).t !== 'str') { j += 1; continue; }
-      let local = at(j).v;
+      const imported = at(j).v;
+      let local = imported;
       j += 1;
       if (at(j).v === 'as' && at(j + 1).t === 'id') { local = at(j + 1).v; j += 2; }
-      bindings.push({ local, typeOnly: bTypeOnly });
+      bindings.push({ local, imported, typeOnly: bTypeOnly });
       if (at(j).v === ',') j += 1;
     }
     j += 1; // past `}`
