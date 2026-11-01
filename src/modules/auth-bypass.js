@@ -706,7 +706,7 @@ function navigationThrowers(content) {
  * the method name on any receiver.
  */
 const SAFE_BUILTIN_CALLS = Object.freeze({
-  bare: ['String', 'Number', 'Boolean', 'Error', 'Response', 'URL'],
+  bare: ['String', 'Number', 'Boolean', 'Error', 'Response'],
   dotted: ['JSON.stringify', 'Response.json', 'NextResponse.json', 'Object.keys', 'Object.entries', 'Array.isArray'],
   roots: ['console'],
   // Web API reads that return null rather than throw. Matched as `<receiver>.<holder>.get|has(..)`

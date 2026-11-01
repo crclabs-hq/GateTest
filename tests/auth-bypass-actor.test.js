@@ -266,13 +266,18 @@ describe('authBypass -- Web API reads that return null rather than throw', () =>
     assert.equal((await run(lib)).length, 1);
   });
 
-  it('FIRES: headers().get / searchParams.get / nextUrl.searchParams.has / new URL reads', async () => {
-    const lib = 'import { headers } from "next/headers";\nexport async function requireAuth(req: Request & { nextUrl: URL }) {\n  const h = headers().get("x");\n  const q = new URL(req.url).searchParams.get("k");\n  const p = req.nextUrl.searchParams.has("p");\n  if (!h || !q || !p) return false;\n  return true;\n}\n';
+  it('FIRES: headers().get / nextUrl.searchParams.get / nextUrl.searchParams.has reads', async () => {
+    const lib = 'import { headers } from "next/headers";\nexport async function requireAuth(req: Request & { nextUrl: URL }) {\n  const h = headers().get("x");\n  const q = req.nextUrl.searchParams.get("k");\n  const p = req.nextUrl.searchParams.has("p");\n  if (!h || !q || !p) return false;\n  return true;\n}\n';
     assert.equal((await run(lib)).length, 1);
   });
 
   it('QUIET: cookies() NOT imported from next/headers is an unresolved call', async () => {
     const lib = 'import { cookies } from "some-cookie-lib";\nexport async function requireAuth(req: Request) {\n  const s = cookies().get("s");\n  if (!s) return null;\n  return s;\n}\n';
+    assert.equal((await run(lib)).length, 0);
+  });
+
+  it('QUIET: a guard relying on new URL(raw) throwing is unresolved (URL is not allow-listed)', async () => {
+    const lib = 'export async function requireAuth(req: Request) {\n  const u = new URL(req.url);\n  if (!u.searchParams.get("k")) return false;\n  return true;\n}\n';
     assert.equal((await run(lib)).length, 0);
   });
 });
