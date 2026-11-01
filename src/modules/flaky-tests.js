@@ -96,7 +96,7 @@ const BaseModule = require('./base-module');
 const { stripStringsAndComments } = require('../core/source-strip');
 const { buildImportGraph, collectSourceFiles } = require('../core/import-graph');
 const { findTestStateLeaks } = require('../core/test-state-leak');
-const { TIGHT_CEILING_MS, hasTightCeiling } = require('../core/wall-clock-ceiling');
+const { TIGHT_CEILING_MS, CLOCK_READ_RE, hasTightCeiling } = require('../core/wall-clock-ceiling');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -279,7 +279,6 @@ function timerIsGuard(masked, maskedAll, i, code, idx) {
 // A term that IS a point in time: a clock read, or an identifier whose
 // assignment reads the clock (`const start = Date.now()`,
 // `const expiry = new Date(Date.now() + day)`).
-const CLOCK_READ_RE = /\b(?:Date\.now\s*\(\s*\)|performance\.now\s*\(\s*\)|new\s+Date\s*\(\s*\))/;
 function isTimePoint(term, maskedAll) {
   const t = String(term).trim();
   if (CLOCK_READ_RE.test(t)) return true;
