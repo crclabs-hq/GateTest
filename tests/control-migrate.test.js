@@ -69,11 +69,21 @@ describe('the shipped migrations', () => {
   const dir = path.join(WEB, 'migrations');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
 
-  it('are numbered 0001-0019 only (0020-0049 are reserved), idempotent, and apply through the runner', async () => {
+  // Each Mission Control stage owns a block: core 0001-0019, step-up 0020-0029,
+  // persistence 0030-0049. Every shipped file is checked; the core tables must
+  // sit in core's own block.
+  it('are uniquely numbered 0001-0049, idempotent, apply through the runner, and core holds 0001-0019', async () => {
     assert.ok(files.length >= 7);
+    const seen = new Set();
     for (const f of files) {
+      assert.match(f, /^\d{4}_[a-z0-9_]+\.sql$/, `${f}: name is not NNNN_name.sql`);
       const n = Number(f.slice(0, 4));
-      assert.ok(n >= 1 && n <= 19, `${f} is outside 0001-0019`);
+      assert.ok(n >= 1 && n <= 49, `${f} is outside 0001-0049`);
+      assert.ok(!seen.has(n), `${f} reuses number ${n}`);
+      seen.add(n);
+      if (/^\d{4}_control_(audit|sessions|roles|events|heartbeats|severity_overrides|tenant_controls)\.sql$/.test(f)) {
+        assert.ok(n <= 19, `${f} is a core table outside core's block 0001-0019`);
+      }
       const body = fs.readFileSync(path.join(dir, f), 'utf8');
       for (const s of migrate.statementsOf(body)) {
         assert.match(s, /IF NOT EXISTS|CREATE OR REPLACE|DROP TRIGGER IF EXISTS|CREATE TRIGGER/, `${f}: non-idempotent statement: ${s.slice(0, 60)}`);
