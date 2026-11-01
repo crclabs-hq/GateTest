@@ -81,6 +81,13 @@
  *            every declared env source (deploy will boot a broken app).
  *            (rule: `env-vars:missing-from-example:<KEY>`)
  *
+ *   info:    a default port (`process.env.X ?? 6432`, `*_PORT=` in an env
+ *            example, a compose `${X:-6432}`, a local URL default) that
+ *            nothing in the repo listens on (`listen(`, compose ports,
+ *            EXPOSE, unit file). NOT CHECKED when the repo declares no
+ *            listener at all.
+ *            (rule: `env-vars:default-listener:<KEY>:<port>:<file>`)
+ *
  *   warning: `X=...` declared in `.env.example` (or any `.env*` file) but
  *            nothing reads it anywhere in source. The finding points at the
  *            declaring file and line.
@@ -100,6 +107,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { listWorkspacePackages, nearestWorkspacePackage } = require('../core/workspaces');
 const BaseModule = require('./base-module');
+const { analyzeDefaultListeners } = require('../core/default-listener');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -460,10 +468,42 @@ class EnvVarsModule extends BaseModule {
       });
     }
 
+    issues += this._scanDefaultListeners(projectRoot, result);
+
     result.addCheck('env-vars:summary', true, {
       severity: 'info',
       message: `Env-vars scan: declared=${declared.size}, referenced=${referenced.size}, issues=${issues}`,
     });
+  }
+
+  /**
+   * Rule `default-listener` (advisory): a default port nothing in the repo
+   * listens on (src/core/default-listener.js; issue #17804). Kept apart from
+   * the declared-vs-referenced passes above: it reads ports, not keys.
+   */
+  _scanDefaultListeners(projectRoot, result) {
+    const files = this._collectFiles(projectRoot, ['*'], EXTRA_EXCLUDES);
+    const r = analyzeDefaultListeners({ files, root: projectRoot, isTestPath: (rel) => this._isTestPath(rel) });
+    if (r.notChecked) {
+      const list = r.notChecked.candidates.slice(0, 5).map((d) => `${d.name}=${d.port}`).join(', ');
+      result.addCheck('env-vars:default-listener:not-checked', true, {
+        severity: 'info',
+        message: `NOT CHECKED: ${r.notChecked.candidates.length} default port(s) (${list}) but no listener is declared in this repo (no listen(), compose ports, EXPOSE or unit file), so whether anything serves them is unknown`,
+      });
+      return 0;
+    }
+    let n = 0;
+    for (const d of r.findings) {
+      n += this._flag(result, `env-vars:default-listener:${d.name}:${d.port}:${d.file}`, {
+        severity: 'info',
+        key: d.name,
+        file: d.file,
+        line: d.line,
+        message: `\`${d.name}\` defaults to port ${d.port} (${d.file}:${d.line}) but nothing in this repo listens on ${d.port} (listeners declared: ${r.listeners.join(', ') || 'none'}): a deploy that omits the variable connects to nothing`,
+        suggestion: `Point the default at a port something serves, declare the service that listens on ${d.port} (compose ports, unit file, EXPOSE), or make \`${d.name}\` required instead of defaulted.`,
+      });
+    }
+    return n;
   }
 
   /**
