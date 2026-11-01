@@ -400,6 +400,14 @@ const SERVER_ROOT_RE = /\bBun\.serve\s*\(|\bcreateServer\s*\(|\bapp\.listen\s*\(
  */
 function serverReachable(fileSet, projectRoot) {
   const graph = buildImportGraph({ projectRoot, files: [...fileSet] });
+  // Runtime edges plus function-scoped (lazy) ones: a literal `await import("./x")`
+  // is a real way for a request to reach `x`. Type-only edges are not.
+  const adj = new Map();
+  for (const e of graph.edges) {
+    if (e.kind === 'type') continue;
+    if (!adj.has(e.from)) adj.set(e.from, []);
+    adj.get(e.from).push(e.to);
+  }
   const seen = new Set();
   const stack = [];
   for (const f of fileSet) {
@@ -408,11 +416,15 @@ function serverReachable(fileSet, projectRoot) {
     if (hasRouteHandler(text) || SERVER_ROOT_RE.test(text) || /(?:^|[\\/])pages[\\/]api[\\/]/.test(f)) { seen.add(f); stack.push(f); }
   }
   while (stack.length) {
-    for (const to of graph.runtimeGraph.get(stack.pop()) || []) {
+    for (const to of adj.get(stack.pop()) || []) {
       if (!seen.has(to)) { seen.add(to); stack.push(to); }
     }
   }
-  return seen;
+  // A non-literal require()/import() in a reached file is a load the graph
+  // cannot name: whatever it loads may be reachable too.
+  let unknownLoads = false;
+  for (const f of seen) if (graph.dynamic.has(f)) { unknownLoads = true; break; }
+  return { seen, unknownLoads };
 }
 
 module.exports = {

@@ -336,7 +336,8 @@ class AsyncIterationModule extends BaseModule {
     if (/^#!|\bprocess\.argv\b|require\.main\s*===\s*module|import\.meta\.main/m.test(content)) return false;
     if (hasRouteHandler(content)) return true;
     if (!this._reach) this._reach = serverReachable(this._fileSet, this._root);
-    return this._reach.has(file);
+    if (this._reach.seen.has(file)) return true;
+    return this._reach.unknownLoads ? 'unknown' : false;
   }
 
   // One file's analysis, fenced: a throw here must never close the customer's
@@ -357,7 +358,8 @@ class AsyncIterationModule extends BaseModule {
   _analyzeStreamStalls(file, rel, content, masked, result) {
     if (!this._fileSet) this._fileSet = new Set(collectSourceFiles(this._root));
     const fileSet = this._fileSet;
-    if (!this._isServerPath(rel, file, content)) return 0;
+    const serverPath = this._isServerPath(rel, file, content);
+    if (!serverPath) return 0;
     const m = masked.join('\n');
     const reads = new Map();
     const read = (f) => {
@@ -376,6 +378,17 @@ class AsyncIterationModule extends BaseModule {
       });
     }
     let n = 0;
+    if (serverPath === 'unknown') {
+      // Not reachable by any edge the graph can name, but a reached file loads
+      // something by a computed specifier: this file might be on a request path.
+      for (const h of hits) {
+        result.addCheck(`async-iteration:stream-decode-stall-not-checked:${rel}:${h.line}`, true, {
+          severity: 'info', file: rel, line: h.line,
+          message: `${rel}:${h.line} a whole stream is read and split, but whether this file serves a request could not be decided (a handler loads modules by a computed specifier) — not checked`,
+        });
+      }
+      return 0;
+    }
     for (const h of hits) {
       n += this._flag(result, `async-iteration:stream-decode-stall:${rel}:${h.line}`, {
         severity: 'warning', file: rel, line: h.line,

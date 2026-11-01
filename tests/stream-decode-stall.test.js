@@ -91,6 +91,36 @@ describe('stream-decode-stall — scope, recall and crash safety', () => {
     assert.strictEqual(fired(await run(tmp)).length, 1);
   });
 
+  const HOOK = 'import { ensure } from "../lib/onboard";\nexport async function onPostReceive() { await ensure(); }\n';
+  const ONBOARD = 'export async function ensure() {\n  const proc = Bun.spawn(["git", "ls-tree", "-r", "HEAD"], { stdout: "pipe" });\n  const text = await new Response(proc.stdout).text();\n  return text.split("\\n").map((s) => s.trim());\n}\n';
+  const OUTBOX = 'export async function recordPush() {\n  const fan = (await import("../hooks/post-receive")).onPostReceive;\n  await fan();\n}\n';
+
+  it('positive: route -> static import -> lib that dynamically imports a hook -> lib with the stall', async () => {
+    write(tmp, 'src/routes/git.ts', 'import { recordPush } from "../lib/outbox";\napp.post("/git/receive", async (c) => { await recordPush(); return c.text("ok"); });\n');
+    write(tmp, 'src/lib/outbox.ts', OUTBOX);
+    write(tmp, 'src/hooks/post-receive.ts', HOOK);
+    write(tmp, 'src/lib/onboard.ts', ONBOARD);
+    const f = fired(await run(tmp));
+    assert.strictEqual(f.length, 1);
+    assert.match(f[0].name, /src\/lib\/onboard\.ts/);
+  });
+
+  it('control: the same chain with no route at the root is silent', async () => {
+    write(tmp, 'src/routes/git.ts', 'export const x = 1;\n');
+    write(tmp, 'src/lib/outbox.ts', OUTBOX);
+    write(tmp, 'src/hooks/post-receive.ts', HOOK);
+    write(tmp, 'src/lib/onboard.ts', ONBOARD);
+    assert.strictEqual(fired(await run(tmp)).length, 0);
+  });
+
+  it('unknown edge: a handler that loads by a computed specifier makes an unreached file not-checked, not clean', async () => {
+    write(tmp, 'src/routes/git.ts', 'app.get("/x", async (c) => { const m = await import(`../plugins/${c.req.query("p")}`); return c.json(m); });\n');
+    write(tmp, 'src/lib/onboard.ts', ONBOARD);
+    const cs = await run(tmp);
+    assert.strictEqual(fired(cs).length, 0);
+    assert.ok(cs.some((c) => c.passed && /not-checked:src\/lib\/onboard\.ts/.test(c.name)));
+  });
+
   it('positive: buf += decoder.decode(chunk) in a stream loop, split after it', async () => {
     write(tmp, 'app/api/q/route.ts', ROUTE_HEAD + '  const proc = Bun.spawn(["git", "log"], { stdout: "pipe" });\n  const decoder = new TextDecoder();\n  let buf = "";\n  for await (const c of proc.stdout) {\n    buf += decoder.decode(c);\n  }\n  return Response.json(buf.split("\\n").map((l) => JSON.parse(l)));\n}\n');
     write(tmp, 'app/api/r/route.ts', ROUTE_HEAD + '  const proc = Bun.spawn(["git", "log"], { stdout: "pipe" });\n  let buf = "";\n  for await (const c of proc.stdout) {\n    buf += c.toString();\n  }\n  const out = [];\n  for (const l of buf.split("\\n")) out.push(l);\n  return Response.json(out);\n}\n');
