@@ -86,7 +86,7 @@
  *
  *   warning: a whole child-process / HTTP stream read into memory, then
  *            split on newlines and walked in ONE synchronous step on a
- *            server path, with no byte cap of 1 MiB or less — a measured
+ *            server path (a handler, or reachable from one through the import graph), with no byte cap of 1 MiB or less — a measured
  *            364 ms event-loop stall (Gluecron #7740). Decode per chunk with
  *            `new TextDecoder().decode(chunk, { stream: true })`, carry the
  *            partial line, and yield every ~15 ms, or cap the bytes. The
@@ -103,7 +103,7 @@ const { repoRelative } = require('../core/repo-path');
 const { collectSourceFiles } = require('../core/import-graph');
 const BaseModule = require('./base-module');
 const { hasRouteHandler } = require('../core/route-grammar');
-const { findStreamDecodeStalls } = require('../core/stream-decode-stall');
+const { findStreamDecodeStalls: analyze, serverReachable } = require('../core/stream-decode-stall');
 const { isIllustrationPath } = require('../core/scan-scope');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
@@ -182,7 +182,7 @@ class AsyncIterationModule extends BaseModule {
   async run(result, config) {
     const projectRoot = config.projectRoot;
     this._root = projectRoot;
-    this._serverProject = undefined;
+    this._reach = null;
     this._fileSet = null;
     const files = this._findFiles(projectRoot);
 
@@ -327,34 +327,44 @@ class AsyncIterationModule extends BaseModule {
   }
 
   // A server request path: not a test, illustration, script or CLI, and a
-  // handler file or a file of a project that has handlers (the route
-  // grammar is src/core/route-grammar.js, the test path is test-paths.js).
-  _isServerPath(rel, content, projectRoot) {
+  // handler file or reachable from one through the shared import graph
+  // (route grammar: src/core/route-grammar.js, test path: test-paths.js,
+  // graph: import-graph.js). Throws when reachability cannot be computed.
+  _isServerPath(rel, file, content) {
     if (this._isTestPath(rel) || isIllustrationPath(rel)) return false;
     if (/(?:^|\/)(?:bin|scripts?|cli|tools?|tasks|migrations?|seeds?|e2e|benchmarks?)\//.test(rel)) return false;
     if (/^#!|\bprocess\.argv\b|require\.main\s*===\s*module|import\.meta\.main/m.test(content)) return false;
     if (hasRouteHandler(content)) return true;
-    if (this._serverProject === undefined) {
-      if (!this._fileSet) this._fileSet = new Set(collectSourceFiles(projectRoot));
-      this._serverProject = [...this._fileSet].some((f) => {
-        try { return hasRouteHandler(fs.readFileSync(f, 'utf-8')); } catch { return false; }
-      });
-    }
-    return this._serverProject;
+    if (!this._reach) this._reach = serverReachable(this._fileSet, this._root);
+    return this._reach.has(file);
   }
 
+  // One file's analysis, fenced: a throw here must never close the customer's
+  // gate, so the file reads "not checked" and the scan carries on.
   _scanStreamStalls(file, rel, content, masked, result) {
-    if (!/Buffer\s*\.\s*concat|\.text\s*\(|\bmaxBuffer\b/.test(content)) return 0;
-    if (!this._isServerPath(rel, content, this._root)) return 0;
+    if (!/Buffer\s*\.\s*concat|\.text\s*\(|\bmaxBuffer\b|\+=\s*[\w$.]+\.(?:decode|toString)\s*\(/.test(content)) return 0;
+    try {
+      return this._analyzeStreamStalls(file, rel, content, masked, result);
+    } catch (err) {
+      result.addCheck(`async-iteration:stream-decode-stall-not-checked:${rel}`, true, {
+        severity: 'info', file: rel,
+        message: `${rel} stream-decode-stall analysis could not run (${String((err && err.message) || err).slice(0, 160)}) — not checked`,
+      });
+      return 0;
+    }
+  }
+
+  _analyzeStreamStalls(file, rel, content, masked, result) {
     if (!this._fileSet) this._fileSet = new Set(collectSourceFiles(this._root));
     const fileSet = this._fileSet;
+    if (!this._isServerPath(rel, file, content)) return 0;
     const m = masked.join('\n');
     const reads = new Map();
     const read = (f) => {
       if (!reads.has(f)) { try { reads.set(f, fs.readFileSync(f, 'utf-8')); } catch { reads.set(f, null); } }
       return reads.get(f);
     };
-    const { hits, notChecked } = findStreamDecodeStalls({
+    const { hits, notChecked } = (this._analyzer || analyze)({
       m, raw: content, file, fileSet, read,
       mask: (raw, f) => this._maskedLines(raw, repoRelative(this._root, f)).join('\n'),
       lineOf: (idx) => m.slice(0, idx).split(/\r?\n/).length,

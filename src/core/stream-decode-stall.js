@@ -21,12 +21,14 @@
  * value or callee is "not checked", never a hit.
  */
 const path = require('path');
-const { resolveImport } = require('./import-graph');
+const fs = require('fs');
+const { resolveImport, buildImportGraph } = require('./import-graph');
+const { hasRouteHandler } = require('./route-grammar');
 const { tsEquivalents } = require('./module-resolution');
 
 const MIB = 1024 * 1024;
 const WORD = /[\w$]/;
-const CONTROL = /\b(?:if|for|while|switch|catch|with)\s*$/;
+const CONTROL = /\b(?:if|for|for\s+await|while|switch|catch|with)\s*$/;
 const NEWLINE_ARG = /^\s*(?:(['"`])(?:\\r)?\\n\1|\/(?:\\r\?)?\\n\/)/;
 const ABORT = /\b(?:break|throw|return|cancel|kill|abort|destroy)\b|\.slice\s*\(|\.subarray\s*\(/;
 const STREAM_EVIDENCE = /\b(?:Bun\.spawn|spawn|fetch)\s*\(|\.stdout\b|\.stderr\b|\.body\b|\bfor\s+await\b|\.getReader\s*\(|\b(?:req|request)\s*\.(?:text|arrayBuffer)\s*\(/;
@@ -74,6 +76,20 @@ function enclosingFunction(m, idx) {
         isFn = open >= 0 && !CONTROL.test(head.slice(0, open).replace(/\s+$/, ''));
       }
       if (isFn) { const end = matchClose(m, i); return end < 0 ? null : { start: i, end }; }
+    }
+  }
+  return null;
+}
+
+/** The innermost `{ }` block enclosing `idx`: { start, end } or null. */
+function enclosingBlock(m, idx) {
+  let depth = 0;
+  for (let i = idx; i >= 0; i -= 1) {
+    if (m[i] === '}') depth += 1;
+    else if (m[i] === '{') {
+      if (depth > 0) { depth -= 1; continue; }
+      const end = matchClose(m, i);
+      return end < 0 ? null : { start: i, end };
     }
   }
   return null;
@@ -228,6 +244,15 @@ function producers(m, raw, from, to, ctx) {
     if (fetched.has(mm[2])) out.push({ name: mm[1], idx: from + mm.index, kind: `await ${mm[2]}.text()` });
   }
   }
+  if (streamy) {
+    const acc = /([A-Za-z_$][\w$]*)\s*\+=\s*[\w$.]+\.(?:decode|toString)\s*\(/g;
+    while ((mm = acc.exec(body)) !== null) {
+      const v = mm[1];
+      const blk = enclosingBlock(m, from + mm.index);
+      const carried = new RegExp(`\\b${v.replace(/\$/g, '\\$')}\\s*=\\s*[\\w$.]+\\.pop\\s*\\(`).test(body);
+      if (blk && !carried) out.push({ name: v, idx: blk.end, kind: `${v} += chunk (accumulated across a stream loop)` });
+    }
+  }
   const exec = /(?:const|let|var)\s+(?:\{\s*([\w$]+)[^}]*\}|([\w$]+))\s*=\s*await\s+[\w$.]+\s*\(/g;
   while ((mm = exec.exec(body)) !== null) {
     const open = body.indexOf('(', mm.index + mm[0].length - 1);
@@ -323,7 +348,7 @@ function findStreamDecodeStalls(p) {
   const hits = [];
   const notChecked = [];
   const fns = new Map();
-  const anchor = /Buffer\s*\.\s*concat\s*\(|new\s+Response\s*\(|\.\s*text\s*\(\s*\)|\bmaxBuffer\b/g;
+  const anchor = /Buffer\s*\.\s*concat\s*\(|new\s+Response\s*\(|\.\s*text\s*\(\s*\)|\bmaxBuffer\b|\+=\s*[\w$.]+\.(?:decode|toString)\s*\(/g;
   let a;
   while ((a = anchor.exec(m)) !== null) {
     const fn = enclosingFunction(m, a.index);
@@ -363,4 +388,32 @@ function findStreamDecodeStalls(p) {
   return { hits, notChecked };
 }
 
-module.exports = { findStreamDecodeStalls, evalNumeric, enclosingFunction, MIB };
+// A file that starts the server or is a Pages-Router API file is a root too.
+const SERVER_ROOT_RE = /\bBun\.serve\s*\(|\bcreateServer\s*\(|\bapp\.listen\s*\(|\bserve\s*\(\s*\{/;
+
+/**
+ * The files that can run while a request is being served: every handler file
+ * (route-grammar `hasRouteHandler`, a Pages-Router `pages/api` file, a file
+ * that starts a server) and everything they reach through the shared import
+ * graph's runtime view. Throws when the graph cannot be built — the caller
+ * reports "not checked".
+ */
+function serverReachable(fileSet, projectRoot) {
+  const graph = buildImportGraph({ projectRoot, files: [...fileSet] });
+  const seen = new Set();
+  const stack = [];
+  for (const f of fileSet) {
+    let text = '';
+    try { text = fs.readFileSync(f, 'utf-8'); } catch { continue; }
+    if (hasRouteHandler(text) || SERVER_ROOT_RE.test(text) || /(?:^|[\\/])pages[\\/]api[\\/]/.test(f)) { seen.add(f); stack.push(f); }
+  }
+  while (stack.length) {
+    for (const to of graph.runtimeGraph.get(stack.pop()) || []) {
+      if (!seen.has(to)) { seen.add(to); stack.push(to); }
+    }
+  }
+  return seen;
+}
+
+module.exports = {
+  serverReachable, findStreamDecodeStalls, evalNumeric, enclosingFunction, MIB };

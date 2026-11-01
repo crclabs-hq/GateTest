@@ -43,7 +43,7 @@ describe('stream-decode-stall — positives', () => {
 
   it('await new Response(proc.stdout).text() -> split -> JSON.parse per line', async () => {
     write(tmp, 'src/lib/git.ts', 'export async function log(): Promise<unknown[]> {\n  const proc = Bun.spawn(["git", "log"], { stdout: "pipe" });\n  const text = await new Response(proc.stdout).text();\n  return text.split("\\n").map((l) => JSON.parse(l));\n}\n');
-    write(tmp, 'src/routes.ts', 'app.get("/log", async (c) => c.json(await log()));\n');
+    write(tmp, 'src/routes.ts', 'import { log } from "./lib/git";\napp.get("/log", async (c) => c.json(await log()));\n');
     assert.strictEqual(fired(await run(tmp)).length, 1);
   });
 
@@ -55,7 +55,7 @@ describe('stream-decode-stall — positives', () => {
   it('a 64 MiB cap is above 1 MiB, so it does not guard (two-file callee split)', async () => {
     write(tmp, 'src/lib/scan.ts', 'export function addedLines(diffText: string) {\n  const out = [];\n  for (const raw of diffText.split("\\n")) { out.push(raw.slice(1)); }\n  return out;\n}\n');
     write(tmp, 'src/lib/gate.ts', 'import { addedLines } from "./scan";\nexport const MAX_DIFF_BYTES = 64 * 1024 * 1024;\nexport async function read(opts: { maxBytes?: number } = {}) {\n  const maxBytes = opts.maxBytes ?? MAX_DIFF_BYTES;\n  const proc = Bun.spawn(["git", "diff"], { stdout: "pipe" });\n  const chunks: Uint8Array[] = [];\n  let bytes = 0;\n  const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();\n  for (;;) {\n    const { done, value } = await reader.read();\n    if (done) break;\n    if (bytes + value.byteLength > maxBytes) { proc.kill(); break; }\n    chunks.push(value);\n    bytes += value.byteLength;\n  }\n  let text = Buffer.concat(chunks).toString("utf8");\n  text = text.slice(0, Math.max(0, text.lastIndexOf("\\n")));\n  return { lines: addedLines(text) };\n}\n');
-    write(tmp, 'src/routes.ts', 'app.get("/d", async (c) => c.json(await read()));\n');
+    write(tmp, 'src/routes.ts', 'import { read } from "./lib/gate";\napp.get("/d", async (c) => c.json(await read()));\n');
     const f = fired(await run(tmp));
     assert.strictEqual(f.length, 1);
     assert.match(f[0].message, /addedLines/);
@@ -70,6 +70,57 @@ describe('stream-decode-stall — positives', () => {
   it('execFile with a 64 MiB maxBuffer then a split loop', async () => {
     write(tmp, 'app/api/e/route.ts', 'import { promisify } from "util";\nimport { execFile } from "child_process";\nconst run = promisify(execFile);\n' + ROUTE_HEAD + '  const { stdout } = await run("git", ["log"], { maxBuffer: 64 * 1024 * 1024 });\n  const text = stdout;\n  return Response.json(stdout.split("\\n").map((l) => l.trim()));\n}\n');
     assert.strictEqual(fired(await run(tmp)).length, 1);
+  });
+});
+
+describe('stream-decode-stall — scope, recall and crash safety', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sds-s-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const WORKER = 'export async function work() {\n  const proc = Bun.spawn(["git", "log"], { stdout: "pipe" });\n  const text = await new Response(proc.stdout).text();\n  return text.split("\\n").map((l) => JSON.parse(l));\n}\n';
+
+  it('control: a worker in a project with a route, never imported by a handler, is silent', async () => {
+    write(tmp, 'app/api/ok/route.ts', 'export const GET = () => new Response("ok");\n');
+    write(tmp, 'src/jobs/worker.ts', WORKER);
+    assert.strictEqual(fired(await run(tmp)).length, 0);
+  });
+
+  it('positive: the same module imported by a route fires', async () => {
+    write(tmp, 'app/api/ok/route.ts', 'import { work } from "../../../src/jobs/worker";\nexport const GET = async () => Response.json(await work());\n');
+    write(tmp, 'src/jobs/worker.ts', WORKER);
+    assert.strictEqual(fired(await run(tmp)).length, 1);
+  });
+
+  it('positive: buf += decoder.decode(chunk) in a stream loop, split after it', async () => {
+    write(tmp, 'app/api/q/route.ts', ROUTE_HEAD + '  const proc = Bun.spawn(["git", "log"], { stdout: "pipe" });\n  const decoder = new TextDecoder();\n  let buf = "";\n  for await (const c of proc.stdout) {\n    buf += decoder.decode(c);\n  }\n  return Response.json(buf.split("\\n").map((l) => JSON.parse(l)));\n}\n');
+    write(tmp, 'app/api/r/route.ts', ROUTE_HEAD + '  const proc = Bun.spawn(["git", "log"], { stdout: "pipe" });\n  let buf = "";\n  for await (const c of proc.stdout) {\n    buf += c.toString();\n  }\n  const out = [];\n  for (const l of buf.split("\\n")) out.push(l);\n  return Response.json(out);\n}\n');
+    assert.strictEqual(fired(await run(tmp)).length, 2);
+  });
+
+  it('control: the line-buffer idiom (split inside the loop, partial line carried) is silent', async () => {
+    await (async () => {
+      write(tmp, 'app/api/s/route.ts', ROUTE_HEAD + '  const proc = Bun.spawn(["git", "log"], { stdout: "pipe" });\n  let buf = "";\n  const out = [];\n  for await (const c of proc.stdout) {\n    buf += c.toString();\n    const parts = buf.split("\\n");\n    buf = parts.pop() ?? "";\n    for (const l of parts) out.push(l);\n  }\n  return Response.json(out);\n}\n');
+    })();
+    assert.strictEqual(fired(await run(tmp)).length, 0);
+  });
+
+  it('a throw inside the analysis reads not-checked and the next file is still analysed', async () => {
+    write(tmp, 'app/api/a/route.ts', ROUTE_HEAD + CONCAT + LOOP);
+    write(tmp, 'app/api/b/route.ts', ROUTE_HEAD + CONCAT + LOOP);
+    const mod = new AsyncIterationModule();
+    const real = require('../src/core/stream-decode-stall').findStreamDecodeStalls;
+    mod._analyzer = (p) => {
+      if (/app\/api\/a\//.test(p.file) || /app[\\/]api[\\/]a[\\/]/.test(p.file)) throw new Error('planted');
+      return real(p);
+    };
+    const result = { checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } };
+    await mod.run(result, { projectRoot: tmp });
+    const cs = result.checks.filter((c) => /stream-decode-stall/.test(c.name));
+    const nc = cs.filter((c) => /not-checked:app\/api\/a\/route\.ts$/.test(c.name));
+    assert.strictEqual(nc.length, 1);
+    assert.ok(nc[0].passed && nc[0].severity === 'info' && /planted/.test(nc[0].message));
+    assert.strictEqual(fired(cs).length, 1);
+    assert.match(fired(cs)[0].name, /app\/api\/b\/route\.ts/);
   });
 });
 
