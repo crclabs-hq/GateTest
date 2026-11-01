@@ -80,7 +80,8 @@ function coerce(v) {
   if (v === null) return null;
   if (v === 't') return true;
   if (v === 'f') return false;
-  if (/^-?\d+(?:\.\d+)?$/.test(v)) return Number(v);
+  // Only a value that survives the round trip is a number: a 64-zero hash is text, not 0.
+  if (/^-?\d+(?:\.\d+)?$/.test(v) && String(Number(v)) === v) return Number(v);
   return v;
 }
 
