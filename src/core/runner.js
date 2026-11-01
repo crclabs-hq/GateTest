@@ -82,6 +82,7 @@ function _loadBaselineMatcher(projectRoot) {
 const { readPathFilter: _readPathFilter, pathInScope: _pathInScope } = require('./scan-paths');
 const { ScanLimits } = require('./scan-limits');
 const { ruleIdentity: _ruleIdentity } = require('./rule-identity');
+const _foreignMarkers = require('./foreign-markers');
 const { isOffline: _isOffline } = require('./offline');
 const { resolveGateStatus } = require('./gate-status');
 
@@ -1145,6 +1146,8 @@ class GateTestRunner extends EventEmitter {
       // every other scoping step in the runner uses, so no module's walker
       // shape can leave the config's `ignore.paths` globs unapplied.
       this._scopeResultToIgnoreConfig(result);
+      // Inline markers from other tools (gitleaks:allow, nosec, ...): trusted scans only.
+      _foreignMarkers.applyToResult(result, { read: (f) => this._sourceCache.read(f), trusted: !this._trust.untrusted });
 
       // Only CONFIDENT errors block — soft errors (below threshold) are
       // surfaced in the report but don't fail the module. Warnings always
@@ -1924,7 +1927,7 @@ class GateTestRunner extends EventEmitter {
         acceptedRisks: acceptedRiskOverrides.filter(o => !o.expired).reduce((n, o) => n + o.findings, 0),
         noise: totalFlywheelSoftened,
         flaky: flaky.filter(f => f && f.state === 'quarantined').length,
-      }, suppressedInfo),
+      }, suppressedInfo, _foreignMarkers.summarize(this.results)),
       suppressedRules,
       // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
       // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this

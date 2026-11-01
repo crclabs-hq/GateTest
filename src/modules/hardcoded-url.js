@@ -71,6 +71,7 @@ const { repoRelative } = require('../core/repo-path');
 const { isNonUserFacingPage } = require('../core/scan-scope');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const BaseModule = require('./base-module');
+const { compileRetiredHosts, findRetiredHostHits } = require('../core/retired-hosts');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -454,6 +455,10 @@ function isUnixSocketCall(before, masked, i, pos) {
   return /(?:^|[{,\s])unix\s*:/.test(enclosingCallText(masked, i, pos));
 }
 
+// The list's own homes name every retired host by definition.
+const RETIRED_LIST_HOMES = new Set(['.gatetest.json', 'config/retired-names.json']);
+const PROSE_EXT_RE = /\.(?:md|mdx|markdown|rst)$/i;
+
 class HardcodedUrlModule extends BaseModule {
   constructor() {
     super(
@@ -464,6 +469,7 @@ class HardcodedUrlModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
+    this._scanRetiredHosts(result, config, projectRoot);
     // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104);
     // the basename skip-list is applied on top of it.
     const files = this._collectFiles(projectRoot, [...SOURCE_EXTS], EXTRA_EXCLUDES)
@@ -681,6 +687,74 @@ class HardcodedUrlModule extends BaseModule {
     }
 
     return issues;
+  }
+
+  /**
+   * Retired hosts (#17804): `.gatetest.json` `retiredHosts` is flagged in EVERY
+   * text file — YAML, JSON, shell, env, TOML, source — because the JS/TS string
+   * scan above is blind to a retired address sitting in a config default. The
+   * matcher and entry shape are src/core/retired-hosts.js. Prose (markdown,
+   * docs/) and tests are scope, not severity: kept on record at info, one
+   * check per file, never blocking. The list's own homes are exempt.
+   */
+  _scanRetiredHosts(result, config, projectRoot) {
+    const entries = typeof config.get === 'function' ? config.get('retiredHosts') : undefined;
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    const { compiled, invalid } = compileRetiredHosts(entries);
+    for (const bad of invalid) {
+      result.addCheck(`hardcoded-url:retired-host-invalid:${bad}`, false, {
+        severity: 'warning',
+        message: `.gatetest.json retiredHosts entry ${bad} is not a domain or IPv4 address — NOT checked`,
+        suggestion: 'Use a bare host ("old.example.com"), an IPv4 literal, or { "host": "...", "replacement": "..." }.',
+      });
+    }
+    if (compiled.length === 0) return;
+
+    const files = this._collectFiles(projectRoot, ['*'], EXTRA_EXCLUDES);
+    let scanned = 0;
+    let issues = 0;
+    for (const file of files) {
+      const rel = repoRelative(projectRoot, file);
+      if (RETIRED_LIST_HOMES.has(rel)) continue;
+      let content;
+      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      if (content.includes('\0')) continue; // binary
+      scanned += 1;
+      const hits = findRetiredHostHits(content, compiled, (l) => this._isCommentLine(l));
+      if (hits.length === 0) continue;
+      const offRecord = this._isTestPath(rel) || PROSE_EXT_RE.test(rel) || /^docs\//.test(rel);
+      issues += offRecord
+        ? this._noteRetiredOffRecord(result, rel, hits)
+        : this._flagRetired(result, rel, hits);
+    }
+    result.addCheck('hardcoded-url:retired-hosts-summary', true, {
+      severity: 'info',
+      message: `Retired-host scan: ${compiled.length} host(s) in .gatetest.json retiredHosts, ${scanned} file(s) read, ${issues} blocking issue(s)`,
+    });
+  }
+
+  _flagRetired(result, rel, hits) {
+    for (const h of hits) {
+      this._flag(result, `hardcoded-url:retired-host:${rel}:${h.line}`, {
+        severity: 'error',
+        file: rel,
+        line: h.line,
+        message: `${rel}:${h.line} names retired host \`${h.text}\` (listed in .gatetest.json retiredHosts): ${h.src}`,
+        suggestion: h.replacement
+          ? `Point it at ${h.replacement}. A deliberate historical mention takes a \`retired-ok: <reason>\` comment on the line.`
+          : 'Replace it with the live host. A deliberate historical mention takes a `retired-ok: <reason>` comment on the line.',
+      });
+    }
+    return hits.length;
+  }
+
+  _noteRetiredOffRecord(result, rel, hits) {
+    result.addCheck(`hardcoded-url:retired-host:${rel}`, true, {
+      severity: 'info',
+      file: rel,
+      message: `${rel} names retired host(s) ${[...new Set(hits.map((h) => h.text))].join(', ')} on ${hits.length} line(s), in prose/docs or a test: on record, not blocking`,
+    });
+    return 0;
   }
 
   _flag(result, name, details) {

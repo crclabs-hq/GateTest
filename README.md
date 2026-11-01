@@ -154,6 +154,20 @@ Suppressed findings are excluded from the gate decision and every failure count,
 - `gatetest --noise` — ranks your noisiest modules and prints the exact ignore line to copy. The same signal, aggregated across every opted-in scan, is published rule by rule at [gatetest.io/noise](https://gatetest.io/noise).
 - **Auto-softening** — a module you chronically dismiss stops blocking the gate on its own (never on thin evidence: it takes repeated dismissals at a high fire-rate).
 
+### Inline markers from other tools
+
+If your code already carries suppressions from other scanners, GateTest honours them on a **trusted** scan (your CLI or your own CI), as a comment on the finding's line or on the comment-only line directly above it. A marker inside a string literal does nothing. Each marker covers one rule family:
+
+| Marker | Covers |
+|---|---|
+| `gitleaks:allow`, `gluecron:allow-secret` | secret detectors |
+| `nosec`, `gluecron:allow-static-scan` | static security rules |
+| `nosemgrep` / `nosemgrep: <rule-id>` | static security rules / that rule only |
+| `selfcheck-ignore` / `selfcheck-ignore <rule-id>` | secret and static security rules / that rule only |
+| `NOSONAR` | every rule on that line (Sonar's meaning) |
+
+Secret detectors are `secrets`, `secretRotation` and the credential patterns of `security`; static security rules are the code-security modules (`security`, the language modules, `ssrf`, `authBypass`, `cookieSecurity`, `tlsSecurity`, `crossFileTaint`, ...). The two families do not overlap. A finding is suppressed only when every line it names carries a covering marker. A high-confidence live credential (or a secret whose type cannot be classified) is never suppressed by a marker, and the report says so. An **untrusted** scan (the free public PR comment, public grades) honours none of them and reports how many findings carry one. A marker that is present but does nothing (another rule family, another rule id, only some of a finding's lines, or text inside JSX that is not a comment) is reported as "not suppressed" with the reason. The report counts what was suppressed and by which marker; `NOSONAR` is shown as line-wide.
+
 ### Accepting a real risk — recorded, expiring
 
 `.gatetestignore` is for a **false positive**: "this rule is wrong about my
