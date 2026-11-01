@@ -187,3 +187,17 @@ describe('cveFeed module wiring (offline lockfile-only run)', () => {
     assert.match(c[0].message, /NOT checked/);
   });
 });
+
+describe('advisory companion floors: finding text names both packages', () => {
+  it('the companion finding says which next is patched, never "undefined"', () => {
+    const dir = repo({ 'node_modules/next': '15.5.28', 'node_modules/sharp': '0.34.3' });
+    const checks = [];
+    const result = { addCheck: (name, passed, opts) => checks.push({ name, passed, ...opts }) };
+    new CveFeedModule()._reportAdvisoryFloors(result, dir, new Set());
+    const f = checks.find((c) => c.passed === false);
+    assert.ok(f, 'the companion finding fires');
+    assert.match(f.message, /next@15\.5\.28 is patched but sharp@0\.34\.3/);
+    assert.doesNotMatch(`${f.message} ${f.details.join(' ')}`, /undefined/);
+    assert.ok(f.details.includes('Scanners keyed only on next report this repo clean'));
+  });
+});
