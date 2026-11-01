@@ -44,19 +44,19 @@ const withLib = (lib, imports, body) => ({ 'app/lib/guard.ts': lib, [ROUTE]: rou
 
 const VERDICT_LIB = [
   'export async function requireActor(req: Request, opts: { role: string }) {',
-  '  if (!req.headers.get("x-actor")) return { ok: false as const, response: new Error("no") };',
+  '  if (!req.url) return { ok: false as const, response: new Error("no") };',
   '  return { ok: true as const };',
   '}',
 ].join('\n');
 const THROWING_LIB = [
   'export async function requireAuth(req: Request) {',
-  '  if (!req.headers.get("authorization")) throw new Response("no", { status: 401 });',
+  '  if (!req.url) throw new Response("no", { status: 401 });',
   '}',
 ].join('\n');
 const RESPONDING_LIB = [
   'import { NextResponse } from "next/server";',
   'export async function requireAuth(req: Request) {',
-  '  if (!req.headers.get("authorization")) return NextResponse.json({}, { status: 401 });',
+  '  if (!req.url) return NextResponse.json({}, { status: 401 });',
   '  return null;',
   '}',
 ].join('\n');
@@ -95,12 +95,12 @@ describe('authBypass -- guard judged by its definition: QUIET', () => {
   });
 
   it('assertAdmin defined in the route file and throwing', async () => {
-    const f = await findings({ [ROUTE]: route('', '  assertAdmin(req);').replace('export async function POST', 'function assertAdmin(r: Request) { if (!r.headers.get("a")) throw new Error("no"); }\nexport async function POST') });
+    const f = await findings({ [ROUTE]: route('', '  assertAdmin(req);').replace('export async function POST', 'function assertAdmin(r: Request) { if (!r.url) throw new Error("no"); }\nexport async function POST') });
     assert.equal(f.length, 0);
   });
 
   it('verifyToken(header) imported from a package, result discarded', async () => {
-    const f = await findings({ [ROUTE]: route('import { verifyToken } from "jwt-lib";', '  verifyToken(req.headers.get("authorization"));') });
+    const f = await findings({ [ROUTE]: route('import { verifyToken } from "jwt-lib";', '  verifyToken(req.url);') });
     assert.equal(f.length, 0);
   });
 });
@@ -140,7 +140,7 @@ describe('authBypass -- guard judged by its definition: FIRES', () => {
   });
 
   it('local redirect() that returns a value, discarded', async () => {
-    const lib = 'function redirect(to: string) { return Response.redirect(to); }\nexport async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) return redirect("/login");\n}\n';
+    const lib = 'function redirect(to: string) { return new Response(null, { status: 302, headers: { location: to } }); }\nexport async function requireAuth(req: Request) {\n  if (!req.url) return redirect("/login");\n}\n';
     assert.equal((await findings(withLib(lib, IMPORT_AUTH, '  await requireAuth(req);'))).length, 1);
   });
 });
@@ -157,7 +157,7 @@ describe('authBypass -- a returned Response counts only when the caller returns 
   });
 
   it('next/navigation redirect() inside the guard, discarded', async () => {
-    const lib = 'import { redirect } from "next/navigation";\nexport async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) redirect("/login");\n}\n';
+    const lib = 'import { redirect } from "next/navigation";\nexport async function requireAuth(req: Request) {\n  if (!req.url) redirect("/login");\n}\n';
     assert.equal((await findings(withLib(lib, IMPORT_AUTH, '  await requireAuth(req);'))).length, 0);
   });
 });
@@ -169,8 +169,8 @@ describe('authBypass -- wrappers, Promise.reject and aliased imports', () => {
     `  ${tail}await ${inner.name}(req);`,
     `}`,
   ].join('\n');
-  const INNER_THROWS = 'export async function requireAdmin(req: Request) { if (!req.headers.get("a")) throw new Error("no"); }\n';
-  const INNER_VERDICT = 'export async function requireAdmin(req: Request) { if (!req.headers.get("a")) return { ok: false }; return { ok: true }; }\n';
+  const INNER_THROWS = 'export async function requireAdmin(req: Request) { if (!req.url) throw new Error("no"); }\n';
+  const INNER_VERDICT = 'export async function requireAdmin(req: Request) { if (!req.url) return { ok: false }; return { ok: true }; }\n';
   const files = (inner, wrapper) => ({ 'app/lib/inner.ts': inner, 'app/lib/guard.ts': wrapper, [ROUTE]: route(IMPORT_AUTH, '  await requireAuth(req);') });
 
   it('QUIET: wrapper awaits an in-repo throwing guard, result discarded', async () => {
@@ -192,12 +192,12 @@ describe('authBypass -- wrappers, Promise.reject and aliased imports', () => {
   });
 
   it('QUIET: failure path is return Promise.reject(new Error(..)), discarded', async () => {
-    const lib = 'export async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) return Promise.reject(new Error("no"));\n}\n';
+    const lib = 'export async function requireAuth(req: Request) {\n  if (!req.url) return Promise.reject(new Error("no"));\n}\n';
     assert.equal((await findings(withLib(lib, IMPORT_AUTH, '  await requireAuth(req);'))).length, 0);
   });
 
   it('QUIET: aliased next/navigation import (redirect as r), discarded', async () => {
-    const lib = 'import { redirect as r } from "next/navigation";\nexport async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) r("/login");\n}\n';
+    const lib = 'import { redirect as r } from "next/navigation";\nexport async function requireAuth(req: Request) {\n  if (!req.url) r("/login");\n}\n';
     assert.equal((await findings(withLib(lib, IMPORT_AUTH, '  await requireAuth(req);'))).length, 0);
   });
 
@@ -207,10 +207,42 @@ describe('authBypass -- wrappers, Promise.reject and aliased imports', () => {
   });
 
   it('FIRES: a local function aliased as redirect from another module returns a value, discarded', async () => {
-    const lib = 'import { redirect as r } from "./nav";\nexport async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) return r("/login");\n}\n';
-    const nav = 'export function redirect(to: string) { return Response.redirect(to); }\n';
+    const lib = 'import { redirect as r } from "./nav";\nexport async function requireAuth(req: Request) {\n  if (!req.url) return r("/login");\n}\n';
+    const nav = 'export function redirect(to: string) { return new Response(null, { status: 302, headers: { location: to } }); }\n';
     const f = await findings({ 'app/lib/guard.ts': lib, 'app/lib/nav.ts': nav, [ROUTE]: route(IMPORT_AUTH, '  await requireAuth(req);') });
     assert.equal(f.length, 1);
+  });
+});
+
+describe('authBypass -- verdict must be PROVEN: throwing guards stay quiet', () => {
+  const guardRoute = (lib) => withLib(lib, IMPORT_AUTH, '  await requireAuth(req);');
+  const quiet = (name, lib) => it(`QUIET: ${name}`, async () => assert.equal((await findings(guardRoute(lib))).length, 0));
+
+  quiet('throw in a plain helper called from the guard', 'function fail() { throw new Error("no"); }\nexport async function requireAuth(req: Request) {\n  if (!req.url) fail();\n}\n');
+  quiet('nested helper called from a catch', 'function boom() { throw new Error("no"); }\nfunction fail() { boom(); }\nexport async function requireAuth(req: Request) {\n  try { JSON.stringify(req.url); } catch { fail(); }\n}\n');
+  quiet('catch block returns a helper that throws', 'function fail() { throw new Error("no"); }\nexport async function requireAuth(req: Request) {\n  try { return null; } catch { return fail(); }\n}\n');
+  quiet('arrow helper typed never', 'const fail = (): never => { throw new Error("no"); };\nexport async function requireAuth(req: Request) {\n  if (!req.url) fail();\n}\n');
+  quiet('wrapper over a throwing function with no guard name', 'async function loadSession(req: Request) { if (!req.url) throw new Error("no"); return req.url; }\nexport async function requireAuth(req: Request) {\n  return await loadSession(req);\n}\n');
+  quiet('plain base function wrapped the same way', 'function base(req: Request) { if (!req.url) throw new Error("no"); }\nexport function requireAuth(req: Request) {\n  return base(req);\n}\n');
+  quiet('package call that throws (jsonwebtoken verify)', 'import { verify } from "jsonwebtoken";\nexport async function requireAuth(req: Request) {\n  verify(req.url, "k");\n}\n');
+  quiet('package member call (import * as sdk)', 'import * as sdk from "auth-sdk";\nexport async function requireAuth(req: Request) {\n  await sdk.verify(req);\n}\n');
+  quiet('verdict guard that also calls a package (Clerk getAuth) is unresolved', 'import { getAuth } from "@clerk/nextjs/server";\nexport async function requireAuth(req: Request) {\n  const a = getAuth(req);\n  if (!a) return null;\n  return a;\n}\n');
+  quiet('member call on an unresolved object', 'export async function requireAuth(req: Request) {\n  if (!req.headers.get("a")) return null;\n  return true;\n}\n');
+});
+
+describe('authBypass -- verdict must be PROVEN: pure in-repo guards still fire', () => {
+  it('FIRES: a verdict guard whose only call is a pure in-repo helper', async () => {
+    const lib = 'function deny() { return { ok: false as const }; }\nexport async function requireAuth(req: Request) {\n  if (!req.url) return deny();\n  return { ok: true as const };\n}\n';
+    assert.equal((await findings(withLib(lib, IMPORT_AUTH, '  await requireAuth(req);'))).length, 1);
+  });
+
+  it('FIRES: a verdict guard using only allow-listed built-ins', async () => {
+    const lib = 'export async function requireAuth(req: Request) {\n  console.warn(String(req.url));\n  if (!req.url) return Response.json({}, { status: 401 });\n  return null;\n}\n';
+    assert.equal((await findings(withLib(lib, IMPORT_AUTH, '  await requireAuth(req);'))).length, 1);
+  });
+
+  it('exposes the allow-list as one constant', () => {
+    assert.ok(Array.isArray(AuthBypass.SAFE_BUILTIN_CALLS.dotted) && AuthBypass.SAFE_BUILTIN_CALLS.dotted.includes('JSON.stringify'));
   });
 });
 

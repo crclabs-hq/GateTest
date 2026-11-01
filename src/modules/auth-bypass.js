@@ -697,42 +697,91 @@ function navigationThrowers(content) {
   return out;
 }
 
-/** Does this definition throw on its own failure path? `Promise.reject(..)` is a throw. */
-function throwsOnFailure(body, definingContent) {
-  const code = maskOf(body);
+/**
+ * Calls that are known never to throw and never to stop a request. DELIBERATELY
+ * SMALL: a call in a guard's body that is not an in-repo definition proven
+ * non-stopping and not on this list makes the guard `unresolved` (it counts as
+ * a guard, as on main), so growing the list trades recall for nothing but
+ * speed. Member calls match by their full dotted name, or (ARRAY_METHODS) by
+ * the method name on any receiver.
+ */
+const SAFE_BUILTIN_CALLS = Object.freeze({
+  bare: ['String', 'Number', 'Boolean', 'Error', 'Response'],
+  dotted: ['JSON.stringify', 'Response.json', 'NextResponse.json', 'Object.keys', 'Object.entries', 'Array.isArray'],
+  roots: ['console'],
+  arrayMethods: ['map', 'filter', 'find', 'findIndex', 'some', 'every', 'includes', 'indexOf', 'join', 'slice', 'concat', 'push', 'flat', 'flatMap', 'reduce'],
+});
+const CALL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await', 'async', 'void', 'new', 'super', 'import', 'delete', 'in', 'of', 'do', 'else', 'try', 'throw']);
+
+/** Receiver chain of the call whose callee identifier starts at `idx` (`a.b.c(` -> ['a','b','c']; an unknown receiver is '?'). */
+function calleeChain(code, idx, name) {
+  const chain = [name];
+  let i = idx;
+  for (;;) {
+    let j = i - 1;
+    while (j >= 0 && /\s/.test(code[j])) j -= 1;
+    if (code[j] === '?' && code[j - 1] !== undefined && code[j + 1] === '.') j += 1;
+    if (code[j] !== '.') return chain;
+    j -= 1;
+    if (code[j] === '?') j -= 1;
+    while (j >= 0 && /\s/.test(code[j])) j -= 1;
+    if (code[j] === ')' || code[j] === ']') { chain.unshift('?'); return chain; }
+    let k = j;
+    while (k >= 0 && /[\w$]/.test(code[k])) k -= 1;
+    if (k === j) return chain;
+    chain.unshift(code.slice(k + 1, j + 1));
+    i = k + 1;
+  }
+}
+
+/** Every call in a masked body as [{ chain }] (control-flow keywords and the definition's own head excluded). */
+function callsIn(code) {
+  const out = [];
+  const re = /([A-Za-z_$][\w$]*)\s*\(/g;
+  let m;
+  while ((m = re.exec(code)) !== null) {
+    if (CALL_KEYWORDS.has(m[1]) && !/\.\s*$/.test(code.slice(0, m.index))) continue;
+    out.push({ chain: calleeChain(code, m.index, m[1]) });
+  }
+  return out;
+}
+
+const isSafeBuiltin = (chain) => {
+  if (chain.length === 1) return SAFE_BUILTIN_CALLS.bare.includes(chain[0]);
+  return SAFE_BUILTIN_CALLS.dotted.includes(chain.join('.')) || SAFE_BUILTIN_CALLS.roots.includes(chain[0])
+    || SAFE_BUILTIN_CALLS.arrayMethods.includes(chain[chain.length - 1]);
+};
+
+/** Does a body throw or reject directly (or call a throwing next/navigation helper)? */
+function throwsDirectly(code, definingContent) {
   if (/\bthrow\b|\bPromise\.reject\s*\(/.test(code)) return true;
   return navigationThrowers(definingContent).some((n) => new RegExp(`\\b${n}\\s*\\(`).test(code));
 }
 
-/** Names called inside a guard body that look like guards themselves (a wrapper's callees). */
-function nestedGuardCalls(body, self) {
-  const names = new Set();
-  const re = /(?<![\w$])([A-Za-z_$][\w$.]*)\s*\(/g;
-  const code = maskOf(body);
-  let m;
-  while ((m = re.exec(code)) !== null) if (m[1] !== self && AUTH_SIGNAL_RE.test(m[1])) names.add(m[1]);
-  return [...names];
-}
+/** An explicit failure return of a value: false / null / undefined / { ok: false } / a Response. */
+const FAILURE_RETURN_RE = /\breturn\s+(?:false|null|undefined)\b|\breturn\s*;|\b(?:ok|success|authorized|allowed|authenticated)\s*:\s*false\b|\breturn\s+(?:await\s+)?(?:new\s+)?(?:Next)?Response\b/;
 
 /**
- * What a guard does when it fails, read from its DEFINITION, which is found
- * through the one import graph (src/core/import-graph.js `edgesForFile`; the
- * binding names come from src/core/ts-tokens.js `readImports`, the same reader
- * the graph uses):
- *   'verdict'    -- defined in the repo; its failure path RETURNS a value (a Response
- *                   included), so the caller must test it and exit
- *   'stops'      -- defined in the repo and throws (incl. Promise.reject and
- *                   next/navigation redirect())
- *   'unresolved' -- a package import, a member call (`auth.protect`), a name with no
- *                   definition we can read, or a cycle: counts as a guard, as before
- * A wrapper that calls another guard inherits that guard's class (any throwing
- * callee makes it `stops`; any unresolvable one makes it `unresolved`, never
- * `verdict`); recursion is cycle-guarded.
+ * What a guard does when it fails, read from its DEFINITION, found through the
+ * one import graph (src/core/import-graph.js `edgesForFile`; binding names from
+ * src/core/ts-tokens.js `readImports`). `verdict` must be PROVEN; everything
+ * else is `unresolved`, which counts as a guard exactly as on main:
+ *   'stops'      a throw, Promise.reject or next/navigation redirect / notFound / ...
+ *                in the guard's body or in ANY resolved callee, whatever its name
+ *   'verdict'    ONLY IF (a) the definition resolves in the repo, (b) it has an
+ *                explicit failure return of a value (or inherits one from the
+ *                guard it wraps), (c) every call in it is an
+ *                in-repo definition itself proven `verdict`, or a SAFE_BUILTIN_CALLS
+ *                entry, and (d) no package call or member call on an unresolved
+ *                object appears in it or its callees
+ *   'unresolved' anything else, including a cycle
  */
 function makeGuardClassifier(projectRoot, files) {
   const fileSet = new Set(files);
   const ctx = { projectRoot, workspaces: workspacePackageMap(projectRoot) };
   const readCache = new Map();
+  const bodiesCache = new Map();
+  const memo = new Map();
   const read = (f) => {
     if (!readCache.has(f)) {
       let t = null;
@@ -740,6 +789,10 @@ function makeGuardClassifier(projectRoot, files) {
       readCache.set(f, t);
     }
     return readCache.get(f);
+  };
+  const bodiesOf = (f, text) => {
+    if (!bodiesCache.has(f)) bodiesCache.set(f, new Map(namedFunctionBodies(text)));
+    return bodiesCache.get(f);
   };
   const importedFrom = (file, content, name) => {
     let statements;
@@ -750,28 +803,37 @@ function makeGuardClassifier(projectRoot, files) {
     const edge = edgesForFile(file, fileSet, ctx).find((e) => e.line >= st.line && e.line <= st.endLine);
     return edge ? { target: edge.to, name: binding.imported || name } : null;
   };
+  const locate = (file, content, name) => {
+    if (bodiesOf(file, content).get(name) !== undefined) return { file, text: content, name };
+    const imp = importedFrom(file, content, name);
+    const text = imp ? read(imp.target) : null;
+    return text === null ? null : { file: imp.target, text, name: imp.name };
+  };
   const classify = (file, content, name, active) => {
     if (!/^[A-Za-z_$][\w$]*$/.test(name)) return 'unresolved';
-    let defFile = file;
-    let text = content;
-    let defName = name;
-    if (namedFunctionBodies(content).get(name) === undefined) {
-      const imp = importedFrom(file, content, name);
-      text = imp ? read(imp.target) : null;
-      if (text === null) return 'unresolved';
-      defFile = imp.target;
-      defName = imp.name;
-    }
-    const body = namedFunctionBodies(text).get(defName);
+    const def = locate(file, content, name);
+    if (!def) return 'unresolved';
+    const body = bodiesOf(def.file, def.text).get(def.name);
     if (body === undefined) return 'unresolved';
-    if (throwsOnFailure(body, text)) return 'stops';
-    const key = `${defFile}#${defName}`;
+    const key = `${def.file}#${def.name}`;
+    if (memo.has(key)) return memo.get(key);
     if (active.has(key)) return 'unresolved';
-    active.add(key);
-    const kinds = nestedGuardCalls(body, defName).map((n) => classify(defFile, text, n, active));
-    active.delete(key);
-    if (kinds.includes('stops')) return 'stops';
-    return kinds.includes('unresolved') ? 'unresolved' : 'verdict';
+    const code = maskOf(body);
+    let kind;
+    if (throwsDirectly(code, def.text)) kind = 'stops';
+    else {
+      active.add(key);
+      const kinds = callsIn(code).filter((c) => !isSafeBuiltin(c.chain))
+        .map((c) => (c.chain.length === 1 && c.chain[0] !== def.name ? classify(def.file, def.text, c.chain[0], active) : 'unresolved'));
+      active.delete(key);
+      if (kinds.includes('stops')) kind = 'stops';
+      else if (kinds.includes('unresolved')) kind = 'unresolved';
+      // every callee proven `verdict`: a wrapper inherits it; with no callee to inherit from the body needs its own failure return
+      else kind = kinds.length > 0 || FAILURE_RETURN_RE.test(code) ? 'verdict' : 'unresolved';
+    }
+    // a result reached through a cycle depends on the path; only top-level results are cached
+    if (active.size === 0) memo.set(key, kind);
+    return kind;
   };
   return (file, content) => (name) => classify(file, content, name, new Set());
 }
@@ -1366,3 +1428,4 @@ class AuthBypassDetector extends BaseModule {
 }
 
 module.exports = AuthBypassDetector;
+module.exports.SAFE_BUILTIN_CALLS = SAFE_BUILTIN_CALLS;
