@@ -84,12 +84,27 @@
  *            resulting array is Promises, not values.
  *            (rule: `async-iteration:unwrapped-map:<rel>:<line>`)
  *
+ *   warning: a whole child-process / HTTP stream read into memory, then
+ *            split on newlines and walked in ONE synchronous step on a
+ *            server path, with no byte cap of 1 MiB or less — a measured
+ *            364 ms event-loop stall (Gluecron #7740). Decode per chunk with
+ *            `new TextDecoder().decode(chunk, { stream: true })`, carry the
+ *            partial line, and yield every ~15 ms, or cap the bytes. The
+ *            analysis is `src/core/stream-decode-stall.js`; the producer,
+ *            cap and split may sit one call apart (the import graph's
+ *            resolution) and an unresolvable cap or callee reads "not checked".
+ *            (rule: `async-iteration:stream-decode-stall:<rel>:<line>`)
+ *
  * TODO(gluecron): host-neutral — pure JS/TS source scan.
  */
 
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
+const { collectSourceFiles } = require('../core/import-graph');
 const BaseModule = require('./base-module');
+const { hasRouteHandler } = require('../core/route-grammar');
+const { findStreamDecodeStalls } = require('../core/stream-decode-stall');
+const { isIllustrationPath } = require('../core/scan-scope');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
@@ -166,6 +181,9 @@ class AsyncIterationModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
+    this._root = projectRoot;
+    this._serverProject = undefined;
+    this._fileSet = null;
     const files = this._findFiles(projectRoot);
 
     if (files.length === 0) {
@@ -211,7 +229,7 @@ class AsyncIterationModule extends BaseModule {
     // `.forEach(async` inside a doc string, a template a generator writes to
     // disk, or a block comment that opened lines earlier is data, not a call.
     const masked = this._maskedLines(content);
-    let issues = 0;
+    let issues = this._scanStreamStalls(file, rel, content, masked, result);
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];      // raw: the opt-out marker lives in a comment
@@ -306,6 +324,56 @@ class AsyncIterationModule extends BaseModule {
     }
 
     return issues;
+  }
+
+  // A server request path: not a test, illustration, script or CLI, and a
+  // handler file or a file of a project that has handlers (the route
+  // grammar is src/core/route-grammar.js, the test path is test-paths.js).
+  _isServerPath(rel, content, projectRoot) {
+    if (this._isTestPath(rel) || isIllustrationPath(rel)) return false;
+    if (/(?:^|\/)(?:bin|scripts?|cli|tools?|tasks|migrations?|seeds?|e2e|benchmarks?)\//.test(rel)) return false;
+    if (/^#!|\bprocess\.argv\b|require\.main\s*===\s*module|import\.meta\.main/m.test(content)) return false;
+    if (hasRouteHandler(content)) return true;
+    if (this._serverProject === undefined) {
+      if (!this._fileSet) this._fileSet = new Set(collectSourceFiles(projectRoot));
+      this._serverProject = [...this._fileSet].some((f) => {
+        try { return hasRouteHandler(fs.readFileSync(f, 'utf-8')); } catch { return false; }
+      });
+    }
+    return this._serverProject;
+  }
+
+  _scanStreamStalls(file, rel, content, masked, result) {
+    if (!/Buffer\s*\.\s*concat|\.text\s*\(|\bmaxBuffer\b/.test(content)) return 0;
+    if (!this._isServerPath(rel, content, this._root)) return 0;
+    if (!this._fileSet) this._fileSet = new Set(collectSourceFiles(this._root));
+    const fileSet = this._fileSet;
+    const m = masked.join('\n');
+    const reads = new Map();
+    const read = (f) => {
+      if (!reads.has(f)) { try { reads.set(f, fs.readFileSync(f, 'utf-8')); } catch { reads.set(f, null); } }
+      return reads.get(f);
+    };
+    const { hits, notChecked } = findStreamDecodeStalls({
+      m, raw: content, file, fileSet, read,
+      mask: (raw, f) => this._maskedLines(raw, repoRelative(this._root, f)).join('\n'),
+      lineOf: (idx) => m.slice(0, idx).split(/\r?\n/).length,
+    });
+    for (const line of notChecked) {
+      result.addCheck(`async-iteration:stream-decode-stall-not-checked:${rel}:${line}`, true, {
+        severity: 'info', file: rel, line: Number(line),
+        message: `${rel}:${line} a whole stream is read and split, but the byte cap or the callee could not be resolved — not checked`,
+      });
+    }
+    let n = 0;
+    for (const h of hits) {
+      n += this._flag(result, `async-iteration:stream-decode-stall:${rel}:${h.line}`, {
+        severity: 'warning', file: rel, line: h.line,
+        message: `${rel}:${h.line} \`${h.source}\` (line ${h.sourceLine}) is split on newlines${h.via ? ` inside \`${h.via}\`` : ''} and walked in one synchronous step with no byte cap of 1 MiB or less — on a server path tens of MiB stall every request`,
+        suggestion: 'Decode per chunk with `new TextDecoder().decode(chunk, { stream: true })`, carry the partial line, and yield (`await new Promise((r) => setTimeout(r, 0))`) every ~15 ms; or cap the bytes read.',
+      });
+    }
+    return n;
   }
 
   _flag(result, name, details) {
