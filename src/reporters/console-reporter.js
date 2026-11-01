@@ -188,6 +188,12 @@ class ConsoleReporter {
     const warnings = result.warningChecks.length;
     const fixes = result.fixes.length;
 
+    // Nothing to check, or unable to check: said out loud, never a green tick.
+    if (result.status === 'skipped') {
+      console.log(`${COLORS.yellow}[SKIP]${COLORS.reset} ${COLORS.dim}(${result.error || 'not checked'})${COLORS.reset}`);
+      return;
+    }
+
     if (result.status === 'passed') {
       const checkCount = result.checks.length;
       let extra = `${checkCount} checks, ${result.duration}ms`;

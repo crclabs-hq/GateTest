@@ -53,6 +53,9 @@ const EXCLUDE = [
   /^preview\/preview\.css$/,
   /^components\/v2\//,
   /^admin\/tokens\.css$/,
+  // Mission Control's token file (--mc-*); tests/console-ui-tokens.test.js pins its contrast
+  // and that no other console file carries a literal colour.
+  /^admin\/\(console\)\/_ui\/tokens\.css$/,
 ];
 const SCAN_EXT = /\.(tsx?|jsx?|css)$/;
 

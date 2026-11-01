@@ -174,7 +174,7 @@ export function PlatformsTab() {
           registered org, it automatically uses strict mode — findings show as pass or fail in the
           PR checks tab, with no &ldquo;advisory mode&rdquo; label. Works for all repos under that org.
           You can also set <code className="bg-blue-100 px-1 rounded">GATETEST_ADMIN_ORGS</code> in
-          Tallrig → Platform secrets (then <em>Apply to live app</em>) for a code-level fallback.
+          Admin → Secrets (then <em>Apply to service</em>) for a code-level fallback.
         </p>
       </div>
     </div>

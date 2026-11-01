@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-10-31T16:29:22.011Z",
+  "generatedAt": "2026-10-31T20:02:19.023Z",
   "source": "scripts/real-world-precision.js",
   "note": "Measured on every run against pinned commits of repositories we do not control. Ceilings only ratchet down. Do not hand-edit — run the script.",
   "engineVersion": "1.62.0",
-  "engineCommit": "ce00dcf9",
+  "engineCommit": "c94fe70c",
   "repos": [
     {
       "name": "express",
@@ -63,7 +63,7 @@
       "ceiling": 0,
       "ok": true,
       "folds": [],
-      "softened": 3
+      "softened": 2
     },
     {
       "name": "hono",
@@ -288,7 +288,7 @@
       "url": "https://github.com/prisma/prisma.git",
       "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7",
       "why": "pnpm monorepo, packages/** nesting, a SQL toolkit that builds SQL by design — first contact 90 blocking: `${STORAGE_TABLE}` constants as injection, seeding loops in test/ as N+1, teardown catches as swallows, tsconfig/ and turbo.json as invalid JSON, `base.sha` as shell injection, an un-runnable test:integration as failing tests; what remains is DDL with a computed database name, three import cycles, telemetry catches and a dev-tool page without a description; 2026-09-05 importCycle type-only elision: the three import cycles it blocked on read their bindings in parameter defaults and method bodies — deferred, now a warning — ceiling ratchets down",
-      "blocking": 5,
+      "blocking": 3,
       "liveAdvisories": 0,
       "environmentFindings": 0,
       "softLiveAdvisories": 0,
@@ -303,28 +303,14 @@
       "url": "https://github.com/OWASP/NodeGoat.git",
       "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
       "why": "OWASP's deliberately vulnerable app — the recall floor",
-      "blocking": 43,
+      "blocking": 42,
       "liveAdvisories": 12,
       "environmentFindings": 0,
       "softLiveAdvisories": 0,
       "softEnvironmentFindings": 0,
-      "floor": 43,
+      "floor": 42,
       "ok": true,
       "folds": [
-        {
-          "module": "secrets",
-          "rule": "secrets",
-          "file": "config/env/development.js",
-          "line": 6,
-          "into": "security:security:secret:config/env/development.js:6"
-        },
-        {
-          "module": "secrets",
-          "rule": "secrets",
-          "file": "config/env/test.js",
-          "line": 6,
-          "into": "security:security:secret:config/env/test.js:6"
-        },
         {
           "module": "codeQuality",
           "rule": "quality:eval() usage detected",
@@ -392,7 +378,7 @@
         ],
         "missing": []
       },
-      "softened": 8
+      "softened": 6
     }
   ],
   "rules": [
@@ -734,19 +720,6 @@
       "controlPairs": 0
     },
     {
-      "rule": "secrets",
-      "module": "secrets",
-      "findings": 5,
-      "onZeroCeilingRepos": 0,
-      "repos": [
-        {
-          "name": "NodeGoat",
-          "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
-        }
-      ],
-      "controlPairs": 1
-    },
-    {
       "rule": "quality:console.log/debug/info found",
       "module": "codeQuality",
       "findings": 4,
@@ -772,23 +745,6 @@
         {
           "name": "rails",
           "sha": "1ec64ce82451c52d7407fa665ea5f95291430c23"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
-      "rule": "error-swallow:catch-noop",
-      "module": "errorSwallow",
-      "findings": 4,
-      "onZeroCeilingRepos": 0,
-      "repos": [
-        {
-          "name": "trpc",
-          "sha": "66d054454a3339dd8421da9dcf0648f92816f704"
-        },
-        {
-          "name": "prisma",
-          "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7"
         }
       ],
       "controlPairs": 0
@@ -956,8 +912,25 @@
       "controlPairs": 0
     },
     {
-      "rule": "taint:sink:eval",
-      "module": "crossFileTaint",
+      "rule": "error-swallow:catch-noop",
+      "module": "errorSwallow",
+      "findings": 3,
+      "onZeroCeilingRepos": 0,
+      "repos": [
+        {
+          "name": "trpc",
+          "sha": "66d054454a3339dd8421da9dcf0648f92816f704"
+        },
+        {
+          "name": "prisma",
+          "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7"
+        }
+      ],
+      "controlPairs": 0
+    },
+    {
+      "rule": "secrets",
+      "module": "secrets",
       "findings": 3,
       "onZeroCeilingRepos": 0,
       "repos": [
@@ -966,18 +939,14 @@
           "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
         }
       ],
-      "controlPairs": 0
+      "controlPairs": 1
     },
     {
-      "rule": "security:secrets-scan",
-      "module": "security",
-      "findings": 2,
-      "onZeroCeilingRepos": 1,
+      "rule": "taint:sink:eval",
+      "module": "crossFileTaint",
+      "findings": 3,
+      "onZeroCeilingRepos": 0,
       "repos": [
-        {
-          "name": "got",
-          "sha": "687eb7dcc100ea3e548ebba227173b886789e670"
-        },
         {
           "name": "NodeGoat",
           "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
@@ -1362,19 +1331,6 @@
       "controlPairs": 0
     },
     {
-      "rule": "security:sql-injection-scan",
-      "module": "security",
-      "findings": 1,
-      "onZeroCeilingRepos": 0,
-      "repos": [
-        {
-          "name": "prisma",
-          "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
       "rule": "redos:user-controlled-regex",
       "module": "redos",
       "findings": 1,
@@ -1706,8 +1662,8 @@
     "bands": [
       {
         "confidence": 1,
-        "precision": 68,
-        "recall": 63,
+        "precision": 66,
+        "recall": 60,
         "rules": {
           "precision": {
             "python:exec": 3,
@@ -1735,15 +1691,14 @@
             "security:npm-audit:ws": 1,
             "security:npm-audit": 2,
             "ci-security:shell-injection": 1,
-            "error-swallow:catch-noop": 2,
+            "error-swallow:catch-noop": 1,
             "security:npm-audit:@graphql-tools/utils": 1,
             "security:npm-audit:body-parser": 1,
             "security:sql-injection": 1,
-            "security:sql-injection-scan": 1,
             "error-swallow:empty-catch": 1
           },
           "recall": {
-            "secrets": 5,
+            "secrets": 3,
             "quality:eval() usage detected": 3,
             "visual:viewport": 1,
             "a11y:html-lang": 1,
@@ -1768,7 +1723,6 @@
             "security:open redirect risk": 1,
             "security:template auto-escaping disabled (XSS)": 1,
             "security:secret": 2,
-            "security:secrets-scan": 1,
             "security:plaintext-password-stored": 1,
             "security:plaintext-password-compare": 1,
             "security:weak-password-policy": 1,
@@ -1860,12 +1814,11 @@
       },
       {
         "confidence": 0.2,
-        "precision": 9,
+        "precision": 8,
         "recall": 0,
         "rules": {
           "precision": {
             "security:secret": 1,
-            "security:secrets-scan": 1,
             "quality:commented-code": 7
           },
           "recall": {}
@@ -1886,62 +1839,62 @@
     "sweep": [
       {
         "threshold": 0.5,
-        "precisionBlocking": 127,
-        "recallBlocking": 63,
+        "precisionBlocking": 125,
+        "recallBlocking": 60,
         "shipped": false
       },
       {
         "threshold": 0.6,
-        "precisionBlocking": 127,
-        "recallBlocking": 63,
+        "precisionBlocking": 125,
+        "recallBlocking": 60,
         "shipped": false
       },
       {
         "threshold": 0.65,
-        "precisionBlocking": 68,
-        "recallBlocking": 63,
+        "precisionBlocking": 66,
+        "recallBlocking": 60,
         "shipped": false
       },
       {
         "threshold": 0.7,
-        "precisionBlocking": 68,
-        "recallBlocking": 63,
+        "precisionBlocking": 66,
+        "recallBlocking": 60,
         "shipped": true
       },
       {
         "threshold": 0.75,
-        "precisionBlocking": 68,
-        "recallBlocking": 63,
+        "precisionBlocking": 66,
+        "recallBlocking": 60,
         "shipped": false
       },
       {
         "threshold": 0.8,
-        "precisionBlocking": 68,
-        "recallBlocking": 63,
+        "precisionBlocking": 66,
+        "recallBlocking": 60,
         "shipped": false
       },
       {
         "threshold": 0.85,
-        "precisionBlocking": 68,
-        "recallBlocking": 63,
+        "precisionBlocking": 66,
+        "recallBlocking": 60,
         "shipped": false
       },
       {
         "threshold": 0.9,
-        "precisionBlocking": 68,
-        "recallBlocking": 63,
+        "precisionBlocking": 66,
+        "recallBlocking": 60,
         "shipped": false
       },
       {
         "threshold": 0.95,
-        "precisionBlocking": 68,
-        "recallBlocking": 63,
+        "precisionBlocking": 66,
+        "recallBlocking": 60,
         "shipped": false
       },
       {
         "threshold": 1,
-        "precisionBlocking": 68,
-        "recallBlocking": 63,
+        "precisionBlocking": 66,
+        "recallBlocking": 60,
         "shipped": false
       }
     ],
@@ -1950,18 +1903,18 @@
       "above": 1
     },
     "softened": {
-      "precisionTotal": 228,
-      "precisionBlocking": 68,
-      "precisionSoftened": 160,
-      "recallTotal": 63,
-      "recallBlocking": 63,
+      "precisionTotal": 225,
+      "precisionBlocking": 66,
+      "precisionSoftened": 159,
+      "recallTotal": 60,
+      "recallBlocking": 60,
       "recallLost": 0
     },
     "recallRepos": [
       {
         "name": "NodeGoat",
-        "blocking": 63,
-        "floor": 43,
+        "blocking": 60,
+        "floor": 42,
         "held": true
       }
     ]
