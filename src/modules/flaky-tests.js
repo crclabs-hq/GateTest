@@ -32,7 +32,10 @@
  *               (rule: `flaky-tests:math-random:<rel>:<line>`)
  *      warning: `Date.now()` / `new Date()` with NO fake-timer setup
  *               anywhere in the file, asserted by VALUE — clock-dependent
- *               flake (a bound such as `elapsed < 5000` is a budget)
+ *               flake. An elapsed-time bound is a budget and stays quiet
+ *               only when its ceiling is generous (10 s or more, the shape
+ *               of "did not wait on a hang"); a TIGHT ceiling (`elapsed <
+ *               2000`) measures the runner's load, not the code, and fires
  *               (rule: `flaky-tests:real-clock:<rel>:<line>`)
  *
  *   3. Network hitting real endpoints from tests
@@ -93,6 +96,7 @@ const BaseModule = require('./base-module');
 const { stripStringsAndComments } = require('../core/source-strip');
 const { buildImportGraph, collectSourceFiles } = require('../core/import-graph');
 const { findTestStateLeaks } = require('../core/test-state-leak');
+const { TIGHT_CEILING_MS, hasTightCeiling } = require('../core/wall-clock-ceiling');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -536,13 +540,19 @@ class FlakyTestsModule extends BaseModule {
       // midnight (tests/scan-fix-nuclear-ciso-wire.test.js:217, 2026-09-13).
       if ((/\bDate\.now\s*\(/.test(code) || /\bnew\s+Date\s*\(\s*\)/.test(code)) && !hasFakeTimers) {
         const assertion = assertedValue(code, masked, i, /(?:\bDate\.now\s*\(|\bnew\s+Date\s*\(\s*\))/);
-        if (assertion && !(BOUND_ASSERT_RE.test(assertion) && isElapsedBudget(assertion, masked[i], maskedAll))) {
+        const isBudget = assertion && BOUND_ASSERT_RE.test(assertion) && isElapsedBudget(assertion, masked[i], maskedAll);
+        const tight = isBudget && hasTightCeiling(assertion);
+        if (assertion && (!isBudget || tight)) {
           issues += this._flag(result, `flaky-tests:real-clock:${rel}:${i + 1}`, {
             severity: 'warning',
             file: rel,
             line: i + 1,
-            message: `${rel}:${i + 1} asserts on a real clock reading (\`Date.now()\` / \`new Date()\`) with no fake-timer setup in this file`,
-            suggestion: 'Call `jest.useFakeTimers()` / `vi.useFakeTimers()` / `sinon.useFakeTimers()` at the top of the describe, or inject a clock.',
+            message: tight
+              ? `${rel}:${i + 1} asserts a tight wall-clock ceiling (under ${TIGHT_CEILING_MS} ms) on elapsed time: it fails whenever the runner is busy, whatever the code does`
+              : `${rel}:${i + 1} asserts on a real clock reading (\`Date.now()\` / \`new Date()\`) with no fake-timer setup in this file`,
+            suggestion: tight
+              ? 'Check complexity by growth (time the work at n and 8n and compare the ratio), a deterministic budget by its outcome, and "does not wait" by an injected clock or a ceiling of 10 s or more.'
+              : 'Call `jest.useFakeTimers()` / `vi.useFakeTimers()` / `sinon.useFakeTimers()` at the top of the describe, or inject a clock.',
           });
         }
       }

@@ -190,17 +190,21 @@ describe('FlakyTestsModule — nondeterminism', () => {
     assert.ok(r.checks.find((c) => c.name.startsWith('flaky-tests:real-clock:')));
   });
 
-  // A BOUND on the clock is a performance budget, not a race: it fails
-  // when the code regresses, never because the clock moved. Our own
-  // scanner reported tests/code-quality.test.js:76 (`elapsed < 5000`) and
-  // tests/legal-facts.test.js:149 (`daysLeft > 60`) for it (2026-09-13).
-  it('does NOT warn on a clock reading asserted as a bound (a budget)', async () => {
+  // A GENEROUS bound on the clock is a "did not wait on a hang" budget, not a
+  // race. Our own scanner reported tests/code-quality.test.js:76
+  // (`elapsed < 5000`) and tests/legal-facts.test.js:149 (`daysLeft > 60`) for
+  // it (2026-09-13). A TIGHT ceiling is a different thing, pinned below: it
+  // fails when the runner is busy (PR 7751, 2026-11-01).
+  it('does NOT warn on a clock reading asserted as a generous bound (a budget)', async () => {
     write(tmp, 'a.test.js', [
       'it("is fast", () => {',
       '  const start = Date.now();',
       '  work();',
       '  const elapsed = Date.now() - start;',
-      '  assert.ok(elapsed < 5000, `took ${elapsed}ms`);',
+      '  assert.ok(elapsed < 30_000, `took ${elapsed}ms`);',
+      '  assert.ok(elapsed < 10000);',
+      '  assert.ok(elapsed >= 40, "a timer never fires early");',
+      '  assert.ok(elapsed < BUDGET_MS + 1000, "a computed ceiling is not judged");',
       // NOT exempt (2026-09-13): `(new Date(exp) - Date.now()) / 86400000 > 60`
       // compares DATA to the wall clock inside a window — the same shape as the
       // 2026-08-18 positive `createdAt > Date.now() - 1000`, only wider. The
@@ -208,7 +212,7 @@ describe('FlakyTestsModule — nondeterminism', () => {
       // budget is exactly a difference of two time points and nothing else.
       '  const budget = Date.now() - start;',
       '  assert.ok(budget >= 0);',
-      '  expect(Date.now() - start).toBeLessThan(5000);',
+      '  expect(Date.now() - start).toBeLessThan(60000);',
       '});',
       '',
     ].join('\n'));
@@ -217,6 +221,30 @@ describe('FlakyTestsModule — nondeterminism', () => {
       r.checks.filter((c) => c.name.startsWith('flaky-tests:real-clock:')).map((c) => c.name),
       [],
     );
+  });
+
+  // The other half of the pair: the same shape with a TIGHT ceiling measures the
+  // runner's load. tests/pg-recall-unseen-4.test.js asserted `ms < 2000` on a
+  // step-budgeted analysis and failed with "took 6473 ms" on a loaded runner.
+  it('POSITIVE CONTROL — a tight wall-clock ceiling on elapsed time warns, in every spelling', async () => {
+    write(tmp, 'a.test.js', [
+      'it("is fast", () => {',
+      '  const start = Date.now();',
+      '  work();',
+      '  const elapsed = Date.now() - start;',
+      '  assert.ok(elapsed < 2000, `took ${elapsed}ms`);',
+      '  assert.ok(elapsed <= 5_000);',
+      '  expect(Date.now() - start).toBeLessThan(170);',
+      '  assert.ok(Date.now() - start < 400);',
+      '});',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const names = r.checks.filter((c) => c.name.startsWith('flaky-tests:real-clock:')).map((c) => c.name);
+    assert.strictEqual(names.length, 4, names.join(', '));
+    const one = r.checks.find((c) => c.name.startsWith('flaky-tests:real-clock:'));
+    assert.match(one.message, /tight wall-clock ceiling/);
+    assert.match(one.suggestion, /growth/);
   });
 
   // The 2026-09-13 note above says this shape is NOT exempt; it was never
