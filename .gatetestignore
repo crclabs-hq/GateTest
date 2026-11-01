@@ -88,3 +88,13 @@ authBypass:*@packages/mcp-remote/src/index.ts
 hardcoded-url:retired-host@website/app/lib/legacy-site-hosts.js
 hardcoded-url:retired-host@website/app/lib/trainers/hacker-news-monitor.js
 hardcoded-url:retired-host@website/app/data/changelog.json
+
+# SaveScan keeps the scan's signed share token in sessionStorage for one tab
+# (website/app/components/SaveScan.tsx:110) so the post-sign-in landing can
+# re-render the same signed result. The token is a signed copy of a result
+# already rendered on that page, not a session or auth credential: script
+# that could read sessionStorage can already read the result from the DOM,
+# and claiming it still needs the reader's own session. Judged 2026-11-01
+# when the web-storage credentials rule (PR 7712) first fired on it. Scoped
+# to the pii rule in this one file; any other pii finding anywhere still blocks.
+dataIntegrity:pii@website/app/components/SaveScan.tsx
