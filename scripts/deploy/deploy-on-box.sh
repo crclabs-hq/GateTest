@@ -37,6 +37,9 @@
 #       or the Node, the package.json or a PRESENT engines.node cannot be read
 #       — nothing was installed or built. A MISSING engines.node (every commit
 #       before PR 7013) is not a refusal: see "The toolchain marker".
+#   18  busy: another deploy holds the deploy lock and did not release it
+#       within DEPLOY_LOCK_WAIT seconds. Nothing was touched; it is not a
+#       build failure ("The deploy lock" below).
 #   other  the failing command's own status (git 128, npm/next build 1, …)
 #
 # Step markers. An exit code says THAT a step failed, not WHICH one: on
@@ -80,6 +83,50 @@ APP_DIR="${GATETEST_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$APP_DIR"
 
 step() { echo "[deploy] step: $1"; }
+
+# --- The deploy lock. ONE lock for every path that runs this script: the timer
+# (pull-deploy.sh holds it on fd 200 for its whole run and pipes this script
+# in, so the fd is inherited) and a human running it directly (recovery, a
+# rollback). Two `next build`s on one tree collide ("Another next build process
+# is already running"), and that collision is what put a false failure into
+# /api/platform-status on 2026-11-02. flock(2) locks die with their holder, so
+# a crashed deploy never leaves a stale lock.
+#   fd 200 open AND (pull-deploy.sh's PULL_DEPLOY_LOCK_HELD names this file, or
+#     fd 200 is that file by inode: an older pull-deploy.sh exports no marker,
+#     and Linux's /dev/fd answers the inode) -> the parent holds it; take nothing
+#   otherwise wait up to DEPLOY_LOCK_WAIT seconds (default 900), then exit 18
+#   no flock, or the lock file cannot be opened -> say so ("NOT CHECKED") and
+#     go on: a dev machine has no flock, the box always has it
+#   DEPLOY_LOCK_WAIT=0 (or any non-number) -> do not wait
+DEPLOY_LOCK_FILE="${PULL_DEPLOY_LOCK:-/var/lock/gatetest-pull-deploy.lock}"
+DEPLOY_LOCK_WAIT="${DEPLOY_LOCK_WAIT:-900}"
+case "$DEPLOY_LOCK_WAIT" in ''|*[!0-9]*) DEPLOY_LOCK_WAIT=0 ;; esac
+acquire_deploy_lock() {
+  if [ -e /dev/fd/200 ] && { [ "${PULL_DEPLOY_LOCK_HELD:-}" = "$DEPLOY_LOCK_FILE" ] || [ /dev/fd/200 -ef "$DEPLOY_LOCK_FILE" ]; }; then
+    echo "[deploy] lock: held by the calling pull-deploy run"
+    return 0
+  fi
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "[deploy] lock: NOT CHECKED - flock is not installed, so a concurrent deploy would not be detected" >&2
+    return 0
+  fi
+  if ! mkdir -p "$(dirname "$DEPLOY_LOCK_FILE")" 2>/dev/null || ! { exec 200>>"$DEPLOY_LOCK_FILE"; } 2>/dev/null; then
+    echo "[deploy] lock: NOT CHECKED - cannot open $DEPLOY_LOCK_FILE, so a concurrent deploy would not be detected" >&2
+    return 0
+  fi
+  if ! flock -n 200; then
+    local holder=""
+    if [ -r "$DEPLOY_LOCK_FILE.pid" ]; then holder="$(head -n1 "$DEPLOY_LOCK_FILE.pid" 2>/dev/null || true)"; fi
+    echo "[deploy] lock: another deploy is running (pid ${holder:-unknown}); waiting up to ${DEPLOY_LOCK_WAIT}s"
+    if ! flock -w "$DEPLOY_LOCK_WAIT" 200; then
+      echo "[deploy] busy: another deploy is running (pid ${holder:-unknown}); gave up after ${DEPLOY_LOCK_WAIT}s - nothing was changed" >&2
+      exit 18
+    fi
+  fi
+  echo "$$" > "$DEPLOY_LOCK_FILE.pid" 2>/dev/null || true
+  echo "[deploy] lock: acquired $DEPLOY_LOCK_FILE"
+}
+acquire_deploy_lock
 
 # The commit the build in directory $1 was built from ("" when the build has
 # no marker — a build from before the marker existed, or no build at all).

@@ -14,6 +14,8 @@
 # Environment (optional):
 #   GATETEST_APP_DIR             repo checkout path        (default: /opt/gatetest)
 #   PULL_DEPLOY_LOCK             flock path                (default: /var/lock/gatetest-pull-deploy.lock)
+#                                the ONE deploy lock: deploy-on-box.sh takes the
+#                                same file when a human runs it directly
 #   PULL_DEPLOY_STATUS_FILE      one-line JSON status path (default: /var/lib/gatetest/pull-deploy-status.json)
 #   PULL_DEPLOY_EXPECTED_ORIGIN  newline-separated list of origin URLs this box
 #                                is allowed to deploy from — overrides the
@@ -542,6 +544,10 @@ if ! flock -n 200; then
   echo "[pull-deploy] another run already holds the lock — exiting"
   exit 0
 fi
+# Who holds it, for a second deploy's "another deploy is running (pid N)".
+# deploy-on-box.sh (piped in below) inherits this fd and takes nothing more.
+echo "$$" > "$LOCK_FILE.pid" 2>/dev/null || true
+export PULL_DEPLOY_LOCK_HELD="$LOCK_FILE"
 
 # GIT_TERMINAL_PROMPT=0: a revoked token or an interactive credential helper
 # must never hang this unattended tick waiting on stdin — it must fail fast
