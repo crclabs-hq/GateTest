@@ -409,3 +409,19 @@ GateTest v1.62.0 — **released by tag `v1.62.0` 2026-10-03 (Craig: "publish npm
 The canonical domain is `gatetest.io` (Craig kept the name and moved the TLD; do not re-open `baretest.ai`). **Never write a `gatetest.io` literal in runtime code.** The domain is ONE environment variable resolved in two places: `website/app/lib/site-url.js` (the Next app, reads `NEXT_PUBLIC_BASE_URL` as a static member expression) and `src/core/site-url.js` (engine, CLI, MCP, reporters; standalone because the npm package ships `src/` and `bin/` without `website/`). Precedence: `NEXT_PUBLIC_BASE_URL` → `GATETEST_PUBLIC_BASE_URL` → default. Import `siteUrl()` / `badgeUrl()` / `botUserAgent()` / `apiBaseUrl()` / `FIXTURE_EMAIL`; `tests/site-url.test.js` fails if the two copies drift or a literal reappears.
 
 E-mail is on `gatetest.io` since 2026-09-11: mailboxes `admin@`, `support@` (the site contact, `SUPPORT_EMAIL`), `billing@`; Resend sends from `watchdog@gatetest.io` (`DEFAULT_FROM` in `digest-mailer.js`; `RESEND_FROM` overrides). `gatetest.ai` is NXDOMAIN: never reintroduce an address there. Historical records (`docs/HISTORY.md`, `docs/proofs/`, `docs/benchmarks/`, captured reports) still say `gatetest.ai` on purpose: editing them falsifies evidence. **The old domain must keep serving or 301'ing indefinitely**: badge markdown in customers' READMEs is a URL we can never edit, and if it lapsed to pendingDelete someone else could serve images inside our customers' repos.
+
+---
+
+## ZERO-TRUST SECURITY INVARIANTS (Craig 2026-11-02)
+
+These hold on every change. A violation found in existing code is a defect to fix, not a style note. The visual and IA rules live in `DESIGN.md`.
+
+- **Live commit parity first.** Before any task, check that production runs current Gluecron `main`: `/api/platform-status` `commit` against `git rev-parse origin/main`. Never call work done until it is merged, built, deployed and verified on the live URL.
+- **Session and auth hardening.**
+  - Web sessions use `httpOnly; Secure; SameSite=Lax` cookies, never `localStorage`.
+  - Every state-changing request is checked for CSRF and `Origin`.
+  - Destructive admin, secret and removal actions require step-up auth (`website/app/lib/secrets/step-up.js`).
+- **Untrusted content isolation.** Untrusted HTML, e-mail and previews render only inside an opaque-origin `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" srcdoc="...">`. Never use `allow-same-origin`. The content is sanitised with DOMPurify and served under a `default-src 'none'` CSP. Adding DOMPurify, if it is not already a dependency, is Boss Rule 2.
+- **SSRF and tenant scoping.**
+  - Every outbound webhook and probe blocks RFC 1918, loopback, link-local and the internal mesh range `10.77.0.0/24`.
+  - Every SQL query (Postgres, and SQLite wherever it is used) is scoped to its tenant, across the API, webhooks, crons and workers.
