@@ -89,6 +89,7 @@ const OPTIONAL = [
   "GLUECRON_OAUTH_CLIENT_SECRET", "GLUECRON_OAUTH_BASE_URL",
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
+  "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
   "GATETEST_SCAN_CONCURRENCY",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
@@ -163,6 +164,11 @@ const OPTIONAL_WHY_LIST = [
   { name: "ROLLBAR_READ_TOKEN", why: "production-error correlation skips Rollbar" },
   { name: "GATETEST_FIX_MODEL", why: "fix model override — unset uses the engine default" },
   { name: "CONTINUOUS_AI_BUDGET_USD", why: "Continuous tier monthly AI allowance — unset defaults to 10 USD" },
+  { name: "GATETEST_DB_DRIVER", why: "force the database driver (neon or pg) instead of letting DATABASE_URL's host choose it (db-driver.js); unset = by host, a Neon host uses the Neon driver, any other postgres:// URL the pg pool" },
+  { name: "GATETEST_DB_POOL_MAX", why: "pg pool size when DATABASE_URL is the box's own PostgreSQL — positive integer, default 10; ignored on Neon" },
+  { name: "GATETEST_DB_CONNECT_TIMEOUT_MS", why: "pg pool: how long to wait for a connection before the query fails visibly — default 10000; ignored on Neon" },
+  { name: "GATETEST_DB_IDLE_TIMEOUT_MS", why: "pg pool: how long an idle connection is kept — default 30000; ignored on Neon" },
+  { name: "GATETEST_DB_STATEMENT_TIMEOUT_MS", why: "pg pool: server-side statement_timeout so a stuck query frees its connection — default 30000; ignored on Neon" },
   { name: "GATETEST_SCAN_CONCURRENCY", why: "hosted scans the box runs at once (scan_slots in scan-queue-store.js) — unset, blank or invalid uses 2, values above 32 are clamped; a bad value never stops the queue" },
   { name: "GITHUB_WEBHOOK_SECRET", why: "GitHub App webhook deliveries (/api/webhook) are refused with 503 — no push/PR scans from GitHub" },
   { name: "GITHUB_MARKETPLACE_WEBHOOK_SECRET", why: "GitHub Marketplace purchase webhook fails closed with 503" },

@@ -56,7 +56,9 @@ fi
 caddy version
 
 step "3/10 Node ${NODE_VERSION} from nodejs.org (sha256-checked twice)"
-if [ "$(/usr/local/bin/node --version 2>/dev/null || true)" != "v$NODE_VERSION" ]; then
+have_node=""
+if [ -x /usr/local/bin/node ]; then have_node="$(/usr/local/bin/node --version)"; fi
+if [ "$have_node" != "v$NODE_VERSION" ]; then
   case "$(uname -m)" in
     x86_64)  arch="x64";   want="$NODE_SHA256_X64" ;;
     aarch64) arch="arm64"; want="$NODE_SHA256_ARM64" ;;
@@ -124,7 +126,9 @@ if [ ! -d "$APP_DIR/.git" ]; then
 fi
 git -C "$APP_DIR" config --replace-all credential.https://gluecron.com.helper "$HELPER"
 git -C "$APP_DIR" remote set-url origin "$REPO_URL"
-git config --system --add safe.directory "$APP_DIR" 2>/dev/null || true
+if ! git config --system --get-all safe.directory | grep -qxF "$APP_DIR"; then
+  git config --system --add safe.directory "$APP_DIR"
+fi
 
 step "8/10 Postgres 16: loopback only, generated password written to the env file"
 install -d -m 0755 "$APP_DIR/website"

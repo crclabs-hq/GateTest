@@ -16,7 +16,7 @@
  * records as its one NOT CHECKED reason. No in-memory state is kept.
  */
 
-const NEON_HOST = /(^|\.)neon\.(tech|build)$/;
+const { NEON_HOST } = require('../db-driver');
 
 function neonEndpoint(databaseUrl) {
   let u;

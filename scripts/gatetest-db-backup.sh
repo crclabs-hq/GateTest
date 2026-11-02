@@ -74,7 +74,9 @@ restore_fingerprint() {
   psql_q -d postgres -c "CREATE DATABASE \"$SCRATCH\" TEMPLATE template0" >/dev/null
   # pg_restore exits non-zero on warnings too (extension grants); the judge is
   # the fingerprint below, which needs tables with the recorded content.
-  as_pg pg_restore --no-owner --no-privileges -d "$SCRATCH" "$dump" 2>"$BACKUP_DIR/restore.stderr" || true
+  if ! as_pg pg_restore --no-owner --no-privileges -d "$SCRATCH" "$dump" 2>"$BACKUP_DIR/restore.stderr"; then
+    echo "pg_restore of $(basename "$dump") reported errors or warnings (see restore.stderr); the fingerprint decides" >&2
+  fi
   fp="$(as_pg bash "$FINGERPRINT" "$SCRATCH" 2>>"$BACKUP_DIR/restore.stderr")" || fp=""
   psql_q -d postgres -c "DROP DATABASE IF EXISTS \"$SCRATCH\"" >/dev/null
   printf '%s' "$fp"

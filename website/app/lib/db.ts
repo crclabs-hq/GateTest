@@ -1,20 +1,22 @@
 /**
- * Database client — Neon serverless Postgres.
+ * Database client — Neon serverless Postgres, or the box's own PostgreSQL.
  *
- * Uses @neondatabase/serverless which is proven on Vercel (connection pooling
- * over WebSockets). Each call to getDb() returns a tagged-template SQL function
- * bound to DATABASE_URL. Stateless — safe for serverless.
+ * Each call to getDb() returns a tagged-template SQL function bound to
+ * DATABASE_URL. The URL picks the driver (app/lib/db-driver.js, the one
+ * definition): a Neon host uses @neondatabase/serverless over HTTP, any other
+ * postgres:// URL uses a bounded `pg` Pool. The interface is Neon's either
+ * way, so a URL flip moves the site and the flip back undoes it.
  */
 
-import { neon } from "@neondatabase/serverless";
+import type { NeonQueryFunction } from "@neondatabase/serverless";
+import { createSql } from "./db-driver.js";
 
-export function getDb() {
+export function getDb(): NeonQueryFunction<false, false> {
   const url = process.env.DATABASE_URL;
   if (!url) {
     throw new Error(
       "DATABASE_URL is not set. Add it to your environment variables."
     );
   }
-  const sql = neon(url);
-  return sql;
+  return createSql(url) as NeonQueryFunction<false, false>;
 }

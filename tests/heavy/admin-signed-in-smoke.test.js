@@ -44,7 +44,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { startLocalPg } = require('../helpers/pg-local');
-const { startNeonHttpShim } = require('../helpers/neon-http-shim');
+const { startDbFixture, driverMode } = require('../helpers/db-driver-mode');
 
 const REPO = path.join(__dirname, '..', '..');
 const WEBSITE = path.join(REPO, 'website');
@@ -52,7 +52,6 @@ const BUILD_TIMEOUT_MS = 300_000;
 const START_TIMEOUT_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 
-const PRELOAD = path.join(REPO, 'tests', 'helpers', 'neon-fetch-preload.cjs');
 const TEST_PASSWORD = 'gatetest-smoke-691-' + Math.random().toString(36).slice(2);
 
 const PAGES = [
@@ -118,7 +117,7 @@ let port;
 let baseUrl;
 let serverProc;
 let cookie;
-let shim;
+let fixture;
 
 function findFreePort() {
   return new Promise((resolve, reject) => {
@@ -212,15 +211,14 @@ function ensureWebsiteBuild() {
 
 /**
  * Apply website/migrations/*.sql the way production does: the site's own
- * runner (app/lib/control/migrate.ts), through the real Neon client, so the
- * transactions and the ledger go over the shim too.
+ * runner (app/lib/control/migrate.ts), through the site's own client factory
+ * (the Neon driver over the shim, or the `pg` Pool: GT_DB_DRIVER), so the
+ * transactions and the ledger go over the driver under test too.
  */
-async function migrateThroughShim(theShim) {
-  const neonPkg = require(path.join(WEBSITE, 'node_modules', '@neondatabase', 'serverless'));
-  neonPkg.neonConfig.fetchEndpoint = () => theShim.endpoint;
+async function migrateThroughDriver(fx) {
   const { loadControl } = require('../control-harness');
   const { ensureMigrated } = loadControl('app/lib/control/migrate.ts');
-  const result = await ensureMigrated(neonPkg.neon(theShim.url), { dir: path.join(WEBSITE, 'migrations') });
+  const result = await ensureMigrated(fx.sql(), { dir: path.join(WEBSITE, 'migrations') });
   assert.equal(result.state, 'ok', `migrations did not apply: ${result.reason}`);
   assert.ok(result.applied.length > 0, 'no migration was applied to the fresh database');
 }
@@ -229,8 +227,8 @@ suite('admin signed-in smoke against a real PostgreSQL', () => {
   before(async () => {
     ensureWebsiteBuild();
 
-    shim = await startNeonHttpShim(pg);
-    await migrateThroughShim(shim);
+    fixture = await startDbFixture(pg, driverMode());
+    await migrateThroughDriver(fixture);
 
     port = await findFreePort();
     baseUrl = `http://127.0.0.1:${port}`;
@@ -245,11 +243,10 @@ suite('admin signed-in smoke against a real PostgreSQL', () => {
       env: {
         ...process.env,
         GATETEST_ADMIN_PASSWORD: TEST_PASSWORD,
-        // The site's Neon HTTP traffic goes to the shim over the real PostgreSQL.
-        DATABASE_URL: shim.url,
-        GT_NEON_DRIVER_ORIGIN: shim.driverOrigin,
-        GT_NEON_SHIM_ORIGIN: shim.origin,
-        NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require ${JSON.stringify(PRELOAD)}`].filter(Boolean).join(' '),
+        // Neon mode: the site's HTTP traffic goes to the shim over the real
+        // PostgreSQL. pg mode: the site's Pool connects to it directly.
+        DATABASE_URL: fixture.url,
+        ...fixture.env,
         NEXT_PUBLIC_BASE_URL: baseUrl,
         PORT: String(port),
       },
@@ -275,9 +272,11 @@ suite('admin signed-in smoke against a real PostgreSQL', () => {
       headers: { Cookie: cookie, Origin: baseUrl },
     });
     assert.equal(initRes.status, 200, `POST /api/db/init returned ${initRes.status}: ${(await initRes.text()).slice(0, 300)}`);
-    // Positive control: the site really reached the database through the shim
-    // (a server that never used it would make every 200 below mean nothing).
-    assert.ok(shim.stats.requests > 0, 'the site made no database request through the shim');
+    // Positive control: the site really reached the database through the
+    // driver under test (a server that never used it would make every 200
+    // below mean nothing): shim requests in neon mode, the site's own pooled
+    // connections in pg mode.
+    assert.ok(await fixture.proof() > 0, `the site made no database request through the ${fixture.mode} driver`);
   });
 
   after(async () => {
@@ -337,7 +336,7 @@ suite('admin signed-in smoke against a real PostgreSQL', () => {
   });
 
   after(async () => {
-    if (shim) await shim.stop();
+    if (fixture) await fixture.stop();
     pg.stop();
   });
 
