@@ -1,5 +1,5 @@
 {
-          "updated": "2026-11-01",
+          "updated": "2026-11-02",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -584,6 +584,26 @@
                               "unblocks": "Public comparison copy is Boss Rule 8. SonarQube \"Same rules\" and the Snyk comparison rows overstate what we prove; the Dependabot tile becomes true once PR 7637 merges (license risks are still missing).",
                               "step": "For each row choose: keep, soften, or remove. Decide the Dependabot tile after 7637 merges.",
                               "where": "docs/marketing/MARKET-PAIN-POINTS.md",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "tallrig-gatetest-secondary-deployment",
+                              "title": "Repoint or retire the Tallrig project \"gatetest\" (gatetest.tallrig.app), a stale second deployment built from the frozen GitHub mirror",
+                              "since": "2026-11-01",
+                              "unblocks": "One deployment of GateTest instead of two: a second copy on stale code must not process the shared scan queue (Quality Bar §12). Tallrig refused this session a DB write, so the stop has to come from you.",
+                              "step": "In Tallrig, either repoint the gatetest project at gluecron.com/ccantynz/gatetest main or retire it; then run the project_stops command from Tallrig PR 7743 to keep it stopped.",
+                              "where": "Tallrig admin → Projects → gatetest",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "bounce-cname-gatetest",
+                              "title": "Delete the dangling CNAMEs bounce.gatetest.ai and bounce.gatetest.io (they point at bounce.alecrae.com; subdomain-takeover risk)",
+                              "since": "2026-11-01",
+                              "unblocks": "Closes a takeover risk the estate module now reports as estate:dangling-cname. GateTest does not use AlecRae bounce handling. Delete only after the AlecRae verifier change lands so nothing in AlecRae still expects the record.",
+                              "step": "Cloudflare DNS → gatetest.ai and gatetest.io zones → delete the CNAME records named bounce (Boss Rule 4: DNS is yours).",
+                              "where": "Cloudflare dashboard, DNS records",
                               "priority": 2,
                               "done": false
                     }
