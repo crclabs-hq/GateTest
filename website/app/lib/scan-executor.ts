@@ -310,7 +310,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; baseRef?: string } = {}
+  opts: { ref?: string; baseRef?: string; trust?: "trusted" | "untrusted" } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -431,6 +431,7 @@ export async function runScan(
     fileContents,
     token,
     deadlineMs,
+    trust: opts.trust,
   });
   if (engineTier && engineUsed !== "cli") {
     // eslint-disable-next-line no-console

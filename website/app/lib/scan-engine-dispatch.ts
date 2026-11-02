@@ -63,6 +63,12 @@ interface EngineDispatchInput {
    *  carry — the /playground stream's progress events. Either engine calls
    *  it; a throwing callback never stops the scan. */
   onModuleEnd?: (module: ModuleResultEnvelope) => void;
+  /** Whether the scan believes the repository's own committed softening
+   *  (GT-F.93, src/core/trust-context.js). Absent = the enclosing
+   *  `runWithTrust` scope, else trusted: the hosted worker's owner gate. A
+   *  public grade or page about someone else's repository passes "untrusted"
+   *  (GT-F.105, GT-D.8). */
+  trust?: "trusted" | "untrusted";
 }
 
 export interface RankedFinding {
@@ -119,6 +125,7 @@ interface CliEngineRunner {
     deadlineMs?: number;
     skipModules?: string[];
     onModuleEnd?: (module: ModuleResultEnvelope) => void;
+    trust?: "trusted" | "untrusted";
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -201,7 +208,7 @@ export function hostedModulesForTier(tier: string): string[] | null {
 }
 
 export async function runEngineForTier(input: EngineDispatchInput): Promise<EngineDispatchResult> {
-  const { tier, owner, repo, files, fileContents, token, deadlineMs, onModuleEnd } = input;
+  const { tier, owner, repo, files, fileContents, token, deadlineMs, onModuleEnd, trust } = input;
   // A progress listener that throws must not take the scan down with it.
   const notify = onModuleEnd
     ? (m: ModuleResultEnvelope) => {
@@ -220,6 +227,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         deadlineMs,
         skipModules: skipModulesForTier(tier),
         onModuleEnd: notify,
+        trust,
       });
       // A run the time budget stopped before ANY module started is not a crash:
       // it has no modules because it never started them, and the engine said so
