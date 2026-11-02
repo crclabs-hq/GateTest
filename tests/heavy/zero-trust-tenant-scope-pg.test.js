@@ -67,22 +67,37 @@ suite('tenant scoping on a real PostgreSQL', () => {
     assert.equal(row.customer_email, ALICE);
   });
 
-  it('customerOwnsRepo: own repo (any URL spelling) is owned', async () => {
-    for (const url of ['https://github.com/alice/widgets', 'https://GitHub.com/Alice/Widgets/', 'https://github.com/alice/widgets.git']) {
-      assert.deepEqual(await customerOwnsRepo({ sql, email: ALICE, repoUrl: url }), { state: 'owned' }, url);
-    }
+  const hostSays = (perm, status = 200) => async () => ({ status, data: { permissions: perm } });
+
+  it('customerOwnsRepo: a paid scan alone is NOT ownership (buyer of a victim repo scan)', async () => {
+    await sql`INSERT INTO scans (id, session_id, customer_email, repo_url) VALUES ('3', 'cs_3', ${BOB}, 'https://github.com/victim/public-repo')`;
+    const r = await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/victim/public-repo', userToken: 't', githubApi: hostSays({ admin: false, push: false }) });
+    assert.equal(r.state, 'not_owned');
+    assert.equal(r.paidScan, true);
+    const noToken = await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/victim/public-repo' });
+    assert.equal(noToken.state, 'not_checked');
   });
 
-  it("customerOwnsRepo: another customer's repo is not_owned", async () => {
-    assert.deepEqual(await customerOwnsRepo({ sql, email: ALICE, repoUrl: 'https://github.com/bob/secret-repo' }), { state: 'not_owned' });
-    assert.deepEqual(await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/alice/widgets' }), { state: 'not_owned' });
-    assert.deepEqual(await customerOwnsRepo({ sql, email: ALICE, repoUrl: 'https://github.com/mallory/widgets' }), { state: 'not_owned' });
-    assert.deepEqual(await customerOwnsRepo({ sql, email: '', repoUrl: 'https://github.com/alice/widgets' }), { state: 'not_owned' });
+  it('customerOwnsRepo: host-proven admin or push is owned (any URL spelling); pull-only and 404 are not', async () => {
+    for (const url of ['https://github.com/alice/widgets', 'https://GitHub.com/Alice/Widgets/', 'https://github.com/alice/widgets.git']) {
+      assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: url, userToken: 't', githubApi: hostSays({ push: true }) })).state, 'owned', url);
+    }
+    assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/x/y', userToken: 't', githubApi: hostSays({ admin: true }) })).state, 'owned');
+    assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/x/y', userToken: 't', githubApi: hostSays({ pull: true }) })).state, 'not_owned');
+    assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/x/y', userToken: 't', githubApi: hostSays(null, 404) })).state, 'not_owned');
+  });
+
+  it('customerOwnsRepo: host unreachable, erroring, or another host is not_checked, never owned', async () => {
+    const down = async () => { throw new Error('net'); };
+    assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/x/y', userToken: 't', githubApi: down })).state, 'not_checked');
+    assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/x/y', userToken: 't', githubApi: hostSays({ push: true }, 502) })).state, 'not_checked');
+    assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://gluecron.com/x/y', userToken: 't', githubApi: hostSays({ push: true }) })).state, 'not_checked');
   });
 
   it('customerOwnsRepo: an installation linked to the customer proves its account owner, nobody else', async () => {
-    assert.deepEqual(await customerOwnsRepo({ sql, email: ALICE, repoUrl: 'https://github.com/alice/never-scanned' }), { state: 'owned' });
-    assert.deepEqual(await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/alice/never-scanned' }), { state: 'not_owned' });
+    assert.equal((await customerOwnsRepo({ sql, email: ALICE, repoUrl: 'https://github.com/alice/never-scanned' })).state, 'owned');
+    assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/alice/never-scanned' })).state, 'not_checked');
+    assert.equal((await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/alice/never-scanned', userToken: 't', githubApi: hostSays({ pull: true }) })).state, 'not_owned');
   });
 
   it('customerOwnsRepo: an unreadable store is not_checked, never owned', async () => {
@@ -92,9 +107,16 @@ suite('tenant scoping on a real PostgreSQL', () => {
 
   // ── the real route handlers ────────────────────────────────────────────────
   const sessions = {
-    alice: { e: ALICE, u: 'alice', ev: true },
-    bobUnverified: { e: BOB, u: 'bob' },
-    bob: { e: BOB, u: 'bob', ev: true },
+    alice: { e: ALICE, u: 'alice', ev: true, a: 'tok-alice' },
+    bobUnverified: { e: BOB, u: 'bob', a: 'tok-bob' },
+    bob: { e: BOB, u: 'bob', ev: true, a: 'tok-bob' },
+  };
+  // GitHub as the route's user token sees it: alice pushes to her repos only.
+  let hostDown = false;
+  const fakeGithub = async (_m, p, token) => {
+    if (hostDown) throw new Error('github unreachable');
+    const mine = token === 'tok-alice' && /^\/repos\/alice\//.test(p);
+    return { status: 200, data: { permissions: { admin: false, push: mine } } };
   };
   function loadSentry(which, who, dbSql = sql) {
     process.env.SESSION_SECRET = 'test-secret';
@@ -102,6 +124,7 @@ suite('tenant scoping on a real PostgreSQL', () => {
       'next/server': { NextResponse: FakeResponse },
       'next/headers': { cookies: async () => ({ get: () => (who ? { value: who } : undefined) }) },
       './db': { getDb: () => dbSql },
+      './github-app': { githubApi: (...a) => fakeGithub(...a) },
       './customer-session': { CUSTOMER_COOKIE_NAME: 'c', verifyCustomerSession: (t) => (t ? sessions[t] || null : null) },
     });
     return loadTsRoute(`app/api/integrations/sentry/${which}/route.ts`, {
@@ -127,6 +150,12 @@ suite('tenant scoping on a real PostgreSQL', () => {
     assert.equal((await loadSentry('connect', 'bobUnverified').GET(connectReq('https://github.com/bob/secret-repo/'))).status, 403);
     const down = await loadSentry('connect', 'alice', async () => { throw new Error('down'); }).GET(connectReq('https://github.com/alice/widgets'));
     assert.equal(down.status, 503);
+    hostDown = true;
+    const hostUnreachable = await loadSentry('connect', 'bob').GET(connectReq('https://github.com/victim/public-repo'));
+    hostDown = false;
+    assert.equal(hostUnreachable.status, 503, 'host unreachable is not-checked, never owned');
+    const buyer = await loadSentry('connect', 'bob').GET(connectReq('https://github.com/victim/public-repo'));
+    assert.equal(buyer.status, 403, 'a paid-scan buyer who does not own the repo is refused');
   });
 
   it('sentry callback: credentials bind only to a repo the signed-in customer owns', async () => {

@@ -10,11 +10,12 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDb } from "./db";
+import { githubApi } from "./github-app";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "./customer-session";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { customerOwnsRepo } = require("./repo-ownership") as {
-  customerOwnsRepo: (o: { sql: unknown; email: string; repoUrl: string }) => Promise<{ state: "owned" | "not_owned" | "not_checked" }>;
+  customerOwnsRepo: (o: { sql: unknown; email: string; repoUrl: string; userToken: string | null; githubApi: typeof githubApi }) => Promise<{ state: "owned" | "not_owned" | "not_checked" }>;
 };
 
 export type RepoTenant = { ok: true; email: string } | { ok: false; response: NextResponse };
@@ -33,7 +34,7 @@ export async function requireRepoTenant(repoUrl: string): Promise<RepoTenant> {
   const email = session.e.trim().toLowerCase();
   let owned: { state: string };
   try {
-    owned = await customerOwnsRepo({ sql: getDb(), email, repoUrl });
+    owned = await customerOwnsRepo({ sql: getDb(), email, repoUrl, userToken: typeof session.a === "string" && session.a ? session.a : null, githubApi });
   } catch {
     return refuse(503, "ownership could not be checked"); // error-ok: not_checked authorises nothing
   }
