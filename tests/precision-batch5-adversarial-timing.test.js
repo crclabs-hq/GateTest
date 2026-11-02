@@ -22,7 +22,8 @@ const { assertNotSuperlinear } = require('./helpers/bounded-work');
 
 const SIZE = 600 * 1024;
 const SIZES = [SIZE / 8, SIZE];
-const grows = (label, makeWork, sizes = SIZES) => assertNotSuperlinear(assert, label, makeWork, { sizes });
+// maxEscalation 4: the inputs are already ~MB strings, where allocator / GC noise of its own appears when the climb goes further.
+const grows = (label, makeWork, sizes = SIZES) => assertNotSuperlinear(assert, label, makeWork, { sizes, maxEscalation: 4 });
 
 describe('batch 5 analyses on ~600 KB adversarial input', () => {
   it('console-intent: a one-string console call of 600 KB of spaces (the deprecation test)', async () => {

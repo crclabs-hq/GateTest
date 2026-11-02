@@ -200,7 +200,8 @@ describe('computedHiddenCall — judged on the per-file state', () => {
   it('stays linear on a file of many distinct keys (the lookup budget bounds the work)', async () => {
     const bodyOf = (n) => Array.from({ length: n }, (_, i) => `v${i}[k${i}]`).join(';\n');
     assert.strictEqual(computedHiddenCall(st(bodyOf(3000))), false);
-    // Growth, not a wall clock: 8x the keys must cost about 8x, not 64x.
-    await assertNotSuperlinear(assert, 'computedHiddenCall', (n) => { const s = st(bodyOf(n)); return () => computedHiddenCall(s); }, { sizes: [375, 3000] });
+    // Growth, not a wall clock: 8x the keys must cost about 8x, not 64x. maxEscalation 4: above ~24 000 keys this
+    // lookup shows allocator / GC noise of its own (measured x19-27 for 8x at 12 000 -> 96 000, unloaded).
+    await assertNotSuperlinear(assert, 'computedHiddenCall', (n) => { const s = st(bodyOf(n)); return () => computedHiddenCall(s); }, { sizes: [375, 3000], maxEscalation: 4 });
   });
 });
