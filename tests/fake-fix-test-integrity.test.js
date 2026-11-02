@@ -284,6 +284,26 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     }
   });
 
+  it('NEGATIVE: a difference of two time points (Date.now, performance.now, hrtime) removed with its ceiling is quiet, with clock evidence', async () => {
+    for (const read of ['Date.now()', 'performance.now()', 'process.hrtime.bigint()']) {
+      const ceil = 'assert(ms < 2000);';
+      const lines = [`const start = ${read};`, 'const out = run();', `const end = ${read};`, 'const ms = end - start;', ceil];
+      const b = base(...lines);
+      const head = lines.slice(0, 1).concat(lines.slice(1)).reduce((acc, l) => (l === 'const out = run();' ? acc : without(acc, l)), b);
+      const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': head }));
+      assert.deepEqual(hits.filter((h) => h.severity !== 'info'), [], read);
+      assert.match(hits.find((h) => h.severity === 'info').explanation, /clock evidence: const ms = end - start/, read);
+    }
+  });
+
+  it('POSITIVE: `const ms = end - start` over non-clock operands (a count and 0) removed with `assert(ms < 2000)` still fires', async () => {
+    const lines = ['const start = 0;', 'const end = items.length;', 'const ms = end - start;', 'assert(ms < 2000);'];
+    const b = base(...lines);
+    const head = lines.reduce((acc, l) => without(acc, l), b);
+    const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': head })).filter((h) => h.severity === 'error');
+    assert.equal(hits.length, 1);
+  });
+
   // POSITIVE CONTROLS: each of these fires on main today and must keep firing.
   const STILL_FIRES = [
     'assert(elapsed < MAX);',

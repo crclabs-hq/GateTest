@@ -14,7 +14,8 @@
  *   - itself a clock difference on the line (`Date.now() - t < 5000`,
  *     `performance.now() - t`, `process.hrtime.bigint() - t`), or
  *   - a bare variable whose assignment from a clock difference is REMOVED in the
- *     SAME hunk (`const ms = Date.now() - t`, or a call to a timing helper the
+ *     SAME hunk (`const ms = Date.now() - t`, or `end - start` where an operand is a time point
+ *     assigned from a clock read in that hunk; `end = items.length` is not one, or a call to a timing helper the
  *     hunk removes too). A variable merely called `ms` or `elapsed` proves nothing
  *     (it may be a counter), and a member access (`result.ms`, `res.durationMs`)
  *     is somebody else's number: both stay removed assertions.
@@ -49,13 +50,25 @@ function hasTightCeiling(text) {
 
 const hasClockDiff = (text) => new RegExp(CLOCK_DIFF).test(text);
 
+/** Is `name` a time point: assigned in the removed lines from a direct clock read (`const t0 = Date.now()`)? */
+function isTimePoint(name, removedLines) {
+  const decl = new RegExp(`(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*[^;]*${CLOCK_READ_SOURCE}`);
+  return removedLines.some((l) => decl.test(l));
+}
+
+/** `end - start` where at least one operand is a time point; operands that resolve to no clock read are not evidence. */
+function hasTimePointDiff(expr, removedLines) {
+  const m = /([\w$.]+)\s*\)?\s*-\s*\(?\s*([\w$.]+)/.exec(expr);
+  return !!m && (isTimePoint(m[1], removedLines) || isTimePoint(m[2], removedLines));
+}
+
 /** The removed line that assigns `name` from a clock difference (directly, or through a timing helper removed too), or null. */
 function clockAssignment(name, removedLines) {
   const assign = new RegExp(`(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*([^;]+)`);
   for (const line of removedLines) {
     const m = assign.exec(line);
     if (!m) continue;
-    if (hasClockDiff(m[1])) return line;
+    if (hasClockDiff(m[1]) || hasTimePointDiff(m[1], removedLines)) return line;
     for (const call of m[1].matchAll(new RegExp(`(?<![\\w$.])(${NAME})\\s*\\(`, 'g'))) {
       const decl = new RegExp(`(?:const|let|var|function)\\s+${call[1].replace(/\$/g, '\\$')}\\b`);
       if (removedLines.some((l) => decl.test(l) && hasClockDiff(l))) return line;
