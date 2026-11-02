@@ -36,7 +36,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminRequestAsync } from "./admin-auth";
-import { getAdminLoginFromCookiesAsync } from "./admin-session";
+import { adminStepUpBindingAsync, getAdminLoginFromCookiesAsync } from "./admin-session";
 import { csrfOk } from "./password-auth-http";
 import { FRESH_COOKIE_NAME, freshKey, verifyFreshToken } from "./secrets/step-up";
 
@@ -86,7 +86,7 @@ export async function requireAdminRouteAsync(req: NextRequest, opts: AdminRouteO
   const mutating = opts.mutating ?? !SAFE_METHODS.has(String(req.method || "GET").toUpperCase());
   if (mutating && !csrfOk(req)) return refuse("cross_origin", 403);
   if (opts.fresh) {
-    const verdict = verifyFreshToken(req.cookies.get(FRESH_COOKIE_NAME)?.value || "", freshKey(process.env), Date.now());
+    const verdict = verifyFreshToken(req.cookies.get(FRESH_COOKIE_NAME)?.value || "", freshKey(process.env), await adminStepUpBindingAsync(req.cookies), Date.now());
     if (!verdict.ok) return refuse("step_up_required", 403, verdict.reason);
   }
   return null;
