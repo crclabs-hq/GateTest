@@ -28,6 +28,7 @@
 
 const { factClaims } = require('./numbers');
 const { redactRepo } = require('../usage-ledger');
+const subscriptionStore = require('../continuous-subscription-store');
 const { storedGradeWithheldOf, storedScoreForRead, ungradedBadgeText } = require('../gate-verdict');
 
 const RECENT_SCANS = 5;
@@ -88,6 +89,7 @@ async function ownAccountFacts(sql, sessionEmail) {
   }
 
   try {
+    await subscriptionStore.ensureSchema(sql); // a database that never took a subscription has no table to read
     const subs = await sql`SELECT repo_url, status, current_period_end
       FROM continuous_subscriptions WHERE LOWER(customer_email) = ${email}
       ORDER BY updated_at DESC LIMIT 10`;

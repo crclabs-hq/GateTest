@@ -257,6 +257,7 @@ async function getLatestScanForRepo(sql, owner, repo, host = 'github.com') {
   if (typeof sql !== 'function') throw new Error('getLatestScanForRepo: sql is required');
   if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
   if (!SCAN_HOSTS.includes(host)) throw new Error(`getLatestScanForRepo: unknown host ${host}`);
+  await ensureScanHistoryTable(sql);
   const repoHash = hashRepoUrl(repoUrlFor(host, `${owner}/${repo}`));
   const rows = await sql`
     SELECT repo_hash, tier, total_issues, total_modules, module_summary,
