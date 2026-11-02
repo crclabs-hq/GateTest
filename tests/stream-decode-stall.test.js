@@ -247,6 +247,15 @@ describe('stream-decode-stall — controls (must stay silent)', () => {
   it('a .subarray(0, 1 MiB) before toString is a cap', async () => {
     await silent('app/api/sa/route.ts', ROUTE_HEAD + '  const chunks = [];\n  for await (const c of Bun.spawn(["git"], { stdout: "pipe" }).stdout) chunks.push(c);\n  const text = Buffer.concat(chunks).subarray(0, 1024 * 1024).toString("utf8");\n' + LOOP);
   });
+  it('a cap followed on the next line by an operator is uncapped', async () => {
+    write(tmp, 'app/api/ml1/route.ts', ROUTE_HEAD + PROD('.slice(0, 1024 * 1024)\n    + extra') + LOOP);
+    const f = fired(await run(tmp));
+    assert.ok(f.some((x) => x.name.includes('ml1/')), 'multiline + must fire');
+    assert.ok(!(await run(tmp)).some((x) => x.passed && /not-checked/.test(x.name)));
+  });
+  it('a multiline chain whose slice is on its own line is capped', async () => {
+    await silent('app/api/ml2/route.ts', ROUTE_HEAD + PROD('\n    .slice(0, 1024 * 1024)') + LOOP);
+  });
   it('inline Buffer.concat(chunks).toString().split(...).forEach fires in a handler', async () => {
     write(tmp, 'app/api/il/route.ts', ROUTE_HEAD + '  const chunks = [];\n  for await (const c of Bun.spawn(["git"], { stdout: "pipe" }).stdout) chunks.push(c);\n  Buffer.concat(chunks).toString().split("\\n").forEach((l) => JSON.parse(l));\n  return new Response("");\n}\n');
     assert.strictEqual(fired(await run(tmp)).length, 1);

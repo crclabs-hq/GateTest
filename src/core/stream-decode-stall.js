@@ -318,7 +318,7 @@ function chainCapVerdict(m, raw, idx, ctx) {
   const rest = m.slice(end);
   const term = /^\s*(.)/.exec(rest);
   const nl = /^[ \t]*\r?\n/.test(rest);
-  if (term && /[+\-*/%]/.test(term[1]) && !nl) return 'none'; // the value is extended past the chain
+  if (term && /[+\-*/%|&^<>=?!]/.test(term[1])) return 'none'; // an operator extends the value past the chain, newline or not
   const clean = !term || /[;,})\]]/.test(term[1]) || (nl && /[A-Za-z_$]/.test(term[1]));
   if (!clean) return 'unresolved';
   let unresolved = false;
