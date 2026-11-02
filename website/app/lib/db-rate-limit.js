@@ -43,8 +43,8 @@ function defaultGetSql() {
     err.notConfigured = true;
     throw err;
   }
-  const { neon } = require('@neondatabase/serverless');
-  return neon(url);
+  const { createSql } = require('./db-driver');
+  return createSql(url);
 }
 
 function logStoreError(namespace, err, failMode, now) {
