@@ -65,8 +65,9 @@ function compareFacts(source, target) {
 /** Pure: a sequence is safe when its next value is above the column maximum. */
 function nextIsSafe(seq) {
   if (seq.max === null) return true;
-  const next = seq.last === null ? seq.start : seq.last + seq.inc;
-  return next > seq.max;
+  const big = (x) => BigInt(x);
+  const next = seq.last === null ? big(seq.start) : big(seq.last) + big(seq.inc);
+  return next > big(seq.max);
 }
 
 const SEQS = `SELECT s.schemaname || '.' || s.sequencename, n.nspname || '.' || c.relname, a.attname,
@@ -81,10 +82,36 @@ function sequenceProblems(psql, env) {
   for (const line of sqlOut(psql, env, SEQS)) {
     const [seq, table, col, last, start, inc] = line.split('|');
     const [m] = sqlOut(psql, env, `SELECT coalesce(max(${q(col)})::text,'') FROM ${qualified(table)}`);
-    const s = { max: m === '' ? null : Number(m), last: last === '' ? null : Number(last), start: Number(start), inc: Number(inc) };
-    if (!nextIsSafe(s)) bad.push({ table, why: `sequence ${seq} would hand out ${s.last === null ? s.start : s.last + s.inc} but ${col} already reaches ${s.max}` });
+    const s = { max: m === '' ? null : m, last: last === '' ? null : last, start, inc };
+    if (!nextIsSafe(s)) bad.push({ table, why: `sequence ${seq} would hand out ${s.last === null ? s.start : BigInt(s.last) + BigInt(s.inc)} but ${col} already reaches ${s.max}` });
   }
   return bad;
 }
 
-module.exports = { listTables, factsFor, compareFacts, nextIsSafe, sequenceProblems, sqlOut };
+const CATALOG = `SELECT n.nspname, kind, count(*) FROM (
+  SELECT connamespace AS ns, 'constraints' AS kind FROM pg_constraint
+  UNION ALL SELECT c.relnamespace, 'column defaults' FROM pg_attrdef d JOIN pg_class c ON c.oid = d.adrelid
+  UNION ALL SELECT pronamespace, 'functions' FROM pg_proc p WHERE NOT EXISTS (SELECT 1 FROM pg_depend x WHERE x.objid = p.oid AND x.deptype = 'e')
+  UNION ALL SELECT relnamespace, CASE relkind WHEN 'v' THEN 'views' WHEN 'm' THEN 'materialized views' WHEN 'S' THEN 'sequences' ELSE 'partitioned tables' END
+    FROM pg_class c WHERE relkind IN ('v','m','S','p') AND NOT EXISTS (SELECT 1 FROM pg_depend x WHERE x.objid = c.oid AND x.deptype = 'e')
+  UNION ALL SELECT c.relnamespace, 'triggers' FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE NOT t.tgisinternal
+) o JOIN pg_namespace n ON n.oid = o.ns WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+GROUP BY 1, 2
+UNION ALL SELECT '(database)', 'large objects', count(*) FROM pg_largeobject_metadata ORDER BY 1, 2`;
+
+/** Per schema: how many constraints, defaults, functions, views, matviews, sequences, triggers; plus large objects. */
+function catalogFacts(psql, env) {
+  const out = {};
+  for (const line of sqlOut(psql, env, CATALOG)) { const [schema, kind, n] = line.split('|'); out[`${schema} ${kind}`] = n; }
+  return out;
+}
+
+function compareCatalog(source, target) {
+  const bad = [];
+  for (const k of new Set([...Object.keys(source), ...Object.keys(target)])) {
+    if ((source[k] || '0') !== (target[k] || '0')) bad.push({ table: k, why: `catalog count ${source[k] || 0} vs ${target[k] || 0}` });
+  }
+  return bad;
+}
+
+module.exports = { catalogFacts, compareCatalog, listTables, factsFor, compareFacts, nextIsSafe, sequenceProblems, sqlOut };

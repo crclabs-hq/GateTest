@@ -10,8 +10,8 @@ const { spawnSync } = require('node:child_process');
 
 const DIR = path.join(__dirname, '..', 'scripts', 'migrate');
 const { connEnv, secretsOf, redactor, majorOfToolVersion, majorOfVersionNum } = require(path.join(DIR, 'lib', 'pg-tools.js'));
-const { compareFacts, nextIsSafe } = require(path.join(DIR, 'lib', 'verify.js'));
-const { missingExtensions } = require(path.join(DIR, 'neon-to-local.js'));
+const { compareFacts, nextIsSafe, compareCatalog } = require(path.join(DIR, 'lib', 'verify.js'));
+const { missingExtensions, sweepStaleDumps } = require(path.join(DIR, 'neon-to-local.js'));
 
 const URL_A = 'postgresql://app_user:s3cr3t%40pw@ep-cool-1234.example-host.test:5432/appdb?sslmode=require';
 
@@ -36,6 +36,29 @@ describe('connection URLs become libpq env, never argv', () => {
     const clean = redact(noisy);
     for (const s of ['ep-cool-1234', 's3cr3t', 'app_user']) assert.ok(!clean.includes(s), `leaked ${s}`);
     assert.ok(redact('plain text').includes('plain text'), 'control: unrelated text survives');
+  });
+});
+
+describe('connection parameters are mapped or refused, never dropped', () => {
+  it('maps channel_binding and the ssl files to libpq variables', () => {
+    const e = connEnv('postgresql://u:p@db.example-host.test/d?sslmode=verify-full&channel_binding=require&sslrootcert=/etc/ca.pem');
+    assert.equal(e.PGCHANNELBINDING, 'require');
+    assert.equal(e.PGSSLMODE, 'verify-full');
+    assert.equal(e.PGSSLROOTCERT, '/etc/ca.pem');
+  });
+  it('control: an unknown parameter (including options) is refused naming it', () => {
+    assert.throws(() => connEnv('postgresql://u:p@h.test/d?options=-csearch_path%3Dx'), /"options" is not supported/);
+    assert.throws(() => connEnv('postgresql://u:p@h.test/d?target_session_attrs=any'), /target_session_attrs/);
+  });
+  it('a pooled Neon host is refused with a message to use the direct URL; the direct host passes', () => {
+    assert.throws(() => connEnv('postgresql://u:p@ep-cool-1234-pooler.eu-west-2.aws.example.test/d'), /pooled endpoint.*direct/);
+    assert.doesNotThrow(() => connEnv('postgresql://u:p@ep-cool-1234.eu-west-2.aws.example.test/d'));
+  });
+  it('the CLI exits 2 on a pooled source without echoing the host', () => {
+    const r = spawnSync(process.execPath, [path.join(DIR, 'neon-to-local.js'), '--dry-run'], { env: { PATH: process.env.PATH, SOURCE_DATABASE_URL: 'postgresql://u:p@ep-zz-pooler.h.test/d' }, encoding: 'utf8' });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /direct, non-pooled/);
+    assert.ok(!r.stderr.includes('ep-zz'));
   });
 });
 
@@ -72,6 +95,38 @@ describe('comparison and sequence rules', () => {
     assert.equal(nextIsSafe({ max: 10, last: 9, start: 1, inc: 1 }), false);
     assert.equal(nextIsSafe({ max: 10, last: null, start: 1, inc: 1 }), false);
     assert.equal(nextIsSafe({ max: null, last: null, start: 1, inc: 1 }), true);
+  });
+});
+
+describe('big sequences and catalog counts', () => {
+  it('compares beyond 2^53 exactly (next is ...993, which Number() cannot represent)', () => {
+    const seq = (max) => ({ max, last: '9007199254740992', start: '1', inc: '1' });
+    assert.equal(nextIsSafe(seq('9007199254740992')), true);
+    assert.equal(nextIsSafe(seq('9007199254740993')), false);
+    assert.equal(nextIsSafe(seq('9007199254740994')), false);
+  });
+  it('catalog differences name the schema and kind; equal catalogs are clean', () => {
+    assert.deepEqual(compareCatalog({ 'public views': '2' }, { 'public views': '2' }), []);
+    const bad = compareCatalog({ 'public constraints': '5', 'public views': '1' }, { 'public constraints': '4' });
+    assert.deepEqual(bad.map((x) => x.table).sort(), ['public constraints', 'public views']);
+  });
+});
+
+describe('stale dump sweep', () => {
+  it('removes an old gt-migrate dir and keeps a fresh one and unrelated dirs', () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const old = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-migrate-'));
+    const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-migrate-'));
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'unrelated-'));
+    const dayAgo = new Date(Date.now() - 2 * 86400000);
+    fs.utimesSync(old, dayAgo, dayAgo);
+    const said = [];
+    sweepStaleDumps((l) => said.push(l));
+    assert.ok(!fs.existsSync(old));
+    assert.ok(said.some((l) => l.includes(old)));
+    assert.ok(fs.existsSync(fresh) && fs.existsSync(other));
+    fs.rmSync(fresh, { recursive: true }); fs.rmSync(other, { recursive: true });
   });
 });
 

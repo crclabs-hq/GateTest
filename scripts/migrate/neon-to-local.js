@@ -21,10 +21,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { connEnv, secretsOf, redactor, run, majorOfVersionNum, majorOfToolVersion } = require('./lib/pg-tools');
+const { olderThanADay, Refusal, connEnv, secretsOf, redactor, run, majorOfVersionNum, majorOfToolVersion } = require('./lib/pg-tools');
 const V = require('./lib/verify');
-
-class Refusal extends Error {}
 
 function missingExtensions(sourceExts, targetAvailable) {
   return sourceExts.filter((e) => !targetAvailable.includes(e));
@@ -73,6 +71,15 @@ function preflight(b, src, tgt, say) {
   say(`preflight ok: source ${sf.version}, pg_dump ${dumpMajor}, extensions ${sf.exts.join(', ') || 'none'} present on target.`);
 }
 
+/** Dump dirs left by an aborted run hold a full copy of the data: remove any older than a day. */
+function sweepStaleDumps(say, now = Date.now()) {
+  const base = os.tmpdir();
+  const stale = fs.readdirSync(base).filter((n) => n.startsWith('gt-migrate-')).map((n) => path.join(base, n)).filter((p) => olderThanADay(p, now));
+  for (const p of stale) {
+    try { fs.rmSync(p, { recursive: true, force: true }); say(`removed stale dump directory ${p}`); } catch (e) { say(`could not remove stale dump directory ${p}: ${e.code || 'error'}`); }
+  }
+}
+
 function dumpAndRestore(b, src, tgt, say) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-migrate-'));
   fs.chmodSync(dir, 0o700);
@@ -90,7 +97,7 @@ function dumpAndRestore(b, src, tgt, say) {
 
 async function verify(b, src, tgt, say) {
   const [sf, tf] = [await V.factsFor(b.psql, src), await V.factsFor(b.psql, tgt)];
-  const bad = [...V.compareFacts(sf, tf), ...V.sequenceProblems(b.psql, tgt)];
+  const bad = [...V.compareFacts(sf, tf), ...V.compareCatalog(V.catalogFacts(b.psql, src), V.catalogFacts(b.psql, tgt)), ...V.sequenceProblems(b.psql, tgt)];
   const names = Object.keys(sf);
   if (names.length === 0) throw new Refusal('verification not performed: the source has no user tables, so there is nothing to prove.');
   for (const t of names) say(`  ${t}: ${sf[t].rows} rows${bad.some((x) => x.table === t) ? '  MISMATCH' : '  ok'}`);
@@ -107,6 +114,7 @@ async function main(argv, env, out) {
   if (argv.includes('--dry-run')) return dryRun(b, src, say);
   const tgt = connEnv(tUrl);
   if (!argv.includes('--verify-only')) {
+    sweepStaleDumps(say);
     preflight(b, src, tgt, say);
     dumpAndRestore(b, src, tgt, say);
   }
@@ -119,7 +127,7 @@ function report({ bad, tables }, say) {
     for (const x of bad) say(`  ${x.table}: ${x.why}`);
     return 1;
   }
-  say(`VERIFIED: ${tables} table(s), every row count, index count and content fingerprint matches; sequences are ahead of their columns.`);
+  say(`VERIFIED: ${tables} table(s), every row count, index count and content fingerprint matches; sequences are ahead of their columns; catalog counts (constraints, defaults, functions, views, sequences, triggers, large objects) match.`);
   return 0;
 }
 
@@ -131,4 +139,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, verify, bins, missingExtensions, Refusal };
+module.exports = { main, sweepStaleDumps, verify, bins, missingExtensions, Refusal };

@@ -9,12 +9,22 @@
 
 const { spawn, spawnSync } = require('node:child_process');
 
+class Refusal extends Error {}
+
+/** URL query parameter -> libpq environment variable. Anything else is refused, never dropped. */
+const PARAM_ENV = {
+  sslmode: 'PGSSLMODE', sslrootcert: 'PGSSLROOTCERT', sslcert: 'PGSSLCERT', sslkey: 'PGSSLKEY',
+  channel_binding: 'PGCHANNELBINDING', connect_timeout: 'PGCONNECT_TIMEOUT', application_name: 'PGAPPNAME',
+};
+
 /** postgresql://user:pw@host:port/db?sslmode=require&host=/sock -> libpq env. */
 function connEnv(url) {
   let u;
   try { u = new URL(url); } catch { throw new Error('connection URL is not a valid postgresql:// URL'); }
   if (!/^postgres(ql)?:$/.test(u.protocol)) throw new Error('connection URL must start with postgresql://');
   const q = u.searchParams;
+  if (/-pooler(\.|$)/.test(u.hostname)) throw new Refusal('the URL names a pooled endpoint (-pooler in the host): the pooler rejects the session options this tool pins. Use the direct, non-pooled connection string.');
+  for (const k of q.keys()) if (k !== 'host' && !PARAM_ENV[k]) throw new Refusal(`connection URL parameter "${k}" is not supported (supported: host, ${Object.keys(PARAM_ENV).join(', ')}); refusing rather than silently dropping it.`);
   const env = {
     PGHOST: q.get('host') || decodeURIComponent(u.hostname),
     PGDATABASE: decodeURIComponent(u.pathname.replace(/^\//, '')),
@@ -24,7 +34,7 @@ function connEnv(url) {
   if (u.port) env.PGPORT = u.port;
   if (u.username) env.PGUSER = decodeURIComponent(u.username);
   if (u.password) env.PGPASSWORD = decodeURIComponent(u.password);
-  if (q.get('sslmode')) env.PGSSLMODE = q.get('sslmode');
+  for (const [k, v] of Object.entries(PARAM_ENV)) if (q.get(k)) env[v] = q.get(k);
   if (!env.PGDATABASE) throw new Error('connection URL names no database');
   return env;
 }
@@ -66,4 +76,9 @@ function stream(cmd, args, env, onData) {
 function majorOfVersionNum(n) { return Math.floor(Number(n) / 10000); }
 function majorOfToolVersion(text) { const m = /(\d+)(?:\.\d+)*/.exec(String(text).replace(/^.*?\)\s*/, '')); return m ? Number(m[1]) : NaN; }
 
-module.exports = { connEnv, secretsOf, redactor, run, stream, majorOfVersionNum, majorOfToolVersion };
+/** True when the path's mtime is more than a day before `now` (false if it cannot be read). */
+function olderThanADay(p, now) {
+  try { return now - require('node:fs').statSync(p).mtimeMs > 86400000; } catch { return false; }
+}
+
+module.exports = { olderThanADay, Refusal, connEnv, secretsOf, redactor, run, stream, majorOfVersionNum, majorOfToolVersion };
