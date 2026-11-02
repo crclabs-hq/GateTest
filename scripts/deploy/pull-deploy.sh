@@ -839,6 +839,19 @@ else
     else
       REASON="deploy-on-box.sh exited $DEPLOY_RC (no step recorded)"
     fi
+    # A refusal names what blocked it (deploy-on-box.sh refusal_names: paths or
+    # a branch name, never contents). The log is raw output, so the line is
+    # re-validated here against the same strict shape before it joins the
+    # reason that /api/platform-status serves; anything else is dropped.
+    REFUSAL_RE='^\[deploy\] refused: (unexpected tracked changes|wrong branch): [A-Za-z0-9._/@+(), -]+$'
+    REFUSAL_LINE=""
+    if [ -r "$DEPLOY_LOG" ]; then
+      if ! REFUSAL_LINE="$(grep -a '^\[deploy\] refused: ' "$DEPLOY_LOG" | tail -n1)"; then REFUSAL_LINE=""; fi
+    fi
+    # Length is checked apart: a {1,700} repeat exceeds the 255 limit of BSD regex.
+    if [ -n "$REFUSAL_LINE" ] && [ "${#REFUSAL_LINE}" -le 700 ] && [[ "$REFUSAL_LINE" =~ $REFUSAL_RE ]]; then
+      REASON="$REASON; ${REFUSAL_LINE#\[deploy\] }"
+    fi
   fi
 fi
 write_status

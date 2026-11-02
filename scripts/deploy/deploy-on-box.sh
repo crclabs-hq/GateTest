@@ -243,20 +243,43 @@ if [ "${DEPLOY_RECOVER:-0}" = "1" ]; then
     echo "[deploy] RECOVER: requested, but the box is already clean on main — nothing to recover"
   fi
 fi
+# What a refusal says about the box, for the status line (pull-deploy.sh reads
+# the LAST `[deploy] refused:` line and /api/platform-status serves it): names
+# only, never contents. Each name is checked against a safe path charset and
+# length; one that fails is shown as (unsafe-name), never echoed. At most five
+# are listed, the rest counted ("+N more"). 2026-11-02: 50 refusals read only
+# "exited 11 at step sync" and nobody without a shell could say which files.
+refusal_names() {
+  local f n=0 more=0 out=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1))
+    if [ "$n" -gt 5 ]; then more=$((more + 1)); continue; fi
+    if [ "${#f}" -gt 120 ] || ! [[ "$f" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then f='(unsafe-name)'; fi
+    out="${out:+$out, }$f"
+  done
+  if [ "$more" -gt 0 ]; then out="$out, +$more more"; fi
+  printf '%s' "$out"
+}
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 if [ "$BRANCH" != "main" ]; then
   echo "[deploy] ERROR: $APP_DIR is on branch '$BRANCH', not main — production deploys main only." >&2
   echo "[deploy]        Save any hand edits first (git stash push -u -m box-edits-$(date -u +%F), then re-apply them in a PR)," >&2
   echo "[deploy]        then: cd $APP_DIR && git checkout main && re-run the Deploy workflow." >&2
+  echo "[deploy] refused: wrong branch: $(printf '%s\n' "$BRANCH" | refusal_names)"
   exit 10
 fi
 SELF_DIRTIED='package-lock.json website/app/data/build-info.json website/app/data/changelog.json website/app/data/fp-ledger-stats.json website/package-lock.json'
-UNEXPECTED="$(git status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
+# core.fileMode=false: a mode-only change (an installer's chmod 755 on a file
+# the repo tracks as 644) is not an edit of content, and `git reset --hard`
+# below restores the committed mode. It used to block the deploy forever.
+UNEXPECTED="$(git -c core.fileMode=false status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
   case " $SELF_DIRTIED " in (*" $f "*) ;; (*) echo "$f" ;; esac
 done)"
 if [ -n "$UNEXPECTED" ]; then
   echo "[deploy] ERROR: unexpected uncommitted changes on the box — resolve manually first." >&2
   echo "$UNEXPECTED" >&2
+  echo "[deploy] refused: unexpected tracked changes: $(printf '%s\n' "$UNEXPECTED" | refusal_names)"
   exit 11
 fi
 
