@@ -5,6 +5,11 @@
  * (Doctrine #1): a laptop, a fresh box and a box whose timer never ran all say
  * so instead of looking healthy.
  *
+ * Top-level `status` is `ok` ONLY when the local dump is fresh AND the off-box
+ * copy is ok: a backup that exists only on the box it protects is `degraded`
+ * (reason `offbox_not_configured` / `offbox_failed`), never ok. `stale`,
+ * `failed` and `not_checked` outrank `degraded`.
+ *
  * Public-safe by construction (it feeds /api/platform-status): only a status
  * word, timestamps and a fixed off-box word. The free-text reason in
  * OFFBOX_STATE and the body of LAST_ERROR are never returned.
@@ -55,7 +60,7 @@ function offboxWord(_fs, dir) {
  * @param {object} [opts._fs] injectable fs for tests
  * @param {string} [opts.dir] override for tests
  * @param {number} [opts.now] epoch ms, for tests
- * @returns {{status:'ok'|'stale'|'failed'|'not_checked', lastOkAt:string|null,
+ * @returns {{status:'ok'|'degraded'|'stale'|'failed'|'not_checked', reason:string|null, lastOkAt:string|null,
  *   lastVerifyOkAt:string|null, verify:'ok'|'stale'|'not_checked', offbox:'ok'|'failed'|'not_checked'}}
  */
 function readBackupStatus(opts = {}) {
@@ -70,6 +75,13 @@ function readBackupStatus(opts = {}) {
   else if (now - lastOk > STALE_BACKUP_MS) status = 'stale';
   else status = 'ok';
 
+  const offbox = offboxWord(_fs, dir);
+  let reason = null;
+  if (status === 'ok' && offbox !== 'ok') {
+    status = 'degraded';
+    reason = offbox === 'failed' ? 'offbox_failed' : 'offbox_not_configured';
+  }
+
   let verify = 'not_checked';
   if (lastVerify !== null) verify = now - lastVerify > STALE_VERIFY_MS ? 'stale' : 'ok';
 
@@ -78,7 +90,8 @@ function readBackupStatus(opts = {}) {
     lastOkAt: iso(lastOk),
     lastVerifyOkAt: iso(lastVerify),
     verify,
-    offbox: offboxWord(_fs, dir),
+    offbox,
+    reason,
   };
 }
 

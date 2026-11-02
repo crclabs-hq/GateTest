@@ -668,12 +668,26 @@
                               "title": "After a week on gatetest-1 with backups and a drill green, retire box 161's GateTest units and the box; keep Neon until a final dump is stored off-box",
                               "since": "2026-11-02",
                               "unblocks": "Ends the shared-host blast radius and the Neon dependency.",
-                              "step": "Check /api/platform-status backups is ok and verify is ok for a week; name an off-box backup destination and a gpg public key (OFFBOX_HOST, OFFBOX_GPG_RECIPIENT in /etc/gatetest/backup.env); then retire 161 and, last, the Neon project; update the sub-processor list in the same commit as the Neon removal.",
+                              "step": "Check /api/platform-status backups.status is ok (it reads degraded until a working off-box copy exists, so this needs adr-009-offbox-target done) and backups.verify is ok for a week; then retire 161 and, last, the Neon project; update the sub-processor list in the same commit as the Neon removal.",
                               "where": "Vultr and Neon dashboards",
                               "priority": 2,
                               "done": false,
                               "after": [
-                                        "adr-009-dns-flip"
+                                        "adr-009-dns-flip",
+                                        "adr-009-offbox-target"
+                              ]
+                    },
+                    {
+                              "id": "adr-009-offbox-target",
+                              "title": "Choose where GateTest's off-box backups go (not another platform's box)",
+                              "since": "2026-11-02",
+                              "unblocks": "backups.status can read ok instead of degraded; retiring box 161 and Neon safely, since the only copy of the database would otherwise live on the box it protects.",
+                              "step": "Pick one: (a) a Vultr Object Storage bucket, or (b) a second tiny GateTest-owned box. Create it, then tell the session which. For (b) put OFFBOX_HOST and OFFBOX_GPG_RECIPIENT in /etc/gatetest/backup.env on gatetest-1 and import the public key into root's gpg keyring (private key stays on neither box). For (a) the session adds an S3 leg to the backup script, which needs your go on the client tool as a new dependency.",
+                              "where": "Vultr dashboard and gatetest-1",
+                              "priority": 1,
+                              "done": false,
+                              "after": [
+                                        "adr-009-order-box"
                               ]
                     }
           ]

@@ -47,13 +47,24 @@ describe('backup-status: the three-state contract', () => {
     assert.equal(s.offbox, 'not_checked');
     assert.equal(s.lastOkAt, null);
   });
-  it('a fresh LAST_OK is ok; the same file past 36h is stale (control pair)', () => {
-    assert.equal(mk({ '/b/LAST_OK': { mtimeMs: hoursAgo(2) } }).status, 'ok');
-    assert.equal(mk({ '/b/LAST_OK': { mtimeMs: NOW - STALE_BACKUP_MS - 1000 } }).status, 'stale');
+  const OFF = (text) => ({ '/b/OFFBOX_STATE': { mtimeMs: NOW, text } });
+  it('top-level status for every combination (ok only with a fresh dump AND an ok off-box copy)', () => {
+    const fresh = { '/b/LAST_OK': { mtimeMs: hoursAgo(2) } };
+    const ok = mk({ ...fresh, ...OFF('ok') });
+    assert.deepEqual([ok.status, ok.reason], ['ok', null]);
+    const none = mk(fresh);
+    assert.deepEqual([none.status, none.reason], ['degraded', 'offbox_not_configured']);
+    const notChecked = mk({ ...fresh, ...OFF('not_checked OFFBOX_HOST unset') });
+    assert.deepEqual([notChecked.status, notChecked.reason], ['degraded', 'offbox_not_configured']);
+    const failed = mk({ ...fresh, ...OFF('failed push') });
+    assert.deepEqual([failed.status, failed.reason], ['degraded', 'offbox_failed']);
+    assert.equal(mk({ '/b/LAST_OK': { mtimeMs: NOW - STALE_BACKUP_MS - 1000 }, ...OFF('ok') }).status, 'stale');
+    assert.equal(mk({ ...fresh, ...OFF('ok'), '/b/LAST_ERROR': { mtimeMs: hoursAgo(1) } }).status, 'failed');
+    assert.equal(mk({ ...OFF('ok') }).status, 'not_checked');
   });
   it('a LAST_ERROR newer than LAST_OK is failed; an older one is ignored', () => {
     assert.equal(mk({ '/b/LAST_OK': { mtimeMs: hoursAgo(5) }, '/b/LAST_ERROR': { mtimeMs: hoursAgo(1) } }).status, 'failed');
-    assert.equal(mk({ '/b/LAST_OK': { mtimeMs: hoursAgo(1) }, '/b/LAST_ERROR': { mtimeMs: hoursAgo(5) } }).status, 'ok');
+    assert.equal(mk({ '/b/LAST_OK': { mtimeMs: hoursAgo(1) }, '/b/LAST_ERROR': { mtimeMs: hoursAgo(5) }, ...OFF('ok') }).status, 'ok');
     assert.equal(mk({ '/b/LAST_ERROR': { mtimeMs: hoursAgo(1) } }).status, 'failed');
   });
   it('off-box reports only a fixed word and never the free-text reason', () => {
@@ -109,7 +120,8 @@ describe('gatetest-db-backup.sh against a real Postgres', () => {
     assert.match(fp, /public\.scans\t200\t/);
     assert.match(fp, /public\.audit\t2\t/);
     const s = readBackupStatus({ dir });
-    assert.equal(s.status, 'ok');
+    assert.equal(s.status, 'degraded', 'a backup only on its own box must not read ok');
+    assert.equal(s.reason, 'offbox_not_configured');
     assert.equal(s.offbox, 'not_checked');
   });
 
