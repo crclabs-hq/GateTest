@@ -15,7 +15,7 @@
  * the helpers degrade to no-op (record) / empty (read). The route
  * MUST surface a friendly error when persistence fails.
  *
- * Schema (idempotent — ensureSchema() creates if missing):
+ * Schema (idempotent — ensureDismissalsSchema() creates if missing):
  *   finding_dismissals(
  *     id          BIGSERIAL PRIMARY KEY,
  *     ts          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -48,7 +48,7 @@ const VALID_REASONS = new Set([
 
 let _initPromise: Promise<void> | null = null;
 
-async function ensureSchema(): Promise<void> {
+async function ensureDismissalsSchema(): Promise<void> {
   if (_initPromise) return _initPromise;
   _initPromise = (async () => {
     try {
@@ -132,7 +132,7 @@ export async function recordDismissal(input: DismissalInput): Promise<RecordResu
   }
 
   try {
-    await ensureSchema();
+    await ensureDismissalsSchema();
     const sql = getDb();
     const id = await insertDismissal(sql, {
       scanId, rule, file, line, reason, comment, ip, ownerHash: input.ownerHash ?? null,
@@ -174,7 +174,7 @@ export async function statsByRule(sinceDays = 90, ruleLimit = 200): Promise<Rule
     return [];
   }
   try {
-    await ensureSchema();
+    await ensureDismissalsSchema();
     const sql = getDb();
     const since = new Date(Date.now() - sinceDays * 86_400_000).toISOString();
     const cap = Math.max(1, Math.min(1000, Math.floor(ruleLimit)));
@@ -236,4 +236,4 @@ export async function statsByRule(sinceDays = 90, ruleLimit = 200): Promise<Rule
 // reader, which believed the client-written first forwarding entry, was
 // removed 2026-10-25).
 
-export { VALID_REASONS };
+export { VALID_REASONS, ensureDismissalsSchema };

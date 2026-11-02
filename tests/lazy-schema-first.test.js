@@ -1,0 +1,374 @@
+// =============================================================================
+// A lazily created table is never read before its schema is ensured.
+//
+// Defect class (PR 7749): GET /api/admin/feedback read feedback_events in a
+// Promise.all BEFORE awaiting ensureFeedbackSchema(), so the first request on a
+// fresh database returned 500 ("relation does not exist"). 7749 fixed that one
+// route; this test finds the whole class mechanically.
+//
+//   1. Tables: every `CREATE TABLE IF NOT EXISTS <t>` inside a function whose
+//      name starts ensure*/init* (function name -> tables, per file).
+//   2. Accessors: every SQL literal (tagged template, .query() argument, or a
+//      string that starts with a SQL verb) that reads or writes <t>, outside
+//      the creating function itself.
+//   3. Each access must be covered: an ensure for <t> awaited earlier in the
+//      accessing function (or an enclosing one), or every call site of that
+//      function covered the same way. An access whose enclosing function is
+//      called from a Promise.all/allSettled that also holds the ensure is a
+//      race, not a cover.
+// Pure text analysis: no database. Control pair at the bottom runs the same
+// analyzer over fixture strings.
+// =============================================================================
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const APP = path.join(ROOT, 'website/app');
+const EXT = /\.(js|ts|tsx|mjs|cjs)$/;
+const SKIP = new Set(['node_modules', '.next']);
+// The provisioning step docs/ops/TALLRIG-ONBOARDING-MANIFEST.md makes REQUIRED on a new database.
+// What it creates exists before any request; the lazy class is the tables it does not.
+const PROVISIONING = /\/api\/db\/init\/route\.ts$/;
+const ANON = '(anonymous)';
+const ENTRY = /\/(?:route|page|layout)\.(?:ts|tsx|js|mjs)$/;
+// The defect is a request that FAILS (a throw, or a 5xx) because the table is not there yet.
+// A reader whose catch absorbs the failure into a degraded answer, or names the missing table
+// (SQLSTATE 42P01, "does not exist"), does not fail the request, so no ensure is owed before it.
+const FAILS_REQUEST = /\bthrow\b|status\s*:\s*5\d\d|\b50[0-4]\b/;
+const MISSING_TABLE = /42P01|undefined_table|does not exist|isMissingTable|tables? (?:are |is )?not (?:yet )?(?:initiali[sz]ed|created)/i;
+const SQL_VERB = /^\s*(SELECT|INSERT|UPDATE|DELETE|WITH|TRUNCATE|ALTER|DROP|CREATE)\b/i;
+const TABLE_REF = /\b(?:FROM|INTO|UPDATE|JOIN|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?([a-z_][a-z0-9_]*)/gi;
+const CREATE_REF = /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)/gi;
+
+// Blank comments, strings and regexes out of the code (positions preserved) and
+// return the string/template literals separately.
+function tokenize(src) {
+  const out = src.split('');
+  const lits = [];
+  const blank = (a, b) => { for (let k = a; k < b; k += 1) if (out[k] !== '\n') out[k] = ' '; };
+  const stack = []; // open template literal frames: brace depth to resume at
+  let i = 0, depth = 0, last = '';
+  const readQuoted = (q) => {
+    const s = i; i += 1;
+    while (i < src.length && src[i] !== q && src[i] !== '\n') i += src[i] === '\\' ? 2 : 1;
+    i += 1; lits.push({ start: s, text: src.slice(s + 1, i - 1), tagged: false }); blank(s, i);
+  };
+  const readTemplate = (tagged) => {
+    const s = i; let text = ''; i += 1;
+    while (i < src.length && src[i] !== '`') {
+      if (src[i] === '\\') { i += 2; continue; }
+      if (src[i] === '$' && src[i + 1] === '{') {
+        lits.push({ start: s, text, tagged }); blank(s, i + 2); stack.push(depth); depth += 1; i += 2; return true;
+      }
+      text += src[i]; i += 1;
+    }
+    i += 1; lits.push({ start: s, text, tagged }); blank(s, i); return false;
+  };
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '/' && src[i + 1] === '/') { const s = i; while (i < src.length && src[i] !== '\n') i += 1; blank(s, i); continue; }
+    if (c === '/' && src[i + 1] === '*') { const s = i; i = src.indexOf('*/', i + 2); i = i < 0 ? src.length : i + 2; blank(s, i); continue; }
+    if (c === '"' || c === "'") { readQuoted(c); last = '"'; continue; }
+    if (c === '`') { const tagged = /[\w$)\]]/.test(src[i - 1] || ''); readTemplate(tagged); last = '"'; continue; }
+    if (c === '/' && /[(,=:[!&|?{};\n]|^$/.test(last) ) {
+      const s = i; i += 1; let cls = false;
+      while (i < src.length && src[i] !== '\n' && (cls || src[i] !== '/')) { if (src[i] === '\\') i += 1; else if (src[i] === '[') cls = true; else if (src[i] === ']') cls = false; i += 1; }
+      i += 1; blank(s, i); last = '"'; continue;
+    }
+    if (c === '{') depth += 1;
+    if (c === '}') {
+      depth -= 1;
+      if (stack.length && stack[stack.length - 1] === depth) { stack.pop(); out[i] = ' '; if (readTemplate(false)) continue; last = '"'; continue; }
+    }
+    if (!/\s/.test(c)) last = c;
+    i += 1;
+  }
+  return { code: out.join(''), lits };
+}
+
+function matchClose(code, open) {
+  const o = code[open], cl = o === '(' ? ')' : o === '{' ? '}' : ']';
+  let d = 0;
+  for (let k = open; k < code.length; k += 1) {
+    if (code[k] === o) d += 1;
+    else if (code[k] === cl && (d -= 1) === 0) return k;
+  }
+  return -1;
+}
+
+// Where a function body opens after its parameter list closes at `close`: past a TS
+// return type (which may hold type literals and generics), or -1 for an arrow with an
+// expression body (its end is then the end of the statement).
+function bodyOpen(code, close) {
+  let i = close + 1, prev = ')', angle = 0;
+  for (; i < code.length && i < close + 600; i += 1) {
+    const c = code[i];
+    if (/\s/.test(c)) continue;
+    if (c === '<') angle += 1;
+    else if (c === '>' && code[i - 1] !== '=') angle -= 1;
+    else if (c === '{' && angle <= 0) {
+      if (/[:|&<,(]/.test(prev) && prev !== ')') { i = matchClose(code, i); prev = '}'; continue; }
+      return i;
+    } else if (c === ';' && angle <= 0) return -2;
+    else if (c === '=' && code[i + 1] === '>') { i += 1; prev = '>'; if (/^\s*\{/.test(code.slice(i + 1, i + 40))) continue; return -1; }
+    prev = c;
+  }
+  return -2;
+}
+
+function statementEnd(code, from) {
+  let d = 0;
+  for (let k = from; k < code.length; k += 1) {
+    const c = code[k];
+    if ('([{'.includes(c)) d += 1;
+    else if (')]}'.includes(c)) { d -= 1; if (d < 0) return k; }
+    else if ((c === ';' || c === ',') && d === 0) return k;
+  }
+  return code.length;
+}
+
+// Every named function: { name, start, bodyStart, end }.
+function functionsOf(code) {
+  const fns = [];
+  const add = (name, from) => {
+    const open = code.indexOf('(', from);
+    if (open < 0 || code.slice(from, open).includes('=>')) return;
+    const close = matchClose(code, open);
+    if (close < 0) return;
+    const b = bodyOpen(code, close);
+    if (b === -2) return;
+    if (b === -1) {
+      const arrow = code.indexOf('=>', close) + 2;
+      fns.push({ name, start: from, bodyStart: arrow, end: statementEnd(code, arrow) });
+      return;
+    }
+    const end = matchClose(code, b);
+    if (end > 0) fns.push({ name, start: from, bodyStart: b, end });
+  };
+  for (const m of code.matchAll(/\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*[(<]/g)) add(m[1], m.index);
+  for (const m of code.matchAll(/\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b[^(]*)?(?=\()/g)) add(m[1], m.index + m[0].length);
+  // Anonymous arrows (callbacks, object-literal members): they run later than their text, but
+  // an ensure inside one runs before the reads that follow it in the same arrow.
+  for (const m of code.matchAll(/=>\s*/g)) {
+    const at = m.index + m[0].length;
+    const end = code[at] === '{' ? matchClose(code, at) : statementEnd(code, at);
+    if (end > 0) fns.push({ name: ANON, start: m.index, bodyStart: at, end });
+  }
+  return fns;
+}
+
+const callNames = (code) => new Set([...code.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*\(/g)].map((m) => m[1]));
+// Does the try block around `pos` have a catch that absorbs a missing table instead of failing?
+const toleratesMissing = (f, pos) => {
+  for (const m of f.code.matchAll(/\btry\s*\{/g)) {
+    const open = m.index + m[0].length - 1, end = matchClose(f.code, open);
+    if (pos <= open || pos >= end) continue;
+    const c = /^\s*catch\s*(?:\([^)]*\))?\s*\{/.exec(f.code.slice(end + 1, end + 80));
+    if (!c) continue;
+    const cOpen = end + c[0].length, cEnd = matchClose(f.code, cOpen);
+    const handler = f.src.slice(cOpen, cEnd);
+    if (MISSING_TABLE.test(handler) || !FAILS_REQUEST.test(handler)) return true;
+  }
+  return false;
+};
+const parallelRanges = (code) => [...code.matchAll(/\bPromise\s*\.\s*(?:all|allSettled|race)\s*\(/g)]
+  .map((m) => [m.index + m[0].length - 1, matchClose(code, m.index + m[0].length - 1)]);
+
+function analyze(files) {
+  const info = files.map(({ file, src }) => {
+    const { code, lits } = tokenize(src);
+    const fns = functionsOf(code).map((x) => ({ ...x, key: `${file}#${x.name === ANON ? ANON + x.start : x.name}`, file }));
+    return { file, src, code, fns, lits: lits.filter((l) => l.tagged || SQL_VERB.test(l.text)), par: parallelRanges(code),
+      line: (pos) => src.slice(0, pos).split('\n').length };
+  });
+  const byFile = new Map(info.map((f) => [f.file, f]));
+  const chainAt = (f, pos) => f.fns.filter((x) => pos >= x.bodyStart && pos <= x.end).sort((a, b) => b.bodyStart - a.bodyStart);
+
+  // The files a file can call into: itself and every module its import specifiers resolve to.
+  const specsOf = (f) => [...f.src.matchAll(/(?:require\(|\bfrom\s+|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  const reach = new Map(info.map((f) => {
+    const specs = specsOf(f);
+    const hit = info.filter((x) => x === f || specs.some((s) => {
+      const stem = x.file.replace(EXT, '').replace(/\/index$/, '');
+      if (s.startsWith('.')) return path.resolve(path.dirname(f.file), s.replace(EXT, '')) === stem;
+      const clean = s.replace(/^@\//, '').replace(EXT, '');
+      return stem.endsWith('/' + clean);
+    }));
+    return [f, hit];
+  }));
+  const callable = new Map(info.map((f) => {
+    const m = new Map();
+    for (const x of reach.get(f)) for (const fn of x.fns.filter((y) => y.name !== ANON)) m.set(fn.name, (m.get(fn.name) || []).concat(fn.key));
+    return [f, m];
+  }));
+
+  // 1. creators: the ensure*/init* function around each CREATE TABLE IF NOT EXISTS.
+  const ens = new Map(); // fn key -> Set(tables it creates, directly or through what it calls)
+  const creates = []; // { f, pos, table, fn }
+  for (const f of info) {
+    for (const l of f.lits) {
+      for (const m of l.text.matchAll(CREATE_REF)) {
+        const fn = chainAt(f, l.start).find((x) => /^(ensure|init)/i.test(x.name));
+        if (!fn) continue;
+        ens.set(fn.key, (ens.get(fn.key) || new Set()).add(m[1].toLowerCase()));
+        creates.push({ f, pos: l.start, table: m[1].toLowerCase() });
+      }
+    }
+  }
+  const creators = [...ens.keys()];
+  // 2. ensurers: anything that calls a creator (transitively) has ensured the table by the time it returns.
+  const calls = new Map(info.flatMap((f) => f.fns.map((fn) => [fn.key, [...callNames(f.code.slice(fn.bodyStart, fn.end))]
+    .flatMap((n) => callable.get(f).get(n) || [])])));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [key, callees] of calls) {
+      for (const c of callees) for (const t of ens.get(c) || []) {
+        const have = ens.get(key) || ens.set(key, new Set()).get(key);
+        if (!have.has(t)) { have.add(t); changed = true; }
+      }
+    }
+  }
+  const provisioned = new Set();
+  for (const f of info.filter((x) => PROVISIONING.test(x.file))) {
+    for (const l of f.lits) for (const m of l.text.matchAll(CREATE_REF)) provisioned.add(m[1].toLowerCase());
+    for (const fn of f.fns) for (const t of ens.get(fn.key) || []) provisioned.add(t);
+  }
+  const tables = new Set(creates.map((c) => c.table).filter((t) => !provisioned.has(t)));
+  const ensurerNames = (f, table) => [...callable.get(f)].filter(([, keys]) => keys.some((k) => ens.get(k)?.has(table))).map(([n]) => n);
+
+  // 3. accesses: SQL naming a lazily created table. A SQL constant counts at each use of the constant.
+  const accesses = [];
+  for (const f of info) {
+    for (const l of f.lits) {
+      for (const m of l.text.matchAll(TABLE_REF)) {
+        const t = m[1].toLowerCase();
+        if (!tables.has(t)) continue;
+        const chain = chainAt(f, l.start);
+        const decl = !chain.length && /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\(?\s*$/.exec(f.code.slice(Math.max(0, l.start - 80), l.start));
+        if (!decl) { accesses.push({ f, pos: l.start, table: t, chain }); continue; }
+        for (const u of f.code.matchAll(new RegExp(`(?<![\\w$.])${decl[1]}(?![\\w$])`, 'g'))) {
+          if (u.index < l.start - 80 || u.index > l.start) accesses.push({ f, pos: u.index, table: t, chain: chainAt(f, u.index) });
+        }
+      }
+    }
+  }
+  const parallel = (f, a, b) => f.par.some(([o, e]) => a > o && a < e && b > o && b < e);
+  // Is `table` created or ensured, in sequence, before `pos` by the time control reaches it in `chain`?
+  const ensuredBefore = (f, chain, pos, table) => {
+    const names = ensurerNames(f, table);
+    const re = names.length ? new RegExp(`(?<![\\w$])(?:${names.join('|')})\\s*\\(`, 'g') : null;
+    for (const sc of chain) {
+      if (creates.some((c) => c.f === f && c.table === table && c.pos > sc.bodyStart && c.pos < pos)) return true;
+      for (const m of re ? f.code.slice(sc.bodyStart, pos).matchAll(re) : []) if (!parallel(f, sc.bodyStart + m.index, pos)) return true;
+    }
+    return false;
+  };
+  const callersOf = (fn) => info.filter((f) => reach.get(f).includes(byFile.get(fn.file)))
+    .flatMap((f) => [...f.code.matchAll(new RegExp(`(?<![\\w$])${fn.name}\\s*\\(`, 'g'))]
+      .filter((m) => !(f.file === fn.file && m.index >= fn.start && m.index <= fn.bodyStart))
+      .map((m) => ({ f, pos: m.index })));
+  // Returns null when covered, else where control can arrive with no ensure behind it.
+  const uncovered = (f, chain, pos, table, seen) => {
+    if (ensuredBefore(f, chain, pos, table) || toleratesMissing(f, pos)) return null;
+    const fn = chain.find((x) => x.name !== ANON);
+    const here = `${path.relative(ROOT, f.file)}:${f.line(pos)}`;
+    if (!fn) return here;
+    if (seen.has(fn.key)) return null; // a cycle adds no new entry point
+    seen.add(fn.key);
+    const sites = callersOf(fn);
+    if (!sites.length) {
+      if (ENTRY.test(f.file)) return `${here} (${fn.name} is a route or page entry)`;
+      unreached.add(fn.key); // a library function nothing in website/app calls: not reachable, so not judged
+      return null;
+    }
+    for (const c of sites) {
+      const bad = uncovered(c.f, chainAt(c.f, c.pos), c.pos, table, seen);
+      if (bad) return bad;
+    }
+    return null;
+  };
+  const raced = (a) => {
+    const names = ensurerNames(a.f, a.table);
+    if (!names.length) return false;
+    const re = new RegExp(`(?<![\\w$])(?:${names.join('|')})\\s*\\(`);
+    return a.f.par.some(([o, e]) => a.pos > o && a.pos < e && re.test(a.f.code.slice(o, e)));
+  };
+  const unreached = new Set();
+  const offenders = [];
+  for (const a of accesses) {
+    const where = `${path.relative(ROOT, a.f.file)}:${a.f.line(a.pos)}`;
+    const fn = (a.chain.find((x) => x.name !== ANON) || { name: '(module scope)' }).name;
+    if (raced(a)) offenders.push(`${where} ${a.table} read in ${fn} inside a Promise.all that also runs its ensure`);
+    else {
+      const bad = uncovered(a.f, a.chain, a.pos, a.table, new Set());
+      if (bad) offenders.push(`${where} ${a.table} accessed in ${fn}, reached with no ensure first at ${bad}`);
+    }
+  }
+  return { tables, provisioned, accesses, offenders, unreached, ensures: creators };
+}
+
+function listAppFiles(dir = APP) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    if (SKIP.has(e.name)) return [];
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) return listAppFiles(p);
+    return EXT.test(e.name) ? [p] : [];
+  });
+}
+
+describe('lazy schema first: control pair on fixtures', () => {
+  const run = (src) => analyze([{ file: '/fx/route.js', src }]).offenders;
+  const ENSURE = 'async function ensureT(sql) { await sql`CREATE TABLE IF NOT EXISTS widgets (id int)`; }\n';
+  it('read before ensure is flagged', () => {
+    assert.equal(run(`${ENSURE}async function list(sql) { return sql\`SELECT * FROM widgets\`; }\nasync function route(sql) { return list(sql); }`).length, 1);
+  });
+  it('ensure then read is clean', () => {
+    assert.deepEqual(run(`${ENSURE}async function list(sql) { await ensureT(sql); return sql\`SELECT * FROM widgets\`; }`), []);
+  });
+  it('ensure in the caller before the call is clean', () => {
+    assert.deepEqual(run(`${ENSURE}async function list(sql) { return sql\`SELECT * FROM widgets\`; }\nasync function route(sql) { await ensureT(sql); return list(sql); }`), []);
+  });
+  it('Promise.all([ensure(), read()]) is flagged', () => {
+    const offs = run(`${ENSURE}async function route(sql) { const [, rows] = await Promise.all([ensureT(sql), sql\`SELECT * FROM widgets\`]); return rows; }`);
+    assert.equal(offs.length, 1);
+    assert.match(offs[0], /Promise\.all/);
+  });
+  it('a handler that absorbs the failure into a degraded answer owes no ensure; one that 500s does', () => {
+    const body = (catchBody) => `${ENSURE}async function route(sql) { try { return await sql\`SELECT * FROM widgets\`; } catch (e) { ${catchBody} } }`;
+    assert.deepEqual(run(body('return { status: "not_checked" };')), []);
+    assert.equal(run(body('return Response.json({ error: 1 }, { status: 500 });')).length, 1);
+    assert.equal(run(body('throw e;')).length, 1);
+  });
+  it('a table the required db/init step provisions is not judged', () => {
+    const init = { file: '/fx/api/db/init/route.ts', src: 'export async function POST(sql) { await sql`CREATE TABLE IF NOT EXISTS widgets (id int)`; }' };
+    const reader = { file: '/fx/route.js', src: `${ENSURE}async function route(sql) { return sql\`SELECT * FROM widgets\`; }` };
+    assert.deepEqual(analyze([init, reader]).offenders, []);
+  });
+  it('a read in a comment, a string, or another table is not an access', () => {
+    assert.deepEqual(run(`${ENSURE}// SELECT * FROM widgets\nconst m = 'failed to read from widgets';\nasync function r(sql) { return sql\`SELECT 1 FROM gadgets\`; }`), []);
+  });
+});
+
+describe('lazy schema first: website/app', () => {
+  const files = listAppFiles().map((file) => ({ file, src: fs.readFileSync(file, 'utf8') }));
+  const result = analyze(files);
+  it('finds the lazily created tables and their accessors (positive control)', () => {
+    console.log(`lazy tables: ${result.tables.size} (+${result.provisioned.size} provisioned by db/init, not judged), creator functions: ${result.ensures.length}, accessors: ${result.accesses.length}, unreached library functions (not judged): ${result.unreached.size}`);
+    assert.ok(result.tables.has('feedback_events'), 'feedback_events must be inventoried');
+    assert.ok(result.tables.size >= 20 && result.accesses.length >= 40, 'inventory collapsed: the scan is no longer seeing the code');
+  });
+  it('the original defect is caught in the real route: removing its ensure is flagged (positive control)', () => {
+    const route = path.join(APP, 'api/admin/feedback/route.ts');
+    const line = 'await ensureFeedbackSchema(sql);';
+    const src = fs.readFileSync(route, 'utf8');
+    assert.ok(src.includes(line), 'the route must still ensure the schema before its reads');
+    const mutated = files.map((f) => (f.file === route ? { file: f.file, src: src.replace(line, '') } : f));
+    const offenders = analyze(mutated).offenders.filter((o) => o.includes('api/admin/feedback/route.ts'));
+    assert.ok(offenders.length >= 1, 'a feedback_events read with no ensure before it must be flagged');
+  });
+  it('no access reads a lazily created table before its schema is ensured', () => {
+    assert.deepEqual(result.offenders, [], `\n${result.offenders.join('\n')}`);
+  });
+});

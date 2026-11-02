@@ -142,6 +142,7 @@ async function readBoard(sql) {
 
 /** When the previous sweep started, or null on the first ever run. */
 async function lastRunStartedAt(sql) {
+  await ensureMedicTables(sql);
   const rows = await sql`
     SELECT started_at FROM medic_runs ORDER BY id DESC LIMIT 1
   `;
