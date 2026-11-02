@@ -13,6 +13,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { authenticateTelemetryKey } from "@/app/lib/api-key";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { ensureDismissalsSchema } from "@/app/lib/finding-feedback-store";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { handleDismissals } = require("@/app/lib/noise-dismissals");
 
@@ -22,6 +23,8 @@ export const dynamic = "force-dynamic";
 const _limiter = dbLimiter({ namespace: "noise-dismissals", preset: "telemetry", failMode: "open" });
 
 export async function GET(req: NextRequest) {
+  // finding_dismissals is created on the first dismissal; a reader that arrives first needs it too.
+  await ensureDismissalsSchema();
   const r = await handleDismissals({
     req,
     authenticate: authenticateTelemetryKey,

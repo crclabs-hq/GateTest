@@ -18,6 +18,7 @@
  */
 
 const { getRepoHistory }  = require('./scan-history-store');
+const subscriptionStore = require('./continuous-subscription-store');
 const { notifyDigest }    = require('./slack-notifier');
 const { sendDigestEmail } = require('./digest-mailer');
 
@@ -183,6 +184,9 @@ async function runWeeklyDigests(sql) {
   if (typeof sql !== 'function') throw new Error('runWeeklyDigests: sql is required');
 
   let subs = [];
+
+  // A database that has never seen a subscription has no table to read: create it first.
+  await subscriptionStore.ensureSchema(sql);
 
   // Try the full schema first; fall back to minimal if columns don't exist yet
   try {
