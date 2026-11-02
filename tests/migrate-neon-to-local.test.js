@@ -113,20 +113,54 @@ describe('big sequences and catalog counts', () => {
 });
 
 describe('stale dump sweep', () => {
-  it('removes an old gt-migrate dir and keeps a fresh one and unrelated dirs', () => {
-    const fs = require('node:fs');
-    const os = require('node:os');
-    const old = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-migrate-'));
-    const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-migrate-'));
-    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'unrelated-'));
-    const dayAgo = new Date(Date.now() - 2 * 86400000);
-    fs.utimesSync(old, dayAgo, dayAgo);
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { staleDumpKind } = require(path.join(DIR, 'lib', 'pg-tools.js'));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-base-'));
+  const old = new Date(Date.now() - 2 * 86400000);
+  const mk = (name, kind) => {
+    const p = path.join(base, name);
+    if (kind === 'dir') fs.mkdirSync(p); else if (kind === 'file') fs.writeFileSync(p, 'x'); else fs.symlinkSync(path.join(base, 'target-dir'), p);
+    if (kind === 'link') fs.lutimesSync(p, old, old); else fs.utimesSync(p, old, old);
+    return p;
+  };
+  it('removes only old, real, own, correctly named directories and links; never a file or link target', () => {
+    fs.mkdirSync(path.join(base, 'target-dir'));
+    fs.writeFileSync(path.join(base, 'target-dir', 'keep.txt'), 'keep');
+    const dir = mk('gt-migrate-aB3dE9', 'dir');
+    const file = mk('gt-migrate-fFfFfF', 'file');
+    const link = mk('gt-migrate-LLLLLL', 'link');
+    const badName = mk('gt-migrate-x', 'dir');
+    const fresh = path.join(base, 'gt-migrate-fresh1');
+    fs.mkdirSync(fresh);
     const said = [];
-    sweepStaleDumps((l) => said.push(l));
-    assert.ok(!fs.existsSync(old));
-    assert.ok(said.some((l) => l.includes(old)));
-    assert.ok(fs.existsSync(fresh) && fs.existsSync(other));
-    fs.rmSync(fresh, { recursive: true }); fs.rmSync(other, { recursive: true });
+    sweepStaleDumps((l) => said.push(l), Date.now(), base);
+    assert.ok(!fs.existsSync(dir), 'old own dir removed');
+    assert.ok(fs.existsSync(file), 'a plain file is never removed');
+    assert.ok(!fs.lstatSync(base).isSymbolicLink() && !(() => { try { fs.lstatSync(link); return true; } catch { return false; } })(), 'the link itself is removed');
+    assert.equal(fs.readFileSync(path.join(base, 'target-dir', 'keep.txt'), 'utf8'), 'keep', 'the link target is untouched');
+    assert.ok(fs.existsSync(badName), 'name must match the mkdtemp shape');
+    assert.ok(fs.existsSync(fresh), 'a fresh directory stays');
+    assert.ok(said.some((l) => l.includes(dir)));
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  it('control: another user\'s directory is not ours to remove (uid rule)', () => {
+    const b2 = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-uid-'));
+    fs.mkdirSync(path.join(b2, 'gt-migrate-aB3dE9'));
+    fs.utimesSync(path.join(b2, 'gt-migrate-aB3dE9'), old, old);
+    assert.equal(staleDumpKind(b2, 'gt-migrate-aB3dE9', Date.now(), process.getuid()), 'dir');
+    assert.equal(staleDumpKind(b2, 'gt-migrate-aB3dE9', Date.now(), process.getuid() + 1), null);
+    fs.rmSync(b2, { recursive: true, force: true });
+  });
+});
+
+describe('sequence state comparison', () => {
+  const { compareSequences } = require(path.join(DIR, 'lib', 'verify.js'));
+  it('names a reset sequence, a missing one and an extra one; equal state is clean', () => {
+    const a = { 'public.s': '500|1|1|1|9|f', 'public.t': 'not called|1|1|1|9|f' };
+    assert.deepEqual(compareSequences(a, { ...a }), []);
+    const bad = compareSequences(a, { 'public.s': 'not called|1|1|1|9|f', 'public.u': 'x' });
+    assert.deepEqual(bad.map((x) => x.table).sort(), ['public.s', 'public.t', 'public.u']);
   });
 });
 

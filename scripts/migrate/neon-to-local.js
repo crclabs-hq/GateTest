@@ -21,7 +21,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { olderThanADay, Refusal, connEnv, secretsOf, redactor, run, majorOfVersionNum, majorOfToolVersion } = require('./lib/pg-tools');
+const { staleDumpKind, Refusal, connEnv, secretsOf, redactor, run, majorOfVersionNum, majorOfToolVersion } = require('./lib/pg-tools');
 const V = require('./lib/verify');
 
 function missingExtensions(sourceExts, targetAvailable) {
@@ -71,12 +71,16 @@ function preflight(b, src, tgt, say) {
   say(`preflight ok: source ${sf.version}, pg_dump ${dumpMajor}, extensions ${sf.exts.join(', ') || 'none'} present on target.`);
 }
 
-/** Dump dirs left by an aborted run hold a full copy of the data: remove any older than a day. */
-function sweepStaleDumps(say, now = Date.now()) {
-  const base = os.tmpdir();
-  const stale = fs.readdirSync(base).filter((n) => n.startsWith('gt-migrate-')).map((n) => path.join(base, n)).filter((p) => olderThanADay(p, now));
-  for (const p of stale) {
-    try { fs.rmSync(p, { recursive: true, force: true }); say(`removed stale dump directory ${p}`); } catch (e) { say(`could not remove stale dump directory ${p}: ${e.code || 'error'}`); }
+/** Dump dirs left by an aborted run hold a full copy of the data: remove our own, older than a day. */
+function sweepStaleDumps(say, now = Date.now(), base = os.tmpdir()) {
+  for (const name of fs.readdirSync(base)) {
+    const kind = staleDumpKind(base, name, now);
+    if (!kind) continue;
+    const p = path.join(base, name);
+    try {
+      if (kind === 'link') fs.unlinkSync(p); else fs.rmSync(p, { recursive: true, force: true });
+      say(`removed stale dump ${kind === 'link' ? 'link' : 'directory'} ${p}`);
+    } catch (e) { say(`could not remove stale dump ${p}: ${e.code || 'error'}`); }
   }
 }
 
@@ -97,7 +101,7 @@ function dumpAndRestore(b, src, tgt, say) {
 
 async function verify(b, src, tgt, say) {
   const [sf, tf] = [await V.factsFor(b.psql, src), await V.factsFor(b.psql, tgt)];
-  const bad = [...V.compareFacts(sf, tf), ...V.compareCatalog(V.catalogFacts(b.psql, src), V.catalogFacts(b.psql, tgt)), ...V.sequenceProblems(b.psql, tgt)];
+  const bad = [...V.compareFacts(sf, tf), ...V.compareCatalog(V.catalogFacts(b.psql, src), V.catalogFacts(b.psql, tgt)), ...V.compareSequences(V.sequenceFacts(b.psql, src), V.sequenceFacts(b.psql, tgt)), ...V.sequenceProblems(b.psql, tgt)];
   const names = Object.keys(sf);
   if (names.length === 0) throw new Refusal('verification not performed: the source has no user tables, so there is nothing to prove.');
   for (const t of names) say(`  ${t}: ${sf[t].rows} rows${bad.some((x) => x.table === t) ? '  MISMATCH' : '  ok'}`);
@@ -127,7 +131,7 @@ function report({ bad, tables }, say) {
     for (const x of bad) say(`  ${x.table}: ${x.why}`);
     return 1;
   }
-  say(`VERIFIED: ${tables} table(s), every row count, index count and content fingerprint matches; sequences are ahead of their columns; catalog counts (constraints, defaults, functions, views, sequences, triggers, large objects) match.`);
+  say(`VERIFIED: ${tables} table(s), every row count, index count and content fingerprint matches; every sequence (owned or standalone) matches and is ahead of its column; catalog counts (constraints, defaults, functions, views, sequences, triggers, large objects) match.`);
   return 0;
 }
 

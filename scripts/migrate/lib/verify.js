@@ -88,6 +88,26 @@ function sequenceProblems(psql, env) {
   return bad;
 }
 
+const SEQ_FACTS = `SELECT schemaname || '.' || sequencename, coalesce(last_value::text, 'not called'), increment_by, start_value, min_value, max_value, cycle
+  FROM pg_sequences ORDER BY 1`;
+
+/** Every sequence in every schema, owned or standalone: name -> its full state. */
+function sequenceFacts(psql, env) {
+  const out = {};
+  for (const line of sqlOut(psql, env, SEQ_FACTS)) { const [name, ...rest] = line.split('|'); out[name] = rest.join('|'); }
+  return out;
+}
+
+function compareSequences(source, target) {
+  const bad = [];
+  for (const k of new Set([...Object.keys(source), ...Object.keys(target)])) {
+    if (source[k] === undefined) bad.push({ table: k, why: 'sequence exists only on target' });
+    else if (target[k] === undefined) bad.push({ table: k, why: 'sequence missing on target' });
+    else if (source[k] !== target[k]) bad.push({ table: k, why: 'sequence state differs (last_value / increment / bounds / cycle)' });
+  }
+  return bad;
+}
+
 const CATALOG = `SELECT n.nspname, kind, count(*) FROM (
   SELECT connamespace AS ns, 'constraints' AS kind FROM pg_constraint
   UNION ALL SELECT c.relnamespace, 'column defaults' FROM pg_attrdef d JOIN pg_class c ON c.oid = d.adrelid
@@ -114,4 +134,4 @@ function compareCatalog(source, target) {
   return bad;
 }
 
-module.exports = { catalogFacts, compareCatalog, listTables, factsFor, compareFacts, nextIsSafe, sequenceProblems, sqlOut };
+module.exports = { sequenceFacts, compareSequences, catalogFacts, compareCatalog, listTables, factsFor, compareFacts, nextIsSafe, sequenceProblems, sqlOut };

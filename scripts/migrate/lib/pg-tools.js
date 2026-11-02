@@ -76,9 +76,22 @@ function stream(cmd, args, env, onData) {
 function majorOfVersionNum(n) { return Math.floor(Number(n) / 10000); }
 function majorOfToolVersion(text) { const m = /(\d+)(?:\.\d+)*/.exec(String(text).replace(/^.*?\)\s*/, '')); return m ? Number(m[1]) : NaN; }
 
-/** True when the path's mtime is more than a day before `now` (false if it cannot be read). */
-function olderThanADay(p, now) {
-  try { return now - require('node:fs').statSync(p).mtimeMs > 86400000; } catch { return false; }
+const STALE_DUMP_NAME = /^gt-migrate-[A-Za-z0-9]{6}$/;
+
+/**
+ * What a sweep may remove: 'dir' (a real directory we own, named like an
+ * mkdtemp result, older than a day) or 'link' (a symlink so named and old,
+ * removed as a link, never followed). Anything else, including a plain file
+ * or another user's directory, is null.
+ */
+function staleDumpKind(base, name, now, uid = process.getuid ? process.getuid() : -1) {
+  if (!STALE_DUMP_NAME.test(name)) return null;
+  const fs = require('node:fs');
+  let st;
+  try { st = fs.lstatSync(require('node:path').join(base, name)); } catch { return null; }
+  if (now - st.mtimeMs <= 86400000) return null;
+  if (st.isSymbolicLink()) return 'link';
+  return st.isDirectory() && st.uid === uid ? 'dir' : null;
 }
 
-module.exports = { olderThanADay, Refusal, connEnv, secretsOf, redactor, run, stream, majorOfVersionNum, majorOfToolVersion };
+module.exports = { staleDumpKind, Refusal, connEnv, secretsOf, redactor, run, stream, majorOfVersionNum, majorOfToolVersion };

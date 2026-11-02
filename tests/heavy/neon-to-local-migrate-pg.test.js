@@ -123,7 +123,8 @@ describe('neon-to-local on a real PostgreSQL', { skip }, () => {
       INSERT INTO gt_fixture (note, doc, blob, big, tags, at) VALUES
         (NULL, NULL, NULL, NULL, NULL, NULL),
         ('héllo ☃ 日本語 ''quoted'' "dq" \\\\ back', '{"a":[1,2,{"b":null}],"é":"☃"}', '\\xdeadbeef', repeat('lorem ipsum é ', 43000), '{"x,y","é"}', '2026-02-03 04:05:06.789+00');
-      CREATE EXTENSION IF NOT EXISTS pgcrypto;`, ['-d', 'gt_src']);
+      CREATE EXTENSION IF NOT EXISTS pgcrypto;
+      CREATE SEQUENCE gt_standalone; SELECT setval('gt_standalone', 500);`, ['-d', 'gt_src']);
   });
   after(() => { if (pg.available) pg.stop(); });
 
@@ -159,6 +160,19 @@ describe('neon-to-local on a real PostgreSQL', { skip }, () => {
     const r = await pg.runScript("INSERT INTO gt_fixture (note) VALUES ('after cutover') RETURNING id;\nDELETE FROM gt_fixture WHERE note = 'after cutover';", ['-d', 'gt_tgt']);
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /^id\n3\n/m);
+    // Writes advanced the sequence past the source's state; put it back so the later controls isolate one cause each.
+    await pg.runScript("SELECT setval('gt_fixture_id_seq', 2);", ['-d', 'gt_tgt']);
+  });
+
+  it('CONTROL: a reset standalone sequence fails verification naming it (exit 1)', async () => {
+    assert.match((await pg.runScript("SELECT last_value FROM gt_standalone;", ['-d', 'gt_tgt'])).out, /500/);
+    await pg.runScript('ALTER SEQUENCE gt_standalone RESTART 1;', ['-d', 'gt_tgt']);
+    const r = runCli(['--verify-only'], { ...src(), TARGET_DATABASE_URL: pg.urlFor('gt_tgt') });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /public\.gt_standalone: sequence state differs/);
+    await pg.runScript("SELECT setval('gt_standalone', 500);", ['-d', 'gt_tgt']);
+    const again = runCli(['--verify-only'], { ...src(), TARGET_DATABASE_URL: pg.urlFor('gt_tgt') });
+    assert.equal(again.code, 0, again.out + again.err);
   });
 
   it('CONTROL: a row changed on the target after the restore fails verification, naming the table (exit 1)', async () => {
