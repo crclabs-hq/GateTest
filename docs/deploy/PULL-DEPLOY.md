@@ -566,9 +566,38 @@ exit code, so each refusal has its own:
 | 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
 | 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
 | 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`website/app/lib/engine-build.js`): remove it |
+| 18 | busy: another deploy holds the deploy lock (the timer's, or a human's) and did not release it within `DEPLOY_LOCK_WAIT` seconds. **Not a build failure**; nothing was touched | wait, or `cat /var/lock/gatetest-pull-deploy.lock.pid` for the holder (see "One lock for every deploy path") |
 | 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or the Node, the `package.json` or a present `engines.node` cannot be read; nothing was installed or built. (A *missing* `engines.node` is not 17: it warns and builds.) | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
 | 128 | a git command failed | the journal names it |
 | 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
+
+**One lock for every deploy path (2026-11-02).** At 21:58Z a human's
+`DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` and the timer started
+`next build` together; the timer's run died with "Another next build process is
+already running" and `/api/platform-status` showed a failure that was only a
+collision. `pull-deploy.sh` serialised itself with `flock` but `deploy-on-box.sh`,
+run directly, took no lock. Now both use the same file,
+`PULL_DEPLOY_LOCK` (default `/var/lock/gatetest-pull-deploy.lock`):
+
+- `pull-deploy.sh` still takes it first, non-blocking, on fd 200 for its whole
+  run (a held lock exits 0 without writing a status, so a manual deploy in
+  progress never shows as a failure) and exports `PULL_DEPLOY_LOCK_HELD`.
+  The `deploy-on-box.sh` it pipes in inherits fd 200 and takes nothing more, so
+  the nested path cannot deadlock. An older `pull-deploy.sh` with no marker is
+  recognised on Linux by fd 200's inode.
+- Run directly, `deploy-on-box.sh` takes the lock itself and, if it is held,
+  waits up to `DEPLOY_LOCK_WAIT` seconds (default 900; `0` = do not wait), then
+  exits **18** with `busy: another deploy is running (pid N)`. Exit 18 is a
+  refusal that changed nothing, never a build failure.
+- `flock` locks die with their holder, so a crashed deploy leaves no stale lock;
+  only the `.pid` file stays, and it is informational.
+- With no `flock` (a dev machine) or an unopenable lock file the script prints
+  `lock: NOT CHECKED` and goes on; the box always has `flock`.
+
+So `DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` is now safe to run
+while the timer is active: whichever starts second waits or reports busy.
+`tests/deploy-one-lock.test.js` runs the lock block for real (concurrent runs,
+the nested path, a killed holder, no flock).
 
 **Which files blocked a refusal (2026-11-02).** After 50 identical
 `exited 11 at step sync` failures nobody without a shell could say which files.
