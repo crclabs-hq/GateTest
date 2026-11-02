@@ -160,9 +160,7 @@ describe('perf:render-blocking — review 913ef1e3 positive controls', () => {
     const mod = new PerformanceModule();
     assert.strictEqual(mod._writesRootAtEvaluation(chainOf(400), 'chain.js'), true);
     // Growth, not a wall clock: 8x the chain must not cost ~64x (the fix removed a 74 s fixpoint).
-    // maxEscalation 1: the writer analysis still has a small quadratic term that only shows above ~800
-    // functions (measured 2026-11-02: 800 -> 3.8 ms, 1600 -> 10.9, 3200 -> 37.4), so the climb is off here.
-    await assertNotSuperlinear(assert, 'writer fixpoint', (n) => { const src = chainOf(n); return () => mod._writesRootAtEvaluation(src, 'chain.js'); }, { sizes: [50, 400], maxEscalation: 1 });
+    await assertNotSuperlinear(assert, 'writer fixpoint', (n) => { const src = chainOf(n); return () => mod._writesRootAtEvaluation(src, 'chain.js'); }, { sizes: [50, 400] });
   });
 });
 
