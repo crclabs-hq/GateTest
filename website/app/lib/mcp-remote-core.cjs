@@ -29,6 +29,12 @@ const FREE_TOOLS = new Set(['check_health', 'list_modules', 'get_badge', 'scan_u
 // Key extraction + validation (validate endpoint + 1h in-process cache)
 // ---------------------------------------------------------------------------
 
+/**
+ * The request headers that can carry an MCP key: the ONE list extractKey reads, imported by
+ * website/app/lib/self-call.js so a route that proxies to /api/scan/fix forwards exactly these.
+ */
+const KEY_HEADERS = Object.freeze(['authorization', 'x-gatetest-key']);
+
 function extractKey(headers) {
   const get = (name) => {
     if (!headers) return undefined;
@@ -39,9 +45,9 @@ function extractKey(headers) {
     }
     return undefined;
   };
-  const auth = get('authorization');
+  const auth = get(KEY_HEADERS[0]);
   if (auth && /^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '').trim();
-  const direct = get('x-gatetest-key');
+  const direct = get(KEY_HEADERS[1]);
   if (direct) return String(direct).trim();
   return undefined;
 }
@@ -500,6 +506,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
 module.exports = {
   createMcpCore,
   extractKey,
+  KEY_HEADERS,
   keyShapeValid,
   createKeyValidator,
   formatHostedFindings,

@@ -21,6 +21,11 @@
  */
 
 import { NextRequest } from "next/server";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { selfCallOrigin, forwardHeaders } = require("@/app/lib/self-call") as {
+  selfCallOrigin: () => { ok: true; origin: string } | { ok: false; reason: string };
+  forwardHeaders: (h: Headers) => Record<string, string>;
+};
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 
@@ -84,8 +89,17 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Construct the inner URL — same host, /api/scan/fix.
-  const innerUrl = new URL("/api/scan/fix", req.url).toString();
+  // The inner URL is the platform's own origin (site-url.js), never req.url, which carries the Host
+  // header. With no base URL configured outside production it would be the production origin, so
+  // say "not configured" instead of calling production from a developer's machine.
+  const origin = selfCallOrigin();
+  if (!origin.ok) {
+    return new Response(
+      JSON.stringify({ error: "not-configured", message: "NOT CHECKED: set NEXT_PUBLIC_BASE_URL so this route knows its own origin." }),
+      { status: 503, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  const innerUrl = `${origin.origin}/api/scan/fix`;
 
   const emitter = createEmitter({ enabled: true });
   const startedAt = Date.now();
@@ -117,9 +131,9 @@ export async function POST(req: NextRequest) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          // Forward auth cookies / headers so the inner endpoint
-          // sees the same caller identity.
-          ...Object.fromEntries(req.headers.entries()),
+          // The inner endpoint sees the same caller identity through an allow-list of headers
+          // (self-call.js). The target is always our own configured origin, so cookies go back to us.
+          ...forwardHeaders(req.headers),
         },
         body,
       });
