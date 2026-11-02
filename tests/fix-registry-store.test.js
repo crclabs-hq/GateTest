@@ -22,8 +22,8 @@ function makeSql(rows = []) {
     calls.push({ strings: strings.join('?'), vals });
     return Promise.resolve(rows);
   };
-  tag.unsafe = (q) => {
-    calls.push({ unsafe: q });
+  tag.query = (q) => {
+    calls.push({ query: q });
     return Promise.resolve([]);
   };
   tag._calls = calls;
@@ -64,8 +64,8 @@ describe('recordFix', () => {
   it('calls ensureTable before INSERT', async () => {
     const sql = makeSql([{ id: 1n }]);
     await recordFix(sql, { repoName: 'owner/repo', prUrl: 'https://github.com/x/y/pull/1' });
-    const unsafeCalls = sql._calls.filter((c) => c.unsafe);
-    assert.ok(unsafeCalls.length > 0);
+    const queryCalls = sql._calls.filter((c) => c.query);
+    assert.ok(queryCalls.length > 0);
   });
 
   it('returns the inserted id', async () => {
@@ -93,7 +93,7 @@ describe('recordFix', () => {
     const longMsg = 'a'.repeat(MAX_MESSAGE_CHARS + 100);
     await recordFix(sql, { repoName: 'x/y', prUrl: 'https://p', message: longMsg });
     // Verify the last tagged SQL call used a truncated message value
-    const tagCalls = sql._calls.filter((c) => !c.unsafe);
+    const tagCalls = sql._calls.filter((c) => !c.query);
     const msgVal = tagCalls[tagCalls.length - 1]?.vals?.find(
       (v) => typeof v === 'string' && v.length <= MAX_MESSAGE_CHARS,
     );
@@ -196,14 +196,14 @@ describe('optOutRepo', () => {
   it('calls UPDATE with repo name', async () => {
     const sql = makeSql([]);
     await optOutRepo(sql, 'sensitive/repo');
-    const tagCalls = sql._calls.filter((c) => !c.unsafe);
+    const tagCalls = sql._calls.filter((c) => !c.query);
     assert.ok(tagCalls.length > 0);
   });
 
   it('does nothing for empty repoName', async () => {
     const sql = makeSql([]);
     await optOutRepo(sql, '');
-    const tagCalls = sql._calls.filter((c) => !c.unsafe);
+    const tagCalls = sql._calls.filter((c) => !c.query);
     assert.equal(tagCalls.length, 0);
   });
 
@@ -217,11 +217,11 @@ describe('optOutRepo', () => {
 // ─── ensureTable ──────────────────────────────────────────────────────────────
 
 describe('ensureTable', () => {
-  it('calls sql.unsafe with CREATE TABLE', async () => {
+  it('calls sql.query with CREATE TABLE', async () => {
     const sql = makeSql([]);
     await ensureTable(sql);
-    const unsafeCalls = sql._calls.filter((c) => c.unsafe);
-    assert.ok(unsafeCalls.length > 0);
-    assert.ok(unsafeCalls[0].unsafe.includes('fix_registry'));
+    const queryCalls = sql._calls.filter((c) => c.query);
+    assert.ok(queryCalls.length > 0);
+    assert.ok(queryCalls[0].query.includes('fix_registry'));
   });
 });

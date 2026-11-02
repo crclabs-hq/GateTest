@@ -40,6 +40,7 @@
  */
 
 const crypto = require('crypto');
+const { runStatements } = require('./sql-statements');
 
 const TABLE_NAME = 'audit_log';
 const DEFAULT_RETENTION_YEARS = 7;
@@ -68,7 +69,7 @@ const CREATE_TABLE_SQL = `
  * CREATE TABLE IF NOT EXISTS.
  */
 async function ensureAuditTable(sql) {
-  await sql.unsafe(CREATE_TABLE_SQL);
+  await runStatements(sql, CREATE_TABLE_SQL);
 }
 
 /**
@@ -173,6 +174,7 @@ async function recordEventSafe(sql, event) {
  */
 async function listEvents(sql, opts = {}) {
   const limit = Math.min(Math.max(parseInt(opts.limit, 10) || 100, 1), 1000);
+  await ensureAuditTable(sql);
   const conditions = [];
   const params = [];
   let i = 1;
@@ -190,8 +192,7 @@ async function listEvents(sql, opts = {}) {
                  ${whereClause}
                  ORDER BY created_at DESC
                  LIMIT ${limit}`;
-  if (params.length === 0) return await sql.unsafe(query);
-  return await sql.unsafe(query, params);
+  return await sql.query(query, params);
 }
 
 /**
@@ -206,14 +207,14 @@ async function listEvents(sql, opts = {}) {
  * If toId is omitted, verifies all rows from fromId to the current end.
  */
 async function verifyChain(sql, { fromId = 1, toId = null } = {}) {
-  const upperClause = toId ? `AND id <= ${parseInt(toId, 10)}` : '';
   const lowerId = parseInt(fromId, 10);
-  const rows = await sql.unsafe(
-    `SELECT id, actor, action, resource_type, resource_id, metadata, prev_hash, row_hash
-     FROM audit_log
-     WHERE id >= ${lowerId} ${upperClause}
-     ORDER BY id ASC`
-  );
+  const upperId = toId ? parseInt(toId, 10) : null;
+  await ensureAuditTable(sql);
+  const rows = await sql`
+    SELECT id, actor, action, resource_type, resource_id, metadata, prev_hash, row_hash
+    FROM audit_log
+    WHERE id >= ${lowerId} AND (${upperId}::bigint IS NULL OR id <= ${upperId}::bigint)
+    ORDER BY id ASC`;
 
   if (rows.length === 0) return { ok: true, rowsChecked: 0 };
 
