@@ -37,7 +37,7 @@ function gate(state) {
   return loadTsRoute('app/lib/admin-guard.ts', {
     'next/server': nextServer,
     './admin-auth': { isAdminRequestAsync: async () => state.admin },
-    './admin-session': { getAdminLoginFromCookiesAsync: async () => (state.admin ? 'craig' : null) },
+    './admin-session': { getAdminLoginFromCookiesAsync: async () => (state.admin ? 'craig' : null), adminStepUpBindingAsync: async () => (state.admin ? (state.session || SESSION) : null) },
     './password-auth-http': { csrfOk: () => state.sameOrigin },
   });
 }
@@ -49,7 +49,8 @@ function fakeReq(method, url, { fresh, body } = {}) {
     cookies: { get: (n) => (cookies[n] ? { name: n, value: cookies[n] } : undefined) },
   };
 }
-const token = (offsetMs = 0) => stepUp.mintFreshToken(stepUp.freshKey(process.env), Date.now() + offsetMs).token;
+const SESSION = 'admin:session-A';
+const token = (offsetMs = 0, binding = SESSION) => stepUp.mintFreshToken(stepUp.freshKey(process.env), binding, Date.now() + offsetMs).token;
 const EXPIRED = () => token(-(stepUp.FRESH_TTL_SECONDS + 60) * 1000);
 
 // One entry per destructive route. `store` records every call that reaches a store.
@@ -119,6 +120,14 @@ describe('every destructive admin route needs step-up', () => {
         assert.equal(res.body.error, 'step_up_required');
         assert.equal(res.body.reason, 'expired');
         assert.deepEqual(calls, []);
+      });
+
+      it('a step-up cookie minted in another session is refused (bad_signature); control: the same session passes', async () => {
+        const other = await run({ fresh: token(0, 'admin:session-B') });
+        assert.equal(other.res.status, 403);
+        assert.equal(other.res.body.reason, 'bad_signature');
+        assert.deepEqual(other.calls, []);
+        assert.equal((await run({ fresh: token(0, 'admin:session-B') }, { admin: true, sameOrigin: true, session: 'admin:session-B' })).res.status, 200);
       });
 
       it('a forged step-up token is refused', async () => {

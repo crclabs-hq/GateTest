@@ -20,7 +20,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
-import { SESSION_COOKIE_NAME, getAdminLoginFromCookiesAsync, getAdminSessionLoginAsync } from "@/app/lib/admin-session";
+import { adminStepUpBindingAsync, getAdminLoginFromCookiesAsync } from "@/app/lib/admin-session";
 import { clientIp } from "@lib/client-ip";
 import { getDb } from "@/app/lib/db";
 import { createSecretsStore } from "./store";
@@ -51,7 +51,7 @@ export async function requireAdminAsync(req: NextRequest, opts: { mutating?: boo
   const refused = await requireAdminRouteAsync(req, { mutating: Boolean(opts.mutating) });
   if (refused) return refused;
   if (opts.fresh) {
-    const verdict = verifyFreshToken(req.cookies.get(FRESH_COOKIE_NAME)?.value || "", freshKey(process.env), Date.now());
+    const verdict = verifyFreshToken(req.cookies.get(FRESH_COOKIE_NAME)?.value || "", freshKey(process.env), await adminStepUpBindingAsync(req.cookies), Date.now());
     if (!verdict.ok) return noStoreJson({ error: "step_up_required", reason: verdict.reason }, 403);
   }
   return null;
@@ -62,23 +62,6 @@ export async function actorOfAsync(req: NextRequest): Promise<{ actor: string; i
   // An allowlisted customer sign-in is labelled by its email (admin-session.ts).
   const actor = !login || login === "admin" ? "admin" : login.includes("@") ? `email:${login}` : `github:${login}`;
   return { actor, ip: clientIp(req) };
-}
-
-/**
- * The id of the admin session this request signed in with, or null (a machine
- * token, a customer sign-in, an unverifiable cookie). The cookie's signature and
- * live session row are verified by getAdminSessionLoginAsync FIRST, so the
- * payload read here is the one that call vouched for.
- */
-export async function signedInSessionId(req: NextRequest): Promise<string | null> {
-  if (!(await getAdminSessionLoginAsync(req.cookies))) return null;
-  try {
-    const raw = req.cookies.get(SESSION_COOKIE_NAME)?.value || "";
-    const payload = JSON.parse(Buffer.from(raw.split(".")[0] || "", "base64url").toString("utf8")) as { j?: unknown };
-    return typeof payload.j === "string" && payload.j ? payload.j : null;
-  } catch {
-    return null;
-  }
 }
 
 /** The store over Postgres, or null when DATABASE_URL is not configured. */

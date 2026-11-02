@@ -202,21 +202,33 @@ describe('liveness: three states, never throws', () => {
 
 describe('step-up cookie', () => {
   const env = { GATETEST_ADMIN_PASSWORD: 'correct horse battery staple' };
+  const SESSION = 'admin:session-A';
+  it('is bound to its session: another session, or none, is refused (control: the same session passes)', () => {
+    const key = stepUp.freshKey(env);
+    const now = Date.UTC(2026, 8, 30, 12);
+    const { token } = stepUp.mintFreshToken(key, SESSION, now);
+    assert.equal(stepUp.verifyFreshToken(token, key, SESSION, now).ok, true);
+    assert.equal(stepUp.verifyFreshToken(token, key, 'admin:session-B', now).reason, 'bad_signature');
+    assert.equal(stepUp.verifyFreshToken(token, key, null, now).reason, 'no_session');
+    assert.equal(stepUp.verifyFreshToken(token, key, '', now).reason, 'no_session');
+    assert.throws(() => stepUp.mintFreshToken(key, null, now), /session binding/);
+    assert.throws(() => stepUp.mintFreshToken(key, now), /session binding/, 'the old (key, nowMs) call shape fails loudly');
+  });
   it('fresh → ok; missing, expired, forged → refused', () => {
     const key = stepUp.freshKey(env);
     const now = Date.UTC(2026, 8, 30, 12);
-    const { token } = stepUp.mintFreshToken(key, now);
-    assert.equal(stepUp.verifyFreshToken(token, key, now + 60_000).ok, true);
-    assert.equal(stepUp.verifyFreshToken('', key, now).reason, 'missing');
-    assert.equal(stepUp.verifyFreshToken(token, key, now + 16 * 60_000).reason, 'expired');
-    assert.equal(stepUp.verifyFreshToken(token.replace(/.$/, (c) => (c === '0' ? '1' : '0')), key, now).reason, 'bad_signature');
-    assert.equal(stepUp.verifyFreshToken(token, stepUp.freshKey({ GATETEST_ADMIN_PASSWORD: 'rotated' }), now).reason, 'bad_signature', 'a password change kills it');
+    const { token } = stepUp.mintFreshToken(key, SESSION, now);
+    assert.equal(stepUp.verifyFreshToken(token, key, SESSION, now + 60_000).ok, true);
+    assert.equal(stepUp.verifyFreshToken('', key, SESSION, now).reason, 'missing');
+    assert.equal(stepUp.verifyFreshToken(token, key, SESSION, now + 16 * 60_000).reason, 'expired');
+    assert.equal(stepUp.verifyFreshToken(token.replace(/.$/, (c) => (c === '0' ? '1' : '0')), key, SESSION, now).reason, 'bad_signature');
+    assert.equal(stepUp.verifyFreshToken(token, stepUp.freshKey({ GATETEST_ADMIN_PASSWORD: 'rotated' }), SESSION, now).reason, 'bad_signature', 'a password change kills it');
   });
   it('the admin token (cookie / X-Admin-Token bytes) cannot mint a fresh cookie', () => {
     const adminToken = crypto.createHmac('sha256', env.GATETEST_ADMIN_PASSWORD).update('gatetest-admin-v1').digest('hex');
     const now = Date.UTC(2026, 8, 30, 9);
-    const forged = stepUp.mintFreshToken(Buffer.from(adminToken), now).token;
-    assert.equal(stepUp.verifyFreshToken(forged, stepUp.freshKey(env), now).reason, 'bad_signature');
+    const forged = stepUp.mintFreshToken(Buffer.from(adminToken), SESSION, now).token;
+    assert.equal(stepUp.verifyFreshToken(forged, stepUp.freshKey(env), SESSION, now).reason, 'bad_signature');
   });
   it('cookie flags: HttpOnly, SameSite=Strict, scoped path, 15 min, Secure in production', () => {
     const h = stepUp.buildFreshCookieHeader('t', true);

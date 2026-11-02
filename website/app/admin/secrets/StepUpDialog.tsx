@@ -1,17 +1,16 @@
 "use client";
 
 /**
- * Step-up dialog: confirm it is you. Three proofs, as in the design this panel
- * copies: the admin password, an authenticator or recovery code, or a sign-in
- * less than 15 minutes old (tried silently the moment the dialog opens, so a
- * fresh sign-in never sees a prompt). The caller retries the original action
- * once on success. Limits (5 failures / 10 minutes, a 24 hour lock) are the
+ * Step-up dialog: confirm it is you. Two proofs: the admin password, or an
+ * authenticator or recovery code. A recent sign-in does not count (a stolen
+ * fresh session must not step up), so an admin types a factor once per 15
+ * minutes. The caller retries the original action once on success. Limits (5 failures / 10 minutes, a 24 hour lock) are the
  * server's; the answer is worded in errors.ts.
  */
 
 import { useEffect, useId, useState } from "react";
 import { Modal } from "./Modal";
-import { SecretsApiError, stepUp } from "./api";
+import { stepUp } from "./api";
 import { messageFor } from "./errors";
 
 type Mode = "password" | "code";
@@ -33,7 +32,6 @@ export function StepUpDialog({
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [checkingSession, setCheckingSession] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(
@@ -43,27 +41,6 @@ export function StepUpDialog({
     },
     [],
   );
-
-  // A sign-in under 15 minutes old is proof enough: ask with no credential.
-  useEffect(() => {
-    let cancelled = false;
-    stepUp()
-      .then((r) => {
-        if (!cancelled) onSuccess(r.freshUntil);
-      })
-      .catch((err) => {
-        // Only a locked or capped answer is worth saying out loud; "step_up_required" just means type something.
-        if (cancelled) return;
-        if (err instanceof SecretsApiError && err.code !== "step_up_required") setError(messageFor(err));
-      })
-      .finally(() => {
-        if (!cancelled) setCheckingSession(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one silent attempt per open
-  }, []);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -92,7 +69,7 @@ export function StepUpDialog({
         <h2 id={titleId}>Confirm it is you</h2>
         <p>
           To {purpose}, confirm it is you: your admin password, or an authenticator or recovery code. A
-          sign-in from the last 15 minutes counts, and it stays fresh for a few minutes.
+          It stays fresh for 15 minutes.
         </p>
         {isPassword ? (
           <label className="gs-field" htmlFor={pwId}>
@@ -105,7 +82,6 @@ export function StepUpDialog({
               spellCheck={false}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              disabled={checkingSession}
               data-autofocus
             />
           </label>
@@ -120,7 +96,6 @@ export function StepUpDialog({
               spellCheck={false}
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              disabled={checkingSession}
               data-autofocus
             />
           </label>
@@ -139,11 +114,6 @@ export function StepUpDialog({
             {isPassword ? "Use a code instead" : "Use my password instead"}
           </button>
         </p>
-        {checkingSession ? (
-          <p className="gs-small" aria-live="polite">
-            Checking your sign-in…
-          </p>
-        ) : null}
         {error ? (
           <p className="gs-error" role="alert">
             {error}
@@ -153,7 +123,7 @@ export function StepUpDialog({
           <button type="button" className="gs-btn" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="gs-btn primary" disabled={busy || checkingSession || (isPassword ? password : code).length === 0}>
+          <button type="submit" className="gs-btn primary" disabled={busy || (isPassword ? password : code).length === 0}>
             {busy ? "Checking…" : "Continue"}
           </button>
         </div>

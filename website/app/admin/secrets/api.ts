@@ -213,9 +213,9 @@ export function restoreVersion(name: string, id: number): Promise<SetResult> {
 
 /**
  * Confirm it is you. Send the admin password, or an authenticator / recovery
- * `code`, or neither: a sign-in under 15 minutes old needs no credential.
+ * `code`. A recent sign-in is not a proof.
  */
-export function stepUp(proof: string | { password?: string; code?: string } = {}): Promise<StepUpResult> {
+export function stepUp(proof: string | { password?: string; code?: string }): Promise<StepUpResult> {
   // A bare string is the admin password (the original signature).
   return call<StepUpResult>(STEP_UP, { method: "POST", body: typeof proof === "string" ? { password: proof } : proof });
 }

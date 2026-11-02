@@ -5,9 +5,10 @@
  *
  * The ONLY place a `gt_admin_fresh` cookie is minted (app/lib/secrets/step-up.js).
  * Requires an existing admin session AND proof it is the account holder right
- * now: the admin password, an authenticator code or unused recovery code
- * (`code`), or an admin sign-in younger than 15 minutes (send neither). A
- * machine-held admin token has none of these, so it can never step up.
+ * now: the admin password, or an authenticator code or unused recovery code
+ * (`code`). A recent sign-in is not a proof, so a stolen fresh session cannot
+ * step up, and the cookie minted here is bound to this admin session (a machine
+ * token has no session, so it can never step up).
  *
  * The decision, the 5-failures / 10-minute cap, the 24 h lockout and the
  * critical alert are step-up-flow.js / reveal-guard.js, counted in Postgres
@@ -17,8 +18,9 @@
 
 import { NextRequest } from "next/server";
 import { verifyAdminPassword } from "@/app/lib/admin-auth";
-import { actorOfAsync, auditQuietly, errorResponse, requireAdminAsync, noStoreJson, openStore, signedInSessionId, storeUnavailable } from "@/app/lib/secrets/http";
-import { buildFreshCookieHeader, freshKey, isRecentSignIn, mintFreshToken } from "@/app/lib/secrets/step-up";
+import { actorOfAsync, auditQuietly, errorResponse, requireAdminAsync, noStoreJson, openStore, storeUnavailable } from "@/app/lib/secrets/http";
+import { adminStepUpBindingAsync } from "@/app/lib/admin-session";
+import { buildFreshCookieHeader, freshKey, mintFreshToken } from "@/app/lib/secrets/step-up";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -37,18 +39,19 @@ export async function POST(req: NextRequest) {
   }
   const signingKey = freshKey(process.env);
   if (!signingKey) return noStoreJson({ error: "bad_password" }, 401);
+  // The proof is minted for THIS session only. A machine token or a request with
+  // no sign-in has no session to bind to, so it can never step up.
+  const binding = await adminStepUpBindingAsync(req.cookies);
+  if (!binding) return noStoreJson({ error: "step_up_required", reason: "no_session" }, 403);
   const now = Date.now();
   let verdict: { ok: boolean; via?: string; error?: string };
   try {
-    const jti = await signedInSessionId(req);
-    const created = jti ? await store.sessionCreatedAt(jti).catch(() => null) : null;
     verdict = await store.confirmStepUp({
       actor: who.actor,
       now,
       proof: {
         password: typeof body.password === "string" ? body.password : "",
         code: typeof body.code === "string" ? body.code : "",
-        recentSignIn: isRecentSignIn(created, now),
       },
       verifyPassword: verifyAdminPassword,
     });
@@ -60,7 +63,7 @@ export async function POST(req: NextRequest) {
     await auditQuietly(store, { ...who, action: "step_up", outcome: verdict.error || "refused" });
     return noStoreJson({ error: verdict.error }, verdict.error === "step_up_required" ? 403 : 401);
   }
-  const { token, freshUntil } = mintFreshToken(signingKey, now);
+  const { token, freshUntil } = mintFreshToken(signingKey, binding, now);
   await auditQuietly(store, { ...who, action: "step_up", outcome: "ok", detail: `via=${verdict.via}` });
   return noStoreJson({ ok: true, via: verdict.via, freshUntil }, 200, {
     "Set-Cookie": buildFreshCookieHeader(token, process.env.NODE_ENV === "production"),

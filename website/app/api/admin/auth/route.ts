@@ -38,6 +38,7 @@ import {
   LOCKOUT_MS,
 } from "@/app/lib/admin-lockout";
 import { csrfOk } from "@/app/lib/password-auth-http";
+import { buildFreshClearCookieHeader } from "@/app/lib/secrets/step-up";
 
 export async function POST(req: NextRequest) {
   let body: { password?: string };
@@ -128,5 +129,6 @@ export async function DELETE(req: NextRequest) {
   const response = NextResponse.json({ ok: true, revoked });
   response.headers.append("Set-Cookie", buildAdminSessionClearCookieHeader());
   response.headers.append("Set-Cookie", buildAdminClearCookieHeader());
+  response.headers.append("Set-Cookie", buildFreshClearCookieHeader());
   return response;
 }

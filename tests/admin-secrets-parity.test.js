@@ -17,7 +17,7 @@ const { createSecretsStore, HISTORY_KEEP } = require(path.join(LIB, 'store.js'))
 const guard = require(path.join(LIB, 'reveal-guard.js'));
 const { confirmStepUp } = require(path.join(LIB, 'step-up-flow.js'));
 const totp = require(path.join(LIB, 'totp.js'));
-const { isRecentSignIn } = require(path.join(LIB, 'step-up.js'));
+const stepUpLib = require(path.join(LIB, 'step-up.js'));
 const { planHistoryRekey, rekeyHistoryRow } = require(path.join(LIB, 'history-rekey.js'));
 const { createMemoryAdapter } = require('./helpers/secrets-memory-adapter');
 
@@ -207,13 +207,12 @@ describe('step-up: password, authenticator or recovery code, or a recent sign-in
     assert.equal(adapter.stepUps.length, 1);
   });
 
-  it('a sign-in under 15 minutes old needs no credential (control: 16 minutes does)', async () => {
+  it('a recent sign-in is NOT a proof: even a flag saying so changes nothing (control: the password still passes)', async () => {
     const adapter = createMemoryAdapter();
-    assert.equal(isRecentSignIn(new Date(T0 - 14 * MIN).toISOString(), T0), true);
-    assert.equal(isRecentSignIn(new Date(T0 - 16 * MIN).toISOString(), T0), false);
-    assert.equal(isRecentSignIn(null, T0), false);
-    assert.deepEqual(await run(adapter, { recentSignIn: true }), { ok: true, via: 'session' });
-    assert.deepEqual(await run(adapter, { recentSignIn: false }), { ok: false, error: 'step_up_required' });
+    assert.equal(stepUpLib.isRecentSignIn, undefined, 'the recent-sign-in helper is gone');
+    assert.deepEqual(await run(adapter, { recentSignIn: true }), { ok: false, error: 'step_up_required' });
+    assert.deepEqual(await run(adapter, {}), { ok: false, error: 'step_up_required' });
+    assert.deepEqual(await run(adapter, { recentSignIn: true, password: 'correct horse' }), { ok: true, via: 'password' });
   });
 
   it('an authenticator code works once (replay refused); the next step\'s code works', async () => {
