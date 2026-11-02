@@ -186,7 +186,7 @@ describe('reveal limits: 10 per 10 minutes, then refused; audit down means refus
   });
 });
 
-describe('step-up: password, authenticator or recovery code, or a recent sign-in', () => {
+describe('step-up: password, authenticator or recovery code (a recent sign-in is not a proof)', () => {
   const SEED = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'; // RFC 6238 test seed "12345678901234567890"
   const verifyPassword = (pw) => pw === 'correct horse';
   const run = (adapter, proof, extra = {}) => confirmStepUp({ adapter, actor: 'admin', now: T0, proof, verifyPassword, env: { GATETEST_ADMIN_TOTP_SECRET: SEED, ...(extra.env || {}) }, alert: extra.alert, ...extra.rest });
