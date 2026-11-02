@@ -289,15 +289,15 @@ async function purgeExpired(sql, retentionYears = DEFAULT_RETENTION_YEARS) {
  *
  * Pass the event payload as the first argument. Internally lazy-loads
  * the neon client via require() so this module stays usable in
- * test environments where @neondatabase/serverless isn't installed.
+ * test environments where no database driver is installed.
  */
 async function recordEventIfConfigured(event) {
   if (!process.env.DATABASE_URL) return null;
   let sql;
   try {
     // eslint-disable-next-line global-require
-    const { neon } = require('@neondatabase/serverless');
-    sql = neon(process.env.DATABASE_URL);
+    const { createSql } = require('./db-driver');
+    sql = createSql(process.env.DATABASE_URL);
   } catch {
     return null;
   }

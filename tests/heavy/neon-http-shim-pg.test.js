@@ -1,6 +1,11 @@
 // =============================================================================
-// THE NEON HTTP SHIM, DRIVEN BY THE REAL NEON CLIENT (tests/helpers/neon-http-shim.js)
+// THE SITE'S SQL CONTRACT, ON EITHER DRIVER (website/app/lib/db-driver.js)
 // =============================================================================
+// GT_DB_DRIVER unset | neon : the REAL Neon client against the HTTP shim
+//   (tests/helpers/neon-http-shim.js) over a throwaway PostgreSQL.
+// GT_DB_DRIVER=pg           : the site's `pg` Pool against the same PostgreSQL.
+// The assertions below are identical in both modes (GT-4.4: the same suite is
+// green on both drivers); only the shim's own bookkeeping is neon-only.
 // tests/heavy/admin-signed-in-smoke.test.js runs the built site against a real
 // PostgreSQL through this shim, so the shim must not misreport a value. This
 // file points the REAL @neondatabase/serverless client at it (neonConfig.
@@ -21,9 +26,8 @@
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('node:path');
 const { startLocalPg } = require('../helpers/pg-local');
-const { startNeonHttpShim } = require('../helpers/neon-http-shim');
+const { startDbFixture, driverMode } = require('../helpers/db-driver-mode');
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -36,20 +40,19 @@ const suite = !skip
     ? it(name, () => { assert.fail(`GATETEST_REQUIRE_PG=1 but ${skip}`); })
     : it(name, { skip }, () => {}));
 
-suite('the Neon HTTP shim, through the real Neon client', () => {
-  let shim;
+suite('the site SQL contract, on the selected driver', () => {
+  const mode = driverMode();
+  let fixture;
   let sql;
 
   before(async () => {
-    const neonPkg = require(path.join(__dirname, '..', '..', 'website', 'node_modules', '@neondatabase', 'serverless'));
-    shim = await startNeonHttpShim(pg);
-    neonPkg.neonConfig.fetchEndpoint = () => shim.endpoint;
-    sql = neonPkg.neon(shim.url);
+    fixture = await startDbFixture(pg, mode);
+    sql = fixture.sql();
     await sql`CREATE TABLE shim_t (id int PRIMARY KEY, big bigint, n numeric, ok boolean, doc jsonb, at timestamptz, tags text[], note text, hash text)`;
   });
 
   after(async () => {
-    if (shim) await shim.stop();
+    if (fixture) await fixture.stop();
     pg.stop();
   });
 
@@ -67,7 +70,7 @@ suite('the Neon HTTP shim, through the real Neon client', () => {
     assert.equal(r.at.toISOString(), '2026-11-01T01:02:03.000Z');
     assert.deepEqual(r.tags, ['x', 'y z']);
     assert.equal(r.hash, zeros, 'a 64-zero hash is text, not 0');
-    assert.deepEqual(shim.stats.unknownTypes, [], 'no column type fell back to text');
+    if (fixture.shim) assert.deepEqual(fixture.shim.stats.unknownTypes, [], 'no column type fell back to text');
   });
 
   it('NULL is null and the empty string is the empty string (control pair)', async () => {
@@ -119,7 +122,10 @@ suite('the Neon HTTP shim, through the real Neon client', () => {
     assert.equal(r.s, 3);
   });
 
-  it('counts the traffic it served (a test that expects the database asserts this)', () => {
-    assert.ok(shim.stats.requests >= 8, `requests=${shim.stats.requests}`);
+  it('really used the driver under test (positive control)', async () => {
+    const { driverFor } = require('../../website/app/lib/db-driver.js');
+    assert.equal(driverFor(fixture.url), mode, 'the URL must select the driver this run claims to test');
+    const seen = await fixture.proof();
+    assert.ok(seen >= (mode === 'neon' ? 8 : 1), `traffic seen by the ${mode} driver: ${seen}`);
   });
 });

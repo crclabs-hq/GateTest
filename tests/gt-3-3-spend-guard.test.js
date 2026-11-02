@@ -103,7 +103,7 @@ afterEach(() => {
 
 function withLedger(sqlOpts) {
   state.sql = makeSql(sqlOpts);
-  process.env.DATABASE_URL = 'postgres://fake/db';
+  process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
   return state.sql;
 }
 
