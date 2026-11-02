@@ -266,7 +266,9 @@ function startLocalPg() {
     process.once(sig, onSignal);
   }
 
-  return { available: true, sql, openSession, runScript, stop };
+  // socketDir lets a test point libpq clients (psql, pg_dump, shell scripts) at
+  // this server with PGHOST; there is no TCP listener.
+  return { available: true, sql, openSession, runScript, stop, socketDir: sock };
 }
 
 module.exports = { startLocalPg, parseCsv, bindStatement };

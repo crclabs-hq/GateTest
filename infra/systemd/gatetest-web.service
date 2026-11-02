@@ -1,0 +1,31 @@
+[Unit]
+Description=GateTest web app (own-box layout, ADR-009): Next.js on 127.0.0.1 behind Caddy
+Documentation=file:///opt/gatetest/docs/plans/ADR-009-own-box-own-database.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/gatetest/website
+# Order matters: a later assignment of the same name wins.
+#   1. .env.local   the bootstrap set only (DATABASE_URL, master key, CRON_SECRET;
+#                   website/app/lib/secrets/reserved.js). scripts/new-box/env-preflight.sh
+#                   refuses to start the app without it.
+#   2. tallrig.env  LEGACY migration shim (ADR-007); absent on a new box.
+#   3. platform.env GateTest's own vault, rendered by /admin/secrets. MUST stay LAST.
+EnvironmentFile=/opt/gatetest/website/.env.local
+EnvironmentFile=-/var/lib/gatetest/unit-env/tallrig.env
+EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
+# Loopback only: Caddy is the sole public listener (CLAUDE.md deployment doctrine).
+ExecStart=/usr/local/bin/npm run start -- -p 3000 -H 127.0.0.1
+Restart=on-failure
+RestartSec=2
+# Same default as the other GateTest units today (root owns the checkout);
+# docs/deploy/PULL-DEPLOY.md "Recommended hardening" is the migration to a
+# dedicated user, done on this box first once it is proven.
+User=root
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

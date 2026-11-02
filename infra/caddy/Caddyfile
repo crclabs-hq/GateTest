@@ -1,0 +1,35 @@
+# GateTest's own box (ADR-009): the only public listener (80/443). Caddy
+# obtains and renews certificates itself (HTTP-01), so TLS is a file in git.
+#
+# On a single-product box Caddy IS the one front door CLAUDE.md asks for
+# ("never add a second proxy"): nothing else listens publicly. The app binds
+# 127.0.0.1:3000 (infra/systemd/gatetest-web.service).
+#
+# The hostname comes from the site address env var so no domain literal lives
+# in this file (CLAUDE.md "The domain"); bootstrap.sh writes it into a Caddy
+# unit drop-in from SITE_HOST. Certificates issue only once DNS points here.
+
+{
+	email {$ACME_EMAIL}
+	admin localhost:2019
+}
+
+{$SITE_HOST}, www.{$SITE_HOST} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	log {
+		output stdout
+		format json
+	}
+	# The in-place deploy restarts the web unit for a few seconds; retry the
+	# upstream instead of answering 502.
+	reverse_proxy 127.0.0.1:3000 {
+		lb_try_duration 20s
+		lb_try_interval 500ms
+	}
+}

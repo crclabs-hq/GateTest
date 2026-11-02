@@ -7,6 +7,7 @@ import { siblingUrlMap } from "@/app/lib/platform-siblings";
 import * as tallrigPushEventStore from "@/app/lib/tallrig-push-event-store";
 import * as pullDeployStatus from "@/app/lib/pull-deploy-status";
 import * as engineBuild from "@/app/lib/engine-build";
+import * as backupStatus from "@/app/lib/backup-status";
 
 // The build stamp comes from the ONE definition every surface imports
 // (app/lib/engine-build.js), read per request: the real git SHA baked at
@@ -61,6 +62,9 @@ export async function GET() {
       siblings: siblingUrlMap(),
       lastTallrigDeploy,
       lastPullDeploy,
+      // ADR-009: ok / stale / failed / not_checked from the box's backup
+      // health files; never throws (a missing file is not_checked).
+      backups: backupStatus.readBackupStatus(),
     },
     {
       headers: {

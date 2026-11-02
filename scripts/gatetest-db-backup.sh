@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# GateTest production Postgres backup and restore drill (ADR-009).
+#
+# Modes:
+#   gatetest-db-backup.sh            nightly: pg_dump -Fc -> sha256 file ->
+#                                    pg_restore --list -> restore into a scratch
+#                                    database and record its fingerprint ->
+#                                    retention -> optional encrypted off-box copy.
+#   gatetest-db-backup.sh --verify   weekly drill: re-check the newest dump's
+#                                    sha256, restore it into a scratch database,
+#                                    and compare its fingerprint with the one
+#                                    recorded at dump time.
+#
+# Health contract (three-state, Doctrine #1). In $BACKUP_DIR:
+#   LAST_OK          mtime = last dump that passed every local check
+#   LAST_VERIFY_OK   mtime = last restore drill that matched
+#   OFFBOX_STATE     "ok" | "not_checked <why>" | "failed <why>" for the off-box copy
+#   LAST_ERROR       written on any failure; removed by the next clean nightly run
+#   OFFBOX_TARGET    "unset" or the host this run used (a hostname, no secret)
+# website/app/lib/backup-status.js turns these into ok / stale / failed /
+# not_checked for /api/platform-status. Missing files are "not checked", never ok.
+#
+# Environment (all optional):
+#   GATETEST_DB_NAME (gatetest)   GATETEST_DB_OSUSER (postgres; EMPTY = run
+#   psql/pg_dump as the current user with libpq env, which is how the tests run)
+#   GATETEST_BACKUP_DIR (/var/backups/gatetest)  GATETEST_BACKUP_KEEP (14)
+#   GATETEST_FINGERPRINT_SCRIPT (/usr/local/sbin/gatetest-db-fingerprint.sh)
+#   OFFBOX_HOST, OFFBOX_USER (root), OFFBOX_DIR, OFFBOX_KEEP (30),
+#   OFFBOX_GPG_RECIPIENT: the dump is encrypted on this box to a public key
+#   whose private half lives on neither box; without both host and recipient
+#   no off-box copy is made and the health file says so.
+set -euo pipefail
+
+DB="${GATETEST_DB_NAME:-gatetest}"
+OSUSER="${GATETEST_DB_OSUSER-postgres}"
+BACKUP_DIR="${GATETEST_BACKUP_DIR:-/var/backups/gatetest}"
+KEEP="${GATETEST_BACKUP_KEEP:-14}"
+FINGERPRINT="${GATETEST_FINGERPRINT_SCRIPT:-/usr/local/sbin/gatetest-db-fingerprint.sh}"
+OFFBOX="${OFFBOX_HOST:-}"
+OFFBOX_USER="${OFFBOX_USER:-root}"
+OFFBOX_DIR="${OFFBOX_DIR:-/var/backups/gatetest-offbox}"
+OFFBOX_KEEP="${OFFBOX_KEEP:-30}"
+GPG_RECIPIENT="${OFFBOX_GPG_RECIPIENT:-}"
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
+TS="$(date -u +%Y%m%dT%H%M%SZ)"
+SCRATCH="${DB}_restore_check"
+
+mkdir -p "$BACKUP_DIR"
+chmod 0751 "$BACKUP_DIR"   # the web app must stat the health files; dumps stay 0640
+printf '%s\n' "${OFFBOX:-unset}" > "$BACKUP_DIR/OFFBOX_TARGET"
+chmod 0644 "$BACKUP_DIR/OFFBOX_TARGET"
+
+fail() {
+  echo "$(date -u +%FT%TZ) $*" | tee "$BACKUP_DIR/LAST_ERROR" >&2
+  exit 1
+}
+
+# Run a Postgres client as the database OS user, or as ourselves when
+# GATETEST_DB_OSUSER is empty (tests; any box where root has a role).
+as_pg() {
+  if [[ -n "$OSUSER" && "$(id -un)" != "$OSUSER" ]]; then sudo -u "$OSUSER" "$@"; else "$@"; fi
+}
+psql_q() { as_pg psql -X -Atq -v ON_ERROR_STOP=1 "$@"; }
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+size_of() { wc -c < "$1" | tr -d ' '; }
+
+# Restore $1 into a fresh scratch database and print its fingerprint on stdout.
+# The scratch database is dropped on every path out.
+restore_fingerprint() {
+  local dump="$1" fp
+  psql_q -d postgres -c "DROP DATABASE IF EXISTS \"$SCRATCH\"" >/dev/null
+  psql_q -d postgres -c "CREATE DATABASE \"$SCRATCH\" TEMPLATE template0" >/dev/null
+  # pg_restore exits non-zero on warnings too (extension grants); the judge is
+  # the fingerprint below, which needs tables with the recorded content.
+  as_pg pg_restore --no-owner --no-privileges -d "$SCRATCH" "$dump" 2>"$BACKUP_DIR/restore.stderr" || true
+  fp="$(as_pg bash "$FINGERPRINT" "$SCRATCH" 2>>"$BACKUP_DIR/restore.stderr")" || fp=""
+  psql_q -d postgres -c "DROP DATABASE IF EXISTS \"$SCRATCH\"" >/dev/null
+  printf '%s' "$fp"
+}
+
+newest_dump() { ls -1t "$BACKUP_DIR"/gatetest-*.dump 2>/dev/null | head -1 || true; }
+
+# -- Restore drill ------------------------------------------------------------
+if [[ "${1:-}" == "--verify" ]]; then
+  NEWEST="$(newest_dump)"
+  [[ -n "$NEWEST" ]] || fail "verify: no local dump found in $BACKUP_DIR"
+  [[ -f "$NEWEST.sha256" && -f "$NEWEST.fingerprint" ]] || fail "verify: $NEWEST has no recorded sha256/fingerprint"
+  [[ "$(sha256_of "$NEWEST")" == "$(cut -d' ' -f1 "$NEWEST.sha256")" ]] || fail "verify: $NEWEST no longer matches its recorded sha256 (the file changed on disk)"
+  GOT="$(restore_fingerprint "$NEWEST")"
+  [[ -n "$GOT" ]] || fail "verify: restore of $NEWEST produced no tables (see $BACKUP_DIR/restore.stderr)"
+  [[ "$GOT" == "$(cat "$NEWEST.fingerprint")" ]] || fail "verify: restored fingerprint differs from the one recorded at dump time for $NEWEST"
+  date -u +%FT%TZ > "$BACKUP_DIR/LAST_VERIFY_OK"
+  echo "verify ok: $NEWEST restores to the recorded fingerprint ($(printf '%s\n' "$GOT" | wc -l | tr -d ' ') tables)"
+  exit 0
+fi
+
+# -- Nightly dump -------------------------------------------------------------
+DUMP="$BACKUP_DIR/gatetest-${TS}.dump"
+if ! as_pg pg_dump -Fc --no-owner --no-privileges -d "$DB" > "$DUMP.part"; then
+  rm -f "$DUMP.part"
+  fail "pg_dump of $DB failed"
+fi
+mv "$DUMP.part" "$DUMP"
+chmod 0640 "$DUMP"
+SIZE="$(size_of "$DUMP")"
+[[ "$SIZE" -gt 1024 ]] || fail "dump suspiciously small: $SIZE bytes"
+as_pg pg_restore --list "$DUMP" >/dev/null 2>&1 || fail "pg_restore --list rejects $DUMP"
+printf '%s  %s\n' "$(sha256_of "$DUMP")" "$(basename "$DUMP")" > "$DUMP.sha256"
+
+# A dump that cannot be restored is not a backup: restore it now, record what
+# came out. The weekly drill proves it is still true.
+FP="$(restore_fingerprint "$DUMP")"
+[[ -n "$FP" ]] || fail "restore check: $DUMP restored to no tables (see $BACKUP_DIR/restore.stderr)"
+printf '%s\n' "$FP" > "$DUMP.fingerprint"
+echo "backup ok: ${TS} ${DUMP} ${SIZE} bytes"
+
+# Local retention: newest $KEEP dumps, with their sidecar files.
+ls -1t "$BACKUP_DIR"/gatetest-*.dump 2>/dev/null | tail -n +$((KEEP + 1)) | while IFS= read -r old; do
+  rm -f "$old" "$old.sha256" "$old.fingerprint"
+done
+
+# -- Off-box copy: encrypted here, pushed, hash-verified there ------------------
+offbox_refusal() {
+  [[ -n "$OFFBOX" ]] || { echo "OFFBOX_HOST unset: no off-box target configured (not checked)"; return; }
+  [[ -n "$GPG_RECIPIENT" ]] || { echo "OFFBOX_GPG_RECIPIENT unset: a dump never leaves this box unencrypted"; return; }
+  command -v gpg >/dev/null 2>&1 || { echo "gpg not installed: cannot encrypt, so no off-box push"; return; }
+  gpg --batch --list-keys "$GPG_RECIPIENT" >/dev/null 2>&1 \
+    || { echo "public key $GPG_RECIPIENT is not in the keyring: cannot encrypt"; return; }
+}
+
+push_offbox() {
+  local enc="$DUMP.gz.gpg" local_sha remote_sha name
+  name="gatetest-${TS}.dump.gz.gpg"
+  gzip -c "$DUMP" \
+    | gpg --batch --yes --trust-model always --recipient "$GPG_RECIPIENT" --encrypt --output "$enc" \
+    || { rm -f "$enc"; return 1; }
+  local_sha="$(sha256_of "$enc")"
+  ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" \
+    "mkdir -p '$OFFBOX_DIR' && cat > '$OFFBOX_DIR/$name.part' && mv '$OFFBOX_DIR/$name.part' '$OFFBOX_DIR/$name'" < "$enc" \
+    || { rm -f "$enc"; return 1; }
+  rm -f "$enc"
+  # The remote holds ciphertext it cannot decrypt: verify the stored bytes.
+  remote_sha="$(ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" "sha256sum '$OFFBOX_DIR/$name' | cut -d' ' -f1")" || return 1
+  [[ "$remote_sha" == "$local_sha" ]] || return 1
+  ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" \
+    "ls -1t '$OFFBOX_DIR'/gatetest-*.dump.gz.gpg 2>/dev/null | tail -n +$((OFFBOX_KEEP + 1)) | xargs -r rm -f"
+}
+
+# The local dump stands on its own, so LAST_OK is written either way and
+# LAST_ERROR is cleared; the off-box leg reports through OFFBOX_STATE only.
+date -u +%FT%TZ > "$BACKUP_DIR/LAST_OK"
+rm -f "$BACKUP_DIR/LAST_ERROR"
+REFUSAL="$(offbox_refusal)"
+if [[ -n "$REFUSAL" ]]; then
+  echo "not_checked ${REFUSAL}" > "$BACKUP_DIR/OFFBOX_STATE"
+  echo "no off-box copy for ${TS}: ${REFUSAL}; local dump OK" >&2
+elif push_offbox; then
+  echo "ok" > "$BACKUP_DIR/OFFBOX_STATE"
+  echo "offbox ok: ${OFFBOX}:${OFFBOX_DIR}/gatetest-${TS}.dump.gz.gpg (encrypted, sha256 verified)"
+else
+  echo "failed push to ${OFFBOX}:${OFFBOX_DIR} for ${TS}" > "$BACKUP_DIR/OFFBOX_STATE"
+  echo "off-box push to ${OFFBOX}:${OFFBOX_DIR} failed for ${TS}; local dump OK" >&2
+fi
+chmod 0644 "$BACKUP_DIR/OFFBOX_STATE"
+# A configured off-box copy that failed turns the unit red; an unconfigured one
+# is "not checked" and does not (it is reported, not hidden).
+[[ "$(cut -d' ' -f1 "$BACKUP_DIR/OFFBOX_STATE")" != "failed" ]] || exit 1
