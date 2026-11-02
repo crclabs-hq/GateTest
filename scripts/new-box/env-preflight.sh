@@ -66,9 +66,10 @@ fi
 
 url="$(val DATABASE_URL)"
 if [ -n "$url" ]; then
-  case "$url" in
-    postgres://127.0.0.1[:/]*|postgresql://127.0.0.1[:/]*|postgres://*@127.0.0.1[:/]*|postgresql://*@127.0.0.1[:/]*|postgres://*@localhost[:/]*|postgresql://*@localhost[:/]*)
-      echo "ok    DATABASE_URL points at this box (loopback)" ;;
+  # Host only: strip the scheme and any user:password@ before looking at it.
+  hostpart="${url#*://}"; hostpart="${hostpart##*@}"; dbhost="${hostpart%%[:/]*}"
+  case "$dbhost" in
+    127.0.0.1|localhost) echo "ok    DATABASE_URL points at this box (loopback)" ;;
     *) echo "note  DATABASE_URL is not loopback: this box is using an external database (the documented rollback), not its own" ;;
   esac
 fi

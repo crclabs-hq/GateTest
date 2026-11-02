@@ -182,6 +182,7 @@ describe('env-preflight.sh, run for real', () => {
     const r = run(FULL);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /preflight: ready/);
+    assert.match(r.out, /DATABASE_URL points at this box/);
     assert.ok(!r.out.includes(MARK));
   });
   it('control: each missing name is refused by name, never by value', () => {
