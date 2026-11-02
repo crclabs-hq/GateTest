@@ -33,17 +33,23 @@ import {
   ensureInstallationsTable,
   persistInstallation,
 } from "../../../lib/installation-store";
+import { githubApi as githubUserApi } from "../../../lib/github-app";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { installationOwnership, identityToLink } = require("../../../lib/installation-claim") as {
+  installationOwnership: (o: { userToken: string | null; installationId: string; githubApi: typeof githubUserApi }) => Promise<{ state: "owned" | "not_owned" } | { state: "not_checked"; reason: string }>;
+  identityToLink: (o: { ownership: unknown; email: string | null; login: string | null }) => { email: string | null; login: string | null; linked: boolean; why: string };
+};
 
-async function getActiveCustomer(): Promise<{ email: string | null; login: string | null }> {
+async function getActiveCustomer(): Promise<{ email: string | null; login: string | null; token: string | null }> {
   const status = getOAuthConfig();
-  if (!status.ok || !status.config) return { email: null, login: null };
+  if (!status.ok || !status.config) return { email: null, login: null, token: null };
 
   const cookieStore = await cookies();
   const token = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value;
   const session = verifyCustomerSession(token, status.config.sessionSecret);
-  if (!session) return { email: null, login: null };
+  if (!session) return { email: null, login: null, token: null };
 
-  return { email: session.e || null, login: session.u || null };
+  return { email: session.e || null, login: session.u || null, token: typeof session.a === "string" && session.a ? session.a : null };
 }
 
 async function storeInstallation(
@@ -59,11 +65,20 @@ async function storeInstallation(
   try {
     const sql = getDb();
     await ensureInstallationsTable(sql);
-    const { email, login } = await getActiveCustomer();
+    const customer = await getActiveCustomer();
+    // Tenant scoping: `installation_id` is a claim from an unauthenticated GET.
+    // The signed-in customer is linked to it only when GitHub lists that
+    // installation for their own OAuth token; otherwise it is stored unlinked
+    // and the reason is logged (never silently linked, never silently dropped).
+    const ownership = accountLogin
+      ? await installationOwnership({ userToken: customer.token, installationId, githubApi: githubUserApi })
+      : ({ state: "not_checked", reason: "installation not verified with GitHub" } as const);
+    const link = identityToLink({ ownership, email: customer.email, login: customer.login });
+    if (!link.linked && (customer.email || customer.login)) console.warn(`[github-callback] installation ${installationId} ${link.why}`);
     await persistInstallation({
       installationId,
-      customerEmail: email,
-      customerLogin: login,
+      customerEmail: link.email,
+      customerLogin: link.login,
       accountLogin,
       setupAction,
       sql,
