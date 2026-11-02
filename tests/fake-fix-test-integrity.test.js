@@ -284,6 +284,41 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     }
   });
 
+  // The exemption needs BOTH operands of the difference to be time points: a direct clock read, or an
+  // identifier whose LAST assignment before the difference is exactly one. Strings never count.
+  const CASES = [
+    ['token.exp - now (a token lifetime, not runner load)', ['const now = Date.now(); const remaining = token.exp - now;', 'assert(remaining < 3600);'], 'remaining', 'error'],
+    ['new Date() vs a data value', ['const start = new Date(); const end = n;', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['a clock read inside a string literal', ['const start = "Date.now()"; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand reassigned to 0 before the difference', ['let start = Date.now(); start = 0; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['start = count; end = Date.now()', ['const start = count; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['a clock read plus an offset is not a time point', ['const start = Date.now() + offset; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['non-clock end - start (a count and 0)', ['const start = 0;', 'const end = items.length;', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand reassigned inside an if block', ['let s = Date.now(); if (x) { s = 0; } const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand changed by a compound assignment', ['let s = Date.now(); s += 5; const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand changed by ++', ['let s = Date.now(); s++; const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand written by destructuring', ['let s = Date.now(); [s] = [0]; const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand re-read from the clock inside an if (every write is a clock read)', ['let s = Date.now(); if (x) { s = Date.now(); } const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['Date.now() start and end', ['const start = Date.now();', 'const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['performance.now() start and end', ['const start = performance.now();', 'const end = performance.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['process.hrtime.bigint() start and end', ['const start = process.hrtime.bigint();', 'const end = process.hrtime.bigint();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['getTime() wrapped reads', ['const start = new Date().getTime();', 'const end = Number(Date.now());', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['the existing control: Date.now() - t', ['const t = Date.now();', 'const ms = Date.now() - t;', 'assert(ms < 2000);'], 'ms', 'info'],
+  ];
+  for (const [label, lines, , expected] of CASES) {
+    it(`${expected === 'info' ? 'NEGATIVE' : 'POSITIVE'}: ${label} removed with its ceiling is ${expected}`, async () => {
+      const b = base(...lines);
+      const head = lines.reduce((acc, l) => without(acc, l), b);
+      const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': head }));
+      if (expected === 'info') {
+        assert.deepEqual(hits.filter((h) => h.severity !== 'info'), [], label);
+        assert.match(hits.find((h) => h.severity === 'info').explanation, /clock evidence: /, label);
+      } else {
+        assert.equal(hits.filter((h) => h.severity === 'error').length, 1, label);
+      }
+    });
+  }
+
   // POSITIVE CONTROLS: each of these fires on main today and must keep firing.
   const STILL_FIRES = [
     'assert(elapsed < MAX);',
