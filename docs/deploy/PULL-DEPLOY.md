@@ -570,6 +570,27 @@ exit code, so each refusal has its own:
 | 128 | a git command failed | the journal names it |
 | 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
 
+**Which files blocked a refusal (2026-11-02).** After 50 identical
+`exited 11 at step sync` failures nobody without a shell could say which files.
+`deploy-on-box.sh` now prints one `[deploy] refused:` line and `pull-deploy.sh`
+appends it to the reason: `deploy-on-box.sh exited 11 at step sync; refused:
+unexpected tracked changes: website/tsconfig.json, scripts/x.sh, +2 more` (exit
+11), or `...; refused: wrong branch: <name>` (exit 10). Paths and the branch
+name only, never contents. At most 5 names are listed, the rest counted as
+`+N more`. Each name must match `[A-Za-z0-9._/@+-]` and be at most 120
+characters, otherwise it is shown as `(unsafe-name)` and never echoed.
+`pull-deploy.sh` re-validates the whole line (strict shape, at most 700
+characters) before using it and drops anything else; the public reader
+(`website/app/lib/pull-deploy-status.js`, `safeReason`) cuts any `; refused:`
+clause that is not that exact shape. The exit-11 guard ignores mode-only
+changes (`git -c core.fileMode=false`): `install-pull-deploy.sh` runs
+`chmod 755` on `pull-deploy-onfailure.sh`, which git tracked as 100644, so the
+box showed a modified file on every tick. That file is now tracked 100755 (an
+installer's chmod target must be tracked executable;
+`tests/deploy-refusal-names.test.js` checks every one), and `git reset --hard`
+restores the committed mode. This is the probable cause of the 2026-11-02
+refusals, reproduced locally and not yet confirmed on the box.
+
 **The OnFailure safety net** (`gatetest-pull-deploy-onfailure.service`,
 `scripts/deploy/pull-deploy-onfailure.sh`) appends its "killed before it could
 record its own status" line only when the failed run did not record itself:
@@ -601,6 +622,8 @@ systemctl list-timers gatetest-pull-deploy.timer
 ```
 
 ## How recovery differs
+
+A box already stuck on the chmod still needs one recovery (below), because systemd runs the box's own checkout of `pull-deploy.sh`: the streamed `deploy-on-box.sh` ignores the mode change at once, but the new reason clause and the executable mode only reach the box once a deploy lands.
 
 **Without SSH — a recovery request on main.** The pull timer cannot pass
 `DEPLOY_RECOVER=1`. Commit `scripts/deploy/RECOVER_REQUEST` holding
