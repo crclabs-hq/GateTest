@@ -14,6 +14,7 @@
 //     counts exactly the rows the store wrote and verifies their chain
 //   - the other two schema scripts that used the same call (customer memory,
 //     fix registry) now create their tables
+//   - 20 concurrent recordEvent calls form one unbroken chain (writers serialise)
 //   - verifyChain walks the rows it wrote and detects a tampered row
 // No PostgreSQL 16+ installed: NOT CHECKED, never a pass; GATETEST_REQUIRE_PG=1 fails.
 // =============================================================================
@@ -125,6 +126,21 @@ suite('audit log store on the real Neon client', () => {
     await require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'fix-registry-store.js')).ensureTable(sql);
     const r = await sql`SELECT to_regclass('public.customer_memory') IS NOT NULL AS m, to_regclass('public.fix_registry') IS NOT NULL AS f`;
     assert.deepEqual(r[0], { m: true, f: true });
+  });
+
+  it('20 concurrent recordEvent calls keep one unbroken chain', async () => {
+    await sql`TRUNCATE audit_log`;
+    const results = await Promise.all(Array.from({ length: 20 }, (_, i) => store.recordEvent(sql, {
+      actor: `w${i}`, action: 'race.write', resourceType: 'race', resourceId: `r${i}`, metadata: { i },
+    })));
+    assert.equal(new Set(results.map((r) => r.id)).size, 20);
+    const rows = await sql`SELECT id, prev_hash, row_hash FROM audit_log ORDER BY id ASC`;
+    assert.equal(rows.length, 20);
+    assert.equal(rows[0].prev_hash, store.GENESIS_HASH);
+    for (let k = 1; k < rows.length; k += 1) {
+      assert.equal(rows[k].prev_hash, rows[k - 1].row_hash, `row ${rows[k].id} forks off its predecessor`);
+    }
+    assert.deepEqual(await store.verifyChain(sql), { ok: true, rowsChecked: 20 });
   });
 
   it('recordEventSafe reports a real write (returns the row, not null)', async () => {

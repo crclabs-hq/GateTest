@@ -47,6 +47,9 @@ function makeMockSql() {
 
   // The Neon driver's executor for dynamic text. (Its `.unsafe` only builds a
   // raw fragment and runs nothing, so the mock deliberately has no `.unsafe`.)
+  // sql.transaction([q1, q2]): the mock runs statements eagerly, in order.
+  tagged.transaction = (queries) => Promise.all(queries);
+
   tagged.query = function query(text, params = []) {
     return runSql(text, params);
   };
@@ -58,8 +61,13 @@ function makeMockSql() {
       return Promise.resolve([]);
     }
     if (lower.includes('create index')) return Promise.resolve([]);
+    if (lower.includes('pg_advisory_xact_lock')) return Promise.resolve([]);
     if (lower.includes('insert into audit_log')) {
-      const [actor, action, resourceType, resourceId, metadata, prevHash, rowHash] = params;
+      // The store chains and hashes in SQL: the tail is read inside the statement,
+      // sha256(prev + canonical) is computed by the server. Mirror that here.
+      const [actor, action, resourceType, resourceId, metadata, canonical, genesis] = params;
+      const prevHash = state.rows.length ? state.rows[state.rows.length - 1].row_hash : genesis;
+      const rowHash = crypto.createHash('sha256').update(prevHash + canonical).digest('hex');
       const row = {
         id: state.nextId++,
         created_at: new Date().toISOString(),
@@ -67,7 +75,7 @@ function makeMockSql() {
         action,
         resource_type: resourceType,
         resource_id: resourceId,
-        metadata,
+        metadata: JSON.parse(metadata),
         prev_hash: prevHash,
         row_hash: rowHash,
       };
