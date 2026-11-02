@@ -230,6 +230,27 @@ describe('stream-decode-stall — controls (must stay silent)', () => {
     assert.ok(cs.some((c) => /not-checked/.test(c.name) && c.passed));
   });
 
+  it('a slice that is not the producer chain\'s own cap does not silence it', async () => {
+    const cases = {
+      comma: ', head = other.slice(0, 10)',
+      arg: '.replace(a.slice(0, 3), "")',
+      operand: ' + y.substring(0, 10)',
+      grown: '.slice(0, 100).concat(big)',
+      boundary: '.slice(0, 1048577)',
+    };
+    for (const [k, cap] of Object.entries(cases)) {
+      write(tmp, 'app/api/r-' + k + '/route.ts', ROUTE_HEAD + PROD(cap) + LOOP);
+    }
+    const f = fired(await run(tmp));
+    for (const k of Object.keys(cases)) assert.ok(f.some((x) => x.name.includes('r-' + k + '/')), k + ' must fire');
+  });
+  it('a .subarray(0, 1 MiB) before toString is a cap', async () => {
+    await silent('app/api/sa/route.ts', ROUTE_HEAD + '  const chunks = [];\n  for await (const c of Bun.spawn(["git"], { stdout: "pipe" }).stdout) chunks.push(c);\n  const text = Buffer.concat(chunks).subarray(0, 1024 * 1024).toString("utf8");\n' + LOOP);
+  });
+  it('inline Buffer.concat(chunks).toString().split(...).forEach fires in a handler', async () => {
+    write(tmp, 'app/api/il/route.ts', ROUTE_HEAD + '  const chunks = [];\n  for await (const c of Bun.spawn(["git"], { stdout: "pipe" }).stdout) chunks.push(c);\n  Buffer.concat(chunks).toString().split("\\n").forEach((l) => JSON.parse(l));\n  return new Response("");\n}\n');
+    assert.strictEqual(fired(await run(tmp)).length, 1);
+  });
   it('evalNumeric handles the cap grammar', () => {
     assert.strictEqual(evalNumeric('64 * 1024 * 1024'), 67108864);
     assert.strictEqual(evalNumeric('1 << 20'), 1048576);
