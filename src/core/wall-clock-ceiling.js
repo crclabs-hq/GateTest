@@ -16,7 +16,9 @@
  *   - a bare variable whose assignment from a clock difference is REMOVED in the
  *     SAME hunk (`const ms = Date.now() - t`, or `end - start` where an operand is a time point
  *     assigned from a clock read in that hunk; `end = items.length` is not one, or a call to a timing helper the
- *     hunk removes too). A variable merely called `ms` or `elapsed` proves nothing
+ *     hunk removes too), or
+ *   - a property `name: <A - B>` of an object literal in the removed lines (`{ elapsedMs: Date.now() - t }`)
+ *     under the same both-operands-are-time-points rule, capped as `name` or `obj.name`. A variable merely called `ms` or `elapsed` proves nothing
  *     (it may be a counter), and a member access (`result.ms`, `res.durationMs`)
  *     is somebody else's number: both stay removed assertions.
  * The ceiling is a literal or a bare CONSTANT (`BOUND_MS`); arithmetic on it is a
@@ -100,10 +102,21 @@ function timingHelperCall(name, maskedLine, removedLines) {
   return false;
 }
 
+/** The removed line whose object literal carries `name: <A - B>` with both operands time points (a plain key: shorthand and computed keys are not read), or null. */
+function propertyClockDiff(name, masked, maskedText, removedLines) {
+  const re = new RegExp(`[{,]\\s*${name.replace(/\$/g, '\\$')}\\s*:\\s*([^,;}\\n]*)`, 'g');
+  for (let i = 0; i < masked.length; i += 1) {
+    for (const m of masked[i].matchAll(re)) if (hasTimePointDiff(m[1], maskedText)) return removedLines[i];
+  }
+  return null;
+}
+
 /** The removed line that assigns `name` from a clock difference (directly, or through a timing helper removed too), or null. */
 function clockAssignment(name, removedLines) {
   const masked = removedLines.map((l) => stripStringsAndComments(l));
   const maskedText = masked.join('\n');
+  const carried = propertyClockDiff(name, masked, maskedText, removedLines);
+  if (carried) return carried;
   for (let i = 0; i < removedLines.length; i += 1) {
     for (const stmt of masked[i].split(';')) {
       const m = ASSIGN_RE.exec(stmt);
@@ -112,6 +125,20 @@ function clockAssignment(name, removedLines) {
     }
     const helper = timingHelperCall(name, masked[i], removedLines);
     if (helper) return removedLines[i];
+  }
+  return null;
+}
+// `r.elapsedMs < 1000` / `expect(r.elapsedMs).toBeLessThan(1000)`: the property name, read only against an object-literal property in the removed lines.
+const MEMBER_CEILING_RE = new RegExp(`(?<![\\w$.])${NAME}(?:\\s*\\.\\s*${NAME})*\\s*\\.\\s*(${NAME})\\s*<=?\\s*${LIMIT}|expect\\s*\\(\\s*${NAME}(?:\\s*\\.\\s*${NAME})*\\s*\\.\\s*(${NAME})\\s*\\)\\s*\\.\\s*toBeLessThan(?:OrEqual)?\\s*\\(\\s*${LIMIT}`, 'g');
+
+/** Evidence for a ceiling on `obj.name`: only an object-literal property `name: <clock difference>` in the removed lines. */
+function memberEvidence(text, removedLines) {
+  const lines = removedLines || [];
+  const masked = lines.map((l) => stripStringsAndComments(l));
+  const maskedText = masked.join('\n');
+  for (const m of text.matchAll(MEMBER_CEILING_RE)) {
+    const found = propertyClockDiff(m[1] || m[2], masked, maskedText, lines);
+    if (found) return found.trim();
   }
   return null;
 }
@@ -127,7 +154,7 @@ function wallClockEvidence(line, removedLines) {
     const found = clockAssignment(m[1] || m[2], removedLines || []);
     if (found) return found.trim();
   }
-  return null;
+  return memberEvidence(text, removedLines);
 }
 
 module.exports = { TIGHT_CEILING_MS, CLOCK_READ_SOURCE, CLOCK_READ_RE, hasTightCeiling, wallClockEvidence };

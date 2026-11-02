@@ -303,6 +303,13 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     ['performance.now() start and end', ['const start = performance.now();', 'const end = performance.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
     ['process.hrtime.bigint() start and end', ['const start = process.hrtime.bigint();', 'const end = process.hrtime.bigint();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
     ['getTime() wrapped reads', ['const start = new Date().getTime();', 'const end = Number(Date.now());', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['object property carrying a clock difference, ceiling on r.elapsedMs', ['const startedAt = Date.now();', 'const r = { elapsedMs: Date.now() - startedAt };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'info'],
+    ['object property with several keys, ceiling on r.elapsedMs', ['const startedAt = Date.now();', 'const r = { ok: true, elapsedMs: Date.now() - startedAt, n: 1 };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'info'],
+    ['object property carrying a count difference', ['const r = { elapsedMs: items.length - 0 };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['object property carrying token.exp - now', ['const now = Date.now();', 'const r = { elapsedMs: token.exp - now };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['object property name mismatch', ['const t0 = Date.now();', 'const r = { took: Date.now() - t0 };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['shorthand key is not evidence', ['const elapsedMs = Date.now() - 0 + n;', 'const r = { elapsedMs };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['computed key is not evidence', ['const t0 = Date.now();', "const r = { [elapsedMs]: Date.now() - t0 };", 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
     ['the existing control: Date.now() - t', ['const t = Date.now();', 'const ms = Date.now() - t;', 'assert(ms < 2000);'], 'ms', 'info'],
   ];
   for (const [label, lines, , expected] of CASES) {
