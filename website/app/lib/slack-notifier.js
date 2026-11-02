@@ -24,7 +24,7 @@
  *   SLACK_BOT_TOKEN       — required for bot-initiated messages (optional)
  */
 
-const https = require('https');
+const { guardedFetch, GuardedFetchError } = require('./guarded-fetch');
 // ONE definition of "this scan may not wear a grade" and its sentence.
 const { ungradedLine } = require('./gate-verdict');
 
@@ -221,30 +221,24 @@ async function postToWebhook(webhookUrl, blocks, text = 'GateTest scan complete'
   if (!webhookUrl) return { ok: false, error: 'No webhook URL configured' };
 
   const body = JSON.stringify({ text, blocks });
-
-  return new Promise((resolve) => {
-    const url = new URL(webhookUrl);
-    const req = https.request({
-      hostname: url.hostname,
-      path:     url.pathname + (url.search || ''),
-      method:   'POST',
-      headers: {
-        'Content-Type':   'application/json',
-        'Content-Length': Buffer.byteLength(body),
-      },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        const body = Buffer.concat(chunks).toString();
-        resolve(res.statusCode === 200 && body === 'ok' ? { ok: true } : { ok: false, error: body });
-      });
-    });
-    req.on('error', e => resolve({ ok: false, error: e.message }));
-    req.setTimeout(10_000, () => { req.destroy(); resolve({ ok: false, error: 'timeout' }); });
-    req.write(body);
-    req.end();
-  });
+  // The URL is a customer's (v1/scan `slack_webhook`, a stored subscription column), so it is an
+  // SSRF vector: guardedFetch refuses loopback, private, link-local, metadata and mesh addresses
+  // (names resolved, IPv6 and mapped forms included) and never follows a redirect (`follow: false`:
+  // a webhook that answers 3xx is a failed delivery, not a hop into our network).
+  try {
+    if (!/^https:\/\//i.test(String(webhookUrl).trim())) return { ok: false, error: 'webhook must be https' };
+    const { response } = await guardedFetch(String(webhookUrl).trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal: AbortSignal.timeout(10_000),
+    }, { follow: false });
+    const answer = await response.text();
+    return response.status === 200 && answer === 'ok' ? { ok: true } : { ok: false, error: answer };
+  } catch (e) {
+    if (e instanceof GuardedFetchError) return { ok: false, error: `webhook refused (${e.reason})` };
+    return { ok: false, error: e && e.name === 'TimeoutError' ? 'timeout' : (e && e.message) || 'request failed' };
+  }
 }
 
 // ── Main notification entry points ────────────────────────────────────────────

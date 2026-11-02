@@ -278,7 +278,7 @@ class WpAdminProtectionModule extends BaseModule {
       // `manual` answers with the 3xx itself and never follows it. Following one is
       // re-validated hop by hop on a hosted scan (src/core/guarded-fetch.js).
       const res = opts.redirect === 'manual'
-        ? await fetch(url, { ...init, redirect: 'manual' })
+        ? (await guardedFetch(url, init, { ...this._egress(), follow: false })).response
         : (await guardedFetch(url, init, this._egress())).response;
       const headersObj = {};
       res.headers.forEach((v, k) => { headersObj[k.toLowerCase()] = v; });

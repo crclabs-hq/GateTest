@@ -39,8 +39,17 @@ const dnsCallbacks = require("dns");
 const net = require("net");
 const { validateDomainForProbing } = require("./pentest/dns-verify");
 
+/**
+ * The internal service mesh, 10.77.0.0/24. It sits inside 10.0.0.0/8 today, so the RFC 1918 row
+ * below already refuses it; it is named on its own so narrowing that row (a customer who really
+ * runs a 10.x network) can never expose the mesh. It is also denied unconditionally, like the
+ * metadata addresses: no `allowAddresses` exemption reaches it (isInternalMeshAddress).
+ */
+const INTERNAL_MESH_V4 = /^10\.77\.0\./;
+
 const PRIVATE_V4_RANGES = [
   /^127\./,
+  INTERNAL_MESH_V4,
   /^10\./,
   /^192\.168\./,
   /^169\.254\./,
@@ -118,6 +127,22 @@ function isPrivateV6(ip) {
   if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   if (g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
   if (g[0] === 0x2001 && g[1] === 0xdb8) return true; // 2001:db8::/32 documentation
+  return false;
+}
+
+/**
+ * The internal mesh, by canonical parse, in any spelling an address can arrive in: dotted quad,
+ * IPv4-mapped (::ffff:10.77.0.5, ::ffff:a4d:5), NAT64 or 6to4. Denied before any exemption.
+ */
+function isInternalMeshAddress(ip) {
+  if (!ip || typeof ip !== "string") return false;
+  const host = ip.replace(/^\[|\]$/g, "");
+  if (!host.includes(":")) return isCanonicalV4(host) && INTERNAL_MESH_V4.test(host);
+  const g = parseIPv6(host);
+  if (!g) return false;
+  if (g.slice(0, 5).every((n) => n === 0) && g[5] === 0xffff) return isInternalMeshAddress(v4FromGroups(g[6], g[7]));
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((n) => n === 0)) return isInternalMeshAddress(v4FromGroups(g[6], g[7]));
+  if (g[0] === 0x2002) return isInternalMeshAddress(v4FromGroups(g[1], g[2]));
   return false;
 }
 
@@ -243,7 +268,7 @@ function makeGuardedLookup({ allowAddresses = [], lookup = null } = {}) {
       if (err) return done(err);
       const list = Array.isArray(address) ? address : [{ address, family }];
       for (const a of list) {
-        if (isMetadataAddress(a.address)) return done(new Error("resolves-to-private-address")); // never exempt
+        if (isMetadataAddress(a.address) || isInternalMeshAddress(a.address)) return done(new Error("resolves-to-private-address")); // never exempt
         if (isPrivateOrReservedIp(a.address) && !allowed.has(a.address)) return done(new Error("resolves-to-private-address"));
       }
       return done(null, address, family);
@@ -362,6 +387,8 @@ module.exports = {
   resolveAndValidateUrl,
   isPrivateOrReservedIp,
   isMetadataAddress,
+  isInternalMeshAddress,
+  INTERNAL_MESH_V4,
   isMetadataHost,
   literalHostBlockReason,
   guardedLookup,

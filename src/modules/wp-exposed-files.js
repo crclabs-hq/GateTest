@@ -32,6 +32,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { guardedFetch } = require('../core/guarded-fetch');
 const BaseModule = require('./base-module');
 
 const KNOWN_BAD_PATHS = [
@@ -228,24 +229,24 @@ class WpExposedFilesModule extends BaseModule {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
-      let res = await fetch(url, {
+      // The first hop is validated too (src/core/guarded-fetch.js); a redirect is returned, never followed.
+      const egress = { ...this._egress(), follow: false };
+      let { response: res } = await guardedFetch(url, {
         method: 'HEAD',
         signal: ac.signal,
-        redirect: 'manual',
         // Pretend to be a normal browser; some hosts block undici's UA
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
-      });
+      }, egress);
       if (res.status === 405 || res.status === 501) {
         // HEAD not supported — fall back to a 1-byte GET
-        res = await fetch(url, {
+        ({ response: res } = await guardedFetch(url, {
           method: 'GET',
           signal: ac.signal,
-          redirect: 'manual',
           headers: {
             'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)',
             'Range': 'bytes=0-0',
           },
-        });
+        }, egress));
       }
       return { status: res.status };
     } finally {
