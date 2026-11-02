@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { clientIp } from "@lib/client-ip";
-import { requireActor } from "./authz-contract"; // swap to "../authz" when console/s0-core lands
+import { requireActor } from "../authz";
 import { consumeStepUpGrant, issueGrant } from "./index";
 import { checkAllowed, recordFailure } from "./rate";
 import { hasPasskey } from "./passkey";

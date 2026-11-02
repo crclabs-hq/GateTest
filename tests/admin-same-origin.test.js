@@ -15,7 +15,8 @@
  *    for real: cross-origin refused 403, same-origin proceeds.
  *
  * Classes:
- *   gate    first statement of every mutating handler is requireAdminRouteAsync(req, { mutating: true })
+ *   gate    first statement of every mutating handler is requireAdminRouteAsync(req, { mutating: true }),
+ *           with `fresh: true` (step-up) added on the destructive ones
  *   secrets requireAdminAsync(req, { mutating: true, ... }) from lib/secrets/http.ts (delegates to the gate)
  *   bearer  no cookie auth at all: a device bearer token or the CRON_SECRET authenticates the caller,
  *           so a browser cannot be made to send it cross-site
@@ -74,7 +75,7 @@ const CHECKS = {
     if (!hs.length) problems.push('no mutating handler found');
     for (const h of hs) {
       const [a, b] = firstLines(h.body);
-      if (!/^const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);$/.test(a || '')) {
+      if (!/^const refused = await requireAdminRouteAsync\(req, \{ mutating: true(, fresh: true)? \}\);$/.test(a || '')) {
         problems.push(`${h.method}: first statement is not the same-origin gate (${a})`);
       } else if (b !== 'if (refused) return refused;') problems.push(`${h.method}: refusal not returned`);
     }

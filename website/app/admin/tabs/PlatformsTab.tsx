@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import PlatformSiblings from "./PlatformSiblings";
+import { useAdminStepUp } from "../useAdminStepUp";
 
 // The "Platforms" tab — orgs registered here get full admin access: the
 // GateTest gate runs in strict mode with no advisory-mode messaging.
@@ -58,6 +59,8 @@ export function PlatformsTab() {
     loadPlatforms();
   }, [loadPlatforms]);
 
+  const { fetchStep, dialog } = useAdminStepUp("remove a platform");
+
   const addPlatform = async () => {
     setPlatformError("");
     const res = await fetch("/api/admin/platforms", {
@@ -74,7 +77,7 @@ export function PlatformsTab() {
   const removePlatform = async (org: string) => {
     setPlatformError("");
     try {
-      const res = await fetch(`/api/admin/platforms?org=${encodeURIComponent(org)}`, { method: "DELETE" });
+      const res = await fetchStep(`/api/admin/platforms?org=${encodeURIComponent(org)}`, { method: "DELETE" });
       if (!res.ok) {
         const d = await readJsonBody(res);
         setPlatformError(`Remove ${org} failed — ${httpFailure(res, d)}`);
@@ -89,6 +92,7 @@ export function PlatformsTab() {
 
   return (
     <div className="space-y-6">
+      {dialog}
       {/* Cross-product health. Both this widget and /api/admin/platform-siblings
           were built but never rendered anywhere — found dead 2026-07-27. */}
       <PlatformSiblings />

@@ -35,7 +35,7 @@ describe('/api/admin/github-profiles uses the shared admin gate', () => {
   });
 
   it('GET gates first; POST and DELETE gate first with the same-origin check', () => {
-    for (const [method, opts] of [['GET', /requireAdminRouteAsync\(req\)/], ['POST', /requireAdminRouteAsync\(req, \{ mutating: true \}\)/], ['DELETE', /requireAdminRouteAsync\(req, \{ mutating: true \}\)/]]) {
+    for (const [method, opts] of [['GET', /requireAdminRouteAsync\(req\)/], ['POST', /requireAdminRouteAsync\(req, \{ mutating: true \}\)/], ['DELETE', /requireAdminRouteAsync\(req, \{ mutating: true, fresh: true \}\)/]]) {
       const body = ROUTE.slice(ROUTE.indexOf(`export async function ${method}(`)).split(/\nexport /)[0];
       assert.ok(body.length > 0, `${method} handler exists`);
       const first = body.split('\n')[1].trim();
