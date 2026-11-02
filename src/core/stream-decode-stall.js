@@ -161,12 +161,26 @@ function importMap(raw, file, fileSet) {
 }
 
 /** The receiver expression's start for a `.split` whose dot is at `dot`. */
+/** Start of the callee name written just before the '(' at `open`, or `open` when there is none. */
+function calleeStart(m, open) {
+  let k = open;
+  while (k > 0 && /\s/.test(m[k - 1])) k -= 1;
+  const end = k;
+  while (k > 0 && WORD.test(m[k - 1])) k -= 1;
+  const word = m.slice(k, end);
+  return k < end && !/^(?:await|return|typeof|void|yield|case|throw|else|do|in|of|new)$/.test(word) ? k : open;
+}
+
 function receiverStart(m, dot) {
   let i = dot;
   for (;;) {
     while (i > 0 && /\s/.test(m[i - 1])) i -= 1;
     const c = m[i - 1];
-    if (c === ')' || c === ']') i = matchOpenBack(m, i - 1);
+    if (c === ')' || c === ']') {
+      i = matchOpenBack(m, i - 1);
+      // A call: its callee name belongs to the receiver (`toString()`, `concat(chunks)`).
+      if (c === ')') i = calleeStart(m, i);
+    }
     else if (c && WORD.test(c)) { while (i > 0 && WORD.test(m[i - 1])) i -= 1; } else break;
     if (i < 0) return -1;
     while (i > 0 && /\s/.test(m[i - 1])) i -= 1;
@@ -216,7 +230,7 @@ function walkedSplitsOf(m, raw, from, to, name, lineOf) {
     if (start < 0) continue;
     const recv = m.slice(start, sp.index).replace(/^\s*await\s*/, '').trim();
     const bare = recv.replace(/\s*\.\s*(?:trim|toString)\s*\(\s*\)\s*$/, '');
-    const matches = name ? new RegExp(`^\\(?${name.replace(/\$/g, '\\$')}$`).test(bare) : INLINE_PRODUCER.test(bare);
+    const matches = name ? new RegExp(`^\\(?${name.replace(/\$/g, '\\$')}$`).test(bare) : (INLINE_PRODUCER.test(bare) || INLINE_PRODUCER.test(recv));
     if (matches && isWalked(m, from, to, start, close)) hits.push({ idx: sp.index, recv, line: lineOf(sp.index) });
   }
   return hits;
@@ -230,7 +244,7 @@ function producers(m, raw, from, to, ctx) {
   const decl = '(?:(?:const|let|var)\\s+)?([A-Za-z_$][\\w$]*)\\s*(?::[^=;]+)?=\\s*';
   let mm;
   if (streamy) {
-  const concat = new RegExp(`${decl}Buffer\\.concat\\s*\\([^)]*\\)\\s*\\.toString`, 'g');
+  const concat = new RegExp(`${decl}Buffer\\.concat\\s*\\([^)]*\\)\\s*\\.(?:toString|subarray)`, 'g');
   while ((mm = concat.exec(body)) !== null) {
     if (/\.push\s*\(/.test(body)) out.push({ name: mm[1], idx: from + mm.index, kind: 'Buffer.concat(chunks).toString()' });
   }
@@ -266,8 +280,61 @@ function producers(m, raw, from, to, ctx) {
   return out;
 }
 
+/** Method links of the chain starting at `i` (after the receiver): [{ name, args, end }], plus where it stopped. */
+function chainLinks(m, raw, i) {
+  const links = [];
+  const re = /^\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/;
+  let j = i;
+  for (;;) {
+    const l = re.exec(m.slice(j));
+    if (!l) break;
+    const open = j + l[0].length - 1;
+    const close = matchClose(m, open);
+    if (close < 0) return { links, end: -1 };
+    links.push({ name: l[1], args: raw.slice(open + 1, close) });
+    j = close + 1;
+  }
+  return { links, end: j };
+}
+
+// Links after a cap that cannot grow the value.
+const SHRINK_SAFE = /^(?:toString|trim|trimStart|trimEnd)$/;
+
+/**
+ * Is the declared producer at `idx` (`name = Buffer.concat(x)...`) capped by a link of its OWN
+ * method chain, `.slice/.substring/.subarray(0, N)`, with nothing after the cap that can grow the
+ * value and the chain being the whole initializer? 'guarded' | 'unresolved' | 'none'.
+ */
+function chainCapVerdict(m, raw, idx, ctx) {
+  const head = /^(?:(?:const|let|var)\s+)?[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*Buffer\s*\.\s*concat\s*\(/.exec(m.slice(idx, idx + 300));
+  if (!head) return 'none';
+  const open = idx + head[0].length - 1;
+  const close = matchClose(m, open);
+  if (close < 0) return 'unresolved';
+  const { links, end } = chainLinks(m, raw, close + 1);
+  const capAt = links.map((l, k) => (/^(?:slice|substring|subarray)$/.test(l.name) && /^\s*0\s*,/.test(l.args) ? k : -1)).filter((k) => k >= 0);
+  if (!capAt.length) return 'none';
+  if (end < 0) return 'unresolved';
+  const rest = m.slice(end);
+  const term = /^\s*(.)/.exec(rest);
+  const nl = /^[ \t]*\r?\n/.test(rest);
+  if (term && /[+\-*/%|&^<>=?!]/.test(term[1])) return 'none'; // an operator extends the value past the chain, newline or not
+  const clean = !term || /[;,})\]]/.test(term[1]) || (nl && /[A-Za-z_$]/.test(term[1]));
+  if (!clean) return 'unresolved';
+  let unresolved = false;
+  for (const k of capAt) {
+    if (!links.slice(k + 1).every((l) => SHRINK_SAFE.test(l.name))) continue;
+    const n = links[k].args.replace(/^\s*0\s*,/, '');
+    if (/lastIndexOf|indexOf|\.length|Math\./.test(n) || n.includes(',')) continue;
+    const v = resolveValue(n, ctx);
+    if (v === null) unresolved = true;
+    else if (v <= MIB) return 'guarded';
+  }
+  return unresolved ? 'unresolved' : 'none';
+}
+
 /** 'guarded' | 'unresolved' | 'none': is the read capped at 1 MiB or less? */
-function capVerdict(m, raw, from, to, name, ctx) {
+function capVerdict(m, raw, from, to, name, ctx, chainIdx = -1) {
   const body = m.slice(from, to);
   if (/content-length/i.test(raw.slice(from, to))) return 'guarded';
   let unresolved = false;
@@ -286,6 +353,11 @@ function capVerdict(m, raw, from, to, name, ctx) {
     const v = resolveValue(c[1], ctx);
     if (v === null) unresolved = true;
     else if (v <= MIB) return 'guarded';
+  }
+  if (chainIdx >= 0) {
+    const v = chainCapVerdict(m, raw, chainIdx, ctx);
+    if (v === 'guarded') return 'guarded';
+    if (v === 'unresolved') unresolved = true;
   }
   return unresolved ? 'unresolved' : 'none';
 }
@@ -372,7 +444,7 @@ function findStreamDecodeStalls(p) {
       }
     }
     for (const prod of producers(m, raw, from, to, ctx)) {
-      const verdict = capVerdict(m, raw, from, to, prod.name, ctx);
+      const verdict = capVerdict(m, raw, from, to, prod.name, ctx, /accumulated/.test(prod.kind) ? -1 : prod.idx);
       if (verdict === 'guarded') continue;
       let site = walkedSplitsOf(m, raw, prod.idx, to, prod.name, p.lineOf)[0];
       let via = null;
