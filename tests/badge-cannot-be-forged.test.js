@@ -42,6 +42,7 @@ const badgeSvg = loadTs(path.join(ROOT, 'website/app/lib/badge-svg.ts'), require
 const { GET } = loadTs(ROUTE, (id) => {
   if (id === 'next/server') return { NextResponse: FakeResponse, NextRequest: class {} };
   if (id === '../../lib/badge-svg') return badgeSvg;
+  if (id === '@/app/lib/site-url') return require(path.join(ROOT, 'website/app/lib/site-url.js'));
   throw new Error(`unexpected import in badge route: ${id}`);
 });
 
@@ -81,6 +82,10 @@ describe('/api/badge?status= cannot mint a verdict', () => {
     const res = await badge('?repo=crclabs-hq/GateTest');
     assert.strictEqual(res.status, 307);
     assert.match(res.location, /\/badge\/crclabs-hq\/GateTest\.svg$/);
+    // The host is the platform's own (siteUrl()), never the request's Host-derived origin.
+    const { siteUrl } = require(path.join(ROOT, 'website/app/lib/site-url.js'));
+    assert.strictEqual(res.location, siteUrl('/badge/crclabs-hq/GateTest.svg'));
+    assert.doesNotMatch(res.location, /gatetest\.example/);
   });
 });
 

@@ -13,12 +13,14 @@
 
 const { resolveSiteUrl } = require('./site-url');
 const { KEY_HEADERS } = require('./mcp-remote-core.cjs');
+const { CLIENT_ADDRESS_HEADERS } = require('../../../lib/client-ip');
 
 /** Headers the inner route reads to identify and limit the caller, and nothing else. */
 const FORWARDED_HEADERS = new Set([
   'accept', 'accept-language', 'user-agent',
   'x-admin-token', 'origin', 'referer', 'sec-fetch-site',
-  'x-forwarded-for', 'x-real-ip', 'x-forwarded-proto',
+  'x-forwarded-proto', // the same-origin check (csrfOk) reads the scheme
+  ...CLIENT_ADDRESS_HEADERS,
 ]);
 
 function configured(env) {
