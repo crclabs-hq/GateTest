@@ -322,6 +322,17 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     ['r reassigned later', ['const t0 = Date.now();', 'let r = { ms: Date.now() - t0 };', 'r = other;', 'assert(r.ms < 1000);'], 'ms', 'error'],
     ['Object.assign(r, ...)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'Object.assign(r, extra);', 'assert(r.ms < 1000);'], 'ms', 'error'],
     ['the literal is not the whole initializer', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 }.other;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r passed to mutate(r)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'mutate(r);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r passed to obj.fill(r)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'obj.fill(r);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r passed to helper.call(r)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'helper.call(r);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r pushed with list.push(r)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'list.push(r);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['Object.defineProperty(r, "ms", ...)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'Object.defineProperty(r, "ms", { value: n });', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['a method call on r (r.reset())', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'r.reset();', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['an alias written to (q = r; q.ms = n)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const q = r;', 'q.ms = n;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r stored as an object value', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const h = { held: r };', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r stored as an array element', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const h = [r];', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r.ms passed as an argument (log(r.ms)) stays evidence', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'log(r.ms);', 'assert(r.ms < 1000);'], 'ms', 'info'],
+    ['a spread of r as a value stays evidence', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const copy = { ...r };', 'assert(r.ms < 1000);'], 'ms', 'info'],
     ['the existing control: Date.now() - t', ['const t = Date.now();', 'const ms = Date.now() - t;', 'assert(ms < 2000);'], 'ms', 'info'],
   ];
   for (const [label, lines, , expected] of CASES) {

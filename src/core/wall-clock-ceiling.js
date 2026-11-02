@@ -130,10 +130,22 @@ function topLevelParts(body) {
   return parts.map((x) => x.trim()).filter(Boolean);
 }
 
+/** Does `r` itself (not a read of one of its properties) escape: a call argument, a method-call receiver, an alias or assignment source, an element or value? `r.ms`, `r[k]`, `{ ...r }` and the declaring write are reads. */
+function objectEscapes(r, maskedText) {
+  for (const m of maskedText.matchAll(new RegExp(`(?<![\\w$.])${esc(r)}(?![\\w$])`, 'g'))) {
+    const before = maskedText.slice(0, m.index);
+    const after = maskedText.slice(m.index + r.length);
+    if (/\.\.\.\s*$/.test(before) || /\b(?:const|let|var)\s+$/.test(before)) continue;
+    if (new RegExp(`^\\s*\\??\\.\\s*${NAME}\\s*\\(`).test(after)) return true;
+    if (!/^\s*(?:\??\.|\[)/.test(after)) return true;
+  }
+  return false;
+}
+
 /** Is `r` (or `r.name` / `r[...]`) mutated, re-declared or merged into anywhere in the masked text, beyond its one declaring write? */
 function objectMutated(r, name, maskedText) {
   const x = esc(r);
-  if (writesTo(r, maskedText).length !== 1) return true;
+  if (writesTo(r, maskedText).length !== 1 || objectEscapes(r, maskedText)) return true;
   const member = `(?<![\\w$.])${x}\\s*(?:\\.\\s*${esc(name)}(?![\\w$])|\\[[^\\]]*\\])`;
   return [
     `${member}\\s*(?:=(?![=>])|\\+\\+|--|${COMPOUND})`,
