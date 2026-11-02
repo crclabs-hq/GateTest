@@ -270,7 +270,7 @@ describe('inventory: every outbound call on a variable URL is guarded or a revie
   it('the self-calls the reviewer found use siteUrl(), never the request', () => {
     for (const f of ['website/app/api/events/push/route.ts', 'website/app/api/webhook/route.ts', 'website/app/api/scan/fix/stream/route.ts']) {
       const t = text(f);
-      assert.match(t, /siteUrl\(|SITE_URL/, f);
+      assert.match(t, /siteUrl\(|SITE_URL|selfCallOrigin\(/, f);
       assert.doesNotMatch(t, HOST_DERIVED, f);
     }
   });

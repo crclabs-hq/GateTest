@@ -57,8 +57,9 @@ beforeEach(() => {
     return inner();
   };
   process.env.GITHUB_TOKEN = 'server-token-do-not-lend';
+  process.env.NEXT_PUBLIC_BASE_URL = 'https://site.test'; // a configured deployment: self-calls know their own origin
 });
-afterEach(() => { global.fetch = realFetch; delete process.env.GITHUB_TOKEN; });
+afterEach(() => { global.fetch = realFetch; delete process.env.GITHUB_TOKEN; delete process.env.NEXT_PUBLIC_BASE_URL; });
 
 describe('/api/scan/fleet: org validation', () => {
   it('rejects a path-shaped org with 400 and makes no GitHub request', async () => {

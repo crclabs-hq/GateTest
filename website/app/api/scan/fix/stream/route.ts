@@ -21,7 +21,11 @@
  */
 
 import { NextRequest } from "next/server";
-import { SITE_URL } from "@/app/lib/site-url";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { selfCallOrigin, forwardHeaders } = require("@/app/lib/self-call") as {
+  selfCallOrigin: () => { ok: true; origin: string } | { ok: false; reason: string };
+  forwardHeaders: (h: Headers, w: { targetOrigin: string; requestOrigin: string }) => Record<string, string>;
+};
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 
@@ -85,8 +89,19 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // The inner URL is the platform's own origin (site-url.js SITE_URL), never req.url, which carries the Host header.
-  const innerUrl = `${SITE_URL}/api/scan/fix`;
+  // The inner URL is the platform's own origin (site-url.js), never req.url, which carries the Host
+  // header. With no base URL configured outside production it would be the production origin, so
+  // say "not configured" instead of calling production from a developer's machine.
+  const origin = selfCallOrigin();
+  if (!origin.ok) {
+    return new Response(
+      JSON.stringify({ error: "not-configured", message: "NOT CHECKED: set NEXT_PUBLIC_BASE_URL so this route knows its own origin." }),
+      { status: 503, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  const innerUrl = `${origin.origin}/api/scan/fix`;
+  let requestOrigin = "";
+  try { requestOrigin = new URL(req.url).origin; } catch { /* error-ok: an unparseable request URL forwards no cookie */ }
 
   const emitter = createEmitter({ enabled: true });
   const startedAt = Date.now();
@@ -118,9 +133,9 @@ export async function POST(req: NextRequest) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          // Forward auth cookies / headers so the inner endpoint
-          // sees the same caller identity.
-          ...Object.fromEntries(req.headers.entries()),
+          // The inner endpoint sees the same caller identity through an allow-list of headers;
+          // cookies only when the inner origin is the origin the request came in on.
+          ...forwardHeaders(req.headers, { targetOrigin: origin.origin, requestOrigin }),
         },
         body,
       });
