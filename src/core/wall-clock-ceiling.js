@@ -50,29 +50,47 @@ function hasTightCeiling(text) {
 
 const hasClockDiff = (text) => new RegExp(CLOCK_DIFF).test(text);
 
-/** Is `name` a time point: assigned in the removed lines from a direct clock read (`const t0 = Date.now()`)? */
-function isTimePoint(name, removedLines) {
-  const decl = new RegExp(`(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*[^;]*${CLOCK_READ_SOURCE}`);
-  return removedLines.some((l) => decl.test(l));
+const { stripStringsAndComments } = require('./source-strip');
+
+const CLOCK_WRAP = '(?:\\.\\s*(?:getTime|valueOf)\\s*\\(\\s*\\))?';
+const CLOCK_ONLY_RE = new RegExp(`^(?:Number\\s*\\(\\s*)?${CLOCK_READ_SOURCE}${CLOCK_WRAP}\\s*\\)?$`);
+const OPERAND = `(?:${CLOCK_READ_SOURCE}${CLOCK_WRAP}|[A-Za-z_$][\\w$]*)`;
+const DIFF_RE = new RegExp(`(?:^|[^\\w$.])(${OPERAND})\\s*-\\s*(${OPERAND})(?![\\w$.(])`);
+const ASSIGN_RE = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.+)$/;
+
+/** Is the operand a time point: a direct clock read, or an identifier whose last assignment so far is exactly one? */
+const isTimePoint = (operand, env) => (CLOCK_ONLY_RE.test(operand) ? true : env.get(operand) === true);
+
+/** `end - start` with BOTH operands time points; anything unresolvable (a member, a count, a string) is not evidence. */
+function hasTimePointDiff(expr, env) {
+  const m = DIFF_RE.exec(expr);
+  return !!m && isTimePoint(m[1], env) && isTimePoint(m[2], env);
 }
 
-/** `end - start` where at least one operand is a time point; operands that resolve to no clock read are not evidence. */
-function hasTimePointDiff(expr, removedLines) {
-  const m = /([\w$.]+)\s*\)?\s*-\s*\(?\s*([\w$.]+)/.exec(expr);
-  return !!m && (isTimePoint(m[1], removedLines) || isTimePoint(m[2], removedLines));
+/** `const name = helper(...)` where the hunk removes the helper's clock-difference body too. */
+function timingHelperCall(name, maskedLine, removedLines) {
+  const m = new RegExp(`(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*([^;]+)`).exec(maskedLine);
+  if (!m) return false;
+  for (const call of m[1].matchAll(new RegExp(`(?<![\\w$.])(${NAME})\\s*\\(`, 'g'))) {
+    const decl = new RegExp(`(?:const|let|var|function)\\s+${call[1].replace(/\$/g, '\\$')}\\b`);
+    if (removedLines.some((l) => decl.test(l) && hasClockDiff(l))) return true;
+  }
+  return false;
 }
 
 /** The removed line that assigns `name` from a clock difference (directly, or through a timing helper removed too), or null. */
 function clockAssignment(name, removedLines) {
-  const assign = new RegExp(`(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*([^;]+)`);
-  for (const line of removedLines) {
-    const m = assign.exec(line);
-    if (!m) continue;
-    if (hasClockDiff(m[1]) || hasTimePointDiff(m[1], removedLines)) return line;
-    for (const call of m[1].matchAll(new RegExp(`(?<![\\w$.])(${NAME})\\s*\\(`, 'g'))) {
-      const decl = new RegExp(`(?:const|let|var|function)\\s+${call[1].replace(/\$/g, '\\$')}\\b`);
-      if (removedLines.some((l) => decl.test(l) && hasClockDiff(l))) return line;
+  const env = new Map();
+  const masked = removedLines.map((l) => stripStringsAndComments(l));
+  for (let i = 0; i < removedLines.length; i += 1) {
+    for (const stmt of masked[i].split(';')) {
+      const m = ASSIGN_RE.exec(stmt);
+      if (!m) continue;
+      if (m[1] === name && hasTimePointDiff(m[2], env)) return removedLines[i];
+      env.set(m[1], CLOCK_ONLY_RE.test(m[2].trim()));
     }
+    const helper = timingHelperCall(name, masked[i], removedLines);
+    if (helper) return removedLines[i];
   }
   return null;
 }

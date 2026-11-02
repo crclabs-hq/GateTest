@@ -284,25 +284,35 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     }
   });
 
-  it('NEGATIVE: a difference of two time points (Date.now, performance.now, hrtime) removed with its ceiling is quiet, with clock evidence', async () => {
-    for (const read of ['Date.now()', 'performance.now()', 'process.hrtime.bigint()']) {
-      const ceil = 'assert(ms < 2000);';
-      const lines = [`const start = ${read};`, 'const out = run();', `const end = ${read};`, 'const ms = end - start;', ceil];
+  // The exemption needs BOTH operands of the difference to be time points: a direct clock read, or an
+  // identifier whose LAST assignment before the difference is exactly one. Strings never count.
+  const CASES = [
+    ['token.exp - now (a token lifetime, not runner load)', ['const now = Date.now(); const remaining = token.exp - now;', 'assert(remaining < 3600);'], 'remaining', 'error'],
+    ['new Date() vs a data value', ['const start = new Date(); const end = n;', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['a clock read inside a string literal', ['const start = "Date.now()"; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand reassigned to 0 before the difference', ['let start = Date.now(); start = 0; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['start = count; end = Date.now()', ['const start = count; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['a clock read plus an offset is not a time point', ['const start = Date.now() + offset; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['non-clock end - start (a count and 0)', ['const start = 0;', 'const end = items.length;', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['Date.now() start and end', ['const start = Date.now();', 'const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['performance.now() start and end', ['const start = performance.now();', 'const end = performance.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['process.hrtime.bigint() start and end', ['const start = process.hrtime.bigint();', 'const end = process.hrtime.bigint();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['getTime() wrapped reads', ['const start = new Date().getTime();', 'const end = Number(Date.now());', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['the existing control: Date.now() - t', ['const t = Date.now();', 'const ms = Date.now() - t;', 'assert(ms < 2000);'], 'ms', 'info'],
+  ];
+  for (const [label, lines, , expected] of CASES) {
+    it(`${expected === 'info' ? 'NEGATIVE' : 'POSITIVE'}: ${label} removed with its ceiling is ${expected}`, async () => {
       const b = base(...lines);
-      const head = lines.slice(0, 1).concat(lines.slice(1)).reduce((acc, l) => (l === 'const out = run();' ? acc : without(acc, l)), b);
+      const head = lines.reduce((acc, l) => without(acc, l), b);
       const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': head }));
-      assert.deepEqual(hits.filter((h) => h.severity !== 'info'), [], read);
-      assert.match(hits.find((h) => h.severity === 'info').explanation, /clock evidence: const ms = end - start/, read);
-    }
-  });
-
-  it('POSITIVE: `const ms = end - start` over non-clock operands (a count and 0) removed with `assert(ms < 2000)` still fires', async () => {
-    const lines = ['const start = 0;', 'const end = items.length;', 'const ms = end - start;', 'assert(ms < 2000);'];
-    const b = base(...lines);
-    const head = lines.reduce((acc, l) => without(acc, l), b);
-    const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': head })).filter((h) => h.severity === 'error');
-    assert.equal(hits.length, 1);
-  });
+      if (expected === 'info') {
+        assert.deepEqual(hits.filter((h) => h.severity !== 'info'), [], label);
+        assert.match(hits.find((h) => h.severity === 'info').explanation, /clock evidence: /, label);
+      } else {
+        assert.equal(hits.filter((h) => h.severity === 'error').length, 1, label);
+      }
+    });
+  }
 
   // POSITIVE CONTROLS: each of these fires on main today and must keep firing.
   const STILL_FIRES = [
