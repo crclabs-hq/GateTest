@@ -293,7 +293,7 @@ history; GateTest adds one (listed below) because the brief asked for it.
 | Name-bound envelope | `packages/platform-secrets/src/envelope.ts` psv2, AAD = name | `lib/secrets/crypto.js` v2, AAD = `gatetest-secret:v2:<key_version>:<NAME>` (name AND key version); v1 rows still read, chosen by the row's version, never retried |
 | Rotation and rekey | `platform-secrets-reencrypt.ts` | `scripts/ops/secrets-rekey.js` (moves v1 rows to v2 too) and `scripts/ops/secrets-history-rekey.js` for kept versions |
 | Value history, restore | none | `platform_secret_history` (additive table, last 10 versions), `store.history/restore`, `GET/POST /api/admin/secrets/[name]/history`; a change that cannot keep the old value is refused |
-| Step-up proof | password, TOTP or recovery code, or a sign-in within 15 minutes | `lib/secrets/step-up-flow.js`: admin password, `GATETEST_ADMIN_TOTP_SECRET` code or `GATETEST_ADMIN_RECOVERY_CODES` (hashed, single use). No recent-sign-in proof (a stolen fresh session must not step up), so an admin re-enters a factor once per 15 minutes; the `gt_admin_fresh` cookie is bound to the admin session it was minted in |
+| Step-up proof | password, TOTP or recovery code (the sign-in proof Tallrig also accepts is not part of GateTest's design) | `lib/secrets/step-up-flow.js`: admin password, `GATETEST_ADMIN_TOTP_SECRET` code or `GATETEST_ADMIN_RECOVERY_CODES` (hashed, single use). No recent-sign-in proof (a stolen fresh session must not step up), so an admin re-enters a factor once per 15 minutes; the `gt_admin_fresh` cookie is bound to the admin session it was minted in |
 | Limits | 5 failures and 10 reveals per 10 minutes, counted in the audit log | `lib/secrets/reveal-guard.js`, counted in Postgres `admin_step_up_attempts` (no process memory) |
 | 24 h lockout and alarm | 3 capped windows in 24 h blocks step-up 24 h, critical alert once | same rule; alert over `lib/mail-transport.js` to the admin allowlist (else support), outcome audited as `lockout_alert` |
 | Audit fails closed | reveal refused when the grant row cannot persist | reveal, set, delete and restore take effect only with their audit row; an unwritable counter refuses |
@@ -303,7 +303,7 @@ Enrolling a second factor (owner, on the box): put a base32 seed in
 `GATETEST_ADMIN_TOTP_SECRET` and scan it into an authenticator app. Recovery
 codes: generate codes, store `totp.recoveryHash(code)` of each, comma-separated,
 in `GATETEST_ADMIN_RECOVERY_CODES`; the codes themselves are never stored. Not
-set means the password (or a fresh sign-in) is the only proof, and the dialog
+set means the password is the only proof, and the dialog
 says so by failing the code path.
 
 Rolling back to a build older than this one is not safe: it cannot read v2
