@@ -53,16 +53,15 @@ describe('bounded-work: growth, not the wall clock', () => {
     await assert.rejects(assertNotSuperlinear(assert, 'regex', regexQuadratic, { sizes: [150, 1200], ...FAST, maxEscalation: 1 }), /super-linear growth/);
   });
 
-  it('CONTROL: a climb that runs out of budget before it can judge is "not checked", never a pass', async () => {
-    await assert.rejects(
-      assertNotSuperlinear(assert, 'starved', linear, { sizes: [100, 800], targetMs: 1e9, budgetMs: 1, runs: 2 }),
-      /not checked: budget/,
-    );
+  it('CONTROL: a climb starved of budget judges the base window: a linear run passes and records that it stopped early', async () => {
+    const m = await assertNotSuperlinear(assert, 'starved linear', linear, { sizes: [100, 800], targetMs: 1e9, budgetMs: 0, runs: 2 });
+    assert.strictEqual(m.stoppedEarly, true);
+    assert.strictEqual(m.factor, 1);
   });
 
-  it('CONTROL: a starved budget still fails a ratio that is already super-linear at the last window', async () => {
+  it('CONTROL: a starved budget still fails a quadratic at the window it reached', async () => {
     await assert.rejects(
-      assertNotSuperlinear(assert, 'starved quadratic', quadratic, { sizes: [300, 2400], targetMs: 1e9, budgetMs: 1, runs: 2 }),
+      assertNotSuperlinear(assert, 'starved quadratic', quadratic, { sizes: [300, 2400], targetMs: 1e9, budgetMs: 0, runs: 2 }),
       /super-linear growth/,
     );
   });
