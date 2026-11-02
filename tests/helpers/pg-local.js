@@ -271,7 +271,9 @@ function startLocalPg() {
   // A DATABASE_URL for a real driver (the `pg` Pool): TCP is off, so the socket directory is the host.
   const url = urlFor('postgres');
 
-  return { available: true, sql, url, openSession, runScript, urlFor, stop };
+  // socketDir lets a test point libpq clients (psql, pg_dump, shell scripts) at
+  // this server with PGHOST; there is no TCP listener.
+  return { available: true, sql, url, openSession, runScript, urlFor, stop, socketDir: sock };
 }
 
 module.exports = { startLocalPg, parseCsv, bindStatement };

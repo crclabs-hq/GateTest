@@ -1,0 +1,17 @@
+[Unit]
+# Nightly pg_dump of the production `gatetest` database, sha256-verified,
+# restore-checked, plus an optional encrypted, byte-verified off-box copy.
+# Health contract: /var/backups/gatetest/{LAST_OK,LAST_ERROR,OFFBOX_OK};
+# GET /api/platform-status reads them (website/app/lib/backup-status.js).
+Description=GateTest production Postgres backup (nightly dump, verified)
+After=postgresql.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/gatetest/backup.env
+ExecStart=/usr/local/sbin/gatetest-db-backup.sh
+TimeoutStartSec=20min
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

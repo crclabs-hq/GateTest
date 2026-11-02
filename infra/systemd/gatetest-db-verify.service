@@ -1,0 +1,15 @@
+[Unit]
+# Weekly restore drill: re-checks the newest dump's sha256, restores it into a
+# scratch database and compares its fingerprint with the LIVE database's one recorded at dump
+# time. A backup nobody has restored is a hope, not a backup.
+Description=GateTest backup restore drill (restore newest dump into a scratch DB)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/gatetest/backup.env
+ExecStart=/usr/local/sbin/gatetest-db-backup.sh --verify
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

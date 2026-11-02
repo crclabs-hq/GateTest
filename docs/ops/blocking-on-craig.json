@@ -626,6 +626,69 @@
                               "where": "github.com/settings/apps and /settings/developers",
                               "priority": 3,
                               "done": false
+                    },
+                    {
+                              "id": "adr-009-order-box",
+                              "title": "Order gatetest-1 (Vultr, Ubuntu 24.04, a small class you choose) and add your SSH public key at order time",
+                              "since": "2026-11-02",
+                              "unblocks": "Everything in ADR-009: the box GateTest moves to before box 161 is destroyed.",
+                              "step": "Vultr: deploy Ubuntu 24.04 in the region you want; choose the class (the ADR's sizing check says what to measure; about 2 vCPU / 4 GB RAM is the expected fit); tick your SSH key. Tell the session the HOSTNAME, never the address (the address is not committed anywhere).",
+                              "where": "Vultr dashboard",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "adr-009-bootstrap-secrets",
+                              "title": "On gatetest-1: run scripts/new-box/bootstrap.sh and type the bootstrap secrets into website/.env.local",
+                              "since": "2026-11-02",
+                              "unblocks": "The box can serve; env-preflight.sh prints ready. The master key must be the SAME one as today or the migrated vault cannot be read.",
+                              "step": "SSH in, clone or copy the repo, run: SITE_HOST=<hostname> ACME_EMAIL=<address> bash scripts/new-box/bootstrap.sh (it asks for the read-only Gluecron deploy token on the terminal). Then edit /opt/gatetest/website/.env.local (mode 600) and type the names the preflight lists as missing. No value through chat.",
+                              "where": "The new box, as root",
+                              "priority": 1,
+                              "done": false,
+                              "after": [
+                                        "adr-009-order-box"
+                              ]
+                    },
+                    {
+                              "id": "adr-009-dns-flip",
+                              "title": "Flip DNS for the site and www to gatetest-1, then restart Caddy",
+                              "since": "2026-11-02",
+                              "unblocks": "GateTest serves from its own box.",
+                              "step": "After the session reports the data migration verified (fingerprints identical, one backup and one restore drill ok): change the A records, then run systemctl restart caddy on the new box so certificates are requested only once DNS points there. Stop 161's worker tick and pull-deploy timer at the same time.",
+                              "where": "Cloudflare DNS (DNS-only) and the new box",
+                              "priority": 1,
+                              "done": false,
+                              "after": [
+                                        "adr-009-bootstrap-secrets"
+                              ]
+                    },
+                    {
+                              "id": "adr-009-retire-161",
+                              "title": "After a week on gatetest-1 with backups and a drill green, retire box 161's GateTest units and the box; keep Neon until a final dump is stored off-box",
+                              "since": "2026-11-02",
+                              "unblocks": "Ends the shared-host blast radius and the Neon dependency.",
+                              "step": "Check /api/platform-status backups.status is ok (it reads degraded until a working off-box copy exists, so this needs adr-009-offbox-target done) and backups.verify is ok for a week; then retire 161 and, last, the Neon project; update the sub-processor list in the same commit as the Neon removal.",
+                              "where": "Vultr and Neon dashboards",
+                              "priority": 2,
+                              "done": false,
+                              "after": [
+                                        "adr-009-dns-flip",
+                                        "adr-009-offbox-target"
+                              ]
+                    },
+                    {
+                              "id": "adr-009-offbox-target",
+                              "title": "Choose where GateTest's off-box backups go (not another platform's box)",
+                              "since": "2026-11-02",
+                              "unblocks": "backups.status can read ok instead of degraded; retiring box 161 and Neon safely, since the only copy of the database would otherwise live on the box it protects.",
+                              "step": "Pick one: (a) a Vultr Object Storage bucket, or (b) a second tiny GateTest-owned box. Create it, then tell the session which. For (b) put OFFBOX_HOST and OFFBOX_GPG_RECIPIENT in /etc/gatetest/backup.env on gatetest-1 and import the public key into root's gpg keyring (private key stays on neither box). For (a) the session adds an S3 leg to the backup script, which needs your go on the client tool as a new dependency.",
+                              "where": "Vultr dashboard and gatetest-1",
+                              "priority": 1,
+                              "done": false,
+                              "after": [
+                                        "adr-009-order-box"
+                              ]
                     }
           ]
 }
