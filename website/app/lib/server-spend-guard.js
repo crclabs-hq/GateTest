@@ -87,13 +87,13 @@ function parseCeilingUsd() {
   return { configured: true, valid: true, usd: n };
 }
 
-/** Build a Neon sql client from DATABASE_URL, or null if that isn't possible. */
+/** Build a sql client from DATABASE_URL, or null if that isn't possible. */
 function tryDefaultSql() {
   if (!process.env.DATABASE_URL) return null;
   try {
     // eslint-disable-next-line global-require
-    const { neon } = require('@neondatabase/serverless');
-    return neon(process.env.DATABASE_URL);
+    const { createSql } = require('./db-driver');
+    return createSql(process.env.DATABASE_URL);
   } catch {
     return null;
   }

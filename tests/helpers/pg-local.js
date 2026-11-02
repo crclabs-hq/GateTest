@@ -266,7 +266,9 @@ function startLocalPg() {
     process.once(sig, onSignal);
   }
 
-  return { available: true, sql, openSession, runScript, stop };
+  // A DATABASE_URL for a real driver (the `pg` Pool): TCP is off, so the socket directory is the host.
+  const url = `postgresql://gt@localhost/postgres?host=${encodeURIComponent(sock)}`;
+  return { available: true, sql, url, openSession, runScript, stop };
 }
 
 module.exports = { startLocalPg, parseCsv, bindStatement };
