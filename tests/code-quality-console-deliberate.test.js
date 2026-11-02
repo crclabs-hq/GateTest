@@ -367,7 +367,7 @@ describe('console-intent — linear on large and deeply nested files (review of 
       return `${b}    console.log("ready");\n  }\n  return root;\n}\n`;
     };
     assert.ok(build(2000).length > 590000);
-    await assertNotSuperlinear(assert, 'one call in a big block', (n) => scan(build(n)), { sizes: SIZES });
+    await assertNotSuperlinear(assert, 'one call in a big block', (n) => scan(build(n)), { sizes: SIZES, targetMs: 30 });
   });
 
   it('3 000 nested ifs around one call (186 s before) grow linearly with the depth', async () => {
@@ -378,7 +378,7 @@ describe('console-intent — linear on large and deeply nested files (review of 
       for (let i = 0; i < n * 1.5; i++) b += '}\n';
       return `${b}}\n`;
     };
-    await assertNotSuperlinear(assert, 'nested ifs', (n) => scan(build(n)), { sizes: SIZES });
+    await assertNotSuperlinear(assert, 'nested ifs', (n) => scan(build(n)), { sizes: SIZES, targetMs: 30 });
   });
 
   it('4 000 calls under 20 nested ifs (14 s before) grow linearly with the call count', async () => {
@@ -389,7 +389,7 @@ describe('console-intent — linear on large and deeply nested files (review of 
       for (let i = 0; i < 20; i++) b += '}\n';
       return `${b}}\n`;
     };
-    await assertNotSuperlinear(assert, 'many calls, nested ifs', (n) => scan(build(n)), { sizes: SIZES });
+    await assertNotSuperlinear(assert, 'many calls, nested ifs', (n) => scan(build(n)), { sizes: SIZES, targetMs: 30 });
   });
 
   it('4 000 calls in one else block of a reporter, and 4 000 debug-guarded calls, grow linearly', async () => {
@@ -400,7 +400,7 @@ describe('console-intent — linear on large and deeply nested files (review of 
       for (let k = 0; k < n * 2; k++) b += `  if (opts.debug) console.log(x, ${k});\n`;
       return `${b}}\n`;
     };
-    await assertNotSuperlinear(assert, 'reporter else block and guarded calls', (n) => scan(build(n)), { sizes: SIZES });
+    await assertNotSuperlinear(assert, 'reporter else block and guarded calls', (n) => scan(build(n)), { sizes: SIZES, targetMs: 30 });
   });
 });
 

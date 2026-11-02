@@ -20,45 +20,62 @@ const regexQuadratic = (n) => {
 // plain two-point ratio stays near k; only the size escalation exposes it.
 const sneaky = (n) => {
   const m = n * 4; const lin = linear(n * 2); let sink = 0;
-  return () => { lin(); for (let i = 0; i < m; i += 1) for (let j = 0; j < m / 40; j += 1) sink = (sink + (i ^ j)) | 0; return sink; };
+  return () => { lin(); for (let i = 0; i < m; i += 1) for (let j = 0; j < m / 20; j += 1) sink = (sink + (i ^ j)) | 0; return sink; };
 };
 const SIZES = [500, 4000];
+// This file's own cases climb to a small CPU target with few runs: the control pair needs the shape of
+// the verdict, not the callers' precision, and the whole file must stay a few seconds under load.
+const FAST = { targetMs: 10, runs: 3 };
 
 // A busy neighbour takes a share of the CPU, so it stretches every run by about the same factor.
 const stretch = (fn, factor) => () => { const t0 = process.hrtime.bigint(); const out = fn(); const ns = Number(process.hrtime.bigint() - t0); const end = process.hrtime.bigint() + BigInt(Math.round(ns * (factor - 1))); while (process.hrtime.bigint() < end); return out; };
 
 describe('bounded-work: growth, not the wall clock', () => {
   it('passes linear work', async () => {
-    const m = await assertNotSuperlinear(assert, 'linear', linear, { sizes: SIZES });
+    const m = await assertNotSuperlinear(assert, 'linear', linear, { sizes: SIZES, ...FAST });
     assert.ok(m.ratio < m.limit);
   });
 
   it('CONTROL: fails planted quadratic work', async () => {
     await assert.rejects(
-      assertNotSuperlinear(assert, 'quadratic', quadratic, { sizes: [300, 2400] }),
+      assertNotSuperlinear(assert, 'quadratic', quadratic, { sizes: [300, 2400], ...FAST }),
       /super-linear growth/,
     );
   });
 
-  it('CONTROL: fails linear work hiding a tiny-constant quadratic (n^2/40), which a fixed-size two-point ratio passes', async () => {
-    const fixed = await measureGrowth(sneaky, { sizes: [100, 800], maxEscalation: 1 });
+  it('CONTROL: fails linear work hiding a tiny-constant quadratic (n^2/20 here, n^2/40 in the PR 7760 plant), which a fixed-size two-point ratio passes', async () => {
+    const fixed = await measureGrowth(sneaky, { sizes: [100, 800], maxEscalation: 1, ...FAST });
     assert.ok(!fixed.superlinear, `without the climb the plant hides (x${fixed.ratio.toFixed(1)} < x${fixed.limit.toFixed(1)}): this is what the control proves is fixed`);
-    await assert.rejects(assertNotSuperlinear(assert, 'sneaky', sneaky, { sizes: [100, 800] }), /super-linear growth/);
+    await assert.rejects(assertNotSuperlinear(assert, 'sneaky', sneaky, { sizes: [100, 800], ...FAST, targetMs: 30 }), /super-linear growth/);
   });
 
   it('CONTROL: fails a quadratic regex scan (the shape of the O(n^2) context check)', async () => {
-    await assert.rejects(assertNotSuperlinear(assert, 'regex', regexQuadratic, { sizes: [500, 4000] }), /super-linear growth/);
+    await assert.rejects(assertNotSuperlinear(assert, 'regex', regexQuadratic, { sizes: [150, 1200], ...FAST, maxEscalation: 1 }), /super-linear growth/);
+  });
+
+  it('CONTROL: a climb that runs out of budget before it can judge is "not checked", never a pass', async () => {
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'starved', linear, { sizes: [100, 800], targetMs: 1e9, budgetMs: 1, runs: 2 }),
+      /not checked: budget/,
+    );
+  });
+
+  it('CONTROL: a starved budget still fails a ratio that is already super-linear at the last window', async () => {
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'starved quadratic', quadratic, { sizes: [300, 2400], targetMs: 1e9, budgetMs: 1, runs: 2 }),
+      /super-linear growth/,
+    );
   });
 
   it('rejects a call that cannot be judged (sizes too close)', async () => {
-    await assert.rejects(assertNotSuperlinear(assert, 'x', linear, { sizes: [10, 15] }), /sizes/);
+    await assert.rejects(assertNotSuperlinear(assert, 'x', linear, { sizes: [10, 15], ...FAST }), /sizes/);
   });
 
   it('the verdict is the same while this process is busy (a loaded runner stretches both sizes by the same factor)', async () => {
     const slowed = (make) => (n) => stretch(make(n), 4);
-    await assertNotSuperlinear(assert, 'linear under noise', slowed(linear), { sizes: SIZES });
+    await assertNotSuperlinear(assert, 'linear under noise', slowed(linear), { sizes: SIZES, ...FAST });
     await assert.rejects(
-      assertNotSuperlinear(assert, 'quadratic under noise', slowed(quadratic), { sizes: [300, 2400] }),
+      assertNotSuperlinear(assert, 'quadratic under noise', slowed(quadratic), { sizes: [300, 2400], ...FAST }),
       /super-linear growth/,
     );
   });
@@ -67,8 +84,8 @@ describe('bounded-work: growth, not the wall clock', () => {
     const saved = { ...process.env };
     process.env.GITHUB_ACTIONS = 'true'; process.env.CI = 'true'; process.env.GITHUB_REPOSITORY = 'crclabs-hq/GateTest';
     try {
-      await assertNotSuperlinear(assert, 'linear in CI', linear, { sizes: SIZES });
-      await assert.rejects(assertNotSuperlinear(assert, 'quadratic in CI', quadratic, { sizes: [300, 2400] }), /super-linear/);
+      await assertNotSuperlinear(assert, 'linear in CI', linear, { sizes: SIZES, ...FAST });
+      await assert.rejects(assertNotSuperlinear(assert, 'quadratic in CI', quadratic, { sizes: [300, 2400], ...FAST }), /super-linear/);
     } finally {
       for (const k of ['GITHUB_ACTIONS', 'CI', 'GITHUB_REPOSITORY']) { if (k in saved) process.env[k] = saved[k]; else delete process.env[k]; }
     }

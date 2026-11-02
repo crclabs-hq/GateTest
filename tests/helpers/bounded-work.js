@@ -32,6 +32,7 @@ const MAX_REPS = 4096;
 const DEFAULT_RUNS = 5;
 const TARGET_MS = 100; // climb until the large run takes this long (a gauge for the climb, never asserted)
 const MAX_ESCALATION = 64;
+const BUDGET_MS = 3000; // CPU the whole climb may spend; past it the last window is judged and an unfinished climb is reported as not checked
 
 async function batchMs(thunk, reps) {
   const t0 = performance.now();
@@ -67,15 +68,24 @@ async function cpuMs(thunk) {
  * (capped at MAX_ESCALATION) with the ratio k = large / small unchanged. A linear work stays
  * linear wherever the window sits; a planted L^2/40 term overtakes the linear one as the window
  * rises (`maxEscalation: 1` opts one caller out of the climb). Both points are always timed back to
- * back under the same load, no absolute time is asserted (TARGET_MS only decides how far to climb), and the minimum of `runs` is kept.
+ * back under the same load, no absolute time is asserted (targetMs only decides how far to climb),
+ * and the minimum of `runs` is kept. `budgetMs` bounds the CPU the climb may spend: when it runs out
+ * before the window is high enough to judge, the last window is still measured, a super-linear ratio
+ * there still fails, and a clean one is reported as `notChecked` (assertNotSuperlinear fails it).
  */
-async function measureGrowth(makeWork, { sizes, runs = DEFAULT_RUNS, maxEscalation = MAX_ESCALATION }) {
+async function measureGrowth(makeWork, { sizes, runs = DEFAULT_RUNS, maxEscalation = MAX_ESCALATION, targetMs = TARGET_MS, budgetMs = BUDGET_MS }) {
   const [small0, large0] = sizes;
   const k = large0 / small0;
   let factor = 1;
   // The climb is gauged in CPU time, not wall time: a loaded machine stretches the wall clock, which
   // would stop the climb sooner and leave the quadratic term smaller next to the linear one.
-  while (factor < maxEscalation && (await cpuMs(makeWork(large0 * factor))) < TARGET_MS) factor *= 2;
+  const cpu0 = process.cpuUsage();
+  const spentMs = () => { const d = process.cpuUsage(cpu0); return (d.user + d.system) / 1000; };
+  let notChecked = false;
+  while (factor < maxEscalation && (await cpuMs(makeWork(large0 * factor))) < targetMs) {
+    if (spentMs() > budgetMs) { notChecked = true; break; }
+    factor *= 2;
+  }
   let tLarge = await fastestMs(makeWork(large0 * factor), runs);
   const used = [small0 * factor, large0 * factor];
   let tSmall = await fastestMs(makeWork(used[0]), runs);
@@ -87,7 +97,7 @@ async function measureGrowth(makeWork, { sizes, runs = DEFAULT_RUNS, maxEscalati
     tLarge = Math.min(tLarge, await fastestMs(makeWork(used[1]), runs));
   }
   const ratio = tLarge / tSmall;
-  return { tSmall, tLarge, k, limit, ratio, sizes: used, factor, superlinear: ratio >= limit };
+  return { tSmall, tLarge, k, limit, ratio, sizes: used, factor, notChecked, superlinear: ratio >= limit };
 }
 
 /** Assert the work grows no faster than ~linearly between the two sizes. */
@@ -96,6 +106,10 @@ async function assertNotSuperlinear(assert, label, makeWork, opts) {
     throw new TypeError('assertNotSuperlinear needs sizes: [small, large] with large more than twice small');
   }
   const m = await measureGrowth(makeWork, opts);
+  assert.ok(
+    m.superlinear || !m.notChecked,
+    `${label}: not checked: budget (${opts.budgetMs || BUDGET_MS} ms CPU) ran out at x${m.factor} of the given sizes, before the window was high enough to judge`,
+  );
   assert.ok(
     !m.superlinear,
     `${label}: ${m.tSmall.toFixed(1)} ms at ${m.sizes[0]} -> ${m.tLarge.toFixed(1)} ms at ${m.sizes[1]} ` +
