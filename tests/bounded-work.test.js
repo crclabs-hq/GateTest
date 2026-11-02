@@ -15,6 +15,13 @@ const regexQuadratic = (n) => {
   const text = ' '.repeat(n * 8) + 'y';
   return () => /\s*x/.test(text);
 };
+// The reviewer's plant (PR 7760): real linear work plus a quadratic with a tiny constant, ~n^2/40
+// on top. At the callers' sizes the quadratic term is a few percent of the linear work, so the
+// plain two-point ratio stays near k; only the size escalation exposes it.
+const sneaky = (n) => {
+  const m = n * 4; const lin = linear(n * 2); let sink = 0;
+  return () => { lin(); for (let i = 0; i < m; i += 1) for (let j = 0; j < m / 40; j += 1) sink = (sink + (i ^ j)) | 0; return sink; };
+};
 const SIZES = [500, 4000];
 
 // A busy neighbour takes a share of the CPU, so it stretches every run by about the same factor.
@@ -31,6 +38,12 @@ describe('bounded-work: growth, not the wall clock', () => {
       assertNotSuperlinear(assert, 'quadratic', quadratic, { sizes: [300, 2400] }),
       /super-linear growth/,
     );
+  });
+
+  it('CONTROL: fails linear work hiding a tiny-constant quadratic (n^2/40), which a fixed-size two-point ratio passes', async () => {
+    const fixed = await measureGrowth(sneaky, { sizes: [100, 800], maxEscalation: 1 });
+    assert.ok(!fixed.superlinear, `without the climb the plant hides (x${fixed.ratio.toFixed(1)} < x${fixed.limit.toFixed(1)}): this is what the control proves is fixed`);
+    await assert.rejects(assertNotSuperlinear(assert, 'sneaky', sneaky, { sizes: [100, 800] }), /super-linear growth/);
   });
 
   it('CONTROL: fails a quadratic regex scan (the shape of the O(n^2) context check)', async () => {
