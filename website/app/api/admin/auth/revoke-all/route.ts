@@ -15,7 +15,7 @@ import { revokeAllAdminSessions } from "@/app/lib/admin-session-store";
 import { buildAdminSessionClearCookieHeader } from "@/app/lib/admin-session";
 
 export async function POST(req: NextRequest) {
-  const refused = await requireAdminRouteAsync(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   const revoked = await revokeAllAdminSessions();
   if (revoked === null) {

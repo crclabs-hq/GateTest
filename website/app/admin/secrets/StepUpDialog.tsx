@@ -19,9 +19,12 @@ type Mode = "password" | "code";
 export function StepUpDialog({
   onClose,
   onSuccess,
+  purpose = "change or reveal a secret",
 }: {
   onClose: () => void;
   onSuccess: (freshUntil: string) => void;
+  /** What the proof unlocks, in the dialog's sentence ("Needs proof it is you to ..."). */
+  purpose?: string;
 }) {
   const titleId = useId();
   const pwId = useId();
@@ -88,7 +91,7 @@ export function StepUpDialog({
       <form className="gs-dialog-body" onSubmit={onSubmit}>
         <h2 id={titleId}>Confirm it is you</h2>
         <p>
-          Changing or revealing a secret needs proof it is you: your admin password, or an authenticator or recovery code. A
+          To {purpose}, confirm it is you: your admin password, or an authenticator or recovery code. A
           sign-in from the last 15 minutes counts, and it stays fresh for a few minutes.
         </p>
         {isPassword ? (

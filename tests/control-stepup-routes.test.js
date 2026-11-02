@@ -1,8 +1,8 @@
 'use strict';
 /**
  * Mission Control S0 step-up routes, end to end over the real http/index/rate/
- * totp modules and an in-memory Postgres stand-in. The auth shim is replaced
- * by a mock actor; the shim itself is also proven fail-closed.
+ * totp modules and an in-memory Postgres stand-in. The authz module is replaced
+ * by a mock actor here; tests/control-stepup-live.test.js runs the real one.
  */
 
 const { describe, it, beforeEach, afterEach, after, mock } = require('node:test');
@@ -42,7 +42,7 @@ function world() {
   const passkey = loadTsRoute(D + 'passkey.ts', { ...m, '../../site-url': { siteUrl: () => 'https://console.example.test' } });
   const state = { actor: ACTOR };
   const http = loadTsRoute(D + 'http.ts', {
-    './authz-contract': { requireActor: async () => (state.actor ? { ok: true, actor: state.actor } : { ok: false, response: new Response('{}', { status: 401 }) }) },
+    '../authz': { requireActor: async () => (state.actor ? { ok: true, actor: state.actor } : { ok: false, response: new Response('{}', { status: 401 }) }) },
     './index': index, './rate': rate, './passkey': passkey, './totp': totp,
   });
   const mocks = {
@@ -123,12 +123,5 @@ describe('step-up routes', () => {
     await w.index.issueGrant('sess-1', 'stepup.enroll', crypto.createHash('sha256').update('craig').digest('hex'));
     assert.equal((await call(w.route('passkey/register/options'), {})).status, 200);
     assert.equal((await call(w.route('passkey/register/options'), {})).status, 403); // grant was single-use
-  });
-
-  it('the authz shim fails closed until the real module is swapped in', async () => {
-    const shim = loadTsRoute(D + 'authz-contract.ts', {});
-    const r = await shim.requireActor(new Request('https://x.test'), { role: 'operator', mutating: true });
-    assert.equal(r.ok, false);
-    assert.equal(r.response.status, 503);
   });
 });

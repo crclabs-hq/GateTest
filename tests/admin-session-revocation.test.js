@@ -160,7 +160,14 @@ describe('the control pair: a session works until it is revoked, and only that s
     assert.equal((await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: asCookie(a), headers: { 'sec-fetch-site': 'cross-site' } }))).status, 403);
     assert.equal(db.rows.filter((r) => r.revoked_at).length, 0, 'control: a refused call revokes nothing');
     assert.equal(await gate(b), null);
-    const r = await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: asCookie(a), headers: SAME }));
+    // destructive: also needs step-up proof (control: without it nothing is revoked)
+    const noStep = await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: asCookie(a), headers: SAME }));
+    assert.equal(noStep.status, 403);
+    assert.equal(noStep.body.error, 'step_up_required');
+    assert.equal(db.rows.filter((r) => r.revoked_at).length, 0, 'control: no step-up revokes nothing');
+    const stepUp = require(path.join(APP, 'lib', 'secrets', 'step-up.js'));
+    const fresh = stepUp.mintFreshToken(stepUp.freshKey(process.env)).token;
+    const r = await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: { ...asCookie(a), gt_admin_fresh: fresh }, headers: SAME }));
     assert.equal(r.status, 200);
     assert.deepEqual({ ok: r.body.ok, revoked: r.body.revoked }, { ok: true, revoked: 2 });
     assert.ok(refused(await gate(a)));

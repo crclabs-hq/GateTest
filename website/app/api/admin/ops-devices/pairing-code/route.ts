@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  const refused = await requireAdminRouteAsync(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   const sql = await openOpsDb();
   if (!sql) return opsJson({ error: "store unavailable", code: "store_unavailable" }, 503);

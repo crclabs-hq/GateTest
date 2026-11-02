@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const refused = await requireAdminRouteAsync(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   const id = new URL(req.url).searchParams.get("id") || "";
   if (!id) return opsJson({ error: "id is required", code: "bad_request" }, 400);

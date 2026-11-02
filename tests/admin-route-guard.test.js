@@ -363,9 +363,9 @@ describe('every admin API route goes through requireAdminRouteAsync', () => {
       for (const h of hs) {
         assert.match(h.params, /^req: NextRequest$/, `${h.method}: takes (req: NextRequest)`);
         const first = h.body.replace(/^\s*try \{\s*/, '').trim().split('\n')[0].trim();
-        assert.match(first, /^const refused = await requireAdminRouteAsync\(req(, \{ mutating: true \})?\);$/, `${h.method}: the gate is the first statement, got: ${first}`);
+        assert.match(first, /^const refused = await requireAdminRouteAsync\(req(, \{ mutating: true(, fresh: true)? \})?\);$/, `${h.method}: the gate is the first statement, got: ${first}`);
         if (!['GET', 'HEAD', 'OPTIONS'].includes(h.method)) {
-          assert.match(first, /\{ mutating: true \}/, `${h.method}: writes run the same-origin check`);
+          assert.match(first, /\{ mutating: true(, fresh: true)? \}/, `${h.method}: writes run the same-origin check`);
         }
         const second = h.body.replace(/^\s*try \{\s*/, '').trim().split('\n')[1].trim();
         assert.equal(second, 'if (refused) return refused;', `${h.method}: the refusal is returned`);
