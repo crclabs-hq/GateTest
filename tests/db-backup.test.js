@@ -179,9 +179,58 @@ describe('gatetest-db-backup.sh against a real Postgres', () => {
     const dir = makeTempDir('gt-bk-');
     const r = backup(dir, { GATETEST_DB_NAME: 'no_such_db' });
     assert.notEqual(r.status, 0);
-    assert.match(fs.readFileSync(path.join(dir, 'LAST_ERROR'), 'utf8'), /pg_dump of no_such_db failed/);
+    assert.match(fs.readFileSync(path.join(dir, 'LAST_ERROR'), 'utf8'), /could not export a snapshot of no_such_db/);
     assert.ok(!fs.existsSync(path.join(dir, 'LAST_OK')));
     assert.equal(dumps(dir).length, 0, 'a failed dump leaves no partial file');
+  });
+
+  // A directory of wrapper scripts placed first on PATH, so a test can change what
+  // pg_dump / pg_restore do without touching the script under test.
+  function wrapperDir(name, body) {
+    const dir = makeTempDir('gt-wrap-');
+    const real = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
+    fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${body.replace(/REAL/g, real)}\n`, { mode: 0o755 });
+    return dir;
+  }
+  const psqlLive = (sql) => spawnSync('psql', ['-X', '-q', '-d', 'gatetest', '-c', sql], { env: { ...process.env, PGHOST: pg.socketDir, PGUSER: 'gt' }, encoding: 'utf8' });
+
+  it('control: a restore that silently loses a table fails (exit 0 from pg_restore, one table missing)', (t) => {
+    if (!pg.available) return t.skip(`NOT CHECKED: ${pg.reason}`);
+    const dir = makeTempDir('gt-bk-');
+    const wrap = wrapperDir('pg_restore', 'case "$*" in *--list*) exec REAL "$@";; esac; for a; do last=$a; done; REAL -l "$last" | grep -v " audit" > "$last.list"; REAL -L "$last.list" "$@"; rc=$?; rm -f "$last.list"; exit $rc');
+    const r = backup(dir, { PATH: `${wrap}:${env.PATH}` });
+    assert.notEqual(r.status, 0, 'a backup that restores short must fail');
+    assert.match(fs.readFileSync(path.join(dir, 'LAST_ERROR'), 'utf8'), /different fingerprint than the live database/);
+    assert.equal(readBackupStatus({ dir }).status, 'failed');
+  });
+
+  it('control: any pg_restore error fails the backup, even when the tables look complete', (t) => {
+    if (!pg.available) return t.skip(`NOT CHECKED: ${pg.reason}`);
+    const dir = makeTempDir('gt-bk-');
+    const wrap = wrapperDir('pg_restore', 'case "$*" in *--list*) exec REAL "$@";; esac; REAL "$@"; echo "simulated error" >&2; exit 1');
+    const r = backup(dir, { PATH: `${wrap}:${env.PATH}` });
+    assert.notEqual(r.status, 0);
+    assert.match(fs.readFileSync(path.join(dir, 'LAST_ERROR'), 'utf8'), /pg_restore .* reported errors/);
+  });
+
+  it('the dump and the reference fingerprint come from one snapshot: a write between them causes no mismatch', (t) => {
+    if (!pg.available) return t.skip(`NOT CHECKED: ${pg.reason}`);
+    const dir = makeTempDir('gt-bk-');
+    // Runs after the snapshot is exported and the live fingerprint is taken,
+    // immediately before pg_dump reads: the worst moment for a concurrent write.
+    const wrap = wrapperDir('pg_dump', `PGHOST='${pg.socketDir}' PGUSER=gt psql -X -q -d gatetest -c "INSERT INTO scans (repo, body) VALUES ('late', 'written during the backup')" || exit 9\nexec REAL "$@"`);
+    const r = backup(dir, { PATH: `${wrap}:${env.PATH}` });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!fs.existsSync(path.join(dir, 'LAST_ERROR')));
+    const [dump] = dumps(dir);
+    const fp = fs.readFileSync(path.join(dir, `${dump}.fingerprint`), 'utf8');
+    assert.match(fp, /public\.scans\t200\t/, 'the reference describes the snapshot, not the later write');
+    // Positive control: the write really landed, so a live re-fingerprint differs.
+    const live = spawnSync('bash', [FINGERPRINT, 'gatetest'], { env: { ...process.env, PGHOST: pg.socketDir, PGUSER: 'gt' }, encoding: 'utf8' }).stdout;
+    assert.match(live, /public\.scans\t201\t/);
+    assert.notEqual(live, fp);
+    // And the drill still matches the snapshot fingerprint.
+    assert.equal(backup(dir, {}, ['--verify']).status, 0);
   });
 
   it('retention keeps the newest N dumps and removes their sidecars', (t) => {

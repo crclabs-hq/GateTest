@@ -2,14 +2,16 @@
 # GateTest production Postgres backup and restore drill (ADR-009).
 #
 # Modes:
-#   gatetest-db-backup.sh            nightly: pg_dump -Fc -> sha256 file ->
-#                                    pg_restore --list -> restore into a scratch
-#                                    database and record its fingerprint ->
+#   gatetest-db-backup.sh            nightly: fingerprint the LIVE database and
+#                                    pg_dump -Fc inside one exported snapshot ->
+#                                    sha256 file -> pg_restore --list -> restore
+#                                    into a scratch database, which must raise no
+#                                    error and equal the live fingerprint ->
 #                                    retention -> optional encrypted off-box copy.
 #   gatetest-db-backup.sh --verify   weekly drill: re-check the newest dump's
 #                                    sha256, restore it into a scratch database,
-#                                    and compare its fingerprint with the one
-#                                    recorded at dump time.
+#                                    and compare its fingerprint with the live
+#                                    one recorded at dump time.
 #
 # Health contract (three-state, Doctrine #1). In $BACKUP_DIR:
 #   LAST_OK          mtime = last dump that passed every local check
@@ -67,19 +69,48 @@ sha256_of() {
 size_of() { wc -c < "$1" | tr -d ' '; }
 
 # Restore $1 into a fresh scratch database and print its fingerprint on stdout.
-# The scratch database is dropped on every path out.
+# Returns non-zero when pg_restore reports ANY error (a partly restored dump must
+# never become, or match, a baseline). The scratch database is dropped on every
+# path out.
 restore_fingerprint() {
-  local dump="$1" fp
+  local dump="$1" fp rc=0
   psql_q -d postgres -c "DROP DATABASE IF EXISTS \"$SCRATCH\"" >/dev/null
   psql_q -d postgres -c "CREATE DATABASE \"$SCRATCH\" TEMPLATE template0" >/dev/null
-  # pg_restore exits non-zero on warnings too (extension grants); the judge is
-  # the fingerprint below, which needs tables with the recorded content.
-  if ! as_pg pg_restore --no-owner --no-privileges -d "$SCRATCH" "$dump" 2>"$BACKUP_DIR/restore.stderr"; then
-    echo "pg_restore of $(basename "$dump") reported errors or warnings (see restore.stderr); the fingerprint decides" >&2
+  as_pg pg_restore --no-owner --no-privileges -d "$SCRATCH" "$dump" 2>"$BACKUP_DIR/restore.stderr" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    fp="$(as_pg bash "$FINGERPRINT" "$SCRATCH" 2>>"$BACKUP_DIR/restore.stderr")" || fp=""
   fi
-  fp="$(as_pg bash "$FINGERPRINT" "$SCRATCH" 2>>"$BACKUP_DIR/restore.stderr")" || fp=""
   psql_q -d postgres -c "DROP DATABASE IF EXISTS \"$SCRATCH\"" >/dev/null
-  printf '%s' "$fp"
+  [[ "$rc" -eq 0 ]] || return 1
+  printf '%s' "${fp:-}"
+}
+
+# Hold one REPEATABLE READ transaction open and export its snapshot, so the dump
+# and the reference fingerprint describe exactly the same data even while the
+# application keeps writing. Sets SNAP; release_snapshot ends the transaction.
+HOLD_DIR=""
+HOLD_PID=""
+take_snapshot() {
+  HOLD_DIR="$(mktemp -d)"
+  mkfifo "$HOLD_DIR/in"
+  as_pg psql -X -Atq -v ON_ERROR_STOP=1 -d "$DB" < "$HOLD_DIR/in" > "$HOLD_DIR/out" 2> "$HOLD_DIR/err" &
+  HOLD_PID=$!
+  exec 9> "$HOLD_DIR/in"
+  printf 'BEGIN ISOLATION LEVEL REPEATABLE READ;\nSELECT pg_export_snapshot();\n' >&9
+  local i
+  SNAP=""
+  for i in $(seq 1 100); do
+    SNAP="$(head -n 1 "$HOLD_DIR/out" 2>/dev/null || true)"
+    [[ -z "$SNAP" ]] || break
+    sleep 0.3
+  done
+  [[ -n "$SNAP" ]] || { release_snapshot; fail "could not export a snapshot of $DB: $(head -c 200 "$HOLD_DIR/err" 2>/dev/null)"; }
+}
+release_snapshot() {
+  exec 9>&- || true
+  [[ -z "$HOLD_PID" ]] || wait "$HOLD_PID" || true
+  [[ -z "$HOLD_DIR" ]] || rm -rf "$HOLD_DIR"
+  HOLD_PID=""; HOLD_DIR=""
 }
 
 newest_dump() { ls -1t "$BACKUP_DIR"/gatetest-*.dump 2>/dev/null | head -1 || true; }
@@ -90,9 +121,9 @@ if [[ "${1:-}" == "--verify" ]]; then
   [[ -n "$NEWEST" ]] || fail "verify: no local dump found in $BACKUP_DIR"
   [[ -f "$NEWEST.sha256" && -f "$NEWEST.fingerprint" ]] || fail "verify: $NEWEST has no recorded sha256/fingerprint"
   [[ "$(sha256_of "$NEWEST")" == "$(cut -d' ' -f1 "$NEWEST.sha256")" ]] || fail "verify: $NEWEST no longer matches its recorded sha256 (the file changed on disk)"
-  GOT="$(restore_fingerprint "$NEWEST")"
+  GOT="$(restore_fingerprint "$NEWEST")" || fail "verify: pg_restore of $NEWEST reported errors (see $BACKUP_DIR/restore.stderr)"
   [[ -n "$GOT" ]] || fail "verify: restore of $NEWEST produced no tables (see $BACKUP_DIR/restore.stderr)"
-  [[ "$GOT" == "$(cat "$NEWEST.fingerprint")" ]] || fail "verify: restored fingerprint differs from the one recorded at dump time for $NEWEST"
+  [[ "$GOT" == "$(cat "$NEWEST.fingerprint")" ]] || fail "verify: restored fingerprint differs from the LIVE database's fingerprint recorded at dump time for $NEWEST"
   date -u +%FT%TZ > "$BACKUP_DIR/LAST_VERIFY_OK"
   echo "verify ok: $NEWEST restores to the recorded fingerprint ($(printf '%s\n' "$GOT" | wc -l | tr -d ' ') tables)"
   exit 0
@@ -100,22 +131,31 @@ fi
 
 # -- Nightly dump -------------------------------------------------------------
 DUMP="$BACKUP_DIR/gatetest-${TS}.dump"
-if ! as_pg pg_dump -Fc --no-owner --no-privileges -d "$DB" > "$DUMP.part"; then
+# The reference fingerprint comes from the LIVE database, inside the same
+# snapshot the dump reads, never from a restore: a restore that loses data must
+# not be able to define what "correct" is.
+take_snapshot
+LIVE_FP="$(as_pg env GATETEST_FP_SNAPSHOT="$SNAP" bash "$FINGERPRINT" "$DB" 2>"$BACKUP_DIR/fingerprint.stderr")" \
+  || { release_snapshot; fail "live fingerprint of $DB failed (see $BACKUP_DIR/fingerprint.stderr)"; }
+if ! as_pg pg_dump -Fc --no-owner --no-privileges --snapshot="$SNAP" -d "$DB" > "$DUMP.part"; then
   rm -f "$DUMP.part"
+  release_snapshot
   fail "pg_dump of $DB failed"
 fi
+release_snapshot
 mv "$DUMP.part" "$DUMP"
 chmod 0640 "$DUMP"
 SIZE="$(size_of "$DUMP")"
 [[ "$SIZE" -gt 1024 ]] || fail "dump suspiciously small: $SIZE bytes"
 as_pg pg_restore --list "$DUMP" >/dev/null 2>&1 || fail "pg_restore --list rejects $DUMP"
 printf '%s  %s\n' "$(sha256_of "$DUMP")" "$(basename "$DUMP")" > "$DUMP.sha256"
+printf '%s\n' "$LIVE_FP" > "$DUMP.fingerprint"
 
-# A dump that cannot be restored is not a backup: restore it now, record what
-# came out. The weekly drill proves it is still true.
-FP="$(restore_fingerprint "$DUMP")"
+# A dump that cannot be restored to exactly what the live database held is not
+# a backup: restore it now and compare. The weekly drill proves it again.
+FP="$(restore_fingerprint "$DUMP")" || fail "restore check: pg_restore of $DUMP reported errors (see $BACKUP_DIR/restore.stderr)"
 [[ -n "$FP" ]] || fail "restore check: $DUMP restored to no tables (see $BACKUP_DIR/restore.stderr)"
-printf '%s\n' "$FP" > "$DUMP.fingerprint"
+[[ "$FP" == "$LIVE_FP" ]] || fail "restore check: $DUMP restores to a different fingerprint than the live database had at dump time (data lost in the dump or the restore)"
 echo "backup ok: ${TS} ${DUMP} ${SIZE} bytes"
 
 # Local retention: newest $KEEP dumps, with their sidecar files.
