@@ -55,29 +55,17 @@ interface PostScanBody {
   idempotencyKey?: string;
 }
 
-function isPublicUrl(u: string): { ok: boolean; reason?: string } {
-  try {
-    const parsed = new URL(u);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return { ok: false, reason: "URL must use http:// or https://" };
-    }
-    const host = parsed.hostname.toLowerCase();
-    // Reject loopback and private ranges — protects against using us as an
-    // internal-network port scanner.
-    if (
-      host === "localhost" ||
-      host.startsWith("127.") ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      host.startsWith("169.254.") ||
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host)
-    ) {
-      return { ok: false, reason: "URL points at a private / loopback address" };
-    }
-    return { ok: true };
-  } catch {
-    return { ok: false, reason: "URL is malformed" };
-  }
+// One definition of "public" (Doctrine 4): the shared SSRF guard, not a string-prefix blocklist
+// (which missed IPv6, the mesh range and every non-dotted spelling of an address).
+const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
+  resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
+};
+
+async function isPublicUrl(u: string): Promise<{ ok: boolean; reason?: string }> {
+  if (!/^https?:\/\//i.test(u.trim())) return { ok: false, reason: "URL must use http:// or https://" };
+  const checked = await resolveAndValidateUrl(u);
+  if (checked.ok) return { ok: true };
+  return { ok: false, reason: checked.reason === "invalid-url" ? "URL is malformed" : "URL points at a private, loopback or unresolvable address" };
 }
 
 function shortId(prefix: string): string {
@@ -122,7 +110,7 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
-  const urlCheck = isPublicUrl(body.url);
+  const urlCheck = await isPublicUrl(body.url);
   if (!urlCheck.ok) {
     return NextResponse.json(
       { error: urlCheck.reason, code: "BAD_REQUEST" },

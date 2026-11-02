@@ -20,6 +20,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { SITE_URL } from "@/app/lib/site-url";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { deriveAdminToken } from "@/app/lib/admin-auth";
 
@@ -212,11 +213,10 @@ export async function POST(req: NextRequest) {
   const serverUrl =
     serverUrlRaw && isValidLiveUrl(serverUrlRaw) ? serverUrlRaw : liveUrlRaw;
 
-  // Resolve base URL the same way /api/watches/tick does, with a fallback
-  // to the incoming request's host header for local dev / preview.
-  const baseUrl =
-    process.env.NEXT_PUBLIC_BASE_URL ||
-    `http://${req.headers.get("host") || "localhost:3000"}`;
+  // The site's own origin, from the one definition (site-url.ts), exactly as /api/watches/tick does.
+  // It used to fall back to the request's Host header, which made this route fetch an
+  // attacker-chosen host with the admin token attached.
+  const baseUrl = SITE_URL;
 
   try {
     // Fan out the three scans in parallel. allSettled means a thrown

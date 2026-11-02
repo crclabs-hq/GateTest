@@ -7,6 +7,7 @@
 const https = require('https');
 const http  = require('http');
 const { URL } = require('url');
+const { guardedFetch } = require('../core/guarded-fetch');
 
 class CacheManager {
   constructor(options = {}) {
@@ -14,6 +15,7 @@ class CacheManager {
     this.cfZoneId       = options.cfZoneId       || process.env.CF_ZONE_ID             || null;
     this.cfToken        = options.cfToken        || process.env.CF_API_TOKEN           || null;
     this.purgeWebhook   = options.purgeWebhook   || process.env.GATETEST_PURGE_WEBHOOK || null;
+    this.allowPrivateWebhook = options.allowPrivateWebhook === true;
   }
 
   async flush(rawUrl) {
@@ -118,13 +120,19 @@ class CacheManager {
     if (!this.purgeWebhook) return;
     try {
       const body = JSON.stringify({ url, action: 'purge', timestamp: new Date().toISOString() });
-      const webhookUrl = new URL(this.purgeWebhook);
-      const res = await this._apiRequest(webhookUrl.hostname, webhookUrl.pathname,
-        { method: 'POST', body, host: webhookUrl.hostname, port: webhookUrl.port });
-      if (res.statusCode < 300) {
+      // A configured URL is still an outbound call on a variable URL: the one guarded fetch refuses
+      // loopback, private, link-local, metadata and mesh addresses and never follows a redirect.
+      // An operator purging through their own internal hook opts in with `allowPrivateWebhook: true`.
+      const { response: res } = await guardedFetch(this.purgeWebhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal: AbortSignal.timeout(10000),
+      }, { follow: false, allowPrivateNetwork: this.allowPrivateWebhook === true });
+      if (res.status < 300) {
         report.actions.push({ provider: 'Webhook', success: true, message: `Cache purge webhook delivered` });
       } else {
-        report.actions.push({ provider: 'Webhook', success: false, message: `Webhook HTTP ${res.statusCode}` });
+        report.actions.push({ provider: 'Webhook', success: false, message: `Webhook HTTP ${res.status}` });
       }
     } catch (err) {
       report.actions.push({ provider: 'Webhook', success: false, message: `Webhook failed: ${err.message}` });
