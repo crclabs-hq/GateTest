@@ -58,13 +58,35 @@ const OPERAND = `(?:${CLOCK_READ_SOURCE}${CLOCK_WRAP}|[A-Za-z_$][\\w$]*)`;
 const DIFF_RE = new RegExp(`(?:^|[^\\w$.])(${OPERAND})\\s*-\\s*(${OPERAND})(?![\\w$.(])`);
 const ASSIGN_RE = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.+)$/;
 
-/** Is the operand a time point: a direct clock read, or an identifier whose last assignment so far is exactly one? */
-const isTimePoint = (operand, env) => (CLOCK_ONLY_RE.test(operand) ? true : env.get(operand) === true);
+const esc = (id) => id.replace(/\$/g, '\\$');
+const COMPOUND = '(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])=';
+
+/** Every write to `id` in the masked text: `{ clock: true|false }` per write; any write we cannot classify is non-clock. */
+function writesTo(id, maskedText) {
+  const x = esc(id);
+  const writes = [];
+  for (const m of maskedText.matchAll(new RegExp(`(?<![\\w$.])${x}(?![\\w$])\\s*=(?![=>])\\s*([^;}\\n]*)`, 'g'))) writes.push(CLOCK_ONLY_RE.test(m[1].trim()));
+  const nonClock = [
+    `(?<![\\w$.])${x}(?![\\w$])\\s*(?:\\+\\+|--|${COMPOUND})`,
+    `(?:\\+\\+|--)\\s*${x}(?![\\w$])`,
+    `[\\[{][^\\]}]*(?<![\\w$.])${x}(?![\\w$])[^\\]}]*[\\]}]\\s*=(?![=>])`,
+    `\\(\\s*(?:const|let|var)?\\s*${x}\\s+(?:of|in)\\b`,
+  ];
+  for (const src of nonClock) if (new RegExp(src).test(maskedText)) writes.push(false);
+  return writes;
+}
+
+/** A time point: a direct clock read, or an identifier EVERY write to which (anywhere, any nesting) is exactly a clock read. */
+function isTimePoint(operand, maskedText) {
+  if (CLOCK_ONLY_RE.test(operand)) return true;
+  const writes = writesTo(operand, maskedText);
+  return writes.length > 0 && writes.every(Boolean);
+}
 
 /** `end - start` with BOTH operands time points; anything unresolvable (a member, a count, a string) is not evidence. */
-function hasTimePointDiff(expr, env) {
+function hasTimePointDiff(expr, maskedText) {
   const m = DIFF_RE.exec(expr);
-  return !!m && isTimePoint(m[1], env) && isTimePoint(m[2], env);
+  return !!m && isTimePoint(m[1], maskedText) && isTimePoint(m[2], maskedText);
 }
 
 /** `const name = helper(...)` where the hunk removes the helper's clock-difference body too. */
@@ -80,14 +102,13 @@ function timingHelperCall(name, maskedLine, removedLines) {
 
 /** The removed line that assigns `name` from a clock difference (directly, or through a timing helper removed too), or null. */
 function clockAssignment(name, removedLines) {
-  const env = new Map();
   const masked = removedLines.map((l) => stripStringsAndComments(l));
+  const maskedText = masked.join('\n');
   for (let i = 0; i < removedLines.length; i += 1) {
     for (const stmt of masked[i].split(';')) {
       const m = ASSIGN_RE.exec(stmt);
       if (!m) continue;
-      if (m[1] === name && hasTimePointDiff(m[2], env)) return removedLines[i];
-      env.set(m[1], CLOCK_ONLY_RE.test(m[2].trim()));
+      if (m[1] === name && hasTimePointDiff(m[2], maskedText)) return removedLines[i];
     }
     const helper = timingHelperCall(name, masked[i], removedLines);
     if (helper) return removedLines[i];
