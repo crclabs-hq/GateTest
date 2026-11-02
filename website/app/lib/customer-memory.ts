@@ -9,6 +9,7 @@
  */
 
 import { getDb } from "./db";
+import { runStatements } from "./sql-statements";
 
 const MEMORY_TIERS = ["scan_fix", "nuclear"] as const;
 
@@ -33,7 +34,7 @@ const CREATE_TABLE_SQL = `
 
 export async function ensureMemoryTable(): Promise<void> {
   const sql = getDb();
-  await sql.unsafe(CREATE_TABLE_SQL);
+  await runStatements(sql, CREATE_TABLE_SQL);
 }
 
 interface ValidationError {

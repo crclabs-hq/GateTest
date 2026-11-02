@@ -9,6 +9,8 @@
  * repo name (owner/name), module names, error/warning counts, and tier.
  */
 
+const { runStatements } = require('./sql-statements');
+
 const MAX_MESSAGE_CHARS = 280;
 const PAGE_SIZE = 50;
 
@@ -32,7 +34,7 @@ const CREATE_TABLE_SQL = `
 `;
 
 async function ensureTable(sql) {
-  await sql.unsafe(CREATE_TABLE_SQL);
+  await runStatements(sql, CREATE_TABLE_SQL);
 }
 
 // ─── Write ────────────────────────────────────────────────────────────────────

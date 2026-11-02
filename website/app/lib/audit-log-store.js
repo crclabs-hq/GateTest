@@ -40,10 +40,13 @@
  */
 
 const crypto = require('crypto');
+const { runStatements } = require('./sql-statements');
 
 const TABLE_NAME = 'audit_log';
 const DEFAULT_RETENTION_YEARS = 7;
 const GENESIS_HASH = 'GENESIS';
+// Advisory-lock key serialising audit writers (ASCII "AUDI").
+const AUDIT_LOCK_KEY = 1096041545;
 
 const CREATE_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS audit_log (
@@ -68,7 +71,7 @@ const CREATE_TABLE_SQL = `
  * CREATE TABLE IF NOT EXISTS.
  */
 async function ensureAuditTable(sql) {
-  await sql.unsafe(CREATE_TABLE_SQL);
+  await runStatements(sql, CREATE_TABLE_SQL);
 }
 
 /**
@@ -95,28 +98,21 @@ function computeRowHash(prevHash, payload) {
 }
 
 /**
- * Fetch the row_hash of the most recent row, or 'GENESIS' if the table
- * is empty.
- */
-async function _getLastRowHash(sql) {
-  const rows = await sql`SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1`;
-  if (!rows || rows.length === 0) return GENESIS_HASH;
-  return rows[0].row_hash;
-}
-
-/**
- * Record a single audit event. Computes the hash chain and inserts in
- * one statement.
+ * Record a single audit event. Computes the hash chain and inserts it.
  *
  * Returns { id, rowHash } on success.
  *
- * NOTE on concurrency: two parallel inserts could both read the same
- * "last row hash" and produce two rows that both chain off the same
- * predecessor. The chain still verifies for each path independently —
- * but the global linearity is lost. For strict ordering, wrap recordEvent
- * in a serialisable transaction or a SELECT FOR UPDATE on a sentinel
- * row. For now the chain is per-write-thread; this is good enough for
- * tamper-evidence but not for proof-of-global-order.
+ * Writers serialise: one transaction takes a transaction-scoped advisory lock,
+ * then (a NEW statement, so its snapshot is taken after the lock is held) reads
+ * the tail and inserts the next row chained to it, hashing in SQL with the
+ * built-in sha256(). Two concurrent writers therefore never share a prev_hash.
+ * `sql.transaction([q1, q2])` is the form both the Neon driver and the pg
+ * driver wrapper (db-driver.js) accept.
+ *
+ * KNOWN LIMIT (follow-up): the chain is not anchored. verifyChain proves no
+ * row was altered or removed from the MIDDLE, but deleting the newest rows
+ * leaves a shorter valid chain, undetected. Anchoring the tail (publishing the
+ * head hash somewhere the database admin cannot rewrite) closes it.
  */
 async function recordEvent(sql, { actor, action, resourceType, resourceId, metadata = {} }) {
   if (typeof actor !== 'string' || actor.length === 0) throw new Error('actor is required');
@@ -127,17 +123,21 @@ async function recordEvent(sql, { actor, action, resourceType, resourceId, metad
 
   await ensureAuditTable(sql);
 
-  const prevHash = await _getLastRowHash(sql);
-  const payload = { actor, action, resourceType, resourceId, metadata };
-  const rowHash = computeRowHash(prevHash, payload);
-
-  const rows = await sql`
-    INSERT INTO audit_log
-      (actor, action, resource_type, resource_id, metadata, prev_hash, row_hash)
-    VALUES
-      (${actor}, ${action}, ${resourceType}, ${resourceId}, ${metadata}, ${prevHash}, ${rowHash})
-    RETURNING id, row_hash AS "rowHash"
-  `;
+  // computeRowHash(prev, payload) = sha256(prev + canonicalise(payload)); the
+  // canonical text does not depend on prev, so SQL can finish the hash.
+  const canonical = canonicalise({ actor, action, resourceType, resourceId, metadata });
+  const [, rows] = await sql.transaction([
+    sql`SELECT pg_advisory_xact_lock(${AUDIT_LOCK_KEY}::bigint)`,
+    sql`
+      INSERT INTO audit_log
+        (actor, action, resource_type, resource_id, metadata, prev_hash, row_hash)
+      SELECT ${actor}::text, ${action}::text, ${resourceType}::text, ${resourceId}::text,
+             ${JSON.stringify(metadata)}::jsonb, tail.h,
+             encode(sha256(convert_to(tail.h || ${canonical}::text, 'UTF8')), 'hex')
+      FROM (SELECT COALESCE((SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1), ${GENESIS_HASH}::text) AS h) AS tail
+      RETURNING id, row_hash AS "rowHash"
+    `,
+  ]);
   return rows[0];
 }
 
@@ -173,6 +173,7 @@ async function recordEventSafe(sql, event) {
  */
 async function listEvents(sql, opts = {}) {
   const limit = Math.min(Math.max(parseInt(opts.limit, 10) || 100, 1), 1000);
+  await ensureAuditTable(sql);
   const conditions = [];
   const params = [];
   let i = 1;
@@ -190,8 +191,7 @@ async function listEvents(sql, opts = {}) {
                  ${whereClause}
                  ORDER BY created_at DESC
                  LIMIT ${limit}`;
-  if (params.length === 0) return await sql.unsafe(query);
-  return await sql.unsafe(query, params);
+  return await sql.query(query, params);
 }
 
 /**
@@ -206,14 +206,14 @@ async function listEvents(sql, opts = {}) {
  * If toId is omitted, verifies all rows from fromId to the current end.
  */
 async function verifyChain(sql, { fromId = 1, toId = null } = {}) {
-  const upperClause = toId ? `AND id <= ${parseInt(toId, 10)}` : '';
   const lowerId = parseInt(fromId, 10);
-  const rows = await sql.unsafe(
-    `SELECT id, actor, action, resource_type, resource_id, metadata, prev_hash, row_hash
-     FROM audit_log
-     WHERE id >= ${lowerId} ${upperClause}
-     ORDER BY id ASC`
-  );
+  const upperId = toId ? parseInt(toId, 10) : null;
+  await ensureAuditTable(sql);
+  const rows = await sql`
+    SELECT id, actor, action, resource_type, resource_id, metadata, prev_hash, row_hash
+    FROM audit_log
+    WHERE id >= ${lowerId} AND (${upperId}::bigint IS NULL OR id <= ${upperId}::bigint)
+    ORDER BY id ASC`;
 
   if (rows.length === 0) return { ok: true, rowsChecked: 0 };
 
