@@ -5,13 +5,14 @@
  *   1. WHERE: the platform's own origin from site-url.js, never the request's Host. With no base
  *      URL configured outside production, the default is the PRODUCTION origin, and a developer's
  *      run must not silently call production: that is "not configured", reported, not guessed.
- *   2. WHAT: only an allow-list of headers is forwarded. Cookies (the session and admin cookies)
- *      go only when the target origin is the origin the request came in on; to any other origin
- *      they are dropped. Everything else (Host, Content-Length, hop-by-hop, internal-caller
- *      markers) is never forwarded.
+ *   2. WHAT: only an allow-list of headers is forwarded: the identity headers the inner route reads
+ *      (cookies, the MCP key headers from mcp-remote-core KEY_HEADERS, the admin token) and the
+ *      caller-network headers its limiter reads. Authorization only when it is a gtmcp_ bearer.
+ *      Everything else (Host, Content-Length, hop-by-hop, internal-caller markers) is never forwarded.
  */
 
 const { resolveSiteUrl } = require('./site-url');
+const { KEY_HEADERS } = require('./mcp-remote-core.cjs');
 
 /** Headers the inner route reads to identify and limit the caller, and nothing else. */
 const FORWARDED_HEADERS = new Set([
@@ -36,17 +37,26 @@ function selfCallOrigin(env = process.env) {
   return { ok: false, reason: 'not-configured' };
 }
 
+/** A hosted-MCP bearer (`gtmcp_...`). Any other Authorization value is some other credential: not ours to forward. */
+const MCP_BEARER = /^Bearer\s+gtmcp_/i;
+
 /**
  * @param {Headers | { entries(): Iterable<[string, string]> }} incoming
- * @param {{ targetOrigin: string, requestOrigin: string }} where
  * @returns {Record<string, string>}
+ *
+ * Cookies go with the call because the only origin a self-call ever targets is the configured
+ * one (selfCallOrigin), which is us: they travel back to the server that issued them. Nothing
+ * here looks at req.url or the Host header, which behind the proxy is http:// or the interior address.
  */
-function forwardHeaders(incoming, { targetOrigin, requestOrigin }) {
+function forwardHeaders(incoming) {
   const out = {};
-  const sameOrigin = Boolean(targetOrigin) && targetOrigin === requestOrigin;
   for (const [name, value] of incoming.entries()) {
     const key = name.toLowerCase();
-    if (FORWARDED_HEADERS.has(key) || (key === 'cookie' && sameOrigin)) out[key] = value;
+    if (key === 'authorization') {
+      if (MCP_BEARER.test(value)) out[key] = value;
+    } else if (FORWARDED_HEADERS.has(key) || KEY_HEADERS.includes(key) || key === 'cookie') {
+      out[key] = value;
+    }
   }
   return out;
 }

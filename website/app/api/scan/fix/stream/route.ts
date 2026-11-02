@@ -24,7 +24,7 @@ import { NextRequest } from "next/server";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { selfCallOrigin, forwardHeaders } = require("@/app/lib/self-call") as {
   selfCallOrigin: () => { ok: true; origin: string } | { ok: false; reason: string };
-  forwardHeaders: (h: Headers, w: { targetOrigin: string; requestOrigin: string }) => Record<string, string>;
+  forwardHeaders: (h: Headers) => Record<string, string>;
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
@@ -100,8 +100,6 @@ export async function POST(req: NextRequest) {
     );
   }
   const innerUrl = `${origin.origin}/api/scan/fix`;
-  let requestOrigin = "";
-  try { requestOrigin = new URL(req.url).origin; } catch { /* error-ok: an unparseable request URL forwards no cookie */ }
 
   const emitter = createEmitter({ enabled: true });
   const startedAt = Date.now();
@@ -133,9 +131,9 @@ export async function POST(req: NextRequest) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          // The inner endpoint sees the same caller identity through an allow-list of headers;
-          // cookies only when the inner origin is the origin the request came in on.
-          ...forwardHeaders(req.headers, { targetOrigin: origin.origin, requestOrigin }),
+          // The inner endpoint sees the same caller identity through an allow-list of headers
+          // (self-call.js). The target is always our own configured origin, so cookies go back to us.
+          ...forwardHeaders(req.headers),
         },
         body,
       });

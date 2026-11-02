@@ -4,7 +4,7 @@
  * Server-side self-calls: WHERE they go and WHAT they carry.
  *  - With no base URL configured outside production, a self-call is "not configured", never a
  *    silent call to the production origin (the site-url default).
- *  - Only allow-listed headers are forwarded; cookies only to the origin the request came in on.
+ *  - Only allow-listed headers are forwarded (MCP keys included); the target is always our own configured origin.
  *  - /api/badge redirects to siteUrl(), never to the request's Host-derived origin.
  */
 
@@ -31,23 +31,23 @@ describe('forwardHeaders', () => {
   const incoming = new Headers({
     cookie: 'gt_session=abc; gt_admin=def', authorization: 'Bearer secret', host: 'evil.test', 'x-forwarded-host': 'evil.test',
     'content-length': '999', 'x-admin-token': 'tok', origin: 'https://site.test', 'x-forwarded-for': '203.0.113.9',
-    'user-agent': 'ua', 'x-gatetest-caller': 'watch-auto-fix', connection: 'keep-alive',
+    'user-agent': 'ua', 'x-gatetest-caller': 'watch-auto-fix', connection: 'keep-alive', 'x-gatetest-key': 'gtmcp_k',
   });
-  it('drops cookies, Authorization, Host and internal markers when the origins differ', () => {
-    const out = forwardHeaders(incoming, { targetOrigin: 'https://gatetest.io', requestOrigin: 'http://localhost:3000' });
-    assert.equal(out.cookie, undefined);
+  it('drops a non-gtmcp Authorization, Host, hop-by-hop headers and internal markers', () => {
+    const out = forwardHeaders(incoming);
     for (const k of ['authorization', 'host', 'x-forwarded-host', 'content-length', 'x-gatetest-caller', 'connection']) assert.equal(out[k], undefined, k);
     assert.equal(out['x-admin-token'], 'tok', 'control: the allow-listed identity header is still forwarded');
     assert.equal(out['x-forwarded-for'], '203.0.113.9');
   });
-  it('control: the same request forwards its cookies to the origin it came in on, and still nothing off the list', () => {
-    const out = forwardHeaders(incoming, { targetOrigin: 'https://site.test', requestOrigin: 'https://site.test' });
-    assert.equal(out.cookie, 'gt_session=abc; gt_admin=def');
-    assert.equal(out.authorization, undefined);
-    assert.equal(out.host, undefined);
+  it('control: cookies, the MCP key header and a gtmcp_ bearer are forwarded', () => {
+    const out = forwardHeaders(new Headers({ cookie: 'gt_session=abc', 'x-gatetest-key': 'gtmcp_k', authorization: 'Bearer gtmcp_abc' }));
+    assert.equal(out.cookie, 'gt_session=abc');
+    assert.equal(out['x-gatetest-key'], 'gtmcp_k');
+    assert.equal(out.authorization, 'Bearer gtmcp_abc');
   });
-  it('an empty request origin never matches', () => {
-    assert.equal(forwardHeaders(incoming, { targetOrigin: '', requestOrigin: '' }).cookie, undefined);
+  it('the credential headers come from the one list extractKey reads', () => {
+    const { KEY_HEADERS } = require('../website/app/lib/mcp-remote-core.cjs');
+    assert.deepEqual([...KEY_HEADERS], ['authorization', 'x-gatetest-key']);
   });
 });
 
@@ -78,18 +78,31 @@ describe('/api/scan/fix/stream self-call', () => {
     assert.match(await res.text(), /not-configured/);
     assert.equal(calls.length, 0);
   });
-  it('control: configured, it calls the configured origin, forwards no Authorization, and cookies only same-origin', async () => {
+  const forwarded = async (headers, url) => {
     process.env.NEXT_PUBLIC_BASE_URL = 'https://site.test';
-    await load().POST(req('https://site.test/api/scan/fix/stream'));
+    await load().POST({ headers: new Headers(headers), url, text: async () => '{"a":1}' });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(calls[0].url, 'https://site.test/api/scan/fix');
-    assert.equal(calls[0].init.headers.cookie, 'gt_session=abc');
-    assert.equal(calls[0].init.headers.authorization, undefined);
-    calls.length = 0;
-    await load().POST(req('http://localhost:3000/api/scan/fix/stream'));
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(calls[0].url, 'https://site.test/api/scan/fix');
-    assert.equal(calls[0].init.headers.cookie, undefined, 'cookies never go to an origin the request did not come in on');
+    return calls[0].init.headers;
+  };
+  it('an MCP gtmcp_ bearer still reaches the entitlement check', async () => {
+    const { extractKey } = require('../website/app/lib/mcp-remote-core.cjs');
+    const h = await forwarded({ authorization: 'Bearer gtmcp_' + 'a'.repeat(64) }, 'https://site.test/api/scan/fix/stream');
+    assert.equal(extractKey(h), 'gtmcp_' + 'a'.repeat(64));
+  });
+  it('x-gatetest-key still reaches the entitlement check', async () => {
+    const { extractKey } = require('../website/app/lib/mcp-remote-core.cjs');
+    const h = await forwarded({ 'x-gatetest-key': 'gtmcp_' + 'b'.repeat(64) }, 'https://site.test/api/scan/fix/stream');
+    assert.equal(extractKey(h), 'gtmcp_' + 'b'.repeat(64));
+  });
+  it('a signed-in customer cookie is forwarded when the proxy shows req.url as http://10.0.1.1:3000', async () => {
+    const h = await forwarded({ cookie: 'gt_customer=signed' }, 'http://10.0.1.1:3000/api/scan/fix/stream');
+    assert.equal(h.cookie, 'gt_customer=signed');
+  });
+  it('a non-gtmcp Authorization header is not forwarded', async () => {
+    const h = await forwarded({ authorization: 'Bearer ghp_githubtoken', cookie: 'c=1' }, 'https://site.test/api/scan/fix/stream');
+    assert.equal(h.authorization, undefined);
+    assert.equal(h.cookie, 'c=1', 'control: the same request still carries its cookie');
   });
 });
 
