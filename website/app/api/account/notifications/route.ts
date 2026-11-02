@@ -19,6 +19,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import crypto from "crypto";
 import { getDb } from "@/app/lib/db";
 import {
@@ -91,7 +92,10 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Signed-in customer toggling their own preference.
+  // Signed-in customer toggling their own preference: the session cookie is the
+  // credential here, so the write must come from this site (the token path above
+  // is authenticated by its signed token and needs no Origin).
+  if (!csrfOk(req)) return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
   const email = await sessionEmail();
   if (!email) {
     return NextResponse.json({ error: "Sign in to manage notification settings" }, { status: 401 });
