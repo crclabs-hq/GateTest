@@ -89,14 +89,17 @@ async function persistInstallation({
   const account = accountLogin || null;
   const action = setupAction || null;
 
+  // First claim wins: a stored customer link is never replaced by a later
+  // caller (tenant scoping). Re-pointing an installation at another customer
+  // is a deliberate support action, not something a request can do.
   await sql`
     INSERT INTO installations
       (host, installation_id, customer_email, customer_login, account_login, setup_action, created_at, updated_at)
     VALUES
       (${host}, ${idStr}, ${email}, ${login}, ${account}, ${action}, NOW(), NOW())
     ON CONFLICT (host, installation_id) DO UPDATE SET
-      customer_email = COALESCE(EXCLUDED.customer_email, installations.customer_email),
-      customer_login = COALESCE(EXCLUDED.customer_login, installations.customer_login),
+      customer_email = COALESCE(installations.customer_email, EXCLUDED.customer_email),
+      customer_login = COALESCE(installations.customer_login, EXCLUDED.customer_login),
       account_login  = COALESCE(EXCLUDED.account_login,  installations.account_login),
       setup_action   = COALESCE(EXCLUDED.setup_action,   installations.setup_action),
       updated_at     = NOW()
