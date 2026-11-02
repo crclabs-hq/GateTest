@@ -266,7 +266,10 @@ function startLocalPg() {
     process.once(sig, onSignal);
   }
 
-  return { available: true, sql, openSession, runScript, stop };
+  /** A libpq URL (unix socket, no password) for tools that take a connection string. */
+  const urlFor = (db) => `postgresql://gt@localhost/${db}?host=${encodeURIComponent(sock)}`;
+
+  return { available: true, sql, openSession, runScript, urlFor, stop };
 }
 
 module.exports = { startLocalPg, parseCsv, bindStatement };
