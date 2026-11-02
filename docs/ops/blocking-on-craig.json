@@ -606,6 +606,26 @@
                               "where": "Cloudflare dashboard, DNS records",
                               "priority": 2,
                               "done": false
+                    },
+                    {
+                              "id": "box-deploy-stuck-exit-11",
+                              "title": "Production has not deployed since 4ee2f532: pull-deploy refuses at sync (exit 11, unexpected tracked changes on box 161) since 2026-11-02 04:33Z",
+                              "since": "2026-11-02",
+                              "unblocks": "Every merge since 4ee2f532 going live, including the zero-trust security fixes (tenant scoping, CSRF/Origin, SSRF guard, step-up, repo ownership). Production keeps serving the last good build meanwhile.",
+                              "step": "On box 161: `journalctl -u gatetest-pull-deploy -n 100 --no-pager` to see which tracked files are dirty and whether a person edited them. Then either say go on draft PR 7848 (RECOVER_REQUEST from=4ee2f532: copies the edits to /var/tmp/*.patch and a named stash, deletes nothing, deploys main) or run `cd /opt/gatetest && DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` by hand.",
+                              "where": "box 161 shell, or gluecron.com/ccantynz/gatetest/pulls/7848",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "github-signin-app-type",
+                              "title": "Confirm whether gatetest.io GitHub sign-in (GITHUB_CLIENT_ID) is the GitHub App's own user login or a separate OAuth App",
+                              "since": "2026-11-02",
+                              "unblocks": "Installation-to-customer linking (PR 7824) needs a GitHub App user token for GET /user/installations; with a plain OAuth App it fails closed and stays dormant (only Sentry connect for install-only customers is affected).",
+                              "step": "GitHub → Settings → Developer settings: check whether the client id in GITHUB_CLIENT_ID belongs to the GateTest GitHub App or to an OAuth App. Tell the session which.",
+                              "where": "github.com/settings/apps and /settings/developers",
+                              "priority": 3,
+                              "done": false
                     }
           ]
 }
