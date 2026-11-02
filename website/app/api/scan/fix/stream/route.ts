@@ -21,6 +21,7 @@
  */
 
 import { NextRequest } from "next/server";
+import { SITE_URL } from "@/app/lib/site-url";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 
@@ -84,8 +85,8 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Construct the inner URL — same host, /api/scan/fix.
-  const innerUrl = new URL("/api/scan/fix", req.url).toString();
+  // The inner URL is the platform's own origin (site-url.js SITE_URL), never req.url, which carries the Host header.
+  const innerUrl = `${SITE_URL}/api/scan/fix`;
 
   const emitter = createEmitter({ enabled: true });
   const startedAt = Date.now();

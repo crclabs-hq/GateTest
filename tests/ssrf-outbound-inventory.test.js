@@ -101,73 +101,178 @@ describe('inventory scanner (positive and negative controls)', () => {
   it('finds the sites this test exists to police (the scanner is not silent)', () => {
     const sites = variableCallSites();
     assert.ok(sites.length > 50, `expected the scanner to find the repo's outbound calls, found ${sites.length}`);
-    assert.ok(sites.some((s) => s.file === 'src/core/guarded-fetch.js' || s.file === 'src/modules/wp-backup-validation.js'), 'a known guarded caller must appear');
+    assert.ok(sites.some((s) => s.file === 'src/core/screenshot-capture.js'), 'a known browser-guarded caller must appear');
   });
 });
 
-/** Evidence markers: the file reaches the network only through the one guard. */
-const GUARD_MARKER = /guardedFetch|guardBrowser(?:Context)?\(|guardedLookup|NODE_EGRESS_GUARD|makeGuardedLookup|resolveAndValidateUrl|literalHostBlockReason|_egress\(\)/;
+/** File-level evidence for the two call kinds a guard wraps rather than replaces. */
+const BROWSER_GUARD = /guardBrowser(?:Context)?\(/; // page.goto: every request is routed through the guard
+const LOOKUP_GUARD = /guardedLookup|NODE_EGRESS_GUARD|makeGuardedLookup|literalHostBlockReason/; // node:http: connect-time lookup
 
-const VENDOR = 'fixed vendor host named in the file (api.stripe.com / api.github.com / the configured AI endpoint)';
-const OWN = "the platform's own origin from site-url.ts, not request-controlled";
+/**
+ * A URL derived from the request is the Host header in disguise (CLAUDE.md: never trust Host). No
+ * exemption may rest on "own origin" while the file builds a URL from one of these.
+ */
+const HOST_DERIVED = /new URL\([^)]*,\s*req(?:uest)?\.(?:url|nextUrl)|nextUrl\.origin|headers\.get\(\s*["'](?:x-forwarded-host|host)["']\s*\)|headers\.host\b|x-forwarded-host/i;
+
+const VENDOR = 'fixed vendor host named in the call (api.stripe.com / api.github.com / slack.com / the configured AI endpoint)';
+const OWN = "the platform's own origin from site-url.js (siteUrl() / SITE_URL), not request-controlled";
 const OPERATOR = 'operator deploy environment variable or constant, never request or customer input';
 const CLIENT = 'same-origin relative path from a browser helper, not server egress';
 const DOC = 'code sample inside page copy, not an executed call';
+const SIBLING = 'sibling registry constants (platform-siblings.js)';
+const REGISTRY = 'package registry host built in the file';
+const PINNED = 'connects through a lookup pinned to an address vetted just before (pinnedLookup), estate probe';
+const OSV = 'OSV batch endpoint constant (OSV_BATCH_URL)';
 
-/** file -> evidence that every variable-URL call in it targets a fixed host. A stale entry fails. */
-const EXEMPT = {
-  'src/app-server.js': VENDOR, 'src/core/ai-fix-engine.js': VENDOR, 'src/core/cli-fix-orchestrator.js': VENDOR,
-  'src/core/doctor.js': VENDOR, 'src/core/github-bridge.js': VENDOR, 'src/modules/agentic.js': VENDOR,
-  'src/core/bidirectional-test-gate.js': VENDOR, 'src/modules/fake-fix-detector.js': VENDOR,
-  'src/modules/regression-predictor.js': VENDOR, 'bin/gatetest-mcp.mjs': OPERATOR,
-  'src/modules/ai-review.js': VENDOR, 'src/modules/architecture-drift.js': VENDOR, 'src/modules/intent-verification.js': VENDOR,
-  'src/modules/cve-feed.js': 'OSV batch endpoint constant (OSV_BATCH_URL)',
-  'src/core/noise-remote.js': OPERATOR,
-  'website/app/admin/(console)/_ui/stepup-client.ts': CLIENT, 'website/app/admin/secrets/api.ts': CLIENT,
-  'website/app/api/admin/health/route.ts': VENDOR, 'website/app/api/admin/platform-siblings/route.ts': 'sibling registry constants (platform-siblings.js)',
-  'website/app/api/admin/triage/route.ts': OWN, 'website/app/api/checkout/route.ts': VENDOR, 'website/app/api/events/push/route.ts': OWN,
-  'website/app/api/github/admin-callback/route.ts': VENDOR, 'website/app/api/health/deep/route.ts': OPERATOR,
-  'website/app/api/scan/ci-fix/route.ts': VENDOR, 'website/app/api/scan/fix/stream/route.ts': OWN,
-  'website/app/api/scan/fleet/route.ts': OWN, 'website/app/api/scan/run/route.ts': VENDOR, 'website/app/api/scan/fix/route.ts': VENDOR,
-  'website/app/api/scan/server-fix/route.ts': VENDOR, 'website/app/api/scan/status/route.ts': VENDOR,
-  'website/app/api/stripe-webhook/route.ts': VENDOR, 'website/app/api/watches/tick/route.ts': OWN,
-  'website/app/compare/snyk/page.tsx': DOC, 'website/app/docs/api/page.tsx': DOC, 'website/app/find/cwe-catalog.ts': DOC,
-  'website/app/fixes/page.tsx': OWN, 'website/app/score/[owner]/[repo]/page.tsx': OWN,
-  'website/app/lib/admin-fetch.ts': CLIENT, 'website/app/lib/billing-portal.js': VENDOR, 'website/app/lib/full-report-auth-core.js': VENDOR,
-  'website/app/lib/github-app.ts': VENDOR, 'website/app/lib/gluecron-client.ts': OPERATOR, 'website/app/lib/mail-transport.js': OPERATOR,
-  'website/app/lib/openai-client.ts': VENDOR, 'website/app/lib/ops-app/http.ts': 'sibling registry constants (platform-siblings.js)',
-  'website/app/lib/public-status-collect.ts': OWN, 'website/app/lib/scan-executor.ts': VENDOR, 'website/app/lib/scan-modules/ai.ts': VENDOR,
-  'website/app/lib/scan-modules/dependencies.ts': 'package registry hosts (registry.npmjs.org, api.osv.dev) built in the file',
-  'website/app/lib/scan-modules/supply-chain.ts': 'package registry host (registry.npmjs.org) built in the file',
-  'website/app/lib/vercel-analytics-client.js': VENDOR,
-  'website/app/components/howitworks/modules-data.ts': DOC,
-};
+/**
+ * [file, call, first argument (whitespace collapsed, 60 chars), evidence, how many such calls].
+ * One row per call site shape: a second identical call, or any new call, in the same file is NOT
+ * covered and fails the inventory until it is guarded or reviewed and listed here.
+ */
+const EXEMPT_SITES = [
+  ["src/modules/estate-helpers.js", "https.request(", "{ method: 'GET', host, path: '/', agent: null, // not `false", PINNED, 1],
+  ["src/app-server.js", "https.request(", "options", VENDOR, 1],
+  ["src/core/ai-fix-engine.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
+  ["src/core/bidirectional-test-gate.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
+  ["src/core/cli-fix-orchestrator.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
+  ["src/core/doctor.js", "fetch(", "anthropicApiUrl()", VENDOR, 1],
+  ["src/core/github-bridge.js", "https.request(", "options", VENDOR, 1],
+  ["src/core/noise-remote.js", "fetch(", "url", OPERATOR, 1],
+  ["src/modules/agentic.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
+  ["src/modules/ai-review.js", "https.request(", "options", VENDOR, 1],
+  ["src/modules/architecture-drift.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
+  ["src/modules/cve-feed.js", "fetch(", "url", 'OSV batch endpoint constant (OSV_BATCH_URL)', 1],
+  ["src/modules/fake-fix-detector.js", "https.request(", "options", VENDOR, 1],
+  ["src/modules/intent-verification.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
+  ["src/modules/regression-predictor.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
+  ["src/modules/visual-regression.js", "https.request(", "{ hostname: 'slack.com', path: '/api/files.upload', method: ", VENDOR, 1],
+  ["src/runtime/cache-manager.js", "https.request(", "{ hostname, path, method: opts.method || 'POST', port: opts.", VENDOR, 1],
+  ["bin/gatetest-mcp.mjs", "fetch(", "`${GATETEST_MCP_BASE}/api/mcp/validate?key=${encodeURICompon", OPERATOR, 1],
+  ["bin/gatetest-mcp.mjs", "fetch(", "anthropicApiUrl()", OPERATOR, 1],
+  ["bin/gatetest-mcp.mjs", "fetch(", "`${API_BASE_URL}${path}`", OPERATOR, 1],
+  ["website/app/admin/(console)/_ui/stepup-client.ts", "fetch(", "url", CLIENT, 1],
+  ["website/app/admin/secrets/api.ts", "fetch(", "path", CLIENT, 1],
+  ["website/app/api/admin/health/route.ts", "https.request(", "options", VENDOR, 2],
+  ["website/app/api/admin/platform-siblings/route.ts", "fetch(", "url", 'sibling registry constants (platform-siblings.js)', 1],
+  ["website/app/api/admin/triage/route.ts", "fetch(", "url", OWN, 1],
+  ["website/app/api/checkout/route.ts", "https.request(", "options", VENDOR, 1],
+  ["website/app/api/events/push/route.ts", "fetch(", "url", OWN, 1],
+  ["website/app/api/github/admin-callback/route.ts", "https.request(", "options", VENDOR, 1],
+  ["website/app/api/health/deep/route.ts", "fetch(", "url", OPERATOR, 1],
+  ["website/app/api/scan/ci-fix/route.ts", "fetch(", "`${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE", VENDOR, 1],
+  ["website/app/api/scan/fix/route.ts", "https.request(", "options", VENDOR, 1],
+  ["website/app/api/scan/fix/route.ts", "fetch(", "anthropicApiUrl()", VENDOR, 1],
+  ["website/app/api/scan/fix/stream/route.ts", "fetch(", "innerUrl", OWN, 1],
+  ["website/app/api/scan/fleet/route.ts", "fetch(", "`${baseUrl}/api/scan/run`", OWN, 1],
+  ["website/app/api/scan/run/route.ts", "https.request(", "options", VENDOR, 1],
+  ["website/app/api/scan/server-fix/route.ts", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
+  ["website/app/api/scan/status/route.ts", "https.request(", "{ hostname: \"api.stripe.com\", port: 443, path, method: \"GET\"", VENDOR, 1],
+  ["website/app/api/slack/events/route.ts", "fetch(", "healthUrl", OWN, 1],
+  ["website/app/api/slack/events/route.ts", "fetch(", "`${BASE_URL}/api/v1/scan`", OWN, 1],
+  ["website/app/api/stripe-webhook/route.ts", "https.request(", "options", VENDOR, 1],
+  ["website/app/api/watches/tick/route.ts", "fetch(", "anthropicApiUrl()", OWN, 1],
+  ["website/app/api/watches/tick/route.ts", "fetch(", "`${baseUrl}/api/scan/server`", OWN, 1],
+  ["website/app/api/watches/tick/route.ts", "fetch(", "`${baseUrl}/api/scan/run`", OWN, 1],
+  ["website/app/api/watches/tick/route.ts", "fetch(", "`${baseUrl}/api/scan/fix`", OWN, 1],
+  ["website/app/api/watches/tick/route.ts", "fetch(", "`${baseUrl}${path}`", OWN, 1],
+  ["website/app/compare/snyk/page.tsx", "fetch(", "req.query.url", DOC, 1],
+  ["website/app/components/howitworks/modules-data.ts", "fetch(", "req.query.url", DOC, 1],
+  ["website/app/docs/api/page.tsx", "fetch(", "\"${SITE_URL}/api/v1/scan\"", DOC, 1],
+  ["website/app/find/cwe-catalog.ts", "fetch(", "req.query.url", DOC, 1],
+  ["website/app/fixes/page.tsx", "fetch(", "`${base}/api/fixes?page=${page}`", OWN, 1],
+  ["website/app/fixes/page.tsx", "fetch(", "`${base}/api/fixes?stats=1`", OWN, 1],
+  ["website/app/lib/admin-fetch.ts", "fetch(", "endpoint", CLIENT, 1],
+  ["website/app/lib/billing-portal.js", "https.request(", "{ hostname: 'api.stripe.com', port: 443, path, method, heade", VENDOR, 1],
+  ["website/app/lib/full-report-auth-core.js", "https.request(", "{ hostname: 'api.stripe.com', port: 443, path: `/v1/checkout", VENDOR, 1],
+  ["website/app/lib/github-app.ts", "https.request(", "options", VENDOR, 1],
+  ["website/app/lib/gluecron-client.ts", "fetch(", "url", OPERATOR, 1],
+  ["website/app/lib/mail-transport.js", "https.request(", "{ hostname: target.hostname, port: target.port || 443, path:", OPERATOR, 1],
+  ["website/app/lib/openai-client.ts", "fetch(", "ENDPOINT", VENDOR, 1],
+  ["website/app/lib/ops-app/http.ts", "fetch(", "resolveSiblingUrl(sibling)", 'sibling registry constants (platform-siblings.js)', 1],
+  ["website/app/lib/public-status-collect.ts", "fetch(", "siteUrl(\"/api/mcp\")", OWN, 1],
+  ["website/app/lib/scan-executor.ts", "https.request(", "options", VENDOR, 1],
+  ["website/app/lib/scan-modules/ai.ts", "https.request(", "{ host: anthropicEndpoint().hostname, port: anthropicEndpoin", VENDOR, 1],
+  ["website/app/lib/scan-modules/dependencies.ts", "fetch(", "url", 'package registry hosts (registry.npmjs.org, api.osv.dev) built in the file', 1],
+  ["website/app/lib/scan-modules/supply-chain.ts", "fetch(", "url", 'package registry host (registry.npmjs.org) built in the file', 1],
+  ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API_BASE}/v6/deployments?${params}`", VENDOR, 1],
+  ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API_BASE}/v1/deployments/${dep.uid}/events?${event", VENDOR, 1],
+  ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API}/v1/web-analytics/vitals?${params}`", VENDOR, 1],
+  ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API}/v6/deployments?${params}`", VENDOR, 1],
+  ["website/app/score/[owner]/[repo]/page.tsx", "fetch(", "`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&hos", OWN, 1],
 
-describe('inventory: every outbound call on a variable URL is guarded or a reviewed fixed host', () => {
+];
+
+const norm = (arg) => arg.replace(/\s+/g, ' ').slice(0, 60);
+const siteKey = (file, call, arg) => `${file}\u0000${call}\u0000${arg}`;
+
+/** Sites that still need a per-site verdict: the guard-wrapped kinds are covered at file level. */
+function sitesNeedingVerdict(sites, text) {
+  return sites.filter((s) => {
+    if (s.call === '.goto(') return !BROWSER_GUARD.test(text(s.file));
+    if (!s.call.startsWith('fetch')) return !LOOKUP_GUARD.test(text(s.file));
+    return true; // a raw fetch( is never a guarded call: guardedFetch( is a different token
+  });
+}
+
+describe('inventory: every outbound call on a variable URL is guarded or a reviewed fixed host, per call site', () => {
   const sites = variableCallSites();
-  const byFile = new Map();
-  for (const s of sites) byFile.set(s.file, [...(byFile.get(s.file) || []), s]);
   const text = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+  const need = sitesNeedingVerdict(sites, text);
+  const counts = new Map();
+  for (const s of need) counts.set(siteKey(s.file, s.call, norm(s.arg)), (counts.get(siteKey(s.file, s.call, norm(s.arg))) || 0) + 1);
+  const listed = new Map(EXEMPT_SITES.map(([f, c, a, , n]) => [siteKey(f, c, a), n]));
 
-  it('no outbound variable-URL call bypasses the guard (add the guard, or add the file to EXEMPT with evidence)', () => {
-    const bypass = [];
-    for (const [file, list] of byFile) {
-      if (GUARD_MARKER.test(text(file)) || EXEMPT[file]) continue;
-      bypass.push(...list.map((s) => `${s.file}:${s.line} ${s.call}${s.arg.slice(0, 40).replace(/\s+/g, ' ')}`));
-    }
-    assert.deepEqual(bypass, [], 'unguarded outbound call(s) on a variable URL: use src/core/guarded-fetch.js (fetch), NODE_EGRESS_GUARD (node:http) or guardBrowser (Playwright)');
+  it('no call site is unlisted or more numerous than reviewed (guard it, or review and list it)', () => {
+    const extra = [...counts].filter(([k, n]) => (listed.get(k) || 0) < n).map(([k, n]) => `${k.split('\u0000').join(' | ')} x${n}`);
+    assert.deepEqual(extra, [], 'outbound call(s) on a variable URL with no guard and no per-site exemption: use src/core/guarded-fetch.js (fetch), NODE_EGRESS_GUARD (node:http) or guardBrowser (Playwright)');
   });
-  it('control: the check fires on an unguarded file', () => {
-    assert.equal(GUARD_MARKER.test('const r = await fetch(userUrl);'), false);
-    assert.equal(GUARD_MARKER.test('const r = await guardedFetch(userUrl);'), true);
-  });
-  it('no EXEMPT entry is stale or now guarded (an exemption without a call site is noise)', () => {
-    const stale = Object.keys(EXEMPT).filter((f) => !byFile.has(f) || GUARD_MARKER.test(text(f)));
+  it('no exemption is stale (a row with no call site, or more rows than calls, is noise)', () => {
+    const stale = [...listed].filter(([k, n]) => (counts.get(k) || 0) !== n).map(([k]) => k.split('\u0000').join(' | '));
     assert.deepEqual(stale, []);
   });
-  it('no exempt file builds a URL from request input', () => {
-    const bad = Object.keys(EXEMPT).filter((f) => /headers\.get\(["']host["']\)|req\.nextUrl\.origin|req\.headers\.get\(["']x-forwarded-host/i.test(text(f)));
-    assert.deepEqual(bad, ['website/app/api/events/push/route.ts'].filter((f) => bad.includes(f)), 'only the push route may read the request origin (it feeds its own async kick, verified below)');
+  it('control: one exempt call does not cover a second, different call in the same file', () => {
+    const fake = [{ file: 'website/app/api/checkout/route.ts', call: 'fetch(', arg: 'userUrl', line: 1 }];
+    const fakeNeed = sitesNeedingVerdict(fake, () => 'const x = 1;');
+    const k = siteKey(fake[0].file, fake[0].call, norm(fake[0].arg));
+    assert.equal(fakeNeed.length, 1);
+    assert.equal(listed.has(k), false, 'a new call shape in an exempt file must not match any row');
+    assert.ok([...listed.keys()].some((key) => key.startsWith('website/app/api/checkout/route.ts')), 'control: the file does have a row, for its own call');
+    const dup = [...counts].find(([key]) => listed.has(key));
+    assert.ok(dup && listed.get(dup[0]) === dup[1], 'control: the reviewed call matches its row exactly');
+  });
+  it('control: the check fires on an unguarded file and passes a guarded one', () => {
+    const goto = [{ file: 'x.js', call: '.goto(', arg: 'url', line: 1 }];
+    assert.equal(sitesNeedingVerdict(goto, () => 'await page.goto(url)').length, 1);
+    assert.equal(sitesNeedingVerdict(goto, () => 'guardBrowser(b, true); await page.goto(url)').length, 0);
+    const req = [{ file: 'x.js', call: 'https.request(', arg: 'o', line: 1 }];
+    assert.equal(sitesNeedingVerdict(req, () => 'https.request(o)').length, 1);
+    assert.equal(sitesNeedingVerdict(req, () => 'https.request({ lookup: guardedLookup })').length, 0);
+  });
+  it('no exempt file builds an origin from the request (Host header, req.url, nextUrl.origin, x-forwarded-host)', () => {
+    const files = [...new Set(EXEMPT_SITES.map((r) => r[0]))];
+    const bad = files.filter((f) => HOST_DERIVED.test(text(f)));
+    assert.deepEqual(bad, []);
+  });
+  it('no site exempted as own-origin or operator-owned passes request input in its URL', () => {
+    const bad = EXEMPT_SITES.filter(([, , arg, why]) => (why === OWN || why === OPERATOR) && /\breq\b|\brequest\b|searchParams|headers/.test(arg));
+    assert.deepEqual(bad, []);
+  });
+  it('control: the host-derived detector fires on each Host-derived shape and not on a query read', () => {
+    for (const bad of [
+      'const u = new URL("/api/scan/fix", req.url).toString();',
+      'const b = process.env.X || req.nextUrl.origin;',
+      'const h = req.headers.get("host");',
+      "const h = req.headers.get('x-forwarded-host');",
+    ]) assert.equal(HOST_DERIVED.test(bad), true, bad);
+    for (const ok of ['const { searchParams } = new URL(req.url);', 'const b = siteUrl();']) assert.equal(HOST_DERIVED.test(ok), false, ok);
+  });
+  it('the self-calls the reviewer found use siteUrl(), never the request', () => {
+    for (const f of ['website/app/api/events/push/route.ts', 'website/app/api/webhook/route.ts', 'website/app/api/scan/fix/stream/route.ts']) {
+      const t = text(f);
+      assert.match(t, /siteUrl\(|SITE_URL/, f);
+      assert.doesNotMatch(t, HOST_DERIVED, f);
+    }
   });
   it('the Slack response_url is host-pinned and never fetched raw', () => {
     const src = text('website/app/api/slack/events/route.ts');
@@ -254,6 +359,7 @@ describe('behaviour: guarded call sites refuse loopback and never request it', (
 
   for (const [label, file, method, call] of [
     ['wp-exposed-files probe', '../src/modules/wp-exposed-files', '_defaultProbe', (m, u) => m._defaultProbe(u, { timeoutMs: 3000 })],
+    ['wp-backup-validation probe', '../src/modules/wp-backup-validation', '_defaultProbe', (m, u) => m._defaultProbe(u, { timeoutMs: 3000 })],
     ['wp-xmlrpc-exposed fetch', '../src/modules/wp-xmlrpc-exposed', '_defaultFetch', (m, u) => m._defaultFetch(u, { timeoutMs: 3000 })],
     ['wp-user-enumerate manual fetch', '../src/modules/wp-user-enumerate', '_defaultFetch', (m, u) => m._defaultFetch(u, { timeoutMs: 3000, redirect: 'manual' })],
     ['wp-admin-protection manual fetch', '../src/modules/wp-admin-protection', '_defaultFetch', (m, u) => m._defaultFetch(u, { timeoutMs: 3000, redirect: 'manual' })],
