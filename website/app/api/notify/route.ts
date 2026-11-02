@@ -14,6 +14,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { addSignup, isValidEmail, VALID_TOPICS } = require("@/app/lib/notify-store") as {
@@ -41,6 +42,9 @@ export async function POST(req: NextRequest) {
       headers: _rl.headers as Record<string, string>,
     });
   }
+
+  // A public form that stores an address: only this site's pages may drive it.
+  if (!csrfOk(req)) return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
 
   let body: { email?: unknown; topic?: unknown };
   try {

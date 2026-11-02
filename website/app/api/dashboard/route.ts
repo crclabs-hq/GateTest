@@ -12,6 +12,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "../../lib/db";
 import {
   getOAuthConfig,
@@ -40,6 +41,8 @@ export async function POST(req: NextRequest) {
       headers: _rl.headers as Record<string, string>,
     });
   }
+  // The session cookie is the credential: only this site may use it on a POST.
+  if (!csrfOk(req)) return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
   // Identity comes from the verified session cookie, not the body.
   const oauth = getOAuthConfig();
   if (!oauth.ok || !oauth.config) {

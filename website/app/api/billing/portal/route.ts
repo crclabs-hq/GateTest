@@ -11,6 +11,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { SITE_URL } from "@/app/lib/site-url";
 
 import { dbLimiter } from "@/app/lib/db-rate-limit";
@@ -34,6 +35,9 @@ export async function POST(req: NextRequest) {
       headers: rl.headers as Record<string, string>,
     });
   }
+
+  // A public form that sends mail: only this site's pages may drive it.
+  if (!csrfOk(req)) return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
 
   let email = "";
   try {
