@@ -267,7 +267,7 @@ function producers(m, raw, from, to, ctx) {
 }
 
 /** 'guarded' | 'unresolved' | 'none': is the read capped at 1 MiB or less? */
-function capVerdict(m, raw, from, to, name, ctx) {
+function capVerdict(m, raw, from, to, name, ctx, chainIdx = -1) {
   const body = m.slice(from, to);
   if (/content-length/i.test(raw.slice(from, to))) return 'guarded';
   let unresolved = false;
@@ -286,6 +286,17 @@ function capVerdict(m, raw, from, to, name, ctx) {
     const v = resolveValue(c[1], ctx);
     if (v === null) unresolved = true;
     else if (v <= MIB) return 'guarded';
+  }
+  if (chainIdx >= 0) {
+    // A cap chained on the producer's own statement: Buffer.concat(c).toString().slice(0, N).
+    const stmt = raw.slice(chainIdx, Math.min(to, chainIdx + 400)).split(';')[0];
+    const chain = /\.\s*(?:slice|substring|subarray)\s*\(\s*0\s*,\s*([^)]+)\)/g;
+    while ((c = chain.exec(stmt)) !== null) {
+      if (/lastIndexOf|indexOf|\.length|Math\./.test(c[1])) continue;
+      const v = resolveValue(c[1], ctx);
+      if (v === null) unresolved = true;
+      else if (v <= MIB) return 'guarded';
+    }
   }
   return unresolved ? 'unresolved' : 'none';
 }
@@ -372,7 +383,7 @@ function findStreamDecodeStalls(p) {
       }
     }
     for (const prod of producers(m, raw, from, to, ctx)) {
-      const verdict = capVerdict(m, raw, from, to, prod.name, ctx);
+      const verdict = capVerdict(m, raw, from, to, prod.name, ctx, /accumulated/.test(prod.kind) ? -1 : prod.idx);
       if (verdict === 'guarded') continue;
       let site = walkedSplitsOf(m, raw, prod.idx, to, prod.name, p.lineOf)[0];
       let via = null;

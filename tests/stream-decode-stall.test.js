@@ -214,6 +214,22 @@ describe('stream-decode-stall — controls (must stay silent)', () => {
     assert.ok(cs.some((c) => /not-checked/.test(c.name) && c.passed));
   });
 
+  const PROD = (cap) => '  const proc = Bun.spawn(["git", "log"], { stdout: "pipe" });\n  const chunks = [];\n  for await (const c of proc.stdout) chunks.push(c);\n  const text = Buffer.concat(chunks).toString("utf8")' + cap + ';\n';
+  it('a 1 MiB .slice chained directly on the producer is a cap', async () => {
+    await silent('app/api/m/route.ts', ROUTE_HEAD + PROD('.slice(0, 1024 * 1024)') + LOOP);
+    await silent('app/api/m2/route.ts', ROUTE_HEAD + PROD('.substring(0, 512 * 1024)') + LOOP);
+  });
+  it('control: a chained slice above 1 MiB still fires', async () => {
+    write(tmp, 'app/api/m3/route.ts', ROUTE_HEAD + PROD('.slice(0, 8 * 1024 * 1024)') + LOOP);
+    assert.strictEqual(fired(await run(tmp)).length, 1);
+  });
+  it('a chained slice with an unresolvable cap is not checked, never clean', async () => {
+    write(tmp, 'app/api/m4/route.ts', 'import { LIMIT } from "@/config";\n' + ROUTE_HEAD + PROD('.slice(0, LIMIT)') + LOOP);
+    const cs = await run(tmp);
+    assert.strictEqual(fired(cs).length, 0);
+    assert.ok(cs.some((c) => /not-checked/.test(c.name) && c.passed));
+  });
+
   it('evalNumeric handles the cap grammar', () => {
     assert.strictEqual(evalNumeric('64 * 1024 * 1024'), 67108864);
     assert.strictEqual(evalNumeric('1 << 20'), 1048576);
