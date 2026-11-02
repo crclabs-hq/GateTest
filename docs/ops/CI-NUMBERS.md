@@ -4,41 +4,16 @@
 
 > **Generated file - do not hand-edit.** Regenerate with `GLUECRON_TOKEN=<read-only token> node scripts/ci-numbers.js`. Every number below is read from https://gluecron.com/api/v2/repos/ccantynz/gatetest/actions/runs?per_page=100&page=N and carries its source; anything that could not be read says NOT CHECKED and why.
 
-Generated 2026-10-26T16:33:38.358Z for `ccantynz/gatetest`.
+Generated 2026-11-02T16:44:15.784Z for `ccantynz/gatetest`.
 
-**Window:** 2026-10-19T16:33:38.358Z to 2026-10-26T16:33:38.358Z (7 days, 3067 runs created in it; 7 days asked for).
+## NOT CHECKED
 
-## CI — merge gate
+- the runs list is empty, so nothing was measured
+- GLUECRON_TOKEN is not set, so the runs API was not asked; 0 runs were read from 0 page(s)
 
-| Number | Value | Source |
-|---|---|---|
-| Gate runs per day | 57.1 (400 runs; push 87, pull_request 299, workflow_dispatch 14) | https://gluecron.com/api/v2/repos/ccantynz/gatetest/actions/runs?per_page=100&page=N; gate runs by name, `created_at` |
-| Run minutes | p50 6.1 min / p95 14.1 min (n=359) | `updated_at - run_started_at` of runs that concluded success or failure |
-| Queue wait | p50 2 s / p95 10407 s (n=397) | `run_started_at - created_at`, every gate run that started |
-| Duplicate gates | 77 of 281 head shas had more than one completed gate (78 repeat runs, 647.6 min of repeat work; e.g. 41311f4a pull_request+push, 8a1ec27d pull_request+push, 1a221124 pull_request+push, ff78403b pull_request+push, cf7def84 pull_request+push) | completed gates grouped by `head_sha` (success or failure; cancelled and superseded runs do not count) |
+## Test file durations
 
-## Scheduled runs per day, by workflow
+NOT CHECKED: no durations file was given (--timings); the merge gate writes one to /tmp on its runner, which nothing keeps.
 
-Source: https://gluecron.com/api/v2/repos/ccantynz/gatetest/actions/runs?per_page=100&page=N, runs with `event = schedule`, grouped by `name`.
-
-| Workflow | Runs per day | Runs in window | Failed |
-|---|---|---|---|
-| Cron Ticks | 226.3 | 1584 | 14 |
-| Empire Smoke | 45.3 | 317 | 32 |
-| Readiness Probe | 45.3 | 317 | 132 |
-| Flywheel Training | 23 | 161 | 0 |
-| Medic Heartbeat | 18.7 | 131 | 0 |
-| Blocking on Craig | 1 | 7 | 0 |
-| Dogfood — Nightly | 1 | 7 | 0 |
-| Fleet crawl | 1 | 7 | 0 |
-| Flywheel Trainer — Nightly | 1 | 7 | 7 |
-| Nightly Quarantine Sweep | 1 | 7 | 0 |
-| Precision corpus — Nightly | 0.3 | 2 | 0 |
-| Website E2E — Nightly | 0.3 | 2 | 2 |
-| Docker image builds | 0.1 | 1 | 1 |
-| **all scheduled workflows** | **364.3** | **2550** | |
-
-## Not checked
-
-- MB downloaded per run and per-step timings: the runs list carries neither (job logs do). The suite step prints its 15 slowest files (`scripts/run-tests.js --timings --slowest 15`); the rest is not measured here.
+<!-- ci-numbers-data: eyJudW1iZXJzIjp7ImNoZWNrZWQiOmZhbHNlLCJyZWFzb24iOiJ0aGUgcnVucyBsaXN0IGlzIGVtcHR5LCBzbyBub3RoaW5nIHdhcyBtZWFzdXJlZCIsInJlcXVlc3RlZERheXMiOjd9LCJtZXRhIjp7ImdlbmVyYXRlZEF0IjoiMjAyNi0xMS0wMlQxNjo0NDoxNS43ODRaIiwicmVwbyI6ImNjYW50eW56L2dhdGV0ZXN0IiwicnVuc1VybCI6Imh0dHBzOi8vZ2x1ZWNyb24uY29tL2FwaS92Mi9yZXBvcy9jY2FudHluei9nYXRldGVzdC9hY3Rpb25zL3J1bnM/cGVyX3BhZ2U9MTAwJnBhZ2U9TiIsImNvbW1hbmQiOiJHTFVFQ1JPTl9UT0tFTj08cmVhZC1vbmx5IHRva2VuPiBub2RlIHNjcmlwdHMvY2ktbnVtYmVycy5qcyIsIm5vdGVzIjpbIkdMVUVDUk9OX1RPS0VOIGlzIG5vdCBzZXQsIHNvIHRoZSBydW5zIEFQSSB3YXMgbm90IGFza2VkOyAwIHJ1bnMgd2VyZSByZWFkIGZyb20gMCBwYWdlKHMpIl0sInRpbWluZ3MiOnsiY2hlY2tlZCI6ZmFsc2UsInNvdXJjZSI6bnVsbCwicmVhc29uIjoibm8gZHVyYXRpb25zIGZpbGUgd2FzIGdpdmVuICgtLXRpbWluZ3MpOyB0aGUgbWVyZ2UgZ2F0ZSB3cml0ZXMgb25lIHRvIC90bXAgb24gaXRzIHJ1bm5lciwgd2hpY2ggbm90aGluZyBrZWVwcyJ9fX0= -->
 
