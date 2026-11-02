@@ -14,7 +14,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  GATE_NAME, percentile, computeNumbers, computeTimings, readTimings, verifyPage, renderMarkdown, fetchRuns, parseArgs,
+  GATE_NAME, percentile, computeNumbers, computeTimings, readTimings, verifyPage, knownWorkflowNames, workflowNotes, unreachedWorkflows, renderMarkdown, fetchRuns, parseArgs,
 } = require('../scripts/ci-numbers.js');
 
 const NOW = Date.parse('2026-10-26T12:00:00Z');
@@ -207,7 +207,7 @@ describe('fetchRuns - paging, failure and the token', () => {
       calls.push({ url, auth: init.headers.authorization });
       return page(url.endsWith('page=1') ? rowsAt(10, 20) : rowsAt(30, 3 * 1440));
     };
-    const r = await fetchRuns({ token: TOKEN, days: 2, now: NOW, perPage: 2, fetchImpl });
+    const r = await fetchRuns({ token: TOKEN, days: 2, now: NOW, perPage: 2, knownWorkflows: [GATE_NAME], fetchImpl });
     assert.equal(r.error, null);
     assert.equal(r.pages, 2);
     assert.equal(r.runs.length, 4);
@@ -322,5 +322,42 @@ describe('the committed docs/ops/CI-NUMBERS.md', () => {
     const path = require('node:path');
     const md = fs.readFileSync(path.join(__dirname, '..', 'docs', 'ops', 'CI-NUMBERS.md'), 'utf8');
     assert.deepEqual(verifyPage(md), { ok: true });
+  });
+});
+
+describe('fetchRuns - a workflow whose runs sit on a later page', () => {
+  const NOWX = Date.parse('2026-11-02T00:00:00Z');
+  const oldAt = new Date(NOWX - 20 * 86400000).toISOString();
+  const recAt = new Date(NOWX - 3600000).toISOString();
+  const mk = (name, created_at) => ({ name, created_at });
+  const pages = { 1: [mk('A', oldAt), mk('A', oldAt)], 2: [mk('A', oldAt), mk('A', oldAt)], 3: [mk('B', recAt), mk('B', recAt)] };
+  const fetchImpl = async (u) => ({ ok: true, status: 200, json: async () => ({ workflow_runs: pages[+/&page=(\d+)/.exec(u)[1]] || [] }) });
+
+  it('the reviewer repro: B on page 3 is read, by default and with no known workflows at all', async () => {
+    for (const knownWorkflows of [undefined, [], ['A', 'B']]) {
+      const r = await fetchRuns({ token: 'x', days: 7, now: NOWX, perPage: 2, knownWorkflows, fetchImpl });
+      assert.equal(r.error, null);
+      assert.equal(r.exhausted, true);
+      assert.equal(r.runs.filter((x) => x.name === 'B').length, 2, JSON.stringify(knownWorkflows));
+    }
+  });
+
+  it('a known workflow absent from an exhausted listing is a measured "no run"; at the page cap it is NOT CHECKED', async () => {
+    const done = await fetchRuns({ token: 'x', days: 7, now: NOWX, perPage: 2, knownWorkflows: ['A', 'B', 'C'], fetchImpl });
+    assert.equal(done.exhausted, true);
+    assert.deepEqual(done.unreached, []);
+    assert.match(workflowNotes(done, ['A', 'B', 'C'], 7, NOWX).join('\n'), /No run in the listing[^\n]*: C/);
+    const capped = await fetchRuns({ token: 'x', days: 7, now: NOWX, perPage: 2, maxPages: 2, knownWorkflows: ['A', 'B'], fetchImpl });
+    assert.match(capped.error, /stopped at 2 pages/);
+    assert.deepEqual(capped.unreached, ['B']);
+    const note = workflowNotes(capped, ['A', 'B'], 7, NOWX).join('\n');
+    assert.match(note, /NOT CHECKED[^\n]*: B/);
+    assert.doesNotMatch(note, /No run in the listing/);
+  });
+
+  it('knownWorkflowNames reads the repo\'s own workflow names (the CI gate among them)', () => {
+    assert.ok(knownWorkflowNames().includes(GATE_NAME));
+    assert.deepEqual(knownWorkflowNames('/nonexistent-dir'), []);
+    assert.deepEqual(unreachedWorkflows([], 1, ['Z']), ['Z']);
   });
 });

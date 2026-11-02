@@ -293,29 +293,46 @@ function renderMarkdown(numbers, meta) {
 
 /**
  * The listing is ordered by per-workflow run number, not by time, so a page
- * holding one old run says nothing about the other workflows. Reading is done
- * per workflow: stop only when every workflow seen has shown a run older than
- * the window start.
+ * holding one old run says nothing about the other workflows, and a workflow
+ * whose runs sit on a later page does not exist yet when paging decides to
+ * stop. So reading is per workflow, against the KNOWN workflows too (the repo's
+ * own `name:` fields): a workflow is reached once a run older than the window
+ * start was seen for it.
+ * @returns {string[]} workflows (seen or known) not yet reached back past `from`
  */
-function everyWorkflowReached(runs, from) {
-  const oldest = new Map();
+function unreachedWorkflows(runs, from, known = []) {
+  const oldest = new Map(known.map((k) => [k, Infinity]));
   for (const r of runs) {
     const t = time(r.created_at);
     if (!Number.isFinite(t)) continue;
     const k = r.name || '(unnamed)';
     if (!oldest.has(k) || t < oldest.get(k)) oldest.set(k, t);
   }
-  return oldest.size > 0 && [...oldest.values()].every((t) => t < from);
+  return [...oldest.entries()].filter(([, t]) => !(t < from)).map(([k]) => k).sort();
+}
+
+/** The `name:` of each workflow file in dir: the definition of record. */
+function knownWorkflowNames(dir = path.join(__dirname, '..', '.gluecron', 'workflows'), fsImpl = fs) {
+  try {
+    return fsImpl.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => {
+      const m = /^name:\s*(.+?)\s*$/m.exec(fsImpl.readFileSync(path.join(dir, f), 'utf8').replace(/\r/g, ''));
+      return m ? m[1].replace(/^(['"])(.*)\1$/, '$2') : null;
+    }).filter(Boolean);
+  } catch { return []; }
 }
 
 /**
  * Page the runs list until every workflow has reached back past the window; a run older than the window is seen. Never throws:
  * a failure comes back as `error` with whatever pages were read.
- * @returns {Promise<{ runs: object[], pages: number, error: string|null }>}
+ * @returns {Promise<{ runs: object[], pages: number, error: string|null, exhausted: boolean, unreached: string[] }>}
  */
-async function fetchRuns({ repo = DEFAULT_REPO, token, days = 7, now = Date.now(), perPage = 100, maxPages = 60, base = DEFAULT_BASE, fetchImpl = globalThis.fetch }) {
-  if (!token) return { runs: [], pages: 0, error: 'GLUECRON_TOKEN is not set, so the runs API was not asked' };
-  if (typeof fetchImpl !== 'function') return { runs: [], pages: 0, error: 'this Node has no fetch' };
+async function fetchRuns({ repo = DEFAULT_REPO, token, knownWorkflows, days = 7, now = Date.now(), perPage = 100, maxPages = 60, base = DEFAULT_BASE, fetchImpl = globalThis.fetch }) {
+  if (!token) return { runs: [], pages: 0, error: 'GLUECRON_TOKEN is not set, so the runs API was not asked', exhausted: false, unreached: [...(knownWorkflows || [])] };
+  if (typeof fetchImpl !== 'function') return { runs: [], pages: 0, error: 'this Node has no fetch', exhausted: false, unreached: [...(knownWorkflows || [])] };
+  // Paging may stop early only against a known set of workflows: with none, a
+  // workflow whose runs sit on a later page cannot be told from one that has none.
+  const known = knownWorkflows || knownWorkflowNames();
+  const blind = known.length === 0;
   const from = now - days * DAY_MS;
   const runs = [];
   for (let page = 1; page <= maxPages; page += 1) {
@@ -323,20 +340,32 @@ async function fetchRuns({ repo = DEFAULT_REPO, token, days = 7, now = Date.now(
     let rows;
     try {
       const res = await fetchImpl(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' } });
-      if (!res.ok) return { runs, pages: page - 1, error: `the runs API answered HTTP ${res.status} on page ${page}` };
+      if (!res.ok) return { runs, pages: page - 1, exhausted: false, unreached: unreachedWorkflows(runs, from, known), error: `the runs API answered HTTP ${res.status} on page ${page}` };
       const body = await res.json();
       rows = Array.isArray(body.workflow_runs) ? body.workflow_runs : null;
     } catch (err) {
-      return { runs, pages: page - 1, error: `the runs API could not be reached on page ${page} (${(err.cause && err.cause.code) || err.message})` };
+      return { runs, pages: page - 1, exhausted: false, unreached: unreachedWorkflows(runs, from, known), error: `the runs API could not be reached on page ${page} (${(err.cause && err.cause.code) || err.message})` };
     }
-    if (!rows) return { runs, pages: page - 1, error: `the runs API answer on page ${page} has no workflow_runs array` };
+    if (!rows) return { runs, pages: page - 1, exhausted: false, unreached: unreachedWorkflows(runs, from, known), error: `the runs API answer on page ${page} has no workflow_runs array` };
     runs.push(...rows);
-    if (rows.length < perPage || everyWorkflowReached(runs, from)) return { runs, pages: page, error: null };
+    if (rows.length < perPage) return { runs, pages: page, error: null, exhausted: true, unreached: [] };
+    if (!blind && !unreachedWorkflows(runs, from, known).length) return { runs, pages: page, error: null, exhausted: false, unreached: [] };
   }
-  return { runs, pages: maxPages, error: `stopped at ${maxPages} pages before reaching ${days} day(s) back` };
+  const unreached = unreachedWorkflows(runs, from, known);
+  return { runs, pages: maxPages, exhausted: false, unreached, error: `stopped at ${maxPages} pages before reaching ${days} day(s) back` };
 }
 
 // --- CLI --------------------------------------------------------------------
+
+/** Notes for the page: why paging stopped, and every workflow that was not read back to the window. */
+function workflowNotes(fetched, known, days, now) {
+  const notes = fetched.error ? [`${fetched.error}; ${fetched.runs.length} runs were read from ${fetched.pages} page(s)`] : [];
+  if (fetched.unreached.length) notes.push(`NOT CHECKED, not read back ${days} day(s) before the listing ended: ${fetched.unreached.join('; ')}`);
+  const seen = new Set(fetched.runs.map((r) => r.name || '(unnamed)'));
+  const quiet = known.filter((k) => !seen.has(k));
+  if (fetched.exhausted && quiet.length) notes.push(`No run in the listing (it was read to its end) for: ${quiet.join('; ')}`);
+  return notes;
+}
 
 function parseArgs(argv) {
   const o = { days: 7, repo: DEFAULT_REPO, out: DEFAULT_OUT, maxPages: 60, stdout: false, timings: null };
@@ -357,9 +386,10 @@ function parseArgs(argv) {
 async function main(argv = process.argv.slice(2), env = process.env) {
   const o = parseArgs(argv);
   const now = Date.now();
-  const fetched = await fetchRuns({ repo: o.repo, token: env.GLUECRON_TOKEN, days: o.days, now, maxPages: o.maxPages });
+  const known = knownWorkflowNames();
+  const fetched = await fetchRuns({ repo: o.repo, token: env.GLUECRON_TOKEN, knownWorkflows: known, days: o.days, now, maxPages: o.maxPages });
   const numbers = computeNumbers(fetched.runs, { now, days: o.days });
-  const notes = fetched.error ? [`${fetched.error}; ${fetched.runs.length} runs were read from ${fetched.pages} page(s)`] : [];
+  const notes = workflowNotes(fetched, known, o.days, now);
   const md = renderMarkdown(numbers, {
     generatedAt: new Date(now).toISOString(),
     repo: o.repo,
@@ -374,11 +404,11 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     fs.writeFileSync(o.out, md);
     process.stdout.write(`ci-numbers: wrote ${o.out} (${fetched.runs.length} runs, ${fetched.pages} page(s))${numbers.checked ? '' : ' - NOT CHECKED'}\n`);
   }
-  return numbers.checked && !fetched.error ? 0 : 2;
+  return numbers.checked && !fetched.error && !fetched.unreached.length ? 0 : 2;
 }
 
 if (require.main === module) {
   main().then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`ci-numbers: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { GATE_NAME, percentile, computeNumbers, computeTimings, readTimings, verifyPage, everyWorkflowReached, renderMarkdown, fetchRuns, parseArgs, main };
+module.exports = { GATE_NAME, percentile, computeNumbers, computeTimings, readTimings, knownWorkflowNames, workflowNotes, verifyPage, unreachedWorkflows, renderMarkdown, fetchRuns, parseArgs, main };
