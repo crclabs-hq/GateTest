@@ -20,6 +20,7 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const DIRS = ['website/app', 'src', 'scripts', 'bin', 'lib'];
 const EXT = /\.(js|ts|tsx|mjs|cjs)$/;
+const { stripStringsAndComments } = require('../src/core/source-strip');
 const SKIP = new Set(['node_modules', '.next', '.git']);
 
 function files(dir, out = []) {
@@ -34,14 +35,14 @@ function files(dir, out = []) {
 }
 
 // Offsets of `.unsafe(` calls that are not inside a template-literal `${ }`.
+// Comments and string literals are masked by the repo's one stripper (positions
+// preserved), so prose that mentions `sql.unsafe(` never counts.
 function statementUnsafeCalls(src) {
   const bad = [];
+  const code = stripStringsAndComments(src);
   const re = /\.unsafe\s*\(/g;
   let m;
-  while ((m = re.exec(src))) {
-    const lineStart = src.lastIndexOf('\n', m.index) + 1;
-    const line = src.slice(lineStart, src.indexOf('\n', m.index) === -1 ? undefined : src.indexOf('\n', m.index));
-    if (/^\s*(\*|\/\/)/.test(line)) continue; // prose in a comment
+  while ((m = re.exec(code))) {
     const tick = src.lastIndexOf('`', m.index);
     const between = tick === -1 ? '' : src.slice(tick, m.index);
     const opened = (between.match(/\$\{/g) || []).length;
@@ -78,5 +79,7 @@ describe('sql.unsafe is only ever an embedded fragment', () => {
     assert.equal(statementUnsafeCalls('sql`WHERE a ${ok ? sql.unsafe(p) : sql.unsafe("TRUE")}`').length, 0);
     assert.equal(statementUnsafeCalls('sql`a ${x} b`;\n await sql.unsafe(q);').length, 1);
     assert.equal(statementUnsafeCalls(' * Embed it with `sql.unsafe(...)`: text').length, 0);
+    assert.equal(statementUnsafeCalls('/** An embeddable raw SQL fragment, as Neon\'s sql.unsafe(raw) returns. */\nconst x = 1;').length, 0);
+    assert.equal(statementUnsafeCalls('/*\n sql.unsafe(x)\n*/\n// await sql.unsafe(y)\nconst z = 1;').length, 0);
   });
 });

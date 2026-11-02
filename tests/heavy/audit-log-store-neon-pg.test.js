@@ -16,6 +16,8 @@
 //     fix registry) now create their tables
 //   - 20 concurrent recordEvent calls form one unbroken chain (writers serialise)
 //   - verifyChain walks the rows it wrote and detects a tampered row
+// GT_DB_DRIVER unset|neon runs the Neon client over the HTTP shim; GT_DB_DRIVER=pg
+// runs the site's pg Pool: the same assertions on both drivers.
 // No PostgreSQL 16+ installed: NOT CHECKED, never a pass; GATETEST_REQUIRE_PG=1 fails.
 // =============================================================================
 
@@ -25,7 +27,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { startLocalPg } = require('../helpers/pg-local');
-const { startNeonHttpShim } = require('../helpers/neon-http-shim');
+const { startDbFixture, driverMode } = require('../helpers/db-driver-mode');
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -38,8 +40,8 @@ const suite = !skip
     ? it(name, () => { assert.fail(`GATETEST_REQUIRE_PG=1 but ${skip}`); })
     : it(name, { skip }, () => {}));
 
-suite('audit log store on the real Neon client', () => {
-  let shim;
+suite('audit log store on the selected driver', () => {
+  let fixture;
   let sql;
   const store = require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'audit-log-store.js'));
 
@@ -49,14 +51,12 @@ suite('audit log store on the real Neon client', () => {
   };
 
   before(async () => {
-    const neonPkg = require(path.join(__dirname, '..', '..', 'website', 'node_modules', '@neondatabase', 'serverless'));
-    shim = await startNeonHttpShim(pg);
-    neonPkg.neonConfig.fetchEndpoint = () => shim.endpoint;
-    sql = neonPkg.neon(shim.url);
+    fixture = await startDbFixture(pg, driverMode());
+    sql = fixture.sql();
   });
 
   after(async () => {
-    if (shim) await shim.stop();
+    if (fixture) await fixture.stop();
     pg.stop();
   });
 
