@@ -249,7 +249,8 @@ test('fetchPlatformStatus: a hanging endpoint times out via the abort signal', a
   const r = await fetchPlatformStatus(fetchStub(200, '', { hang: true }), 'u', 30);
   assert.equal(r.ok, false);
   assert.match(r.error, /timed out after 30ms/);
-  assert.ok(Date.now() - started < 5000, 'must not wait for the hung request');
+  // 20 s is over 600x the 30 ms deadline; the request never settles, so only "waited on it" can exceed it.
+  assert.ok(Date.now() - started < 20_000, 'must not wait for the hung request');
 });
 
 // ---------------------------------------------------------------------------

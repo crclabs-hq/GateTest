@@ -9,6 +9,7 @@
 // findOwners.html:14 (a label with no `for`) keep blocking.
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 const AccessibilityModule = require('../src/modules/accessibility');
 
 const REL = 'django/contrib/admin/templates/registration/page.html';
@@ -66,16 +67,18 @@ describe('a11y:input-label — the opening tag is read in linear time', () => {
   // tests/string-guard-canonical.test.js). Every token ends at a boundary it
   // cannot share with the next, so a tag that never closes fails fast
   // instead of backtracking exponentially.
-  for (const [label, tail] of [
-    ['bare names', 'a '.repeat(1500)],
-    ['run-together name=value pairs', 'a=b'.repeat(700)],
-    ['unclosed template tags', '{% x %'.repeat(300)],
-    ['a run of equals signs', '='.repeat(2000)],
+  // Complexity, so growth and not a wall clock: 8x the tail costs ~8x when linear, ~64x (or an
+  // explosion) when the grammar backtracks, on a busy runner as on an idle one.
+  for (const [label, unit, count] of [
+    ['bare names', 'a ', 1500],
+    ['run-together name=value pairs', 'a=b', 700],
+    ['unclosed template tags', '{% x %', 300],
+    ['a run of equals signs', '=', 2000],
   ]) {
-    it(`${label} with no closing >`, () => {
-      const started = process.hrtime.bigint();
-      assert.strictEqual(new AccessibilityModule()._openingTag(`<input ${tail}`, 0), '');
-      assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 250, 'took too long');
+    it(`${label} with no closing >`, async () => {
+      const mod = new AccessibilityModule();
+      assert.strictEqual(mod._openingTag(`<input ${unit.repeat(count)}`, 0), '');
+      await assertNotSuperlinear(assert, `_openingTag ${label}`, (n) => { const tag = `<input ${unit.repeat(n)}`; return () => mod._openingTag(tag, 0); }, { sizes: [Math.ceil(count / 8), count] });
     });
   }
 });

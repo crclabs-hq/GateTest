@@ -1,5 +1,6 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 
 const CodeQualityModule = require('../src/modules/code-quality');
 
@@ -154,7 +155,7 @@ describe('CodeQualityModule — _neutraliseContent performance (Known Issue #40 
   // be here, not in the runner.
   const mod = new CodeQualityModule();
 
-  it('stays fast on a large, `/`-dense JSX-like file (was O(n^2), now O(n))', () => {
+  it('stays linear on a large, `/`-dense JSX-like file (was O(n^2), now O(n))', async () => {
     // Reproduces the shape that hung: many short JSX-like lines, each with
     // multiple `/` characters, repeated enough to reach a comparable size
     // to the file that triggered the original hang (~257KB).
@@ -162,11 +163,11 @@ describe('CodeQualityModule — _neutraliseContent performance (Known Issue #40 
     const content = line.repeat(3000); // ~270KB, comparable to the real repro file
     assert.ok(content.length > 200_000, 'fixture should be large enough to actually exercise the bug');
 
-    const start = Date.now();
-    const out = mod._neutraliseContent(content);
-    const elapsed = Date.now() - start;
+    // Growth, not a wall clock: the O(n^2) bug took 60 s+ on this file, and 8x the
+    // input costs ~64x the time under it but ~8x under the fix, on any machine.
+    await assertNotSuperlinear(assert, '_neutraliseContent', (n) => { const c = line.repeat(n); return () => mod._neutraliseContent(c); }, { sizes: [375, 3000] });
 
-    assert.ok(elapsed < 5000, `_neutraliseContent took ${elapsed}ms on a ${content.length}-byte JSX-dense file — expected well under 5s, the O(n^2) bug took 60s+`);
+    const out = mod._neutraliseContent(content);
     assert.strictEqual(out.length, content.length, 'neutralised output must preserve line/character positions');
   });
 });

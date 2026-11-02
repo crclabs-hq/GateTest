@@ -29,6 +29,11 @@
  *                          An NXDOMAIN from the system resolver only counts once an independent
  *                          resolver (`modules.estate.resolvers`, default 1.1.1.1 + 8.8.8.8) agrees;
  *                          a positive answer from any of them wins and the disagreement is printed.
+ *   dangling-cname         the name is a CNAME (chain) whose final target does not exist
+ *                          (NXDOMAIN, confirmed by an independent resolver like `dead`): the
+ *                          record is still in the zone, so whoever claims the target serves
+ *                          content on our name — a subdomain-takeover risk, worst when the
+ *                          target is under a third-party service suffix
  *   unexpected-ip          resolves outside `expectedIps` / `expectedCidrs`
  *                          (the address family is only judged when the allowlist
  *                          names at least one entry of that family)
@@ -39,9 +44,9 @@
  *                          non-public address (set `allowPrivate: true` to probe
  *                          internal hosts), 429, or the budget/host cap was hit
  *
- * Precedence when one host trips several: dead > unexpected-ip >
+ * Precedence when one host trips several: dangling-cname > dead > unexpected-ip >
  * gateway-up-app-dead > redirects-off-estate > auth-wall; the message names
- * the runner-up. Error: gateway-up-app-dead, dead, unexpected-ip, 5xx,
+ * the runner-up. Error: gateway-up-app-dead, dead, dangling-cname, unexpected-ip, 5xx,
  * expired certificate. Warning: auth-wall, redirects-off-estate, 4xx,
  * expiring / mismatched / untrusted certificate.
  *
@@ -84,17 +89,21 @@ const {
   buildAllowlist,
   isGatewayResponse,
   defaultResolve,
+  defaultResolveCname,
   pinnedLookup,
   defaultProbe,
   defaultFetchText,
   defaultTlsSans,
   pool,
+  registrableDomain,
 } = require('./estate-helpers');
 
 class EstateModule extends BaseModule {
   constructor(deps = {}) {
-    super('estate', 'Estate — discover sibling hosts (list, sitemap, TLS SAN, links) and give each a verdict: ok, gateway-up-app-dead, dead, unexpected-ip, redirects-off-estate, auth-wall');
+    super('estate', 'Estate — discover sibling hosts (list, sitemap, TLS SAN, links) and give each a verdict: ok, gateway-up-app-dead, dead, dangling-cname, unexpected-ip, redirects-off-estate, auth-wall');
     this.resolve = deps.resolve || null;
+    // The default CNAME walk is live DNS, so a test that stubs `resolve` gets no CNAME lookup unless it stubs that too.
+    this.resolveCname = deps.resolveCname || (deps.resolve ? null : defaultResolveCname);
     this.probe = deps.probe || defaultProbe;
     this.fetchText = deps.fetchText || defaultFetchText;
     this.tlsSans = deps.tlsSans || defaultTlsSans;
@@ -322,6 +331,8 @@ class EstateModule extends BaseModule {
         return { ...out, verdict: 'not-checked', message: `system resolver says ${codes.join('/')} but no independent resolver could confirm (${(dnsRes.checkedBy || []).join('; ')}) — not a verdict` };
       }
       if (nx || nodata) {
+        const dangling = await this._danglingCname(host, resolvers, out);
+        if (dangling) return dangling;
         const seen = dnsRes.checkedBy ? dnsRes.checkedBy.join('; ') : codes.join('/') || 'no answer';
         return {
           ...out,
@@ -437,6 +448,30 @@ class EstateModule extends BaseModule {
     return { ...out, verdict, severity, message, suggestion };
   }
 
+  /** A CNAME chain ending at a nonexistent name -> a dangling-cname outcome, not-checked, or null (not this case). */
+  async _danglingCname(host, resolvers, out) {
+    if (!this.resolveCname) return null;
+    const cn = await this.resolveCname(host, resolvers);
+    if (!cn || !cn.dead || !Array.isArray(cn.chain) || cn.chain.length === 0) return null;
+    const target = cn.chain[cn.chain.length - 1];
+    const path = [host, ...cn.chain].join(' -> ');
+    if (cn.confirm === 'unavailable') {
+      return { ...out, verdict: 'not-checked', message: `${host} is a CNAME to ${target}, which the system resolver says does not exist, but no independent resolver could confirm (${(cn.checkedBy || []).join('; ')}) — not a verdict` };
+    }
+    const thirdParty = registrableDomain(estateKey(host)) !== registrableDomain(target);
+    const risk = thirdParty
+      ? `${target} is under a different domain than ${host}, likely a third-party service suffix: anyone who can claim that name there serves content on ${host}, the highest-risk case`
+      : `${target} is under the same parent domain, so only someone who can register or delegate it in your own zone could claim it`;
+    return {
+      ...out,
+      verdict: 'dangling-cname',
+      severity: 'error',
+      message: `CNAME ${path} ends at ${target}, which does not exist (NXDOMAIN)${cn.confirm === 'unconfirmed' ? ' — system resolver only, unconfirmed' : ''}. Subdomain-takeover risk: whoever registers or claims ${target} serves content on ${host}; ${risk}`,
+      evidence: `resolve CNAME ${path}; A/AAAA ${target} -> ${(cn.checkedBy || []).join('; ') || 'ENOTFOUND'}`,
+      suggestion: `Delete the CNAME for ${host}, or claim and publish ${target} so the record points at something you control.`,
+    };
+  }
+
   _tlsFindings(t) {
     if (!t) return [];
     const out = [];
@@ -465,3 +500,4 @@ module.exports.isNonPublicAddress = isNonPublicAddress;
 module.exports.isGatewayResponse = isGatewayResponse;
 module.exports.pinnedLookup = pinnedLookup;
 module.exports.defaultResolve = defaultResolve;
+module.exports.defaultResolveCname = defaultResolveCname;

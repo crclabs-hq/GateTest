@@ -14,16 +14,22 @@
  * heavy lifting happens client-side, behind their own fetches), so a real
  * failure here is a real regression regardless of environment.
  *
- * API routes are asserted 200 OR 503 with a "not configured" body — never
- * 500+. This environment (and this repo's CI, which sets no DATABASE_URL —
- * see .github/workflows/ci.yml) has no live Postgres, and this codebase's
- * own convention (audit-log/route.ts's documented "DEGRADATION: If
- * DATABASE_URL is unset, returns 503" behaviour) treats a missing DB as a
- * graceful, reported degradation rather than a crash. Several routes were
- * fixed in this same change to follow that convention consistently
- * (compliance-status.ts, keys/route.ts, metrics/launch/route.ts,
- * stats/route.ts all threw/500'd on a missing DATABASE_URL before this).
- * A genuine 500 anywhere still fails the test.
+ * The site runs against a REAL PostgreSQL. Since GT-3.4 a sign-in records a
+ * row in admin_sessions and refuses (503) when no database is reachable, so a
+ * signed-in smoke test needs one. The site's driver is Neon's HTTP client, not
+ * the wire protocol, so tests/helpers/neon-http-shim.js serves the Neon SQL
+ * endpoint over a throwaway local PostgreSQL (tests/helpers/pg-local.js) and
+ * tests/helpers/neon-fetch-preload.cjs (a `node --require` preload on the
+ * spawned server) sends the driver's requests to it: production code is not
+ * touched. The site's own migration runner applies website/migrations/*.sql.
+ *
+ * API routes are asserted 200, except the ones in DOCUMENTED_503 below, which
+ * cannot answer 200 here for a reason named per route (a third-party credential
+ * or a backing service that does not exist in a test). A route there must still
+ * answer its documented 503, and a genuine 500 anywhere fails the test.
+ *
+ * Without PostgreSQL binaries the file reports ONE "not checked" skip (as the
+ * other pg tests do); GATETEST_REQUIRE_PG=1 (the nightly heavy run) fails it.
  *
  * Every admin API route — github-profiles included, which used to demand
  * the plaintext password in a header instead — authenticates with the
@@ -37,6 +43,8 @@ const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
+const { startLocalPg } = require('../helpers/pg-local');
+const { startNeonHttpShim } = require('../helpers/neon-http-shim');
 
 const REPO = path.join(__dirname, '..', '..');
 const WEBSITE = path.join(REPO, 'website');
@@ -44,6 +52,7 @@ const BUILD_TIMEOUT_MS = 300_000;
 const START_TIMEOUT_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 
+const PRELOAD = path.join(REPO, 'tests', 'helpers', 'neon-fetch-preload.cjs');
 const TEST_PASSWORD = 'gatetest-smoke-691-' + Math.random().toString(36).slice(2);
 
 const PAGES = [
@@ -92,10 +101,24 @@ const API_ROUTES = [
   '/api/admin/overview',
 ];
 
+const pg = startLocalPg();
+const skip = pg.available ? false : `not checked: ${pg.reason}`;
+if (skip) process.stdout.write(`# admin-signed-in-smoke: ${skip}\n`);
+
+// Unavailable: ONE skipped test (or a failure when the nightly run requires PG),
+// the same shape as tests/heavy/admin-session-store-pg.test.js.
+const required = process.env.GATETEST_REQUIRE_PG === '1';
+const suite = !skip
+  ? describe
+  : (name) => (required
+    ? it(name, () => { assert.fail(`GATETEST_REQUIRE_PG=1 but ${skip}`); })
+    : it(name, { skip }, () => {}));
+
 let port;
 let baseUrl;
 let serverProc;
 let cookie;
+let shim;
 
 function findFreePort() {
   return new Promise((resolve, reject) => {
@@ -187,169 +210,223 @@ function ensureWebsiteBuild() {
   });
 }
 
-before(async () => {
-  ensureWebsiteBuild();
-
-  port = await findFreePort();
-  baseUrl = `http://127.0.0.1:${port}`;
-
-  serverProc = spawn('npx', ['next', 'start', '-p', String(port)], {
-    cwd: WEBSITE,
-    shell: true,
-    // POSIX: own process group, so teardown can kill `sh -c` AND the real
-    // `next start` under it in one signal (see `after`). Windows keeps the
-    // default: `taskkill /T` walks the tree there.
-    detached: process.platform !== 'win32',
-    env: {
-      ...process.env,
-      GATETEST_ADMIN_PASSWORD: TEST_PASSWORD,
-      NEXT_PUBLIC_BASE_URL: baseUrl,
-      PORT: String(port),
-    },
-    stdio: 'pipe',
-  });
-
-  await waitForServer(baseUrl, Date.now() + START_TIMEOUT_MS);
-
-  const loginRes = await fetchWithTimeout(`${baseUrl}/api/admin/auth`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: TEST_PASSWORD }),
-  });
-  assert.equal(loginRes.status, 200, 'signed-in smoke test could not log in');
-  const setCookie = loginRes.headers.get('set-cookie') || '';
-  cookie = setCookie.split(';')[0];
-  assert.ok(cookie && cookie.includes('='), 'login did not return a session cookie');
-});
-
-after(async () => {
-  if (!serverProc || serverProc.killed) return;
-  // Killing is not enough on its own — a fire-and-forget kill let this test
-  // file finish all 28 assertions green and STILL get cancelled by
-  // run-tests.js as "still running at the file timeout": the child (and, on
-  // Windows, the cmd.exe wrapper `spawn(..., {shell:true})` actually tracks
-  // instead of the real `next start` process under it) hadn't exited yet,
-  // and Node's `node --test` process doesn't exit until every handle it
-  // opened — including the pipes to that child's stdio — has actually
-  // closed. So this waits for the real exit instead of just requesting it.
-  await new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    serverProc.once('exit', done);
-    serverProc.once('close', done);
-
-    if (process.platform === 'win32') {
-      // `taskkill /T` kills the whole process tree (the cmd.exe wrapper AND
-      // the `next start` process it launched), not just the tracked pid.
-      try {
-        execFileSync('taskkill', ['/pid', String(serverProc.pid), '/T', '/F'], { stdio: 'ignore' });
-      } catch {
-        // error-ok — process may have already exited
-      }
-    } else {
-      // `shell: true` means serverProc.pid is `sh -c`, not `next start`.
-      // SIGKILL to that pid alone orphans the real server, which keeps its
-      // end of our stdio pipes open — and `node --test` cannot exit while a
-      // pipe handle is alive. 2026-09-24 (#725): every heavy run on main
-      // finished all 28 assertions green and was then cancelled at the
-      // 120 s file timeout for exactly this reason. Kill the whole process
-      // group (spawned `detached`, so the group id is the pid).
-      try {
-        process.kill(-serverProc.pid, 'SIGKILL');
-      } catch {
-        serverProc.kill('SIGKILL'); // error-ok — group gone; kill the leader
-      }
-    }
-
-    // Belt: if neither event fires (a defunct/already-reaped child on some
-    // platform), don't hang the suite forever waiting for it.
-    setTimeout(done, 5000).unref();
-  });
-
-  // Braces: whatever survived the kill, nothing it holds may keep THIS
-  // process alive. Closing our ends of the pipes is what lets the runner
-  // read the summary line and end the file.
-  for (const stream of [serverProc.stdin, serverProc.stdout, serverProc.stderr]) {
-    if (stream && !stream.destroyed) stream.destroy();
-  }
-});
-
-function authedHeaders() {
-  return { Cookie: cookie };
+/**
+ * Apply website/migrations/*.sql the way production does: the site's own
+ * runner (app/lib/control/migrate.ts), through the real Neon client, so the
+ * transactions and the ledger go over the shim too.
+ */
+async function migrateThroughShim(theShim) {
+  const neonPkg = require(path.join(WEBSITE, 'node_modules', '@neondatabase', 'serverless'));
+  neonPkg.neonConfig.fetchEndpoint = () => theShim.endpoint;
+  const { loadControl } = require('../control-harness');
+  const { ensureMigrated } = loadControl('app/lib/control/migrate.ts');
+  const result = await ensureMigrated(neonPkg.neon(theShim.url), { dir: path.join(WEBSITE, 'migrations') });
+  assert.equal(result.state, 'ok', `migrations did not apply: ${result.reason}`);
+  assert.ok(result.applied.length > 0, 'no migration was applied to the fresh database');
 }
 
-describe('admin pages render when signed in', () => {
-  for (const p of PAGES) {
-    it(`GET ${p} → 200, no server error`, async () => {
-      const res = await fetchWithTimeout(`${baseUrl}${p}`, { headers: authedHeaders() });
-      assert.equal(res.status, 200, `${p} returned ${res.status}`);
-      const body = await res.text();
-      assert.ok(
-        !/Application error: a (server-side|client-side) exception has occurred/i.test(body),
-        `${p} rendered a Next.js error boundary`,
-      );
+suite('admin signed-in smoke against a real PostgreSQL', () => {
+  before(async () => {
+    ensureWebsiteBuild();
+
+    shim = await startNeonHttpShim(pg);
+    await migrateThroughShim(shim);
+
+    port = await findFreePort();
+    baseUrl = `http://127.0.0.1:${port}`;
+
+    serverProc = spawn('npx', ['next', 'start', '-p', String(port)], {
+      cwd: WEBSITE,
+      shell: true,
+      // POSIX: own process group, so teardown can kill `sh -c` AND the real
+      // `next start` under it in one signal (see `after`). Windows keeps the
+      // default: `taskkill /T` walks the tree there.
+      detached: process.platform !== 'win32',
+      env: {
+        ...process.env,
+        GATETEST_ADMIN_PASSWORD: TEST_PASSWORD,
+        // The site's Neon HTTP traffic goes to the shim over the real PostgreSQL.
+        DATABASE_URL: shim.url,
+        GT_NEON_DRIVER_ORIGIN: shim.driverOrigin,
+        GT_NEON_SHIM_ORIGIN: shim.origin,
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require ${JSON.stringify(PRELOAD)}`].filter(Boolean).join(' '),
+        NEXT_PUBLIC_BASE_URL: baseUrl,
+        PORT: String(port),
+      },
+      stdio: 'pipe',
     });
-  }
-});
 
-describe('admin Overview (PR #3) answers in three states, never a blank', () => {
-  it('GET /api/admin/overview → 200, every panel in ok / failed / cannot-tell, a server request id', async () => {
-    const res = await fetchWithTimeout(`${baseUrl}/api/admin/overview`, { headers: authedHeaders() });
-    assert.equal(res.status, 200);
-    assert.match(res.headers.get('x-request-id') || '', /^ov_/);
-    const body = await res.json();
-    const keys = ['readiness', 'queue', 'worker', 'deliveries', 'scans', 'integrations', 'secrets'];
-    for (const k of keys) assert.ok(['ok', 'failed', 'cannot-tell'].includes(body.panels[k] && body.panels[k].state), `${k}: ${JSON.stringify(body.panels[k])}`);
-    assert.ok(Array.isArray(body.actions));
-    assert.doesNotMatch(JSON.stringify(body), /ANTHROPIC/, 'console ids only');
+    await waitForServer(baseUrl, Date.now() + START_TIMEOUT_MS);
+
+    const loginRes = await fetchWithTimeout(`${baseUrl}/api/admin/auth`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: TEST_PASSWORD }),
+    });
+    assert.equal(loginRes.status, 200, 'signed-in smoke test could not log in');
+    const setCookie = loginRes.headers.get('set-cookie') || '';
+    cookie = setCookie.split(';')[0];
+    assert.ok(cookie && cookie.includes('='), 'login did not return a session cookie');
+    // The base schema, the way an operator creates it on a fresh database
+    // (POST /api/db/init, idempotent, admin-only; the control-plane migrations
+    // were applied above through the site's own runner).
+    const initRes = await fetchWithTimeout(`${baseUrl}/api/db/init`, {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: baseUrl },
+    });
+    assert.equal(initRes.status, 200, `POST /api/db/init returned ${initRes.status}: ${(await initRes.text()).slice(0, 300)}`);
+    // Positive control: the site really reached the database through the shim
+    // (a server that never used it would make every 200 below mean nothing).
+    assert.ok(shim.stats.requests > 0, 'the site made no database request through the shim');
   });
 
-  it('GET /admin/secrets/<not a variable name> → 404, not the panel', async () => {
-    const res = await fetchWithTimeout(`${baseUrl}/admin/secrets/not-a-name`, { headers: authedHeaders() });
-    assert.equal(res.status, 404);
-  });
-});
+  after(async () => {
+    if (!serverProc || serverProc.killed) return;
+    // Killing is not enough on its own — a fire-and-forget kill let this test
+    // file finish all 28 assertions green and STILL get cancelled by
+    // run-tests.js as "still running at the file timeout": the child (and, on
+    // Windows, the cmd.exe wrapper `spawn(..., {shell:true})` actually tracks
+    // instead of the real `next start` process under it) hadn't exited yet,
+    // and Node's `node --test` process doesn't exit until every handle it
+    // opened — including the pipes to that child's stdio — has actually
+    // closed. So this waits for the real exit instead of just requesting it.
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      serverProc.once('exit', done);
+      serverProc.once('close', done);
 
-describe('admin API index routes respond when signed in', () => {
-  for (const route of API_ROUTES) {
-    it(`GET ${route} → 200 or a documented 503, never a server error`, async () => {
-      const res = await fetchWithTimeout(`${baseUrl}${route}`, { headers: authedHeaders() });
-      if (res.status !== 200 && res.status !== 503) {
-        const body = await res.text().catch(() => '');
-        assert.fail(`${route} returned ${res.status}: ${body.slice(0, 300)}`);
+      if (process.platform === 'win32') {
+        // `taskkill /T` kills the whole process tree (the cmd.exe wrapper AND
+        // the `next start` process it launched), not just the tracked pid.
+        try {
+          execFileSync('taskkill', ['/pid', String(serverProc.pid), '/T', '/F'], { stdio: 'ignore' });
+        } catch {
+          // error-ok — process may have already exited
+        }
+      } else {
+        // `shell: true` means serverProc.pid is `sh -c`, not `next start`.
+        // SIGKILL to that pid alone orphans the real server, which keeps its
+        // end of our stdio pipes open — and `node --test` cannot exit while a
+        // pipe handle is alive. 2026-09-24 (#725): every heavy run on main
+        // finished all 28 assertions green and was then cancelled at the
+        // 120 s file timeout for exactly this reason. Kill the whole process
+        // group (spawned `detached`, so the group id is the pid).
+        try {
+          process.kill(-serverProc.pid, 'SIGKILL');
+        } catch {
+          serverProc.kill('SIGKILL'); // error-ok — group gone; kill the leader
+        }
       }
+
+      // Belt: if neither event fires (a defunct/already-reaped child on some
+      // platform), don't hang the suite forever waiting for it.
+      setTimeout(done, 5000).unref();
     });
-  }
-});
 
-// Admin PR #6 — "Health and deploy truth" (docs/admin-audit/05-synthesis.md
-// proof 6). Status codes are not enough here: the page keys its rows on the
-// roster in health-composite.js, so the LIVE route must answer exactly that
-// roster, and the build status must carry the readiness relation the page
-// and the top bar print. A route that drifts from the roster leaves a row
-// reading "Not checked" forever (the "github" vs "gluecron" defect).
-describe('health and deploy truth: the live routes answer what the page reads', () => {
-  const { SELF_TEST_CHECKS } = require(path.join(WEBSITE, 'app', 'lib', 'health-composite.js'));
-
-  it('GET /api/admin/health answers every roster id exactly once, and Ready agrees with missingRequired', async () => {
-    const res = await fetchWithTimeout(`${baseUrl}/api/admin/health`, { headers: authedHeaders() });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.deepEqual(body.checks.map((c) => c.id), SELF_TEST_CHECKS.map((c) => c.id));
-    for (const c of body.checks) assert.ok(['ok', 'warn', 'fail'].includes(c.status), `${c.id}: ${c.status}`);
-    assert.equal(body.ready, body.missingRequired.length === 0);
+    // Braces: whatever survived the kill, nothing it holds may keep THIS
+    // process alive. Closing our ends of the pipes is what lets the runner
+    // read the summary line and end the file.
+    for (const stream of [serverProc.stdin, serverProc.stdout, serverProc.stderr]) {
+      if (stream && !stream.destroyed) stream.destroy();
+    }
   });
 
-  it('GET /api/admin/build-status carries the readiness relation with a known mark', async () => {
-    const res = await fetchWithTimeout(`${baseUrl}/api/admin/build-status`, { headers: authedHeaders() });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.ok(['pass', 'high', 'notrun'].includes(body.relation && body.relation.mark), JSON.stringify(body.relation));
-    // Stale is deployed ≠ main: an uncompared build is null (cannot tell), never false.
-    if (!body.main.checked) assert.equal(body.buildStale, null);
+  after(async () => {
+    if (shim) await shim.stop();
+    pg.stop();
+  });
+
+  function authedHeaders() {
+    return { Cookie: cookie };
+  }
+
+  describe('admin pages render when signed in', () => {
+    for (const p of PAGES) {
+      it(`GET ${p} → 200, no server error`, async () => {
+        const res = await fetchWithTimeout(`${baseUrl}${p}`, { headers: authedHeaders() });
+        assert.equal(res.status, 200, `${p} returned ${res.status}`);
+        const body = await res.text();
+        assert.ok(
+          !/Application error: a (server-side|client-side) exception has occurred/i.test(body),
+          `${p} rendered a Next.js error boundary`,
+        );
+      });
+    }
+  });
+
+  describe('admin Overview (PR #3) answers in three states, never a blank', () => {
+    it('GET /api/admin/overview → 200, every panel in ok / failed / cannot-tell, a server request id', async () => {
+      const res = await fetchWithTimeout(`${baseUrl}/api/admin/overview`, { headers: authedHeaders() });
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('x-request-id') || '', /^ov_/);
+      const body = await res.json();
+      const keys = ['readiness', 'queue', 'worker', 'deliveries', 'scans', 'integrations', 'secrets'];
+      for (const k of keys) assert.ok(['ok', 'failed', 'cannot-tell'].includes(body.panels[k] && body.panels[k].state), `${k}: ${JSON.stringify(body.panels[k])}`);
+      assert.ok(Array.isArray(body.actions));
+      assert.doesNotMatch(JSON.stringify(body), /ANTHROPIC/, 'console ids only');
+    });
+
+    it('GET /admin/secrets/<not a variable name> → 404, not the panel', async () => {
+      const res = await fetchWithTimeout(`${baseUrl}/admin/secrets/not-a-name`, { headers: authedHeaders() });
+      assert.equal(res.status, 404);
+    });
+  });
+
+  // Routes that cannot answer 200 against this database, and why. Each must
+  // still answer exactly this status; anything else (a 500 above all) fails.
+  const DOCUMENTED = {
+    '/api/admin/repos': {
+      status: 503,
+      why: 'needs a GitHub token, a third-party credential a test does not hold',
+      body: /No GitHub token configured/,
+    },
+  };
+
+  describe('admin API index routes respond 200 against a real database', () => {
+    for (const route of API_ROUTES) {
+      const documented = DOCUMENTED[route];
+      it(`GET ${route} -> ${documented ? documented.status : 200}${documented ? ` (${documented.why})` : ''}`, async () => {
+        const res = await fetchWithTimeout(`${baseUrl}${route}`, { headers: authedHeaders() });
+        const want = documented ? documented.status : 200;
+        if (res.status !== want) {
+          const body = await res.text().catch(() => '');
+          assert.fail(`${route} returned ${res.status}, expected ${want}: ${body.slice(0, 300)}`);
+        }
+        if (documented) assert.match(await res.text(), documented.body, `${route} answered ${want} for a different reason`);
+      });
+    }
+  });
+
+  // Admin PR #6 — "Health and deploy truth" (docs/admin-audit/05-synthesis.md
+  // proof 6). Status codes are not enough here: the page keys its rows on the
+  // roster in health-composite.js, so the LIVE route must answer exactly that
+  // roster, and the build status must carry the readiness relation the page
+  // and the top bar print. A route that drifts from the roster leaves a row
+  // reading "Not checked" forever (the "github" vs "gluecron" defect).
+  describe('health and deploy truth: the live routes answer what the page reads', () => {
+    const { SELF_TEST_CHECKS } = require(path.join(WEBSITE, 'app', 'lib', 'health-composite.js'));
+
+    it('GET /api/admin/health answers every roster id exactly once, and Ready agrees with missingRequired', async () => {
+      const res = await fetchWithTimeout(`${baseUrl}/api/admin/health`, { headers: authedHeaders() });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.deepEqual(body.checks.map((c) => c.id), SELF_TEST_CHECKS.map((c) => c.id));
+      for (const c of body.checks) assert.ok(['ok', 'warn', 'fail'].includes(c.status), `${c.id}: ${c.status}`);
+      assert.equal(body.ready, body.missingRequired.length === 0);
+    });
+
+    it('GET /api/admin/build-status carries the readiness relation with a known mark', async () => {
+      const res = await fetchWithTimeout(`${baseUrl}/api/admin/build-status`, { headers: authedHeaders() });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.ok(['pass', 'high', 'notrun'].includes(body.relation && body.relation.mark), JSON.stringify(body.relation));
+      // Stale is deployed ≠ main: an uncompared build is null (cannot tell), never false.
+      if (!body.main.checked) assert.equal(body.buildStale, null);
+    });
   });
 });

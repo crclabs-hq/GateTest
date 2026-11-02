@@ -220,7 +220,8 @@ describe('health-composite: runCheck / runChecks never hang, never throw', () =>
     const r = await runCheck(never, { timeoutMs: 40, onTimeout: 'down' });
     assert.strictEqual(r.status, 'down');
     assert.match(r.reason, /no answer within 40 ms/);
-    assert.ok(r.latencyMs >= 35 && r.latencyMs < 1000, `latency ${r.latencyMs}`);
+    // A timer never fires early (>= 35 of 40 ms); the ceiling is 250x the deadline: it separates "cut off" from "waited on the probe", which load cannot blur.
+    assert.ok(r.latencyMs >= 35 && r.latencyMs < 10_000, `latency ${r.latencyMs}`);
   });
 
   it('a throwing probe becomes the chosen status with a fixed reason — never its message', async () => {
@@ -245,12 +246,17 @@ describe('health-composite: runCheck / runChecks never hang, never throw', () =>
     assert.strictEqual(typeof r.latencyMs, 'number');
   });
 
-  it('runChecks runs probes in parallel: three 60 ms probes finish in well under 180 ms', async () => {
-    const slow = () => new Promise((resolve) => setTimeout(() => resolve({ status: 'ok', reason: 'connected' }), 60));
-    const started = Date.now();
-    const out = await runChecks({ db: slow, queue: slow, ai: slow }, { timeouts: { db: 500, queue: 500, ai: 500 } });
-    const elapsed = Date.now() - started;
-    assert.ok(elapsed < 170, `elapsed ${elapsed} ms`);
+  it('runChecks runs probes in parallel: all three have started before any one has finished', async () => {
+    // Ordering, not elapsed time: each probe waits on a gate the test opens, so a runner that
+    // awaited them one at a time would have started only the first when the gates are still shut.
+    const gates = [];
+    let startedCount = 0;
+    const gated = () => new Promise((resolve) => { startedCount += 1; gates.push(() => resolve({ status: 'ok', reason: 'connected' })); });
+    const pending = runChecks({ db: gated, queue: gated, ai: gated }, { timeouts: { db: 500, queue: 500, ai: 500 } });
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+    assert.strictEqual(startedCount, 3, 'all three probes were started while none had finished');
+    gates.forEach((open) => open());
+    const out = await pending;
     assert.deepStrictEqual(Object.keys(out), ['db', 'queue', 'ai']);
     assert.strictEqual(out.queue.status, 'ok');
   });
@@ -263,7 +269,10 @@ describe('health-composite: runCheck / runChecks never hang, never throw', () =>
       { db: fine, queue: fine, ai: fine, mail: fine, runtime: never },
       { timeouts: { runtime: 50 }, onTimeout: { runtime: 'down' } },
     );
-    assert.ok(Date.now() - started < 1000);
+    // It answered at all (a probe that never settles would hold it forever; the runner's per-file
+    // timeout is the hang guard). The 10 s bound is 200x the 50 ms deadline, so a busy runner
+    // cannot trip it; it only separates "gave up at the deadline" from "waited on the hung probe".
+    assert.ok(Date.now() - started < 10_000);
     const v = composeHealth(out);
     assert.strictEqual(v.status, 'degraded');
     assert.deepStrictEqual(v.failing, ['runtime']);

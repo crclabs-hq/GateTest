@@ -90,9 +90,9 @@ describe('backoff is scoped to the rate-limit bucket', () => {
     });
     assert.strictEqual((await helpers.fetchPage(`${base}/api/x`, 5000)).rateLimited, true);
     const other = createMeter();
-    const t0 = Date.now();
     await helpers.fetchPage(`${base}/pricing`, 5000, undefined, null, other);
-    assert.ok(Date.now() - t0 < 400, 'control: /pricing goes straight out');
+    // The meter records every wait the crawler imposed on itself: none means it went straight out.
+    assert.strictEqual(other.politenessMs, 0, 'control: /pricing goes straight out');
     assert.strictEqual(other.retryAfterMs, 0);
     const same = createMeter();
     await helpers.fetchPage(`${base}/api/x`, 5000, undefined, null, same);

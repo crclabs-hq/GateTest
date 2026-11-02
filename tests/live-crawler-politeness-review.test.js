@@ -162,7 +162,10 @@ describe('the time budget', () => {
     helpers.setHostPacing(base, 1000);
     const meter = createMeter();
     for (const u of ['/a', '/b', '/c']) await helpers.fetchPage(`${base}${u}`, 5000, undefined, null, meter);
-    assert.ok(meter.politenessMs <= 350, `waits stopped at the cap, slept ${meter.politenessMs}ms`);
+    // The budget's own ledger of the waits it granted (deterministic); meter.politenessMs is the
+    // measured sleep, which a busy runner stretches past the cap.
+    assert.ok(helpers.politenessBudgetState().usedMs <= 300, `waits stopped at the cap, granted ${helpers.politenessBudgetState().usedMs}ms`);
+    assert.ok(meter.politenessMs > 0, 'the control: some politeness wait did happen');
     assert.strictEqual(helpers.politenessBudgetState().hit, true);
     assert.deepStrictEqual(notFetchedLines({ politeness: { politenessBudget: helpers.politenessBudgetState() } }).length, 1);
     helpers._resetBackoff();

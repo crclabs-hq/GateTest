@@ -8,6 +8,7 @@
 // shape that differs from it in the one fact the rule now reads.
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -472,12 +473,16 @@ describe('perf:event-cleanup — review c3237121: a classic script\'s top-level 
 });
 
 describe('perf:event-cleanup — reading a classic script stays linear', () => {
-  it('thousands of leading doc comments and no "use strict" directive do not backtrack', () => {
-    const docs = Array.from({ length: 3000 }, (_, i) => `/** doc ${i} */\nvar v${i} = ${i};`).join('\n');
-    const src = `${docs}\nfunction boot(){ window.addEventListener("a", f); window.addEventListener("b", g); document.addEventListener("c", h); }\nboot();\n`;
-    const started = process.hrtime.bigint();
-    new PerformanceModule()._leakyListenerCount(src, { raw: src, isExternallyReferenced: () => true });
-    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 3000, 'took too long');
+  it('thousands of leading doc comments and no "use strict" directive do not backtrack', async () => {
+    const sourceOf = (n) => {
+      const docs = Array.from({ length: n }, (_, i) => `/** doc ${i} */\nvar v${i} = ${i};`).join('\n');
+      return `${docs}\nfunction boot(){ window.addEventListener("a", f); window.addEventListener("b", g); document.addEventListener("c", h); }\nboot();\n`;
+    };
+    const mod = new PerformanceModule();
+    const count = (src) => mod._leakyListenerCount(src, { raw: src, isExternallyReferenced: () => true });
+    assert.ok(count(sourceOf(3000)) !== undefined, 'the 3000-comment source is read');
+    // Growth, not a wall clock: 8x the comments must cost ~8x.
+    await assertNotSuperlinear(assert, '_leakyListenerCount', (n) => { const src = sourceOf(n); return () => count(src); }, { sizes: [375, 3000] });
   });
 });
 
