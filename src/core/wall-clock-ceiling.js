@@ -17,8 +17,9 @@
  *     SAME hunk (`const ms = Date.now() - t`, or `end - start` where an operand is a time point
  *     assigned from a clock read in that hunk; `end = items.length` is not one, or a call to a timing helper the
  *     hunk removes too), or
- *   - a property `name: <A - B>` of an object literal in the removed lines (`{ elapsedMs: Date.now() - t }`)
- *     under the same both-operands-are-time-points rule, capped as `name` or `obj.name`. A variable merely called `ms` or `elapsed` proves nothing
+ *   - `r.name` where the removed lines declare `const r = { name: <A - B> }` (the literal the whole
+ *     initializer, `name` a unique top-level key, no spread, `r` never re-written, merged into or
+ *     having `r.name` / `r[...]` written), under the same both-operands-are-time-points rule. A variable merely called `ms` or `elapsed` proves nothing
  *     (it may be a counter), and a member access (`result.ms`, `res.durationMs`)
  *     is somebody else's number: both stay removed assertions.
  * The ceiling is a literal or a bare CONSTANT (`BOUND_MS`); arithmetic on it is a
@@ -102,11 +103,58 @@ function timingHelperCall(name, maskedLine, removedLines) {
   return false;
 }
 
-/** The removed line whose object literal carries `name: <A - B>` with both operands time points (a plain key: shorthand and computed keys are not read), or null. */
-function propertyClockDiff(name, masked, maskedText, removedLines) {
-  const re = new RegExp(`[{,]\\s*${name.replace(/\$/g, '\\$')}\\s*:\\s*([^,;}\\n]*)`, 'g');
-  for (let i = 0; i < masked.length; i += 1) {
-    for (const m of masked[i].matchAll(re)) if (hasTimePointDiff(m[1], maskedText)) return removedLines[i];
+const OPENERS = '([{';
+const CLOSERS = ')]}';
+
+/** The text of the `{...}` literal opening at `from` and the index after it, or null when unbalanced. */
+function balancedLiteral(text, from) {
+  let depth = 0;
+  for (let i = from; i < text.length; i += 1) {
+    if (OPENERS.includes(text[i])) depth += 1;
+    else if (CLOSERS.includes(text[i]) && (depth -= 1) === 0) return { body: text.slice(from + 1, i), end: i + 1 };
+  }
+  return null;
+}
+
+/** Top-level comma-separated parts of an object-literal body. */
+function topLevelParts(body) {
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of body) {
+    if (OPENERS.includes(ch)) depth += 1;
+    else if (CLOSERS.includes(ch)) depth -= 1;
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
+  }
+  parts.push(cur);
+  return parts.map((x) => x.trim()).filter(Boolean);
+}
+
+/** Is `r` (or `r.name` / `r[...]`) mutated, re-declared or merged into anywhere in the masked text, beyond its one declaring write? */
+function objectMutated(r, name, maskedText) {
+  const x = esc(r);
+  if (writesTo(r, maskedText).length !== 1) return true;
+  const member = `(?<![\\w$.])${x}\\s*(?:\\.\\s*${esc(name)}(?![\\w$])|\\[[^\\]]*\\])`;
+  return [
+    `${member}\\s*(?:=(?![=>])|\\+\\+|--|${COMPOUND})`,
+    `(?:\\+\\+|--)\\s*${member}`,
+    `\\bdelete\\s+${member}`,
+    `\\bObject\\s*\\.\\s*assign\\s*\\(\\s*${x}(?![\\w$])`,
+  ].some((src) => new RegExp(src).test(maskedText));
+}
+
+/** The removed line declaring `const|let|var r = { ..., name: A - B, ... }` (the literal is the whole initializer, `name` a top-level non-duplicated key, no spread, `r` never mutated), or null. */
+function propertyClockDiff(r, name, masked, maskedText, removedLines) {
+  const decl = new RegExp(`(?:const|let|var)\\s+${esc(r)}\\s*=\\s*\\{`, 'g');
+  for (const m of maskedText.matchAll(decl)) {
+    const lit = balancedLiteral(maskedText, m.index + m[0].length - 1);
+    if (!lit || !/^[ \t]*(?:;|\r?\n|$)/.test(maskedText.slice(lit.end))) continue;
+    const parts = topLevelParts(lit.body);
+    const keyed = parts.map((x) => new RegExp(`^(${NAME})\\s*:([^]*)$`).exec(x));
+    if (keyed.some((k, i) => !k && !new RegExp(`^${NAME}$`).test(parts[i]))) continue;
+    const own = keyed.filter((k) => k && k[1] === name);
+    if (own.length !== 1 || !hasTimePointDiff(own[0][2].trim(), maskedText) || objectMutated(r, name, maskedText)) continue;
+    return removedLines[Math.max(0, masked.findIndex((l) => new RegExp(decl.source).test(l)))];
   }
   return null;
 }
@@ -115,8 +163,6 @@ function propertyClockDiff(name, masked, maskedText, removedLines) {
 function clockAssignment(name, removedLines) {
   const masked = removedLines.map((l) => stripStringsAndComments(l));
   const maskedText = masked.join('\n');
-  const carried = propertyClockDiff(name, masked, maskedText, removedLines);
-  if (carried) return carried;
   for (let i = 0; i < removedLines.length; i += 1) {
     for (const stmt of masked[i].split(';')) {
       const m = ASSIGN_RE.exec(stmt);
@@ -128,16 +174,18 @@ function clockAssignment(name, removedLines) {
   }
   return null;
 }
-// `r.elapsedMs < 1000` / `expect(r.elapsedMs).toBeLessThan(1000)`: the property name, read only against an object-literal property in the removed lines.
-const MEMBER_CEILING_RE = new RegExp(`(?<![\\w$.])${NAME}(?:\\s*\\.\\s*${NAME})*\\s*\\.\\s*(${NAME})\\s*<=?\\s*${LIMIT}|expect\\s*\\(\\s*${NAME}(?:\\s*\\.\\s*${NAME})*\\s*\\.\\s*(${NAME})\\s*\\)\\s*\\.\\s*toBeLessThan(?:OrEqual)?\\s*\\(\\s*${LIMIT}`, 'g');
+// `r.elapsedMs < 1000` / `expect(r.elapsedMs).toBeLessThan(1000)`: exactly one identifier, one property; `this.x` is never evidence.
+const MEMBER_CEILING_RE = new RegExp(`(?<![\\w$.])(${NAME})\\s*\\.\\s*(${NAME})\\s*<=?\\s*${LIMIT}|expect\\s*\\(\\s*(${NAME})\\s*\\.\\s*(${NAME})\\s*\\)\\s*\\.\\s*toBeLessThan(?:OrEqual)?\\s*\\(\\s*${LIMIT}`, 'g');
 
-/** Evidence for a ceiling on `obj.name`: only an object-literal property `name: <clock difference>` in the removed lines. */
+/** Evidence for a ceiling on `r.name`: the removed lines declare `r = { name: <clock difference> }` and never mutate it. */
 function memberEvidence(text, removedLines) {
   const lines = removedLines || [];
   const masked = lines.map((l) => stripStringsAndComments(l));
   const maskedText = masked.join('\n');
   for (const m of text.matchAll(MEMBER_CEILING_RE)) {
-    const found = propertyClockDiff(m[1] || m[2], masked, maskedText, lines);
+    const r = m[1] || m[3];
+    if (r === 'this') continue;
+    const found = propertyClockDiff(r, m[2] || m[4], masked, maskedText, lines);
     if (found) return found.trim();
   }
   return null;

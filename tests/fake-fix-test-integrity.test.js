@@ -310,6 +310,18 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     ['object property name mismatch', ['const t0 = Date.now();', 'const r = { took: Date.now() - t0 };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
     ['shorthand key is not evidence', ['const elapsedMs = Date.now() - 0 + n;', 'const r = { elapsedMs };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
     ['computed key is not evidence', ['const t0 = Date.now();', "const r = { [elapsedMs]: Date.now() - t0 };", 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['the clock property is on a DIFFERENT object', ['const t0 = Date.now();', 'const a = { ms: Date.now() - t0 };', 'const b = compute();', 'assert(b.ms < 1000);'], 'ms', 'error'],
+    ['a has a clock-valued ms, b a data-valued ms', ['const t0 = Date.now();', 'const a = { ms: Date.now() - t0 };', 'const b = { ms: items.length - 0 };', 'assert(b.ms < 1000);'], 'ms', 'error'],
+    ['nested { x: { ms: clock } }', ['const t0 = Date.now();', 'const r = { x: { ms: Date.now() - t0 } };', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r.ms = n written later (dot)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'r.ms = n;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r["ms"] = n written later (bracket)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'r[key] = n;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['an unrelated q = run()', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const q = run();', 'assert(q.ms < 1000);'], 'ms', 'error'],
+    ['this.ms', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'assert(this.ms < 1000);'], 'ms', 'error'],
+    ['{ ms: n, ...o } spread', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0, ...o };', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['a duplicate key { ms: clock, ms: n }', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0, ms: n };', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r reassigned later', ['const t0 = Date.now();', 'let r = { ms: Date.now() - t0 };', 'r = other;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['Object.assign(r, ...)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'Object.assign(r, extra);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['the literal is not the whole initializer', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 }.other;', 'assert(r.ms < 1000);'], 'ms', 'error'],
     ['the existing control: Date.now() - t', ['const t = Date.now();', 'const ms = Date.now() - t;', 'assert(ms < 2000);'], 'ms', 'info'],
   ];
   for (const [label, lines, , expected] of CASES) {
