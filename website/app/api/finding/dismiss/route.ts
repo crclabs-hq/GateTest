@@ -28,8 +28,18 @@ import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { authenticateTelemetryKey } from "@/app/lib/api-key";
 import { getDb } from "@/app/lib/db";
 import { ownerForDismissal } from "@/app/lib/noise-dismissals";
+import * as usageLedger from "@/app/lib/usage-ledger";
 
 const _dismissLimiter = dbLimiter({ namespace: "finding-dismiss", preset: "dismiss", failMode: "open" });
+
+/** The owner lookup reads usage_events, which a database that has never metered a call lacks. */
+async function ensureLedgerTable(): Promise<void> {
+  try {
+    await usageLedger.ensureSchema(getDb());
+  } catch {
+    // error-ok: no readable ledger means an ownerless dismissal, as before
+  }
+}
 
 // auth-public — customer feedback ingest. A key, when presented, only attributes
 // the dismissal to its owner (noise-dismissals.js); it never gates or rejects.
@@ -82,6 +92,7 @@ export async function POST(req: NextRequest) {
   }
 
   const ip = clientIp(req);
+  await ensureLedgerTable();
   // Owner: a valid key wins; else the owner stored for the named scan (never a
   // client-sent owner); else anonymous, as before.
   const ownerHash = await ownerForDismissal({

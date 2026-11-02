@@ -235,6 +235,7 @@ describe('/api/dashboard returns no score and says why for a stored cut scan', (
         verifyCustomerSession: () => ({ e: 'a@b.co' }),
         CUSTOMER_COOKIE_NAME: 'c',
       },
+      '@/app/lib/password-auth-http': { csrfOk: () => true },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
     });
     return (await route.POST({})).json.scans;

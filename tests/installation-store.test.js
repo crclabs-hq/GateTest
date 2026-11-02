@@ -82,8 +82,8 @@ describe('persistInstallation', () => {
     const call = sql.calls[0];
     assert.match(call.text, /INSERT INTO\s+installations/i);
     assert.match(call.text, /ON CONFLICT \(host, installation_id\) DO UPDATE/i);
-    assert.match(call.text, /COALESCE\(EXCLUDED\.customer_email/);
-    assert.match(call.text, /COALESCE\(EXCLUDED\.customer_login/);
+    assert.match(call.text, /COALESCE\(installations\.customer_email,\s*EXCLUDED\.customer_email\)/);
+    assert.match(call.text, /COALESCE\(installations\.customer_login,\s*EXCLUDED\.customer_login\)/);
 
     // Values sent to the tagged template: host, id, email, login, action
     assert.deepStrictEqual(call.values, [
@@ -140,8 +140,8 @@ describe('persistInstallation', () => {
     const sql = makeFakeSql();
     await persistInstallation({ installationId: '1', sql });
     const text = sql.calls[0].text;
-    assert.match(text, /COALESCE\(EXCLUDED\.customer_email,\s*installations\.customer_email\)/);
-    assert.match(text, /COALESCE\(EXCLUDED\.customer_login,\s*installations\.customer_login\)/);
+    assert.match(text, /COALESCE\(installations\.customer_email,\s*EXCLUDED\.customer_email\)/);
+    assert.match(text, /COALESCE\(installations\.customer_login,\s*EXCLUDED\.customer_login\)/);
   });
 
   it('throws when installationId is missing', async () => {

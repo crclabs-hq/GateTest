@@ -315,13 +315,13 @@ describe("dbLimiter", () => {
     console.warn = () => {};
     try {
       process.env.DATABASE_URL = "postgresql://u:p@127.0.0.1:1/none";
-      const down = loadTsRoute("app/api/billing/portal/route.ts", { "next/server": nextServer });
+      const down = loadTsRoute("app/api/billing/portal/route.ts", { "next/server": nextServer, "@/app/lib/password-auth-http": { csrfOk: () => true } });
       const denied = await down.POST(badJson);
       assert.equal(denied.status, 503, "the limiter could not count, so it did not let the request reach the mailer");
       assert.ok(denied.headers["Retry-After"]);
 
       delete process.env.DATABASE_URL;
-      const local = loadTsRoute("app/api/billing/portal/route.ts", { "next/server": nextServer });
+      const local = loadTsRoute("app/api/billing/portal/route.ts", { "next/server": nextServer, "@/app/lib/password-auth-http": { csrfOk: () => true } });
       const served = await local.POST(badJson);
       assert.equal(served.status, 400, "CONTROL: past the limiter, the route's own validation answers (invalid JSON)");
     } finally {

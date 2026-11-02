@@ -219,6 +219,10 @@ const NON_INSTALLATION_CALLS = {
     token: 'operator token only (GITHUB_TOKEN / GATETEST_GITHUB_TOKEN); dispatches the workflow on GateTest\'s own repo, never an App installation token (D-AR)',
     calls: ['POST /repos/{x}/{x}/actions/workflows/{x}/dispatches'],
   },
+  'website/app/lib/installation-claim.js': {
+    token: "the signed-in customer's own OAuth user token: GitHub lists only the installations that user can access (tenant proof for /api/github/callback)",
+    calls: ['GET /user/installations'],
+  },
   'website/app/api/admin/github-profiles/route.ts': { token: 'admin-pasted PAT', calls: ['GET /user'] },
   'website/app/api/admin/repos/route.ts': {
     token: 'operator PAT (getBestGitHubToken)',

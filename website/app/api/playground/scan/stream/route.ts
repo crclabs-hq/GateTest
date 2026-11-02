@@ -63,6 +63,7 @@
 
 import crypto from "crypto";
 import { NextRequest } from "next/server";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { trackFunnel } from "@/app/lib/adoption-track";
 import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
@@ -203,7 +204,7 @@ export async function POST(req: NextRequest) {
   // The catch matters: a scan that fails on the tree read never awaits this,
   // and an unhandled rejection is a thrown exception on Node 24.
   const viewerPromise: Promise<FreeScanViewer> = resolveFreeScanViewer(
-    req.cookies.get(CUSTOMER_COOKIE_NAME)?.value,
+    csrfOk(req) ? req.cookies.get(CUSTOMER_COOKIE_NAME)?.value : undefined, // cookie counts only same-origin
     owner,
     repo
   ).catch(() => ({ signedIn: false, canSignIn: false, login: null, canFix: false, reason: "viewer not checked" }));

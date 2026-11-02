@@ -61,7 +61,7 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
 
   it('runScan scans the pushed SHA, and the worker passes it', () => {
     const exec = read('website/app/lib/scan-executor.ts');
-    assert.match(exec, /opts: \{ ref\?: string; baseRef\?: string \} = \{\}/);
+    assert.match(exec, /opts: \{ ref\?: string; baseRef\?: string; trust\?: \"trusted\" \| \"untrusted\" \} = \{\}/);
     const worker = read('website/app/lib/scan-worker.js');
     assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined \}\)/);
   });
@@ -82,7 +82,10 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
     const exec = read('website/app/lib/scan-executor.ts');
     assert.doesNotMatch(exec, /enforceBudget/);
     assert.match(exec, /runGitlabScan\(projectPath, ref, tier, startTime\)/);
-    assert.strictEqual((exec.match(/^\s+deadlineMs,\n  \}\);$/gm) || []).length, 2, 'gitlab and github engine calls pass the deadline and nothing else');
+    // gitlab passes the deadline and nothing else; github also passes the caller's
+    // trust option (GT-F.105: absent = the worker's scope, else trusted).
+    assert.strictEqual((exec.match(/^\s+deadlineMs,\n  \}\);$/gm) || []).length, 1, 'the gitlab engine call passes the deadline and nothing else');
+    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    trust: opts\.trust,\n  \}\);$/gm) || []).length, 1, 'the github engine call passes the deadline and the trust option');
     const dispatch = read('website/app/lib/scan-engine-dispatch.ts');
     assert.doesNotMatch(dispatch, /enforceBudget/);
     assert.match(dispatch, /runFullEngine\(\{[\s\S]*?deadlineMs,\s+skipModules/);
