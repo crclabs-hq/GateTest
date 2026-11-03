@@ -13,7 +13,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const BashSafetyModule = require('../src/modules/bash-safety');
-const { findApostropheInParamExpansion } = require('../src/core/shell-param-quote');
+const shellParamQuote = require('../src/core/shell-param-quote');
+const { findApostropheInParamExpansion } = shellParamQuote;
 
 async function hits(script) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-bash-apos-'));
@@ -79,5 +80,25 @@ describe('bashSafety — apostrophe in a double-quoted parameter expansion', () 
   it('resumes correctly after a reported swallow (no cascade of findings)', () => {
     const text = 'echo "${A:-it\'s}"\necho a\'b\necho "${C:-it\'s}"\necho x\'y\n';
     assert.deepEqual(findApostropheInParamExpansion(text).map((h) => h.line), [1, 3]);
+  });
+
+  it('reports not-checked, with path and reason, when the tokeniser throws', async () => {
+    const original = shellParamQuote.findApostropheInParamExpansion;
+    shellParamQuote.findApostropheInParamExpansion = () => { throw new Error('boom'); };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-bash-apos-'));
+    try {
+      fs.writeFileSync(path.join(root, 'a.sh'), 'echo "${A:-it\'s}"\n');
+      const checks = [];
+      await new BashSafetyModule().run({ checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } }, { projectRoot: root });
+      const nc = checks.filter((c) => c.name.startsWith('bash-safety:apostrophe-in-param-expansion:not-checked'));
+      assert.equal(nc.length, 1);
+      assert.equal(nc[0].notChecked, true);
+      assert.equal(nc[0].file, 'a.sh');
+      assert.match(nc[0].message, /a\.sh.*boom/);
+      assert.ok(!checks.some((c) => c.name === 'bash-safety-clean'), 'must not report silent-clean');
+    } finally {
+      shellParamQuote.findApostropheInParamExpansion = original;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

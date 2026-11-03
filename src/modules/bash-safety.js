@@ -11,7 +11,7 @@ const { collectShellScripts } = require('../core/shell-files');
 const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { findApostropheInParamExpansion } = require('../core/shell-param-quote');
+const shellParamQuote = require('../core/shell-param-quote');
 
 const SWALLOW_OK = /gatetest:swallow-ok/;
 /** `[ -d x ]`, `[[ ! -f x ]]`, `test -s x`, `if ! [ -e x ]`, `$?` — a decision on the artefact. */
@@ -407,7 +407,20 @@ class BashSafetyModule extends BaseModule {
    * file; `bash -n` accepts the file when the swallowed text balances.
    */
   _reportParamApostrophes(content, lines, rel, result) {
-    for (const hit of findApostropheInParamExpansion(content)) {
+    let hits;
+    try {
+      hits = shellParamQuote.findApostropheInParamExpansion(content);
+    } catch (err) {
+      // Never a silent clean: say this file was not checked for this rule.
+      result.addCheck(`bash-safety:apostrophe-in-param-expansion:not-checked:${rel}`, false, {
+        severity: 'info',
+        notChecked: true,
+        file: rel,
+        message: `apostrophe-in-param-expansion not checked for ${rel}: ${err && err.message ? err.message : String(err)}`,
+      });
+      return;
+    }
+    for (const hit of hits) {
       if (SWALLOW_OK.test(lines[hit.line - 1] || '') || SWALLOW_OK.test(lines[hit.line - 2] || '')) continue;
       const range = hit.swallowedTo === null
         ? 'runs to the end of the file (bash stops with "unexpected EOF")'
