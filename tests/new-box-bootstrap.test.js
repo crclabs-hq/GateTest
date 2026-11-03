@@ -703,6 +703,15 @@ To                         Action      From
       for (const i of ['tun0', 'utun3', 'wt0']) assert.equal(only(`22 on ${i}   ALLOW IN    Anywhere`), `22 iface:${i}:public-open`);
     });
   });
+  it('ssh.root_login accepts both names OpenSSH uses for the same setting, and fails yes', () => {
+    const sshd = (v) => `passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin ${v}\nmaxauthtries 3\nlogingracetime 30\nx11forwarding no\nallowagentforwarding no\nallowtcpforwarding no\n`;
+    const line = (v) => run(['--eval-sshd'], sshd(v)).stdout.split('\n').find((l) => /ssh\.root_login/.test(l)) || '';
+    assert.match(line('without-password'), /^PASS\s+ssh\.root_login/, 'OpenSSH 9.6 spelling of prohibit-password');
+    assert.match(line('prohibit-password'), /^PASS\s+ssh\.root_login/);
+    assert.match(line('no'), /^PASS\s+ssh\.root_login/);
+    assert.match(line('yes'), /^FAIL\s+ssh\.root_login/);
+    assert.match(line(''), /^FAIL\s+ssh\.root_login/, 'a missing value is not a pass');
+  });
   it('runs on a host that lacks the tools: unchecked controls say NOT CHECKED, never PASS', () => {
     const r = run(['--profile', 'baseline']);
     assert.match(r.stdout, /SUMMARY: \d+ PASS, \d+ FAIL, \d+ WARN, \d+ NOT CHECKED/);

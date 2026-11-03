@@ -158,9 +158,16 @@ bl_sysctl() {
 }
 
 bl_ssh() {
-  local t k v
+  local t
   if ! have sshd || [ "$(id -u)" -ne 0 ]; then nochk ssh.config "sshd -T needs root and openssh-server"; return; fi
   t="$(sshd -T 2>/dev/null)" || { nochk ssh.config "sshd -T failed"; return; }
+  ssh_eval_config "$t"
+}
+
+# Judge `sshd -T` output ($1). OpenSSH 9.6 prints permitrootlogin as without-password
+# for a config that says prohibit-password: both names are the same setting.
+ssh_eval_config() {
+  local t="$1" k v
   v="$(printf '%s\n' "$t" | awk '$1=="passwordauthentication"{print $2}')"
   [ "$v" = no ] && pass ssh.password_auth "password authentication is off" || fail ssh.password_auth "password authentication is ${v:-unknown}"
   v="$(printf '%s\n' "$t" | awk '$1=="kbdinteractiveauthentication"{print $2}')"
@@ -473,6 +480,7 @@ main() {
       --profile) profile="${2:-}"; shift 2 ;;
       --exceptions) exc="${2:-}"; shift 2 ;;
       --parse-ufw) parse_ufw; return 0 ;;
+      --eval-sshd) TMPD="$(mktemp -d)"; trap 'rm -rf -- "${TMPD:?}"' EXIT; RAW="$TMPD/raw"; : > "$RAW"; ssh_eval_config "$(cat)"; evaluate "" < "$RAW"; return $? ;;
       --classify-listeners) annotate_owners "${6:-/proc}" | classify_listeners "${2:-}" "${3:-}" "${4:-}" "${5:-0}"; return 0 ;;
       --check-exceptions) check_exceptions "${2:-}"; return $? ;;
       --evaluate) shift; TMPD="$(mktemp -d)"; trap 'rm -rf -- "${TMPD:?}"' EXIT
