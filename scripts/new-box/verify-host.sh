@@ -31,6 +31,9 @@
 set -uo pipefail
 
 VALUED_IDS="ufw.port net.listener sysctl.value"
+# One definition of "private/overlay interface", shared by the ufw model (ssh.exposure)
+# and the listener model (net.listener).
+PRIVATE_IFACE_RE='^(tailscale|wg|zt|utun|tun|wt)[A-Za-z0-9_.-]*$'
 TAB="$(printf '\t')"
 RAW=""
 TMPD=""
@@ -111,7 +114,7 @@ evaluate() {
 #                     iface:<name>:public | source:restricted
 # A rule is "open" when it admits any source on any interface.
 parse_ufw() {
-  awk '
+  awk -v ifre="$PRIVATE_IFACE_RE" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     /^--/ { on = 1; next }
     !on { next }
@@ -126,7 +129,7 @@ parse_ufw() {
       if (iface == "" && match(from, / on [A-Za-z0-9_.-]+$/)) { iface = substr(from, RSTART + 4); from = substr(from, 1, RSTART - 1) }
       anysrc = (from == "Anywhere" || from ~ /^0\.0\.0\.0\/0$/ || from == "::/0")
       if (iface != "") {
-        priv = (iface ~ /^(tailscale|wg|zt|utun|tun|wt)[A-Za-z0-9_.-]*$/) ? "private" : "public"
+        priv = (iface ~ ifre) ? "private" : "public"
         if (priv == "public" && anysrc) print to, "iface:" iface ":public-open"
         else print to, "iface:" iface ":" priv
       } else if (anysrc) print to, "open"
@@ -239,14 +242,67 @@ bl_firewall() {
   done
 }
 
+# Judge listening sockets. stdin: `ss -H -tulpn`. $1 = ports a public listener may use,
+# $2 = file with `ip -o addr` output, $3 = optional file of WireGuard listen ports.
+# A socket bound only to addresses of a private/overlay interface (PRIVATE_IFACE_RE, the
+# tailscale CGNAT and ULA ranges, RFC1918) is private: PASS. A public-bound socket is
+# excused only by its OWNER process plus protocol (DHCP client on udp 68; tailscaled on
+# udp), never by port number alone; anything else is judged against the role's port list.
+# Output, one line per proto:port: STATUS<TAB>proto:port<TAB>text. No addresses printed.
+classify_listeners() {
+  awk -v expected="${1:-}" -v ifre="$PRIVATE_IFACE_RE" -v ipfile="${2:-}" -v wgfile="${3:-}" '
+    function priv_addr(a) {
+      if (a ~ /^10\./ || a ~ /^192\.168\./ || a ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) return 1
+      if (a ~ /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./) return 1
+      if (a ~ /^fd7a:115c:a1e0:/) return 1
+      return 0
+    }
+    function dhcp_owner(o) { return o ~ /^(systemd-network|systemd-networkd|dhclient|NetworkManager)$/ }
+    BEGIN {
+      if (ipfile != "") while ((getline l < ipfile) > 0) { n = split(l, f, " "); if (n >= 4) { a = f[4]; sub(/\/.*/, "", a); ifc[tolower(a)] = f[2] } }
+      if (wgfile != "") while ((getline w < wgfile) > 0) if (w != "") wg[w] = 1
+    }
+    {
+      proto = $1; loc = $5
+      if (proto != "tcp" && proto != "udp") next
+      c = match(loc, /:[0-9]+$/); if (!c) next
+      port = substr(loc, RSTART + 1); addr = substr(loc, 1, RSTART - 1)
+      gsub(/[\[\]]/, "", addr); addr = tolower(addr); zone = ""
+      if (match(addr, /%.*$/)) { zone = substr(addr, RSTART + 1); addr = substr(addr, 1, RSTART - 1) }
+      if (addr ~ /^127\./ || addr == "::1") next
+      owner = ""; if (match($0, /users:\(\("[^"]*"/)) owner = substr($0, RSTART + 9, RLENGTH - 10)
+      key = proto ":" port; seen[key] = 1
+      wild = (addr == "*" || addr == "::" || addr ~ /^0+(\.0+)+$/)
+      iface = (zone != "") ? zone : ifc[addr]
+      if (!wild && ((iface != "" && iface ~ ifre) || priv_addr(addr))) {
+        pif[key] = (iface != "") ? iface : "overlay or private address range"; next
+      }
+      if (proto == "udp" && port == "68" && dhcp_owner(owner)) { ok[key] = "the DHCP client socket (" owner "), not a service"; next }
+      if (proto == "udp" && owner == "tailscaled") { ok[key] = "the overlay transport (" owner "), not a service"; next }
+      if (proto == "udp" && owner == "" && (port in wg)) { ok[key] = "a WireGuard interface listen port, not a service"; next }
+      pub[key] = 1
+    }
+    END {
+      m = split(expected, ex, " "); for (i = 1; i <= m; i++) exp_[ex[i]] = 1
+      for (k in seen) {
+        split(k, kp, ":"); port = kp[2]; proto = kp[1]
+        if (k in pub) {
+          if (port in exp_) printf "PASS\t%s\t%s %s listens publicly, as this role expects\n", k, proto, port
+          else printf "FAIL\t%s\t%s %s listens on a non-loopback address and this role does not expect it\n", k, proto, port
+        } else if (k in ok) printf "PASS\t%s\t%s %s is %s\n", k, proto, port, ok[k]
+        else printf "PASS\t%s\t%s %s listens only on a private/overlay interface (%s)\n", k, proto, port, pif[k]
+      }
+    }' | sort -u
+}
+
 bl_listeners() {
-  local expected="$1" proto port
+  local expected="$1" st ip wg status value text
   if ! have ss; then nochk net.listener "ss is not available"; return; fi
-  { ss -H -ltn 2>/dev/null | sed 's/^/tcp /'; ss -H -lun 2>/dev/null | sed 's/^/udp /'; } \
-    | awk '{p=$1; a=$5; sub(/%[^:]*:/, ":", a); if (a ~ /^127\./ || a ~ /^\[::1\]:/) next; n=split(a, x, ":"); print p ":" x[n]}' | sort -u \
-    | while IFS=: read -r proto port; do
-      case " $expected " in *" $port "*) pass net.listener "$proto $port listens publicly, as this role expects" "$proto:$port" ;; *) fail net.listener "$proto $port listens on a non-loopback address and this role does not expect it" "$proto:$port" ;; esac
-    done
+  ip="$TMPD/ipaddr"; wg="$TMPD/wgports"; : > "$ip"; : > "$wg"
+  have ip && ip -o addr 2>/dev/null > "$ip"
+  if have wg && [ "$(id -u)" -eq 0 ]; then wg show all listen-port 2>/dev/null | awk '{print $NF}' > "$wg"; fi
+  ss -H -tulpn 2>/dev/null | classify_listeners "$expected" "$ip" "$wg" \
+    | while IFS="$TAB" read -r status value text; do r "$status" net.listener "$value" "$text"; done
 }
 
 bl_accounts() {
@@ -378,6 +434,7 @@ main() {
       --profile) profile="${2:-}"; shift 2 ;;
       --exceptions) exc="${2:-}"; shift 2 ;;
       --parse-ufw) parse_ufw; return 0 ;;
+      --classify-listeners) classify_listeners "${2:-}" "${3:-}" "${4:-}"; return 0 ;;
       --check-exceptions) check_exceptions "${2:-}"; return $? ;;
       --evaluate) shift; TMPD="$(mktemp -d)"; trap 'rm -rf -- "${TMPD:?}"' EXIT
         if [ -n "${1:-}" ]; then check_exceptions "$1" > "$TMPD/exc" || return 2; evaluate "$TMPD/exc"; else evaluate ""; fi; return $? ;;

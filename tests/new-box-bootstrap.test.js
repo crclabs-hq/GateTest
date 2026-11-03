@@ -593,6 +593,60 @@ To                         Action      From
     assert.match(r.stdout, /1 FAIL, 1 WARN/);
     assert.equal(run(['--evaluate'], RAW([['WARN', 'ssh.exposure', '', 'open']])).status, 0, 'a WARN alone does not fail the run');
   });
+  describe('net.listener: private/overlay binds and owner-identified client sockets', () => {
+    const IPADDR = '2: eth0    inet 203.0.113.9/24 brd 203.0.113.255 scope global eth0\n'
+      + '3: tailscale0    inet 100.101.2.3/32 scope global tailscale0\n'
+      + '3: tailscale0    inet6 fd7a:115c:a1e0::1/128 scope global\n';
+    const ipFile = () => { const f = path.join(makeTempDir('gt-ip-'), 'ip'); fs.writeFileSync(f, IPADDR); return f; };
+    const classify = (ss, expected = '22 80 443', extra = []) => run(['--classify-listeners', expected, ipFile(), ...extra], ss).stdout.trim().split('\n').filter(Boolean);
+    const PEER = 'tcp LISTEN 0 4096 100.101.2.3:54489 0.0.0.0:* users:(("tailscaled",pid=9,fd=20))\n'
+      + 'tcp LISTEN 0 4096 [fd7a:115c:a1e0::1]:54489 [::]:* users:(("tailscaled",pid=9,fd=21))\n'
+      + 'tcp LISTEN 0 4096 100.101.2.3:39754 0.0.0.0:* users:(("tailscaled",pid=9,fd=22))\n';
+    it('tailscale peerapi bound only to tailscale0 addresses is PASS, naming the interface and no address', () => {
+      const out = classify(PEER);
+      assert.deepEqual(out.map((l) => l.split('\t')[0]), ['PASS', 'PASS']);
+      assert.match(out.join('\n'), /tcp 54489 listens only on a private\/overlay interface \(tailscale0\)/);
+      assert.doesNotMatch(out.join('\n'), /100\.101|fd7a|203\.0\.113/);
+    });
+    it('control: the same port bound 0.0.0.0 by an unknown process FAILs', () => {
+      const out = classify('tcp LISTEN 0 4096 0.0.0.0:54489 0.0.0.0:* users:(("mystery",pid=7,fd=3))\n');
+      assert.match(out[0], /^FAIL\ttcp:54489\t/);
+    });
+    it('a private-range address with no interface mapping (CGNAT, RFC1918) is private; a public address is not', () => {
+      assert.match(classify('tcp LISTEN 0 1 100.64.5.5:7000 0.0.0.0:*\n')[0], /^PASS\ttcp:7000/);
+      assert.match(classify('tcp LISTEN 0 1 192.168.1.4:7001 0.0.0.0:*\n')[0], /^PASS\ttcp:7001/);
+      assert.match(classify('tcp LISTEN 0 1 198.51.100.4:7002 0.0.0.0:*\n')[0], /^FAIL\ttcp:7002/);
+      assert.match(classify('tcp LISTEN 0 1 100.128.0.1:7003 0.0.0.0:*\n')[0], /^FAIL\ttcp:7003/, '100.128/9 is outside 100.64.0.0/10');
+    });
+    it('udp 68 is judged by its owner: systemd-networkd PASS, nc FAIL', () => {
+      assert.match(classify('udp UNCONN 0 0 0.0.0.0%eth0:68 0.0.0.0:* users:(("systemd-network",pid=1,fd=15))\n')[0], /^PASS\tudp:68\t.*DHCP client socket \(systemd-network\)/);
+      assert.match(classify('udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:* users:(("nc",pid=3,fd=3))\n')[0], /^FAIL\tudp:68/);
+      assert.match(classify('udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*\n')[0], /^FAIL\tudp:68/, 'no visible owner is not an exemption');
+    });
+    it('tailscaled udp transport PASS by owner, on any port; a tailscaled tcp public bind or another udp owner FAILs', () => {
+      assert.match(classify('udp UNCONN 0 0 0.0.0.0:41641 0.0.0.0:* users:(("tailscaled",pid=9,fd=11))\nudp UNCONN 0 0 [::]:41641 [::]:* users:(("tailscaled",pid=9,fd=12))\n')[0], /^PASS\tudp:41641\t.*overlay transport/);
+      assert.match(classify('udp UNCONN 0 0 0.0.0.0:41641 0.0.0.0:* users:(("nc",pid=3,fd=3))\n')[0], /^FAIL\tudp:41641/);
+      assert.match(classify('tcp LISTEN 0 1 0.0.0.0:8080 0.0.0.0:* users:(("tailscaled",pid=9,fd=3))\n')[0], /^FAIL\ttcp:8080/);
+    });
+    it('a WireGuard listen port (from wg show) with no process owner PASSes; without it, FAIL', () => {
+      const wg = path.join(makeTempDir('gt-wg-'), 'ports'); fs.writeFileSync(wg, '51820\n');
+      const ss = 'udp UNCONN 0 0 0.0.0.0:51820 0.0.0.0:*\n';
+      assert.match(classify(ss, '22', [wg])[0], /^PASS\tudp:51820\t.*WireGuard/);
+      assert.match(classify(ss)[0], /^FAIL\tudp:51820/);
+    });
+    it('public 0.0.0.0:5432 postgres FAILs; an expected public port still PASSes; mixed private+public is public', () => {
+      assert.match(classify('tcp LISTEN 0 1 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=2,fd=5))\n')[0], /^FAIL\ttcp:5432/);
+      assert.match(classify('tcp LISTEN 0 1 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=2,fd=5))\n')[0], /^PASS\ttcp:22\t.*as this role expects/);
+      const mixed = classify('tcp LISTEN 0 1 100.101.2.3:9000 0.0.0.0:*\ntcp LISTEN 0 1 0.0.0.0:9000 0.0.0.0:*\n');
+      assert.equal(mixed.length, 1);
+      assert.match(mixed[0], /^FAIL\ttcp:9000/);
+    });
+    it('loopback binds are skipped; one definition of the private interface regex serves ufw and listeners', () => {
+      assert.deepEqual(classify('tcp LISTEN 0 1 127.0.0.1:5432 0.0.0.0:*\ntcp LISTEN 0 1 [::1]:631 [::]:*\n'), []);
+      const src = read('scripts/new-box/verify-host.sh');
+      assert.equal((src.match(/tailscale\|wg\|zt/g) || []).length, 1);
+    });
+  });
   it('runs on a host that lacks the tools: unchecked controls say NOT CHECKED, never PASS', () => {
     const r = run(['--profile', 'baseline']);
     assert.match(r.stdout, /SUMMARY: \d+ PASS, \d+ FAIL, \d+ WARN, \d+ NOT CHECKED/);
