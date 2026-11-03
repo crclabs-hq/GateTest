@@ -651,6 +651,14 @@ To                         Action      From
       assert.match(classify(TS(), { proc: proc({}) })[0], /^FAIL\tudp:41641/, 'pid not in /proc');
       assert.match(classify('udp UNCONN 0 0 0.0.0.0:41641 0.0.0.0:* users:(("nc",pid=9,fd=3))\n', { proc: real })[0], /^FAIL/);
     });
+    it('a daemon still running a binary replaced by an upgrade (" (deleted)") is WARN restart pending, not FAIL', () => {
+      assert.match(classify(TS(), { proc: proc({ 9: ['/usr/sbin/tailscaled (deleted)', 0] }) })[0], /^WARN\tudp:41641\t.*restart pending after upgrade \(tailscaled\)/);
+      assert.match(classify(TS(), { proc: proc({ 9: ['/usr/sbin/tailscaled (deleted)', 1000] }) })[0], /^FAIL\tudp:41641/, 'deleted but not root');
+      assert.match(classify(TS(), { proc: proc({ 9: ['/tmp/x (deleted)', 0] }) })[0], /^FAIL\tudp:41641/, 'deleted, not allow-listed');
+      const dh = 'udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:* users:(("dhclient",pid=2,fd=15))\n';
+      assert.match(classify(dh, { proc: proc({ 2: ['/usr/sbin/dhclient (deleted)', 0] }) })[0], /^WARN\tudp:68\t.*restart pending after upgrade \(dhclient\)/);
+      assert.match(classify(dh, { proc: proc({ 2: ['/usr/sbin/dhclient', 0] }) })[0], /^PASS\tudp:68/, 'control: the live binary still passes');
+    });
     it('udp 68: networkd/dhclient/NetworkManager pass only as their packaged binaries; nc and spoofs FAIL', () => {
       const dh = (name, pid) => `udp UNCONN 0 0 0.0.0.0%eth0:68 0.0.0.0:* users:(("${name}",pid=${pid},fd=15))\n`;
       const pr = proc({ 1: ['/usr/lib/systemd/systemd-networkd', 998], 2: ['/usr/sbin/dhclient', 0], 3: ['/usr/sbin/NetworkManager', 0], 4: ['/tmp/dhclient', 0], 5: ['/usr/lib/systemd/systemd-networkd', 1000] });

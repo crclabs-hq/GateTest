@@ -245,16 +245,18 @@ bl_firewall() {
 
 # Owner verification. A process NAME is spoofable (comm is whatever the binary is called),
 # so an owner counts only when /proc/PID/exe resolves to the packaged binary and the uid
-# is root (or, for networkd, the systemd-network user). $1 = proc root, stdin = ss lines
-# (with -p); each line is echoed with a trailing ownerok=1|0 token when it names a pid.
+# is root (or, for networkd, the systemd-network user). ownerok=2 means the packaged
+# binary was replaced by an upgrade and the daemon still runs the old one (" (deleted)"). $1 = proc root, stdin = ss lines
+# (with -p); each line is echoed with a trailing ownerok=0|1|2 token when it names a pid.
 annotate_owners() {
-  local proc="${1:-/proc}" line name pid exe uid nuid ok allowed
+  local proc="${1:-/proc}" line name pid exe uid nuid ok allowed stale
   nuid="$(id -u systemd-network 2>/dev/null || echo -1)"
   while IFS= read -r line; do
     ok=0
     if [[ "$line" =~ users:\(\(\"([^\"]*)\",pid=([0-9]+) ]]; then
       name="${BASH_REMATCH[1]}"; pid="${BASH_REMATCH[2]}"
-      exe="$(readlink "$proc/$pid/exe" 2>/dev/null)"
+      exe="$(readlink "$proc/$pid/exe" 2>/dev/null)"; stale=0
+      case "$exe" in *" (deleted)") exe="${exe% (deleted)}"; stale=1 ;; esac
       uid="$(awk '$1=="Uid:"{print $2; exit}' "$proc/$pid/status" 2>/dev/null)"
       case "$name" in
         tailscaled) allowed="/usr/sbin/tailscaled" ;;
@@ -263,7 +265,7 @@ annotate_owners() {
         NetworkManager) allowed="/usr/sbin/NetworkManager" ;;
         *) allowed="" ;;
       esac
-      case " $allowed " in *" $exe "*) [ -n "$exe" ] && { [ "$uid" = 0 ] || { [ "$name" = systemd-network ] && [ "$uid" = "$nuid" ]; }; } && ok=1 ;; esac
+      case " $allowed " in *" $exe "*) [ -n "$exe" ] && { [ "$uid" = 0 ] || { [ "$name" = systemd-network ] && [ "$uid" = "$nuid" ]; }; } && ok=$((1 + stale)) ;; esac
     fi
     printf '%s ownerok=%s\n' "$line" "$ok"
   done
@@ -302,7 +304,7 @@ classify_listeners() {
       if (addr ~ /^::ffff:[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) addr = substr(addr, 8)
       if (addr ~ /^127\./ || addr == "::1") next
       owner = ""; if (match($0, /users:\(\("[^"]*"/)) owner = substr($0, RSTART + 9, RLENGTH - 10)
-      ownerok = ($0 ~ /ownerok=1$/)
+      ownerok = ($0 ~ /ownerok=[12]$/); stale = ($0 ~ /ownerok=2$/)
       key = proto ":" port; seen[key] = 1
       wild = (addr == "*" || addr == "::" || addr ~ /^0+(\.0+)+$/)
       iface = ifc[addr]
@@ -311,8 +313,8 @@ classify_listeners() {
       if (!wild && priv_addr(addr)) { warn[key] = (iface != "") ? iface : "an unmapped interface"; next }
       if (proto == "tcp" || (port in exp_)) { pub[key] = 1; next }
       if (!isroot) { nc[key] = 1; next }
-      if (port == "68" && (owner == "systemd-network" || owner == "dhclient" || owner == "NetworkManager") && ownerok) { ok[key] = "the DHCP client socket (" owner "), not a service"; next }
-      if (owner == "tailscaled" && ownerok) { ok[key] = "the overlay transport (" owner "), not a service"; next }
+      if (port == "68" && (owner == "systemd-network" || owner == "dhclient" || owner == "NetworkManager") && ownerok) { if (stale) rp[key] = owner; else ok[key] = "the DHCP client socket (" owner "), not a service"; next }
+      if (owner == "tailscaled" && ownerok) { if (stale) rp[key] = owner; else ok[key] = "the overlay transport (" owner "), not a service"; next }
       if (owner == "" && (port in wg)) { ok[key] = "a WireGuard interface listen port, not a service"; next }
       pub[key] = 1
     }
@@ -324,6 +326,7 @@ classify_listeners() {
           else printf "FAIL\t%s\t%s %s listens on a non-loopback address and this role does not expect it\n", k, proto, port
         } else if (k in nc) printf "NOT CHECKED\t%s\t%s %s: run as root to judge socket owners\n", k, proto, port
         else if (k in warn) printf "WARN\t%s\t%s %s listens on a private address (%s); reachable from the internet if NAT-mapped: confirm or add an exception\n", k, proto, port, warn[k]
+        else if (k in rp) printf "WARN\t%s\t%s %s: restart pending after upgrade (%s)\n", k, proto, port, rp[k]
         else if (k in ok) printf "PASS\t%s\t%s %s is %s\n", k, proto, port, ok[k]
         else printf "PASS\t%s\t%s %s listens only on a private/overlay interface (%s)\n", k, proto, port, pif[k]
       }
