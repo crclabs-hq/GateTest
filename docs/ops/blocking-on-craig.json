@@ -1,5 +1,5 @@
 {
-          "updated": "2026-11-02",
+          "updated": "2026-11-03",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -615,7 +615,7 @@
                               "step": "On box 161: `journalctl -u gatetest-pull-deploy -n 100 --no-pager` to see which tracked files are dirty and whether a person edited them. Then either say go on draft PR 7848 (RECOVER_REQUEST from=4ee2f532: copies the edits to /var/tmp/*.patch and a named stash, deletes nothing, deploys main) or run `cd /opt/gatetest && DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` by hand.",
                               "where": "box 161 shell, or gluecron.com/ccantynz/gatetest/pulls/7848",
                               "priority": 1,
-                              "done": false
+                              "done": true
                     },
                     {
                               "id": "github-signin-app-type",
@@ -689,6 +689,16 @@
                               "after": [
                                         "adr-009-order-box"
                               ]
+                    },
+                    {
+                              "id": "order-gatetest-1-and-backup-box",
+                              "title": "Order gatetest-1 (2 vCPU / 4 GB + 2 GB swap, 80 GB+, Ubuntu 24.04) and a small separate backup box on Vultr",
+                              "since": "2026-11-02",
+                              "unblocks": "Moving GateTest off box 161 (to be destroyed) and off Neon onto its own Postgres (ADR-009). Size measured: next build peaks ~3 GB on the box beside Postgres, app and scan worker. Backups go to the small box first, Tallrig object storage once Tallrig is reliable (Craig 2026-11-02).",
+                              "step": "Vultr → Deploy: Ubuntu 24.04, 2 vCPU / 4 GB, your SSH key at order time, name gatetest-1; plus the cheapest plan with ~14 days of dump space as the backup box. Send the session the hostnames (never put IPs in git). Then pick a short window for the database copy (the site stops for it).",
+                              "where": "Vultr dashboard",
+                              "priority": 1,
+                              "done": false
                     }
           ]
 }
