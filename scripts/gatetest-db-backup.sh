@@ -175,6 +175,7 @@ offbox_refusal() {
 # (write-once, ciphertext in on stdin) and `sha256 NAME` (hash of the file once
 # it has been sealed into the vault). There is no delete and no overwrite, and
 # retention runs on that box, so nothing here can reach older backups.
+PUSH_REASON=""
 push_offbox() {
   local enc="$DUMP.gz.gpg" local_sha remote_sha name i
   name="gatetest-${TS}.dump.gz.gpg"
@@ -182,8 +183,14 @@ push_offbox() {
     | gpg --batch --yes --trust-model always --recipient "$GPG_RECIPIENT" --encrypt --output "$enc" \
     || { rm -f "$enc"; return 1; }
   local_sha="$(sha256_of "$enc")"
-  ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" "put $name" < "$enc" \
-    || { rm -f "$enc"; return 1; }
+  # The backup box answers a refused put (for example "disk is 85% full") on
+  # stderr; keep its first line as the reason, so a full backup disk shows in
+  # backups health instead of a bare failure.
+  PUSH_REASON=""
+  if ! PUSH_REASON="$(ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" "put $name" < "$enc" 2>&1 >/dev/null)"; then
+    PUSH_REASON="$(printf '%s' "$PUSH_REASON" | grep -m1 'refused' | tr -cd '[:alnum:] %().:,;_-' | cut -c1-160)"
+    rm -f "$enc"; return 1
+  fi
   rm -f "$enc"
   # The remote holds ciphertext it cannot decrypt: verify the stored bytes. It
   # answers only once the file is sealed in the vault; allow it a minute.
@@ -207,7 +214,7 @@ elif push_offbox; then
   echo "ok" > "$BACKUP_DIR/OFFBOX_STATE"
   echo "offbox ok: ${OFFBOX}:gatetest-${TS}.dump.gz.gpg (encrypted, sealed, sha256 verified)"
 else
-  echo "failed push to ${OFFBOX} for ${TS}" > "$BACKUP_DIR/OFFBOX_STATE"
+  echo "failed push for ${TS}${PUSH_REASON:+: $PUSH_REASON}" > "$BACKUP_DIR/OFFBOX_STATE"
   echo "off-box push to ${OFFBOX} failed for ${TS}; local dump OK" >&2
 fi
 chmod 0644 "$BACKUP_DIR/OFFBOX_STATE"

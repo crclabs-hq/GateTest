@@ -20,6 +20,7 @@ BASE="${GATETEST_BACKUP_BASE:-/var/lib/gatetest-backup}"
 INBOX="$BASE/inbox"; VAULT="$BASE/vault"; REJECTED="$BASE/rejected"
 CONF="${GATETEST_BACKUP_CONF:-/etc/gatetest-backup/backup.conf}"
 GROUP="${GATETEST_BACKUP_GROUP:-gatetest-backup}"
+STALE_HOURS=6
 RETENTION_DAYS=35
 MIN_KEEP=7
 RECIPIENT_FPR=""
@@ -59,6 +60,12 @@ seal_one() {
   # gpg exits non-zero here (no secret key to decrypt with) while still listing
   # the packets: the listing, not the exit status, is what is judged.
   if ! packets="$(gpg --homedir "$gnupg" --batch --no-tty --list-packets "$f" 2>&1)"; then log "inspecting $name (gpg cannot decrypt, as expected on this box)"; fi
+  # A truncated upload still starts like a message but its packets do not end
+  # cleanly; it would pass the recipient check and occupy the name for 35 days.
+  if grep -qiE 'premature eof|invalid packet|unexpected end|read error|bad packet' <<<"$packets"; then
+    mv -- "$f" "$REJECTED/$name" && log "rejected $name: truncated or damaged OpenPGP data" daemon.warning
+    return
+  fi
   local ok=0 k
   for k in "${keyids[@]}"; do grep -qi "keyid ${k}" <<<"$packets" && ok=1; done
   if ! grep -q 'pubkey enc packet' <<<"$packets" || [[ "$ok" != 1 ]] || grep -q 'symkey enc packet' <<<"$packets"; then
@@ -72,7 +79,10 @@ seal_one() {
 
 shopt -s nullglob
 for f in "$INBOX"/gatetest-*; do seal_one "$f"; done
-find "$INBOX" -maxdepth 1 -name '.part-*' -mmin +1440 -delete
+# Unsealed entries: an upload that never completed (.part-*) or a named file the
+# sealer could not accept within STALE_HOURS cannot squat its name or the disk.
+find "$INBOX" -maxdepth 1 -name '.part-*' -mmin +$((STALE_HOURS * 60)) -delete
+find "$INBOX" -maxdepth 1 -name 'gatetest-*' -mmin +$((STALE_HOURS * 60)) -delete
 find "$REJECTED" -maxdepth 1 -type f -mtime +7 -delete
 
 # Prune.

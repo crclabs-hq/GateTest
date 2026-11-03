@@ -29,6 +29,15 @@ harden_ssh() {
   [ -s "$keyfile" ] || die "$keyfile is empty: add your key first, or password login would be switched off with no way in"
   ssh-keygen -l -f "$keyfile" >/dev/null 2>&1 || die "$keyfile holds no valid public key: refusing to switch password login off"
   [[ -z "$extra" || "$extra" =~ ^[a-z_][a-z0-9_-]*( [a-z_][a-z0-9_-]*)*$ ]] || die "SSH_EXTRA_USERS is not a list of user names"
+  # Never lock out whoever is running this: the invoking login (sudo user, else
+  # the logged-in user, else root) must be allowed by the AllowUsers line below.
+  local who="${SUDO_USER:-}"
+  [ -n "$who" ] || who="$(logname 2>/dev/null)" || who="root"
+  [ -n "$who" ] || who="root"
+  case " root $extra " in
+    *" $who "*) ;;
+    *) die "you are connected as '$who', who would not be in AllowUsers (root plus SSH_EXTRA_USERS='$extra'): add it to SSH_EXTRA_USERS or connect as root, then re-run" ;;
+  esac
   install -d /etc/ssh/sshd_config.d
   new="$(mktemp)"
   { cat "$REPO_ROOT/infra/ssh/10-gatetest.conf"; printf 'AllowUsers root%s\n' "${extra:+ $extra}"; } > "$new"
@@ -43,8 +52,26 @@ harden_ssh() {
   systemctl reload ssh
 }
 
+# Addresses that fail2ban must never ban (the operator's own, e.g. a Mac behind a
+# fixed address) come from /etc/gatetest/fail2ban-ignoreip on the box: one
+# address or CIDR per line or space-separated. They are never read from git.
+# Without it, MaxAuthTries 3 plus a client whose ssh-agent offers more than 3
+# keys can ban the operator: connect with `ssh -o IdentitiesOnly=yes -i <key>`.
 harden_fail2ban() {
+  local f=/etc/gatetest/fail2ban-ignoreip addrs="" a
   put infra/fail2ban/10-gatetest.local /etc/fail2ban/jail.d/10-gatetest.local 0644
+  if [ -r "$f" ]; then
+    for a in $(sed 's/#.*//' "$f"); do
+      [[ "$a" =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]] || die "$f: '$a' is not an address or CIDR"
+      addrs="$addrs $a"
+    done
+  fi
+  if [ -n "$addrs" ]; then
+    printf '# Managed by bootstrap.sh from /etc/gatetest/fail2ban-ignoreip (not in git).\n[DEFAULT]\nignoreip = 127.0.0.1/8 ::1%s\n' "$addrs" > /etc/fail2ban/jail.d/20-gatetest-ignoreip.local
+    chmod 0644 /etc/fail2ban/jail.d/20-gatetest-ignoreip.local
+  else
+    rm -f -- /etc/fail2ban/jail.d/20-gatetest-ignoreip.local
+  fi
   systemctl enable fail2ban >/dev/null
   systemctl restart fail2ban
 }

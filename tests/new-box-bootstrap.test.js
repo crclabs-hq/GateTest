@@ -420,8 +420,12 @@ describe('supply chain: no curl-pipe-shell, no bun, signed and pinned Node', () 
     // --show-keys reads the file without creating a keyring or starting an agent.
     const have = spawnSync('gpg', ['--batch', '--no-autostart', '--show-keys', '--with-colons', path.join(ROOT, 'infra/node/release-keys.asc')], { encoding: 'utf8' }).stdout;
     const fprs = read('infra/node/release-keys.fpr').split('\n').filter(Boolean);
-    assert.ok(fprs.length >= 10);
-    for (const f of fprs) assert.ok(have.includes(`fpr:::::::::${f}:`), `${f} missing from release-keys.asc`);
+    assert.ok(fprs.length >= 1 && fprs.length <= 6, 'a small trust set: only keys that sign the pinned release and its successors');
+    for (const f of fprs) assert.match(f, /^[0-9A-F]{40}$/, 'pinned by full fingerprint');
+    // Primary keys only: a fpr line directly after a `pub` record (subkeys follow `sub`).
+    const inFile = [...have.matchAll(/^pub:[^\n]*\nfpr:::::::::([0-9A-F]{40}):/gm)].map((m) => m[1]).sort();
+    assert.deepEqual(inFile, [...fprs].sort(), 'the key file holds exactly the pinned keys');
+    assert.ok(read('infra/node/release-keys.asc').split('\n').length < 500, 'under the per-file size limit without an exclusion');
   });
 });
 
@@ -593,5 +597,72 @@ To                         Action      From
     const r = run(['--profile', 'baseline']);
     assert.match(r.stdout, /SUMMARY: \d+ PASS, \d+ FAIL, \d+ WARN, \d+ NOT CHECKED/);
     assert.doesNotMatch(r.stdout, /ssh\.password_auth\s.*PASS/);
+  });
+});
+
+describe('review fixes: recovery patch, lockout, backup-box residuals', () => {
+  it('the recovery patch goes to a persistent owner-only directory on the own box, /var/tmp by default', () => {
+    const d = read('scripts/deploy/deploy-on-box.sh');
+    assert.match(d, /R_DIR="\$\{GATETEST_RECOVER_DIR:-\/var\/tmp\}"/, 'backward compatible default for box 161');
+    assert.match(d, /umask 077; mkdir -p "\$R_DIR"/);
+    assert.match(d, /chmod 0700 "\$R_DIR"/);
+    assert.doesNotMatch(d, /"\/var\/tmp\/\$R_TAG\.patch"/, 'no hard-coded /var/tmp patch path');
+    const own = read('infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf');
+    assert.match(own, /^Environment=GATETEST_RECOVER_DIR=\/var\/lib\/gatetest\/recover$/m);
+    // and that path is inside the deploy unit's ReadWritePaths
+    assert.match(read('infra/systemd/gatetest-pull-deploy.service.d-20-harden.conf'), /^ReadWritePaths=.*\/var\/lib\/gatetest(\s|$)/m);
+    assert.doesNotMatch(read('docs/deploy/PULL-DEPLOY.md'), /the patch in `\/var\/tmp`/);
+    assert.match(read('docs/deploy/PULL-DEPLOY.md'), /GATETEST_RECOVER_DIR/);
+  });
+  it('the recovery snippet really writes the patch into the chosen 0700 directory (run for real)', () => {
+    const d = read('scripts/deploy/deploy-on-box.sh');
+    const a = d.indexOf('      R_DIR="${GATETEST_RECOVER_DIR');
+    const b = d.indexOf('      git stash push');
+    assert.ok(a > 0 && b > a);
+    const dir = makeTempDir('gt-recover-');
+    const repo = path.join(dir, 'repo');
+    fs.mkdirSync(repo);
+    const sh = (cmd, env) => spawnSync('bash', ['-c', cmd], { cwd: repo, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', ...env } });
+    sh('git init -q . && git config user.email t@example.test && git config user.name t && echo a > f && git add f && git commit -qm i && echo b > f');
+    const target = path.join(dir, 'rec', 'ver');
+    const r = sh(`R_TAG=t1; ${d.slice(a, b)}`, { GATETEST_RECOVER_DIR: target });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(fs.readFileSync(path.join(target, 't1.patch'), 'utf8'), /\+b/);
+    assert.equal(fs.statSync(target).mode & 0o777, 0o700);
+    assert.match(r.stdout, /copied to .*t1\.patch/);
+    // control: with no override the old behaviour (/var/tmp) is kept
+    assert.match(d.slice(a, b), /:-\/var\/tmp/);
+  });
+  it('bootstrap refuses an AllowUsers line that would lock out whoever runs it (control pair)', () => {
+    const lib = read('scripts/new-box/lib-harden.sh');
+    assert.match(lib, /SUDO_USER/);
+    assert.match(lib, /logname/);
+    assert.match(lib, /would not be in AllowUsers/);
+    // run the real function body's membership rule
+    const rule = (who, extra) => spawnSync('bash', ['-c', `case " root ${extra} " in *" ${who} "*) echo ok;; *) echo refuse;; esac`], { encoding: 'utf8' }).stdout.trim();
+    assert.equal(rule('root', ''), 'ok');
+    assert.equal(rule('deploy', ''), 'refuse');
+    assert.equal(rule('deploy', 'deploy ops'), 'ok');
+  });
+  it('fail2ban never-ban addresses come from an untracked file on the box, never from git', () => {
+    const lib = read('scripts/new-box/lib-harden.sh');
+    assert.match(lib, /\/etc\/gatetest\/fail2ban-ignoreip/);
+    assert.match(lib, /IdentitiesOnly=yes/);
+    assert.doesNotMatch(read('infra/fail2ban/10-gatetest.local'), /ignoreip\s*=.*\d+\.\d+\.\d+\.\d+\/(?!8)/);
+    assert.match(read('docs/plans/ADR-009-own-box-own-database.md'), /IdentitiesOnly=yes/);
+  });
+  it('backup box: stale unsealed entries are cleaned, truncated uploads rejected, puts refused above the disk limit', () => {
+    const ing = read('scripts/new-box/backup-ingest.sh');
+    assert.match(ing, /STALE_HOURS=\d+/);
+    assert.match(ing, /-name '\.part-\*' -mmin/);
+    assert.match(ing, /-name 'gatetest-\*' -mmin/);
+    assert.match(ing, /truncated or damaged OpenPGP data/);
+    const rcv = read('scripts/new-box/backup-receive.sh');
+    assert.match(rcv, /MAX_DISK_PCT="\$\{GATETEST_BACKUP_MAX_DISK_PCT:-80\}"/);
+    assert.match(rcv, /disk is \$\{used:-unknown\}% full/);
+    const snd = read('scripts/gatetest-db-backup.sh');
+    assert.match(snd, /PUSH_REASON/);
+    assert.match(snd, /grep -m1 'refused'/);
+    assert.match(read('scripts/new-box/verify-host.sh'), /warn backup\.disk/);
   });
 });

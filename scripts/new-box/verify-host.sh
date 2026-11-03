@@ -363,6 +363,10 @@ gt_backup() {
   grep -q '^RECIPIENT_FPR=[0-9A-F]\{40\}$' /etc/gatetest-backup/backup.conf 2>/dev/null && pass backup.recipient "only dumps encrypted to the configured recipient are sealed" || fail backup.recipient "no recipient fingerprint is configured"
   for p in node caddy postgres psql; do have "$p" && fail backup.minimal "$p is installed on a box that must hold nothing else" "$p" || pass backup.minimal "$p is not installed" "$p"; done
   [ -d /opt/gatetest ] && fail backup.no_app "/opt/gatetest exists on the backup box" || pass backup.no_app "no application is installed"
+  local used; used="$(df --output=pcent "$base" 2>/dev/null | tail -n 1 | tr -d ' %')"
+  if [ -z "$used" ]; then nochk backup.disk "could not read disk usage"
+  elif [ "$used" -lt 80 ]; then pass backup.disk "disk is ${used}% full (puts are refused at 80%)"
+  else warn backup.disk "disk is ${used}% full: new backups are being refused"; fi
   unit_score gatetest-backup-ingest.service 4.5
 }
 

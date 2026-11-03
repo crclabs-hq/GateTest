@@ -661,7 +661,7 @@ A box already stuck on the chmod still needs one recovery (below), because syste
 `deploy-on-box.sh` honours it only while the box HEAD is exactly that commit,
 so it is inert everywhere else and goes inert once the box moves. Remove the
 file in a follow-up once the box is current. The edits are kept as described
-below: the patch in `/var/tmp`, plus a named stash.
+below: the patch in `$GATETEST_RECOVER_DIR` (default `/var/tmp`; on the own box `/var/lib/gatetest/recover`, mode 0700, because the deploy unit's private tmp discards `/var/tmp` at exit), plus a named stash.
 
 `pull-deploy.sh` **never sets `DEPLOY_RECOVER`**. If the box is stuck on the
 wrong branch or has hand edits — the scenario `DEPLOY_RECOVER=1` fixes (see

@@ -17,6 +17,9 @@ BASE="${GATETEST_BACKUP_BASE:-/var/lib/gatetest-backup}"
 INBOX="$BASE/inbox"
 VAULT="$BASE/vault"
 MAX_BYTES="${GATETEST_BACKUP_MAX_BYTES:-5368709120}"
+# Refuse new uploads once the disk is this full, so a compromised sender cannot
+# fill it: the clear error below travels back to the sender, which records it.
+MAX_DISK_PCT="${GATETEST_BACKUP_MAX_DISK_PCT:-80}"
 
 deny() { echo "gatetest-backup-receive: $1" >&2; exit 2; }
 
@@ -28,6 +31,8 @@ name="${BASH_REMATCH[2]}"
 case "$verb" in
   put)
     [[ ! -e "$VAULT/$name" && ! -e "$INBOX/$name" ]] || deny "refused: $name already exists (write-once)"
+    used="$(df --output=pcent "$BASE" | tail -n 1 | tr -d ' %')"
+    [[ "$used" =~ ^[0-9]+$ && "$used" -lt "$MAX_DISK_PCT" ]] || deny "refused: backup box disk is ${used:-unknown}% full (limit ${MAX_DISK_PCT}%); free space on the backup box"
     avail="$(df --output=avail -B1 "$BASE" | tail -n 1 | tr -d ' ')"
     [[ "$avail" =~ ^[0-9]+$ && "$avail" -gt "$MAX_BYTES" ]] || deny "refused: not enough free space"
     tmp="$INBOX/.part-$name.$$"
