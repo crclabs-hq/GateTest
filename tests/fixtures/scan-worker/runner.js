@@ -10,13 +10,15 @@ async function runScan(repoUrl, tier, opts) {
   if (repoUrl.endsWith('/huge')) return { status: 'complete', blob: 'x'.repeat(2 * 1024 * 1024) };
   if (repoUrl.endsWith('/crash')) throw new Error('parser blew up');
   fs.writeFileSync(path.join(opts.workdir, 'scratch.txt'), 'left behind?');
+  if (repoUrl.endsWith('/forge')) return { status: 'complete', evil: '<script>' };
+  if (repoUrl.endsWith('/wall')) return { status: 'complete', modules: [{ name: 'x', status: 'passed', checks: 1, issues: 0, duration: 1, injected: 1 }] };
   return {
     status: 'complete', modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 1,
-    seen: {
+    engineMeta: { seen: {
       repoUrl, tier, ref: opts.ref || null, token: opts.token || null,
-      cwd: process.cwd(), workdir: opts.workdir,
+      cwd: process.cwd(), workdir: opts.workdir, uid: process.getuid(),
       envNames: Object.keys(process.env).sort(),
-    },
+    } },
   };
 }
 module.exports = { runScan };

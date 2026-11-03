@@ -20,7 +20,7 @@ docker start -ai "$CID" <<'INNER'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq nftables python3 iproute2 >/dev/null
-useradd --system --no-create-home --shell /usr/sbin/nologin gatetest-scan
+for u in gatetest-scan gatetest-scanjob; do useradd --system --no-create-home --shell /usr/sbin/nologin $u; done
 ip addr add 169.254.169.254/32 dev lo; ip addr add 10.77.0.1/32 dev lo
 ip addr add 192.168.9.9/32 dev lo; ip addr add 172.20.0.9/32 dev lo; ip addr add 100.64.0.9/32 dev lo
 mkdir -p /run/pg && chmod 755 /run/pg
@@ -99,8 +99,10 @@ python3 /probe.py open
 
 run_variant() {
   nft -f "$1"
-  echo "== $2: scan user"
-  runuser -u gatetest-scan -- python3 /probe.py walled
+  for u in gatetest-scan gatetest-scanjob; do
+    echo "== $2: $u"
+    runuser -u $u -- python3 /probe.py walled
+  done
   echo "== $2: root is untouched"
   python3 /probe.py open
 }
@@ -110,7 +112,7 @@ grep -v 'fib daddr type local' /infra/nftables/gatetest-scan-egress.nft > /varia
 # variant is asserted on the non-loopback rows by hand-reading its output.
 nft -f /variant-no-local.nft
 echo "== range set only (no fib-local rule): RFC1918/CGNAT/metadata rows must still be BLOCKED"
-out="$(runuser -u gatetest-scan -- python3 /probe.py walled | grep -E "metadata|rfc1918|cgnat")"
+out="$(runuser -u gatetest-scanjob -- python3 /probe.py walled | grep -E "metadata|rfc1918|cgnat")"
 echo "$out"
 echo "$out" | grep -q FAIL && { echo "FAILED: range set alone let a private range through"; exit 1; }
 echo "DONE"

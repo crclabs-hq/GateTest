@@ -1,27 +1,30 @@
 'use strict';
 /**
- * The isolated scan worker's logic (ADR-010, stage 1 prototype). Plain CommonJS
- * so the entrypoint (scripts/scan-worker.js), the tests and, later, the web
- * app's finalize pass import ONE definition.
+ * The isolated scan supervisor's logic (ADR-010, stage 1 prototype). Plain
+ * CommonJS so the entrypoint (scripts/scan-worker.js), the tests and, later, the
+ * web app's finalize pass import ONE definition.
  *
- * The process that runs this holds no production secret. It claims a queued
- * repository-host row through the ordinary queue store (the same claim token,
- * capacity slot and heartbeat the in-request worker uses), runs the scan in a
- * fresh child process with no database access, a wall-clock cap, an output cap
- * and a private working directory that is wiped afterwards, and writes the
- * outcome back. It performs NO callback, ledger or statistics write: those need
- * credentials this process must not have, and belong to the web side (ADR-010
- * "finalize"). Every result it stores says whether the kernel wall was proven.
+ * Two identities. This process (`gatetest-scan`) is the only one with a database
+ * role, and it never touches customer code. Customer code runs in a per-job
+ * child as a DIFFERENT uid (`gatetest-scanjob`) that has no database role and no
+ * visible socket; the job travels to it as one JSON document and the result comes
+ * back as one JSON document (scan-worker-child.js). In production the child is a
+ * systemd socket-activated instance (the supervisor needs no privilege to start
+ * it); on a development machine it is a local spawn, which is labelled NOT
+ * ISOLATED in every stored result.
+ *
+ * It performs NO callback, ledger or statistics write: those need credentials
+ * this process must not have and belong to the web side's finalize pass.
  */
 
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const net = require('node:net');
+const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const { hostDomainOf, repoUrlFor } = require('./scan-history-store');
 const { HOSTED_SCAN_BUDGET_MS, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { egressCanary } = require('./scan-egress-canary');
+const { validateScanResult } = require('./scan-result-schema');
 
 const FLAG = 'GATETEST_SCAN_WORKER';
 const MODES = Object.freeze(['inline', 'separate']);
@@ -32,8 +35,8 @@ const ROLE_NAME = 'gatetest-scan';
  * startup (names only are ever printed). Deliberately an allowlist: a new
  * production secret is excluded by default instead of needing a denylist entry.
  * `tests/scan-worker-isolation.test.js` proves every name in the env catalogue
- * and the secrets store's reserved list is refused, except the few non-secret
- * ones in ALLOWED_CATALOGUE_NAMES.
+ * and the secrets store's reserved list is refused, except the few non-secret ones
+ * in ALLOWED_CATALOGUE_NAMES.
  */
 const ALLOWED_ENV = Object.freeze(new Set([
   'PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'NODE_ENV', 'NEXT_PUBLIC_BASE_URL',
@@ -47,9 +50,7 @@ const ALLOWED_CATALOGUE_NAMES = Object.freeze(['NEXT_PUBLIC_BASE_URL', 'NODE_ENV
 
 const DEFAULT_LIMITS = Object.freeze({
   wallClockMs: HOSTED_SCAN_BUDGET_MS + 90_000, // the engine's own budget plus one in-flight module's margin
-  maxResultBytes: 8 * 1024 * 1024,
-  maxOutputBytes: 1024 * 1024,
-  heapMb: 1024,
+  maxResultBytes: 8 * 1024 * 1024, // also the cap on everything the child may write back
   credentialMarginMs: 30_000,
 });
 
@@ -68,143 +69,124 @@ function envViolations(env = process.env) {
 }
 
 /**
- * Prove the kernel wall is on: a listener this process opens on loopback must be
- * UNREACHABLE from it. Without the wall that connect succeeds, so the probe has
- * its own positive control. Returns 'blocked' | 'open' | 'not_checked'.
+ * One exchange with a child: send `doc` (JSON), half-close, collect the answer.
+ * Resolves { text } or { error, terminal }. Both transports cap the answer and
+ * the wall clock; neither can hand the child anything but the document.
  */
-async function egressCanary({ timeoutMs = 2000 } = {}) {
-  const server = net.createServer((c) => c.destroy());
-  try {
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  } catch (err) {
-    return { state: 'not_checked', detail: `could not open a probe listener: ${err.code || err.message}` };
-  }
-  const { port } = server.address();
-  try {
-    return await new Promise((resolve) => {
-      const s = net.connect({ host: '127.0.0.1', port });
-      const done = (state, detail) => { s.destroy(); resolve({ state, detail }); };
-      s.setTimeout(timeoutMs, () => done('blocked', 'connect timed out'));
-      s.once('connect', () => done('open', 'connected to a loopback listener it opened itself'));
-      s.once('error', (e) => done('blocked', e.code || 'error'));
+function exchangeOver(open, doc, limits) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+    const conn = open();
+    const finish = (r) => { if (!settled) { settled = true; clearTimeout(timer); conn.kill(); resolve(r); } };
+    const timer = setTimeout(() => finish({ error: `[terminal] scan exceeded its ${Math.round(limits.wallClockMs / 1000)}s wall-clock cap`, terminal: true }), limits.wallClockMs);
+    conn.onData((d) => {
+      bytes += d.length;
+      if (bytes > limits.maxResultBytes) return finish({ error: `[terminal] scan wrote more than the ${limits.maxResultBytes} byte cap`, terminal: true });
+      chunks.push(d);
+      return undefined;
     });
-  } finally {
-    server.close();
-  }
+    conn.onError((e) => finish({ error: `scan child unreachable: ${e.code || e.message}`, terminal: false }));
+    conn.onEnd((info) => {
+      if (info && info.code) return finish({ error: `scan child exited ${info.signal || info.code}`, terminal: false });
+      return finish({ text: Buffer.concat(chunks).toString('utf8') });
+    });
+    conn.send(JSON.stringify(doc));
+  });
+}
+
+/** Production transport: the systemd socket that starts a gatetest-scanjob instance per connection. */
+function socketTransport(socketPath) {
+  return {
+    kind: 'socket',
+    exchange: (doc, limits) => exchangeOver(() => {
+      const s = net.connect({ path: socketPath });
+      return { onData: (f) => s.on('data', f), onError: (f) => s.once('error', f), onEnd: (f) => s.once('end', () => f()), send: (t) => s.end(t), kill: () => s.destroy() };
+    }, doc, limits),
+  };
+}
+
+/** Development transport: a local child of this process (same uid, NOT ISOLATED). */
+function localTransport(childEntry) {
+  return {
+    kind: 'local',
+    exchange: (doc, limits) => exchangeOver(() => {
+      const c = spawn(process.execPath, [childEntry, '--child'], { env: { PATH: process.env.PATH || '/usr/bin:/bin', NODE_ENV: 'production', GATETEST_NO_TELEMETRY: '1' }, stdio: ['pipe', 'pipe', 'ignore'], detached: true });
+      return {
+        onData: (f) => c.stdout.on('data', f),
+        onError: (f) => c.once('error', f),
+        onEnd: (f) => c.once('close', (code, signal) => f(code === 0 ? null : { code, signal })),
+        send: (t) => c.stdin.end(t),
+        kill: () => { try { process.kill(-c.pid, 'SIGKILL'); } catch { /* error-ok — the group is already gone */ } },
+      };
+    }, doc, limits),
+  };
 }
 
 /**
  * Whether the scan may start, and the provenance every stored result carries.
- * Linux must prove the wall; any other platform (a developer machine) can only
- * run with GATETEST_SCAN_WORKER_ALLOW_UNISOLATED=1 and says so in every result.
+ * The wall is proven from where the CHILD stands: a probe job goes through the
+ * real transport and the child runs the canary in its own uid and cgroup. Only a
+ * socket transport can be isolated; a local one needs
+ * GATETEST_SCAN_WORKER_ALLOW_UNISOLATED=1 and is labelled NOT ISOLATED.
  */
-async function establishIsolation({ env = process.env, platform = process.platform, canary = egressCanary } = {}) {
+async function establishIsolation({ env = process.env, transport, limits = { ...DEFAULT_LIMITS, wallClockMs: 30_000 } } = {}) {
   const allowed = env.GATETEST_SCAN_WORKER_ALLOW_UNISOLATED === '1';
-  const probe = platform === 'linux' ? await canary() : { state: 'not_checked', detail: `${platform} has no kernel egress wall` };
+  let probe = { state: 'not_checked', detail: `${transport.kind} transport has no kernel egress wall` };
+  if (transport.kind === 'socket') {
+    const r = await transport.exchange({ probe: true, requireWall: true }, limits);
+    try { probe = r.text ? (JSON.parse(r.text).probe || probe) : { state: 'not_checked', detail: r.error }; } catch { probe = { state: 'not_checked', detail: 'unreadable probe answer' }; }
+  }
   if (probe.state === 'blocked') return { ok: true, isolation: { isolated: true, egressWall: 'proven', detail: probe.detail } };
   if (!allowed) return { ok: false, reason: `kernel egress wall ${probe.state === 'open' ? 'is NOT active' : 'could not be checked'} (${probe.detail}); refusing to scan customer code. Set GATETEST_SCAN_WORKER_ALLOW_UNISOLATED=1 only on a development machine.` };
   return { ok: true, isolation: { isolated: false, egressWall: probe.state, detail: `NOT ISOLATED: ${probe.detail}` } };
 }
 
-/** The job's short-lived read-only repository token, or why there is none. */
-async function loadCredential(sql, job, now = Date.now(), margin = DEFAULT_LIMITS.credentialMarginMs) {
-  let rows;
-  try {
-    rows = await sql`SELECT token, expires_at FROM scan_job_credentials WHERE job_id = ${job.id}`;
-  } catch (err) {
-    if (err && err.code === '42P01') return { state: 'none' }; // no credentials table: anonymous reads
-    throw err;
-  }
-  if (!rows || rows.length === 0) return { state: 'none' };
-  if (new Date(rows[0].expires_at).getTime() - now < margin) return { state: 'expired' };
-  return { state: 'ok', token: rows[0].token };
+/** The job's own short-lived read-only repository token, or why there is none. */
+async function loadCredential(api, job, now = Date.now(), margin = DEFAULT_LIMITS.credentialMarginMs) {
+  const c = await api.credential(job);
+  if (!c) return { state: 'none' };
+  if (new Date(c.expires_at).getTime() - now < margin) return { state: 'expired' };
+  return { state: 'ok', token: c.token };
 }
 
-/** Run one job in a fresh child with caps. Resolves { ok, result } | { ok:false, error, terminal }. */
-async function runJobInChild({ job, token, runnerPath, childEntry, workRoot, limits = DEFAULT_LIMITS }) {
-  fs.mkdirSync(workRoot, { recursive: true, mode: 0o700 });
-  const workdir = fs.mkdtempSync(path.join(workRoot, 'job-'));
-  const jobFile = path.join(workdir, 'job.json');
-  const resultFile = path.join(workdir, 'result.json');
-  try {
-    const repoUrl = repoUrlFor(hostDomainOf(job.host), job.repository);
-    fs.writeFileSync(jobFile, JSON.stringify({ repoUrl, tier: 'deterministic', ref: job.sha || null, baseRef: job.base_sha || null, token: token || null }), { mode: 0o600 });
-    const env = { PATH: process.env.PATH || '/usr/bin:/bin', HOME: workdir, TMPDIR: workdir, LANG: 'C.UTF-8', NODE_ENV: 'production', GATETEST_NO_TELEMETRY: '1', GATETEST_SCAN_CHILD: '1' };
-    const exit = await supervise({ childEntry, runnerPath, jobFile, resultFile, workdir, env, limits });
-    if (exit.error) return { ok: false, error: exit.error, terminal: exit.terminal };
-    return readResult(resultFile, limits);
-  } finally {
-    fs.rmSync(workdir, { recursive: true, force: true });
-  }
-}
-
-function supervise({ childEntry, runnerPath, jobFile, resultFile, workdir, env, limits }) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [`--max-old-space-size=${limits.heapMb}`, childEntry, '--child', jobFile, resultFile, runnerPath], {
-      cwd: workdir, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
-    });
-    let bytes = 0;
-    let verdict = null;
-    const killGroup = (why) => {
-      if (verdict) return;
-      verdict = why;
-      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* error-ok — the group is already gone */ }
-    };
-    const timer = setTimeout(() => killGroup(`[terminal] scan exceeded its ${Math.round(limits.wallClockMs / 1000)}s wall-clock cap`), limits.wallClockMs);
-    const count = (d) => { bytes += d.length; if (bytes > limits.maxOutputBytes) killGroup(`[terminal] scan wrote more than ${limits.maxOutputBytes} bytes of output`); };
-    child.stdout.on('data', count);
-    child.stderr.on('data', count);
-    child.once('error', (e) => { clearTimeout(timer); resolve({ error: `scan child could not start: ${e.message}`, terminal: false }); });
-    child.once('close', (code, signal) => {
-      clearTimeout(timer);
-      if (verdict) return resolve({ error: verdict, terminal: true });
-      if (code !== 0) return resolve({ error: `scan child exited ${signal || code}`, terminal: false });
-      return resolve({});
-    });
-  });
-}
-
-function readResult(resultFile, limits) {
-  let size;
-  try { size = fs.statSync(resultFile).size; } catch { return { ok: false, error: 'scan child exited without writing a result', terminal: false }; }
-  if (size > limits.maxResultBytes) return { ok: false, error: `[terminal] scan result is ${size} bytes, over the ${limits.maxResultBytes} cap`, terminal: true };
-  let parsed;
-  try { parsed = JSON.parse(fs.readFileSync(resultFile, 'utf8')); } catch { return { ok: false, error: 'scan child wrote an unreadable result', terminal: false }; }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, error: 'scan child wrote a result that is not an object', terminal: false };
-  return { ok: true, result: parsed };
-}
-
-/** Delete the job's credential; a failure is reported in the result (the row also cascades with the queue row). */
-async function dropCredential(sql, jobId) {
-  try {
-    await sql`DELETE FROM scan_job_credentials WHERE job_id = ${jobId}`;
-    return 'deleted';
-  } catch (err) {
-    return `failed: ${err && err.message ? err.message : err}`;
-  }
+/** Run one job in a fresh child over `transport`. Resolves { ok, result } | { ok:false, error, terminal }. */
+async function runJobInChild({ job, token, runnerPath, transport, requireWall, limits = DEFAULT_LIMITS }) {
+  const doc = {
+    repoUrl: repoUrlFor(hostDomainOf(job.host), job.repository), tier: 'deterministic', ref: job.sha || null,
+    baseRef: job.base_sha || null, token: token || null, runnerPath, requireWall, wallClockMs: limits.wallClockMs,
+  };
+  const ex = await transport.exchange(doc, limits);
+  if (ex.error) return { ok: false, error: ex.error, terminal: ex.terminal };
+  let ans;
+  try { ans = JSON.parse(ex.text); } catch { return { ok: false, error: 'scan child wrote an unreadable answer', terminal: false }; }
+  if (!ans || ans.ok !== true) return { ok: false, error: String((ans && ans.error) || 'scan child failed').slice(0, 1000), terminal: Boolean(ans && ans.terminal) };
+  const v = validateScanResult(ans.result);
+  if (!v.ok) return { ok: false, error: `[terminal] scan result rejected: ${v.problems.slice(0, 3).join('; ')}`, terminal: true };
+  return { ok: true, result: v.value };
 }
 
 /** Claim one row, run it, write the outcome. Returns what happened, never throws for a job-level failure. */
-async function processOneJob({ sql, queueStore, runnerPath, childEntry, workRoot, isolation, limits = DEFAULT_LIMITS, timers = { setInterval, clearInterval } }) {
-  const outcome = await queueStore.claimNextJobOutcome(sql);
-  if (!outcome.job) return { state: outcome.deferred ? 'deferred' : 'idle' };
-  const job = outcome.job;
-  const claim = queueStore.claimOf(job);
-  // heartbeatSlot never rejects (it reports a missed beat as false and logs it itself).
-  const beat = timers.setInterval(() => { void queueStore.heartbeatSlot(sql, claim, job.id); }, SLOT_HEARTBEAT_SECONDS * 1000);
+async function processOneJob({ api, runnerPath, transport, isolation, limits = DEFAULT_LIMITS, timers = { setInterval, clearInterval } }) {
+  const claimed = await api.claim();
+  if (claimed.state !== 'claimed') return { state: claimed.state };
+  const { job } = claimed;
+  // A missed beat is reported as false by the database function; a thrown error is just a missed beat too.
+  const beat = timers.setInterval(() => { void api.heartbeat(job).catch(() => false); }, SLOT_HEARTBEAT_SECONDS * 1000);
   try {
-    const cred = await loadCredential(sql, job);
+    const cred = await loadCredential(api, job);
     if (cred.state === 'expired') {
-      await queueStore.markFailed(job.id, '[credential-expired] the job credential expired before the scan started; the web side mints a new one', true, sql, { claim });
+      await api.finish(job, 'retry', null, '[credential-expired] the job credential expired before the scan started; the web side mints a new one');
       return { state: 'failed', jobId: job.id, retry: true, reason: 'credential-expired' };
     }
-    const run = await runJobInChild({ job, token: cred.token, runnerPath, childEntry, workRoot, limits });
+    const run = await runJobInChild({ job, token: cred.token, runnerPath, transport, requireWall: isolation.isolated, limits });
     if (!run.ok) {
-      await queueStore.markFailed(job.id, run.error, !run.terminal, sql, { claim });
+      await api.finish(job, run.terminal ? 'dead' : 'retry', null, run.error);
       return { state: 'failed', jobId: job.id, retry: !run.terminal, reason: run.error };
     }
-    await queueStore.markDone(job.id, { ...run.result, isolation }, sql, { claim });
-    return { state: 'done', jobId: job.id, credentialCleanup: await dropCredential(sql, job.id) };
+    const held = await api.finish(job, 'done', { ...run.result, isolation }, null);
+    return held ? { state: 'done', jobId: job.id } : { state: 'stale', jobId: job.id };
   } finally {
     timers.clearInterval(beat);
   }
@@ -229,6 +211,6 @@ async function runLoop({ stop, sleep = (ms) => new Promise((r) => setTimeout(r, 
 
 module.exports = {
   FLAG, MODES, ROLE_NAME, ALLOWED_ENV, ALLOWED_PREFIX, ALLOWED_CATALOGUE_NAMES, DEFAULT_LIMITS,
-  workerMode, envViolations, egressCanary, establishIsolation, loadCredential,
-  runJobInChild, processOneJob, runLoop, defaultWorkRoot: () => path.join(os.tmpdir(), 'gatetest-scan-work'),
+  workerMode, envViolations, egressCanary, establishIsolation, loadCredential, socketTransport, localTransport,
+  runJobInChild, processOneJob, runLoop, resolveChildEntry: () => path.resolve(__dirname, '..', '..', '..', 'scripts', 'scan-worker.js'),
 };

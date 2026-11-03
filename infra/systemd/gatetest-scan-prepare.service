@@ -1,5 +1,5 @@
 [Unit]
-Description=GateTest scan worker preparation (ADR-010): account, kernel egress table, database role
+Description=GateTest scan plane preparation (ADR-010): accounts, kernel egress table, database role
 Documentation=file:///opt/gatetest/docs/plans/ADR-010-scanner-isolation.md
 After=postgresql.service gatetest-web.service
 
@@ -9,6 +9,7 @@ RemainAfterExit=yes
 User=root
 # Idempotent. Any failing step fails this unit, and gatetest-scan-worker.service
 # Requires it, so the worker never starts without the wall or without its role.
+# The job socket directory is created by the socket unit; the wall covers both users.
 ExecStart=/usr/bin/systemd-sysusers /opt/gatetest/infra/sysusers.d/gatetest-scan.conf
 ExecStart=/usr/sbin/nft -f /opt/gatetest/infra/nftables/gatetest-scan-egress.nft
 ExecStart=/usr/sbin/runuser -u postgres -- /usr/bin/psql -X -q -v ON_ERROR_STOP=1 -d gatetest -f /opt/gatetest/infra/postgres/gatetest-scan-role.sql

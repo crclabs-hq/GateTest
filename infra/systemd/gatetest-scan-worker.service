@@ -1,19 +1,19 @@
 [Unit]
-Description=GateTest scan worker (ADR-010): unprivileged, no production secrets, kernel egress wall
+Description=GateTest scan supervisor (ADR-010): claims jobs, holds the database role, never touches customer code
 Documentation=file:///opt/gatetest/docs/plans/ADR-010-scanner-isolation.md
-After=network-online.target postgresql.service gatetest-web.service gatetest-scan-prepare.service
+After=network-online.target postgresql.service gatetest-web.service gatetest-scan-prepare.service gatetest-scan-job.socket
 Wants=network-online.target
-# The account, the kernel egress table and the database role come from the prepare
-# unit; if it fails this unit does not start (fail closed).
-Requires=gatetest-scan-prepare.service
-# Never claim a job in a half-built world: the unit exists but stays disabled
-# until ADR-010 stage 2 (the web side finalizes what this worker stores).
+# The accounts, the kernel egress table and the database role come from the prepare
+# unit, the per-job child from the socket; if either fails this unit does not start.
+Requires=gatetest-scan-prepare.service gatetest-scan-job.socket
+# The unit exists but stays disabled until ADR-010 stage 2 (the web side finalizes
+# what this worker stores) AND the web unit no longer runs as root (D-AV-2).
 
 [Service]
 Type=simple
 User=gatetest-scan
 Group=gatetest-scan
-WorkingDirectory=/opt/gatetest
+WorkingDirectory=/
 
 # ---- Identity and secrets ---------------------------------------------------
 # No EnvironmentFile on purpose: the web unit's .env.local, tallrig.env and the
@@ -23,9 +23,9 @@ Environment=GATETEST_SCAN_WORKER=separate
 Environment=NODE_ENV=production
 Environment=GATETEST_NO_TELEMETRY=1
 Environment=GATETEST_SCAN_CONCURRENCY=1
-Environment=GATETEST_SCAN_WORKDIR=/run/gatetest-scan/work
+Environment=GATETEST_SCAN_JOB_SOCKET=/run/gatetest-scan-job/job.sock
 # Peer auth over the local unix socket: the role "gatetest-scan" has no password.
-Environment=GATETEST_SCAN_DB_URL=postgresql://gatetest-scan@localhost/gatetest?host=%%2Fvar%%2Frun%%2Fpostgresql
+Environment=GATETEST_SCAN_DB_URL=postgresql://gatetest-scan@localhost/gatetest?host=%%2Frun%%2Fpostgresql
 # The hosted runner module (built in ADR-010 stage 2). Unset = the worker refuses to start.
 #Environment=GATETEST_SCAN_RUNNER=/opt/gatetest/build/scan-runner.js
 
@@ -37,36 +37,34 @@ RestartPreventExitStatus=78
 TimeoutStopSec=330
 KillMode=control-group
 
-# ---- Resources (2 vCPU / 4 GB box shared with web and Postgres) --------------
-MemoryHigh=1700M
-MemoryMax=2G
+# ---- Resources: the supervisor only talks SQL and shuffles one JSON document ---
+MemoryMax=256M
 MemorySwapMax=0
-CPUQuota=100%
-CPUWeight=50
-IOWeight=50
+CPUQuota=25%
 Nice=10
-TasksMax=256
-LimitNOFILE=4096
+TasksMax=64
+LimitNOFILE=1024
 LimitCORE=0
-LimitFSIZE=256M
 OOMScoreAdjust=500
-# The per-job working directory is on /run (tmpfs): charged to this unit's memory
-# cgroup, so MemoryMax bounds it; the worker wipes it after every job and a restart
-# discards it.
-RuntimeDirectory=gatetest-scan
-RuntimeDirectoryMode=0700
 
-# ---- Filesystem --------------------------------------------------------------
+# ---- Filesystem: an allowlist -------------------------------------------------
+# Empty root plus exactly: the runtime, the code, the Postgres socket directory and
+# the job socket directory. docker.sock, /etc/letsencrypt, /var, /root and the web
+# app's secrets do not exist for this service.
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=/usr /lib /bin /sbin
+BindReadOnlyPaths=-/lib64
+BindReadOnlyPaths=/etc/ssl /etc/ca-certificates /etc/ld.so.cache /etc/nsswitch.conf /etc/hosts /etc/passwd /etc/group /etc/localtime
+BindReadOnlyPaths=/opt/gatetest/scripts /opt/gatetest/src /opt/gatetest/lib /opt/gatetest/website/app /opt/gatetest/node_modules /opt/gatetest/website/node_modules /opt/gatetest/package.json /opt/gatetest/website/package.json
+BindReadOnlyPaths=/run/postgresql /run/gatetest-scan-job
 PrivateTmp=yes
 PrivateDevices=yes
-ProtectSystem=strict
+# ProtectSystem=strict is deliberately absent: it re-binds the real root over the empty one
+# and silently defeats TemporaryFileSystem=/ (measured, systemd 255). The empty root plus
+# read-only binds is the stricter setting.
 ProtectHome=yes
 ProtectProc=invisible
 ProcSubset=pid
-ReadOnlyPaths=/opt/gatetest
-InaccessiblePaths=-/opt/gatetest/website/.env.local -/var/lib/gatetest -/var/backups -/etc/gatetest -/etc/caddy -/root
-StateDirectory=gatetest-scan
-StateDirectoryMode=0700
 UMask=0077
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -85,23 +83,15 @@ LockPersonality=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Unix sockets only (Postgres, the job socket). Those two directories are the only
+# ones visible. No IP at all: the supervisor never opens a network connection.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @mount @debug @module @reboot @swap @raw-io @obsolete
 # Not set, deliberately: MemoryDenyWriteExecute (V8's JIT needs W+X), PrivateUsers
-# (peer authentication would see a mapped uid), PrivateNetwork (the worker must
-# reach the repo host and the unix socket).
-
-# ---- Network: layer 1 of 2 (layer 2 is the nft table loaded above) -----------
-# systemd's cgroup BPF filter. A destination matching IPAddressAllow is allowed,
-# else one matching IPAddressDeny is denied, else allowed: so the stub resolver is
-# carved out of the loopback block, and everything non-public is denied. Unix
-# sockets are not IP traffic, so Postgres over the socket is unaffected.
-IPAddressAllow=127.0.0.53/32
-IPAddressDeny=localhost link-local multicast
-IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4
-IPAddressDeny=::/128 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001::/32 2001:db8::/32 2002::/16 fc00::/7 fec0::/10
+# (peer authentication would see a mapped uid).
 
 StandardOutput=journal
 StandardError=journal
