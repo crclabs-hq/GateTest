@@ -1,28 +1,47 @@
 #!/usr/bin/env bash
-# Turn a FRESH Ubuntu 24.04 box into GateTest's production host (`gatetest-1`),
-# from git. ADR-009 (docs/plans/ADR-009-own-box-own-database.md) is the design;
-# this is its stage 1. Modeled on AlecRae's scripts/new-box/bootstrap.sh.
+# Turn a FRESH Ubuntu 24.04 box into a GateTest host, from git. ADR-009
+# (docs/plans/ADR-009-own-box-own-database.md) is the design; its section "Host
+# hardening" justifies every control below. Modeled on AlecRae's
+# scripts/new-box/bootstrap.sh.
 #
-# Pulls only from: Ubuntu's apt mirrors, Caddy's apt repo, nodejs.org (the
-# pinned Node tarball, checked against a pinned sha256 AND the published
-# SHASUMS256.txt), and Gluecron (the code). Nothing from GitHub.
+#   --role app      (default) gatetest-1: the web app, PostgreSQL, Caddy
+#   --role backup   gatetest-backup-1: receives encrypted dumps and nothing else
 #
-# Usage, as root on the new box (the deploy token is read from the terminal,
-# never from argv or the environment, so it stays out of `ps` and history):
-#   SITE_HOST=<public hostname> ACME_EMAIL=<ops address> bash bootstrap.sh
+# Run as root, from a checkout of this repo (or an extracted `git archive`):
+#   app:    SITE_HOST=<public hostname> ACME_EMAIL=<ops address> bash scripts/new-box/bootstrap.sh
+#   backup: BACKUP_SENDER_PUBKEY_FILE=<file with gatetest-1's backup PUBLIC key> \
+#           BACKUP_RECIPIENT_PUBKEY_FILE=<the PUBLIC recipient key, armored> \
+#           BACKUP_RECIPIENT_FPR=<its 40-hex fingerprint, checked against the file> \
+#           bash scripts/new-box/bootstrap.sh --role backup
+# Optional on either role: SSH_EXTRA_USERS="name ..." (extra sshd AllowUsers).
 #
-# It does NOT: restore or migrate data (ADR-009 stage 3), type any secret
-# (the master key and the other bootstrap names are keyboard -> box, Craig's
-# hands), start the app before env-preflight passes, start Caddy before DNS
-# points here, or touch DNS. It prints no secret and no address.
-#
+# Pulls only from Ubuntu's apt mirrors, Caddy's apt repo (app), nodejs.org (the
+# pinned, checksummed and signature-checked Node tarball) and Gluecron (the
+# code). Never `curl | bash`; nothing from GitHub. It does NOT restore data,
+# type any secret, start the app before env-preflight passes, start Caddy before
+# DNS points here, or touch DNS. It prints no secret and no address.
 # Re-runnable: every step checks before it changes anything.
 set -euo pipefail
+
+ROLE="app"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --role) ROLE="${2:-}"; shift 2 ;;
+    --role=*) ROLE="${1#--role=}"; shift ;;
+    *) printf 'unknown argument: %s\nusage: bootstrap.sh [--role app|backup]\n' "$1" >&2; exit 2 ;;
+  esac
+done
+case "$ROLE" in app|backup) ;; *) echo "--role must be app or backup" >&2; exit 2 ;; esac
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=scripts/new-box/lib-harden.sh
+. "$REPO_ROOT/scripts/new-box/lib-harden.sh"
 
 REPO_URL="https://gluecron.com/ccantynz/gatetest.git"
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
 ENV_FILE="$APP_DIR/website/.env.local"
 TOKEN_FILE="/etc/gatetest/gluecron-ci-read.token"
+APP_USER="gatetest"
 DB_NAME="gatetest"
 DB_ROLE="gatetest"
 NODE_VERSION="22.23.4"
@@ -30,24 +49,70 @@ NODE_VERSION="22.23.4"
 NODE_SHA256_X64="1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce"
 NODE_SHA256_ARM64="6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b"
 
-step() { printf '\n\033[1;32m> %s\033[0m\n' "$1"; }
-die()  { printf '\n\033[1;31mx %s\033[0m\n' "$1" >&2; exit 1; }
-
 [ "$(id -u)" -eq 0 ] || die "run as root"
 . /etc/os-release
 [ "${ID:-}" = "ubuntu" ] && [ "${VERSION_ID:-}" = "24.04" ] || die "expected Ubuntu 24.04, found ${PRETTY_NAME:-unknown}"
+
+# ---- backup role ---------------------------------------------------------------
+role_backup() {
+  local pub="${BACKUP_SENDER_PUBKEY_FILE:?set BACKUP_SENDER_PUBKEY_FILE (the app box backup PUBLIC key)}"
+  local fpr="${BACKUP_RECIPIENT_FPR:?set BACKUP_RECIPIENT_FPR (40-hex fingerprint of the recipient PUBLIC key)}"
+  local rpub="${BACKUP_RECIPIENT_PUBKEY_FILE:?set BACKUP_RECIPIENT_PUBKEY_FILE (the recipient PUBLIC key, armored)}"
+  local base=/var/lib/gatetest-backup line got
+  [[ "$fpr" =~ ^[0-9A-Fa-f]{40}$ ]] || die "BACKUP_RECIPIENT_FPR must be 40 hex characters"
+  [ "$(wc -l < "$pub")" -le 1 ] && ssh-keygen -l -f "$pub" >/dev/null 2>&1 || die "BACKUP_SENDER_PUBKEY_FILE must hold exactly one valid public key"
+  got="$(gpg --show-keys --with-colons "$rpub" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
+  [ "$got" = "$(printf '%s' "$fpr" | tr 'a-f' 'A-F')" ] || die "BACKUP_RECIPIENT_PUBKEY_FILE is not the key with fingerprint BACKUP_RECIPIENT_FPR"
+  grep -q '^ssh-ed25519 ' "$pub" || die "the sender key must be ed25519"
+
+  harden_all 22/tcp
+  step "backup: user, directories, receive-only SSH key"
+  id gatetest-backup >/dev/null 2>&1 || useradd --system --no-create-home --home-dir "$base" --shell /bin/sh --user-group gatetest-backup
+  usermod -p '*' gatetest-backup   # no password, but key login stays possible
+  install -d -m 0755 -o root -g root "$base"
+  install -d -m 0700 -o gatetest-backup -g gatetest-backup "$base/inbox"
+  install -d -m 0750 -o root -g gatetest-backup "$base/vault"
+  install -d -m 0700 -o root -g root "$base/rejected" /etc/gatetest-backup
+  printf 'RECIPIENT_FPR=%s\nRETENTION_DAYS=35\nMIN_KEEP=7\n' "$(printf '%s' "$fpr" | tr 'a-f' 'A-F')" > /etc/gatetest-backup/backup.conf
+  install -m 0644 "$rpub" /etc/gatetest-backup/recipient.asc
+  chmod 0644 /etc/gatetest-backup/backup.conf
+  install -m 0755 "$REPO_ROOT/scripts/new-box/backup-receive.sh" /usr/local/sbin/gatetest-backup-receive
+  install -m 0755 "$REPO_ROOT/scripts/new-box/backup-ingest.sh" /usr/local/sbin/gatetest-backup-ingest
+  # Root-owned key file, so the user cannot rewrite its own forced command.
+  line="restrict,command=\"/usr/local/sbin/gatetest-backup-receive\" $(cat "$pub")"
+  printf '%s\n' "$line" > /etc/ssh/gatetest-backup.authorized_keys
+  chmod 0644 /etc/ssh/gatetest-backup.authorized_keys
+  SSH_EXTRA_USERS="${SSH_EXTRA_USERS:+$SSH_EXTRA_USERS }gatetest-backup" harden_ssh "${SSH_EXTRA_USERS:+$SSH_EXTRA_USERS }gatetest-backup"
+  if ! grep -q '^Match User gatetest-backup' /etc/ssh/sshd_config.d/10-gatetest.conf; then
+    printf 'Match User gatetest-backup\n  AuthorizedKeysFile /etc/ssh/gatetest-backup.authorized_keys\n  PermitTTY no\n  X11Forwarding no\n  AllowTcpForwarding no\n' >> /etc/ssh/sshd_config.d/10-gatetest.conf
+    sshd -t && systemctl reload ssh
+  fi
+  step "backup: sealer and age-based pruner (root, on this box only)"
+  local u
+  for u in service path timer; do put "infra/backup-box/gatetest-backup-ingest.$u" "/etc/systemd/system/gatetest-backup-ingest.$u" 0644; done
+  systemctl daemon-reload
+  systemctl enable --now gatetest-backup-ingest.path gatetest-backup-ingest.timer >/dev/null
+  echo
+  echo "Backup box ready. Public values to hand to gatetest-1 (scripts/new-box/offbox-enroll.sh):"
+  ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print "  ssh host key fingerprint: " $2}'
+  echo "The recipient PRIVATE key stays with Craig (Mac or password manager); this box holds ciphertext only."
+}
+
+if [ "$ROLE" = "backup" ]; then role_backup; exit 0; fi
+
+# ---- app role ------------------------------------------------------------------
 : "${SITE_HOST:?set SITE_HOST (the public hostname Caddy serves)}"
 : "${ACME_EMAIL:?set ACME_EMAIL (where Let's Encrypt sends expiry notices)}"
 
-step "1/10 packages (apt)"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -q
-apt-get install -y -q git ufw postgresql postgresql-client unattended-upgrades curl ca-certificates \
-  gnupg debian-keyring debian-archive-keyring apt-transport-https jq gpg xz-utils openssl build-essential python3 sudo
+harden_all 22/tcp 80/tcp 443/tcp
+
+step "app: packages (apt)"
+apt-get install -y -q git postgresql postgresql-client curl gnupg debian-keyring debian-archive-keyring \
+  apt-transport-https jq xz-utils build-essential python3 polkitd nftables
 pg_major="$(pg_lsclusters -h | awk 'NR==1{print $1}')"
 [ "$pg_major" = "16" ] || die "expected PostgreSQL 16 from Ubuntu 24.04, found '${pg_major:-none}'"
 
-step "2/10 Caddy (official apt repo): the single public front door"
+step "app: Caddy (official apt repo, key fetched as data, not run)"
 if ! command -v caddy >/dev/null; then
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
@@ -55,7 +120,7 @@ if ! command -v caddy >/dev/null; then
 fi
 caddy version
 
-step "3/10 Node ${NODE_VERSION} from nodejs.org (sha256-checked twice)"
+step "app: Node ${NODE_VERSION} from nodejs.org (pinned sha256 + release-key signature)"
 have_node=""
 if [ -x /usr/local/bin/node ]; then have_node="$(/usr/local/bin/node --version)"; fi
 if [ "$have_node" != "v$NODE_VERSION" ]; then
@@ -67,46 +132,52 @@ if [ "$have_node" != "v$NODE_VERSION" ]; then
   name="node-v${NODE_VERSION}-linux-${arch}.tar.xz"
   tmp="$(mktemp -d)"
   curl -fsSL -o "$tmp/$name" "https://nodejs.org/dist/v${NODE_VERSION}/${name}"
-  curl -fsSL -o "$tmp/SHASUMS256.txt" "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"
+  curl -fsSL -o "$tmp/SHASUMS256.txt.asc" "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt.asc"
+  # Authenticity: the checksum list must be signed by a Node release key whose
+  # primary fingerprint is pinned in git (infra/node/). The text is read from
+  # the VERIFIED output, never from the unsigned download.
+  mkdir -m 0700 "$tmp/gnupg"
+  gpg --homedir "$tmp/gnupg" --batch --quiet --import "$REPO_ROOT/infra/node/release-keys.asc" 2>/dev/null
+  gpg --homedir "$tmp/gnupg" --batch --status-fd 1 --output "$tmp/SHASUMS256.verified" --decrypt "$tmp/SHASUMS256.txt.asc" > "$tmp/status" 2>/dev/null || true
+  signer="$(awk '$2=="VALIDSIG"{print $12}' "$tmp/status" | head -n 1)"
+  [ -n "$signer" ] && grep -qx "$signer" "$REPO_ROOT/infra/node/release-keys.fpr" || die "SHASUMS256.txt.asc is not signed by a pinned Node release key"
   got="$(sha256sum "$tmp/$name" | cut -d' ' -f1)"
   [ "$got" = "$want" ] || die "Node tarball does not match the pinned sha256 (got $got)"
-  grep -qx "$want  $name" "$tmp/SHASUMS256.txt" || die "the pinned sha256 is not the one nodejs.org publishes for $name"
-  rm -rf "/opt/node-v${NODE_VERSION}"
+  grep -qx "$want  $name" "$tmp/SHASUMS256.verified" || die "the pinned sha256 is not the one the signed list publishes for $name"
+  rm -rf -- "/opt/node-v${NODE_VERSION:?}"
   mkdir -p "/opt/node-v${NODE_VERSION}"
   tar -xJf "$tmp/$name" -C "/opt/node-v${NODE_VERSION}" --strip-components=1
-  rm -rf "$tmp"
+  rm -rf -- "${tmp:?}"
   for b in node npm npx; do ln -sf "/opt/node-v${NODE_VERSION}/bin/$b" "/usr/local/bin/$b"; done
 fi
 /usr/local/bin/node --version
 # The deploy refuses a Node below website/package.json engines.node (exit 17).
 
-step "4/10 directories"
-install -d -m 0755 "$APP_DIR"
-install -d -m 0700 /etc/gatetest /var/lib/gatetest /var/lib/gatetest/unit-env
-install -d -o root -g postgres -m 0751 /var/backups/gatetest
+step "app: dedicated unprivileged user and directories"
+id "$APP_USER" >/dev/null 2>&1 || useradd --system --home-dir /var/lib/gatetest --no-create-home --shell /usr/sbin/nologin --user-group "$APP_USER"
+install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$APP_DIR"
+install -d -m 0750 -o root -g "$APP_USER" /etc/gatetest
+install -d -m 0700 -o "$APP_USER" -g "$APP_USER" /var/lib/gatetest /var/lib/gatetest/unit-env
+install -d -m 0751 -o postgres -g postgres /var/backups/gatetest
+install -d -m 0700 -o postgres -g postgres /var/lib/gatetest-backup /var/lib/gatetest-backup/.ssh /var/lib/gatetest-backup/.gnupg
+if [ ! -s /var/lib/gatetest-backup/.ssh/id_ed25519 ]; then
+  runuser -u postgres -- ssh-keygen -q -t ed25519 -N '' -C gatetest-1-backup -f /var/lib/gatetest-backup/.ssh/id_ed25519
+fi
+echo "Off-box push PUBLIC key (give it to the backup box's bootstrap):"
+cat /var/lib/gatetest-backup/.ssh/id_ed25519.pub
 
-step "5/10 SSH: keys only (refuses to lock you out)"
-[ -s /root/.ssh/authorized_keys ] || die "/root/.ssh/authorized_keys is empty: add your key first, or password login would be switched off with no way in"
-install -d /etc/ssh/sshd_config.d
-cat > /etc/ssh/sshd_config.d/10-gatetest.conf <<'CONF'
-# Managed by scripts/new-box/bootstrap.sh
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin prohibit-password
-CONF
-sshd -t && systemctl reload ssh
+step "app: swap sized for the build (next build peaks near 3 GB on 4 GB RAM)"
+if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
+  if [ ! -f /swapfile ]; then
+    ( umask 077; fallocate -l 4G /swapfile )
+    mkswap /swapfile >/dev/null
+  fi
+  chmod 0600 /swapfile
+  swapon /swapfile
+fi
+grep -qE '^/swapfile[[:space:]]' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 
-step "6/10 firewall (ufw): 22, 80, 443 only"
-ufw default deny incoming >/dev/null
-ufw default allow outgoing >/dev/null
-ufw allow 22/tcp >/dev/null
-ufw allow 80/tcp >/dev/null
-ufw allow 443/tcp >/dev/null
-ufw --force enable >/dev/null
-ufw status verbose | sed -n '1,12p'
-systemctl enable --now unattended-upgrades >/dev/null
-
-step "7/10 code from Gluecron (read-only deploy token, terminal only)"
+step "app: code from Gluecron (read-only deploy token, terminal only)"
 if [ ! -s "$TOKEN_FILE" ]; then
   printf 'Paste the READ-ONLY Gluecron deploy token, then Enter: ' >&2
   IFS= read -rs token < /dev/tty; echo >&2
@@ -116,66 +187,85 @@ if [ ! -s "$TOKEN_FILE" ]; then
   ( umask 077; printf '%s\n' "$token" > "$TOKEN_FILE" )
   unset token
 fi
-chmod 600 "$TOKEN_FILE"
+chown root:"$APP_USER" "$TOKEN_FILE"; chmod 0640 "$TOKEN_FILE"
 # The one credential helper pull-deploy.sh documents (docs/deploy/PULL-DEPLOY.md):
 # the token is read from the file at fetch time, never written into a URL.
 HELPER='!f() { test "$1" = get || exit 0; echo username=deploy; printf password=; tr -d "[:space:]" < /etc/gatetest/gluecron-ci-read.token; echo; }; f'
+as_app() { runuser -u "$APP_USER" -- env HOME=/var/lib/gatetest GIT_TERMINAL_PROMPT=0 "$@"; }
 if [ ! -d "$APP_DIR/.git" ]; then
-  GIT_TERMINAL_PROMPT=0 git -c "credential.https://gluecron.com.helper=$HELPER" clone "$REPO_URL" "$APP_DIR.clone"
-  shopt -s dotglob; mv "$APP_DIR.clone"/* "$APP_DIR"/; shopt -u dotglob; rmdir "$APP_DIR.clone"
+  as_app git -c "credential.https://gluecron.com.helper=$HELPER" clone "$REPO_URL" "$APP_DIR"
 fi
-git -C "$APP_DIR" config --replace-all credential.https://gluecron.com.helper "$HELPER"
-git -C "$APP_DIR" remote set-url origin "$REPO_URL"
+as_app git -C "$APP_DIR" config --replace-all credential.https://gluecron.com.helper "$HELPER"
+as_app git -C "$APP_DIR" remote set-url origin "$REPO_URL"
 if ! git config --system --get-all safe.directory | grep -qxF "$APP_DIR"; then
   git config --system --add safe.directory "$APP_DIR"
 fi
 
-step "8/10 Postgres 16: loopback only, generated password written to the env file"
-install -d -m 0755 "$APP_DIR/website"
-touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
+step "app: PostgreSQL 16: unix socket + peer auth, scram, least-privilege role"
+install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$APP_DIR/website"
 install -d /etc/postgresql/16/main/conf.d
-cat > /etc/postgresql/16/main/conf.d/10-gatetest.conf <<'CONF'
-# Managed by scripts/new-box/bootstrap.sh: this database is for the app on this box only.
-listen_addresses = '127.0.0.1'
-CONF
+put infra/postgres/10-gatetest.conf /etc/postgresql/16/main/conf.d/10-gatetest.conf 0644
+install -m 0640 -o postgres -g postgres "$REPO_ROOT/infra/postgres/pg_hba.conf" /etc/postgresql/16/main/pg_hba.conf
 systemctl restart postgresql
+pgsu() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"; }
+if ! pgsu -tAc "SELECT 1 FROM pg_roles WHERE rolname='${DB_ROLE}'" | grep -q 1; then
+  pgsu -c "CREATE ROLE ${DB_ROLE} LOGIN"
+fi
+# The app role is an ordinary role that owns only its own database: no
+# superuser, no createdb/createrole, no replication, no RLS bypass, no password.
+pgsu -c "ALTER ROLE ${DB_ROLE} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+pgsu -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'" | grep -q 1 \
+  || runuser -u postgres -- createdb -O "$DB_ROLE" "$DB_NAME"
+pgsu -c "REVOKE ALL ON DATABASE ${DB_NAME} FROM PUBLIC"
+pgsu -d "$DB_NAME" -c "REVOKE ALL ON SCHEMA public FROM PUBLIC"
+touch "$ENV_FILE"; chown "$APP_USER:$APP_USER" "$ENV_FILE"; chmod 600 "$ENV_FILE"
 if ! grep -qE '^[[:space:]]*DATABASE_URL=' "$ENV_FILE"; then
-  pgpass="$(openssl rand -hex 32)"
-  # The password goes to psql on stdin and to the env file, never to a terminal.
-  if sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='${DB_ROLE}'" | grep -q 1; then
-    printf "ALTER ROLE %s PASSWORD '%s';\n" "$DB_ROLE" "$pgpass" | sudo -u postgres psql -q
-  else
-    printf "CREATE ROLE %s LOGIN PASSWORD '%s';\n" "$DB_ROLE" "$pgpass" | sudo -u postgres psql -q
-  fi
-  sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'" | grep -q 1 \
-    || sudo -u postgres createdb -O "$DB_ROLE" "$DB_NAME"
-  printf 'DATABASE_URL=postgresql://%s:%s@127.0.0.1:5432/%s\n' "$DB_ROLE" "$pgpass" "$DB_NAME" >> "$ENV_FILE"
-  unset pgpass
+  # No password exists: peer authentication over the socket is the credential.
+  printf 'DATABASE_URL=postgresql://%s@/%s?host=%%2Fvar%%2Frun%%2Fpostgresql\n' "$DB_ROLE" "$DB_NAME" >> "$ENV_FILE"
 fi
 # No Redis: nothing in the app speaks to one (queue and locks are Postgres).
 
-step "9/10 units, Caddy config, timers"
+step "app: units, drop-ins, polkit rule, Caddy config, timers"
 SD=/etc/systemd/system
-install -m 0644 "$APP_DIR/infra/systemd/gatetest-web.service" "$SD/"
-for t in db-backup db-verify; do
-  install -m 0644 "$APP_DIR/infra/systemd/gatetest-$t.service" "$SD/"
-  install -m 0644 "$APP_DIR/infra/systemd/gatetest-$t.timer" "$SD/"
+# Hardening and own-box drop-ins first, so any unit the installers start below
+# is already sandboxed: infra/systemd/<unit>.service.d-<NN>-<name>.conf
+# becomes /etc/systemd/system/<unit>.service.d/<NN>-<name>.conf.
+shopt -s nullglob
+for f in "$REPO_ROOT"/infra/systemd/*.service.d-*.conf; do
+  b="$(basename "$f")"; unit="${b%%.service.d-*}"; conf="${b#*.service.d-}"
+  put "infra/systemd/$b" "$SD/$unit.service.d/$conf" 0644
 done
+# Any infra/systemd/gatetest-*.service|timer present is installed (the web unit,
+# the backup and drill units, and whatever a later change adds, e.g. a scanner
+# unit). Only the ones named below are enabled here.
+for f in "$REPO_ROOT"/infra/systemd/gatetest-*.service "$REPO_ROOT"/infra/systemd/gatetest-*.timer; do
+  put "infra/systemd/$(basename "$f")" "$SD/$(basename "$f")" 0644
+done
+# Firewall rules from a later change (scanner isolation, ADR-010): each
+# infra/nftables/*.nft keeps its OWN table (never ufw's chains), is validated,
+# then loaded now and at every boot by gatetest-nftables.service.
+nft_files=0
+for f in "$REPO_ROOT"/infra/nftables/*.nft; do
+  nft -c -f "$f" || die "$(basename "$f") is not valid nftables"
+  put "infra/nftables/$(basename "$f")" "/etc/gatetest/nftables.d/$(basename "$f")" 0644
+  nft_files=$((nft_files + 1))
+done
+shopt -u nullglob
+put infra/polkit/50-gatetest-restart-web.rules /etc/polkit-1/rules.d/50-gatetest-restart-web.rules 0644
 install -m 0755 "$APP_DIR/scripts/gatetest-db-backup.sh" /usr/local/sbin/gatetest-db-backup.sh
 install -m 0755 "$APP_DIR/scripts/new-box/db-fingerprint.sh" /usr/local/sbin/gatetest-db-fingerprint.sh
-# Ticks, pull-deploy and the secrets-apply watcher: the existing installers own
-# their units; this box only adds drop-ins for what differs (loopback, in place).
+install -m 0755 "$APP_DIR/scripts/new-box/offbox-enroll.sh" /usr/local/sbin/gatetest-offbox-enroll
+# The existing installers own the shared units (ticks, pull-deploy, secrets-apply).
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-pull-deploy.sh"
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-secrets.sh"
 for u in tick watches; do
   cp "$APP_DIR/scripts/deploy/systemd/gatetest-$u.service" "$APP_DIR/scripts/deploy/systemd/gatetest-$u.timer" "$SD/"
-  install -d "$SD/gatetest-$u.service.d"
-  install -m 0644 "$APP_DIR/infra/systemd/gatetest-$u.service.d-10-own-box.conf" "$SD/gatetest-$u.service.d/10-own-box.conf"
 done
-for u in pull-deploy secrets-apply; do
-  install -d "$SD/gatetest-$u.service.d"
-  install -m 0644 "$APP_DIR/infra/systemd/gatetest-$u.service.d-10-own-box.conf" "$SD/gatetest-$u.service.d/10-own-box.conf"
-done
+# Blue/green is not used on one box (the in-place drop-in restarts the single
+# unit), and its template would be a second, root-run copy of the web unit.
+rm -f -- "$SD/gatetest-web@.service"
+# install-secrets.sh chowns the vault directory to the template's User=root.
+chown "$APP_USER:$APP_USER" /var/lib/gatetest/unit-env; chmod 0700 /var/lib/gatetest/unit-env
 install -d /etc/systemd/system/caddy.service.d
 printf '[Service]\nEnvironment=ACME_EMAIL=%s\nEnvironment=SITE_HOST=%s\n' "$ACME_EMAIL" "$SITE_HOST" > /etc/systemd/system/caddy.service.d/10-gatetest.conf
 install -m 0644 "$APP_DIR/infra/caddy/Caddyfile" /etc/caddy/Caddyfile
@@ -185,12 +275,19 @@ ACME_EMAIL="$ACME_EMAIL" SITE_HOST="$SITE_HOST" caddy validate --config /etc/cad
 # attempt would fail and Let's Encrypt rate-limits failed validations.
 systemctl stop caddy
 systemctl enable caddy gatetest-web >/dev/null
+if [ "$nft_files" -gt 0 ]; then
+  printf '# Managed by bootstrap.sh: every table here is GateTest\x27s own; ufw keeps its chains.\ninclude "/etc/gatetest/nftables.d/*.nft"\n' > /etc/gatetest/nftables.conf
+  chmod 0644 /etc/gatetest/nftables.conf
+  systemctl enable gatetest-nftables.service >/dev/null
+  systemctl restart gatetest-nftables.service
+fi
 systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer >/dev/null
 # The tick timers and the pull-deploy timer start only after the app is
 # serving (ADR-009 stage 3); install-pull-deploy.sh enabled the deploy timer.
 systemctl disable --now gatetest-pull-deploy.timer >/dev/null 2>&1 || true
+chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
-step "10/10 preflight"
+step "app: preflight"
 if bash "$APP_DIR/scripts/new-box/env-preflight.sh" "$ENV_FILE"; then
   echo
   echo "Ready for ADR-009 stage 3 (data migration and verification)."
@@ -199,3 +296,4 @@ else
   echo "Bootstrap done. The env file still needs the names listed above, typed on this box (ADR-009 stage 2)."
   echo "Do NOT start gatetest-web, the tick timers or the pull-deploy timer yet."
 fi
+echo "Then prove the host: bash $APP_DIR/scripts/new-box/verify-host.sh --profile app"

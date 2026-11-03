@@ -1,0 +1,15 @@
+# Managed by scripts/new-box/bootstrap.sh (ADR-009, "Host hardening").
+# Packaged from apt. Bans go through ufw, the one firewall on this host.
+[DEFAULT]
+backend = systemd
+banaction = ufw
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 1w
+findtime = 10m
+maxretry = 4
+ignoreip = 127.0.0.1/8 ::1
+
+[sshd]
+enabled = true
+port = ssh

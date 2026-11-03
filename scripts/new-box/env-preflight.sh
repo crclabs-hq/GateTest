@@ -70,6 +70,7 @@ if [ -n "$url" ]; then
   hostpart="${url#*://}"; hostpart="${hostpart##*@}"; dbhost="${hostpart%%[:/]*}"
   case "$dbhost" in
     127.0.0.1|localhost) echo "ok    DATABASE_URL points at this box (loopback)" ;;
+    "") case "$url" in *host=%2F*|*host=/*) echo "ok    DATABASE_URL points at this box (unix socket, peer auth)" ;; *) echo "note  DATABASE_URL is not loopback: this box is using an external database (the documented rollback), not its own" ;; esac ;;
     *) echo "note  DATABASE_URL is not loopback: this box is using an external database (the documented rollback), not its own" ;;
   esac
 fi
