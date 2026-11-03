@@ -171,6 +171,20 @@ suite('isolated scan worker on a real PostgreSQL', () => {
     await assert.rejects(two.finish(ca, 'bogus', null, null), /unknown outcome/);
   });
 
+  it('the server pins concurrency: a caller asking for 32 still gets at most 2 running scans', async () => {
+    await owner`INSERT INTO scan_slots (slot) VALUES (3), (4), (5), (6)`;
+    const greedy = dbApi(workerSql, 32);
+    const ids = [];
+    for (let i = 0; i < 4; i += 1) ids.push(await enqueue(`acme/greedy-${i}`));
+    const got = [];
+    for (let i = 0; i < 4; i += 1) { const c = await greedy.claim(); if (c.state === 'claimed') got.push(c.job); else assert.equal(c.state, 'deferred'); }
+    assert.equal(got.length, 2, 'two claims succeed, the rest are deferred at the server cap');
+    assert.equal((await owner`SELECT 1 FROM scan_queue WHERE status = 'running'`).length, 2);
+    for (const j of got) assert.equal(await greedy.finish(j, 'done', { status: 'complete' }, null), true);
+    for (const id of ids) await settle(id);
+    await owner`DELETE FROM scan_slots WHERE slot > 2`;
+  });
+
   it('an api-host row is invisible to the worker (it stays on the inline path)', async () => {
     const id = await enqueue('https://example.test/site', 'api');
     assert.equal((await api.claim()).state, 'idle');

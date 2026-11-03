@@ -204,6 +204,8 @@ describe('database role', () => {
     assert.equal((sql.match(/SECURITY DEFINER/g) || []).length, 4);
     for (const f of ['scan_worker_claim', 'scan_worker_heartbeat', 'scan_worker_credential', 'scan_worker_finish']) assert.match(sql, new RegExp(`GRANT EXECUTE ON FUNCTION public\\.%s|'${f}\\(`));
     assert.match(sql, /p_token text/);
+    assert.equal((sql.match(/SET search_path = pg_catalog, public, pg_temp/g) || []).length, 4, 'pg_temp is last in every definer search_path');
+    assert.match(sql, /LEAST\(GREATEST\(p_concurrency, 1\), 2\)/, 'the claim pins concurrency server-side');
   });
 });
 

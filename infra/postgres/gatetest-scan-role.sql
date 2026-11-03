@@ -59,14 +59,17 @@ CREATE TABLE IF NOT EXISTS scan_job_credentials (
 );
 REVOKE ALL ON scan_job_credentials FROM PUBLIC;
 
--- Claim: one queued repository-host row together with a free capacity slot, in
+-- Claim: the caller's concurrency is a request, never a setting. The server pins it:
+-- LEAST(requested, 2) here (the web store's default cap, SCAN_CONCURRENCY_DEFAULT), so a
+-- caller passing 32 still gets at most two slots. Raising the cap is an edit to this file.
+-- One queued repository-host row together with a free capacity slot, in
 -- one statement (the shape of runSlotClaim). Returns the claim token.
 CREATE OR REPLACE FUNCTION public.scan_worker_claim(p_concurrency int)
 RETURNS TABLE (outcome text, id bigint, event_id text, repository text, sha text, ref text,
                pull_request_number int, host text, attempts int, base_sha text, claim_token text)
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $f$
   WITH cfg AS (
-    SELECT LEAST(GREATEST(p_concurrency, 1), 32) AS n, 90 AS stale_s, 5 AS max_attempts
+    SELECT LEAST(GREATEST(p_concurrency, 1), 2) AS n, 90 AS stale_s, 5 AS max_attempts
   ), slot AS (
     SELECT s.slot FROM public.scan_slots s, cfg
     WHERE s.slot <= cfg.n
@@ -112,7 +115,7 @@ $f$;
 
 -- Heartbeat the slot of a row this claim token holds.
 CREATE OR REPLACE FUNCTION public.scan_worker_heartbeat(p_id bigint, p_token text)
-RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
+RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $f$
   WITH ok AS (
     SELECT q.id, q.attempts FROM public.scan_queue q
     WHERE q.id = p_id AND q.status = 'running' AND q.claim_token = p_token
@@ -127,7 +130,7 @@ $f$;
 -- The credential of the row this claim token holds, and no other.
 CREATE OR REPLACE FUNCTION public.scan_worker_credential(p_id bigint, p_token text)
 RETURNS TABLE (token text, expires_at timestamptz)
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $f$
   SELECT c.token, c.expires_at
   FROM public.scan_job_credentials c
   JOIN public.scan_queue q ON q.id = c.job_id
@@ -139,7 +142,7 @@ $f$;
 -- slot is released and the credential deleted in the same statement.
 CREATE OR REPLACE FUNCTION public.scan_worker_finish(p_id bigint, p_token text, p_outcome text,
                                                       p_result jsonb, p_error text)
-RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $f$
 DECLARE
   tries int;
 BEGIN

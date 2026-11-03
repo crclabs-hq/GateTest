@@ -126,7 +126,7 @@ docker exec "$NAME" bash -c '
   runuser -u nobody -- python3 /client.py
   echo "== the supervisor unit (real sandbox): Postgres socket and job socket visible, nothing else, no IP"
   cp /gatetest-scan-supervisor-probe.service /etc/systemd/system/; systemctl daemon-reload
-  systemctl start gatetest-scan-supervisor-probe.service || true
+  systemctl start gatetest-scan-supervisor-probe.service   # Type=oneshot: a non-zero exit fails the proof (set -e)
   journalctl -u gatetest-scan-supervisor-probe --no-pager -o cat | grep "^{" | tail -1 > /sup.json; cat /sup.json
   python3 - <<PY
 import json, sys
