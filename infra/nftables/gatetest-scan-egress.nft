@@ -1,0 +1,94 @@
+#!/usr/sbin/nft -f
+# GateTest scan worker egress wall (ADR-010). Second layer: the unit's
+# IPAddressDeny= (cgroup BPF) is the first, this table is keyed on the worker's
+# UID in the kernel's OUTPUT hook, so it holds even for a process that left the
+# unit's cgroup. Either layer alone closes DNS rebinding; both must fail for a
+# private address to be reached.
+#
+# What it does for packets of user "gatetest-scan" only:
+#   - allows DNS to the box's stub resolver (127.0.0.53, port 53) and nothing
+#     else on this box;
+#   - rejects every destination in a non-public range (RFC 1918, loopback,
+#     link-local incl. cloud metadata 169.254.169.254, CGNAT, multicast,
+#     reserved, IPv6 ULA / link-local / mapped / NAT64, 6to4 and Teredo, which
+#     embed IPv4 addresses) and ANY address that is local to this host, so
+#     hairpinning to the box's own public IP is closed too (`fib daddr type
+#     local`);
+#   - leaves everything else (the public internet) alone.
+# Applying it NEVER touches ufw or any other table: it is its own table
+# (inet gatetest_scan) at priority filter - 10 on the output hook. A drop in any
+# base chain on the hook wins, so ufw's "allow outgoing" cannot undo it.
+#
+# Loaded by the unit's ExecStartPre (fail closed: if this does not load, the
+# worker does not start). The leading two lines make a reload idempotent.
+table inet gatetest_scan
+delete table inet gatetest_scan
+
+table inet gatetest_scan {
+	set blocked4 {
+		type ipv4_addr
+		flags interval
+		elements = {
+			0.0.0.0/8,          # "this network"
+			10.0.0.0/8,         # RFC 1918
+			100.64.0.0/10,      # CGNAT (RFC 6598)
+			127.0.0.0/8,        # loopback
+			169.254.0.0/16,     # link-local, cloud metadata (169.254.169.254)
+			172.16.0.0/12,      # RFC 1918
+			192.0.0.0/24,       # IETF protocol assignments
+			192.0.2.0/24,       # TEST-NET-1
+			192.88.99.0/24,     # 6to4 relay anycast (deprecated)
+			192.168.0.0/16,     # RFC 1918
+			198.18.0.0/15,      # benchmarking
+			198.51.100.0/24,    # TEST-NET-2
+			203.0.113.0/24,     # TEST-NET-3
+			224.0.0.0/4,        # multicast
+			240.0.0.0/4         # reserved, incl. 255.255.255.255
+		}
+	}
+
+	set blocked6 {
+		type ipv6_addr
+		flags interval
+		elements = {
+			::/128,             # unspecified
+			::1/128,            # loopback
+			::ffff:0:0/96,      # IPv4-mapped
+			64:ff9b::/96,       # NAT64 (embeds an IPv4 address)
+			64:ff9b:1::/48,     # local-use NAT64 (RFC 8215)
+			100::/64,           # discard-only
+			2001::/32,          # Teredo (embeds IPv4)
+			2001:db8::/32,      # documentation
+			2002::/16,          # 6to4 (embeds IPv4)
+			fc00::/7,           # unique local, incl. fd00:ec2::254 metadata
+			fe80::/10,          # link-local
+			fec0::/10,          # site-local (deprecated)
+			ff00::/8            # multicast
+		}
+	}
+
+	chain output {
+		type filter hook output priority filter - 10; policy accept;
+
+		# Everyone else is none of this table's business.
+		meta skuid != "gatetest-scan" return
+
+		# DNS to the system stub resolver, and only that.
+		ip daddr 127.0.0.53 udp dport 53 accept
+		ip daddr 127.0.0.53 tcp dport 53 accept
+
+		# Anything local to this host (loopback, the box's own public and
+		# private addresses): the web app, Postgres over TCP, sshd, Caddy.
+		fib daddr type local jump deny
+		ip daddr @blocked4 jump deny
+		ip6 daddr @blocked6 jump deny
+	}
+
+	# TCP is reset at once (a refused connect, not a hang); everything else is
+	# rejected as administratively prohibited. Counted for the operator.
+	chain deny {
+		counter
+		meta l4proto tcp reject with tcp reset
+		reject with icmpx type admin-prohibited
+	}
+}

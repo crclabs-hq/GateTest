@@ -267,6 +267,10 @@ const IGNORED = [
       'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE'],
   },
   {
+    reason: "read only by the isolated scan worker (ADR-010) from ITS OWN unit's environment, which holds no website secret; not configuration of this website",
+    names: ['PATH', 'GATETEST_SCAN_WORKER_ALLOW_UNISOLATED'],
+  },
+  {
     reason: 'non-secret tunables and build-time public flags — they belong in the app env file, not the secrets panel',
     names: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION', 'ARENA_REPO', 'GATETEST_REPO', 'GATETEST_BADGE_ORIGIN',
       'GATETEST_PUBLIC_BASE_URL', 'GATETEST_SUPPORT_EMAIL', 'GATETEST_CHEAP_MODEL', 'GATETEST_FALLBACK_MODEL',
