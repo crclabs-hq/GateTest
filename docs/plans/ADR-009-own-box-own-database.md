@@ -61,6 +61,18 @@ Rule for every stage: proven before the next starts; nothing old is retired befo
 | 4 | **Craig** | Flip DNS for the site hostname (and `www`) to the new box; start Caddy (`systemctl restart caddy`) right after, so certificates are requested only once DNS points there. At the flip, 161's worker tick and pull-deploy timer are stopped (no second deployment on the shared queue) | — |
 | 5 | **Craig** | After a week of `gatetest-1` serving with green health, `backups.status` `ok` (which requires a working off-box copy) and one drill ok: retire 161's GateTest units. Remove the Neon project last, after a final dump is stored off-box. **Destroying 161 itself is not GateTest's step.** As of 2026-11-03, three things on it still have no other home: Gluecron (gluecron.com, the git platform of record; moving to git-1, no date set), the Tallrig `vapron-dns` secondary on :53, and the only copy of Jarvis's memory database. 161 goes only after all three have moved, and that is checked with their owners, never inferred from GateTest having left | box 161's GateTest units, Neon, the interior-address units |
 
+### Cutover order as executed (Craig, 2026-11-03: "we need to move off box 161 this morning")
+
+Craig chose **app now, database later**. That swaps stages 3 and 4 for the app only:
+- gatetest-1 serves with `DATABASE_URL` pointed at Neon. This is the documented database rollback, so `env-preflight.sh` reports it as a note, not a failure.
+- The box's own Postgres URL is kept in a root-only file on the box.
+- DNS moves with no data copy and no downtime. Both hosts share the one Neon database during the switch, which the stateless control plane allows.
+- Stage 3's data migration runs later, in its own window.
+
+**Vault key, measured 2026-11-03.** Box 161's env file has no `GATETEST_SECRETS_MASTER_KEY`. On Neon, `platform_secrets` has 0 rows, and no column anywhere holds ciphertext. So the vault was never written, and a key generated on gatetest-1 (on the box, never printed, `docs/ops/secrets-panel.md` step 1) loses nothing. Stage 2's "the **same** key as today" applies only when a key exists.
+
+**Legacy hosts.** gatetest.ai and www resolved to 161, and the app redirected them. gatetest-1 serves them through `/etc/caddy/legacy-sites/legacy.caddy`, which bootstrap generates from `website/app/lib/legacy-site-hosts.js`. Their DNS moves after that change is on the box.
+
 ## 4. Rollback
 
 - **Before stage 4 (DNS):** nothing public changed; stop. 161 and Neon are still the live pair.

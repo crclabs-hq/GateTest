@@ -126,7 +126,9 @@ parse_ufw() {
       n = split($0, p, /  +/)
       if (n < 3) next
       to = trim(p[1]); act = trim(p[2]); from = trim(p[3])
-      if (act !~ /^(ALLOW|LIMIT)/) next
+      # Inbound only: plain ALLOW/LIMIT is inbound in `ufw status`, ALLOW IN in
+      # verbose output. ALLOW OUT is an egress allowlist entry and opens nothing.
+      if (act !~ /^(ALLOW|LIMIT)( IN)?$/) next
       gsub(/ \(v6\)/, "", to); gsub(/ \(v6\)/, "", from)
       iface = ""
       if (match(to, / on [A-Za-z0-9_.-]+$/)) { iface = substr(to, RSTART + 4); to = substr(to, 1, RSTART - 1) }

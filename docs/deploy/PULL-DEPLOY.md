@@ -194,7 +194,11 @@ The installer copies the pull-deploy unit files plus the `gatetest-web@.service`
 blue/green template into `/etc/systemd/system/`, runs `systemctl daemon-reload`,
 enables and starts the timer, and prints
 `systemctl list-timers gatetest-pull-deploy.timer` so you can see it scheduled
-immediately. It is idempotent — re-run it any time a later commit ships an
+immediately. The timer (like the tick and watches timers) carries
+`OnActiveSec=1min`, so enabling it on a box that is already running starts the
+cycle within a minute. Without it, `OnBootSec` has already passed and
+`OnUnitActiveSec` waits for a first run that never comes: on 2026-11-03 gatetest-1
+showed the timer active with no next run. It is idempotent — re-run it any time a later commit ships an
 updated unit file or a fixed `pull-deploy.sh`. It refuses to run as anything
 but root, and it never touches `ufw`, `ssh`, or `tailscale` — those are
 estate-managed and out of scope for a repo-shipped script. It does **not**

@@ -162,6 +162,34 @@ describe('units and front door', () => {
     assert.match(c, /\{\$SITE_HOST\}/);
     assert.doesNotMatch(c.replace(/^\s*#.*$/gm, ''), /gatetest\.(io|ai)/);
   });
+  it('legacy hosts are served from their one definition, through the same snippet as the canonical host', () => {
+    const c = read('infra/caddy/Caddyfile');
+    assert.match(c, /^\(gatetest_app\) \{/m, 'the site settings are one snippet');
+    assert.match(c, /^\{\$SITE_HOST\}, www\.\{\$SITE_HOST\} \{\n\timport gatetest_app\n\}/m);
+    assert.match(c, /^import \/etc\/caddy\/legacy-sites\/\*\.caddy$/m);
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.match(b, /require\(process\.argv\[1\]\)\.LEGACY_SITE_HOSTS/, 'generated from legacy-site-hosts.js, not typed');
+    assert.match(b, /website\/app\/lib\/legacy-site-hosts\.js"\)"/);
+    assert.match(b, /> \/etc\/caddy\/legacy-sites\/legacy\.caddy/);
+    // Control: the generator, run on the real module, yields both names of each host.
+    const { LEGACY_SITE_HOSTS } = require('../website/app/lib/legacy-site-hosts.js');
+    assert.ok(LEGACY_SITE_HOSTS.length > 0);
+    const addrs = LEGACY_SITE_HOSTS.flatMap((x) => [x, `www.${x}`]).join(', ');
+    for (const h of LEGACY_SITE_HOSTS) assert.ok(addrs.includes(`www.${h}`));
+  });
+  it('a Node tree not owned by root is reinstalled (verified), not trusted because the version matches', () => {
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.match(b, /find "\/opt\/node-v\$\{NODE_VERSION\}" -xdev ! -uid 0 -print -quit/);
+    const i = b.indexOf('! -uid 0'), j = b.indexOf('if [ "$have_node" != "v$NODE_VERSION" ]');
+    assert.ok(i > 0 && j > i, 'the ownership check runs before the install decision');
+  });
+  it('every tick and deploy timer starts its cycle when enabled on a running box', () => {
+    for (const t of ['pull-deploy', 'tick', 'watches']) {
+      const u = read(`scripts/deploy/systemd/gatetest-${t}.timer`);
+      assert.match(u, /^OnActiveSec=\d+(s|min)$/m, `${t}: OnBootSec alone never fires after a no-reboot enable`);
+      assert.match(u, /^OnUnitActiveSec=/m);
+    }
+  });
   it('ticks and the deploy restart are redirected to loopback and in-place', () => {
     assert.match(read('infra/systemd/gatetest-tick.service.d-10-own-box.conf'), /GATETEST_TICK_BASE=http:\/\/127\.0\.0\.1:3000/);
     const d = read('infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf');
@@ -586,6 +614,15 @@ To                         Action      From
     assert.equal(only('22/tcp                     ALLOW IN    198.51.100.7'), '22/tcp source:restricted');
     assert.equal(only('22/tcp                     ALLOW IN    Anywhere'), '22/tcp open');
     assert.equal(only('22/tcp                     DENY IN     Anywhere'), '', 'a deny rule opens nothing');
+  });
+  it('an egress allowlist (ALLOW OUT) opens no inbound port; plain ALLOW and LIMIT IN still do', () => {
+    const only = (rule) => run(['--parse-ufw'], `Status: active\n\nTo   Action   From\n--   ------   ----\n${rule}\n`).stdout.trim();
+    // AlecRae alecrae-1, 2026-11-03: `ufw allow out 53` read as 53 open to the world.
+    assert.equal(only('53/udp                     ALLOW OUT   Anywhere'), '', 'ALLOW OUT is egress');
+    assert.equal(only('587/tcp (v6)               ALLOW OUT   Anywhere (v6)'), '', 'ALLOW OUT (v6) is egress');
+    // Controls: the inbound spellings must still classify as open.
+    assert.equal(only('80/tcp                     ALLOW       Anywhere'), '80/tcp open', 'plain ALLOW (non-verbose status) is inbound');
+    assert.equal(only('22/tcp                     LIMIT IN    Anywhere'), '22/tcp open', 'LIMIT IN is inbound');
   });
   it('the SSH exposure control has three outcomes: PASS restricted, WARN open to all, FAIL password auth on', () => {
     const src = read('scripts/new-box/verify-host.sh');
