@@ -1,0 +1,91 @@
+[Unit]
+Description=GateTest per-job scan child %i (ADR-010): customer code runs here, with no database and a kernel egress wall
+Documentation=file:///opt/gatetest/docs/plans/ADR-010-scanner-isolation.md
+
+[Service]
+User=gatetest-scanjob
+Group=gatetest-scanjob
+WorkingDirectory=/
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=gatetest-scan-job
+Environment=NODE_ENV=production
+Environment=GATETEST_NO_TELEMETRY=1
+Environment=TMPDIR=/tmp
+ExecStart=/usr/local/bin/node --max-old-space-size=1024 /opt/gatetest/scripts/scan-worker.js --child
+# Wall-clock backstop; the child also enforces the job's own limit in-process.
+RuntimeMaxSec=330
+KillMode=control-group
+
+MemoryHigh=1400M
+MemoryMax=1536M
+MemorySwapMax=0
+CPUQuota=100%
+CPUWeight=50
+IOWeight=50
+Nice=10
+TasksMax=256
+LimitNOFILE=4096
+LimitCORE=0
+LimitFSIZE=256M
+OOMScoreAdjust=500
+
+# ---- Filesystem: an allowlist, not a denylist -------------------------------
+# The service starts from an EMPTY root and gets back only what node, git and the
+# scan code need, read-only. Nothing else exists for it: not /run (no docker.sock,
+# no Postgres socket), not /etc/letsencrypt, not /var, not /root, not the web
+# app's .env.local or the vault, not the rest of /opt.
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=/usr /lib /bin /sbin
+BindReadOnlyPaths=-/lib64
+BindReadOnlyPaths=/etc/ssl /etc/ca-certificates /etc/ld.so.cache /etc/nsswitch.conf /etc/hosts /etc/passwd /etc/group /etc/localtime
+BindReadOnlyPaths=/run/systemd/resolve
+BindReadOnlyPaths=-/etc/resolv.conf
+BindReadOnlyPaths=/opt/gatetest/scripts /opt/gatetest/src /opt/gatetest/lib /opt/gatetest/website/app /opt/gatetest/node_modules /opt/gatetest/website/node_modules /opt/gatetest/package.json /opt/gatetest/website/package.json
+PrivateTmp=yes
+PrivateDevices=yes
+# ProtectSystem=strict is deliberately absent: it re-binds the real root over the empty one
+# and silently defeats TemporaryFileSystem=/ (measured, systemd 255). The empty root plus
+# read-only binds is the stricter setting.
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+UMask=0077
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RemoveIPC=yes
+KeyringMode=private
+
+# ---- Privileges --------------------------------------------------------------
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+# AF_UNIX stays because node and git talk to their own pipes over socketpairs; no
+# socket FILE is visible (the filesystem above), only abstract sockets remain (see
+# ADR-010, residual risks).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @debug @module @reboot @swap @raw-io @obsolete
+# Not set, deliberately: MemoryDenyWriteExecute (V8's JIT needs W+X), PrivateNetwork
+# (the job must reach the repository host).
+
+# ---- Network: layer 1 of 2 (layer 2 is the nft table loaded by the prepare unit) ----
+# systemd's cgroup BPF filter. A destination matching IPAddressAllow is allowed,
+# else one matching IPAddressDeny is denied, else allowed: the stub resolver is
+# carved out of the loopback deny. The deny lines are GENERATED from
+# src/core/non-public-ranges.js; do not edit between the markers.
+IPAddressAllow=127.0.0.53/32
+# BEGIN GENERATED from src/core/non-public-ranges.js (node scripts/ops/gen-scan-egress.js --write)
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.31.196.0/24 192.52.193.0/24 192.88.99.0/24 192.168.0.0/16 192.175.48.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+IPAddressDeny=::/128 ::1/128 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001::/32 2001:20::/28 2001:db8::/32 2002::/16 fc00::/7 fe80::/10 fec0::/10 ff00::/8
+# END GENERATED

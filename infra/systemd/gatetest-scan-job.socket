@@ -1,0 +1,23 @@
+[Unit]
+Description=GateTest per-job scan child socket (ADR-010)
+Documentation=file:///opt/gatetest/docs/plans/ADR-010-scanner-isolation.md
+Requires=gatetest-scan-prepare.service
+After=gatetest-scan-prepare.service
+
+[Socket]
+# The supervisor connects, writes one job (JSON) and half-closes; systemd starts
+# one gatetest-scan-job@ instance as a different, database-less user with the
+# connection as its stdin and stdout; the instance writes the result and exits.
+# The supervisor needs no privilege to start it, and cannot give the child
+# anything except what travels over this connection.
+ListenStream=/run/gatetest-scan-job/job.sock
+DirectoryMode=0755
+SocketUser=gatetest-scan
+SocketGroup=gatetest-scan
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+MaxConnectionsPerSource=1
+
+[Install]
+WantedBy=sockets.target

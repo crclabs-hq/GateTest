@@ -60,6 +60,10 @@ const PRIVATE_V4_RANGES = [
   // so a scan of http://100.x.y.z would have probed our own tailnet.
   /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./,
   /^192\.0\.0\./,           // 192.0.0.0/24 IETF protocol assignments (RFC 6890)
+  /^192\.31\.196\./,       // 192.31.196.0/24 AS112-v4 (RFC 7535)
+  /^192\.52\.193\./,       // 192.52.193.0/24 AMT (RFC 7450)
+  /^192\.88\.99\./,        // 192.88.99.0/24 6to4 relay anycast (deprecated)
+  /^192\.175\.48\./,       // 192.175.48.0/24 direct delegation AS112 (RFC 7534)
   /^198\.1[89]\./,          // 198.18.0.0/15 benchmark
   /^(22[4-9]|23[0-9])\./,    // 224.0.0.0/4 multicast
   /^(24[0-9]|25[0-5])\./,    // 240.0.0.0/4 reserved + broadcast
@@ -127,6 +131,8 @@ function isPrivateV6(ip) {
   if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   if (g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
   if (g[0] === 0x2001 && g[1] === 0xdb8) return true; // 2001:db8::/32 documentation
+  if (g[0] === 0x2001 && g[1] === 0) return true; // 2001::/32 Teredo (embeds IPv4)
+  if (g[0] === 0x2001 && (g[1] & 0xfff0) === 0x20) return true; // 2001:20::/28 ORCHIDv2
   return false;
 }
 
