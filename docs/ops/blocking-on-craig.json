@@ -665,10 +665,10 @@
                     },
                     {
                               "id": "adr-009-retire-161",
-                              "title": "After a week on gatetest-1 with backups and a drill green, retire box 161's GateTest units and the box; keep Neon until a final dump is stored off-box",
+                              "title": "After a week on gatetest-1 with backups and a drill green, retire box 161's GateTest units (not the box: see box-161-not-yet-destroyable); keep Neon until a final dump is stored off-box",
                               "since": "2026-11-02",
                               "unblocks": "Ends the shared-host blast radius and the Neon dependency.",
-                              "step": "Check /api/platform-status backups.status is ok (it reads degraded until a working off-box copy exists, so this needs adr-009-offbox-target done) and backups.verify is ok for a week; then retire 161 and, last, the Neon project; update the sub-processor list in the same commit as the Neon removal.",
+                              "step": "Check /api/platform-status backups.status is ok (it reads degraded until a working off-box copy exists, so this needs adr-009-offbox-target done) and backups.verify is ok for a week; then stop and disable GateTest's units on 161 and, last, remove the Neon project. Destroying the 161 instance is a separate step, gated on box-161-not-yet-destroyable (ADR-009 stage 5); update the sub-processor list in the same commit as the Neon removal.",
                               "where": "Vultr and Neon dashboards",
                               "priority": 2,
                               "done": false,
