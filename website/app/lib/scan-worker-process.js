@@ -174,13 +174,24 @@ function readResult(resultFile, limits) {
   return { ok: true, result: parsed };
 }
 
+/** Delete the job's credential; a failure is reported in the result (the row also cascades with the queue row). */
+async function dropCredential(sql, jobId) {
+  try {
+    await sql`DELETE FROM scan_job_credentials WHERE job_id = ${jobId}`;
+    return 'deleted';
+  } catch (err) {
+    return `failed: ${err && err.message ? err.message : err}`;
+  }
+}
+
 /** Claim one row, run it, write the outcome. Returns what happened, never throws for a job-level failure. */
 async function processOneJob({ sql, queueStore, runnerPath, childEntry, workRoot, isolation, limits = DEFAULT_LIMITS, timers = { setInterval, clearInterval } }) {
   const outcome = await queueStore.claimNextJobOutcome(sql);
   if (!outcome.job) return { state: outcome.deferred ? 'deferred' : 'idle' };
   const job = outcome.job;
   const claim = queueStore.claimOf(job);
-  const beat = timers.setInterval(() => { queueStore.heartbeatSlot(sql, claim, job.id).catch(() => {}); }, SLOT_HEARTBEAT_SECONDS * 1000);
+  // heartbeatSlot never rejects (it reports a missed beat as false and logs it itself).
+  const beat = timers.setInterval(() => { void queueStore.heartbeatSlot(sql, claim, job.id); }, SLOT_HEARTBEAT_SECONDS * 1000);
   try {
     const cred = await loadCredential(sql, job);
     if (cred.state === 'expired') {
@@ -193,8 +204,7 @@ async function processOneJob({ sql, queueStore, runnerPath, childEntry, workRoot
       return { state: 'failed', jobId: job.id, retry: !run.terminal, reason: run.error };
     }
     await queueStore.markDone(job.id, { ...run.result, isolation }, sql, { claim });
-    await sql`DELETE FROM scan_job_credentials WHERE job_id = ${job.id}`.catch(() => {});
-    return { state: 'done', jobId: job.id };
+    return { state: 'done', jobId: job.id, credentialCleanup: await dropCredential(sql, job.id) };
   } finally {
     timers.clearInterval(beat);
   }

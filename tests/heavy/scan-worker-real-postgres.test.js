@@ -86,6 +86,7 @@ suite('isolated scan worker on a real PostgreSQL', () => {
     const out = await lib.processOneJob(ctx());
     assert.equal(out.state, 'done');
     assert.equal(String(out.jobId), String(id));
+    assert.equal(out.credentialCleanup, 'deleted');
     const r = await row(id);
     assert.equal(r.status, 'done');
     assert.equal(r.result_json.status, 'complete');
