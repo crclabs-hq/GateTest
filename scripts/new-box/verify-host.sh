@@ -28,7 +28,10 @@
 #
 # Internal modes, used by the tests: --parse-ufw (ufw status on stdin),
 # --check-exceptions FILE, --evaluate [FILE] (raw results on stdin).
-set -uo pipefail
+# No `pipefail` on purpose: many checks are `producer | grep -q`, and grep -q exits at
+# the first match, which makes the producer die of SIGPIPE; under pipefail that turns a
+# true match into a false FAIL, depending on timing. Each check judges its consumer.
+set -u
 
 VALUED_IDS="ufw.port net.listener sysctl.value"
 # One definition of "private/overlay interface", shared by the ufw model (ssh.exposure)
@@ -234,7 +237,7 @@ bl_audit() {
     elif auditctl -l 2>/dev/null | grep -qv '^No rules'; then pass audit.rules "auditd is running with rules loaded"
     else fail audit.rules "auditd is running with no rules"; fi
   else fail audit.rules "auditd is not running"; fi
-  if [ -d /var/log/journal ] && journalctl --header 2>/dev/null | head -n 1 >/dev/null; then pass audit.journal "the journal is persistent"; else fail audit.journal "the journal is not persistent (/var/log/journal missing)"; fi
+  if [ -d /var/log/journal ] && [ -n "$(ls -A /var/log/journal 2>/dev/null)" ]; then pass audit.journal "the journal is persistent"; else fail audit.journal "the journal is not persistent (/var/log/journal missing)"; fi
 }
 
 bl_firewall() {
@@ -404,8 +407,18 @@ gt_units() {
 
 gt_polkit() {
   if ! have pkcheck || [ "$(id -u)" -ne 0 ] || ! id gatetest >/dev/null 2>&1; then nochk polkit.restart "needs pkcheck, root and the gatetest user"; return; fi
-  if runuser -u gatetest -- bash -c 'pkcheck --action-id org.freedesktop.systemd1.manage-units --process $$ --detail unit gatetest-web.service --detail verb restart' >/dev/null 2>&1; then pass polkit.restart "gatetest may restart gatetest-web"; else fail polkit.restart "gatetest may not restart gatetest-web"; fi
-  if runuser -u gatetest -- bash -c 'pkcheck --action-id org.freedesktop.systemd1.manage-units --process $$ --detail unit ssh.service --detail verb restart' >/dev/null 2>&1; then fail polkit.scope "gatetest may restart ssh.service: the rule is too wide"; else pass polkit.scope "gatetest may not restart any other unit"; fi
+  # pkcheck only accepts --detail from a trusted caller, so ask as root about the
+  # pid of a process that really runs as gatetest.
+  local pid ok_web=1 ok_ssh=1
+  runuser -u gatetest -- sleep 20 &
+  sleep 1
+  pid="$(pgrep -u gatetest -n sleep)"
+  if [ -z "$pid" ]; then nochk polkit.restart "could not start a probe process as gatetest"; return; fi
+  pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$pid" --detail unit gatetest-web.service --detail verb restart >/dev/null 2>&1 && ok_web=0
+  pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$pid" --detail unit ssh.service --detail verb restart >/dev/null 2>&1 && ok_ssh=0
+  kill "$pid"
+  if [ "$ok_web" = 0 ]; then pass polkit.restart "gatetest may restart gatetest-web"; else fail polkit.restart "gatetest may not restart gatetest-web"; fi
+  if [ "$ok_ssh" = 0 ]; then fail polkit.scope "gatetest may restart ssh.service: the rule is too wide"; else pass polkit.scope "gatetest may not restart any other unit"; fi
 }
 
 gt_postgres() {
@@ -415,7 +428,7 @@ gt_postgres() {
   [ "$($ps -c 'show listen_addresses' 2>/dev/null)" = 127.0.0.1 ] && pass postgres.listen "PostgreSQL listens on loopback only" || fail postgres.listen "listen_addresses is not loopback only"
   [ "$($ps -c 'show log_connections' 2>/dev/null)" = on ] && pass postgres.log_connections "connections are logged" || fail postgres.log_connections "log_connections is off"
   [ "$($ps -c "select rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls from pg_roles where rolname='gatetest'" 2>/dev/null)" = f ] && pass postgres.role_least "the app role has no elevated attribute" || fail postgres.role_least "the app role is missing or has an elevated attribute"
-  [ "$($ps -c "select count(*) from pg_roles where rolname='gatetest' and rolpassword is not null" 2>/dev/null)" = 0 ] && pass postgres.no_password "the app role has no password (peer auth)" || fail postgres.no_password "the app role has a password"
+  [ "$($ps -c "select count(*) from pg_authid where rolname='gatetest' and rolpassword is not null" 2>/dev/null)" = 0 ] && pass postgres.no_password "the app role has no password (peer auth)" || fail postgres.no_password "the app role has a password"
   grep -vE '^[[:space:]]*(#|$)' /etc/postgresql/16/main/pg_hba.conf 2>/dev/null | grep -qE '(^|[[:space:]])(trust|md5|password)([[:space:]]|$)' && fail postgres.hba "pg_hba.conf allows trust, md5 or plain password" || pass postgres.hba "pg_hba.conf allows only peer and scram"
   [ "$(runuser -u gatetest -- psql -X -tA -d gatetest -h /var/run/postgresql -c 'select current_user' 2>/dev/null)" = gatetest ] && pass postgres.socket "the app user connects over the unix socket by peer auth" || fail postgres.socket "the app user cannot connect over the unix socket"
 }
@@ -434,9 +447,14 @@ gt_app() {
   have bun && fail app.no_bun "bun is installed; the app is Node-only" || pass app.no_bun "bun is not installed"
   [ "$(/usr/local/bin/node --version 2>/dev/null)" != "" ] && pass app.node "node is installed under /usr/local/bin ($(/usr/local/bin/node --version))" || fail app.node "node is missing"
   [ "$(stat -c '%U' "$(readlink -f /usr/local/bin/node 2>/dev/null)" 2>/dev/null)" = root ] && pass app.node_owner "the node binary is root-owned" || fail app.node_owner "the node binary is not root-owned or missing"
-  grep -rhv '^#' /etc/apt/sources.list.d/ /etc/apt/sources.list 2>/dev/null | grep -E '^(deb|URIs)' | grep -qE 'bun|nodesource|ppa\.launchpad' && fail app.apt_sources "an unexpected third-party apt source is configured" || pass app.apt_sources "apt sources are Ubuntu and the Caddy repo only"
+  grep -rhv '^#' /etc/apt/sources.list.d/ /etc/apt/sources.list 2>/dev/null | grep -E '^(deb|URIs)' | grep -qE '(^|[^[:alnum:]])bun([^[:alnum:]]|$)|nodesource|ppa\.launchpad' && fail app.apt_sources "an unexpected third-party apt source is configured" || pass app.apt_sources "apt sources are Ubuntu and the Caddy repo only"
   if have caddy; then
-    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 && pass caddy.valid "the Caddyfile validates" || nochk caddy.valid "caddy validate needs ACME_EMAIL and SITE_HOST in the environment"
+    # The Caddyfile reads its two values from the unit drop-in bootstrap wrote.
+    local cenv="/etc/systemd/system/caddy.service.d/10-gatetest.conf" ae sh
+    ae="$(sed -n 's/^Environment=ACME_EMAIL=//p' "$cenv" 2>/dev/null)"; sh="$(sed -n 's/^Environment=SITE_HOST=//p' "$cenv" 2>/dev/null)"
+    if [ -z "$ae" ] || [ -z "$sh" ]; then nochk caddy.valid "no ACME_EMAIL/SITE_HOST drop-in to validate with"
+    elif ACME_EMAIL="$ae" SITE_HOST="$sh" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then pass caddy.valid "the Caddyfile validates"
+    else fail caddy.valid "the Caddyfile does not validate"; fi
     grep -qE '^[[:space:]]*admin off' /etc/caddy/Caddyfile && pass caddy.admin "the Caddy admin API is off" || fail caddy.admin "the Caddy admin API is not off"
     grep -qE 'protocols tls1\.2 tls1\.3' /etc/caddy/Caddyfile && pass caddy.tls "TLS 1.2 is the floor" || fail caddy.tls "TLS versions are not pinned"
     grep -q 'request_body' /etc/caddy/Caddyfile && pass caddy.body_limit "request bodies are limited" || fail caddy.body_limit "no request body limit"

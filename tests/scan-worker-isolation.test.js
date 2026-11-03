@@ -184,7 +184,11 @@ describe('scan plane units', () => {
     assert.match(prep, /nft -f \/opt\/gatetest\/infra\/nftables\/gatetest-scan-egress\.nft/);
     assert.match(prep, /gatetest-scan-role\.sql/);
     assert.match(prep, /systemd-sysusers/);
-    assert.doesNotMatch(read('scripts/new-box/bootstrap.sh'), /gatetest-scan/);
+    // Bootstrap creates the two ACCOUNTS (from infra/sysusers.d, so the egress rules
+    // validate on a fresh box) but installs and enables none of the scan UNITS.
+    for (const f of ['scripts/new-box/bootstrap.sh', 'scripts/new-box/lib-nft.sh']) {
+      assert.doesNotMatch(read(f).replace(/^\s*#.*$/gm, ''), /gatetest-scan-(worker|prepare|job)|systemctl (enable|start)[^\n]*scan/, f);
+    }
     assert.equal(lib.workerMode({}), 'inline');
   });
   it('the ADR records that the web unit leaves root BEFORE the worker is enabled', () => {

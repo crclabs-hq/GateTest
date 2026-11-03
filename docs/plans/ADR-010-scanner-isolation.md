@@ -160,3 +160,5 @@ Rotation is a Craig item because the accounts are his. It does not wait on the r
 
 **Sequencing.** (1) Move the web unit off root (D-AV-2) and prove the app runs as the `gatetest` user. (2) Only then enable `gatetest-scan-prepare`, the job socket and the worker, **before the worker is enabled nothing here is reachable, and the worker must not be enabled while the web unit is still root**: a scanner behind a wall next to a root web process that holds every secret protects the network and not the secrets. (3) Flip `GATETEST_SCAN_WORKER=separate` only after the finalize pass exists. (4) Rotate (above).
 
+
+**Bootstrap creates the scan accounts (2026-11-03).** `infra/sysusers.d/gatetest-scan.conf` is applied by `scripts/new-box/bootstrap.sh` (ADR-009) before it validates `infra/nftables/*.nft`, because `nft` resolves `meta skuid "gatetest-scan"` against the passwd database and refused the ruleset on a fresh box. Creating the accounts enables nothing (units disabled, flag off), and the loaded ruleset only matches packets those uids send.

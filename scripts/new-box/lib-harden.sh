@@ -25,7 +25,7 @@ harden_sysctl() {
 # Keys only, root by key only, and a lockout check before anything changes: a
 # valid public key must already be installed for root.
 harden_ssh() {
-  local extra="${1:-}" keyfile=/root/.ssh/authorized_keys conf=/etc/ssh/sshd_config.d/10-gatetest.conf new prev=""
+  local sshd_err extra="${1:-}" keyfile=/root/.ssh/authorized_keys conf=/etc/ssh/sshd_config.d/10-gatetest.conf new prev=""
   [ -s "$keyfile" ] || die "$keyfile is empty: add your key first, or password login would be switched off with no way in"
   ssh-keygen -l -f "$keyfile" >/dev/null 2>&1 || die "$keyfile holds no valid public key: refusing to switch password login off"
   [[ -z "$extra" || "$extra" =~ ^[a-z_][a-z0-9_-]*( [a-z_][a-z0-9_-]*)*$ ]] || die "SSH_EXTRA_USERS is not a list of user names"
@@ -44,12 +44,13 @@ harden_ssh() {
   if [ -f "$conf" ]; then prev="$(mktemp)"; cp -p "$conf" "$prev"; fi
   install -m 0644 -o root -g root "$new" "$conf"
   rm -f -- "${new:?}"
-  if ! sshd -t; then
+  if ! sshd_err="$(sshd -t 2>&1)"; then
+    printf '%s\n' "$sshd_err" >&2
     if [ -n "$prev" ]; then install -m 0644 "$prev" "$conf"; else rm -f -- "${conf:?}"; fi
     die "sshd rejected the hardened config: previous config restored, nothing reloaded"
   fi
   [ -z "$prev" ] || rm -f -- "${prev:?}"
-  systemctl reload ssh
+  systemctl try-reload-or-restart ssh
 }
 
 # Addresses that fail2ban must never ban (the operator's own, e.g. a Mac behind a

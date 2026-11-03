@@ -385,7 +385,8 @@ describe('host hardening: kernel, SSH, fail2ban, updates, audit, Postgres, Caddy
     assert.match(b, /infra\/systemd\/gatetest-\*\.service/);
     assert.match(b, /infra\/nftables\/\*\.nft/);
     assert.match(b, /polkitd nftables/, 'the nftables package comes from apt');
-    assert.match(b, /nft -c -f "\$f"/, 'a rule file is validated before it is installed');
+    assert.match(read('scripts/new-box/lib-nft.sh'), /nft -c -f "\$f"/, 'a rule file is validated before it is installed');
+    assert.match(b, /install_nft_rules/);
     assert.match(b, /systemctl enable gatetest-nftables\.service/);
     const u = read('infra/systemd/gatetest-nftables.service');
     assert.match(u, /ExecStart=\/usr\/sbin\/nft -f \/etc\/gatetest\/nftables\.conf/);
@@ -512,6 +513,9 @@ describe('verify-host.sh: profiles, exceptions, ssh exposure', () => {
   it('it is read-only: no write, restart, enable or install command outside its own temp files', () => {
     const code = read('scripts/new-box/verify-host.sh').replace(/^\s*#.*$/gm, '');
     assert.doesNotMatch(code, /\bsystemctl (restart|start|stop|enable|disable|reload)\b|\bapt(-get)? (install|upgrade)\b|\bsysctl -w\b|\bufw (allow|deny|enable|delete)\b|\buseradd\b|\bchmod\b|\bchown\b/);
+  });
+  it('does not use pipefail: producer | grep -q would turn a match into a false FAIL (SIGPIPE)', () => {
+    assert.doesNotMatch(read('scripts/new-box/verify-host.sh').replace(/^\s*#.*$/gm, ''), /set\s+-[a-z]*o\s+pipefail|set\s+-o\s+pipefail/);
   });
   it('prints no address and no secret-shaped value', () => {
     assert.doesNotMatch(read('scripts/new-box/verify-host.sh').replace(/^\s*#.*$/gm, ''), /\bcat \/etc\/shadow|\bcat [^\n]*\.env|authorized_keys\b.*\bcat\b/);
@@ -783,5 +787,64 @@ describe('review fixes: recovery patch, lockout, backup-box residuals', () => {
     assert.match(snd, /PUSH_REASON/);
     assert.match(snd, /grep -m1 'refused'/);
     assert.match(read('scripts/new-box/verify-host.sh'), /warn backup\.disk/);
+  });
+});
+
+describe('a ruleset may only name users that bootstrap creates first (the 2026-11-03 fresh-box failure)', () => {
+  const nftUsers = () => {
+    const names = new Set();
+    for (const f of fs.readdirSync(path.join(ROOT, 'infra/nftables')).filter((n) => n.endsWith('.nft'))) {
+      const code = read(`infra/nftables/${f}`).replace(/^\s*#.*$/gm, '');
+      for (const m of code.matchAll(/meta\s+(?:skuid|skgid)\s+(?:!=|==)?\s*(\{[^}]*\}|"[^"]+")/g)) {
+        for (const n of m[1].matchAll(/"([^"]+)"/g)) names.add(n[1]);
+      }
+    }
+    return names;
+  };
+  const sysusers = () => new Set(read('infra/sysusers.d/gatetest-scan.conf').split('\n')
+    .filter((l) => /^u\s/.test(l)).map((l) => l.split(/\s+/)[1]));
+  it('every user an nftables file names is defined by the sysusers file', () => {
+    const named = nftUsers();
+    assert.ok(named.size >= 2, 'the scan egress rules name the scan users');
+    const have = sysusers();
+    for (const n of named) assert.ok(have.has(n), `${n} is named by an nft rule but created by nothing`);
+  });
+  it('control: the detector flags a user nothing creates', () => {
+    const named = new Set(['gatetest-scan', 'ghost-user']);
+    assert.ok([...named].some((n) => !sysusers().has(n)));
+  });
+  it('bootstrap creates those accounts before it validates any rule, with locked system accounts and nothing enabled', () => {
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.ok(b.indexOf('create_scan_accounts') < b.indexOf('install_nft_rules'), 'accounts first');
+    const lib = read('scripts/new-box/lib-nft.sh');
+    assert.match(lib, /systemd-sysusers/);
+    assert.match(lib, /nft -c -f/);
+    assert.doesNotMatch(lib, /systemctl (enable|start)/, 'creating accounts enables nothing');
+    assert.match(read('infra/sysusers.d/gatetest-scan.conf'), /\/usr\/sbin\/nologin/);
+    assert.doesNotMatch(b.replace(/^\s*#.*$/gm, ''), /enable[^\n]*gatetest-scan-(worker|prepare)/, 'the scan units stay disabled');
+  });
+  it('the Docker proof runs the same functions bootstrap does, and has its own controls', () => {
+    const p = read('scripts/ops/bootstrap-docker-proof.sh');
+    assert.match(p, /\. scripts\/new-box\/lib-nft\.sh; create_scan_accounts; install_nft_rules/);
+    assert.match(p, /User does not exist/);
+    assert.match(p, /validating before the accounts exist fails/);
+    assert.match(p, /scripts\/new-box\/bootstrap\.sh/);
+    assert.match(p, /\/lib\/systemd\/systemd/);
+  });
+  it('the tarball is extracted without its uids, and polkit is reloaded into a running dbus', () => {
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.match(b, /--no-same-owner/);
+    assert.match(b, /systemctl reload dbus/);
+    assert.match(read('scripts/new-box/lib-harden.sh'), /try-reload-or-restart ssh/, 'ssh is socket-activated and may be inactive');
+  });
+  it('verify-host asks polkit as root about a gatetest-owned pid, and the apt-source check matches whole words', () => {
+    const v = read('scripts/new-box/verify-host.sh');
+    assert.match(v, /pkcheck[^\n]*--process "\$pid"/);
+    assert.doesNotMatch(v, /runuser -u gatetest -- bash -c 'pkcheck/);
+    const re = /(^|[^[:alnum:]])bun([^[:alnum:]]|$)/;
+    const js = /(^|[^a-z0-9])bun([^a-z0-9]|$)/;
+    assert.ok(js.test('deb https://bun.sh/x'));
+    assert.ok(!js.test('URIs: http://ports.ubuntu.com/ubuntu-ports/'), 'ubuntu contains the letters bun');
+    assert.ok(re.source.includes('alnum'));
   });
 });

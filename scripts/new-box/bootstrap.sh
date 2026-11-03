@@ -36,8 +36,11 @@ case "$ROLE" in app|backup) ;; *) echo "--role must be app or backup" >&2; exit 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=scripts/new-box/lib-harden.sh
 . "$REPO_ROOT/scripts/new-box/lib-harden.sh"
+# shellcheck source=scripts/new-box/lib-nft.sh
+. "$REPO_ROOT/scripts/new-box/lib-nft.sh"
 
-REPO_URL="https://gluecron.com/ccantynz/gatetest.git"
+# GATETEST_REPO_URL exists only so the Docker proof can clone a local copy.
+REPO_URL="${GATETEST_REPO_URL:-https://gluecron.com/ccantynz/gatetest.git}"
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
 ENV_FILE="$APP_DIR/website/.env.local"
 TOKEN_FILE="/etc/gatetest/gluecron-ci-read.token"
@@ -85,7 +88,7 @@ role_backup() {
   SSH_EXTRA_USERS="${SSH_EXTRA_USERS:+$SSH_EXTRA_USERS }gatetest-backup" harden_ssh "${SSH_EXTRA_USERS:+$SSH_EXTRA_USERS }gatetest-backup"
   if ! grep -q '^Match User gatetest-backup' /etc/ssh/sshd_config.d/10-gatetest.conf; then
     printf 'Match User gatetest-backup\n  AuthorizedKeysFile /etc/ssh/gatetest-backup.authorized_keys\n  PermitTTY no\n  X11Forwarding no\n  AllowTcpForwarding no\n' >> /etc/ssh/sshd_config.d/10-gatetest.conf
-    sshd -t && systemctl reload ssh
+    sshd -t && systemctl try-reload-or-restart ssh
   fi
   step "backup: sealer and age-based pruner (root, on this box only)"
   local u
@@ -109,6 +112,11 @@ harden_all 22/tcp 80/tcp 443/tcp
 step "app: packages (apt)"
 apt-get install -y -q git postgresql postgresql-client curl gnupg debian-keyring debian-archive-keyring \
   apt-transport-https jq xz-utils build-essential python3 polkitd nftables
+# A dbus daemon that was already running does not know polkitd's bus policy until
+# it is reloaded; without this polkitd cannot own its name and every restart the
+# deploy asks for is refused.
+systemctl reload dbus
+systemctl restart polkit
 pg_major="$(pg_lsclusters -h | awk 'NR==1{print $1}')"
 [ "$pg_major" = "16" ] || die "expected PostgreSQL 16 from Ubuntu 24.04, found '${pg_major:-none}'"
 
@@ -146,7 +154,8 @@ if [ "$have_node" != "v$NODE_VERSION" ]; then
   grep -qx "$want  $name" "$tmp/SHASUMS256.verified" || die "the pinned sha256 is not the one the signed list publishes for $name"
   rm -rf -- "/opt/node-v${NODE_VERSION:?}"
   mkdir -p "/opt/node-v${NODE_VERSION}"
-  tar -xJf "$tmp/$name" -C "/opt/node-v${NODE_VERSION}" --strip-components=1
+  # --no-same-owner: files must be root-owned, not owned by the uid in the tarball.
+  tar -xJf "$tmp/$name" -C "/opt/node-v${NODE_VERSION}" --strip-components=1 --no-same-owner
   rm -rf -- "${tmp:?}"
   for b in node npm npx; do ln -sf "/opt/node-v${NODE_VERSION}/bin/$b" "/usr/local/bin/$b"; done
 fi
@@ -155,6 +164,9 @@ fi
 
 step "app: dedicated unprivileged user and directories"
 id "$APP_USER" >/dev/null 2>&1 || useradd --system --home-dir /var/lib/gatetest --no-create-home --shell /usr/sbin/nologin --user-group "$APP_USER"
+# The scan-plane accounts (gatetest-scan, gatetest-scanjob): created before any
+# rule that names them is validated. Nothing is enabled by creating them.
+create_scan_accounts
 install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$APP_DIR"
 install -d -m 0750 -o root -g "$APP_USER" /etc/gatetest
 install -d -m 0700 -o "$APP_USER" -g "$APP_USER" /var/lib/gatetest /var/lib/gatetest/unit-env
@@ -241,15 +253,10 @@ done
 for f in "$REPO_ROOT"/infra/systemd/gatetest-*.service "$REPO_ROOT"/infra/systemd/gatetest-*.timer; do
   put "infra/systemd/$(basename "$f")" "$SD/$(basename "$f")" 0644
 done
-# Firewall rules from a later change (scanner isolation, ADR-010): each
-# infra/nftables/*.nft keeps its OWN table (never ufw's chains), is validated,
-# then loaded now and at every boot by gatetest-nftables.service.
-nft_files=0
-for f in "$REPO_ROOT"/infra/nftables/*.nft; do
-  nft -c -f "$f" || die "$(basename "$f") is not valid nftables"
-  put "infra/nftables/$(basename "$f")" "/etc/gatetest/nftables.d/$(basename "$f")" 0644
-  nft_files=$((nft_files + 1))
-done
+# Firewall rules (scanner isolation, ADR-010): each infra/nftables/*.nft keeps its
+# OWN table (never ufw's chains), is validated, then loaded now and at every boot
+# by gatetest-nftables.service. The accounts they name were created above.
+install_nft_rules
 shopt -u nullglob
 put infra/polkit/50-gatetest-restart-web.rules /etc/polkit-1/rules.d/50-gatetest-restart-web.rules 0644
 install -m 0755 "$APP_DIR/scripts/gatetest-db-backup.sh" /usr/local/sbin/gatetest-db-backup.sh
