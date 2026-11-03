@@ -102,7 +102,7 @@ if [ "$ROLE" = "backup" ]; then role_backup; exit 0; fi
 
 # ---- app role ------------------------------------------------------------------
 : "${SITE_HOST:?set SITE_HOST (the public hostname Caddy serves)}"
-: "${ACME_EMAIL:?set ACME_EMAIL (where Let's Encrypt sends expiry notices)}"
+: "${ACME_EMAIL:?set ACME_EMAIL (the address the ACME CA sends certificate expiry notices to)}"
 
 harden_all 22/tcp 80/tcp 443/tcp
 
