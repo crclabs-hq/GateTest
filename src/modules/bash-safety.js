@@ -11,6 +11,7 @@ const { collectShellScripts } = require('../core/shell-files');
 const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const shellParamQuote = require('../core/shell-param-quote');
 
 const SWALLOW_OK = /gatetest:swallow-ok/;
 /** `[ -d x ]`, `[[ ! -f x ]]`, `test -s x`, `if ! [ -e x ]`, `$?` — a decision on the artefact. */
@@ -400,11 +401,49 @@ class BashSafetyModule extends BaseModule {
     }
   }
 
+  /**
+   * An apostrophe inside a double-quoted `${VAR:?msg}` opens a single-quoted
+   * string in bash 5.1 and 5.2 (not in dash) that runs to the next `'` in the
+   * file; `bash -n` accepts the file when the swallowed text balances.
+   */
+  _reportParamApostrophes(content, lines, rel, result) {
+    let hits;
+    try {
+      hits = shellParamQuote.findApostropheInParamExpansion(content);
+    } catch (err) {
+      // Never a silent clean: say this file was not checked for this rule.
+      result.addCheck(`bash-safety:apostrophe-in-param-expansion:not-checked:${rel}`, false, {
+        severity: 'info',
+        notChecked: true,
+        file: rel,
+        message: `apostrophe-in-param-expansion not checked for ${rel}: ${err && err.message ? err.message : String(err)}`,
+      });
+      return;
+    }
+    for (const hit of hits) {
+      if (SWALLOW_OK.test(lines[hit.line - 1] || '') || SWALLOW_OK.test(lines[hit.line - 2] || '')) continue;
+      const range = hit.swallowedTo === null
+        ? 'runs to the end of the file (bash stops with "unexpected EOF")'
+        : hit.swallowedTo === hit.line
+          ? 'closes on the same line, so the text between the two apostrophes is not expanded'
+          : `swallows lines ${hit.line}-${hit.swallowedTo} (they never run, and bash -n can still accept the file)`;
+      const message = `apostrophe inside a double-quoted parameter expansion (${hit.expansion}) opens a single-quoted string in bash 5.1/5.2 (dash keeps it literal); it ${range}`;
+      result.addCheck(`bash-safety:apostrophe-in-param-expansion:${rel}:${hit.line}`, false, {
+        severity: 'error',
+        file: rel,
+        line: hit.line,
+        message,
+        fix: `${rel}:${hit.line} — ${message}\nFix: remove the apostrophe from the message (write "Lets Encrypt"), or move the message out of the expansion.`,
+      });
+    }
+  }
+
   _scanFile(file, rel, result, mode) {
     let content;
     try { content = fs.readFileSync(file, 'utf8'); } catch { return; }
 
     const lines = content.split(/\r?\n/);
+    if (mode === 'shell') this._reportParamApostrophes(content, lines, rel, result);
     const trapLines = mode === 'shell' ? this._trapHandlerLines(lines) : new Set();
     const tempVars = new Set();
     for (const l of lines) {

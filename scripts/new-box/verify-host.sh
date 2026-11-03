@@ -34,6 +34,10 @@
 set -u
 
 VALUED_IDS="ufw.port net.listener sysctl.value"
+# One definition of "private/overlay interface", shared by the ufw model (ssh.exposure)
+# and the listener model (net.listener). Only interfaces that are an overlay by
+# construction count: a generic tun/utun/wt tunnel can carry a public path.
+PRIVATE_IFACE_RE='^(tailscale|wg|zt)[A-Za-z0-9_.-]*$'
 TAB="$(printf '\t')"
 RAW=""
 TMPD=""
@@ -114,7 +118,7 @@ evaluate() {
 #                     iface:<name>:public | source:restricted
 # A rule is "open" when it admits any source on any interface.
 parse_ufw() {
-  awk '
+  awk -v ifre="$PRIVATE_IFACE_RE" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     /^--/ { on = 1; next }
     !on { next }
@@ -129,7 +133,7 @@ parse_ufw() {
       if (iface == "" && match(from, / on [A-Za-z0-9_.-]+$/)) { iface = substr(from, RSTART + 4); from = substr(from, 1, RSTART - 1) }
       anysrc = (from == "Anywhere" || from ~ /^0\.0\.0\.0\/0$/ || from == "::/0")
       if (iface != "") {
-        priv = (iface ~ /^(tailscale|wg|zt|utun|tun|wt)[A-Za-z0-9_.-]*$/) ? "private" : "public"
+        priv = (iface ~ ifre) ? "private" : "public"
         if (priv == "public" && anysrc) print to, "iface:" iface ":public-open"
         else print to, "iface:" iface ":" priv
       } else if (anysrc) print to, "open"
@@ -157,9 +161,16 @@ bl_sysctl() {
 }
 
 bl_ssh() {
-  local t k v
+  local t
   if ! have sshd || [ "$(id -u)" -ne 0 ]; then nochk ssh.config "sshd -T needs root and openssh-server"; return; fi
   t="$(sshd -T 2>/dev/null)" || { nochk ssh.config "sshd -T failed"; return; }
+  ssh_eval_config "$t"
+}
+
+# Judge `sshd -T` output ($1). OpenSSH 9.6 prints permitrootlogin as without-password
+# for a config that says prohibit-password: both names are the same setting.
+ssh_eval_config() {
+  local t="$1" k v
   v="$(printf '%s\n' "$t" | awk '$1=="passwordauthentication"{print $2}')"
   [ "$v" = no ] && pass ssh.password_auth "password authentication is off" || fail ssh.password_auth "password authentication is ${v:-unknown}"
   v="$(printf '%s\n' "$t" | awk '$1=="kbdinteractiveauthentication"{print $2}')"
@@ -242,14 +253,105 @@ bl_firewall() {
   done
 }
 
+# Owner verification. A process NAME is spoofable (comm is whatever the binary is called),
+# so an owner counts only when /proc/PID/exe resolves to the packaged binary and the uid
+# is root (or, for networkd, the systemd-network user). ownerok=2 means the packaged
+# binary was replaced by an upgrade and the daemon still runs the old one (" (deleted)"). $1 = proc root, stdin = ss lines
+# (with -p); each line is echoed with a trailing ownerok=0|1|2 token when it names a pid.
+annotate_owners() {
+  local proc="${1:-/proc}" line name pid exe uid nuid ok allowed stale
+  nuid="$(id -u systemd-network 2>/dev/null || echo -1)"
+  while IFS= read -r line; do
+    ok=0
+    if [[ "$line" =~ users:\(\(\"([^\"]*)\",pid=([0-9]+) ]]; then
+      name="${BASH_REMATCH[1]}"; pid="${BASH_REMATCH[2]}"
+      exe="$(readlink "$proc/$pid/exe" 2>/dev/null)"; stale=0
+      case "$exe" in *" (deleted)") exe="${exe% (deleted)}"; stale=1 ;; esac
+      uid="$(awk '$1=="Uid:"{print $2; exit}' "$proc/$pid/status" 2>/dev/null)"
+      case "$name" in
+        tailscaled) allowed="/usr/sbin/tailscaled" ;;
+        systemd-network) allowed="/usr/lib/systemd/systemd-networkd /lib/systemd/systemd-networkd" ;;
+        dhclient) allowed="/usr/sbin/dhclient /sbin/dhclient" ;;
+        NetworkManager) allowed="/usr/sbin/NetworkManager" ;;
+        *) allowed="" ;;
+      esac
+      case " $allowed " in *" $exe "*) [ -n "$exe" ] && { [ "$uid" = 0 ] || { [ "$name" = systemd-network ] && [ "$uid" = "$nuid" ]; }; } && ok=$((1 + stale)) ;; esac
+    fi
+    printf '%s ownerok=%s\n' "$line" "$ok"
+  done
+}
+
+# Judge listening sockets. stdin: `ss -H -tulpn` lines annotated by annotate_owners.
+# $1 = ports a public listener may use, $2 = file with `ip -o addr` output, $3 = optional
+# file of WireGuard listen ports, $4 = 1 when running as root.
+#   PASS    bound only to an overlay interface (tailscale*/wg*/zt*, the address owned by it
+#           per ip -o addr) or the Tailscale ULA; the DHCP client (udp 68) and tailscaled
+#           (udp) when the verified owner is the packaged binary; a role-expected port
+#   WARN    bound to an RFC1918 / 100.64/10 address on any other interface (NAT can map a
+#           private address to the internet: confirm or except)
+#   NOT CHECKED  an unexpected public udp socket when not root (owner cannot be read)
+#   FAIL    everything else
+# Output, one line per proto:port: STATUS<TAB>proto:port<TAB>text. No addresses printed.
+classify_listeners() {
+  awk -v expected="${1:-}" -v ifre="$PRIVATE_IFACE_RE" -v ipfile="${2:-}" -v wgfile="${3:-}" -v isroot="${4:-0}" '
+    function priv_addr(a) {
+      if (a ~ /^10\./ || a ~ /^192\.168\./ || a ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) return 1
+      if (a ~ /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./) return 1
+      return 0
+    }
+    BEGIN {
+      if (ipfile != "") while ((getline l < ipfile) > 0) { n = split(l, f, " "); if (n >= 4) { a = f[4]; sub(/\/.*/, "", a); ifc[tolower(a)] = f[2] } }
+      if (wgfile != "") while ((getline w < wgfile) > 0) if (w != "") wg[w] = 1
+      m = split(expected, ex, " "); for (i = 1; i <= m; i++) exp_[ex[i]] = 1
+    }
+    {
+      proto = $1; loc = $5
+      if (proto != "tcp" && proto != "udp") next
+      c = match(loc, /:[0-9]+$/); if (!c) next
+      port = substr(loc, RSTART + 1); addr = substr(loc, 1, RSTART - 1)
+      gsub(/[\[\]]/, "", addr); addr = tolower(addr)
+      if (match(addr, /%.*$/)) addr = substr(addr, 1, RSTART - 1)
+      if (addr ~ /^::ffff:[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) addr = substr(addr, 8)
+      if (addr ~ /^127\./ || addr == "::1") next
+      owner = ""; if (match($0, /users:\(\("[^"]*"/)) owner = substr($0, RSTART + 9, RLENGTH - 10)
+      ownerok = ($0 ~ /ownerok=[12]$/); stale = ($0 ~ /ownerok=2$/)
+      key = proto ":" port; seen[key] = 1
+      wild = (addr == "*" || addr == "::" || addr ~ /^0+(\.0+)+$/)
+      iface = ifc[addr]
+      if (!wild && iface != "" && iface ~ ifre) { pif[key] = iface; next }
+      if (!wild && addr ~ /^fd7a:115c:a1e0:/) { pif[key] = "tailscale ULA range"; next }
+      if (!wild && priv_addr(addr)) { warn[key] = (iface != "") ? iface : "an unmapped interface"; next }
+      if (proto == "tcp" || (port in exp_)) { pub[key] = 1; next }
+      if (!isroot) { nc[key] = 1; next }
+      if (port == "68" && (owner == "systemd-network" || owner == "dhclient" || owner == "NetworkManager") && ownerok) { if (stale) rp[key] = owner; else ok[key] = "the DHCP client socket (" owner "), not a service"; next }
+      if (owner == "tailscaled" && ownerok) { if (stale) rp[key] = owner; else ok[key] = "the overlay transport (" owner "), not a service"; next }
+      if (owner == "" && (port in wg)) { ok[key] = "a WireGuard interface listen port, not a service"; next }
+      pub[key] = 1
+    }
+    END {
+      for (k in seen) {
+        split(k, kp, ":"); port = kp[2]; proto = kp[1]
+        if (k in pub) {
+          if (port in exp_) printf "PASS\t%s\t%s %s listens publicly, as this role expects\n", k, proto, port
+          else printf "FAIL\t%s\t%s %s listens on a non-loopback address and this role does not expect it\n", k, proto, port
+        } else if (k in nc) printf "NOT CHECKED\t%s\t%s %s: run as root to judge socket owners\n", k, proto, port
+        else if (k in warn) printf "WARN\t%s\t%s %s listens on a private address (%s); reachable from the internet if NAT-mapped: confirm or add an exception\n", k, proto, port, warn[k]
+        else if (k in rp) printf "WARN\t%s\t%s %s: restart pending after upgrade (%s)\n", k, proto, port, rp[k]
+        else if (k in ok) printf "PASS\t%s\t%s %s is %s\n", k, proto, port, ok[k]
+        else printf "PASS\t%s\t%s %s listens only on a private/overlay interface (%s)\n", k, proto, port, pif[k]
+      }
+    }' | sort -u
+}
+
 bl_listeners() {
-  local expected="$1" proto port
+  local expected="$1" ip wg status value text root=0
   if ! have ss; then nochk net.listener "ss is not available"; return; fi
-  { ss -H -ltn 2>/dev/null | sed 's/^/tcp /'; ss -H -lun 2>/dev/null | sed 's/^/udp /'; } \
-    | awk '{p=$1; a=$5; sub(/%[^:]*:/, ":", a); if (a ~ /^127\./ || a ~ /^\[::1\]:/) next; n=split(a, x, ":"); print p ":" x[n]}' | sort -u \
-    | while IFS=: read -r proto port; do
-      case " $expected " in *" $port "*) pass net.listener "$proto $port listens publicly, as this role expects" "$proto:$port" ;; *) fail net.listener "$proto $port listens on a non-loopback address and this role does not expect it" "$proto:$port" ;; esac
-    done
+  [ "$(id -u)" -eq 0 ] && root=1
+  ip="$TMPD/ipaddr"; wg="$TMPD/wgports"; : > "$ip"; : > "$wg"
+  have ip && ip -o addr 2>/dev/null > "$ip"
+  if have wg && [ "$root" = 1 ]; then wg show all listen-port 2>/dev/null | awk '{print $NF}' > "$wg"; fi
+  ss -H -tulpn 2>/dev/null | annotate_owners /proc | classify_listeners "$expected" "$ip" "$wg" "$root" \
+    | while IFS="$TAB" read -r status value text; do r "$status" net.listener "$value" "$text"; done
 }
 
 bl_accounts() {
@@ -396,6 +498,8 @@ main() {
       --profile) profile="${2:-}"; shift 2 ;;
       --exceptions) exc="${2:-}"; shift 2 ;;
       --parse-ufw) parse_ufw; return 0 ;;
+      --eval-sshd) TMPD="$(mktemp -d)"; trap 'rm -rf -- "${TMPD:?}"' EXIT; RAW="$TMPD/raw"; : > "$RAW"; ssh_eval_config "$(cat)"; evaluate "" < "$RAW"; return $? ;;
+      --classify-listeners) annotate_owners "${6:-/proc}" | classify_listeners "${2:-}" "${3:-}" "${4:-}" "${5:-0}"; return 0 ;;
       --check-exceptions) check_exceptions "${2:-}"; return $? ;;
       --evaluate) shift; TMPD="$(mktemp -d)"; trap 'rm -rf -- "${TMPD:?}"' EXIT
         if [ -n "${1:-}" ]; then check_exceptions "$1" > "$TMPD/exc" || return 2; evaluate "$TMPD/exc"; else evaluate ""; fi; return $? ;;
@@ -410,6 +514,7 @@ main() {
   : > "$TMPD/exc"
   if [ -n "$exc" ]; then check_exceptions "$exc" > "$TMPD/exc" || { echo "verify-host: exceptions file is malformed: refusing to run" >&2; exit 2; }; fi
   echo "verify-host: profile $profile, $(grep -c . "$TMPD/exc" | tr -d ' ') exception(s) loaded"
+  [ "$(id -u)" -eq 0 ] || echo "verify-host: not root: socket owners cannot be read, so owner-dependent net.listener results are NOT CHECKED"
   case "$profile" in
     baseline) profile_baseline "22 80 443" ;;
     app) profile_baseline "22 80 443"; gt_app ;;
