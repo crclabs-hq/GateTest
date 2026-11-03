@@ -698,6 +698,36 @@
                               "step": "Vultr → Deploy: Ubuntu 24.04, 2 vCPU / 4 GB, your SSH key at order time, name gatetest-1; plus the cheapest plan with ~14 days of dump space as the backup box. Send the session the hostnames (never put IPs in git). Then pick a short window for the database copy (the site stops for it).",
                               "where": "Vultr dashboard",
                               "priority": 1,
+                              "done": true
+                    },
+                    {
+                              "id": "backup-gpg-recipient-key",
+                              "title": "Create the GateTest backup encryption key on your Mac and store the private key + passphrase in your password manager",
+                              "since": "2026-11-03",
+                              "unblocks": "gatetest-backup-1 bootstrap and the off-box backup push (backups.status reads ok only with a verified off-box copy).",
+                              "step": "Run in the GateTest session: ! gpg --quick-gen-key \"GateTest backups <admin@gatetest.io>\" cv25519 encr never (set a passphrase when prompted). Then export/back up the private key to the password manager. Only the public half ever goes to the boxes.",
+                              "where": "Your Mac",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "adr-010-decisions",
+                              "title": "Decide ADR-010 stages 2-4 (scanner isolation): execute, web off root first, Gluecron per-job tokens, separate spend-capped AI key",
+                              "since": "2026-11-03",
+                              "unblocks": "Moving customer-code scanning out of the process that holds every production secret; afterwards rotate GLUECRON_API_TOKEN (owner-level), GitHub PAT, App private key, Stripe, AI key and DB password.",
+                              "step": "Read docs/plans/ADR-010-scanner-isolation.md section 10 and answer each decision (D-AV) in the session.",
+                              "where": "GateTest repo",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "box-161-not-yet-destroyable",
+                              "title": "Box 161 (\"Jarvis Control Tower\") must not be destroyed yet: Gluecron, the Tallrig vapron-dns secondary and the only copy of Jarvis memory still live there",
+                              "since": "2026-11-03",
+                              "unblocks": "Safe retirement of box 161 once every platform has moved off it (GateTest itself is ready to leave).",
+                              "step": "Confirm with the Gluecron, Tallrig and Jarvis sessions that their moves are done before destroying the Vultr instance.",
+                              "where": "Vultr dashboard",
+                              "priority": 1,
                               "done": false
                     }
           ]
