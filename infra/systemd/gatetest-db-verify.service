@@ -7,9 +7,47 @@ After=postgresql.service
 
 [Service]
 Type=oneshot
+# Runs as the database OS user (peer auth, no password, no sudo, no root).
+User=postgres
+Group=postgres
 EnvironmentFile=-/etc/gatetest/backup.env
 ExecStart=/usr/local/sbin/gatetest-db-backup.sh --verify
 TimeoutStartSec=30min
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
+
+# ---- Sandbox (ADR-009 "Host hardening") ----------------------------------------
+# HOME holds the off-box leg's ssh key and known_hosts and the gpg keyring
+# (operator-installed, ADR-009 stage 5); StateDirectory creates it 0700.
+StateDirectory=gatetest-backup
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/gatetest-backup
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/backups/gatetest
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+MemoryMax=1G
+TasksMax=256

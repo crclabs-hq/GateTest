@@ -1,0 +1,15 @@
+// Managed by scripts/new-box/bootstrap.sh (ADR-009, "Host hardening").
+// The security pockets (Ubuntu security + ESM) come from Ubuntu's own
+// 50unattended-upgrades; this file only sets the policy around them.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+// Reboot only when the kernel or libc asks for it (/var/run/reboot-required),
+// never with a session open, in the quiet hour after the nightly backup (03:45
+// UTC) and the Sunday restore drill (04:30 UTC) have finished. The web unit,
+// PostgreSQL and Caddy are enabled and come back by themselves.
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "false";
+Unattended-Upgrade::Automatic-Reboot-Time "05:15";

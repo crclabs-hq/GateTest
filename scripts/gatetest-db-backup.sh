@@ -27,7 +27,7 @@
 #   psql/pg_dump as the current user with libpq env, which is how the tests run)
 #   GATETEST_BACKUP_DIR (/var/backups/gatetest)  GATETEST_BACKUP_KEEP (14)
 #   GATETEST_FINGERPRINT_SCRIPT (/usr/local/sbin/gatetest-db-fingerprint.sh)
-#   OFFBOX_HOST, OFFBOX_USER (root), OFFBOX_DIR, OFFBOX_KEEP (30),
+#   OFFBOX_HOST, OFFBOX_USER (gatetest-backup, the backup box's receive-only user),
 #   OFFBOX_GPG_RECIPIENT: the dump is encrypted on this box to a public key
 #   whose private half lives on neither box; without both host and recipient
 #   no off-box copy is made and the health file says so.
@@ -39,9 +39,7 @@ BACKUP_DIR="${GATETEST_BACKUP_DIR:-/var/backups/gatetest}"
 KEEP="${GATETEST_BACKUP_KEEP:-14}"
 FINGERPRINT="${GATETEST_FINGERPRINT_SCRIPT:-/usr/local/sbin/gatetest-db-fingerprint.sh}"
 OFFBOX="${OFFBOX_HOST:-}"
-OFFBOX_USER="${OFFBOX_USER:-root}"
-OFFBOX_DIR="${OFFBOX_DIR:-/var/backups/gatetest-offbox}"
-OFFBOX_KEEP="${OFFBOX_KEEP:-30}"
+OFFBOX_USER="${OFFBOX_USER:-gatetest-backup}"
 GPG_RECIPIENT="${OFFBOX_GPG_RECIPIENT:-}"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -172,22 +170,36 @@ offbox_refusal() {
     || { echo "public key $GPG_RECIPIENT is not in the keyring: cannot encrypt"; return; }
 }
 
+# The backup box (bootstrap.sh --role backup) accepts exactly two commands over
+# a restricted, forced-command key (scripts/new-box/backup-receive.sh): `put NAME`
+# (write-once, ciphertext in on stdin) and `sha256 NAME` (hash of the file once
+# it has been sealed into the vault). There is no delete and no overwrite, and
+# retention runs on that box, so nothing here can reach older backups.
+PUSH_REASON=""
 push_offbox() {
-  local enc="$DUMP.gz.gpg" local_sha remote_sha name
+  local enc="$DUMP.gz.gpg" local_sha remote_sha name i
   name="gatetest-${TS}.dump.gz.gpg"
   gzip -c "$DUMP" \
     | gpg --batch --yes --trust-model always --recipient "$GPG_RECIPIENT" --encrypt --output "$enc" \
     || { rm -f "$enc"; return 1; }
   local_sha="$(sha256_of "$enc")"
-  ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" \
-    "mkdir -p '$OFFBOX_DIR' && cat > '$OFFBOX_DIR/$name.part' && mv '$OFFBOX_DIR/$name.part' '$OFFBOX_DIR/$name'" < "$enc" \
-    || { rm -f "$enc"; return 1; }
+  # The backup box answers a refused put (for example "disk is 85% full") on
+  # stderr; keep its first line as the reason, so a full backup disk shows in
+  # backups health instead of a bare failure.
+  PUSH_REASON=""
+  if ! PUSH_REASON="$(ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" "put $name" < "$enc" 2>&1 >/dev/null)"; then
+    PUSH_REASON="$(printf '%s' "$PUSH_REASON" | grep -m1 'refused' | tr -cd '[:alnum:] %().:,;_-' | cut -c1-160)"
+    rm -f "$enc"; return 1
+  fi
   rm -f "$enc"
-  # The remote holds ciphertext it cannot decrypt: verify the stored bytes.
-  remote_sha="$(ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" "sha256sum '$OFFBOX_DIR/$name' | cut -d' ' -f1")" || return 1
-  [[ "$remote_sha" == "$local_sha" ]] || return 1
-  ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" \
-    "ls -1t '$OFFBOX_DIR'/gatetest-*.dump.gz.gpg 2>/dev/null | tail -n +$((OFFBOX_KEEP + 1)) | xargs -r rm -f"
+  # The remote holds ciphertext it cannot decrypt: verify the stored bytes. It
+  # answers only once the file is sealed in the vault; allow it a minute.
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    remote_sha="$(ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" "sha256 $name" 2>/dev/null)" || remote_sha=""
+    [[ -z "$remote_sha" ]] || break
+    sleep 5
+  done
+  [[ -n "$remote_sha" && "$remote_sha" == "$local_sha" ]]
 }
 
 # The local dump stands on its own, so LAST_OK is written either way and
@@ -200,10 +212,10 @@ if [[ -n "$REFUSAL" ]]; then
   echo "no off-box copy for ${TS}: ${REFUSAL}; local dump OK" >&2
 elif push_offbox; then
   echo "ok" > "$BACKUP_DIR/OFFBOX_STATE"
-  echo "offbox ok: ${OFFBOX}:${OFFBOX_DIR}/gatetest-${TS}.dump.gz.gpg (encrypted, sha256 verified)"
+  echo "offbox ok: ${OFFBOX}:gatetest-${TS}.dump.gz.gpg (encrypted, sealed, sha256 verified)"
 else
-  echo "failed push to ${OFFBOX}:${OFFBOX_DIR} for ${TS}" > "$BACKUP_DIR/OFFBOX_STATE"
-  echo "off-box push to ${OFFBOX}:${OFFBOX_DIR} failed for ${TS}; local dump OK" >&2
+  echo "failed push for ${TS}${PUSH_REASON:+: $PUSH_REASON}" > "$BACKUP_DIR/OFFBOX_STATE"
+  echo "off-box push to ${OFFBOX} failed for ${TS}; local dump OK" >&2
 fi
 chmod 0644 "$BACKUP_DIR/OFFBOX_STATE"
 # A configured off-box copy that failed turns the unit red; an unconfigured one

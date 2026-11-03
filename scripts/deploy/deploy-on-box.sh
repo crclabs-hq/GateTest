@@ -269,8 +269,14 @@ if [ "${DEPLOY_RECOVER:-0}" = "1" ]; then
     echo "[deploy] RECOVER: box is on '$R_BRANCH' at $R_HEAD; changed paths:"
     printf '%s\n' "${R_DIRTY:-  (none)}"
     if [ -n "$R_DIRTY" ]; then
-      if git diff HEAD > "/var/tmp/$R_TAG.patch"; then
-        echo "[deploy] RECOVER: tracked edits copied to /var/tmp/$R_TAG.patch"
+      # GATETEST_RECOVER_DIR: a persistent, root/owner-only directory. Default
+      # /var/tmp keeps box 161 as it was; the own box (infra/systemd/
+      # gatetest-pull-deploy.service.d-10-own-box.conf) sets /var/lib/gatetest/recover
+      # because its unit has a PrivateTmp that discards /var/tmp at exit.
+      R_DIR="${GATETEST_RECOVER_DIR:-/var/tmp}"
+      if [ "$R_DIR" != "/var/tmp" ]; then ( umask 077; mkdir -p "$R_DIR" ) && chmod 0700 "$R_DIR"; fi
+      if git diff HEAD > "$R_DIR/$R_TAG.patch"; then
+        echo "[deploy] RECOVER: tracked edits copied to $R_DIR/$R_TAG.patch"
       else
         echo "[deploy] RECOVER: could not write the patch copy — the stash below is the only record" >&2
       fi

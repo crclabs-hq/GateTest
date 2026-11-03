@@ -20,12 +20,53 @@ EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
 ExecStart=/usr/local/bin/npm run start -- -p 3000 -H 127.0.0.1
 Restart=on-failure
 RestartSec=2
-# Same default as the other GateTest units today (root owns the checkout);
-# docs/deploy/PULL-DEPLOY.md "Recommended hardening" is the migration to a
-# dedicated user, done on this box first once it is proven.
-User=root
 StandardOutput=journal
 StandardError=journal
+
+# ---- Sandbox (ADR-009 "Host hardening"; scores recorded there) ----------------
+# A dedicated unprivileged user: the checkout, the build and the deploy are its
+# too. It has no sudo, no capabilities and no login shell.
+User=gatetest
+Group=gatetest
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# The whole file tree is read-only except the vault/status directory and the
+# Next.js on-disk cache (the leading "-" skips a missing path).
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gatetest
+ReadWritePaths=-/opt/gatetest/website/.next/cache
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# The deploy token and backup credentials are not for the running app.
+InaccessiblePaths=/etc/gatetest
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+# MemoryDenyWriteExecute is deliberately NOT set: V8 maps writable+executable
+# memory for its JIT, so the unit would crash on start. It is set on Caddy (Go).
+# Sized for a 4 GB host that also runs PostgreSQL and the deploy build: the web
+# process is throttled at 1.5 GB and killed at 2 GB, before it can starve them.
+MemoryHigh=1536M
+MemoryMax=2G
+TasksMax=2048
+LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target

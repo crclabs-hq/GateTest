@@ -21,12 +21,39 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const SCRIPTS = [
   'scripts/new-box/bootstrap.sh',
+  'scripts/new-box/lib-harden.sh',
+  'scripts/new-box/verify-host.sh',
+  'scripts/new-box/backup-receive.sh',
+  'scripts/new-box/backup-ingest.sh',
+  'scripts/new-box/offbox-enroll.sh',
   'scripts/new-box/env-preflight.sh',
   'scripts/new-box/db-fingerprint.sh',
   'scripts/gatetest-db-backup.sh',
 ];
+const HARDENING = [
+  'infra/polkit/50-gatetest-restart-web.rules',
+  'infra/sysctl/99-gatetest-hardening.conf',
+  'infra/ssh/10-gatetest.conf',
+  'infra/fail2ban/10-gatetest.local',
+  'infra/apt/52gatetest-unattended-upgrades',
+  'infra/needrestart/50-gatetest.conf',
+  'infra/journald/10-gatetest.conf',
+  'infra/auditd/gatetest.rules',
+  'infra/postgres/10-gatetest.conf',
+  'infra/postgres/pg_hba.conf',
+  'infra/backup-box/gatetest-backup-ingest.service',
+  'infra/backup-box/gatetest-backup-ingest.path',
+  'infra/backup-box/gatetest-backup-ingest.timer',
+  'infra/systemd/caddy.service.d-20-harden.conf',
+  'infra/systemd/gatetest-pull-deploy.service.d-20-harden.conf',
+  'infra/systemd/gatetest-secrets-apply.service.d-20-harden.conf',
+  'infra/systemd/gatetest-tick.service.d-20-harden.conf',
+  'infra/systemd/gatetest-watches.service.d-20-harden.conf',
+  'infra/systemd/gatetest-pull-deploy-onfailure.service.d-20-harden.conf',
+];
 const OWN = [
   ...SCRIPTS,
+  ...HARDENING,
   'infra/caddy/Caddyfile',
   'infra/systemd/gatetest-web.service',
   'infra/systemd/gatetest-db-backup.service',
@@ -69,13 +96,13 @@ describe('bootstrap.sh: required steps', () => {
     const ge = pin[0] > floor[0] || (pin[0] === floor[0] && (pin[1] > floor[1] || (pin[1] === floor[1] && pin[2] >= floor[2])));
     assert.ok(ge, `pinned ${pin.join('.')} below engines floor ${floor.join('.')}`);
   });
-  it('opens exactly 22, 80, 443 and denies the rest', () => {
-    assert.match(b, /ufw default deny incoming/);
-    const allowed = [...b.matchAll(/ufw allow (\S+)/g)].map((m) => m[1]).sort();
-    assert.deepEqual(allowed, ['22/tcp', '443/tcp', '80/tcp']);
+  it('opens exactly 22, 80, 443 (app) or 22 (backup) and denies the rest', () => {
+    assert.match(read('scripts/new-box/lib-harden.sh'), /ufw default deny incoming/);
+    const calls = [...b.matchAll(/^\s*harden_all ([^\n]+)$/gm)].map((m) => m[1].trim());
+    assert.deepEqual(calls.sort(), ['22/tcp', '22/tcp 80/tcp 443/tcp']);
   });
   it('keeps Postgres on loopback and installs no Redis', () => {
-    assert.match(b, /listen_addresses = '127\.0\.0\.1'/);
+    assert.match(read('infra/postgres/10-gatetest.conf'), /listen_addresses = '127\.0\.0\.1'/);
     assert.doesNotMatch(b, /apt-get install[^\n]*redis/);
     assert.doesNotMatch(b, /0\.0\.0\.0/);
   });
@@ -93,7 +120,8 @@ describe('bootstrap.sh: required steps', () => {
     assert.match(b, /systemctl disable --now gatetest-pull-deploy\.timer/);
   });
   it('refuses to switch off password SSH when no key is installed', () => {
-    assert.match(b, /authorized_keys is empty/);
+    assert.match(read('scripts/new-box/lib-harden.sh'), /is empty: add your key first/);
+    assert.match(read('scripts/new-box/lib-harden.sh'), /ssh-keygen -l -f "\$keyfile"/);
   });
 });
 
@@ -101,7 +129,7 @@ describe('no IP literal and no printed secret (Craig: never commit a box IP)', (
   const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
   for (const rel of OWN) {
     it(`${rel} carries no address other than loopback`, () => {
-      const hits = (read(rel).match(IPV4) || []).filter((ip) => ip !== '127.0.0.1');
+      const hits = (read(rel).match(IPV4) || []).filter((ip) => ip !== '127.0.0.1' && ip !== '127.0.0.0');
       assert.deepEqual(hits, []);
     });
   }
@@ -110,12 +138,13 @@ describe('no IP literal and no printed secret (Craig: never commit a box IP)', (
   });
   it('a generated password or token only ever goes to a pipe or a file, never to stdout', () => {
     const lines = read('scripts/new-box/bootstrap.sh').split('\n');
-    const secretLines = lines.filter((l) => /\$\{?(pgpass|token)\b/.test(l) && /\b(echo|printf)\b/.test(l));
-    assert.ok(secretLines.length >= 3, 'expected the secret-bearing lines to exist');
+    const secretLines = lines.filter((l) => /\$\{?(token)\b/.test(l) && /\b(echo|printf)\b/.test(l));
+    assert.ok(secretLines.length >= 1, 'expected the secret-bearing lines to exist');
     for (const l of secretLines) assert.match(l, /\|\s*sudo|>>?\s*"\$/, `secret line reaches stdout: ${l.trim()}`);
+    assert.doesNotMatch(read('scripts/new-box/bootstrap.sh'), /pgpass|PASSWORD '/, 'the app role has no database password');
   });
   it('control: a line that would print the password is caught by the same rule', () => {
-    const bad = 'echo "password is $pgpass"';
+    const bad = 'echo "password is $token"';
     assert.ok(/\$\{?(pgpass|token)\b/.test(bad) && /\b(echo|printf)\b/.test(bad) && !/\|\s*sudo|>>?\s*"\$/.test(bad));
   });
 });
@@ -205,5 +234,435 @@ describe('env-preflight.sh, run for real', () => {
     const r = run({ ...FULL, DATABASE_URL: `postgresql://u:${MARK}@db.example.test:5432/x` });
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /note  DATABASE_URL is not loopback/);
+  });
+});
+
+// =============================================================================
+// ADR-009 "Host hardening": every control is present in the script or unit that
+// installs it, and verify-host.sh asserts it. Structure tests: the real proof is
+// `verify-host.sh` on the box and `systemd-analyze security` (scores in the ADR).
+// =============================================================================
+
+const SANDBOX_UNITS = {
+  'infra/systemd/gatetest-web.service': 'web',
+  'infra/systemd/gatetest-pull-deploy.service.d-20-harden.conf': 'deploy',
+  'infra/systemd/gatetest-secrets-apply.service.d-20-harden.conf': 'secrets',
+  'infra/systemd/gatetest-tick.service.d-20-harden.conf': 'tick',
+  'infra/systemd/gatetest-watches.service.d-20-harden.conf': 'tick',
+  'infra/systemd/gatetest-pull-deploy-onfailure.service.d-20-harden.conf': 'onfailure',
+  'infra/systemd/gatetest-db-backup.service': 'backup',
+  'infra/systemd/gatetest-db-verify.service': 'backup',
+};
+const keysOf = (text) => new Set([...text.matchAll(/^([A-Za-z]+)=/gm)].map((m) => m[1]));
+
+describe('systemd sandboxing: every GateTest unit', () => {
+  const REQUIRED = ['NoNewPrivileges', 'ProtectSystem', 'ProtectHome', 'PrivateTmp', 'PrivateDevices', 'ProtectKernelTunables',
+    'ProtectKernelModules', 'ProtectKernelLogs', 'ProtectControlGroups', 'ProtectClock', 'ProtectHostname', 'RestrictSUIDSGID',
+    'RestrictRealtime', 'LockPersonality', 'SystemCallArchitectures', 'SystemCallFilter', 'CapabilityBoundingSet', 'MemoryMax', 'TasksMax'];
+  for (const [rel, kind] of Object.entries(SANDBOX_UNITS)) {
+    it(`${rel} carries the sandbox set and is unprivileged`, () => {
+      const t = read(rel);
+      const k = keysOf(t);
+      for (const d of REQUIRED) assert.ok(k.has(d), `${rel} lacks ${d}`);
+      assert.match(t, /^ProtectSystem=strict$/m);
+      assert.match(t, /^NoNewPrivileges=yes$/m);
+      assert.match(t, /^CapabilityBoundingSet=$/m);
+      assert.match(t, /^User=(gatetest|postgres)$/m, `${kind} unit must not run as root`);
+      assert.doesNotMatch(t, /^User=root$/m);
+      assert.doesNotMatch(t, /^MemoryDenyWriteExecute=yes$/m, 'V8 needs a JIT');
+    });
+  }
+  it('control: the detector flags a unit that runs as root or sets MemoryDenyWriteExecute', () => {
+    assert.match('User=root\n', /^User=root$/m);
+    assert.match('MemoryDenyWriteExecute=yes\n', /^MemoryDenyWriteExecute=yes$/m);
+  });
+  it('the build is not killed: the deploy unit leaves room for next build (about 3 GB) and swap', () => {
+    const t = read('infra/systemd/gatetest-pull-deploy.service.d-20-harden.conf');
+    assert.match(t, /^MemoryHigh=3G$/m);
+    const max = Number(t.match(/^MemoryMax=(\d+)M$/m)[1]);
+    assert.ok(max >= 3500, `MemoryMax ${max}M would kill a 3 GB build`);
+    assert.match(t, /^OOMScoreAdjust=500$/m);
+    assert.match(read('scripts/new-box/bootstrap.sh'), /fallocate -l 4G \/swapfile/);
+  });
+  it('the web unit may write only its state directory and the Next cache', () => {
+    const t = read('infra/systemd/gatetest-web.service');
+    const rw = [...t.matchAll(/^ReadWritePaths=(.*)$/gm)].map((m) => m[1]);
+    assert.deepEqual(rw, ['/var/lib/gatetest', '-/opt/gatetest/website/.next/cache']);
+    assert.match(t, /^InaccessiblePaths=\/etc\/gatetest$/m);
+  });
+  it('ticks reach loopback only', () => {
+    for (const u of ['tick', 'watches']) {
+      const t = read(`infra/systemd/gatetest-${u}.service.d-20-harden.conf`);
+      assert.match(t, /^IPAddressDeny=any$/m);
+      assert.match(t, /^IPAddressAllow=127\.0\.0\.0\/8$/m);
+    }
+  });
+  it('every unit file parses: sections and key=value only (systemd-analyze verify when present)', () => {
+    const files = [...Object.keys(SANDBOX_UNITS), 'infra/systemd/caddy.service.d-20-harden.conf', 'infra/backup-box/gatetest-backup-ingest.service',
+      'infra/backup-box/gatetest-backup-ingest.path', 'infra/backup-box/gatetest-backup-ingest.timer'];
+    for (const rel of files) {
+      let section = null;
+      for (const raw of read(rel).split('\n')) {
+        const line = raw.trim();
+        if (!line || line.startsWith('#')) continue;
+        if (/^\[(Unit|Service|Install|Timer|Path)\]$/.test(line)) { section = line; continue; }
+        assert.ok(section, `${rel}: directive before any section: ${line}`);
+        assert.match(line, /^[A-Za-z]+=.*$/, `${rel}: not a directive: ${line}`);
+      }
+    }
+    const sa = spawnSync('systemd-analyze', ['--version'], { encoding: 'utf8' });
+    if (!sa.error && sa.status === 0) {
+      const v = spawnSync('systemd-analyze', ['verify', path.join(ROOT, 'infra/backup-box/gatetest-backup-ingest.service')], { encoding: 'utf8' });
+      assert.doesNotMatch(v.stderr, /Unknown key|Unknown section/);
+    }
+  });
+});
+
+describe('host hardening: kernel, SSH, fail2ban, updates, audit, Postgres, Caddy', () => {
+  it('sysctl sets the network and kernel controls and leaves userns alone', () => {
+    const t = read('infra/sysctl/99-gatetest-hardening.conf').replace(/^#.*$/gm, '');
+    for (const k of ['net.ipv4.conf.all.rp_filter = 1', 'net.ipv4.conf.all.accept_redirects = 0', 'net.ipv4.conf.all.accept_source_route = 0',
+      'net.ipv4.tcp_syncookies = 1', 'kernel.kptr_restrict = 2', 'kernel.dmesg_restrict = 1', 'fs.suid_dumpable = 0', 'fs.protected_symlinks = 1',
+      'fs.protected_hardlinks = 1', 'kernel.unprivileged_bpf_disabled = 1', 'vm.swappiness = 10']) assert.ok(t.includes(k), k);
+    assert.doesNotMatch(t, /userns|max_user_namespaces|accept_ra/);
+  });
+  it('sshd: keys only, short grace, few tries, no forwarding, AllowUsers added by the script', () => {
+    const t = read('infra/ssh/10-gatetest.conf');
+    for (const l of ['PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PermitRootLogin prohibit-password', 'AuthenticationMethods publickey',
+      'MaxAuthTries 3', 'LoginGraceTime 20', 'AllowAgentForwarding no', 'AllowTcpForwarding no', 'X11Forwarding no']) assert.ok(t.includes(l), l);
+    const lib = read('scripts/new-box/lib-harden.sh');
+    assert.match(lib, /AllowUsers root/);
+    assert.match(lib, /sshd -t/);
+    assert.match(lib, /previous config restored/);
+  });
+  it('fail2ban (apt) guards sshd through ufw', () => {
+    assert.match(read('infra/fail2ban/10-gatetest.local'), /\[sshd\]\s+enabled = true/);
+    assert.match(read('scripts/new-box/lib-harden.sh'), /apt-get install[^\n]*fail2ban/);
+  });
+  it('unattended security updates with a safe reboot window clear of the backup and drill', () => {
+    const t = read('infra/apt/52gatetest-unattended-upgrades');
+    assert.match(t, /Automatic-Reboot "true"/);
+    assert.match(t, /Automatic-Reboot-WithUsers "false"/);
+    const hhmm = t.match(/Automatic-Reboot-Time "(\d\d):(\d\d)"/).slice(1).map(Number);
+    assert.ok(hhmm[0] * 60 + hhmm[1] >= 5 * 60, 'reboot must follow the 03:45 backup and the 04:30 Sunday drill');
+    assert.match(read('infra/needrestart/50-gatetest.conf'), /restart.*'l'/);
+  });
+  it('auditd and a bounded persistent journal', () => {
+    const a = read('infra/auditd/gatetest.rules');
+    for (const k of ['sshd', 'sudoers', 'units', 'identity', 'gatetest-secrets']) assert.match(a, new RegExp(`-k ${k}`));
+    assert.match(read('infra/journald/10-gatetest.conf'), /Storage=persistent[\s\S]*SystemMaxUse=/);
+  });
+  it('Postgres: peer over the socket, scram for the rest, least-privilege role, no password in the env file', () => {
+    const hba = read('infra/postgres/pg_hba.conf').replace(/^#.*$/gm, '');
+    assert.match(hba, /local\s+gatetest\s+gatetest\s+peer/);
+    assert.doesNotMatch(hba, /\btrust\b|\bmd5\b|\bpassword\b/);
+    assert.match(read('infra/postgres/10-gatetest.conf'), /password_encryption = scram-sha-256/);
+    assert.match(read('infra/postgres/10-gatetest.conf'), /log_connections = on/);
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.match(b, /NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS/);
+    assert.match(b, /host=%%2Fvar%%2Frun%%2Fpostgresql/);
+    assert.match(b, /REVOKE ALL ON DATABASE/);
+  });
+  it('Caddy: TLS 1.2 floor, admin off, body limit, timeouts, and no header the app already sets', () => {
+    const c = read('infra/caddy/Caddyfile');
+    const code = c.replace(/^\s*#.*$/gm, '');
+    assert.match(code, /protocols tls1\.2 tls1\.3/);
+    assert.match(code, /^\s*admin off$/m);
+    assert.match(code, /max_size 26MB/);
+    assert.match(code, /read_header 10s/);
+    assert.doesNotMatch(code, /Strict-Transport-Security|X-Content-Type-Options|Referrer-Policy/);
+    assert.match(read('website/next.config.ts'), /Strict-Transport-Security/);
+  });
+  it('the deploy gets exactly one privileged act, through polkit, never sudo', () => {
+    const r = read('infra/polkit/50-gatetest-restart-web.rules');
+    assert.match(r, /"gatetest-web\.service"/);
+    assert.match(r, /subject\.user !== "gatetest"/);
+    assert.doesNotMatch(r, /unit"\) ===? |sshd?\.service/);
+    assert.doesNotMatch(read('scripts/new-box/bootstrap.sh') + read('scripts/new-box/lib-harden.sh'), /sudoers|NOPASSWD/);
+  });
+  it('the installer hooks pick up later units and firewall rules without editing the script', () => {
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.match(b, /infra\/systemd\/gatetest-\*\.service/);
+    assert.match(b, /infra\/nftables\/\*\.nft/);
+    assert.match(b, /polkitd nftables/, 'the nftables package comes from apt');
+    assert.match(b, /nft -c -f "\$f"/, 'a rule file is validated before it is installed');
+    assert.match(b, /systemctl enable gatetest-nftables\.service/);
+    const u = read('infra/systemd/gatetest-nftables.service');
+    assert.match(u, /ExecStart=\/usr\/sbin\/nft -f \/etc\/gatetest\/nftables\.conf/);
+    assert.match(u, /^CapabilityBoundingSet=CAP_NET_ADMIN$/m);
+    assert.doesNotMatch(b, /nft (flush ruleset|delete table (inet|ip) (filter|ufw))/, 'ufw chains are never touched');
+    assert.match(b, /\*\.service\.d-\*\.conf/);
+  });
+});
+
+describe('supply chain: no curl-pipe-shell, no bun, signed and pinned Node', () => {
+  const scripts = [...SCRIPTS, 'scripts/gatetest-db-backup.sh'];
+  for (const rel of scripts) {
+    it(`${rel} never pipes a download into a shell or sudo`, () => {
+      const code = read(rel).replace(/^\s*#.*$/gm, '');
+      assert.doesNotMatch(code, /(curl|wget)[^\n|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/);
+      // verify-host.sh mentions bun only to assert it is NOT installed.
+      if (!rel.endsWith('verify-host.sh')) assert.doesNotMatch(code, /\bbun(\.sh)?\b|nodesource|setup_\d+\.x/i);
+    });
+  }
+  it('control: the detector flags curl | bash', () => {
+    assert.match('curl -fsSL https://x.invalid/i.sh | bash', /(curl|wget)[^\n|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/);
+  });
+  it('Node is verified against the pinned sha256 and a pinned release-key signature', () => {
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.match(b, /SHASUMS256\.txt\.asc/);
+    assert.match(b, /VALIDSIG/);
+    assert.match(b, /infra\/node\/release-keys\.fpr/);
+  });
+  it('every pinned fingerprint is in the committed key file (when gpg is available)', () => {
+    const g = spawnSync('gpg', ['--version'], { encoding: 'utf8' });
+    if (g.error || g.status !== 0) return;
+    // --show-keys reads the file without creating a keyring or starting an agent.
+    const have = spawnSync('gpg', ['--batch', '--no-autostart', '--show-keys', '--with-colons', path.join(ROOT, 'infra/node/release-keys.asc')], { encoding: 'utf8' }).stdout;
+    const fprs = read('infra/node/release-keys.fpr').split('\n').filter(Boolean);
+    assert.ok(fprs.length >= 1 && fprs.length <= 6, 'a small trust set: only keys that sign the pinned release and its successors');
+    for (const f of fprs) assert.match(f, /^[0-9A-F]{40}$/, 'pinned by full fingerprint');
+    // Primary keys only: a fpr line directly after a `pub` record (subkeys follow `sub`).
+    const inFile = [...have.matchAll(/^pub:[^\n]*\nfpr:::::::::([0-9A-F]{40}):/gm)].map((m) => m[1]).sort();
+    assert.deepEqual(inFile, [...fprs].sort(), 'the key file holds exactly the pinned keys');
+    assert.ok(read('infra/node/release-keys.asc').split('\n').length < 500, 'under the per-file size limit without an exclusion');
+  });
+});
+
+describe('roles and flags', () => {
+  const b = read('scripts/new-box/bootstrap.sh');
+  it('--role app is the default and --role backup is accepted; anything else is refused', () => {
+    assert.match(b, /ROLE="app"/);
+    assert.match(b, /--role\) ROLE=/);
+    assert.match(b, /case "\$ROLE" in app\|backup\)/);
+    const r = spawnSync('bash', [path.join(ROOT, 'scripts/new-box/bootstrap.sh'), '--role', 'nonsense'], { encoding: 'utf8' });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /--role must be app or backup/);
+    const u = spawnSync('bash', [path.join(ROOT, 'scripts/new-box/bootstrap.sh'), '--bogus'], { encoding: 'utf8' });
+    assert.equal(u.status, 2);
+  });
+  it('the backup role installs no Node, Caddy, Postgres or app', () => {
+    const body = b.slice(b.indexOf('role_backup() {'), b.indexOf('if [ "$ROLE" = "backup" ]'));
+    assert.doesNotMatch(body, /caddy|postgres|node-v|npm|clone|install-pull-deploy|polkitd/i);
+    assert.match(body, /harden_all 22\/tcp$/m);
+  });
+  it("the backup user's key is forced-command and restricted, in a root-owned file", () => {
+    assert.match(b, /restrict,command=\\"\/usr\/local\/sbin\/gatetest-backup-receive\\" /);
+    assert.match(b, /\/etc\/ssh\/gatetest-backup\.authorized_keys/);
+    assert.match(b, /AuthorizedKeysFile \/etc\/ssh\/gatetest-backup\.authorized_keys/);
+    assert.match(b, /grep -q '\^ssh-ed25519 '/);
+    assert.match(b, /usermod -p '\*' gatetest-backup/);
+  });
+  it('the sealed vault is root-owned and immutable; pruning runs on the backup box only', () => {
+    const ingest = read('scripts/new-box/backup-ingest.sh');
+    assert.match(ingest, /chattr \+i/);
+    assert.match(ingest, /chown root:"\$GROUP"/);
+    assert.match(b, /install -d -m 0750 -o root -g gatetest-backup "\$base\/vault"/);
+    assert.doesNotMatch(read('scripts/gatetest-db-backup.sh'), /\brm\b[^\n]*OFFBOX|ssh[^\n]*\brm\b|xargs -r rm/);
+  });
+  it('gatetest-1 pushes with put/sha256 only and trusts nothing until the hash matches', () => {
+    const s = read('scripts/gatetest-db-backup.sh');
+    assert.match(s, /"put \$name"/);
+    assert.match(s, /"sha256 \$name"/);
+    assert.match(s, /\[\[ -n "\$remote_sha" && "\$remote_sha" == "\$local_sha" \]\]/);
+    assert.match(read('scripts/new-box/offbox-enroll.sh'), /does not match the fingerprint/);
+  });
+  const RECEIVE = path.join(ROOT, 'scripts/new-box/backup-receive.sh');
+  function receive(cmd) {
+    const base = makeTempDir('gt-recv-');
+    for (const d of ['inbox', 'vault']) fs.mkdirSync(path.join(base, d));
+    return spawnSync('bash', [RECEIVE], { encoding: 'utf8', input: 'x', env: { PATH: process.env.PATH, GATETEST_BACKUP_BASE: base, SSH_ORIGINAL_COMMAND: cmd } });
+  }
+  const NAME = 'gatetest-20260101T000000Z.dump.gz.gpg';
+  it('the receiver accepts only put/sha256 of a well-formed name (control pair)', () => {
+    for (const bad of ['', 'rm ' + NAME, 'ls', 'put ../etc/passwd', `put ${NAME}; id`, `put ${NAME} extra`, 'put gatetest-x.dump.gz.gpg', `sha256 /${NAME}`, `cat ${NAME}`]) {
+      const r = receive(bad);
+      assert.equal(r.status, 2, `should refuse: ${bad}`);
+      assert.match(r.stderr, /refused/);
+    }
+    const ok = receive(`sha256 ${NAME}`);
+    assert.equal(ok.status, 3, 'a well-formed sha256 of a file not yet sealed answers nothing (exit 3), not a refusal');
+    assert.doesNotMatch(ok.stderr, /refused/);
+  });
+});
+
+describe('verify-host.sh: profiles, exceptions, ssh exposure', () => {
+  const V = path.join(ROOT, 'scripts/new-box/verify-host.sh');
+  const run = (args, input) => spawnSync('bash', [V, ...args], { encoding: 'utf8', input: input || '', env: { PATH: process.env.PATH } });
+  const exc = (text) => { const f = path.join(makeTempDir('gt-exc-'), 'exceptions'); fs.writeFileSync(f, text); return f; };
+  const RAW = (rows) => rows.map((r) => r.join('\t')).join('\n') + '\n';
+  const GOOD = 'ufw.port:53/udp | authoritative DNS for the hosted zones | craig 2026-11-03\n';
+
+  it('baseline is the default profile, and only baseline/app/backup exist', () => {
+    const src = read('scripts/new-box/verify-host.sh');
+    assert.match(src, /local profile="baseline"/);
+    const bad = run(['--profile', 'bogus']);
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /--profile must be baseline, app or backup/);
+  });
+  it('the baseline region names no product', () => {
+    const src = read('scripts/new-box/verify-host.sh');
+    const region = src.slice(src.indexOf('# ---- BEGIN BASELINE'), src.indexOf('# ---- END BASELINE'));
+    assert.ok(region.length > 2000, 'the baseline region must exist');
+    assert.doesNotMatch(region, /gatetest|tallrig|gluecron|alecrae|caddy|polkit|\/opt\//i);
+  });
+  it('control: a planted product name in a baseline-shaped region is caught by the same rule', () => {
+    assert.match('bl_x() { have gatetest; }', /gatetest/i);
+  });
+  it('it is read-only: no write, restart, enable or install command outside its own temp files', () => {
+    const code = read('scripts/new-box/verify-host.sh').replace(/^\s*#.*$/gm, '');
+    assert.doesNotMatch(code, /\bsystemctl (restart|start|stop|enable|disable|reload)\b|\bapt(-get)? (install|upgrade)\b|\bsysctl -w\b|\bufw (allow|deny|enable|delete)\b|\buseradd\b|\bchmod\b|\bchown\b/);
+  });
+  it('prints no address and no secret-shaped value', () => {
+    assert.doesNotMatch(read('scripts/new-box/verify-host.sh').replace(/^\s*#.*$/gm, ''), /\bcat \/etc\/shadow|\bcat [^\n]*\.env|authorized_keys\b.*\bcat\b/);
+  });
+
+  it('an excepted port reports EXCEPTED (reason) and counts apart from PASS and FAIL', () => {
+    const r = run(['--evaluate', exc(GOOD)], RAW([['FAIL', 'ufw.port', '53/udp', 'open'], ['FAIL', 'ufw.port', '25', 'open'], ['PASS', 'os.supported', '', 'ok']]));
+    assert.match(r.stdout, /EXCEPTED \(authoritative DNS for the hosted zones; craig 2026-11-03\)\s+ufw\.port:53\/udp/);
+    assert.match(r.stdout, /FAIL\s+ufw\.port:25/, 'a different port is not excused');
+    assert.match(r.stdout, /1 PASS, 1 FAIL, 0 WARN, 0 NOT CHECKED, 1 EXCEPTED, 0 STALE EXCEPTION/);
+    assert.equal(r.status, 1);
+  });
+  it('control: without the entry the same finding FAILs', () => {
+    const r = run(['--evaluate'], RAW([['FAIL', 'ufw.port', '53/udp', 'open']]));
+    assert.match(r.stdout, /FAIL\s+ufw\.port:53\/udp/);
+    assert.match(r.stdout, /0 EXCEPTED/);
+  });
+  it('a stale entry (matches nothing, or only a PASS) reports STALE EXCEPTION and fails the run', () => {
+    const r = run(['--evaluate', exc(GOOD)], RAW([['PASS', 'ufw.port', '53/udp', 'fine now']]));
+    assert.match(r.stdout, /STALE EXCEPTION\s+ufw\.port:53\/udp/);
+    assert.equal(r.status, 1);
+    const r2 = run(['--evaluate', exc(GOOD)], RAW([['PASS', 'os.supported', '', 'ok']]));
+    assert.match(r2.stdout, /1 STALE EXCEPTION/);
+  });
+  it('a missing reason is rejected loudly', () => {
+    for (const line of ['ufw.port:53/udp |  | craig 2026-11-03\n', 'ufw.port:53/udp | craig 2026-11-03\n', 'ufw.port:53/udp | dns | \n']) {
+      const r = run(['--check-exceptions', exc(line)]);
+      assert.equal(r.status, 1, line);
+      assert.match(r.stderr, /reason is mandatory|need exactly|reviewer and date are mandatory/);
+    }
+    const full = run(['--evaluate', exc('ufw.port:53/udp |  | craig 2026-11-03\n')], RAW([['FAIL', 'ufw.port', '53/udp', 'open']]));
+    assert.equal(full.status, 2, 'a malformed file stops the run');
+  });
+  it('a broad wildcard, or a bare valued id that would excuse every port, is rejected', () => {
+    for (const line of ['ufw.port:* | all ports are fine here | craig 2026-11-03\n', 'ufw.port | all ports are fine here | craig 2026-11-03\n',
+      'ufw.* | everything is fine here | craig 2026-11-03\n', 'net.listener:tcp:[0-9]* | any listener is fine | craig 2026-11-03\n']) {
+      const r = run(['--check-exceptions', exc(line)]);
+      assert.equal(r.status, 1, line);
+      assert.match(r.stderr, /wildcards are not allowed|needs an exact value|malformed control id/);
+    }
+  });
+  it('a duplicate entry is rejected (one entry per control)', () => {
+    assert.equal(run(['--check-exceptions', exc(GOOD + GOOD)]).status, 1);
+  });
+
+  const UFW = `Status: active
+
+To                         Action      From
+--                         ------      ----
+22 on tailscale0           ALLOW IN    Anywhere
+22/tcp                     ALLOW IN    203.0.113.0/24
+80/tcp                     ALLOW IN    Anywhere
+22/tcp (v6)                ALLOW IN    Anywhere (v6)
+25 on eth0                 ALLOW IN    Anywhere
+`;
+  it('parses the three SSH shapes: interface-scoped, source-scoped, open to all', () => {
+    const rows = run(['--parse-ufw'], UFW).stdout.trim().split('\n');
+    assert.ok(rows.includes('22 iface:tailscale0:private'), 'ufw allow in on tailscale0 to any port 22');
+    assert.ok(rows.includes('22/tcp source:restricted'), 'source-scoped');
+    assert.ok(rows.includes('22/tcp open'), 'open to all');
+    assert.ok(rows.includes('25 iface:eth0:public-open'), 'a public interface with any source is open');
+    assert.ok(rows.includes('80/tcp open'));
+  });
+  it('each shape alone classifies as the right exposure (PASS / PASS / open)', () => {
+    const only = (rule) => run(['--parse-ufw'], `Status: active\n\nTo   Action   From\n--   ------   ----\n${rule}\n`).stdout.trim();
+    assert.equal(only('22 on tailscale0           ALLOW IN    Anywhere'), '22 iface:tailscale0:private');
+    assert.equal(only('22 on wg0                  ALLOW IN    Anywhere'), '22 iface:wg0:private');
+    assert.equal(only('22/tcp                     ALLOW IN    198.51.100.7'), '22/tcp source:restricted');
+    assert.equal(only('22/tcp                     ALLOW IN    Anywhere'), '22/tcp open');
+    assert.equal(only('22/tcp                     DENY IN     Anywhere'), '', 'a deny rule opens nothing');
+  });
+  it('the SSH exposure control has three outcomes: PASS restricted, WARN open to all, FAIL password auth on', () => {
+    const src = read('scripts/new-box/verify-host.sh');
+    assert.match(src, /warn ssh\.exposure "SSH is open to any source on a public interface/);
+    assert.match(src, /pass ssh\.exposure "SSH is reachable only from a restricted source or a private\/overlay interface"/);
+    assert.match(src, /fail ssh\.password_auth/);
+    const r = run(['--evaluate'], RAW([['WARN', 'ssh.exposure', '', 'open'], ['FAIL', 'ssh.password_auth', '', 'on']]));
+    assert.match(r.stdout, /WARN\s+ssh\.exposure/);
+    assert.match(r.stdout, /1 FAIL, 1 WARN/);
+    assert.equal(run(['--evaluate'], RAW([['WARN', 'ssh.exposure', '', 'open']])).status, 0, 'a WARN alone does not fail the run');
+  });
+  it('runs on a host that lacks the tools: unchecked controls say NOT CHECKED, never PASS', () => {
+    const r = run(['--profile', 'baseline']);
+    assert.match(r.stdout, /SUMMARY: \d+ PASS, \d+ FAIL, \d+ WARN, \d+ NOT CHECKED/);
+    assert.doesNotMatch(r.stdout, /ssh\.password_auth\s.*PASS/);
+  });
+});
+
+describe('review fixes: recovery patch, lockout, backup-box residuals', () => {
+  it('the recovery patch goes to a persistent owner-only directory on the own box, /var/tmp by default', () => {
+    const d = read('scripts/deploy/deploy-on-box.sh');
+    assert.match(d, /R_DIR="\$\{GATETEST_RECOVER_DIR:-\/var\/tmp\}"/, 'backward compatible default for box 161');
+    assert.match(d, /umask 077; mkdir -p "\$R_DIR"/);
+    assert.match(d, /chmod 0700 "\$R_DIR"/);
+    assert.doesNotMatch(d, /"\/var\/tmp\/\$R_TAG\.patch"/, 'no hard-coded /var/tmp patch path');
+    const own = read('infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf');
+    assert.match(own, /^Environment=GATETEST_RECOVER_DIR=\/var\/lib\/gatetest\/recover$/m);
+    // and that path is inside the deploy unit's ReadWritePaths
+    assert.match(read('infra/systemd/gatetest-pull-deploy.service.d-20-harden.conf'), /^ReadWritePaths=.*\/var\/lib\/gatetest(\s|$)/m);
+    assert.doesNotMatch(read('docs/deploy/PULL-DEPLOY.md'), /the patch in `\/var\/tmp`/);
+    assert.match(read('docs/deploy/PULL-DEPLOY.md'), /GATETEST_RECOVER_DIR/);
+  });
+  it('the recovery snippet really writes the patch into the chosen 0700 directory (run for real)', () => {
+    const d = read('scripts/deploy/deploy-on-box.sh');
+    const a = d.indexOf('      R_DIR="${GATETEST_RECOVER_DIR');
+    const b = d.indexOf('      git stash push');
+    assert.ok(a > 0 && b > a);
+    const dir = makeTempDir('gt-recover-');
+    const repo = path.join(dir, 'repo');
+    fs.mkdirSync(repo);
+    const sh = (cmd, env) => spawnSync('bash', ['-c', cmd], { cwd: repo, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', ...env } });
+    sh('git init -q . && git config user.email t@example.test && git config user.name t && echo a > f && git add f && git commit -qm i && echo b > f');
+    const target = path.join(dir, 'rec', 'ver');
+    const r = sh(`R_TAG=t1; ${d.slice(a, b)}`, { GATETEST_RECOVER_DIR: target });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(fs.readFileSync(path.join(target, 't1.patch'), 'utf8'), /\+b/);
+    assert.equal(fs.statSync(target).mode & 0o777, 0o700);
+    assert.match(r.stdout, /copied to .*t1\.patch/);
+    // control: with no override the old behaviour (/var/tmp) is kept
+    assert.match(d.slice(a, b), /:-\/var\/tmp/);
+  });
+  it('bootstrap refuses an AllowUsers line that would lock out whoever runs it (control pair)', () => {
+    const lib = read('scripts/new-box/lib-harden.sh');
+    assert.match(lib, /SUDO_USER/);
+    assert.match(lib, /logname/);
+    assert.match(lib, /would not be in AllowUsers/);
+    // run the real function body's membership rule
+    const rule = (who, extra) => spawnSync('bash', ['-c', `case " root ${extra} " in *" ${who} "*) echo ok;; *) echo refuse;; esac`], { encoding: 'utf8' }).stdout.trim();
+    assert.equal(rule('root', ''), 'ok');
+    assert.equal(rule('deploy', ''), 'refuse');
+    assert.equal(rule('deploy', 'deploy ops'), 'ok');
+  });
+  it('fail2ban never-ban addresses come from an untracked file on the box, never from git', () => {
+    const lib = read('scripts/new-box/lib-harden.sh');
+    assert.match(lib, /\/etc\/gatetest\/fail2ban-ignoreip/);
+    assert.match(lib, /IdentitiesOnly=yes/);
+    assert.doesNotMatch(read('infra/fail2ban/10-gatetest.local'), /ignoreip\s*=.*\d+\.\d+\.\d+\.\d+\/(?!8)/);
+    assert.match(read('docs/plans/ADR-009-own-box-own-database.md'), /IdentitiesOnly=yes/);
+  });
+  it('backup box: stale unsealed entries are cleaned, truncated uploads rejected, puts refused above the disk limit', () => {
+    const ing = read('scripts/new-box/backup-ingest.sh');
+    assert.match(ing, /STALE_HOURS=\d+/);
+    assert.match(ing, /-name '\.part-\*' -mmin/);
+    assert.match(ing, /-name 'gatetest-\*' -mmin/);
+    assert.match(ing, /truncated or damaged OpenPGP data/);
+    const rcv = read('scripts/new-box/backup-receive.sh');
+    assert.match(rcv, /MAX_DISK_PCT="\$\{GATETEST_BACKUP_MAX_DISK_PCT:-80\}"/);
+    assert.match(rcv, /disk is \$\{used:-unknown\}% full/);
+    const snd = read('scripts/gatetest-db-backup.sh');
+    assert.match(snd, /PUSH_REASON/);
+    assert.match(snd, /grep -m1 'refused'/);
+    assert.match(read('scripts/new-box/verify-host.sh'), /warn backup\.disk/);
   });
 });

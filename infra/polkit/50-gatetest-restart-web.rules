@@ -1,0 +1,15 @@
+// Installed as /etc/polkit-1/rules.d/50-gatetest-restart-web.rules by
+// scripts/new-box/bootstrap.sh (ADR-009, "Host hardening").
+//
+// The deploy runs as the unprivileged `gatetest` user and needs exactly one
+// privileged act: restart the web unit after a build. This is that act and
+// nothing wider: one user, one unit, three verbs. No sudoers entry, no shell,
+// no other unit (sshd, postgresql, caddy), no unit-file changes.
+polkit.addRule(function (action, subject) {
+  if (action.id !== "org.freedesktop.systemd1.manage-units") return polkit.Result.NOT_HANDLED;
+  if (subject.user !== "gatetest") return polkit.Result.NOT_HANDLED;
+  if (action.lookup("unit") !== "gatetest-web.service") return polkit.Result.NOT_HANDLED;
+  var verb = action.lookup("verb");
+  if (verb === "restart" || verb === "start" || verb === "stop") return polkit.Result.YES;
+  return polkit.Result.NOT_HANDLED;
+});
