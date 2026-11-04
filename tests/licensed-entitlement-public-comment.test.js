@@ -75,7 +75,7 @@ describe('the not-checked row on a hosted run', () => {
     const quick = scan([], ent.entitlementMeta('quick', []));
     const full = scan([], ent.entitlementMeta('full', ['noSlop']));
     const q = callback.notCheckedLines(quick, quick.modules).join('\n');
-    assert.ok(q.includes('noSlop: not checked (No-Slop Gate)'), q);
+    assert.ok(q.includes('noSlop — not checked (No-Slop Gate, $49/mo per org; included in Full and above)'), q);
     assert.ok(!callback.notCheckedLines(full, full.modules).join('\n').includes('noSlop'));
   });
 });

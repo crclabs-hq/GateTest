@@ -41,7 +41,7 @@ describe('the job record says what a run was not entitled to', () => {
     assert.deepStrictEqual(meta.licensedModules, []);
     assert.strictEqual(meta.licensedNotChecked.length, 1);
     assert.strictEqual(meta.licensedNotChecked[0].module, 'noSlop');
-    assert.match(ent.licensedNotCheckedLines({ ...meta })[0], /^noSlop: not checked \(No-Slop Gate\)/);
+    assert.match(ent.licensedNotCheckedLines({ ...meta })[0], /^noSlop — not checked \(No-Slop Gate, \$49\/mo per org; included in Full and above\)$/);
     assert.ok(meta.licensedNotChecked[0].reason.includes(`${NO_SLOP_GATE_USD_PER_MONTH}/mo`));
   });
   it('control: a Full run records nothing as not checked', () => {

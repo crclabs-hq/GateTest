@@ -69,7 +69,7 @@ function entitlementMeta(tier, licensed) {
 /** One sentence per licensed module a run did not check ("noSlop: not checked (No-Slop Gate)"). */
 function licensedNotCheckedLines(engineMeta) {
   const list = engineMeta && Array.isArray(engineMeta.licensedNotChecked) ? engineMeta.licensedNotChecked : [];
-  return list.map((e) => `${e.module}: not checked (${e.label}) — ${e.reason}`);
+  return list.map((e) => `${e.module} — not checked (${e.label}, $${NO_SLOP_GATE_USD_PER_MONTH}/mo per org; included in Full and above)`);
 }
 
 module.exports = {
