@@ -16,17 +16,36 @@ function fmt(n: number): string {
 
 export default function LiveStats() {
   const [stats, setStats] = useState<StatsPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     fetch("/api/stats/public")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: StatsPayload | null) => {
-        if (d && d.scans_completed > 0) setStats(d);
+      .then((r) => {
+        if (!r.ok) throw new Error(`stats answered ${r.status}`);
+        return r.json();
       })
-      .catch(() => {/* error-ok — graceful degradation — the widget renders nothing without stats */});
+      .then((d: StatsPayload | null) => {
+        if (cancelled) return;
+        if (d && d.scans_completed > 0) setStats(d);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setError(true);
+        setLoading(false);
+      });
+    return () => { cancelled = true; };
   }, []);
 
-  if (!stats) return null;
+  // Loading: a same-height placeholder so the page does not jump when the figures arrive.
+  if (loading) {
+    return <div className="h-11 rounded-xl bg-surface-light border border-border animate-pulse" aria-hidden="true" data-live-stats="loading" />;
+  }
+  // Error or empty (no scans yet): this strip is decoration, so it shows nothing rather than a
+  // zero or an apology. It never prints a figure it did not read.
+  if (error || !stats) return null;
 
   return (
     <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-3 py-3 px-4 rounded-xl bg-surface-light border border-border text-sm">

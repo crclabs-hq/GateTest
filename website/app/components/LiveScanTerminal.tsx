@@ -35,7 +35,7 @@ interface LiveScanTerminalProps {
 // lib/scan-outcome.ts, so a failed request can never print "GATE: PASSED".
 export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete, onError }: LiveScanTerminalProps) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [running, setRunning] = useState(true);
+  const [pending, setPending] = useState(true);
   const [outcome, setOutcome] = useState<ScanOutcomeKind | null>(null);
   // Set when the time budget cut the run: the badge reads PARTIAL / NOT CHECKED, never PASSED.
   const [notCheckedAll, setNotCheckedAll] = useState(false);
@@ -78,14 +78,14 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
         addLog({ type: result.kind === "failed" ? "error" : "complete", message: `\n${gateLine(result, data.duration)}` });
         setOutcome(result.kind);
         setNotCheckedAll(result.cut?.status === "NOT_CHECKED");
-        setRunning(false);
+        setPending(false);
         onComplete(scanResultForCaller(body, result));
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : "the scan request failed";
         addLog({ type: "error", message: `\nGATE: FAILED — ${msg}` });
         setOutcome("failed");
-        setRunning(false);
+        setPending(false);
         onError(msg);
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -93,11 +93,11 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
 
   // Elapsed time while waiting — a clock, not a progress estimate.
   useEffect(() => {
-    if (!running) return;
+    if (!pending) return;
     const started = Date.now();
     const id = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
     return () => clearInterval(id);
-  }, [running]);
+  }, [pending]);
 
   // Auto-scroll
   useEffect(() => {
@@ -125,20 +125,20 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
     }
   };
 
-  const statusWord = running ? "WAITING"
+  const statusWord = pending ? "WAITING"
     : outcome === "failed" ? "FAILED"
     : outcome === "issues" ? "ISSUES"
     : outcome === "partial" ? (notCheckedAll ? "NOT CHECKED" : "PARTIAL")
     : "PASSED";
-  const statusClass = running
+  const statusClass = pending
     ? "text-emerald-400 animate-pulse"
     : outcome === "failed" ? "text-danger" : outcome === "issues" ? "text-white" : outcome === "partial" ? "text-white" : "text-emerald-400";
-  const barClass = running
+  const barClass = pending
     ? "w-full bg-emerald-400/40 animate-pulse"
     : outcome === "failed" ? "w-full bg-danger" : outcome === "partial" ? "w-full bg-white/60" : "w-full bg-emerald-400";
 
   return (
-    <div className="rounded-xl border border-white/10 overflow-hidden bg-[#0a0a12] shadow-2xl">
+    <div className="rounded-xl border border-white/10 overflow-hidden bg-panel shadow-2xl">
       {/* Terminal header */}
       <div className="px-4 py-3 flex items-center gap-2 border-b border-white/6 bg-white/[0.02]">
         <div className="w-3 h-3 rounded-full bg-white/15" />
@@ -160,14 +160,14 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
       {/* Terminal output */}
       <div
         ref={terminalRef}
-        className="p-5 font-mono text-xs leading-relaxed max-h-[500px] overflow-y-auto"
+        className="p-5 font-mono text-xs leading-relaxed max-h-125 overflow-y-auto"
       >
         {logs.map((log, i) => (
           <div key={i} className={`${getColor(log.type)} whitespace-pre-wrap`}>
             {getPrefix(log.type)}{log.message}
           </div>
         ))}
-        {running && (
+        {pending && (
           <div className="text-white/30 mt-1">
             {"  "}waiting for results · {elapsed}s <span className="animate-pulse">▍</span>
           </div>

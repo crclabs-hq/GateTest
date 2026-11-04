@@ -30,7 +30,7 @@ export type Account =
   | { state: "loading" }
   | { state: "signed_in"; login: string }
   | { state: "signed_out" }
-  | { state: "cannot_tell" };
+  | { state: "error" };
 
 export function useAccount(): Account {
   const [account, setAccount] = useState<Account>({ state: "loading" });
@@ -38,14 +38,14 @@ export function useAccount(): Account {
     let cancelled = false;
     fetch("/api/auth/me?optional=1", { cache: "no-store" })
       .then(async (r) => {
-        if (!r.ok) return { state: "cannot_tell" } as const;
+        if (!r.ok) return { state: "error" } as const;
         const body = (await r.json().catch(() => null)) as { login?: unknown; authenticated?: unknown } | null;
         void meSeen(body);
         if (body && typeof body.login === "string" && body.login) return { state: "signed_in", login: body.login } as const;
         if (body && body.authenticated === false) return { state: "signed_out" } as const;
-        return { state: "cannot_tell" } as const;
+        return { state: "error" } as const;
       })
-      .catch(() => ({ state: "cannot_tell" }) as const)
+      .catch(() => ({ state: "error" }) as const)
       .then((a) => { if (!cancelled) setAccount(a); });
     return () => { cancelled = true; };
   }, []);
