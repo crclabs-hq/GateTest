@@ -34,13 +34,26 @@ function allEntitlements() {
   return new Set(Object.values(LICENSED_MODULES));
 }
 
+/**
+ * First-party grant for OUR OWN scripts (the precision corpus, the determinism
+ * check, the head-to-head), which scan third-party code whose config carries
+ * no owner. It is a process-local function call, not an environment variable,
+ * a flag or a config key, so a customer cannot reach it from the CLI; only
+ * `scripts/lib/first-party-cli.js` (repository code) calls it. A hosted run
+ * ignores it (resolveEntitlements checks the hosted grant first).
+ */
+let firstPartyGranted = false;
+function grantFirstParty() {
+  firstPartyGranted = true;
+}
+
 function none(notChecked) {
   return { entitlements: new Set(), source: 'none', notChecked };
 }
 
 /**
  * Resolve this run's entitlements once.
- * Precedence: hosted dispatcher, first-party owner, GATETEST_API_KEY, none.
+ * Precedence: hosted dispatcher, first-party script grant, first-party owner, GATETEST_API_KEY, none.
  *
  * @param {object} args
  * @param {Record<string,string|undefined>} [args.env]
@@ -48,7 +61,7 @@ function none(notChecked) {
  * @param {{ hosted?: boolean, licensedModules?: string[] }} [args.hosted] the runner options
  * @param {Function} [args.fetch] test seam for the verifier call
  * @param {string} [args.baseUrl]
- * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'owner'|'none', notChecked: string|null }>}
+ * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'owner'|'first-party'|'none', notChecked: string|null }>}
  */
 async function resolveEntitlements({ env = process.env, config, hosted, fetch, baseUrl } = {}) {
   const opts = hosted || {};
@@ -59,6 +72,8 @@ async function resolveEntitlements({ env = process.env, config, hosted, fetch, b
   // A hosted run without a tier grant has none: the environment and a
   // customer-written config are not evidence of a licence there.
   if (opts.hosted === true) return none(NOT_CHECKED_NO_KEY);
+
+  if (firstPartyGranted) return { entitlements: allEntitlements(), source: 'first-party', notChecked: null };
 
   const owner = config && typeof config.get === 'function' ? config.get('owner') : null;
   if (typeof owner === 'string' && owner === FIRST_PARTY_OWNER) {
@@ -73,4 +88,4 @@ async function resolveEntitlements({ env = process.env, config, hosted, fetch, b
   return none(NOT_CHECKED_NO_KEY);
 }
 
-module.exports = { LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, resolveEntitlements };
+module.exports = { grantFirstParty, LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, resolveEntitlements };

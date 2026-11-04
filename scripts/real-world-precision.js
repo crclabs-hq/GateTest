@@ -64,7 +64,8 @@ const { runFreshScan } = require('./lib/fresh-scan-report');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
-const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
+// The CLI with the first-party licence grant (ADR-011): licensed modules run on the corpus.
+const GATETEST = path.join(ROOT, 'scripts', 'lib', 'first-party-cli.js');
 const { calibrate, findingsFromReport } = require(path.join(ROOT, 'src', 'core', 'confidence-calibration'));
 const { ruleIdentity } = require(path.join(ROOT, 'src', 'core', 'rule-identity'));
 const { BLOCK_THRESHOLD, wouldBlockFinding } = require(path.join(ROOT, 'src', 'core', 'confidence'));
