@@ -1,0 +1,75 @@
+'use strict';
+
+/**
+ * Licensed modules (ADR-011): the ONE home of which modules need an
+ * entitlement and where an entitlement can come from. A licensed module runs
+ * only when the run holds its entitlement; otherwise it reports NOT CHECKED
+ * (never a pass, never an error, exit code unaffected; Doctrine 1).
+ *
+ * The engine is open JavaScript, so local gating is a product boundary, not a
+ * cryptographic one. The enforced boundary is hosted: a hosted run (options
+ * `hosted: true`) takes ONLY the dispatcher's `licensedModules`, never the
+ * environment key and never the owner key of a customer's own config.
+ */
+
+const { FIRST_PARTY_OWNER } = require('./admin-override');
+const licenseClient = require('./license-client');
+
+/** module id -> entitlement. Add a licensed module here and nowhere else. */
+const LICENSED_MODULES = Object.freeze({ noSlop: 'no-slop' });
+
+const KEY_ENV_VAR = 'GATETEST_API_KEY';
+const NOT_CHECKED_NO_KEY = 'No-Slop Gate needs a GateTest key (gatetest.io/pricing)';
+
+function isLicensed(moduleName) {
+  return Object.prototype.hasOwnProperty.call(LICENSED_MODULES, moduleName);
+}
+
+function entitlementFor(moduleName) {
+  return isLicensed(moduleName) ? LICENSED_MODULES[moduleName] : null;
+}
+
+function allEntitlements() {
+  return new Set(Object.values(LICENSED_MODULES));
+}
+
+function none(notChecked) {
+  return { entitlements: new Set(), source: 'none', notChecked };
+}
+
+/**
+ * Resolve this run's entitlements once.
+ * Precedence: hosted dispatcher, first-party owner, GATETEST_API_KEY, none.
+ *
+ * @param {object} args
+ * @param {Record<string,string|undefined>} [args.env]
+ * @param {{ get?: Function }} [args.config] the run's config (owner is read, never a key)
+ * @param {{ hosted?: boolean, licensedModules?: string[] }} [args.hosted] the runner options
+ * @param {Function} [args.fetch] test seam for the verifier call
+ * @param {string} [args.baseUrl]
+ * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'owner'|'none', notChecked: string|null }>}
+ */
+async function resolveEntitlements({ env = process.env, config, hosted, fetch, baseUrl } = {}) {
+  const opts = hosted || {};
+  if (Array.isArray(opts.licensedModules)) {
+    const entitlements = new Set(opts.licensedModules.filter(isLicensed).map(entitlementFor));
+    return { entitlements, source: 'hosted', notChecked: entitlements.size ? null : NOT_CHECKED_NO_KEY };
+  }
+  // A hosted run without a tier grant has none: the environment and a
+  // customer-written config are not evidence of a licence there.
+  if (opts.hosted === true) return none(NOT_CHECKED_NO_KEY);
+
+  const owner = config && typeof config.get === 'function' ? config.get('owner') : null;
+  if (typeof owner === 'string' && owner === FIRST_PARTY_OWNER) {
+    return { entitlements: allEntitlements(), source: 'owner', notChecked: null };
+  }
+  const key = env && typeof env[KEY_ENV_VAR] === 'string' ? env[KEY_ENV_VAR].trim() : '';
+  if (key) {
+    const verdict = await licenseClient.verify(key, { fetch, baseUrl });
+    if (verdict.ok) return { entitlements: new Set(verdict.entitlements), source: 'key', notChecked: null };
+    return none(`No-Slop Gate: ${verdict.reason.replace(/^not checked: /, '')}`);
+  }
+  return none(NOT_CHECKED_NO_KEY);
+}
+
+module.exports = { LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, resolveEntitlements };

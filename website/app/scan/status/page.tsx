@@ -46,7 +46,7 @@ interface ScanResult {
   canRetry?: boolean;
   fixableIssues?: FixableIssue[];
   /** What the engine actually covered — /api/scan/run `coverage`. */
-  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null };
+  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null; licensedNotChecked?: { module: string; label: string; reason: string }[] };
   /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
   partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
   checked?: "full" | "partial" | "not_checked";

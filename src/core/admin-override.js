@@ -38,6 +38,14 @@
 
 const ENV_VAR = 'GATETEST_ADMIN';
 
+/**
+ * The first-party owner recorded in `.gatetest.json` `owner` (CLAUDE.md
+ * Forbidden #25). It never softens a gate (above); licensed modules read it
+ * from here as the entitlement of our own merge gate and corpus run
+ * (`licensed-modules.js`, ADR-011).
+ */
+const FIRST_PARTY_OWNER = 'crclabs-hq';
+
 /** True only when the current process environment opts in. Config never does. */
 function isRequested(env = process.env) {
   return env[ENV_VAR] === '1';
@@ -50,4 +58,4 @@ function notice({ totalBlockingErrors = 0, failedModules = 0 } = {}) {
     + `They are reported above, not silenced. Unset ${ENV_VAR} to enforce.`;
 }
 
-module.exports = { ENV_VAR, isRequested, notice };
+module.exports = { ENV_VAR, FIRST_PARTY_OWNER, isRequested, notice };

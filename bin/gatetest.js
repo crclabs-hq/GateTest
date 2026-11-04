@@ -152,6 +152,10 @@ const HELP = `
                        nuclear / the GitHub Action, where a CI runner can
                        afford a complete pass.
     --module <name>    Run a specific module by name
+                       Licensed modules (noSlop, the No-Slop Gate, $49/mo
+                       per org) run only with a key in GATETEST_API_KEY;
+                       without one they report "not checked" and the exit
+                       code is unaffected. gatetest.io/pricing
     --skip-module <name>
                        Skip a specific module within the chosen suite.
                        Repeatable. Useful for CI gates that want most of
