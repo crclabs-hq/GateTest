@@ -237,7 +237,7 @@
     },
     {
       "name": "noSlop",
-      "description": "No-Slop — unfinished markers, empty exported bodies, fake-success functions, Tailwind arbitrary values, cliché gradients and glassmorphism, emoji icons, filler copy, duplicate H1s, data components without loading/error states, dependencies added without a reason"
+      "description": "No-Slop — unfinished-work markers, empty exports, fake successes, arbitrary Tailwind values, generated-UI defaults, filler copy, missing states and unexplained dependencies"
     },
     {
       "name": "typescriptStrictness",
