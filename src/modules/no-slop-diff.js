@@ -15,7 +15,8 @@
  * pair and the stand-in word. Quiet: inside a regex literal (a rule
  * definition), the stand-in word as a prop / attribute / class / pseudo-element
  * name (followed by = : - / ( or a word character, or preceded by . : -) or as
- * a bare identifier in code (a destructured prop), a lower-case word that is
+ * a bare identifier in code (a destructured prop), a quoted value that is
+ * exactly the word (`variant="..."`, `kind: '...'`), a lower-case word that is
  * one part of a kebab-case name (`todo-marker`), and any longer token
  * (`todoList`, `0xXXXX`, `XXXX-XXXX`).
  * Also: the two TypeScript suppression directives, in a comment; the `any`
@@ -132,6 +133,12 @@ function isKebabPart(raw, m) {
   return (before === '-' && /[\w]/.test(raw[m.index - 2] || '')) || (after === '-' && /[A-Za-z]/.test(raw[m.index + m[0].length + 1] || ''));
 }
 
+/** The whole literal is the word (`variant="placeholder"`, `kind: 'placeholder'`): a value, not prose. */
+function isQuotedValue(raw, m) {
+  const before = raw[m.index - 1];
+  return /["'`]/.test(before || '') && raw[m.index + m[0].length] === before;
+}
+
 function wordLabels(raw, kindAt, isCode) {
   const labels = [];
   const name = (m) => m[0].replace(/\s+/g, ' ');
@@ -143,7 +150,7 @@ function wordLabels(raw, kindAt, isCode) {
   }
   for (const m of raw.matchAll(PLACEHOLDER_RE)) {
     const kind = isCode ? kindAt(m.index) : 'comment';
-    if (kind === 'regex') continue;
+    if (kind === 'regex' || (isQuotedValue(raw, m) && (kind !== 'comment' || !isCode))) continue;
     if (kind === 'code' && IDENTIFIER_USE_RE.test(raw.slice(m.index + m[0].length))) continue;
     labels.push(name(m));
   }

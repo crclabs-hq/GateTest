@@ -97,6 +97,15 @@ describe('noSlop:banned-line - words', () => {
     await quiet('src/f.js', 'export const f = (el) => el.placeholder;\nexport const g = placeholderSha(1);\n');
     await quiet('src/g.js', 'export const h = ({ placeholder, value }) => [placeholder, value];\n');
     await quiet('src/h.js', 'export const u = "/api/placeholder/1";\n');
+    // a quoted identifier-like VALUE is quiet; prose, text nodes and comments still fire
+    await quiet('src/i.jsx', 'export const A = () => <Row variant="placeholder" />;\n');
+    await quiet('src/j.js', "export const k = { kind: 'placeholder' };\nexport const t = (x) => x.type === \"placeholder\";\n");
+    await fires('src/k.js', 'export const rows = "placeholder rows";\n', 'placeholder');
+    await fires('src/l.js', 'export const m = "TODO: real placeholder";\n', 'placeholder');
+    await fires('src/m.jsx', 'export const A = () => <p>placeholder</p>;\n', 'placeholder');
+    await fires('src/n.js', "// kind: 'placeholder'\nexport const z = 1;\n", 'placeholder');
+    await fires('src/o.html', '<p>placeholder</p>\n', 'placeholder');
+    await quiet('src/p.html', '<div data-variant="placeholder"></div>\n');
   });
 });
 
