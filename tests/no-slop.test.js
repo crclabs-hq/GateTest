@@ -591,13 +591,13 @@ describe('noSlop - the header and the tests agree on the rules', () => {
       assert.ok(self.includes(`noSlop:${id}:`) || self.includes(`'${id}'`), `${id} is exercised`);
     }
   });
-  it('is registered in the registry and the standard, full, nuclear and no-slop suites, not quick', () => {
+  it('is registered in the registry and the full, nuclear and no-slop suites, not quick or standard (licensed, ADR-011)', () => {
     const { BUILT_IN_MODULES } = require('../src/core/registry');
     assert.ok(BUILT_IN_MODULES.noSlop);
     const { GateTestConfig } = require('../src/core/config');
     const cfg = new GateTestConfig(tmp);
-    for (const s of ['standard', 'full', 'nuclear', 'no-slop']) assert.ok(cfg.getSuite(s).includes('noSlop'), s);
-    assert.ok(!cfg.getSuite('quick').includes('noSlop'));
+    for (const s of ['full', 'nuclear', 'no-slop']) assert.ok(cfg.getSuite(s).includes('noSlop'), s);
+    for (const s of ['quick', 'standard']) assert.ok(!cfg.getSuite(s).includes('noSlop'), s);
     for (const name of cfg.getSuite('no-slop')) assert.ok(BUILT_IN_MODULES[name], `${name} is a real module`);
   });
 });
