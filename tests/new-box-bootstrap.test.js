@@ -966,3 +966,27 @@ exit 0
     assert.ok(out.some((l) => /^disable --now gatetest-pull-deploy\.timer/.test(l)), out.join('\n'));
   });
 });
+
+describe('former hosted-MCP hosts keep answering on the own box (mcp.gatetest.ai, 2026-11-04)', () => {
+  const { LEGACY_SITE_HOSTS, LEGACY_MCP_HOSTS } = require('../website/app/lib/legacy-site-hosts.js');
+  it('LEGACY_MCP_HOSTS derives from LEGACY_SITE_HOSTS, one definition', () => {
+    assert.deepEqual([...LEGACY_MCP_HOSTS], LEGACY_SITE_HOSTS.map((h) => `mcp.${h}`));
+  });
+  it('bootstrap generates a path-mapped site for them, never a redirect, from the module', () => {
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.match(b, /require\(process\.argv\[1\]\)\.LEGACY_MCP_HOSTS/);
+    const gen = b.slice(b.indexOf('legacy_mcp='), b.indexOf('rm -f /etc/caddy/legacy-sites/legacy.caddy'));
+    assert.match(gen, /rewrite \/mcp \/api\/mcp/);
+    assert.match(gen, /rewrite \/healthz \/api\/health/);
+    assert.match(gen, /import gatetest_app/);
+    assert.doesNotMatch(gen, /redir\b/, 'MCP clients do not follow a redirect on POST');
+    assert.match(gen, />> \/etc\/caddy\/legacy-sites\/legacy\.caddy/, 'appended after the apex/www block, not overwriting it');
+  });
+  it('the app routes the mapping lands on exist', () => {
+    for (const rel of ['website/app/api/mcp/route.ts', 'website/app/api/health/route.ts']) assert.ok(fs.existsSync(path.join(ROOT, rel)), rel);
+  });
+  it('control: the redirect config never touches the MCP hosts', () => {
+    const n = read('website/next.config.ts');
+    assert.doesNotMatch(n, /LEGACY_MCP_HOSTS|mcp\./);
+  });
+});
