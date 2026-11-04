@@ -5,6 +5,8 @@ import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import FindingsPanel, { type Finding } from "@/app/components/FindingsPanel";
+import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components/ForensicFindingsTable";
+import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
@@ -670,6 +672,15 @@ export default function ScanStatus() {
                   Open Fix PR →
                 </button>
               </div>
+            )}
+
+            {/* Forensic modules (forensicStub, errorSwallow) get their own table */}
+            {scanResult && scanResult.modules.some((m) => isForensicModule(m.name)) && (
+              <ForensicFindingsTable
+                state={isFailed ? "failed" : isComplete ? "complete" : "scanning"}
+                rows={forensicRowsFromModules(scanResult.modules)}
+                error={scanResult.error}
+              />
             )}
 
             {/* Beautiful findings panel — severity, file:line, filter, search */}
