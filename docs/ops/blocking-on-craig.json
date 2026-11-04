@@ -1,5 +1,5 @@
 {
-          "updated": "2026-11-03",
+          "updated": "2026-11-04",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -635,7 +635,8 @@
                               "step": "Vultr: deploy Ubuntu 24.04 in the region you want; choose the class (the ADR's sizing check says what to measure; about 2 vCPU / 4 GB RAM is the expected fit); tick your SSH key. Tell the session the HOSTNAME, never the address (the address is not committed anywhere).",
                               "where": "Vultr dashboard",
                               "priority": 1,
-                              "done": false
+                              "done": true,
+                              "doneNote": "Done 2026-11-03: gatetest-1 ordered (Vultr Chicago, vhp-2c-4gb-amd, Ubuntu 24.04)."
                     },
                     {
                               "id": "adr-009-bootstrap-secrets",
@@ -645,10 +646,11 @@
                               "step": "SSH in, clone or copy the repo, run: SITE_HOST=<hostname> ACME_EMAIL=<address> bash scripts/new-box/bootstrap.sh (it asks for the read-only Gluecron deploy token on the terminal). Then edit /opt/gatetest/website/.env.local (mode 600) and type the names the preflight lists as missing. No value through chat.",
                               "where": "The new box, as root",
                               "priority": 1,
-                              "done": false,
+                              "done": true,
                               "after": [
                                         "adr-009-order-box"
-                              ]
+                              ],
+                              "doneNote": "Done 2026-11-03: bootstrap at f2242fdb, verify-host --profile app 96 PASS 0 FAIL; preflight ready (database external: Neon until the DB window, Craig: \"App now, DB later\"). The vault master key was generated on the box: 161 never had one and platform_secrets held 0 rows, so nothing was lost."
                     },
                     {
                               "id": "adr-009-dns-flip",
@@ -658,9 +660,23 @@
                               "step": "After the session reports the data migration verified (fingerprints identical, one backup and one restore drill ok): change the A records, then run systemctl restart caddy on the new box so certificates are requested only once DNS points there. Stop 161's worker tick and pull-deploy timer at the same time.",
                               "where": "Cloudflare DNS (DNS-only) and the new box",
                               "priority": 1,
-                              "done": false,
+                              "done": true,
                               "after": [
                                         "adr-009-bootstrap-secrets"
+                              ],
+                              "doneNote": "Done 2026-11-04 (Craig): gatetest.io and www A records on gatetest-1 (Cloudflare, DNS only). Caddy restarted, certificate obtained for gatetest.io; tick and watches timers enabled and firing; https://gatetest.io/api/platform-status commit 3dd5fdf5 = Gluecron main; /api/health/deep db ok. Done out of the listed order: the data migration is deferred to its own window (ADR-009 \"Cutover order as executed\"). gatetest.ai is NOT moved: its zone is on ns1/ns2.tallrig.net, so the change was asked of the Tallrig session; until then 161 serves the .ai redirect."
+                    },
+                    {
+                              "id": "gatetest-ai-dns-to-gatetest-1",
+                              "title": "Move gatetest.ai and www.gatetest.ai to gatetest-1 (the zone is on Tallrig's nameservers, not Cloudflare)",
+                              "since": "2026-11-04",
+                              "unblocks": "Stopping GateTest's units on 161 without breaking customer README badges on gatetest.ai (gatetest-1 already serves the path-preserving 308 for both names).",
+                              "step": "Asked of the Tallrig session (tallrig-dc) 2026-11-04; if it needs your go, give it there. After the records resolve the session checks the .ai certificate and the 308, then GateTest's units on 161 are stopped.",
+                              "where": "Tallrig DNS (ns1/ns2.tallrig.net)",
+                              "priority": 1,
+                              "done": false,
+                              "after": [
+                                        "adr-009-dns-flip"
                               ]
                     },
                     {
@@ -725,7 +741,7 @@
                               "title": "Box 161 (\"Jarvis Control Tower\") must not be destroyed yet: Gluecron, the Tallrig vapron-dns secondary and the only copy of Jarvis memory still live there",
                               "since": "2026-11-03",
                               "unblocks": "Safe retirement of box 161 once every platform has moved off it (GateTest itself is ready to leave).",
-                              "step": "Confirm with the Gluecron, Tallrig and Jarvis sessions that their moves are done before destroying the Vultr instance.",
+                              "step": "Confirm with the Gluecron, Tallrig and Jarvis sessions that their moves are done before destroying the Vultr instance. Status asked of all three 2026-11-04. Jarvis replied: nothing removed; blocked on your rulings (a home for jarvis.db: create jarvis-1 or export to your desktop; an age key on your desktop for the encrypted export; your go for the hand copies; the forensic Vultr snapshot of 161 that only you can take). After the destroy, rotate rather than copy every credential 161 held (secrets.env, root Gluecron/GitHub keys, Tailscale identity, GateTest's Gluecron deploy token ending 7806, /root/.ssh/push_alecrae1). Gluecron replied: nothing removed; its removal IS its cutover to git-1 (docs/ops/CUTOVER-2026-11.md in that repo), which waits on your age recipient for the encrypted repo push, freshly minted class C secrets, your yes to the git-1 Caddy/compose runner edge, six PRs for your sign-off, a rehearsal restore, then your DNS change for gluecron.com; earliest destroy is after a verified week on git-1. Tallrig: no reply yet. Also still pointing at 161 per Jarvis: DavenRoe, tallrig.online status, the davenroe.com mail route, the chi2 standby.",
                               "where": "Vultr dashboard",
                               "priority": 1,
                               "done": false
