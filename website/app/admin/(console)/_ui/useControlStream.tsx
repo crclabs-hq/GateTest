@@ -16,7 +16,7 @@ export interface ControlEvent {
   data: unknown;
 }
 
-export type StreamPhase = "loading" | "open" | "reconnecting";
+export type StreamPhase = "connecting" | "open" | "reconnecting";
 
 export interface StreamState {
   phase: StreamPhase;
@@ -27,7 +27,7 @@ export interface StreamState {
   retryInMs?: number;
 }
 
-const initial: StreamState = { phase: "loading", lastEvent: null, notChecked: null };
+const initial: StreamState = { phase: "connecting", lastEvent: null, notChecked: null };
 const Ctx = createContext<StreamState>(initial);
 
 type Patch = (fn: (s: StreamState) => StreamState) => void;
