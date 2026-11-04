@@ -105,7 +105,6 @@ const SHRINKING_ALLOWLIST = {
   //     tokens this branch's theme system defines. ---
   'admin/learning/page.tsx': 7,
   'lib/admin-hue.js': 22, // ADMIN_THEME_TOKENS — the §2 palette CONTRACT that admin/tokens.css and the browser walk are tested against (a test oracle, never rendered); admin PR #1
-  'admin/tabs/PlatformSiblings.tsx': 1,
 
   // --- Public pages/components not in this branch's #686 phase-2 scope yet,
   //     or whose remaining literal is a status-colour dot deliberately kept
@@ -115,8 +114,6 @@ const SHRINKING_ALLOWLIST = {
   'components/howitworks/ArchitectureDiagram.tsx': 16, // hand-rolled SVG diagram on /how-it-works
   'scan/status/page.tsx': 11,
   'playground/page.tsx': 1, // 7 until onboarding PR 12: severity is drawn by StateGlyph now, not by rgba accents
-  'components/LiveScanTerminal.tsx': 1, // the terminal's own near-black panel; the three traffic-light dots are neutral now
-  'components/HomeSelfScan.tsx': 3,
   'preview/_components/LiveRun.tsx': 2,
   'for/typescript/page.tsx': 1,
   'layout.tsx': 1,

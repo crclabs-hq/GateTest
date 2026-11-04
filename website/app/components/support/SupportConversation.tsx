@@ -161,7 +161,7 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
         aria-live="off"
         aria-label="Support conversation"
         tabIndex={0}
-        className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30 ${variant === "panel" ? "max-h-screen-60" : variant === "page" ? "min-h-64 max-h-screen-60" : ""}`}
+        className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30 ${variant === "panel" ? "max-h-96" : variant === "page" ? "min-h-64 max-h-screen-60" : ""}`}
       >
         {turns.length === 0 && (
           <li className="space-y-3 list-none">
