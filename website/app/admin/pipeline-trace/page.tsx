@@ -133,7 +133,7 @@ function GapArrow({ a, b }: { a: Stage | undefined; b: Stage | undefined }) {
   return (
     <div className={`flex md:flex-col items-center justify-center text-center ${colour} px-1 md:px-0 py-2 md:py-0`}>
       <span className="text-2xl font-bold md:rotate-90 md:my-1" aria-hidden="true">→</span>
-      <span className="text-[10px] uppercase tracking-wider font-semibold whitespace-nowrap ml-2 md:ml-0">{label}</span>
+      <span className="text-2xs uppercase tracking-wider font-semibold whitespace-nowrap ml-2 md:ml-0">{label}</span>
     </div>
   );
 }
@@ -142,7 +142,7 @@ function StageBox({ stage }: { stage: Stage }) {
   return (
     <div className="flex-1 rounded-lg border border-gray-200 bg-gray-50 p-3 sm:p-4 flex flex-col">
       <div className="flex items-center justify-between mb-2">
-        <span className="text-[10px] uppercase tracking-wider font-bold text-gray-700">{stage.name}</span>
+        <span className="text-2xs uppercase tracking-wider font-bold text-gray-700">{stage.name}</span>
         <span
           className={`inline-flex items-center gap-1 text-xs font-semibold ${STATUS_TEXT[stage.status]}`}
           title={stage.comparedTo ? `compared to ${stage.comparedTo}` : undefined}
@@ -153,7 +153,7 @@ function StageBox({ stage }: { stage: Stage }) {
         </span>
       </div>
       {!stage.state.ok && stage.state.error && (
-        <div className="text-[11px] text-red-600 mb-2 break-words">{stage.state.error}</div>
+        <div className="text-2xs text-red-600 mb-2 break-words">{stage.state.error}</div>
       )}
       <div className="space-y-1 text-xs">
         <div className="flex items-baseline gap-2">
@@ -179,7 +179,7 @@ function StageBox({ stage }: { stage: Stage }) {
         {stage.name === "live" && stage.state.details && stage.state.details.length > 0 && (
           <ul className="space-y-0.5 mt-1">
             {stage.state.details.slice(0, 3).map((d, i) => (
-              <li key={i} className="text-[11px] text-gray-600 break-words font-mono">{d.length > 60 ? `${d.slice(0, 60)}…` : d}</li>
+              <li key={i} className="text-2xs text-gray-600 break-words font-mono">{d.length > 60 ? `${d.slice(0, 60)}…` : d}</li>
             ))}
           </ul>
         )}
@@ -429,7 +429,7 @@ export default function PipelineTracePage() {
                 {result.verdict.rationale}
               </p>
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                <div className="text-[10px] uppercase tracking-wider text-emerald-700 font-bold mb-1">Recommended next</div>
+                <div className="text-2xs uppercase tracking-wider text-emerald-700 font-bold mb-1">Recommended next</div>
                 <div className="text-sm text-gray-900 leading-relaxed whitespace-pre-wrap">
                   {result.verdict.recommendedNext}
                 </div>
@@ -470,7 +470,7 @@ export default function PipelineTracePage() {
                 <ul className="space-y-1.5">
                   {result.commitDelta.commits.map((c) => (
                     <li key={c.sha} className="flex items-start gap-2 text-xs">
-                      <span className="font-mono text-amber-600 bg-amber-100 px-1.5 py-0.5 rounded text-[11px] shrink-0">{c.sha}</span>
+                      <span className="font-mono text-amber-600 bg-amber-100 px-1.5 py-0.5 rounded text-2xs shrink-0">{c.sha}</span>
                       <span className="text-gray-800 break-words">{c.message}</span>
                       {c.author && <span className="text-gray-400 shrink-0 hidden sm:inline">— {c.author}</span>}
                     </li>
@@ -498,14 +498,14 @@ export default function PipelineTracePage() {
                         className="w-full flex items-center justify-between text-left text-sm hover:bg-gray-50 rounded px-2 py-1.5 transition-colors"
                       >
                         <span className="flex items-center gap-2">
-                          <span className="text-[10px] uppercase tracking-wider font-bold text-gray-700 w-16">
+                          <span className="text-2xs uppercase tracking-wider font-bold text-gray-700 w-16">
                             {stage.name}
                           </span>
                           <span className={`text-xs font-semibold ${STATUS_TEXT[stage.status]}`}>
                             {STATUS_GLYPH[stage.status]} {stage.status}
                           </span>
                           {!hasDetails && (
-                            <span className="text-[11px] text-gray-400 italic ml-2">no details</span>
+                            <span className="text-2xs text-gray-400 italic ml-2">no details</span>
                           )}
                         </span>
                         <span className="text-xs text-gray-400">{isOpen ? "−" : "+"}</span>

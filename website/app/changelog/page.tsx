@@ -91,7 +91,7 @@ function ModuleChip({ name }: { name: string }) {
   const slug = getSlugForModuleName(name);
   // inline-flex + min-h-6: GT-07 tap-target fix — a bare px-1.5/py-0.5 chip
   // measured under the WCAG 2.5.8 24px floor.
-  const cls = "inline-flex items-center min-h-6 font-mono text-[11px] px-1.5 py-0.5 rounded border border-border text-muted";
+  const cls = "inline-flex items-center min-h-6 font-mono text-2xs px-1.5 py-0.5 rounded border border-border text-muted";
   if (!slug) return <span className={cls}>{name}</span>;
   return (
     <Link href={`/modules/${slug}`} className={`${cls} hover:border-accent/50 hover:text-accent transition-colors`}>
@@ -106,11 +106,11 @@ function EntryRow({ e }: { e: Entry }) {
   return (
     <li className="py-4 border-b border-border last:border-0">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-        <span className={`shrink-0 mt-0.5 text-[11px] font-mono uppercase tracking-[0.08em] px-2 py-0.5 rounded-full border ${tone}`}>
+        <span className={`shrink-0 mt-0.5 text-2xs font-mono uppercase tracking-widest px-2 py-0.5 rounded-full border ${tone}`}>
           {AREA_LABEL[e.area] ?? e.area}
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-[15px] leading-snug text-foreground" style={{ textWrap: "pretty" }}>
+          <p className="text-base leading-snug text-foreground" style={{ textWrap: "pretty" }}>
             {e.title}
           </p>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted font-mono tabular-nums">
@@ -166,7 +166,7 @@ export default function ChangelogPage() {
             lede={
               <>
                 This is the main branch of the engine, read back as a list. Each entry is a commit that
-                reached <code className="font-mono text-[var(--v2-fg)] text-[0.92em]">main</code>: the pull request
+                reached <code className="font-mono text-[var(--v2-fg)] text-sm">main</code>: the pull request
                 it came from, the part of the product it touched most, and the scan modules it changed. It is
                 written by a script from the repository history, so it cannot describe a change that did not
                 ship or omit one that did.

@@ -253,7 +253,7 @@ export default function Dashboard() {
                     className="w-full p-5 text-left hover:bg-[var(--background-alt)] transition-colors cursor-pointer"
                   >
                     <div className="flex items-center justify-between mb-2">
-                      <span className="font-mono text-sm font-medium truncate max-w-[60%]">
+                      <span className="font-mono text-sm font-medium truncate max-w-3/5">
                         {scan.repo_url.replace("https://github.com/", "")}
                       </span>
                       <span
@@ -318,7 +318,7 @@ export default function Dashboard() {
                                   }`}
                                 >
                                   <span
-                                    className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-[10px] ${
+                                    className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-2xs ${
                                       status === "passed"
                                         ? "bg-green-100 text-green-700"
                                         : status === "failed"

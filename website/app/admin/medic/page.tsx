@@ -104,7 +104,7 @@ export default async function AdminMedicPage() {
             </table>
           </div>
         )}
-        <p className="text-[11px] text-gray-400">Generated {view.generatedAt}</p>
+        <p className="text-2xs text-gray-400">Generated {view.generatedAt}</p>
       </div>
     </main>
   );

@@ -158,7 +158,7 @@ export default function AdminFeedbackPage() {
             </table>
           </div>
         )}
-        {data?.generatedAt && <p className="text-[11px] text-gray-400">Generated {new Date(data.generatedAt).toLocaleString()}</p>}
+        {data?.generatedAt && <p className="text-2xs text-gray-400">Generated {new Date(data.generatedAt).toLocaleString()}</p>}
       </div>
     </main>
   );

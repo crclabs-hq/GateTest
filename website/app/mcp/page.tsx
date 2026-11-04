@@ -260,7 +260,7 @@ ${LOCAL_SERVER_CONFIG}`}
         <div className="grid md:grid-cols-3 gap-6">
           {VALUE_PROPS.map((v) => (
             <div key={v.label} className="card p-6">
-              <div className={`text-[11px] font-bold uppercase tracking-widest ${v.cls} mb-1`}>{v.label}</div>
+              <div className={`text-2xs font-bold uppercase tracking-widest ${v.cls} mb-1`}>{v.label}</div>
               <h3 className="font-display font-bold text-lg mb-2 text-foreground">{v.title}</h3>
               <p className="text-muted text-sm">
                 {v.items.map(([name, desc], i) => (

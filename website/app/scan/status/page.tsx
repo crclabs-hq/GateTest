@@ -9,6 +9,7 @@ import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components
 import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
+import { IconLock } from "@/app/components/v2/Icons";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
@@ -436,8 +437,8 @@ export default function ScanStatus() {
           {params.repo && (
             <p className="text-sm text-muted font-mono">{params.repo}</p>
           )}
-          <p className="mt-2 text-xs text-muted">
-            🔒 Your source is held only while the scan runs and never stored; findings stay in your scan history.
+          <p className="mt-2 text-xs text-muted flex items-center justify-center gap-1.5">
+            <IconLock size={12} className="shrink-0" />Your source is held only while the scan runs and never stored; findings stay in your scan history.
           </p>
           {/* Not checked — a fallback engine or the file cap must never wear "All Clear" unqualified. */}
           {cut && (
@@ -791,7 +792,7 @@ export default function ScanStatus() {
                               or paste a one-shot PAT instead &rarr;
                             </button>
                           </div>
-                          <p className="text-[11px] text-muted">
+                          <p className="text-2xs text-muted">
                             Sign-in uses GitHub OAuth — we get a token scoped to your repos,
                             you stay in control. See <Link href="/trust" className="text-accent-light hover:underline">/trust</Link>.
                           </p>
@@ -811,7 +812,7 @@ export default function ScanStatus() {
                             placeholder="ghp_… or github_pat_…"
                             className="w-full px-3 py-2 rounded-lg border border-border bg-[var(--surface-solid)]text-sm font-mono"
                           />
-                          <p className="text-[11px] text-muted mt-2 leading-relaxed">
+                          <p className="text-2xs text-muted mt-2 leading-relaxed">
                             Used <strong>only for this one fix request</strong>, never persisted,
                             never logged. Generate one at{" "}
                             <a
@@ -984,7 +985,7 @@ export default function ScanStatus() {
                       disabled={upgradingToFix}
                       className="group relative p-5 rounded-lg border-2 border-accent bg-[var(--surface-solid)]hover:bg-accent/5 hover:shadow-lg transition-all text-left ring-2 ring-accent/20 disabled:opacity-60"
                     >
-                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-[10px] font-bold uppercase tracking-wider">
+                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-2xs font-bold uppercase tracking-wider">
                         Most popular
                       </div>
                       <p className="text-xs uppercase tracking-wider text-accent font-semibold mb-1 mt-1">Recommended for you</p>

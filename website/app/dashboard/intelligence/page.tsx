@@ -119,7 +119,7 @@ export default function IntelligenceDashboard() {
               ✦
             </span>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">Intelligence</h1>
-            <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
+            <span className="text-2xs uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
               Brain
             </span>
           </div>
@@ -302,11 +302,11 @@ export default function IntelligenceDashboard() {
                             {new Date(s.createdAt).toLocaleDateString()}
                           </td>
                           <td className="py-2">
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-background-alt text-foreground text-[11px] font-mono">
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-background-alt text-foreground text-2xs font-mono">
                               {s.tier}
                             </span>
                           </td>
-                          <td className="py-2 text-foreground font-mono text-[11px]">
+                          <td className="py-2 text-foreground font-mono text-2xs">
                             {Object.entries(s.frameworkVersions).slice(0, 3).map(([k, v]) => `${k}:${v}`).join(" · ")}
                           </td>
                           <td className="py-2 text-right font-mono">{s.totalFindings}</td>
