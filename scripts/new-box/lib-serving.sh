@@ -37,9 +37,11 @@ serving_state_settle() {
 
 serving_state_settle_timers() {
   # install-pull-deploy.sh runs `enable --now`; undo that only if it was off.
+  # No `|| true`: a timer that cannot be set fails the run loudly (set -e), never
+  # leaves auto-deploy silently off.
   if [ "${SERVING_DEPLOY_TIMER_ENABLED:-0}" = 1 ]; then
-    systemctl enable --now gatetest-pull-deploy.timer >/dev/null 2>&1 || true
+    systemctl enable --now gatetest-pull-deploy.timer
   else
-    systemctl disable --now gatetest-pull-deploy.timer >/dev/null 2>&1 || true
+    systemctl disable --now gatetest-pull-deploy.timer
   fi
 }
