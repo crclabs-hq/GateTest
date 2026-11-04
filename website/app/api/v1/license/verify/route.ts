@@ -17,7 +17,7 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { getDb } from "@/app/lib/db";
-import { verifyLicenseKey, bearerKey, keyFamily } from "@/app/lib/license-verify";
+import { authenticateLicenseKey, bearerKey, keyFamily } from "@/app/lib/license-verify";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,6 +53,6 @@ export async function POST(req: NextRequest) {
   } catch {
     return answer(503, { ok: false, error: "verification unavailable: not checked" });
   }
-  const out = await verifyLicenseKey(sql, key);
+  const out = await authenticateLicenseKey(sql, key);
   return answer(out.status, out.body);
 }

@@ -44,7 +44,7 @@ function keyFamily(key) {
  * @param {string} key
  * @returns {Promise<{ status: number, body: Record<string, unknown> }>}
  */
-async function verifyLicenseKey(sql, key) {
+async function authenticateLicenseKey(sql, key) {
   const family = keyFamily(key);
   if (!family) return { status: DENIED.status, body: { ...DENIED.body } };
   try {
@@ -64,4 +64,4 @@ async function verifyLicenseKey(sql, key) {
   }
 }
 
-module.exports = { verifyLicenseKey, bearerKey, keyFamily };
+module.exports = { authenticateLicenseKey, bearerKey, keyFamily };

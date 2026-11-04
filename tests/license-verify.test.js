@@ -13,7 +13,7 @@ const { startLocalPg } = require('./helpers/pg-local');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const store = require('../website/app/lib/no-slop-gate-store');
 const mcpStore = require('../website/app/lib/mcp-subscription-store');
-const { verifyLicenseKey, bearerKey, keyFamily } = require('../website/app/lib/license-verify');
+const { authenticateLicenseKey, bearerKey, keyFamily } = require('../website/app/lib/license-verify');
 const { dbLimiter } = require('../website/app/lib/db-rate-limit');
 
 let pg;
@@ -47,18 +47,18 @@ describe('header and key shape (no database needed)', () => {
 
   it('a malformed key is 401 without reaching the database', async () => {
     const fake = () => { throw new Error('the database must not be reached'); };
-    const out = await verifyLicenseKey(fake, 'gtns_short');
+    const out = await authenticateLicenseKey(fake, 'gtns_short');
     assert.equal(out.status, 401);
     assert.equal(out.body.ok, false);
   });
 });
 
-describe('verifyLicenseKey (real PostgreSQL)', () => {
+describe('authenticateLicenseKey (real PostgreSQL)', () => {
   it('an active gtns_ key: entitlements [no-slop], the org, no fixed expiry', async (t) => {
     if (skipNoPg(t)) return;
     const k = store.generateApiKey();
     await store.upsertSubscription(pg.sql, { ...ACME, stripeSubscriptionId: 'sub_v1', apiKey: k });
-    const out = await verifyLicenseKey(pg.sql, k);
+    const out = await authenticateLicenseKey(pg.sql, k);
     assert.equal(out.status, 200);
     assert.deepEqual(out.body, { ok: true, entitlements: ['no-slop'], org: 'github.com/acme', expiresAt: null });
     assert.ok(!JSON.stringify(out.body).includes(k), 'the key is never echoed');
@@ -68,7 +68,7 @@ describe('verifyLicenseKey (real PostgreSQL)', () => {
     if (skipNoPg(t)) return;
     const k = mcpKey();
     await mcpStore.upsertMcpSubscription(pg.sql, { stripeSubscriptionId: 'sub_mcp1', apiKey: k, status: 'active', customerEmail: 'm@x.example' });
-    const out = await verifyLicenseKey(pg.sql, k);
+    const out = await authenticateLicenseKey(pg.sql, k);
     assert.equal(out.status, 200);
     assert.equal(out.body.ok, true);
     assert.deepEqual(out.body.entitlements, []);
@@ -87,13 +87,13 @@ describe('verifyLicenseKey (real PostgreSQL)', () => {
     await store.setSubscriptionStatus(pg.sql, 'sub_due', 'past_due');
     const mcpDead = mcpKey();
     await mcpStore.upsertMcpSubscription(pg.sql, { stripeSubscriptionId: 'sub_mcp_dead', apiKey: mcpDead, status: 'canceled' });
-    assert.equal((await verifyLicenseKey(pg.sql, live)).status, 200, 'control: the live key is accepted');
+    assert.equal((await authenticateLicenseKey(pg.sql, live)).status, 200, 'control: the live key is accepted');
     const denied = [
-      await verifyLicenseKey(pg.sql, store.generateApiKey()),
-      await verifyLicenseKey(pg.sql, dead),
-      await verifyLicenseKey(pg.sql, due),
-      await verifyLicenseKey(pg.sql, mcpKey()),
-      await verifyLicenseKey(pg.sql, mcpDead),
+      await authenticateLicenseKey(pg.sql, store.generateApiKey()),
+      await authenticateLicenseKey(pg.sql, dead),
+      await authenticateLicenseKey(pg.sql, due),
+      await authenticateLicenseKey(pg.sql, mcpKey()),
+      await authenticateLicenseKey(pg.sql, mcpDead),
     ];
     for (const d of denied) assert.deepEqual(d, { status: 401, body: { ok: false, error: 'invalid or revoked key' } });
   });
@@ -101,7 +101,7 @@ describe('verifyLicenseKey (real PostgreSQL)', () => {
   it('a store failure is 503 "not checked", never 401 and never a pass', async () => {
     const broken = () => Promise.reject(new Error('connection refused'));
     for (const k of [store.generateApiKey(), mcpKey()]) {
-      const out = await verifyLicenseKey(broken, k);
+      const out = await authenticateLicenseKey(broken, k);
       assert.equal(out.status, 503);
       assert.equal(out.body.ok, false);
       assert.match(out.body.error, /not checked/);
@@ -113,7 +113,7 @@ describe('verifyLicenseKey (real PostgreSQL)', () => {
     const k = store.generateApiKey();
     await store.upsertSubscription(pg.sql, { ...ACME, stripeSubscriptionId: 'sub_fast', apiKey: k });
     const t0 = process.hrtime.bigint();
-    const out = await verifyLicenseKey(pg.sql, k);
+    const out = await authenticateLicenseKey(pg.sql, k);
     const ms = Number(process.hrtime.bigint() - t0) / 1e6;
     assert.equal(out.status, 200);
     // One indexed read. The local psql spawn is far slower than a pooled driver, so this bound is generous.

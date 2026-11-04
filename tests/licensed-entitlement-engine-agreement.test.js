@@ -35,10 +35,10 @@ describe('licensed module ids: imported from the engine home, never copied', () 
 
   it('the verifier answers with the engine entitlement string', async () => {
     const store = require(path.join(ROOT, 'website/app/lib/no-slop-gate-store.js'));
-    const { verifyLicenseKey } = require(path.join(ROOT, 'website/app/lib/license-verify.js'));
+    const { authenticateLicenseKey } = require(path.join(ROOT, 'website/app/lib/license-verify.js'));
     const key = store.generateApiKey();
     const sql = async () => [{ stripe_subscription_id: 's', owner_scope: 'github.com/acme', status: 'active', email: null }];
-    const out = await verifyLicenseKey(sql, key);
+    const out = await authenticateLicenseKey(sql, key);
     assert.deepStrictEqual(out.body.entitlements, [LICENSED_MODULES.noSlop]);
   });
 
