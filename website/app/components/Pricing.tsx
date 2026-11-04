@@ -202,13 +202,13 @@ function TierCard({
       }`}
     >
       {(popular || badge) && (
-        <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-[var(--accent)] text-white text-[11px] font-bold px-3 py-1 rounded-full uppercase tracking-wider whitespace-nowrap">
+        <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-[var(--accent)] text-white text-2xs font-bold px-3 py-1 rounded-full uppercase tracking-wider whitespace-nowrap">
           {badge || "Most Popular"}
         </span>
       )}
       <div className="mb-5">
         <h3 className="text-lg font-bold text-[var(--foreground)]">{name}</h3>
-        <p className="text-xs text-[var(--muted)] mt-1.5 min-h-[48px] leading-relaxed">{description}</p>
+        <p className="text-xs text-[var(--muted)] mt-1.5 min-h-12 leading-relaxed">{description}</p>
       </div>
       <div className="flex items-baseline mb-5">
         <span className="text-4xl font-semibold text-[var(--accent)] tracking-tight">{price}</span>

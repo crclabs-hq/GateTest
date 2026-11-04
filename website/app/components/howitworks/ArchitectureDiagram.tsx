@@ -50,7 +50,7 @@ export default function ArchitectureDiagram() {
         viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
         role="img"
         aria-label={`GateTest scan pipeline architecture: customer push enters via GitHub App or Gluecron Signal Bus, lands in a Postgres scan queue, runs through ${TOTAL_MODULES} deterministic modules, clusters and ranks findings, replays a promoted fix recipe or asks the AI fix engine for a fix, validates each fix through a syntax gate and scanner re-validation, adds pair review and architecture annotation for Tier 2 and up, adds cross-finding correlation, per-finding AI diagnosis, and executive summary for Tier 3 (mutation testing and chaos / fuzz pass are available via the GitHub Action where a CI runner is present), and finally opens a pull request.`}
-        className="w-full h-auto min-w-[640px]"
+        className="w-full h-auto min-w-160"
       >
         <defs>
           <marker

@@ -40,7 +40,7 @@ export default function PageHero({
           <h1 className="v2-h1 [text-wrap:balance]">
             {title}
           </h1>
-          {lede && <p className="mt-6 text-[17px] leading-relaxed text-[var(--v2-muted)] max-w-2xl [text-wrap:pretty]">{lede}</p>}
+          {lede && <p className="mt-6 text-lg leading-relaxed text-[var(--v2-muted)] max-w-2xl [text-wrap:pretty]">{lede}</p>}
           {actions && <div className={`mt-8 flex flex-wrap gap-3 ${centered ? "justify-center" : ""}`}>{actions}</div>}
         </div>
         {children && <div className="min-w-0">{children}</div>}

@@ -118,7 +118,7 @@ export default function Navbar() {
                   hidden={!isOpen}
                   className="absolute left-0 top-full pt-2"
                 >
-                  <div className="w-[34rem] grid grid-cols-2 gap-1 p-2 rounded-xl border border-border bg-[var(--surface-solid)] shadow-[var(--shadow-lg)]">
+                  <div className="w-136 grid grid-cols-2 gap-1 p-2 rounded-xl border border-border bg-[var(--surface-solid)] shadow-[var(--shadow-lg)]">
                     {g.items.map((item) => <ItemLink key={item.href} item={item} current={!item.external && item.href === pathname} />)}
                   </div>
                 </div>

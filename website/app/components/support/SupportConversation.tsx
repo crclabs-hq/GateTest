@@ -67,16 +67,16 @@ function Reply({ turn }: { turn: Turn }) {
   return (
     <li className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
       <div
-        className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+        className={`max-w-5/6 rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
           isUser ? "bg-accent text-white rounded-br-sm" : "bg-background-alt text-foreground border border-border rounded-bl-sm"
         }`}
         data-state={turn.state || (turn.failed ? "failed" : undefined)}
       >
         <span className="sr-only">{isUser ? "You said:" : "Support agent:"}</span>
         <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.content}</p>
-        {label && <p className="mt-2 text-[11px] font-semibold text-muted" data-testid="support-state">{label}</p>}
+        {label && <p className="mt-2 text-2xs font-semibold text-muted" data-testid="support-state">{label}</p>}
         {turn.citations && turn.citations.length > 0 && (
-          <ul className="mt-1 space-y-0.5 text-[11px] [overflow-wrap:anywhere]" aria-label="Sources">
+          <ul className="mt-1 space-y-0.5 text-2xs [overflow-wrap:anywhere]" aria-label="Sources">
             {turn.citations.map((c) => (
               <li key={c.id}><a className="underline" href={c.url}>{c.title}</a></li>
             ))}
@@ -117,7 +117,7 @@ function ContactForm({ onSubmit, busy }: { onSubmit: (email: string) => void; bu
         <button type="submit" disabled={busy} className="shrink-0 btn-primary px-3 py-2 text-xs">Send to a person</button>
       </div>
       {error && <p id={`${id}-error`} className="text-xs font-semibold">{error}</p>}
-      <p className="text-[11px] text-muted">Used only to reply to this conversation. It is not used to look up any account.</p>
+      <p className="text-2xs text-muted">Used only to reply to this conversation. It is not used to look up any account.</p>
     </form>
   );
 }
@@ -161,7 +161,7 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
         aria-live="off"
         aria-label="Support conversation"
         tabIndex={0}
-        className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30 ${variant === "panel" ? "max-h-96" : variant === "page" ? "min-h-[16rem] max-h-[60vh]" : ""}`}
+        className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30 ${variant === "panel" ? "max-h-96" : variant === "page" ? "min-h-64 max-h-96" : ""}`}
       >
         {turns.length === 0 && (
           <li className="space-y-3 list-none">
@@ -226,7 +226,7 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
           />
           <button type="button" onClick={submit} disabled={!draft.trim() || busy} className="shrink-0 btn-primary px-3 py-2 text-sm" aria-label="Send message">Send</button>
         </div>
-        <div className="flex items-center justify-between gap-2 text-[10px] text-muted">
+        <div className="flex items-center justify-between gap-2 text-2xs text-muted">
           <span className="min-w-0">AI assistant — prices and policies are quoted from the <a className="underline" href="/legal/refunds">published pages</a>.</span>
           {turns.length > 0 && <button type="button" onClick={reset} className="shrink-0 underline">Start over</button>}
         </div>

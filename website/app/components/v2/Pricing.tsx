@@ -48,7 +48,7 @@ export function Pricing() {
               <td className="v2-mono whitespace-nowrap">{r.price}</td>
               <td className="text-[var(--v2-muted)] whitespace-nowrap">{r.kind}</td>
               <td className="text-[var(--v2-muted)] whitespace-nowrap">{r.modules}</td>
-              <td className="text-[var(--v2-muted)] min-w-[18rem]">{r.description}</td>
+              <td className="text-[var(--v2-muted)] min-w-72">{r.description}</td>
             </tr>
           ))}
           <tr>
