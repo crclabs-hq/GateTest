@@ -37,6 +37,7 @@ function loadWorkerTick(sql) {
     '@/app/lib/gate-verdict': { computeGateVerdict: () => ({}) },
     '@/app/lib/site-url': { siteUrl: () => 'https://site.test' },
     '@/app/lib/control/stores/heartbeats': heartbeatsMock(),
+    '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => ({ ok: true }) },
     '@/app/lib/control/stores/module-stats': moduleStatsMock(),
     '@/app/lib/scan-queue-store': idleQueue(),
   });

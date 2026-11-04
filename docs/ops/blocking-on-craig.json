@@ -755,6 +755,49 @@
                               "where": "Vultr dashboard",
                               "priority": 1,
                               "done": false
+                    },
+                    {
+                              "id": "estate-gate-test-enabled",
+                              "title": "Turn on GateTest per estate repo on Gluecron (gate_test_enabled), or have the Gluecron session ship a bulk/API switch",
+                              "since": "2026-11-04",
+                              "unblocks": "Scan on every push for all 12 estate repos (ADR-012). The nightly sweep covers them once a day without this; the push path fires only for repos with repo_settings.gate_test_enabled, default false, a UI-only toggle (Gluecron.com src/lib/gate.ts:318).",
+                              "step": "Either flip the toggle in each repo's Gluecron settings (12 repos, list in website/app/data/estate-repos.json), or ask the Gluecron session for one admin API/bulk switch that sets gate_test_enabled for a list of repos; then push to one repo and confirm a row appears in scan_queue.",
+                              "where": "Gluecron repo settings, or the Gluecron session",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "estate-gatetest-url-prod",
+                              "title": "Confirm GATETEST_URL on Gluecron production points at GateTest",
+                              "since": "2026-11-04",
+                              "unblocks": "Push events from Gluecron reaching /api/events/push at all (ADR-012). Not readable from this repo: NOT CHECKED.",
+                              "step": "On the Gluecron production environment, confirm GATETEST_URL is set to GateTest's public origin and the shared push secret matches; if unset, set it (keyboard to the env file or panel, never chat).",
+                              "where": "Gluecron production env",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "estate-sweep-timer-enable",
+                              "title": "Enable the nightly estate sweep timer on the box",
+                              "since": "2026-11-04",
+                              "unblocks": "Every estate repo scanned nightly (03:30 UTC) and fed to the flywheel (ADR-012 stage A). New-box bootstrap installs the units; a running box needs the units copied and the timer enabled once.",
+                              "step": "After the PR merges and the pull-deploy lands: cp scripts/deploy/systemd/gatetest-estate-sweep.{service,timer} to /etc/systemd/system/, install the two infra/systemd/gatetest-estate-sweep.service.d-*.conf drop-ins, systemctl daemon-reload && systemctl enable --now gatetest-estate-sweep.timer, then systemctl start gatetest-estate-sweep.service once and read the journal for enqueued/not_checked per repo.",
+                              "where": "The GateTest box (SSH)",
+                              "priority": 2,
+                              "done": false,
+                              "after": [
+                                        "estate-gatetest-url-prod"
+                              ]
+                    },
+                    {
+                              "id": "estate-readonly-bot-credential",
+                              "title": "Later: a least-privilege read-only Gluecron bot credential for GateTest",
+                              "since": "2026-11-04",
+                              "unblocks": "Retiring the owner PAT (GLUECRON_API_TOKEN, repo scope) from the sweep's head lookups and clones (ADR-004 decision 1, ADR-012 stage C). Not urgent: the sweep works on the owner PAT today.",
+                              "step": "Create a Gluecron bot user or deploy token with read-only access to the 12 estate repos and store it in the GateTest vault (/admin/secrets) as the sweep's credential; the Gluecron session says which token kind it supports.",
+                              "where": "Gluecron token settings, then /admin/secrets",
+                              "priority": 3,
+                              "done": false
                     }
           ]
 }
