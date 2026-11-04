@@ -305,6 +305,26 @@ describe('noSlop - multiple-h1', () => {
     const f = await rule(tmp, 'multiple-h1', 'src/A.tsx', jsx('// <h1>old</h1>', 'const s = "<h1>x</h1>";', 'export const A = () => <h1>Only</h1>;'));
     assert.strictEqual(f.length, 0);
   });
+  it('quiet: a design mock is not a page (basename and mocks / __mocks__ segments)', async () => {
+    const two = '<h1>One</h1>\n<h1>Two</h1>\n';
+    for (const rel of ['docs/x/mock.html', 'docs/x/mock-final.html', 'docs/mocks/a.html', 'src/__mocks__/b.html', 'docs/x/mocks.html']) {
+      assert.strictEqual((await rule(tmp, 'multiple-h1', rel, two)).length, 0, rel);
+    }
+  });
+  it('control: app/page.html with two h1 fires, and a name merely containing "mock" is a page', async () => {
+    const two = '<h1>One</h1>\n<h1>Two</h1>\n';
+    for (const rel of ['app/page.html', 'app/mockingbird.html', 'app/unmocked/page.html', 'app/hammock.html']) {
+      assert.strictEqual((await rule(tmp, 'multiple-h1', rel, two)).length, 1, rel);
+    }
+  });
+  it('quiet: the other UI rules skip a mock too, while code rules still read it', async () => {
+    write(tmp, 'docs/x/mock.html', '<h2>🚀 Launch</h2>\n<p>Unlock the power of data</p>\n<div class="from-purple-500 to-blue-500"></div>\n');
+    write(tmp, 'docs/x/mock.tsx', 'export function a() {}\nexport const B = () => <h2>🚀 Launch</h2>;\n');
+    const r = await run(tmp);
+    assert.strictEqual(r.checks.filter((c) => /noSlop:(emoji-icon|filler-copy|slop-gradient):/.test(c.name)).length, 0);
+    assert.strictEqual(r.checks.filter((c) => c.name.startsWith('noSlop:empty-body:docs/x/mock.tsx')).length, 1);
+    assert.match(r.checks.find((c) => c.name === 'noSlop:summary').message, /UI rules in design mocks/);
+  });
   it('suppressed: a JSX comment on the previous line', async () => {
     const f = await rule(tmp, 'multiple-h1', 'src/A.tsx', jsx('export const A = () => (', '  <div>', '    <h1>One</h1>', '    {/* no-slop-ok */}', '    <h1>Two</h1>', '  </div>', ');'));
     assert.strictEqual(f.length, 0);

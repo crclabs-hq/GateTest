@@ -59,8 +59,10 @@
  *
  * Scope: production code. Test paths come from `BaseModule._isTestPath` and
  * `HARNESS_DIR_RE` (src/core/scan-scope.js); `.d.ts` and `scripts/` are out.
- * UI files are .jsx .tsx .html .vue .svelte. Suppress a deliberate case with
- * `no-slop-ok` (`// no-slop-ok` or a JSX comment) on the line or the one above.
+ * UI files are .jsx .tsx .html .vue .svelte; the UI rules (4 to 9) skip design
+ * mocks (basename `mock*`, or a path segment `mocks` / `__mocks__`): a mock is
+ * not a page. Suppress a deliberate case with `no-slop-ok` (`// no-slop-ok` or
+ * a JSX comment) on the line or the one above.
  */
 
 const fs = require('fs');
@@ -76,8 +78,9 @@ const Ui = require('./no-slop-ui');
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const MARKUP_EXTS = ['.html', '.vue', '.svelte'];
 const MARKER_RE = /\bno-slop-ok\b/;
+const MOCK_BASENAME_RE = /^mocks?(?:[-_.]|$)/i;
 const GIT_TIMEOUT_MS = 15000;
-// A file with none of the marker words cannot hold a rule-1 finding; skips the line walk.
+// No marker word, no rule-1 finding: skips the line walk.
 const MARKER_QUICK_RE = /TODO|FIXME|XXX|HACK|[Ii]mplement(?:ed)?\s+later/;
 
 /** The rule ids and severities; tests pin the header above to this list. */
@@ -110,9 +113,13 @@ function lineOf(starts, offset) {
   return lo + 1;
 }
 
-function readText(file) {
-  try { return fs.readFileSync(file, 'utf-8'); } catch { return null; }
+/** A design mock: basename `mock*`, or a path SEGMENT named `mocks` / `__mocks__` (not a substring). */
+function isMockPath(rel) {
+  const dirs = rel.split('/');
+  return MOCK_BASENAME_RE.test(dirs.pop()) || dirs.some((d) => d === 'mocks' || d === '__mocks__');
 }
+
+const readText = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
 
 class NoSlopModule extends BaseModule {
   constructor() {
@@ -140,7 +147,7 @@ class NoSlopModule extends BaseModule {
     if (ctx.tailwind === false) notes.push('arbitrary-value skipped: Tailwind not detected');
     result.addCheck('noSlop:summary', true, {
       severity: 'info',
-      message: `No-slop scan: ${scanned} file(s), ${issues + deps.issues} issue(s). Not checked: empty states (a list that fetches but renders nothing when empty), JSX inside .js files${notes.filter(Boolean).map((n) => `; ${n}`).join('')}.`,
+      message: `No-slop scan: ${scanned} file(s), ${issues + deps.issues} issue(s). Not checked: empty states (a list that fetches but renders nothing when empty), JSX inside .js files, UI rules in design mocks (mock*, mocks/, __mocks__/)${notes.filter(Boolean).map((n) => `; ${n}`).join('')}.`,
     });
   }
 
@@ -182,7 +189,7 @@ class NoSlopModule extends BaseModule {
     if (masked.length !== content.length) return [];
     const out = [];
     if (kind !== 'markup') out.push(...this._codeHits(content, masked));
-    if (kind !== 'code') out.push(...this._uiHits(content, masked, file, kind, ctx));
+    if (kind !== 'code' && !isMockPath(rel)) out.push(...this._uiHits(content, masked, file, kind, ctx));
     return out;
   }
 
@@ -213,7 +220,6 @@ class NoSlopModule extends BaseModule {
     return out;
   }
 
-  /** Next.js route states: the directory holds both loading.* and error.*. */
   _hasRouteStates(file) {
     const dir = path.dirname(file);
     const has = (stem) => ['tsx', 'jsx'].some((e) => fs.existsSync(path.join(dir, `${stem}.${e}`)));
