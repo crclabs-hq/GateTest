@@ -38,6 +38,21 @@ function licensedModulesForTier(tier, opts = {}) {
   return LICENSED_MODULE_IDS.filter((id) => held.includes(LICENSED_MODULES[id]));
 }
 
+/**
+ * The entitlement of one queued (worker) run: the ONE place the decision lives.
+ * A Continuous subscription entitles every push; otherwise the scan's tier
+ * decides. Repository visibility never revokes it: a paying customer's scan of
+ * a public repo still runs the module and shows the findings on their own
+ * status page. Only the free public-repo PR COMMENT hides them
+ * (github-callback.js planPublicPrComment), and the free path is the
+ * deterministic tier with no subscription, which the tier already leaves
+ * unentitled.
+ * @param {{ tier: string, continuous?: boolean }} run
+ */
+function licensedModulesForRun({ tier, continuous = false }) {
+  return licensedModulesForTier(continuous ? 'continuous' : tier);
+}
+
 /** @param {unknown} f a ranked finding */
 function isLicensedFinding(f) {
   return Boolean(f) && typeof f === 'object' && LICENSED_MODULE_IDS.includes(f.module);
@@ -76,6 +91,7 @@ module.exports = {
   LICENSED_LABELS,
   ENTITLED_TIERS,
   licensedModulesForTier,
+  licensedModulesForRun,
   isLicensedFinding,
   entitlementMeta,
   licensedNotCheckedLines,

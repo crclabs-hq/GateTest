@@ -44,7 +44,7 @@ describe('runWorkerTick passes licensedModules into runScan opts', () => {
     assert.strictEqual(c.tier, 'deterministic');
     assert.deepStrictEqual(c.opts.licensedModules, []);
   });
-  it('public repo, no subscription: the free path is never entitled', async () => {
+  it('(c) public repo, no subscription, free deterministic path: not entitled', async () => {
     const c = await tick({ repoVisibility: 'public' });
     assert.deepStrictEqual(c.opts.licensedModules, []);
   });
@@ -55,6 +55,26 @@ describe('runWorkerTick passes licensedModules into runScan opts', () => {
     const c = await tick({ repoVisibility: 'private' }, subscribed(true));
     assert.strictEqual(c.tier, 'full');
     assert.deepStrictEqual(c.opts.licensedModules, ['noSlop']);
+  });
+  it('(b) public repo + Continuous: entitled', async () => {
+    const c = await tick({ repoVisibility: 'public' }, subscribed(true));
+    assert.deepStrictEqual(c.opts.licensedModules, ['noSlop']);
+  });
+  it('(a) public repo + a paid Full tier scan: entitled (visibility never revokes a paid entitlement)', async () => {
+    const calls = [];
+    await runWorkerTick({
+      sql: SQL, queueStore: queueStore(job({ repoVisibility: 'public' })), tier: 'full',
+      runScan: async (u, t, o) => { calls.push(o); return result(); }, sendCallback: async () => ({}),
+    });
+    assert.deepStrictEqual(calls[0].licensedModules, ['noSlop']);
+  });
+  it('(d) private repo + Quick: not entitled', async () => {
+    const calls = [];
+    await runWorkerTick({
+      sql: SQL, queueStore: queueStore(job({ repoVisibility: 'private' })), tier: 'quick',
+      runScan: async (u, t, o) => { calls.push(o); return result(); }, sendCallback: async () => ({}),
+    });
+    assert.deepStrictEqual(calls[0].licensedModules, []);
   });
   it('control: Continuous subscriber whose AI allowance is spent is still entitled on the deterministic tier', async () => {
     const c = await tick({ repoVisibility: 'private' }, subscribed(false));
