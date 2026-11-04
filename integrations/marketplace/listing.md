@@ -82,6 +82,7 @@ Every deterministic module in the repository suite (91 of the engine's 124): har
 - Model-powered review that reasons about the change, plus fake-fix detection for AI-generated code.
 - Auto-fix pull requests on the fix tiers: review the diff, merge.
 - Continuous full-depth scanning on every push, one subscription for the whole org.
+- The No-Slop Gate: a separate subscription for the whole org that adds the no-slop checks (stubs, fake successes, dead wires, TODO markers, filler copy, unexplained dependencies) and a pre-merge banned-line gate on added lines.
 
 ### How it works
 1. **Install** on the repos you want covered.
