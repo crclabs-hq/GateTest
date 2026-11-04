@@ -15,6 +15,8 @@
 const path = require('path');
 const { literalKindAt } = require('../core/source-strip');
 const { matchClose } = require('./forensic-stub-scan');
+const { stringMap } = require('./no-slop-lex');
+const { isDocumentedNoop } = require('./no-slop-noop');
 
 // ── rule 1: todo-marker ──────────────────────────────────────────────
 // The marker word is case-sensitive (`todoList` is an identifier, not a marker)
@@ -34,9 +36,13 @@ const WORD_LIST_RE = /^\s*[/|,]\s*(?:TODO|FIXME|XXX|HACK)\b/;
 // stub patterns); it is not re-reported here.
 const OWNED_ELSEWHERE_RE = /^(?:TODO|FIXME):?\s*implement\b/i;
 
+// A marker inside a backtick span of a comment quotes the word; it does not leave one.
+const inBacktickSpan = (line, index) => (line.slice(0, index).match(/`/g) || []).length % 2 === 1;
+
 function markerIn(line) {
   WORD_RE.lastIndex = 0;
   for (let m = WORD_RE.exec(line); m; m = WORD_RE.exec(line)) {
+    if (inBacktickSpan(line, m.index)) continue;
     const rest = line.slice(m.index + m[0].length);
     if (OWNED_ELSEWHERE_RE.test(line.slice(m.index)) || WORD_LIST_RE.test(rest)) continue;
     if (OPENER_RE.test(line.slice(0, m.index)) || TAGGED_RE.test(rest)) return { word: m[0], index: m.index };
@@ -49,9 +55,15 @@ function scanTodoMarkers(raw, masked) {
   const rawLines = raw.split(/\r?\n/);
   const maskedLines = masked.split(/\r?\n/);
   const hits = [];
+  let inString = null; // built on the first marker candidate: most files have none
+  let lineStart = 0;
   for (let i = 0; i < rawLines.length; i += 1) {
+    const start = lineStart;
+    lineStart += rawLines[i].length + (raw[start + rawLines[i].length] === '\r' ? 2 : 1);
     const m = markerIn(rawLines[i]);
-    if (!m || literalKindAt(rawLines, maskedLines, i, m.index) !== 'comment') continue;
+    if (!m) continue;
+    inString = inString || stringMap(masked);
+    if (inString[start + m.index] || literalKindAt(rawLines, maskedLines, i, m.index) !== 'comment') continue;
     hits.push({
       rule: 'todo-marker',
       line: i + 1,
@@ -132,12 +144,13 @@ function scanEmptyBodies(masked, raw = '') {
       if (namesANoop(name) || (name === 'deactivate' && isVscodeFile)) continue;
       const body = bodyOf(masked, m.index + m[0].length - 1, arrow(m));
       if (!body || masked.slice(body.open + 1, body.close).trim() !== '') continue;
+      if (isDocumentedNoop(raw, m.index, body.open, body.close)) continue;
       hits.push({
         rule: 'empty-body',
         offset: m.index,
         severity: 'error',
         message: `Exported function "${name}" has an empty body (or only a comment): callers get success and nothing happens`,
-        fix: 'Implement it, throw a clear "unsupported" error, or stop exporting it. A deliberate no-op is named noop/identity.',
+        fix: 'Implement it, throw a clear "unsupported" error, or stop exporting it. A deliberate no-op is named noop/identity, or says so in a comment with a reason ("intentionally empty: nothing to clean up").',
       });
     }
   }
