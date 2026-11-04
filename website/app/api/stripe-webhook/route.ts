@@ -181,6 +181,21 @@ export async function POST(req: NextRequest) {
       } catch {
         // error-ok — No matching MCP row is expected and fine — not an error
       }
+      // No-Slop Gate store — updates 0 rows for any other product's subscription.
+      // A canceled status revokes the key. A store failure is logged and answered
+      // 500 so Stripe retries: an unrecorded cancellation must not stay active.
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { setSubscriptionStatus: setNoSlopStatus } = require("@/app/lib/no-slop-gate-store");
+        await setNoSlopStatus(getDb(), subId, status);
+      } catch (err) {
+        console.error("[GateTest] no-slop-gate subscription status sync failed", {
+          subPrefix: subId.slice(0, 12) + "...",
+          status,
+          error: err instanceof Error ? err.message : "unknown",
+        });
+        return NextResponse.json({ error: "status_sync_failed" }, { status: 500 });
+      }
     }
     return NextResponse.json({ received: true });
   }
@@ -211,6 +226,14 @@ export async function POST(req: NextRequest) {
         ? (session.customer_details as Record<string, unknown>).email as string
         : null;
     const subTier = sessionMetadata.tier || "";
+
+    // ── No-Slop Gate ($49/mo per org, key-based; ADR-011) ──────────────────
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { fulfilNoSlopCheckout, isNoSlopSession } = require("@/app/lib/no-slop-gate-fulfilment");
+    if (isNoSlopSession(session)) {
+      const fulfilled = await fulfilNoSlopCheckout({ session, sql: getDb() });
+      return NextResponse.json(fulfilled.body, { status: fulfilled.status });
+    }
 
     // ── MCP tier ────────────────────────────────────────────────────────────
     if (subTier === "mcp") {
