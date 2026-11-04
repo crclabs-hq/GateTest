@@ -6,20 +6,20 @@
  *   warning: todo-marker      A real comment (never a string or JSX text) that
  *            opens with, or tags (colon / owner), an upper-case to-do, fix-me,
  *            triple-X or workaround marker, or says "implement" + "later". Quiet: the
- *            "implement" form (claudeCompliance's), tests, strings, `todoList`,
- *            the word inside a sentence, Kotlin's built-in to-do call.
+ *            "implement" form (claudeCompliance's), tests, strings and template
+ *            literals, a backtick-quoted marker, `todoList`, a sentence, Kotlin's to-do.
  *   error:   empty-body       An EXPORTED function whose body is empty or only a
  *            comment. Quiet: names with a noop segment / identity / void*, a
  *            vscode file's deactivate, default params, constructors, locals,
- *            bodiless overloads, `.d.ts`.
+ *            bodiless overloads, `.d.ts`, a body or the comment above it that gives
+ *            a reason (10+ chars: "intentionally empty", "no-op", "kept for").
  *   error:   fake-success     A function named for an action (validate, save,
  *            send, charge, deploy, ...) whose whole body is `return true;` or
  *            `return { success: true };` and the like. Quiet: predicates,
  *            any other statement, health probes.
- *   warning: arbitrary-value  A Tailwind bracket utility with a raw length or
- *            colour (`p-[13px]`, `bg-[#1a2b3c]`) in a class string, ONLY in a
- *            repo that uses Tailwind. Quiet: calc/var/minmax/url values,
- *            grid-cols/rows, content, aspect, comments.
+ *   warning: arbitrary-value  A Tailwind bracket utility whose value a token already
+ *            names (`p-[16px]` is p-4; a hex the @theme defines), ONLY in a Tailwind
+ *            repo. Quiet: one-offs (blur-[120px], 78vh, 13px), calc/var/url, comments.
  *   warning: slop-gradient    A purple-to-blue gradient, or backdrop-blur over a
  *            translucent background, in one class string. Quiet: two shades of
  *            one hue, blur alone, translucent alone.
@@ -29,8 +29,8 @@
  *            strings, comments, markdown, non-emoji symbols such as a tick.
  *   warning: filler-copy      "Unlock the power of", "supercharge your", "take it
  *            to the next level" and kin in page copy (text nodes only).
- *   warning: multiple-h1      More than one <h1> in a UI file. Quiet: branches of
- *            one ternary, or of separate return statements.
+ *   warning: multiple-h1      More than one <h1> in one component. Quiet: another
+ *            component, a ternary's arms, separate returns, sibling <Show>/<Match>.
  *   warning: missing-state    A client component that loads data and never names
  *            a loading and/or an error state. Quiet: both present, a route
  *            directory holding loading.* and error.*, no hook calls, a fetch
@@ -54,8 +54,7 @@
  * .only (forensicStub); secrets, hardcoded URLs, env drift; Tailwind values on a
  * live page (designSystemCompliance).
  *
- * NOT CHECKED, said in the summary: empty states; JSX inside .js files; dependency
- * additions and banned lines need a diff base and say so without one.
+ * NOT CHECKED, said in the summary: empty states; JSX inside .js files; dependency additions and banned lines (need a diff base).
  *
  * Scope: production code (`BaseModule._isTestPath`, `HARNESS_DIR_RE`; `.d.ts`
  * and `scripts/` are out). UI files are .jsx .tsx .html .vue .svelte; the UI rules
@@ -73,6 +72,7 @@ const { resolveDiffBase } = require('../core/diff-base');
 const Code = require('./no-slop-code');
 const Ui = require('./no-slop-ui');
 const Diff = require('./no-slop-diff');
+const Tailwind = require('./no-slop-tailwind');
 
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const MARKUP_EXTS = ['.html', '.vue', '.svelte'];
@@ -209,14 +209,14 @@ class NoSlopModule extends BaseModule {
   _uiHits(content, masked, file, kind, ctx) {
     const out = [];
     if (/class/.test(masked)) {
-      if (ctx.tailwind === null && /-\[/.test(content)) ctx.tailwind = Code.usesTailwind(ctx.files, readText);
-      out.push(...Ui.scanClassStrings(content, masked, { tailwind: ctx.tailwind === true }));
+      if (ctx.tailwind === null && /-\[/.test(content)) Tailwind.detect(ctx, readText, Code.usesTailwind);
+      out.push(...Ui.scanClassStrings(content, masked, { tailwind: ctx.tailwind === true, tokens: ctx.tokens }));
     }
     if (Ui.needsTextScan(content)) {
       const nodes = Ui.textNodes(content, masked);
       out.push(...Ui.scanEmojiIcon(nodes), ...Ui.scanFillerCopy(nodes));
     }
-    if (/<h1/.test(masked)) out.push(...Ui.scanMultipleH1(masked));
+    if (/<h1/.test(masked)) out.push(...Ui.scanMultipleH1(masked, kind === 'both'));
     if (kind === 'both') out.push(...Ui.scanMissingState(content, masked, this._hasRouteStates(file)));
     return out;
   }
