@@ -18,15 +18,16 @@ const { matchClose } = require('./forensic-stub-scan');
 
 // ── rule 1: todo-marker ──────────────────────────────────────────────
 // The marker word is case-sensitive (`todoList` is an identifier, not a marker)
-// and stands alone: `TODO_ITEMS`, `TODO/FIXME` and the "XXX-XXXX" phone mask are not it.
+// and stands alone: an upper-case constant built on it, a slash-joined list of the
+// words and a "triple-X" phone mask are not it.
 const WORD_RE = /(?<![\w\-/.'"`])(?:TODO|FIXME|XXX|HACK)(?![\w\-/'"`])/g;
 const LATER_RE = /\b[Ii]mplement(?:ed)?\s+later\b/;
-// A marker is a note to the next reader: it opens the comment (`// TODO fix`,
-// ` * FIXME`) or carries a colon / owner (`TODO(craig):`). The word inside a
-// sentence ("a TODO command", "SKIP / TODO") describes markers; it is not one.
+// A marker is a note to the next reader: it opens the comment or carries a colon /
+// owner (a bracketed name, then a colon). The word inside a sentence describes
+// markers; it is not one.
 const OPENER_RE = /(?<![`'"\w])(?:\/\/+|\/\*+|#+)\s*$|^\s*\*+\s*$/;
-// `TODO(owner):` and `TODO:` tag a note; `TODO("msg")` and `TODO()` are Kotlin's call;
-// `TODO / FIXME` is a list of marker words.
+// An owner in brackets or a colon tags a note; a quoted message or empty brackets
+// is Kotlin's built-in call; a slash-joined run of the words is a list of markers.
 const TAGGED_RE = /^(?::|\((?!["'`)]))/;
 const WORD_LIST_RE = /^\s*[/|,]\s*(?:TODO|FIXME|XXX|HACK)\b/;
 // `<marker>: implement` is claudeCompliance's finding (src/modules/claude-compliance.js

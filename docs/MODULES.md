@@ -70,7 +70,7 @@ Code that looks finished and does nothing. Source `src/modules/forensic-stub.js`
 
 ### Module 124: noSlop (2026-11-04; `standard`, `full`, `nuclear`; not `quick`, Craig's call under Boss Rule 3)
 
-Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"). Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
+Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"; `docs/NO-SLOP-RULES.md`). Eleven rules: three errors, eight warnings. Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
 
 | Rule | Severity | Fires | Not checked |
 |---|---|---|---|
@@ -84,10 +84,13 @@ Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"). Source `src/modu
 | `noSlop:multiple-h1` | warning | More than one H1 in a page | |
 | `noSlop:missing-state` | warning | A data component with no loading or error state | Empty states |
 | `noSlop:dep-unexplained` | warning | Diff mode only: a new package.json dependency that no commit message mentions | Dependency additions without a diff base |
+| `noSlop:banned-line` (`src/modules/no-slop-diff.js`) | error | Diff mode only: a line the change **adds** that carries one of the banned patterns of `docs/NO-SLOP-RULES.md` section 5: an unfinished-work word (to-do, fix-me, triple-X, hack, "not implemented", "implement later", filler Latin, "placeholder"), a TypeScript suppression directive in a comment, `: any` in `.ts` / `.tsx` / `.mts` / `.cts`, an empty `catch` (braces may sit on two added lines), `console.log` in code. One finding per added line; confidence is fixed at 1, so a comment line blocks. | The word as a regex literal, a prop / attribute / class name or a longer token; a catch whose comment gives a 10+ character reason; `console.log` under `modules.codeQuality.excludePaths`; `// no-slop-ok`. Not checked, said in the summary: no diff base ("banned lines (no diff base: run with --diff or --since)") |
 
 Owned elsewhere, not re-detected: `throw new Error("not implemented")`, lorem ipsum / placeholder text and mock data (`claudeCompliance`); `@ts-ignore` / `any` (`typescriptStrictness`); empty catch (`errorSwallow`); `console.log` (`codeQuality`); mock fallbacks, hollow routes, dead `onClick` and `.only` (`forensicStub`).
 
 **Suite `no-slop`** (13 modules: noSlop, forensicStub, errorSwallow, claudeCompliance, typescriptStrictness, codeQuality, secrets, hardcodedUrl, envVars, deadCode, duplicateCode, dependencies, fakeFixDetector): `gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate. Add it to a pre-push hook or CI step as an option; the `integrations/` templates are unchanged.
+
+**The CI step** (Craig 2026-11-04, mandatory for every platform that runs CI): `gatetest --module noSlop --since <base>` exits 1 on a `noSlop:banned-line` error. GateTest's own merge gate runs it as `node bin/gatetest.js --module noSlop --since origin/main` (`.gluecron/workflows/ci.yml`, right after the merge-base step). Any customer pipeline adds the same one line; `--suite no-slop --diff` runs the 13-module view locally. The rules are in `docs/NO-SLOP-RULES.md`.
 
 ### Supply-chain checks (2026-10-31; `dependencies` + `cveFeed`, module count unchanged at 122)
 
