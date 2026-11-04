@@ -1,7 +1,7 @@
 {
   "generatedAt": "2026-11-04",
   "source": "scripts/generate-mcp-remote-modules.js — generated from src/core/registry.js, do not hand-edit",
-  "count": 123,
+  "count": 124,
   "modules": [
     {
       "name": "syntax",
@@ -234,6 +234,10 @@
     {
       "name": "forensicStub",
       "description": "Forensic Stub — mock fallbacks on missing config, hollow route handlers, dead UI wires, focused tests and known-failure baselines"
+    },
+    {
+      "name": "noSlop",
+      "description": "No-Slop — unfinished-work markers, empty exports, fake successes, arbitrary Tailwind values, generated-UI defaults, filler copy, missing states and unexplained dependencies"
     },
     {
       "name": "typescriptStrictness",

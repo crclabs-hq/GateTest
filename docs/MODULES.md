@@ -68,6 +68,27 @@ Code that looks finished and does nothing. Source `src/modules/forensic-stub.js`
 | `forensicStub:dead-ui-wire` (error) | `onClick` / `onSubmit` bound to `() => {}`, `() => null`, a local empty function or a lone `console.log` | `() => setOpen(true)`, `handleSubmit` | Local-state-only handlers (too fuzzy to detect honestly) |
 | `forensicStub:drift-bypass` (error; skip / todo warning) | `.only(` on describe / it / test; a script, workflow or package.json script subtracting a known-failures baseline | `test.skip(cond, 'reason')` inside a test; the words in a comment | |
 
+### Module 124: noSlop (2026-11-04; `standard`, `full`, `nuclear`; not `quick`, Craig's call under Boss Rule 3)
+
+Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"). Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
+
+| Rule | Severity | Fires | Not checked |
+|---|---|---|---|
+| `noSlop:empty-body` | error | An exported function or method whose body is empty | Non-exported helpers |
+| `noSlop:fake-success` | error | A function that returns success without doing the work | Success produced two calls away |
+| `noSlop:todo-marker` | warning | An unfinished-work marker in code | |
+| `noSlop:arbitrary-value` | warning | A Tailwind arbitrary value (only when the repo uses Tailwind) | |
+| `noSlop:slop-gradient` | warning | A cliché gradient or glassmorphism in markup | Glassmorphism in raw CSS |
+| `noSlop:emoji-icon` | warning | An emoji used as an icon | |
+| `noSlop:filler-copy` | warning | Filler marketing copy | |
+| `noSlop:multiple-h1` | warning | More than one H1 in a page | |
+| `noSlop:missing-state` | warning | A data component with no loading or error state | Empty states |
+| `noSlop:dep-unexplained` | warning | Diff mode only: a new package.json dependency that no commit message mentions | Dependency additions without a diff base |
+
+Owned elsewhere, not re-detected: `throw new Error("not implemented")`, lorem ipsum / placeholder text and mock data (`claudeCompliance`); `@ts-ignore` / `any` (`typescriptStrictness`); empty catch (`errorSwallow`); `console.log` (`codeQuality`); mock fallbacks, hollow routes, dead `onClick` and `.only` (`forensicStub`).
+
+**Suite `no-slop`** (13 modules: noSlop, forensicStub, errorSwallow, claudeCompliance, typescriptStrictness, codeQuality, secrets, hardcodedUrl, envVars, deadCode, duplicateCode, dependencies, fakeFixDetector): `gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate. Add it to a pre-push hook or CI step as an option; the `integrations/` templates are unchanged.
+
 ### Supply-chain checks (2026-10-31; `dependencies` + `cveFeed`, module count unchanged at 122)
 
 These extend two existing modules rather than adding a 123rd, because they are the same job (what is in the dependency tree) and a new module would move every Sync Rule surface for no new capability. Helpers live in `src/core/supply-chain/`; tests in `tests/dependencies-supply-chain.test.js`. All three run at WARNING; the OSV malware match is an error.
