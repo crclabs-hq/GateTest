@@ -98,9 +98,9 @@ export default function CompliancePage() {
                     {data.controls.map((c) => (
                       <tr key={c.id} className="border-b border-gray-100">
                         <td className="py-2 pr-3 font-mono text-xs text-gray-700">{c.id}</td>
-                        <td className="py-2 pr-3"><span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${FRAMEWORK_COLOUR[c.framework]}`}>{c.framework}</span></td>
+                        <td className="py-2 pr-3"><span className={`px-2 py-0.5 rounded text-2xs font-bold uppercase ${FRAMEWORK_COLOUR[c.framework]}`}>{c.framework}</span></td>
                         <td className="py-2 pr-3 text-gray-800">{c.name}</td>
-                        <td className="py-2 pr-3"><span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${STATUS_COLOUR[c.status]}`}>{c.status.replace("_", " ")}</span></td>
+                        <td className="py-2 pr-3"><span className={`inline-block px-2 py-0.5 rounded text-2xs font-bold uppercase border ${STATUS_COLOUR[c.status]}`}>{c.status.replace("_", " ")}</span></td>
                         <td className="py-2 pr-3 text-xs text-gray-500 font-mono break-all">{c.evidence}</td>
                       </tr>
                     ))}

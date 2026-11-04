@@ -310,7 +310,7 @@ export default function TriageDashboard() {
                 {result.verdict.rationale}
               </p>
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                <div className="text-[10px] uppercase tracking-wider text-emerald-700 font-bold mb-1">
+                <div className="text-2xs uppercase tracking-wider text-emerald-700 font-bold mb-1">
                   Recommended next
                 </div>
                 <div className="text-sm text-gray-900 leading-relaxed whitespace-pre-wrap">
@@ -340,7 +340,7 @@ export default function TriageDashboard() {
                       </span>
                     </header>
                     {!layer.ok && layer.error && (
-                      <div className="text-[11px] text-red-600 mb-2 break-words">
+                      <div className="text-2xs text-red-600 mb-2 break-words">
                         {layer.error}
                       </div>
                     )}
@@ -358,7 +358,7 @@ export default function TriageDashboard() {
                         string for every single issue. */}
                     {layer.modulesBrief && layer.modulesBrief.length > 0 && (
                       <div className="mb-3">
-                        <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold mb-1.5">
+                        <div className="text-2xs uppercase tracking-wider text-gray-500 font-bold mb-1.5">
                           Module breakdown
                         </div>
                         <ul className="space-y-0.5">
@@ -385,7 +385,7 @@ export default function TriageDashboard() {
                       )
                     ) : (
                       <>
-                        <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold mb-1.5">
+                        <div className="text-2xs uppercase tracking-wider text-gray-500 font-bold mb-1.5">
                           Top findings
                         </div>
                         <ul className="space-y-1.5">
@@ -396,7 +396,7 @@ export default function TriageDashboard() {
                                 aria-label={f.severity}
                               />
                               <div className="min-w-0 flex-1">
-                                <div className="font-mono text-gray-500 text-[10px] uppercase tracking-wider">
+                                <div className="font-mono text-gray-500 text-2xs uppercase tracking-wider">
                                   {f.module}
                                 </div>
                                 <div className="text-gray-700 break-words">
