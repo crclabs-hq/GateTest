@@ -38,6 +38,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$REPO_ROOT/scripts/new-box/lib-harden.sh"
 # shellcheck source=scripts/new-box/lib-nft.sh
 . "$REPO_ROOT/scripts/new-box/lib-nft.sh"
+# shellcheck source=scripts/new-box/lib-serving.sh
+. "$REPO_ROOT/scripts/new-box/lib-serving.sh"
 
 # GATETEST_REPO_URL exists only so the Docker proof can clone a local copy.
 REPO_URL="${GATETEST_REPO_URL:-https://gluecron.com/ccantynz/gatetest.git}"
@@ -269,6 +271,7 @@ install -m 0755 "$APP_DIR/scripts/gatetest-db-backup.sh" /usr/local/sbin/gatetes
 install -m 0755 "$APP_DIR/scripts/new-box/db-fingerprint.sh" /usr/local/sbin/gatetest-db-fingerprint.sh
 install -m 0755 "$APP_DIR/scripts/new-box/offbox-enroll.sh" /usr/local/sbin/gatetest-offbox-enroll
 # The existing installers own the shared units (ticks, pull-deploy, secrets-apply).
+serving_state_save   # before any installer touches caddy or the timers (lib-serving.sh)
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-pull-deploy.sh"
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-secrets.sh"
 for u in tick watches; do
@@ -293,9 +296,9 @@ else
 fi
 systemctl daemon-reload
 ACME_EMAIL="$ACME_EMAIL" SITE_HOST="$SITE_HOST" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
-# Do NOT start Caddy with this config before DNS points here: every ACME
-# attempt would fail and Let's Encrypt rate-limits failed validations.
-systemctl stop caddy
+# First install: Caddy stays stopped until DNS points here. Re-run on a serving
+# box: restarted onto the validated config, never left stopped (lib-serving.sh, ADR-009 section 7).
+serving_state_settle
 systemctl enable caddy gatetest-web >/dev/null
 if [ "$nft_files" -gt 0 ]; then
   printf '# Managed by bootstrap.sh: every table here is GateTest\x27s own; ufw keeps its chains.\ninclude "/etc/gatetest/nftables.d/*.nft"\n' > /etc/gatetest/nftables.conf
@@ -305,8 +308,9 @@ if [ "$nft_files" -gt 0 ]; then
 fi
 systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer >/dev/null
 # The tick timers and the pull-deploy timer start only after the app is
-# serving (ADR-009 stage 3); install-pull-deploy.sh enabled the deploy timer.
-systemctl disable --now gatetest-pull-deploy.timer >/dev/null 2>&1 || true
+# serving (ADR-009 stage 3); install-pull-deploy.sh enabled the deploy timer, so
+# put it back to what it was before this run (off on a first install, on if it was).
+serving_state_settle_timers
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
 step "app: preflight"
