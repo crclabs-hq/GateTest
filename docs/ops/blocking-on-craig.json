@@ -632,39 +632,36 @@
                               "title": "Order gatetest-1 (Vultr, Ubuntu 24.04, a small class you choose) and add your SSH public key at order time",
                               "since": "2026-11-02",
                               "unblocks": "Everything in ADR-009: the box GateTest moves to before box 161 is destroyed.",
-                              "step": "Vultr: deploy Ubuntu 24.04 in the region you want; choose the class (the ADR's sizing check says what to measure; about 2 vCPU / 4 GB RAM is the expected fit); tick your SSH key. Tell the session the HOSTNAME, never the address (the address is not committed anywhere).",
+                              "step": "Done 2026-11-03: gatetest-1 ordered (Vultr Chicago, vhp-2c-4gb-amd, Ubuntu 24.04). Original step: Vultr: deploy Ubuntu 24.04 in the region you want; choose the class (the ADR's sizing check says what to measure; about 2 vCPU / 4 GB RAM is the expected fit); tick your SSH key. Tell the session the HOSTNAME, never the address (the address is not committed anywhere).",
                               "where": "Vultr dashboard",
                               "priority": 1,
-                              "done": true,
-                              "doneNote": "Done 2026-11-03: gatetest-1 ordered (Vultr Chicago, vhp-2c-4gb-amd, Ubuntu 24.04)."
+                              "done": true
                     },
                     {
                               "id": "adr-009-bootstrap-secrets",
                               "title": "On gatetest-1: run scripts/new-box/bootstrap.sh and type the bootstrap secrets into website/.env.local",
                               "since": "2026-11-02",
                               "unblocks": "The box can serve; env-preflight.sh prints ready. The master key must be the SAME one as today or the migrated vault cannot be read.",
-                              "step": "SSH in, clone or copy the repo, run: SITE_HOST=<hostname> ACME_EMAIL=<address> bash scripts/new-box/bootstrap.sh (it asks for the read-only Gluecron deploy token on the terminal). Then edit /opt/gatetest/website/.env.local (mode 600) and type the names the preflight lists as missing. No value through chat.",
+                              "step": "Done 2026-11-03: bootstrap at f2242fdb, verify-host --profile app 96 PASS 0 FAIL; preflight ready (database external: Neon until the DB window, Craig: \"App now, DB later\"). The vault master key was generated on the box: 161 never had one and platform_secrets held 0 rows, so nothing was lost. Original step: SSH in, clone or copy the repo, run: SITE_HOST=<hostname> ACME_EMAIL=<address> bash scripts/new-box/bootstrap.sh (it asks for the read-only Gluecron deploy token on the terminal). Then edit /opt/gatetest/website/.env.local (mode 600) and type the names the preflight lists as missing. No value through chat.",
                               "where": "The new box, as root",
                               "priority": 1,
                               "done": true,
                               "after": [
                                         "adr-009-order-box"
-                              ],
-                              "doneNote": "Done 2026-11-03: bootstrap at f2242fdb, verify-host --profile app 96 PASS 0 FAIL; preflight ready (database external: Neon until the DB window, Craig: \"App now, DB later\"). The vault master key was generated on the box: 161 never had one and platform_secrets held 0 rows, so nothing was lost."
+                              ]
                     },
                     {
                               "id": "adr-009-dns-flip",
                               "title": "Flip DNS for the site and www to gatetest-1, then restart Caddy",
                               "since": "2026-11-02",
                               "unblocks": "GateTest serves from its own box.",
-                              "step": "After the session reports the data migration verified (fingerprints identical, one backup and one restore drill ok): change the A records, then run systemctl restart caddy on the new box so certificates are requested only once DNS points there. Stop 161's worker tick and pull-deploy timer at the same time.",
+                              "step": "Done 2026-11-04 (Craig): gatetest.io and www A records on gatetest-1 (Cloudflare, DNS only). Caddy restarted, certificate obtained for gatetest.io; tick and watches timers enabled and firing; https://gatetest.io/api/platform-status commit 3dd5fdf5 = Gluecron main; /api/health/deep db ok. Done out of the listed order: the data migration is deferred to its own window (ADR-009 \"Cutover order as executed\"). gatetest.ai is NOT moved: its zone is on ns1/ns2.tallrig.net, so the change was asked of the Tallrig session; until then 161 serves the .ai redirect. Original step: After the session reports the data migration verified (fingerprints identical, one backup and one restore drill ok): change the A records, then run systemctl restart caddy on the new box so certificates are requested only once DNS points there. Stop 161's worker tick and pull-deploy timer at the same time.",
                               "where": "Cloudflare DNS (DNS-only) and the new box",
                               "priority": 1,
                               "done": true,
                               "after": [
                                         "adr-009-bootstrap-secrets"
-                              ],
-                              "doneNote": "Done 2026-11-04 (Craig): gatetest.io and www A records on gatetest-1 (Cloudflare, DNS only). Caddy restarted, certificate obtained for gatetest.io; tick and watches timers enabled and firing; https://gatetest.io/api/platform-status commit 3dd5fdf5 = Gluecron main; /api/health/deep db ok. Done out of the listed order: the data migration is deferred to its own window (ADR-009 \"Cutover order as executed\"). gatetest.ai is NOT moved: its zone is on ns1/ns2.tallrig.net, so the change was asked of the Tallrig session; until then 161 serves the .ai redirect."
+                              ]
                     },
                     {
                               "id": "gatetest-ai-dns-to-gatetest-1",

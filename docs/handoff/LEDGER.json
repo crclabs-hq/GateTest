@@ -7,11 +7,11 @@
   "entries": [
     {
       "id": "record-gatetest-1-cutover-2026-11-04",
-      "kind": "state",
+      "kind": "box-step",
       "owner": "ccantynz@gmail.com session (Craig: \"we need to move off box 161 this morning\")",
       "title": "gatetest.io serves from GateTest's own box gatetest-1; gatetest.ai still answers from 161 until Tallrig moves its DNS",
       "ref": "PRs #7902 (scan users before nft rules), #7905 f2242fdb (legacy hosts, OnActiveSec timers, Node ownership, ufw egress), #7919 3dd5fdf5 (apport masked so fs.suid_dumpable=0 survives reboot; applied by hand on gatetest-1). Blocking queue: adr-009-order-box, -bootstrap-secrets, -dns-flip done; gatetest-ai-dns-to-gatetest-1 added.",
-      "state": "Measured 2026-11-04 ~05:10Z: gatetest.io and www resolve to gatetest-1 (Cloudflare and Google public resolvers); https://gatetest.io 200, www 308 to apex; /api/platform-status commit 3dd5fdf5 = origin/main; /api/health/deep db ok, mail ok, queue degraded and ai unknown (both predate the move, same as on 161); tick and watches timers enabled and returning 200; pull-deploy cycling. Database still Neon (Craig: app now, DB later). https://gatetest.ai/badge/x/y 308 to the same path on gatetest.io, served by 161. Known hazard: re-running scripts/new-box/bootstrap.sh on a serving box stops Caddy and disables the pull-deploy timer; fix in flight on branch fix/bootstrap-rerun-on-serving-box. Until it merges, do not re-run bootstrap on gatetest-1.",
+      "state": "Measured 2026-11-04 ~05:10Z: gatetest.io and www resolve to gatetest-1 (Cloudflare and Google public resolvers); gatetest.io 200, www 308 to apex; /api/platform-status commit 3dd5fdf5 = origin/main; /api/health/deep db ok, mail ok, queue degraded and ai unknown (both predate the move, same as on 161); tick and watches timers enabled and returning 200; pull-deploy cycling. Database still Neon (Craig: app now, DB later). gatetest.ai/badge/x/y 308 to the same path on gatetest.io, served by 161. Known hazard: re-running scripts/new-box/bootstrap.sh on a serving box stops Caddy and disables the pull-deploy timer; fix in flight on branch fix/bootstrap-rerun-on-serving-box. Until it merges, do not re-run bootstrap on gatetest-1.",
       "nextAction": "Tallrig moves gatetest.ai records; then verify .ai certificate and 308 on gatetest-1 and stop/disable GateTest's units on 161 (needs a 161 shell: Tallrig session or Craig). Then the Neon-to-local DB window, the backup GPG key and gatetest-backup-1. Box 161 is destroyed only after Gluecron, Tallrig DNS and Jarvis (see blocking box-161-not-yet-destroyable) are clear."
     },
     {
