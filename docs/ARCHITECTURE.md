@@ -75,6 +75,10 @@ BaseModule (abstract)
   └── Added to suites in src/core/config.js
 ```
 
+### Licensed modules (ADR-011)
+
+A module listed in `LICENSED_MODULES` (`src/core/licensed-modules.js`, module id to entitlement; today `noSlop` to `no-slop`) runs only when the run holds the entitlement. `resolveEntitlements` resolves once per run, in this order: a hosted dispatcher grant (`licensedModules` in the runner options, no network; a hosted run never takes the owner key or the environment key), the first-party `.gatetest.json` `owner` (`FIRST_PARTY_OWNER` in `src/core/admin-override.js`), then `GATETEST_API_KEY` verified by `src/core/license-client.js` against `POST /api/v1/license/verify` (5 s timeout). Anything else, including an unreachable verifier, is `not checked` and is recorded through the existing not-checked path (a passing info check marked `notChecked`, the module filed `skipped`); the exit code is unaffected. The key is read from the environment only, never from `.gatetest.json`, and is never logged. Local gating is a product boundary, not a cryptographic one (the engine is open JavaScript); the enforced boundary is hosted.
+
 ### Stateless control-plane rules (the Vercel-era "Serverless Rules", superseded 2026-10-23)
 The serverless checklist was contradicted by the system as built — every
 hosted scan runs through `scan_queue` and the worker tick (see HOSTED SCAN
@@ -273,6 +277,7 @@ pushed SHA (`runScan(repoUrl, tier, { ref })`), and responses carry
 `coverage { filesAnalysed, filesInRepo, truncated, engine }` so a customer can
 see how much of the repo the engine actually saw. `tests/scan-engine-dispatch.test.js`
 fails the suite if any path bypasses the dispatcher.
+The dispatcher derives `licensedModules` from the scan's tier (`website/app/lib/licensed-entitlement.js`); Quick and the free public-repo PR path carry none, and the comment and status page say so.
 
 **Why:** until 2026-08-18 only `/api/scan/run` bridged to the real engine; the
 worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a

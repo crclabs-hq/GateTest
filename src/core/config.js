@@ -163,7 +163,6 @@ const DEFAULT_CONFIG = {
       'flakyTests',
       'errorSwallow',
       'forensicStub',
-      'noSlop',
       'nPlusOne',
       'retryHygiene',
       'raceCondition',
