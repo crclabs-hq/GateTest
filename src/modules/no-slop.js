@@ -9,8 +9,9 @@
  *            "implement" form (claudeCompliance's), tests, strings, `todoList`,
  *            the word inside a sentence, Kotlin's TODO("msg") call.
  *   error:   empty-body       An EXPORTED function whose body is empty or only a
- *            comment. Quiet: noop / identity / void* names, default parameter
- *            values, constructors, locals, bodiless overloads, `.d.ts`.
+ *            comment. Quiet: names with a noop segment / identity / void*, a
+ *            vscode file's deactivate, default params, constructors, locals,
+ *            bodiless overloads, `.d.ts`.
  *   error:   fake-success     A function named for an action (validate, save,
  *            send, charge, deploy, ...) whose whole body is `return true;` or
  *            `return { success: true };` and the like. Quiet: predicates,
@@ -201,7 +202,7 @@ class NoSlopModule extends BaseModule {
   _codeHits(content, masked) {
     const out = [];
     if (MARKER_QUICK_RE.test(content)) out.push(...Code.scanTodoMarkers(content, masked));
-    out.push(...Code.scanEmptyBodies(masked), ...Code.scanFakeSuccess(masked));
+    out.push(...Code.scanEmptyBodies(masked, content), ...Code.scanFakeSuccess(masked));
     return out;
   }
 
