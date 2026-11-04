@@ -19,6 +19,13 @@ harden_packages() {
 
 harden_sysctl() {
   put infra/sysctl/99-gatetest-hardening.conf /etc/sysctl.d/99-gatetest-hardening.conf 0644
+  # Ubuntu's apport writes fs.suid_dumpable=2 at boot, after sysctl.d has applied 0,
+  # so the hardened value lasts only until the first reboot (measured on alecrae-1,
+  # 2026-11-03). Crash reports are not used on a server box: stop it and mask it.
+  if systemctl cat apport.service >/dev/null 2>&1; then
+    systemctl disable --now apport.service >/dev/null 2>&1 || true
+    systemctl mask apport.service >/dev/null
+  fi
   sysctl --system >/dev/null
 }
 
