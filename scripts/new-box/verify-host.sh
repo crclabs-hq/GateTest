@@ -157,6 +157,8 @@ bl_sysctl() {
     case "$k" in
       kernel.unprivileged_bpf_disabled) [ "$got" != 0 ] && pass sysctl.value "$k=$got" "$k" || fail sysctl.value "$k=$got, want non-zero" "$k" ;;
       kernel.kptr_restrict|kernel.sysrq) [ "$got" -ge "$want" ] 2>/dev/null && pass sysctl.value "$k=$got" "$k" || { [ "$k" = kernel.sysrq ] && [ "$got" = 0 ] && pass sysctl.value "$k=$got" "$k" || fail sysctl.value "$k=$got, want $want" "$k"; } ;;
+      # apport resets suid_dumpable to 2 at boot, after sysctl.d: say so in the FAIL.
+      fs.suid_dumpable) [ "$got" = "$want" ] && pass sysctl.value "$k=$got" "$k" || fail sysctl.value "$k=$got, want $want (on Ubuntu, apport rewrites it at boot: mask apport.service and re-apply sysctl.d, as bootstrap's harden_sysctl does)" "$k" ;;
       *) [ "$got" = "$want" ] && pass sysctl.value "$k=$got" "$k" || fail sysctl.value "$k=$got, want $want" "$k" ;;
     esac
   done

@@ -885,3 +885,40 @@ describe('a ruleset may only name users that bootstrap creates first (the 2026-1
     assert.ok(re.source.includes('alnum'));
   });
 });
+
+describe('apport cannot undo fs.suid_dumpable after a reboot (alecrae-1, 2026-11-03)', () => {
+  // Run harden_sysctl for real with systemctl, sysctl and put stubbed: the stub log
+  // says what it would have done to the box.
+  function runHardenSysctl(apportInstalled) {
+    const dir = makeTempDir('apport-');
+    const log = path.join(dir, 'log');
+    const stub = (name, body) => {
+      fs.writeFileSync(path.join(dir, name), `#!/usr/bin/env bash\necho "${name} $*" >> "${log}"\n${body}\n`, { mode: 0o755 });
+    };
+    stub('systemctl', `[ "$1" = cat ] && exit ${apportInstalled ? 0 : 1}; exit 0`);
+    stub('sysctl', 'exit 0');
+    const script = `source "${path.join(ROOT, 'scripts/new-box/lib-harden.sh')}"; put() { echo "put $*" >> "${log}"; }; harden_sysctl`;
+    const r = spawnSync('bash', ['-c', script], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, REPO_ROOT: ROOT }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const out = fs.readFileSync(log, 'utf8').trim().split('\n');
+    fs.rmSync(dir, { recursive: true, force: true });
+    return out;
+  }
+  it('apport present: disabled and masked before sysctl.d is re-applied', () => {
+    const out = runHardenSysctl(true);
+    const mask = out.indexOf('systemctl mask apport.service');
+    assert.ok(out.includes('systemctl disable --now apport.service'), out.join('\n'));
+    assert.ok(mask >= 0, out.join('\n'));
+    assert.ok(out.indexOf('sysctl --system') > mask, 'sysctl --system must run after apport is masked');
+  });
+  it('control: apport absent: nothing is masked, sysctl.d is still applied', () => {
+    const out = runHardenSysctl(false);
+    assert.ok(!out.some((l) => /mask|disable/.test(l)), out.join('\n'));
+    assert.ok(out.includes('sysctl --system'));
+  });
+  it('verify-host names apport in the suid_dumpable FAIL, and only there', () => {
+    const t = read('scripts/new-box/verify-host.sh');
+    assert.match(t, /fs\.suid_dumpable\)[^\n]*fail sysctl\.value[^\n]*apport/);
+    assert.equal((t.match(/apport rewrites it at boot/g) || []).length, 1);
+  });
+});
