@@ -1,0 +1,235 @@
+'use strict';
+/**
+ * Pure scanners behind the noSlop module, CODE half (rules 1, 2, 3 and 10).
+ * The UI half is src/modules/no-slop-ui.js; the walk, scope and finding
+ * plumbing is src/modules/no-slop.js.
+ *
+ * Each scanner takes one file's raw text and its MASKED text
+ * (src/core/source-strip.js: strings, regexes and comments blanked, offsets
+ * preserved) and returns `[{ rule, line | offset, severity, message, fix }]`.
+ * Every deciding regex runs on the masked text, so a fixture string or a
+ * sentence in a comment can never fire a code rule. The raw text is read only
+ * where the evidence lives inside a comment (rule 1).
+ */
+
+const path = require('path');
+const { literalKindAt } = require('../core/source-strip');
+const { matchClose } = require('./forensic-stub-scan');
+
+// ── rule 1: todo-marker ──────────────────────────────────────────────
+// The marker word is case-sensitive (`todoList` is an identifier, not a marker)
+// and stands alone: `TODO_ITEMS`, `TODO/FIXME` and the "XXX-XXXX" phone mask are not it.
+const WORD_RE = /(?<![\w\-/.'"`])(?:TODO|FIXME|XXX|HACK)(?![\w\-/'"`])/g;
+const LATER_RE = /\b[Ii]mplement(?:ed)?\s+later\b/;
+// A marker is a note to the next reader: it opens the comment (`// TODO fix`,
+// ` * FIXME`) or carries a colon / owner (`TODO(craig):`). The word inside a
+// sentence ("a TODO command", "SKIP / TODO") describes markers; it is not one.
+const OPENER_RE = /(?<![`'"\w])(?:\/\/+|\/\*+|#+)\s*$|^\s*\*+\s*$/;
+// `TODO(owner):` and `TODO:` tag a note; `TODO("msg")` and `TODO()` are Kotlin's call;
+// `TODO / FIXME` is a list of marker words.
+const TAGGED_RE = /^(?::|\((?!["'`)]))/;
+const WORD_LIST_RE = /^\s*[/|,]\s*(?:TODO|FIXME|XXX|HACK)\b/;
+// `<marker>: implement` is claudeCompliance's finding (src/modules/claude-compliance.js
+// stub patterns); it is not re-reported here.
+const OWNED_ELSEWHERE_RE = /^(?:TODO|FIXME):?\s*implement\b/i;
+
+function markerIn(line) {
+  WORD_RE.lastIndex = 0;
+  for (let m = WORD_RE.exec(line); m; m = WORD_RE.exec(line)) {
+    const rest = line.slice(m.index + m[0].length);
+    if (OWNED_ELSEWHERE_RE.test(line.slice(m.index)) || WORD_LIST_RE.test(rest)) continue;
+    if (OPENER_RE.test(line.slice(0, m.index)) || TAGGED_RE.test(rest)) return { word: m[0], index: m.index };
+  }
+  const later = LATER_RE.exec(line);
+  return later ? { word: later[0], index: later.index } : null;
+}
+
+function scanTodoMarkers(raw, masked) {
+  const rawLines = raw.split(/\r?\n/);
+  const maskedLines = masked.split(/\r?\n/);
+  const hits = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const m = markerIn(rawLines[i]);
+    if (!m || literalKindAt(rawLines, maskedLines, i, m.index) !== 'comment') continue;
+    hits.push({
+      rule: 'todo-marker',
+      line: i + 1,
+      severity: 'warning',
+      message: `Unfinished-work marker "${m.word}" left in a comment in production code`,
+      fix: 'Finish the work, delete the marker, or open a tracked issue and reference it. A deliberate one: add // no-slop-ok on the line above.',
+    });
+  }
+  return hits;
+}
+
+// ── shared: find a function body after a parameter list ──────────────
+/** Index of the `{` that opens a body after `)` at `closeParen`, or -1. */
+function bodyOpenAfter(masked, closeParen, arrow) {
+  const re = arrow ? /^\s*(?::[^{;=]*)?\s*=>\s*\{/ : /^\s*(?::[^{;=]*)?\s*\{/;
+  const m = re.exec(masked.slice(closeParen + 1, closeParen + 400));
+  return m ? closeParen + m[0].length : -1;
+}
+
+/** `{ open, close }` of the body whose `(` is at `openParen`, or null. */
+function bodyOf(masked, openParen, arrow) {
+  const closeParen = matchClose(masked, openParen);
+  if (closeParen < 0) return null;
+  const open = bodyOpenAfter(masked, closeParen, arrow);
+  if (open < 0) return null;
+  const close = matchClose(masked, open);
+  return close < 0 ? null : { open, close };
+}
+
+// ── rule 2: empty-body ───────────────────────────────────────────────
+const NOOP_NAME_RE = /^(noop|noOp|no_op|identity|void\w*)$/i;
+const EXPORTED_FORMS = [
+  // export [default] [async] function name(  — a declaration
+  { re: /\bexport\s+(?:default\s+)?(?:async\s+)?function\b\s*\*?\s*([A-Za-z_$][\w$]*)?\s*(?:<[^>(]*>)?\s*\(/g, arrow: () => false },
+  // export const name = [async] [function] (  — arrow or function expression
+  { re: /\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+?)?=\s*(?:async\s+)?(function\b[^(]*)?\(/g, arrow: (m) => !m[2] },
+  // exports.name = / module.exports.name =
+  { re: /\b(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(function\b[^(]*)?\(/g, arrow: (m) => !m[2] },
+];
+
+function scanEmptyBodies(masked) {
+  const hits = [];
+  if (!/\bexports?\b/.test(masked)) return hits;
+  for (const { re, arrow } of EXPORTED_FORMS) {
+    re.lastIndex = 0;
+    for (let m = re.exec(masked); m; m = re.exec(masked)) {
+      const name = m[1] || 'default';
+      if (NOOP_NAME_RE.test(name)) continue;
+      const body = bodyOf(masked, m.index + m[0].length - 1, arrow(m));
+      if (!body || masked.slice(body.open + 1, body.close).trim() !== '') continue;
+      hits.push({
+        rule: 'empty-body',
+        offset: m.index,
+        severity: 'error',
+        message: `Exported function "${name}" has an empty body (or only a comment): callers get success and nothing happens`,
+        fix: 'Implement it, throw a clear "unsupported" error, or stop exporting it. A deliberate no-op is named noop/identity.',
+      });
+    }
+  }
+  return hits;
+}
+
+// ── rule 3: fake-success ─────────────────────────────────────────────
+const ACTION_VERBS = [
+  'validate', 'verify', 'check', 'save', 'send', 'delete', 'remove', 'update', 'sync', 'process',
+  'upload', 'publish', 'authenticate', 'authorize', 'charge', 'refund', 'migrate', 'deploy', 'run',
+  'execute', 'submit', 'persist', 'write', 'notify', 'connect',
+];
+// The verb must END at a word boundary of the identifier: `runner` and
+// `checkout` are not `run` / `check`; `runAll` and `check_all` are.
+const VERB_RE = new RegExp(`^(?:${ACTION_VERBS.join('|')})(?:$|[A-Z_0-9$])`);
+const FAKE_BODY_RE = /^return (?:true|\{ ?(?:success|ok|done) ?: ?true ?,? ?\}|Promise\.resolve\((?:true|\{ ?success ?: ?true ?,? ?\})\));?$/;
+// NAME(  — a declaration or a method;  NAME = / NAME: [async] [function] (  — an assignment.
+const CALL_LIKE_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:<[^>(){}]*>)?\s*\(/g;
+const ASSIGNED_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::\s*[A-Za-z_$][\w$<>[\]., |&]*)?\s*[:=]\s*(?:async\s+)?(function\b[^(]*)?\(/g;
+
+function nameWordList(name) {
+  return name.split(/(?=[A-Z])|[_\d$]+/).filter(Boolean).map((w) => w.toLowerCase());
+}
+
+/** A health probe answers a constant on purpose. */
+function isHealthProbe(name) {
+  return nameWordList(name).some((w) => w === 'ping' || w.startsWith('health'));
+}
+
+function isActionName(name) {
+  const lowered = name.charAt(0).toLowerCase() + name.slice(1);
+  return VERB_RE.test(lowered) && !isHealthProbe(name);
+}
+
+function fakeSuccessHit(name, offset) {
+  return {
+    rule: 'fake-success',
+    offset,
+    severity: 'error',
+    message: `"${name}" is named for an action but its whole body returns success without doing it`,
+    fix: 'Do the work and return its real result, or throw. If it is a deliberate stub keep it out of production code.',
+  };
+}
+
+function collectFunctions(masked, re, arrowOf) {
+  const found = [];
+  re.lastIndex = 0;
+  for (let m = re.exec(masked); m; m = re.exec(masked)) {
+    if (!isActionName(m[1])) continue;
+    const body = bodyOf(masked, m.index + m[0].length - 1, arrowOf(m));
+    if (body) found.push({ name: m[1], offset: m.index, body });
+  }
+  return found;
+}
+
+function scanFakeSuccess(masked) {
+  if (!/\breturn\b/.test(masked)) return [];
+  const seen = new Set();
+  const hits = [];
+  const all = [
+    ...collectFunctions(masked, CALL_LIKE_RE, () => false),
+    ...collectFunctions(masked, ASSIGNED_RE, (m) => !m[2]),
+  ];
+  for (const f of all) {
+    if (seen.has(f.body.open)) continue;
+    seen.add(f.body.open);
+    const text = masked.slice(f.body.open + 1, f.body.close).replace(/\s+/g, ' ').trim();
+    if (FAKE_BODY_RE.test(text)) hits.push(fakeSuccessHit(f.name, f.offset));
+  }
+  return hits;
+}
+
+// ── rule 10: dep-unexplained (pure part; the git calls are in no-slop.js) ──
+const DEP_SECTIONS = ['dependencies', 'devDependencies'];
+const ALL_SECTIONS = [...DEP_SECTIONS, 'optionalDependencies', 'peerDependencies'];
+
+function parseJson(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Names in dependencies/devDependencies of `now` that no section of `base` has. */
+function addedDependencies(base, now) {
+  const had = new Set();
+  for (const s of ALL_SECTIONS) for (const k of Object.keys((base && base[s]) || {})) had.add(k);
+  const added = [];
+  for (const s of DEP_SECTIONS) {
+    for (const k of Object.keys((now && now[s]) || {})) if (!had.has(k) && !added.includes(k)) added.push(k);
+  }
+  return added;
+}
+
+/** Is `name` a word in the commit messages `log`? (`@scope/pkg` is matched whole.) */
+function mentionedIn(name, log) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w@/-])${escaped}(?![\\w-])`, 'i').test(log);
+}
+
+/** Does this repo use Tailwind? package.json, tailwind.config.*, or a stylesheet. `readText(file)` is the caller's reader. */
+function usesTailwind(files, readText) {
+  for (const f of files) {
+    const base = path.basename(f);
+    if (/^tailwind\.config\.[cm]?[jt]s$/.test(base)) return true;
+    if (base === 'package.json') {
+      const pkg = parseJson(readText(f) || '');
+      const all = pkg ? { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies } : {};
+      if (Object.prototype.hasOwnProperty.call(all, 'tailwindcss')) return true;
+    }
+  }
+  return files.some((f) => f.endsWith('.css') && /@tailwind\b|@import\s+["']tailwindcss/.test(readText(f) || ''));
+}
+
+module.exports = {
+  usesTailwind,
+  scanTodoMarkers,
+  scanEmptyBodies,
+  scanFakeSuccess,
+  addedDependencies,
+  mentionedIn,
+  parseJson,
+  isActionName,
+};

@@ -163,6 +163,7 @@ const DEFAULT_CONFIG = {
       'flakyTests',
       'errorSwallow',
       'forensicStub',
+      'noSlop',
       'nPlusOne',
       'retryHygiene',
       'raceCondition',
@@ -224,6 +225,7 @@ const DEFAULT_CONFIG = {
       'flakyTests',
       'errorSwallow',
       'forensicStub',
+      'noSlop',
       'nPlusOne',
       'retryHygiene',
       'raceCondition',
@@ -328,6 +330,7 @@ const DEFAULT_CONFIG = {
       'flakyTests',
       'errorSwallow',
       'forensicStub',
+      'noSlop',
       'nPlusOne',
       'retryHygiene',
       'raceCondition',
@@ -391,6 +394,23 @@ const DEFAULT_CONFIG = {
       'architectureDrift',
       'intentVerification',
       'regressionPredictor',
+    ],
+    // Craig 2026-11-04 No-Slop gate: `gatetest --suite no-slop --diff` is the
+    // pre-merge banned-pattern check. Static modules only (no browser, no URL).
+    'no-slop': [
+      'noSlop',
+      'forensicStub',
+      'errorSwallow',
+      'claudeCompliance',
+      'typescriptStrictness',
+      'codeQuality',
+      'secrets',
+      'hardcodedUrl',
+      'envVars',
+      'deadCode',
+      'duplicateCode',
+      'dependencies',
+      'fakeFixDetector',
     ],
     // WordPress side product (wp subdomain) — Boss Rule D, Craig 2026-05-13.
     // Reuses some general-purpose modules from the developer suites where
