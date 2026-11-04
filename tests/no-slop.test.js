@@ -390,7 +390,7 @@ describe('noSlop - missing-state', () => {
     assert.strictEqual(f.length, 0);
   });
   it('quiet: lifecycle words count as a loading state (phase, connecting, reconnecting, retry), each alone', async () => {
-    for (const word of ['phase', 'connecting', 'reconnecting', 'retry']) {
+    for (const word of ['phase', 'connecting', 'reconnecting', 'retry', 'running', 'busy', 'inProgress', 'in_progress']) {
       const f = await rule(tmp, 'missing-state', 'app/u/H.tsx', jsx(
         'export function H() {', `  const [${word}, set] = useState(0);`, '  useEffect(() => { fetch("/u").catch(() => set(1)); }, []);', `  return <p>{${word}}</p>;`, '}'));
       assert.strictEqual(f.length, 1, `${word}: error still missing`);

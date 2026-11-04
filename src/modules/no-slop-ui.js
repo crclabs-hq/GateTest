@@ -232,8 +232,8 @@ const FETCH_CALL_RE = /\bfetch\s*\(/g;
 // fetch(input, init) is a wrapper forwarding its caller's request, not a load.
 const FORWARDED_FETCH_RE = /^\(\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*\)$/;
 const MUTATING_METHOD_RE = /\bmethod\s*:\s*["'`](?!GET["'`])/i;
-// Lifecycle words count: phase / connecting / retry are loading; unavailable / fallback / cannot_tell / degraded are error.
-const LOADING_RE = /loading|pending|isFetching|skeleton|spinner|suspense|phase|connecting|reconnecting|retry/i;
+// Lifecycle words count: phase / connecting / retry / running / busy / in_progress are loading; unavailable / fallback / cannot_tell / degraded are error.
+const LOADING_RE = /loading|pending|isFetching|skeleton|spinner|suspense|phase|connecting|reconnecting|retry|running|busy|in[_-]?progress/i;
 const ERROR_RE = /error|isError|failed|reject|unavailable|fallback|cannot[_-]?tell|degraded/i;
 
 /** Offset of the first `fetch(` that reads (a write is not a load), or -1. */
