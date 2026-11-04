@@ -186,8 +186,10 @@ function scanClassStrings(raw, masked, { tailwind, tokens }) {
           rule: 'arbitrary-value',
           offset: a.offset,
           severity: 'warning',
-          message: `Tailwind arbitrary value "${a.cls}" is on the spacing/colour scale: use ${a.use}`,
-          fix: `Replace ${a.cls} with ${a.use}.`,
+          message: a.use
+            ? `Tailwind arbitrary value "${a.cls}" is on the spacing/colour scale: use ${a.use}`
+            : `Tailwind arbitrary value "${a.cls}" is off the spacing/colour scale: use the nearest step or add a token`,
+          fix: a.use ? `Replace ${a.cls} with ${a.use}.` : 'Use the nearest scale step (p-4, text-slate-600) or add a token to the Tailwind theme.',
         });
       }
     }

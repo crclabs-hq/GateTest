@@ -17,9 +17,9 @@
  *            send, charge, deploy, ...) whose whole body is `return true;` or
  *            `return { success: true };` and the like. Quiet: predicates,
  *            any other statement, health probes.
- *   warning: arbitrary-value  A Tailwind bracket utility whose value a token already
- *            names (`p-[16px]` is p-4; a hex the @theme defines), ONLY in a Tailwind
- *            repo. Quiet: one-offs (blur-[120px], 78vh, 13px), calc/var/url, comments.
+ *   warning: arbitrary-value  A Tailwind bracket px/rem/em length or hex/rgb/hsl colour
+ *            (`p-[13px]`; names the token when one exists), ONLY in a Tailwind repo.
+ *            Quiet: vh/vw/%, calc/var/url, effects (blur, shadow), [prop:x], grids.
  *   warning: slop-gradient    A purple-to-blue gradient, or backdrop-blur over a
  *            translucent background, in one class string. Quiet: two shades of
  *            one hue, blur alone, translucent alone.

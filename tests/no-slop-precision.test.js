@@ -104,13 +104,22 @@ describe('noSlop precision - arbitrary-value', () => {
     const f = await findings(tmp, 'arbitrary-value', 'src/A.tsx', page('rounded-[8px] text-[14px] -mt-[8px] md:gap-[24px]'), TW);
     assert.deepStrictEqual(f.map((x) => x.message.split('use ')[1]), ['rounded-lg', 'text-sm', '-mt-2', 'md:gap-6']);
   });
-  it('fires on a hex the project theme defines, with its token', async () => {
-    const f = await findings(tmp, 'arbitrary-value', 'src/A.tsx', page('bg-[#0a0a0b] text-[#123456]'), { 'src/app.css': '@import "tailwindcss";\n@theme {\n  --color-ink: #0A0A0B;\n}\n' });
+  it('fires on a hex the project theme defines, naming its token', async () => {
+    const f = await findings(tmp, 'arbitrary-value', 'src/A.tsx', page('bg-[#0a0a0b]'), { 'src/app.css': '@import "tailwindcss";\n@theme {\n  --color-ink: #0A0A0B;\n}\n' });
     assert.strictEqual(f.length, 1);
     assert.match(f[0].message, /use bg-ink/);
   });
-  it('quiet: one-offs with no scale equivalent', async () => {
-    const f = await findings(tmp, 'arbitrary-value', 'src/A.tsx', page('blur-[120px] max-h-[78vh] p-[13px] text-[13.5px] min-w-[280px] bg-[#ff5f57] w-[420px]'), TW);
+  it('fires off the scale: p-[13px], mt-[13px], bg-[#1a2b3c], text-[13.5px], rgb()', async () => {
+    const f = await findings(tmp, 'arbitrary-value', 'src/A.tsx', page('p-[13px] mt-[13px] bg-[#1a2b3c] text-[13.5px] bg-[rgb(1,2,3)]'), TW);
+    assert.strictEqual(f.length, 5);
+    for (const x of f) assert.match(x.message, /off the spacing\/colour scale: use the nearest step or add a token/);
+  });
+  it('fires h-[320px] and suggests h-80', async () => {
+    const f = await findings(tmp, 'arbitrary-value', 'src/A.tsx', page('h-[320px]'), TW);
+    assert.match(f[0].message, /use h-80/);
+  });
+  it('quiet: effects, viewport units, calc, arbitrary properties, grids, url', async () => {
+    const f = await findings(tmp, 'arbitrary-value', 'src/A.tsx', page('blur-[120px] backdrop-blur-[12px] drop-shadow-[0_0_8px_red] shadow-[0_0_10px_#000] max-h-[78vh] w-[50%] w-[calc(100%-2rem)] [mask-image:linear-gradient(black,transparent)] grid-cols-[200px_1fr] bg-[url(/a.png)]'), TW);
     assert.strictEqual(f.length, 0);
   });
   it('quiet: not a Tailwind repo, even for p-[16px]', async () => {

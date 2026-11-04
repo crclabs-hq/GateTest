@@ -1,10 +1,12 @@
 'use strict';
 /**
- * Rule 4, arbitrary-value. A bracket utility is slop when a token already
- * names that exact value: `p-[16px]` is `p-4`, `rounded-[8px]` is
- * `rounded-lg`, `bg-[#0a0a0a]` is the project's own `bg-ink` when its theme
- * defines that colour. A one-off (`blur-[120px]`, `max-h-[78vh]`, `p-[13px]`,
- * a hex nothing defines) has no token to use, so it stays quiet.
+ * Rule 4, arbitrary-value (Craig: "project tokens only, no mt-[13px], no random
+ * hex"). A bracket px/rem/em value on a spacing, sizing, typography, radius or
+ * position utility, or a bracket hex/rgb/hsl colour, is slop. When an exact
+ * token exists the message names it (`p-[16px]` -> p-4); otherwise it says the
+ * value is off the scale. Quiet: viewport units, percentages, calc/min/max/
+ * clamp, effects (blur, drop-shadow, shadow), arbitrary properties
+ * (`[mask-image:...]`), grid templates, url().
  */
 const path = require('path');
 
@@ -18,10 +20,13 @@ const FONT_PX = { 12: 'xs', 14: 'sm', 16: 'base', 18: 'lg', 20: 'xl', 24: '2xl',
 const RADIUS_PX = { 2: 'sm', 4: '', 6: 'md', 8: 'lg', 12: 'xl', 16: '2xl', 24: '3xl' };
 const SPACING_UTILS = new Set(['p', 'px', 'py', 'pt', 'pr', 'pb', 'pl', 'ps', 'pe', 'm', 'mx', 'my', 'mt', 'mr', 'mb', 'ml', 'ms', 'me',
   'gap', 'gap-x', 'gap-y', 'space-x', 'space-y', 'w', 'h', 'size', 'inset', 'inset-x', 'inset-y', 'top', 'right', 'bottom', 'left', 'translate-x', 'translate-y']);
-const COLOR_UTILS = new Set(['bg', 'text', 'border', 'fill', 'stroke', 'ring', 'from', 'via', 'to', 'divide', 'outline', 'decoration', 'accent', 'caret', 'shadow']);
+const COLOR_UTILS = new Set(['bg', 'text', 'border', 'fill', 'stroke', 'ring', 'from', 'via', 'to', 'divide', 'outline', 'decoration', 'accent', 'caret']);
+// Length utilities with no entry on the default scale are still slop when bracketed.
+const OTHER_LENGTH_UTILS = new Set(['min-w', 'max-w', 'min-h', 'max-h', 'leading', 'tracking', 'basis', 'border-spacing', 'indent', 'scroll-m', 'scroll-p']);
 const RADIUS_RE = /^rounded(?:-(?:[trbl]|tl|tr|br|bl|s|e|ss|se|ee|es))?$/;
 const BUILTIN_COLORS = { '#fff': 'white', '#ffffff': 'white', '#000': 'black', '#000000': 'black' };
-const VALUE_RE = /^(-?)([a-z][\w-]*)-\[(?:(\d+(?:\.\d+)?)(px|rem)|(#[0-9a-fA-F]{3,8}))\]$/;
+const VALUE_RE = /^(-?)([a-z][\w-]*)-\[(?:(\d*\.?\d+)(px|rem|em)|(#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?)\([^()\s]*\)))\]$/;
+const isLengthUtil = (name) => SPACING_UTILS.has(name) || RADIUS_RE.test(name) || name === 'text' || OTHER_LENGTH_UTILS.has(name);
 
 const toPx = (n, unit) => (unit === 'rem' ? n * 16 : n);
 const normHex = (h) => { const v = h.toLowerCase(); return v.length === 4 ? `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}` : v; };
@@ -42,25 +47,29 @@ function tokenFor(name, px, hex, tokens) {
   return null;
 }
 
-/** The suggested class for `util` (variants stripped) or null when no token names its value. */
+/**
+ * `{ use }` for a slop class (`use` is the token class, or null when the value is
+ * off the scale), or null when the class is fine. Variants are stripped by the caller.
+ */
 function suggestion(util, tokens) {
   const m = VALUE_RE.exec(util);
   if (!m) return null;
   const [, neg, name, num, unit, hex] = m;
-  const px = hex ? 0 : toPx(Number(num), unit);
-  const token = tokenFor(name, px, hex, tokens);
-  if (token === null) return null;
-  if (RADIUS_RE.test(name) && !hex) return token === '' ? name : `${name}-${token}`;
-  return `${neg}${name}-${token}`;
+  if (hex ? !COLOR_UTILS.has(name) : !isLengthUtil(name)) return null;
+  const px = hex ? 0 : (unit === 'em' ? Number.NaN : toPx(Number(num), unit));
+  const token = tokenFor(name, px, hex && hex.startsWith('#') ? hex : null, tokens);
+  if (token === null) return { use: null };
+  if (RADIUS_RE.test(name) && !hex) return { use: token === '' ? name : `${name}-${token}` };
+  return { use: `${neg}${name}-${token}` };
 }
 
-/** Arbitrary classes in one class-attribute piece that a token already names: `[{ cls, offset, use }]`. */
+/** Slop arbitrary classes in one class-attribute piece: `[{ cls, offset, use }]` (`use` null = off the scale). */
 function arbitraryClasses(piece, tokens) {
   const found = [];
   for (const t of piece.text.matchAll(/[^\s"'`]+/g)) {
     const cut = t[0].lastIndexOf(':') + 1;
-    const use = suggestion(t[0].slice(cut).replace(/^!/, ''), tokens);
-    if (use) found.push({ cls: t[0], offset: piece.offset + t.index, use: `${t[0].slice(0, cut)}${use}` });
+    const hit = suggestion(t[0].slice(cut).replace(/^!/, ''), tokens);
+    if (hit) found.push({ cls: t[0], offset: piece.offset + t.index, use: hit.use && `${t[0].slice(0, cut)}${hit.use}` });
   }
   return found;
 }
