@@ -17,7 +17,7 @@ const { apiBaseUrl } = require('./site-url');
 const VERIFY_PATH = '/api/v1/license/verify';
 const DEFAULT_TIMEOUT_MS = 5000;
 
-/** `gt…` plus the last four characters, or a placeholder for a key too short to show. */
+/** `gt…` plus the last four characters; a key too short to mask shows `gt…` alone. */
 function maskKey(key) {
   const s = typeof key === 'string' ? key.trim() : '';
   return s.length > 8 ? `gt…${s.slice(-4)}` : 'gt…';
