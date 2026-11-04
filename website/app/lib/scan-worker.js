@@ -37,6 +37,7 @@ const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-histor
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
+const { isValidRef } = require('./forensic-scan');
 const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
 
 /**
@@ -196,6 +197,26 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
 }
 
 /**
+ * Reads metadata.modules / metadata.ref into `out` ({modules?, ref?}).
+ * Returns an error string, or null. Module names are checked against the
+ * engine registry (cli-engine-runner.js `validateModuleList`, the one list).
+ */
+function scopedScanOptions(metadata, out) {
+  if (!metadata) return null;
+  if (metadata.modules !== undefined && metadata.modules !== null) {
+    // eslint-disable-next-line global-require
+    const checked = require('./cli-engine-runner').validateModuleList(metadata.modules);
+    if (!checked.ok) return checked.error;
+    out.modules = checked.modules;
+  }
+  if (metadata.ref !== undefined && metadata.ref !== null) {
+    if (!isValidRef(metadata.ref)) return 'metadata.ref is not a valid branch, tag or commit name';
+    out.ref = metadata.ref;
+  }
+  return null;
+}
+
+/**
  * Execute an `api`-host row (KI #113 Phase 2). Before this, EVERY `api` row
  * was marked terminal without running — a customer who submitted a scan
  * through the public API got "queued" then a silent, empty terminal state;
@@ -241,6 +262,25 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: 'api', error: errMsg };
   }
 
+  // Module-scoped scan (the forensic API): metadata.modules / metadata.ref.
+  // Both are validated BEFORE any work, and a bad value fails the job loudly
+  // and for good: an unknown module name is never dropped (that would run a
+  // different, wider scan under the same label) and a bad ref never falls
+  // back to HEAD. Absent = the plain scan, unchanged.
+  const scopedOpts = {};
+  const scopeError = scopedScanOptions(metadata, scopedOpts);
+  if (scopeError) {
+    const errMsg = `[terminal] ${scopeError}`;
+    try {
+      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
+    } catch (err) { // error-ok — the terminal result below is returned to the caller regardless; a lost write is logged, not fatal to the tick
+      console.error('[scan-worker] markFailed (api, bad scope) failed:', err && err.message ? err.message : err);
+    }
+    return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: 'api', error: errMsg };
+  }
+
   if (!isGitRepoUrl(targetUrl)) {
     // Bare website URL — no repository to clone. Ask the SAME gate
     // /api/web/scan uses rather than duplicating its prerequisite list here.
@@ -262,8 +302,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   }
 
   // Git URL — same execution path as a repo-host job, same budget/time
-  // guards (runScan owns ENGINE_MAX_FILES / ENGINE_TIME_BUDGET_MS). No ref
-  // is pinned: an API-submitted scan has no push event behind it, and
+  // guards (runScan owns ENGINE_MAX_FILES / ENGINE_TIME_BUDGET_MS). A ref
+  // is pinned only when the request named one (metadata.ref, validated
+  // above): an API-submitted scan has no push event behind it, and
   // job.sha is a digest of the URL (enqueueScan's placeholder for a
   // repository-shaped row), not a real commit — passing it as `ref` would
   // ask runScan to check out a ref that does not exist. Default to HEAD.
@@ -273,7 +314,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier) });
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, tier, scopedOpts) : runScan(targetUrl, tier)) });
   } catch (err) {
     scanResult = {
       status: 'failed',

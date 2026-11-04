@@ -283,6 +283,57 @@ function translateResult(r) {
   };
 }
 
+/** Registry names of every module the engine ships (src/core/registry.js, the one list). */
+function engineModuleNames() {
+  const { resolveEngineEntry } = require('./engine-entry-resolver.js');
+  const registryPath = path.join(path.dirname(resolveEngineEntry()), 'core', 'registry.js');
+  // eslint-disable-next-line global-require
+  const { BUILT_IN_MODULES } = require(/* turbopackIgnore: true */ registryPath);
+  return Object.keys(BUILT_IN_MODULES).filter((k) => typeof BUILT_IN_MODULES[k] === 'string');
+}
+
+/**
+ * Validate a requested module list against the engine registry. An unknown
+ * name, or one the hosted engine refuses to run (HOSTED_UNSAFE_MODULES), is an
+ * error naming it: never dropped. `known` is injectable for tests only.
+ *
+ * @param {unknown} modules
+ * @param {string[]} [known]
+ * @returns {{ok: true, modules: string[]} | {ok: false, error: string}}
+ */
+function validateModuleList(modules, known) {
+  if (!Array.isArray(modules) || modules.length === 0 || modules.some((m) => typeof m !== 'string' || !m)) {
+    return { ok: false, error: 'modules must be a non-empty array of module names' };
+  }
+  let names;
+  try { names = known || engineModuleNames(); } catch (err) { // error-ok — surfaced to the caller as a refusal, never a pass
+    return { ok: false, error: `cannot validate modules: engine registry unreadable (${err && err.message ? err.message : err})` };
+  }
+  const unknown = modules.filter((m) => !names.includes(m));
+  if (unknown.length > 0) return { ok: false, error: `unknown module(s): ${unknown.join(', ')}` };
+  const unsafe = modules.filter((m) => HOSTED_UNSAFE_MODULES.includes(m));
+  if (unsafe.length > 0) return { ok: false, error: `module(s) not runnable on the hosted engine: ${unsafe.join(', ')}` };
+  return { ok: true, modules: [...new Set(modules)] };
+}
+
+/** What a module-scoped run was asked for, what ran, and what did not. */
+function scopedModulesMeta(requested, rawResults, deferred) {
+  // A name the registry lists but whose file is not installed comes back from
+  // the runner as a FAILED `module:not-registered` check: it did not run.
+  const ranNames = new Set(
+    (Array.isArray(rawResults) ? rawResults : [])
+      .filter((r) => r && !r.skipped && !(r.checks || []).some((c) => c && c.name === 'module:not-registered'))
+      .map((r) => r.module)
+  );
+  const deferredNames = new Set((Array.isArray(deferred) ? deferred : []).map((d) => (d && d.module) || d));
+  const modulesRan = requested.filter((m) => ranNames.has(m) && !deferredNames.has(m));
+  return {
+    modulesRequested: requested,
+    modulesRan,
+    modulesNotChecked: requested.filter((m) => !modulesRan.includes(m)),
+  };
+}
+
 /**
  * Run the full CLI engine against an in-memory file map. Returns the
  * website-shaped result envelope.
@@ -297,6 +348,9 @@ function translateResult(r) {
  *   `runWithTrust` scope, else trusted. Untrusted runs are for surfaces with no
  *   owner's gate (a public grade or page); the public PR comment is built from a
  *   trusted run's `engineMeta.trust.suppressed` instead.
+ * @param {string[]} [opts.modules]               run ONLY these registry names (validated by
+ *   `validateModuleList`); absent = the suite, unchanged. `engineMeta` then carries
+ *   `modulesRequested` / `modulesRan` / `modulesNotChecked`.
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
@@ -310,9 +364,18 @@ function translateResult(r) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
+  }
+  // `modules` absent: the suite runs exactly as before. Present: ONLY those
+  // modules run, validated here too (the worker checks first; this is the
+  // door nothing walks around).
+  let requested = null;
+  if (modules !== undefined && modules !== null) {
+    const checked = validateModuleList(modules);
+    if (!checked.ok) throw new TypeError(checked.error);
+    requested = checked.modules;
   }
   const started = Date.now();
   const parent = workspaceParent || os.tmpdir();
@@ -411,9 +474,12 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // mechanism CI's own gatetest-full job already uses (--skip-module
       // mutation) to keep the main gate fast; reused here to keep the
       // website's paid scans honest about what actually ran.
-      summary = await new GateTest(workspaceRoot, opts).init().runSuite(suite, {
-        skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
-      });
+      const engine = new GateTest(workspaceRoot, opts).init();
+      summary = requested
+        ? await engine.runModules(requested, { suite: null })
+        : await engine.runSuite(suite, {
+          skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
+        });
     } catch (err) {
       process.exitCode = previousExitCode;
       return {
@@ -421,7 +487,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         totalIssues: 0,
         duration: Date.now() - started,
         engine: 'cli',
-        engineMeta: { error: err.message || String(err), filesWritten: writeStats.filesWritten },
+        engineMeta: { error: err.message || String(err), filesWritten: writeStats.filesWritten, ...(requested ? { modulesRequested: requested, modulesRan: [], modulesNotChecked: requested } : {}) },
       };
     } finally {
       process.exitCode = previousExitCode;
@@ -465,6 +531,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         // softening and how much it applied or ignored, so the public comment
         // can show the exact count.
         trust: summary.trust || null,
+        // A module-scoped run records what it was asked for and what ran, so a
+        // named module that did not run reads "not checked", never a pass.
+        ...(requested ? scopedModulesMeta(requested, summary.results, summary.deferred) : {}),
       },
     };
   } finally {
@@ -492,6 +561,8 @@ function progressHook(onModuleEnd) {
 
 module.exports = {
   runFullEngine,
+  validateModuleList,
+  scopedModulesMeta,
   translateResult,
   // Exposed for tests
   translateSummary,

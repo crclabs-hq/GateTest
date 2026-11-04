@@ -33,7 +33,7 @@ function parseForensicRequest(body) {
   }
   let ref = null;
   if (refRaw !== undefined && refRaw !== null) {
-    if (typeof refRaw !== 'string' || !REF_RE.test(refRaw) || refRaw.includes('..')) {
+    if (!isValidRef(refRaw)) {
       return { ok: false, error: 'ref must be a branch, tag or commit name (letters, digits, . _ / -)' };
     }
     ref = refRaw;
@@ -46,6 +46,11 @@ function parseForensicRequest(body) {
 function ruleIdOf(raw, moduleName) {
   const m = typeof raw === 'string' ? raw.match(RULE_RE) : null;
   return m ? m[0] : String(moduleName);
+}
+
+/** A ref the queue may carry: the one definition the route and the worker share. */
+function isValidRef(ref) {
+  return typeof ref === 'string' && REF_RE.test(ref) && !ref.includes('..');
 }
 
 /** True for a module the forensic scan asked for. */
@@ -67,6 +72,7 @@ module.exports = {
   FORENSIC_MODULES,
   FORENSIC_SUITE,
   parseForensicRequest,
+  isValidRef,
   ruleIdOf,
   isForensicModule,
   countBySeverity,
