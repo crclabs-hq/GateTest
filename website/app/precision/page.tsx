@@ -117,7 +117,7 @@ export default function PrecisionPage() {
             A scanner tuned against its own repository looks perfect on its own repository. The only
             honest test is code its authors did not write and cannot quietly adjust. Each repository
             below is cloned fresh at a pinned commit and scanned with{" "}
-            <code className="font-mono text-foreground text-[0.92em]">--suite full</code> — exactly what a
+            <code className="font-mono text-foreground text-sm">--suite full</code> — exactly what a
             paying Full Scan runs. The number is blocking findings; the ceiling is what CI holds the engine
             to, and it only ever moves down.
           </>
@@ -133,7 +133,7 @@ export default function PrecisionPage() {
         <section>
           <h2 className={label}>Precision — clean code must pass</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[640px]">
+            <table className="v2-table min-w-160">
               <thead>
                 <tr>
                   <th>Repository</th>
@@ -169,7 +169,7 @@ export default function PrecisionPage() {
             application is held to a <em>floor</em>: if it ever stops failing, the gate goes red.
           </p>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[520px]">
+            <table className="v2-table min-w-130">
               <thead>
                 <tr>
                   <th>Repository</th>
@@ -247,7 +247,7 @@ export default function PrecisionPage() {
           </p>
           {h2hStale ? <p className="text-sm text-warning max-w-[66ch] leading-relaxed mb-4">{h2hStale}</p> : null}
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[960px]">
+            <table className="v2-table min-w-240">
               <thead>
                 <tr>
                   <th>Repository</th>
@@ -255,7 +255,7 @@ export default function PrecisionPage() {
                   {h2h.columns.map((c) => (
                     <th key={c.key}>
                       {c.label}
-                      {c.version ? <span className="ml-2 v2-mono text-[11px] text-[var(--v2-muted)]">v{c.version}</span> : null}
+                      {c.version ? <span className="ml-2 v2-mono text-2xs text-[var(--v2-muted)]">v{c.version}</span> : null}
                     </th>
                   ))}
                 </tr>
@@ -267,7 +267,7 @@ export default function PrecisionPage() {
                       {r.name}{" "}
                       <a
                         href={`${r.url.replace(/\.git$/, "")}/commit/${r.sha}`}
-                        className="ml-1 v2-mono text-[11px] text-[var(--v2-muted)] hover:text-[var(--v2-accent)] transition-colors"
+                        className="ml-1 v2-mono text-2xs text-[var(--v2-muted)] hover:text-[var(--v2-accent)] transition-colors"
                         rel="noopener"
                       >
                         {r.sha.slice(0, 8)}
@@ -277,7 +277,7 @@ export default function PrecisionPage() {
                     {r.cells.map((cell, i) => (
                       <td key={h2h.columns[i].key} className={`align-top ${cellClass[cell.kind] ?? "text-[var(--v2-fg)]"}`}>
                         <span className="v2-mono">{cell.text}</span>
-                        {cell.detail ? <span className="ml-2 text-[11px] text-[var(--v2-muted)]">{cell.detail}</span> : null}
+                        {cell.detail ? <span className="ml-2 text-2xs text-[var(--v2-muted)]">{cell.detail}</span> : null}
                       </td>
                     ))}
                   </tr>
@@ -306,7 +306,7 @@ export default function PrecisionPage() {
           {calibration ? (
             <>
               <div className="overflow-x-auto">
-                <table className="v2-table min-w-[520px]">
+                <table className="v2-table min-w-130">
                   <thead>
                     <tr>
                       <th>Block at confidence ≥</th>
@@ -319,7 +319,7 @@ export default function PrecisionPage() {
                       <tr key={s.threshold} className={s.shipped ? "bg-[var(--v2-accent)]/10" : ""}>
                         <td className="v2-mono">
                           {s.threshold.toFixed(2)}
-                          {s.shipped && <span className="ml-2 text-[11px] uppercase tracking-[0.08em] text-[var(--v2-accent)]">shipped</span>}
+                          {s.shipped && <span className="ml-2 text-2xs uppercase tracking-widest text-[var(--v2-accent)]">shipped</span>}
                         </td>
                         <td className={numCell}>{s.precisionBlocking}</td>
                         <td className={`${numCell} text-[var(--v2-bad)]`}>{s.recallBlocking}</td>

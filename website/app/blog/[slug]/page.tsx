@@ -63,7 +63,7 @@ export default async function BlogPostPage({ params }: PageParams) {
           <span aria-hidden="true">/</span>
           <Link href="/blog" className="hover:text-foreground transition-colors">Blog</Link>
           <span aria-hidden="true">/</span>
-          <span className="text-foreground-secondary truncate max-w-[60vw]">{post.title}</span>
+          <span className="text-foreground-secondary truncate max-w-3/5">{post.title}</span>
         </nav>
       </div>
 

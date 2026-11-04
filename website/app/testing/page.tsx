@@ -327,7 +327,7 @@ function CycleRow({ cycle }: { cycle: Cycle }) {
     <div className="card p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-3 mb-3">
         <span
-          className={`text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded-full ${badge.cls}`}
+          className={`text-2xs uppercase tracking-wider font-bold px-2 py-1 rounded-full ${badge.cls}`}
         >
           {badge.text}
         </span>

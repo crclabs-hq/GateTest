@@ -73,7 +73,7 @@ export default function ModulesIndexPage() {
       </Section>
 
       <Section>
-        <p className="max-w-2xl text-[15px] leading-relaxed text-[var(--v2-muted)] mb-10">
+        <p className="max-w-2xl text-base leading-relaxed text-[var(--v2-muted)] mb-10">
           Click any module to see what it catches, example findings, pricing tiers it&apos;s included on, and how the AI auto-fix loop handles it.
         </p>
         <nav aria-label="Contents" className="flex flex-wrap gap-2 mb-14">
@@ -95,7 +95,7 @@ export default function ModulesIndexPage() {
                 <div className="flex flex-wrap items-center gap-3 mb-2">
                   <h2 className="v2-h2 !text-2xl sm:!text-3xl">{cat.title}</h2>
                   {cat.comingSoon && (
-                    <span className="v2-kicker !text-[10px] uppercase px-2 py-0.5 rounded-full border border-[var(--v2-warn)]/40 text-[var(--v2-warn)]">
+                    <span className="v2-kicker !text-2xs uppercase px-2 py-0.5 rounded-full border border-[var(--v2-warn)]/40 text-[var(--v2-warn)]">
                       Not available
                     </span>
                   )}
@@ -113,7 +113,7 @@ export default function ModulesIndexPage() {
                       <div className="flex items-center gap-2 mb-1">
                         <div className="text-[var(--v2-fg)] font-semibold min-w-0 break-words">{prettify(mod.name)}</div>
                         {cat.comingSoon && (
-                          <span className="v2-kicker !text-[9px] uppercase px-1.5 py-0.5 rounded-full border border-[var(--v2-warn)]/40 text-[var(--v2-warn)]">
+                          <span className="v2-kicker !text-2xs uppercase px-1.5 py-0.5 rounded-full border border-[var(--v2-warn)]/40 text-[var(--v2-warn)]">
                             Not available
                           </span>
                         )}

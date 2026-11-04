@@ -44,7 +44,7 @@ export default function LanguageRecall() {
       {"rows" in table ? (
         <>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[640px]">
+            <table className="v2-table min-w-160">
               <caption className="sr-only">
                 Planted bugs caught and findings elsewhere, per language
               </caption>

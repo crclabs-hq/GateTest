@@ -37,7 +37,7 @@ export default function RuleTable({ rules }: { rules: PrecisionRule[] }) {
 
   return (
     <div className="overflow-x-auto">
-      <table className="v2-table min-w-[760px]">
+      <table className="v2-table min-w-190">
         <thead>
           <tr>
             <th>Rule</th>

@@ -153,7 +153,7 @@ export default function DevelopersPage() {
             <Card key={c.tag}>
               <div className="flex items-center gap-2 mb-3">
                 <span className="font-semibold text-sm text-[var(--v2-fg)]">{c.title}</span>
-                <span className="ml-auto v2-mono text-[10px] text-[var(--v2-accent)]">{c.tag}</span>
+                <span className="ml-auto v2-mono text-2xs text-[var(--v2-accent)]">{c.tag}</span>
               </div>
               <p className="text-xs text-[var(--v2-muted)] leading-relaxed">{c.desc}</p>
             </Card>
