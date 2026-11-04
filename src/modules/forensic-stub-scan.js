@@ -13,6 +13,7 @@
  */
 
 const { nameWords } = require('../core/guarded-catch');
+const { literalKindAt } = require('../core/source-strip');
 const { ROUTE_OBJECTS } = require('../core/route-grammar');
 
 const FAKE_WORDS = new Set([
@@ -80,17 +81,31 @@ function bodyAfter(m, after) {
   return [i, exprEnd(m, i)];
 }
 
+// A flag that asks a question of the policy (`needsClearToken`, `allowSecrets`)
+// names a credential WORD but is not a credential.
+const PREDICATE_WORDS = new Set([
+  'needs', 'need', 'requires', 'require', 'required', 'allow', 'allows', 'allowed', 'enable', 'enabled',
+  'is', 'has', 'should', 'can', 'use', 'uses', 'skip', 'disable', 'disabled', 'supports',
+]);
+
 function isConfigOperand(op) {
-  const t = op.trim().replace(/^!+\s*/, '').replace(/[()\s]/g, '');
+  const t = op.trim().replace(/^!+\s*/, '').replace(/^\(+|\)+$/g, '').replace(/\s+/g, '');
+  // A plain member chain only: a call (`UUID_RE.test(args.secretId)`) is a validation, not a lookup.
+  if (!/^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*$/.test(t)) return false;
   if (/^(?:process\.env|import\.meta\.env|env)\.[A-Za-z_]\w*$/.test(t)) return true;
-  const last = t.split(/[.?]+/).pop();
-  return nameWords(last).some((w) => CREDENTIAL_WORDS.has(w));
+  const words = nameWords(t.split(/[.?]+/).pop());
+  return !words.some((w) => PREDICATE_WORDS.has(w)) && words.some((w) => CREDENTIAL_WORDS.has(w));
 }
 
 function guardIsMissingConfig(cond) {
   const ops = cond.split(/\|\||&&|\?\?/).map((s) => s.trim()).filter(Boolean);
   if (ops.length === 0 || !ops.every((o) => /^!(?!=)/.test(o))) return false;
   return ops.some(isConfigOperand);
+}
+
+/** An `ok: true` object that says what it did not do: a null / empty payload, or a field or phrase admitting it. */
+function carriesHonestySignal(expr) {
+  return /:\s*null\b|\[\s*\]|\b(?:optional|skipped|verb|reason|detail|note)\s*:|not\s+checked|unverified/i.test(expr);
 }
 
 /** Does a guard body (masked `mb`, raw `rb`) answer with a fake success? */
@@ -110,7 +125,7 @@ function fakeSuccessIn(mb, rb) {
     if (/\berror\s*:/.test(t) && !/\b(?:success|ok)\s*:\s*true\b/.test(t)) continue;
     const word = fakeWordIn(t);
     if (word) return `\`${word.length > 40 ? word.slice(0, 40) : word}\` is a mock/stub/simulated value`;
-    if (/\b(?:success|ok)\s*:\s*true\b/.test(t) && !/\bawait\b/.test(mb) && !/\bfetch\s*\(/.test(mb)) {
+    if (/\b(?:success|ok)\s*:\s*true\b/.test(t) && !carriesHonestySignal(t) && !/\bawait\b/.test(mb) && !/\bfetch\s*\(/.test(mb)) {
       return 'answers `success: true` / `ok: true` having done no work';
     }
   }
@@ -191,7 +206,35 @@ function hardcodedResponse(mb, rb) {
   return false;
 }
 
-const ERROR_STATUS_RE = /\bstatus\s*:\s*[45]\d\d|\.status\(\s*[45]\d\d|\bsendStatus\(\s*[45]\d\d/;
+// Any explicit status of 400 or above, in the forms frameworks spell it:
+// `{ status: 404 }`, `.status(409)`, `sendStatus(500)`, `c.json(body, 404)`.
+const ERROR_STATUS_RE = /\bstatus\s*:\s*[45]\d\d|\.status\(\s*[45]\d\d|\bsendStatus\(\s*[45]\d\d|\b(?:json|send|Response)\s*\([^;]*,\s*[45]\d\d\s*\)/;
+const ERROR_KEY_RE = /\berror\s*:/;
+
+/** Does the handler write to state outside itself (member assignment, ++/--, an undeclared outer binding)? */
+function mutatesOuterState(mb) {
+  if (/[\w$\])](?:\??\.[\w$]+)+\s*(?:[-+*/|&?]{0,2})=(?![=>])|\+\+|--/.test(mb)) return true;
+  const re = /(?:^|[;{}\n])\s*([A-Za-z_$][\w$]*)\s*(?:[-+*/|&?]{0,2})=(?![=>])/g;
+  let m;
+  while ((m = re.exec(mb)) !== null) {
+    if (!new RegExp(`\\b(?:const|let|var|function)\\s+${m[1].replace(/\$/g, '\\$')}\\b`).test(mb)) return true;
+  }
+  return false;
+}
+
+/** TODO / FIXME written in a COMMENT of the handler (not in a string, not in JSX text). */
+function todoInComment(mb, rb) {
+  const rawLines = rb.split('\n');
+  const maskedLines = mb.split('\n');
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const re = /\b(?:TODO|FIXME)\b/g;
+    let h;
+    while ((h = re.exec(rawLines[i])) !== null) {
+      if (literalKindAt(rawLines, maskedLines, i, h.index) === 'comment') return true;
+    }
+  }
+  return false;
+}
 
 /** The comment lines directly above `offset`, as words — a handler that says it is a health shim. */
 function leadingCommentWords(content, offset) {
@@ -204,12 +247,17 @@ function leadingCommentWords(content, offset) {
 }
 
 function hollowReason(mb, rb, pathWords) {
-  if (/\b(?:TODO|FIXME)\b|not\s+implemented/i.test(rb)) return 'contains a TODO / FIXME / "not implemented" marker';
+  if (todoInComment(mb, rb)) return 'carries a TODO / FIXME comment';
+  // An explicit 4xx/5xx or an `error` answer is honest: the caller is told it did not work.
+  if (ERROR_STATUS_RE.test(mb) || ERROR_KEY_RE.test(mb)) return null;
+  // Markers are CODE tokens only: strings, comments and JSX text (a page's inline script) do not count.
+  if (/\bNot_?Implemented\w*/i.test(mb)) return 'is marked not implemented';
+  if (mutatesOuterState(mb)) return null;
   const sleeps = /\bsetTimeout\s*\(\s*(?:resolve|res|r|done|cb)\b|\bawait\s+(?:sleep|delay|wait)\s*\(/.test(mb);
   const noRealWork = !/\bawait\b/.test(mb.replace(/\bawait\s+(?:sleep|delay|wait)\s*\([^)]*\)/g, '').replace(/\bawait\s+new\s+Promise\b/g, ''));
   const others = callNames(mb).filter((n) => !RESPONSE_CALLS.has(n) && !['settimeout', 'promise', 'sleep', 'delay', 'wait'].includes(n));
   if (sleeps && noRealWork && others.length === 0) return 'simulates latency with a timer and does no work';
-  if (pathWords.some((w) => HEALTH_WORDS.has(w)) || ERROR_STATUS_RE.test(mb)) return null;
+  if (pathWords.some((w) => HEALTH_WORDS.has(w))) return null;
   if (!/\bawait\b/.test(mb) && onlyResponseCalls(mb) && hardcodedResponse(mb, rb)) {
     return 'returns a hardcoded literal and performs no work (no await, no call but the response)';
   }

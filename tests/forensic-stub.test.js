@@ -193,6 +193,64 @@ describe('forensicStub - drift-bypass', () => {
   });
 });
 
+describe('forensicStub - fleet false positives stay quiet (real shapes)', () => {
+  it('mock-fallback: a policy flag is not a credential (tallrig lander.ts)', async () => {
+    const f = await rule(tmp, 'mock-fallback', 'src/lander.ts',
+      'function g(deps) {\n  if (!deps.decisions.nonFastForwardNeedsClearToken) return { ok: true };\n}\n');
+    assert.strictEqual(f.length, 0);
+  });
+  it('mock-fallback: an absent credential with an honest null / empty payload (gluecron mirrors.ts)', async () => {
+    const f = await rule(tmp, 'mock-fallback', 'src/mirrors.ts',
+      'function g(mirror) {\n  if (!mirror.encryptedCredential) return { ok: true, authHeader: null, secrets: [] };\n}\n');
+    assert.strictEqual(f.length, 0);
+  });
+  it('mock-fallback: a UUID validation is not a credential check, and carries a verb (gluecron repo-secrets-service.ts)', async () => {
+    const f = await rule(tmp, 'mock-fallback', 'src/svc.ts',
+      'function g(args, hintName) {\n  if (!UUID_RE.test(args.secretId)) return { ok: true, verb: "already-deleted", name: hintName, at: new Date() };\n}\n');
+    assert.strictEqual(f.length, 0);
+  });
+  it('mock-fallback: optional:true that says NOT checked (alecrae preflight.ts)', async () => {
+    const f = await rule(tmp, 'mock-fallback', 'src/preflight.ts', [
+      'function check(env) {',
+      '  if (!env.UPSTASH_REDIS_URL || !env.UPSTASH_REDIS_TOKEN) {',
+      '    return { name: "redis: URL shape (self-hosted, connectivity NOT checked here)", ok: true, optional: true, detail: "no Upstash" };',
+      '  }',
+      '}', ''].join('\n'));
+    assert.strictEqual(f.length, 0);
+  });
+  it('mock-fallback: the fire controls still fire (mock status, success:true bare)', async () => {
+    const a = await rule(tmp, 'mock-fallback', 'src/a.js', 'function g(){\n  if (!process.env.STRIPE_KEY) return { id: "mock_charge_1", status: "succeeded" };\n}\n');
+    const b = await rule(tmp, 'mock-fallback', 'src/b.js', 'function g(apiKey){\n  if (!apiKey) return { success: true };\n}\n');
+    assert.strictEqual(a.length + b.length, 2);
+  });
+  it('hollow-route: a handler that mutates state outside itself is work (tallrig admin-routes.ts)', async () => {
+    const f = await rule(tmp, 'hollow-route', 'src/admin-routes.ts', [
+      'app.post("/force-promote", async (c) => {',
+      '  if (!deps.runtime.ready) return c.json({ error: "not ready" }, 409);',
+      '  deps.runtime.manualOverride = true;',
+      '  return c.json({ ok: true, promoted: true });',
+      '});', ''].join('\n'));
+    assert.strictEqual(f.length, 0);
+  });
+  it('hollow-route: TODO / setTimeout inside an inline page script string is not the handler\'s (gluecron demo.tsx)', async () => {
+    const f = await rule(tmp, 'hollow-route', 'src/demo.tsx', [
+      'app.get("/demo", async (c) => {',
+      '  const [a, b] = await Promise.all([db.one(), db.two()]);',
+      '  return c.html(`<script>setTimeout(function () { /* TODO later */ location.reload(); }, 900);</script><p>not implemented yet</p>`);',
+      '});', ''].join('\n'));
+    assert.strictEqual(f.length, 0);
+  });
+  it('hollow-route: an honest 404 with an error key stays quiet even with a TODO string (alecrae health.ts)', async () => {
+    const f = await rule(tmp, 'hollow-route', 'src/health.ts',
+      'app.get("/metrics", (c) => c.json({ error: "not_implemented", message: "TODO: wire metrics" }, 404));\n');
+    assert.strictEqual(f.length, 0);
+  });
+  it('hollow-route: a TODO COMMENT in a handler still fires', async () => {
+    const f = await rule(tmp, 'hollow-route', 'src/s.js', 'app.post("/r", async (req, res) => {\n  // TODO real work\n  res.json({ done: true });\n});\n');
+    assert.strictEqual(f.length, 1);
+  });
+});
+
 describe('forensicStub - scope and marker', () => {
   it('honours // forensic-ok on the line above', async () => {
     const f = await rule(tmp, 'dead-ui-wire', 'src/C.tsx', '// forensic-ok placeholder demo\n<button onClick={() => {}}>Go</button>\n');
