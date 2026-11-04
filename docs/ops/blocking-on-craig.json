@@ -668,10 +668,10 @@
                               "title": "Move gatetest.ai and www.gatetest.ai to gatetest-1 (the zone is on Tallrig's nameservers, not Cloudflare)",
                               "since": "2026-11-04",
                               "unblocks": "Stopping GateTest's units on 161 without breaking customer README badges on gatetest.ai (gatetest-1 already serves the path-preserving 308 for both names).",
-                              "step": "Asked of the Tallrig session (tallrig-dc) 2026-11-04; if it needs your go, give it there. After the records resolve the session checks the .ai certificate and the 308, then GateTest's units on 161 are stopped.",
+                              "step": "Done 2026-11-04 (Craig, Tallrig DNS panel): gatetest.ai, www.gatetest.ai and mcp.gatetest.ai A records on gatetest-1. Measured: certificates obtained for all three; gatetest.ai/badge/x/y 308 to the same path on gatetest.io; mcp.gatetest.ai/mcp serves the same 8 MCP tools (the app's /api/mcp, mapped by Caddy; it ran as packages/mcp-remote on 161), GET 405, /healthz 200. GateTest no longer needs box 161 for any hostname. Original step: Asked of the Tallrig session (tallrig-dc) 2026-11-04; if it needs your go, give it there. After the records resolve the session checks the .ai certificate and the 308, then GateTest's units on 161 are stopped.",
                               "where": "Tallrig DNS (ns1/ns2.tallrig.net)",
                               "priority": 1,
-                              "done": false,
+                              "done": true,
                               "after": [
                                         "adr-009-dns-flip"
                               ]

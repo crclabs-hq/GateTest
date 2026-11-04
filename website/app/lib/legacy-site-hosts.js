@@ -18,4 +18,14 @@
  */
 const LEGACY_SITE_HOSTS = Object.freeze(['gatetest.ai']);
 
-module.exports = { LEGACY_SITE_HOSTS };
+/**
+ * Former hosted-MCP hosts. mcp.gatetest.ai ran packages/mcp-remote on box 161
+ * (same core, mcp-remote-core.cjs, as the app's POST /api/mcp: identical tool
+ * list, CORS and GET 405, measured 2026-11-04). Agent configs in the wild hold
+ * https://mcp.<host>/mcp and cannot be edited, so on the own box Caddy serves
+ * these hosts by path mapping, never a redirect: MCP clients do not follow a
+ * redirect on POST. Bare hosts, read by scripts/new-box/bootstrap.sh only.
+ */
+const LEGACY_MCP_HOSTS = Object.freeze(LEGACY_SITE_HOSTS.map((host) => `mcp.${host}`));
+
+module.exports = { LEGACY_SITE_HOSTS, LEGACY_MCP_HOSTS };
