@@ -224,8 +224,8 @@ function mutatesOuterState(mb) {
 
 /** TODO / FIXME written in a COMMENT of the handler (not in a string, not in JSX text). */
 function todoInComment(mb, rb) {
-  const rawLines = rb.split('\n');
-  const maskedLines = mb.split('\n');
+  const rawLines = rb.split(/\r?\n/);
+  const maskedLines = mb.split(/\r?\n/);
   for (let i = 0; i < rawLines.length; i += 1) {
     const re = /\b(?:TODO|FIXME)\b/g;
     let h;
