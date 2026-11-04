@@ -1,13 +1,13 @@
 /**
  * No-Slop Module — the generated-code habits a reviewer would reject, enforced.
  *
- * Ten rules. Rule ids are `noSlop:<id>:<file>:<line>`; severity is per rule:
+ * Eleven rules. Rule ids are `noSlop:<id>:<file>:<line>`; severity is per rule:
  *
  *   warning: todo-marker      A real comment (never a string or JSX text) that
  *            opens with, or tags (colon / owner), an upper-case to-do, fix-me,
- *            triple-X or hack marker, or says "implement" + "later". Quiet: the
+ *            triple-X or workaround marker, or says "implement" + "later". Quiet: the
  *            "implement" form (claudeCompliance's), tests, strings, `todoList`,
- *            the word inside a sentence, Kotlin's TODO("msg") call.
+ *            the word inside a sentence, Kotlin's built-in to-do call.
  *   error:   empty-body       An EXPORTED function whose body is empty or only a
  *            comment. Quiet: names with a noop segment / identity / void*, a
  *            vscode file's deactivate, default params, constructors, locals,
@@ -38,32 +38,29 @@
  *   warning: dep-unexplained  Diff mode: a dependency added to package.json that
  *            no commit message since the diff base names and that is not in
  *            `.gatetest.json` modules.noSlop.allowDeps.
+ *   error:   banned-line      Diff mode: an ADDED line with a banned pattern
+ *            (docs/NO-SLOP-RULES.md section 5; no-slop-diff.js).
  *
- * SEVERITY: only the two unambiguous rules are errors (the real-world precision
- * corpus counts blocking errors only). A customer promotes any warning with
- * `modules.noSlop.severity` in `.gatetest.json`: src/core/runner.js line 1077
- * reads it per MODULE (not per rule) and TestResult.addCheck applies it to
- * every noSlop finding, errors included.
+ * SEVERITY: empty-body, fake-success and banned-line are errors (the precision
+ * corpus counts blocking errors only). `modules.noSlop.severity` in
+ * `.gatetest.json` promotes any warning: src/core/runner.js line 1077 reads it
+ * per MODULE and TestResult.addCheck applies it to every finding, errors too.
  *
- * OWNED ELSEWHERE (not re-detected here): not-implemented throws, the
- * implement-me comment, lorem ipsum / coming soon / placeholder text and mock
- * data (claudeCompliance); @ts-ignore, `as unknown as`, any (typescriptStrictness);
- * empty catch (errorSwallow); console.log, debugger, unused imports, commented
- * code (codeQuality); mock fallbacks, hollow routes, empty onClick, .only
- * (forensicStub); secrets, hardcoded URLs, env drift (secrets, hardcodedUrl,
- * envVars); Tailwind values measured on a live page (designSystemCompliance;
- * arbitrary-value here is the SOURCE view).
+ * OWNED ELSEWHERE (whole-repo views; only banned-line re-checks added lines):
+ * not-implemented throws, filler Latin / coming-soon text, mock data
+ * (claudeCompliance); suppression directives, `as unknown as`, any
+ * (typescriptStrictness); empty catch (errorSwallow); console.log, debugger,
+ * unused imports (codeQuality); mock fallbacks, hollow routes, empty onClick,
+ * .only (forensicStub); secrets, hardcoded URLs, env drift; Tailwind values on a
+ * live page (designSystemCompliance).
  *
- * NOT CHECKED, said here and in the summary check: empty states; JSX inside .js
- * files; Tailwind is detected once per run; dependency additions need a diff
- * base and say so when there is none.
+ * NOT CHECKED, said in the summary: empty states; JSX inside .js files; dependency
+ * additions and banned lines need a diff base and say so without one.
  *
- * Scope: production code. Test paths come from `BaseModule._isTestPath` and
- * `HARNESS_DIR_RE` (src/core/scan-scope.js); `.d.ts` and `scripts/` are out.
- * UI files are .jsx .tsx .html .vue .svelte; the UI rules (4 to 9) skip design
- * mocks (basename `mock*`, or a path segment `mocks` / `__mocks__`): a mock is
- * not a page. Suppress a deliberate case with `no-slop-ok` (`// no-slop-ok` or
- * a JSX comment) on the line or the one above.
+ * Scope: production code (`BaseModule._isTestPath`, `HARNESS_DIR_RE`; `.d.ts`
+ * and `scripts/` are out). UI files are .jsx .tsx .html .vue .svelte; the UI rules
+ * (4 to 9) skip design mocks (basename `mock*`, path segment `mocks`/`__mocks__`).
+ * Suppress with `no-slop-ok` (`// no-slop-ok` or a JSX comment) on the line or above.
  */
 
 const fs = require('fs');
@@ -75,6 +72,7 @@ const { maskSource } = require('../core/source-strip');
 const { resolveDiffBase } = require('../core/diff-base');
 const Code = require('./no-slop-code');
 const Ui = require('./no-slop-ui');
+const Diff = require('./no-slop-diff');
 
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const MARKUP_EXTS = ['.html', '.vue', '.svelte'];
@@ -96,6 +94,7 @@ const RULES = [
   { id: 'multiple-h1', severity: 'warning' },
   { id: 'missing-state', severity: 'warning' },
   { id: 'dep-unexplained', severity: 'warning' },
+  { id: 'banned-line', severity: 'error' },
 ];
 
 function lineStarts(content) {
@@ -144,11 +143,12 @@ class NoSlopModule extends BaseModule {
       issues += this._scanFile(file, rel, kind, ctx, result);
     }
     const deps = this._checkDependencies(root, config, result);
-    const notes = [deps.note];
+    const banned = Diff.checkBannedLines(this, { root, config, result, marker: MARKER_RE, exts: [...CODE_EXTS, ...MARKUP_EXTS] });
+    const notes = [deps.note, banned.note];
     if (ctx.tailwind === false) notes.push('arbitrary-value skipped: Tailwind not detected');
     result.addCheck('noSlop:summary', true, {
       severity: 'info',
-      message: `No-slop scan: ${scanned} file(s), ${issues + deps.issues} issue(s). Not checked: empty states (a list that fetches but renders nothing when empty), JSX inside .js files, UI rules in design mocks (mock*, mocks/, __mocks__/)${notes.filter(Boolean).map((n) => `; ${n}`).join('')}.`,
+      message: `No-slop scan: ${scanned} file(s), ${issues + deps.issues + banned.issues} issue(s). Not checked: empty states (a list that fetches but renders nothing when empty), JSX inside .js files, UI rules in design mocks (mock*, mocks/, __mocks__/)${notes.filter(Boolean).map((n) => `; ${n}`).join('')}.`,
     });
   }
 

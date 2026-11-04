@@ -136,6 +136,18 @@ jobs:
             exit 1
           fi
 
+      # Craig 2026-11-04, mandatory for every platform that runs CI: an ADDED
+      # line may not carry an unfinished-work marker, a type or lint escape
+      # hatch, an empty catch or console output (docs/NO-SLOP-RULES.md section
+      # 5; rule `noSlop:banned-line`, src/modules/no-slop-diff.js). The run
+      # exits 1 on an error finding (scanExitCode in src/core/json-output.js
+      # maps gateStatus BLOCKED to gateExitCode 1, src/core/report-schema.js),
+      # so there is no flag to add and no soft-fail. Judged against the
+      # merge-base the step above proved resolves; with no base the rule
+      # prints "not checked" instead of passing quietly.
+      - name: No-Slop banned lines (Craig 2026-11-04, added lines only)
+        run: GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --module noSlop --since origin/main
+
       # GT-P.2 (decision D-7): a living doc changes with the code it covers.
       # docs/LIVING-DOCS.json lists each doc and its globs; a change to covered
       # code must change the doc or carry "Docs-Reviewed: <doc> - <reason>" in a

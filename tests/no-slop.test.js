@@ -513,6 +513,38 @@ describe('noSlop - dep-unexplained (real git history)', () => {
   });
 });
 
+describe('noSlop - banned-line (added lines; the full pattern list is in tests/no-slop-diff.test.js)', () => {
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf-8', stdio: 'pipe' }).trim();
+  const { GateTestConfig } = require('../src/core/config');
+  /** A base commit, then `rel` added with a console.log: the banned-line findings for it. */
+  async function added(rel) {
+    git(tmp, 'init', '-q', '-b', 'trunk');
+    write(tmp, 'seed.txt', 'seed\n');
+    git(tmp, 'add', '-A'); git(tmp, 'commit', '-q', '-m', 'base'); git(tmp, 'tag', 'base');
+    write(tmp, rel, 'export function f() { console.log("x"); }\n');
+    git(tmp, 'add', '-A'); git(tmp, 'commit', '-q', '-m', 'change');
+    const result = makeResult();
+    await new NoSlopModule().run(result, Object.assign(new GateTestConfig(tmp), { _runnerOptions: { against: 'base' } }));
+    return result.checks.filter((c) => c.name.startsWith(`noSlop:banned-line:${rel}:`));
+  }
+  it('fires: an added console.log in src is an error', async () => {
+    const f = await added('src/a.js');
+    assert.strictEqual(f.length, 1);
+    assert.strictEqual(f[0].severity, 'error');
+    assert.strictEqual(f[0].line, 1);
+    assert.match(f[0].message, /console\.log/);
+  });
+  it('quiet: the same line under bin/, where console output is the product', async () => {
+    assert.strictEqual((await added('bin/tool.js')).length, 0);
+  });
+  it('quiet: no diff base, and the summary says so', async () => {
+    write(tmp, 'src/a.js', 'export function f() { console.log("x"); }\n');
+    const r = await run(tmp);
+    assert.strictEqual(r.checks.filter((c) => c.name.startsWith('noSlop:banned-line:')).length, 0);
+    assert.match(r.checks.find((c) => c.name === 'noSlop:summary').message, /banned lines \(no diff base: run with --diff or --since\)/);
+  });
+});
+
 describe('noSlop - suppression, scope and summary', () => {
   it('suppressed: no-slop-ok on the line or the line above', async () => {
     const f = await rule(tmp, 'todo-marker', 'src/a.js', '// TODO a // no-slop-ok\n// no-slop-ok\n// TODO b\n// TODO c\n');
