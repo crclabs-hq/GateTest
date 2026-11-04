@@ -41,6 +41,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateApiKey, checkRateLimit, recordApiCall } from "@/app/lib/api-key";
 import { getDb } from "@/app/lib/db";
 import crypto from "crypto";
+const { placeholderSha } = require("@/app/lib/placeholder-sha") as { placeholderSha: (input: string) => string };
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -197,7 +198,7 @@ export async function POST(req: NextRequest) {
     await enqueueScan({
       eventId: scanId,
       repository: `${parsedUrl.hostname}/${parsedUrl.pathname.slice(1) || "_root_"}`,
-      sha: crypto.createHash("sha1").update(body.url).digest("hex"),
+      sha: placeholderSha(body.url),
       host: "api",
       triggeredBy: `api_key:${auth.key.id}`,
       metadata: {

@@ -22,6 +22,7 @@ import crypto from "crypto";
 import { authenticateApiKey, checkRateLimit, recordApiCall } from "@/app/lib/api-key";
 import { getDb } from "@/app/lib/db";
 import { FORENSIC_MODULES, FORENSIC_SUITE, parseForensicRequest } from "@/app/lib/forensic-scan";
+const { placeholderSha } = require("@/app/lib/placeholder-sha") as { placeholderSha: (input: string) => string };
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -87,7 +88,7 @@ export async function POST(req: NextRequest) {
       repository: `${parsed.owner}/${parsed.repo}`,
       // Placeholder digest, as POST /api/v1/scans: the row is repository-shaped,
       // an API request has no pushed commit. The requested ref is in metadata.
-      sha: crypto.createHash("sha1").update(`${parsed.repoUrl}@${parsed.ref ?? ""}`).digest("hex"),
+      sha: placeholderSha(`${parsed.repoUrl}@${parsed.ref ?? ""}`),
       host: "api",
       // GET /api/v1/scans/:id matches ownership on this suffix: tenant scoping.
       triggeredBy: `api_key:${key.id}`,
