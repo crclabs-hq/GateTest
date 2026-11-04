@@ -69,6 +69,10 @@ interface EngineDispatchInput {
    *  public grade or page about someone else's repository passes "untrusted"
    *  (GT-F.105, GT-D.8). */
   trust?: "trusted" | "untrusted";
+  /** Run ONLY these engine modules (a module-scoped scan, e.g. the forensic
+   *  API). Absent = the tier's suite, unchanged. Never falls back to the
+   *  in-memory runTier: a different engine's answer is not this question's. */
+  modules?: string[];
 }
 
 export interface RankedFinding {
@@ -126,6 +130,7 @@ interface CliEngineRunner {
     skipModules?: string[];
     onModuleEnd?: (module: ModuleResultEnvelope) => void;
     trust?: "trusted" | "untrusted";
+    modules?: string[];
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -208,7 +213,7 @@ export function hostedModulesForTier(tier: string): string[] | null {
 }
 
 export async function runEngineForTier(input: EngineDispatchInput): Promise<EngineDispatchResult> {
-  const { tier, owner, repo, files, fileContents, token, deadlineMs, onModuleEnd, trust } = input;
+  const { tier, owner, repo, files, fileContents, token, deadlineMs, onModuleEnd, trust, modules } = input;
   // A progress listener that throws must not take the scan down with it.
   const notify = onModuleEnd
     ? (m: ModuleResultEnvelope) => {
@@ -216,6 +221,15 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
       }
     : undefined;
   const cliEnabled = process.env.GATETEST_DISABLE_CLI_ENGINE !== "1" && CLI_ENGINE_TIERS.has(tier);
+
+  if (modules && !cliEnabled) {
+    return {
+      modules: [],
+      totalIssues: 0,
+      engineUsed: "cli",
+      engineMeta: { error: "module-scoped scan needs the CLI engine, which is disabled or not available for this tier", modulesRequested: modules, modulesRan: [], modulesNotChecked: modules },
+    };
+  }
 
   if (cliEnabled) {
     try {
@@ -228,6 +242,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         skipModules: skipModulesForTier(tier),
         onModuleEnd: notify,
         trust,
+        ...(modules ? { modules } : {}),
       });
       // A run the time budget stopped before ANY module started is not a crash:
       // it has no modules because it never started them, and the engine said so
@@ -236,7 +251,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
       // engine's pass. It is returned as it is: zero modules, not checked.
       const budgetNotChecked =
         cliResult.modules.length === 0 && cliResult.engineMeta?.gateStatus === "NOT_CHECKED";
-      if (cliResult.modules.length > 0 || budgetNotChecked) {
+      if (cliResult.modules.length > 0 || budgetNotChecked || modules) {
         return {
           modules: cliResult.modules,
           totalIssues: cliResult.totalIssues,
@@ -252,6 +267,9 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
     } catch (err) { // error-ok — deliberate degradation: a CLI-engine crash falls back to the in-memory runTier below so the customer gets honest partial coverage, never nothing
       // eslint-disable-next-line no-console
       console.error(`[engine-dispatch] CLI engine crashed for ${owner}/${repo} (${tier}), falling back to runTier:`, err instanceof Error ? err.message : String(err));
+      if (modules) {
+        return { modules: [], totalIssues: 0, engineUsed: "cli", engineMeta: { error: err instanceof Error ? err.message : String(err), modulesRequested: modules, modulesRan: [], modulesNotChecked: modules } };
+      }
     }
   }
 
