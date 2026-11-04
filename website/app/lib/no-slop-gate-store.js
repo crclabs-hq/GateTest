@@ -219,17 +219,18 @@ async function setSubscriptionStatus(sql, stripeSubscriptionId, status) {
   return rows && rows[0] ? rows[0] : null;
 }
 
-/** What /dashboard may show about the org's key: status, prefix, last four. Never the key. */
+/** What /dashboard and the billing portal may show about the org's key: status, prefix, last four, the Stripe customer. Never the key. */
 async function describeByEmail(sql, email) {
   requireSql(sql);
   if (typeof email !== 'string' || !email.trim()) return [];
   const normalized = email.trim().toLowerCase();
-  const rows = await readWithSchema(sql, () => sql`SELECT stripe_subscription_id, owner_scope, status, key_prefix, key_last4, cancelled_at
+  const rows = await readWithSchema(sql, () => sql`SELECT stripe_subscription_id, stripe_customer_id, owner_scope, status, key_prefix, key_last4, cancelled_at
     FROM no_slop_gate_subscriptions
     WHERE LOWER(email) = ${normalized}
     ORDER BY updated_at DESC`);
   return (rows || []).map((r) => ({
     stripeSubscriptionId: r.stripe_subscription_id,
+    stripeCustomerId: r.stripe_customer_id || null,
     ownerScope: r.owner_scope,
     status: r.status,
     keyHint: `${r.key_prefix}...${r.key_last4}`,

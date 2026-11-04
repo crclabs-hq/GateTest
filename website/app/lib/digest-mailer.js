@@ -368,7 +368,11 @@ async function sendBillingPortalEmail(opts) {
   if (!Array.isArray(links) || links.length === 0) return { ok: false, error: 'links are required' };
 
   const from = process.env.RESEND_FROM || DEFAULT_FROM;
-  const sourceLabel = { continuous: 'Continuous ($49/mo)', mcp: 'MCP ($29/mo)' };
+  const sourceLabel = {
+    continuous: 'Continuous ($49/mo)',
+    mcp: 'MCP ($29/mo)',
+    'no-slop-gate': 'No-Slop Gate',
+  };
 
   const linkBlocks = links.map(l => `
     <tr><td style="padding-bottom:12px;">
