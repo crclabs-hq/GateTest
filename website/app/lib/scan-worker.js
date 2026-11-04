@@ -548,6 +548,8 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
  *                                                          Best-effort — a ledger failure is one warning, never a
  *                                                          failed tick. Omitted → no ledger write.
  * @param {{setInterval:Function, clearInterval:Function}} [args.timers]  injected for tests (the slot heartbeat's interval)
+ * @param {Function} [args.recordEstateTelemetry]            async ({repository, host, scanResult, suite}) => {state}; estate-flywheel.js makeEstateFeed.
+ *                                                          Omitted → no first-party feed (customer scans are never fed).
  * @param {string}   [args.tier]                          defaults to 'deterministic' — the FULL engine with the
  *                                                          Anthropic-calling modules skipped. Until 2026-08-18 this
  *                                                          defaulted to 'quick' (4 in-memory modules on ≤50 files),
@@ -564,6 +566,7 @@ async function runWorkerTick({
   continuousStore,
   usageStore,
   recordModuleStats,
+  recordEstateTelemetry,
   tier = 'deterministic',
   env = process.env,
   timers,
@@ -593,7 +596,7 @@ async function runWorkerTick({
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
 
   const result = await claimAndRunNextJob({
-    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, tier, env, reclaimed, timers,
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers,
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
@@ -604,7 +607,7 @@ async function runWorkerTick({
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
 async function claimAndRunNextJob({
-  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, tier, env, reclaimed, timers,
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers,
 }) {
 
   // The outcome form says WHY nothing was claimed: idle (nothing due) and
@@ -827,6 +830,18 @@ async function claimAndRunNextJob({
           '[scan-worker] usage ledger write failed (continuing):',
           err && err.message ? err.message : err
         );
+      }
+    }
+
+    // First-party flywheel feed (ADR-012): a scan of an estate-registry repo
+    // records its per-rule counts; the injected feed returns `not_estate` for
+    // every other repository and writes nothing. Never fails the tick.
+    if (typeof recordEstateTelemetry === 'function') {
+      try {
+        const fed = await recordEstateTelemetry({ repository, host: job.host || 'gluecron', scanResult, suite: scanTier });
+        if (fed && fed.state === 'not_checked') console.warn('[scan-worker] estate flywheel feed not checked:', fed.reason);
+      } catch (err) { // error-ok — observability only; the scan is already stored
+        console.warn('[scan-worker] estate flywheel feed threw (continuing):', err && err.message ? err.message : err);
       }
     }
 

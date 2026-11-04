@@ -49,6 +49,7 @@ const HARDENING = [
   'infra/systemd/gatetest-secrets-apply.service.d-20-harden.conf',
   'infra/systemd/gatetest-tick.service.d-20-harden.conf',
   'infra/systemd/gatetest-watches.service.d-20-harden.conf',
+  'infra/systemd/gatetest-estate-sweep.service.d-20-harden.conf',
   'infra/systemd/gatetest-pull-deploy-onfailure.service.d-20-harden.conf',
 ];
 const OWN = [
@@ -62,6 +63,7 @@ const OWN = [
   'infra/systemd/gatetest-db-verify.timer',
   'infra/systemd/gatetest-tick.service.d-10-own-box.conf',
   'infra/systemd/gatetest-watches.service.d-10-own-box.conf',
+  'infra/systemd/gatetest-estate-sweep.service.d-10-own-box.conf',
   'infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf',
   'infra/systemd/gatetest-secrets-apply.service.d-10-own-box.conf',
   'docs/plans/ADR-009-own-box-own-database.md',
@@ -278,6 +280,7 @@ const SANDBOX_UNITS = {
   'infra/systemd/gatetest-secrets-apply.service.d-20-harden.conf': 'secrets',
   'infra/systemd/gatetest-tick.service.d-20-harden.conf': 'tick',
   'infra/systemd/gatetest-watches.service.d-20-harden.conf': 'tick',
+  'infra/systemd/gatetest-estate-sweep.service.d-20-harden.conf': 'tick',
   'infra/systemd/gatetest-pull-deploy-onfailure.service.d-20-harden.conf': 'onfailure',
   'infra/systemd/gatetest-db-backup.service': 'backup',
   'infra/systemd/gatetest-db-verify.service': 'backup',

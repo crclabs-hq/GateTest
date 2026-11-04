@@ -392,7 +392,7 @@ unit_prop() { systemctl show -p "$2" --value "$1" 2>/dev/null; }
 
 gt_units() {
   local u p want
-  for u in gatetest-web gatetest-pull-deploy gatetest-tick gatetest-watches gatetest-secrets-apply gatetest-db-backup gatetest-db-verify; do
+  for u in gatetest-web gatetest-pull-deploy gatetest-tick gatetest-watches gatetest-estate-sweep gatetest-secrets-apply gatetest-db-backup gatetest-db-verify; do
     if ! systemctl cat "$u.service" >/dev/null 2>&1; then fail unit.installed "$u.service is not installed" "$u"; continue; fi
     [ "$(unit_prop "$u.service" User)" != "" ] && [ "$(unit_prop "$u.service" User)" != root ] && pass unit.user "$u runs as $(unit_prop "$u.service" User)" "$u" || fail unit.user "$u runs as root" "$u"
     for p in NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes PrivateDevices=yes ProtectKernelTunables=yes \
@@ -405,7 +405,7 @@ gt_units() {
     [ "$(unit_prop "$u.service" MemoryMax)" != infinity ] && pass unit.memory "$u has a MemoryMax" "$u" || fail unit.memory "$u has no MemoryMax" "$u"
   done
   unit_score gatetest-web.service 3.0
-  for u in gatetest-pull-deploy gatetest-tick gatetest-watches gatetest-secrets-apply gatetest-db-backup gatetest-db-verify; do unit_score "$u.service" 4.5; done
+  for u in gatetest-pull-deploy gatetest-tick gatetest-watches gatetest-estate-sweep gatetest-secrets-apply gatetest-db-backup gatetest-db-verify; do unit_score "$u.service" 4.5; done
   [ "$(unit_prop gatetest-web.service MemoryDenyWriteExecute)" = no ] && pass unit.mdwe "web unit leaves MemoryDenyWriteExecute off (V8 needs a JIT)" || fail unit.mdwe "web unit sets MemoryDenyWriteExecute, which V8 cannot run under"
 }
 

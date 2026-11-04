@@ -40,6 +40,9 @@ import {
 import { computeGateVerdict } from "@/app/lib/gate-verdict";
 import { siteUrl } from "@/app/lib/site-url";
 import { beat } from "@/app/lib/control/stores/heartbeats";
+import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { makeEstateFeed } = require("@/app/lib/estate-flywheel") as { makeEstateFeed: (deps: { recordBatch: (records: unknown[]) => Promise<{ ok: boolean; reason?: string }> }) => (job: unknown) => Promise<{ state: string }> };
 import { record as recordModuleStatsRows } from "@/app/lib/control/stores/module-stats";
 
 // CommonJS interop.
@@ -217,6 +220,7 @@ export async function POST(req: NextRequest) {
       usageStore,
       recordModuleStats: (scanId: string, modules: unknown[]) =>
         recordModuleStatsRows(sql, scanId, modules as Parameters<typeof recordModuleStatsRows>[2]),
+      recordEstateTelemetry: makeEstateFeed({ recordBatch: recordScanBatch }),
     });
 
     // Mission Control S0: the tick's own heartbeat. A failed write never
