@@ -22,7 +22,7 @@
  *     with the engine unresolvable it was `[]`, the run fell back to runTier
  *     and ran four modules, and the page said "0 of 122" and listed those
  *     four as locked. Locked modules are NEVER progress (onboarding PR 3:
- *     counting them made the bar read 118 of 122 before any module had
+ *     counting them made the bar read 118 of the whole count before any module had
  *     finished); progress is finished free-suite modules only
  *     (lib/scan-progress.js), announced by name on `start`.
  *   - `engine` and `engineNote` on `complete`: a run the engine did not

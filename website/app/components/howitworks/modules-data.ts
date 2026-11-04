@@ -2,7 +2,7 @@
  * Module catalogue grouped by category for the /how-it-works page.
  *
  * Source of truth: `node bin/gatetest.js --list` against src/core/registry.js
- * at v1.43.0 (122 modules). Descriptions match the registered module
+ * at v1.43.0. Descriptions match the registered module
  * `description` field (kept short for card display).
  *
  * Examples are honest representative findings each module emits, drawn from
@@ -74,6 +74,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
     blurb: "The bugs that don't break on your machine but break in production at 3am.",
     modules: [
       { name: "errorSwallow", description: "Empty catch, .catch(noop), callback-err ignored, floating promises, global silent handlers.", example: "Empty catch block at db/save.ts:114 — error swallowed" },
+      { name: "forensicStub", description: "Code that looks finished and does nothing: a missing key answered with a mock, a route returning a literal, a button wired to nothing, a focused test or a known-failures list that lets the gate pass.", example: "if (!apiKey) return { id: \"mock_charge_1\" } at pay.ts:12" },
       { name: "nPlusOne", description: "Database calls inside loops across Prisma, Sequelize, TypeORM, Mongoose, Knex, Drizzle.", example: "await prisma.post.findUnique inside arr.map at feed.ts:42" },
       { name: "retryHygiene", description: "Tight retry loops, no backoff, unbounded retry, retry-on-4xx across fetch/axios/got/node-http.", example: "while(true) retry with no jitter at api/upload.ts:88" },
       { name: "raceCondition", description: "TOCTOU, get-or-create anti-pattern, lost-update on counters.", example: "fs.exists() then fs.unlink() — same path, symlink-race vector" },
