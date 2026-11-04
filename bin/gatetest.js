@@ -18,6 +18,7 @@
 const path = require('path');
 const fs = require('fs');
 const { GateTest } = require('../src/index');
+const { siteUrl: publicSiteUrl } = require('../src/core/site-url');
 // Argument parsing lives in src/core so it can be unit-tested — this file
 // runs main() at import time and exports nothing, so anything defined here
 // is unreachable from a test. See the module header for the silent
@@ -155,7 +156,7 @@ const HELP = `
                        Licensed modules (noSlop, the No-Slop Gate, $49/mo
                        per org) run only with a key in GATETEST_API_KEY;
                        without one they report "not checked" and the exit
-                       code is unaffected. gatetest.io/pricing
+                       code is unaffected. ${publicSiteUrl('/pricing')}
     --skip-module <name>
                        Skip a specific module within the chosen suite.
                        Repeatable. Useful for CI gates that want most of
