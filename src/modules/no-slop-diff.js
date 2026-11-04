@@ -22,8 +22,8 @@
  * Also: the two TypeScript suppression directives, in a comment; the `any`
  * annotation in .ts / .tsx / .mts / .cts code; an empty catch block, even with
  * `{` and `}` on two added lines (quiet when a comment of 10+ characters says
- * why); console output in code (quiet under `modules.codeQuality.excludePaths`,
- * imported from the config: the paths where console output is the product).
+ * why); console output in code (quiet under `modules.codeQuality.excludePaths`, read from the run's config:
+ * the paths where console output is the product).
  * Suppress a deliberate case with the host module's marker comment on the line
  * or the one above (the marker is passed in, never redefined here).
  *
@@ -40,7 +40,7 @@ const fs = require('fs');
 const path = require('path');
 const { literalKindAt } = require('../core/source-strip');
 const { resolveDiffBase } = require('../core/diff-base');
-const { DEFAULT_CONFIG } = require('../core/config');
+const { splitLines } = require('../core/text-lines');
 
 const DIFF_RULES = [{ id: 'banned-line', severity: 'error' }];
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -89,7 +89,7 @@ function parseAddedLines(patch) {
   let next = 0;
   let oldLeft = 0;
   let newLeft = 0;
-  for (const line of patch.split('\n')) {
+  for (const line of splitLines(patch)) {
     if (oldLeft > 0 || newLeft > 0) {
       if (line[0] === '-') oldLeft -= 1;
       else if (line[0] === '+') { newLeft -= 1; if (cur) cur.add(next); next += 1; }
@@ -117,11 +117,15 @@ function underPath(rel, p) {
   return rel === q || rel.startsWith(`${q}/`) || rel.includes(`/${q}/`) || rel.endsWith(`/${q}`);
 }
 
-/** Console output is the product here: the codeQuality list, defaults plus the customer's. */
+/**
+ * The paths where console output is the product: `modules.codeQuality.excludePaths`
+ * from the run's own config, whose default is DEFAULT_CONFIG's (config.js, the one
+ * home of the list; importing that file here would drag the whole registry into
+ * the module's import graph). A config without the accessor excludes nothing.
+ */
 function consoleExcluded(config) {
-  const own = typeof config.getModuleConfig === 'function' ? (config.getModuleConfig('codeQuality') || {}).excludePaths : null;
-  const base = (DEFAULT_CONFIG.modules.codeQuality || {}).excludePaths || [];
-  return [...base, ...(Array.isArray(own) ? own : [])];
+  const list = typeof config.getModuleConfig === 'function' ? (config.getModuleConfig('codeQuality') || {}).excludePaths : null;
+  return Array.isArray(list) ? list : [];
 }
 
 /** A lower- or mixed-case word joined to a neighbour by `-` is a kebab-case name (`todo-marker`), not a marker. */
@@ -169,6 +173,8 @@ function lineLabels(i, view) {
   return labels;
 }
 
+const newlines = (text) => (text.match(/\n/g) || []).length;
+
 /** Empty catch blocks: line (1-based) of each `catch` whose span touches an added line. */
 function emptyCatches(view, added) {
   const rawText = view.rawLines.join('\n');
@@ -178,24 +184,24 @@ function emptyCatches(view, added) {
     const reason = rawText.slice(m.index + m[0].lastIndexOf('{') + 1, m.index + m[0].length - 1)
       .replace(/\/\*|\*\/|\/\/|\*/g, '').replace(/\s+/g, ' ').trim();
     if (reason.length >= 10) continue;
-    const first = maskedText.slice(0, m.index).split('\n').length;
-    const last = first + m[0].split('\n').length - 1;
+    const first = 1 + newlines(maskedText.slice(0, m.index));
+    const last = first + newlines(m[0]);
     for (let l = first; l <= last; l += 1) if (!added || added.has(l)) { out.push(first); break; }
   }
   return out;
 }
 
-function fileView(content, rel, kind, ext, mod, config) {
+function fileView(content, rel, kind, ext, { mod, excluded }) {
   const isCode = kind !== 'markup';
   const source = isCode ? content : scriptOnly(content);
   const masked = isCode ? mod._mask(content, rel, kind) : mod._mask(source, 'script.js', 'code');
   if (masked.length !== source.length) return null;
   return {
-    rawLines: content.split(/\r?\n/),
-    maskedLines: masked.split(/\r?\n/),
+    rawLines: splitLines(content),
+    maskedLines: splitLines(masked),
     isCode,
     isTs: isCode && TS_EXTS.includes(ext),
-    consoleOk: consoleExcluded(config).some((p) => underPath(rel, p)),
+    consoleOk: excluded.some((p) => underPath(rel, p)),
   };
 }
 
@@ -234,7 +240,7 @@ function readChanges(mod, root, base, exts) {
   const fresh = mod._git(root, ['ls-files', '--others', '--exclude-standard', '--', ...specs]);
   if (diff.exitCode !== 0 || fresh.exitCode !== 0) return null;
   const { files, unread } = parseAddedLines(diff.stdout);
-  for (const rel of fresh.stdout.split(/\r?\n/).filter(Boolean)) files.set(rel, null); // null = every line is new
+  for (const rel of splitLines(fresh.stdout).filter(Boolean)) files.set(rel, null); // null = every line is new
   return { files, unread };
 }
 
@@ -248,6 +254,7 @@ function checkBannedLines(mod, { root, config, result, marker, exts }) {
   if (!base) return { issues: 0, note: NO_BASE_NOTE };
   const changes = readChanges(mod, root, base, exts);
   if (!changes) return { issues: 0, note: 'banned lines (not checked: git could not read the diff)' };
+  const excluded = consoleExcluded(config);
   let issues = 0;
   let unread = changes.unread;
   for (const [rel, added] of changes.files) {
@@ -259,7 +266,7 @@ function checkBannedLines(mod, { root, config, result, marker, exts }) {
       const full = path.join(root, rel);
       content = fs.statSync(full).size > MAX_FILE_BYTES ? null : fs.readFileSync(full, 'utf-8');
     } catch { content = null; } // error-ok — an unreadable file is counted below, never passed
-    const view = content === null ? null : fileView(content, rel, kind, ext, mod, config);
+    const view = content === null ? null : fileView(content, rel, kind, ext, { mod, excluded });
     if (!view) { unread += 1; continue; }
     issues += reportFile(view, rel, added, { marker, result });
   }

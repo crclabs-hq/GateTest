@@ -13,6 +13,7 @@ const { execFileSync } = require('child_process');
 const { makeTempDir, tempDirEnv } = require('./helpers/tmp-dir');
 
 const NoSlopModule = require('../src/modules/no-slop');
+const { GateTestConfig } = require('../src/core/config');
 const Diff = require('../src/modules/no-slop-diff');
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf-8', stdio: 'pipe' }).trim();
@@ -27,7 +28,8 @@ function write(root, rel, content) {
 /** Run the module and return { banned: [check], summary }. */
 async function scan(root, config = {}) {
   const result = { checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } };
-  await new NoSlopModule().run(result, { projectRoot: root, ...config });
+  const cfg = Object.assign(new GateTestConfig(root), config); // the real config: its default excludePaths are the one list
+  await new NoSlopModule().run(result, cfg);
   return {
     banned: result.checks.filter((c) => c.name.startsWith('noSlop:banned-line:')),
     summary: result.checks.find((c) => c.name === 'noSlop:summary').message,
