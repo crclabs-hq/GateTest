@@ -27,7 +27,7 @@ const NO_SLOP_OWNER_HOSTS = Object.freeze(['github.com', 'gluecron.com']);
 /** What the card and the e-mail list. Facts about the module, not copy. */
 const NO_SLOP_GATE_CHECKS = Object.freeze([
   'Stubs and fake successes',
-  'Dead wires and TODO markers',
+  'Dead wires and unfinished-work markers',
   'Arbitrary CSS values, slop gradients and emoji icons',
   'Filler copy and missing states',
   'Unexplained dependencies',

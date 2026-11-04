@@ -49,7 +49,7 @@ describe('the pricing card', () => {
 
   it('the shared checks list covers every check the brief names', () => {
     const all = product.NO_SLOP_GATE_CHECKS.join(' ').toLowerCase();
-    for (const word of ['stubs', 'fake successes', 'dead wires', 'todo', 'css values', 'gradients', 'emoji', 'filler copy', 'missing states', 'dependencies', 'banned-line']) {
+    for (const word of ['stubs', 'fake successes', 'dead wires', 'unfinished-work', 'css values', 'gradients', 'emoji', 'filler copy', 'missing states', 'dependencies', 'banned-line']) {
       assert.ok(all.includes(word), `the card lists "${word}"`);
     }
   });

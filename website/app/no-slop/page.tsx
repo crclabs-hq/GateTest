@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/no-slop") },
   title: "GateTest No-Slop Gate",
   description:
-    "Stubs, fake successes, dead wires, TODO markers, arbitrary CSS values, slop gradients, emoji icons, filler copy, missing states and unexplained dependencies, plus a pre-merge banned-line gate. One key covers every repo in your org.",
+    "Stubs, fake successes, dead wires, unfinished-work markers, arbitrary CSS values, slop gradients, emoji icons, filler copy, missing states and unexplained dependencies, plus a pre-merge banned-line gate. One key covers every repo in your org.",
   openGraph: {
     title: "GateTest No-Slop Gate",
     description: "The No-Slop module and the pre-merge banned-line gate, switched on by one org key.",
