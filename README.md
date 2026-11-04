@@ -110,6 +110,10 @@ cd GateTest && npm install
 node bin/gatetest.js --suite quick
 ```
 
+### No-Slop gate
+
+`gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate (Craig 2026-11-04: every platform that runs CI should have it). Module `noSlop` also fails the run, as an error, on any line a change **adds** that carries an unfinished-work marker, a TypeScript suppression directive, an `any` annotation, an empty `catch` or a `console.log`: add `gatetest --module noSlop --since origin/main` as a CI step. It judges added lines only, says "not checked" when no diff base resolves, and a deliberate case carries `// no-slop-ok`. The rules are in [docs/NO-SLOP-RULES.md](docs/NO-SLOP-RULES.md).
+
 ### Pre-push sweep
 
 Run the full pre-merge sweep locally in one command:
