@@ -15,7 +15,10 @@
 
 const noSlop = require('./no-slop-gate-store');
 const mcp = require('./mcp-subscription-store');
-const { NO_SLOP_ENTITLEMENT } = require('./no-slop-gate-product');
+// The entitlement string is the engine's: src/core/licensed-modules.js is its one home.
+const { LICENSED_MODULES } = require('../../../src/core/licensed-modules');
+
+const NO_SLOP_ENTITLEMENT = LICENSED_MODULES.noSlop;
 
 const MCP_PREFIX = 'gtmcp_';
 const MCP_KEY_LENGTH = 70;

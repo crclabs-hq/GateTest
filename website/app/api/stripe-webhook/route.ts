@@ -227,7 +227,7 @@ export async function POST(req: NextRequest) {
         : null;
     const subTier = sessionMetadata.tier || "";
 
-    // ── No-Slop Gate ($49/mo per org, key-based; ADR-011) ──────────────────
+    // ── No-Slop Gate (monthly per org, key-based; ADR-011) ──────────────────
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { fulfilNoSlopCheckout, isNoSlopSession } = require("@/app/lib/no-slop-gate-fulfilment");
     if (isNoSlopSession(session)) {

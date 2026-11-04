@@ -23,7 +23,7 @@
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
-const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-price');
+const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { computeGateVerdict, partialSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence } = require('./gate-verdict');

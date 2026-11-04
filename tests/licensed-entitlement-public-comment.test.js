@@ -9,7 +9,7 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
 const callback = require(path.join(ROOT, 'website/app/lib/github-callback.js'));
 const policy = require(path.join(ROOT, 'lib/public-pr-comment.js'));
-const { NO_SLOP_GATE_USD_PER_MONTH } = require(path.join(ROOT, 'website/app/lib/no-slop-gate-price.js'));
+const { NO_SLOP_GATE_USD_PER_MONTH } = require(path.join(ROOT, 'website/app/lib/no-slop-gate-product.js'));
 const ent = require(path.join(ROOT, 'website/app/lib/licensed-entitlement.js'));
 const SHA = 'a'.repeat(40);
 

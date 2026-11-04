@@ -27,16 +27,34 @@ describe('the price constant', () => {
     assert.ok(mailer.buildNoSlopKeyEmail({ apiKey: 'k', owner: 'github.com/acme' }).text.includes(`$${product.NO_SLOP_GATE_USD_PER_MONTH}/mo per org`));
   });
 
-  it('is typed nowhere else: no other new file carries the number as a price', () => {
-    const files = [
-      'website/app/lib/no-slop-gate-checkout.js', 'website/app/lib/no-slop-gate-mailer.js', 'website/app/lib/no-slop-gate-store.js',
-      'website/app/lib/no-slop-gate-fulfilment.js', 'website/app/api/no-slop-gate/checkout/route.ts',
-    ];
-    for (const f of files) assert.doesNotMatch(read(f), /\$49|\b4900\b|\b49\s*\*\s*100/, `${f} types the price`);
-    // control: the one home does type it
-    assert.match(read('website/app/lib/no-slop-gate-product.js'), /NO_SLOP_GATE_USD_PER_MONTH = 49;/);
-    // control: the scan catches the shape it exists to catch
-    assert.match('price: "$49"', /\$49/);
+  it('is typed nowhere else: one definition across website/app, lib/ and src/, and no second price file', () => {
+    const files = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.name === 'node_modules' || e.name === '.next') continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (/\.(js|cjs|mjs|ts|tsx)$/.test(e.name)) files.push(full);
+      }
+    };
+    for (const d of ['website/app', 'lib', 'src']) walk(path.join(ROOT, d));
+    assert.ok(files.length > 500, `control: the walk saw the tree (${files.length} files)`);
+    const defs = [];
+    const typed = [];
+    for (const f of files) {
+      const rel = path.relative(ROOT, f).split(path.sep).join('/');
+      files.length && read(rel).split(/\r?\n/).forEach((line, n) => {
+        if (/NO_SLOP_GATE_USD_PER_MONTH\s*=\s*\d/.test(line)) defs.push(`${rel}:${n + 1}`);
+        // A line that names the No-Slop Gate and states the price as a literal.
+        if (/no[- ]?slop/i.test(line) && /\$\s?49\b|\b4900\b|\b49\/mo/.test(line)) typed.push(`${rel}:${n + 1}`);
+      });
+    }
+    assert.deepEqual(defs, ['website/app/lib/no-slop-gate-product.js:' + defs[0].split(':')[1]], 'exactly one definition, in no-slop-gate-product.js');
+    assert.deepEqual(typed, [], 'a No-Slop line types the price');
+    assert.ok(!fs.existsSync(path.join(ROOT, 'website/app/lib/no-slop-gate-price.js')), 'the second price file is gone');
+    // controls: the scan shape fires on the real typed form, and the one home does type it
+    assert.match('NO_SLOP_GATE_USD_PER_MONTH = 49;', /NO_SLOP_GATE_USD_PER_MONTH\s*=\s*\d/);
+    assert.ok(/no[- ]?slop/i.test('No-Slop Gate: $49/mo') && /\$\s?49\b/.test('No-Slop Gate: $49/mo'));
   });
 });
 

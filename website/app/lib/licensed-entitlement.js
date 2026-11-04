@@ -11,16 +11,15 @@
  *
  * The option the runner reads is `licensedModules: string[]` (registry names).
  *
- * LICENSED_MODULE_IDS is a local copy until src/core/licensed-modules.js
- * (`LICENSED_MODULES = { noSlop: 'no-slop' }`, PR A) is on this branch's base:
- * that file is the home and this list must become an import of it.
- * tests/licensed-entitlement-engine-agreement.test.js fails if the two disagree.
+ * The module ids and the entitlement string are imported from
+ * src/core/licensed-modules.js (the engine's one home); nothing is copied.
  */
 
-const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-price');
+const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
+const { LICENSED_MODULES } = require('../../../src/core/licensed-modules');
 
 /** Registry names of the modules that need an entitlement. */
-const LICENSED_MODULE_IDS = Object.freeze(['noSlop']);
+const LICENSED_MODULE_IDS = Object.freeze(Object.keys(LICENSED_MODULES));
 
 /** Customer-facing name of each licensed module. */
 const LICENSED_LABELS = Object.freeze({ noSlop: 'No-Slop Gate' });
@@ -36,7 +35,7 @@ const ENTITLED_TIERS = Object.freeze(new Set(['full', 'scan_fix', 'forensic', 'n
 function licensedModulesForTier(tier, opts = {}) {
   if (ENTITLED_TIERS.has(tier)) return [...LICENSED_MODULE_IDS];
   const held = Array.isArray(opts.entitlements) ? opts.entitlements : [];
-  return held.includes('no-slop') ? ['noSlop'] : [];
+  return LICENSED_MODULE_IDS.filter((id) => held.includes(LICENSED_MODULES[id]));
 }
 
 /** @param {unknown} f a ranked finding */

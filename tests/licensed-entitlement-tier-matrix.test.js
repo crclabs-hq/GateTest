@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const ent = require(path.join(ROOT, 'website/app/lib/licensed-entitlement.js'));
-const { NO_SLOP_GATE_USD_PER_MONTH } = require(path.join(ROOT, 'website/app/lib/no-slop-gate-price.js'));
+const { NO_SLOP_GATE_USD_PER_MONTH } = require(path.join(ROOT, 'website/app/lib/no-slop-gate-product.js'));
 
 describe('licensedModulesForTier: the tier matrix', () => {
   const MATRIX = {

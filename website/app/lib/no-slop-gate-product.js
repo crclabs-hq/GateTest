@@ -17,13 +17,6 @@ const NO_SLOP_GATE_PRODUCT = 'no-slop-gate';
 /** The product name on the Stripe receipt and in the e-mail. */
 const NO_SLOP_GATE_NAME = 'GateTest No-Slop Gate';
 
-/**
- * The entitlement a gtns_ key carries in the verify response. Mirrors
- * LICENSED_MODULES.noSlop in the engine (src/core/licensed-modules.js, ADR-011
- * PR A): the engine asks for this exact string.
- */
-const NO_SLOP_ENTITLEMENT = 'no-slop';
-
 /** gtns_ + 64 hex characters = 69 characters: the same 256-bit random part as gtmcp_ (6 + 64 = 70). */
 const NO_SLOP_KEY_PREFIX = 'gtns_';
 const NO_SLOP_KEY_LENGTH = 69;
@@ -45,7 +38,6 @@ module.exports = {
   NO_SLOP_GATE_USD_PER_MONTH,
   NO_SLOP_GATE_PRODUCT,
   NO_SLOP_GATE_NAME,
-  NO_SLOP_ENTITLEMENT,
   NO_SLOP_KEY_PREFIX,
   NO_SLOP_KEY_LENGTH,
   NO_SLOP_OWNER_HOSTS,
