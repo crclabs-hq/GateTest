@@ -70,14 +70,34 @@ function bodyOpenAfter(masked, closeParen, arrow) {
   return m ? closeParen + m[0].length : -1;
 }
 
-/** `{ open, close }` of the body whose `(` is at `openParen`, or null. */
-function bodyOf(masked, openParen, arrow) {
+/** End of the expression starting at `from`: a depth-0 `;`, `,`, newline, or an unmatched closer. */
+function expressionEnd(m, from) {
+  let depth = 0;
+  for (let i = from; i < m.length; i += 1) {
+    const c = m[i];
+    if ('([{'.includes(c)) depth += 1;
+    else if (')]}'.includes(c)) { if (depth === 0) return i; depth -= 1; }
+    else if (depth === 0 && (c === ';' || c === ',' || c === '\n')) return i;
+  }
+  return m.length;
+}
+
+/** An expression-bodied arrow after `)`: `{ open, close, expr: true }` or null. */
+function arrowExpressionAfter(masked, closeParen) {
+  const m = /^\s*(?::[^{;=]*)?\s*=>\s*(?=[^\s{])/.exec(masked.slice(closeParen + 1, closeParen + 400));
+  if (!m) return null;
+  const open = closeParen + 1 + m[0].length;
+  return { open, close: expressionEnd(masked, open), expr: true };
+}
+
+/** `{ open, close }` of the body whose `(` is at `openParen`, or null; `expr` bodies only when asked. */
+function bodyOf(masked, openParen, arrow, allowExpr = false) {
   const closeParen = matchClose(masked, openParen);
   if (closeParen < 0) return null;
   const open = bodyOpenAfter(masked, closeParen, arrow);
-  if (open < 0) return null;
+  if (open < 0) return allowExpr && arrow ? arrowExpressionAfter(masked, closeParen) : null;
   const close = matchClose(masked, open);
-  return close < 0 ? null : { open, close };
+  return close < 0 ? null : { open, close, expr: false };
 }
 
 // ── rule 2: empty-body ───────────────────────────────────────────────
@@ -156,14 +176,17 @@ function collectFunctions(masked, re, arrowOf) {
   re.lastIndex = 0;
   for (let m = re.exec(masked); m; m = re.exec(masked)) {
     if (!isActionName(m[1])) continue;
-    const body = bodyOf(masked, m.index + m[0].length - 1, arrowOf(m));
+    const body = bodyOf(masked, m.index + m[0].length - 1, arrowOf(m), true);
     if (body) found.push({ name: m[1], offset: m.index, body });
   }
   return found;
 }
 
+// `return ({ success: true })` and `return (true)` are the same answer as without the parens.
+const unwrapParens = (t) => t.replace(/^return \(\s*(.*?)\s*\)(;?)$/, 'return $1$2');
+
 function scanFakeSuccess(masked) {
-  if (!/\breturn\b/.test(masked)) return [];
+  if (!/\breturn\b|=>/.test(masked)) return [];
   const seen = new Set();
   const hits = [];
   const all = [
@@ -173,7 +196,8 @@ function scanFakeSuccess(masked) {
   for (const f of all) {
     if (seen.has(f.body.open)) continue;
     seen.add(f.body.open);
-    const text = masked.slice(f.body.open + 1, f.body.close).replace(/\s+/g, ' ').trim();
+    const inner = f.body.expr ? `return ${masked.slice(f.body.open, f.body.close)}` : masked.slice(f.body.open + 1, f.body.close);
+    const text = unwrapParens(inner.replace(/\s+/g, ' ').trim());
     if (FAKE_BODY_RE.test(text)) hits.push(fakeSuccessHit(f.name, f.offset));
   }
   return hits;
