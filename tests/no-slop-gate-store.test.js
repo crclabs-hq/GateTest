@@ -79,11 +79,25 @@ describe('issue, verify, revoke (real PostgreSQL)', () => {
     assert.ok(!stored.includes(apiKey), 'the key itself is not stored anywhere in the row');
     assert.equal(raw[0].api_key_hash, store.hashApiKey(apiKey));
     assert.equal(raw[0].key_prefix, apiKey.slice(0, 9));
-    assert.equal(raw[0].key_last4, apiKey.slice(-4));
+    // pg-local.js coerces any all-digit field to a Number (its CSV parser has no raw
+    // mode), so a key whose last four hex characters are digits reads back as 5850,
+    // not '5850'. Compare as text; the column itself is TEXT.
+    assert.equal(String(raw[0].key_last4), apiKey.slice(-4));
     const found = await store.findActiveByKey(sql, apiKey);
     assert.deepEqual([found.ownerScope, found.status], ['github.com/acme', 'active']);
     // control: an unknown key of the right shape is not found
     assert.equal(await store.findActiveByKey(sql, store.generateApiKey()), null);
+  });
+
+  it('a key ending in four digits is stored and shown as text (the case that made this test flaky)', async (t) => {
+    if (skipNoPg(t)) return;
+    const apiKey = `gtns_${'ab'.repeat(30)}5850`;
+    await store.upsertSubscription(sql, { ...base, email: 'digits@acme.example', stripeSubscriptionId: 'sub_digits', apiKey });
+    const [row] = await sql`SELECT key_last4 FROM no_slop_gate_subscriptions WHERE stripe_subscription_id = ${'sub_digits'}`;
+    assert.equal(String(row.key_last4), '5850');
+    const [shown] = await store.describeByEmail(sql, 'digits@acme.example');
+    assert.equal(shown.keyHint, `${apiKey.slice(0, 9)}...5850`);
+    assert.ok(await store.findActiveByKey(sql, apiKey));
   });
 
   it('cancel revokes the key; a late active event cannot revive it (out-of-order delivery)', async (t) => {
