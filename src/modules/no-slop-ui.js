@@ -65,7 +65,6 @@ function textNodes(raw, masked) {
 // ── rule 6: emoji-icon ──
 const ICON_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'button', 'a', 'li', 'span', 'div', 'p', 'label', 'td', 'th']);
 const ANY_EMOJI_RE = /\p{Extended_Pictographic}/u;
-
 // Extended_Pictographic also holds (c), (R), (TM) and text symbols: a character
 // is an emoji only when it is emoji-presentation or followed by U+FE0F.
 function isEmojiAt(s, i) {
@@ -233,8 +232,9 @@ const FETCH_CALL_RE = /\bfetch\s*\(/g;
 // fetch(input, init) is a wrapper forwarding its caller's request, not a load.
 const FORWARDED_FETCH_RE = /^\(\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*\)$/;
 const MUTATING_METHOD_RE = /\bmethod\s*:\s*["'`](?!GET["'`])/i;
-const LOADING_RE = /loading|pending|isFetching|skeleton|spinner|suspense/i;
-const ERROR_RE = /error|isError|failed|reject/i;
+// Lifecycle words count: phase / connecting / retry are loading; unavailable / fallback / cannot_tell / degraded are error.
+const LOADING_RE = /loading|pending|isFetching|skeleton|spinner|suspense|phase|connecting|reconnecting|retry/i;
+const ERROR_RE = /error|isError|failed|reject|unavailable|fallback|cannot[_-]?tell|degraded/i;
 
 /** Offset of the first `fetch(` that reads (a write is not a load), or -1. */
 function firstReadingFetch(masked, raw) {
@@ -278,8 +278,8 @@ function scanMissingState(raw, masked, routeStates) {
     rule: 'missing-state',
     offset,
     severity: 'warning',
-    message: `Client component fetches data but never handles its ${missing.join(' and ')} state`,
-    fix: 'Render a loading state and an error state, or give the route loading.tsx and error.tsx.',
+    message: `Client component fetches data but never handles its ${missing.join(' and ')} state (this rule reads one file at a time: state handled by a hook in another file is not seen)`,
+    fix: 'Name the state where it is rendered: a loading and an error branch in this file, or loading.tsx and error.tsx for the route.',
   }];
 }
 
