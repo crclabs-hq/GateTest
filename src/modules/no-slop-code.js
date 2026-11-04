@@ -101,7 +101,16 @@ function bodyOf(masked, openParen, arrow, allowExpr = false) {
 }
 
 // ── rule 2: empty-body ───────────────────────────────────────────────
-const NOOP_NAME_RE = /^(noop|noOp|no_op|identity|void\w*)$/i;
+const NOOP_NAME_RE = /^(?:no_?op|identity|void\w*)$/i;
+// The VS Code API requires `export function deactivate()`, empty when nothing needs disposing.
+const VSCODE_IMPORT_RE = /\b(?:from\s*|require\s*\(\s*|import\s*\(?\s*)["']vscode["']/;
+
+/** The name declares the no-op: `noop` as a camel or snake segment (noopHeartbeat, createNoopLogger, heartbeat_noop, NoOp). */
+function namesANoop(name) {
+  if (NOOP_NAME_RE.test(name)) return true;
+  const words = nameWordList(name);
+  return words.some((w, i) => w === 'noop' || (w === 'no' && words[i + 1] === 'op'));
+}
 const EXPORTED_FORMS = [
   // export [default] [async] function name(  — a declaration
   { re: /\bexport\s+(?:default\s+)?(?:async\s+)?function\b\s*\*?\s*([A-Za-z_$][\w$]*)?\s*(?:<[^>(]*>)?\s*\(/g, arrow: () => false },
@@ -111,14 +120,15 @@ const EXPORTED_FORMS = [
   { re: /\b(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(function\b[^(]*)?\(/g, arrow: (m) => !m[2] },
 ];
 
-function scanEmptyBodies(masked) {
+function scanEmptyBodies(masked, raw = '') {
   const hits = [];
   if (!/\bexports?\b/.test(masked)) return hits;
+  const isVscodeFile = VSCODE_IMPORT_RE.test(raw);
   for (const { re, arrow } of EXPORTED_FORMS) {
     re.lastIndex = 0;
     for (let m = re.exec(masked); m; m = re.exec(masked)) {
       const name = m[1] || 'default';
-      if (NOOP_NAME_RE.test(name)) continue;
+      if (namesANoop(name) || (name === 'deactivate' && isVscodeFile)) continue;
       const body = bodyOf(masked, m.index + m[0].length - 1, arrow(m));
       if (!body || masked.slice(body.open + 1, body.close).trim() !== '') continue;
       hits.push({

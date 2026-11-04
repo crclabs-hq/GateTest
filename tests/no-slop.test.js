@@ -103,6 +103,27 @@ describe('noSlop - empty-body', () => {
     const f = await rule(tmp, 'empty-body', 'src/a.js', 'export function noop() {}\nexport const identity = () => {};\nexport const voidFn = () => {};\n');
     assert.strictEqual(f.length, 0);
   });
+  it('quiet: deactivate in a file that imports vscode (the extension API requires it)', async () => {
+    write(tmp, 'a/extension.ts', "import * as vscode from 'vscode';\nexport function activate() { vscode.window.showInformationMessage('x'); }\nexport function deactivate() {}\n");
+    write(tmp, 'b/extension.js', "const vscode = require('vscode');\nexports.deactivate = function () {};\nexport function deactivate() {}\n");
+    const r = await run(tmp);
+    assert.strictEqual(r.checks.filter((c) => c.name.startsWith('noSlop:empty-body:')).length, 0);
+  });
+  it('fires: deactivate in an ordinary module, and another empty export in a vscode file', async () => {
+    const plain = await rule(tmp, 'empty-body', 'src/plain.ts', 'export function deactivate() {}\n');
+    assert.strictEqual(plain.length, 1);
+    const other = await rule(tmp, 'empty-body', 'src/ext.ts', "import * as vscode from 'vscode';\nexport function dispose() {}\n");
+    assert.strictEqual(other.length, 1);
+  });
+  it('quiet: the name declares the no-op, as a camel or snake segment', async () => {
+    const names = ['noopHeartbeat', 'createNoopLogger', 'heartbeat_noop', 'loggerNoop', 'NoOp', 'makeNoOpSink', 'no_op_handler', 'NOOP'];
+    const f = await rule(tmp, 'empty-body', 'src/a.ts', `${names.map((n) => `export function ${n}() {}`).join('\n')}\n`);
+    assert.strictEqual(f.length, 0);
+  });
+  it('fires: names that only look like a no-op', async () => {
+    const f = await rule(tmp, 'empty-body', 'src/a.ts', ['stopOAuthCleanup', '__resetRevealLimitForTests', 'knoopHandler', 'snoopy', 'noopsy'].map((n) => `export function ${n}() {}`).join('\n') + '\n');
+    assert.strictEqual(f.length, 5);
+  });
   it('quiet: default parameter values, locals, constructors, catch', async () => {
     const f = await rule(tmp, 'empty-body', 'src/a.js', [
       'export function a(onClose = () => {}) { return onClose; }',
