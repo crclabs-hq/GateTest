@@ -39,7 +39,7 @@ export default function LiveStats() {
     return () => { cancelled = true; };
   }, []);
 
-  // Loading: a same-height placeholder so the page does not jump when the figures arrive.
+  // Loading: a same-height skeleton so the page does not jump when the figures arrive.
   if (loading) {
     return <div className="h-11 rounded-xl bg-surface-light border border-border animate-pulse" aria-hidden="true" data-live-stats="loading" />;
   }
