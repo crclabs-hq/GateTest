@@ -34,6 +34,11 @@
 
 import { runTier, type RepoFile, type ModuleResultEnvelope } from "./scan-modules";
 import { TIERS } from "./checkout-tiers";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { licensedModulesForTier, entitlementMeta } = require("./licensed-entitlement") as {
+  licensedModulesForTier: (tier: string, opts?: { entitlements?: string[] }) => string[];
+  entitlementMeta: (tier: string, licensed: string[]) => Record<string, unknown>;
+};
 
 /** Registry names of every scan module that spends Anthropic budget. Kept
  *  here (not hand-listed per caller) so the deterministic tier cannot leak
@@ -73,6 +78,11 @@ interface EngineDispatchInput {
    *  API). Absent = the tier's suite, unchanged. Never falls back to the
    *  in-memory runTier: a different engine's answer is not this question's. */
   modules?: string[];
+  /** Licensed modules this run holds the entitlement for (ADR-011). Absent =
+   *  derived from the tier (licensed-entitlement.js): Full and above yes,
+   *  Quick and the free public-repo comment no. A licensed module not listed
+   *  is reported NOT CHECKED by the runner, never passed. */
+  licensedModules?: string[];
 }
 
 export interface RankedFinding {
@@ -131,6 +141,7 @@ interface CliEngineRunner {
     onModuleEnd?: (module: ModuleResultEnvelope) => void;
     trust?: "trusted" | "untrusted";
     modules?: string[];
+    licensedModules?: string[];
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -214,6 +225,7 @@ export function hostedModulesForTier(tier: string): string[] | null {
 
 export async function runEngineForTier(input: EngineDispatchInput): Promise<EngineDispatchResult> {
   const { tier, owner, repo, files, fileContents, token, deadlineMs, onModuleEnd, trust, modules } = input;
+  const licensedModules = Array.isArray(input.licensedModules) ? input.licensedModules : licensedModulesForTier(tier);
   // A progress listener that throws must not take the scan down with it.
   const notify = onModuleEnd
     ? (m: ModuleResultEnvelope) => {
@@ -242,6 +254,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         skipModules: skipModulesForTier(tier),
         onModuleEnd: notify,
         trust,
+        licensedModules,
         ...(modules ? { modules } : {}),
       });
       // A run the time budget stopped before ANY module started is not a crash:
@@ -256,7 +269,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
           modules: cliResult.modules,
           totalIssues: cliResult.totalIssues,
           engineUsed: "cli",
-          engineMeta: cliResult.engineMeta,
+          engineMeta: { ...(cliResult.engineMeta || {}), ...entitlementMeta(tier, licensedModules) },
           findings: cliResult.findings || [],
           findingSummary: cliResult.findingSummary || null,
           rootCause: cliResult.rootCause || null,

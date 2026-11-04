@@ -323,7 +323,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; baseRef?: string; trust?: "trusted" | "untrusted"; modules?: string[] } = {}
+  opts: { ref?: string; baseRef?: string; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[] } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -445,6 +445,7 @@ export async function runScan(
     token,
     deadlineMs,
     trust: opts.trust,
+    ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),
   });
   const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);

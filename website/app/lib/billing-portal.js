@@ -5,8 +5,8 @@
  *
  * Flow (email-link, enumeration-safe):
  *   1. Customer POSTs their email to /api/billing/portal.
- *   2. We look up stripe_customer_id across BOTH subscription stores
- *      (continuous + mcp) by customer_email.
+ *   2. We look up stripe_customer_id across ALL subscription stores
+ *      (continuous + mcp + no-slop-gate) by customer email.
  *   3. For each distinct customer we create a Stripe billing-portal session
  *      and EMAIL the link — never return it in the HTTP response, so an
  *      attacker who knows a customer's email cannot open their portal.
@@ -44,6 +44,8 @@ async function findStripeCustomersByEmail(sql, email) {
   const continuous = require('./continuous-subscription-store');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const mcp = require('./mcp-subscription-store');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const noSlopGate = require('./no-slop-gate-store');
 
   const customers = [];
   const seen = new Set();
@@ -69,6 +71,14 @@ async function findStripeCustomersByEmail(sql, email) {
       if (seen.has(row.stripe_customer_id)) continue;
       seen.add(row.stripe_customer_id);
       customers.push({ customerId: row.stripe_customer_id, source: 'mcp', status: row.status });
+    }
+  } catch { /* error-ok — table absent — treat as no matches */ }
+
+  try {
+    for (const row of await noSlopGate.describeByEmail(sql, normalized)) {
+      if (!row.stripeCustomerId || seen.has(row.stripeCustomerId)) continue;
+      seen.add(row.stripeCustomerId);
+      customers.push({ customerId: row.stripeCustomerId, source: 'no-slop-gate', status: row.status });
     }
   } catch { /* error-ok — table absent — treat as no matches */ }
 

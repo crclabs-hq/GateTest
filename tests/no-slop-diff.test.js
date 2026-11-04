@@ -226,6 +226,7 @@ describe('noSlop:banned-line - the gate blocks (CLI exit code, the CI step)', ()
     const root = makeTempDir('gt-noslop-ci-');
     git(root, 'init', '-q', '-b', 'trunk');
     write(root, 'seed.txt', 'seed\n');
+    write(root, '.gatetest.json', '{"owner":"crclabs-hq"}\n'); // the first-party entitlement: the module is licensed (ADR-011)
     git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'base'); git(root, 'tag', 'base');
     write(root, 'src/a.js', text);
     git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'change');

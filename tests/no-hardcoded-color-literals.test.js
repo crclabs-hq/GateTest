@@ -87,6 +87,7 @@ const SHRINKING_ALLOWLIST = {
   // --- Not page/theme code: bytes sent to a third party, not rendered by
   //     our own themed layout, so a CSS variable would not even apply. ---
   'lib/digest-mailer.js': 85, // outbound HTML email — mail clients ignore CSS custom properties
+  'lib/no-slop-gate-mailer.js': 9, // outbound HTML email (the No-Slop Gate key): one palette object, mail clients ignore CSS custom properties
   'lib/badge-svg.ts': 30, // README badge SVG bytes — the badge's own fixed palette
   'lib/release-notifier.js': 15, // outbound HTML email
   'lib/ciso-report-generator.js': 11, // generated PDF/HTML report bytes, not a themed page

@@ -31,6 +31,7 @@ const {
   foldBlockingChecks,
 } = require('./confidence');
 const { notCheckedVerdict } = require('./not-checked');
+const licensed = require('./licensed-modules');
 
 // verdictSource classification (the Fifty, move 14) — ONE table (doctrine
 // #4) of which modules' findings are a model's judgment call rather than a
@@ -612,6 +613,8 @@ class TestResult {
       module: this.module,
       status: this.status,
       duration: this.duration,
+      // Where a licensed module's entitlement came from (hosted | key | owner).
+      ...(this.licensedVia ? { licensedVia: this.licensedVia } : {}),
       totalChecks: this.checks.length,
       passedChecks: this.passedChecks.length,
       failedChecks: this.failedChecks.length,
@@ -852,6 +855,7 @@ class GateTestRunner extends EventEmitter {
     this._budgetDeferredModules = [];
     this._historyNotChecked = [];
     this._nothingCheckedWhy = null;
+    this._licenseGrant = null;
     this.results = [];
 
     // Is there anything here to check? A tree with no source file passes
@@ -1050,6 +1054,19 @@ class GateTestRunner extends EventEmitter {
     this.results = await Promise.all(promises);
   }
 
+  /** One licence resolution per run, shared by every licensed module (also under --parallel). */
+  _licenseFor() {
+    if (!this._licenseGrant) {
+      this._licenseGrant = licensed.resolveEntitlements({
+        config: this.config,
+        hosted: this.options,
+        fetch: this.options.licenseFetch,
+        baseUrl: this.options.licenseBaseUrl,
+      });
+    }
+    return this._licenseGrant;
+  }
+
   async _runModule(name) {
     const mod = this.modules.get(name);
     // GT-3.7: a hosted scan tells every module so, and BaseModule then refuses
@@ -1094,6 +1111,23 @@ class GateTestRunner extends EventEmitter {
 
     result.start();
     this.emit('module:start', result);
+
+    // Licensed modules (ADR-011) run only with their entitlement; without it
+    // they are NOT CHECKED, never a pass and never an error.
+    if (licensed.isLicensed(name)) {
+      const grant = await this._licenseFor();
+      if (!grant.entitlements.has(licensed.entitlementFor(name))) {
+        result.addCheck(`${name}:summary`, true, { severity: 'info', notChecked: true, message: grant.notChecked || licensed.NOT_CHECKED_NO_KEY });
+        const verdict = notCheckedVerdict(result.checks);
+        result.skip(verdict.reason);
+        result.skipKind = verdict.kind;
+        result.endTime = Date.now();
+        result.duration = result.endTime - result.startTime;
+        this.emit('module:end', result);
+        return result;
+      }
+      result.licensedVia = grant.source;
+    }
 
     // Incremental skip / alwaysRun logic
     if (this._incrementalMode && this._incrementalFileSet) {

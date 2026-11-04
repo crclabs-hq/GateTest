@@ -68,7 +68,9 @@ Code that looks finished and does nothing. Source `src/modules/forensic-stub.js`
 | `forensicStub:dead-ui-wire` (error) | `onClick` / `onSubmit` bound to `() => {}`, `() => null`, a local empty function or a lone `console.log` | `() => setOpen(true)`, `handleSubmit` | Local-state-only handlers (too fuzzy to detect honestly) |
 | `forensicStub:drift-bypass` (error; skip / todo warning) | `.only(` on describe / it / test; a script, workflow or package.json script subtracting a known-failures baseline | `test.skip(cond, 'reason')` inside a test; the words in a comment | |
 
-### Module 124: noSlop (2026-11-04; `standard`, `full`, `nuclear`; not `quick`, Craig's call under Boss Rule 3)
+### Module 124: noSlop (2026-11-04; `full`, `nuclear` and the `no-slop` suite; left `standard` for licensing, ADR-011; not `quick`, Craig's call under Boss Rule 3)
+
+**Licensed; entitlement `no-slop`; without a key: not checked.** A run holds the entitlement through `GATETEST_API_KEY` (verified once per run), a hosted tier that grants it, or this repo's own first-party `owner`; otherwise the module does not run and reports "No-Slop Gate needs a GateTest key (gatetest.io/pricing)" as NOT CHECKED, exit code unaffected. `GATETEST_ADMIN=1` does not grant it. One registry: `src/core/licensed-modules.js`.
 
 Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"; `docs/NO-SLOP-RULES.md`). Eleven rules: three errors, eight warnings. Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
 

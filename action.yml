@@ -43,7 +43,7 @@ branding:
 
 inputs:
   suite:
-    description: 'Which GateTest suite to run: quick (42 modules) / standard (49) / full (91) / nuclear (99). Unknown values fall back to standard.'
+    description: 'Which GateTest suite to run: quick (42 modules) / standard (48) / full (91) / nuclear (99). Unknown values fall back to standard.'
     required: false
     default: 'quick'
   diff-only:

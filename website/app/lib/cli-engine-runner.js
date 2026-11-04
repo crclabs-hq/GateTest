@@ -351,6 +351,9 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  * @param {string[]} [opts.modules]               run ONLY these registry names (validated by
  *   `validateModuleList`); absent = the suite, unchanged. `engineMeta` then carries
  *   `modulesRequested` / `modulesRan` / `modulesNotChecked`.
+ * @param {string[]} [opts.licensedModules]        licensed module ids this run is entitled to
+ *   (ADR-011, one option name end to end). Absent = the engine decides (not entitled);
+ *   a licensed module not listed reports NOT CHECKED, never a pass.
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
@@ -364,7 +367,7 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules, licensedModules }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -434,6 +437,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       hosted: true,
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
       ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
+      // ADR-011: the hosted entitlement, from the scan's tier (no network call).
+      ...(Array.isArray(licensedModules) ? { licensedModules: [...licensedModules] } : {}),
       // Pass-through hooks for budgets when the runner supports them.
       // `budgetMs` is the ONE option the runner reads (src/core/runner.js
       // `options.budgetMs` → _budgetExhausted): modules not yet started when
