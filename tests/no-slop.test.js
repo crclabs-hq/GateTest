@@ -143,6 +143,24 @@ describe('noSlop - fake-success', () => {
     assert.strictEqual(f.length, 1);
     assert.strictEqual(f[0].line, 3);
   });
+  it('fires: expression-bodied arrows that answer success', async () => {
+    write(tmp, 'src/a.ts', [
+      'export const save = async () => ({ success: true });',
+      'const saveB = async () => ({ success: true });',
+      'const saveC = () => true;',
+      'export const deleteUser = () => Promise.resolve(true);',
+      'const sendIt = (m: string): boolean => true',
+      'const runJob = () => {', '  return ({ ok: true });', '};', ''].join('\n'));
+    const r = await run(tmp);
+    const names = r.checks.filter((c) => c.name.startsWith('noSlop:fake-success:')).map((c) => c.message.match(/"(\w+)"/)[1]);
+    assert.deepStrictEqual(names.sort(), ['deleteUser', 'runJob', 'save', 'saveB', 'saveC', 'sendIt']);
+  });
+  it('quiet: expression-bodied arrows that are predicates or do work', async () => {
+    const f = await rule(tmp, 'fake-success', 'src/a.ts', [
+      'const isEnabled = () => true;', 'const canSave = () => true;', 'const save = () => repo.save();',
+      'const saveD = (x) => ({ ...x, success: true });', 'const saveE = (x) => x.ok;', 'const sendF = () => ({ success: true, id: nextId() });', ''].join('\n'));
+    assert.strictEqual(f.length, 0);
+  });
   it('quiet: predicates answer true on purpose', async () => {
     const f = await rule(tmp, 'fake-success', 'src/a.js', [
       'const isValid = () => { return true; };', 'function hasAccess() { return true; }', 'const canSend = () => { return true; };',
@@ -370,6 +388,28 @@ describe('noSlop - missing-state', () => {
     const f = await rule(tmp, 'missing-state', 'app/users/Users.tsx', jsx(
       'export function Users() {', '  const [phase, setPhase] = useState("loading");', '  useEffect(() => { fetch("/u").then(() => setPhase("error")); }, []);', '  return <p>{phase}</p>;', '}'));
     assert.strictEqual(f.length, 0);
+  });
+  it('quiet: lifecycle words count as a loading state (phase, connecting, reconnecting, retry), each alone', async () => {
+    for (const word of ['phase', 'connecting', 'reconnecting', 'retry', 'running', 'busy', 'inProgress', 'in_progress']) {
+      const f = await rule(tmp, 'missing-state', 'app/u/H.tsx', jsx(
+        'export function H() {', `  const [${word}, set] = useState(0);`, '  useEffect(() => { fetch("/u").catch(() => set(1)); }, []);', `  return <p>{${word}}</p>;`, '}'));
+      assert.strictEqual(f.length, 1, `${word}: error still missing`);
+      assert.doesNotMatch(f[0].message, /loading and/, word);
+    }
+  });
+  it('quiet: failed / unavailable / fallback / cannot_tell / degraded count as an error state, each alone', async () => {
+    for (const word of ['unavailable', 'fallback', 'cannot_tell', 'degraded', 'failed']) {
+      const f = await rule(tmp, 'missing-state', 'app/u/H.tsx', jsx(
+        'export function H() {', '  const [loading, set] = useState(true);', '  useEffect(() => { fetch("/u").then(() => set(false)); }, []);', `  return <p>{loading ? "..." : "${word}"}</p>;`, '}'));
+      assert.strictEqual(f.length, 0, word);
+    }
+  });
+  it('control: without those words the same hook still fires, and the message says one file at a time', async () => {
+    const f = await rule(tmp, 'missing-state', 'app/u/H.tsx', jsx(
+      'export function H() {', '  const [n, set] = useState(0);', '  useEffect(() => { fetch("/u").then(() => set(1)); }, []);', '  return <p>{n}</p>;', '}'));
+    assert.strictEqual(f.length, 1);
+    assert.match(f[0].message, /one file at a time/);
+    assert.match(f[0].fix, /where it is rendered/);
   });
   it('quiet: a component that only POSTs is a mutation, not a data load', async () => {
     const f = await rule(tmp, 'missing-state', 'app/users/Save.tsx', jsx(
