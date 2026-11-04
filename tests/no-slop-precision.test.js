@@ -131,3 +131,20 @@ describe('noSlop precision - missing-state vocabulary', () => {
     assert.match(f[0].message, /loading and error/);
   });
 });
+
+describe('noSlop precision - empty-body: every parameter deliberately unused', () => {
+  it('quiet: type-level assertion and ignore-everything callbacks (underscore params)', async () => {
+    const f = await findings(tmp, 'empty-body', 'src/a.ts', j('export function assertIs<T>(_arg: T): void {}', 'export const anyProcessor: P = (_schema, _ctx) => {', '  // empty schema accepts anything', '};', 'export const useDebugValue = (_v: unknown, _f?: (v: unknown) => string): void => {};'));
+    assert.strictEqual(f.length, 0);
+  });
+  it('quiet: "this hook currently does nothing" above a stub', async () => {
+    const f = await findings(tmp, 'empty-body', 'src/a.ts', j('// Define to avoid errors. This hook currently does nothing.', 'export const useThing = (value) => {};'));
+    assert.strictEqual(f.length, 0);
+  });
+  it('control: real parameters, a mixed list or none still fire', async () => {
+    for (const [i, body] of ['export function saveUser(user) {}', 'export function saveUser(_ctx, user) {}', 'export function saveUser() {}'].entries()) {
+      const f = await findings(tmp, 'empty-body', `src/c${i}.ts`, `${body}\n`);
+      assert.strictEqual(f.length, 1, body);
+    }
+  });
+});

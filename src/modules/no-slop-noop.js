@@ -8,7 +8,7 @@
  */
 
 const MIN_REASON = 10;
-const DELIBERATE_RE = /\b(?:no[-\s]?op|noop|intentional(?:ly)?|deliberate(?:ly)?|on purpose|nothing (?:to|needs|left)|need(?:s)? no|no longer|kept for|compat(?:ible|ibility)?|backwards?|by design|placeholder for)\b/i;
+const DELIBERATE_RE = /\b(?:no[-\s]?op|noop|intentional(?:ly)?|deliberate(?:ly)?|on purpose|nothing (?:to|needs|left)|need(?:s)? no|no longer|kept for|compat(?:ible|ibility)?|backwards?|by design|placeholder for|(?:does|do) nothing)\b/i;
 // A to-do style note is the opposite of a reason.
 const UNFINISHED_RE = /\b(?:TODO|FIXME|XXX|HACK)\b|\bimplement(?:ed)?\s+(?:me|later|this|it)\b|\bnot\s+(?:yet\s+)?implemented\b/i;
 
@@ -46,9 +46,29 @@ function isReason(text) {
   return words.length >= MIN_REASON && DELIBERATE_RE.test(words) && !UNFINISHED_RE.test(words);
 }
 
+/**
+ * Every parameter is named with a leading underscore, the convention for "this
+ * input is deliberately unused": `assertIs<T>(_arg: T)`, `(_schema, _ctx) => {}`.
+ * The signature itself says the function ignores what it is given.
+ */
+function ignoresEveryParam(paramText) {
+  let depth = 0;
+  const params = [];
+  let cur = '';
+  for (const c of paramText) {
+    if ('(<[{'.includes(c)) depth += 1;
+    else if (')>]}'.includes(c)) depth -= 1;
+    if (c === ',' && depth === 0) { params.push(cur); cur = ''; } else cur += c;
+  }
+  params.push(cur);
+  const named = params.map((p) => p.trim()).filter(Boolean);
+  return named.length > 0 && named.every((p) => /^(?:\.\.\.)?_\w*\??\s*(?::|=|$)/.test(p));
+}
+
 /** True when the empty body `raw[open+1 .. close]` or the comment above `declOffset` is a reason for the emptiness. */
 function isDocumentedNoop(raw, declOffset, open, close) {
   return isReason(raw.slice(open + 1, close)) || isReason(commentAbove(raw, declOffset));
 }
 
-module.exports = { isDocumentedNoop, isReason };
+module.exports = { isDocumentedNoop, isReason, ignoresEveryParam };
+

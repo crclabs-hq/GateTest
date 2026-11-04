@@ -16,7 +16,7 @@ const path = require('path');
 const { literalKindAt } = require('../core/source-strip');
 const { matchClose } = require('./forensic-stub-scan');
 const { stringMap } = require('./no-slop-lex');
-const { isDocumentedNoop } = require('./no-slop-noop');
+const { isDocumentedNoop, ignoresEveryParam } = require('./no-slop-noop');
 
 // ── rule 1: todo-marker ──────────────────────────────────────────────
 // The marker word is case-sensitive (`todoList` is an identifier, not a marker)
@@ -142,9 +142,11 @@ function scanEmptyBodies(masked, raw = '') {
     for (let m = re.exec(masked); m; m = re.exec(masked)) {
       const name = m[1] || 'default';
       if (namesANoop(name) || (name === 'deactivate' && isVscodeFile)) continue;
-      const body = bodyOf(masked, m.index + m[0].length - 1, arrow(m));
+      const openParen = m.index + m[0].length - 1;
+      const body = bodyOf(masked, openParen, arrow(m));
       if (!body || masked.slice(body.open + 1, body.close).trim() !== '') continue;
       if (isDocumentedNoop(raw, m.index, body.open, body.close)) continue;
+      if (ignoresEveryParam(masked.slice(openParen + 1, matchClose(masked, openParen)))) continue;
       hits.push({
         rule: 'empty-body',
         offset: m.index,
