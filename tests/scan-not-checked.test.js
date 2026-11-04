@@ -66,3 +66,22 @@ test('e2e: a custom test:e2e script with no node_modules is skipped as not check
     assert.equal(ran, 'npm run test:e2e 2>&1');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('licensed module not entitled (Quick/free run): the same not-checked list names it and the price', () => {
+  const meta = require('../website/app/lib/licensed-entitlement').entitlementMeta('quick', []);
+  const out = notCheckedNotices({ filesAnalysed: 1, filesInRepo: 1, truncated: false, engine: 'cli', licensedNotChecked: meta.licensedNotChecked });
+  assert.deepEqual(out, ['noSlop — not checked (No-Slop Gate, $49/mo per org; included in Full and above)']);
+});
+
+test('control: a Full run (entitled) or a coverage with no licensed field renders nothing extra', () => {
+  const meta = require('../website/app/lib/licensed-entitlement').entitlementMeta('full', ['noSlop']);
+  assert.deepEqual(notCheckedNotices({ engine: 'cli', licensedNotChecked: meta.licensedNotChecked }), []);
+  assert.deepEqual(notCheckedNotices({ engine: 'cli' }), []);
+});
+
+test('the run route puts engineMeta.licensedNotChecked on coverage, and the page types it', () => {
+  const route = fs.readFileSync(path.join(__dirname, '..', 'website/app/api/scan/run/route.ts'), 'utf8');
+  assert.match(route, /licensedNotChecked: Array\.isArray\(result\.engineMeta\?\.licensedNotChecked\)/);
+  const page = fs.readFileSync(path.join(__dirname, '..', 'website/app/scan/status/page.tsx'), 'utf8');
+  assert.match(page, /licensedNotChecked\?:/);
+});

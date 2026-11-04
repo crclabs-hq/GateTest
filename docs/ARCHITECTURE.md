@@ -277,6 +277,7 @@ pushed SHA (`runScan(repoUrl, tier, { ref })`), and responses carry
 `coverage { filesAnalysed, filesInRepo, truncated, engine }` so a customer can
 see how much of the repo the engine actually saw. `tests/scan-engine-dispatch.test.js`
 fails the suite if any path bypasses the dispatcher.
+The dispatcher derives `licensedModules` from the scan's tier (`website/app/lib/licensed-entitlement.js`); Quick and the free public-repo PR path carry none, and the comment and status page say so.
 
 **Why:** until 2026-08-18 only `/api/scan/run` bridged to the real engine; the
 worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a

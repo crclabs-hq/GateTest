@@ -37,6 +37,7 @@ const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-histor
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
+const { licensedModulesForTier } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
 const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
 
@@ -723,6 +724,14 @@ async function claimAndRunNextJob({
     }
   }
 
+  // ADR-011: the No-Slop Gate entitlement comes from what this run is: a
+  // Continuous subscriber's push is entitled (even when its AI allowance is
+  // spent and the scan falls back to the deterministic tier); the free
+  // public-repository path never is; otherwise the tier decides.
+  const licensedModules = continuousSubscription
+    ? licensedModulesForTier('continuous')
+    : jobRepoVisibility(job) === VISIBILITY.PUBLIC ? [] : licensedModulesForTier(scanTier);
+
   // Run the scan. runScan() is expected NEVER to throw; if it does we
   // treat it as a failed attempt.
   let scanResult;
@@ -734,7 +743,7 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined }))),
+      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, licensedModules }))),
     });
   } catch (err) {
     scanResult = {

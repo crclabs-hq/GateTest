@@ -687,6 +687,8 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       filesInRepo: result.filesInRepo ?? null,
       truncated: result.coverageTruncated ?? false,
       engine: result.engine ?? null,
+      // ADR-011: licensed modules this run was not entitled to (not checked, never a pass).
+      licensedNotChecked: Array.isArray(result.engineMeta?.licensedNotChecked) ? result.engineMeta.licensedNotChecked : [],
     },
   });
 }
