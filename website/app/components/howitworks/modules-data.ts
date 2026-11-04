@@ -148,6 +148,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
     title: "Developer hygiene",
     blurb: "Pulls bad-process bugs out of CI before they cost a 90-minute review.",
     modules: [
+      { name: "noSlop", description: "Unfinished work dressed as done: TODO markers, empty exported bodies and fake-success functions, plus the generated-UI look (arbitrary Tailwind values, cliché gradients, emoji icons, filler copy, duplicate H1s, data components with no loading or error state, dependencies added with no reason).", example: "export async function charge() { return { success: true } } at pay.ts:3" },
       { name: "prSize", description: "Blocks unreviewably-large pull requests (files / lines / sprawl across top-level dirs).", example: "PR touches 142 files, 3,400 lines across 6 top-level dirs" },
       { name: "prQuality", description: "Weak commit messages, missing tests, mixed deps+code.", example: "Commit message 'fix' on a 200-line change" },
       { name: "flakyTests", description: "Committed .only/.skip, real clock/network/timers, env leaks, self-admitted flakes. When the engine runs your tests it also records each test per run: one that flips is quarantined as a warning for 14 days, then blocks again unless fixed.", example: "describe.only( found in tests/checkout.test.ts" },

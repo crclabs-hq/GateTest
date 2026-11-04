@@ -359,7 +359,7 @@ function formatForGitHubIssue(findings, opts = {}) {
     '',
     meta,
     '',
-    `> Filed automatically from a [GateTest](${withRef(SITE_URL, 'report')}) scan. GateTest runs 123 modules covering security, supply-chain, accessibility, infra hygiene, AI-app safety, and more.`,
+    `> Filed automatically from a [GateTest](${withRef(SITE_URL, 'report')}) scan. GateTest runs 124 modules covering security, supply-chain, accessibility, infra hygiene, AI-app safety, and more.`,
     '',
     `**Summary:** ${c.total} finding${c.total === 1 ? '' : 's'} — ${c.error} error${c.error === 1 ? '' : 's'}, ${c.warning} warning${c.warning === 1 ? '' : 's'}, ${c.info} info.`,
     '',
