@@ -42,7 +42,6 @@ const { literalKindAt } = require('../core/source-strip');
 const { resolveDiffBase } = require('../core/diff-base');
 const { splitLines } = require('../core/text-lines');
 
-const DIFF_RULES = [{ id: 'banned-line', severity: 'error' }];
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const TS_EXTS = ['.ts', '.tsx', '.mts', '.cts'];
 const NO_BASE_NOTE = 'banned lines (no diff base: run with --diff or --since)';
@@ -273,4 +272,4 @@ function checkBannedLines(mod, { root, config, result, marker, exts }) {
   return { issues, note: unread ? `banned lines not checked in ${unread} file(s) git or the masker could not read` : '' };
 }
 
-module.exports = { checkBannedLines, parseAddedLines, scriptOnly, underPath, DIFF_RULES, NO_BASE_NOTE };
+module.exports = { checkBannedLines, parseAddedLines, scriptOnly, underPath, NO_BASE_NOTE };

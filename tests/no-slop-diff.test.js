@@ -254,10 +254,3 @@ describe('noSlop:banned-line - the patch parser', () => {
     assert.strictEqual(files.size, 2);
   });
 });
-
-describe('noSlop:banned-line - the rule list', () => {
-  it('is one error rule, kept out of the whole-repo RULES list', () => {
-    assert.deepStrictEqual(Diff.DIFF_RULES, [{ id: 'banned-line', severity: 'error' }]);
-    assert.ok(!NoSlopModule.RULES.some((r) => r.id === 'banned-line'));
-  });
-});

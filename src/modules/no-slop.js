@@ -1,7 +1,7 @@
 /**
  * No-Slop Module — the generated-code habits a reviewer would reject, enforced.
  *
- * Ten rules. Rule ids are `noSlop:<id>:<file>:<line>`; severity is per rule:
+ * Eleven rules. Rule ids are `noSlop:<id>:<file>:<line>`; severity is per rule:
  *
  *   warning: todo-marker      A real comment (never a string or JSX text) that
  *            opens with, or tags (colon / owner), an upper-case to-do, fix-me,
@@ -38,31 +38,29 @@
  *   warning: dep-unexplained  Diff mode: a dependency added to package.json that
  *            no commit message since the diff base names and that is not in
  *            `.gatetest.json` modules.noSlop.allowDeps.
+ *   error:   banned-line      Diff mode: an ADDED line with a banned pattern
+ *            (docs/NO-SLOP-RULES.md section 5; no-slop-diff.js).
  *
- * SEVERITY: only the two unambiguous whole-repo rules are errors (the real-world
- * precision corpus counts blocking errors only). A customer promotes any warning with
- * `modules.noSlop.severity` in `.gatetest.json`: src/core/runner.js line 1077
- * reads it per MODULE (not per rule) and TestResult.addCheck applies it to
- * every noSlop finding, errors included. DIFF GATE (no-slop-diff.js, not in
- * RULES): `noSlop:banned-line`, an error on each ADDED line carrying a banned
- * pattern (docs/NO-SLOP-RULES.md section 5).
+ * SEVERITY: empty-body, fake-success and banned-line are errors (the precision
+ * corpus counts blocking errors only). `modules.noSlop.severity` in
+ * `.gatetest.json` promotes any warning: src/core/runner.js line 1077 reads it
+ * per MODULE and TestResult.addCheck applies it to every finding, errors too.
  *
- * OWNED ELSEWHERE (not re-detected here): not-implemented throws, the
- * implement-me comment, filler Latin / coming-soon / stand-in text and mock
- * data (claudeCompliance); suppression directives, `as unknown as`, any (typescriptStrictness);
- * empty catch (errorSwallow); console.log, debugger, unused imports, commented
- * code (codeQuality); mock fallbacks, hollow routes, empty onClick, .only
- * (forensicStub); secrets, hardcoded URLs, env drift (secrets, hardcodedUrl,
- * envVars); Tailwind values on a live page (designSystemCompliance).
+ * OWNED ELSEWHERE (whole-repo views; only banned-line re-checks added lines):
+ * not-implemented throws, filler Latin / coming-soon text, mock data
+ * (claudeCompliance); suppression directives, `as unknown as`, any
+ * (typescriptStrictness); empty catch (errorSwallow); console.log, debugger,
+ * unused imports (codeQuality); mock fallbacks, hollow routes, empty onClick,
+ * .only (forensicStub); secrets, hardcoded URLs, env drift; Tailwind values on a
+ * live page (designSystemCompliance).
  *
- * NOT CHECKED, said in the summary: empty states; JSX inside .js files;
- * dependency additions and banned lines need a diff base and say so without one.
+ * NOT CHECKED, said in the summary: empty states; JSX inside .js files; dependency
+ * additions and banned lines need a diff base and say so without one.
  *
- * Scope: production code (`BaseModule._isTestPath`, `HARNESS_DIR_RE` in
- * src/core/scan-scope.js; `.d.ts` and `scripts/` are out). UI files are .jsx
- * .tsx .html .vue .svelte; the UI rules (4 to 9) skip design mocks (basename
- * `mock*`, or a path segment `mocks` / `__mocks__`). Suppress a deliberate case
- * with `no-slop-ok` (`// no-slop-ok` or a JSX comment) on the line or the one above.
+ * Scope: production code (`BaseModule._isTestPath`, `HARNESS_DIR_RE`; `.d.ts`
+ * and `scripts/` are out). UI files are .jsx .tsx .html .vue .svelte; the UI rules
+ * (4 to 9) skip design mocks (basename `mock*`, path segment `mocks`/`__mocks__`).
+ * Suppress with `no-slop-ok` (`// no-slop-ok` or a JSX comment) on the line or above.
  */
 
 const fs = require('fs');
@@ -96,6 +94,7 @@ const RULES = [
   { id: 'multiple-h1', severity: 'warning' },
   { id: 'missing-state', severity: 'warning' },
   { id: 'dep-unexplained', severity: 'warning' },
+  { id: 'banned-line', severity: 'error' },
 ];
 
 function lineStarts(content) {

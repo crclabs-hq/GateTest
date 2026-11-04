@@ -70,7 +70,7 @@ Code that looks finished and does nothing. Source `src/modules/forensic-stub.js`
 
 ### Module 124: noSlop (2026-11-04; `standard`, `full`, `nuclear`; not `quick`, Craig's call under Boss Rule 3)
 
-Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"). Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
+Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"; `docs/NO-SLOP-RULES.md`). Eleven rules: three errors, eight warnings. Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
 
 | Rule | Severity | Fires | Not checked |
 |---|---|---|---|
