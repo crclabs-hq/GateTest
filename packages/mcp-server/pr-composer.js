@@ -340,7 +340,7 @@ function composePrBody(opts) {
   sections.push('');
   sections.push('---');
   sections.push('');
-  sections.push('<sub>Scanned and fixed by <a href="https://gatetest.io">GateTest</a> — 122 modules · AI-powered · verify-before-commit · per-scan pricing</sub>');
+  sections.push('<sub>Scanned and fixed by <a href="https://gatetest.io">GateTest</a> — 123 modules · AI-powered · verify-before-commit · per-scan pricing</sub>');
 
   return sections.join('\n');
 }

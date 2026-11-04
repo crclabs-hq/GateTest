@@ -23,7 +23,7 @@ const FULL_ANIMATION_MODULES = [
   "documentation", "dependencies", "sbom", "dockerfile", "ciSecurity",
   "shell", "sqlMigrations", "terraform", "kubernetes", "promptSafety",
   "deadCode", "secretRotation", "webHeaders", "estate", "typescriptStrictness",
-  "undefinedRef", "flakyTests", "errorSwallow", "nPlusOne", "retryHygiene",
+  "undefinedRef", "flakyTests", "errorSwallow", "forensicStub", "nPlusOne", "retryHygiene",
   "raceCondition", "resourceLeak", "ssrf", "hardcodedUrl", "envVars",
   "asyncIteration", "homoglyph", "openapiDrift", "prSize", "prQuality",
   "redos", "cronExpression", "datetimeBug", "importCycle", "spineHealth", "moneyFloat",

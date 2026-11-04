@@ -115,9 +115,10 @@ describe('bootstrap.sh: required steps', () => {
     assert.doesNotMatch(b, /github\.com/);
   });
   it('does not start the app, Caddy or the deploy timer before preflight and DNS', () => {
-    assert.match(b, /systemctl stop caddy/);
+    const lib = read('scripts/new-box/lib-serving.sh');
+    assert.match(lib, /systemctl stop caddy/);
     assert.doesNotMatch(b, /systemctl (enable --now|start) gatetest-web/);
-    assert.match(b, /systemctl disable --now gatetest-pull-deploy\.timer/);
+    assert.match(lib, /systemctl disable --now gatetest-pull-deploy\.timer/);
   });
   it('refuses to switch off password SSH when no key is installed', () => {
     assert.match(read('scripts/new-box/lib-harden.sh'), /is empty: add your key first/);
@@ -920,5 +921,48 @@ describe('apport cannot undo fs.suid_dumpable after a reboot (alecrae-1, 2026-11
     const t = read('scripts/new-box/verify-host.sh');
     assert.match(t, /fs\.suid_dumpable\)[^\n]*fail sysctl\.value[^\n]*apport/);
     assert.equal((t.match(/apport rewrites it at boot/g) || []).length, 1);
+  });
+});
+
+describe('re-running bootstrap on a serving box keeps it serving (gatetest-1, 2026-11-03)', () => {
+  it('bootstrap has no unconditional stop of caddy or disable of the deploy timer, and saves state first', () => {
+    const b = read('scripts/new-box/bootstrap.sh');
+    assert.doesNotMatch(b, /^\s*systemctl stop caddy/m);
+    assert.doesNotMatch(b, /^\s*systemctl disable --now gatetest-pull-deploy\.timer/m);
+    const save = b.indexOf('serving_state_save');
+    assert.ok(save > 0 && save < b.indexOf('install-pull-deploy.sh'), 'snapshot must precede the installers');
+    assert.ok(b.indexOf('serving_state_settle') > save && b.indexOf('serving_state_settle_timers') > save);
+  });
+  // Run the real functions with a stateful systemctl stub: state files say what is active/enabled.
+  function run(caddyActive, timerEnabled) {
+    const dir = makeTempDir('serving-');
+    const log = path.join(dir, 'log');
+    const stub = `#!/usr/bin/env bash
+echo "$*" >> "${log}"
+case "$1 $2" in
+  "is-active --quiet") [ "${caddyActive}" = 1 ]; exit $?;;
+  "is-enabled --quiet") [ "${timerEnabled}" = 1 ]; exit $?;;
+esac
+exit 0
+`;
+    fs.writeFileSync(path.join(dir, 'systemctl'), stub, { mode: 0o755 });
+    const script = `source "${path.join(ROOT, 'scripts/new-box/lib-serving.sh')}"; serving_state_save; : > "${log}"; serving_state_settle; serving_state_settle_timers`;
+    const r = spawnSync('bash', ['-c', script], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const out = fs.readFileSync(log, 'utf8').trim().split('\n');
+    fs.rmSync(dir, { recursive: true, force: true });
+    return out;
+  }
+  it('serving box: caddy is restarted not stopped, the enabled timer stays enabled', () => {
+    const out = run(1, 1);
+    assert.ok(out.includes('restart caddy'), out.join('\n'));
+    assert.ok(!out.includes('stop caddy'), out.join('\n'));
+    assert.ok(out.some((l) => /^enable --now gatetest-pull-deploy\.timer/.test(l)), out.join('\n'));
+    assert.ok(!out.some((l) => /^disable/.test(l)), out.join('\n'));
+  });
+  it('control: first install: caddy is stopped and the deploy timer is disabled, as before', () => {
+    const out = run(0, 0);
+    assert.ok(out.includes('stop caddy') && !out.includes('restart caddy'), out.join('\n'));
+    assert.ok(out.some((l) => /^disable --now gatetest-pull-deploy\.timer/.test(l)), out.join('\n'));
   });
 });

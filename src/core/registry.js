@@ -63,6 +63,7 @@ const BUILT_IN_MODULES = {
   secretRotation: '../modules/secret-rotation.js',
   webHeaders: '../modules/web-headers.js',
   estate: '../modules/estate.js',
+  forensicStub: '../modules/forensic-stub.js',
   typescriptStrictness: '../modules/typescript-strictness.js',
   undefinedRef: '../modules/undefined-ref.js',
   flakyTests: '../modules/flaky-tests.js',

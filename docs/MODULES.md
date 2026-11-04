@@ -57,6 +57,17 @@ The full competitive tool-replacement table — which of the 121 modules replace
 | git-secrets/truffleHog | `gatetest --module secrets` |
 | broken-link-checker | `gatetest --module links` |
 
+### Module 123: forensicStub (2026-11-04; `standard`, `full`, `nuclear`; not `quick`, Craig's call under Boss Rule 3)
+
+Code that looks finished and does nothing. Source `src/modules/forensic-stub.js` (class), `src/modules/forensic-stub-scan.js` (pure scanners); control pairs in `tests/forensic-stub.test.js`. Swallowed errors stay with `errorSwallow`; `href="#"` stays with `links`; `fakeFixDetector` reports the same drift shapes on a diff, this module reads the whole repo.
+
+| Rule | Fires | Stays quiet | Not checked |
+|---|---|---|---|
+| `forensicStub:mock-fallback` (error) | A missing-config guard (`if (!process.env.X)`, `if (!apiKey)`) or `process.env.X ?? 'mock-key'` that answers a mock / simulated / fake / dummy / stub WORD or a bare `success: true` | The same guard that throws, answers a 4xx/5xx status, or returns null / false; `mockingbird`, `stubborn` | A fake produced two calls away |
+| `forensicStub:hollow-route` (error) | A Next.js verb export or `app/router.<verb>(path, fn)` returning a hardcoded literal with no await and no call but the response, carrying TODO / FIXME / "not implemented", or faking latency with a timer | A handler that awaits real work; a 4xx/5xx answer; health / ping routes or a handler whose leading comment says it is a health shim | A handler passed by reference |
+| `forensicStub:dead-ui-wire` (error) | `onClick` / `onSubmit` bound to `() => {}`, `() => null`, a local empty function or a lone `console.log` | `() => setOpen(true)`, `handleSubmit` | Local-state-only handlers (too fuzzy to detect honestly) |
+| `forensicStub:drift-bypass` (error; skip / todo warning) | `.only(` on describe / it / test; a script, workflow or package.json script subtracting a known-failures baseline | `test.skip(cond, 'reason')` inside a test; the words in a comment | |
+
 ### Supply-chain checks (2026-10-31; `dependencies` + `cveFeed`, module count unchanged at 122)
 
 These extend two existing modules rather than adding a 123rd, because they are the same job (what is in the dependency tree) and a new module would move every Sync Rule surface for no new capability. Helpers live in `src/core/supply-chain/`; tests in `tests/dependencies-supply-chain.test.js`. All three run at WARNING; the OSV malware match is an error.
