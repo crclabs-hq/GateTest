@@ -27,6 +27,7 @@ const { holeIsSanitised, sanitisedSpans, sqlStateBefore, slotAllows } = require(
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
+const { findRepoRoot } = require('../core/repo-root');
 const { repoRelative } = require('../core/repo-path');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { literalKindAt } = require('../core/source-strip');
@@ -1792,9 +1793,11 @@ class SecurityModule extends BaseModule {
   }
 
   _checkGitignore(projectRoot, result) {
-    const gitignorePath = path.join(projectRoot, '.gitignore');
+    // Repo-level fact: consult the repo root, not a scanned subdirectory (#19547).
+    const repoRoot = findRepoRoot(projectRoot);
+    const gitignorePath = path.join(repoRoot, '.gitignore');
     if (!fs.existsSync(gitignorePath)) {
-      if (fs.existsSync(path.join(projectRoot, '.git'))) {
+      if (fs.existsSync(path.join(repoRoot, '.git'))) {
         result.addCheck('security:gitignore-missing', false, {
           // Warning, not error: no .gitignore is a real risk signal but not
           // itself a defect — the secrets module blocks on any actually
