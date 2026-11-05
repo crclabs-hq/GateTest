@@ -49,8 +49,9 @@
  * the same grade, so a saved result can be re-graded and a test can pin it.
  */
 
-const { scoreToGrade, instanceMultiplier } = require('./health-score');
-const { assessPageContent } = require('../../../src/core/page-content-coverage');
+const { scoreToGrade, instanceMultiplier, CONTENT_UNINSPECTED_CEILING } = require('./health-score');
+// The pure half only: this file reaches client components, so no Node built-ins (guarded-fetch).
+const { assessPageContent } = require('../../../src/core/page-content-assess');
 
 const RUBRIC_VERSION = 1;
 
@@ -394,8 +395,8 @@ function capForUninspectedContent(grade, coverage) {
   if (!coverage || coverage.inspected !== false) return grade;
   const note = `Page content was not inspected (${coverage.reason}); the grade covers the response and markup that were fetched, not the page content.`;
   const out = { ...grade, contentCoverage: coverage, summary: `${grade.summary} ${note}` };
-  if (out.score !== null && out.score > UNCHECKED_SCORE_CEILING) {
-    out.score = UNCHECKED_SCORE_CEILING;
+  if (out.score !== null && out.score > CONTENT_UNINSPECTED_CEILING) {
+    out.score = CONTENT_UNINSPECTED_CEILING;
     out.grade = scoreToGrade(out.score);
     out.ceilings = [...out.ceilings, 'content-not-inspected'];
   }

@@ -177,3 +177,13 @@ describe('grades never carry an A for uninspected content', () => {
     assert.equal(scan(frameOnly, { contentCoverage: { inspected: true } }).contentCoverage, undefined);
   });
 });
+
+describe('the pure half stays browser-safe (client bundle)', () => {
+  it('page-content-assess.js and site-grade.js require no Node built-ins or guarded-fetch', () => {
+    for (const f of ['src/core/page-content-assess.js', 'website/app/lib/site-grade.js']) {
+      const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+      assert.doesNotMatch(src, /require\(['"](node:)?(net|dns|http|https|fs|child_process)['"]\)/, f);
+      assert.doesNotMatch(src, /require\([^)]*(guarded-fetch|ssrf-guard|page-content-coverage)/, f);
+    }
+  });
+});

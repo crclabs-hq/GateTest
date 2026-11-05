@@ -339,6 +339,7 @@ function renderHealthScoreCard(result) {
 }
 
 module.exports = {
+  CONTENT_UNINSPECTED_CEILING,
   HIGH_SIGNAL_WEIGHTS,
   STANDARD_WEIGHTS,
   INSTANCE_MULTIPLIER_CAP,
