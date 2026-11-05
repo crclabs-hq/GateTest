@@ -30,6 +30,9 @@ const STANDARD_WEIGHTS = Object.freeze({ error: 6, warning: 2, info: 0 });
 // cluster doesn't dominate. The log scale rewards diversity-of-fix.
 const INSTANCE_MULTIPLIER_CAP = 1.8;
 
+/** Highest score a page whose content was not inspected can carry (a B). */
+const CONTENT_UNINSPECTED_CEILING = 89;
+
 function instanceMultiplier(count) {
   const n = typeof count === 'number' && Number.isFinite(count) ? Math.max(1, count) : 1;
   // 1 instance = 1.0, 10 instances = ~1.5, 100 instances = ~1.8
@@ -50,7 +53,7 @@ function instanceMultiplier(count) {
  *   From `deriveModuleCoverage()` below. Optional — omit for a caller (repo
  *   scans, existing callers) that has no notion of per-module coverage.
  */
-function computeHealthScore(clusters, moduleCoverage) {
+function computeHealthScore(clusters, moduleCoverage, contentCoverage) {
   const safe = Array.isArray(clusters) ? clusters : [];
   const deductions = [];
   let score = 100;
@@ -73,9 +76,15 @@ function computeHealthScore(clusters, moduleCoverage) {
   }
 
   score = Math.max(0, Math.min(100, Math.round(score)));
+  const contentUninspected = Boolean(contentCoverage) && contentCoverage.inspected === false;
+  if (contentUninspected) score = Math.min(score, CONTENT_UNINSPECTED_CEILING);
   const grade = scoreToGrade(score);
-  const summary = renderSummary(score, grade, deductions, safe.length, moduleCoverage);
+  let summary = renderSummary(score, grade, deductions, safe.length, moduleCoverage);
+  if (contentUninspected) {
+    summary = `Page content NOT inspected (${contentCoverage.reason || 'loaded by JavaScript'}); score capped at ${CONTENT_UNINSPECTED_CEILING}. ${summary}`;
+  }
   const result = { score, grade, deductions, summary };
+  if (contentUninspected) result.contentCoverage = contentCoverage;
   if (moduleCoverage && Array.isArray(moduleCoverage.notChecked) && moduleCoverage.notChecked.length > 0) {
     // Never invent a percentage over modules that never ran — this is the
     // real denominator (Doctrine #7: generated, not typed) the caller

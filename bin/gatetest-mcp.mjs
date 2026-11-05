@@ -558,7 +558,9 @@ const TOOLS = [
       'Scan any live website URL for free — no account, no API key, no install. ' +
       'Checks real security headers, TLS config, accessibility, broken links, runtime errors, and more. ' +
       'Use this whenever a user shares a website and asks "can you check this?" or "is this secure?". ' +
-      'Returns health grade (A-F) + top findings. Full deep scan available at gatetest.io. Needs network.',
+      'Returns health grade (A-F) + top findings, and lists what was NOT checked. ' +
+      'Does not run JavaScript: a page whose content is loaded by script or an iframe is reported as not inspected, never graded A. ' +
+      'Full deep scan available at gatetest.io. Needs network.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1460,10 +1462,22 @@ async function handleScanUrl(args) {
       return { content: [{ type: 'text', text: `scan_url failed: ${data.error || `HTTP ${status}`}` }], isError: true };
     }
     lastScanResult = { source: 'scan_url', url, data, at: new Date().toISOString() };
+    const uninspected = data.contentCoverage && data.contentCoverage.inspected === false;
+    const scoreLine = uninspected
+      ? `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'}) — CAPPED: page content was NOT inspected, so this is not a verdict on the page itself`
+      : `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'})`;
+    const gradeLine = data.siteGrade
+      ? `\n**Website grade:** ${data.siteGrade.grade ?? 'not graded'} — ${data.siteGrade.summary || ''}`
+      : '';
+    const reasons = Array.isArray(data.notCheckedReasons) ? data.notCheckedReasons : [];
+    const notChecked = reasons.length > 0
+      ? reasons.map((n) => `- ${n.module}: ${n.reason}`)
+      : (Array.isArray(data.notCheckedModules) ? data.notCheckedModules.map((m) => `- ${m}`) : []);
+    const notCheckedText = notChecked.length > 0 ? `\n### NOT CHECKED\n${notChecked.join('\n')}\n` : '';
     const header =
       `## GateTest scan — ${url}\n\n` +
-      `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'})  |  ` +
-      `**Total findings:** ${data.totalFindings ?? '?'} (${data.errorCount ?? 0} errors, ${data.warningCount ?? 0} warnings)\n`;
+      `${scoreLine}  |  ` +
+      `**Total findings:** ${data.totalFindings ?? '?'} (${data.errorCount ?? 0} errors, ${data.warningCount ?? 0} warnings)${gradeLine}\n${notCheckedText}`;
     const findingsText = formatHostedFindings('### Findings (free-tier preview)', data.findings);
     const upsell = data.paywall
       ? `\n\n---\n${data.paywall.remainingCount} more finding(s) available — full report from $${data.paywall.fullReportPriceUsd} at ${API_BASE_URL}${data.paywall.ctaUrl || '/#pricing'}`
