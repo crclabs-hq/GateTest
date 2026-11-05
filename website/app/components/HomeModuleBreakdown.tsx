@@ -74,7 +74,7 @@ export default function HomeModuleBreakdown() {
                   </h3>
                 </div>
                 {cat.comingSoon ? (
-                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border bg-violet-500/10 text-violet-500 border-violet-500/25">
+                  <span className="text-2xs font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border bg-violet-500/10 text-violet-500 border-violet-500/25">
                     Not available
                   </span>
                 ) : (

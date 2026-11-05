@@ -138,7 +138,7 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
     : outcome === "failed" ? "w-full bg-danger" : outcome === "partial" ? "w-full bg-white/60" : "w-full bg-emerald-400";
 
   return (
-    <div className="rounded-xl border border-white/10 overflow-hidden bg-[#0a0a12] shadow-2xl">
+    <div className="rounded-xl border border-white/10 overflow-hidden bg-panel shadow-2xl">
       {/* Terminal header */}
       <div className="px-4 py-3 flex items-center gap-2 border-b border-white/6 bg-white/[0.02]">
         <div className="w-3 h-3 rounded-full bg-white/15" />
@@ -160,7 +160,7 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
       {/* Terminal output */}
       <div
         ref={terminalRef}
-        className="p-5 font-mono text-xs leading-relaxed max-h-[500px] overflow-y-auto"
+        className="p-5 font-mono text-xs leading-relaxed max-h-125 overflow-y-auto"
       >
         {logs.map((log, i) => (
           <div key={i} className={`${getColor(log.type)} whitespace-pre-wrap`}>

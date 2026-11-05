@@ -62,14 +62,14 @@ export function FindingDismiss({ rule, file, line, scanId, className = "" }: Pro
 
   if (stage === "done" || stage === "pending") {
     return (
-      <span className={`text-[11px] text-muted whitespace-nowrap ${className}`} role="status" aria-live="polite">
+      <span className={`text-2xs text-muted whitespace-nowrap ${className}`} role="status" aria-live="polite">
         Dismissed
       </span>
     );
   }
 
   const buttonClass =
-    "text-[11px] font-medium text-muted hover:text-accent underline-offset-2 hover:underline whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 rounded";
+    "text-2xs font-medium text-muted hover:text-accent underline-offset-2 hover:underline whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 rounded";
 
   if (stage === "editing" || stage === "failed") {
     return (
@@ -85,7 +85,7 @@ export function FindingDismiss({ rule, file, line, scanId, className = "" }: Pro
           }}
           placeholder="Note (optional)"
           aria-label={`Optional note for dismissing the ${rule} finding`}
-          className="w-36 rounded border border-border bg-surface-solid px-1.5 py-0.5 text-[11px] text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          className="w-36 rounded border border-border bg-surface-solid px-1.5 py-0.5 text-2xs text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
         />
         <button type="button" onClick={(e) => { stop(e); void send(); }} className={buttonClass} aria-label={`Confirm: ${rule} finding is not a real issue`}>
           {stage === "failed" ? "Retry" : "Dismiss"}
@@ -94,7 +94,7 @@ export function FindingDismiss({ rule, file, line, scanId, className = "" }: Pro
           Cancel
         </button>
         {stage === "failed" && (
-          <span className="text-[11px] text-red-700 whitespace-nowrap" role="alert">Could not dismiss.</span>
+          <span className="text-2xs text-red-700 whitespace-nowrap" role="alert">Could not dismiss.</span>
         )}
       </span>
     );

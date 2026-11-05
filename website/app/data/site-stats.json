@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-04T15:11:43.981Z",
+  "generatedAt": "2026-11-04T16:04:28.089Z",
   "source": "scripts/generate-site-stats.js",
   "note": "Measured on every run. Displayed counts are rounded DOWN so the public \"N+\" claim is always an under-statement. Do not hand-edit — run the script.",
   "version": "1.62.0",
@@ -20,7 +20,7 @@
   },
   "suites": {
     "quick": 42,
-    "standard": 49,
+    "standard": 48,
     "full": 91,
     "live": 3,
     "nuclear": 99,

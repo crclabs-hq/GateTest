@@ -67,7 +67,7 @@ export function FleetIntelligencePanel() {
           </p>
         </div>
         {data && !loading && !data.note && (
-          <div className="text-[10px] text-gray-400 text-right shrink-0 ml-4">
+          <div className="text-2xs text-gray-400 text-right shrink-0 ml-4">
             <div className="font-semibold text-gray-600">{data.scansAnalyzed} scans</div>
             <div>analyzed</div>
           </div>
@@ -79,7 +79,7 @@ export function FleetIntelligencePanel() {
           {[1, 2, 3, 4, 5].map((i) => (
             <div
               key={i}
-              className="flex-1 min-w-[130px] h-[72px] bg-white/70 rounded-lg border border-indigo-100 animate-pulse"
+              className="flex-1 min-w-32.5 h-18 bg-white/70 rounded-lg border border-indigo-100 animate-pulse"
             />
           ))}
         </div>
@@ -101,13 +101,13 @@ export function FleetIntelligencePanel() {
             return (
               <article
                 key={sig.module_name}
-                className="flex-1 min-w-[130px] bg-white rounded-lg border border-indigo-100 shadow-sm p-3"
+                className="flex-1 min-w-32.5 bg-white rounded-lg border border-indigo-100 shadow-sm p-3"
               >
                 <div className="flex items-start justify-between gap-1 mb-1.5">
-                  <span className="text-[11px] font-bold text-gray-800 leading-snug break-words">
+                  <span className="text-2xs font-bold text-gray-800 leading-snug break-words">
                     {fmtModule(sig.module_name)}
                   </span>
-                  <span className="shrink-0 text-[10px] text-gray-400 font-mono mt-0.5">#{i + 1}</span>
+                  <span className="shrink-0 text-2xs text-gray-400 font-mono mt-0.5">#{i + 1}</span>
                 </div>
                 <div className="w-full h-1 bg-indigo-100 rounded-full mb-2">
                   <div
@@ -115,7 +115,7 @@ export function FleetIntelligencePanel() {
                     style={{ width: `${barPct}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-[10px] text-gray-500">
+                <div className="flex items-center justify-between text-2xs text-gray-500">
                   <span>
                     <span className="font-semibold text-gray-800">{sig.occurrences}</span> scans
                   </span>
@@ -124,7 +124,7 @@ export function FleetIntelligencePanel() {
                   </span>
                 </div>
                 {sig.last_seen && (
-                  <div className="text-[10px] text-gray-400 mt-1">
+                  <div className="text-2xs text-gray-400 mt-1">
                     last seen <RelativeTime value={sig.last_seen} />
                   </div>
                 )}

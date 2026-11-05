@@ -137,7 +137,7 @@ export default async function FixesPage() {
                 <div key={fix.id} className="card p-5">
                   <div className="flex items-start justify-between gap-4 flex-wrap">
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="text-foreground-secondary font-mono text-sm truncate max-w-[180px]" title={fix.repo_name}>
+                      <span className="text-foreground-secondary font-mono text-sm truncate max-w-45" title={fix.repo_name}>
                         {repoShortName(fix.repo_name)}
                       </span>
                       <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${tier.color}`}>

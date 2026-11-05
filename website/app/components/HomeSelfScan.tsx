@@ -130,10 +130,10 @@ export default function HomeSelfScan() {
         >
           {/* Terminal-style header */}
           <div className="px-5 py-3 flex items-center gap-2 border-b border-panel-border">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#ff5f57]" />
-            <span className="w-2.5 h-2.5 rounded-full bg-[#febc2e]" />
-            <span className="w-2.5 h-2.5 rounded-full bg-[#28c840]" />
-            <span className="ml-2 text-[11px] text-panel-muted font-mono">
+            <span className="w-2.5 h-2.5 rounded-full bg-danger" />
+            <span className="w-2.5 h-2.5 rounded-full bg-warning" />
+            <span className="w-2.5 h-2.5 rounded-full bg-success" />
+            <span className="ml-2 text-2xs text-panel-muted font-mono">
               crclabs-hq/gatetest &nbsp;&middot;&nbsp; main &nbsp;&middot;&nbsp; gate
               {badge.commitShaShort && (
                 <>
@@ -143,7 +143,7 @@ export default function HomeSelfScan() {
               )}
             </span>
             <span
-              className={`ml-auto inline-flex items-center gap-1.5 text-[11px] font-semibold ${
+              className={`ml-auto inline-flex items-center gap-1.5 text-2xs font-semibold ${
                 isLive ? "text-emerald-400" : "text-slate-400"
               }`}
             >
@@ -268,7 +268,7 @@ export default function HomeSelfScan() {
 function SelfStat({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <div className="text-[10px] uppercase tracking-wider text-panel-muted font-semibold">
+      <div className="text-2xs uppercase tracking-wider text-panel-muted font-semibold">
         {label}
       </div>
       <div className="text-sm font-bold text-panel-foreground/90 tabular-nums mt-1 font-mono">

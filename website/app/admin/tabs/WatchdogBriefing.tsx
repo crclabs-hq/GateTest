@@ -72,23 +72,23 @@ export function WatchdogBriefing() {
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
               <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-center">
                 <div className="text-lg font-bold text-emerald-700">{stats.healthy}</div>
-                <div className="text-[11px] text-emerald-700/70">healthy</div>
+                <div className="text-2xs text-emerald-700/70">healthy</div>
               </div>
               <div className={`rounded-lg px-3 py-2 text-center border ${stats.degraded + stats.down > 0 ? "bg-red-50 border-red-200" : "bg-gray-50 border-gray-200"}`}>
                 <div className={`text-lg font-bold ${stats.degraded + stats.down > 0 ? "text-red-700" : "text-gray-500"}`}>{stats.degraded + stats.down}</div>
-                <div className={`text-[11px] ${stats.degraded + stats.down > 0 ? "text-red-700/70" : "text-gray-400"}`}>degraded / down</div>
+                <div className={`text-2xs ${stats.degraded + stats.down > 0 ? "text-red-700/70" : "text-gray-400"}`}>degraded / down</div>
               </div>
               <div className="rounded-lg bg-gray-50 border border-gray-200 px-3 py-2 text-center">
                 <div className="text-lg font-bold text-gray-700">{stats.anomalies24h}</div>
-                <div className="text-[11px] text-gray-500">anomalies 24h</div>
+                <div className="text-2xs text-gray-500">anomalies 24h</div>
               </div>
               <div className="rounded-lg bg-gray-50 border border-gray-200 px-3 py-2 text-center">
                 <div className="text-lg font-bold text-gray-700">{stats.prsOpened24h}</div>
-                <div className="text-[11px] text-gray-500">fix PRs 24h</div>
+                <div className="text-2xs text-gray-500">fix PRs 24h</div>
               </div>
               <div className="rounded-lg bg-gray-50 border border-gray-200 px-3 py-2 text-center">
                 <div className="text-lg font-bold text-gray-700">{stats.diagnoses24h}</div>
-                <div className="text-[11px] text-gray-500">AI diagnoses 24h</div>
+                <div className="text-2xs text-gray-500">AI diagnoses 24h</div>
               </div>
             </div>
           )}

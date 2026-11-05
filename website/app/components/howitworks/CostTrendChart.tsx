@@ -43,7 +43,7 @@ export default function CostTrendChart() {
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
         aria-label="Illustrative design goal, not measured data: percentage of fixes served by the AI layer. Starts near 100 percent on early scans, drops below 30 percent after roughly 50 scans, trends toward 5 percent after 100-plus scans as promoted recipes accumulate."
-        className="w-full h-auto min-w-[480px]"
+        className="w-full h-auto min-w-120"
       >
         <defs>
           <linearGradient id="cost-area" x1="0" y1="0" x2="0" y2="1">
