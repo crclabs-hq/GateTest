@@ -85,8 +85,10 @@ const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) 
 // GT-D.9: the website grade. ONE rubric (site-grade.js) and ONE TLS probe,
 // imported by this route and by the stream route so they cannot disagree.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+type ContentCoverage = { inspected: boolean; kind: string | null; reason: string | null; inlinedIframes: number };
+
 const { gradeScan } = require("@/app/lib/site-grade") as {
-  gradeScan: (scan: { results: unknown[]; livePage: unknown; tls: unknown; targetUrl: string }) => Record<string, unknown>;
+  gradeScan: (scan: { results: unknown[]; livePage: unknown; tls: unknown; targetUrl: string; contentCoverage?: unknown }) => Record<string, unknown>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { probeTls } = require("@/app/lib/site-grade-probe") as {
@@ -347,7 +349,23 @@ export async function POST(req: NextRequest) {
   // it), and the fetch is raced against the deadline as well: a dead page
   // costs one page's timeout, and a fetch that ignores its abort signal
   // cannot eat the budget either.
-  const livePage = await deadline.raceOr(fetchLivePage(targetUrl, { timeoutMs: perPageMs }), null);
+  const fetchedPage = await deadline.raceOr(fetchLivePage(targetUrl, { timeoutMs: perPageMs }), null);
+  // Did the scan see the page's CONTENT, or an empty client-rendered shell?
+  // srcdoc and same-origin static iframes are inlined (guarded, capped); what
+  // needs JavaScript is reported not-inspected, never graded as clean. Rendering
+  // it belongs on the platform worker, not in this request.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { resolvePageContent } = require("@/app/lib/live-scan-config") as {
+    resolvePageContent: (page: NonNullable<typeof fetchedPage>, opts?: { timeoutMs?: number }) => Promise<{ livePage: NonNullable<typeof fetchedPage>; coverage: ContentCoverage }>;
+  };
+  const resolved = fetchedPage
+    ? await deadline.raceOr(
+        resolvePageContent(fetchedPage, { timeoutMs: perPageMs }),
+        { livePage: fetchedPage, coverage: { inspected: false, kind: "budget", reason: "the scan budget ran out before the page's embedded content was fetched", inlinedIframes: 0 } as ContentCoverage },
+      )
+    : null;
+  const livePage = resolved ? resolved.livePage : null;
+  const contentCoverage: ContentCoverage | null = resolved ? resolved.coverage : null;
 
   try {
     const gt = new GateTest(workspace, {
@@ -430,6 +448,7 @@ export async function POST(req: NextRequest) {
     computeHealthScore: (
       clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>,
       moduleCoverage?: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> },
+      contentCoverage?: ContentCoverage,
     ) => {
       score: number;
       grade: 'A' | 'B' | 'C' | 'D' | 'F';
@@ -507,10 +526,10 @@ export async function POST(req: NextRequest) {
   // with its plain-English sentence, not a silent gap (see markRuntimeNotChecked).
   if (runtimeGate.status === "unavailable") moduleCoverage = markRuntimeNotChecked(moduleCoverage, runtimeGate.reason);
 
-  const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage);
+  const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage, contentCoverage || undefined);
   // GT-D.9: graded from the same module results the Health Score reads, plus the
   // handshake awaited above. A spent budget is a not-checked TLS category, never a pass.
-  const siteGrade = gradeScan({ results: summary.results || [], livePage, tls: tlsResult, targetUrl });
+  const siteGrade = gradeScan({ results: summary.results || [], livePage, tls: tlsResult, targetUrl, contentCoverage });
   // Issue #648 item 4: check NAMES for the four live-URL modules are free —
   // only the fix guidance (findings[].body) stays behind the paywall below.
   const moduleChecks = deriveFreeCheckNames(summary.results || [], LIVE_URL_MODULES);
@@ -532,6 +551,12 @@ export async function POST(req: NextRequest) {
     verdictSource: c.verdictSource,
   }));
 
+  // Top-level not-checked entry (Doctrine 1/6): content loaded by script was never read.
+  const contentNotChecked: Array<{ module: string; reason: string }> =
+    contentCoverage && contentCoverage.inspected === false
+      ? [{ module: "page-content", reason: `page content loaded by JavaScript/iframe was not inspected: ${contentCoverage.reason}` }]
+      : [];
+
   const streamUrl = siteUrl("/api/web/scan/stream");
   const result = {
     scanId,
@@ -543,6 +568,9 @@ export async function POST(req: NextRequest) {
       grade: healthScore.grade,
       summary: healthScore.summary,
     },
+    // Was the page's main content read? inspected:false = a client-rendered shell
+    // or JS-filled iframe was graded on its wrapper only (score capped, listed below).
+    contentCoverage,
     // GT-D.9 (additive): the A-F website grade, or grade:null with the
     // categories that were not checked and why. Rides in the `?s=` permalink.
     siteGrade,
@@ -556,12 +584,12 @@ export async function POST(req: NextRequest) {
     // Say what was not checked wherever the result is read (Doctrine #6).
     totalModules: moduleCoverage.totalModules,
     checkedModules: moduleCoverage.checkedModules,
-    notCheckedModules: moduleCoverage.notChecked.map((n) => n.module),
+    notCheckedModules: moduleCoverage.notChecked.map((n) => n.module).concat(contentNotChecked.map((n) => n.module)),
     // Issue #658 item 1: carry the module's own not-checked reason through
     // the persisted/returned scan record (and, since the share-link is this
     // same JSON re-encoded client-side, through the share payload too) —
     // before this fix only the bare module name survived past this route.
-    notCheckedReasons: moduleCoverage.notChecked,
+    notCheckedReasons: moduleCoverage.notChecked.concat(contentNotChecked),
     // Free regardless of `preview` — check NAMES are not the paid part,
     // only the fix guidance in `findings[].body` is (item 4).
     moduleChecks,
