@@ -132,6 +132,28 @@ function sameOrigin(a, b) {
   }
 }
 
+/** Read the body in chunks and stop past the cap: an oversize body is not inspected, never buffered whole. */
+async function readCapped(response, label) {
+  const reader = response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null;
+  if (!reader) {
+    const text = await response.text();
+    return text.length > IFRAME_BODY_CAP ? notInspected('iframe-too-large', `iframe ${label} is larger than ${IFRAME_BODY_CAP} bytes and was not inspected`) : { html: text };
+  }
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > IFRAME_BODY_CAP) {
+      await reader.cancel().catch(() => {}); // error-ok: aborting an oversize body
+      return notInspected('iframe-too-large', `iframe ${label} is larger than ${IFRAME_BODY_CAP} bytes and was not inspected`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return { html: Buffer.concat(chunks).toString('utf8') };
+}
+
 async function fetchIframeHtml(src, pageUrl, opts) {
   let abs;
   try {
@@ -153,12 +175,15 @@ async function fetchIframeHtml(src, pageUrl, opts) {
       { signal: controller.signal, headers: { 'User-Agent': 'GateTest/1.0 Web Scanner (gatetest.io)' } },
       { fetchImpl: opts.fetchImpl, allowPrivateNetwork: opts.allowPrivateNetwork === true, dnsAdapter: opts.dnsAdapter, validate: opts.validate },
     );
+    // A redirect can leave the origin the check above approved: judge the URL the answer came from.
+    if (!sameOrigin(got.url, pageUrl)) {
+      return notInspected('iframe-cross-origin', `iframe redirected to another origin (${new URL(got.url).host}) and was not inspected`);
+    }
     const type = String(got.response.headers.get('content-type') || '');
     if (got.response.status !== 200 || !/html/i.test(type)) {
       return notInspected('iframe-unreachable', `iframe ${abs.pathname} answered ${got.response.status} ${type || 'without a content type'}, not an HTML page`);
     }
-    const text = await got.response.text();
-    return { html: text.length > IFRAME_BODY_CAP ? text.slice(0, IFRAME_BODY_CAP) : text };
+    return await readCapped(got.response, abs.pathname);
   } catch (err) {
     return notInspected('iframe-unreachable', `iframe ${abs.pathname} could not be fetched (${err && err.reason ? err.reason : 'error'})`);
   } finally {

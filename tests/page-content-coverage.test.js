@@ -59,6 +59,12 @@ describe('resolvePageContent', () => {
       } else if (req.url === '/shell-frame.html') {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<html><body><main>Loading…</main><script src="/s.js"></script></body></html>');
+      } else if (req.url === '/redirect.html') {
+        res.writeHead(302, { location: `http://localhost:${server.address().port}/frame.html` });
+        res.end();
+      } else if (req.url === '/big.html') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<html><body><main>${'x'.repeat(1024 * 1024 + 10)}</main></body></html>`);
       } else {
         res.writeHead(404);
         res.end();
@@ -113,6 +119,19 @@ describe('resolvePageContent', () => {
     assert.equal(empty.coverage.kind, 'iframe-js-loaded');
     const nested = await resolvePageContent(page('<html><body><iframe src="/shell-frame.html"></iframe></body></html>'), opts);
     assert.equal(nested.coverage.inspected, false);
+  });
+
+  it('a same-origin iframe that redirects to another origin is not inspected, not inlined', async () => {
+    const r = await resolvePageContent(page('<html><body><iframe src="/redirect.html"></iframe></body></html>'), opts);
+    assert.equal(r.coverage.inspected, false);
+    assert.equal(r.coverage.kind, 'iframe-cross-origin');
+    assert.doesNotMatch(r.livePage.html, /Inner/);
+  });
+
+  it('an oversize iframe body is cut off at the cap and not inspected', async () => {
+    const r = await resolvePageContent(page('<html><body><iframe src="/big.html"></iframe></body></html>'), opts);
+    assert.equal(r.coverage.inspected, false);
+    assert.equal(r.coverage.kind, 'iframe-too-large');
   });
 
   it('the SSRF guard still applies: loopback is refused unless explicitly allowed', async () => {
