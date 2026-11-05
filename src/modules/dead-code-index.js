@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { findRepoRoot } = require('../core/repo-root');
 const { workspacePackageMap } = require('../core/workspaces');
 const {
   PY_EXTS,
@@ -100,13 +101,8 @@ function buildWorkspaceMap(projectRoot) {
  * outside the scanned subtree are invisible to the graph, so "no file imports
  * it" cannot be proven; the module reports not checked instead of findings.
  */
-function scanRootIsSubtree(projectRoot) {
-  const root = path.resolve(projectRoot);
-  if (fs.existsSync(path.join(root, '.git'))) return false;
-  for (let d = path.dirname(root); d !== path.dirname(d); d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, '.git'))) return true;
-  }
-  return false;
+function scanRootIsSubtree(projectRoot, opts = {}) {
+  return findRepoRoot(projectRoot, opts) !== path.resolve(projectRoot);
 }
 
 module.exports = { buildDeadCodeIndex, scanRootIsSubtree };

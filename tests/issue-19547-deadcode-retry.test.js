@@ -10,6 +10,7 @@ const path = require('path');
 const os = require('os');
 const DeadCode = require('../src/modules/dead-code');
 const RetryHygiene = require('../src/modules/retry-hygiene');
+const { scanRootIsSubtree } = require('../src/modules/dead-code-index');
 const { extractJsImports } = require('../src/modules/dead-code-extractor');
 
 function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'gt-19547-')); }
@@ -52,6 +53,18 @@ describe('dead-code: type re-export forms count as consumers (#19547)', () => {
       const whole = await run(DeadCode, repo);
       assert.ok(whole.some((x) => !x.p && x.n.startsWith('dead-code:unused-export:')), 'control: repo root still fires');
     } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+  });
+});
+
+describe('dead-code: subtree test uses the one repo-root definition (#19547)', () => {
+  it('a scan dir whose only ancestor .git is at home is NOT a subtree', () => {
+    const home = tmp();
+    try {
+      fs.mkdirSync(path.join(home, '.git'));
+      fs.mkdirSync(path.join(home, 'proj'));
+      assert.strictEqual(scanRootIsSubtree(path.join(home, 'proj'), { home }), false);
+      assert.strictEqual(scanRootIsSubtree(path.join(home, 'proj'), { home: path.join(home, 'elsewhere') }), true);
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 });
 
