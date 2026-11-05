@@ -157,3 +157,27 @@ describe('noSlop precision - empty-body: every parameter deliberately unused', (
     }
   });
 });
+
+// Adversarial review of #8033 (2026-11-05): three loopholes real slop slipped through.
+describe('noSlop precision - review counterexamples stay caught', () => {
+  it('fires: an action-named empty function with only _-named parameters', async () => {
+    const f = await findings(tmp, 'empty-body', 'src/pay.ts', j('export function chargeCard(_amount: number) {}', 'export const sendEmail = async (_to: string) => {};'));
+    assert.strictEqual(f.length, 2);
+  });
+  it('quiet: a non-action helper whose parameters are all unused', async () => {
+    const f = await findings(tmp, 'empty-body', 'src/types.ts', 'export function assertType<T>(_value: T) {}\n');
+    assert.strictEqual(f.length, 0);
+  });
+  it('fires: a "kept for later" comment is not a reason', async () => {
+    const f = await findings(tmp, 'empty-body', 'src/a.ts', j('export function exportReport() {', '  /* kept for later, wire it up for now */', '}'));
+    assert.strictEqual(f.length, 1);
+  });
+  it('fires: a marker comment on the line after a multi-line template literal', async () => {
+    const f = await findings(tmp, 'todo-marker', 'src/a.ts', j('const a = `hello ${x}', 'world`;', `// ${TODO} fix this`, 'export const b = a;'));
+    assert.strictEqual(f.length, 1);
+  });
+  it('quiet: the marker word inside a regex literal', async () => {
+    const f = await findings(tmp, 'todo-marker', 'src/a.ts', j('const a = `t`;', `export const re = /${TODO}/;`));
+    assert.strictEqual(f.length, 0);
+  });
+});

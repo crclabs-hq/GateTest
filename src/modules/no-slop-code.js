@@ -51,6 +51,18 @@ function markerIn(line) {
   return later ? { word: later[0], index: later.index } : null;
 }
 
+// A comment is blank in the masked text, while a regex or string keeps its delimiters.
+// So the opener (`//`, `/*`, `#`) is blank there and not inside a string. The
+// line-local guess in literalKindAt cannot see a template that closed on an
+// earlier line; the whole-file string map can.
+function inComment(raw, masked, inString, start, line, index, fallback) {
+  const before = line.slice(0, index);
+  const at = Math.max(before.lastIndexOf('//'), before.lastIndexOf('/*'), before.lastIndexOf('#'));
+  if (at < 0) return fallback() === 'comment';
+  const pos = start + at;
+  return masked[pos] === ' ' && !inString[pos];
+}
+
 function scanTodoMarkers(raw, masked) {
   const rawLines = raw.split(/\r?\n/);
   const maskedLines = masked.split(/\r?\n/);
@@ -63,7 +75,7 @@ function scanTodoMarkers(raw, masked) {
     const m = markerIn(rawLines[i]);
     if (!m) continue;
     inString = inString || stringMap(masked);
-    if (inString[start + m.index] || literalKindAt(rawLines, maskedLines, i, m.index) !== 'comment') continue;
+    if (inString[start + m.index] || !inComment(raw, masked, inString, start, rawLines[i], m.index, () => literalKindAt(rawLines, maskedLines, i, m.index))) continue;
     hits.push({
       rule: 'todo-marker',
       line: i + 1,
@@ -146,7 +158,8 @@ function scanEmptyBodies(masked, raw = '') {
       const body = bodyOf(masked, openParen, arrow(m));
       if (!body || masked.slice(body.open + 1, body.close).trim() !== '') continue;
       if (isDocumentedNoop(raw, m.index, body.open, body.close)) continue;
-      if (ignoresEveryParam(masked.slice(openParen + 1, matchClose(masked, openParen)))) continue;
+      // `_`-named parameters say the input is unused, not that an action may do nothing.
+      if (!isActionName(name) && ignoresEveryParam(masked.slice(openParen + 1, matchClose(masked, openParen)))) continue;
       hits.push({
         rule: 'empty-body',
         offset: m.index,

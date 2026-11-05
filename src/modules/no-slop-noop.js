@@ -8,9 +8,9 @@
  */
 
 const MIN_REASON = 10;
-const DELIBERATE_RE = /\b(?:no[-\s]?op|noop|intentional(?:ly)?|deliberate(?:ly)?|on purpose|nothing (?:to|needs|left)|need(?:s)? no|no longer|kept for|compat(?:ible|ibility)?|backwards?|by design|placeholder for|(?:does|do) nothing)\b/i;
+const DELIBERATE_RE = /\b(?:no[-\s]?op|noop|intentional(?:ly)?|deliberate(?:ly)?|on purpose|nothing (?:to|needs|left)|need(?:s)? no|no longer|backwards?|by design|(?:does|do) nothing)\b/i;
 // A to-do style note is the opposite of a reason.
-const UNFINISHED_RE = /\b(?:TODO|FIXME|XXX|HACK)\b|\bimplement(?:ed)?\s+(?:me|later|this|it)\b|\bnot\s+(?:yet\s+)?implemented\b/i;
+const UNFINISHED_RE = /\b(?:TODO|FIXME|XXX|HACK)\b|\bimplement(?:ed)?\s+(?:me|later|this|it)\b|\bnot\s+(?:yet\s+)?implemented\b|\b(?:later|for now|temporar(?:y|ily))\b/i;
 
 /** The words of a comment, markers removed. */
 function commentWords(text) {
