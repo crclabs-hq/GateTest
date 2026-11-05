@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { CopyButton } from "../_ui/CopyId";
 import { useAdminStepUp } from "../useAdminStepUp";
+import { EstateKeysPanel } from "./EstateKeysPanel";
 
 // The "API Keys" tab — issue and revoke keys for external platforms calling
 // POST /api/v1/scan.
@@ -260,6 +261,8 @@ export function KeysTab() {
           </table>
         </div>
       </div>
+
+      <EstateKeysPanel />
 
       <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-4 text-xs text-gray-500">
         Docs: <a href="/docs/api" className="text-accent hover:underline">/docs/api</a> ·

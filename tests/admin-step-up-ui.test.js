@@ -70,6 +70,7 @@ describe('fetchWithStepUp', () => {
 // Every guarded call on every screen goes through the prompt, and the screen renders the dialog.
 const SCREENS = [
   ['tabs/KeysTab.tsx', ['/api/admin/keys']],
+  ['tabs/EstateKeysPanel.tsx', ['/api/admin/estate-keys', '`/api/admin/estate-keys?id=']],
   ['tabs/PlatformsTab.tsx', ['`/api/admin/platforms?org=']],
   ['tabs/AccountsTab.tsx', ['`${API}?id=']],
   ['devices/DevicesPanel.tsx', ['/api/admin/ops-devices/pairing-code', '`/api/admin/ops-devices?id=']],
