@@ -30,6 +30,22 @@ function entitlementFor(moduleName) {
   return isLicensed(moduleName) ? LICENSED_MODULES[moduleName] : null;
 }
 
+/**
+ * The licensed modules whose absence makes THIS run NOT CHECKED (Doctrine 1,
+ * issue #19550): the module the caller asked for by name, or the modules of
+ * the suite named after their entitlement (`--suite no-slop`: the licensed
+ * module is the suite's reason to exist). A broad suite (quick, standard,
+ * full) that merely contains a licensed module is not affected.
+ *
+ * @param {{ suite?: string|null, moduleName?: string|null }} ctx
+ * @returns {string[]}
+ */
+function requiredLicensedModules({ suite, moduleName } = {}) {
+  if (moduleName && isLicensed(moduleName)) return [moduleName];
+  if (suite) return Object.keys(LICENSED_MODULES).filter((m) => LICENSED_MODULES[m] === suite);
+  return [];
+}
+
 function allEntitlements() {
   return new Set(Object.values(LICENSED_MODULES));
 }
@@ -88,4 +104,4 @@ async function resolveEntitlements({ env = process.env, config, hosted, fetch, b
   return none(NOT_CHECKED_NO_KEY);
 }
 
-module.exports = { grantFirstParty, LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, resolveEntitlements };
+module.exports = { grantFirstParty, LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, requiredLicensedModules, resolveEntitlements };

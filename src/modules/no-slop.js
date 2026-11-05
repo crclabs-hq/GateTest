@@ -1,7 +1,7 @@
 /**
  * No-Slop Module — the generated-code habits a reviewer would reject, enforced.
  *
- * Eleven rules. Rule ids are `noSlop:<id>:<file>:<line>`; severity is per rule:
+ * Twelve rules. Rule ids are `noSlop:<id>:<file>:<line>`; severity is per rule:
  *
  *   warning: todo-marker      A real comment (never a string or JSX text) that
  *            opens with, or tags (colon / owner), an upper-case to-do, fix-me,
@@ -38,6 +38,9 @@
  *   warning: dep-unexplained  Diff mode: a dependency added to package.json that
  *            no commit message since the diff base names and that is not in
  *            `.gatetest.json` modules.noSlop.allowDeps.
+ *   warning: invented-social-proof  Hardcoded star rows, "4.9 ... 280+ reviews", "trusted by
+ *            2,000+ customers" in markup text (no-slop-proof.js). Quiet: figures from
+ *            `{expressions}`, "Trusted by couples", strings, comments, tests, mocks.
  *   error:   banned-line      Diff mode: an ADDED line with a banned pattern
  *            (docs/NO-SLOP-RULES.md section 5; no-slop-diff.js).
  *
@@ -73,6 +76,7 @@ const Code = require('./no-slop-code');
 const Ui = require('./no-slop-ui');
 const Diff = require('./no-slop-diff');
 const Tailwind = require('./no-slop-tailwind');
+const Proof = require('./no-slop-proof');
 
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const MARKUP_EXTS = ['.html', '.vue', '.svelte'];
@@ -94,6 +98,7 @@ const RULES = [
   { id: 'multiple-h1', severity: 'warning' },
   { id: 'missing-state', severity: 'warning' },
   { id: 'dep-unexplained', severity: 'warning' },
+  { id: 'invented-social-proof', severity: 'warning' },
   { id: 'banned-line', severity: 'error' },
 ];
 
@@ -216,6 +221,7 @@ class NoSlopModule extends BaseModule {
       const nodes = Ui.textNodes(content, masked);
       out.push(...Ui.scanEmojiIcon(nodes), ...Ui.scanFillerCopy(nodes));
     }
+    if (Proof.PROOF_QUICK_RE.test(content)) out.push(...Proof.scanInventedSocialProof(content, masked, kind === 'both'));
     if (/<h1/.test(masked)) out.push(...Ui.scanMultipleH1(masked, kind === 'both'));
     if (kind === 'both') out.push(...Ui.scanMissingState(content, masked, this._hasRouteStates(file)));
     return out;

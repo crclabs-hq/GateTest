@@ -94,6 +94,10 @@ async function ensureSchema(sql) {
   )`;
   await sql`CREATE INDEX IF NOT EXISTS idx_no_slop_gate_owner
     ON no_slop_gate_subscriptions (owner_scope)`;
+  // Complimentary estate keys (no Stripe): same rows, same verify path.
+  await sql`ALTER TABLE no_slop_gate_subscriptions ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'stripe'`;
+  await sql`ALTER TABLE no_slop_gate_subscriptions ADD COLUMN IF NOT EXISTS label TEXT`;
+  await sql`ALTER TABLE no_slop_gate_subscriptions ADD COLUMN IF NOT EXISTS issued_by TEXT`;
 }
 
 /** Run a read; if the table is not there yet, create it once and read again. */
@@ -238,7 +242,68 @@ async function describeByEmail(sql, email) {
   }));
 }
 
+const COMPLIMENTARY = 'complimentary';
+
+/**
+ * Issue a complimentary key for an estate product (no Stripe). The row is an
+ * ordinary active subscription row with source 'complimentary' and a synthetic
+ * `complimentary:<uuid>` id, so findActiveByKey (and so /api/v1/license/verify)
+ * treats it exactly like a paid key. Returns the plaintext ONCE; only its hash
+ * is stored.
+ */
+async function issueComplimentary(sql, opts) {
+  const { org, label, issuedBy } = opts || {};
+  requireSql(sql);
+  const scope = normalizeOwnerScope(org);
+  if (!scope) throw new Error('a valid org is required');
+  const cleanLabel = String(label || '').trim().slice(0, 100);
+  if (!cleanLabel) throw new Error('a label is required');
+  const apiKey = generateApiKey();
+  const { prefix, last4 } = keyDisplay(apiKey);
+  const id = `${COMPLIMENTARY}:${crypto.randomUUID()}`;
+  await ensureSchema(sql);
+  await sql`INSERT INTO no_slop_gate_subscriptions
+      (stripe_subscription_id, status, owner_scope, api_key_hash, key_prefix, key_last4, source, label, issued_by)
+    VALUES (${id}, 'active', ${scope}, ${hashApiKey(apiKey)}, ${prefix}, ${last4}, ${COMPLIMENTARY}, ${cleanLabel}, ${String(issuedBy || 'admin').slice(0, 64)})`;
+  return { id, apiKey, ownerScope: scope, label: cleanLabel, keyHint: `${prefix}...${last4}` };
+}
+
+/** Complimentary keys, newest first. Masked: never the key or its hash. */
+async function listComplimentary(sql) {
+  requireSql(sql);
+  const rows = await readWithSchema(sql, () => sql`SELECT stripe_subscription_id, owner_scope, status, label, issued_by, key_prefix, key_last4, created_at, cancelled_at
+    FROM no_slop_gate_subscriptions
+    WHERE source = ${COMPLIMENTARY}
+    ORDER BY created_at DESC
+    LIMIT 200`);
+  return (rows || []).map((r) => ({
+    id: r.stripe_subscription_id,
+    org: r.owner_scope,
+    label: r.label || '',
+    issuedBy: r.issued_by || null,
+    source: COMPLIMENTARY,
+    status: r.cancelled_at ? 'revoked' : r.status,
+    keyHint: `${r.key_prefix}...${r.key_last4}`,
+    createdAt: r.created_at,
+  }));
+}
+
+/** Revoke a complimentary key (terminal, like a cancelled subscription). false when there is no such complimentary key. */
+async function revokeComplimentary(sql, id) {
+  requireSql(sql);
+  if (typeof id !== 'string' || !id.startsWith(`${COMPLIMENTARY}:`)) return false;
+  await ensureSchema(sql);
+  const rows = await sql`UPDATE no_slop_gate_subscriptions
+    SET status = 'canceled', cancelled_at = COALESCE(cancelled_at, NOW()), updated_at = NOW()
+    WHERE stripe_subscription_id = ${id} AND source = ${COMPLIMENTARY}
+    RETURNING id`;
+  return Boolean(rows && rows[0]);
+}
+
 module.exports = {
+  issueComplimentary,
+  listComplimentary,
+  revokeComplimentary,
   generateApiKey,
   isNoSlopKey,
   hashApiKey,

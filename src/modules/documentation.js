@@ -5,6 +5,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { findRepoRoot } = require('../core/repo-root');
 const { hasRouteHandler } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
 const fs = require('fs');
@@ -155,8 +156,10 @@ class DocumentationModule extends BaseModule {
 
   _checkEnvDocs(projectRoot, result) {
     const envExample = ['.env.example', '.env.sample', '.env.template'];
-    const hasEnv = fs.existsSync(path.join(projectRoot, '.env'));
-    const hasExample = envExample.some(f => fs.existsSync(path.join(projectRoot, f)));
+    // Repo-level facts: the example file may sit at the repo root (#19547).
+    const roots = [...new Set([projectRoot, findRepoRoot(projectRoot)])];
+    const hasEnv = roots.some(r => fs.existsSync(path.join(r, '.env')));
+    const hasExample = roots.some(r => envExample.some(f => fs.existsSync(path.join(r, f))));
 
     if (hasEnv && !hasExample) {
       result.addCheck('docs:env-example', false, {
@@ -190,7 +193,8 @@ class DocumentationModule extends BaseModule {
 
   _checkLicense(projectRoot, result) {
     const licenseFiles = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'LICENCE', 'LICENCE.md'];
-    const found = licenseFiles.some(f => fs.existsSync(path.join(projectRoot, f)));
+    const roots = [...new Set([projectRoot, findRepoRoot(projectRoot)])];
+    const found = roots.some(r => licenseFiles.some(f => fs.existsSync(path.join(r, f))));
 
     if (!found) {
       // Check package.json for license field

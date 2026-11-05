@@ -98,6 +98,6 @@ describe('scan worker records module stats', () => {
 
   it('control: without a recorder the tick result is unchanged (no persistence key)', async () => {
     const out = await runWorkerTick({ sql: () => [], queueStore: queue(), runScan: scan, sendCallback: async () => {} });
-    assert.deepEqual(out, { ok: true, ran: 7, reclaimed: 0 });
+    assert.deepEqual(out, { ok: true, ran: 7, reclaimed: 0, claimed: true });
   });
 });
