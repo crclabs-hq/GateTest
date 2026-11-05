@@ -988,7 +988,11 @@ class GateTestRunner extends EventEmitter {
     // Every module that ran found nothing to check or could not check: the
     // run checked nothing, and "You're good" over it is the lie Doctrine 1
     // forbids. Same flag as the empty scan above, so --strict fails it too.
-    if (!this._nothingChecked && this.results.length > 0 && this.results.every((r) => r.status === 'skipped')) {
+    // A licence-gated module the caller asked for is reported by its own
+    // NOT CHECKED verdict (licenseNotChecked, #19550), not by this flag, whose
+    // sentences blame --strict.
+    const licenseCut = this.results.some((r) => r.licenseNotChecked);
+    if (!this._nothingChecked && !licenseCut && this.results.length > 0 && this.results.every((r) => r.status === 'skipped')) {
       this._nothingChecked = true;
       this._nothingCheckedWhy = 'every module that ran had nothing to check or could not check: each is listed as skipped with its reason';
     }
@@ -1121,6 +1125,7 @@ class GateTestRunner extends EventEmitter {
         const verdict = notCheckedVerdict(result.checks);
         result.skip(verdict.reason);
         result.skipKind = verdict.kind;
+        result.licenseNotChecked = grant.notChecked || licensed.NOT_CHECKED_NO_KEY;
         result.endTime = Date.now();
         result.duration = result.endTime - result.startTime;
         this.emit('module:end', result);
@@ -1777,9 +1782,18 @@ class GateTestRunner extends EventEmitter {
     // budget-limited run lands on PARTIAL / NOT_CHECKED, never PASSED
     // (review of PR #6491, head 37be6efe: GATETEST_ADMIN=1 --budget 0
     // --strict printed "GATE: PASSED (budget-limited ...)" and exited 0).
-    const gateStatus = adminOverrideActive
+    let gateStatus = adminOverrideActive
       ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: budgetDeferredCount })
       : rawGateStatus;
+
+    // #19550: a licensed module the caller asked for (--module noSlop, or the
+    // suite named after its entitlement) that could not run is NOT CHECKED, never
+    // PASSED. A real blocking finding elsewhere still BLOCKS.
+    const required = licensed.requiredLicensedModules({ suite: this.options.suite, moduleName: this.options.moduleName });
+    const licenseNotChecked = this.results
+      .filter((r) => r.licenseNotChecked && required.includes(r.module))
+      .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
+    if (licenseNotChecked.length > 0 && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
 
     // Finding registry: one defect = one finding across modules, ranked by
     // blocking → severity → confidence. Counts above are UNTOUCHED (the gate
@@ -1862,6 +1876,7 @@ class GateTestRunner extends EventEmitter {
     return {
       rootCause,
       gateStatus,
+      ...(licenseNotChecked.length ? { licenseNotChecked } : {}),
       // KI #107: the pre-override verdict and whether admin softening was
       // applied — always present so no reporter can show "PASSED" with no
       // trace that a blocking result was overridden (Forbidden #16).
