@@ -67,6 +67,27 @@ describe('findRepoRoot', () => {
   });
 });
 
+describe('findRepoRoot stops at home', () => {
+  it('a .git at or above home is never the root; the scan path is', () => {
+    const fakeHome = makeTempDir('gt-home-');
+    fs.mkdirSync(path.join(fakeHome, '.git')); // dotfiles repo
+    const scan = path.join(fakeHome, 'work', 'proj', 'src');
+    fs.mkdirSync(scan, { recursive: true });
+    assert.equal(findRepoRoot(scan, { home: fakeHome }), scan);
+    assert.equal(findRepoRoot(fakeHome, { home: fakeHome }), fakeHome);
+  });
+
+  it('control: a repo below home still resolves to its root', () => {
+    const fakeHome = makeTempDir('gt-home-');
+    fs.mkdirSync(path.join(fakeHome, '.git'));
+    const repo = path.join(fakeHome, 'work', 'proj');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const scan = path.join(repo, 'src', 'lib');
+    fs.mkdirSync(scan, { recursive: true });
+    assert.equal(findRepoRoot(scan, { home: fakeHome }), repo);
+  });
+});
+
 describe('repo-level checks from a subdirectory', () => {
   it('does not flag .gitignore / .env.example that exist at the repo root', async () => {
     const { sub } = makeRepo({ withRootFiles: true });
