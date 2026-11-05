@@ -79,6 +79,7 @@ const { GateTest, GateTestConfig } = require('../src/index.js');
 // the hosted result use. This surface used to re-derive its own, worse.
 const { normalizeFindings } = require('../src/core/finding-registry.js');
 const { countFixable } = require('../src/core/fixable.js');
+const { formatCompact } = require('../src/reporters/compact-reporter.js');
 const { aiFix } = require('../src/core/ai-fix-engine.js');
 const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
@@ -354,6 +355,14 @@ const TOOLS = [
           type: 'array',
           items: { type: 'string' },
           description: 'Optional list of specific module names to run instead of a suite',
+        },
+        format: {
+          type: 'string',
+          enum: ['compact', 'full'],
+          description:
+            'Output size (default: compact): one line per finding grouped by module, totals and the not-checked ' +
+            'list. "full" adds the long-form findings and the complete JSON result (tens of thousands of characters); ' +
+            'get_report returns the full result of the last scan at any time.',
         },
       },
       required: ['path'],
@@ -981,7 +990,7 @@ function formatScanResult(result) {
 }
 
 async function handleScanLocal(args) {
-  const { path: scanPath, suite, modules } = args;
+  const { path: scanPath, suite, modules, format } = args;
 
   if (!scanPath || typeof scanPath !== 'string') {
     return { content: [{ type: 'text', text: 'Error: path is required and must be a string' }], isError: true };
@@ -1019,6 +1028,11 @@ async function handleScanLocal(args) {
       }
     } catch { /* telemetry is best-effort */ } // error-ok
 
+    if (format !== 'full') {
+      return {
+        content: [{ type: 'text', text: formatCompact(result, { fullToolHint: '`get_report` or `format: "full"`' }) }],
+      };
+    }
     const text = formatScanResult(result);
     const json = JSON.stringify(result, null, 2);
     return {
