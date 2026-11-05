@@ -601,9 +601,13 @@ async function runWorkerTick({
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
+  // `claimed` is the drain loop's signal (scripts/deploy/queue-drain.js): true
+  // only when a job was taken and handled this tick, so the driver asks again
+  // at once; idle, deferred and failed ticks all say false and it backs off.
+  const claimed = result.ok !== false && !result.idle && !result.deferred;
   return deadLettered.length > 0
-    ? { ...result, deadLettered: deadLettered.length, deadLetterCallbacks: notified }
-    : result;
+    ? { ...result, claimed, deadLettered: deadLettered.length, deadLetterCallbacks: notified }
+    : { ...result, claimed };
 }
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
