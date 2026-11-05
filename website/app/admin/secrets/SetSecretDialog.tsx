@@ -12,7 +12,7 @@
 import { useEffect, useId, useState } from "react";
 import { Modal } from "./Modal";
 import { setSecret, type SetResult } from "./api";
-import { errorCopy, generateSecretValue, nameProblem } from "./logic";
+import { errorCopy, generateSecretValue, nameProblem, normalizeName } from "./logic";
 import { messageFor, type Guarded } from "./errors";
 
 // ---------------------------------------------------------------------------
@@ -37,6 +37,7 @@ export function SetSecretDialog({
   const [name, setName] = useState(initialName);
   const [value, setValue] = useState("");
   const [showValue, setShowValue] = useState(false);
+  const [generated, setGenerated] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,7 +49,9 @@ export function SetSecretDialog({
   function onGenerate() {
     try {
       setValue(generateSecretValue(48));
-      setShowValue(false);
+      // Shown, so the owner can see it worked and copy it before saving.
+      setShowValue(true);
+      setGenerated(true);
       setError(null);
     } catch {
       setError("This browser has no secure random source, so a value cannot be generated here.");
@@ -98,7 +101,7 @@ export function SetSecretDialog({
               className="gs-input"
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value.toUpperCase())}
+              onChange={(e) => setName(normalizeName(e.target.value))}
               autoComplete="off"
               spellCheck={false}
               autoCapitalize="characters"
@@ -115,7 +118,10 @@ export function SetSecretDialog({
               className="gs-input"
               type={showValue ? "text" : "password"}
               value={value}
-              onChange={(e) => setValue(e.target.value)}
+              onChange={(e) => {
+                setValue(e.target.value);
+                setGenerated(false);
+              }}
               autoComplete="off"
               spellCheck={false}
               autoCorrect="off"
@@ -134,6 +140,12 @@ export function SetSecretDialog({
             </button>
           </span>
         </label>
+        {generated && !error ? (
+          <p className="gs-small" role="status">
+            A {value.length}-character random value was generated and is shown above. Copy it now if you need it
+            elsewhere: after saving it is never shown back.
+          </p>
+        ) : null}
         {error ? (
           <p className="gs-error" role="alert">
             {error}
