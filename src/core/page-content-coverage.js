@@ -26,7 +26,7 @@ const IFRAME_FETCH_TIMEOUT_MS = 5000;
 const IFRAME_BODY_CAP = 1024 * 1024;
 /** Text outside the iframe(s) below this many chars means the iframe IS the page. */
 const DOMINANT_TEXT_MAX = 200;
-/** A <main> that says only "Loading..." (and little else) is a placeholder. */
+/** A <main> that says only "Loading..." (and little else) is a loading screen. */
 const LOADING_TEXT_MAX = 120;
 const LOADING_RE = /^\s*(loading|please wait|fetching|initiali[sz]ing|one moment|just a moment)\b/i;
 const MOUNT_IDS = '(?:root|app|__next|___gatsby|__nuxt|svelte|q-app)';
@@ -111,7 +111,7 @@ function assessPageContent(html) {
   if (main && hasScript) {
     const t = visibleText(main[1]);
     if (t.length === 0 || (t.length < LOADING_TEXT_MAX && LOADING_RE.test(t))) {
-      return shellVerdict('client-rendered-shell', `the page's main content is a loading placeholder ("${t.slice(0, 40)}") filled in by JavaScript; the real content was not inspected`, base);
+      return shellVerdict('client-rendered-shell', `the page's main content is a loading screen ("${t.slice(0, 40)}") filled in by JavaScript; the real content was not inspected`, base);
     }
   }
   if (!main && hasScript && iframes.length === 0 && visibleText(bodyOf(inert)).length < 40) {
