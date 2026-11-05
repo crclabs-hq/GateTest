@@ -158,8 +158,7 @@ function scanEmptyBodies(masked, raw = '') {
       const body = bodyOf(masked, openParen, arrow(m));
       if (!body || masked.slice(body.open + 1, body.close).trim() !== '') continue;
       if (isDocumentedNoop(raw, m.index, body.open, body.close)) continue;
-      // `_`-named parameters say the input is unused, not that an action may do nothing.
-      if (!isActionName(name) && ignoresEveryParam(masked.slice(openParen + 1, matchClose(masked, openParen)))) continue;
+      if (!actsOnSomething(name) && ignoresEveryParam(masked.slice(openParen + 1, matchClose(masked, openParen)))) continue;
       hits.push({
         rule: 'empty-body',
         offset: m.index,
@@ -200,6 +199,8 @@ function isActionName(name) {
   return VERB_RE.test(lowered) && !isHealthProbe(name);
 }
 
+// An empty body under this name is a stub: an action, an action word, or an event handler.
+const actsOnSomething = (name) => isActionName(name) || /^(?:handle|on)[A-Z]/.test(name) || nameWordList(name).some((w) => ACTION_VERBS.includes(w));
 function fakeSuccessHit(name, offset) {
   return {
     rule: 'fake-success',

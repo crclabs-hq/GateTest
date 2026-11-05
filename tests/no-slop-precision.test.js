@@ -181,3 +181,14 @@ describe('noSlop precision - review counterexamples stay caught', () => {
     assert.strictEqual(f.length, 0);
   });
 });
+
+describe('noSlop precision - empty event handlers with unused parameters', () => {
+  it('fires: handle*/on* handlers and names carrying an action word', async () => {
+    const f = await findings(tmp, 'empty-body', 'src/ui.ts', j('export function handleRefund(_e: Event) {}', 'export function onClick(_e: Event) {}', 'export function cardCharge(_x: number) {}'));
+    assert.strictEqual(f.length, 3);
+  });
+  it('quiet: a type-assertion helper is still a deliberate no-op', async () => {
+    const f = await findings(tmp, 'empty-body', 'src/t.ts', 'export function assertIs<T>(_arg: T) {}\n');
+    assert.strictEqual(f.length, 0);
+  });
+});
