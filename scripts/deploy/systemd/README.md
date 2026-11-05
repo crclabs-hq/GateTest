@@ -55,7 +55,7 @@ install -m 755 scripts/deploy/tick.sh /opt/gatetest/scripts/deploy/tick.sh
 install -m 755 scripts/deploy/empire-smoke.sh /opt/gatetest/scripts/deploy/empire-smoke.sh
 cp scripts/deploy/systemd/*.service scripts/deploy/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-empire-smoke.timer
+systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-empire-smoke.timer
 ```
 
 ## Verify

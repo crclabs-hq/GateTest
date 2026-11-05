@@ -1,0 +1,12 @@
+[Unit]
+Description=GateTest nightly estate sweep (ADR-012)
+After=network.target gatetest-web.service
+
+[Service]
+Type=oneshot
+# See gatetest-tick.service: invoked via bash so the unit does not depend on the
+# executable bit surviving `git reset --hard` during a deploy.
+ExecStart=/bin/bash /opt/gatetest/scripts/deploy/tick.sh /api/estate/sweep
+# Admin secrets panel (docs/ops/secrets-panel.md): no helper unit may read or
+# write the rendered secrets.
+InaccessiblePaths=-/var/lib/gatetest/unit-env

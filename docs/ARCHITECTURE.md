@@ -244,6 +244,7 @@ GateTest/
 | `RESEND_FROM` | Override the From address for digest emails (default: `GateTest <watchdog@gatetest.ai>`) |
 | `GATETEST_API_KEY` | *(MCP server env, not Vercel)* Premium MCP subscription key (`gtmcp_<64hex>`, 70 chars). Set in the MCP server's environment. Unlocks premium tools in `bin/gatetest-mcp.mjs`. Free tools work without it. |
 | `CRON_SECRET` | Cron-endpoint auth — the scheduler (Tallrig cron / systemd timer / GH Actions stopgap) sends `Authorization: Bearer <value>` to `/api/scan/worker/tick` (~2 min) and `/api/watches/tick` (~5 min). **Both endpoints fail closed without it (KI #57e), and nothing schedules them off-Vercel unless Vapron does (KI #41).** |
+| `GLUECRON_API_TOKEN` (estate sweep) | The nightly estate sweep (ADR-012) reads each registry repo's head with this token and POSTs `/api/estate/sweep` (`CRON_SECRET`-authed) from `gatetest-estate-sweep.timer`, 03:30 UTC. The repo list is `website/app/data/estate-repos.json`; estate scans feed the flywheel with `source=estate` (customer scans do not). |
 | `GATETEST_APP_ID` | GitHub App ID for the dual-host GitHub Marketplace distribution flow — backs the JWT (RS256) auth described above. |
 | `GATETEST_PRIVATE_KEY` | GitHub App private key (`.pem`) — pairs with `GATETEST_APP_ID` for JWT signing. |
 | `GATETEST_WEBHOOK_SECRET` | GitHub App webhook payload signature verification. |

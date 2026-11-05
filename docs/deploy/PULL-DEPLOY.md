@@ -205,6 +205,8 @@ estate-managed and out of scope for a repo-shipped script. It does **not**
 start a `gatetest-web@<port>` instance or touch the existing `gatetest-web`
 unit — see "Blue/green" below for that one-time migration.
 
+The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer` and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
+
 ## Blue/green — no more 502s on every deploy (issue #663)
 
 **The problem this replaces:** every deploy used to restart `gatetest-web` in
