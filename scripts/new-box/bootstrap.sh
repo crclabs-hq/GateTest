@@ -281,6 +281,10 @@ GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-secrets.sh"
 for u in tick watches estate-sweep; do
   cp "$APP_DIR/scripts/deploy/systemd/gatetest-$u.service" "$APP_DIR/scripts/deploy/systemd/gatetest-$u.timer" "$SD/"
 done
+# The queue drain (GT-F.120) is a long-lived service, not a timer: installed here,
+# started with the tick timers once the app is serving (never before: it would
+# only log connection errors), and the tick timer stays as its sweeper.
+cp "$APP_DIR/scripts/deploy/systemd/gatetest-queue-drain.service" "$SD/"
 # Blue/green is not used on one box (the in-place drop-in restarts the single
 # unit), and its template would be a second, root-run copy of the web unit.
 rm -f -- "$SD/gatetest-web@.service"

@@ -19,6 +19,18 @@ should not hang off an external system. These timers are the only driver:
 the off-box cron-ticks workflow was deleted on 2026-10-26 (decision D-F,
 `docs/plans/build-plan.json` GT-0.6).
 
+## The queue drain (`gatetest-queue-drain`, GT-F.120)
+
+Each tick claims at most one job, so a 2-minute timer alone made a hosted scan
+wait up to two minutes to start. `gatetest-queue-drain.service` is a long-lived
+service running `scripts/deploy/queue-drain.js`: `GATETEST_DRAIN_LANES`
+(default 2, clamped 1..8) lanes POST `/api/scan/worker/tick`, ask again at once
+while the answer says `"claimed":true`, sleep `GATETEST_DRAIN_IDLE_MS`
+(default 3000) when idle or deferred, and back off exponentially (max 60 s) on
+an error. `gatetest-tick.timer` stays: it is the sweeper that reclaims stuck
+rows and the backstop if the drain service is down. Unlike the timers, the
+drain unit is not a oneshot: it needs `systemctl enable --now`, not a timer.
+
 ## The estate probe (`gatetest-empire-smoke`)
 
 Added 2026-08-29 for the same reason, with the same evidence.
@@ -56,6 +68,7 @@ install -m 755 scripts/deploy/empire-smoke.sh /opt/gatetest/scripts/deploy/empir
 cp scripts/deploy/systemd/*.service scripts/deploy/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-empire-smoke.timer
+systemctl enable --now gatetest-queue-drain.service   # the cp above installed it; this starts it
 ```
 
 ## Verify
@@ -63,6 +76,7 @@ systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estat
 ```bash
 systemctl list-timers | grep gatetest
 journalctl -u gatetest-tick.service -n 20 --no-pager
+journalctl -u gatetest-queue-drain.service -n 20 --no-pager   # one line per state change
 journalctl -u gatetest-empire-smoke.service -n 20 --no-pager
 ```
 
@@ -71,6 +85,11 @@ A healthy estate probe logs a markdown table ending `Empire Smoke: GREEN`.
 design — failing every run for the 13 days a cert sits in its window would
 train everyone to mute the unit. `RED` exits 1 and marks the unit failed, so
 `systemctl list-units --failed` is the signal.
+
+On `gatetest-1`, `scripts/new-box/bootstrap.sh` installs the drain unit and its
+drop-ins (`infra/systemd/gatetest-queue-drain.service.d-*`) but, like the tick
+timers, does not start it: enable it with the command above once the app is
+serving.
 
 A healthy tick logs `tick /api/scan/worker/tick -> HTTP 200 {"ok":true,...}`.
 

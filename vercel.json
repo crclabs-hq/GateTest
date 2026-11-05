@@ -1,6 +1,0 @@
-{
-  "framework": "nextjs",
-  "crons": [
-    { "path": "/api/scan/worker/tick", "schedule": "* * * * *" }
-  ]
-}
