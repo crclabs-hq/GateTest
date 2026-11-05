@@ -163,7 +163,7 @@ export default function LearningDashboard() {
                 ✦
               </span>
               <h1 className="text-2xl sm:text-3xl font-bold text-foreground">Learning</h1>
-              <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
+              <span className="text-2xs uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
                 5.2 — Closed feedback loop
               </span>
             </div>
@@ -220,7 +220,7 @@ export default function LearningDashboard() {
               <Card title={`FP-rate trend (${trend.meta?.daysBack || 90}d, ${trend.meta?.bucketDays || 7}d buckets)`}>
                 <TrendSummary summary={trend.summary} totalDissent={trend.meta?.totalDissentRows || 0} />
                 <TrendChart buckets={trend.buckets} />
-                <p className="mt-3 text-[11px] text-muted">
+                <p className="mt-3 text-2xs text-muted">
                   Each bar = one bucket. Bar height = total dissent in that bucket.
                   Dotted line = computed FP-rate (right axis). Lower = better. The
                   scoring math intentionally floors at 20% for any bucket with dissent
@@ -264,7 +264,7 @@ export default function LearningDashboard() {
                           <td className="py-2 font-mono text-muted">{m.patternHash || "(module-level)"}</td>
                           <td className="py-2 text-right font-mono tabular-nums">{m.score.toFixed(3)}</td>
                           <td className="py-2">
-                            <span className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase ${ACTION_TONE[m.action]}`}>
+                            <span className={`inline-block px-1.5 py-0.5 rounded border text-2xs font-bold uppercase ${ACTION_TONE[m.action]}`}>
                               {m.action}
                             </span>
                           </td>
@@ -303,7 +303,7 @@ export default function LearningDashboard() {
                           <td className="py-2 text-muted"><RelativeTime value={r.createdAt} unknown="—" /></td>
                           <td className="py-2 font-medium text-foreground">{r.module}</td>
                           <td className="py-2">
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-background-alt text-foreground text-[10px] font-mono">
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-background-alt text-foreground text-2xs font-mono">
                               {KIND_LABEL[r.kind] || r.kind}
                             </span>
                           </td>
@@ -392,14 +392,14 @@ function TrendChart({ buckets }: { buckets: TrendBucket[] }) {
   const maxDissent = Math.max(1, ...buckets.map((b) => b.totalDissent));
   return (
     <div className="overflow-x-auto">
-      <div className="flex items-end gap-1 min-h-[120px] pt-2">
+      <div className="flex items-end gap-1 min-h-30 pt-2">
         {buckets.map((b) => {
           const heightPct = b.totalDissent === 0 ? 0 : Math.max(2, (b.totalDissent / maxDissent) * 100);
           const ratePct = b.fpRate == null ? 0 : Math.round(b.fpRate * 100);
           return (
             <div
               key={b.date}
-              className="flex flex-col items-center min-w-[24px] flex-1 group"
+              className="flex flex-col items-center min-w-6 flex-1 group"
               title={`${b.date} · dissent=${b.totalDissent} · FP=${b.fpRate ?? "n/a"} · repos=${b.distinctRepos}`}
             >
               <div className="relative w-full flex items-end" style={{ height: 110 }}>
@@ -416,13 +416,13 @@ function TrendChart({ buckets }: { buckets: TrendBucket[] }) {
                 />
                 {b.fpRate != null && (
                   <span
-                    className="absolute -top-1 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-foreground bg-white/80 backdrop-blur rounded px-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="absolute -top-1 left-1/2 -translate-x-1/2 text-2xs font-mono font-bold text-foreground bg-surface-solid rounded px-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
                   >
                     {ratePct}%
                   </span>
                 )}
               </div>
-              <span className="text-[9px] text-muted mt-1 font-mono truncate w-full text-center">
+              <span className="text-2xs text-muted mt-1 font-mono truncate w-full text-center">
                 {b.date.slice(5)}
               </span>
             </div>

@@ -1,0 +1,18 @@
+{
+  "updated": "2026-11-04",
+  "note": "The estate registry (ADR-012): every repo GateTest scans continuously. One definition, imported by website/app/lib/estate-repos.js. Hostnames of boxes and IP addresses never belong here. Brands are display names only; repo renames (Gluecron to Merjax, AlecRae to Sazvy) are Craig's to do, and an entry's repo changes in the same commit as the rename.",
+  "repos": [
+    { "host": "gluecron", "repo": "ccantynz/tallrig", "brand": "Tallrig", "site": "https://tallrig.com" },
+    { "host": "gluecron", "repo": "ccantynz/Gluecron.com", "brand": "Merjax" },
+    { "host": "gluecron", "repo": "ccantynz/alecrae.com", "brand": "Sazvy" },
+    { "host": "gluecron", "repo": "ccantynz/davenroe", "brand": "Davenroe" },
+    { "host": "gluecron", "repo": "ccantynz/verom-ai-immigration-compliance", "brand": "Verom" },
+    { "host": "gluecron", "repo": "ccantynz/voxlen", "brand": "Voxlen" },
+    { "host": "gluecron", "repo": "ccantynz/Zoobicon", "brand": "Zoobicon" },
+    { "host": "gluecron", "repo": "ccantynz/zoobicon.com", "brand": "Zoobicon", "site": "https://zoobicon.com" },
+    { "host": "gluecron", "repo": "ccantynz/marcoreid.com", "brand": "Marco", "site": "https://marcoreid.com" },
+    { "host": "gluecron", "repo": "ccantynz/marco-demo", "brand": "Marco" },
+    { "host": "gluecron", "repo": "ccantynz/jarvis-platform", "brand": "Jarvis" },
+    { "host": "gluecron", "repo": "ccantynz/gatetest", "brand": "GateTest" }
+  ]
+}

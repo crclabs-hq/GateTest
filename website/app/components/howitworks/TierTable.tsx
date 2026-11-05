@@ -45,7 +45,7 @@ export default function TierTable() {
   return (
     <div className="space-y-3">
       <div className="rounded-xl border border-border overflow-x-auto">
-        <table className="w-full text-sm min-w-[640px]">
+        <table className="w-full text-sm min-w-160">
           <thead>
             <tr className="border-b border-border bg-surface-light">
               <th className="text-left px-5 py-4 text-muted font-medium">What you get</th>

@@ -69,10 +69,10 @@ export default function ForensicFindingsTable({
     <section
       aria-label="Forensic scan findings"
       data-state={state}
-      className="rounded-[6px] border border-[var(--v2-line)] bg-[var(--v2-bg-alt)] text-[13px] text-[var(--v2-fg)] "
+      className="rounded-sm border border-[var(--v2-line)] bg-[var(--v2-bg-alt)] text-sm text-[var(--v2-fg)] "
     >
       <header className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-[var(--v2-line)] px-4 py-3">
-        <h2 className="text-[14px] font-semibold tracking-[-0.015em]">Forensic scan</h2>
+        <h2 className="text-sm font-semibold tracking-[-0.015em]">Forensic scan</h2>
         {state === "complete" && (
           <dl className={`flex gap-4 ${MONO}`}>
             {(["error", "warning", "info"] as const).map((s) => (
@@ -99,7 +99,7 @@ export default function ForensicFindingsTable({
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
             <thead>
-              <tr className="text-[11px] uppercase tracking-wider text-[var(--v2-muted)]">
+              <tr className="text-2xs uppercase tracking-wider text-[var(--v2-muted)]">
                 <th scope="col" className="px-4 py-2 font-medium">Severity</th>
                 <th scope="col" className="px-4 py-2 font-medium">Rule</th>
                 <th scope="col" className="px-4 py-2 font-medium">Location</th>

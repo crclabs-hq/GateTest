@@ -274,7 +274,7 @@ install -m 0755 "$APP_DIR/scripts/new-box/offbox-enroll.sh" /usr/local/sbin/gate
 serving_state_save   # before any installer touches caddy or the timers (lib-serving.sh)
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-pull-deploy.sh"
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-secrets.sh"
-for u in tick watches; do
+for u in tick watches estate-sweep; do
   cp "$APP_DIR/scripts/deploy/systemd/gatetest-$u.service" "$APP_DIR/scripts/deploy/systemd/gatetest-$u.timer" "$SD/"
 done
 # Blue/green is not used on one box (the in-place drop-in restarts the single

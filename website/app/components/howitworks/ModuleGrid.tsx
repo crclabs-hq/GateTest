@@ -24,7 +24,7 @@ export default function ModuleGrid() {
                 {category.modules.length} {category.modules.length === 1 ? "module" : "modules"}
               </span>
               {category.comingSoon && (
-                <span className="ml-2 text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full border border-amber-400/30 bg-amber-400/10 text-amber-700 font-mono align-middle">
+                <span className="ml-2 text-2xs uppercase font-bold tracking-wider px-2 py-0.5 rounded-full border border-amber-400/30 bg-amber-400/10 text-amber-700 font-mono align-middle">
                   Not available
                 </span>
               )}
@@ -50,7 +50,7 @@ export default function ModuleGrid() {
                   </span>
                 </summary>
                 <div className="mt-3 pt-3 border-t border-border">
-                  <div className="text-[10px] uppercase tracking-wider text-accent font-semibold mb-1.5">
+                  <div className="text-2xs uppercase tracking-wider text-accent font-semibold mb-1.5">
                     Example finding
                   </div>
                   <code className="block text-xs text-foreground-secondary font-mono leading-relaxed break-words">

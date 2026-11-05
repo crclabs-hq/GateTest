@@ -22,7 +22,7 @@ import { StateGlyph } from "./StateGlyph";
 
 const INPUT_ID = "hero-scan-input";
 const ERROR_ID = "hero-scan-error";
-const CHIP = "v2-btn !h-auto min-h-11 v2-mono !text-[13px] !font-medium";
+const CHIP = "v2-btn !h-auto min-h-11 v2-mono !text-sm !font-medium";
 
 type CopyState = "idle" | "copied" | "blocked";
 
@@ -53,10 +53,10 @@ export function HeroScan() {
   return (
     <div>
       <form id="scan" onSubmit={submit} noValidate className="max-w-3xl scroll-mt-24" aria-label="Scan a repository or website">
-        <label htmlFor={INPUT_ID} className="mb-1.5 block text-[13px] text-[var(--v2-muted)]">
+        <label htmlFor={INPUT_ID} className="mb-1.5 block text-sm text-[var(--v2-muted)]">
           Repository or website URL
         </label>
-        <div className="flex flex-col gap-2 rounded-[12px] border border-[var(--v2-fg)] bg-[var(--v2-bg)] p-1.5 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--v2-fg)] sm:flex-row">
+        <div className="flex flex-col gap-2 rounded-xl border border-[var(--v2-fg)] bg-[var(--v2-bg)] p-1.5 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--v2-fg)] sm:flex-row">
           <input
             id={INPUT_ID}
             name="target"
@@ -70,7 +70,7 @@ export function HeroScan() {
             placeholder="github.com/owner/repo or https://your-site"
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? ERROR_ID : undefined}
-            className="min-h-11 min-w-0 flex-1 border-0 bg-transparent px-2.5 py-2 font-mono text-[15px] text-[var(--v2-fg)] placeholder:text-[var(--v2-muted)] focus:outline-none"
+            className="min-h-11 min-w-0 flex-1 border-0 bg-transparent px-2.5 py-2 font-mono text-base text-[var(--v2-fg)] placeholder:text-[var(--v2-muted)] focus:outline-none"
           />
           <button type="submit" className="v2-btn v2-btn-primary !h-auto min-h-11 justify-center" aria-busy={opening || undefined}>
             Scan
@@ -103,7 +103,7 @@ export function HeroScan() {
       <div className="mt-8 flex flex-wrap items-center gap-3">
         <a href={appInstallUrl()} className="v2-btn !h-auto min-h-11">Install the GitHub App</a>
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <code className="v2-mono min-w-0 max-w-full break-all rounded-[8px] border border-[var(--v2-line)] px-3 py-2 text-[13px] text-[var(--v2-fg)]">
+          <code className="v2-mono min-w-0 max-w-full break-all rounded-md border border-[var(--v2-line)] px-3 py-2 text-sm text-[var(--v2-fg)]">
             {CLI_QUICK_COMMAND}
           </code>
           <button type="button" onClick={copyCommand} className="v2-btn !h-auto min-h-11" aria-label="Copy the npx command">

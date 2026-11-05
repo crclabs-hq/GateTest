@@ -179,6 +179,13 @@
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
 
+  /* The one type step below text-xs: dense labels and badges (11px). */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+
+  /* Viewport-relative caps (max-w-screen-60), named so no bracket is needed. */
+  --container-screen-60: 60vw;
+
   /* Expose elevation + radius to Tailwind arbitrary values, e.g.
      shadow-[var(--shadow-md)] rounded-[var(--radius-lg)]. */
   --shadow-sm: var(--shadow-sm);
@@ -189,6 +196,11 @@
   --radius-md: var(--radius-md);
   --radius-lg: var(--radius-lg);
   --radius-xl: var(--radius-xl);
+}
+
+/* Viewport-relative height cap, the max-h twin of max-w-screen-60 (v4 max-h reads only the spacing scale). */
+@utility max-h-screen-60 {
+  max-height: 60vh;
 }
 
 /* === BASE === */

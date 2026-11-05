@@ -30,7 +30,7 @@ export function Faq() {
       {QA.map((x) => (
         <div key={x.q} className="grid gap-3 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] py-6 border-b border-[var(--v2-line)]">
           <dt className="font-medium">{x.q}</dt>
-          <dd className="text-[15px] leading-relaxed text-[var(--v2-muted)]">{x.a}</dd>
+          <dd className="text-base leading-relaxed text-[var(--v2-muted)]">{x.a}</dd>
         </div>
       ))}
     </dl>

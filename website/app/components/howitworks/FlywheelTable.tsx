@@ -99,20 +99,20 @@ export default function FlywheelTable() {
           <p className="text-sm text-foreground-secondary leading-relaxed mb-4">{layer.description}</p>
 
           <div className="mb-4">
-            <div className="text-[10px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+            <div className="text-2xs uppercase tracking-wider text-muted font-semibold mb-1.5">
               When it wins
             </div>
             <p className="text-sm text-foreground-secondary leading-relaxed">{layer.wins}</p>
           </div>
 
           <div className="mt-auto pt-3 border-t border-border">
-            <div className="text-[10px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+            <div className="text-2xs uppercase tracking-wider text-muted font-semibold mb-1.5">
               Example
             </div>
-            <pre className="text-[11px] text-danger font-mono whitespace-pre-wrap leading-snug bg-red-500/[0.06] rounded-md p-2 mb-1.5 border border-red-500/15">
+            <pre className="text-2xs text-danger font-mono whitespace-pre-wrap leading-snug bg-red-500/[0.06] rounded-md p-2 mb-1.5 border border-red-500/15">
 {layer.example.before}
             </pre>
-            <pre className="text-[11px] text-success font-mono whitespace-pre-wrap leading-snug bg-emerald-500/[0.06] rounded-md p-2 border border-emerald-500/15">
+            <pre className="text-2xs text-success font-mono whitespace-pre-wrap leading-snug bg-emerald-500/[0.06] rounded-md p-2 border border-emerald-500/15">
 {layer.example.after}
             </pre>
           </div>
