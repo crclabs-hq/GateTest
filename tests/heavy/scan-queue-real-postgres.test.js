@@ -500,4 +500,55 @@ suite('scan queue on a real PostgreSQL', () => {
       assert.equal(k in blind.slots, false, `no ${k} is invented for a slot table that could not be read`);
     }
   });
+
+  // ---- GT-F.121: queue health under vacuum -----------------------------------
+
+  /** The claim's `next` select, verbatim in its predicate and order. */
+  const planOf = async () => (await sql`EXPLAIN (ANALYZE, COSTS OFF)
+    SELECT id FROM scan_queue
+    WHERE status = 'queued' AND next_run_at <= NOW() AND attempts < ${MAX}::int
+    ORDER BY next_run_at ASC, id ASC
+    FOR UPDATE OF scan_queue SKIP LOCKED
+    LIMIT 1`).map((r) => Object.values(r)[0]).join('\n');
+  const executionMs = (plan) => Number((/Execution Time: ([\d.]+) ms/.exec(plan) || [])[1]);
+
+  it('GT-F.121: with 20k finished rows behind a few queued ones, the claim reads the partial index, not history', async () => {
+    await reset(2, 0);
+    await sql`INSERT INTO scan_queue (event_id, repository, sha, host, status, attempts, next_run_at)
+      SELECT 'done' || g, 'o/done' || g, ${SHA}, 'github',
+             (ARRAY['done','dead','not_checked'])[1 + g % 3], 1, NOW() - make_interval(secs => g)
+      FROM generate_series(1, 20000) g`;
+    for (let i = 0; i < 5; i += 1) await store.enqueueScan({ eventId: `q${i}`, repository: `o/q${i}`, sha: SHA, sql });
+    await sql`ANALYZE scan_queue`;
+
+    await sql`DROP INDEX idx_scan_queue_due`;
+    const before = await planOf();
+    await store.ensureScanQueueTable(sql, { concurrency: 2 });
+    const after = await planOf();
+    process.stdout.write(`# GT-F.121 claim select over 20005 rows: without idx_scan_queue_due ${executionMs(before)} ms, with ${executionMs(after)} ms\n`);
+    process.stdout.write(`# plan before:\n#   ${before.split('\n').join('\n#   ')}\n# plan after:\n#   ${after.split('\n').join('\n#   ')}\n`);
+
+    assert.match(after, /idx_scan_queue_due/, `the claim does not use the partial index:\n${after}`);
+    assert.doesNotMatch(after, /Seq Scan/, `the claim scans the table:\n${after}`);
+    assert.equal((await claim(2)).job.event_id, 'q0', 'oldest due job first, as before');
+  });
+
+  it('GT-F.121: a transaction held open is seen by readOldestTransactionAge; with none open the age is a checked 0', async () => {
+    const { readOldestTransactionAge } = require('../../website/app/lib/db-health.js');
+    const idle = await readOldestTransactionAge(sql);
+    assert.equal(idle.checked, true);
+    assert.equal(idle.seconds, 0, 'nothing else is open');
+    const holder = pg.openSession();
+    await holder.ready;
+    try {
+      const held = holder.sql({ hold: 4 })`SELECT 1`;
+      await new Promise((r) => setTimeout(r, 2000));
+      const seen = await readOldestTransactionAge(sql);
+      assert.equal(seen.checked, true);
+      assert.ok(seen.seconds >= 1, `a transaction open for 2 s read as ${seen.seconds} s`);
+      await held;
+    } finally {
+      await holder.close();
+    }
+  });
 });

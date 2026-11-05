@@ -234,6 +234,10 @@ fi
 # The app role is an ordinary role that owns only its own database: no
 # superuser, no createdb/createrole, no replication, no RLS bypass, no password.
 pgsu -c "ALTER ROLE ${DB_ROLE} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+# GT-F.121: a session left idle inside a transaction pins the xmin horizon and
+# stalls vacuum under the Postgres queue. Sixty seconds ends it; the scan role
+# (infra/postgres/gatetest-scan-role.sql) already carries its own 30 s.
+pgsu -c "ALTER ROLE ${DB_ROLE} SET idle_in_transaction_session_timeout = '60s'"
 pgsu -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'" | grep -q 1 \
   || runuser -u postgres -- createdb -O "$DB_ROLE" "$DB_NAME"
 pgsu -c "REVOKE ALL ON DATABASE ${DB_NAME} FROM PUBLIC"
