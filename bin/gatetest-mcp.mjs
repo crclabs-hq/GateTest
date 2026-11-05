@@ -906,7 +906,8 @@ function formatScanResult(result) {
   // it is invisible in the normalized list. Losing this line while its three
   // usages stayed made every MCP scan throw "passed is not defined"; see
   // tests/heavy/mcp-scan-local.test.js.
-  const passed = allResults.filter(r => (r.errors || 0) === 0 && (r.warnings || 0) === 0);
+  // A skipped module (not checked: no licence, nothing to check) did not pass.
+  const passed = allResults.filter(r => r.status !== 'skipped' && (r.errors || 0) === 0 && (r.warnings || 0) === 0);
 
   const render = (f) => {
     const loc = f.file ? ` — \`${f.file}${f.line ? `:${f.line}` : ''}\`` : '';
@@ -1045,7 +1046,13 @@ async function handleRunModule(args) {
     const gt = new GateTest(scanPath, { silent: true }).init();
     const result = await runPreservingExitCode(() => gt.runModule(moduleName));
     const text = formatScanResult(result);
-    return { content: [{ type: 'text', text }] };
+    // #19550: a module that could not run is not a pass. The result carries the
+    // status itself and the error flag, so a client cannot read it as success.
+    const notChecked = result.gateStatus === 'NOT_CHECKED';
+    return {
+      content: [{ type: 'text', text }],
+      ...(notChecked ? { isError: true, status: 'not_checked', notChecked: result.licenseNotChecked || [] } : {}),
+    };
   } catch (err) {
     return {
       content: [{ type: 'text', text: `Module run failed: ${err && err.message ? err.message : String(err)}` }],
