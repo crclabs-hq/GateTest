@@ -94,4 +94,19 @@ function buildWorkspaceMap(projectRoot) {
   return workspacePackageMap(projectRoot);
 }
 
-module.exports = { buildDeadCodeIndex };
+/**
+ * True when the scan root is a SUBDIRECTORY of a repository work tree (an
+ * ancestor holds the VCS dir, the root itself does not). Importers living
+ * outside the scanned subtree are invisible to the graph, so "no file imports
+ * it" cannot be proven; the module reports not checked instead of findings.
+ */
+function scanRootIsSubtree(projectRoot) {
+  const root = path.resolve(projectRoot);
+  if (fs.existsSync(path.join(root, '.git'))) return false;
+  for (let d = path.dirname(root); d !== path.dirname(d); d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return true;
+  }
+  return false;
+}
+
+module.exports = { buildDeadCodeIndex, scanRootIsSubtree };
