@@ -401,10 +401,10 @@
                               "id": "npm-token-secret",
                               "title": "Add NPM_TOKEN as a Gluecron repo secret so releases and the MCP registry listings can publish (D-I)",
                               "since": "2026-10-31",
-                              "unblocks": "GT-D.6 listings (official MCP Registry, GitHub MCP Registry, VS Code gallery) and npm releases from Gluecron.",
+                              "unblocks": "The v1.63.0 npm release (Zoobicon's npx MCP still runs cli 1.62.0 and gets none of the 2026-11-05 fixes until it ships), GT-D.6 listings (official MCP Registry, GitHub MCP Registry, VS Code gallery) and every later npm release from Gluecron. Measured 2026-11-06 with gluecron_list_repo_secrets: the repo holds CRON_SECRET only. Once it is set, tell the session and it pushes the v1.63.0 tag.",
                               "step": "On npmjs.com create a granular automation token for @gatetest packages; paste it into Gluecron → ccantynz/gatetest → Settings → Secrets as NPM_TOKEN. Never paste it into chat.",
                               "where": "npmjs.com tokens; Gluecron repo secrets",
-                              "priority": 2,
+                              "priority": 1,
                               "done": false
                     },
                     {
