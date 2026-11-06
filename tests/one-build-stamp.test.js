@@ -74,6 +74,7 @@ function loadStatus() {
   return loadTsRoute('app/api/status/route.ts', {
     'next/server': nextServer,
     '@/app/lib/admin-auth': { isAdminRequestAsync: () => false },
+    '@/app/lib/admin-signin-posture': { adminSigninPosture: () => ({ emails: false, usernames: false, password: false, note: 'fixture' }) },
     '@/app/lib/scan-worker': { isAuthorisedTick: () => false },
   }).GET;
 }
