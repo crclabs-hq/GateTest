@@ -33,12 +33,16 @@ describe('defaultGit timeout', { skip: SKIP }, () => {
   test('a hanging git is killed at the bound and throws', () => {
     withFakeGit('echo $$ > "$(dirname "$0")/pid"; exec sleep 120', () => {
       const t0 = Date.now();
-      assert.throws(() => defaultGit(['fetch', '--unshallow'], 300));
-      // The fake git sleeps 120 s and the bound is 300 ms; 30 s separates "killed at the bound" from
-      // "waited out the sleep" with two orders of magnitude to spare on a busy runner.
+      assert.throws(() => defaultGit(['fetch', '--unshallow'], 2000));
+      // The fake git sleeps 120 s and the bound is 2 s; 30 s separates "killed at the bound" from
+      // "waited out the sleep" with an order of magnitude to spare on a busy runner.
       assert.ok(Date.now() - t0 < 30_000, 'returned within the bound, not after the sleep');
-      // exec: the killed process IS the sleeper, so no orphan outlives the test.
-      const pid = Number(fs.readFileSync(path.join(process.env.PATH.split(path.delimiter)[0], 'pid'), 'utf8'));
+      // exec: the killed process IS the sleeper, so no orphan outlives the test. On a loaded
+      // machine the kill can land before the shell writes its pid (seen as ENOENT, 1 run in 3
+      // under the sweep): then the shell never reached `exec sleep`, so no sleeper exists.
+      const pidFile = path.join(process.env.PATH.split(path.delimiter)[0], 'pid');
+      if (!fs.existsSync(pidFile)) return;
+      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
       assert.ok(pid > 0);
       assert.throws(() => process.kill(pid, 0), 'the hung child is gone');
     });
