@@ -14,6 +14,8 @@ const MODULES_DIR = path.join(ROOT, 'src', 'modules') + path.sep;
 const { ModuleRegistry, BUILT_IN_MODULES } = require('../src/core/registry');
 const { build } = require('../scripts/generate-module-manifest');
 const manifest = require('../src/core/module-manifest.json');
+// One definition: the registry table (tests/module-count-sync.test.js ties it to the site).
+const MODULE_COUNT = Object.keys(BUILT_IN_MODULES).length;
 
 const loadedModuleFiles = () => Object.keys(require.cache).filter((f) => f.startsWith(MODULES_DIR));
 
@@ -21,7 +23,7 @@ test('loadBuiltIn lists every module and requires none of their files', () => {
   const before = new Set(loadedModuleFiles());
   const registry = new ModuleRegistry().loadBuiltIn();
   assert.strictEqual(registry.list().length, Object.keys(BUILT_IN_MODULES).length);
-  assert.strictEqual(registry.list().length, 122);
+  assert.strictEqual(registry.list().length, MODULE_COUNT);
   assert.deepStrictEqual(loadedModuleFiles().filter((f) => !before.has(f)), []);
 });
 
@@ -32,7 +34,7 @@ test('every registry entry resolves to a loadable module with a name and run()',
     assert.ok(mod, `module "${name}" did not load`);
     assert.strictEqual(typeof mod.run, 'function', `module "${name}" has no run()`);
   }
-  assert.strictEqual(registry.getAll().size, 122);
+  assert.strictEqual(registry.getAll().size, MODULE_COUNT);
 });
 
 test('the manifest is current and describe() matches the instance (control: a stale copy is detected)', () => {
@@ -70,7 +72,7 @@ test('a one-module run requires only that module file (control: all-module load 
   assert.strictEqual(out.idle, 0, 'init() must not load module files');
   assert.ok(out.one.includes('syntax.js'));
   assert.ok(out.one.length < 8, `one module pulled ${out.one.length} module files: ${out.one.join(', ')}`);
-  assert.ok(out.all >= 122, `getAll must load every module, got ${out.all}`);
+  assert.ok(out.all >= MODULE_COUNT, `getAll must load every module, got ${out.all}`);
 });
 
 test('GateTest.runModule runs the module and loads no unrelated module file', () => {
