@@ -191,9 +191,15 @@ deleted 2026-10-26; it still guards the tick endpoints on the box), `GATETEST_AD
 pushed to `ccantynz/gatetest` on Gluecron. The steps are those of the GitHub
 `publish.yml`: the tag must equal `package.json`'s version, then install,
 `--list`, the full fast suite, then `npm publish --access public` for each
-package (skipped when npm already has that version), and after each publish
-a check that npm serves exactly that version
-(`scripts/release/npm-release.js`).
+package (skipped when npm already has that version), then a check per
+package that npm serves exactly that version
+(`scripts/release/npm-release.js`). Both publishes run before either check, so
+a slow-propagating CLI cannot keep the MCP server from shipping. Each check
+polls with a growing interval for up to 10 minutes
+(`VERIFY_BUDGET_MS`; npm says a fresh package "may take a few minutes"), fails
+at once on any registry error other than 404, and fails when the budget runs
+out (run #6 gave up after about 2 minutes on a release that was live minutes
+later).
 
 **What it does not do, and why**
 
