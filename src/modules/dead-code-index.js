@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { findRepoRoot } = require('../core/repo-root');
 const { workspacePackageMap } = require('../core/workspaces');
 const {
   PY_EXTS,
@@ -94,4 +95,14 @@ function buildWorkspaceMap(projectRoot) {
   return workspacePackageMap(projectRoot);
 }
 
-module.exports = { buildDeadCodeIndex };
+/**
+ * True when the scan root is a SUBDIRECTORY of a repository work tree (an
+ * ancestor holds the VCS dir, the root itself does not). Importers living
+ * outside the scanned subtree are invisible to the graph, so "no file imports
+ * it" cannot be proven; the module reports not checked instead of findings.
+ */
+function scanRootIsSubtree(projectRoot, opts = {}) {
+  return findRepoRoot(projectRoot, opts) !== path.resolve(projectRoot);
+}
+
+module.exports = { buildDeadCodeIndex, scanRootIsSubtree };

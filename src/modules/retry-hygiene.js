@@ -267,6 +267,15 @@ function hasVisibleBound(body, pre = '') {
     || hasElapsedBound(body, pre);
 }
 
+// What makes a sleeping loop a RETRY rather than pacing: the loop's own text
+// catches a failure, checks a response status, or names its attempts. A bare
+// `for (...) { scrollBy(); await sleep(300); }` has none of these.
+function hasRetryEvidence(loopText) {
+  return /\bcatch\b/.test(loopText)
+    || /\b(?:status|statusCode)\b|\.ok\b/.test(loopText)
+    || /\b(?:attempts?|tries|retr(?:y|ies|ying)|maxAttempts)\b/i.test(loopText);
+}
+
 class RetryHygieneModule extends BaseModule {
   constructor() {
     super(
@@ -432,7 +441,9 @@ class RetryHygieneModule extends BaseModule {
       const bodyStr = masked.slice(braceLine, end + 1).join('\n');
       const hasHttp = HTTP_CALL_RES.some((re) => re.test(bodyStr));
       const hasSleep = LITERAL_SLEEP_RES.some((re) => re.test(bodyStr));
-      if (hasHttp || hasSleep) {
+      // A sleep alone is pacing (scroll/animation/poll cadence), not a retry:
+      // it needs retry evidence of its own (see hasRetryEvidence).
+      if (hasHttp || (hasSleep && hasRetryEvidence(masked.slice(i, end + 1).join('\n')))) {
         blocks.push({ start: i, end });
       }
     }

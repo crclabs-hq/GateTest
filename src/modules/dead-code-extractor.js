@@ -84,7 +84,7 @@ function extractJsExports(content) {
     m = line.match(/^\s*export\s+default\s+(?:async\s+)?(?:function\*?|class)\s+([A-Za-z_$][\w$]*)/);
     if (m) { out.push({ name: m[1], line: i + 1, isDefault: true }); continue; }
 
-    m = line.match(/^\s*export\s*\{\s*([^}]+)\s*\}/);
+    m = line.match(/^\s*export\s*(?:type\s+)?\{\s*([^}]+)\s*\}/);
     if (m) {
       const names = m[1].split(',').map((s) => {
         const parts = s.trim().split(/\s+as\s+/);
@@ -259,7 +259,7 @@ function buildPackageExportSurface(entryFile, pkgDir, seen = new Set()) {
     catch { return { reachableFiles, exportedNames }; }
     exports = extractJsExports(content);
     reExportPaths = [];
-    for (const m of content.matchAll(/^\s*export\s+(?:\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]/gm)) {
+    for (const m of content.matchAll(/^\s*export\s+(?:type\s+)?(?:\*|\{[^}]*\})\s*from\s+['"]([^'"]+)['"]/gm)) {
       reExportPaths.push(m[1]);
     }
   } else {
@@ -381,12 +381,12 @@ function extractJsImports(content, fromFile, projectRoot) {
   // treat it as a namespace reference. `export { a, b } from './x'` re-exports
   // specific names. Without this, an index.ts barrel makes the underlying
   // files' exports look unused.
-  const starReExportRe = /export\s*\*\s*(?:as\s+[A-Za-z_$][\w$]*\s+)?from\s*["']([^"']+)["']/g;
+  const starReExportRe = /export\s*(?:type\s+)?\*\s*(?:as\s+[A-Za-z_$][\w$]*\s+)?from\s*["']([^"']+)["']/g;
   while ((m = starReExportRe.exec(content)) !== null) {
     paths.add(m[1]);
     namespacePaths.add(m[1]);
   }
-  const namedReExportRe = /export\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g;
+  const namedReExportRe = /export\s*(?:type\s+)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/g;
   while ((m = namedReExportRe.exec(content)) !== null) {
     paths.add(m[2]);
     for (let part of m[1].split(',')) {
