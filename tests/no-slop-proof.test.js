@@ -87,3 +87,16 @@ describe('noSlop - invented-social-proof stays quiet (control pairs)', () => {
     assert.strictEqual(f.length, 0);
   });
 });
+
+describe('noSlop - invented-social-proof scope is said in the summary (Doctrine 6)', () => {
+  it('Not checked clause names testimonials / ratings / review counts in JavaScript string literals', async () => {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src/a.js'), 'const reviews = ["4.9 stars, 340+ reviews"];\n');
+    const checks = [];
+    const result = { addCheck(name, passed, d = {}) { checks.push({ name, passed, ...d }); } };
+    await new NoSlopModule().run(result, { projectRoot: tmp });
+    const s = checks.find((c) => c.name === 'noSlop:summary');
+    assert.match(s.message, /Not checked:.*testimonials \/ ratings \/ review counts held in JavaScript string literals/);
+    assert.strictEqual(checks.filter((c) => c.name.startsWith('noSlop:invented-social-proof:')).length, 0);
+  });
+});
