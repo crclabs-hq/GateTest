@@ -5,6 +5,13 @@
 -- NOT CHECKED: equality with the live production schema (no dump was available).
 -- Tables owned by website/migrations/NNNN_*.sql (Mission Control, ADR-008) are not repeated here.
 --#
+CREATE TABLE IF NOT EXISTS rate_limit_windows (
+  bucket TEXT NOT NULL,
+  expires_ms BIGINT NOT NULL,
+  hits INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bucket, expires_ms)
+)
+--#
 CREATE TABLE IF NOT EXISTS scans (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
@@ -748,6 +755,8 @@ ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS model_tier TEXT
 ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS source_event_id TEXT
 --#
 ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS runtime_status TEXT, ADD COLUMN IF NOT EXISTS runtime_payload JSONB, ADD COLUMN IF NOT EXISTS runtime_completed_at TIMESTAMPTZ
+--#
+CREATE INDEX IF NOT EXISTS idx_rate_limit_windows_expires ON rate_limit_windows (expires_ms)
 --#
 CREATE INDEX IF NOT EXISTS idx_scans_session ON scans(session_id)
 --#

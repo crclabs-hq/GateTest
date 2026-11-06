@@ -16,6 +16,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 /** The shrinking list (stage 3 removes a file when its store stops creating tables; stage 4 empties it). */
 const DDL_ALLOW_LIST = [
+  'lib/rate-limit.js',
   'website/app/api/db/init/route.ts',
   'website/app/api/recipes/route.ts',
   'website/app/api/web/scan/runtime-callback/route.ts',
@@ -96,7 +97,7 @@ function walk(dir, out) {
 }
 
 /** Repo-relative (posix) files under `roots` that carry DDL-shaped text outside website/migrations/. */
-function filesWithDdl(root = ROOT, roots = ['website/app', 'scripts', 'src']) {
+function filesWithDdl(root = ROOT, roots = ['website/app', 'scripts', 'src', 'lib']) {
   const all = [];
   for (const r of roots) if (fs.existsSync(path.join(root, r))) walk(path.join(root, r), all);
   const found = [];

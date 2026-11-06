@@ -73,7 +73,7 @@ describe('the real tree', () => {
     assert.deepEqual([...DDL_ALLOW_LIST], [...DDL_ALLOW_LIST].sort());
     assert.equal(new Set(DDL_ALLOW_LIST).size, DDL_ALLOW_LIST.length);
     assert.deepEqual(DDL_ALLOW_LIST.filter((f) => NOT_DDL.includes(f)), []);
-    assert.equal(DDL_ALLOW_LIST.length, 42, 'size changed: update this number in the same commit that shrinks the list');
+    assert.equal(DDL_ALLOW_LIST.length, 43, 'size changed: update this number in the same commit that shrinks the list');
   });
 
   it('no allow-listed statement is built by interpolation (the extractor could not read it)', () => {
@@ -90,7 +90,7 @@ describe('baseline and stores cannot disagree', () => {
   it('the same tables, both directions', () => {
     assert.deepEqual(inBaseline.tables.filter((t) => !inStores.tables.includes(t)), [], 'only in the baseline');
     assert.deepEqual(inStores.tables.filter((t) => !inBaseline.tables.includes(t)), [], 'a store creates a table the baseline lacks: add a migration');
-    assert.equal(inBaseline.tables.length, 62);
+    assert.equal(inBaseline.tables.length, 63);
   });
 
   it('the same indexes, both directions', () => {
