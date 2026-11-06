@@ -8,6 +8,8 @@
  * template spanning many lines with `${x}` on some of them.
  */
 
+const fs = require('fs');
+
 /** `Uint8Array` with 1 at every offset that lies inside a string or template text. */
 function stringMap(masked) {
   const map = new Uint8Array(masked.length);
@@ -35,4 +37,23 @@ function stringMap(masked) {
   return map;
 }
 
-module.exports = { stringMap };
+
+function lineStarts(content) {
+  const starts = [0];
+  for (let i = 0; i < content.length; i += 1) if (content[i] === '\n') starts.push(i + 1);
+  return starts;
+}
+
+function lineOf(starts, offset) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= offset) lo = mid; else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
+const readText = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
+
+module.exports = { stringMap, lineStarts, lineOf, readText };

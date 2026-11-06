@@ -2,9 +2,14 @@
 // Cron endpoints must accept BOTH GET and POST.
 //
 // Cron schedulers are heterogeneous:
-//   - Vercel's built-in cron issues GET (website/vercel.json declares both)
-//   - curl / systemd timers / the GitHub Actions stopgap issue POST
+//   - curl / systemd timers and the queue-drain service issue POST (the real
+//     drivers, scripts/deploy/systemd/); a Vercel-style scheduler would issue GET
 //   - docs/deploy/VAPRON-DEPLOY.md documents POST for both endpoints
+//
+// The list of endpoints is read from the drivers that really exist: the
+// systemd units that call tick.sh or the drain script. (It used to be read
+// from vercel.json, which declared a second driver that was cut off; both
+// copies were deleted in GT-F.120.)
 //
 // /api/watches/tick exported only GET, so every POST scheduler received a
 // silent 405 and watches never ran off-Vercel. Verified live against
@@ -23,11 +28,19 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 
-// Every path listed as a cron in vercel.json is, by definition, an endpoint a
-// scheduler hits unattended — so it must tolerate either method.
+const UNITS_DIR = path.join(ROOT, 'scripts/deploy/systemd');
+
+// Every tick endpoint a real systemd driver hits unattended must tolerate any
+// method. (The daily estate sweep is deliberately POST-only and is not a tick.)
 function cronPaths() {
-  const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'website/vercel.json'), 'utf8'));
-  return (vercel.crons || []).map((c) => c.path);
+  const found = new Set();
+  for (const f of fs.readdirSync(UNITS_DIR).filter((n) => n.endsWith('.service'))) {
+    const src = fs.readFileSync(path.join(UNITS_DIR, f), 'utf8');
+    for (const m of src.matchAll(/tick\.sh\s+(\/api\/[A-Za-z0-9/_-]+\/tick)\b/g)) found.add(m[1]);
+    // The drain service hits the worker tick itself (ENDPOINT in queue-drain.js).
+    if (/queue-drain\.js/.test(src)) found.add('/api/scan/worker/tick');
+  }
+  return [...found].sort();
 }
 
 function routeFileFor(apiPath) {
@@ -42,8 +55,13 @@ function routeFileFor(apiPath) {
 describe('cron endpoints accept any scheduler method', () => {
   const paths = cronPaths();
 
-  it('vercel.json declares at least one cron', () => {
-    assert.ok(paths.length > 0, 'expected crons in website/vercel.json');
+  it('the systemd drivers hit both the worker tick and the watches tick', () => {
+    assert.deepStrictEqual(paths, ['/api/scan/worker/tick', '/api/watches/tick']);
+  });
+
+  it('control: the drain unit alone is enough to count the worker tick as driven', () => {
+    assert.ok(fs.existsSync(path.join(UNITS_DIR, 'gatetest-queue-drain.service')));
+    assert.ok(fs.existsSync(path.join(ROOT, 'scripts/deploy/queue-drain.js')));
   });
 
   for (const apiPath of paths) {
@@ -55,7 +73,7 @@ describe('cron endpoints accept any scheduler method', () => {
       const hasGet = /export\s+(?:async\s+function|const)\s+GET\b/.test(src);
       const hasPost = /export\s+(?:async\s+function|const)\s+POST\b/.test(src);
 
-      assert.ok(hasGet, `${apiPath} must export GET — Vercel cron issues GET`);
+      assert.ok(hasGet, `${apiPath} must export GET — a GET-based scheduler would 405`);
       assert.ok(
         hasPost,
         `${apiPath} must export POST — curl/systemd/GitHub-Actions schedulers and ` +

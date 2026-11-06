@@ -1,0 +1,24 @@
+[Unit]
+Description=GateTest scan-queue drain (asks for the next job the moment one is waiting)
+After=network.target gatetest-web.service
+Wants=gatetest-web.service
+
+[Service]
+Type=simple
+# The long-lived driver (GT-F.120). gatetest-tick.timer stays: it is the
+# sweeper that reclaims stuck rows and the backstop if this unit is down.
+# Run through node by path so the unit does not depend on the file's
+# executable bit surviving a deploy (same reason as gatetest-tick.service).
+ExecStart=/usr/bin/env node /opt/gatetest/scripts/deploy/queue-drain.js
+Restart=always
+RestartSec=5
+# The script reads CRON_SECRET from /opt/gatetest/website/.env.local itself
+# (exactly as tick.sh does) and never prints it. Tunables, all optional:
+#   GATETEST_DRAIN_LANES (default 2, clamped 1..8), GATETEST_DRAIN_IDLE_MS (3000)
+Environment=GATETEST_APP_DIR=/opt/gatetest
+# Admin secrets panel (docs/ops/secrets-panel.md): no helper unit may read or
+# write the rendered secrets.
+InaccessiblePaths=-/var/lib/gatetest/unit-env
+
+[Install]
+WantedBy=multi-user.target

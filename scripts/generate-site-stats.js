@@ -159,12 +159,22 @@ function buildSiteStats({ tap, moduleCount, flywheel, previous = {}, green, scan
     suites: suites || measureSuites(),
     // Distinct tools registered by bin/gatetest-mcp.mjs.
     mcpTools: mcpTools || measureMcpTools(),
-    flywheel: {
-      totalFixAttempts: flywheel.all.total,
-      claudeRatioPct: Number(flywheel.all.claudeRatioPct.toFixed(1)),
-      accuracyPct: Number(flywheel.all.accuracyPct.toFixed(1)),
-      recent7dFixAttempts: flywheel.recent7d.total,
-    },
+    flywheel: flywheelStats(flywheel, previous.flywheel),
+  };
+}
+
+// A machine with no fix-attempt telemetry has measured nothing, not zero:
+// its empty log must not overwrite numbers measured elsewhere (a release
+// regenerated on a laptop once wrote 0 over 81 attempts). `flywheel` null or
+// empty carries the previous block; with no previous block, zeros stand.
+function flywheelStats(flywheel, prev) {
+  const measured = flywheel && flywheel.all && flywheel.all.total > 0;
+  if (!measured && prev && typeof prev === 'object') return { ...prev };
+  return {
+    totalFixAttempts: flywheel.all.total,
+    claudeRatioPct: Number(flywheel.all.claudeRatioPct.toFixed(1)),
+    accuracyPct: Number(flywheel.all.accuracyPct.toFixed(1)),
+    recent7dFixAttempts: flywheel.recent7d.total,
   };
 }
 
@@ -254,6 +264,9 @@ function main() {
   const flywheel = aggregate(readEntries(require('node:os').homedir() + '/.gatetest/telemetry/fix-attempts.jsonl'));
 
   const previous = readPrevious();
+  if (!(flywheel.all.total > 0) && previous.flywheel) {
+    process.stderr.write('generate-site-stats: no fix-attempt telemetry on this machine, carrying previous flywheel numbers\n');
+  }
   const stats = buildSiteStats({
     tap,
     moduleCount,

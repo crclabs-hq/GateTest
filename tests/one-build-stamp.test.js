@@ -66,6 +66,7 @@ function loadPlatformStatus() {
     'next/server': nextServer,
     '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
     '@/app/lib/pull-deploy-status': { readLastPullDeploy: () => ({ result: 'unknown', reason: 'fixture' }) },
+    '@/app/lib/db': { getDb: () => { throw new Error('no database in this fixture'); } },
   }).GET;
 }
 

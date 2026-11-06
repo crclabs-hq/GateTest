@@ -45,6 +45,10 @@
 - **Obfuscating or compiling the engine**: rejected (§2.6); it would not stop anyone and would break the open-source trust the free tiers depend on.
 - **A separate "licence file"**: rejected; one key family (`GATETEST_API_KEY`) already exists and is what the hosted MCP uses.
 
+## 4a. Complimentary estate keys (Craig 2026-11-05)
+
+An operator can issue a complimentary `gtns_` key for an estate product (first: Zoobicon) without Stripe. Admin only: `/admin` -> API Keys -> "Estate keys" (`POST /api/admin/estate-keys`, admin session, same-origin and step-up). The row lives in the same `no_slop_gate_subscriptions` table with `source = 'complimentary'`, so `/api/v1/license/verify` answers it exactly like a paid key (entitlement `no-slop`); revoking it makes it invalid. The key is shown once; only its hash is stored; every issue and revoke is written to the hash-chained admin audit trail. No tier or price is touched.
+
 ## 5. Rules rewritten in this PR
 
 - CLAUDE.md PRICING gains the row **No-Slop Gate $49/mo** and the sentence "licensed modules run locally only with a paid key; without one they report not checked". The MCP tier's "free where it runs on your machine" stays true for MCP; it is no longer a general rule for every module.

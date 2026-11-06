@@ -64,7 +64,7 @@ function areaOf(file) {
   if (top === 'src' || top === 'bin') return 'engine';
   if (top === 'website') return 'website';
   if (top === 'integrations' || file === 'action.yml') return 'integrations';
-  if (top === '.github') return 'ci';
+  if (top === '.github' || top === '.gluecron') return 'ci';
   if (top === 'tests') return 'tests';
   if (top === 'reliability-corpus') return 'corpus';
   if (top === 'scripts') return 'tooling';
@@ -102,7 +102,9 @@ function git(repo, args, env = null) {
   });
 }
 
-const MERGE_RE = /^Merge pull request #(\d+) from \S+/;
+// GitHub: `Merge pull request #N from owner/branch` (title in the body).
+// Gluecron (since 2026-10-12): `Merge pull request #N: title` (title in the subject).
+const MERGE_RE = /^Merge pull request #(\d+)(?: from \S+|: (.+))/;
 const SQUASH_RE = /^(.*?)\s*\(#(\d+)\)$/;
 
 // Titles that are internal process notes, not product changes — never
@@ -116,6 +118,15 @@ const EXCLUDE_TITLE_RES = [
   /^merge branch/i,
 ];
 
+// Gluecron-era PR titles lead with a bracket tag naming the work's kind.
+// These kinds are internal by definition: documentation and handoff notes,
+// and ADR stages (design and staged build of something not yet released —
+// the area counts cannot tell, an ADR stage touches src/ and website/ while
+// the product it describes is still unbuilt). They are excluded whatever
+// they touch; every other tag ([fix], [GT-x.y], [security]...) is judged by
+// area as before.
+const INTERNAL_TAG_RE = /^\[(?:docs|handoff|board|launch-board|ADR-[^\]]*)\]/i;
+
 // An entry that touches one of these areas is a real product change and
 // ships regardless of what its title says (Doctrine: the code, not the
 // commit message, is the fact).
@@ -124,6 +135,7 @@ const SUBSTANTIVE_AREAS = ['engine', 'website', 'integrations', 'corpus'];
 /** Does this entry belong in the public changelog? (GT-04) */
 function isChangelogWorthy(entry) {
   const areaKeys = Object.keys(entry.areas);
+  if (INTERNAL_TAG_RE.test(entry.title)) return false;
   if (areaKeys.some((a) => SUBSTANTIVE_AREAS.includes(a))) return true;
   if (EXCLUDE_TITLE_RES.some((re) => re.test(entry.title))) return false;
   const onlyDocs = areaKeys.length === 1 && areaKeys[0] === 'docs';
@@ -135,6 +147,7 @@ function isChangelogWorthy(entry) {
 function describeCommit(subject, body) {
   const merge = MERGE_RE.exec(subject);
   if (merge) {
+    if (merge[2]) return { pr: Number(merge[1]), title: merge[2].trim() };
     const firstLine = body.split('\n').map((l) => l.trim()).find((l) => l.length > 0) || subject;
     return { pr: Number(merge[1]), title: firstLine };
   }

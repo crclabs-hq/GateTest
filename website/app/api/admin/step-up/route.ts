@@ -1,7 +1,7 @@
 /**
  * POST /api/admin/step-up  { password? , code? }  → 200 { ok, via, freshUntil }
  *   403 step_up_required | 401 bad_password | 401 step_up_failed
- *   429 too_many_failed | locked (24 h) | 503 store_unavailable
+ *   429 too_many_failed | locked (24 h) | 503 store_unavailable | 503 admin_password_not_set
  *
  * The ONLY place a `gt_admin_fresh` cookie is minted (app/lib/secrets/step-up.js).
  * Requires an existing admin session AND proof it is the account holder right
@@ -38,7 +38,13 @@ export async function POST(req: NextRequest) {
     body = {};
   }
   const signingKey = freshKey(process.env);
-  if (!signingKey) return noStoreJson({ error: "bad_password" }, 401);
+  // No admin password on the server is a configuration fault, not a wrong
+  // password: the cookie is signed from it, so no proof (not even a code) can
+  // mint one. Say so instead of telling the admin their password is wrong.
+  if (!signingKey) {
+    await auditQuietly(store, { ...who, action: "step_up", outcome: "admin_password_not_set" });
+    return noStoreJson({ error: "admin_password_not_set" }, 503);
+  }
   // The proof is minted for THIS session only. A machine token or a request with
   // no sign-in has no session to bind to, so it can never step up.
   const binding = await adminStepUpBindingAsync(req.cookies);

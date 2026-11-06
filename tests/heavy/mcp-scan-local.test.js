@@ -105,7 +105,7 @@ describe('MCP scan_local — the formatter must not throw', () => {
   it('returns a scan result rather than "Scan failed"', async () => {
     const dir = makeFixture();
     try {
-      const { res, timedOut } = await callTool('scan_local', { path: dir });
+      const { res, timedOut } = await callTool('scan_local', { path: dir, format: 'full' });
       assert.ok(!timedOut, 'scan_local did not respond within the timeout');
 
       const text = String(res?.result?.content?.[0]?.text ?? '');
@@ -136,7 +136,7 @@ describe('MCP scan_local — the formatter must not throw', () => {
     // clean modules is what walks that line, so assert the branch rendered.
     const dir = makeFixture();
     try {
-      const { res, timedOut } = await callTool('scan_local', { path: dir });
+      const { res, timedOut } = await callTool('scan_local', { path: dir, format: 'full' });
       assert.ok(!timedOut, 'scan_local did not respond within the timeout');
       const text = String(res?.result?.content?.[0]?.text ?? '');
       assert.match(
