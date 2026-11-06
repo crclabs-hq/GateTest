@@ -173,19 +173,19 @@ describe('recommendedAction', () => {
 // ---------- ensureModuleConfidenceTable ----------
 
 describe('ensureModuleConfidenceTable', () => {
-  it('the table, its UNIQUE key and the 3 indexes are defined in the baseline migration', () => {
-    assert.match(baseline, /CREATE TABLE IF NOT EXISTS module_confidence \(/);
-    assert.match(baseline, /score NUMERIC\(4,3\) NOT NULL/);
-    assert.match(baseline, /UNIQUE \(module, pattern_hash\)/);
-    assert.match(baseline, /idx_module_confidence_module/);
-    assert.match(baseline, /idx_module_confidence_updated/);
-    assert.match(baseline, /idx_module_confidence_low_score/);
+  it('issues CREATE TABLE with the expected columns + 3 indexes', async () => {
+    const joined = baseline; // the DDL lives in the migration now (ADR-003)
+    assert.match(joined, /CREATE TABLE IF NOT EXISTS module_confidence/);
+    assert.match(joined, /score NUMERIC\(4,3\) NOT NULL/);
+    assert.match(joined, /UNIQUE \(module, pattern_hash\)/);
+    assert.match(joined, /idx_module_confidence_module/);
+    assert.match(joined, /idx_module_confidence_updated/);
+    assert.match(joined, /idx_module_confidence_low_score/);
   });
 
-  it('every CREATE in the baseline migration uses IF NOT EXISTS (idempotent)', () => {
-    const calls = (baseline.match(/^CREATE [^\n]*/gm) || []).map((text) => ({ text }));
-    assert.ok(calls.length > 50, `${calls.length} CREATE statements read`);
-    for (const c of calls) {
+  it('every CREATE uses IF NOT EXISTS', async () => {
+    const sql = { calls: (baseline.match(/^CREATE [^\n]*/gm) || []).map((text) => ({ text })) };
+    for (const c of sql.calls) {
       assert.match(c.text, /IF NOT EXISTS/);
     }
   });

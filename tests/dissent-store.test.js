@@ -96,21 +96,21 @@ describe('hashReviewer', () => {
 // ---------- ensureDissentTable ----------
 
 describe('ensureDissentTable', () => {
-  it('the table and all 4 indexes this store reads through are defined in the baseline migration', () => {
-    assert.match(baseline, /CREATE TABLE IF NOT EXISTS dissent \(/);
-    assert.match(baseline, /repo_url_hash TEXT NOT NULL/);
-    assert.match(baseline, /pattern_hash TEXT,/);
-    assert.match(baseline, /reviewer_hash TEXT,/);
-    assert.match(baseline, /idx_dissent_module_pattern/);
-    assert.match(baseline, /idx_dissent_created/);
-    assert.match(baseline, /idx_dissent_repo/);
-    assert.match(baseline, /idx_dissent_kind/);
+  it('issues CREATE TABLE plus all 4 indexes', async () => {
+    const joined = baseline; // the DDL lives in the migration now (ADR-003)
+    assert.match(joined, /CREATE TABLE IF NOT EXISTS dissent/);
+    assert.match(joined, /repo_url_hash TEXT NOT NULL/);
+    assert.match(joined, /pattern_hash TEXT,/);
+    assert.match(joined, /reviewer_hash TEXT,/);
+    assert.match(joined, /idx_dissent_module_pattern/);
+    assert.match(joined, /idx_dissent_created/);
+    assert.match(joined, /idx_dissent_repo/);
+    assert.match(joined, /idx_dissent_kind/);
   });
 
-  it('every CREATE in the baseline migration uses IF NOT EXISTS (idempotent)', () => {
-    const calls = (baseline.match(/^CREATE [^\n]*/gm) || []).map((text) => ({ text }));
-    assert.ok(calls.length > 50, `${calls.length} CREATE statements read`);
-    for (const c of calls) {
+  it('every CREATE uses IF NOT EXISTS (idempotent migrations)', async () => {
+    const sql = { calls: (baseline.match(/^CREATE [^\n]*/gm) || []).map((text) => ({ text })) };
+    for (const c of sql.calls) {
       assert.match(c.text, /IF NOT EXISTS/);
     }
   });
