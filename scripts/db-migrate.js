@@ -16,7 +16,8 @@
  * Exit 1 when the state is NOT CHECKED (unreachable database, checksum drift, a
  * failed migration, an unreadable directory) and 2 when DATABASE_URL is missing:
  * the reason is printed, never a quiet success. --snapshot exits 3 (pg_dump
- * missing), 4 (dump failed) or 5 (the dump did not verify). The deploy's `migrate`
+ * missing), 4 (dump failed) or 5 (the dump did not verify), 6 (a version could not be read) or 7 (pg_dump older
+ * than the server on a non-Neon host; on Neon a restore-point file is written instead). The deploy's `migrate`
  * step (scripts/deploy/deploy-on-box.sh) runs all three, in that order.
  * The connection string is read from the environment only, never an argument.
  */
@@ -60,24 +61,28 @@ async function plan(env = process.env, dir = DEFAULT_DIR, makeAdapter = fromUrl)
   return { code: 0, lines: [`db:migrate plan ${p.status.toUpperCase()}: current=${p.current} latest=${p.latest} pending=${p.pending.length}${p.pending.length ? ` (${p.pending.join(', ')})` : ''}`] };
 }
 
-const SNAPSHOT_EXIT = { no_url: 2, pg_dump_missing: 3, dump_failed: 4, verify_failed: 5 };
+const SNAPSHOT_EXIT = { no_url: 2, pg_dump_missing: 3, dump_failed: 4, verify_failed: 5, version_unknown: 6, version_mismatch: 7 };
 
 /** --snapshot DIR --from N --to M: a verified pg_dump before the migrations apply. */
-function snapshot(argv, env = process.env, snap = takeSnapshot) {
+async function snapshot(argv, env = process.env, snap = takeSnapshot) {
   const arg = (name) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
   const dir = arg('--snapshot');
   const from = Number(arg('--from'));
   const to = Number(arg('--to'));
   if (!dir || !Number.isInteger(from) || !Number.isInteger(to)) return { code: 1, lines: ['db:migrate snapshot NOT CHECKED: usage --snapshot DIR --from N --to M'] };
   const keep = arg('--keep') ? Number(arg('--keep')) : undefined;
-  const r = snap({ url: env.DATABASE_URL, dir, from, to, keep, env });
+  const r = await snap({ url: env.DATABASE_URL, dir, from, to, keep, env });
   if (!r.ok) return { code: SNAPSHOT_EXIT[r.code] || 1, lines: [`db:migrate snapshot FAILED (${r.code}): ${r.reason}`] };
-  return { code: 0, lines: [`db:migrate snapshot OK: ${r.path} (${r.entries} entries, verified with pg_restore --list)`, ...(r.pruned.length ? [`  pruned: ${r.pruned.join(', ')}`] : [])] };
+  const pooler = r.pooled ? [`[deploy] migrate: pooled endpoint (-pooler): dumping through the direct host ${r.host}`] : [];
+  if (r.kind === 'neon-pitr') {
+    return { code: 0, lines: [...pooler, `[deploy] migrate: snapshot = Neon point-in-time restore point ${r.ts} LSN ${r.lsn} (pg_dump ${r.dumpMajor} < server ${r.serverMajor})`, `  record: ${r.path}`, ...(r.pruned.length ? [`  pruned: ${r.pruned.join(', ')}`] : [])] };
+  }
+  return { code: 0, lines: [...pooler, `db:migrate snapshot OK: ${r.path} (${r.entries} entries, verified with pg_restore --list)`, ...(r.pruned.length ? [`  pruned: ${r.pruned.join(', ')}`] : [])] };
 }
 
 async function cli() {
   const argv = process.argv.slice(2);
-  const { code, lines } = argv.includes('--snapshot') ? snapshot(argv)
+  const { code, lines } = argv.includes('--snapshot') ? await snapshot(argv)
     : argv.includes('--plan') ? await plan()
       : await main();
   process.stdout.write(`${lines.join('\n')}\n`);

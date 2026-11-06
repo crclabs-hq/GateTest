@@ -97,12 +97,13 @@ describe('pgEnvFromUrl', () => {
 });
 
 /** pg_dump / pg_restore stubs on a PATH of their own; they record argv and the PG* env. */
-function stubBin({ dump = 'ok', list = 'ok' } = {}) {
+function stubBin({ dump = 'ok', list = 'ok', major = 16 } = {}) {
   const bin = tmp('gt-bin-');
   const log = path.join(bin, 'calls.log');
   fs.writeFileSync(path.join(bin, 'pg_dump'), `#!/bin/sh
-echo "pg_dump $* PGPASSWORD=$PGPASSWORD PGDATABASE=$PGDATABASE" >> "${log}"
-${dump === 'fail' ? 'echo "connection refused" >&2; exit 1' : 'f=""; while [ $# -gt 0 ]; do [ "$1" = "-f" ] && f="$2"; shift; done; echo PGDMP > "$f"'}
+if [ "$1" = "--version" ]; then echo "pg_dump (PostgreSQL) ${major}.4"; exit 0; fi
+echo "pg_dump $* PGHOST=$PGHOST PGPASSWORD=$PGPASSWORD PGDATABASE=$PGDATABASE" >> "${log}"
+${dump === 'hang' ? 'exec sleep 5' : dump === 'fail' ? 'echo "connection refused" >&2; exit 1' : 'f=""; while [ $# -gt 0 ]; do [ "$1" = "-f" ] && f="$2"; shift; done; echo PGDMP > "$f"'}
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'pg_restore'), `#!/bin/sh
 echo "pg_restore $*" >> "${log}"
@@ -111,14 +112,21 @@ ${list === 'empty' ? 'echo "; Archive created"; exit 0' : list === 'fail' ? 'exi
   return { bin, log, env: { PATH: `${bin}:/usr/bin:/bin` } };
 }
 const URL_WITH_SECRET = 'postgresql://gt:TOPSECRET@db.example/app';
+const NEON_URL = 'postgresql://gt:TOPSECRET@ep-cool-123.eu-west-2.aws.neon.tech/app';
+const NEON_POOLED = 'postgresql://gt:TOPSECRET@ep-cool-123-pooler.eu-west-2.aws.neon.tech/app';
+/** The app-adapter side of takeSnapshot, faked: the server major and the restore point. */
+const fakeDb = (major) => ({
+  async serverVersionNum() { return major * 10000 + 4; },
+  async restorePoint() { return { ts: '2026-11-06 10:00:00.5+00', lsn: '0/1A2B3C8' }; },
+});
 
 describe('takeSnapshot', () => {
   const at = (n) => new Date(Date.UTC(2026, 10, 6, 10, 0, n));
 
-  it('CONTROL: a working pg_dump gives a verified 0600 file in a 0700 directory, named from/to, URL never in argv', () => {
+  it('CONTROL: a working pg_dump gives a verified 0600 file in a 0700 directory, named from/to, URL never in argv', async () => {
     const s = stubBin();
     const dir = path.join(tmp('gt-snap-'), 'pre-migrate');
-    const r = takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 3, env: s.env, now: at(0) });
+    const r = await takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 3, env: s.env, now: at(0), db: fakeDb(16) });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(path.basename(r.path), '20261106T100000Z_0_to_3.dump');
     assert.equal(fs.statSync(r.path).mode & 0o777, 0o600);
@@ -129,41 +137,126 @@ describe('takeSnapshot', () => {
     assert.match(log, /pg_restore --list /);
   });
 
-  it('keeps the newest 5 and removes the older ones', () => {
+  it('keeps the newest 5 and removes the older ones', async () => {
     const s = stubBin();
     const dir = tmp('gt-snap-');
-    for (let i = 0; i < 7; i += 1) assert.equal(takeSnapshot({ url: URL_WITH_SECRET, dir, from: i, to: i + 1, env: s.env, now: at(i) }).ok, true);
+    for (let i = 0; i < 7; i += 1) assert.equal((await takeSnapshot({ url: URL_WITH_SECRET, dir, from: i, to: i + 1, env: s.env, now: at(i), db: fakeDb(16) })).ok, true);
     const kept = fs.readdirSync(dir).sort();
     assert.equal(kept.length, DEFAULT_KEEP);
     assert.match(kept[0], /T100002Z_2_to_3\.dump$/);
   });
 
-  it('pg_dump missing is its own code and writes no file', () => {
+  it('pg_dump missing is its own code and writes no file', async () => {
     const dir = tmp('gt-snap-');
-    const r = takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 1, env: { PATH: tmp('gt-empty-') }, now: at(0) });
+    const r = await takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 1, env: { PATH: tmp('gt-empty-') }, now: at(0), db: fakeDb(16) });
     assert.deepEqual([r.ok, r.code], [false, 'pg_dump_missing']);
     assert.deepEqual(fs.readdirSync(dir), []);
   });
 
-  it('a failing dump is dump_failed, leaves no file, and the message carries no credential', () => {
+  it('a failing dump is dump_failed, leaves no file, and the message carries no credential', async () => {
     const dir = tmp('gt-snap-');
-    const r = takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 1, env: stubBin({ dump: 'fail' }).env, now: at(0) });
+    const r = await takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 1, env: stubBin({ dump: 'fail' }).env, now: at(0), db: fakeDb(16) });
     assert.deepEqual([r.ok, r.code], [false, 'dump_failed']);
     assert.doesNotMatch(r.reason, /TOPSECRET/);
     assert.deepEqual(fs.readdirSync(dir), []);
   });
 
-  it('a dump pg_restore --list calls empty (or cannot read) is verify_failed and is discarded', () => {
+  it('a dump pg_restore --list calls empty (or cannot read) is verify_failed and is discarded', async () => {
     for (const list of ['empty', 'fail']) {
       const dir = tmp('gt-snap-');
-      const r = takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 1, env: stubBin({ list }).env, now: at(0) });
+      const r = await takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 1, env: stubBin({ list }).env, now: at(0), db: fakeDb(16) });
       assert.deepEqual([r.ok, r.code], [false, 'verify_failed'], list);
       assert.deepEqual(fs.readdirSync(dir), [], list);
     }
   });
 
-  it('no URL is no_url', () => {
-    assert.equal(takeSnapshot({ url: '', dir: tmp('gt-snap-'), from: 0, to: 1, env: stubBin().env }).code, 'no_url');
+  it('no URL is no_url', async () => {
+    assert.equal((await takeSnapshot({ url: '', dir: tmp('gt-snap-'), from: 0, to: 1, env: stubBin().env })).code, 'no_url');
+  });
+});
+
+describe('takeSnapshot: versions, Neon, pooler, timeout (ADR-003 stage 3a review)', () => {
+  const at = new Date(Date.UTC(2026, 10, 6, 10, 0, 0));
+  const go = (url, major, serverMajor, env = {}) => {
+    const s = stubBin({ major });
+    const dir = tmp('gt-snap-');
+    return takeSnapshot({ url, dir, from: 3, to: 4, env: { ...s.env, ...env }, now: at, db: fakeDb(serverMajor) }).then((r) => ({ r, dir, s }));
+  };
+
+  it('CONTROL 16 vs 16: a normal verified dump, no restore-point file', async () => {
+    const { r, dir } = await go(NEON_URL, 16, 16);
+    assert.equal(r.ok, true);
+    assert.equal(r.kind, 'dump');
+    assert.deepEqual(fs.readdirSync(dir), ['20261106T100000Z_3_to_4.dump']);
+  });
+
+  it('16 vs 17 on Neon: no dump; a 0600 restore-point file with host, LSN, both majors and the reason, never the credentials', async () => {
+    const { r, dir, s } = await go(NEON_URL, 16, 17);
+    assert.equal(r.ok, true);
+    assert.equal(r.kind, 'neon-pitr');
+    const file = path.join(dir, '20261106T100000Z_3_to_4.neon-pitr.json');
+    assert.equal(r.path, file);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const raw = fs.readFileSync(file, 'utf8');
+    const rec = JSON.parse(raw);
+    assert.deepEqual([rec.host, rec.lsn, rec.pgDumpMajor, rec.serverMajor], ['ep-cool-123.eu-west-2.aws.neon.tech', '0/1A2B3C8', 16, 17]);
+    assert.match(rec.reason, /older than server 17/);
+    assert.doesNotMatch(raw, /TOPSECRET|gt:/);
+    assert.ok(!fs.existsSync(s.log) || !/-Fc/.test(fs.readFileSync(s.log, 'utf8')), 'pg_dump -Fc was not run');
+  });
+
+  it('16 vs 17 on a non-Neon host: refused naming both majors and the PGDG client; nothing written', async () => {
+    const { r, dir } = await go(URL_WITH_SECRET, 16, 17);
+    assert.deepEqual([r.ok, r.code], [false, 'version_mismatch']);
+    assert.match(r.reason, /major 16.*major 17/);
+    assert.match(r.reason, /postgresql-client-17.*PGDG/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  });
+
+  it('a newer pg_dump than the server (17 vs 16) is fine on any host', async () => {
+    assert.equal((await go(URL_WITH_SECRET, 17, 16)).r.kind, 'dump');
+  });
+
+  it('a pooler host is dumped through the direct host, and the URL is still not in argv', async () => {
+    const { r, s } = await go(NEON_POOLED, 16, 16);
+    assert.equal(r.ok, true);
+    assert.equal(r.pooled, true);
+    const log = fs.readFileSync(s.log, 'utf8');
+    assert.match(log, /PGHOST=ep-cool-123\.eu-west-2\.aws\.neon\.tech /);
+    assert.doesNotMatch(log, /-pooler/);
+    assert.doesNotMatch(log.split('PGHOST')[0], /TOPSECRET|postgres/);
+  });
+
+  it('CONTROL: a direct Neon host is not flagged pooled', async () => {
+    assert.equal((await go(NEON_URL, 16, 16)).r.pooled, false);
+  });
+
+  it('an unreadable server version is version_unknown, not a guess', async () => {
+    const s = stubBin();
+    const r = await takeSnapshot({ url: URL_WITH_SECRET, dir: tmp('gt-snap-'), from: 0, to: 1, env: s.env, db: { async serverVersionNum() { throw new Error('ECONNREFUSED'); } } });
+    assert.deepEqual([r.ok, r.code], [false, 'version_unknown']);
+  });
+
+  it('a hanging pg_dump is killed at GATETEST_MIGRATE_DUMP_TIMEOUT_S and reported as timed out', async () => {
+    const s = stubBin({ dump: 'hang' });
+    const dir = tmp('gt-snap-');
+    const t0 = Date.now();
+    const r = await takeSnapshot({ url: URL_WITH_SECRET, dir, from: 0, to: 1, env: { ...s.env, GATETEST_MIGRATE_DUMP_TIMEOUT_S: '0.4' }, now: at, db: fakeDb(16) });
+    assert.deepEqual([r.ok, r.code], [false, 'dump_failed']);
+    assert.match(r.reason, /timed out after 0\.4s/);
+    assert.ok(Date.now() - t0 < 4000, 'killed, not waited out');
+    assert.deepEqual(fs.readdirSync(dir), []);
+  });
+});
+
+describe('planMigrations: an empty migrations directory', () => {
+  it('is not_checked with a reason, never a throw; CONTROL: a directory with one file plans', async () => {
+    const empty = tmp('gt-plan-empty-');
+    const p = await planMigrations(adapter(), empty);
+    assert.equal(p.status, 'not_checked');
+    assert.equal(p.code, 'no_files');
+    assert.match(p.notChecked[0], /no migration files/);
+    assert.equal((await planMigrations(adapter({ missingTable: true }), migrations(1))).status, 'pending');
   });
 });
 
@@ -179,13 +272,13 @@ describe('db-migrate --plan and --snapshot', () => {
     assert.match(bad.lines.join('\n'), /NOT CHECKED/);
   });
 
-  it('--snapshot maps each failure to its own exit code and success to 0', () => {
+  it('--snapshot maps each failure to its own exit code and success to 0', async () => {
     const argv = ['--snapshot', '/d', '--from', '1', '--to', '2'];
     const env = { DATABASE_URL: 'postgres://x/y' };
-    const run = (r) => snapshot(argv, env, () => r).code;
-    assert.equal(run({ ok: true, path: '/d/x.dump', entries: 3, pruned: [] }), 0);
-    assert.deepEqual(['pg_dump_missing', 'dump_failed', 'verify_failed'].map((code) => run({ ok: false, code, reason: 'r' })), [3, 4, 5]);
-    assert.equal(snapshot(['--snapshot'], env, () => assert.fail('must not run')).code, 1, 'bad usage is not checked');
+    const run = async (r) => (await snapshot(argv, env, async () => r)).code;
+    assert.equal(await run({ ok: true, kind: 'dump', path: '/d/x.dump', entries: 3, pruned: [] }), 0);
+    assert.deepEqual(await Promise.all(['pg_dump_missing', 'dump_failed', 'verify_failed', 'version_unknown', 'version_mismatch'].map((code) => run({ ok: false, code, reason: 'r' }))), [3, 4, 5, 6, 7]);
+    assert.equal((await snapshot(['--snapshot'], env, () => assert.fail('must not run'))).code, 1, 'bad usage is not checked');
   });
 });
 

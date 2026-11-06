@@ -121,6 +121,7 @@ function readLastPullDeploy(opts = {}) {
     deployNode: versionOrNull(data.deployNode),
     deployNpm: versionOrNull(data.deployNpm),
     nodeFloor: nodeFloorOrNull(data.nodeFloor),
+    migrateOverride: migrateOverrideOrNull(data.migrateOverride),
     ...(includeLogTail ? { logTail: textOrNull(data.logTail) } : {}),
   };
 }
@@ -152,6 +153,11 @@ function versionOrNull(v) {
 function nodeFloorOrNull(v) {
   if (v === 'unchecked') return v;
   return typeof v === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v) ? v : null;
+}
+
+/** "<skip-snapshot|skip-migrate>: <reason>" as deploy-on-box.sh audits it (reason charset-limited), else null. */
+function migrateOverrideOrNull(v) {
+  return typeof v === 'string' && /^skip-(snapshot|migrate): [A-Za-z0-9 .,:;_/@()#=+-]{1,200}$/.test(v) ? v : null;
 }
 
 /** A non-empty string, else null ("" in the file means "not recorded"). */

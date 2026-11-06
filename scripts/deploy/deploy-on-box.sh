@@ -44,8 +44,10 @@
 #       read-only plan could not read the migration ledger (unreachable database,
 #       checksum drift, unreadable migrations directory). Built, NOT swapped,
 #       NOT restarted: the old build keeps serving ("The migrate step" below).
-#   20  migrate snapshot failed: pg_dump missing, the dump failed, or
-#       `pg_restore --list` of it listed nothing. Nothing was applied; not
+#   20  migrate snapshot failed: pg_dump missing or older than a non-Neon server,
+#       the dump failed or timed out, or `pg_restore --list` of it listed nothing.
+#       (Older pg_dump on a Neon host is not a failure: a point-in-time restore
+#       point is recorded instead.) The operator override file clears 19/20/21 once. Nothing was applied; not
 #       swapped, not restarted.
 #   21  migrate apply failed: `node scripts/db-migrate.js` exited non-zero (the
 #       failing migration is named in the log; its transaction rolled back). Not
@@ -542,11 +544,57 @@ step migrate
 # The newest assignment wins, as in the web unit (.env.local, then platform.env).
 env_value() {
   [ -r "$1" ] || return 0
-  grep -E "^(export[[:space:]]+)?$2=" "$1" | tail -n1 | sed -E "s/^(export[[:space:]]+)?$2=//; s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/" || true
+  local line
+  if line="$(grep -E "^(export[[:space:]]+)?$2=" "$1" | tail -n1)" && [ -n "$line" ]; then
+    printf '%s\n' "$line" | sed -E "s/^(export[[:space:]]+)?$2=//; s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"
+  fi
 }
 # Print command output with the URL (and nothing else) redacted.
 say() { printf '%s\n' "${1//"$MIGRATE_URL"/[redacted]}"; }
-if [ ! -f scripts/db-migrate.js ]; then
+# The operator override (recovery for exits 19, 20 and 21). A file
+# $GATETEST_MIGRATE_OVERRIDE (default /var/lib/gatetest/migrate-override) whose first
+# word is `skip-snapshot` (apply without a snapshot) or `skip-migrate` (skip the whole
+# step; the old schema stays), then a free-text reason, REQUIRED (an empty reason is
+# refused). Honoured only for a regular file owned by root or the deploy user that is
+# not world-writable; anything else is ignored and the reason printed. It applies
+# ONCE: it is deleted as soon as it is read. The audit line goes to the log and
+# pull-deploy.sh copies it into the last-deploy status JSON (migrateOverride).
+file_owner_and_mode() {
+  local out
+  if out="$(stat -c '%u %a' "$1" 2>/dev/null)"; then printf '%s' "$out"; elif out="$(stat -f '%u %Lp' "$1" 2>/dev/null)"; then printf '%s' "$out"; fi
+}
+OVERRIDE_MODE=""
+OVERRIDE_FILE="${GATETEST_MIGRATE_OVERRIDE:-/var/lib/gatetest/migrate-override}"
+if [ -e "$OVERRIDE_FILE" ] || [ -L "$OVERRIDE_FILE" ]; then
+  OV_FACTS="$(file_owner_and_mode "$OVERRIDE_FILE")"
+  OV_UID="${OV_FACTS%% *}"
+  OV_PERM="${OV_FACTS##* }"
+  if [ -L "$OVERRIDE_FILE" ] || [ ! -f "$OVERRIDE_FILE" ]; then
+    echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - not a regular file" >&2
+  elif [ -z "$OV_FACTS" ] || { [ "$OV_UID" != "0" ] && [ "$OV_UID" != "$(id -u)" ]; }; then
+    echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - owner uid ${OV_UID:-unknown} is neither root nor the deploy user" >&2
+  elif [ $(( 8#${OV_PERM:-777} & 2 )) -ne 0 ]; then
+    echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - it is world-writable (mode $OV_PERM)" >&2
+  else
+    OV_FIRST="$(head -n1 "$OVERRIDE_FILE" | tr -d '\r')"
+    OV_WORD="${OV_FIRST%%[[:space:]]*}"
+    OV_REASON="$( { printf '%s\n' "${OV_FIRST#"$OV_WORD"}"; tail -n +2 "$OVERRIDE_FILE"; } | tr '\r\n' '  ' | tr -c 'A-Za-z0-9 .,:;_/@()#=+-' '?' | sed -E 's/^ +//; s/ +$//; s/ +/ /g' | cut -c1-200)"
+    case "$OV_WORD" in
+      skip-snapshot|skip-migrate)
+        if [ -z "$OV_REASON" ]; then
+          echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - $OV_WORD needs a free-text reason after it (an empty reason is refused); the file is left in place" >&2
+        else
+          OVERRIDE_MODE="$OV_WORD"
+          rm -f "$OVERRIDE_FILE" || echo "[deploy] migrate: WARNING could not delete $OVERRIDE_FILE - remove it by hand or it applies again" >&2
+          echo "[deploy] migrate: OVERRIDE $OVERRIDE_MODE by operator file: $OV_REASON"
+        fi ;;
+      *) echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - first word must be skip-snapshot or skip-migrate" >&2 ;;
+    esac
+  fi
+fi
+if [ "$OVERRIDE_MODE" = "skip-migrate" ]; then
+  echo "[deploy] migrate: skipped by override - the schema was not compared or changed; the old schema stays"
+elif [ ! -f scripts/db-migrate.js ]; then
   echo "[deploy] migrate: NOT CHECKED - this commit has no scripts/db-migrate.js (it predates ADR-003); schema left as is"
 else
   MIGRATE_URL=""
@@ -576,13 +624,17 @@ else
   if [ "$MIG_PENDING" -eq 0 ]; then
     echo "[deploy] migrate: current at $MIG_FROM"
   else
-    echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO); snapshot first"
-    SNAP_RC=0
-    SNAP_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --snapshot "${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}" --from "$MIG_FROM" --to "$MIG_TO") 2>&1 )" || SNAP_RC=$?
-    say "$SNAP_OUT"
-    if [ "$SNAP_RC" -ne 0 ]; then
-      echo "[deploy] ERROR: migrate snapshot failed (exit $SNAP_RC) - nothing was applied; nothing is swapped or restarted, the old build keeps serving" >&2
-      exit 20
+    if [ "$OVERRIDE_MODE" = "skip-snapshot" ]; then
+      echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO); snapshot SKIPPED by override"
+    else
+      echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO); snapshot first"
+      SNAP_RC=0
+      SNAP_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --snapshot "${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}" --from "$MIG_FROM" --to "$MIG_TO") 2>&1 )" || SNAP_RC=$?
+      say "$SNAP_OUT"
+      if [ "$SNAP_RC" -ne 0 ]; then
+        echo "[deploy] ERROR: migrate snapshot failed (exit $SNAP_RC) - nothing was applied; nothing is swapped or restarted, the old build keeps serving. Recovery: docs/deploy/PULL-DEPLOY.md \"The operator override\"" >&2
+        exit 20
+      fi
     fi
     APPLY_RC=0
     APPLY_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js) 2>&1 )" || APPLY_RC=$?

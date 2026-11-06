@@ -40,19 +40,29 @@ const PENDING = 'db:migrate plan PENDING: current=3 latest=4 pending=1 (0004_x)'
 const dirs = [];
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
-function run({ env = {}, withUrl = true, urlFile = false, stub = true } = {}) {
+function run({ env = {}, withUrl = true, urlFile = false, stub = true, override, overrideMode = 0o600, overrideLink = false } = {}) {
   const dir = makeTempDir('gt-migrate-');
   dirs.push(dir);
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'website'), { recursive: true });
   if (stub) fs.writeFileSync(path.join(dir, 'scripts/db-migrate.js'), STUB);
   if (urlFile) fs.writeFileSync(path.join(dir, 'website/.env.local'), `OTHER=1\nDATABASE_URL="${SECRET}"\n`);
+  const overrideFile = path.join(dir, 'migrate-override');
+  if (override !== undefined) {
+    if (overrideLink) {
+      fs.writeFileSync(path.join(dir, 'real-override'), override);
+      fs.symlinkSync(path.join(dir, 'real-override'), overrideFile);
+    } else {
+      fs.writeFileSync(overrideFile, override, { mode: overrideMode });
+      fs.chmodSync(overrideFile, overrideMode);
+    }
+  }
   const r = spawnSync('bash', ['-c', `set -euo pipefail\nstep() { echo "[deploy] step: $1"; }\n${migrateBlock()}\necho RESTART_REACHED`], {
     cwd: dir, encoding: 'utf8',
-    env: { PATH: process.env.PATH, GATETEST_UNIT_ENV_FILE: path.join(dir, 'none.env'), GATETEST_PRE_MIGRATE_DIR: path.join(dir, 'pre'), ...(withUrl && !urlFile ? { DATABASE_URL: SECRET } : {}), ...env },
+    env: { PATH: process.env.PATH, GATETEST_UNIT_ENV_FILE: path.join(dir, 'none.env'), GATETEST_PRE_MIGRATE_DIR: path.join(dir, 'pre'), GATETEST_MIGRATE_OVERRIDE: overrideFile, ...(withUrl && !urlFile ? { DATABASE_URL: SECRET } : {}), ...env },
   });
   const calls = fs.existsSync(path.join(dir, 'calls.log')) ? fs.readFileSync(path.join(dir, 'calls.log'), 'utf8').trim().split('\n').map((l) => l.split(' ')[0]) : [];
-  return { status: r.status, out: r.stdout, err: r.stderr, all: r.stdout + r.stderr, calls, restart: r.stdout.includes('RESTART_REACHED'), dir };
+  return { status: r.status, out: r.stdout, err: r.stderr, all: r.stdout + r.stderr, calls, restart: r.stdout.includes('RESTART_REACHED'), dir, overrideExists: fs.existsSync(overrideFile) };
 }
 
 describe('deploy migrate step', () => {
@@ -138,5 +148,94 @@ describe('deploy migrate step', () => {
     assert.deepEqual([...order].sort((x, y) => x - y), order);
     assert.ok(order.every((i) => i > 0));
     for (const n of [19, 20, 21]) assert.match(SCRIPT, new RegExp(`^#   ${n}  `, 'm'));
+  });
+});
+
+describe('deploy migrate step: the operator override', () => {
+  it('CONTROL: without a file the snapshot-failure case still exits 20', () => {
+    const r = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' } });
+    assert.equal(r.status, 20);
+  });
+
+  it('skip-snapshot: applies without a snapshot, audit line printed, file deleted, restart reached', () => {
+    const r = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' }, override: 'skip-snapshot\nneon pg_dump too old, PITR taken by hand #42\n' });
+    assert.equal(r.status, 0, r.all);
+    assert.deepEqual(r.calls, ['plan', 'apply'], 'no snapshot call');
+    assert.match(r.out, /^\[deploy\] migrate: OVERRIDE skip-snapshot by operator file: neon pg_dump too old, PITR taken by hand #42$/m);
+    assert.match(r.out, /snapshot SKIPPED by override/);
+    assert.equal(r.overrideExists, false, 'one-shot: deleted');
+    assert.ok(r.restart);
+  });
+
+  it('skip-migrate: the whole step is skipped (not even a plan), the old schema stays, file deleted', () => {
+    const r = run({ withUrl: false, override: 'skip-migrate\nholding the schema while the DB is moved\n' });
+    assert.equal(r.status, 0, r.all);
+    assert.deepEqual(r.calls, []);
+    assert.match(r.out, /OVERRIDE skip-migrate by operator file: holding the schema while the DB is moved/);
+    assert.match(r.out, /old schema stays/);
+    assert.equal(r.overrideExists, false);
+    assert.ok(r.restart);
+  });
+
+  it('a reason on the first line after the mode counts', () => {
+    const r = run({ override: 'skip-migrate same line reason\n' });
+    assert.match(r.out, /OVERRIDE skip-migrate by operator file: same line reason/);
+  });
+
+  it('no reason: refused, the step runs as normal, the file is left in place', () => {
+    for (const body of ['skip-snapshot\n', 'skip-migrate\n   \n']) {
+      const r = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' }, override: body });
+      assert.equal(r.status, 20, `${JSON.stringify(body)}: ${r.all}`);
+      assert.match(r.err, /needs a free-text reason/);
+      assert.doesNotMatch(r.out, /OVERRIDE skip/);
+      assert.equal(r.overrideExists, true);
+    }
+  });
+
+  it('unknown first word: ignored with the reason, step runs as normal', () => {
+    const r = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' }, override: 'skip-everything\nbecause\n' });
+    assert.equal(r.status, 20);
+    assert.match(r.err, /first word must be skip-snapshot or skip-migrate/);
+  });
+
+  it('a world-writable file is ignored and says why; CONTROL: the same body at 0600 is honoured', () => {
+    const body = 'skip-snapshot\nreason here\n';
+    const bad = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' }, override: body, overrideMode: 0o666 });
+    assert.equal(bad.status, 20);
+    assert.match(bad.err, /world-writable/);
+    assert.equal(bad.overrideExists, true);
+    const good = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' }, override: body });
+    assert.equal(good.status, 0, good.all);
+  });
+
+  it('a symlink is ignored', () => {
+    const r = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' }, override: 'skip-snapshot\nreason\n', overrideLink: true });
+    assert.equal(r.status, 20);
+    assert.match(r.err, /not a regular file/);
+  });
+
+  it('the reason is charset-limited so nothing odd reaches the audit line', () => {
+    const r = run({ override: 'skip-migrate\nok <b>$(id)</b> `x`\n' });
+    assert.match(r.out, /OVERRIDE skip-migrate by operator file: ok \?b\?\?\(id\)\?\/b\?/);
+    assert.doesNotMatch(r.out, /[<>`]/);
+  });
+
+  it('skip-snapshot does not hide a missing DATABASE_URL (exit 19 still)', () => {
+    assert.equal(run({ withUrl: false, override: 'skip-snapshot\nreason\n' }).status, 19);
+  });
+});
+
+describe('pull-deploy.sh records the override in the status JSON', () => {
+  const PULL = fs.readFileSync(path.join(__dirname, '..', 'scripts/deploy/pull-deploy.sh'), 'utf8');
+  const fn = PULL.slice(PULL.indexOf('override_or_empty() {'), PULL.indexOf('# What made the build on disk:'));
+  const emit = (v) => spawnSync('bash', ['-c', `${fn}\noverride_or_empty "$1"`, 'x', v], { encoding: 'utf8' }).stdout;
+
+  it('writes "<mode>: <reason>" and keeps the field in the one printf', () => {
+    assert.equal(emit('skip-snapshot: neon PITR taken #42'), 'skip-snapshot: neon PITR taken #42');
+    assert.match(PULL, /"migrateOverride":"%s"/);
+    assert.match(PULL, /grep -a '\^\\\[deploy\\\] migrate: OVERRIDE '/);
+  });
+  it('CONTROL: another mode, an unsafe character or an empty value gives ""', () => {
+    for (const v of ['skip-everything: x', 'skip-migrate: a"b', 'skip-migrate: $(id)', '']) assert.equal(emit(v), '', v);
   });
 });

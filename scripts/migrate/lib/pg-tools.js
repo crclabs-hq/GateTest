@@ -11,6 +11,11 @@ const { spawn, spawnSync } = require('node:child_process');
 
 class Refusal extends Error {}
 
+/** A Neon pooled endpoint: `-pooler` ends the first host label. The one definition (connEnv here, the deploy snapshot in website/app/lib/migrate/snapshot.js). */
+const POOLER_HOST = /-pooler(\.|$)/;
+/** The direct endpoint of a pooled Neon host (the same host minus `-pooler`); any other host unchanged. */
+function directHost(hostname) { return String(hostname).replace(/-pooler(?=\.|$)/, ''); }
+
 /** URL query parameter -> libpq environment variable. Anything else is refused, never dropped. */
 const PARAM_ENV = {
   sslmode: 'PGSSLMODE', sslrootcert: 'PGSSLROOTCERT', sslcert: 'PGSSLCERT', sslkey: 'PGSSLKEY',
@@ -23,7 +28,7 @@ function connEnv(url) {
   try { u = new URL(url); } catch { throw new Error('connection URL is not a valid postgresql:// URL'); }
   if (!/^postgres(ql)?:$/.test(u.protocol)) throw new Error('connection URL must start with postgresql://');
   const q = u.searchParams;
-  if (/-pooler(\.|$)/.test(u.hostname)) throw new Refusal('the URL names a pooled endpoint (-pooler in the host): the pooler rejects the session options this tool pins. Use the direct, non-pooled connection string.');
+  if (POOLER_HOST.test(u.hostname)) throw new Refusal('the URL names a pooled endpoint (-pooler in the host): the pooler rejects the session options this tool pins. Use the direct, non-pooled connection string.');
   for (const k of q.keys()) if (k !== 'host' && !PARAM_ENV[k]) throw new Refusal(`connection URL parameter "${k}" is not supported (supported: host, ${Object.keys(PARAM_ENV).join(', ')}); refusing rather than silently dropping it.`);
   const env = {
     PGHOST: q.get('host') || decodeURIComponent(u.hostname),
@@ -94,4 +99,4 @@ function staleDumpKind(base, name, now, uid = process.getuid ? process.getuid() 
   return st.isDirectory() && st.uid === uid ? 'dir' : null;
 }
 
-module.exports = { staleDumpKind, Refusal, connEnv, secretsOf, redactor, run, stream, majorOfVersionNum, majorOfToolVersion };
+module.exports = { POOLER_HOST, directHost, staleDumpKind, Refusal, connEnv, secretsOf, redactor, run, stream, majorOfVersionNum, majorOfToolVersion };

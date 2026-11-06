@@ -192,7 +192,7 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     assert.equal((await g.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_two'", [])).length, 0, 'a plan writes nothing');
 
     const snapDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-')), 'pre-migrate');
-    const snap = snapshot(['--snapshot', snapDir, '--from', '1', '--to', '2'], env);
+    const snap = await snapshot(['--snapshot', snapDir, '--from', '1', '--to', '2'], env);
     assert.equal(snap.code, 0, snap.lines.join('\n'));
     const [dump] = fs.readdirSync(snapDir);
     assert.match(dump, /^\d{8}T\d{6}Z_1_to_2\.dump$/);

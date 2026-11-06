@@ -135,6 +135,11 @@
 #                "unchecked" when that commit declared no engines.node (every
 #                commit before PR 7013 — deploy-on-box.sh warns and builds);
 #                "" when no attempt has said. Carried like deployNode.
+#   migrateOverride  "<mode>: <reason>" when this attempt consumed the operator
+#                override file (deploy-on-box.sh's `[deploy] migrate: OVERRIDE`
+#                line, the audit trail of docs/deploy/PULL-DEPLOY.md "The
+#                operator override"); "" otherwise. NOT carried: it records one
+#                attempt. The reason is charset-limited by deploy-on-box.sh.
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
@@ -230,6 +235,7 @@ node_floor_or_empty() {
   if [ "$1" = "unchecked" ] || [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s' "$1"; fi
 }
 NODE_FLOOR="$(node_floor_or_empty "$PREV_NODE_FLOOR")"
+MIGRATE_OVERRIDE=""
 
 # The commit the public site reports serving ("" when it cannot be read) —
 # the same URL, the same field (the FIRST "commit" key, the top-level build
@@ -259,6 +265,20 @@ built_commit() {
   esac
   [ "${#v}" -eq 40 ] || return 0
   printf '%s' "$v"
+}
+
+# "<mode>: <reason>" for the migrate override, else "". Only the two modes and a
+# reason in the charset deploy-on-box.sh already limits it to survive, so nothing
+# else can reach the status file or the public endpoint.
+override_or_empty() {
+  case "$1" in
+    skip-snapshot:\ *|skip-migrate:\ *) ;;
+    *) return 0 ;;
+  esac
+  case "$1" in
+    *[!A-Za-z0-9\ .,:\;_/@\(\)#=+-]*) return 0 ;;
+  esac
+  printf '%s' "$1" | cut -c1-230
 }
 
 # What made the build on disk: `node` or `npm` from GATETEST_BUILT_TOOLCHAIN
@@ -399,11 +419,11 @@ write_status() {
     *[!a-z-]*) step="" ;;
   esac
 
-  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s","buildNode":"%s","buildNpm":"%s","deployNode":"%s","deployNpm":"%s","nodeFloor":"%s"}\n' \
+  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s","buildNode":"%s","buildNpm":"%s","deployNode":"%s","deployNpm":"%s","nodeFloor":"%s","migrateOverride":"%s"}\n' \
     "$(date -u +%FT%TZ)" "$BEFORE" "$AFTER" "$RESULT" "$escaped_reason" "$consecutive_failures" "$first_failed_at" "$RUN_ID" \
     "$(built_commit)" "$SERVING" "$step" "$tail_json" "$(int_or "$ATTEMPTS" 0)" "$NEXT_RETRY_AT" \
     "$(built_toolchain node)" "$(built_toolchain npm)" "$(version_or_empty "$DEPLOY_NODE")" "$(version_or_empty "$DEPLOY_NPM")" \
-    "$(node_floor_or_empty "$NODE_FLOOR")" > "$tmp" 2>/dev/null; then
+    "$(node_floor_or_empty "$NODE_FLOOR")" "$(override_or_empty "$MIGRATE_OVERRIDE")" > "$tmp" 2>/dev/null; then
     echo "[pull-deploy] WARNING: could not write $tmp — status not recorded" >&2
     rm -f "$tmp" 2>/dev/null
     return 0
@@ -805,6 +825,16 @@ if [ -n "$TOOLCHAIN_LINE" ]; then
     FLOOR_LINE=""
     if ! FLOOR_LINE="$(grep -a "^\[deploy\] toolchain: Node .* meets the build's floor >=" "$DEPLOY_LOG" | tail -n1)"; then FLOOR_LINE=""; fi
     if [ -n "$FLOOR_LINE" ]; then NODE_FLOOR="$(node_floor_or_empty "${FLOOR_LINE##*>=}")"; fi
+  fi
+fi
+
+# The operator override this attempt consumed (header, migrateOverride).
+if [ -r "$DEPLOY_LOG" ]; then
+  OVERRIDE_LINE=""
+  if ! OVERRIDE_LINE="$(grep -a '^\[deploy\] migrate: OVERRIDE ' "$DEPLOY_LOG" | tail -n1)"; then OVERRIDE_LINE=""; fi
+  if [ -n "$OVERRIDE_LINE" ]; then
+    OV_REST="${OVERRIDE_LINE#\[deploy\] migrate: OVERRIDE }"
+    MIGRATE_OVERRIDE="${OV_REST%% by operator file: *}: ${OV_REST#* by operator file: }"
   fi
 fi
 
