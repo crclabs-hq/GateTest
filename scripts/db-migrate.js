@@ -7,16 +7,24 @@
  *   node scripts/db-migrate.js            apply what is pending
  *   npm run db:migrate                    the same, from website/
  *
- * Exit 0 only when the database is at the head (applied or already current).
+ *   node scripts/db-migrate.js --plan     read-only: print current / latest / pending
+ *   node scripts/db-migrate.js --snapshot DIR --from N --to M [--keep 5]
+ *                                         pg_dump -Fc into DIR, verified, newest 5 kept
+ *
+ * Exit 0 only when the database is at the head (applied or already current; for
+ * --plan, when the ledger was read; for --snapshot, when a verified dump exists).
  * Exit 1 when the state is NOT CHECKED (unreachable database, checksum drift, a
  * failed migration, an unreadable directory) and 2 when DATABASE_URL is missing:
- * the reason is printed, never a quiet success. Nothing in the deploy path runs
- * this yet (stage 3).
+ * the reason is printed, never a quiet success. --snapshot exits 3 (pg_dump
+ * missing), 4 (dump failed) or 5 (the dump did not verify). The deploy's `migrate`
+ * step (scripts/deploy/deploy-on-box.sh) runs all three, in that order.
+ * The connection string is read from the environment only, never an argument.
  */
 
 const path = require('node:path');
-const { runMigrations } = require('../website/app/lib/migrate/runner');
+const { runMigrations, planMigrations } = require('../website/app/lib/migrate/runner');
 const { fromUrl } = require('../website/app/lib/migrate/adapter');
+const { takeSnapshot } = require('../website/app/lib/migrate/snapshot');
 
 const DEFAULT_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
 
@@ -38,8 +46,40 @@ async function main(env = process.env, dir = DEFAULT_DIR, makeAdapter = fromUrl)
   return { code: 0, lines: ['db:migrate CURRENT: nothing pending', ...peer] };
 }
 
+/** --plan: what would apply, with no write. One line of facts, then the not-checked reasons. */
+async function plan(env = process.env, dir = DEFAULT_DIR, makeAdapter = fromUrl) {
+  const url = env.DATABASE_URL;
+  if (!url) return { code: 2, lines: ['db:migrate plan NOT CHECKED: DATABASE_URL is not set'] };
+  let p;
+  try {
+    p = await planMigrations(makeAdapter(url, env), dir);
+  } catch (err) {
+    return { code: 1, lines: [`db:migrate plan NOT CHECKED: ${err.message}`] };
+  }
+  if (p.status === 'not_checked') return { code: 1, lines: [`db:migrate plan NOT CHECKED (${p.code || 'unknown'}):`, ...p.notChecked.map((n) => `  - ${n}`)] };
+  return { code: 0, lines: [`db:migrate plan ${p.status.toUpperCase()}: current=${p.current} latest=${p.latest} pending=${p.pending.length}${p.pending.length ? ` (${p.pending.join(', ')})` : ''}`] };
+}
+
+const SNAPSHOT_EXIT = { no_url: 2, pg_dump_missing: 3, dump_failed: 4, verify_failed: 5 };
+
+/** --snapshot DIR --from N --to M: a verified pg_dump before the migrations apply. */
+function snapshot(argv, env = process.env, snap = takeSnapshot) {
+  const arg = (name) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
+  const dir = arg('--snapshot');
+  const from = Number(arg('--from'));
+  const to = Number(arg('--to'));
+  if (!dir || !Number.isInteger(from) || !Number.isInteger(to)) return { code: 1, lines: ['db:migrate snapshot NOT CHECKED: usage --snapshot DIR --from N --to M'] };
+  const keep = arg('--keep') ? Number(arg('--keep')) : undefined;
+  const r = snap({ url: env.DATABASE_URL, dir, from, to, keep, env });
+  if (!r.ok) return { code: SNAPSHOT_EXIT[r.code] || 1, lines: [`db:migrate snapshot FAILED (${r.code}): ${r.reason}`] };
+  return { code: 0, lines: [`db:migrate snapshot OK: ${r.path} (${r.entries} entries, verified with pg_restore --list)`, ...(r.pruned.length ? [`  pruned: ${r.pruned.join(', ')}`] : [])] };
+}
+
 async function cli() {
-  const { code, lines } = await main();
+  const argv = process.argv.slice(2);
+  const { code, lines } = argv.includes('--snapshot') ? snapshot(argv)
+    : argv.includes('--plan') ? await plan()
+      : await main();
   process.stdout.write(`${lines.join('\n')}\n`);
   try {
     await require('../website/app/lib/db-driver').closePools();
@@ -49,4 +89,4 @@ async function cli() {
 
 if (require.main === module) cli();
 
-module.exports = { main, DEFAULT_DIR };
+module.exports = { main, plan, snapshot, DEFAULT_DIR };

@@ -1,6 +1,6 @@
 # ADR-003: One schema home and a forward-only migration runner
 
-**Status:** ACCEPTED 2026-11-06 (owner instruction this session: execute the optimal path); stage 1 built, baseline from code not a prod dump. Stage 2 was done by GT-4.4 (f5f8eded). The text below is the design as written 2026-10-31; sections 1 and 3 carry dated corrections.
+**Status:** ACCEPTED 2026-11-06 (owner instruction this session: execute the optimal path); stage 1 built, baseline from code not a prod dump. Stage 2 was done by GT-4.4 (f5f8eded). Stage 3a (the `migrate` deploy step and the schema proof in `/api/platform-status`) was authorised by Craig 2026-11-06 and is built on branch `gt-4.3-stage3a-deploy-migrate`. The text below is the design as written 2026-10-31; sections 1 and 3 carry dated corrections.
 **Plan item:** GT-4.3 (`docs/plans/build-plan.json`). Unblocks GT-4.4 (driver swap) and decision D-G.
 
 **Decision:**
@@ -57,7 +57,7 @@ NOT CHECKED: the live production schema (needs the production `DATABASE_URL`, wh
 | 0 | This ADR | the claim "55 tables" | merge only |
 | 1 | `website/migrations/0001_baseline.sql`, the runner, adapter, `scripts/db-migrate.js`, `tests/schema-home.test.js` (with allow-list), heavy tests on real PostgreSQL. Runs nothing in production; stores untouched | nothing yet; proves fresh == production in the test and, once dumped, against production | The read-only production schema dump (`pg_dump --schema-only`) needs the production URL, which agents do not hold. Until then the baseline is built from the 59 store definitions and marked UNVERIFIED against production |
 | 2 | **DONE by GT-4.4 (f5f8eded)** — fold the six importers (and `scripts/ops/secrets-common.js`) into `db.ts`; the adapter wraps `getDb()` | 7 direct driver imports; the second definition of "how to talk to the database" | none |
-| 3 | Add `db:migrate` to the pull-deploy before the restart (`scripts/deploy/deploy-on-box.sh`); stores switch from `ensure*` to `requireSchema` in batches (about 8 stores per PR, each with its own test) | the 35 `ensure*` definition sites and their cold-path DDL, batch by batch; the allow-list shrinks each PR | Go on the deploy-path change (production deploy behaviour, Boss Rule 5); a database snapshot before the first production run |
+| 3 | **3a built 2026-11-06 (Craig: "yes you can proceed as lead"; Boss Rule 5 go, snapshot included): `migrate` step in `deploy-on-box.sh` after the build, before the swap and restart (plan, verified `pg_dump -Fc` snapshot only when something is pending, apply; exits 19/20/21; `docs/deploy/PULL-DEPLOY.md`), `planMigrations`, `schema` in `/api/platform-status`. 3b (stores to `requireSchema`) is separate.** Add `db:migrate` to the pull-deploy before the restart (`scripts/deploy/deploy-on-box.sh`); stores switch from `ensure*` to `requireSchema` in batches (about 8 stores per PR, each with its own test) | the 35 `ensure*` definition sites and their cold-path DDL, batch by batch; the allow-list shrinks each PR | Go on the deploy-path change (production deploy behaviour, Boss Rule 5); a database snapshot before the first production run |
 | 4 | Delete `schema.sql`, the DDL in `/api/db/init`, any remaining inline DDL; allow-list empty | all three competing schema homes; the 82 `CREATE TABLE`, 29 `ALTER` and 92 `CREATE INDEX` sites outside migrations | none |
 | 5 (GT-4.4) | pg-class adapter; the same suite green on both drivers; URL flip | Neon as a hard dependency | D-G: approve the driver dependency and the move to the estate database box |
 
@@ -105,7 +105,7 @@ A migration failure in stage 3 aborts the deploy before the restart, so the old 
 
 1. Approve this ADR (merge).
 2. Stage 1: the read-only production schema dump, or authorise a session that holds the production URL to run it. Nothing is written.
-3. Stage 3: go on adding `db:migrate` to the pull-deploy, and a database snapshot beforehand (Boss Rule 5).
+3. Stage 3: go on adding `db:migrate` to the pull-deploy, and a database snapshot beforehand (Boss Rule 5). **Given by Craig 2026-11-06 ("yes you can proceed as lead"); the snapshot is taken by the deploy itself before every apply that has something pending.**
 4. Stage 5 / D-G: approve the pg-class driver dependency and the database move. Recommended after stage 2, when `db.ts` is the only importer.
 
 Nothing in stages 0-2 touches production, money, pricing, DNS or customer data.

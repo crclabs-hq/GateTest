@@ -40,6 +40,16 @@
 #   18  busy: another deploy holds the deploy lock and did not release it
 #       within DEPLOY_LOCK_WAIT seconds. Nothing was touched; it is not a
 #       build failure ("The deploy lock" below).
+#   19  migrate NOT CHECKED: no DATABASE_URL in the box's env files, or the
+#       read-only plan could not read the migration ledger (unreachable database,
+#       checksum drift, unreadable migrations directory). Built, NOT swapped,
+#       NOT restarted: the old build keeps serving ("The migrate step" below).
+#   20  migrate snapshot failed: pg_dump missing, the dump failed, or
+#       `pg_restore --list` of it listed nothing. Nothing was applied; not
+#       swapped, not restarted.
+#   21  migrate apply failed: `node scripts/db-migrate.js` exited non-zero (the
+#       failing migration is named in the log; its transaction rolled back). Not
+#       swapped, not restarted.
 #   other  the failing command's own status (git 128, npm/next build 1, …)
 #
 # Step markers. An exit code says THAT a step failed, not WHICH one: on
@@ -51,6 +61,18 @@
 # after it as that step's output (scripts/deploy/deploy-log-tail.js — the step
 # names are an allowlist there; tests/pull-deploy.test.js
 # keeps the two lists equal).
+#
+# The migrate step (ADR-003 stage 3; Craig 2026-11-06). After a successful build and
+# BEFORE the swap and restart, the database is brought to the head of
+# website/migrations/schema/: plan (read-only, one query); if nothing is pending
+# log "migrate: current at N" and go on; otherwise snapshot with `pg_dump -Fc`
+# into $GATETEST_PRE_MIGRATE_DIR (default /var/lib/gatetest/pre-migrate, mode 700,
+# files 600, verified, newest 5 kept), then apply. A failure at any point exits
+# 19/20/21 with the old build still serving. Migrations are additive (expand
+# first), so the OLD build also runs against the NEW schema: that is what makes a
+# deploy that fails after the migrate (health, exit 16) safe. The URL is read from
+# the same env files the web unit loads and handed to node by environment only,
+# never on a command line. docs/deploy/PULL-DEPLOY.md "The migrate step".
 #
 # The built-commit marker. A successful build writes the commit it built to
 # GATETEST_BUILT_COMMIT inside the build directory, so the marker moves with
@@ -516,6 +538,62 @@ if [ "$STAMPED" != "$AFTER" ]; then
 fi
 printf '%s\n' "$AFTER" > website/.next-staging/GATETEST_BUILT_COMMIT
 printf 'node=%s\nnpm=%s\n' "$BUILD_NODE" "$BUILD_NPM" > website/.next-staging/GATETEST_BUILT_TOOLCHAIN
+step migrate
+# The newest assignment wins, as in the web unit (.env.local, then platform.env).
+env_value() {
+  [ -r "$1" ] || return 0
+  grep -E "^(export[[:space:]]+)?$2=" "$1" | tail -n1 | sed -E "s/^(export[[:space:]]+)?$2=//; s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/" || true
+}
+# Print command output with the URL (and nothing else) redacted.
+say() { printf '%s\n' "${1//"$MIGRATE_URL"/[redacted]}"; }
+if [ ! -f scripts/db-migrate.js ]; then
+  echo "[deploy] migrate: NOT CHECKED - this commit has no scripts/db-migrate.js (it predates ADR-003); schema left as is"
+else
+  MIGRATE_URL=""
+  for f in website/.env.local "${GATETEST_UNIT_ENV_FILE:-/var/lib/gatetest/unit-env/platform.env}"; do
+    v="$(env_value "$f" DATABASE_URL)"
+    if [ -n "$v" ]; then MIGRATE_URL="$v"; fi
+  done
+  if [ -z "$MIGRATE_URL" ]; then MIGRATE_URL="${DATABASE_URL:-}"; fi
+  if [ -z "$MIGRATE_URL" ]; then
+    echo "[deploy] ERROR: migrate NOT CHECKED - no DATABASE_URL in website/.env.local, the platform.env vault file or the environment; the schema was not compared, nothing is swapped or restarted" >&2
+    exit 19
+  fi
+  PLAN_RC=0
+  PLAN_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --plan) 2>&1 )" || PLAN_RC=$?
+  say "$PLAN_OUT"
+  if [ "$PLAN_RC" -ne 0 ]; then
+    echo "[deploy] ERROR: migrate NOT CHECKED - the plan could not read the migration ledger (exit $PLAN_RC); nothing is swapped or restarted, the old build keeps serving" >&2
+    exit 19
+  fi
+  MIG_FROM="$(printf '%s' "$PLAN_OUT" | sed -nE 's/.*current=([0-9]+).*/\1/p' | head -n1)"
+  MIG_TO="$(printf '%s' "$PLAN_OUT" | sed -nE 's/.*latest=([0-9]+).*/\1/p' | head -n1)"
+  MIG_PENDING="$(printf '%s' "$PLAN_OUT" | sed -nE 's/.*pending=([0-9]+).*/\1/p' | head -n1)"
+  if [ -z "$MIG_FROM" ] || [ -z "$MIG_TO" ] || [ -z "$MIG_PENDING" ]; then
+    echo "[deploy] ERROR: migrate NOT CHECKED - the plan printed no current/latest/pending; nothing is swapped or restarted" >&2
+    exit 19
+  fi
+  if [ "$MIG_PENDING" -eq 0 ]; then
+    echo "[deploy] migrate: current at $MIG_FROM"
+  else
+    echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO); snapshot first"
+    SNAP_RC=0
+    SNAP_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --snapshot "${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}" --from "$MIG_FROM" --to "$MIG_TO") 2>&1 )" || SNAP_RC=$?
+    say "$SNAP_OUT"
+    if [ "$SNAP_RC" -ne 0 ]; then
+      echo "[deploy] ERROR: migrate snapshot failed (exit $SNAP_RC) - nothing was applied; nothing is swapped or restarted, the old build keeps serving" >&2
+      exit 20
+    fi
+    APPLY_RC=0
+    APPLY_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js) 2>&1 )" || APPLY_RC=$?
+    say "$APPLY_OUT"
+    if [ "$APPLY_RC" -ne 0 ]; then
+      echo "[deploy] ERROR: migrate apply failed (exit $APPLY_RC) - the failing migration is named above and its transaction rolled back; the snapshot is in ${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}; nothing is swapped or restarted, the old build keeps serving" >&2
+      exit 21
+    fi
+    echo "[deploy] migrate: applied, schema now at $MIG_TO"
+  fi
+fi
 step swap
 # Keep the previous build's hashed static files in the new one: a page the
 # old process rendered (or a tab left open across the deploy) still asks for
