@@ -60,6 +60,15 @@ async function readCapped(response, label) {
   return { html: Buffer.concat(chunks).toString('utf8') };
 }
 
+/** Release a response whose body is not going to be read: an unread body holds its socket until GC. */
+async function discardBody(response) {
+  try {
+    if (response && response.body && typeof response.body.cancel === 'function') await response.body.cancel();
+  } catch {
+    // error-ok: releasing an unread body is best effort; the verdict is already decided
+  }
+}
+
 async function fetchIframeHtml(src, pageUrl, opts) {
   let abs;
   try {
@@ -83,10 +92,12 @@ async function fetchIframeHtml(src, pageUrl, opts) {
     );
     // A redirect can leave the origin the check above approved: judge the URL the answer came from.
     if (!sameOrigin(got.url, pageUrl)) {
+      await discardBody(got.response);
       return notInspected('iframe-cross-origin', `iframe redirected to another origin (${new URL(got.url).host}) and was not inspected`);
     }
     const type = String(got.response.headers.get('content-type') || '');
     if (got.response.status !== 200 || !/html/i.test(type)) {
+      await discardBody(got.response);
       return notInspected('iframe-unreachable', `iframe ${abs.pathname} answered ${got.response.status} ${type || 'without a content type'}, not an HTML page`);
     }
     return await readCapped(got.response, abs.pathname);
