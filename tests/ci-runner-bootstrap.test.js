@@ -34,6 +34,45 @@ function aptPackages(text) {
   return m ? m[1].replace(/\\\n/g, ' ').split(/\s+/).filter(Boolean) : [];
 }
 
+
+const code = (text) => text.replace(/^\s*#(?!!).*$/gm, '');
+
+/** Lines naming the token file (path, TOKEN_FILE or token_file), comments excluded. */
+const tokenFileLines = (text) => code(text).split('\n').filter((l) => /registration\.token|\$\{?(TOKEN_FILE|token_file)\b/.test(l));
+
+/** The token file must stay root-only: any chmod / install mode that is not exactly 0600 or 0400 is a problem. */
+function tokenFileProblems(text) {
+  const out = [];
+  for (const l of tokenFileLines(text)) {
+    const chmod = l.match(/\bchmod\s+(?:-\S+\s+)*(\S+)/);
+    if (chmod && !/^0?[46]00$/.test(chmod[1])) out.push('token file is not root-only');
+    const inst = l.match(/\binstall\b.*?\s-m\s*(\S+)/);
+    if (inst && !/^0?[46]00$/.test(inst[1])) out.push('token file is not root-only');
+    if (/\bchown\b/.test(l) && !/\bchown\s+root:root\b/.test(l)) out.push('token file is not owned by root');
+  }
+  return [...new Set(out)];
+}
+
+/** Shell tracing prints every expanded command, token included: forbidden in every script that touches the token. */
+function xtraceProblems(text) {
+  const body = code(text);
+  const first = text.split('\n')[0];
+  const hit = /\bset\s+(?:-\S*\s+)*-[a-zA-Z]*x/.test(body) || /\bxtrace\b|BASH_XTRACEFD|\bPS4=/.test(body)
+    || /\b(?:ba)?sh\s+(?:-\S+\s+)*-[a-zA-Z]*x/.test(body) || /^#!.*\s-[a-zA-Z]*x/.test(first);
+  return hit ? ['enables shell tracing (xtrace)'] : [];
+}
+
+/** The token reaches the agent through its environment only: never as an argument to an external command. */
+function tokenArgvProblems(text) {
+  const out = [];
+  for (const l of code(text).split('\n')) {
+    const expands = /\$\{?(token|TOKEN|RUNNER_REGISTRATION_TOKEN|cred)\b/.test(l);
+    if (expands && /\b(bun|node|curl|wget|nft|exec|runner-agent|xargs|env|sh|bash)\b/.test(l)) out.push('token on a command line');
+    if (/--(registration-)?token\b/.test(l)) out.push('token flag on a command line');
+  }
+  return [...new Set(out)];
+}
+
 /** What a bootstrap script must provide for ci.yml, as a list of problems (empty = sound). */
 function bootstrapProblems(text) {
   const out = [];
@@ -50,7 +89,7 @@ function bootstrapProblems(text) {
   if (/\|\s*(sudo\s+)?(ba)?sh\b/.test(text.replace(/^\s*#.*$/gm, ''))) out.push('pipes a download into a shell');
   if (/\becho\b[^\n]*\$\{?(token|TOKEN|RUNNER_REGISTRATION_TOKEN)/.test(text)) out.push('echoes the token');
   if (PRODUCTION_NAMES.test(text.replace(/^\s*#.*$/gm, ''))) out.push('names a production credential or path');
-  if (/\bchmod\s+(-R\s+)?[0-7]*[2367]{1}\s+\/etc\/gatetest-ci\/registration\.token/.test(text)) out.push('token file is not root-only');
+  out.push(...tokenFileProblems(text));
   return out;
 }
 
@@ -67,6 +106,8 @@ function unitProblems(text) {
   if (/RUNNER_REGISTRATION_TOKEN=/.test(body)) out.push('token literal in the unit');
   if (/^EnvironmentFile=.*(\.env\.local|platform\.env|tallrig|\/opt\/gatetest\/|\/var\/lib\/gatetest\/)/m.test(body)) out.push('loads a production env file');
   if (!/^TasksMax=\d{4,}$/m.test(body)) out.push('no explicit TasksMax (the pthread_create failure of publish run 4)');
+  if (!/^RestartSec=([3-9]\d|\d{3,})$/m.test(body)) out.push('restart backoff under 30 s');
+  if (!/^StartLimitIntervalSec=[1-9]\d*$/m.test(body) || !/^StartLimitBurst=\d+$/m.test(body)) out.push('no start limit');
   if (!/^RUNNER_SINGLE_JOB=1$|Environment=RUNNER_SINGLE_JOB=1/m.test(body)) out.push('not one job per process');
   return out;
 }
@@ -158,6 +199,8 @@ describe('ci-runner: systemd unit invariants (real file, then a planted violatio
     ['LoadCredential=registration.token:/etc/gatetest-ci/registration.token', 'Environment=RUNNER_REGISTRATION_TOKEN=glrr_x', 'token is not a systemd credential'],
     ['TasksMax=16384', 'TasksMax=infinity', 'no explicit TasksMax (the pthread_create failure of publish run 4)'],
     ['Environment=RUNNER_SINGLE_JOB=1', '', 'not one job per process'],
+    ['RestartSec=30', 'RestartSec=2', 'restart backoff under 30 s'],
+    ['StartLimitBurst=5', '', 'no start limit'],
   ];
   for (const [from, to, problem] of planted) {
     it(`control: planting "${to || '(removed)'}" is reported as "${problem}"`, () => {
@@ -173,7 +216,7 @@ describe('ci-runner: systemd unit invariants (real file, then a planted violatio
     const start = read(`${DIR}/gatetest-ci-runner-start`);
     assert.match(start, /\[ ! -s "\$state_file" \]/);
     assert.match(start, /CREDENTIALS_DIRECTORY/);
-    assert.ok(!/set -x|\bxtrace\b/.test(start), 'the wrapper must never trace');
+    assert.match(start, /^exec \/usr\/local\/bin\/bun run \/opt\/gluecron-runner\/src\/runner-agent\.ts$/m, 'the agent must be started with no token argument');
   });
 });
 
@@ -201,5 +244,52 @@ describe('ci-runner: the egress wall', () => {
   });
   it('the runner unit refuses to start without it (fail closed)', () => {
     assert.match(UNIT, /^Requires=gatetest-ci-nftables\.service$/m);
+  });
+});
+
+describe('ci-runner: the token file stays root-only, untraced and off every command line', () => {
+  const touching = ['bootstrap.sh', 'gatetest-ci-runner-start', 'gatetest-ci-set-token', 'gatetest-ci-forget-token'];
+  const SET = read(`${DIR}/gatetest-ci-set-token`);
+  it('the real scripts are sound', () => {
+    for (const f of touching) {
+      const t = read(`${DIR}/${f}`);
+      assert.deepEqual(xtraceProblems(t), [], `${f} traces`);
+      assert.deepEqual(tokenArgvProblems(t), [], `${f} puts the token on a command line`);
+      assert.deepEqual(tokenFileProblems(t), [], `${f} loosens the token file`);
+    }
+    assert.match(SET, /^umask 077|\( umask 077;/m);
+    assert.match(SET, /chmod 0600 \/etc\/gatetest-ci\/registration\.token/);
+    assert.match(BOOTSTRAP, /chmod 0600 "\$TOKEN_FILE"/);
+  });
+  for (const mode of ['0644', '0640', '0660', '0604', '0666', '0700', '644', 'g+r', 'a+r', 'o+r']) {
+    it(`control: chmod ${mode} on the token file is reported (bootstrap and set-token)`, () => {
+      assert.deepEqual(tokenFileProblems(`${BOOTSTRAP}\nchmod ${mode} "$TOKEN_FILE"\n`), ['token file is not root-only']);
+      assert.deepEqual(tokenFileProblems(`${SET}\nchmod ${mode} /etc/gatetest-ci/registration.token\n`), ['token file is not root-only']);
+    });
+  }
+  it('control: install -m 0644 and a chown to another owner are reported; 0400 is allowed', () => {
+    assert.deepEqual(tokenFileProblems('install -m 0644 -o root -g root /dev/null "$TOKEN_FILE"\n'), ['token file is not root-only']);
+    assert.deepEqual(tokenFileProblems('chown gatetest-ci "$TOKEN_FILE"\n'), ['token file is not owned by root']);
+    assert.deepEqual(tokenFileProblems('chmod 0400 "$TOKEN_FILE"\n'), []);
+  });
+  for (const plant of ['set -x', 'set -euxo pipefail', 'set -o xtrace', 'set -eux', 'bash -x /bin/true', 'bash -euxo pipefail -c true', '#!/usr/bin/env bash -x']) {
+    it(`control: "${plant}" is reported as tracing in every token-touching script`, () => {
+      for (const f of touching) {
+        const t = read(`${DIR}/${f}`);
+        const planted = plant.startsWith('#!') ? t.replace(/^#!.*/, plant) : `${t}\n${plant}\n`;
+        assert.deepEqual(xtraceProblems(planted), ['enables shell tracing (xtrace)'], f);
+      }
+    });
+  }
+  it('control: a comment mentioning xtrace and "set -euo pipefail" stay quiet', () => {
+    assert.deepEqual(xtraceProblems('#!/usr/bin/env bash\n# never set -x here (xtrace)\nset -euo pipefail\n'), []);
+  });
+  for (const plant of ['exec /usr/local/bin/bun run agent.ts "$RUNNER_REGISTRATION_TOKEN"', 'curl -d "$token" https://x.invalid', 'node agent.js --token "$token"', 'bun run agent.ts --registration-token glrr_x']) {
+    it(`control: "${plant}" is reported as a token on a command line`, () => {
+      assert.ok(tokenArgvProblems(`${read(`${DIR}/gatetest-ci-runner-start`)}\n${plant}\n`).length > 0);
+    });
+  }
+  it('control: the environment hand-off the wrapper really uses stays quiet', () => {
+    assert.deepEqual(tokenArgvProblems('RUNNER_REGISTRATION_TOKEN="$(tr -d \'[:space:]\' < "$cred")"\nexport RUNNER_REGISTRATION_TOKEN\n'), []);
   });
 });

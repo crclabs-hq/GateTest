@@ -5,6 +5,9 @@ After=network-online.target gatetest-ci-nftables.service
 Wants=network-online.target
 # The kernel egress table must be loaded before any job can run (fail closed).
 Requires=gatetest-ci-nftables.service
+# At most 5 starts in 10 minutes, then the unit stays failed (see RestartSec below).
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -31,8 +34,10 @@ EnvironmentFile=/etc/gatetest-ci/runner.env
 LoadCredential=registration.token:/etc/gatetest-ci/registration.token
 ExecStart=/usr/local/libexec/gatetest-ci-runner-start
 ExecStartPost=+/usr/local/libexec/gatetest-ci-forget-token
+# A stale or revoked token makes every start fail: back off, then stop and surface
+# (systemctl --failed) instead of looping every 2 s. Reset with `systemctl reset-failed`.
 Restart=always
-RestartSec=2
+RestartSec=30
 TimeoutStartSec=120
 TimeoutStopSec=30
 KillMode=control-group
