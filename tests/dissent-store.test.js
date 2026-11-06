@@ -10,6 +10,7 @@ const { describe, it, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 const ledger = require('./helpers/schema-ledger');
+const baseline = require('fs').readFileSync(path.resolve(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
 
 // The dissent table is created by the migration runner (ADR-003); the store only asks the ledger.
 beforeEach(() => ledger.at(1));
@@ -95,6 +96,17 @@ describe('hashReviewer', () => {
 // ---------- ensureDissentTable ----------
 
 describe('ensureDissentTable', () => {
+  it('the table and all 4 indexes this store reads through are defined in the baseline migration', () => {
+    assert.match(baseline, /CREATE TABLE IF NOT EXISTS dissent \(/);
+    assert.match(baseline, /repo_url_hash TEXT NOT NULL/);
+    assert.match(baseline, /pattern_hash TEXT,/);
+    assert.match(baseline, /reviewer_hash TEXT,/);
+    assert.match(baseline, /idx_dissent_module_pattern/);
+    assert.match(baseline, /idx_dissent_created/);
+    assert.match(baseline, /idx_dissent_repo/);
+    assert.match(baseline, /idx_dissent_kind/);
+  });
+
   it('runs no DDL: dissent and its indexes belong to the migration runner', async () => {
     const sql = makeFakeSql();
     await ensureDissentTable(sql);

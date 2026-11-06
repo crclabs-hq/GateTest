@@ -10,6 +10,7 @@ const { describe, it, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 const ledger = require('./helpers/schema-ledger');
+const baseline = require('fs').readFileSync(path.resolve(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
 
 // The table is created by the migration runner (ADR-003); the store only asks the ledger.
 beforeEach(() => ledger.at(1));
@@ -172,6 +173,15 @@ describe('recommendedAction', () => {
 // ---------- ensureModuleConfidenceTable ----------
 
 describe('ensureModuleConfidenceTable', () => {
+  it('the table, its UNIQUE key and the 3 indexes are defined in the baseline migration', () => {
+    assert.match(baseline, /CREATE TABLE IF NOT EXISTS module_confidence \(/);
+    assert.match(baseline, /score NUMERIC\(4,3\) NOT NULL/);
+    assert.match(baseline, /UNIQUE \(module, pattern_hash\)/);
+    assert.match(baseline, /idx_module_confidence_module/);
+    assert.match(baseline, /idx_module_confidence_updated/);
+    assert.match(baseline, /idx_module_confidence_low_score/);
+  });
+
   it('runs no DDL: module_confidence and its indexes belong to the migration runner', async () => {
     const sql = makeFakeSql();
     await ensureModuleConfidenceTable(sql);
