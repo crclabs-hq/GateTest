@@ -1,0 +1,105 @@
+// ONE SCHEMA HOME (ADR-003 stage 1). DDL lives in website/migrations/; the files
+// that still create tables inline are an explicit allow-list that only shrinks
+// (stage 3 removes a file per store converted; stage 4 empties it). A new file
+// with CREATE TABLE / ALTER TABLE / CREATE INDEX fails here.
+//
+// Control pair (Doctrine 3): the detector fires on a planted new file and on an
+// allow-listed path, and stays quiet on a comment, on the SQL linter's own strings
+// and on website/migrations/ itself. Then the real tree is judged by that detector.
+
+'use strict';
+
+const { describe, it, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+const { DDL_ALLOW_LIST, NOT_DDL, filesWithDdl, statementsOf, schemaNames, ROOT } = require('./helpers/ddl-extract');
+const { parseBlocks } = require('../website/app/lib/migrate/runner');
+
+const roots = [];
+function plant(files) {
+  const root = makeTempDir('gt-schema-home-');
+  roots.push(root);
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), body);
+  }
+  return root;
+}
+afterEach(() => { for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true }); });
+
+const DDL = 'const q = sql`CREATE TABLE IF NOT EXISTS planted (id INT)`;\n';
+
+describe('the DDL detector (control pair)', () => {
+  it('fires on a planted new file, on every DDL verb, in a quoted string too', () => {
+    const root = plant({
+      'website/app/lib/new-store.js': DDL,
+      'scripts/alter.js': 'run("ALTER TABLE t ADD COLUMN IF NOT EXISTS c INT");\n',
+      'src/idx.js': "run('CREATE UNIQUE INDEX IF NOT EXISTS i ON t (c)');\n",
+    });
+    assert.deepEqual(filesWithDdl(root), ['scripts/alter.js', 'src/idx.js', 'website/app/lib/new-store.js']);
+  });
+  it('is quiet on comments, on the linter\'s own strings and on website/migrations/', () => {
+    const root = plant({
+      'website/app/lib/note.js': `// CREATE TABLE IF NOT EXISTS commented (id INT)\n/* ALTER TABLE x ADD COLUMN y INT */\nconst a = 1;\n`,
+      'src/modules/sql-migrations.js': DDL,
+      'website/app/lib/scan-modules/migrations.ts': DDL,
+      'website/migrations/schema/0002_x.sql': 'CREATE TABLE IF NOT EXISTS home (id INT)\n',
+    });
+    assert.deepEqual(filesWithDdl(root), []);
+  });
+  it('a file not on the allow-list is a violation; an allow-listed path is not', () => {
+    const root = plant({ 'website/app/lib/new-store.js': DDL, [DDL_ALLOW_LIST[0]]: DDL });
+    const found = filesWithDdl(root);
+    assert.deepEqual(found.filter((f) => !DDL_ALLOW_LIST.includes(f)), ['website/app/lib/new-store.js']);
+    assert.ok(found.includes(DDL_ALLOW_LIST[0]));
+  });
+});
+
+describe('the real tree', () => {
+  const found = filesWithDdl();
+
+  it('no DDL outside website/migrations/ except the allow-list', () => {
+    const extra = found.filter((f) => !DDL_ALLOW_LIST.includes(f));
+    assert.deepEqual(extra, [], `new DDL belongs in a numbered file under website/migrations/schema/, not in: ${extra.join(', ')}`);
+  });
+
+  it('the allow-list only shrinks: an entry with no DDL left must be removed', () => {
+    assert.deepEqual(DDL_ALLOW_LIST.filter((f) => !found.includes(f)), [], 'remove these from DDL_ALLOW_LIST in tests/helpers/ddl-extract.js');
+  });
+
+  it('the allow-list is sorted, unique and never lists the exempt linter files', () => {
+    assert.deepEqual([...DDL_ALLOW_LIST], [...DDL_ALLOW_LIST].sort());
+    assert.equal(new Set(DDL_ALLOW_LIST).size, DDL_ALLOW_LIST.length);
+    assert.deepEqual(DDL_ALLOW_LIST.filter((f) => NOT_DDL.includes(f)), []);
+    assert.equal(DDL_ALLOW_LIST.length, 42, 'size changed: update this number in the same commit that shrinks the list');
+  });
+
+  it('no allow-listed statement is built by interpolation (the extractor could not read it)', () => {
+    const interp = DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).filter((s) => s.interpolated);
+    assert.deepEqual(interp.map((s) => `${s.file}:${s.line}`), []);
+  });
+});
+
+describe('baseline and stores cannot disagree', () => {
+  const baseline = fs.readFileSync(path.join(ROOT, 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+  const inBaseline = schemaNames(parseBlocks(baseline).blocks);
+  const inStores = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql));
+
+  it('the same tables, both directions', () => {
+    assert.deepEqual(inBaseline.tables.filter((t) => !inStores.tables.includes(t)), [], 'only in the baseline');
+    assert.deepEqual(inStores.tables.filter((t) => !inBaseline.tables.includes(t)), [], 'a store creates a table the baseline lacks: add a migration');
+    assert.equal(inBaseline.tables.length, 62);
+  });
+
+  it('the same indexes, both directions', () => {
+    assert.deepEqual(inBaseline.indexes.filter((t) => !inStores.indexes.includes(t)), []);
+    assert.deepEqual(inStores.indexes.filter((t) => !inBaseline.indexes.includes(t)), []);
+  });
+
+  it('control: a planted store table would be reported as missing from the baseline', () => {
+    const planted = schemaNames([...DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql), 'CREATE TABLE IF NOT EXISTS planted_table (id INT)']);
+    assert.deepEqual(planted.tables.filter((t) => !inBaseline.tables.includes(t)), ['planted_table']);
+  });
+});
