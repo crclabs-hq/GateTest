@@ -30,8 +30,10 @@ export const metadata = { alternates: { canonical: "/" } };
 
 export default function Home() {
   const modules = siteStats.modules.total;
-  const corpusSize = precision.repos.filter((r) => typeof r.ceiling === "number").length;
-  const clean = precision.repos.filter((r) => typeof r.ceiling === "number" && r.blocking === 0).length;
+  // Every pinned repo counts, the recall-floor control (NodeGoat, no ceiling) included:
+  // filtering on `ceiling` dropped it and the page said 19 over a corpus of 20.
+  const corpusSize = precision.repos.length;
+  const clean = precision.repos.filter((r) => r.blocking === 0).length;
 
   return (
     <main>

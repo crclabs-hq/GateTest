@@ -33,7 +33,7 @@ export function Pricing() {
   return (
     <div className="overflow-x-auto">
       <SalesPausedNotice />
-      <table className="v2-table">
+      <table className="v2-table v2-table-stack">
         <thead>
           <tr>
             <th>Tier</th>
@@ -46,30 +46,30 @@ export function Pricing() {
         <tbody>
           {rows.map((r) => (
             <tr key={r.key}>
-              <td className="whitespace-nowrap font-medium">{r.name}</td>
-              <td className="v2-mono whitespace-nowrap">{r.price}</td>
-              <td className="text-[var(--v2-muted)] whitespace-nowrap">{r.kind}</td>
-              <td className="text-[var(--v2-muted)] whitespace-nowrap">{r.modules}</td>
-              <td className="text-[var(--v2-muted)] min-w-72">{r.description}</td>
+              <td data-label="Tier" className="whitespace-nowrap font-medium">{r.name}</td>
+              <td data-label="Price" className="v2-mono whitespace-nowrap">{r.price}</td>
+              <td data-label="Billing" className="text-[var(--v2-muted)]">{r.kind}</td>
+              <td data-label="Scope" className="text-[var(--v2-muted)]">{r.modules}</td>
+              <td data-label="What you get" className="text-[var(--v2-muted)] min-w-56">{r.description}</td>
             </tr>
           ))}
           {/* The No-Slop Gate has its own checkout (per org, key-based), so it is not a TIERS row; its price is the one constant. */}
           <tr data-no-slop-gate>
-            <td className="whitespace-nowrap font-medium">{NO_SLOP_GATE_NAME.replace(/^GateTest /, "")}</td>
-            <td className="v2-mono whitespace-nowrap">${NO_SLOP_GATE_USD_PER_MONTH}/mo</td>
-            <td className="text-[var(--v2-muted)] whitespace-nowrap">subscription · per org</td>
-            <td className="text-[var(--v2-muted)] whitespace-nowrap">no-slop suite</td>
-            <td className="text-[var(--v2-muted)] min-w-[18rem]">
+            <td data-label="Tier" className="whitespace-nowrap font-medium">{NO_SLOP_GATE_NAME.replace(/^GateTest /, "")}</td>
+            <td data-label="Price" className="v2-mono whitespace-nowrap">${NO_SLOP_GATE_USD_PER_MONTH}/mo</td>
+            <td data-label="Billing" className="text-[var(--v2-muted)]">subscription · per org</td>
+            <td data-label="Scope" className="text-[var(--v2-muted)]">no-slop suite</td>
+            <td data-label="What you get" className="text-[var(--v2-muted)] min-w-56">
               One key for every repo in your org. Checks: {NO_SLOP_GATE_CHECKS.join("; ").toLowerCase()}. Included in Full, Scan + Fix, Forensic and Continuous.{" "}
               <Link href="/no-slop" className="text-accent hover:underline">Details</Link>
             </td>
           </tr>
           <tr>
-            <td className="font-medium">Enterprise</td>
-            <td className="v2-mono">contact</td>
-            <td className="text-[var(--v2-muted)]">invoiced</td>
-            <td className="text-[var(--v2-muted)]">same engine</td>
-            <td className="text-[var(--v2-muted)]">custom scan volume, raised AI-review budget, priority support, invoicing on your terms</td>
+            <td data-label="Tier" className="font-medium">Enterprise</td>
+            <td data-label="Price" className="v2-mono">contact</td>
+            <td data-label="Billing" className="text-[var(--v2-muted)]">invoiced</td>
+            <td data-label="Scope" className="text-[var(--v2-muted)]">same engine</td>
+            <td data-label="What you get" className="text-[var(--v2-muted)]">custom scan volume, raised AI-review budget, priority support, invoicing on your terms</td>
           </tr>
         </tbody>
       </table>
