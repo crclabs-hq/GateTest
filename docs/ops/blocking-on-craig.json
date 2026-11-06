@@ -1,5 +1,5 @@
 {
-          "updated": "2026-11-04",
+          "updated": "2026-11-06",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -797,6 +797,36 @@
                               "step": "Create a Gluecron bot user or deploy token with read-only access to the 12 estate repos and store it in the GateTest vault (/admin/secrets) as the sweep's credential; the Gluecron session says which token kind it supports.",
                               "where": "Gluecron token settings, then /admin/secrets",
                               "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "zoobicon-estate-key",
+                              "title": "Issue Zoobicon its complimentary No-Slop estate key",
+                              "since": "2026-11-05",
+                              "unblocks": "Zoobicon sessions get the licensed noSlop module (and everything else) through the MCP without Stripe.",
+                              "step": "/admin → API Keys → Estate keys: org `zoobicon`, label \"Zoobicon production\", Issue key, step-up, copy the gtns_ key (shown once), then `export GATETEST_API_KEY=…` in your shell profile. Never paste it into chat.",
+                              "where": "gatetest.io /admin, then your shell profile",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "enable-queue-drain",
+                              "title": "Enable the long-lived queue-drain service on the box",
+                              "since": "2026-11-05",
+                              "unblocks": "Scans start within seconds instead of waiting up to 2 minutes for the tick (GT-F.120, PR 8043).",
+                              "step": "`sudo systemctl enable --now gatetest-queue-drain.service`, then `systemctl status gatetest-queue-drain` shows active.",
+                              "where": "the production box",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "gatetest-io-tallrig-txt",
+                              "title": "Add the Tallrig verification TXT for gatetest.io",
+                              "since": "2026-11-06",
+                              "unblocks": "Tallrig verifies gatetest.io (gatetest.ai and www.gatetest.ai already verified, per tallrig-dc 2026-11-06).",
+                              "step": "TXT `_vapron-verify.gatetest.io` = `vapron-verify=5a79e805a72f775bf35dbe5a`.",
+                              "where": "the gatetest.io DNS provider",
+                              "priority": 2,
                               "done": false
                     }
           ]
