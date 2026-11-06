@@ -412,11 +412,10 @@
                               "title": "Add NPM_TOKEN as a Gluecron repo secret so releases and the MCP registry listings can publish (D-I)",
                               "since": "2026-10-31",
                               "unblocks": "The v1.63.0 npm release (Zoobicon's npx MCP still runs cli 1.62.0 and gets none of the 2026-11-05 fixes until it ships), GT-D.6 listings (official MCP Registry, GitHub MCP Registry, VS Code gallery) and every later npm release from Gluecron. Measured 2026-11-06 with gluecron_list_repo_secrets: the repo holds CRON_SECRET only. Once it is set, tell the session and it pushes the v1.63.0 tag.",
-                              "step": "On npmjs.com create a granular automation token for @gatetest packages; paste it into Gluecron → ccantynz/gatetest → Settings → Secrets as NPM_TOKEN. Never paste it into chat.",
+                              "step": "Done 2026-11-06: Craig replaced NPM_TOKEN (Gluecron secret updated_at 2026-11-06T14:00:24Z) with a token that bypasses 2FA; @gatetest/cli 1.63.0 published to npm the same day (run 5c879209). mcp-server 1.3.0 published the same day (run 554367ef, #7, success 16:22Z; npm view 1.3.0). Original step: On npmjs.com create a granular automation token for @gatetest packages; paste it into Gluecron → ccantynz/gatetest → Settings → Secrets as NPM_TOKEN. Never paste it into chat.",
                               "where": "npmjs.com tokens; Gluecron repo secrets",
                               "priority": 1,
-                              "done": true,
-      "resolved": "2026-11-06: Craig replaced NPM_TOKEN (Gluecron secret updated_at 2026-11-06T14:00:24Z) with a token that bypasses 2FA; @gatetest/cli 1.63.0 published to npm the same day (run 5c879209). mcp-server 1.3.0 published the same day (run 554367ef, #7, success 16:22Z; npm view 1.3.0)."
+                              "done": true
                     },
                     {
                               "id": "review-pr-6663",
