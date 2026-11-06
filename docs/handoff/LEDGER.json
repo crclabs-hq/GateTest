@@ -1,10 +1,19 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-11-06T03:00:00Z",
+  "asOf": "2026-11-06T16:30:00Z",
   "buildPlan": "docs/plans/build-plan.json",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced. Production deploys from Gluecron main by pull-deploy within ~2 minutes of every merge (measured 2026-10-23T23:14Z: gatetest.io/api/platform-status commit 304e8c27 = the PR 6541 merge, builtAt 23:12:46Z, healthy). Every merge to main is therefore a production deploy.",
   "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron, or auto-merge armed — by the orchestrator only, and only after an APPROVE recorded on the exact current head. Gluecron does not disarm auto-merge on a push (an armed PR merges by itself once CI and every required check are green and no reviewer with write access has requested changes; our reviews are comments, not formal changes-requested), so the disarm is the orchestrator's step: (a) immediately before arming, the orchestrator re-reads the PR head SHA and arms only if it equals the SHA named in the APPROVE; (b) nobody pushes to an armed PR's head — to push a fix or a merge of main, first disarm (gluecron_set_auto_merge enabled:false), then push, then the re-review (or, for a head whose extra commits are only merges of main, the merge-commit check above, which keeps the approval per DOCTRINE §11), then re-arm; (c) a push to an armed head found later is disarmed at once and treated as unreviewed. Builders and reviewers never call merge, approve or auto-merge. Gluecron main is not branch-protected (read 2026-10-25: protected:false), so this paragraph is the protection. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
   "entries": [
+    {
+      "id": "record-session-2026-11-06",
+      "kind": "decision",
+      "owner": "any session (orchestrator)",
+      "title": "2026-11-06: cli 1.63.0 released to npm; mcp-server 1.3.0 publishing; the account has no own CI runner (shared-pool exhaustion), ADR-013 designed",
+      "ref": "ADR docs/plans/ADR-013-own-ci-runner.md (PR 8231, GT-F.149); Gluecron runs 5c879209 (#6 published cli), ff033325 (#4) and 4ec88985 (#5) died on pthread_create EAGAIN, 554367ef (#7 mcp publish)",
+      "state": "Measured 2026-11-06: npm @gatetest/cli 1.63.0, @gatetest/mcp-server 1.2.1 (1.3.0 pending, run #7 waiting for a runner); production /api/platform-status commit bc2e239c = origin/main, healthy. Merged today: 8222 (db-backup real-PG suite to tests/heavy; fakeFixDetector cross-file moves), 8032 (/api/status adminAllowlist booleans), 8036 (five website visible defects), 8231 (ADR-013). Armed or pending: 7829 (GT-F.106 lazy modules), 8238 (module load failure reports NOT CHECKED), 8240 (verify window), 8169 (rerun of tag publishes). ccantynz has no own runner; the shared pool had 7 slots and 16 queued at 14:35Z. Run #6 post-publish verify gave up after 113 s and skipped the mcp publish.",
+      "nextAction": "Confirm mcp-server 1.3.0 on npm; merge the armed PRs under the merge contract. Craig: the runner-box steps in ADR-013 section 9 (order gatetest-ci-1, DNS A record, confirm Gluecron app IP, run bootstrap, type the registration token on the box, later allowSharedOverflow); see blocking-on-craig.json item ci-runner-box."
+    },
     {
       "id": "record-gatetest-1-cutover-2026-11-04",
       "kind": "box-step",
@@ -28,9 +37,9 @@
       "kind": "decision",
       "owner": "Gatetest pinned session (ccanty48co) → ccantynz@gmail.com",
       "title": "2026-11-03 handoff (95% usage): zero-trust, own-box, hardening and scanner-isolation work merged; gatetest-1 and backup box not yet bootstrapped",
-      "ref": "docs/handoff/HANDOFF_2026-11-03_ccanty48co.md + CHATLOG_2026-10-31_to_2026-11-03_ccanty48co.md. Merged: 7876 7877 7886 7888 7889 (and earlier 7824-7862). WIP branch: fix/bootstrap-scan-users @ 897d396d (pushed, no PR).",
-      "state": "Production /api/platform-status at handoff: cb6b5434 True up-to-date 0 2026-11-03T05:00 (commit, healthy, last pull-deploy result, consecutive failures, read time UTC). gatetest-1: bootstrap run 2 stopped at units step (nft rule names users gatetest-scan/gatetest-scanjob that nothing creates); fix WIP on fix/bootstrap-scan-users. gatetest-backup-1: not bootstrapped (needs Craig's GPG recipient key). verify-host @cb6b5434 shared; Gluecron git-1 42 PASS / 0 FAIL. ci-1 lacks docker label by design; GateTest only needs `self`.",
-      "nextAction": "Finish/review/merge fix/bootstrap-scan-users (incl. end-to-end Docker bootstrap), re-run ~/gatetest-setup-box1.sh, verify-host --profile app; Craig creates the backup GPG key; bootstrap backup box + offbox-enroll; pick DB-copy window; migrate Neon→local with verify; end-to-end checks before any A record moves. Do not treat box 161 as destroyable until Gluecron, vapron-dns and Jarvis memory leave it."
+      "ref": "docs/handoff/HANDOFF_2026-11-03_ccanty48co.md + CHATLOG_2026-10-31_to_2026-11-03_ccanty48co.md. Merged: 7876 7877 7886 7888 7889 (and earlier 7824-7862). WIP branch fix/bootstrap-scan-users @ 897d396d is fully contained in main (no diff, measured 2026-11-06).",
+      "state": "Production /api/platform-status at handoff: cb6b5434 True up-to-date 0 2026-11-03T05:00 (commit, healthy, last pull-deploy result, consecutive failures, read time UTC). gatetest-1: bootstrap run 2 stopped at units step (nft rule names users gatetest-scan/gatetest-scanjob that nothing creates); fix landed in main (fix/bootstrap-scan-users has no diff against main, measured 2026-11-06); the Docker bootstrap proof tests/heavy/bootstrap-docker-proof.test.js passed on main 79ff355a. gatetest-backup-1: not bootstrapped (needs Craig's GPG recipient key). verify-host @cb6b5434 shared; Gluecron git-1 42 PASS / 0 FAIL. ci-1 lacks docker label by design; GateTest only needs `self`.",
+      "nextAction": "Re-run ~/gatetest-setup-box1.sh, verify-host --profile app; Craig creates the backup GPG key; bootstrap backup box + offbox-enroll; pick DB-copy window; migrate Neon→local with verify; end-to-end checks before any A record moves. Do not treat box 161 as destroyable until Gluecron, vapron-dns and Jarvis memory leave it."
     },
     {
       "id": "record-session-2026-11-02c-ccanty48co",
@@ -302,8 +311,8 @@
       "title": "ci(release): publish @gatetest/cli from a Gluecron tag workflow",
       "ref": "Gluecron ccantynz/gatetest PR 6518, branch chore/g2-npm-release-on-gluecron",
       "head": "95246a603fdb67bacea261aab9003c193898739e",
-      "state": "MERGED 2026-10-23T23:29Z at 95246a60 — CI — merge gate run 295 GREEN on the exact head; independent review recorded on the PR (comment fc622fe8); merge record posted. publish.yml live on Gluecron; blocked on NPM_TOKEN (decision-npm-release-path).",
-      "nextAction": "Craig: NPM_TOKEN into Gluecron secrets, then a dry_run=true 'Publish to npm' on main.",
+      "state": "MERGED 2026-10-23T23:29Z at 95246a60 — CI — merge gate run 295 GREEN on the exact head; independent review recorded on the PR (comment fc622fe8); merge record posted. publish.yml live on Gluecron. NPM_TOKEN done: Craig replaced the Gluecron secret 2026-11-06 ~14:00Z (updated_at 2026-11-06T14:00:24Z) with a token that bypasses 2FA. @gatetest/cli 1.63.0 is on npm (Gluecron run 5c879209, Publish to npm #6, measured with npm view 2026-11-06); @gatetest/mcp-server 1.3.0 is NOT yet on npm (npm serves 1.2.1), publish dispatched as run 554367ef (#7).",
+      "nextAction": "Confirm @gatetest/mcp-server 1.3.0 on npm (npm view) once run #7 finishes; if it did not publish, rerun after PR 8240 (verify window) merges.",
       "owner": "any session"
     },
     {
