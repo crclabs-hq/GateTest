@@ -44,6 +44,10 @@ const VERIFY_BUDGET_MS = 600_000;
 const VERIFY_INTERVAL_MS = 10_000;
 const VERIFY_INTERVAL_CAP_MS = 60_000;
 const VERIFY_BACKOFF = 1.5;
+// Errors that cannot clear by waiting (auth, usage) fail at once. Everything
+// else (E404, E429, E5xx, ETIMEDOUT, ECONNRESET, empty stderr, ...) is
+// propagation or a network blip and retries inside the budget.
+const VERIFY_FATAL_ERRORS = /\b(E401|E403|ENEEDAUTH|EUSAGE)\b/;
 
 const out = (line) => process.stdout.write(`${line}\n`);
 
@@ -223,9 +227,7 @@ async function runVerify({ dir, mode, prerelease, exec, sleep, now = Date.now, b
       }
       return { state: 'ok', distTag, distTagVersion };
     }
-    // Only "not there yet" (E404) or a stale answer is propagation; any other
-    // registry error is real and fails now instead of burning the budget.
-    if (r.code !== 0 && !/E404/.test(r.stderr)) {
+    if (r.code !== 0 && VERIFY_FATAL_ERRORS.test(r.stderr)) {
       log(`post-publish check: FAILED — npm view ${id} errored after ${i} attempt(s), ${elapsed()} (${last})`);
       return failed(`npm view ${id} errored: ${last}`);
     }

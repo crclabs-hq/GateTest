@@ -377,15 +377,45 @@ describe('runVerify — the post-publish smoke is three-state', () => {
     assert.match(lines.join('\n'), /FAILED — npm does not serve @gatetest\/cli@1\.63\.0 after \d+ s \(budget 600 s/);
   });
 
-  it('a real (non-404) registry error fails at once without sleeping', async () => {
+  const err = (stderr) => ({ code: 1, stdout: '', stderr });
+  for (const stderr of ['npm error code E503', 'npm error code ETIMEDOUT', 'npm error code ECONNRESET', '']) {
+    it(`a transient error (${stderr || 'empty stderr'}) is retried, then passes once served`, async () => {
+      const dir = pkgDir('@gatetest/cli', '1.63.0');
+      const c = clock();
+      let n = 0;
+      const npm = fakeNpm({
+        view: async (args) => {
+          if (args[1] !== '@gatetest/cli@1.63.0') return { code: 0, stdout: '1.63.0\n', stderr: '' };
+          return ++n <= 3 ? err(stderr) : { code: 0, stdout: '1.63.0\n', stderr: '' };
+        },
+      });
+      const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: quiet });
+      assert.equal(r.state, 'ok');
+      assert.equal(c.sleeps.length, 3);
+    });
+  }
+
+  for (const code of ['E401', 'E403']) {
+    it(`${code} fails on attempt 1 without sleeping`, async () => {
+      const dir = pkgDir('@gatetest/cli', '1.63.0');
+      const c = clock();
+      const npm = fakeNpm({ view: async () => err(`npm error code ${code}\nnpm error denied`) });
+      const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: quiet });
+      assert.equal(r.state, 'failed');
+      assert.match(r.reason, new RegExp(code));
+      assert.equal(npm.calls.length, 1);
+      assert.equal(c.sleeps.length, 0);
+    });
+  }
+
+  it('a transient error for the whole budget FAILS with the elapsed time', async () => {
     const dir = pkgDir('@gatetest/cli', '1.63.0');
     const c = clock();
-    const npm = fakeNpm({ view: async () => ({ code: 1, stdout: '', stderr: 'npm error code E401\nnpm error Unable to authenticate' }) });
-    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: quiet });
+    const lines = [];
+    const npm = fakeNpm({ view: async () => err('npm error code ETIMEDOUT') });
+    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: (l) => lines.push(l) });
     assert.equal(r.state, 'failed');
-    assert.match(r.reason, /E401/);
-    assert.equal(npm.calls.length, 1);
-    assert.equal(c.sleeps.length, 0);
+    assert.match(lines.join('\n'), /after \d+ s \(budget 600 s; last: npm error code ETIMEDOUT/);
   });
 
   it('the poll interval backs off and is capped', async () => {
