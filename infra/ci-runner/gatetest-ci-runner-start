@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Start wrapper for gatetest-ci-runner.service. Runs as the unprivileged runner user.
+# The one-time registration token arrives as a systemd credential and is handed to
+# the agent through its environment only while the runner has no saved registration;
+# afterwards a restart needs no token. The token is never printed, logged or passed
+# on a command line.
+set -euo pipefail
+
+state_file=/var/lib/gatetest-ci/state/registration.json
+cred="${CREDENTIALS_DIRECTORY:-}/registration.token"
+
+if [ ! -s "$state_file" ] && [ -n "${CREDENTIALS_DIRECTORY:-}" ] && [ -s "$cred" ]; then
+  RUNNER_REGISTRATION_TOKEN="$(tr -d '[:space:]' < "$cred")"
+  export RUNNER_REGISTRATION_TOKEN
+fi
+
+exec /usr/local/bin/bun run /opt/gluecron-runner/src/runner-agent.ts

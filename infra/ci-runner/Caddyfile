@@ -1,0 +1,17 @@
+# GateTest CI box front door (ADR-013). The Gluecron app dials a registered account
+# runner over https at a public address (Gluecron docs/ops/RUNNER-POOL.md, "Account-
+# owned runners"); Caddy terminates TLS (certificates issue by HTTP-01, so port 80
+# stays open) and hands every request to the runner agent on loopback. Port 443 is
+# open in the firewall to the Gluecron app address only (bootstrap.sh, ufw), and the
+# agent itself refuses a request without its dispatch token: two layers.
+#
+# The hostname and the ACME contact come from the environment (bootstrap.sh writes
+# them into a Caddy unit drop-in), so no domain literal lives here.
+{
+	email {$ACME_EMAIL}
+	admin off
+}
+
+{$CI_HOST} {
+	reverse_proxy 127.0.0.1:3001
+}

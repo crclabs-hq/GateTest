@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# ExecStartPost of gatetest-ci-runner.service, run as root ("+" prefix). Once the
+# runner has saved its registration, empty the one-time token file: the token is
+# spent, and a spent token should not sit on a box that runs untrusted code. The
+# file is truncated, not removed, so the unit's LoadCredential= keeps working.
+set -euo pipefail
+
+token_file=/etc/gatetest-ci/registration.token
+state_file=/var/lib/gatetest-ci/state/registration.json
+
+for _ in $(seq 1 90); do
+  if [ -s "$state_file" ]; then
+    : > "$token_file"
+    exit 0
+  fi
+  sleep 1
+done
+# Not registered yet (the token may be missing or refused): leave the file alone.
+exit 0
