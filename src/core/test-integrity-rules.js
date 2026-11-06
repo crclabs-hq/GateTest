@@ -86,6 +86,20 @@ function addedAssertionPools(prepared) {
   return pools;
 }
 
+/**
+ * An unused added assertion in ANOTHER file with exactly this token set: the line
+ * moved files. Exact only (every token, nothing more), so a rewritten or weaker
+ * assertion elsewhere never excuses a removal here.
+ */
+function exactMoveElsewhere(pools, file, removed) {
+  for (const [other, pool] of pools) {
+    if (other === file) continue;
+    const hit = pool.find((e) => !e.used && e.size === removed.size && [...removed].every((t) => e.tokens.has(t)));
+    if (hit) return hit;
+  }
+  return null;
+}
+
 /** The assertion that took this removed one's place in the same edit, by order within the change run. */
 function replacementInRun(p, i) {
   const [start, end] = changeRun(p, i);
@@ -206,6 +220,10 @@ function collectAssertions(prepared, out) {
         if (moved.size === removed.size) claim(out.claimed, p, i);
         continue;
       }
+      // Moved to another test file in the same change (setup lines of a suite split
+      // into a heavy tier, say). Only an exact match counts across files.
+      const movedAway = exactMoveElsewhere(pools, p.file, removed);
+      if (movedAway) { movedAway.used = true; claim(out.claimed, p, i); continue; }
       // Extracted: the same change adds a helper that asserts, and calls it here.
       // The assertion runs from the helper now; quiet, the older warning too.
       if (callsAddedHelper(p, helpers)) { claim(out.claimed, p, i); continue; }
