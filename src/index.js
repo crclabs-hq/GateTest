@@ -199,6 +199,7 @@ class GateTest {
     for (const name of moduleNames || this.registry.list()) {
       const mod = this.registry.get(name);
       if (mod) runner.register(name, mod);
+      else if (this.registry.loadFailure(name)) runner.registerLoadFailure(name, this.registry.loadFailure(name));
     }
 
     // Attach reporters — skip ConsoleReporter in silent mode (e.g. MCP server).
