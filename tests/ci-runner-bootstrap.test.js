@@ -62,6 +62,19 @@ function xtraceProblems(text) {
   return hit ? ['enables shell tracing (xtrace)'] : [];
 }
 
+/**
+ * Any echo/printf that expands a token variable, in any token-touching script,
+ * as problems. The one allowed form writes it straight into the root-only token
+ * file (set-token's umask-077 printf); anything else prints it to a terminal,
+ * the journal or a pipe.
+ */
+function tokenPrintProblems(text) {
+  const body = text.replace(/^\s*#.*$/gm, '');
+  const allowed = /printf '%s\\n' "\$token" > \/etc\/gatetest-ci\/registration\.token/;
+  const lines = body.split('\n').filter((l) => /\b(echo|printf)\b[^\n]*\$\{?(token|TOKEN|RUNNER_REGISTRATION_TOKEN)\b/.test(l) && !allowed.test(l));
+  return lines.length ? ['prints the token'] : [];
+}
+
 /** The token reaches the agent through its environment only: never as an argument to an external command. */
 function tokenArgvProblems(text) {
   const out = [];
@@ -256,10 +269,21 @@ describe('ci-runner: the token file stays root-only, untraced and off every comm
       assert.deepEqual(xtraceProblems(t), [], `${f} traces`);
       assert.deepEqual(tokenArgvProblems(t), [], `${f} puts the token on a command line`);
       assert.deepEqual(tokenFileProblems(t), [], `${f} loosens the token file`);
+      assert.deepEqual(tokenPrintProblems(t), [], `${f} prints the token`);
     }
     assert.match(SET, /^umask 077|\( umask 077;/m);
     assert.match(SET, /chmod 0600 \/etc\/gatetest-ci\/registration\.token/);
     assert.match(BOOTSTRAP, /chmod 0600 "\$TOKEN_FILE"/);
+  });
+  for (const f of touching) {
+    for (const plant of ['echo "$token"', 'printf \'%s\\n\' "$token"', 'echo "${RUNNER_REGISTRATION_TOKEN}" >&2', 'printf "%s" "$TOKEN" | logger']) {
+      it(`control: ${plant} in ${f} is reported`, () => {
+        assert.deepEqual(tokenPrintProblems(`${read(`${DIR}/${f}`)}\n${plant}\n`), ['prints the token']);
+      });
+    }
+  }
+  it('control: the one allowed write into the root-only token file stays quiet', () => {
+    assert.deepEqual(tokenPrintProblems(`( umask 077; printf '%s\\n' "$token" > /etc/gatetest-ci/registration.token )\n`), []);
   });
   for (const mode of ['0644', '0640', '0660', '0604', '0666', '0700', '644', 'g+r', 'a+r', 'o+r']) {
     it(`control: chmod ${mode} on the token file is reported (bootstrap and set-token)`, () => {
