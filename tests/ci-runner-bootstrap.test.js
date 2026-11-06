@@ -70,8 +70,10 @@ function xtraceProblems(text) {
  */
 function tokenPrintProblems(text) {
   const body = text.replace(/^\s*#.*$/gm, '');
-  const allowed = /printf '%s\\n' "\$token" > \/etc\/gatetest-ci\/registration\.token/;
-  const lines = body.split('\n').filter((l) => /\b(echo|printf)\b[^\n]*\$\{?(token|TOKEN|RUNNER_REGISTRATION_TOKEN)\b/.test(l) && !allowed.test(l));
+  // The whole line, anchored: nothing else may share it, and the target is exactly the token file.
+  const allowed = /^\s*\(\s*umask 077;\s*printf '%s\\n' "\$token" > \/etc\/gatetest-ci\/registration\.token\s*\)\s*$/;
+  const prints = /\b(echo|printf)\b[^\n]*\$\{?(token|TOKEN|RUNNER_REGISTRATION_TOKEN)\b|<<<\s*"?\$\{?(token|TOKEN|RUNNER_REGISTRATION_TOKEN)\b/;
+  const lines = body.split('\n').filter((l) => prints.test(l) && !allowed.test(l));
   return lines.length ? ['prints the token'] : [];
 }
 
@@ -281,6 +283,15 @@ describe('ci-runner: the token file stays root-only, untraced and off every comm
         assert.deepEqual(tokenPrintProblems(`${read(`${DIR}/${f}`)}\n${plant}\n`), ['prints the token']);
       });
     }
+  }
+  for (const near of [
+    '( umask 077; printf \'%s\\n\' "$token" > /etc/gatetest-ci/registration.token.bak )',
+    'echo "$token" | tee /x; ( umask 077; printf \'%s\\n\' "$token" > /etc/gatetest-ci/registration.token )',
+    'cat <<< "$token"',
+  ]) {
+    it(`control: a near miss of the allowed write is reported: ${near}`, () => {
+      assert.deepEqual(tokenPrintProblems(`${near}\n`), ['prints the token']);
+    });
   }
   it('control: the one allowed write into the root-only token file stays quiet', () => {
     assert.deepEqual(tokenPrintProblems(`( umask 077; printf '%s\\n' "$token" > /etc/gatetest-ci/registration.token )\n`), []);
