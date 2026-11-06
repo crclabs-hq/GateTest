@@ -107,6 +107,14 @@ describe('ensureDissentTable', () => {
     assert.match(baseline, /idx_dissent_kind/);
   });
 
+  it('every CREATE in the baseline migration uses IF NOT EXISTS (idempotent)', () => {
+    const calls = (baseline.match(/^CREATE [^\n]*/gm) || []).map((text) => ({ text }));
+    assert.ok(calls.length > 50, `${calls.length} CREATE statements read`);
+    for (const c of calls) {
+      assert.match(c.text, /IF NOT EXISTS/);
+    }
+  });
+
   it('runs no DDL: dissent and its indexes belong to the migration runner', async () => {
     const sql = makeFakeSql();
     await ensureDissentTable(sql);
