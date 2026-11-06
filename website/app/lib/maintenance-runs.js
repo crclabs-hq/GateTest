@@ -20,18 +20,15 @@
  * Callers inject the tagged-template `sql` (tests; production passes the Neon one).
  */
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const DAY_MS = 86400000;
 const HOUR_MS = 3600000;
 const STATUSES = Object.freeze(['running', 'ok', 'partial', 'error']);
 
-async function ensureMaintenanceTable(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS maintenance_runs (
-    job TEXT PRIMARY KEY,
-    last_started_at TIMESTAMPTZ NOT NULL,
-    last_finished_at TIMESTAMPTZ,
-    last_status TEXT NOT NULL,
-    last_detail TEXT
-  )`;
+/** The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureMaintenanceTable() {
+  await assertSchema(1);
 }
 
 /**
@@ -42,6 +39,7 @@ async function ensureMaintenanceTable(sql) {
  * @param {{ now?: Date, minIntervalMs?: number, retryAfterMs?: number }} [opts]
  */
 async function claimRun(sql, job, opts = {}) {
+  await assertSchema(1);
   const now = opts.now ? new Date(opts.now) : new Date();
   const okCutoff = new Date(now.getTime() - (opts.minIntervalMs ?? DAY_MS)).toISOString();
   const retryCutoff = new Date(now.getTime() - (opts.retryAfterMs ?? HOUR_MS)).toISOString();
@@ -63,6 +61,7 @@ async function claimRun(sql, job, opts = {}) {
  * @param {{ status: 'ok'|'partial'|'error', detail?: unknown, now?: Date }} outcome
  */
 async function finishRun(sql, job, outcome) {
+  await assertSchema(1);
   const status = STATUSES.includes(outcome.status) && outcome.status !== 'running' ? outcome.status : 'error';
   const now = outcome.now ? new Date(outcome.now) : new Date();
   const detail = outcome.detail === undefined ? null : JSON.stringify(outcome.detail);

@@ -14,7 +14,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { DDL_ALLOW_LIST, NOT_DDL, filesWithDdl, statementsOf, schemaNames, ROOT } = require('./helpers/ddl-extract');
+const { DDL_ALLOW_LIST, CONVERTED_STORES, NOT_DDL, filesWithDdl, statementsOf, schemaNames, ROOT } = require('./helpers/ddl-extract');
 const { parseBlocks } = require('../website/app/lib/migrate/runner');
 
 const roots = [];
@@ -73,7 +73,7 @@ describe('the real tree', () => {
     assert.deepEqual([...DDL_ALLOW_LIST], [...DDL_ALLOW_LIST].sort());
     assert.equal(new Set(DDL_ALLOW_LIST).size, DDL_ALLOW_LIST.length);
     assert.deepEqual(DDL_ALLOW_LIST.filter((f) => NOT_DDL.includes(f)), []);
-    assert.equal(DDL_ALLOW_LIST.length, 43, 'size changed: update this number in the same commit that shrinks the list');
+    assert.equal(DDL_ALLOW_LIST.length, 35, 'size changed: update this number in the same commit that shrinks the list');
   });
 
   it('no allow-listed statement is built by interpolation (the extractor could not read it)', () => {
@@ -87,15 +87,40 @@ describe('baseline and stores cannot disagree', () => {
   const inBaseline = schemaNames(parseBlocks(baseline).blocks);
   const inStores = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql));
 
-  it('the same tables, both directions', () => {
-    assert.deepEqual(inBaseline.tables.filter((t) => !inStores.tables.includes(t)), [], 'only in the baseline');
+  // Stage 3 converts stores one batch at a time, so the baseline is a SUPERSET of what the
+  // remaining stores create; the difference is exactly the converted stores' tables and indexes.
+  const converted = Object.values(CONVERTED_STORES);
+  const convertedTables = converted.flatMap((c) => c.tables).sort();
+  const convertedIndexes = converted.flatMap((c) => c.indexes).sort();
+
+  it('the baseline defines every table a remaining store creates', () => {
     assert.deepEqual(inStores.tables.filter((t) => !inBaseline.tables.includes(t)), [], 'a store creates a table the baseline lacks: add a migration');
     assert.equal(inBaseline.tables.length, 63);
   });
 
-  it('the same indexes, both directions', () => {
-    assert.deepEqual(inBaseline.indexes.filter((t) => !inStores.indexes.includes(t)), []);
+  it('the baseline defines every index a remaining store creates', () => {
     assert.deepEqual(inStores.indexes.filter((t) => !inBaseline.indexes.includes(t)), []);
+  });
+
+  it('every table and index only the baseline defines is claimed by a converted store', () => {
+    // A converted store's table may ALSO still be created by another, unconverted file (fix_recipes
+    // by app/api/recipes/route.ts until its own batch), so this is a subset check, not equality.
+    assert.deepEqual(inBaseline.tables.filter((t) => !inStores.tables.includes(t) && !convertedTables.includes(t)), [], 'a table nobody creates and no converted store claims');
+    assert.deepEqual(inBaseline.indexes.filter((t) => !inStores.indexes.includes(t) && !convertedIndexes.includes(t)), []);
+  });
+
+  it('every converted store keeps its tables and indexes in the baseline, and carries no DDL itself', () => {
+    for (const [file, c] of Object.entries(CONVERTED_STORES)) {
+      assert.deepEqual(c.tables.filter((t) => !inBaseline.tables.includes(t)), [], `${file}: table missing from the baseline`);
+      assert.deepEqual(c.indexes.filter((i) => !inBaseline.indexes.includes(i)), [], `${file}: index missing from the baseline`);
+      assert.ok(!DDL_ALLOW_LIST.includes(file), `${file} is converted: it must leave DDL_ALLOW_LIST`);
+      assert.deepEqual(statementsOf(file), [], `${file} still carries DDL`);
+    }
+  });
+
+  it('control: a converted store that lost its table from the baseline would be reported', () => {
+    const without = inBaseline.tables.filter((t) => t !== 'notify_signups');
+    assert.deepEqual(CONVERTED_STORES['website/app/lib/notify-store.js'].tables.filter((t) => !without.includes(t)), ['notify_signups']);
   });
 
   it('control: a planted store table would be reported as missing from the baseline', () => {

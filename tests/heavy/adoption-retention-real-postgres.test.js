@@ -27,6 +27,12 @@ const { runAdoptionRetention, purgeAdoptionEvents, JOB } = require('../../websit
 const { ensureSchema, weekStartOf } = require('../../website/app/lib/adoption-events.js');
 const { ensureMaintenanceTable, claimRun, finishRun, DAY_MS, HOUR_MS } = require('../../website/app/lib/maintenance-runs.js');
 const { ADOPTION_RETENTION_MONTHS, retentionCutoff } = require('../../website/app/lib/adoption-retention.js');
+const path = require('node:path');
+const { runMigrations } = require('../../website/app/lib/migrate/runner');
+const { fromUrl } = require('../../website/app/lib/migrate/adapter');
+const gate = require('../../website/app/lib/migrate/require-schema');
+const { closePools } = require('../../website/app/lib/db-driver');
+const MIGRATIONS = path.join(__dirname, '..', '..', 'website', 'migrations', 'schema');
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -43,9 +49,13 @@ suite('the adoption-events purge on a real PostgreSQL', () => {
   const { sql } = pg;
   const NOW = new Date('2026-10-27T12:00:00.000Z');
 
-  after(() => pg.stop());
+  after(async () => { gate.useAdapterForTests(null); await closePools(); pg.stop(); });
   before(async () => {
     assert.equal(ADOPTION_RETENTION_MONTHS, 13, 'the row ages below are written for a 13-month window');
+    // maintenance_runs belongs to the migration runner (ADR-003 stage 3): build the database with it.
+    const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+    assert.notEqual((await runMigrations(adapter, MIGRATIONS)).status, 'not_checked');
+    gate.useAdapterForTests(adapter);
     await ensureSchema(sql);
     await ensureMaintenanceTable(sql);
   });

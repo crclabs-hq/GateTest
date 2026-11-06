@@ -14,7 +14,8 @@
 // What (d) does and does not do: the stores' ensure functions are not exported
 // (most are module-private, several are TypeScript), so the "stores' own DDL" is
 // read statically from the allow-listed files by tests/helpers/ddl-extract.js and
-// applied statement by statement in file order (retrying across passes for
+// applied statement by statement in file order (stores already converted in stage 3 are
+// no longer on that list, so their tables are left out of the baseline side of the comparison) (retrying across passes for
 // foreign keys). That proves the consolidation lost nothing; it does NOT prove the
 // stores run those statements (the stage-3 shrink does, store by store) and it
 // says nothing about production (no dump was available: NOT CHECKED).
@@ -59,11 +60,14 @@ async function freshDb(name) {
 }
 
 /** Normalised schema-only dump: comments, SET lines and psql \restrict keys dropped, statements sorted. */
-function dumpOf(db) {
+function dumpOf(db, drop = []) {
   const r = spawnSync('pg_dump', ['--schema-only', '--no-owner', '--no-privileges', '--exclude-table=schema_migrations', '-h', pg.socketDir, '-U', 'gt', db], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.split('\n').filter((l) => l.trim() && !l.startsWith('--') && !l.startsWith('\\') && !/^SET |^SELECT pg_catalog\.set_config/.test(l));
-  return lines.join('\n').split(/;\n/).map((s) => s.trim()).filter(Boolean).sort();
+  // `drop` names objects left out of the comparison: a statement that mentions one (as a whole
+  // name, so `dissent_id_seq` and `idx_dissent_created` go with `dissent`) is removed.
+  const named = drop.map((n) => new RegExp(`(^|[^a-z0-9])${n}($|[^a-z0-9])`, 'i'));
+  return lines.join('\n').split(/;\n/).map((s) => s.trim()).filter(Boolean).filter((s) => !named.some((re) => re.test(s))).sort();
 }
 
 /** Apply the stores' own statements, retrying across passes until none fail (foreign keys). */
@@ -127,9 +131,18 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
   it('(d) the baseline builds the same schema as the stores\' own DDL', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {
     const stores = await freshDb('mig_stores');
     await applyStoreDdl(stores);
-    const fromBaseline = dumpOf('mig_a');
-    const fromStores = dumpOf('mig_stores');
-    assert.ok(fromStores.length > 150, `dump has ${fromStores.length} statements`);
+    // Stage 3 converts stores one batch at a time: a converted store no longer carries DDL, so the
+    // baseline is compared with those tables (and their indexes) left out of its dump. The converted
+    // stores' own proof is tests/heavy/stores-schema-pg.test.js.
+    const storeTables = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql)).tables;
+    const storeIndexes = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql)).indexes;
+    const convertedTables = baselineNames.tables.filter((t) => !storeTables.includes(t));
+    const convertedIndexes = baselineNames.indexes.filter((i) => !storeIndexes.includes(i));
+    assert.ok(convertedTables.length > 0 && convertedTables.length < baselineNames.tables.length, `${convertedTables.length} converted tables`);
+    const omit = [...convertedTables, ...convertedIndexes];
+    const fromBaseline = dumpOf('mig_a', omit);
+    const fromStores = dumpOf('mig_stores', omit);
+    assert.ok(fromStores.length > 100, `dump has ${fromStores.length} statements`);
     assert.deepEqual(fromBaseline.filter((s) => !fromStores.includes(s)), [], 'only in the baseline');
     assert.deepEqual(fromStores.filter((s) => !fromBaseline.includes(s)), [], 'only in the stores');
   });
@@ -139,6 +152,9 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     await runMigrations(drifted, BASELINE_DIR);
     await drifted.query('ALTER TABLE customers ADD COLUMN planted_drift TEXT', []);
     assert.notDeepEqual(dumpOf('mig_drift'), dumpOf('mig_a'));
+    // and the exclusion does not hide a drift in a table that is still compared
+    assert.notDeepEqual(dumpOf('mig_drift', ['notify_signups']), dumpOf('mig_a', ['notify_signups']));
+    assert.deepEqual(dumpOf('mig_a', ['notify_signups']).filter((s) => /notify_signups/.test(s)), [], 'the omission removes what it names');
   });
 
   it('(e) an edited applied file is refused by name', async () => {

@@ -28,6 +28,7 @@ const WEB = path.join(ROOT, 'website');
 const ROUTE = path.join(WEB, 'app', 'api', 'admin', 'notify', 'route.ts');
 const TS_COMPILER_PATH = path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js');
 const Store = require('../website/app/lib/notify-store');
+const ledger = require('./helpers/schema-ledger');
 
 function loadTs(file, mocks) {
   const ts = require(TS_COMPILER_PATH);
@@ -58,7 +59,6 @@ function tableSql() {
   let id = 1;
   const sql = (strings, ...values) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
-    if (/^CREATE TABLE/i.test(text)) return Promise.resolve([]);
     if (text.startsWith('INSERT INTO notify_signups')) {
       const [email, topic] = values;
       if (rows.some((r) => r.email === email && r.topic === topic)) return Promise.resolve([]);
@@ -95,6 +95,7 @@ let savedDbUrl;
 let route;
 
 beforeEach(async () => {
+  ledger.at(1);
   sql = tableSql();
   await Store.addSignup(sql, { email: 'reader@example.com', topic: 'gluecron' });
   gate = null;
@@ -115,6 +116,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  ledger.reset();
   if (savedDbUrl === undefined) delete process.env.DATABASE_URL;
   else process.env.DATABASE_URL = savedDbUrl;
 });
@@ -184,6 +186,22 @@ describe('DELETE /api/admin/notify — the removal', () => {
     assert.equal(res.status, 503);
     assert.equal(res.body.ok, false);
     assert.match(res.body.error, /DATABASE_URL unset/);
+  });
+
+  it('a schema the migrations have not reached is a 503, not "removed", and no row is touched', async () => {
+    ledger.at(0);
+    const logged = [];
+    const orig = console.error;
+    console.error = (...args) => logged.push(args.join(' '));
+    try {
+      const res = await route.DELETE(fakeReq({ email: 'reader@example.com', topic: 'gluecron' }));
+      assert.equal(res.status, 503);
+      assert.equal(res.body.ok, false);
+    } finally {
+      console.error = orig;
+    }
+    assert.match(logged.join('\n'), /schema not checked: schema at 0, needs 1/);
+    assert.equal(sql.rows.length, 1, 'the row is still there');
   });
 
   it('a database failure is a 503 whose body and log never carry the address', async () => {

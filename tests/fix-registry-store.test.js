@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
@@ -13,6 +13,11 @@ const {
   PAGE_SIZE,
   MAX_MESSAGE_CHARS,
 } = require('../website/app/lib/fix-registry-store');
+const ledger = require('./helpers/schema-ledger');
+
+// fix_registry is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 // ─── Helper — minimal sql mock ────────────────────────────────────────────────
 
@@ -61,11 +66,12 @@ describe('recordFix', () => {
     );
   });
 
-  it('calls ensureTable before INSERT', async () => {
+  it('issues the INSERT and no DDL of its own', async () => {
     const sql = makeSql([{ id: 1n }]);
     await recordFix(sql, { repoName: 'owner/repo', prUrl: 'https://github.com/x/y/pull/1' });
-    const queryCalls = sql._calls.filter((c) => c.query);
-    assert.ok(queryCalls.length > 0);
+    assert.equal(sql._calls.filter((c) => c.query).length, 0, 'no sql.query DDL script');
+    assert.equal(sql._calls.length, 1);
+    assert.match(sql._calls[0].strings, /INSERT INTO fix_registry/);
   });
 
   it('returns the inserted id', async () => {
@@ -217,11 +223,22 @@ describe('optOutRepo', () => {
 // ─── ensureTable ──────────────────────────────────────────────────────────────
 
 describe('ensureTable', () => {
-  it('calls sql.query with CREATE TABLE', async () => {
+  it('runs no DDL: the table belongs to the migration runner', async () => {
     const sql = makeSql([]);
     await ensureTable(sql);
-    const queryCalls = sql._calls.filter((c) => c.query);
-    assert.ok(queryCalls.length > 0);
-    assert.ok(queryCalls[0].query.includes('fix_registry'));
+    assert.equal(sql._calls.length, 0);
+  });
+
+  it('control: a schema behind the migrations is schema_not_checked from every operation, with no statement issued', async () => {
+    ledger.at(0);
+    const sql = makeSql([{ id: 1n }]);
+    const notChecked = (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message);
+    await assert.rejects(() => ensureTable(sql), notChecked);
+    await assert.rejects(() => recordFix(sql, { repoName: 'owner/repo', prUrl: 'https://github.com/x/y/pull/1' }), notChecked);
+    await assert.rejects(() => listPublicFixes(sql), notChecked);
+    await assert.rejects(() => countPublicFixes(sql), notChecked);
+    await assert.rejects(() => getFixStats(sql), notChecked);
+    await assert.rejects(() => optOutRepo(sql, 'owner/repo'), notChecked);
+    assert.equal(sql._calls.length, 0);
   });
 });

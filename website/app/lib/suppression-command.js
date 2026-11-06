@@ -25,6 +25,8 @@
 
 'use strict';
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const GITHUB_API = 'https://api.github.com';
 const USER_AGENT = 'GateTest/1.0';
 const FETCH_TIMEOUT_MS = 10_000;
@@ -185,14 +187,7 @@ async function applySuppression({ owner, repo, prNumber, rule, actor, token, fet
  */
 async function recordSuppression(sql, { repository, rule, actor, prNumber }) {
   if (!sql || typeof sql !== 'function') return false;
-  await sql`CREATE TABLE IF NOT EXISTS rule_suppressions (
-    id BIGSERIAL PRIMARY KEY,
-    repository TEXT NOT NULL,
-    rule TEXT NOT NULL,
-    actor TEXT,
-    pr_number INT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`;
+  await assertSchema(1);
   await sql`INSERT INTO rule_suppressions (repository, rule, actor, pr_number)
             VALUES (${repository}, ${rule}, ${actor || null}, ${prNumber || null})`;
   return true;
