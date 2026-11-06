@@ -416,7 +416,7 @@
                               "where": "npmjs.com tokens; Gluecron repo secrets",
                               "priority": 1,
                               "done": true,
-      "resolved": "2026-11-06: Craig replaced NPM_TOKEN (Gluecron secret updated_at 2026-11-06T14:00:24Z) with a token that bypasses 2FA; @gatetest/cli 1.63.0 published to npm the same day (run 5c879209). mcp-server 1.3.0 publishing (run #7)."
+      "resolved": "2026-11-06: Craig replaced NPM_TOKEN (Gluecron secret updated_at 2026-11-06T14:00:24Z) with a token that bypasses 2FA; @gatetest/cli 1.63.0 published to npm the same day (run 5c879209). mcp-server 1.3.0 published the same day (run 554367ef, #7, success 16:22Z; npm view 1.3.0)."
                     },
                     {
                               "id": "review-pr-6663",
