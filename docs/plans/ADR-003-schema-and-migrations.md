@@ -1,6 +1,6 @@
 # ADR-003: One schema home and a forward-only migration runner
 
-**Status:** PROPOSED, 2026-10-31. Design only: this PR changes no code and runs nothing against any database.
+**Status:** ACCEPTED 2026-11-06 (owner instruction this session: execute the optimal path); stage 1 built, baseline from code not a prod dump. Stage 2 was done by GT-4.4 (f5f8eded). The text below is the design as written 2026-10-31; sections 1 and 3 carry dated corrections.
 **Plan item:** GT-4.3 (`docs/plans/build-plan.json`). Unblocks GT-4.4 (driver swap) and decision D-G.
 
 **Decision:**
@@ -22,7 +22,7 @@
 | DDL runs on request paths: each store creates its table lazily on first call per process (`admin-lockout.ts:50` comments the cost: "a few ms on warm Postgres") | source |
 | No migration ledger, no version, no lock: two processes starting together both run every `CREATE`/`ALTER` | no `schema_migrations` or `pg_advisory` use in `website/app/lib` (`grep -rn advisory` hits only the unrelated word in `fix-cap.js`) |
 | The driver is `@neondatabase/serverless` (`website/package.json:20`), HTTP, one query per request: no session, so no session-level lock and no multi-statement text | `website/app/lib/db.ts`: `neon(url)` returned as a tagged template |
-| Six files import the driver directly instead of `db.ts`: `server-spend-guard.js:95`, `audit-log-store.js:299`, `adoption-events.js:142`, `usage-ledger.js:374`, `db-rate-limit.js:46`, `api/score/route.ts:22` (the plan says four); plus `scripts/ops/secrets-common.js` outside the site | `grep -rn "@neondatabase" website/app scripts` |
+| ~~Six files import the driver directly~~ **Now only `website/app/lib/db.ts` and `website/app/lib/db-driver.js` import `@neondatabase/serverless`** (GT-4.4, f5f8eded, 2026-11-06); `scripts/ops/secrets-common.js` is the one script outside the site. The adapter wraps `createSql` / `getDb()`, which both drivers serve | `grep -rn "@neondatabase" website/app scripts` |
 | A real-PostgreSQL harness exists and three heavy tests use it | `tests/helpers/pg-local.js` (`startLocalPg`; extended-protocol parameters like Neon; "not checked" when binaries are missing); `tests/heavy/scan-queue-real-postgres.test.js`, `stored-score-sql-pg.test.js`, `limiter-namespaces-real-postgres.test.js` |
 | The engine already lints other people's migrations (rename, drop, `ADD CONSTRAINT` without `NOT VALID`) | `src/modules/sql-migrations.js` header |
 
@@ -56,12 +56,20 @@ NOT CHECKED: the live production schema (needs the production `DATABASE_URL`, wh
 |---|---|---|---|
 | 0 | This ADR | the claim "55 tables" | merge only |
 | 1 | `website/migrations/0001_baseline.sql`, the runner, adapter, `scripts/db-migrate.js`, `tests/schema-home.test.js` (with allow-list), heavy tests on real PostgreSQL. Runs nothing in production; stores untouched | nothing yet; proves fresh == production in the test and, once dumped, against production | The read-only production schema dump (`pg_dump --schema-only`) needs the production URL, which agents do not hold. Until then the baseline is built from the 59 store definitions and marked UNVERIFIED against production |
-| 2 | Fold the six importers (and `scripts/ops/secrets-common.js`) into `db.ts`; the adapter wraps `getDb()` | 7 direct driver imports; the second definition of "how to talk to the database" | none |
+| 2 | **DONE by GT-4.4 (f5f8eded)** — fold the six importers (and `scripts/ops/secrets-common.js`) into `db.ts`; the adapter wraps `getDb()` | 7 direct driver imports; the second definition of "how to talk to the database" | none |
 | 3 | Add `db:migrate` to the pull-deploy before the restart (`scripts/deploy/deploy-on-box.sh`); stores switch from `ensure*` to `requireSchema` in batches (about 8 stores per PR, each with its own test) | the 35 `ensure*` definition sites and their cold-path DDL, batch by batch; the allow-list shrinks each PR | Go on the deploy-path change (production deploy behaviour, Boss Rule 5); a database snapshot before the first production run |
 | 4 | Delete `schema.sql`, the DDL in `/api/db/init`, any remaining inline DDL; allow-list empty | all three competing schema homes; the 82 `CREATE TABLE`, 29 `ALTER` and 92 `CREATE INDEX` sites outside migrations | none |
 | 5 (GT-4.4) | pg-class adapter; the same suite green on both drivers; URL flip | Neon as a hard dependency | D-G: approve the driver dependency and the move to the estate database box |
 
 A migration failure in stage 3 aborts the deploy before the restart, so the old build keeps serving against the old schema. The deploy already refuses to restart on a failed build; this is the same property.
+
+## 3a. Stage 1 as built (2026-11-06)
+
+- **Location differs from section 2.** `website/migrations/` already holds Mission Control's numbered files (ADR-008: ledger `control_migrations`, separator `--;;`, `0001_control_audit` ... `0033_self_scan_runs`), run by `website/app/lib/control/migrate.ts`, which reads every `NNNN_*.sql` at the top of that directory. Putting `0001_baseline.sql` there would collide on version 1 and make the control runner apply the baseline with the wrong separator. Stage 1 therefore lives in **`website/migrations/schema/`** (`0001_baseline.sql`, ledger `schema_migrations`, separator `--#`). The control runner ignores the subdirectory. Folding the two ledgers into one is a stage-3 item; `control_migrations` itself is created by `control/migrate.ts` and is in the baseline as a table the code creates.
+- **Baseline = the schema the code creates**, not a production dump: 62 tables, written by `scripts/db-baseline-generate.js` (a one-time tool) from the DDL in 42 files (`tests/helpers/ddl-extract.js`, the one reader and the allow-list). The tables Mission Control's own files create are not repeated.
+- **Proof (d)**: `tests/heavy/db-migrate-pg.test.js` builds one database with the runner and one by applying the stores' DDL statements in file order, and compares the normalised `pg_dump --schema-only`: identical. The stores' `ensure*` functions are not exported (most are private, several are TypeScript), so the statements are read statically from the source; that the stores execute exactly those statements is covered store by store as stage 3 converts them.
+- **NOT CHECKED:** equality with the live production schema (still needs the read-only dump), and column order in production (a table that grew by repairs has them in history order).
+- **Ratchet:** `tests/schema-home.test.js` fails on DDL in a file not on the allow-list (42 today) and on an allow-list entry with no DDL left; it ties the baseline's tables and indexes to the allow-listed files both ways. The runner's own ledger table is the only exempt DDL.
 
 ## 4. Testing
 
