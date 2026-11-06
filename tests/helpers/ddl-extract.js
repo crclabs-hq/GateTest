@@ -1,0 +1,176 @@
+'use strict';
+
+/**
+ * The one reader of "DDL written outside website/migrations/" (ADR-003 stage 1).
+ *
+ * Used by tests/schema-home.test.js (the ratchet and the baseline drift check),
+ * tests/heavy/db-migrate-pg.test.js (the equality proof) and
+ * scripts/db-baseline-generate.js (the one-time baseline author). One definition
+ * of what counts as DDL, which files own it, and how a statement is read.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+
+/** The shrinking list (stage 3 removes a file when its store stops creating tables; stage 4 empties it). */
+const DDL_ALLOW_LIST = [
+  'lib/rate-limit.js',
+  'website/app/api/db/init/route.ts',
+  'website/app/api/recipes/route.ts',
+  'website/app/api/web/scan/runtime-callback/route.ts',
+  'website/app/lib/admin-github-profiles.ts',
+  'website/app/lib/admin-lockout.ts',
+  'website/app/lib/admin-platforms.ts',
+  'website/app/lib/admin-session-store.ts',
+  'website/app/lib/adoption-events.js',
+  'website/app/lib/audit-log-store.js',
+  'website/app/lib/continuous-subscription-store.js',
+  'website/app/lib/control/migrate.ts',
+  'website/app/lib/customer-memory.ts',
+  'website/app/lib/dissent-store.js',
+  'website/app/lib/external-integrations-store.js',
+  'website/app/lib/feedback-store.js',
+  'website/app/lib/finding-feedback-store.ts',
+  'website/app/lib/fix-recipe-store.js',
+  'website/app/lib/fix-registry-store.js',
+  'website/app/lib/fixes-store.js',
+  'website/app/lib/heal/store.js',
+  'website/app/lib/installation-store.js',
+  'website/app/lib/maintenance-runs.js',
+  'website/app/lib/marketplace-purchase-store.js',
+  'website/app/lib/mcp-subscription-store.js',
+  'website/app/lib/medic/store.js',
+  'website/app/lib/module-confidence.js',
+  'website/app/lib/no-slop-gate-store.js',
+  'website/app/lib/noise-dismissals.js',
+  'website/app/lib/notify-store.js',
+  'website/app/lib/ops-app/schema.js',
+  'website/app/lib/password-auth-store.js',
+  'website/app/lib/release-notifier.js',
+  'website/app/lib/scan-fingerprint-store.js',
+  'website/app/lib/scan-history-store.js',
+  'website/app/lib/scan-queue-store.js',
+  'website/app/lib/scan-telemetry-store.ts',
+  'website/app/lib/schema.sql',
+  'website/app/lib/secrets/store-pg.js',
+  'website/app/lib/support/inbound.js',
+  'website/app/lib/support/store.js',
+  'website/app/lib/suppression-command.js',
+  'website/app/lib/usage-ledger.js',
+];
+
+/** Files whose DDL-shaped text is data about SQL (lint rules, marketing copy), not DDL. */
+const NOT_DDL = [
+  'src/core/pg-privileges.js',
+  'src/modules/data-integrity.js',
+  'src/modules/sql-migrations.js',
+  'website/app/components/howitworks/modules-data.ts',
+  'website/app/lib/scan-modules/index.ts',
+  'website/app/lib/scan-modules/migrations.ts',
+  'website/app/lib/scan-modules/security-data.ts',
+  'website/app/lib/scan-modules/types.ts',
+];
+
+/** The runner creates its own ledger table (ADR-003: "the only DDL the runner owns"); it is not a store. */
+const LEDGER_OWNER = ['website/app/lib/migrate/runner.js'];
+
+const CODE_EXT = /\.(?:js|cjs|mjs|ts|tsx|sql)$/;
+const DDL_HEAD = /\b(?:CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)|ALTER\s+TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+|ONLY\s+)?["A-Za-z_]/i;
+const DDL_START = /\b(?:CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)|ALTER\s+TABLE)\b/gi;
+const VALID = /^(?:CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+\w+\s*\(|CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+\w+|ALTER\s+TABLE\s+\w+\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+\w+)/i;
+
+/** Block comments and whole-line `//` comments blanked, line numbers kept. */
+function stripComments(text) {
+  const blank = (m) => m.replace(/[^\n]/g, ' ');
+  return text.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/^[ \t]*\/\/.*$/gm, blank);
+}
+
+function walk(dir, out) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name === '.next' || e.name.startsWith('.')) continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, out);
+    else if (CODE_EXT.test(e.name)) out.push(p);
+  }
+}
+
+/** Repo-relative (posix) files under `roots` that carry DDL-shaped text outside website/migrations/. */
+function filesWithDdl(root = ROOT, roots = ['website/app', 'scripts', 'src', 'lib']) {
+  const all = [];
+  for (const r of roots) if (fs.existsSync(path.join(root, r))) walk(path.join(root, r), all);
+  const found = [];
+  for (const abs of all) {
+    const rel = path.relative(root, abs).split(path.sep).join('/');
+    if (NOT_DDL.includes(rel) || LEDGER_OWNER.includes(rel)) continue;
+    if (DDL_HEAD.test(stripComments(fs.readFileSync(abs, 'utf8')))) found.push(rel);
+  }
+  return found.sort();
+}
+
+/** Split SQL text on `;` outside parentheses and single quotes; `--` comments dropped. */
+function splitSql(text) {
+  const src = text.split('\n').map((l) => l.replace(/--.*$/, '')).join('\n');
+  const out = [];
+  let cur = '';
+  let depth = 0;
+  let quoted = false;
+  for (const ch of src) {
+    if (ch === "'") quoted = !quoted;
+    if (!quoted && ch === '(') depth += 1;
+    if (!quoted && ch === ')') depth -= 1;
+    if (!quoted && depth === 0 && ch === ';') { out.push(cur); cur = ''; } else cur += ch;
+  }
+  out.push(cur);
+  return out.map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+
+/** The literal (template or quoted) that starts at a DDL keyword, or null in a SQL file. */
+function literalAt(text, start) {
+  let i = start - 1;
+  while (i >= 0 && /\s/.test(text[i])) i -= 1;
+  const d = text[i];
+  if (!'`\'"'.includes(d)) return null;
+  let j = start;
+  while (j < text.length && !(text[j] === d && text[j - 1] !== '\\')) j += 1;
+  return { body: text.slice(start, j), end: j };
+}
+
+/** Every well-formed DDL statement of one file, in source order: { file, line, sql, interpolated }. */
+function statementsOf(rel, root = ROOT) {
+  const raw = fs.readFileSync(path.join(root, rel), 'utf8');
+  if (rel.endsWith('.sql')) {
+    return splitSql(raw).filter((s) => VALID.test(s)).map((sql) => ({ file: rel, line: 0, sql, interpolated: false }));
+  }
+  const text = stripComments(raw);
+  const out = [];
+  DDL_START.lastIndex = 0;
+  let m;
+  while ((m = DDL_START.exec(text))) {
+    const lit = literalAt(text, m.index);
+    if (!lit) continue;
+    DDL_START.lastIndex = lit.end;
+    const line = text.slice(0, m.index).split('\n').length;
+    for (const sql of splitSql(lit.body)) {
+      if (VALID.test(sql)) out.push({ file: rel, line, sql, interpolated: sql.includes('${') });
+    }
+  }
+  return out;
+}
+
+const tableOf = (s) => (s.match(/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)/i) || [])[1];
+const indexOf = (s) => (s.match(/^CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)/i) || [])[1];
+
+/** Table names and index names defined by SQL text (statements split like a baseline file). */
+function schemaNames(statements) {
+  const tables = new Set();
+  const indexes = new Set();
+  for (const s of statements) {
+    if (tableOf(s)) tables.add(tableOf(s));
+    if (indexOf(s)) indexes.add(indexOf(s));
+  }
+  return { tables: [...tables].sort(), indexes: [...indexes].sort() };
+}
+
+module.exports = { ROOT, DDL_ALLOW_LIST, NOT_DDL, LEDGER_OWNER, filesWithDdl, statementsOf, splitSql, stripComments, schemaNames, tableOf, indexOf };
