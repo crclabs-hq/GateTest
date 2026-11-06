@@ -71,12 +71,13 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
-const { resolveDiffBase } = require('../core/diff-base');
 const Code = require('./no-slop-code');
 const Ui = require('./no-slop-ui');
 const Diff = require('./no-slop-diff');
 const Tailwind = require('./no-slop-tailwind');
 const Proof = require('./no-slop-proof');
+const Deps = require('./no-slop-deps');
+const { lineStarts, lineOf, readText } = require('./no-slop-lex');
 
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const MARKUP_EXTS = ['.html', '.vue', '.svelte'];
@@ -102,29 +103,11 @@ const RULES = [
   { id: 'banned-line', severity: 'error' },
 ];
 
-function lineStarts(content) {
-  const starts = [0];
-  for (let i = 0; i < content.length; i += 1) if (content[i] === '\n') starts.push(i + 1);
-  return starts;
-}
-
-function lineOf(starts, offset) {
-  let lo = 0;
-  let hi = starts.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (starts[mid] <= offset) lo = mid; else hi = mid - 1;
-  }
-  return lo + 1;
-}
-
 /** A design mock: basename `mock*`, or a path SEGMENT named `mocks` / `__mocks__` (not a substring). */
 function isMockPath(rel) {
   const dirs = rel.split('/');
   return MOCK_BASENAME_RE.test(dirs.pop()) || dirs.some((d) => d === 'mocks' || d === '__mocks__');
 }
-
-const readText = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
 
 class NoSlopModule extends BaseModule {
   constructor() {
@@ -147,13 +130,13 @@ class NoSlopModule extends BaseModule {
       scanned += 1;
       issues += this._scanFile(file, rel, kind, ctx, result);
     }
-    const deps = this._checkDependencies(root, config, result);
+    const deps = Deps.checkDependencies(this, root, config, result);
     const banned = Diff.checkBannedLines(this, { root, config, result, marker: MARKER_RE, exts: [...CODE_EXTS, ...MARKUP_EXTS] });
     const notes = [deps.note, banned.note];
     if (ctx.tailwind === false) notes.push('arbitrary-value skipped: Tailwind not detected');
     result.addCheck('noSlop:summary', true, {
       severity: 'info',
-      message: `No-slop scan: ${scanned} file(s), ${issues + deps.issues + banned.issues} issue(s). Not checked: empty states (a list that fetches but renders nothing when empty), JSX inside .js files, UI rules in design mocks (mock*, mocks/, __mocks__/)${notes.filter(Boolean).map((n) => `; ${n}`).join('')}.`,
+      message: `No-slop scan: ${scanned} file(s), ${issues + deps.issues + banned.issues} issue(s). Not checked: empty states (a list that fetches but renders nothing when empty), JSX inside .js files, testimonials / ratings / review counts held in JavaScript string literals (invented-social-proof reads markup text only), UI rules in design mocks (mock*, mocks/, __mocks__/)${notes.filter(Boolean).map((n) => `; ${n}`).join('')}.`,
     });
   }
 
@@ -235,70 +218,6 @@ class NoSlopModule extends BaseModule {
 
   _git(root, args) {
     return this._execFile('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS });
-  }
-
-  /** Rule 10. Returns `{ issues, note }`; `note` is the "not checked" clause, or ''. */
-  _checkDependencies(root, config, result) {
-    const mc = config.getModuleConfig ? config.getModuleConfig('noSlop') || {} : {};
-    const ro = config._runnerOptions || {};
-    const base = resolveDiffBase({ projectRoot: root, explicit: ro.against, incrementalSince: ro.incrementalSince, hosted: this.hosted === true });
-    if (!base) return { issues: 0, note: 'dependency additions not checked: no diff base' };
-    const changed = this._git(root, ['diff', '--name-status', '--relative', base.mergeBase, '--', '.']);
-    const log = this._git(root, ['log', `${base.mergeBase}..HEAD`, '--format=%B']);
-    if (changed.exitCode !== 0 || log.exitCode !== 0) {
-      return { issues: 0, note: 'dependency additions not checked: git could not read the diff' };
-    }
-    const allow = Array.isArray(mc.allowDeps) ? mc.allowDeps.map(String) : [];
-    let issues = 0;
-    let unread = 0;
-    for (const entry of this._changedManifests(changed.stdout)) {
-      const added = this._addedIn(root, base, entry);
-      if (added === null) { unread += 1; continue; }
-      issues += this._reportDeps(root, entry.rel, added, { log: log.stdout, allow, base, result });
-    }
-    return { issues, note: unread ? `dependency additions not checked in ${unread} package.json file(s) git could not read` : '' };
-  }
-
-  _changedManifests(nameStatus) {
-    const out = [];
-    for (const line of nameStatus.split(/\r?\n/)) {
-      const [status, rel] = line.split('\t');
-      if (!rel || path.basename(rel) !== 'package.json' || !/^[AM]/.test(status)) continue;
-      if (rel.split('/').includes('node_modules') || this._isTestPath(rel) || HARNESS_DIR_RE.test(rel)) continue;
-      out.push({ rel, added: status[0] === 'A' });
-    }
-    return out.slice(0, 25);
-  }
-
-  /** Dependency names `entry` adds against the base, or null when git could not read it. */
-  _addedIn(root, base, entry) {
-    const nowText = readText(path.join(root, entry.rel));
-    const now = nowText === null ? null : Code.parseJson(nowText);
-    if (!now) return null;
-    if (entry.added) return Code.addedDependencies(null, now);
-    const before = this._git(root, ['show', `${base.mergeBase}:./${entry.rel}`]);
-    const then = before.exitCode === 0 ? Code.parseJson(before.stdout) : null;
-    return then ? Code.addedDependencies(then, now) : null;
-  }
-
-  _reportDeps(root, rel, added, { log, allow, base, result }) {
-    const text = readText(path.join(root, rel)) || '';
-    const starts = lineStarts(text);
-    let n = 0;
-    for (const name of added) {
-      if (allow.includes(name) || Code.mentionedIn(name, log)) continue;
-      const at = text.indexOf(`"${name}"`);
-      const line = at < 0 ? 1 : lineOf(starts, at);
-      result.addCheck(`noSlop:dep-unexplained:${rel}:${line}`, false, {
-        severity: 'warning',
-        file: rel,
-        line,
-        message: `Dependency "${name}" was added but no commit since ${base.ref} names it`,
-        fix: 'Say why it is needed in the commit message, or list it in .gatetest.json modules.noSlop.allowDeps.',
-      });
-      n += 1;
-    }
-    return n;
   }
 }
 
