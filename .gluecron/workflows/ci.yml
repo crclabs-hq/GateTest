@@ -302,8 +302,10 @@ jobs:
       # tests only see it through a stand-in. Same REQUIRE_PG rule as above.
       # Also inbound support mail (GT-F.12): its partial unique index and
       # ON CONFLICT insert had never run on a real server.
+      # The nightly backup script (ADR-009) dumps, verifies and restores against
+      # a real server here too: about 40 s, too slow for the fast suite's 60 s.
       - name: Admin session, inbound mail, installation store and noise dismissals SQL hold on a real PostgreSQL
-        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js
+        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js
 
       # The pipelines `gatetest --ci-init` writes for customers (GitHub,
       # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on
