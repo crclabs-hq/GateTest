@@ -141,6 +141,45 @@ describe('resolvePageContent', () => {
   });
 });
 
+describe('unread iframe bodies are released', () => {
+  const pageAt = (html) => ({ url: 'https://site.example/', status: 200, headers: new Headers(), html });
+  const frameDoc = '<html><body><iframe src="/f.html"></iframe></body></html>';
+  const stub = (answers) => {
+    const cancels = [];
+    const fetchImpl = async (url) => {
+      const a = answers(String(url));
+      const body = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(a.text || '')); if (!a.open) c.close(); }, cancel() { cancels.push(String(url)); } });
+      return new Response(body, { status: a.status, headers: a.headers });
+    };
+    return { fetchImpl, cancels };
+  };
+  const run = (fetchImpl) => resolvePageContent(pageAt(frameDoc), { fetchImpl, timeoutMs: 2000, validate: async () => ({ ok: true }) });
+
+  it('a redirect to another origin cancels the unread body', async () => {
+    const { fetchImpl, cancels } = stub((u) => (u === 'https://site.example/f.html'
+      ? { status: 302, headers: { location: 'https://other.example/x.html' } }
+      : { status: 200, headers: { 'content-type': 'text/html' }, text: '<html>x</html>', open: true }));
+    const r = await run(fetchImpl);
+    assert.equal(r.coverage.kind, 'iframe-cross-origin');
+    assert.ok(cancels.includes('https://other.example/x.html'), 'final body cancelled');
+  });
+
+  it('a non-HTML answer cancels the unread body', async () => {
+    const { fetchImpl, cancels } = stub(() => ({ status: 200, headers: { 'content-type': 'application/pdf' }, text: '%PDF', open: true }));
+    const r = await run(fetchImpl);
+    assert.equal(r.coverage.kind, 'iframe-unreachable');
+    assert.deepEqual(cancels, ['https://site.example/f.html']);
+  });
+
+  it('control: a same-origin HTML answer is read and not cancelled', async () => {
+    const { fetchImpl, cancels } = stub(() => ({ status: 200, headers: { 'content-type': 'text/html' }, text: `<html><body><main><h1>Inner</h1>${TEXT}<img src="/i.png"></main></body></html>` }));
+    const r = await run(fetchImpl);
+    assert.equal(r.coverage.inspected, true);
+    assert.match(r.livePage.html, /<h1>Inner<\/h1>/);
+    assert.deepEqual(cancels, []);
+  });
+});
+
 describe('grades never carry an A for uninspected content', () => {
   const tls = { status: 'ok', protocol: 'TLSv1.3', authorized: true, authorizationError: null, daysToExpiry: 60 };
   const headers = new Headers({
