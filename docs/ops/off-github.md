@@ -250,16 +250,17 @@ a check that npm serves exactly that version
    hand with `npm view @gatetest/cli version`.
    **Finishing a release that stopped part-way** (for example one that failed
    `E403` on the MCP package, or ran before `NPM_TOKEN` existed): press
-   **Re-run** on that tag's run. A re-run keeps the original ref and has no
-   inputs, so on a release tag it publishes only what npm is missing (both
-   publish steps are idempotent). A re-run of the **Run button's** dry run (on
-   `main`) stays a dry run, and a re-run of a dispatch that passed
-   `dry_run: true` keeps that input and stays a dry run. **Caution:** a re-run of
-   a dispatch that passed *no* inputs carries none, and Gluecron does not tell it
-   from a re-run of a tag push, so Re-run on an API/MCP dispatch *with `dry_run`
-   omitted whose ref was a release tag* publishes. It only publishes a real release tag whose version matches
-   `package.json`, and what npm already has is skipped, but it is a publish —
-   do not press Re-run on a tag-ref dry run expecting another dry run.
+   **Re-run** on that tag's run. Any re-run on a release-tag ref publishes
+   what npm is missing (both publish steps are idempotent), whatever its
+   `dry_run` input says: Gluecron fills the dispatch input's declared default
+   (`dry_run: true`) into a re-run, so a re-run of a tag push cannot be told
+   from a re-run of a tag-ref dry-run dispatch. Measured 2026-11-06: before
+   the fix, the re-run of the `v1.63.0` tag push (run 9ae1e470) read that
+   default, ran as a dry run, and went green with nothing on npm. A re-run on
+   a branch (the Run button's dry run on `main`) stays a dry run. **Caution:**
+   do not press Re-run on a tag-ref dry run expecting another dry run; it
+   publishes (only a real release tag whose version matches `package.json`,
+   and what npm already has is skipped).
    **A real publish without pushing a tag** (rare): the Run button cannot do
    it — it has no ref and no inputs. Dispatch through the API/MCP with the
    full ref and the input, e.g. the `gluecron_trigger_workflow` tool with
