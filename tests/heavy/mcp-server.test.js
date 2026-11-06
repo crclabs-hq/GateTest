@@ -246,7 +246,7 @@ describeOrSkip('MCP server — scan_local', () => {
   it('runs a quick scan and returns structured results', async () => {
     const res = await callMcp(
       'tools/call',
-      { name: 'scan_local', arguments: { path: TINY_SCAN_PATH, suite: 'quick' } },
+      { name: 'scan_local', arguments: { path: TINY_SCAN_PATH, suite: 'quick', format: 'full' } },
       // 60s (the helper default), not 30s — same rationale as the two gating
       // tests below, which this call was inconsistent with. Measured
       // 2026-08-29 on a cold spawn: initialize round-trip 12.8s (Node start

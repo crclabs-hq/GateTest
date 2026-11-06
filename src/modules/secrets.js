@@ -4,6 +4,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { findRepoRoot } = require('../core/repo-root');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -1482,7 +1483,8 @@ class SecretsModule extends BaseModule {
   }
 
   _checkGitignore(projectRoot, result, vouched = new Set()) {
-    const gitignorePath = path.join(projectRoot, '.gitignore');
+    // Repo-level fact: the repo root's .gitignore, not a scanned subdir's (#19547).
+    const gitignorePath = path.join(findRepoRoot(projectRoot), '.gitignore');
     if (!fs.existsSync(gitignorePath)) {
       result.addCheck('secrets:gitignore-exists', false, {
         // Warning, not error: missing setup files are hygiene advisories.

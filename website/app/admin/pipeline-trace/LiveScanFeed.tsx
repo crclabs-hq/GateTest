@@ -177,14 +177,14 @@ export function LiveScanFeed() {
           </span>
         </div>
         <span
-          className={`text-[10px] font-mono ${feedStatus.kind === "disconnected" ? "text-red-400" : "text-gray-500"}`}
+          className={`text-2xs font-mono ${feedStatus.kind === "disconnected" ? "text-red-400" : "text-gray-500"}`}
         >
           {statusLabel}
         </span>
       </header>
 
       {serverError && (
-        <p role="alert" className="px-4 py-2 text-[11px] font-mono text-red-300 bg-red-950/60 border-b border-red-900">
+        <p role="alert" className="px-4 py-2 text-2xs font-mono text-red-300 bg-red-950/60 border-b border-red-900">
           Server error: {serverError}
         </p>
       )}
@@ -193,7 +193,7 @@ export function LiveScanFeed() {
         role="log"
         aria-live="polite"
         aria-label="Live scan execution events"
-        className="h-64 overflow-y-auto font-mono text-[11px] leading-relaxed p-3 space-y-0.5"
+        className="h-64 overflow-y-auto font-mono text-2xs leading-relaxed p-3 space-y-0.5"
       >
         {events.length === 0 ? (
           <span className="text-gray-600 italic">
@@ -209,13 +209,13 @@ export function LiveScanFeed() {
               key={`${ev.id}-${i}`}
               className="flex items-baseline gap-2 whitespace-nowrap overflow-hidden"
             >
-              <span className="text-gray-600 shrink-0 w-[58px]">{fmtTime(ev.created_at)}</span>
+              <span className="text-gray-600 shrink-0 w-14.5">{fmtTime(ev.created_at)}</span>
               <span
                 className={`shrink-0 w-16 font-semibold ${STATUS_COLOR[ev.status] ?? "text-gray-300"}`}
               >
                 {ev.status}
               </span>
-              <span className="text-purple-400 shrink-0 w-[72px] truncate">{ev.tier ?? "—"}</span>
+              <span className="text-purple-400 shrink-0 w-18 truncate">{ev.tier ?? "—"}</span>
               <span className="text-gray-300 truncate min-w-0">{fmtRepo(ev.repo_url)}</span>
               {ev.score != null && (
                 <span className="text-gray-600 shrink-0">{ev.score}</span>

@@ -71,7 +71,7 @@ export function ChatWidget() {
 
       {open && (
         <div
-          className="fixed inset-0 sm:inset-auto sm:bottom-6 sm:right-6 z-50 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:h-[600px] sm:max-h-[calc(100vh-3rem)] bg-background border border-border sm:rounded-2xl shadow-2xl flex flex-col"
+          className="fixed inset-0 sm:inset-auto sm:bottom-6 sm:right-6 z-50 sm:w-100 sm:max-w-[calc(100vw-2rem)] sm:h-150 sm:max-h-[calc(100vh-3rem)] bg-background border border-border sm:rounded-2xl shadow-2xl flex flex-col"
           role="dialog"
           aria-label="GateTest support chat"
         >

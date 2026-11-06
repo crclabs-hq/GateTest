@@ -389,7 +389,6 @@ const NOT_IN_THIS_TREE = [
   { doc: 'docs/ops/off-github.md', cited: 'docs/handoff/2026-10-14-gluecron-overnight.md:45', lines: [153], reason: 'other repo (Gluecron)' },
   { doc: 'docs/ops/off-github.md', cited: 'src/lib/workflow-run-webhook.ts', lines: [153], reason: 'other repo (Gluecron)' },
   { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'src/lib/deploy-token-api.ts', lines: [108], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'gatetest-web.service', lines: [315], reason: 'the legacy single unit on the box, named as what is being migrated from' },
   { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'scripts/deploy/RECOVER_REQUEST', lines: [606], reason: 'a file the operator is told to commit to request a recovery' },
   { doc: 'integrations/marketplace/listing.md', cited: 'docs/GITHUB-MARKETPLACE-LISTING.md', lines: [4], reason: 'a deleted draft, named as history' },
   { doc: 'integrations/marketplace/listing.md', cited: 'docs/marketplace-listing.md', lines: [5], reason: 'a deleted draft, named as history' },

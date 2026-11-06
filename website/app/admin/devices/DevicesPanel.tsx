@@ -8,6 +8,7 @@
 
 import { useState } from "react";
 import { Panel, RelativeTime, useAdminFetch } from "../_ui";
+import { useAdminStepUp } from "../useAdminStepUp";
 
 interface Device {
   id: string;
@@ -26,12 +27,13 @@ export default function DevicesPanel() {
   const [minted, setMinted] = useState<Minted | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const { fetchStep, dialog } = useAdminStepUp("pair or revoke a phone");
 
   async function mint() {
     setBusy(true);
     setMinted(null);
     try {
-      const res = await fetch("/api/admin/ops-devices/pairing-code", { method: "POST", credentials: "same-origin" });
+      const res = await fetchStep("/api/admin/ops-devices/pairing-code", { method: "POST", credentials: "same-origin" });
       const data = await res.json();
       setMinted(res.ok ? { code: data.code, expiresAt: data.expiresAt } : { error: `Could not mint a code (HTTP ${res.status}).` });
     } catch {
@@ -44,7 +46,7 @@ export default function DevicesPanel() {
   async function revoke(id: string) {
     setNote("");
     try {
-      const res = await fetch(`/api/admin/ops-devices?id=${encodeURIComponent(id)}`, { method: "DELETE", credentials: "same-origin" });
+      const res = await fetchStep(`/api/admin/ops-devices?id=${encodeURIComponent(id)}`, { method: "DELETE", credentials: "same-origin" });
       setNote(res.ok ? "Revoked. That phone's token stops working now." : `Could not revoke (HTTP ${res.status}).`);
     } catch {
       setNote("Could not reach the server.");
@@ -54,6 +56,7 @@ export default function DevicesPanel() {
 
   return (
     <div>
+      {dialog}
       <h1>Ops app</h1>
       <p>
         Pair the GateTest Ops iPhone app. A code is single use and lasts ten minutes. Enter it in the app; the app then

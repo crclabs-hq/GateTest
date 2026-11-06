@@ -146,6 +146,15 @@ function stripeApi(
   });
 }
 
+/**
+ * A module-scoped scan whose engine could not run is a failed scan carrying
+ * the reason, never a "complete" one with zero modules (Doctrine #1).
+ */
+function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Record<string, unknown>): string | null {
+  if (!requested || !engineMeta || !engineMeta.error) return null;
+  return `module-scoped scan could not run (${String(engineMeta.error)}); not checked: ${requested.join(", ")}`;
+}
+
 function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
   return {
     status: "failed",
@@ -231,7 +240,8 @@ async function runGitlabScan(
   projectPath: string,
   ref: string,
   tier: string,
-  startTime: number
+  startTime: number,
+  scopedModules?: string[]
 ): Promise<ScanResult> {
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
@@ -280,7 +290,10 @@ async function runGitlabScan(
     files,
     fileContents,
     deadlineMs,
+    ...(scopedModules ? { modules: scopedModules } : {}),
   });
+  const scopedFailure = scopedEngineFailure(scopedModules, engineMeta);
+  if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, "gitlab"), engineMeta };
 
   return {
     status: "complete",
@@ -310,7 +323,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; baseRef?: string } = {}
+  opts: { ref?: string; baseRef?: string; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[] } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -328,7 +341,7 @@ export async function runScan(
     if (!projectPath || !projectPath.includes("/")) {
       return emptyResult(startTime, "Invalid gitlab.com repository URL (expected gitlab.com/<group>[/<subgroup>...]/<project>)");
     }
-    return runGitlabScan(projectPath, ref, tier, startTime);
+    return runGitlabScan(projectPath, ref, tier, startTime, opts.modules);
   }
 
   // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
@@ -431,7 +444,12 @@ export async function runScan(
     fileContents,
     token,
     deadlineMs,
+    trust: opts.trust,
+    ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
+    ...(opts.modules ? { modules: opts.modules } : {}),
   });
+  const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);
+  if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, auth.source), engineMeta };
   if (engineTier && engineUsed !== "cli") {
     // eslint-disable-next-line no-console
     console.warn(`[scan-executor] ${owner}/${repo} (${normalisedTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);

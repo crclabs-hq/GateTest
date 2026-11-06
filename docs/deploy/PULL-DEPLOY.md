@@ -194,12 +194,18 @@ The installer copies the pull-deploy unit files plus the `gatetest-web@.service`
 blue/green template into `/etc/systemd/system/`, runs `systemctl daemon-reload`,
 enables and starts the timer, and prints
 `systemctl list-timers gatetest-pull-deploy.timer` so you can see it scheduled
-immediately. It is idempotent — re-run it any time a later commit ships an
+immediately. The timer (like the tick and watches timers) carries
+`OnActiveSec=1min`, so enabling it on a box that is already running starts the
+cycle within a minute. Without it, `OnBootSec` has already passed and
+`OnUnitActiveSec` waits for a first run that never comes: on 2026-11-03 gatetest-1
+showed the timer active with no next run. It is idempotent — re-run it any time a later commit ships an
 updated unit file or a fixed `pull-deploy.sh`. It refuses to run as anything
 but root, and it never touches `ufw`, `ssh`, or `tailscale` — those are
 estate-managed and out of scope for a repo-shipped script. It does **not**
 start a `gatetest-web@<port>` instance or touch the existing `gatetest-web`
 unit — see "Blue/green" below for that one-time migration.
+
+The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer` and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
 
 ## Blue/green — no more 502s on every deploy (issue #663)
 
@@ -566,9 +572,59 @@ exit code, so each refusal has its own:
 | 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
 | 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
 | 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`website/app/lib/engine-build.js`): remove it |
+| 18 | busy: another deploy holds the deploy lock (the timer's, or a human's) and did not release it within `DEPLOY_LOCK_WAIT` seconds. **Not a build failure**; nothing was touched | wait, or `cat /var/lock/gatetest-pull-deploy.lock.pid` for the holder (see "One lock for every deploy path") |
 | 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or the Node, the `package.json` or a present `engines.node` cannot be read; nothing was installed or built. (A *missing* `engines.node` is not 17: it warns and builds.) | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
 | 128 | a git command failed | the journal names it |
 | 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
+
+**One lock for every deploy path (2026-11-02).** At 21:58Z a human's
+`DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` and the timer started
+`next build` together; the timer's run died with "Another next build process is
+already running" and `/api/platform-status` showed a failure that was only a
+collision. `pull-deploy.sh` serialised itself with `flock` but `deploy-on-box.sh`,
+run directly, took no lock. Now both use the same file,
+`PULL_DEPLOY_LOCK` (default `/var/lock/gatetest-pull-deploy.lock`):
+
+- `pull-deploy.sh` still takes it first, non-blocking, on fd 200 for its whole
+  run (a held lock exits 0 without writing a status, so a manual deploy in
+  progress never shows as a failure) and exports `PULL_DEPLOY_LOCK_HELD`.
+  The `deploy-on-box.sh` it pipes in inherits fd 200 and takes nothing more, so
+  the nested path cannot deadlock. An older `pull-deploy.sh` with no marker is
+  recognised on Linux by fd 200's inode.
+- Run directly, `deploy-on-box.sh` takes the lock itself and, if it is held,
+  waits up to `DEPLOY_LOCK_WAIT` seconds (default 900; `0` = do not wait), then
+  exits **18** with `busy: another deploy is running (pid N)`. Exit 18 is a
+  refusal that changed nothing, never a build failure.
+- `flock` locks die with their holder, so a crashed deploy leaves no stale lock;
+  only the `.pid` file stays, and it is informational.
+- With no `flock` (a dev machine) or an unopenable lock file the script prints
+  `lock: NOT CHECKED` and goes on; the box always has `flock`.
+
+So `DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` is now safe to run
+while the timer is active: whichever starts second waits or reports busy.
+`tests/deploy-one-lock.test.js` runs the lock block for real (concurrent runs,
+the nested path, a killed holder, no flock).
+
+**Which files blocked a refusal (2026-11-02).** After 50 identical
+`exited 11 at step sync` failures nobody without a shell could say which files.
+`deploy-on-box.sh` now prints one `[deploy] refused:` line and `pull-deploy.sh`
+appends it to the reason: `deploy-on-box.sh exited 11 at step sync; refused:
+unexpected tracked changes: website/tsconfig.json, scripts/x.sh, +2 more` (exit
+11), or `...; refused: wrong branch: <name>` (exit 10). Paths and the branch
+name only, never contents. At most 5 names are listed, the rest counted as
+`+N more`. Each name must match `[A-Za-z0-9._/@+-]` and be at most 120
+characters, otherwise it is shown as `(unsafe-name)` and never echoed.
+`pull-deploy.sh` re-validates the whole line (strict shape, at most 700
+characters) before using it and drops anything else; the public reader
+(`website/app/lib/pull-deploy-status.js`, `safeReason`) cuts any `; refused:`
+clause that is not that exact shape. The exit-11 guard ignores mode-only
+changes (`git -c core.fileMode=false`): `install-pull-deploy.sh` runs
+`chmod 755` on `pull-deploy-onfailure.sh`, which git tracked as 100644, so the
+box showed a modified file on every tick. That file is now tracked 100755 (an
+installer's chmod target must be tracked executable;
+`tests/deploy-refusal-names.test.js` checks every one), and `git reset --hard`
+restores the committed mode. This is the probable cause of the 2026-11-02
+refusals, reproduced locally and not yet confirmed on the box.
 
 **The OnFailure safety net** (`gatetest-pull-deploy-onfailure.service`,
 `scripts/deploy/pull-deploy-onfailure.sh`) appends its "killed before it could
@@ -602,6 +658,8 @@ systemctl list-timers gatetest-pull-deploy.timer
 
 ## How recovery differs
 
+A box already stuck on the chmod still needs one recovery (below), because systemd runs the box's own checkout of `pull-deploy.sh`: the streamed `deploy-on-box.sh` ignores the mode change at once, but the new reason clause and the executable mode only reach the box once a deploy lands.
+
 **Without SSH — a recovery request on main.** The pull timer cannot pass
 `DEPLOY_RECOVER=1`. Commit `scripts/deploy/RECOVER_REQUEST` holding
 `from=<sha>`, where `<sha>` is the commit the box is stuck on
@@ -609,7 +667,7 @@ systemctl list-timers gatetest-pull-deploy.timer
 `deploy-on-box.sh` honours it only while the box HEAD is exactly that commit,
 so it is inert everywhere else and goes inert once the box moves. Remove the
 file in a follow-up once the box is current. The edits are kept as described
-below: the patch in `/var/tmp`, plus a named stash.
+below: the patch in `$GATETEST_RECOVER_DIR` (default `/var/tmp`; on the own box `/var/lib/gatetest/recover`, mode 0700, because the deploy unit's private tmp discards `/var/tmp` at exit), plus a named stash.
 
 `pull-deploy.sh` **never sets `DEPLOY_RECOVER`**. If the box is stuck on the
 wrong branch or has hand edits — the scenario `DEPLOY_RECOVER=1` fixes (see

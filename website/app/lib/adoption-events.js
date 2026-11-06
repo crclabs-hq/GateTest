@@ -139,8 +139,8 @@ async function ensureSchemaOnce(sql, opts) {
 function _sql(opts) {
   if (opts && typeof opts.sql === 'function') return opts.sql;
   if (!process.env.DATABASE_URL) return null;
-  const { neon } = require('@neondatabase/serverless');
-  return neon(process.env.DATABASE_URL);
+  const { createSql } = require('./db-driver');
+  return createSql(process.env.DATABASE_URL);
 }
 
 /**

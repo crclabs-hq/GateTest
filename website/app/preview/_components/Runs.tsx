@@ -50,7 +50,7 @@ export function Runs() {
           {ROWS.map((r) => (
             <tr key={r.where}>
               <td className="whitespace-nowrap"><a href={r.href} className="inline-flex min-h-6 items-center underline decoration-[var(--v2-line-strong)] underline-offset-4 hover:decoration-[var(--v2-fg)]">{r.where}</a></td>
-              <td className="v2-mono text-[13px] whitespace-nowrap">{r.id}</td>
+              <td className="v2-mono text-sm whitespace-nowrap">{r.id}</td>
               <td className="text-[var(--v2-muted)]">{r.price}</td>
               <td className="text-[var(--v2-muted)]">{r.out}</td>
             </tr>

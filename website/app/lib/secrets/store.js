@@ -289,7 +289,6 @@ function createSecretsStore(deps) {
     listAudit: (n, name) => (name ? adapter.listAuditFor(name, n) : adapter.listAudit(n)),
     allAudit: () => adapter.allAudit(),
     confirmStepUp: (args) => confirmStepUp({ adapter, alert: deps.alert, now: now(), ...args }),
-    sessionCreatedAt: (jti) => adapter.sessionCreatedAt(jti),
   };
 }
 

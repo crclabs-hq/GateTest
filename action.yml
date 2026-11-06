@@ -1,7 +1,7 @@
 # ============================================================================
 # GateTest — Composite GitHub Action
 # ============================================================================
-# Lets any repo run the GateTest gate (122-module engine) with a single
+# Lets any repo run the GateTest gate (124-module engine) with a single
 # `uses: crclabs-hq/GateTest@v1` line in their workflow.
 #
 # PLANNED HOME (decided 2026-10-16) — Not live yet: customers'
@@ -34,7 +34,7 @@
 # ============================================================================
 
 name: 'GateTest Quality Gate'
-description: '122-module AI-powered quality gate with self-healing CI'
+description: '124-module AI-powered quality gate with self-healing CI'
 author: 'GateTest (gatetest.io)'
 
 branding:
@@ -43,7 +43,7 @@ branding:
 
 inputs:
   suite:
-    description: 'Which GateTest suite to run: quick (42 modules) / standard (47) / full (89) / nuclear (97). Unknown values fall back to standard.'
+    description: 'Which GateTest suite to run: quick (42 modules) / standard (48) / full (91) / nuclear (99). Unknown values fall back to standard.'
     required: false
     default: 'quick'
   diff-only:

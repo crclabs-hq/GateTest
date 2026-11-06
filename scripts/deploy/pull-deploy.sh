@@ -14,6 +14,8 @@
 # Environment (optional):
 #   GATETEST_APP_DIR             repo checkout path        (default: /opt/gatetest)
 #   PULL_DEPLOY_LOCK             flock path                (default: /var/lock/gatetest-pull-deploy.lock)
+#                                the ONE deploy lock: deploy-on-box.sh takes the
+#                                same file when a human runs it directly
 #   PULL_DEPLOY_STATUS_FILE      one-line JSON status path (default: /var/lib/gatetest/pull-deploy-status.json)
 #   PULL_DEPLOY_EXPECTED_ORIGIN  newline-separated list of origin URLs this box
 #                                is allowed to deploy from — overrides the
@@ -542,6 +544,10 @@ if ! flock -n 200; then
   echo "[pull-deploy] another run already holds the lock — exiting"
   exit 0
 fi
+# Who holds it, for a second deploy's "another deploy is running (pid N)".
+# deploy-on-box.sh (piped in below) inherits this fd and takes nothing more.
+echo "$$" > "$LOCK_FILE.pid" 2>/dev/null || true
+export PULL_DEPLOY_LOCK_HELD="$LOCK_FILE"
 
 # GIT_TERMINAL_PROMPT=0: a revoked token or an interactive credential helper
 # must never hang this unattended tick waiting on stdin — it must fail fast
@@ -838,6 +844,19 @@ else
       REASON="deploy-on-box.sh exited $DEPLOY_RC at step $FAILED_STEP"
     else
       REASON="deploy-on-box.sh exited $DEPLOY_RC (no step recorded)"
+    fi
+    # A refusal names what blocked it (deploy-on-box.sh refusal_names: paths or
+    # a branch name, never contents). The log is raw output, so the line is
+    # re-validated here against the same strict shape before it joins the
+    # reason that /api/platform-status serves; anything else is dropped.
+    REFUSAL_RE='^\[deploy\] refused: (unexpected tracked changes|wrong branch): [A-Za-z0-9._/@+(), -]+$'
+    REFUSAL_LINE=""
+    if [ -r "$DEPLOY_LOG" ]; then
+      if ! REFUSAL_LINE="$(grep -a '^\[deploy\] refused: ' "$DEPLOY_LOG" | tail -n1)"; then REFUSAL_LINE=""; fi
+    fi
+    # Length is checked apart: a {1,700} repeat exceeds the 255 limit of BSD regex.
+    if [ -n "$REFUSAL_LINE" ] && [ "${#REFUSAL_LINE}" -le 700 ] && [[ "$REFUSAL_LINE" =~ $REFUSAL_RE ]]; then
+      REASON="$REASON; ${REFUSAL_LINE#\[deploy\] }"
     fi
   fi
 fi

@@ -371,7 +371,7 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
         <rect x="5" y="11" width="14" height="9" rx="1.5" />
         <path d="M8 11V8a4 4 0 0 1 8 0v3" />
       </svg>
-      <span className="text-[11px] text-muted font-mono truncate">{mod.name}</span>
+      <span className="text-2xs text-muted font-mono truncate">{mod.name}</span>
     </div>
   );
 }
@@ -415,7 +415,7 @@ function TerminalWindow({ lines, scanning }: { lines: TerminalLine[]; scanning: 
         )}
       </div>
       {/* Terminal output */}
-      <div className="p-4 font-mono text-xs space-y-0.5 min-h-[240px] max-h-[320px] overflow-y-auto">
+      <div className="p-4 font-mono text-xs space-y-0.5 min-h-60 max-h-80 overflow-y-auto">
         {lines.map((line) => (
           <div key={line.id} className={`flex gap-1 ${lineColor(line.type)}`}>
             {/* One element: the glyph and its words are read together (design law). */}
@@ -479,6 +479,8 @@ export default function PlaygroundPage() {
   const [progress, setProgress]   = useState<ProgressState>(() => scanProgress.initialProgress());
   const [lockedModules, setLockedModules] = useState<LockedModule[]>([]);
   const [isSharedView, setIsSharedView] = useState(false);
+  // A shared or saved link is being fetched: the page says so instead of showing an empty form.
+  const [loadingShared, setLoadingShared] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [permalink, setPermalink] = useState<string | null>(null);
   const lineId = useRef(0);
@@ -505,6 +507,7 @@ export default function PlaygroundPage() {
     const shared = params.get("s") ?? savedShareToken(params);
     if (!shared) return;
     let cancelled = false;
+    setLoadingShared(true);
     fetch("/api/playground/share", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -523,7 +526,8 @@ export default function PlaygroundPage() {
           setError(scanError.scanErrorView("share-invalid"));
         }
       })
-      .catch(() => { if (!cancelled) setError(scanError.scanErrorView("share-unverified")); });
+      .catch(() => { if (!cancelled) setError(scanError.scanErrorView("share-unverified")); })
+      .finally(() => { if (!cancelled) setLoadingShared(false); });
     return () => { cancelled = true; };
   }, []);
 
@@ -735,6 +739,10 @@ export default function PlaygroundPage() {
               </button>
             </form>
 
+            {loadingShared && (
+              <p role="status" className="text-sm text-muted font-mono animate-pulse">Loading the shared result…</p>
+            )}
+
             {error && (
               <ScanErrorPanel
                 id={ERROR_ID}
@@ -886,7 +894,7 @@ export default function PlaygroundPage() {
                       </span>
                     </div>
                     {resultTiming.split && (
-                      <p className="text-[11px] font-mono text-muted">{resultTiming.split}</p>
+                      <p className="text-2xs font-mono text-muted">{resultTiming.split}</p>
                     )}
 
                     {result.gradeSummary && (

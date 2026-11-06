@@ -344,9 +344,9 @@ export function WatchdogPanel() {
                     {repo.full_name}
                   </a>
                   {repo.private && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-medium">private</span>
+                    <span className="text-2xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-medium">private</span>
                   )}
-                  <span className={`text-[11px] font-bold font-mono ${ciColor}`}>{ciLabel}</span>
+                  <span className={`text-2xs font-bold font-mono ${ciColor}`}>{ciLabel}</span>
                 </div>
                 {repo.latestRun && (
                   <div className={`text-xs mt-0.5 flex items-center gap-2 flex-wrap ${

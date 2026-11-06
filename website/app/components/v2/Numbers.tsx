@@ -65,7 +65,7 @@ export function Numbers({ items }: { items: NumberItem[] }) {
     <div ref={ref} className="grid grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-10">
       {items.map((it) => (
         <div key={it.label} className="border-t border-[var(--v2-line-strong)] pt-4">
-          <div className="v2-mono text-[2.6rem] leading-none font-medium tracking-tight">
+          <div className="v2-mono text-4xl leading-none font-medium tracking-tight">
             {Math.round(it.value * progress).toLocaleString()}{it.suffix ?? ""}
           </div>
           <div className="mt-3 text-sm">{it.label}</div>

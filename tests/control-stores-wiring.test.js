@@ -37,6 +37,7 @@ function loadWorkerTick(sql) {
     '@/app/lib/gate-verdict': { computeGateVerdict: () => ({}) },
     '@/app/lib/site-url': { siteUrl: () => 'https://site.test' },
     '@/app/lib/control/stores/heartbeats': heartbeatsMock(),
+    '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => ({ ok: true }) },
     '@/app/lib/control/stores/module-stats': moduleStatsMock(),
     '@/app/lib/scan-queue-store': idleQueue(),
   });
@@ -97,6 +98,6 @@ describe('scan worker records module stats', () => {
 
   it('control: without a recorder the tick result is unchanged (no persistence key)', async () => {
     const out = await runWorkerTick({ sql: () => [], queueStore: queue(), runScan: scan, sendCallback: async () => {} });
-    assert.deepEqual(out, { ok: true, ran: 7, reclaimed: 0 });
+    assert.deepEqual(out, { ok: true, ran: 7, reclaimed: 0, claimed: true });
   });
 });

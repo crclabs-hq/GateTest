@@ -258,6 +258,24 @@ export async function getAdminSessionLoginAsync(cookieStore: CookieReader): Prom
 }
 
 /**
+ * What a step-up (`gt_admin_fresh`) cookie is bound to, or null when this
+ * request has no session to bind to (a machine token, no sign-in): the live
+ * admin session's id, else a hash of the allowlisted customer sign-in cookie.
+ * A different session, or a revoked one, can never present the same binding.
+ */
+export async function adminStepUpBindingAsync(cookieStore: CookieReader): Promise<string | null> {
+  if (await getAdminSessionLoginAsync(cookieStore)) {
+    const payload = verifySession(cookieStore.get(SESSION_COOKIE_NAME)?.value, adminSessionSecret());
+    return payload?.j ? `admin:${payload.j}` : null;
+  }
+  const raw = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value || "";
+  if (raw && getCustomerAdminStatus(cookieStore).email) {
+    return `customer:${crypto.createHash("sha256").update(raw).digest("hex")}`;
+  }
+  return null;
+}
+
+/**
  * End the session this request's cookie names (logout). Verifies the
  * signature only, so an expired but genuine cookie can still be ended.
  * Returns true when a session id was found and recorded as revoked.

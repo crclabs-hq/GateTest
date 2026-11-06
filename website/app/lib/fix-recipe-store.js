@@ -8,7 +8,7 @@
  * call required.
  *
  * Follows the established store pattern: helpers accept a `sql` tagged-template
- * via dependency injection. Callers pass @neondatabase/serverless `neon(url)`.
+ * via dependency injection. Callers pass `createSql(url)` from db-driver.js.
  * Tests inject a fake-sql. Stateless. Serverless-safe. No Pool kept alive.
  *
  * Schema (Neon Postgres, idempotent CREATE TABLE IF NOT EXISTS):

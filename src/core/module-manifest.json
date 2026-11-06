@@ -56,6 +56,8 @@
   "secretRotation": "Secret Rotation — long-lived credentials in git, .env drift, placeholder/real example mismatch",
   "webHeaders": "Web Headers — CSP/HSTS/XFO/CORS misconfig across Next.js, Vercel, Netlify, nginx, Apache, Caddy and server source in any language",
   "estate": "Estate — discover sibling hosts (list, sitemap, TLS SAN, links) and give each a verdict: ok, gateway-up-app-dead, dead, dangling-cname, unexpected-ip, redirects-off-estate, auth-wall",
+  "forensicStub": "Forensic Stub — mock fallbacks on missing config, hollow route handlers, dead UI wires, focused tests and known-failure baselines",
+  "noSlop": "No-Slop — unfinished-work markers, empty exports, fake successes, arbitrary Tailwind values, generated-UI defaults, filler copy, missing states and unexplained dependencies",
   "typescriptStrictness": "TypeScript strictness — tsconfig regressions, @ts-ignore/@ts-nocheck abuse, `any`-leak detection",
   "undefinedRef": "Undefined-reference detector — catches TS2304-shape bugs (name used but not imported / declared) that crash modules at load time",
   "flakyTests": "Flaky Tests — committed .only/.skip, real clock/network/timers, env leaks, self-admitted flakes",

@@ -5,8 +5,9 @@
  *
  * Order, and why:
  *   1. 24 h lockout? refuse (and alert once)            — before anything else
- *   2. a fresh admin sign-in (<= 15 min) and no credential typed -> via 'session'
- *   3. nothing to check against -> step_up_required (no counting, no oracle)
+ *   2. nothing typed -> step_up_required (no counting, no oracle). A recent
+ *      sign-in is deliberately NOT a proof: a stolen fresh session must not
+ *      be able to step up without the password or a second factor.
  *   4. a pending failure row is written and counted BEFORE the password or code
  *      is looked at; over the cap the attempt is refused without verifying
  *   5. password OR second factor is verified; a correct one removes its row,
@@ -24,7 +25,7 @@ const { assertNotLocked, beginAttempt, clearAttempt, claimOnce } = require('./re
 /**
  * @param {{
  *   adapter: object, actor: string, now?: number, alert?: (t:string)=>Promise<void>,
- *   proof: { password?: string, code?: string, recentSignIn?: boolean },
+ *   proof: { password?: string, code?: string },
  *   verifyPassword: (pw:string)=>boolean, env?: Record<string,string|undefined>,
  * }} a
  */
@@ -36,9 +37,7 @@ async function confirmStepUp(a) {
 
   await assertNotLocked(a.adapter, a.actor, now, a.alert);
 
-  if (!password && !code) {
-    return a.proof.recentSignIn ? { ok: true, via: 'session' } : { ok: false, error: 'step_up_required' };
-  }
+  if (!password && !code) return { ok: false, error: 'step_up_required' };
 
   const attemptId = await beginAttempt(a.adapter, a.actor, now);
   if (code) {

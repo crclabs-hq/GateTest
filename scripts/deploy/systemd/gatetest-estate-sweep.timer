@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the GateTest estate sweep nightly
+
+[Timer]
+# 03:30 UTC, after the 03:00-class nightly backups and before the 05:00Z
+# precision corpus; Persistent so a box that was down at 03:30 sweeps on boot.
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=true
+AccuracySec=1min
+Unit=gatetest-estate-sweep.service
+
+[Install]
+WantedBy=timers.target

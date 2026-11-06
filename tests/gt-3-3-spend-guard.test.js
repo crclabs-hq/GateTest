@@ -56,7 +56,7 @@ function makeSql({ spentUsd = 0, watches = [] } = {}) {
     if (/FROM watches/i.test(text) && /^SELECT/i.test(text)) return Promise.resolve(watches);
     return Promise.resolve([]);
   };
-  sql.unsafe = (text) => sql(String(text));
+  sql.query = (text) => sql(String(text)); // the driver's executor for dynamic text (`.unsafe` only builds a fragment)
   sql.queries = queries;
   sql.usageInserts = () => queries.filter((q) => /^INSERT INTO usage_events/i.test(q.text));
   return sql;
@@ -103,7 +103,7 @@ afterEach(() => {
 
 function withLedger(sqlOpts) {
   state.sql = makeSql(sqlOpts);
-  process.env.DATABASE_URL = 'postgres://fake/db';
+  process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
   return state.sql;
 }
 
@@ -195,7 +195,7 @@ describe('only the automatic watch fix counts toward the daily total', () => {
       if (failNext && /^\s*INSERT INTO usage_events/i.test(text.trim())) { failNext = false; return Promise.reject(new Error('db down')); }
       return base(strings, ...values);
     };
-    flaky.unsafe = base.unsafe;
+    flaky.query = base.query;
     const run = {};
     assert.equal((await guard.bookFixSpend({ sql: flaky, automatic: true, snap, model: 'claude-sonnet-5', run })).recorded, false);
     assert.equal((await guard.bookFixSpend({ sql: flaky, automatic: true, snap, model: 'claude-sonnet-5', run })).recorded, true);

@@ -253,12 +253,6 @@ function createPgAdapter(sql) {
         ON CONFLICT (scope_key) WHERE scope_key LIKE 'used:%' OR scope_key LIKE 'esc:%' DO NOTHING RETURNING id`;
       return rows.length > 0;
     },
-    /** When the admin session `jti` was created (a recent sign-in), or null. */
-    async sessionCreatedAt(jti) {
-      await schema();
-      const rows = await sql`SELECT created_at FROM admin_sessions WHERE jti = ${jti} AND revoked_at IS NULL AND expires_at > NOW() LIMIT 1`;
-      return rows[0] ? iso(rows[0].created_at) : null;
-    },
     async listAuditFor(name, limit) {
       await schema();
       const n = Math.max(1, Math.min(500, Number(limit) || 50));

@@ -374,8 +374,8 @@ async function recordUsageDetailed(event, opts = {}) {
     if (!sql) {
       if (!process.env.DATABASE_URL) return { ok: false, id: null, duplicate: false };
       // eslint-disable-next-line global-require
-      const { neon } = require('@neondatabase/serverless');
-      sql = neon(process.env.DATABASE_URL);
+      const { createSql } = require('./db-driver');
+      sql = createSql(process.env.DATABASE_URL);
     }
     const out = await recordUsage(sql, event);
     return { ok: true, id: out.id, duplicate: out.duplicate };

@@ -105,6 +105,7 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { findRepoRoot } = require('../core/repo-root');
 const { listWorkspacePackages, nearestWorkspacePackage } = require('../core/workspaces');
 const BaseModule = require('./base-module');
 const { analyzeDefaultListeners } = require('../core/default-listener');
@@ -403,7 +404,8 @@ class EnvVarsModule extends BaseModule {
       const owner = nearestWorkspacePackage(workspaceMembers, relFile);
       const ownerDir = owner ? owner.dir : projectRoot;
       if (ownExampleFileCache.has(ownerDir)) return ownExampleFileCache.get(ownerDir);
-      const has = ['.env.example', '.env.sample', '.env.template'].some((f) => fs.existsSync(path.join(ownerDir, f)));
+      const dirs = owner ? [ownerDir] : [...new Set([ownerDir, findRepoRoot(projectRoot)])];
+      const has = dirs.some((d) => ['.env.example', '.env.sample', '.env.template'].some((f) => fs.existsSync(path.join(d, f))));
       ownExampleFileCache.set(ownerDir, has);
       return has;
     };
@@ -538,6 +540,17 @@ class EnvVarsModule extends BaseModule {
       } else if (MANIFEST_EXTS.has(path.extname(name).toLowerCase())
         && isManifestPath(repoRelative(projectRoot, full)) && !this._isTestPath(repoRelative(projectRoot, full))) {
         this._harvestManifestFile(full, declared, declaredPrefixes);
+      }
+    }
+    // Scanning a subdirectory: the repo root's own env files still declare
+    // keys (#19547). Declared-only: the contract (unused-in-code) stays the
+    // scanned subtree's, since the rest of the repo's code is not read.
+    const repoRoot = findRepoRoot(projectRoot);
+    if (repoRoot !== path.resolve(projectRoot)) {
+      let names = [];
+      try { names = fs.readdirSync(repoRoot); } catch { names = []; } // error-ok: unreadable root = nothing extra declared
+      for (const name of names) {
+        if (ENV_BASENAME_RE.test(name)) this._harvestEnvFile(path.join(repoRoot, name), declared, new Map(), name);
       }
     }
     return { declared, contract, declaredPrefixes };

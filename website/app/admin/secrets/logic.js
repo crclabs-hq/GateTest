@@ -23,6 +23,8 @@
 // CommonJS on both sides (see the header), so a plain require.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { formatRelative } = require('../../lib/relative-time.js');
+const { errorCopy } = require('./error-copy.js');
+const { NAME_MAX, normalizeName, nameProblem } = require('./name-logic.js');
 
 /** How long a revealed value stays in state before it is cleared. */
 const REVEAL_MS = 30 * 1000;
@@ -35,21 +37,6 @@ const TIER_LABELS = {
   optional: 'Optional',
   custom: 'Custom & server-only',
 };
-
-/** Env-var shaped names only: UPPER_SNAKE_CASE, starting with a letter. */
-const NAME_RE = /^[A-Z][A-Z0-9_]*$/;
-const NAME_MAX = 128;
-
-/**
- * @param {string} name
- * @returns {string | null} a plain-language reason, or null when valid
- */
-function nameProblem(name) {
-  if (typeof name !== 'string' || name.length === 0) return 'Enter a name.';
-  if (name.length > NAME_MAX) return `Names are at most ${NAME_MAX} characters.`;
-  if (!NAME_RE.test(name)) return 'Use UPPER_SNAKE_CASE: capital letters, digits and underscores, starting with a letter.';
-  return null;
-}
 
 /**
  * Group items by tier in the fixed order Required, Important, Optional,
@@ -197,43 +184,6 @@ function livenessDetail(liveness, lastVerifiedAt, now) {
   return rel ? `checked ${rel}` : '';
 }
 
-/** Plain-language copy for every error code the contract names. */
-const ERROR_COPY = {
-  invalid_name: 'That name is not allowed. Use UPPER_SNAKE_CASE: capital letters, digits and underscores, starting with a letter.',
-  value_empty: 'The value is empty. Type or generate a value before saving.',
-  value_too_long: 'The value is too long for the store.',
-  value_invalid_chars: 'The value contains characters the env file cannot hold (for example a line break). Remove them and try again.',
-  step_up_required: 'This action needs you to confirm it is you: your admin password, an authenticator code, or a recovery code.',
-  step_up_failed: 'That code is not right. Codes work once and change every 30 seconds; a recovery code works once too.',
-  too_many_failed: 'Too many failed confirmations. Wait a few minutes and try again.',
-  rate_limited: 'Too many reveals in a short time (10 per 10 minutes). Wait a few minutes and try again.',
-  locked: 'Confirmations are locked for 24 hours after repeated failed attempts. An alert was sent. Contact another administrator.',
-  history_unavailable: 'The previous version could not be kept, so nothing was changed.',
-  invalid_history_id: 'That saved version does not exist.',
-  reserved_name: 'That name is reserved. It is set in the box env file only and cannot be changed here.',
-  store_unavailable: 'The secrets store is not available: the master key is not configured on the server. See docs/ops/secrets-panel.md.',
-  bad_password: 'That password is not correct.',
-  throttled: 'Too many attempts. Wait a minute and try again.',
-  unauthorized: 'Not signed in as admin. Sign in at /admin first.',
-  not_found: 'That secret no longer exists. The list has been refreshed.',
-  network: 'Could not reach the server. Check the connection and try again.',
-};
-
-/**
- * @param {string | undefined | null} code
- * @param {number} [status]
- */
-function errorCopy(code, status) {
-  if (code && Object.prototype.hasOwnProperty.call(ERROR_COPY, code)) return ERROR_COPY[code];
-  if (status === 401) return ERROR_COPY.unauthorized;
-  if (status === 403) return ERROR_COPY.step_up_required;
-  if (status === 404) return ERROR_COPY.not_found;
-  if (status === 429) return ERROR_COPY.throttled;
-  if (status === 503) return ERROR_COPY.store_unavailable;
-  if (status && status >= 500) return `The server could not finish that (HTTP ${status}). Nothing was shown or logged.`;
-  return 'Something went wrong. Try again.';
-}
-
 /**
  * The header's apply line. `pending` is the NORMAL "the store changed and the
  * env file has not been rewritten yet" state (listing reason `out_of_sync`):
@@ -274,8 +224,25 @@ function applyReasonCopy(reason) {
     case 'EACCES':
       return 'the service cannot write the env file (permission denied)';
     default:
-      return reason;
+      return unitEnvFailureCopy(reason);
   }
+}
+
+/**
+ * materialize.js reasons that carry an OS code: `write_failed: EACCES`,
+ * `unit_env_dir_not_writable: EROFS`. Worded for the owner; anything else is
+ * passed through as it came.
+ *
+ * @param {string} reason
+ */
+function unitEnvFailureCopy(reason) {
+  const m = /^(?:write_failed|unit_env_dir_not_writable)(?:: (\w+))?$/.exec(reason);
+  if (!m) return reason;
+  const code = m[1] || '';
+  if (code === 'EACCES' || code === 'EPERM') return 'the service cannot read or replace the env file (permission denied): check that /var/lib/gatetest/unit-env and platform.env belong to the service user';
+  if (code === 'EROFS') return 'the env file location is read-only for the service';
+  if (code === 'ENOSPC') return 'the disk is full';
+  return `the env file could not be written${code ? ` (${code})` : ''}`;
 }
 
 /** The one sentence for "the env file was written" — set, delete and Apply all use it. */
@@ -364,7 +331,14 @@ async function runWithStepUp(action, requestStepUp) {
     if (!err || err.code !== 'step_up_required') throw err;
     const ok = await requestStepUp();
     if (!ok) throw err;
-    return action();
+    try {
+      return await action();
+    } catch (again) {
+      // Refused right after a successful confirmation: the panel must not say
+      // "confirm it is you" again, it must say the confirmation did not carry.
+      if (again && again.code === 'step_up_required') again.afterStepUp = true;
+      throw again;
+    }
   }
 }
 
@@ -420,6 +394,7 @@ module.exports = {
   TIER_LABELS,
   NAME_MAX,
   nameProblem,
+  normalizeName,
   groupByTier,
   stateMark,
   livenessMark,

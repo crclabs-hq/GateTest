@@ -71,7 +71,7 @@ function ScoreRing({ score }: { score: number }) {
       </svg>
       <div className="text-center">
         <div className="font-display text-3xl font-bold text-foreground">{score}</div>
-        <div className="text-[10px] text-muted">/ 100</div>
+        <div className="text-2xs text-muted">/ 100</div>
       </div>
     </div>
   );
@@ -97,7 +97,7 @@ function FindingCard({ finding }: { finding: WebFinding }) {
             <span className={`text-sm font-semibold ${cfg.text}`}>
               {finding.title}
             </span>
-            <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${cfg.badge}`}>
+            <span className={`text-2xs px-2 py-0.5 rounded-full font-medium ${cfg.badge}`}>
               {finding.category}
             </span>
           </div>
@@ -110,7 +110,7 @@ function FindingCard({ finding }: { finding: WebFinding }) {
           <p className="text-sm text-foreground-secondary leading-relaxed">{finding.detail}</p>
           {finding.fix && (
             <div className="mt-2 rounded-lg bg-[var(--surface-solid)] border border-border px-3 py-2">
-              <p className="text-[11px] text-muted font-semibold uppercase tracking-wider mb-1">How to fix</p>
+              <p className="text-2xs text-muted font-semibold uppercase tracking-wider mb-1">How to fix</p>
               <p className="text-sm text-foreground leading-relaxed">{finding.fix}</p>
             </div>
           )}
@@ -257,7 +257,7 @@ function UrlScanInner() {
                 <div className="mt-2 text-xs text-muted flex flex-wrap justify-center sm:justify-start items-center gap-3">
                   <span>{result.responseMs}ms response · HTTP {result.statusCode}{result.finalUrl !== result.url ? " · followed redirect" : ""}</span>
                   {result.platform && (
-                    <span className="px-2 py-0.5 rounded-full section-alt border border-border text-muted text-[10px] font-medium">
+                    <span className="px-2 py-0.5 rounded-full section-alt border border-border text-muted text-2xs font-medium">
                       {result.platform.name}
                     </span>
                   )}
@@ -267,7 +267,7 @@ function UrlScanInner() {
 
             {/* Issue #643 / Voice rule 6 — state the limit in the same
                 breath as the claim: this is a shallow header/HTML probe,
-                not the 122-module engine, and the hosted scan is right
+                not the 124-module engine, and the hosted scan is right
                 there for anyone who wants the real thing. */}
             <p className="text-xs text-muted text-center sm:text-left">
               10 quick checks on the fetched page, not the full engine.{" "}
@@ -373,7 +373,7 @@ function UrlScanInner() {
                       </button>
                     </div>
                     {/* The generated file is what the customer pastes into their server — a dark panel */}
-                    <pre className="text-[11px] text-panel-foreground bg-panel rounded-lg p-3 overflow-x-auto leading-relaxed border border-panel-border">
+                    <pre className="text-2xs text-panel-foreground bg-panel rounded-lg p-3 overflow-x-auto leading-relaxed border border-panel-border">
                       {f.content}
                     </pre>
                     <p className="mt-2 text-xs text-muted leading-relaxed">{f.instructions}</p>
@@ -393,7 +393,7 @@ function UrlScanInner() {
                 <ol className="space-y-2">
                   {result.platform.manualSteps.map((step, i) => (
                     <li key={i} className="flex gap-3 text-sm text-foreground-secondary leading-relaxed">
-                      <span className="shrink-0 w-5 h-5 rounded-full bg-sky-500/10 text-sky-700 text-[10px] font-bold flex items-center justify-center mt-0.5">{i + 1}</span>
+                      <span className="shrink-0 w-5 h-5 rounded-full bg-sky-500/10 text-sky-700 text-2xs font-bold flex items-center justify-center mt-0.5">{i + 1}</span>
                       <span>{step}</span>
                     </li>
                   ))}

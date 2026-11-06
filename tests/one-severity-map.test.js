@@ -122,6 +122,7 @@ before(async () => {
     '@/app/lib/gluecron-client': gitHostDouble(),
     '@/app/lib/free-scan-viewer': { resolveFreeScanViewer: async () => ({ signedIn: false, canSignIn: false, login: null, canFix: false }) },
     '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gt_customer' },
+    '@/app/lib/password-auth-http': { csrfOk: () => true },
   });
   const events = await readSse(await streamPost({
     json: async () => ({ repo_url: 'https://github.com/expressjs/express' }),

@@ -84,7 +84,6 @@ function createMemoryAdapter(opts = {}) {
       stepUpSeq += 1; stepUps.push({ id: stepUpSeq, key, at });
       return true;
     },
-    async sessionCreatedAt(jti) { return (opts.sessions && opts.sessions[jti]) || null; },
     async pushHistory(row, by, at) {
       if (opts.failHistory) throw new Error('history down');
       if (history.some((h) => h.name === row.name && h.iv === row.iv)) return;

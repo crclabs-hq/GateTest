@@ -14,7 +14,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  GATE_NAME, percentile, computeNumbers, renderMarkdown, fetchRuns, parseArgs,
+  GATE_NAME, percentile, computeNumbers, computeTimings, readTimings, verifyPage, knownWorkflowNames, workflowNotes, unreachedWorkflows, renderMarkdown, fetchRuns, parseArgs,
 } = require('../scripts/ci-numbers.js');
 
 const NOW = Date.parse('2026-10-26T12:00:00Z');
@@ -192,7 +192,7 @@ describe('renderMarkdown - the page', () => {
   it('lists scheduled runs per day by workflow and says what it did not measure', () => {
     assert.match(md, /\| Estate Probe \| 1 \| 2 \| 1 \|/);
     assert.match(md, /\*\*all scheduled workflows\*\* \| \*\*1\.5\*\*/);
-    assert.match(md, /## Not checked[\s\S]*MB downloaded per run/);
+    assert.match(md, /## Not checked[\s\S]*MB downloaded and per-step timings/);
   });
 });
 
@@ -207,7 +207,7 @@ describe('fetchRuns - paging, failure and the token', () => {
       calls.push({ url, auth: init.headers.authorization });
       return page(url.endsWith('page=1') ? rowsAt(10, 20) : rowsAt(30, 3 * 1440));
     };
-    const r = await fetchRuns({ token: TOKEN, days: 2, now: NOW, perPage: 2, fetchImpl });
+    const r = await fetchRuns({ token: TOKEN, days: 2, now: NOW, perPage: 2, knownWorkflows: [GATE_NAME], fetchImpl });
     assert.equal(r.error, null);
     assert.equal(r.pages, 2);
     assert.equal(r.runs.length, 4);
@@ -243,10 +243,121 @@ describe('fetchRuns - paging, failure and the token', () => {
 
 describe('parseArgs', () => {
   it('defaults, overrides, and a bad repo or flag is an error', () => {
-    assert.deepEqual(parseArgs([]), { days: 7, repo: 'ccantynz/gatetest', out: 'docs/ops/CI-NUMBERS.md', maxPages: 60, stdout: false });
+    assert.deepEqual(parseArgs([]), { days: 7, repo: 'ccantynz/gatetest', out: 'docs/ops/CI-NUMBERS.md', maxPages: 60, stdout: false, timings: null });
     assert.equal(parseArgs(['--days', '3', '--stdout']).days, 3);
     assert.throws(() => parseArgs(['--repo', 'nonsense']), /usage/);
     assert.throws(() => parseArgs(['--days', '0']), /usage/);
     assert.throws(() => parseArgs(['--nope']), /unknown argument/);
+  });
+});
+
+describe('fetchRuns - read per workflow, not by page 1 order (watch-runs-listing-pagination)', () => {
+  const page = (rows) => ({ ok: true, status: 200, json: async () => ({ workflow_runs: rows }) });
+
+  it('does not stop on the first page that holds an old run: a slow schedule is still ahead of the window', async () => {
+    // Listing is ordered by per-workflow run number. Page 1 has a gate run from
+    // 3 days ago (old) but the Estate Probe has only reached 1 day back.
+    const pages = [
+      [run({ ago: 10 }), run({ ago: 3 * 1440 }), run({ ago: 60, name: 'Estate Probe', event: 'schedule' })],
+      [run({ ago: 1440, name: 'Estate Probe', event: 'schedule' }), run({ ago: 90 }), run({ ago: 95 })],
+      [run({ ago: 3 * 1440, name: 'Estate Probe', event: 'schedule' })],
+    ];
+    let n = 0;
+    const r = await fetchRuns({ token: 't', days: 2, now: NOW, perPage: 3, fetchImpl: async () => page(pages[n++]) });
+    assert.equal(r.error, null);
+    assert.equal(r.pages, 3, 'paged on past the first old gate run');
+    assert.equal(r.runs.length, 7);
+  });
+});
+
+describe('computeTimings / readTimings - per-file durations from run-tests.js --timings', () => {
+  const recs = [{ file: 'a.test.js', ms: 100, status: 'pass' }, { file: 'b.test.js', ms: 900, status: 'pass' }, { file: 'c.test.js', ms: 300, status: 'fail' }];
+
+  it('counts files, sums, takes percentiles and names the slowest', () => {
+    const t = computeTimings(recs, 'timings.json');
+    assert.deepEqual([t.checked, t.files, t.totalSeconds, t.p50ms, t.p95ms], [true, 3, 1.3, 300, 900]);
+    assert.equal(t.slowest[0].file, 'b.test.js');
+  });
+
+  it('nothing to read is NOT CHECKED with a reason, never zeros', () => {
+    assert.equal(computeTimings([], 'x').checked, false);
+    assert.match(readTimings(null).reason, /no durations file was given/);
+    assert.match(readTimings('/nonexistent/timings.json').reason, /could not be read/);
+  });
+});
+
+describe('verifyPage - a hand-typed number fails', () => {
+  const meta = { generatedAt: '2026-10-26T12:00:00.000Z', repo: 'ccantynz/gatetest', runsUrl: 'https://example.invalid/runs', command: 'node scripts/ci-numbers.js', timings: computeTimings([{ file: 'a', ms: 5 }], 't.json') };
+  const md = renderMarkdown(computeNumbers(RUNS, { now: NOW, days: 2 }), meta);
+
+  it('the generator output verifies (control)', () => {
+    assert.deepEqual(verifyPage(md), { ok: true });
+    assert.match(md, /Test file durations/);
+  });
+
+  it('editing a gate number, a scheduled number or a timing number is caught', () => {
+    for (const [from, to] of [['p50 8 min', 'p50 3 min'], ['| Estate Probe | 1 | 2 | 1 |', '| Estate Probe | 9 | 2 | 1 |'], ['| Files timed | 1 |', '| Files timed | 7 |']]) {
+      assert.ok(md.includes(from), `fixture contains ${from}`);
+      const v = verifyPage(md.replace(from, to));
+      assert.equal(v.ok, false, from);
+      assert.match(v.reason, /hand-edited/);
+    }
+  });
+
+  it('a page with no data block, or a damaged one, fails', () => {
+    assert.equal(verifyPage(md.replace(/<!-- ci-numbers-data:.*-->/, '')).ok, false);
+    assert.equal(verifyPage(md.replace(/ci-numbers-data: ./, 'ci-numbers-data: !')).ok, false);
+  });
+
+  it('a NOT CHECKED page (no runs) also round-trips', () => {
+    const nc = renderMarkdown(computeNumbers([], { now: NOW }), { ...meta, timings: undefined, notes: ['GLUECRON_TOKEN is not set'] });
+    assert.deepEqual(verifyPage(nc), { ok: true });
+    assert.equal(verifyPage(nc.replace('is not set', 'is set')).ok, false);
+  });
+});
+
+describe('the committed docs/ops/CI-NUMBERS.md', () => {
+  it('is exactly what the generator produces from its own data (no hand-typed number)', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const md = fs.readFileSync(path.join(__dirname, '..', 'docs', 'ops', 'CI-NUMBERS.md'), 'utf8');
+    assert.deepEqual(verifyPage(md), { ok: true });
+  });
+});
+
+describe('fetchRuns - a workflow whose runs sit on a later page', () => {
+  const NOWX = Date.parse('2026-11-02T00:00:00Z');
+  const oldAt = new Date(NOWX - 20 * 86400000).toISOString();
+  const recAt = new Date(NOWX - 3600000).toISOString();
+  const mk = (name, created_at) => ({ name, created_at });
+  const pages = { 1: [mk('A', oldAt), mk('A', oldAt)], 2: [mk('A', oldAt), mk('A', oldAt)], 3: [mk('B', recAt), mk('B', recAt)] };
+  const fetchImpl = async (u) => ({ ok: true, status: 200, json: async () => ({ workflow_runs: pages[+/&page=(\d+)/.exec(u)[1]] || [] }) });
+
+  it('the reviewer repro: B on page 3 is read, by default and with no known workflows at all', async () => {
+    for (const knownWorkflows of [undefined, [], ['A', 'B']]) {
+      const r = await fetchRuns({ token: 'x', days: 7, now: NOWX, perPage: 2, knownWorkflows, fetchImpl });
+      assert.equal(r.error, null);
+      assert.equal(r.exhausted, true);
+      assert.equal(r.runs.filter((x) => x.name === 'B').length, 2, JSON.stringify(knownWorkflows));
+    }
+  });
+
+  it('a known workflow absent from an exhausted listing is a measured "no run"; at the page cap it is NOT CHECKED', async () => {
+    const done = await fetchRuns({ token: 'x', days: 7, now: NOWX, perPage: 2, knownWorkflows: ['A', 'B', 'C'], fetchImpl });
+    assert.equal(done.exhausted, true);
+    assert.deepEqual(done.unreached, []);
+    assert.match(workflowNotes(done, ['A', 'B', 'C'], 7, NOWX).join('\n'), /No run in the listing[^\n]*: C/);
+    const capped = await fetchRuns({ token: 'x', days: 7, now: NOWX, perPage: 2, maxPages: 2, knownWorkflows: ['A', 'B'], fetchImpl });
+    assert.match(capped.error, /stopped at 2 pages/);
+    assert.deepEqual(capped.unreached, ['B']);
+    const note = workflowNotes(capped, ['A', 'B'], 7, NOWX).join('\n');
+    assert.match(note, /NOT CHECKED[^\n]*: B/);
+    assert.doesNotMatch(note, /No run in the listing/);
+  });
+
+  it('knownWorkflowNames reads the repo\'s own workflow names (the CI gate among them)', () => {
+    assert.ok(knownWorkflowNames().includes(GATE_NAME));
+    assert.deepEqual(knownWorkflowNames('/nonexistent-dir'), []);
+    assert.deepEqual(unreachedWorkflows([], 1, ['Z']), ['Z']);
   });
 });

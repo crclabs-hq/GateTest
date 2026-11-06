@@ -185,7 +185,7 @@ function PreviewPageContent() {
                     </svg>
                     <div className="text-left">
                       <div className="text-xs font-mono text-foreground">{ex.label}</div>
-                      <div className="text-[10px] text-muted">{ex.note}</div>
+                      <div className="text-2xs text-muted">{ex.note}</div>
                     </div>
                   </button>
                 ))}

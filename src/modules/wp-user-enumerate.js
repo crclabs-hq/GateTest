@@ -222,7 +222,7 @@ class WpUserEnumerateModule extends BaseModule {
       // `manual` answers with the 3xx itself and never follows it. Following one is
       // re-validated hop by hop on a hosted scan (src/core/guarded-fetch.js).
       const res = opts.redirect === 'manual'
-        ? await fetch(url, { ...init, redirect: 'manual' })
+        ? (await guardedFetch(url, init, { ...this._egress(), follow: false })).response
         : (await guardedFetch(url, init, this._egress())).response;
       let body = '';
       try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }

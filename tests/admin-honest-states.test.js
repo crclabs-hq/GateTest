@@ -242,7 +242,7 @@ describe('4. KeysTab never shows "Loading..." forever or "No keys" on a failed r
     assert.match(src, /\{keysLoadError \? \(/);
   });
   it('revoke checks the response', () => {
-    assert.match(src, /const res = await fetch\(`\/api\/admin\/keys\?revoke=/);
+    assert.match(src, /const res = await fetchStep\(`\/api\/admin\/keys\?revoke=/);
     assert.match(src, /setRevokeError\(`Revoke \$\{id\} failed — \$\{httpFailure\(res, data\)\}/);
   });
 });

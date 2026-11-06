@@ -65,7 +65,7 @@ function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: S
       ) : (
         <p className="mt-2 text-xs text-muted">Not checked: {category.reason}</p>
       )}
-      <p className="mt-2 text-[11px] leading-snug text-muted/80">{CATEGORY_MEASURES[id]}</p>
+      <p className="mt-2 text-2xs leading-snug text-muted/80">{CATEGORY_MEASURES[id]}</p>
     </li>
   );
 }

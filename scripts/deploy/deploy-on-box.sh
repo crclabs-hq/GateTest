@@ -37,6 +37,9 @@
 #       or the Node, the package.json or a PRESENT engines.node cannot be read
 #       — nothing was installed or built. A MISSING engines.node (every commit
 #       before PR 7013) is not a refusal: see "The toolchain marker".
+#   18  busy: another deploy holds the deploy lock and did not release it
+#       within DEPLOY_LOCK_WAIT seconds. Nothing was touched; it is not a
+#       build failure ("The deploy lock" below).
 #   other  the failing command's own status (git 128, npm/next build 1, …)
 #
 # Step markers. An exit code says THAT a step failed, not WHICH one: on
@@ -80,6 +83,50 @@ APP_DIR="${GATETEST_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$APP_DIR"
 
 step() { echo "[deploy] step: $1"; }
+
+# --- The deploy lock. ONE lock for every path that runs this script: the timer
+# (pull-deploy.sh holds it on fd 200 for its whole run and pipes this script
+# in, so the fd is inherited) and a human running it directly (recovery, a
+# rollback). Two `next build`s on one tree collide ("Another next build process
+# is already running"), and that collision is what put a false failure into
+# /api/platform-status on 2026-11-02. flock(2) locks die with their holder, so
+# a crashed deploy never leaves a stale lock.
+#   fd 200 open AND (pull-deploy.sh's PULL_DEPLOY_LOCK_HELD names this file, or
+#     fd 200 is that file by inode: an older pull-deploy.sh exports no marker,
+#     and Linux's /dev/fd answers the inode) -> the parent holds it; take nothing
+#   otherwise wait up to DEPLOY_LOCK_WAIT seconds (default 900), then exit 18
+#   no flock, or the lock file cannot be opened -> say so ("NOT CHECKED") and
+#     go on: a dev machine has no flock, the box always has it
+#   DEPLOY_LOCK_WAIT=0 (or any non-number) -> do not wait
+DEPLOY_LOCK_FILE="${PULL_DEPLOY_LOCK:-/var/lock/gatetest-pull-deploy.lock}"
+DEPLOY_LOCK_WAIT="${DEPLOY_LOCK_WAIT:-900}"
+case "$DEPLOY_LOCK_WAIT" in ''|*[!0-9]*) DEPLOY_LOCK_WAIT=0 ;; esac
+acquire_deploy_lock() {
+  if [ -e /dev/fd/200 ] && { [ "${PULL_DEPLOY_LOCK_HELD:-}" = "$DEPLOY_LOCK_FILE" ] || [ /dev/fd/200 -ef "$DEPLOY_LOCK_FILE" ]; }; then
+    echo "[deploy] lock: held by the calling pull-deploy run"
+    return 0
+  fi
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "[deploy] lock: NOT CHECKED - flock is not installed, so a concurrent deploy would not be detected" >&2
+    return 0
+  fi
+  if ! mkdir -p "$(dirname "$DEPLOY_LOCK_FILE")" 2>/dev/null || ! { exec 200>>"$DEPLOY_LOCK_FILE"; } 2>/dev/null; then
+    echo "[deploy] lock: NOT CHECKED - cannot open $DEPLOY_LOCK_FILE, so a concurrent deploy would not be detected" >&2
+    return 0
+  fi
+  if ! flock -n 200; then
+    local holder=""
+    if [ -r "$DEPLOY_LOCK_FILE.pid" ]; then holder="$(head -n1 "$DEPLOY_LOCK_FILE.pid" 2>/dev/null || true)"; fi
+    echo "[deploy] lock: another deploy is running (pid ${holder:-unknown}); waiting up to ${DEPLOY_LOCK_WAIT}s"
+    if ! flock -w "$DEPLOY_LOCK_WAIT" 200; then
+      echo "[deploy] busy: another deploy is running (pid ${holder:-unknown}); gave up after ${DEPLOY_LOCK_WAIT}s - nothing was changed" >&2
+      exit 18
+    fi
+  fi
+  echo "$$" > "$DEPLOY_LOCK_FILE.pid" 2>/dev/null || true
+  echo "[deploy] lock: acquired $DEPLOY_LOCK_FILE"
+}
+acquire_deploy_lock
 
 # The commit the build in directory $1 was built from ("" when the build has
 # no marker — a build from before the marker existed, or no build at all).
@@ -222,8 +269,14 @@ if [ "${DEPLOY_RECOVER:-0}" = "1" ]; then
     echo "[deploy] RECOVER: box is on '$R_BRANCH' at $R_HEAD; changed paths:"
     printf '%s\n' "${R_DIRTY:-  (none)}"
     if [ -n "$R_DIRTY" ]; then
-      if git diff HEAD > "/var/tmp/$R_TAG.patch"; then
-        echo "[deploy] RECOVER: tracked edits copied to /var/tmp/$R_TAG.patch"
+      # GATETEST_RECOVER_DIR: a persistent, root/owner-only directory. Default
+      # /var/tmp keeps box 161 as it was; the own box (infra/systemd/
+      # gatetest-pull-deploy.service.d-10-own-box.conf) sets /var/lib/gatetest/recover
+      # because its unit has a PrivateTmp that discards /var/tmp at exit.
+      R_DIR="${GATETEST_RECOVER_DIR:-/var/tmp}"
+      if [ "$R_DIR" != "/var/tmp" ]; then ( umask 077; mkdir -p "$R_DIR" ) && chmod 0700 "$R_DIR"; fi
+      if git diff HEAD > "$R_DIR/$R_TAG.patch"; then
+        echo "[deploy] RECOVER: tracked edits copied to $R_DIR/$R_TAG.patch"
       else
         echo "[deploy] RECOVER: could not write the patch copy — the stash below is the only record" >&2
       fi
@@ -243,20 +296,43 @@ if [ "${DEPLOY_RECOVER:-0}" = "1" ]; then
     echo "[deploy] RECOVER: requested, but the box is already clean on main — nothing to recover"
   fi
 fi
+# What a refusal says about the box, for the status line (pull-deploy.sh reads
+# the LAST `[deploy] refused:` line and /api/platform-status serves it): names
+# only, never contents. Each name is checked against a safe path charset and
+# length; one that fails is shown as (unsafe-name), never echoed. At most five
+# are listed, the rest counted ("+N more"). 2026-11-02: 50 refusals read only
+# "exited 11 at step sync" and nobody without a shell could say which files.
+refusal_names() {
+  local f n=0 more=0 out=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1))
+    if [ "$n" -gt 5 ]; then more=$((more + 1)); continue; fi
+    if [ "${#f}" -gt 120 ] || ! [[ "$f" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then f='(unsafe-name)'; fi
+    out="${out:+$out, }$f"
+  done
+  if [ "$more" -gt 0 ]; then out="$out, +$more more"; fi
+  printf '%s' "$out"
+}
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 if [ "$BRANCH" != "main" ]; then
   echo "[deploy] ERROR: $APP_DIR is on branch '$BRANCH', not main — production deploys main only." >&2
   echo "[deploy]        Save any hand edits first (git stash push -u -m box-edits-$(date -u +%F), then re-apply them in a PR)," >&2
   echo "[deploy]        then: cd $APP_DIR && git checkout main && re-run the Deploy workflow." >&2
+  echo "[deploy] refused: wrong branch: $(printf '%s\n' "$BRANCH" | refusal_names)"
   exit 10
 fi
 SELF_DIRTIED='package-lock.json website/app/data/build-info.json website/app/data/changelog.json website/app/data/fp-ledger-stats.json website/package-lock.json'
-UNEXPECTED="$(git status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
+# core.fileMode=false: a mode-only change (an installer's chmod 755 on a file
+# the repo tracks as 644) is not an edit of content, and `git reset --hard`
+# below restores the committed mode. It used to block the deploy forever.
+UNEXPECTED="$(git -c core.fileMode=false status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
   case " $SELF_DIRTIED " in (*" $f "*) ;; (*) echo "$f" ;; esac
 done)"
 if [ -n "$UNEXPECTED" ]; then
   echo "[deploy] ERROR: unexpected uncommitted changes on the box — resolve manually first." >&2
   echo "$UNEXPECTED" >&2
+  echo "[deploy] refused: unexpected tracked changes: $(printf '%s\n' "$UNEXPECTED" | refusal_names)"
   exit 11
 fi
 

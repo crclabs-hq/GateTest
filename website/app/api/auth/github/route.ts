@@ -27,6 +27,7 @@ export async function GET(request: NextRequest) {
   cookieStore.set("gh_oauth_state", state, {
     httpOnly: true,
     sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     maxAge: 600, // 10 minutes
     path: "/",
   });
@@ -38,6 +39,7 @@ export async function GET(request: NextRequest) {
     cookieStore.set("gh_oauth_next", next, {
       httpOnly: true,
       sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
       maxAge: 600,
       path: "/",
     });

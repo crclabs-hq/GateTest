@@ -36,17 +36,17 @@ function bootEnv(env = process.env) {
   return { env: out, appEnv, appEnvFile: file };
 }
 
-function neonSql(databaseUrl) {
-  const modPath = require.resolve('@neondatabase/serverless', { paths: [WEB] });
-  const { neon } = require(modPath);
-  return neon(databaseUrl);
+/** The site's own client factory (Neon or the box's PostgreSQL by URL); drivers resolve from website/node_modules. */
+function dbSql(databaseUrl) {
+  const { createSql } = require(path.join(WEB, 'app', 'lib', 'db-driver.js'));
+  return createSql(databaseUrl);
 }
 
 /** @returns {{ store, adapter, env, appEnv, appEnvFile }} */
 function openScriptStore() {
   const boot = bootEnv();
   if (!boot.env.DATABASE_URL) throw new Error('DATABASE_URL is not set (environment or app env file)');
-  const adapter = createPgAdapter(neonSql(boot.env.DATABASE_URL));
+  const adapter = createPgAdapter(dbSql(boot.env.DATABASE_URL));
   const store = createSecretsStore({
     adapter,
     env: boot.env,

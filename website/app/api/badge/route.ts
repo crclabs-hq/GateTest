@@ -20,6 +20,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { escapeXml } from "../../lib/badge-svg";
+import { siteUrl } from "@/app/lib/site-url";
 
 // The verdict colours (passing green, failing red, …) lived here too; with no
 // scan behind this route there is no verdict to colour, so they are gone.
@@ -67,7 +68,7 @@ export async function GET(req: NextRequest) {
   const repoParam = req.nextUrl.searchParams.get("repo");
   if (repoParam && /^[\w.-]+\/[\w.-]+$/.test(repoParam)) {
     const [owner, name] = repoParam.split("/");
-    return NextResponse.redirect(new URL(`/badge/${owner}/${name}.svg`, req.nextUrl.origin), {
+    return NextResponse.redirect(siteUrl(`/badge/${owner}/${name}.svg`), {
       status: 307,
       headers: { "Cache-Control": "public, max-age=300, s-maxage=300" },
     });

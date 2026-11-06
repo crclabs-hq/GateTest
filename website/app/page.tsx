@@ -51,7 +51,7 @@ export default function Home() {
             <br />
             <span className="text-[var(--v2-muted)]">Fails on the diff, not the backlog.</span>
           </h1>
-          <p className="mt-6 max-w-2xl text-[17px] leading-relaxed text-[var(--v2-muted)]">
+          <p className="mt-6 max-w-2xl text-lg leading-relaxed text-[var(--v2-muted)]">
             Deterministic static analysis on every push, scored against a baseline file you commit, so the job
             fails only on new findings. Every report lists what was not checked. Precision is measured nightly on{" "}
             {corpusSize} pinned third-party repositories and published, misses included.
@@ -97,7 +97,7 @@ export default function Home() {
         <div className="v2-wrap">
           <div className="v2-kicker mb-3">measured on code we did not write</div>
           <h2 className="v2-h2 max-w-2xl">A gate that blocks clean code gets uninstalled. So the numbers are public.</h2>
-          <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-[var(--v2-muted)]">
+          <p className="mt-4 max-w-2xl text-base leading-relaxed text-[var(--v2-muted)]">
             Every push runs the full suite on {corpusSize} pinned commits of repositories we do not control. Each has a
             ceiling that only goes down. Hover a row for what that repository taught the rules.
           </p>

@@ -75,7 +75,7 @@ export default function RegulationIndexPage() {
             <Link key={reg.slug} href={`/regulation/${reg.slug}`} className="card block p-5">
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div className="font-display text-foreground font-bold text-lg">{reg.name}</div>
-                <div className="text-[10px] text-accent uppercase tracking-wider">{reg.effectiveSince}</div>
+                <div className="text-2xs text-accent uppercase tracking-wider">{reg.effectiveSince}</div>
               </div>
               <div className="text-foreground-secondary text-sm font-medium mb-2">{reg.longName}</div>
               <div className="text-muted text-xs mb-3">{reg.jurisdiction.split("—")[0].trim()}</div>

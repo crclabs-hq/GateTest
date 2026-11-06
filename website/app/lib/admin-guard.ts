@@ -36,18 +36,26 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminRequestAsync } from "./admin-auth";
-import { getAdminLoginFromCookiesAsync } from "./admin-session";
+import { adminStepUpBindingAsync, getAdminLoginFromCookiesAsync } from "./admin-session";
 import { csrfOk } from "./password-auth-http";
+import { FRESH_COOKIE_NAME, freshKey, verifyFreshToken } from "./secrets/step-up";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /** The body of every refusal. */
-export type AdminRefusal = { error: "unauthorized" | "cross_origin" };
+export type AdminRefusal = { error: "unauthorized" | "cross_origin" | "step_up_required"; reason?: string };
 
 export interface AdminRouteOptions {
   /** Run the same-origin check. Defaults to true for any non-GET/HEAD/OPTIONS method. */
   mutating?: boolean;
+  /**
+   * Also require step-up proof: the `gt_admin_fresh` cookie only POST
+   * /api/admin/step-up mints (lib/secrets/step-up.js, the one mechanism the
+   * secrets panel uses). Refused 403 { error: "step_up_required", reason }.
+   * For destructive actions and anything that mints a credential.
+   */
+  fresh?: boolean;
 }
 
 /** True when the request carries a valid admin credential (either method). */
@@ -65,8 +73,8 @@ export async function adminLoginOfAsync(req: NextRequest): Promise<string> {
 }
 
 /** A no-store JSON refusal. */
-function refuse(error: AdminRefusal["error"], status: number): NextResponse<AdminRefusal> {
-  return NextResponse.json({ error }, { status, headers: NO_STORE });
+function refuse(error: AdminRefusal["error"], status: number, reason?: string): NextResponse<AdminRefusal> {
+  return NextResponse.json(reason ? { error, reason } : { error }, { status, headers: NO_STORE });
 }
 
 /**
@@ -77,5 +85,9 @@ export async function requireAdminRouteAsync(req: NextRequest, opts: AdminRouteO
   if (!await isAdminRouteRequestAsync(req)) return refuse("unauthorized", 401);
   const mutating = opts.mutating ?? !SAFE_METHODS.has(String(req.method || "GET").toUpperCase());
   if (mutating && !csrfOk(req)) return refuse("cross_origin", 403);
+  if (opts.fresh) {
+    const verdict = verifyFreshToken(req.cookies.get(FRESH_COOKIE_NAME)?.value || "", freshKey(process.env), await adminStepUpBindingAsync(req.cookies), Date.now());
+    if (!verdict.ok) return refuse("step_up_required", 403, verdict.reason);
+  }
   return null;
 }

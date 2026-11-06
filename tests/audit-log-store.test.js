@@ -25,7 +25,7 @@ const {
 
 // ---------------------------------------------------------------------------
 // Mock sql function. Mirrors @neondatabase/serverless's tagged-template +
-// .unsafe() shape just well enough to exercise audit-log-store.
+// .query() shape just well enough to exercise audit-log-store.
 // ---------------------------------------------------------------------------
 
 function makeMockSql() {
@@ -45,8 +45,13 @@ function makeMockSql() {
     return runSql(sql, values);
   }
 
-  tagged.unsafe = function unsafe(query, params = []) {
-    return runSql(query, params);
+  // The Neon driver's executor for dynamic text. (Its `.unsafe` only builds a
+  // raw fragment and runs nothing, so the mock deliberately has no `.unsafe`.)
+  // sql.transaction([q1, q2]): the mock runs statements eagerly, in order.
+  tagged.transaction = (queries) => Promise.all(queries);
+
+  tagged.query = function query(text, params = []) {
+    return runSql(text, params);
   };
 
   function runSql(rawSql, params) {
@@ -55,8 +60,14 @@ function makeMockSql() {
       state.ensureCalls += 1;
       return Promise.resolve([]);
     }
+    if (lower.includes('create index')) return Promise.resolve([]);
+    if (lower.includes('pg_advisory_xact_lock')) return Promise.resolve([]);
     if (lower.includes('insert into audit_log')) {
-      const [actor, action, resourceType, resourceId, metadata, prevHash, rowHash] = params;
+      // The store chains and hashes in SQL: the tail is read inside the statement,
+      // sha256(prev + canonical) is computed by the server. Mirror that here.
+      const [actor, action, resourceType, resourceId, metadata, canonical, genesis] = params;
+      const prevHash = state.rows.length ? state.rows[state.rows.length - 1].row_hash : genesis;
+      const rowHash = crypto.createHash('sha256').update(prevHash + canonical).digest('hex');
       const row = {
         id: state.nextId++,
         created_at: new Date().toISOString(),
@@ -64,7 +75,7 @@ function makeMockSql() {
         action,
         resource_type: resourceType,
         resource_id: resourceId,
-        metadata,
+        metadata: JSON.parse(metadata),
         prev_hash: prevHash,
         row_hash: rowHash,
       };
@@ -84,11 +95,8 @@ function makeMockSql() {
     }
     if (lower.includes('select id, actor, action') && lower.includes('from audit_log')) {
       // verifyChain forward walk
-      const lower2 = rawSql;
-      const fromMatch = lower2.match(/id >= (\d+)/);
-      const toMatch = lower2.match(/id <= (\d+)/);
-      const from = fromMatch ? parseInt(fromMatch[1], 10) : 1;
-      const to = toMatch ? parseInt(toMatch[1], 10) : Infinity;
+      const from = params[0];
+      const to = params[1] === null ? Infinity : params[1];
       return Promise.resolve(state.rows.filter((r) => r.id >= from && r.id <= to));
     }
     if (lower.includes('select id, created_at, actor')) {

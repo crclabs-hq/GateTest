@@ -20,6 +20,8 @@ const SUPPORT_EMAIL = 'support@gatetest.io';
 
 export default function McpCheckoutButton({ label }: { label: string }) {
   const [emailReady, setEmailReady] = useState<boolean | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -35,6 +37,8 @@ export default function McpCheckoutButton({ label }: { label: string }) {
   }, []);
 
   function handleClick() {
+    setPending(true);
+    setFailed(false);
     fetch('/api/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -42,9 +46,13 @@ export default function McpCheckoutButton({ label }: { label: string }) {
     })
       .then((r) => r.json())
       .then((d: { checkoutUrl?: string }) => {
-        if (d.checkoutUrl) window.location.href = d.checkoutUrl;
+        if (!d.checkoutUrl) throw new Error('no checkout url');
+        window.location.href = d.checkoutUrl;
       })
-      .catch(() => { window.location.href = '/mcp'; });
+      .catch(() => {
+        setPending(false);
+        setFailed(true);
+      });
   }
 
   const sales = useSalesStatus();
@@ -84,12 +92,21 @@ export default function McpCheckoutButton({ label }: { label: string }) {
   }
 
   return (
-    <button
-      onClick={handleClick}
-      disabled={emailReady === null}
-      className="btn-cta inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold rounded-xl cursor-pointer disabled:opacity-70"
-    >
-      {label}
-    </button>
+    <div className="inline-flex flex-col items-start gap-2">
+      <button
+        onClick={handleClick}
+        disabled={emailReady === null || pending}
+        aria-busy={pending}
+        className="btn-cta inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold rounded-xl cursor-pointer disabled:opacity-70"
+      >
+        {pending ? 'Opening checkout…' : label}
+      </button>
+      {failed && (
+        <p role="alert" className="text-sm text-danger max-w-md">
+          Checkout did not open, and nothing was charged. Try again, or email{' '}
+          <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
+        </p>
+      )}
+    </div>
   );
 }

@@ -241,7 +241,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
 
         {/* Filters */}
         <div className="mt-3 flex items-center gap-2 flex-wrap">
-          <div className="relative flex-1 min-w-[180px]">
+          <div className="relative flex-1 min-w-45">
             <input
               type="text"
               value={query}
@@ -323,11 +323,11 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap mb-0.5">
                       <span
-                        className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${SEV_BADGE[f.severity]}`}
+                        className={`text-2xs font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${SEV_BADGE[f.severity]}`}
                       >
                         {f.severity}
                       </span>
-                      <span className="text-[11px] font-medium text-muted uppercase tracking-wide">
+                      <span className="text-2xs font-medium text-muted uppercase tracking-wide">
                         {f.moduleLabel}
                       </span>
                       {fileLine && (
@@ -387,7 +387,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
                     <button
                       type="button"
                       onClick={() => onUpgradeToFix!(f)}
-                      className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity ml-2 text-[11px] font-semibold text-accent hover:text-teal-700 px-2 py-0.5 rounded border border-accent/40 hover:border-accent hover:bg-accent/5 whitespace-nowrap"
+                      className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity ml-2 text-2xs font-semibold text-accent hover:text-teal-700 px-2 py-0.5 rounded border border-accent/40 hover:border-accent hover:bg-accent/5 whitespace-nowrap"
                       title="Upgrade to Scan + Fix to auto-fix this"
                     >
                       Fix this →
@@ -453,7 +453,7 @@ function SevPill({
     >
       <span>{label}</span>
       <span
-        className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold tabular-nums ${active ? "bg-white/20" : "bg-background-alt"}`}
+        className={`inline-flex items-center justify-center min-w-4.5 h-4.5 px-1 rounded-full text-2xs font-bold tabular-nums ${active ? "bg-white/20" : "bg-background-alt"}`}
       >
         {count}
       </span>

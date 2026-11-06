@@ -22,7 +22,7 @@
  *     with the engine unresolvable it was `[]`, the run fell back to runTier
  *     and ran four modules, and the page said "0 of 122" and listed those
  *     four as locked. Locked modules are NEVER progress (onboarding PR 3:
- *     counting them made the bar read 118 of 122 before any module had
+ *     counting them made the bar read 118 of the whole count before any module had
  *     finished); progress is finished free-suite modules only
  *     (lib/scan-progress.js), announced by name on `start`.
  *   - `engine` and `engineNote` on `complete`: a run the engine did not
@@ -63,6 +63,7 @@
 
 import crypto from "crypto";
 import { NextRequest } from "next/server";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { trackFunnel } from "@/app/lib/adoption-track";
 import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
@@ -203,7 +204,7 @@ export async function POST(req: NextRequest) {
   // The catch matters: a scan that fails on the tree read never awaits this,
   // and an unhandled rejection is a thrown exception on Node 24.
   const viewerPromise: Promise<FreeScanViewer> = resolveFreeScanViewer(
-    req.cookies.get(CUSTOMER_COOKIE_NAME)?.value,
+    csrfOk(req) ? req.cookies.get(CUSTOMER_COOKIE_NAME)?.value : undefined, // cookie counts only same-origin
     owner,
     repo
   ).catch(() => ({ signedIn: false, canSignIn: false, login: null, canFix: false, reason: "viewer not checked" }));

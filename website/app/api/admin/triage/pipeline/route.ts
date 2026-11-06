@@ -27,6 +27,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getBestGitHubToken } from "@/app/lib/admin-github-profiles";
+const { guardedFetch } = require("@/app/lib/guarded-fetch") as {
+  guardedFetch: (url: string, init?: RequestInit) => Promise<{ response: Response }>;
+};
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -551,8 +554,8 @@ async function gatherLive(liveUrl: string, now: number): Promise<StageReport> {
   };
 
   try {
-    const res = await fetch(liveUrl, {
-      redirect: "follow",
+    // liveUrl comes from the request body: every hop goes through the one guarded fetch.
+    const { response: res } = await guardedFetch(liveUrl, {
       headers: {
         "user-agent": "GateTest-PipelineTrace/1.0",
         "cache-control": "no-cache",

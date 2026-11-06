@@ -1,0 +1,35 @@
+## Managed by scripts/new-box/bootstrap.sh (ADR-009, "Host hardening").
+## Watches on the files whose change means the host's trust changed. Rules are
+## loaded with augenrules; they are NOT made immutable (-e 2), so a bad rule can
+## be fixed without a reboot.
+-D
+-b 8192
+-f 1
+
+# Identity and privilege
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/sudoers -p wa -k sudoers
+-w /etc/sudoers.d/ -p wa -k sudoers
+-w /etc/polkit-1/rules.d/ -p wa -k polkit
+
+# Remote access
+-w /etc/ssh/sshd_config -p wa -k sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k sshd
+-w /root/.ssh/ -p wa -k ssh-keys
+
+# Units and what they run
+-w /etc/systemd/system/ -p wa -k units
+-w /usr/lib/systemd/system/ -p wa -k units
+
+# GateTest secrets: the bootstrap env file, the deploy token, the rendered vault
+-w /opt/gatetest/website/.env.local -p wa -k gatetest-secrets
+-w /etc/gatetest/ -p wa -k gatetest-secrets
+-w /var/lib/gatetest/unit-env/ -p wa -k gatetest-secrets
+
+# Packet filter and kernel parameters
+-w /etc/ufw/ -p wa -k firewall
+-w /etc/sysctl.d/ -p wa -k sysctl
+-w /etc/sysctl.conf -p wa -k sysctl

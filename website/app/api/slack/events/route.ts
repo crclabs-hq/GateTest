@@ -30,6 +30,29 @@ import {
   buildScanCompleteBlocks,
 } from "@/app/lib/slack-notifier";
 import { SITE_URL } from "@/app/lib/site-url";
+const { guardedFetch } = require("@/app/lib/guarded-fetch") as {
+  guardedFetch: (url: string, init?: RequestInit, opts?: { follow?: boolean }) => Promise<{ response: Response }>;
+};
+
+/**
+ * POST back to Slack's response_url. The value is a form field of the request, so it is checked
+ * twice: the host must be Slack's own (https, hooks.slack.com), and the fetch itself is the guarded
+ * one (private, loopback, metadata and mesh addresses refused; a redirect is never followed).
+ */
+async function postToResponseUrl(responseUrl: string, payload: unknown): Promise<void> {
+  let host = "";
+  let scheme = "";
+  try { const u = new URL(responseUrl); host = u.hostname; scheme = u.protocol; } catch { return; }
+  if (scheme !== "https:" || host !== "hooks.slack.com") return;
+  try {
+    await guardedFetch(responseUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
+    }, { follow: false });
+  } catch { /* error-ok: best-effort reply to Slack; the scan result is already stored */ }
+}
 import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
 
 export const runtime = "nodejs";
@@ -145,11 +168,7 @@ async function runScanAndReply(
   } catch (err) {
     const msg = err instanceof Error ? err.message : "unknown error";
     if (responseUrl) {
-      await fetch(responseUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(slashResponse(`:x: Scan failed: ${msg}`, true)),
-      });
+      await postToResponseUrl(responseUrl, slashResponse(`:x: Scan failed: ${msg}`, true));
     }
     return;
   }
@@ -164,14 +183,10 @@ async function runScanAndReply(
       result as Parameters<typeof buildScanCompleteBlocks>[0],
       { scanUrl, mention: `Results for ${userHandle}` }
     );
-    await fetch(responseUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        response_type: "in_channel",
-        text: `GateTest scan complete for ${repoUrl}`,
-        blocks,
-      }),
+    await postToResponseUrl(responseUrl, {
+      response_type: "in_channel",
+      text: `GateTest scan complete for ${repoUrl}`,
+      blocks,
     });
   }
 }

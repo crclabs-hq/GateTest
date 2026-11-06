@@ -49,7 +49,9 @@
  * the same grade, so a saved result can be re-graded and a test can pin it.
  */
 
-const { scoreToGrade, instanceMultiplier } = require('./health-score');
+const { scoreToGrade, instanceMultiplier, CONTENT_UNINSPECTED_CEILING } = require('./health-score');
+// The pure half only: this file reaches client components, so no Node built-ins (guarded-fetch).
+const { assessPageContent } = require('../../../src/core/page-content-assess');
 
 const RUBRIC_VERSION = 1;
 
@@ -369,14 +371,47 @@ function tlsEvidence({ tls, targetUrl }) {
  *   targetUrl: string,
  * }} scan   `results` is the web suite's per-module results; `tls` is probeTls()'s answer.
  */
+/**
+ * Was the page's main content in the HTML the modules read? A caller that
+ * resolved iframes (the hosted route) passes `scan.contentCoverage`; any other
+ * caller is judged from the fetched HTML alone, and an iframe-only page it did
+ * not resolve counts as not inspected. null = nothing fetched, nothing to say.
+ */
+function contentCoverageOf(s) {
+  if (s.contentCoverage && typeof s.contentCoverage === 'object') return s.contentCoverage;
+  const page = s.livePage;
+  if (!page || typeof page.html !== 'string' || page.isJson) return null;
+  const a = assessPageContent(page.html);
+  if (a.dominantIframe) return { inspected: false, kind: 'iframe-content', reason: 'the page content is an iframe that this scan did not fetch' };
+  return { inspected: a.inspected, kind: a.kind, reason: a.reason };
+}
+
+/**
+ * Same rule as an unchecked category (UNCHECKED_SCORE_CEILING): a grade over a
+ * page whose content was not inspected is capped below A and says so, rather
+ * than withheld, because headers, TLS and response measurements are real.
+ */
+function capForUninspectedContent(grade, coverage) {
+  if (!coverage || coverage.inspected !== false) return grade;
+  const note = `Page content was not inspected (${coverage.reason}); the grade covers the response and markup that were fetched, not the page content.`;
+  const out = { ...grade, contentCoverage: coverage, summary: `${grade.summary} ${note}` };
+  if (out.score !== null && out.score > CONTENT_UNINSPECTED_CEILING) {
+    out.score = CONTENT_UNINSPECTED_CEILING;
+    out.grade = scoreToGrade(out.score);
+    out.ceilings = [...out.ceilings, 'content-not-inspected'];
+  }
+  return out;
+}
+
 function gradeScan(scan) {
   const s = scan || {};
-  return gradeSite({
+  const grade = gradeSite({
     headers: headersEvidence(s),
     tls: tlsEvidence(s),
     a11y: a11yEvidence(s),
     perf: perfEvidence(s),
   });
+  return capForUninspectedContent(grade, contentCoverageOf(s));
 }
 
 const GRADE_LETTERS = ['A', 'B', 'C', 'D', 'F'];

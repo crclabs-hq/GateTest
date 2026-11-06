@@ -91,7 +91,7 @@ jobs:
             type=sha,prefix=sha-,enable=${{ github.ref == 'refs/heads/main' }}
           labels: |
             org.opencontainers.image.title=GateTest
-            org.opencontainers.image.description=GateTest — the gatetest.io site and sandbox worker with the 122-module scan engine bundled in. Self-hosting: docs/ops/docker.md.
+            org.opencontainers.image.description=GateTest — the gatetest.io site and sandbox worker with the 124-module scan engine bundled in. Self-hosting: docs/ops/docker.md.
             org.opencontainers.image.source=https://github.com/crclabs-hq/GateTest
             org.opencontainers.image.url=https://gatetest.io
             org.opencontainers.image.documentation=https://github.com/crclabs-hq/GateTest/blob/main/docs/ops/docker.md

@@ -179,4 +179,4 @@ async function startNeonHttpShim(pg) {
   };
 }
 
-module.exports = { startNeonHttpShim };
+module.exports = { startNeonHttpShim, DRIVER_DOMAIN };

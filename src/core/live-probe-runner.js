@@ -266,18 +266,10 @@ class LiveProbeRunner {
 
   _isBlockedHost(host) {
     if (!host) return true;
-    const h = host.toLowerCase();
-    if (h === 'localhost' || h === '127.0.0.1' || h === '0.0.0.0') return true;
-    if (h === '169.254.169.254') return true; // AWS metadata
-    if (h === 'metadata.google.internal') return true;
-    if (h === '100.100.100.200') return true; // Alibaba metadata
-    // RFC1918
-    if (/^10\./.test(h)) return true;
-    if (/^192\.168\./.test(h)) return true;
-    if (/^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(h)) return true;
-    // Link-local
-    if (/^169\.254\./.test(h)) return true;
-    return false;
+    const h = String(host).toLowerCase();
+    if (h === 'localhost' || h.endsWith('.localhost')) return true;
+    // One definition of "private" (src/core/ssrf-guard.js): IPv4, IPv6, mapped forms, metadata, mesh.
+    return isMetadataHost(h) || literalHostBlockReason(h) !== null;
   }
 
   _send(parsed, method, customHeaders, body) {

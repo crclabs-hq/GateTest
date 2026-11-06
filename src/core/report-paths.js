@@ -61,6 +61,20 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { findRepoRoot } = require('./repo-root');
+
+/**
+ * Where the default `.gatetest/` tree lives: the repo root, so scanning a
+ * subdirectory never writes into the scanned source tree (#19547). A scan
+ * path that already owns a `.gatetest` directory keeps it (a package with
+ * its own committed baseline).
+ * @param {string} projectRoot
+ */
+function artifactBase(projectRoot) {
+  const here = path.resolve(projectRoot);
+  if (fs.existsSync(path.join(here, DEFAULT_ROOT_DIR))) return here;
+  return findRepoRoot(here);
+}
 
 /** Default reports directory, relative to the project root. */
 const DEFAULT_REPORT_DIR = '.gatetest/reports';
@@ -120,12 +134,15 @@ function isConfig(x) {
 function resolveReportDir(configOrRoot) {
   if (isConfig(configOrRoot)) {
     const configured = configOrRoot.get('reporting.outputDir') || DEFAULT_REPORT_DIR;
-    return path.resolve(configOrRoot.projectRoot, configured);
+    // Default location lives under the REPO root, never inside a scanned
+    // subtree (#19547); an explicit outputDir stays relative to the scan path.
+    const base = configured === DEFAULT_REPORT_DIR ? artifactBase(configOrRoot.projectRoot) : configOrRoot.projectRoot;
+    return path.resolve(base, configured);
   }
   const projectRoot = String(configOrRoot || process.cwd());
   const override = process.env[ENV_REPORT_DIR];
   if (override) return path.resolve(projectRoot, override);
-  return path.join(projectRoot, DEFAULT_REPORT_DIR);
+  return path.join(artifactBase(projectRoot), DEFAULT_REPORT_DIR);
 }
 
 /**
@@ -138,7 +155,7 @@ function resolveReportDir(configOrRoot) {
  * @param {string} projectRoot
  */
 function resolveCommittedRoot(projectRoot) {
-  return path.join(projectRoot || process.cwd(), DEFAULT_ROOT_DIR);
+  return path.join(artifactBase(projectRoot || process.cwd()), DEFAULT_ROOT_DIR);
 }
 
 /**
@@ -154,7 +171,7 @@ function resolveCommittedRoot(projectRoot) {
 function resolveMemoryRoot(projectRoot) {
   const override = process.env[ENV_REPORT_DIR];
   if (override) return path.resolve(projectRoot, override);
-  return path.join(projectRoot, DEFAULT_ROOT_DIR);
+  return path.join(artifactBase(projectRoot), DEFAULT_ROOT_DIR);
 }
 
 /**

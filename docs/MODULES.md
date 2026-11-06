@@ -57,6 +57,44 @@ The full competitive tool-replacement table — which of the 121 modules replace
 | git-secrets/truffleHog | `gatetest --module secrets` |
 | broken-link-checker | `gatetest --module links` |
 
+### Module 123: forensicStub (2026-11-04; `standard`, `full`, `nuclear`; not `quick`, Craig's call under Boss Rule 3)
+
+Code that looks finished and does nothing. Source `src/modules/forensic-stub.js` (class), `src/modules/forensic-stub-scan.js` (pure scanners); control pairs in `tests/forensic-stub.test.js`. Swallowed errors stay with `errorSwallow`; `href="#"` stays with `links`; `fakeFixDetector` reports the same drift shapes on a diff, this module reads the whole repo.
+
+| Rule | Fires | Stays quiet | Not checked |
+|---|---|---|---|
+| `forensicStub:mock-fallback` (error) | A missing-config guard (`if (!process.env.X)`, `if (!apiKey)`) or `process.env.X ?? 'mock-key'` that answers a mock / simulated / fake / dummy / stub WORD or a bare `success: true` | The same guard that throws, answers a 4xx/5xx status, or returns null / false; `mockingbird`, `stubborn` | A fake produced two calls away |
+| `forensicStub:hollow-route` (error) | A Next.js verb export or `app/router.<verb>(path, fn)` returning a hardcoded literal with no await and no call but the response, carrying TODO / FIXME / "not implemented", or faking latency with a timer | A handler that awaits real work; a 4xx/5xx answer; health / ping routes or a handler whose leading comment says it is a health shim | A handler passed by reference |
+| `forensicStub:dead-ui-wire` (error) | `onClick` / `onSubmit` bound to `() => {}`, `() => null`, a local empty function or a lone `console.log` | `() => setOpen(true)`, `handleSubmit` | Local-state-only handlers (too fuzzy to detect honestly) |
+| `forensicStub:drift-bypass` (error; skip / todo warning) | `.only(` on describe / it / test; a script, workflow or package.json script subtracting a known-failures baseline | `test.skip(cond, 'reason')` inside a test; the words in a comment | |
+
+### Module 124: noSlop (2026-11-04; `full`, `nuclear` and the `no-slop` suite; left `standard` for licensing, ADR-011; not `quick`, Craig's call under Boss Rule 3)
+
+**Licensed; entitlement `no-slop`; without a key: not checked.** A run holds the entitlement through `GATETEST_API_KEY` (verified once per run), a hosted tier that grants it, or this repo's own first-party `owner`; otherwise the module does not run and reports "No-Slop Gate needs a GateTest key (gatetest.io/pricing)" as NOT CHECKED, exit code unaffected. `GATETEST_ADMIN=1` does not grant it. One registry: `src/core/licensed-modules.js`.
+
+Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"; `docs/NO-SLOP-RULES.md`). Twelve rules: three errors, nine warnings. Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
+
+| Rule | Severity | Fires | Not checked |
+|---|---|---|---|
+| `noSlop:empty-body` | error | An exported function or method whose body is empty | Non-exported helpers |
+| `noSlop:fake-success` | error | A function that returns success without doing the work | Success produced two calls away |
+| `noSlop:todo-marker` | warning | An unfinished-work marker in code | |
+| `noSlop:arbitrary-value` | warning | A Tailwind arbitrary value (only when the repo uses Tailwind) | |
+| `noSlop:slop-gradient` | warning | A cliché gradient or glassmorphism in markup | Glassmorphism in raw CSS |
+| `noSlop:emoji-icon` | warning | An emoji used as an icon | |
+| `noSlop:filler-copy` | warning | Filler marketing copy | |
+| `noSlop:multiple-h1` | warning | More than one H1 in a page | |
+| `noSlop:missing-state` | warning | A data component with no loading or error state | Empty states |
+| `noSlop:invented-social-proof` | warning | Hardcoded social proof in markup text: a star rating with a review count ("★ 4.9 · 340+ reviews"), a row of five star glyphs, "trusted by 2,000+ customers", "500+ happy customers", a bare "280+ reviews" (`src/modules/no-slop-proof.js`) | A figure built from an expression (props, a variable, an i18n key), "Trusted by couples" with no figure, strings in code, comments, tests, mocks, markdown; a testimonial array held in JS strings |
+| `noSlop:dep-unexplained` | warning | Diff mode only: a new package.json dependency that no commit message mentions | Dependency additions without a diff base |
+| `noSlop:banned-line` (`src/modules/no-slop-diff.js`) | error | Diff mode only: a line the change **adds** that carries one of the banned patterns of `docs/NO-SLOP-RULES.md` section 5: an unfinished-work word (to-do, fix-me, triple-X, hack, "not implemented", "implement later", filler Latin, "placeholder"), a TypeScript suppression directive in a comment, `: any` in `.ts` / `.tsx` / `.mts` / `.cts`, an empty `catch` (braces may sit on two added lines), `console.log` in code. One finding per added line; confidence is fixed at 1, so a comment line blocks. | The word as a regex literal, a prop / attribute / class name or a longer token; a catch whose comment gives a 10+ character reason; `console.log` under `modules.codeQuality.excludePaths`; `// no-slop-ok`. Not checked, said in the summary: no diff base ("banned lines (no diff base: run with --diff or --since)") |
+
+Owned elsewhere, not re-detected: `throw new Error("not implemented")`, lorem ipsum / placeholder text and mock data (`claudeCompliance`); `@ts-ignore` / `any` (`typescriptStrictness`); empty catch (`errorSwallow`); `console.log` (`codeQuality`); mock fallbacks, hollow routes, dead `onClick` and `.only` (`forensicStub`).
+
+**Suite `no-slop`** (13 modules: noSlop, forensicStub, errorSwallow, claudeCompliance, typescriptStrictness, codeQuality, secrets, hardcodedUrl, envVars, deadCode, duplicateCode, dependencies, fakeFixDetector): `gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate. Add it to a pre-push hook or CI step as an option; the `integrations/` templates are unchanged.
+
+**The CI step** (Craig 2026-11-04, mandatory for every platform that runs CI): `gatetest --module noSlop --since <base>` exits 1 on a `noSlop:banned-line` error. GateTest's own merge gate runs it as `node bin/gatetest.js --module noSlop --since origin/main` (`.gluecron/workflows/ci.yml`, right after the merge-base step). Any customer pipeline adds the same one line; `--suite no-slop --diff` runs the 13-module view locally. The rules are in `docs/NO-SLOP-RULES.md`.
+
 ### Supply-chain checks (2026-10-31; `dependencies` + `cveFeed`, module count unchanged at 122)
 
 These extend two existing modules rather than adding a 123rd, because they are the same job (what is in the dependency tree) and a new module would move every Sync Rule surface for no new capability. Helpers live in `src/core/supply-chain/`; tests in `tests/dependencies-supply-chain.test.js`. All three run at WARNING; the OSV malware match is an error.

@@ -1,5 +1,7 @@
 'use strict';
 
+const { licensedNotCheckedLines } = require('./licensed-entitlement');
+
 /**
  * What a hosted scan did NOT check, in sentences a customer can act on.
  *
@@ -17,6 +19,8 @@
 function notCheckedNotices(coverage) {
   const out = [];
   if (!coverage) return out;
+  // ADR-011: a licensed module the run was not entitled to is not checked, said in the same list.
+  out.push(...licensedNotCheckedLines({ licensedNotChecked: coverage.licensedNotChecked }));
   if (typeof coverage.engine === 'string' && coverage.engine !== 'cli') {
     out.push('Partial scan: the full engine was unavailable for this run, so a reduced module set ran. Findings are a subset — a pass here is not a full verdict. Re-run the scan for the full engine.');
   }

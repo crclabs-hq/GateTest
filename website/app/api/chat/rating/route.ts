@@ -13,6 +13,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
 
@@ -43,7 +44,8 @@ export async function POST(req: NextRequest) {
   }
   if (!process.env.DATABASE_URL) return NextResponse.json({ error: "persistence unavailable" }, { status: 503 });
   const secret = process.env.SESSION_SECRET || "";
-  const session = secret ? verifyCustomerSession(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, secret) : null;
+  // The cookie names the owner only on a same-origin request; a cross-site one is anonymous.
+  const session = secret && csrfOk(req) ? verifyCustomerSession(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, secret) : null;
   const email = session && typeof session.e === "string" && session.e.includes("@") ? session.e.trim().toLowerCase() : null;
   try {
     const sql = getDb();

@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { CopyButton } from "../_ui/CopyId";
+import { useAdminStepUp } from "../useAdminStepUp";
+import { EstateKeysPanel } from "./EstateKeysPanel";
 
 // The "API Keys" tab — issue and revoke keys for external platforms calling
 // POST /api/v1/scan.
@@ -46,6 +48,7 @@ function httpFailure(res: Response, data: Record<string, unknown>): string {
 }
 
 export function KeysTab() {
+  const { fetchStep, dialog } = useAdminStepUp("issue or revoke an API key");
   const [apiKeys, setApiKeys] = useState<ApiKeyRow[] | null>(null);
   const [keyName, setKeyName] = useState("");
   const [keyCustomer, setKeyCustomer] = useState("");
@@ -85,7 +88,7 @@ export function KeysTab() {
       return;
     }
     try {
-      const res = await fetch("/api/admin/keys", {
+      const res = await fetchStep("/api/admin/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -113,7 +116,7 @@ export function KeysTab() {
     if (!confirm(`Revoke key ${id}? This cannot be undone.`)) return;
     setRevokeError("");
     try {
-      const res = await fetch(`/api/admin/keys?revoke=${encodeURIComponent(id)}`, {
+      const res = await fetchStep(`/api/admin/keys?revoke=${encodeURIComponent(id)}`, {
         method: "POST",
       });
       if (!res.ok) {
@@ -128,6 +131,7 @@ export function KeysTab() {
 
   return (
     <div className="space-y-6">
+      {dialog}
       <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-6">
         <h2 className="text-lg font-bold mb-1">Issue an API key</h2>
         <p className="text-xs text-gray-500 mb-4">
@@ -257,6 +261,8 @@ export function KeysTab() {
           </table>
         </div>
       </div>
+
+      <EstateKeysPanel />
 
       <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-4 text-xs text-gray-500">
         Docs: <a href="/docs/api" className="text-accent hover:underline">/docs/api</a> ·

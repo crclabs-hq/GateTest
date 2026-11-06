@@ -28,6 +28,7 @@
  * Pre-authorisation: Craig 2026-05-13 — WordPress side product Boss Rule D.
  */
 
+const { guardedFetch } = require('../core/guarded-fetch');
 const BaseModule = require('./base-module');
 
 const GET_FINGERPRINT = /XML-RPC server accepts POST requests only/i;
@@ -193,7 +194,8 @@ class WpXmlrpcExposedModule extends BaseModule {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), opts.timeoutMs || 8000);
     try {
-      const res = await fetch(url, {
+      // The first hop is validated too (src/core/guarded-fetch.js); a redirect is returned, never followed.
+      const { response: res } = await guardedFetch(url, {
         method: opts.method || 'GET',
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)',
@@ -201,8 +203,7 @@ class WpXmlrpcExposedModule extends BaseModule {
         },
         body: opts.body,
         signal: ac.signal,
-        redirect: 'manual',
-      });
+      }, { ...this._egress(), follow: false });
       let body = '';
       try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
       return { status: res.status, body: body.slice(0, 32 * 1024) };

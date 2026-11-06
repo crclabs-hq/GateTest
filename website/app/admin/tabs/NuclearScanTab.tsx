@@ -324,7 +324,7 @@ export function NuclearScanTab() {
                         f.severity === "pass" ? "text-emerald-600" :
                         "text-gray-400"
                       }`}>{f.severity.toUpperCase()}</span>
-                      <span className="font-medium shrink-0 min-w-[140px] text-gray-700">{f.title}</span>
+                      <span className="font-medium shrink-0 min-w-35 text-gray-700">{f.title}</span>
                       <span className="text-gray-400">{f.detail}</span>
                     </div>
                   ))}

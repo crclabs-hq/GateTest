@@ -30,6 +30,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
 import { clientKey } from "@lib/client-ip";
@@ -58,7 +59,8 @@ export const maxDuration = 60;
 
 function sessionOf(req: NextRequest): { email: string } | null {
   const secret = process.env.SESSION_SECRET || "";
-  if (!secret) return null;
+  // The cookie names the customer only on a same-origin request; a cross-site one is anonymous.
+  if (!secret || !csrfOk(req)) return null;
   const payload = verifyCustomerSession(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, secret);
   return payload && typeof payload.e === "string" && payload.e.includes("@") ? { email: payload.e } : null;
 }

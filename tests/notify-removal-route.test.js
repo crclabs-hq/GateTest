@@ -120,9 +120,9 @@ afterEach(() => {
 });
 
 describe('DELETE /api/admin/notify — who may call it', () => {
-  it('asks the admin gate for the same-origin check on this write', async () => {
+  it('asks the admin gate for the same-origin check and step-up on this write', async () => {
     await route.DELETE(fakeReq({ email: 'reader@example.com', topic: 'gluecron' }));
-    assert.deepEqual(gateCalls, [{ mutating: true }]);
+    assert.deepEqual(gateCalls, [{ mutating: true, fresh: true }]);
   });
 
   it('an anonymous visitor gets the 401 and no row is touched', async () => {

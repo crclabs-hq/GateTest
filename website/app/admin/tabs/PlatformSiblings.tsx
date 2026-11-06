@@ -140,7 +140,7 @@ export default function PlatformSiblings() {
           return (
             <div
               key={s.id}
-              className={`rounded-lg bg-[#0a0a12] border ${full ? palette.border : "border-white/10"} p-4`}
+              className={`rounded-lg bg-panel border ${full ? palette.border : "border-white/10"} p-4`}
             >
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm font-semibold text-white">{s.name}</span>
@@ -152,12 +152,12 @@ export default function PlatformSiblings() {
                       />
                       <span className={`relative inline-flex rounded-full h-2 w-2 ${palette.dot}`} />
                     </span>
-                    <span className={`text-[10px] font-bold font-mono ${palette.text}`}>
+                    <span className={`text-2xs font-bold font-mono ${palette.text}`}>
                       {palette.label}
                     </span>
                   </span>
                 ) : (
-                  <span className="text-[10px] font-bold font-mono text-white/30">—</span>
+                  <span className="text-2xs font-bold font-mono text-white/30">—</span>
                 )}
               </div>
 
@@ -176,7 +176,7 @@ export default function PlatformSiblings() {
                 </div>
                 <div className="flex items-center justify-between">
                   <dt className="text-white/40">Version</dt>
-                  <dd className="font-mono text-white/70 truncate max-w-[140px]" title={full?.version ?? undefined}>
+                  <dd className="font-mono text-white/70 truncate max-w-35" title={full?.version ?? undefined}>
                     {full?.version ?? "—"}
                   </dd>
                 </div>
@@ -188,7 +188,7 @@ export default function PlatformSiblings() {
                 )}
                 {full?.error && (
                   <div className="pt-1 mt-1 border-t border-white/5">
-                    <p className="text-[11px] text-red-300 font-mono truncate" title={full.error}>
+                    <p className="text-2xs text-red-300 font-mono truncate" title={full.error}>
                       {full.error}
                     </p>
                   </div>
@@ -200,7 +200,7 @@ export default function PlatformSiblings() {
       </div>
 
       {report?.generated_at && (
-        <p className="text-[10px] text-[var(--gt-admin-ink-3)] mt-3 font-mono">
+        <p className="text-2xs text-[var(--gt-admin-ink-3)] mt-3 font-mono">
           Generated <RelativeTime value={report.generated_at} />
         </p>
       )}

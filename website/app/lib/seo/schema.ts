@@ -148,7 +148,7 @@ export function organizationSchema() {
     url: SITE.baseUrl,
     logo: absUrl("/icon.svg"),
     description:
-      "GateTest is an AI-powered code quality and security gate. 122 modules scan your codebase for security, supply-chain, accessibility, and reliability issues, then open auto-fix pull requests. Pay per scan — subscriptions optional.",
+      "GateTest is an AI-powered code quality and security gate. 124 modules scan your codebase for security, supply-chain, accessibility, and reliability issues, then open auto-fix pull requests. Pay per scan — subscriptions optional.",
     // The source repository is a 404 to crawlers while it is private.
     ...(distribution.actionPublic ? { sameAs: [SOURCE_REPO_URL] } : {}),
   };

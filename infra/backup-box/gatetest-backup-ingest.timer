@@ -1,0 +1,10 @@
+[Unit]
+Description=GateTest backup box: hourly sweep and age-based prune
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -8,7 +8,7 @@
 import Link from "next/link";
 import { ACTION_USES, distribution } from "@/app/lib/distribution";
 // Version + module count come from the generated stats, never typed here.
-// This demo line read "v1.59.0 — 122 modules" while the CLI printed v1.61.0.
+// This demo line read "v1.59.0 — 124 modules" while the CLI printed v1.61.0.
 import siteStats from "../data/site-stats.json";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
@@ -153,7 +153,7 @@ export default function DevelopersPage() {
             <Card key={c.tag}>
               <div className="flex items-center gap-2 mb-3">
                 <span className="font-semibold text-sm text-[var(--v2-fg)]">{c.title}</span>
-                <span className="ml-auto v2-mono text-[10px] text-[var(--v2-accent)]">{c.tag}</span>
+                <span className="ml-auto v2-mono text-2xs text-[var(--v2-accent)]">{c.tag}</span>
               </div>
               <p className="text-xs text-[var(--v2-muted)] leading-relaxed">{c.desc}</p>
             </Card>
