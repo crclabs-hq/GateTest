@@ -15,6 +15,8 @@
 const path = require('path');
 const { literalKindAt } = require('../core/source-strip');
 const { matchClose } = require('./forensic-stub-scan');
+const { stringMap } = require('./no-slop-lex');
+const { isDocumentedNoop, ignoresEveryParam } = require('./no-slop-noop');
 
 // ── rule 1: todo-marker ──────────────────────────────────────────────
 // The marker word is case-sensitive (`todoList` is an identifier, not a marker)
@@ -34,9 +36,13 @@ const WORD_LIST_RE = /^\s*[/|,]\s*(?:TODO|FIXME|XXX|HACK)\b/;
 // stub patterns); it is not re-reported here.
 const OWNED_ELSEWHERE_RE = /^(?:TODO|FIXME):?\s*implement\b/i;
 
+// A marker inside a backtick span of a comment quotes the word; it does not leave one.
+const inBacktickSpan = (line, index) => (line.slice(0, index).match(/`/g) || []).length % 2 === 1;
+
 function markerIn(line) {
   WORD_RE.lastIndex = 0;
   for (let m = WORD_RE.exec(line); m; m = WORD_RE.exec(line)) {
+    if (inBacktickSpan(line, m.index)) continue;
     const rest = line.slice(m.index + m[0].length);
     if (OWNED_ELSEWHERE_RE.test(line.slice(m.index)) || WORD_LIST_RE.test(rest)) continue;
     if (OPENER_RE.test(line.slice(0, m.index)) || TAGGED_RE.test(rest)) return { word: m[0], index: m.index };
@@ -45,13 +51,31 @@ function markerIn(line) {
   return later ? { word: later[0], index: later.index } : null;
 }
 
+// A comment is blank in the masked text, while a regex or string keeps its delimiters.
+// So the opener (`//`, `/*`, `#`) is blank there and not inside a string. The
+// line-local guess in literalKindAt cannot see a template that closed on an
+// earlier line; the whole-file string map can.
+function inComment(raw, masked, inString, start, line, index, fallback) {
+  const before = line.slice(0, index);
+  const at = Math.max(before.lastIndexOf('//'), before.lastIndexOf('/*'), before.lastIndexOf('#'));
+  if (at < 0) return fallback() === 'comment';
+  const pos = start + at;
+  return masked[pos] === ' ' && !inString[pos];
+}
+
 function scanTodoMarkers(raw, masked) {
   const rawLines = raw.split(/\r?\n/);
   const maskedLines = masked.split(/\r?\n/);
   const hits = [];
+  let inString = null; // built on the first marker candidate: most files have none
+  let lineStart = 0;
   for (let i = 0; i < rawLines.length; i += 1) {
+    const start = lineStart;
+    lineStart += rawLines[i].length + (raw[start + rawLines[i].length] === '\r' ? 2 : 1);
     const m = markerIn(rawLines[i]);
-    if (!m || literalKindAt(rawLines, maskedLines, i, m.index) !== 'comment') continue;
+    if (!m) continue;
+    inString = inString || stringMap(masked);
+    if (inString[start + m.index] || !inComment(raw, masked, inString, start, rawLines[i], m.index, () => literalKindAt(rawLines, maskedLines, i, m.index))) continue;
     hits.push({
       rule: 'todo-marker',
       line: i + 1,
@@ -130,14 +154,17 @@ function scanEmptyBodies(masked, raw = '') {
     for (let m = re.exec(masked); m; m = re.exec(masked)) {
       const name = m[1] || 'default';
       if (namesANoop(name) || (name === 'deactivate' && isVscodeFile)) continue;
-      const body = bodyOf(masked, m.index + m[0].length - 1, arrow(m));
+      const openParen = m.index + m[0].length - 1;
+      const body = bodyOf(masked, openParen, arrow(m));
       if (!body || masked.slice(body.open + 1, body.close).trim() !== '') continue;
+      if (isDocumentedNoop(raw, m.index, body.open, body.close)) continue;
+      if (!actsOnSomething(name) && ignoresEveryParam(masked.slice(openParen + 1, matchClose(masked, openParen)))) continue;
       hits.push({
         rule: 'empty-body',
         offset: m.index,
         severity: 'error',
         message: `Exported function "${name}" has an empty body (or only a comment): callers get success and nothing happens`,
-        fix: 'Implement it, throw a clear "unsupported" error, or stop exporting it. A deliberate no-op is named noop/identity.',
+        fix: 'Implement it, throw a clear "unsupported" error, or stop exporting it. A deliberate no-op is named noop/identity, or says so in a comment with a reason ("intentionally empty: nothing to clean up").',
       });
     }
   }
@@ -172,6 +199,8 @@ function isActionName(name) {
   return VERB_RE.test(lowered) && !isHealthProbe(name);
 }
 
+// An empty body under this name is a stub: an action, an action word, or an event handler.
+const actsOnSomething = (name) => isActionName(name) || /^(?:handle|on)[A-Z]/.test(name) || nameWordList(name).some((w) => ACTION_VERBS.includes(w));
 function fakeSuccessHit(name, offset) {
   return {
     rule: 'fake-success',

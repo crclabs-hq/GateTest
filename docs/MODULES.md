@@ -72,7 +72,7 @@ Code that looks finished and does nothing. Source `src/modules/forensic-stub.js`
 
 **Licensed; entitlement `no-slop`; without a key: not checked.** A run holds the entitlement through `GATETEST_API_KEY` (verified once per run), a hosted tier that grants it, or this repo's own first-party `owner`; otherwise the module does not run and reports "No-Slop Gate needs a GateTest key (gatetest.io/pricing)" as NOT CHECKED, exit code unaffected. `GATETEST_ADMIN=1` does not grant it. One registry: `src/core/licensed-modules.js`.
 
-Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"; `docs/NO-SLOP-RULES.md`). Eleven rules: three errors, eight warnings. Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
+Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"; `docs/NO-SLOP-RULES.md`). Twelve rules: three errors, nine warnings. Source `src/modules/no-slop*.js`; control pairs in `tests/no-slop.test.js`. Finding id `noSlop:<rule>:<file>:<line>`. Suppress a deliberate case with `// no-slop-ok` on the line or the one above. Warnings promote to blocking with `modules.noSlop.severity` in `.gatetest.json`.
 
 | Rule | Severity | Fires | Not checked |
 |---|---|---|---|
@@ -85,6 +85,7 @@ Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"; `docs/NO-SLOP-RUL
 | `noSlop:filler-copy` | warning | Filler marketing copy | |
 | `noSlop:multiple-h1` | warning | More than one H1 in a page | |
 | `noSlop:missing-state` | warning | A data component with no loading or error state | Empty states |
+| `noSlop:invented-social-proof` | warning | Hardcoded social proof in markup text: a star rating with a review count ("★ 4.9 · 340+ reviews"), a row of five star glyphs, "trusted by 2,000+ customers", "500+ happy customers", a bare "280+ reviews" (`src/modules/no-slop-proof.js`) | A figure built from an expression (props, a variable, an i18n key), "Trusted by couples" with no figure, strings in code, comments, tests, mocks, markdown; a testimonial array held in JS strings |
 | `noSlop:dep-unexplained` | warning | Diff mode only: a new package.json dependency that no commit message mentions | Dependency additions without a diff base |
 | `noSlop:banned-line` (`src/modules/no-slop-diff.js`) | error | Diff mode only: a line the change **adds** that carries one of the banned patterns of `docs/NO-SLOP-RULES.md` section 5: an unfinished-work word (to-do, fix-me, triple-X, hack, "not implemented", "implement later", filler Latin, "placeholder"), a TypeScript suppression directive in a comment, `: any` in `.ts` / `.tsx` / `.mts` / `.cts`, an empty `catch` (braces may sit on two added lines), `console.log` in code. One finding per added line; confidence is fixed at 1, so a comment line blocks. | The word as a regex literal, a prop / attribute / class name or a longer token; a catch whose comment gives a 10+ character reason; `console.log` under `modules.codeQuality.excludePaths`; `// no-slop-ok`. Not checked, said in the summary: no diff base ("banned lines (no diff base: run with --diff or --since)") |
 

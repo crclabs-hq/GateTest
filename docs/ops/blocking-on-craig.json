@@ -1,5 +1,5 @@
 {
-          "updated": "2026-11-04",
+          "updated": "2026-11-06",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -401,10 +401,10 @@
                               "id": "npm-token-secret",
                               "title": "Add NPM_TOKEN as a Gluecron repo secret so releases and the MCP registry listings can publish (D-I)",
                               "since": "2026-10-31",
-                              "unblocks": "GT-D.6 listings (official MCP Registry, GitHub MCP Registry, VS Code gallery) and npm releases from Gluecron.",
+                              "unblocks": "The v1.63.0 npm release (Zoobicon's npx MCP still runs cli 1.62.0 and gets none of the 2026-11-05 fixes until it ships), GT-D.6 listings (official MCP Registry, GitHub MCP Registry, VS Code gallery) and every later npm release from Gluecron. Measured 2026-11-06 with gluecron_list_repo_secrets: the repo holds CRON_SECRET only. Once it is set, tell the session and it pushes the v1.63.0 tag.",
                               "step": "On npmjs.com create a granular automation token for @gatetest packages; paste it into Gluecron → ccantynz/gatetest → Settings → Secrets as NPM_TOKEN. Never paste it into chat.",
                               "where": "npmjs.com tokens; Gluecron repo secrets",
-                              "priority": 2,
+                              "priority": 1,
                               "done": false
                     },
                     {
@@ -754,6 +754,79 @@
                               "step": "Confirm with the Gluecron, Tallrig and Jarvis sessions that their moves are done before destroying the Vultr instance. Status asked of all three 2026-11-04. Jarvis replied: nothing removed; blocked on your rulings (a home for jarvis.db: create jarvis-1 or export to your desktop; an age key on your desktop for the encrypted export; your go for the hand copies; the forensic Vultr snapshot of 161 that only you can take). After the destroy, rotate rather than copy every credential 161 held (secrets.env, root Gluecron/GitHub keys, Tailscale identity, GateTest's Gluecron deploy token ending 7806, /root/.ssh/push_alecrae1). Gluecron replied: nothing removed; its removal IS its cutover to git-1 (docs/ops/CUTOVER-2026-11.md in that repo), which waits on your age recipient for the encrypted repo push, freshly minted class C secrets, your yes to the git-1 Caddy/compose runner edge, six PRs for your sign-off, a rehearsal restore, then your DNS change for gluecron.com; earliest destroy is after a verified week on git-1. Tallrig: no reply yet. Also still pointing at 161 per Jarvis: DavenRoe, tallrig.online status, the davenroe.com mail route, the chi2 standby. Craig 2026-11-03, via the Jarvis session: do not destroy 161 until (1) the Jarvis memory DB is exported, (2) the export is restored and its row counts verified, (3) Marco's transcripts and the held logs are copied, (4) the offline snapshot is taken. GateTest's units on 161 were stopped and disabled 2026-11-04 by the Jarvis session on Craig's instruction (pull-deploy, tick, watches timers; gatetest-web and gatetest-mcp services; unit files and /opt/gatetest kept); every GateTest hostname verified answering from gatetest-1 afterwards.",
                               "where": "Vultr dashboard",
                               "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "estate-gate-test-enabled",
+                              "title": "Turn on GateTest per estate repo on Gluecron (gate_test_enabled), or have the Gluecron session ship a bulk/API switch",
+                              "since": "2026-11-04",
+                              "unblocks": "Scan on every push for all 12 estate repos (ADR-012). The nightly sweep covers them once a day without this; the push path fires only for repos with repo_settings.gate_test_enabled, default false, a UI-only toggle (Gluecron.com src/lib/gate.ts:318).",
+                              "step": "Either flip the toggle in each repo's Gluecron settings (12 repos, list in website/app/data/estate-repos.json), or ask the Gluecron session for one admin API/bulk switch that sets gate_test_enabled for a list of repos; then push to one repo and confirm a row appears in scan_queue.",
+                              "where": "Gluecron repo settings, or the Gluecron session",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "estate-gatetest-url-prod",
+                              "title": "Confirm GATETEST_URL on Gluecron production points at GateTest",
+                              "since": "2026-11-04",
+                              "unblocks": "Push events from Gluecron reaching /api/events/push at all (ADR-012). Not readable from this repo: NOT CHECKED.",
+                              "step": "On the Gluecron production environment, confirm GATETEST_URL is set to GateTest's public origin and the shared push secret matches; if unset, set it (keyboard to the env file or panel, never chat).",
+                              "where": "Gluecron production env",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "estate-sweep-timer-enable",
+                              "title": "Enable the nightly estate sweep timer on the box",
+                              "since": "2026-11-04",
+                              "unblocks": "Every estate repo scanned nightly (03:30 UTC) and fed to the flywheel (ADR-012 stage A). New-box bootstrap installs the units; a running box needs the units copied and the timer enabled once.",
+                              "step": "After the PR merges and the pull-deploy lands: cp scripts/deploy/systemd/gatetest-estate-sweep.{service,timer} to /etc/systemd/system/, install the two infra/systemd/gatetest-estate-sweep.service.d-*.conf drop-ins, systemctl daemon-reload && systemctl enable --now gatetest-estate-sweep.timer, then systemctl start gatetest-estate-sweep.service once and read the journal for enqueued/not_checked per repo.",
+                              "where": "The GateTest box (SSH)",
+                              "priority": 2,
+                              "done": false,
+                              "after": [
+                                        "estate-gatetest-url-prod"
+                              ]
+                    },
+                    {
+                              "id": "estate-readonly-bot-credential",
+                              "title": "Later: a least-privilege read-only Gluecron bot credential for GateTest",
+                              "since": "2026-11-04",
+                              "unblocks": "Retiring the owner PAT (GLUECRON_API_TOKEN, repo scope) from the sweep's head lookups and clones (ADR-004 decision 1, ADR-012 stage C). Not urgent: the sweep works on the owner PAT today.",
+                              "step": "Create a Gluecron bot user or deploy token with read-only access to the 12 estate repos and store it in the GateTest vault (/admin/secrets) as the sweep's credential; the Gluecron session says which token kind it supports.",
+                              "where": "Gluecron token settings, then /admin/secrets",
+                              "priority": 3,
+                              "done": false
+                    },
+                    {
+                              "id": "zoobicon-estate-key",
+                              "title": "Issue Zoobicon its complimentary No-Slop estate key",
+                              "since": "2026-11-05",
+                              "unblocks": "Zoobicon sessions get the licensed noSlop module (and everything else) through the MCP without Stripe.",
+                              "step": "/admin → API Keys → Estate keys: org `zoobicon`, label \"Zoobicon production\", Issue key, step-up, copy the gtns_ key (shown once), then `export GATETEST_API_KEY=…` in your shell profile. Never paste it into chat.",
+                              "where": "gatetest.io /admin, then your shell profile",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "enable-queue-drain",
+                              "title": "Enable the long-lived queue-drain service on the box",
+                              "since": "2026-11-05",
+                              "unblocks": "Scans start within seconds instead of waiting up to 2 minutes for the tick (GT-F.120, PR 8043).",
+                              "step": "`sudo systemctl enable --now gatetest-queue-drain.service`, then `systemctl status gatetest-queue-drain` shows active.",
+                              "where": "the production box",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "gatetest-io-tallrig-txt",
+                              "title": "Add the Tallrig verification TXT for gatetest.io",
+                              "since": "2026-11-06",
+                              "unblocks": "Tallrig verifies gatetest.io (gatetest.ai and www.gatetest.ai already verified, per tallrig-dc 2026-11-06).",
+                              "step": "TXT `_vapron-verify.gatetest.io` = `vapron-verify=5a79e805a72f775bf35dbe5a`.",
+                              "where": "the gatetest.io DNS provider",
+                              "priority": 2,
                               "done": false
                     }
           ]

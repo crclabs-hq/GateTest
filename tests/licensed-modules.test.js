@@ -112,14 +112,14 @@ describe('the runner hook', () => {
   const prevKey = process.env.GATETEST_API_KEY;
   const prevAdmin = process.env.GATETEST_ADMIN;
 
-  it('without owner or key: skipped, not checked, with the message; exit unaffected', async () => {
+  it('without owner or key: skipped, not checked, with the message; the explicit request reads NOT_CHECKED (#19550)', async () => {
     delete process.env.GATETEST_API_KEY; delete process.env.GATETEST_ADMIN;
     try {
       const s = await new GateTest(project(), {}).init().runModule('noSlop');
       const e = entry(s);
       assert.strictEqual(e.status, 'skipped');
       assert.match(e.error, /^NOT CHECKED: No-Slop Gate needs a GateTest key/);
-      assert.strictEqual(s.gateStatus, 'PASSED');
+      assert.strictEqual(s.gateStatus, 'NOT_CHECKED');
     } finally { if (prevKey !== undefined) process.env.GATETEST_API_KEY = prevKey; if (prevAdmin !== undefined) process.env.GATETEST_ADMIN = prevAdmin; }
   });
 

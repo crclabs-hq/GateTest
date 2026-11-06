@@ -162,6 +162,10 @@ function budgetVerdictSentence(summary) {
   const ran = typeof b.ran === 'number' ? b.ran : ((summary.modules && summary.modules.total) || 0);
   const intended = typeof b.intended === 'number' ? b.intended : ran + deferred;
   const budget = typeof b.seconds === 'number' ? `the ${b.seconds}s budget` : 'the budget';
+  const lic = Array.isArray(summary.licenseNotChecked) ? summary.licenseNotChecked : [];
+  if (status === 'NOT_CHECKED' && lic.length > 0) {
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: ${lic.map((l) => `${l.module} (${l.reason})`).join('; ')} — the module you asked for did not run, this is not a pass.`;
+  }
   if (status === 'NOT_CHECKED') {
     return `${GATE_SHAPES.NOT_CHECKED} Not checked: ${budget} ran out before any of ${plural(intended, 'module')} started — nothing was inspected, this is not a pass.`;
   }

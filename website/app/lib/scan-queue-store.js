@@ -246,6 +246,12 @@ async function ensureScanQueueTable(sql, opts = {}) {
   await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS metadata JSONB`;
   await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_ready
     ON scan_queue (status, next_run_at)`;
+  // GT-F.121: the claim only ever wants due 'queued' rows, oldest first. A
+  // partial index holds just those, so finished history (done/dead/not_checked
+  // rows are never deleted) cannot slow it. idx_scan_queue_ready stays until a
+  // measurement says it can go.
+  await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_due
+    ON scan_queue (next_run_at, id) WHERE status = 'queued'`;
   await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_repo_sha
     ON scan_queue (repository, sha)`;
   await ensureScanSlots(sql, opts);

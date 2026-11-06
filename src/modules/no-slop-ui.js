@@ -10,6 +10,8 @@
  */
 const { matchClose } = require('./forensic-stub-scan');
 const { maskSource } = require('../core/source-strip');
+const { scanMultipleH1 } = require('./no-slop-h1');
+const { arbitraryClasses } = require('./no-slop-tailwind');
 
 const blank = (s) => s.replace(/[^\n\r]/g, ' ');
 // Markup mask: HTML comments and script / style bodies become spaces.
@@ -127,25 +129,6 @@ function scanFillerCopy(nodes) {
   return hits;
 }
 
-function scanMultipleH1(masked) {
-  const at = [...masked.matchAll(/<h1(?=[\s>/])/g)].map((m) => m.index);
-  for (let i = 1; i < at.length; i += 1) {
-    // `cond ? <h1>..</h1> : <h1>..</h1>` is one heading at a time.
-    const exclusive = /<\/h1\s*>\s*\)?\s*:\s*\(?\s*$/.test(masked.slice(at[i - 1], at[i]))
-      && /\?\s*\(?\s*$/.test(masked.slice(0, at[i - 1]));
-    // `if (x) return <h1/>; return <h1/>` renders one heading at a time too.
-    if (exclusive || /\breturn\b/.test(masked.slice(at[i - 1], at[i]))) continue;
-    return [{
-      rule: 'multiple-h1',
-      offset: at[i],
-      severity: 'warning',
-      message: 'More than one <h1> in this file; if the two are mutually exclusive branches, mark the second {/* no-slop-ok */}',
-      fix: 'Keep one <h1> per page and demote the others to <h2>.',
-    }];
-  }
-  return [];
-}
-
 const CLASS_ATTR_RE = /(?<![\w$-])(?:className|class)\s*=\s*/g;
 const LITERAL_RE = /(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
 
@@ -163,23 +146,11 @@ function classPieces(raw, masked, valueStart) {
   return [...inner.matchAll(LITERAL_RE)].map((m) => ({ text: m[2], offset: valueStart + 2 + m.index }));
 }
 
-const ARBITRARY_RE = /^(-?[a-z][\w-]*)-\[(?:\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw)|#[0-9a-fA-F]{3,8})\]$/;
-const ARBITRARY_EXEMPT = new Set(['grid-cols', 'grid-rows', 'content', 'aspect']);
-
-function arbitraryClasses(piece) {
-  const found = [];
-  for (const t of piece.text.matchAll(/[^\s"'`]+/g)) {
-    const util = t[0].slice(t[0].lastIndexOf(':') + 1).replace(/^!/, '');
-    const m = ARBITRARY_RE.exec(util);
-    if (m && !ARBITRARY_EXEMPT.has(m[1])) found.push({ cls: t[0], offset: piece.offset + t.index });
-  }
-  return found;
-}
-
 const PURPLE = /(?<![\w-])from-(purple|violet|indigo|fuchsia)-\d+/;
 const BLUE = /(?<![\w-])to-(blue|cyan|sky|indigo)-\d+/;
 const FROM_BLUE = /(?<![\w-])from-(blue|cyan|sky)-\d+/;
-const TO_PURPLE = /(?<![\w-])to-(purple|violet|indigo|fuchsia)-\d+/;const BLUR = /(?<![\w-])backdrop-blur(?:-\w+)?(?![\w-])/;
+const TO_PURPLE = /(?<![\w-])to-(purple|violet|indigo|fuchsia)-\d+/;
+const BLUR = /(?<![\w-])backdrop-blur(?:-\w+)?(?![\w-])/;
 const TRANSLUCENT_BG = /(?<![\w-])bg-[\w-]+\/\d+(?![\w-])/;
 
 // Why this class string reads as a generated-UI default, or null.
@@ -192,7 +163,7 @@ function slopStyle(text) {
   return null;
 }
 
-function scanClassStrings(raw, masked, { tailwind }) {
+function scanClassStrings(raw, masked, { tailwind, tokens }) {
   const hits = [];
   CLASS_ATTR_RE.lastIndex = 0;
   for (let m = CLASS_ATTR_RE.exec(masked); m; m = CLASS_ATTR_RE.exec(masked)) {
@@ -210,13 +181,15 @@ function scanClassStrings(raw, masked, { tailwind }) {
     }
     if (!tailwind) continue;
     for (const p of pieces) {
-      for (const a of arbitraryClasses(p)) {
+      for (const a of arbitraryClasses(p, tokens)) {
         hits.push({
           rule: 'arbitrary-value',
           offset: a.offset,
           severity: 'warning',
-          message: `Tailwind arbitrary value "${a.cls}": use the spacing/colour scale`,
-          fix: 'Use a scale step (p-4, text-slate-600) or add a token to the Tailwind theme.',
+          message: a.use
+            ? `Tailwind arbitrary value "${a.cls}" is on the spacing/colour scale: use ${a.use}`
+            : `Tailwind arbitrary value "${a.cls}" is off the spacing/colour scale: use the nearest step or add a token`,
+          fix: a.use ? `Replace ${a.cls} with ${a.use}.` : 'Use the nearest scale step (p-4, text-slate-600) or add a token to the Tailwind theme.',
         });
       }
     }
@@ -232,9 +205,9 @@ const FETCH_CALL_RE = /\bfetch\s*\(/g;
 // fetch(input, init) is a wrapper forwarding its caller's request, not a load.
 const FORWARDED_FETCH_RE = /^\(\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*\)$/;
 const MUTATING_METHOD_RE = /\bmethod\s*:\s*["'`](?!GET["'`])/i;
-// Lifecycle words count: phase / connecting / retry / running / busy / in_progress are loading; unavailable / fallback / cannot_tell / degraded are error.
-const LOADING_RE = /loading|pending|isFetching|skeleton|spinner|suspense|phase|connecting|reconnecting|retry|running|busy|in[_-]?progress/i;
-const ERROR_RE = /error|isError|failed|reject|unavailable|fallback|cannot[_-]?tell|degraded/i;
+// Lifecycle words count: phase / connecting / retry / running / busy / in_progress / reading / fetching are loading; a `fail(` call is error; unavailable / fallback / cannot_tell / degraded are error.
+const LOADING_RE = /loading|reading|fetching|pending|isFetching|skeleton|spinner|suspense|phase|connecting|reconnecting|retry|running|busy|in[_-]?progress/i;
+const ERROR_RE = /error|isError|failed|\bfail\s*\(|reject|unavailable|fallback|cannot[_-]?tell|degraded/i;
 
 /** Offset of the first `fetch(` that reads (a write is not a load), or -1. */
 function firstReadingFetch(masked, raw) {

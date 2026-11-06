@@ -149,7 +149,10 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     if (summary.gateStatus === 'REPORT_ONLY') {
       lines.push(`  ${c.dim}Also report only: the gate was not applied, so nothing here was enforced either.${c.off}`);
     }
-    lines.push(`  ${c.dim}Next: rerun the same command without --budget (or with a higher one) to get a verdict.${c.off}`, '');
+    const next = Array.isArray(summary.licenseNotChecked) && summary.licenseNotChecked.length
+      ? 'Next: set GATETEST_API_KEY (a GateTest key) and rerun to get a verdict.'
+      : 'Next: rerun the same command without --budget (or with a higher one) to get a verdict.';
+    lines.push(`  ${c.dim}${next}${c.off}`, '');
     return lines;
   }
 

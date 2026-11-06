@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { siblingUrlMap } from "@/app/lib/platform-siblings";
+import { getDb } from "@/app/lib/db";
 
 // These helpers are CommonJS .js modules (shared with scripts/ outside the
 // Next app); a namespace import gives the bundler interop without an inline
@@ -8,6 +9,7 @@ import * as tallrigPushEventStore from "@/app/lib/tallrig-push-event-store";
 import * as pullDeployStatus from "@/app/lib/pull-deploy-status";
 import * as engineBuild from "@/app/lib/engine-build";
 import * as backupStatus from "@/app/lib/backup-status";
+import * as dbHealth from "@/app/lib/db-health";
 
 // The build stamp comes from the ONE definition every surface imports
 // (app/lib/engine-build.js), read per request: the real git SHA baked at
@@ -51,6 +53,20 @@ export async function GET() {
   const lastPullDeploy = pullDeployStatus.readLastPullDeploy();
   const { version, commit, builtAt } = engineBuild.buildStamp();
 
+  // GT-F.121: oldest open transaction age (what stalls vacuum under the queue).
+  // Three-state: a missing database or a denied read is `checked: false`.
+  let oldestTransaction;
+  try {
+    oldestTransaction = await Promise.race([
+      dbHealth.readOldestTransactionAge(getDb()),
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ checked: false, reason: "not checked: database read timed out" }), 2500),
+      ),
+    ]);
+  } catch {
+    oldestTransaction = { checked: false, reason: "not checked: no database connection" };
+  }
+
   return NextResponse.json(
     {
       product: PRODUCT,
@@ -65,6 +81,7 @@ export async function GET() {
       // ADR-009: ok / stale / failed / not_checked from the box's backup
       // health files; never throws (a missing file is not_checked).
       backups: backupStatus.readBackupStatus(),
+      database: { oldestTransaction },
     },
     {
       headers: {

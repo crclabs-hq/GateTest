@@ -12,6 +12,7 @@
  * verification for every outbound call).
  */
 
+const NAME_MAX_LEN = 64;
 const NAME_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const MAX_VALUE_BYTES = 16 * 1024;
 
@@ -70,4 +71,4 @@ function checkValue(value) {
   return { ok: true };
 }
 
-module.exports = { NAME_RE, MAX_VALUE_BYTES, RESERVED, checkName, checkValue, isReserved };
+module.exports = { NAME_RE, NAME_MAX_LEN, MAX_VALUE_BYTES, RESERVED, checkName, checkValue, isReserved };

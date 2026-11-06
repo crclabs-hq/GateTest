@@ -28,6 +28,7 @@
  */
 
 const { guardedFetch } = require('./guarded-fetch');
+const { resolvePageContent } = require('./page-content-coverage');
 
 const DEFAULT_FETCH_TIMEOUT_MS = 15000;
 
@@ -211,6 +212,7 @@ function retainPagesForChecks(pages, cap) {
 }
 
 module.exports = {
+  resolvePageContent,
   fetchLivePage, applyLiveScanConfig, isJsonApiResponse, DEFAULT_FETCH_TIMEOUT_MS,
   crawledPageToLivePage, retainPagesForChecks, CRAWLED_PAGE_BODY_CAP,
 };

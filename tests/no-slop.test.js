@@ -578,6 +578,16 @@ describe('noSlop - suppression, scope and summary', () => {
   });
 });
 
+describe('noSlop - invented-social-proof', () => {
+  it('fires on a literal rating and review count, quiet on the data-driven twin (full cases: no-slop-proof.test.js)', async () => {
+    const hit = await rule(tmp, 'invented-social-proof', 'site/a.html', '<p>★ 4.9 · 340+ reviews</p>\n');
+    assert.strictEqual(hit.length, 1);
+    assert.strictEqual(hit[0].severity, 'warning');
+    const quiet = await rule(tmp, 'invented-social-proof', 'src/b.tsx', 'export const B = ({ r, n }) => <p>★ {r} · {n}+ reviews</p>;\n');
+    assert.strictEqual(quiet.length, 0);
+  });
+});
+
 describe('noSlop - the header and the tests agree on the rules', () => {
   const headerOf = (file) => fs.readFileSync(path.join(__dirname, '..', 'src', 'modules', file), 'utf-8');
   it('header lists exactly the ids and severities in RULES', () => {
