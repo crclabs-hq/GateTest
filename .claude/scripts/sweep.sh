@@ -121,7 +121,7 @@ fi
 count=$((count + 1))
 echo "$count" > "$SENTINEL"
 
-cat <<EOF
+cat >&2 <<EOF
 Never-idle sweep found issues ($count/$MAX_REWAKES):
 $findings
 
