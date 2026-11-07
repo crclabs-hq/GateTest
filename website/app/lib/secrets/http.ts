@@ -93,16 +93,23 @@ export function appEnvMap(): Map<string, string> | null {
 export function errorResponse(err: unknown): NextResponse {
   const e = err as { name?: string; code?: string; status?: number; reason?: string };
   if (e && e.name === "SecretsError" && e.code && e.status) return noStoreJson({ error: e.code }, e.status);
+  if (e && e.code === "schema_not_checked") return notChecked(e.reason);
   if (e && e.name === "GuardRefusal") return guardResponse(err as GuardLike);
   if (e && e.name === "StoreUnavailable") return noStoreJson({ error: "store_unavailable", reason: e.reason }, 503);
   if (e && e.name === "DecryptFailed") return noStoreJson({ error: "store_unavailable", reason: "decrypt_failed" }, 503);
   return noStoreJson({ error: "store_unavailable", reason: "database_error" }, 503);
 }
 
+/** The schema ledger could not vouch for the tables: 503 not_checked, never a pass. */
+export function notChecked(reason?: string): NextResponse {
+  return noStoreJson({ error: "not_checked", state: "not_checked", ...(reason ? { reason } : {}) }, 503);
+}
+
 type GuardLike = { code: string; status: number; retryAfter: number | null };
 
 /** A step-up / reveal limit refusal: 429 with Retry-After, or 503 when the counters are down. */
 export function guardResponse(g: GuardLike): NextResponse {
+  if (g.code === "not_checked") return notChecked();
   if (g.status === 503) return noStoreJson({ error: "store_unavailable", reason: g.code }, 503);
   const headers: Record<string, string> = g.retryAfter ? { "Retry-After": String(g.retryAfter) } : {};
   return noStoreJson({ error: g.code, ...(g.retryAfter ? { retryAfter: g.retryAfter } : {}) }, g.status, headers);

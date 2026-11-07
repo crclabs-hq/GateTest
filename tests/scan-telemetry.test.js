@@ -715,8 +715,10 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
 
   it('the schema migration is idempotent SQL: ADD COLUMN IF NOT EXISTS + a unique partial index + ON CONFLICT DO NOTHING', () => {
     const src = fs.readFileSync(path.join(APP, 'lib', 'usage-ledger.js'), 'utf8');
-    assert.match(src, /ADD COLUMN IF NOT EXISTS source_event_id TEXT/);
-    assert.match(src, /CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event\s+ON usage_events \(account_key, source_event_id\)\s+WHERE source_event_id IS NOT NULL/);
+    // The DDL is the baseline's (ADR-003); the writer keeps the idempotent insert.
+    const baseline = fs.readFileSync(path.join(APP, '..', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+    assert.match(baseline, /ADD COLUMN IF NOT EXISTS source_event_id TEXT/);
+    assert.match(baseline, /CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event ON usage_events \(account_key, source_event_id\) WHERE source_event_id IS NOT NULL/);
     assert.match(src, /ON CONFLICT DO NOTHING\s+RETURNING id/);
   });
 

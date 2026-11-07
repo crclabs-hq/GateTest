@@ -89,6 +89,12 @@ function retryAfterSeconds(timestamps, cap, now) {
   return secondsUntil(freeing ? Date.parse(freeing) + LIMIT_WINDOW_MS : now + 1000, now);
 }
 
+/** A counter that cannot be read or written is a 503 refusal; a schema the ledger cannot vouch for says not_checked. */
+function unavailable(err, message) {
+  if (err && err.code === 'schema_not_checked') return new GuardRefusal('not_checked', 503, null, 'the schema is not checked, so nothing was allowed');
+  return new GuardRefusal('limits_unavailable', 503, null, message);
+}
+
 /**
  * Throw GuardRefusal('locked') while the actor is inside a 24 h escalation
  * block; alert once per escalation. A failure to read the counters is a
@@ -100,8 +106,8 @@ async function assertNotLocked(adapter, actor, now, alert) {
   let esc;
   try {
     esc = evaluateEscalation(await adapter.listStepUp(`fail:${key}`, since, 2000));
-  } catch {
-    throw new GuardRefusal('limits_unavailable', 503, null, 'the step-up counters could not be read');
+  } catch (err) {
+    throw unavailable(err, 'the step-up counters could not be read');
   }
   if (esc.escalatedAt === null || now >= esc.escalatedAt + ESCALATION_BLOCK_MS) return;
   let fresh = false;
@@ -128,8 +134,8 @@ async function beginAttempt(adapter, actor, now) {
   try {
     id = await adapter.recordStepUp(key, new Date(now).toISOString());
     times = await adapter.listStepUp(key, since, 200);
-  } catch {
-    throw new GuardRefusal('limits_unavailable', 503, null, 'the attempt could not be counted, so it was refused');
+  } catch (err) {
+    throw unavailable(err, 'the attempt could not be counted, so it was refused');
   }
   if (times.length > MAX_FAILED_STEP_UPS) {
     await settle(adapter.removeStepUp(id));
@@ -162,8 +168,8 @@ async function claimReveal(adapter, actor, now, alert) {
   try {
     id = await adapter.recordStepUp(key, new Date(now).toISOString());
     times = await adapter.listStepUp(key, since, 200);
-  } catch {
-    throw new GuardRefusal('limits_unavailable', 503, null, 'the reveal could not be counted, so it was refused');
+  } catch (err) {
+    throw unavailable(err, 'the reveal could not be counted, so it was refused');
   }
   if (times.length > MAX_REVEALS) {
     await settle(adapter.removeStepUp(id));

@@ -174,6 +174,11 @@ export async function POST(req: NextRequest) {
       message: "Schema initialized (idempotent — safe to run multiple times)",
     });
   } catch (err) {
+    // ADR-003 stage 3b: the converted stores no longer create their tables here; the migration
+    // runner does. A database behind the baseline is not checked (503), and the fix is the runner.
+    if (err && typeof err === "object" && (err as { code?: unknown }).code === "schema_not_checked") {
+      return NextResponse.json({ state: "not_checked", error: (err as Error).message, fix: "npm run db:migrate" }, { status: 503 });
+    }
     const message = err instanceof Error ? err.message : "Unknown error";
     return NextResponse.json({ error: message }, { status: 500 });
   }

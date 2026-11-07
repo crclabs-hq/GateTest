@@ -139,6 +139,7 @@ async function migrate(deps) {
     stored = new Set((await deps.store.list()).map((r) => r.name));
     result = await importMissing(deps.store, leg.map, platform, stored);
   } catch (err) {
+    if (err && err.code === 'schema_not_checked') return notChecked('schema_not_checked');
     return notChecked(`store_failed:${(err && (err.reason || err.code || err.name)) || 'error'}`);
   }
   if (result.failed.length) return notChecked('names_refused', { failed: result.failed, imported: result.imported });

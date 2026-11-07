@@ -7,7 +7,7 @@
  */
 
 import { NextRequest } from "next/server";
-import { actorOfAsync, auditQuietly, requireAdminAsync, noStoreJson, openStore, storeUnavailable } from "@/app/lib/secrets/http";
+import { actorOfAsync, auditQuietly, errorResponse, requireAdminAsync, noStoreJson, openStore, storeUnavailable } from "@/app/lib/secrets/http";
 import { verifyAuditChain } from "@/app/lib/secrets/audit";
 
 type AuditRow = { at: string; actor: string; action: string; name: string | null; ip: string | null; outcome: string };
@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
       entries: rows.map((r: AuditRow) => ({ at: r.at, actor: r.actor, action: r.action, name: r.name, ip: r.ip, outcome: r.outcome })),
       chain,
     });
-  } catch {
-    return noStoreJson({ error: "store_unavailable", reason: "database_error" }, 503);
+  } catch (err) {
+    return errorResponse(err);
   }
 }

@@ -495,26 +495,30 @@ describe('lazy schema first: website/app', () => {
   const result = analyze(files);
   it('finds the lazily created tables and their accessors (positive control)', () => {
     console.log(`lazy tables: ${result.tables.size} (+${result.provisioned.size} provisioned by db/init, not judged), creator functions: ${result.ensures.length}, accessors: ${result.accesses.length}, unreached library functions (not judged): ${result.unreached.size}, tolerated by a not-checked catch: ${result.tolerated.tight.size} (the loose 7815 rule tolerated ${result.tolerated.loose.size})`);
-    // feedback_events left the inventory with ADR-003 stage 3b batch 2 (the migration runner owns it);
-    // admin_auth_attempts is still created lazily by website/app/lib/admin-lockout.ts (the auth batch, later).
+    // feedback_events (batch 2) and admin_auth_attempts (batch 3b) left the inventory: the migration
+    // runner owns them. A converted store's table must never come back as lazy.
     assert.ok(!result.tables.has('feedback_events'), 'a converted store\'s table must not be inventoried as lazy');
-    assert.ok(result.tables.has('admin_auth_attempts'), 'admin_auth_attempts must be inventoried');
-    // The floor tracks ADR-003 stage 3: each converted store leaves the lazy inventory on purpose
-    // (measured after batch 3a: 11 tables, 57 accessors). Every table the remaining allow-listed
-    // stores create lazily must be seen; the floor is that set, not a count chosen by hand.
-    for (const t of ['admin_auth_attempts', 'auth_tokens', 'platform_secrets', 'usage_events']) assert.ok(result.tables.has(t), `${t} must be inventoried`);
-    assert.ok(result.tables.size >= 8 && result.accesses.length >= 40, 'inventory collapsed: the scan is no longer seeing the code');
+    assert.ok(!result.tables.has('admin_auth_attempts'), 'a converted store\'s table must not be inventoried as lazy');
+    // Derived, not typed: every table the still-allow-listed app files create must be seen, either as
+    // lazy or as provisioned by db/init. The set shrinks with each batch and is empty after stage 3b.
+    const { DDL_ALLOW_LIST, statementsOf, schemaNames } = require('./helpers/ddl-extract');
+    const lazyFiles = DDL_ALLOW_LIST.filter((f) => f.startsWith('website/app/') && !/(api\/db\/init\/|schema\.sql$|control\/migrate)/.test(f));
+    const expected = schemaNames(lazyFiles.flatMap((f) => statementsOf(f).map((st) => st.sql))).tables;
+    for (const t of expected) assert.ok(result.tables.has(t) || result.provisioned.has(t), `${t} must be inventoried`);
+    assert.ok(result.accesses.length >= [...result.tables].length, 'inventory collapsed: a lazy table with no accessor seen');
   });
-  it('the original defect is caught in the real route: removing its ensure is flagged (positive control)', () => {
-    // The original route (api/admin/feedback) no longer has a lazy table to guard; the same defect
-    // shape on a table that is still lazy must still be flagged.
-    const route = path.join(APP, 'lib/admin-lockout.ts');
-    const line = 'await ensureSchema();';
+  it('the original defect is caught in real code: a lazy creator planted beside real reads is flagged (positive control)', () => {
+    // After stage 3b no app store creates its own table, so the real-code control plants one: the real
+    // secrets/store-pg.js reads admin_step_up_attempts with no ensure of a lazy creator before them, and the
+    // analyzer must flag those reads once a lazy creator (an ensure* function) for that table is planted.
+    const route = path.join(APP, 'lib/secrets/store-pg.js');
     const src = fs.readFileSync(route, 'utf8');
-    assert.ok(src.includes(line), 'the route must still ensure the schema before its reads');
-    const mutated = files.map((f) => (f.file === route ? { file: f.file, src: src.replace(line, '') } : f));
-    const offenders = analyze(mutated).offenders.filter((o) => o.includes('lib/admin-lockout.ts'));
-    assert.ok(offenders.length >= 1, 'an admin_auth_attempts read with no ensure before it must be flagged');
+    assert.ok(/admin_step_up_attempts/.test(src), 'the real file must still read admin_step_up_attempts');
+    const planted = 'async function ensurePlanted(sql) { await sql`CREATE TABLE IF NOT EXISTS admin_step_up_attempts (id int)`; }\n';
+    const mutated = files.map((f) => (f.file === route ? { file: f.file, src: planted + src } : f));
+    const offenders = analyze(mutated).offenders.filter((o) => o.includes('lib/secrets/store-pg.js'));
+    assert.ok(offenders.length >= 1, 'an admin_step_up_attempts read with no ensure before it must be flagged');
+    assert.deepEqual(analyze(files).offenders.filter((o) => o.includes('lib/secrets/store-pg.js')), [], 'control: the unplanted file is clean');
   });
   it('no access reads a lazily created table before its schema is ensured', () => {
     assert.deepEqual(result.offenders, [], `\n${result.offenders.join('\n')}`);

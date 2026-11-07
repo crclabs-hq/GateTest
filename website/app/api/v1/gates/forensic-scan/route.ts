@@ -105,6 +105,13 @@ export async function POST(req: NextRequest) {
     });
     if (queued.duplicate || queued.id === null) throw new Error("scan_queue did not record the row");
   } catch (err) {
+    if ((err as { code?: string } | null)?.code === "schema_not_checked") {
+      await audit(String(key.id), parsed.repoUrl, 503);
+      return NextResponse.json(
+        { state: "not_checked", error: "Scan could not be queued: the database schema was not checked", code: "schema_not_checked" },
+        { status: 503, headers: { ...NO_STORE, "Retry-After": "30" } },
+      );
+    }
     console.error(`[api/v1/gates/forensic-scan] enqueue failed for key ${key.id}: ${err instanceof Error ? err.message : String(err)}`);
     await audit(String(key.id), parsed.repoUrl, 503);
     return fail(503, "Scan could not be queued: try again shortly", "QUEUE_UNAVAILABLE", { "Retry-After": "30" });

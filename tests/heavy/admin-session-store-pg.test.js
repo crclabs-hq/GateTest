@@ -8,7 +8,8 @@
 // file transpiles website/app/lib/admin-session-store.ts and points its
 // `getDb` at a throwaway PostgreSQL (tests/helpers/pg-local.js: untyped
 // parameters like the Neon driver), then runs the store's own functions:
-//   - the DDL runs, and runs again on a second instance (idempotent)
+//   - on an empty database the store is NOT CHECKED and creates nothing; after the migration
+//     runner (ADR-003) a second instance is just as happy
 //   - create, then an active lookup
 //   - revoke one: the other session is still active
 //   - revoke-all: every live session ends, the count is right
@@ -30,6 +31,10 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const WEB = path.join(ROOT, 'website');
 const STORE = path.join(WEB, 'app', 'lib', 'admin-session-store.ts');
 const { startLocalPg } = require('../helpers/pg-local');
+const { runMigrations } = require(path.join(WEB, 'app', 'lib', 'migrate', 'runner'));
+const { fromUrl } = require(path.join(WEB, 'app', 'lib', 'migrate', 'adapter'));
+const gate = require(path.join(WEB, 'app', 'lib', 'migrate', 'require-schema'));
+const MIGRATIONS = path.join(WEB, 'migrations', 'schema');
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -66,22 +71,34 @@ suite('admin session store on a real PostgreSQL', () => {
   let savedUrl;
   const later = (ms) => new Date(Date.now() + ms);
 
-  before(() => {
+  before(async () => {
     savedUrl = process.env.DATABASE_URL;
     process.env.DATABASE_URL = 'postgres://throwaway'; // the store only checks it is set; getDb is pointed at pg.sql
+    gate.useAdapterForTests(fromUrl(pg.url));
     store = loadStore();
+    // Control (ADR-003): on a database with no schema the store is NOT CHECKED, denies, and creates nothing.
+    const warn = console.warn; console.warn = () => {};
+    try {
+      assert.equal(await store.createAdminSession('early', 'password', later(60_000)), null, 'no schema: no session is stored');
+      assert.equal(await store.adminSessionState('any', 'early'), 'not_checked', 'no schema: a session is never valid');
+    } finally { console.warn = warn; }
+    assert.equal((await sql`SELECT to_regclass('public.admin_sessions') IS NOT NULL AS present`)[0].present, false, 'the store created nothing');
+    // The migration runner owns the table and its index.
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
   });
   after(() => {
+    gate.useAdapterForTests(null);
     if (savedUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = savedUrl;
     pg.stop();
   });
 
-  it('the DDL runs, and runs again on a second instance (idempotent)', async () => {
+  it('the schema is current, and a second instance is just as happy (the runner built the table)', async () => {
     const jti = await store.createAdminSession('ddl-one', 'password', later(60_000));
-    assert.ok(jti, 'the first instance created the table and a row');
+    assert.ok(jti, 'the first instance stored a row in the runner-built table');
     const second = loadStore();
     const jti2 = await second.createAdminSession('ddl-two', 'github', later(60_000));
-    assert.ok(jti2, 'a second CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS ran clean');
+    assert.ok(jti2, 'a second instance stored a row too');
     const cols = await sql`SELECT column_name FROM information_schema.columns WHERE table_name = 'admin_sessions' ORDER BY column_name`;
     assert.deepEqual(cols.map((c) => c.column_name), ['created_at', 'expires_at', 'jti', 'kind', 'revoked_at', 'subject']);
   });

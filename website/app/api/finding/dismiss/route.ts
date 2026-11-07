@@ -35,7 +35,7 @@ const _dismissLimiter = dbLimiter({ namespace: "finding-dismiss", preset: "dismi
 /** The owner lookup reads usage_events, which a database that has never metered a call lacks. */
 async function ensureLedgerTable(): Promise<void> {
   try {
-    await usageLedger.ensureSchema(getDb());
+    await usageLedger.ensureSchema();
   } catch {
     // error-ok: no readable ledger means an ownerless dismissal, as before
   }

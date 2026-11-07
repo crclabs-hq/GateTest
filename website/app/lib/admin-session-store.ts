@@ -21,31 +21,21 @@ import { getDb } from "./db";
 export type AdminSessionKind = "github" | "password";
 export type SessionState = "active" | "inactive" | "not_checked";
 
-let _schemaReady: Promise<boolean> | null = null;
+// The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { assertSchema } = require("./migrate/require-schema") as {
+  assertSchema: (minVersion: number) => Promise<void>;
+};
 
-/** Idempotent schema init, same inline pattern as admin-lockout.ts. */
+/** True when the schema is current. False is "not checked": every caller then denies (never admin). */
 async function ensureSchema(): Promise<boolean> {
-  if (_schemaReady) return _schemaReady;
-  _schemaReady = (async () => {
-    try {
-      const sql = getDb();
-      await sql`CREATE TABLE IF NOT EXISTS admin_sessions (
-        jti        TEXT PRIMARY KEY,
-        subject    TEXT NOT NULL,
-        kind       TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        expires_at TIMESTAMPTZ NOT NULL,
-        revoked_at TIMESTAMPTZ
-      )`;
-      await sql`CREATE INDEX IF NOT EXISTS admin_sessions_subject_idx ON admin_sessions(subject)`;
-      return true;
-    } catch (err) { // error-ok — reported as not_checked by every caller
-      _schemaReady = null;
-      console.warn("[admin-session-store] schema init failed:", (err as Error)?.message);
-      return false;
-    }
-  })();
-  return _schemaReady;
+  try {
+    await assertSchema(1);
+    return true;
+  } catch (err) { // error-ok — reported as not_checked by every caller
+    console.warn("[admin-session-store] schema not checked:", (err as Error)?.message);
+    return false;
+  }
 }
 
 function notChecked(why: string): void {

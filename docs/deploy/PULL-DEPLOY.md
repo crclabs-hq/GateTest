@@ -783,7 +783,12 @@ before the build. It moves any names still in the legacy
 Exit 0 (`imported`, `done`, `nothing_to_import`) also switches off and deletes
 the retired `gatetest-env-pull.*` units. Exit 2 is `not_checked`: the file
 stays, the web unit keeps loading it, the deploy continues with a warning, and
-the next deploy retries. The importer never prints a value.
+the next deploy retries. Since ADR-003 stage 3b the vault store no longer
+creates its tables, so on a database the migration runner has not yet brought
+to the baseline the importer reports `not_checked` (reason
+`schema_not_checked`) without writing `platform.env` or the marker; the
+`migrate` step later in the same deploy applies the schema and the next deploy
+imports. The importer never prints a value.
 
 ## Rollback
 

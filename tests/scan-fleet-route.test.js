@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadTsRoute } = require('./helpers/load-ts-route');
+const ledger = require('./helpers/schema-ledger');
 
 const FLEET = 'app/api/scan/fleet/route.ts';
 const STREAM = 'app/api/scan/fix/stream/route.ts';
@@ -48,6 +49,7 @@ function req(body, headers = {}) {
 const REPO = { name: 'a', full_name: 'o/a', html_url: 'https://github.com/o/a', archived: false, fork: false };
 let calls; let realFetch; let inner;
 beforeEach(() => {
+  ledger.at(1); // ADR-003: the limiter asks the migration ledger before it counts
   calls = [];
   realFetch = global.fetch;
   inner = () => new Response(JSON.stringify({ modules: [{ issues: 2, status: 'failed' }], totalIssues: 2 }), { status: 200 });
@@ -59,7 +61,7 @@ beforeEach(() => {
   process.env.GITHUB_TOKEN = 'server-token-do-not-lend';
   process.env.NEXT_PUBLIC_BASE_URL = 'https://site.test'; // a configured deployment: self-calls know their own origin
 });
-afterEach(() => { global.fetch = realFetch; delete process.env.GITHUB_TOKEN; delete process.env.NEXT_PUBLIC_BASE_URL; });
+afterEach(() => { ledger.reset(); global.fetch = realFetch; delete process.env.GITHUB_TOKEN; delete process.env.NEXT_PUBLIC_BASE_URL; });
 
 describe('/api/scan/fleet: org validation', () => {
   it('rejects a path-shaped org with 400 and makes no GitHub request', async () => {

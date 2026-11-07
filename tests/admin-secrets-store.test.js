@@ -6,7 +6,8 @@
  * adapter in tests/helpers/secrets-memory-adapter.js.
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -335,6 +336,8 @@ describe('store: the compensating rollback says so when IT fails too', () => {
 });
 
 describe('store-pg: each audited write is ONE statement', () => {
+  beforeEach(() => ledger.at(1)); // schema current: the adapter proceeds (ADR-003)
+  afterEach(() => ledger.reset());
   const { createPgAdapter } = require(path.join(LIB, 'store-pg.js'));
   /** A tagged-template stand-in that records every statement it is sent. */
   function recordingSql(answer) {

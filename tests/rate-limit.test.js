@@ -351,20 +351,26 @@ describe("createFixedWindowCounter: the limit holds across instances", () => {
     assert.equal([...db.rows.keys()].length, 1, "the expired window's row was removed");
   });
 
-  test("the DDL runs once per counter, not per request; a failed DDL is retried", async () => {
+  test("the counter runs NO DDL (the migration runner owns the table); a schema that is not current throws and runs zero statements", async () => {
     const clock = fakeClock(1_000_000);
     const db = fakeSharedDb();
     const a = instance(db, clock);
     for (let i = 0; i < 4; i++) await a.check("k");
-    assert.equal(db.calls.ddl, 2, "the table and its index, once");
-    let fail = true;
-    const flaky = async (s, ...v) => {
-      if (fail && /^\s*CREATE /i.test(s.join("?"))) { fail = false; throw new Error("ddl down"); }
-      return db.sql(s, ...v);
-    };
-    const count = createFixedWindowCounter({ getSql: () => flaky, namespace: "t2", now: clock.fn });
-    await assert.rejects(() => count("k", 60_000), /ddl down/);
-    assert.equal((await count("k", 60_000)).count, 1, "next call retries the DDL and counts");
+    assert.equal(db.calls.ddl, 0, "no CREATE TABLE / CREATE INDEX from the counter");
+    let current = false;
+    const asked = [];
+    const gated = createFixedWindowCounter({
+      getSql: () => db.sql,
+      namespace: "t2",
+      now: clock.fn,
+      assertSchema: async () => { asked.push(1); if (!current) throw Object.assign(new Error("schema not checked: schema at 0, needs 1"), { code: "schema_not_checked" }); },
+    });
+    const upsertsBefore = db.calls.upsert;
+    await assert.rejects(() => gated("k", 60_000), /schema not checked/);
+    assert.equal(db.calls.upsert, upsertsBefore, "a schema that is behind: zero statements against rate_limit_windows");
+    current = true;
+    assert.equal((await gated("k", 60_000)).count, 1, "CONTROL: once the schema is current the next call counts");
+    assert.equal(asked.length, 2, "the schema is asked before every count, never skipped");
   });
 });
 

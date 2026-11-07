@@ -18,13 +18,17 @@
 // against the REAL limiter's own behaviour (no stub), so the field cannot say
 // "shared" while the limiter is counting per instance.
 
-const { test, describe } = require("node:test");
+const { test, describe, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const ROOT = path.join(__dirname, "..");
 const { dbLimiter, limiterPosture } = require("../website/app/lib/db-rate-limit.js");
+const ledger = require("./helpers/schema-ledger");
+
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const route = fs.readFileSync(path.join(ROOT, "website/app/api/status/route.ts"), "utf8");
 const REAL_URL = "postgresql://gt_user:s3cr3t-pw@db.internal.example:5432/gatetest";

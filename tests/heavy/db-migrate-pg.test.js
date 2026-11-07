@@ -146,7 +146,10 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const omit = [...convertedTables, ...convertedIndexes];
     const fromBaseline = dumpOf('mig_a', omit);
     const fromStores = dumpOf('mig_stores', omit);
-    assert.ok(fromStores.length > 100, `dump has ${fromStores.length} statements`);
+    // Derived floor: every table still compared yields at least one statement (its CREATE), so the
+    // dump cannot be empty or truncated; a typed count went stale with every stage 3b batch.
+    const compared = baselineNames.tables.filter((t) => !convertedTables.includes(t));
+    assert.ok(compared.length > 0 && fromStores.length >= compared.length, `dump has ${fromStores.length} statements for ${compared.length} compared tables`);
     assert.deepEqual(fromBaseline.filter((s) => !fromStores.includes(s)), [], 'only in the baseline');
     assert.deepEqual(fromStores.filter((s) => !fromBaseline.includes(s)), [], 'only in the stores');
   });

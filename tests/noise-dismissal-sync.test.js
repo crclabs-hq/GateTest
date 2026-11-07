@@ -289,6 +289,6 @@ describe('GT-F.44 part 2: website dismissals reach the CLI', () => {
     for (const stage of ['pending', 'done', 'failed']) assert.ok(comp.includes(`"${stage}"`), stage);
     assert.doesNotMatch(comp, /#[0-9a-fA-F]{3,8}\b|rgb\(/, 'no colour literals');
     assert.match(read('website', 'app', 'components', 'FindingsPanel.tsx'), /<FindingDismiss[\s\S]*scanId=\{scanId\}/);
-    assert.match(read('website', 'app', 'lib', 'usage-ledger.js'), /CREATE INDEX IF NOT EXISTS idx_usage_events_scan_id/);
+    assert.match(read('website', 'migrations', 'schema', '0001_baseline.sql'), /CREATE INDEX IF NOT EXISTS idx_usage_events_scan_id/);
   });
 });

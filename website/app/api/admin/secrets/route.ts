@@ -12,7 +12,7 @@
  */
 
 import { NextRequest } from "next/server";
-import { actorOfAsync, appEnvMap, auditQuietly, requireAdminAsync, noStoreJson, openStore, paths } from "@/app/lib/secrets/http";
+import { actorOfAsync, appEnvMap, auditQuietly, requireAdminAsync, noStoreJson, errorResponse, openStore, paths } from "@/app/lib/secrets/http";
 import { buildListing, unavailableStore } from "@/app/lib/secrets/panel";
 
 export const dynamic = "force-dynamic";
@@ -24,12 +24,17 @@ export async function GET(req: NextRequest) {
   const store = openStore();
   const runtimeEnv = process.env as Record<string, string | undefined>;
   const appEnv = appEnvMap();
-  const listing = await buildListing({
-    store: store || unavailableStore("database_url_missing"),
-    runtimeEnv,
-    appEnv,
-    unitEnvFile: paths().unitEnvFile,
-  });
+  let listing;
+  try {
+    listing = await buildListing({
+      store: store || unavailableStore("database_url_missing"),
+      runtimeEnv,
+      appEnv,
+      unitEnvFile: paths().unitEnvFile,
+    });
+  } catch (err) {
+    return errorResponse(err);
+  }
   await auditQuietly(store, { ...await actorOfAsync(req), action: "list", outcome: "ok", detail: `items=${listing.items.length}` });
   return noStoreJson(listing);
 }

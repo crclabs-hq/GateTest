@@ -20,6 +20,9 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const schemaLedger = require('./helpers/schema-ledger');
+require('node:test').beforeEach(() => schemaLedger.at(1));
+require('node:test').afterEach(() => schemaLedger.reset());
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

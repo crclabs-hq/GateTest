@@ -28,6 +28,8 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const INIT_ROUTE = path.join(ROOT, 'website/app/api/db/init/route.ts');
 const STORE = path.join(ROOT, 'website/app/lib/scan-queue-store.js');
+// The schema is owned by the migration baseline (ADR-003); the store runs no DDL.
+const BASELINE = path.join(ROOT, 'website/migrations/schema/0001_baseline.sql');
 
 describe('scan_queue schema — single source of truth', () => {
   it('/api/db/init does NOT carry its own scan_queue CREATE TABLE', () => {
@@ -47,8 +49,14 @@ describe('scan_queue schema — single source of truth', () => {
     assert.match(src, /ensureScanQueueTable\s*\(/, 'db/init should call ensureScanQueueTable(sql)');
   });
 
-  it('the store owns a host column AND an idempotent migration for existing tables', () => {
+  it('the store runs no scan_queue DDL; it asks the ledger', () => {
     const src = fs.readFileSync(STORE, 'utf8');
+    assert.doesNotMatch(src, /CREATE TABLE|ALTER TABLE|CREATE INDEX/i, 'the store must not create tables at request time');
+    assert.match(src, /assertSchema\(1\)/);
+  });
+
+  it('the baseline owns a host column AND an idempotent migration for existing tables', () => {
+    const src = fs.readFileSync(BASELINE, 'utf8');
     // Fresh databases get it from CREATE TABLE...
     assert.match(src, /host\s+TEXT\s+NOT NULL\s+DEFAULT/i, 'CREATE TABLE must define host');
     // ...and already-created ones from the ALTER. Without this, calling
@@ -60,10 +68,11 @@ describe('scan_queue schema — single source of truth', () => {
     );
   });
 
-  it('every column the worker SELECTs is defined by the store schema', () => {
-    const src = fs.readFileSync(STORE, 'utf8');
+  it('every column the worker SELECTs is defined by the baseline schema', () => {
+    const store = fs.readFileSync(STORE, 'utf8');
+    const src = fs.readFileSync(BASELINE, 'utf8');
     // Columns referenced as q.<name> in the claim/reclaim queries.
-    const selected = new Set([...src.matchAll(/\bq\.([a-z_]+)/g)].map((m) => m[1]));
+    const selected = new Set([...store.matchAll(/\bq\.([a-z_]+)/g)].map((m) => m[1]));
     assert.ok(selected.size > 0, 'expected the store to alias the queue table as q');
     for (const col of selected) {
       assert.ok(
