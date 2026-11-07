@@ -147,6 +147,14 @@ const BUILT_IN_MODULES = {
   rollbackHonesty: '../modules/rollback-honesty.js',
 };
 
+/** "ErrorClass: message" with absolute paths cut to their last segment and no stack. */
+function describeLoadError(err) {
+  const name = (err && err.name) || 'Error';
+  const raw = String((err && err.message) || err || 'unknown error').split('\n')[0];
+  const message = raw.replace(/(?:[A-Za-z]:)?[\\/](?:[^\s'"\\/:]+[\\/])+([^\s'"\\/:]+)/g, '$1');
+  return `${name}: ${message}`;
+}
+
 class ModuleRegistry {
   constructor() {
     // paths: built-in name -> file, in registration order; nothing is required
@@ -157,6 +165,15 @@ class ModuleRegistry {
     this.paths = new Map();
     this.modules = new Map();
     this.failed = new Set();
+    // name -> reason ("TypeError: msg", no stack, no absolute paths) for every
+    // module whose file could not be loaded. The engine hands these to the run
+    // so the module is reported NOT CHECKED, not only warned about.
+    this.loadFailures = new Map();
+  }
+
+  /** Why `name` could not be loaded, or undefined (Doctrine 1 and 6). */
+  loadFailure(name) {
+    return this.loadFailures.get(name);
   }
 
   /**
@@ -187,6 +204,7 @@ class ModuleRegistry {
       return instance;
     } catch (err) { // error-ok — failed module load is non-fatal; the run reports the module as not registered
       this.failed.add(name);
+      this.loadFailures.set(name, describeLoadError(err));
       console.warn(`[GateTest] Warning: Could not load module "${name}": ${err.message}`);
       return undefined;
     }
@@ -210,6 +228,7 @@ class ModuleRegistry {
         const name = path.basename(file, '.js');
         this.modules.set(name, new ModuleClass());
       } catch (err) { // error-ok — failed custom module load is non-fatal; suite runs without it
+        this.loadFailures.set(path.basename(file, '.js'), describeLoadError(err));
         console.warn(`[GateTest] Warning: Could not load custom module "${file}": ${err.message}`);
       }
     }

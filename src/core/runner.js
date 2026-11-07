@@ -781,6 +781,12 @@ class GateTestRunner extends EventEmitter {
     this.modules.set(name, moduleInstance);
   }
 
+  /** A module whose file would not load: reported NOT CHECKED with the reason, never dropped. */
+  registerLoadFailure(name, reason) {
+    if (!this._loadFailures) this._loadFailures = new Map();
+    this._loadFailures.set(name, reason);
+  }
+
   /**
    * Resolve the wall-clock timeout for a given module, in ms.
    * Precedence: explicit per-module override (config.moduleTimeouts /
@@ -1105,10 +1111,16 @@ class GateTestRunner extends EventEmitter {
       // that left GATE: PASSED over zero checks (`--module doesNotExist`,
       // or an MCP scan_local `modules` typo). It is a failed module now, so
       // the gate blocks: zero work is never a pass (Doctrine #1).
-      const message = `Module "${name}" not registered — nothing was checked`;
+      const loadFailure = this._loadFailures && this._loadFailures.get(name);
+      const message = loadFailure
+        ? `Module "${name}" could not be loaded (${loadFailure}) — nothing was checked`
+        : `Module "${name}" not registered — nothing was checked`;
       result.start();
       result.addCheck('module:not-registered', false, { severity: 'error', message });
       result.fail(message);
+      // A load failure is the module crashing before it began: same NOT CHECKED
+      // plumbing (console, JSON notCheckedModules, SARIF), and the gate closes.
+      if (loadFailure) result.crashed = true;
       this.emit('module:end', result);
       return result;
     }
