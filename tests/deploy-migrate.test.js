@@ -233,6 +233,8 @@ describe('pull-deploy.sh records the override in the status JSON', () => {
   it('writes "<mode>: <reason>" and keeps the field in the one printf', () => {
     assert.equal(emit('skip-snapshot: neon PITR taken #42'), 'skip-snapshot: neon PITR taken #42');
     assert.match(PULL, /"migrateOverride":"%s"/);
+    assert.match(PULL, /head -n1 "\$OVERRIDE_RECORD"/);
+    assert.doesNotMatch(PULL, /grep -a '\^\\\[deploy\\\] migrate: OVERRIDE '/, 'the log is no longer the channel');
   });
   it('CONTROL: another mode, an unsafe character or an empty value gives ""', () => {
     for (const v of ['skip-everything: x', 'skip-migrate: a"b', 'skip-migrate: $(id)', '']) assert.equal(emit(v), '', v);
