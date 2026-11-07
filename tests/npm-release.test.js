@@ -155,6 +155,7 @@ describe('decideMode — what this run is allowed to do', () => {
 
   it('Re-run of a dispatch keeps the dispatch rules: dry_run=false publishes on a tag only', () => {
     assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.62.0', dryRunInput: 'false' }).mode, 'publish');
+    assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.62.0', dryRunInput: 'true' }).mode, 'publish');
     assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/heads/main', dryRunInput: 'false' }).ok, false);
   });
 
