@@ -10,8 +10,8 @@ and the section "STRATEGIC DIRECTION AND THE MERGE CONTRACT" in `CLAUDE.md`. Rea
 
 ## Steps (report each as clean / found / NOT CHECKED)
 
-1. Claim the files: `node scripts/work-claims.js acquire --host gluecron --repo ccantynz/gatetest --files <every file you will edit>`. A `not_checked` answer means do the hand check in `docs/ops/WORK-CLAIMS.md`.
-2. Look for overlap: list the open PRs on Gluecron (the PR-list tool for `ccantynz/gatetest`) and compare their files with yours. Any shared file is found; resolve it before opening. `scripts/pr-overlap-check.js` is the CI backstop and prints NOT CHECKED when run bare, so it does not replace this step.
+1. Claim the files: `node scripts/work-claims.js acquire --host gluecron --repo <owner/repo> --files <every file you will edit>` (the repo is ccantynz/gatetest). A `not_checked` answer means do the hand check in `docs/ops/WORK-CLAIMS.md`.
+2. Look for overlap: list the open PRs on Gluecron (the PR-list tool for ccantynz/gatetest) and compare their files with yours. Any shared file is found; resolve it before opening. `scripts/pr-overlap-check.js` is the CI backstop and prints NOT CHECKED when run bare, so it does not replace this step.
 3. Open the PR on Gluecron as a draft. Never use the GitHub CLI.
 4. Read the "CI — merge gate" run on the PR's exact head SHA (the Gluecron PR-checks tool). A green run on an older head is NOT CHECKED for this head.
 5. Get the independent review (the `reviewer` agent, not the author) recorded on that same SHA.
