@@ -119,17 +119,17 @@ suite('audit log store on the selected driver', () => {
     assert.equal(after.audit.chainOk, true);
   });
 
-  it('customer memory creates its table; the fix registry (converted, ADR-003 stage 3) creates nothing and says so', async () => {
+  it('customer memory and the fix registry (converted, ADR-003 stage 3) create nothing and say so', async () => {
     const { loadControl } = require('../control-harness');
     const { ensureMemoryTable } = loadControl('app/lib/customer-memory.ts', { 'lib/db.ts': { getDb: () => sql } });
-    await ensureMemoryTable();
-    // No migration ledger in this database and no DATABASE_URL: the store must be not checked, never create.
+    // No migration ledger in this database and no DATABASE_URL: both stores must be not checked, never create.
+    await assert.rejects(() => ensureMemoryTable(), (e) => e.code === 'schema_not_checked');
     await assert.rejects(
       () => require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'fix-registry-store.js')).ensureTable(sql),
       (e) => e.code === 'schema_not_checked',
     );
     const r = await sql`SELECT to_regclass('public.customer_memory') IS NOT NULL AS m, to_regclass('public.fix_registry') IS NOT NULL AS f`;
-    assert.deepEqual(r[0], { m: true, f: false });
+    assert.deepEqual(r[0], { m: false, f: false });
   });
 
   it('20 concurrent recordEvent calls keep one unbroken chain', async () => {

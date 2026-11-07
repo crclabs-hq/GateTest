@@ -19,7 +19,10 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const LIB = path.join(ROOT, 'website', 'app', 'lib');
 const { startLocalPg } = require('../helpers/pg-local');
 const { loadTsRoute } = require('../helpers/load-ts-route');
-const { ensureInstallationsTable, persistInstallation } = require(path.join(LIB, 'installation-store.js'));
+const { runMigrations } = require(path.join(LIB, 'migrate', 'runner.js'));
+const { fromUrl } = require(path.join(LIB, 'migrate', 'adapter.js'));
+const gate = require(path.join(LIB, 'migrate', 'require-schema.js'));
+const { persistInstallation } = require(path.join(LIB, 'installation-store.js'));
 const { customerOwnsRepo } = require(path.join(LIB, 'repo-ownership.js'));
 
 const pg = startLocalPg();
@@ -40,15 +43,17 @@ class FakeResponse {
 
 suite('tenant scoping on a real PostgreSQL', () => {
   const { sql } = pg;
-  after(() => pg.stop());
+  after(() => { gate.useAdapterForTests(null); pg.stop(); });
   const ALICE = 'alice@example.com';
   const BOB = 'bob@example.com';
 
   it('setup', async () => {
-    await ensureInstallationsTable(sql);
-    await sql`CREATE TABLE scans (id TEXT PRIMARY KEY, session_id TEXT, customer_email TEXT, repo_url TEXT NOT NULL)`;
-    await sql`INSERT INTO scans (id, session_id, customer_email, repo_url) VALUES ('1', 'cs_1', ${ALICE}, 'https://github.com/Alice/Widgets.git')`;
-    await sql`INSERT INTO scans (id, session_id, customer_email, repo_url) VALUES ('2', 'cs_2', ${BOB}, 'https://github.com/bob/secret-repo/')`;
+    // The tables come from the migration runner (ADR-003), not from the stores.
+    const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+    assert.equal((await runMigrations(adapter, path.join(ROOT, 'website', 'migrations', 'schema'))).status, 'applied');
+    gate.useAdapterForTests(adapter);
+    await sql`INSERT INTO scans (id, session_id, customer_email, repo_url, tier) VALUES ('1', 'cs_1', ${ALICE}, 'https://github.com/Alice/Widgets.git', 'quick')`;
+    await sql`INSERT INTO scans (id, session_id, customer_email, repo_url, tier) VALUES ('2', 'cs_2', ${BOB}, 'https://github.com/bob/secret-repo/', 'quick')`;
   });
 
   it('installation store: a stored customer link is never replaced by a later claimant', async () => {
@@ -70,7 +75,7 @@ suite('tenant scoping on a real PostgreSQL', () => {
   const hostSays = (perm, status = 200) => async () => ({ status, data: { permissions: perm } });
 
   it('customerOwnsRepo: a paid scan alone is NOT ownership (buyer of a victim repo scan)', async () => {
-    await sql`INSERT INTO scans (id, session_id, customer_email, repo_url) VALUES ('3', 'cs_3', ${BOB}, 'https://github.com/victim/public-repo')`;
+    await sql`INSERT INTO scans (id, session_id, customer_email, repo_url, tier) VALUES ('3', 'cs_3', ${BOB}, 'https://github.com/victim/public-repo', 'quick')`;
     const r = await customerOwnsRepo({ sql, email: BOB, repoUrl: 'https://github.com/victim/public-repo', userToken: 't', githubApi: hostSays({ admin: false, push: false }) });
     assert.equal(r.state, 'not_owned');
     assert.equal(r.paidScan, true);

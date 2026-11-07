@@ -18,7 +18,7 @@
 
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -28,6 +28,11 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const { redactFeedbackText, validateFeedbackBody, MAX_TEXT_LEN } = require('../website/app/lib/feedback-redact');
 const store = require('../website/app/lib/feedback-store');
+const ledger = require('./helpers/schema-ledger');
+
+// The tables are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 const esc = require('../website/app/lib/feedback-escalation');
 const { RateLimiter, PRESETS } = require('../lib/rate-limit');
 
@@ -308,14 +313,29 @@ describe('escalation against the git host', () => {
 // ---------------------------------------------------------------------------
 
 describe('feedback store', () => {
-  it('recordFeedback creates the table, inserts the event and returns the id', async () => {
-    const { sql, calls } = makeFakeSql([[], [], [], [], [{ id: 9 }]]);
+  it('recordFeedback inserts the event and returns the id (the table is the migration runner\'s)', async () => {
+    const { sql, calls } = makeFakeSql([[{ id: 9 }]]);
     const id = await store.recordFeedback(sql, { surface: 'web', rating: 'down', tier: 'preview', scanId: 'scn_1', text: 'slow', page: '/web', ip: '203.0.113.9' });
     assert.strictEqual(id, '9');
-    assert.match(calls[0].text, /CREATE TABLE IF NOT EXISTS feedback_events/);
+    assert.doesNotMatch(calls[0].text, /CREATE\s+TABLE/i);
     const insert = calls.find((c) => /INSERT INTO feedback_events/.test(c.text));
     assert.ok(insert);
     assert.deepStrictEqual(insert.values, ['scn_1', 'web', 'preview', 'down', null, 'slow', '/web', '203.0.113.9']);
+  });
+
+  it('schema behind or unreadable: ensure, record and list throw schema_not_checked and issue no query', async () => {
+    ledger.at(0);
+    const { sql, calls } = makeFakeSql([[{ id: 9 }]]);
+    const run = [
+      () => store.ensureFeedbackSchema(sql),
+      () => store.recordFeedback(sql, { surface: 'web', rating: 'down' }),
+      () => store.listRecentFeedback(sql, 5),
+    ];
+    for (const r of run) await assert.rejects(r, (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    ledger.unreadable();
+    await assert.rejects(() => store.recordFeedback(sql, { surface: 'web', rating: 'down' }), /ledger unreadable/);
+    assert.strictEqual(calls.length, 0);
+    assert.doesNotMatch(fs.readFileSync(require.resolve('../website/app/lib/feedback-store'), 'utf8'), /CREATE\s+TABLE/i);
   });
 
   it('findRecentEscalation returns the issue a repeat report should comment on, or null', async () => {

@@ -7,7 +7,12 @@
  * No real Stripe, no real DB, no real network calls.
  */
 const assert = require('node:assert/strict');
-const { test, mock } = require('node:test');
+const { test, mock, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 // ---------------------------------------------------------------------------
 // 1. generateApiKey format
@@ -161,6 +166,32 @@ test('upsertMcpSubscription() is idempotent — returns the row on conflict', as
   assert.ok(result1 !== null, 'first upsert must return a row');
   assert.ok(result2 !== null, 'second upsert must also return a row (idempotent)');
   assert.equal(result1.api_key, key, 'api_key must be preserved on conflict');
+});
+
+// ---------------------------------------------------------------------------
+// 6. Schema behind or unreadable: not checked, never a lookup answer (control pair)
+// ---------------------------------------------------------------------------
+test('mcp store: schema current reaches the table; schema behind throws schema_not_checked with no query', async () => {
+  const store = require('../website/app/lib/mcp-subscription-store.js');
+  const key = store.generateApiKey();
+  const row = { stripe_subscription_id: 's', status: 'active', customer_email: null, id: 1 };
+  let calls = 0;
+  const sql = makeMockSql([row], () => { calls++; });
+  const found = await store.findByApiKey(sql, key);
+  assert.equal(found.status, 'active');
+  assert.equal(calls, 1, 'control: the current schema reaches the table');
+  for (const set of [() => ledger.at(0), () => ledger.unreadable()]) {
+    set();
+    const run = [
+      () => store.findByApiKey(sql, key),
+      () => store.upsertMcpSubscription(sql, { stripeSubscriptionId: 's', apiKey: key }),
+      () => store.setMcpSubscriptionStatus(sql, 's', 'canceled'),
+      () => store.ensureSchema(sql),
+    ];
+    for (const r of run) await assert.rejects(r, (e) => e.code === 'schema_not_checked');
+  }
+  assert.equal(calls, 1, 'no query while the schema was behind');
+  assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../website/app/lib/mcp-subscription-store.js'), 'utf8'), /CREATE\s+TABLE/i);
 });
 
 // ---------------------------------------------------------------------------

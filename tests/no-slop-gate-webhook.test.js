@@ -34,14 +34,21 @@ require.cache[mailerPath] = {
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const { buildCheckoutParams } = require('../website/app/lib/no-slop-gate-checkout');
 const { isNoSlopSession } = require('../website/app/lib/no-slop-gate-fulfilment');
+const { runMigrations } = require('../website/app/lib/migrate/runner');
+const { fromUrl } = require('../website/app/lib/migrate/adapter');
+const gate = require('../website/app/lib/migrate/require-schema');
 
 let pg;
 let webhook;
 let verify;
 
-before(() => {
+before(async () => {
   pg = startLocalPg();
   if (!pg.available) return;
+  // The schema comes from the migration runner (ADR-003): the store asks the ledger, creates nothing.
+  const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+  assert.equal((await runMigrations(adapter, require('node:path').join(__dirname, '..', 'website', 'migrations', 'schema'))).status, 'applied');
+  gate.useAdapterForTests(adapter);
   process.env.STRIPE_WEBHOOK_SECRET = WEBHOOK_SECRET;
   const NextResponse = { json: (body, init = {}) => ({ body, status: init.status ?? 200 }) };
   webhook = loadTsRoute('app/api/stripe-webhook/route.ts', {
@@ -59,6 +66,7 @@ before(() => {
   });
 });
 after(() => {
+  gate.useAdapterForTests(null);
   delete process.env.STRIPE_WEBHOOK_SECRET;
   if (pg && pg.available) pg.stop();
 });

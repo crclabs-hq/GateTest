@@ -45,7 +45,8 @@ test('the leaderboard is reachable from the footer and from /precision', () => {
 
 test('the store persists and reads the rules column', () => {
   const store = read('website/app/lib/scan-telemetry-store.ts');
-  assert.match(store, /ADD COLUMN IF NOT EXISTS rules JSONB/);
+  assert.doesNotMatch(store, /CREATE\s+TABLE/i, 'the migration runner owns scan_findings (ADR-003)');
+  assert.match(read('website/migrations/schema/0001_baseline.sql'), /ALTER TABLE scan_findings ADD COLUMN IF NOT EXISTS rules JSONB/);
   assert.match(store, /export async function readRuleNoiseRows/);
   assert.match(store, /JSON\.stringify\(r\.rules \|\| \[\]\)/);
 });

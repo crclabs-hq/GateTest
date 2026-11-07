@@ -29,7 +29,18 @@ export async function GET(req: NextRequest) {
   if (refused) return refused;
 
   const sql = getDb();
-  await medicStore.ensureMedicTables(sql);
+  try {
+    await medicStore.ensureMedicTables(sql);
+  } catch (err) {
+    // ADR-003: the migration runner owns the medic tables. A database behind the schema is
+    // not checked, never an empty board that reads as healthy.
+    const code = err && typeof err === "object" ? (err as { code?: unknown }).code : undefined;
+    if (code !== "schema_not_checked") throw err;
+    return NextResponse.json(
+      { state: "not_checked", reason: err instanceof Error ? err.message : String(err), timestamp: new Date().toISOString() },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   const [board, lastRunAt, autopilot, surgeon, fixer] = await Promise.all([
     medicStore.readBoard(sql),
     medicStore.lastRunStartedAt(sql),

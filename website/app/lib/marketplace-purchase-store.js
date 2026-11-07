@@ -19,6 +19,8 @@
 
 'use strict';
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const ACTIONS = Object.freeze([
   'purchased',
   'cancelled',
@@ -64,24 +66,12 @@ function extractPurchaseFields(payload) {
 }
 
 /**
- * Idempotent — safe to call before every write and every read (same
- * convention as usage-ledger.js / scan-queue-store.js).
+ * The table is owned by website/migrations/schema (ADR-003); a database behind it throws
+ * schema_not_checked, never a quiet success.
  */
 async function ensureSchema(sql) {
   if (!sql || typeof sql !== 'function') throw new Error('sql tagged-template is required');
-  await sql`CREATE TABLE IF NOT EXISTS marketplace_purchases (
-    id SERIAL PRIMARY KEY,
-    delivery_id TEXT UNIQUE,
-    action TEXT,
-    account_login TEXT,
-    account_type TEXT,
-    account_id BIGINT,
-    plan_name TEXT,
-    plan_id BIGINT,
-    on_free_trial BOOLEAN,
-    effective_date TIMESTAMPTZ,
-    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`;
+  await assertSchema(1);
 }
 
 /**

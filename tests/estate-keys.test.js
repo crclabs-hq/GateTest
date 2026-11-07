@@ -13,9 +13,22 @@ const store = require('../website/app/lib/no-slop-gate-store');
 const { authenticateLicenseKey } = require('../website/app/lib/license-verify');
 const stepUp = require(path.join(WEB, 'app', 'lib', 'secrets', 'step-up.js'));
 
+const path_ = require('node:path');
+const { runMigrations } = require('../website/app/lib/migrate/runner');
+const { fromUrl } = require('../website/app/lib/migrate/adapter');
+const gate = require('../website/app/lib/migrate/require-schema');
+
+/** The tables come from the migration runner (ADR-003), exactly as in production; the stores only ask the ledger. */
+async function migrate(pg) {
+  const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+  const r = await runMigrations(adapter, path_.join(__dirname, '..', 'website', 'migrations', 'schema'));
+  if (r.status !== 'applied') throw new Error(`migrations: ${r.status}`);
+  gate.useAdapterForTests(adapter);
+}
+
 let pg;
-before(() => { pg = startLocalPg(); });
-after(() => { if (pg && pg.available) pg.stop(); });
+before(async () => { pg = startLocalPg(); if (pg.available) await migrate(pg); });
+after(() => { gate.useAdapterForTests(null); if (pg && pg.available) pg.stop(); });
 const skip = (t) => { if (pg && pg.available) return false; t.skip(`NOT CHECKED: ${pg && pg.reason}`); return true; };
 
 describe('store: complimentary keys (real PostgreSQL)', () => {

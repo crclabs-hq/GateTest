@@ -20,32 +20,15 @@
  */
 
 const HOST_GITHUB = 'github';
+const { assertSchema } = require('./migrate/require-schema');
 
 /**
- * Ensure the `installations` table exists. Idempotent.
- *
- * @param {Function} sql - tagged-template SQL function (Neon `neon(url)` return)
+ * The `installations` table, its account_login column and indexes are owned by
+ * website/migrations/schema (ADR-003). A database behind the schema throws
+ * schema_not_checked.
  */
-async function ensureInstallationsTable(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS installations (
-    id BIGSERIAL PRIMARY KEY,
-    host TEXT NOT NULL,
-    installation_id TEXT NOT NULL,
-    customer_email TEXT,
-    customer_login TEXT,
-    setup_action TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW(),
-    UNIQUE (host, installation_id)
-  )`;
-  // GT-F.66: the GitHub account the installation belongs to (account.login),
-  // distinct from customer_login (the signed-in customer). Additive only; NULL
-  // on rows written before the column existed, until a re-install records it.
-  await sql`ALTER TABLE installations ADD COLUMN IF NOT EXISTS account_login TEXT`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_installations_host_id
-    ON installations(host, installation_id)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_installations_customer_email
-    ON installations(customer_email)`;
+async function ensureInstallationsTable() {
+  await assertSchema(1);
 }
 
 /**
