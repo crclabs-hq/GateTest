@@ -32,6 +32,7 @@ interface FlowResult {
   customer?: { id: string; email: string; github_login: string | null };
   email?: string;
   delivered?: boolean | null;
+  state?: string;
 }
 
 export function passwordAuthEnabled(): boolean {
@@ -167,6 +168,7 @@ export function answer(
   }
   const body: Record<string, unknown> = { ok: result.ok, code: result.code };
   if (result.ok && pages.next) body.next = pages.next;
+  if (result.state) body.state = result.state;
   const res = NextResponse.json(body, { status: result.status, headers: { "Cache-Control": "no-store" } });
   if (cookie) res.headers.set("Set-Cookie", cookie);
   return res;

@@ -1,59 +1,17 @@
 'use strict';
 /**
  * Postgres adapter for the secrets store, on the Neon tagged-template client
- * (app/lib/db.ts getDb()). Schema is applied the way every other store in
- * app/lib does it: idempotent CREATE TABLE IF NOT EXISTS before the first
- * query in a process, memoised, retried after a failure.
+ * (app/lib/db.ts getDb()). The tables, indexes and constraints are owned by
+ * website/migrations/schema (ADR-003): this adapter runs no DDL. Before the
+ * first query it asks the migration ledger; a database behind it (or a ledger
+ * it cannot read) throws schema_not_checked with ZERO statements sent, and
+ * every caller treats that as a refusal, never as an empty store.
  */
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS platform_secrets (
-    name TEXT PRIMARY KEY,
-    ciphertext TEXT NOT NULL,
-    iv TEXT NOT NULL,
-    tag TEXT NOT NULL,
-    key_version TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_by TEXT,
-    last_verified_at TIMESTAMPTZ,
-    liveness TEXT
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS platform_secret_audit (
-    id BIGSERIAL PRIMARY KEY,
-    at TIMESTAMPTZ NOT NULL,
-    actor TEXT NOT NULL,
-    action TEXT NOT NULL,
-    name TEXT,
-    ip TEXT,
-    outcome TEXT NOT NULL,
-    detail TEXT,
-    prev_hash TEXT NOT NULL UNIQUE,
-    hash TEXT NOT NULL
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS admin_step_up_attempts (
-    id BIGSERIAL PRIMARY KEY,
-    scope_key TEXT NOT NULL,
-    attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_admin_step_up_key_time ON admin_step_up_attempts(scope_key, attempted_at)`;
-  // One-time claims (a used code, an escalation marker) are unique by key so two instances cannot both win.
-  await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_step_up_claims ON admin_step_up_attempts(scope_key)
-    WHERE scope_key LIKE 'used:%' OR scope_key LIKE 'esc:%'`;
-  // Additive (2026-10-31): the previous versions of a secret, same envelope, same name-bound AAD.
-  await sql`CREATE TABLE IF NOT EXISTS platform_secret_history (
-    id BIGSERIAL PRIMARY KEY,
-    name TEXT NOT NULL,
-    ciphertext TEXT NOT NULL,
-    iv TEXT NOT NULL,
-    tag TEXT NOT NULL,
-    key_version TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    replaced_at TIMESTAMPTZ NOT NULL,
-    replaced_by TEXT,
-    UNIQUE (name, iv)
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_platform_secret_history_name ON platform_secret_history(name, id DESC)`;
+const { assertSchema } = require('../migrate/require-schema');
+
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
 const iso = (v) => (v ? new Date(v).toISOString() : null);

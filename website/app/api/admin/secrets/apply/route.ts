@@ -9,7 +9,7 @@
  */
 
 import { NextRequest } from "next/server";
-import { actorOfAsync, requireAdminAsync, noStoreJson, openStore, paths, storeUnavailable } from "@/app/lib/secrets/http";
+import { actorOfAsync, requireAdminAsync, noStoreJson, notChecked, openStore, paths, storeUnavailable } from "@/app/lib/secrets/http";
 import { applyNow } from "@/app/lib/secrets/panel";
 
 export const dynamic = "force-dynamic";
@@ -28,5 +28,7 @@ export async function POST(req: NextRequest) {
     allowRemoving = [];
   }
   const result = await applyNow({ store, unitEnvFile: paths().unitEnvFile, allowRemoving, ctx: await actorOfAsync(req) });
+  const flagged = result as { state?: string; reason?: string };
+  if (flagged.state === "not_checked") return notChecked(flagged.reason);
   return noStoreJson(result);
 }

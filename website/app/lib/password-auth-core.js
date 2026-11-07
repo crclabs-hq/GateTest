@@ -234,8 +234,31 @@ function sessionLogin(customer) {
   return String(customer && customer.email || '').split('@')[0] || 'customer';
 }
 
+/**
+ * Fail closed when the schema is not checked (ADR-003): a flow whose store
+ * threw schema_not_checked answers 503 not_checked. It never reaches "bad
+ * credentials", creates no account, issues no token, and the login-failure
+ * counter is never skipped (login asks it first and refuses). Any other
+ * error propagates to the route exactly as before.
+ */
+function failClosed(flow) {
+  return async (args) => {
+    try {
+      return await flow(args);
+    } catch (err) {
+      if (err && err.code === 'schema_not_checked') return result(false, 503, 'not_checked', { state: 'not_checked' });
+      throw err;
+    }
+  };
+}
+
 module.exports = {
   ...policy,
-  register, verify, login, forgot, reset, change,
+  register: failClosed(register),
+  verify: failClosed(verify),
+  login: failClosed(login),
+  forgot: failClosed(forgot),
+  reset: failClosed(reset),
+  change: failClosed(change),
   sessionLogin,
 };

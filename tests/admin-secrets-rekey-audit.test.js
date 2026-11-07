@@ -8,7 +8,8 @@
 // row changed meanwhile is skipped and audited separately.
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -117,6 +118,8 @@ describe('a rekey writes its audit row in the SAME statement as its update', () 
   });
 
   describe('the Postgres statement', () => {
+    beforeEach(() => ledger.at(1)); // schema current: the adapter proceeds (ADR-003)
+    afterEach(() => ledger.reset());
     /** A tagged-template stand-in for the Neon driver that records every statement. */
     function recordingSql(answer) {
       const calls = [];

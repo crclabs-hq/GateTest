@@ -29,6 +29,10 @@ const { createPgAdapter } = require(path.join(LIB, 'store-pg.js'));
 const { verifyAuditChain } = require(path.join(LIB, 'audit.js'));
 const sc = require(path.join(LIB, 'crypto.js'));
 const { rekeyOne, planRekey } = require(path.join(ROOT, 'scripts', 'ops', 'secrets-rekey.js'));
+const { runMigrations } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'runner'));
+const { fromUrl } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'adapter'));
+const gate = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'require-schema'));
+const MIGRATIONS = path.join(ROOT, 'website', 'migrations', 'schema');
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `NOT CHECKED — ${pg.reason}`;
@@ -38,9 +42,17 @@ describe('secrets store: the rekey statement on a real PostgreSQL', { skip }, ()
   let adapter;
   before(async () => {
     adapter = createPgAdapter(pg.sql);
+    // Control: on an empty database the adapter is not checked and creates nothing.
+    gate.useAdapterForTests(fromUrl(pg.url));
+    await assert.rejects(() => adapter.ensureSchema(), (e) => e.code === 'schema_not_checked');
+    await assert.rejects(() => adapter.listSecrets(), (e) => e.code === 'schema_not_checked');
+    assert.equal((await pg.sql`SELECT to_regclass('public.platform_secrets') IS NOT NULL AS present`)[0].present, false);
+    // The migration runner owns the tables (ADR-003).
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
     await adapter.ensureSchema();
   });
-  after(() => { if (pg.available) pg.stop(); });
+  after(() => { gate.useAdapterForTests(null); if (pg.available) pg.stop(); });
 
   const NOW = '2026-10-28T00:00:00.000Z';
   const row = (name, prevHash, hash) => ({ at: NOW, actor: 'ops:rekey', action: 'rekey', name, ip: 'box', outcome: 'rekeyed', detail: 'v1:old->v1:new', prevHash, hash });
