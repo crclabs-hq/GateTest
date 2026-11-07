@@ -29,23 +29,16 @@ const DDL_ALLOW_LIST = [
   'website/app/lib/continuous-subscription-store.js',
   'website/app/lib/control/migrate.ts',
   'website/app/lib/customer-memory.ts',
-  'website/app/lib/dissent-store.js',
   'website/app/lib/external-integrations-store.js',
   'website/app/lib/feedback-store.js',
   'website/app/lib/finding-feedback-store.ts',
-  'website/app/lib/fix-recipe-store.js',
-  'website/app/lib/fix-registry-store.js',
-  'website/app/lib/fixes-store.js',
   'website/app/lib/heal/store.js',
   'website/app/lib/installation-store.js',
-  'website/app/lib/maintenance-runs.js',
   'website/app/lib/marketplace-purchase-store.js',
   'website/app/lib/mcp-subscription-store.js',
   'website/app/lib/medic/store.js',
-  'website/app/lib/module-confidence.js',
   'website/app/lib/no-slop-gate-store.js',
   'website/app/lib/noise-dismissals.js',
-  'website/app/lib/notify-store.js',
   'website/app/lib/ops-app/schema.js',
   'website/app/lib/password-auth-store.js',
   'website/app/lib/release-notifier.js',
@@ -57,9 +50,25 @@ const DDL_ALLOW_LIST = [
   'website/app/lib/secrets/store-pg.js',
   'website/app/lib/support/inbound.js',
   'website/app/lib/support/store.js',
-  'website/app/lib/suppression-command.js',
   'website/app/lib/usage-ledger.js',
 ];
+
+/**
+ * Stores that STOPPED creating tables (ADR-003 stage 3): each asks requireSchema(1) and the
+ * migration runner owns its DDL. The store no longer carries the statements, so what it owns is
+ * recorded here and the baseline must still define every one (tests/schema-home.test.js). A store
+ * moves from DDL_ALLOW_LIST to this map in the same commit that deletes its DDL.
+ */
+const CONVERTED_STORES = {
+  'website/app/lib/dissent-store.js': { tables: ['dissent'], indexes: ['idx_dissent_created', 'idx_dissent_kind', 'idx_dissent_module_pattern', 'idx_dissent_repo'] },
+  'website/app/lib/fix-recipe-store.js': { tables: ['fix_recipes'], indexes: ['fix_recipes_dedup', 'fix_recipes_lookup', 'fix_recipes_popular'] },
+  'website/app/lib/fix-registry-store.js': { tables: ['fix_registry'], indexes: ['fix_registry_created', 'fix_registry_public'] },
+  'website/app/lib/fixes-store.js': { tables: ['fixes_log'], indexes: ['idx_fixes_log_created', 'idx_fixes_log_repo', 'idx_fixes_log_tier'] },
+  'website/app/lib/maintenance-runs.js': { tables: ['maintenance_runs'], indexes: [] },
+  'website/app/lib/module-confidence.js': { tables: ['module_confidence'], indexes: ['idx_module_confidence_low_score', 'idx_module_confidence_module', 'idx_module_confidence_updated'] },
+  'website/app/lib/notify-store.js': { tables: ['notify_signups'], indexes: [] },
+  'website/app/lib/suppression-command.js': { tables: ['rule_suppressions'], indexes: [] },
+};
 
 /** Files whose DDL-shaped text is data about SQL (lint rules, marketing copy), not DDL. */
 const NOT_DDL = [
@@ -173,4 +182,4 @@ function schemaNames(statements) {
   return { tables: [...tables].sort(), indexes: [...indexes].sort() };
 }
 
-module.exports = { ROOT, DDL_ALLOW_LIST, NOT_DDL, LEDGER_OWNER, filesWithDdl, statementsOf, splitSql, stripComments, schemaNames, tableOf, indexOf };
+module.exports = { ROOT, DDL_ALLOW_LIST, CONVERTED_STORES, NOT_DDL, LEDGER_OWNER, filesWithDdl, statementsOf, splitSql, stripComments, schemaNames, tableOf, indexOf };

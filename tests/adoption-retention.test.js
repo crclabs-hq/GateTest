@@ -12,7 +12,7 @@
  * tests/heavy/adoption-retention-real-postgres.test.js.
  */
 
-const { describe, it, mock } = require('node:test');
+const { describe, it, mock, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -25,6 +25,11 @@ const events = require('../website/app/lib/adoption-events.js');
 const job = require('../website/app/lib/adoption-retention-job.js');
 const runs = require('../website/app/lib/maintenance-runs.js');
 const facts = require('../website/app/legal/_facts.js');
+const ledger = require('./helpers/schema-ledger');
+
+// maintenance_runs is created by the migration runner (ADR-003); here the ledger says it has run.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 /** A tagged-template `sql` that records every statement and answers from `script(text, values)`. */
 function fakeSql(script) {
@@ -164,6 +169,28 @@ describe('failure is visible, never swallowed', () => {
       assert.match(r.reason, /run-failed: relation is locked/);
       assert.equal(sql.calls.some((c) => c.text.startsWith('WITH doomed')), false, 'no delete ran');
     } finally { warn.mock.restore(); }
+  });
+});
+
+describe('a schema the migrations have not reached (control)', () => {
+  it('the run is not_checked with the schema reason, the marker is not asked and nothing is deleted', async () => {
+    ledger.at(0);
+    const warn = quiet();
+    try {
+      const sql = fakeSql(() => []);
+      const r = await job.runAdoptionRetention({ sql, now: FIXED_NOW });
+      assert.deepEqual([r.ran, r.state], [false, 'not_checked']);
+      assert.match(r.reason, /schema at 0, needs 1/);
+      assert.equal(sql.calls.length, 0, 'no statement of any kind reached the database');
+    } finally { warn.mock.restore(); }
+  });
+
+  it('claimRun and finishRun refuse (schema_not_checked) rather than write into a table that may not exist', async () => {
+    ledger.at(0);
+    const sql = fakeSql(() => []);
+    await assert.rejects(() => runs.claimRun(sql, 'j'), (e) => e.code === 'schema_not_checked');
+    await assert.rejects(() => runs.finishRun(sql, 'j', { status: 'ok' }), (e) => e.code === 'schema_not_checked');
+    assert.equal(sql.calls.length, 0);
   });
 });
 

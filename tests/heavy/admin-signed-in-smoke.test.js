@@ -221,6 +221,12 @@ async function migrateThroughDriver(fx) {
   const result = await ensureMigrated(fx.sql(), { dir: path.join(WEBSITE, 'migrations') });
   assert.equal(result.state, 'ok', `migrations did not apply: ${result.reason}`);
   assert.ok(result.applied.length > 0, 'no migration was applied to the fresh database');
+  // The store schema (ADR-003): converted stores no longer create their tables, so the database is
+  // built by the numbered runner the deploy runs (db:migrate), over the same driver under test.
+  const { runMigrations } = require('../../website/app/lib/migrate/runner');
+  const { fromSql } = require('../../website/app/lib/migrate/adapter');
+  const schema = await runMigrations(fromSql(fx.sql()), path.join(WEBSITE, 'migrations', 'schema'));
+  assert.notEqual(schema.status, 'not_checked', `schema migrations did not apply: ${JSON.stringify(schema.notChecked)}`);
 }
 
 suite('admin signed-in smoke against a real PostgreSQL', () => {

@@ -1,9 +1,14 @@
 /**
  * Tests for website/app/lib/fixes-store.js
  */
-const { test, describe } = require('node:test');
+const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { ensureFixesTable, recordFix, listFixes, getFixStats, PAGE_SIZE } = require('../website/app/lib/fixes-store');
+const ledger = require('./helpers/schema-ledger');
+
+// fixes_log is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 // ---------------------------------------------------------------------------
 // Fake-sql factory — records every call for assertion.
@@ -26,14 +31,21 @@ function makeFakeSql(rowsByQuery = {}) {
 
 // ---------------------------------------------------------------------------
 describe('ensureFixesTable', () => {
-  test('creates the fixes_log table and indexes', async () => {
+  test('runs no DDL: the table and indexes belong to the migration runner', async () => {
     const sql = makeFakeSql();
     await ensureFixesTable(sql);
-    const queries = sql.calls.map(c => c.query);
-    assert.ok(queries.some(q => q.includes('CREATE TABLE IF NOT EXISTS fixes_log')));
-    assert.ok(queries.some(q => q.includes('idx_fixes_log_created')));
-    assert.ok(queries.some(q => q.includes('idx_fixes_log_repo')));
-    assert.ok(queries.some(q => q.includes('idx_fixes_log_tier')));
+    assert.equal(sql.calls.length, 0);
+  });
+
+  test('control: a schema behind the migrations is schema_not_checked from every operation, with no statement issued', async () => {
+    ledger.at(0);
+    const sql = makeFakeSql({ 'COUNT': [{ total: 3 }] });
+    const notChecked = (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message);
+    await assert.rejects(() => ensureFixesTable(sql), notChecked);
+    await assert.rejects(() => recordFix({ sql, repoName: 'a/b', prUrl: 'https://github.com/a/b/pull/1' }), notChecked);
+    await assert.rejects(() => listFixes({ sql }), notChecked);
+    await assert.rejects(() => getFixStats({ sql }), notChecked);
+    assert.equal(sql.calls.length, 0);
   });
 
   test('throws if sql is not a function', async () => {

@@ -53,6 +53,8 @@
  *     // one-shot table migration on first run
  */
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const VOLUME_FLOOR_LIFT = 0.2; // never drop below score = base + lift × (1 - base) for tiny samples
 const MIN_SAMPLE_FOR_FULL_PENALTY = 10; // below this, we lift the score back up
 const MAX_SCORE = 1.0;
@@ -149,30 +151,12 @@ function clamp(n, lo, hi) {
 // ----------------------------------------------------------------------
 
 /**
- * Idempotent migration. Same DI pattern as every other store.
+ * The table and its indexes are owned by website/migrations/schema (ADR-003). A database behind
+ * the schema throws schema_not_checked.
  */
 async function ensureModuleConfidenceTable(sql) {
   if (typeof sql !== 'function') throw new Error('ensureModuleConfidenceTable: sql is required');
-  await sql`CREATE TABLE IF NOT EXISTS module_confidence (
-    id BIGSERIAL PRIMARY KEY,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    module TEXT NOT NULL,
-    pattern_hash TEXT,
-    score NUMERIC(4,3) NOT NULL,
-    dissent_count INT NOT NULL DEFAULT 0,
-    distinct_reviewers INT NOT NULL DEFAULT 0,
-    distinct_repos INT NOT NULL DEFAULT 0,
-    total_findings INT NOT NULL DEFAULT 0,
-    total_fix_succeeded INT NOT NULL DEFAULT 0,
-    sample_window_days INT NOT NULL DEFAULT 30,
-    UNIQUE (module, pattern_hash)
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_module_confidence_module
-    ON module_confidence (module, score DESC)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_module_confidence_updated
-    ON module_confidence (updated_at DESC)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_module_confidence_low_score
-    ON module_confidence (score) WHERE score < 0.65`;
+  await assertSchema(1);
 }
 
 /**

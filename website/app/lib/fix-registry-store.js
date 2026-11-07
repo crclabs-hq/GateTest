@@ -9,32 +9,16 @@
  * repo name (owner/name), module names, error/warning counts, and tier.
  */
 
-const { runStatements } = require('./sql-statements');
+const { assertSchema } = require('./migrate/require-schema');
 
 const MAX_MESSAGE_CHARS = 280;
 const PAGE_SIZE = 50;
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
-const CREATE_TABLE_SQL = `
-  CREATE TABLE IF NOT EXISTS fix_registry (
-    id          BIGSERIAL PRIMARY KEY,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    repo_name   TEXT NOT NULL,
-    pr_url      TEXT NOT NULL UNIQUE,
-    tier        TEXT NOT NULL DEFAULT 'full',
-    errors_fixed  INTEGER NOT NULL DEFAULT 0,
-    warnings_fixed INTEGER NOT NULL DEFAULT 0,
-    modules_fired TEXT[],
-    message     TEXT,
-    is_public   BOOLEAN NOT NULL DEFAULT TRUE
-  );
-  CREATE INDEX IF NOT EXISTS fix_registry_created ON fix_registry (created_at DESC);
-  CREATE INDEX IF NOT EXISTS fix_registry_public ON fix_registry (is_public, created_at DESC) WHERE is_public = TRUE;
-`;
-
-async function ensureTable(sql) {
-  await runStatements(sql, CREATE_TABLE_SQL);
+/** The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureTable() {
+  await assertSchema(1);
 }
 
 // ─── Write ────────────────────────────────────────────────────────────────────
