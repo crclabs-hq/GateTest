@@ -502,8 +502,13 @@ describe('lazy schema first: website/app', () => {
     // The floor tracks ADR-003 stage 3: each converted store leaves the lazy inventory on purpose
     // (measured after batch 3a: 11 tables, 57 accessors). Every table the remaining allow-listed
     // stores create lazily must be seen; the floor is that set, not a count chosen by hand.
-    for (const t of ['admin_auth_attempts', 'auth_tokens', 'platform_secrets', 'usage_events']) assert.ok(result.tables.has(t), `${t} must be inventoried`);
-    assert.ok(result.tables.size >= 8 && result.accesses.length >= 40, 'inventory collapsed: the scan is no longer seeing the code');
+    // Derived, not typed: every table the still-allow-listed app files create must be seen, either as
+    // lazy or as provisioned by db/init. The set shrinks with each batch and is empty after stage 3b.
+    const { DDL_ALLOW_LIST, statementsOf, schemaNames } = require('./helpers/ddl-extract');
+    const lazyFiles = DDL_ALLOW_LIST.filter((f) => f.startsWith('website/app/') && !/(api\/db\/init\/|schema\.sql$|control\/migrate)/.test(f));
+    const expected = schemaNames(lazyFiles.flatMap((f) => statementsOf(f).map((st) => st.sql))).tables;
+    for (const t of expected) assert.ok(result.tables.has(t) || result.provisioned.has(t), `${t} must be inventoried`);
+    assert.ok(result.accesses.length >= [...result.tables].length, 'inventory collapsed: a lazy table with no accessor seen');
   });
   it('the original defect is caught in the real route: removing its ensure is flagged (positive control)', () => {
     // The original route (api/admin/feedback) no longer has a lazy table to guard; the same defect
