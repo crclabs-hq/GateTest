@@ -11,7 +11,7 @@ let MANIFEST = {};
 try {
   MANIFEST = require('./module-manifest');
 } catch (err) { // error-ok — only a missing manifest is tolerated; anything else is a real defect
-  if (!(err && err.code === 'MODULE_NOT_FOUND' && String(err.message).includes('module-manifest'))) throw err;
+  if (!(err && err.code === 'MODULE_NOT_FOUND' && /^Cannot find module '\.\/module-manifest'/.test(String(err.message)))) throw err;
 }
 
 const BUILT_IN_MODULES = {

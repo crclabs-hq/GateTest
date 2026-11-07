@@ -115,3 +115,17 @@ test('GT-F.151: the generator rebuilds a deleted manifest from nothing, byte-ide
   execFileSync(process.execPath, [path.join(tree, 'scripts', 'generate-module-manifest.js')], { encoding: 'utf8', timeout: 50000 });
   assert.strictEqual(fs.readFileSync(copy, 'utf8'), fs.readFileSync(path.join(ROOT, 'src', 'core', 'module-manifest.js'), 'utf8'));
 });
+
+test('GT-F.151 control: only a missing manifest is tolerated; a missing module the manifest itself requires still throws', () => {
+  const { makeTempDir } = require('./helpers/tmp-dir');
+  const tree = makeTempDir('gt-manifest-dep-');
+  fs.cpSync(path.join(ROOT, 'src'), path.join(tree, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(tree, 'src', 'core', 'module-manifest.js'), "'use strict';\nrequire('gatetest-no-such-package-xyz');\nmodule.exports = {};\n");
+  const registry = path.join(tree, 'src', 'core', 'registry.js');
+  assert.throws(
+    () => execFileSync(process.execPath, ['-e', `require(${JSON.stringify(registry)})`], { encoding: 'utf8', stdio: 'pipe', timeout: 30000 }),
+    (e) => /gatetest-no-such-package-xyz/.test(String(e.stderr)),
+  );
+  fs.rmSync(path.join(tree, 'src', 'core', 'module-manifest.js'));
+  execFileSync(process.execPath, ['-e', `require(${JSON.stringify(registry)})`], { encoding: 'utf8', timeout: 30000 });
+});
