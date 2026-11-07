@@ -13,7 +13,7 @@ A red merge is a production deploy plus a human session (`CLAUDE.md`, Usage Doct
 2. If the box is behind, the cause is the deploy path, not the code: read `docs/deploy/PULL-DEPLOY.md` and the exit-code table at the top of `scripts/deploy/deploy-on-box.sh`; `lastPullDeploy.reason` in platform-status names the code. Where each workflow runs: `docs/ops/off-github.md`.
 3. Claim before editing: `node scripts/work-claims.js acquire` with `--host gluecron`, the repo ccantynz/gatetest, the files you will edit, and `--main-red`. `held` means someone else is on it; stop.
 4. Classify the failure from the log, then act:
-   - Infra: the runner's fetch got a Gluecron HTTP 429 and step "Merge-base with main resolves" failed; shared-runner thread exhaustion (`pthread_create` EAGAIN); a queue that never started. Re-run the failed jobs once, and only these.
+   - Infra: the runner's fetch got a Gluecron HTTP 429 and step "Merge-base with main resolves" failed (CI run 1480 on PR 8352, 2026-11-07); shared-runner thread exhaustion (`pthread_create` EAGAIN); a queue that never started. Re-run the failed jobs once, and only these.
    - Load-only: a test that times out under the full suite but passes alone. Run it alone, then under the runner, before calling it flaky; a real timeout bug is a code failure.
    - Code: anything else. Find the root cause and fix it on a branch through the merge contract.
 5. Tell pre-existing from yours: run the same failing test on main's head. Red there too means it is not your change, but you still own it (zero broken windows).
