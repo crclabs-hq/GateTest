@@ -278,7 +278,7 @@ override_or_empty() {
   case "$1" in
     *[!A-Za-z0-9\ .,:\;_/@\(\)#=+-]*) return 0 ;;
   esac
-  printf '%s' "$1" | cut -c1-230
+  printf '%s' "${1:0:230}"
 }
 
 # What made the build on disk: `node` or `npm` from GATETEST_BUILT_TOOLCHAIN
