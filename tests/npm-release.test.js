@@ -155,8 +155,22 @@ describe('decideMode — what this run is allowed to do', () => {
 
   it('Re-run of a dispatch keeps the dispatch rules: dry_run=false publishes on a tag only', () => {
     assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.62.0', dryRunInput: 'false' }).mode, 'publish');
-    assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.62.0', dryRunInput: 'true' }).mode, 'dry-run');
+    assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.62.0', dryRunInput: 'true' }).mode, 'publish');
     assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/heads/main', dryRunInput: 'false' }).ok, false);
+  });
+
+  // Measured 2026-11-06, Gluecron run 9ae1e470: a re-run of the v1.63.0 tag push
+  // carried the dispatch input default (dry_run "true") and logged dry-run.
+  it('Re-run on a release tag publishes even when Gluecron fills dry_run "true" into it', () => {
+    const d = rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.63.0', dryRunInput: 'true' });
+    assert.equal(d.ok, true);
+    assert.equal(d.mode, 'publish');
+    assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1', dryRunInput: 'true' }).ok, false);
+  });
+
+  it('control: Re-run on a branch with dry_run "true" and a dispatch on the tag with "true" stay dry runs', () => {
+    assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/heads/main', dryRunInput: 'true' }).mode, 'dry-run');
+    assert.equal(rel.decideMode({ eventName: 'workflow_dispatch', ref: 'refs/tags/v1.63.0', dryRunInput: 'true' }).mode, 'dry-run');
   });
 
   it('any other event is refused', () => {

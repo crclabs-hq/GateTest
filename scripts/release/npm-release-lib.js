@@ -69,20 +69,21 @@ function parseReleaseTag(ref) {
  *   workflow_dispatch, dry_run exactly "false" -> publish, on a release tag only
  *   workflow_dispatch, anything else           -> dry run (the safe default)
  *   manual (Run button: no inputs, default branch) -> dry run, always
- *   rerun with no inputs, on a release tag     -> publish (a re-run of a tag push; an API
- *                                                 dry-run dispatch on a tag re-runs the same way)
- *   rerun with no inputs, on a branch          -> dry run (a re-run of a manual run)
- *   rerun with inputs                          -> the dispatch rules above
- * Everything else is refused with the reason. `dryRunInput` is the RAW input:
- * undefined means the run carried no inputs, which is how a re-run of a tag
- * push is told from a re-run of a dispatch.
+ *   rerun on a tag ref, ANY dry_run input      -> publish on a release tag (a re-run of a tag
+ *                                                 push; refused on a non-release tag)
+ *   rerun on a branch, dry_run not "false"     -> dry run (a re-run of a manual run)
+ *   rerun on a branch, dry_run "false"         -> refused (a real publish needs a release tag)
+ * Everything else is refused with the reason. Measured 2026-11-06 (Gluecron run
+ * 9ae1e470): Gluecron fills the workflow_dispatch input default (`dry_run: true`)
+ * into a re-run, so a re-run of a tag push carries dry_run "true" and cannot be
+ * told from a re-run of an API dry-run dispatch; the tag ref decides, and
+ * `dryRunInput` is ignored for a rerun on a tag.
  * @param {{ eventName?: string, ref?: string, dryRunInput?: string }} ctx
  */
 function decideMode({ eventName, ref, dryRunInput }) {
   const release = parseReleaseTag(ref);
-  const noInputs = dryRunInput === undefined || dryRunInput === null;
   if (eventName === 'manual') return { ok: true, mode: 'dry-run', release };
-  if (eventName === 'push' || (eventName === 'rerun' && noInputs && ref && ref.startsWith(TAG_PREFIX))) {
+  if (eventName === 'push' || (eventName === 'rerun' && ref && ref.startsWith(TAG_PREFIX))) {
     if (release) return { ok: true, mode: 'publish', release };
     return {
       ok: false,

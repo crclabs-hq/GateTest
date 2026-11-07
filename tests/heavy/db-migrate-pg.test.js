@@ -36,7 +36,7 @@ const { DDL_ALLOW_LIST, statementsOf, schemaNames } = require('../helpers/ddl-ex
 const { runMigrations, parseBlocks } = require('../../website/app/lib/migrate/runner');
 const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const { closePools } = require('../../website/app/lib/db-driver');
-const { main } = require('../../scripts/db-migrate');
+const { main, plan, snapshot } = require('../../scripts/db-migrate');
 
 const BASELINE_DIR = path.join(__dirname, '..', '..', 'website', 'migrations', 'schema');
 const ENV = { ...process.env, GATETEST_DB_DRIVER: 'pg' };
@@ -190,5 +190,40 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const good = await main({ ...ENV, DATABASE_URL: pg.urlFor('mig_a') }, BASELINE_DIR);
     assert.equal(good.code, 0, good.lines.join('\n'));
     assert.match(good.lines[0], /CURRENT/);
+  });
+
+  // ADR-003 stage 3: what the deploy's migrate step does, on a real server.
+  const hasRestore = hasDump && spawnSync('pg_restore', ['--version']).status === 0;
+  it('(g) plan -> snapshot -> apply leaves a restorable dump of the PRE-migration schema', { skip: hasRestore ? false : 'not checked: pg_dump / pg_restore not found' }, async () => {
+    const g = await freshDb('mig_g');
+    const url = pg.urlFor('mig_g');
+    const dir = tempMigrations({ '0001_one.sql': 'CREATE TABLE IF NOT EXISTS mig_one (id INT)\n' });
+    assert.equal((await runMigrations(g, dir)).status, 'applied');
+    fs.writeFileSync(path.join(dir, '0002_two.sql'), 'CREATE TABLE IF NOT EXISTS mig_two (id INT)\n');
+
+    const env = { ...ENV, DATABASE_URL: url };
+    const planned = await plan(env, dir);
+    assert.equal(planned.code, 0);
+    assert.match(planned.lines[0], /PENDING: current=1 latest=2 pending=1/);
+    assert.equal((await g.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_two'", [])).length, 0, 'a plan writes nothing');
+
+    const snapDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-')), 'pre-migrate');
+    const snap = await snapshot(['--snapshot', snapDir, '--from', '1', '--to', '2'], env);
+    assert.equal(snap.code, 0, snap.lines.join('\n'));
+    const [dump] = fs.readdirSync(snapDir);
+    assert.match(dump, /^\d{8}T\d{6}Z_1_to_2\.dump$/);
+    assert.equal(fs.statSync(path.join(snapDir, dump)).mode & 0o777, 0o600);
+
+    assert.equal((await main(env, dir)).code, 0);
+    assert.equal((await g.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_two'", [])).length, 1, 'the apply ran after the snapshot');
+
+    // Restore the snapshot into a scratch database: it is the schema BEFORE 0002.
+    const scratch = await freshDb('mig_g_restore');
+    const rest = spawnSync('pg_restore', ['--no-owner', '--no-privileges', '-h', pg.socketDir, '-U', 'gt', '-d', 'mig_g_restore', path.join(snapDir, dump)], { encoding: 'utf8' });
+    assert.equal(rest.status, 0, rest.stderr);
+    assert.equal((await scratch.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_one'", [])).length, 1);
+    assert.equal((await scratch.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_two'", [])).length, 0, 'the restored dump predates the migration');
+    assert.deepEqual((await scratch.query('SELECT version FROM schema_migrations ORDER BY version', [])).map((r) => Number(r.version)), [1]);
+    fs.rmSync(path.dirname(snapDir), { recursive: true, force: true });
   });
 });

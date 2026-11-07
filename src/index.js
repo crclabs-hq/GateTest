@@ -193,9 +193,13 @@ class GateTest {
     });
 
     // Register modules
-    const allModules = this.registry.getAll();
-    for (const [name, mod] of allModules) {
-      runner.register(name, mod);
+    // Only the modules this run names are required (GT-F.106): the rest stay
+    // unloaded. A name the registry cannot load is simply not registered, as
+    // before, and the runner reports it as not run.
+    for (const name of moduleNames || this.registry.list()) {
+      const mod = this.registry.get(name);
+      if (mod) runner.register(name, mod);
+      else if (this.registry.loadFailure(name)) runner.registerLoadFailure(name, this.registry.loadFailure(name));
     }
 
     // Attach reporters — skip ConsoleReporter in silent mode (e.g. MCP server).
