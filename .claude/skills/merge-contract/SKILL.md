@@ -10,10 +10,10 @@ and the section "STRATEGIC DIRECTION AND THE MERGE CONTRACT" in `CLAUDE.md`. Rea
 
 ## Steps (report each as clean / found / NOT CHECKED)
 
-1. Claim the files: `node scripts/work-claims.js acquire ...`. A `not_checked` answer means do the hand check in `docs/ops/WORK-CLAIMS.md`.
-2. Look for overlap: `node scripts/pr-overlap-check.js`. Any hit is found; resolve it before opening.
+1. Claim the files: `node scripts/work-claims.js acquire --host gluecron --repo ccantynz/gatetest --files <every file you will edit>`. A `not_checked` answer means do the hand check in `docs/ops/WORK-CLAIMS.md`.
+2. Look for overlap: list the open PRs on Gluecron (the PR-list tool for `ccantynz/gatetest`) and compare their files with yours. Any shared file is found; resolve it before opening. `scripts/pr-overlap-check.js` is the CI backstop and prints NOT CHECKED when run bare, so it does not replace this step.
 3. Open the PR on Gluecron as a draft. Never use the GitHub CLI.
-4. Read the "CI - merge gate" run on the PR's exact head SHA (the Gluecron PR-checks tool). A green run on an older head is NOT CHECKED for this head.
+4. Read the "CI — merge gate" run on the PR's exact head SHA (the Gluecron PR-checks tool). A green run on an older head is NOT CHECKED for this head.
 5. Get the independent review (the `reviewer` agent, not the author) recorded on that same SHA.
 6. Compare the reviewed SHA with the PR head right now. If they differ, stop: the review does not cover the head. Re-review the delta.
 7. Only the orchestrator merges. Builders and reviewers never merge, approve or arm auto-merge.
