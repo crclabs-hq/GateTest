@@ -84,3 +84,16 @@ describe('Accounts tab talks to its API honestly', () => {
     assert.doesNotMatch(TAB, /\b(?:text|bg|border|ring|from|to|via|fill|stroke|divide|outline|decoration|shadow|accent|caret|placeholder)-(?:red|orange|amber|yellow)-\d/);
   });
 });
+
+describe('admin-github-profiles: the table is the migration runner\'s (ADR-003)', () => {
+  const BASELINE = fs.readFileSync(path.join(WEB, 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+
+  it('no DDL in the store; it asks assertSchema(1)', () => {
+    assert.doesNotMatch(LIB, /CREATE\s+TABLE/i);
+    assert.match(LIB, /assertSchema\(1\)/);
+  });
+
+  it('control: the baseline owns the same table shape', () => {
+    assert.match(BASELINE, /CREATE TABLE IF NOT EXISTS admin_github_profiles \(\s*id SERIAL PRIMARY KEY,\s*label TEXT NOT NULL,\s*github_login TEXT,\s*token TEXT NOT NULL,\s*orgs TEXT\[\] NOT NULL DEFAULT '\{\}',\s*added_at TIMESTAMPTZ NOT NULL DEFAULT NOW\(\)/);
+  });
+});

@@ -13,6 +13,12 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert');
 
 const Store = require('../website/app/lib/continuous-subscription-store');
+const ledger = require('./helpers/schema-ledger');
+
+// continuous_subscriptions / continuous_ai_ledger belong to the migration runner (ADR-003).
+const { beforeEach, afterEach } = require('node:test');
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 /**
  * Fake sql tagged-template: records queries, returns queued results.
@@ -226,5 +232,58 @@ describe('AI allowance ledger', () => {
     assert.strictEqual(res.budgetUsd, 10);
     assert.strictEqual(res.allowed, true);
     if (prev !== undefined) process.env.CONTINUOUS_AI_BUDGET_USD = prev;
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Schema ownership (ADR-003): behind or unreadable is "not checked", never "no subscription"
+// ---------------------------------------------------------------------------
+
+describe('schema owned by the migration runner', () => {
+  const calls = [
+    ['upsertSubscription', (sql) => Store.upsertSubscription(sql, { stripeSubscriptionId: 'sub_1', repoUrl: 'acme/widgets' })],
+    ['setSubscriptionStatus', (sql) => Store.setSubscriptionStatus(sql, 'sub_1', 'canceled')],
+    ['setSlackWebhook', (sql) => Store.setSlackWebhook(sql, 'sub_1', 'https://hooks.example/x')],
+    ['findActiveByRepo', (sql) => Store.findActiveByRepo(sql, 'github.com/acme/widgets')],
+    ['getMonthUsage', (sql) => Store.getMonthUsage(sql, 'sub_1')],
+    ['recordAiSpend', (sql) => Store.recordAiSpend(sql, 'sub_1', 0.5)],
+    ['checkAiAllowance', (sql) => Store.checkAiAllowance(sql, 'sub_1')],
+  ];
+
+  for (const [name, call] of calls) {
+    test(`${name}: schema at 0 rejects schema_not_checked with zero queries (never null/unmetered)`, async () => {
+      ledger.at(0);
+      const sql = fakeSql([[{ stripe_subscription_id: 'sub_1', status: 'active' }]]);
+      await assert.rejects(() => call(sql), (err) => err.code === 'schema_not_checked');
+      assert.strictEqual(sql.queries.length, 0);
+    });
+
+    test(`${name}: unreadable ledger rejects schema_not_checked with zero queries`, async () => {
+      ledger.unreadable();
+      const sql = fakeSql([]);
+      await assert.rejects(() => call(sql), (err) => err.code === 'schema_not_checked');
+      assert.strictEqual(sql.queries.length, 0);
+    });
+  }
+
+  test('control: a current schema proceeds and finds the active subscription', async () => {
+    const sql = fakeSql([[{ stripe_subscription_id: 'sub_1', status: 'active' }]]);
+    const hit = await Store.findActiveByRepo(sql, 'github.com/acme/widgets');
+    assert.strictEqual(hit.stripe_subscription_id, 'sub_1');
+    assert.strictEqual(sql.queries.length, 1);
+  });
+
+  test('source no longer carries DDL; the baseline owns the same shapes', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'website/app/lib/continuous-subscription-store.js'), 'utf8');
+    assert.doesNotMatch(src, /CREATE\s+TABLE|CREATE\s+INDEX|ALTER\s+TABLE/i);
+    assert.match(src, /assertSchema\(1\)/);
+    const baseline = fs.readFileSync(path.join(__dirname, '..', 'website/migrations/schema/0001_baseline.sql'), 'utf8');
+    assert.match(baseline, /CREATE TABLE IF NOT EXISTS continuous_subscriptions/);
+    assert.match(baseline, /CREATE TABLE IF NOT EXISTS continuous_ai_ledger/);
+    assert.match(baseline, /UNIQUE \(subscription_id, month\)/);
+    assert.match(baseline, /CREATE INDEX IF NOT EXISTS idx_continuous_subs_repo ON continuous_subscriptions \(repo_url\)/);
   });
 });

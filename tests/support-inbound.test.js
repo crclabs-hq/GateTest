@@ -1,6 +1,11 @@
 'use strict';
 /** GT-F.12 inbound support mail. Control pairs: flag off, auth, valid, malformed/oversize, store error. */
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The tables are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -90,6 +95,24 @@ describe('support inbound mail', () => {
     assert.equal(r.body.handled, false);
     assert.match(r.body.reason, /NOT recorded/);
     assert.ok(!JSON.stringify(r.body).includes('body secret'));
+  });
+  it('schema behind or ledger unreadable -> 503 NOT recorded and no statement (control: current files the ticket); the unique-ref index is baseline-owned', async () => {
+    for (const arm of [() => ledger.at(0), () => ledger.unreadable()]) {
+      arm();
+      const h = harness();
+      const r = await run(h);
+      assert.equal(r.status, 503);
+      assert.equal(r.body.handled, false);
+      assert.match(r.body.reason, /NOT recorded/);
+      assert.equal(r.body.error, 'SchemaNotCheckedError');
+      assert.deepEqual(h.calls, ['getSql'], 'no statement of any kind is issued');
+    }
+    ledger.at(1);
+    assert.equal((await run(harness())).status, 201);
+    const src = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'support', 'inbound.js'), 'utf8');
+    assert.doesNotMatch(src, /CREATE\s+(UNIQUE\s+)?(TABLE|INDEX)/i);
+    const baseline = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8').replace(/\s+/g, ' ');
+    assert.match(baseline, /CREATE UNIQUE INDEX IF NOT EXISTS idx_support_inbound_ref ON support_conversations \(ticket_ref\) WHERE ticket_ref LIKE 'mail:%'/);
   });
   it('replay: an identical mail returns the existing ticket (200 duplicate) and adds no message; a first mail does add one', async () => {
     const first = harness();

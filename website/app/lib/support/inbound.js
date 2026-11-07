@@ -113,8 +113,7 @@ async function rateLimited(l, from) {
 
 /** File the ticket once per distinct mail. Returns the reply; throws on a store error. */
 async function fileTicket(sql, mail, now) {
-  await store.ensureSupportSchema(sql);
-  await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_support_inbound_ref ON support_conversations (ticket_ref) WHERE ticket_ref LIKE 'mail:%'`;
+  await store.ensureSupportSchema(sql); // the unique idx_support_inbound_ref index is baseline-owned (ADR-003)
   const ref = `mail:${sha(`${mail.from}\n${mail.subject}\n${mail.text}`)}`;
   const id = store.newConversationId();
   const at = now.toISOString();

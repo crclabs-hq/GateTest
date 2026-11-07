@@ -9,11 +9,11 @@
 // meaning) hid it. This test drives the store through the real Neon client and
 // the HTTP shim over PostgreSQL 16+, so a statement that does not run is seen.
 //   - control: an awaited sql.unsafe really executes nothing (the premise)
-//   - ensure creates the table; record writes rows; list returns them, filtered
+//   - the schema comes from the migration runner (ADR-003): before it ensure is not checked; record writes rows; list returns them, filtered
 //   - the reader (the admin compliance snapshot behind /api/admin/compliance)
 //     counts exactly the rows the store wrote and verifies their chain
 //   - the other two schema scripts that used the same call (customer memory,
-//     fix registry) now create their tables
+//     fix registry) create nothing and are not checked before the runner
 //   - 20 concurrent recordEvent calls form one unbroken chain (writers serialise)
 //   - verifyChain walks the rows it wrote and detects a tampered row
 // GT_DB_DRIVER unset|neon runs the Neon client over the HTTP shim; GT_DB_DRIVER=pg
@@ -26,6 +26,11 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const ROOT = path.resolve(__dirname, '..', '..');
+const { runMigrations } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'runner'));
+const { fromUrl } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'adapter'));
+const gate = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'require-schema'));
+const MIGRATIONS = path.join(ROOT, 'website', 'migrations', 'schema');
 const { startLocalPg } = require('../helpers/pg-local');
 const { startDbFixture, driverMode } = require('../helpers/db-driver-mode');
 
@@ -56,6 +61,7 @@ suite('audit log store on the selected driver', () => {
   });
 
   after(async () => {
+    gate.useAdapterForTests(null);
     if (fixture) await fixture.stop();
     pg.stop();
   });
@@ -66,8 +72,29 @@ suite('audit log store on the selected driver', () => {
     assert.equal(r[0].present, false);
   });
 
-  it('ensureAuditTable creates the table (and is repeatable)', async () => {
+  it('customer memory and the fix registry (converted, ADR-003 stage 3) create nothing and say so', async () => {
+    const { loadControl } = require('../control-harness');
+    const { ensureMemoryTable } = loadControl('app/lib/customer-memory.ts', { 'lib/db.ts': { getDb: () => sql } });
+    // No migration ledger in this database and no DATABASE_URL: both stores must be not checked, never create.
+    await assert.rejects(() => ensureMemoryTable(), (e) => e.code === 'schema_not_checked');
+    await assert.rejects(
+      () => require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'fix-registry-store.js')).ensureTable(sql),
+      (e) => e.code === 'schema_not_checked',
+    );
+    const r = await sql`SELECT to_regclass('public.customer_memory') IS NOT NULL AS m, to_regclass('public.fix_registry') IS NOT NULL AS f`;
+    assert.deepEqual(r[0], { m: false, f: false });
+  });
+
+  it('before migrations ensureAuditTable is not checked and creates nothing (control)', async () => {
     assert.equal(await tableExists(), false, 'premise: no table yet');
+    await assert.rejects(() => store.ensureAuditTable(sql), (e) => e.code === 'schema_not_checked');
+    await assert.rejects(() => store.recordEvent(sql, { actor: 'a', action: 'x', resourceType: 'r', resourceId: '1' }), (e) => e.code === 'schema_not_checked');
+    assert.equal(await tableExists(), false);
+  });
+
+  it('after the runner built the schema, ensureAuditTable passes (repeatably) and the table exists', async () => {
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
     await store.ensureAuditTable(sql);
     await store.ensureAuditTable(sql);
     assert.equal(await tableExists(), true);
@@ -117,19 +144,6 @@ suite('audit log store on the selected driver', () => {
     assert.equal(after.audit.last24Hours, 3);
     assert.equal(after.audit.distinctActorsLast30Days, 3);
     assert.equal(after.audit.chainOk, true);
-  });
-
-  it('customer memory and the fix registry (converted, ADR-003 stage 3) create nothing and say so', async () => {
-    const { loadControl } = require('../control-harness');
-    const { ensureMemoryTable } = loadControl('app/lib/customer-memory.ts', { 'lib/db.ts': { getDb: () => sql } });
-    // No migration ledger in this database and no DATABASE_URL: both stores must be not checked, never create.
-    await assert.rejects(() => ensureMemoryTable(), (e) => e.code === 'schema_not_checked');
-    await assert.rejects(
-      () => require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'fix-registry-store.js')).ensureTable(sql),
-      (e) => e.code === 'schema_not_checked',
-    );
-    const r = await sql`SELECT to_regclass('public.customer_memory') IS NOT NULL AS m, to_regclass('public.fix_registry') IS NOT NULL AS f`;
-    assert.deepEqual(r[0], { m: false, f: false });
   });
 
   it('20 concurrent recordEvent calls keep one unbroken chain', async () => {

@@ -244,6 +244,12 @@ export async function POST(req: NextRequest) {
       next: "diagnosed by the medic surgeon rung at its next sweep, under its budgets (docs/ops/MEDIC.md)",
     });
   } catch (err) {
+    // ADR-003: the migration runner owns heal_log. A database behind the schema observed nothing:
+    // 503 not_checked (Sentry may retry), never a 200.
+    if ((err as { code?: string } | null)?.code === "schema_not_checked") {
+      console.error("[heal/sentry-webhook] not observed — schema not checked:", (err as Error).message);
+      return NextResponse.json({ ok: false, observed: false, state: "not_checked", reason: (err as Error).message, file: target.file }, { status: 503 });
+    }
     // Still a 200 — the signature was verified and Sentry must not retry on
     // our failures — but `ok: false` with the reason: the alert was NOT
     // observed, and `ok: true` over a failed write would be the fake-pass

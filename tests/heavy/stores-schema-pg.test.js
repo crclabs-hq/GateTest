@@ -1,5 +1,5 @@
 // =============================================================================
-// STORES THAT STOPPED CREATING TABLES, ON A REAL POSTGRESQL (ADR-003 stage 3, batches 1 and 2)
+// STORES THAT STOPPED CREATING TABLES, ON A REAL POSTGRESQL (ADR-003 stage 3, batches 1 to 3a)
 // =============================================================================
 // (a) on a database built ONLY by the migration runner, each converted store performs
 //     its core write and read, and issues no DDL of its own
@@ -56,7 +56,7 @@ const tsLib = (rel, sql) => require('../control-harness').loadControl(rel, { 'li
  * other failure fails the test.
  */
 function okOrNotChecked(r, okKey = 'ok') {
-  const reason = r && (r.reason || r.state);
+  const reason = r && (r.reason || r.state || r.error);
   if (r && r[okKey] === false && /schema[ -]not[ -]checked|not_checked/.test(String(reason))) throw new gate.SchemaNotCheckedError(String(reason));
   assert.equal(r && r[okKey], true, `store answered ${JSON.stringify(r)}`);
   return r;
@@ -217,6 +217,55 @@ const STORES = {
     const f = tsLib('app/lib/finding-feedback-store.ts', sql);
     okOrNotChecked(await f.recordDismissal({ rule: 'sec:eval', scanId: 's1', reason: 'intended' }));
     assert.equal((await f.statsByRule()).find((x) => x.rule === 'sec:eval').totalDismissals, 1);
+  },
+  // ---- batch 3a ----
+  'support/store.js': async (sql) => {
+    const s = lib('support/store');
+    await s.ensureSupportSchema(sql);
+    const id = await s.createConversation(sql, { channel: 'web', now: new Date() });
+    await s.appendMessage(sql, { conversationId: id, role: 'user', content: 'hello' });
+    assert.equal((await s.historyOf(sql, id)).length, 1);
+  },
+  'support/inbound.js': async (sql) => {
+    await lib('support/store').ensureSupportSchema(sql); // the ledger question; inbound itself answers 503 on a database behind
+    const inbound = lib('support/inbound');
+    const allow = { check: async () => ({ allowed: true }) };
+    const r = await inbound.handleInbound({ rawBody: JSON.stringify({ from: 'a@example.com', subject: 's', text: 't' }), authorization: 'Bearer k', env: { [inbound.INBOUND_ENABLED_ENV]: '1', [inbound.INBOUND_SECRET_ENV]: 'k' }, getSql: () => sql, limiters: { sender: allow, global: allow } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+  },
+  'heal/store.js': async (sql) => {
+    const s = lib('heal/store');
+    await s.ensureHealLogTable(sql);
+    const { id } = await s.observeSentryIssue(sql, { sentryIssueId: 'i-1', repoName: 'o/r', errorType: 'TypeError', file: 'a.ts' });
+    assert.ok(id);
+  },
+  'audit-log-store.js': async (sql) => {
+    const s = lib('audit-log-store');
+    await s.ensureAuditTable(sql);
+    assert.deepEqual(await s.listEvents(sql), []);
+  },
+  'continuous-subscription-store.js': async (sql) => {
+    const s = lib('continuous-subscription-store');
+    await s.upsertSubscription(sql, { stripeSubscriptionId: 'sub_c', stripeCustomerId: 'cus_c', repoUrl: 'https://github.com/acme/app', status: 'active' });
+    assert.equal((await s.findActiveByRepo(sql, 'https://github.com/acme/other')).stripe_subscription_id, 'sub_c', 'org-flat: another repo of the same owner is covered');
+  },
+  'ops-app/schema.js': async (sql) => {
+    await lib('ops-app/schema').ensureSchema(sql);
+    // ops-app/schema.js owns only the schema question; its tables are written by ops-app/http.ts.
+    await sql`INSERT INTO ops_app_audit (action, outcome) VALUES ('probe', 'ok')`;
+    assert.equal((await sql`SELECT outcome FROM ops_app_audit WHERE action = 'probe'`)[0].outcome, 'ok');
+  },
+  'admin-github-profiles.ts': async (sql) => {
+    const p = tsLib('app/lib/admin-github-profiles.ts', sql);
+    okOrNotChecked(await p.addGitHubProfile('ops', 'ghp_fixture_not_real', 'octo', ['acme']));
+    const list = await p.listGitHubProfiles();
+    assert.equal(list.ok, true, JSON.stringify(list));
+    assert.equal(list.profiles[0].github_login, 'octo');
+  },
+  'admin-platforms.ts': async (sql) => {
+    const p = tsLib('app/lib/admin-platforms.ts', sql);
+    okOrNotChecked(await p.addAdminPlatform('acme', 'https://acme.example'));
+    assert.deepEqual((await p.listAdminPlatforms()).map((x) => x.github_org), ['acme']);
   },
 };
 

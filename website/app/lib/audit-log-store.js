@@ -40,7 +40,7 @@
  */
 
 const crypto = require('crypto');
-const { runStatements } = require('./sql-statements');
+const { assertSchema } = require('./migrate/require-schema');
 
 const TABLE_NAME = 'audit_log';
 const DEFAULT_RETENTION_YEARS = 7;
@@ -48,30 +48,13 @@ const GENESIS_HASH = 'GENESIS';
 // Advisory-lock key serialising audit writers (ASCII "AUDI").
 const AUDIT_LOCK_KEY = 1096041545;
 
-const CREATE_TABLE_SQL = `
-  CREATE TABLE IF NOT EXISTS audit_log (
-    id            BIGSERIAL PRIMARY KEY,
-    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    actor         TEXT NOT NULL,
-    action        TEXT NOT NULL,
-    resource_type TEXT NOT NULL,
-    resource_id   TEXT NOT NULL,
-    metadata      JSONB NOT NULL DEFAULT '{}'::jsonb,
-    prev_hash     TEXT NOT NULL,
-    row_hash      TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS audit_log_created    ON audit_log (created_at DESC);
-  CREATE INDEX IF NOT EXISTS audit_log_actor      ON audit_log (actor, created_at DESC);
-  CREATE INDEX IF NOT EXISTS audit_log_resource   ON audit_log (resource_type, resource_id);
-  CREATE INDEX IF NOT EXISTS audit_log_action     ON audit_log (action, created_at DESC);
-`;
-
 /**
- * Ensure the audit_log table exists. Safe to call repeatedly — uses
- * CREATE TABLE IF NOT EXISTS.
+ * The audit_log table and its indexes are owned by website/migrations/schema (ADR-003).
+ * A database behind it throws schema_not_checked: an audit write is never silently dropped here
+ * (recordEventSafe is the caller that chooses to log and carry on).
  */
-async function ensureAuditTable(sql) {
-  await runStatements(sql, CREATE_TABLE_SQL);
+async function ensureAuditTable() {
+  await assertSchema(1);
 }
 
 /**
@@ -318,5 +301,4 @@ module.exports = {
   TABLE_NAME,
   GENESIS_HASH,
   DEFAULT_RETENTION_YEARS,
-  CREATE_TABLE_SQL,
 };

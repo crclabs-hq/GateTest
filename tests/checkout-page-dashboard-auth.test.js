@@ -72,6 +72,8 @@ test('/api/dashboard requires a verified customer session (no body-email lookup)
 });
 
 test('Continuous is org-flat: an active subscription on one repo covers sibling repos in the same org', async () => {
+  const ledger = require('./helpers/schema-ledger');
+  ledger.at(1); // continuous_subscriptions is the migration runner's (ADR-003)
   const store = require('../website/app/lib/continuous-subscription-store.js');
   const rows = [{ stripe_subscription_id: 'sub_1', stripe_customer_id: 'cus_1', repo_url: 'github.com/acme/api', status: 'active', current_period_end: null }];
   const queries = [];
@@ -81,6 +83,7 @@ test('Continuous is org-flat: an active subscription on one repo covers sibling 
   assert.ok(hit, 'sibling repo in the same org must be covered (org-flat, Craig 2026-07-23)');
   const sel = queries.find(q => q.text.includes('SELECT'));
   assert.ok(sel.vals.includes('github.com/acme/%'), 'query must match by host/owner prefix');
+  ledger.reset();
 });
 
 test('local MCP server has an empty gate — every stdio tool is free (KI #39)', () => {
