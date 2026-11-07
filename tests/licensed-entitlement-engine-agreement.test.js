@@ -3,7 +3,7 @@
 // module ids and the entitlement string from src/core/licensed-modules.js (the
 // engine's one home). This is a real import check: the website modules hold no
 // copy, and what they export is the engine's own object, key for key.
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,6 +11,11 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
 const ent = require(path.join(ROOT, 'website/app/lib/licensed-entitlement.js'));
 const { LICENSED_MODULES } = require(path.join(ROOT, 'src/core/licensed-modules.js'));
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 describe('licensed module ids: imported from the engine home, never copied', () => {

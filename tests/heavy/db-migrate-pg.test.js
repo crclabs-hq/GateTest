@@ -32,7 +32,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { startLocalPg } = require('../helpers/pg-local');
-const { DDL_ALLOW_LIST, statementsOf, schemaNames } = require('../helpers/ddl-extract');
+const { DDL_ALLOW_LIST, CONVERTED_STORES, statementsOf, schemaNames } = require('../helpers/ddl-extract');
 const { runMigrations, parseBlocks } = require('../../website/app/lib/migrate/runner');
 const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const { closePools } = require('../../website/app/lib/db-driver');
@@ -136,7 +136,11 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     // stores' own proof is tests/heavy/stores-schema-pg.test.js.
     const storeTables = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql)).tables;
     const storeIndexes = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql)).indexes;
-    const convertedTables = baselineNames.tables.filter((t) => !storeTables.includes(t));
+    // A table a converted store still shaped (an ALTER it carried) while an unconverted file creates
+    // it (customers: schema.sql creates it, release-notifier.js added release_emails_opt_in) is the
+    // converted store's too: omitted here, proven by stores-schema-pg.test.js on the baseline.
+    const claimed = Object.values(CONVERTED_STORES).flatMap((c) => c.tables);
+    const convertedTables = baselineNames.tables.filter((t) => !storeTables.includes(t) || claimed.includes(t));
     const convertedIndexes = baselineNames.indexes.filter((i) => !storeIndexes.includes(i));
     assert.ok(convertedTables.length > 0 && convertedTables.length < baselineNames.tables.length, `${convertedTables.length} converted tables`);
     const omit = [...convertedTables, ...convertedIndexes];

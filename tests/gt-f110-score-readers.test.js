@@ -1,10 +1,15 @@
 // GT-F.110: scan_history readers agree with the writer (status vocabulary, host).
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const store = require(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-history-store.js'));
 const { hostDomainOf, repoUrlFor, SCAN_HOSTS, normaliseModuleStatus, countModuleStatuses, getLatestScanForRepo, hashRepoUrl } = store;
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 // Fake sql that holds rows keyed by repo_hash and matches the repo_hash value.
 function fakeSql(rows) {

@@ -64,7 +64,7 @@ async function storeInstallation(
 
   try {
     const sql = getDb();
-    await ensureInstallationsTable(sql);
+    await ensureInstallationsTable();
     const customer = await getActiveCustomer();
     // Tenant scoping: `installation_id` is a claim from an unauthenticated GET.
     // The signed-in customer is linked to it only when GitHub lists that

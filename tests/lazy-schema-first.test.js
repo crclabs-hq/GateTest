@@ -495,17 +495,22 @@ describe('lazy schema first: website/app', () => {
   const result = analyze(files);
   it('finds the lazily created tables and their accessors (positive control)', () => {
     console.log(`lazy tables: ${result.tables.size} (+${result.provisioned.size} provisioned by db/init, not judged), creator functions: ${result.ensures.length}, accessors: ${result.accesses.length}, unreached library functions (not judged): ${result.unreached.size}, tolerated by a not-checked catch: ${result.tolerated.tight.size} (the loose 7815 rule tolerated ${result.tolerated.loose.size})`);
-    assert.ok(result.tables.has('feedback_events'), 'feedback_events must be inventoried');
+    // feedback_events left the inventory with ADR-003 stage 3b batch 2 (the migration runner owns it);
+    // support_conversations is still created lazily by website/app/lib/support/store.js.
+    assert.ok(!result.tables.has('feedback_events'), 'a converted store\'s table must not be inventoried as lazy');
+    assert.ok(result.tables.has('support_conversations'), 'support_conversations must be inventoried');
     assert.ok(result.tables.size >= 20 && result.accesses.length >= 40, 'inventory collapsed: the scan is no longer seeing the code');
   });
   it('the original defect is caught in the real route: removing its ensure is flagged (positive control)', () => {
-    const route = path.join(APP, 'api/admin/feedback/route.ts');
-    const line = 'await ensureFeedbackSchema(sql);';
+    // The original route (api/admin/feedback) no longer has a lazy table to guard; the same defect
+    // shape on a table that is still lazy must still be flagged.
+    const route = path.join(APP, 'api/chat/rating/route.ts');
+    const line = 'await store.ensureSupportSchema(sql);';
     const src = fs.readFileSync(route, 'utf8');
     assert.ok(src.includes(line), 'the route must still ensure the schema before its reads');
     const mutated = files.map((f) => (f.file === route ? { file: f.file, src: src.replace(line, '') } : f));
-    const offenders = analyze(mutated).offenders.filter((o) => o.includes('api/admin/feedback/route.ts'));
-    assert.ok(offenders.length >= 1, 'a feedback_events read with no ensure before it must be flagged');
+    const offenders = analyze(mutated).offenders.filter((o) => o.includes('api/chat/rating/route.ts'));
+    assert.ok(offenders.length >= 1, 'a support_conversations read with no ensure before it must be flagged');
   });
   it('no access reads a lazily created table before its schema is ensured', () => {
     assert.deepEqual(result.offenders, [], `\n${result.offenders.join('\n')}`);

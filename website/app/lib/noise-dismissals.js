@@ -23,6 +23,7 @@
 const crypto = require('crypto');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
 const { accountKeysForApiKey } = require('./usage-ledger');
+const { assertSchema } = require('./migrate/require-schema');
 
 const WINDOW_DAYS = 365;
 const MAX_RULES = 500;
@@ -85,15 +86,12 @@ function cleanRule(rule, file) {
   return RULE_SHAPE.test(id) && id.length <= 120 ? id : null;
 }
 
-const ENSURE_COLUMN = 'ALTER TABLE finding_dismissals ADD COLUMN IF NOT EXISTS owner_hash TEXT';
-const ENSURE_INDEX = 'CREATE INDEX IF NOT EXISTS finding_dismissals_owner_ts_idx ON finding_dismissals(owner_hash, ts DESC)';
 const INSERT_DISMISSAL = `INSERT INTO finding_dismissals (scan_id, rule, file, line, reason, comment, ip, owner_hash)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`;
 
-/** Additive, idempotent DDL: the owner column and the index the read uses. */
-async function ensureOwnerColumn(sql) {
-  await sql.query(ENSURE_COLUMN, []);
-  await sql.query(ENSURE_INDEX, []);
+/** The owner column and its index are owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureOwnerColumn() {
+  await assertSchema(1);
 }
 
 /**

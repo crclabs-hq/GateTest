@@ -60,9 +60,35 @@ describe('finding/dismiss route — file structure', () => {
 });
 
 describe('finding-feedback-store — shape', () => {
-  it('store declares finding_dismissals schema', () => {
+  it('store creates nothing: finding_dismissals comes from the migration runner (ADR-003)', () => {
     const src = fs.readFileSync(STORE_PATH, 'utf8');
-    assert.match(src, /CREATE TABLE IF NOT EXISTS finding_dismissals/);
+    assert.doesNotMatch(src, /CREATE\s+TABLE/i);
+    assert.match(src, /requireSchema\(1\)/);
+  });
+
+  it('schema behind: recordDismissal and statsByRule report not-checked and issue no query; current: it inserts', async () => {
+    const { loadControl } = require('./control-harness');
+    const ledger = require('./helpers/schema-ledger');
+    const queries = [];
+    const sql = Object.assign(async () => [], { query: async (t) => { queries.push(t); return [{ id: 7 }]; } });
+    const store = loadControl('app/lib/finding-feedback-store.ts', { 'lib/db.ts': { getDb: () => sql } });
+    const prev = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = 'postgres://unused';
+    const warn = console.warn; console.warn = () => {};
+    try {
+      ledger.at(1);
+      assert.deepEqual(await store.recordDismissal({ rule: 'a:b' }), { ok: true, id: 7 });
+      assert.equal(queries.length, 1);
+      ledger.at(0);
+      const r = await store.recordDismissal({ rule: 'a:b' });
+      assert.equal(r.ok, false);
+      assert.match(r.reason, /schema not checked: schema at 0, needs 1/);
+      assert.deepEqual(await store.statsByRule(), []);
+      assert.equal(queries.length, 1, 'no query while the schema is behind');
+    } finally {
+      console.warn = warn; ledger.reset();
+      if (prev === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = prev;
+    }
   });
 
   it('store exports recordDismissal + statsByRule', () => {

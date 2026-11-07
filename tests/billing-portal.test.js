@@ -6,12 +6,17 @@
  * the route's enumeration-safety contract (source-text).
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const Portal = require('../website/app/lib/billing-portal');
+const ledger = require('./helpers/schema-ledger');
+
+// The subscription stores' tables come from the migration runner (ADR-003): they ask the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 /** Fake Neon tagged-template sql — same recorder pattern as the store tests. */
 function fakeSql(results = []) {

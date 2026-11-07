@@ -20,6 +20,8 @@
 
 const crypto = require('crypto');
 
+const { assertSchema } = require('./migrate/require-schema');
+
 /**
  * Generate a cryptographically random MCP API key.
  * Format: gtmcp_<64 hex chars>  (70 chars total)
@@ -30,19 +32,9 @@ function generateApiKey() {
 
 const VALID_STATUSES = new Set(['active', 'past_due', 'canceled']);
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS mcp_subscriptions (
-    id BIGSERIAL PRIMARY KEY,
-    stripe_subscription_id TEXT UNIQUE NOT NULL,
-    stripe_customer_id TEXT,
-    api_key TEXT UNIQUE NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active',
-    customer_email TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_mcp_subs_api_key
-    ON mcp_subscriptions (api_key)`;
+/** The table and index are owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
 /**

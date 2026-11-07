@@ -13,13 +13,29 @@ const { startLocalPg } = require('./helpers/pg-local');
 const store = require('../website/app/lib/no-slop-gate-store');
 const product = require('../website/app/lib/no-slop-gate-product');
 
+const path_ = require('node:path');
+const { runMigrations } = require('../website/app/lib/migrate/runner');
+const { fromUrl } = require('../website/app/lib/migrate/adapter');
+const gate = require('../website/app/lib/migrate/require-schema');
+const ledger = require('./helpers/schema-ledger');
+let realAdapter = null;
+
+/** The tables come from the migration runner (ADR-003), exactly as in production; the stores only ask the ledger. */
+async function migrate(pg) {
+  const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+  const r = await runMigrations(adapter, path_.join(__dirname, '..', 'website', 'migrations', 'schema'));
+  if (r.status !== 'applied') throw new Error(`migrations: ${r.status}`);
+  realAdapter = adapter;
+  gate.useAdapterForTests(adapter);
+}
+
 let pg;
 let sql;
-before(() => {
+before(async () => {
   pg = startLocalPg();
-  if (pg.available) sql = pg.sql;
+  if (pg.available) { sql = pg.sql; await migrate(pg); }
 });
-after(() => { if (pg && pg.available) pg.stop(); });
+after(() => { gate.useAdapterForTests(null); if (pg && pg.available) pg.stop(); });
 
 const skipNoPg = (t) => {
   if (pg && pg.available) return false;
@@ -171,5 +187,50 @@ describe('issue, verify, revoke (real PostgreSQL)', () => {
     assert.equal(rows[0].keyHint, `${apiKey.slice(0, 9)}...${apiKey.slice(-4)}`);
     assert.ok(!JSON.stringify(rows).includes(apiKey));
     assert.deepEqual(await store.describeByEmail(sql, 'nobody@acme.example'), []);
+  });
+});
+
+describe('schema behind or unreadable (control pair; never a query, never a grant)', () => {
+  const calls = [];
+  const sql = (strings) => { calls.push(strings.join('?')); return Promise.resolve([{ stripe_subscription_id: 's', owner_scope: 'github.com/acme', status: 'active', email: null, id: 1 }]); };
+  const key = store.generateApiKey();
+  const ops = {
+    upsertSubscription: () => store.upsertSubscription(sql, { stripeSubscriptionId: 's', ownerScope: 'acme', apiKey: key }),
+    findActiveByKey: () => store.findActiveByKey(sql, key),
+    findActiveByOwner: () => store.findActiveByOwner(sql, 'acme'),
+    setSubscriptionStatus: () => store.setSubscriptionStatus(sql, 's', 'canceled'),
+    describeByEmail: () => store.describeByEmail(sql, 'a@acme.example'),
+    issueComplimentary: () => store.issueComplimentary(sql, { org: 'acme', label: 'x' }),
+    listComplimentary: () => store.listComplimentary(sql),
+    revokeComplimentary: () => store.revokeComplimentary(sql, 'complimentary:abc'),
+  };
+
+  it('schema current: every operation reaches the table (control)', async () => {
+    ledger.at(1);
+    try {
+      for (const [name, run] of Object.entries(ops)) {
+        const before = calls.length;
+        await run();
+        assert.ok(calls.length > before, `${name} ran its query`);
+      }
+    } finally { gate.useAdapterForTests(realAdapter); }
+  });
+
+  it('schema at 0 or unreadable: every operation throws schema_not_checked and issues no query', async () => {
+    try {
+      for (const set of [() => ledger.at(0), () => ledger.unreadable()]) {
+        set();
+        const before = calls.length;
+        for (const [name, run] of Object.entries(ops)) {
+          await assert.rejects(run, (e) => e.code === 'schema_not_checked', `${name} must not report success`);
+        }
+        assert.equal(calls.length, before);
+      }
+    } finally { gate.useAdapterForTests(realAdapter); }
+  });
+
+  it('the store source holds no CREATE TABLE and no ALTER TABLE', () => {
+    const src = require('node:fs').readFileSync(require.resolve('../website/app/lib/no-slop-gate-store'), 'utf8');
+    assert.doesNotMatch(src, /CREATE\s+TABLE|ALTER\s+TABLE/i);
   });
 });

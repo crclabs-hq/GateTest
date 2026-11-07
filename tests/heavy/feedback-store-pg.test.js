@@ -20,6 +20,15 @@ const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { startLocalPg } = require('../helpers/pg-local');
+const { runMigrations } = require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'migrate', 'runner'));
+const { fromUrl } = require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'migrate', 'adapter'));
+const gate = require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'migrate', 'require-schema'));
+/** ADR-003: the migration runner builds the schema; the store only asks the ledger. */
+async function migrate(pg) {
+  const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+  assert.equal((await runMigrations(adapter, path.join(__dirname, '..', '..', 'website', 'migrations', 'schema'))).status, 'applied');
+  gate.useAdapterForTests(adapter);
+}
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -33,7 +42,7 @@ const suite = !skip
     : it(name, { skip }, () => {}));
 
 suite('feedback store on a real PostgreSQL', () => {
-  after(() => { pg.stop(); });
+  after(() => { gate.useAdapterForTests(null); pg.stop(); });
   const store = require(path.join(__dirname, '..', '..', 'website', 'app', 'lib', 'feedback-store.js'));
   const sql = pg.sql;
 
@@ -41,7 +50,14 @@ suite('feedback store on a real PostgreSQL', () => {
     await assert.rejects(() => store.countsBySurface(sql, 7), /feedback_events/);
   });
 
-  it('after ensureFeedbackSchema the three simultaneous reads succeed, and it is idempotent', async () => {
+  it('control: before the runner, ensureFeedbackSchema is not checked and creates nothing', async () => {
+    gate.useAdapterForTests(fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' }));
+    await assert.rejects(() => store.ensureFeedbackSchema(sql), (e) => e.code === 'schema_not_checked');
+    assert.equal((await sql`SELECT 1 FROM information_schema.tables WHERE table_name = 'feedback_events'`).length, 0);
+  });
+
+  it('after the runner and ensureFeedbackSchema the three simultaneous reads succeed, and it is idempotent', async () => {
+    await migrate(pg);
     await store.ensureFeedbackSchema(sql);
     await store.ensureFeedbackSchema(sql);
     const results = await Promise.allSettled([

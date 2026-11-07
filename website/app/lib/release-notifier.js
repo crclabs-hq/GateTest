@@ -27,14 +27,14 @@
  *   status: 'sent' | 'disabled' | 'already-sent' | 'no-recipients' | 'no-changelog'
  *
  * Conventions: same as continuous-subscription-store.js / usage-ledger.js —
- * the caller injects the tagged-template `sql`; schema changes are
- * `CREATE TABLE IF NOT EXISTS` + `ADD COLUMN IF NOT EXISTS`, never an edit to
- * a shipped CREATE. `transport` is injected the same way mail-transport's own
+ * the caller injects the tagged-template `sql`; the schema is owned by the
+ * migration runner (website/migrations/schema, ADR-003). `transport` is injected the same way mail-transport's own
  * tests fake `request` — default is the real `deliver()` from ./mail-transport.
  */
 
 const crypto = require('crypto');
 
+const { assertSchema } = require('./migrate/require-schema');
 const { deliver } = require('./mail-transport');
 const { SITE_URL } = require('./site-url');
 
@@ -177,29 +177,11 @@ function buildReleaseEmail({ version, changelogEntry, unsubscribeUrl } = {}) {
 // ---------------------------------------------------------------------------
 
 /**
- * Idempotent, ledger-style migration (usage-ledger.js ensureSchema): the
- * CREATE mirrors schema.sql's committed `customers` table so a fresh test
- * database and a database that already has the table both end up the same;
- * the new column is added with ADD COLUMN IF NOT EXISTS, default FALSE
- * (opt-IN, never opt-out), never by editing the CREATE above it.
+ * customers (with release_emails_opt_in) and release_notifications are owned by
+ * website/migrations/schema (ADR-003); a database behind it throws schema_not_checked.
  */
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS customers (
-    id TEXT PRIMARY KEY,
-    email TEXT UNIQUE NOT NULL,
-    github_login TEXT,
-    stripe_customer_id TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    total_scans INTEGER DEFAULT 0,
-    total_spent_usd NUMERIC(10,2) DEFAULT 0
-  )`;
-  await sql`ALTER TABLE customers
-    ADD COLUMN IF NOT EXISTS release_emails_opt_in BOOLEAN NOT NULL DEFAULT FALSE`;
-  await sql`CREATE TABLE IF NOT EXISTS release_notifications (
-    version TEXT PRIMARY KEY,
-    sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    recipient_count INTEGER NOT NULL DEFAULT 0
-  )`;
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
 // ---------------------------------------------------------------------------

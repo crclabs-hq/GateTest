@@ -16,9 +16,25 @@ const mcpStore = require('../website/app/lib/mcp-subscription-store');
 const { authenticateLicenseKey, bearerKey, keyFamily } = require('../website/app/lib/license-verify');
 const { dbLimiter } = require('../website/app/lib/db-rate-limit');
 
+const path_ = require('node:path');
+const { runMigrations } = require('../website/app/lib/migrate/runner');
+const { fromUrl } = require('../website/app/lib/migrate/adapter');
+const gate = require('../website/app/lib/migrate/require-schema');
+const ledger = require('./helpers/schema-ledger');
+let realAdapter = null;
+
+/** The tables come from the migration runner (ADR-003), exactly as in production; the stores only ask the ledger. */
+async function migrate(pg) {
+  const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+  const r = await runMigrations(adapter, path_.join(__dirname, '..', 'website', 'migrations', 'schema'));
+  if (r.status !== 'applied') throw new Error(`migrations: ${r.status}`);
+  realAdapter = adapter;
+  gate.useAdapterForTests(adapter);
+}
+
 let pg;
-before(() => { pg = startLocalPg(); });
-after(() => { if (pg && pg.available) pg.stop(); });
+before(async () => { pg = startLocalPg(); if (pg.available) await migrate(pg); });
+after(() => { gate.useAdapterForTests(null); if (pg && pg.available) pg.stop(); });
 const skipNoPg = (t) => {
   if (pg && pg.available) return false;
   t.skip(`NOT CHECKED: ${pg && pg.reason}`);
@@ -106,6 +122,27 @@ describe('authenticateLicenseKey (real PostgreSQL)', () => {
       assert.equal(out.body.ok, false);
       assert.match(out.body.error, /not checked/);
     }
+  });
+
+  it('control pair: schema current -> the row is read and the key is valid; schema behind -> 503 "not checked", no query, no entitlement', async () => {
+    const calls = [];
+    const row = { stripe_subscription_id: 's', owner_scope: 'github.com/acme', status: 'active', email: null };
+    const sql = (strings) => { calls.push(strings.join('?')); return Promise.resolve([row]); };
+    ledger.at(1);
+    try {
+      for (const k of [store.generateApiKey(), mcpKey()]) assert.equal((await authenticateLicenseKey(sql, k)).status, 200);
+      const reads = calls.length;
+      assert.ok(reads > 0, 'control: the current schema reaches the table');
+      ledger.at(0);
+      for (const k of [store.generateApiKey(), mcpKey()]) {
+        const out = await authenticateLicenseKey(sql, k);
+        assert.equal(out.status, 503, 'behind is not checked, never 401 unpaid and never 200');
+        assert.equal(out.body.ok, false);
+        assert.match(out.body.error, /not checked/);
+        assert.equal(out.body.entitlements, undefined);
+      }
+      assert.equal(calls.length, reads, 'no query reached the database while the schema was behind');
+    } finally { gate.useAdapterForTests(realAdapter); }
   });
 
   it('answers well inside the 500 ms budget', async (t) => {
