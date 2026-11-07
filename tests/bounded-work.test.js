@@ -5,6 +5,7 @@
 // on a busy machine and under the merge gate's environment.
 
 const { describe, it } = require('node:test');
+const { performance } = require('node:perf_hooks');
 const assert = require('node:assert');
 const { assertNotSuperlinear, measureGrowth } = require('./helpers/bounded-work');
 
@@ -29,6 +30,22 @@ const FAST = { targetMs: 10, runs: 3 };
 
 // A busy neighbour takes a share of the CPU, so it stretches every run by about the same factor.
 const stretch = (fn, factor) => () => { const t0 = process.hrtime.bigint(); const out = fn(); const ns = Number(process.hrtime.bigint() - t0); const end = process.hrtime.bigint() + BigInt(Math.round(ns * (factor - 1))); while (process.hrtime.bigint() < end); return out; };
+
+// A burst of CPU theft (the merge gate's shared runner, run 1432): every call made while the burst lasts is
+// stretched, whichever size it is. The burst opens at the first call to the SMALL size, so a helper that times
+// the small size in one contiguous block (after the large) takes the whole burst on the base of the ratio and
+// judges planted quadratic work as linear; one that alternates the sizes hits both and keeps a clean sample.
+const burst = (make, small, ms, factor) => {
+  let opens = null;
+  return (n) => {
+    const fn = make(n);
+    return () => {
+      if (opens === null && n === small) opens = performance.now() + ms;
+      if (opens === null || performance.now() >= opens) return fn();
+      return stretch(fn, factor)();
+    };
+  };
+};
 
 describe('bounded-work: growth, not the wall clock', () => {
   it('passes linear work', async () => {
@@ -77,6 +94,14 @@ describe('bounded-work: growth, not the wall clock', () => {
       assertNotSuperlinear(assert, 'quadratic under noise', slowed(quadratic), { sizes: [300, 2400], ...FAST }),
       /super-linear growth/,
     );
+  });
+
+  it('CONTROL: a burst of CPU theft that lands on the small size alone does not hide planted quadratic work, and does not fail linear work', async () => {
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'quadratic under a burst', burst(quadratic, 300, 150, 8), { sizes: [300, 2400], ...FAST }),
+      /super-linear growth/,
+    );
+    await assertNotSuperlinear(assert, 'linear under a burst', burst(linear, 500, 150, 8), { sizes: SIZES, ...FAST });
   });
 
   it('does not read the Actions environment: same verdicts with GITHUB_ACTIONS=true', async () => {

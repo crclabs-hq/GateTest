@@ -15,7 +15,7 @@
  *   does only the measured work (it may return a promise).
  *   Each size is timed in batches long enough to read the clock reliably
  *   (MIN_BATCH_MS, repeating the thunk when one call is shorter) after a
- *   warm-up, `runs` times, and the FASTEST per-call time is kept (the minimum is
+ *   warm-up, `runs` times, and the FASTEST per-call time is kept (sampled in two rounds over both sizes, so one burst of load cannot own a whole size) (the minimum is
  *   the run the machine disturbed least). The check asserts
  *       perCall(large) / perCall(small)  <  k ^ 1.5      where k = large / small
  *   Linear work gives a ratio near k; quadratic gives k^2; the threshold k^1.5
@@ -40,14 +40,36 @@ async function batchMs(thunk, reps) {
   return performance.now() - t0;
 }
 
-/** Fastest per-call milliseconds of `thunk`, batching calls that are too short to time. */
-async function fastestMs(thunk, runs) {
+/** Warm `thunk` up and pick the batch size that makes one timed batch long enough to read the clock. */
+async function calibrate(thunk) {
   await thunk(); // warm-up: JIT, regex compilation, lazy requires
   let reps = 1;
   while (reps < MAX_REPS && (await batchMs(thunk, reps)) < MIN_BATCH_MS) reps *= 4;
-  let best = Infinity;
-  for (let i = 0; i < runs; i += 1) best = Math.min(best, (await batchMs(thunk, reps)) / reps);
-  return best;
+  return reps;
+}
+
+/**
+ * Fastest per-call milliseconds of two thunks, sampled in ROUNDS (a block of runs of the small one, a
+ * block of the large one, then again). Timing each size once, in one block, lets a single burst of CPU
+ * theft land on one size: on the small one it inflates the base of the ratio and a quadratic passes as
+ * linear (merge gate run 1432); on the large one it fails linear work. Two rounds put a clean sample
+ * of each size on either side of any burst, and the minimum of each is the run the machine disturbed
+ * least. Blocks, not a per-run alternation: a work may keep a cache keyed on its last input (the
+ * console-intent scan does), and switching input on every run would measure the cache miss.
+ */
+const ROUNDS = 2;
+
+async function fastestPairMs(small, large, runs) {
+  const repsSmall = await calibrate(small);
+  const repsLarge = await calibrate(large);
+  const perBlock = Math.max(2, Math.ceil(runs / ROUNDS));
+  let bestSmall = Infinity;
+  let bestLarge = Infinity;
+  for (let r = 0; r < ROUNDS; r += 1) {
+    for (let i = 0; i < perBlock; i += 1) bestSmall = Math.min(bestSmall, (await batchMs(small, repsSmall)) / repsSmall);
+    for (let i = 0; i < perBlock; i += 1) bestLarge = Math.min(bestLarge, (await batchMs(large, repsLarge)) / repsLarge);
+  }
+  return { tSmall: bestSmall, tLarge: bestLarge };
 }
 
 /** CPU milliseconds one warm call of `thunk` takes (user + system); load on the machine barely moves it. */
@@ -95,15 +117,17 @@ async function measureGrowth(makeWork, { sizes, runs = DEFAULT_RUNS, maxEscalati
   if (stoppedEarly) {
     process.stderr.write(`bounded-work: climb stopped early at x${factor} of the given sizes (CPU budget ${budget.toFixed(0)} ms spent); judged that window\n`);
   }
-  let tLarge = await fastestMs(makeWork(large0 * factor), runs);
   const used = [small0 * factor, large0 * factor];
-  let tSmall = await fastestMs(makeWork(used[0]), runs);
+  const small = makeWork(used[0]);
+  const large = makeWork(used[1]);
+  let { tSmall, tLarge } = await fastestPairMs(small, large, runs);
   const limit = k ** 1.5;
   if (tLarge / tSmall >= limit) {
     // Confirm before failing: a real super-linear term shows again, one disturbed run does not. The
     // minimum over both rounds is the run the machine disturbed least, so only the failing path pays.
-    tSmall = Math.min(tSmall, await fastestMs(makeWork(used[0]), runs));
-    tLarge = Math.min(tLarge, await fastestMs(makeWork(used[1]), runs));
+    const again = await fastestPairMs(small, large, runs);
+    tSmall = Math.min(tSmall, again.tSmall);
+    tLarge = Math.min(tLarge, again.tLarge);
   }
   const ratio = tLarge / tSmall;
   // Not checked only when even the window reached could not be measured; the base window is always judged.
