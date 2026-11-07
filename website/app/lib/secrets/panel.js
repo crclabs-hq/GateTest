@@ -310,7 +310,11 @@ async function auditProof(d, liveness, stored, persisted, values) {
  */
 async function verifyOne(d) {
   let storedNames = new Set();
-  try { storedNames = new Set((await d.store.list()).map((r) => r.name)); } catch { storedNames = new Set(); }
+  try { storedNames = new Set((await d.store.list()).map((r) => r.name)); } catch (e) {
+    // A schema the ledger cannot vouch for is not checked: no probe of a value nobody could read (503).
+    if (e && e.code === 'schema_not_checked') throw e;
+    storedNames = new Set();
+  }
   const resolve = resolver(d.store, d.runtimeEnv, storedNames);
   const pairs = ['STRIPE_SECRET_KEY', 'RESEND_API_KEY', 'GATETEST_APP_ID', 'GATETEST_PRIVATE_KEY', 'ANTHROPIC_API_KEY'];
   const values = new Map();

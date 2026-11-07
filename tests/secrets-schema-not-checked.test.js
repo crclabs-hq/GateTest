@@ -19,7 +19,7 @@ const ROOT = path.resolve(__dirname, '..');
 const LIB = path.join(ROOT, 'website', 'app', 'lib', 'secrets');
 const { createPgAdapter } = require(path.join(LIB, 'store-pg.js'));
 const { createSecretsStore } = require(path.join(LIB, 'store.js'));
-const { applyNow, buildListing } = require(path.join(LIB, 'panel.js'));
+const { applyNow, buildListing, verifyOne } = require(path.join(LIB, 'panel.js'));
 const { migrate, MARKER_FILE } = require(path.join(ROOT, 'scripts', 'deploy', 'import-tallrig-env.js'));
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
@@ -144,6 +144,22 @@ describe('the panel and the render path', () => {
     const out = await applyNow({ store, unitEnvFile, allowRemoving: [], ctx: WHO });
     assert.equal(out.applied, true);
     assert.equal(fs.existsSync(unitEnvFile), true);
+  });
+  it('verify on a schema that is not checked refuses before any probe; control: a current schema probes', async () => {
+    let probes = 0;
+    const fetch = async () => { probes += 1; return { ok: true, status: 200, json: async () => ({}) }; };
+    for (const arm of [() => ledger.at(0), () => ledger.unreadable()]) {
+      arm();
+      const sql = countingSql();
+      const store = createSecretsStore({ adapter: createPgAdapter(sql), env: ENV });
+      await assert.rejects(() => verifyOne({ store, name: 'RESEND_API_KEY', runtimeEnv: { RESEND_API_KEY: 're_fixture_not_real' }, fetch, timeoutMs: 50 }), notChecked); // gluecron:allow-secret fixture value, never sent
+      assert.equal(probes, 0, 'no vendor probe');
+      assert.equal(sql.sent, 0);
+    }
+    ledger.at(1);
+    const store = createSecretsStore({ adapter: createPgAdapter(countingSql([])), env: ENV });
+    const out = await verifyOne({ store, name: 'RESEND_API_KEY', runtimeEnv: { RESEND_API_KEY: 're_fixture_not_real' }, fetch, timeoutMs: 50 }); // gluecron:allow-secret fixture value, never sent
+    assert.ok(['alive', 'dead', 'cannot-tell'].includes(out.liveness), out.liveness);
   });
   it('the listing throws schema_not_checked instead of showing an empty panel', async () => {
     ledger.at(0);
