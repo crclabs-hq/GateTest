@@ -135,7 +135,14 @@ async function applyPending(adapter, pending) {
   const peer = [];
   for (const f of pending) {
     if (f.noTransaction) return result('not_checked', applied, [`${f.name} needs a session (--# no-transaction), which this adapter does not offer`], { peer });
-    (await applyOrPeer(adapter, f) === 'applied' ? applied : peer).push(f.name);
+    let outcome;
+    try {
+      outcome = await applyOrPeer(adapter, f);
+    } catch (err) {
+      err.migration = f.name;
+      throw err;
+    }
+    (outcome === 'applied' ? applied : peer).push(f.name);
   }
   return result(applied.length > 0 ? 'applied' : 'current', applied, [], { peer });
 }
@@ -163,8 +170,44 @@ async function runMigrations(adapter, dir) {
   try {
     return await applyPending(adapter, files.filter((f) => !ledger.has(f.version)));
   } catch (err) {
-    return result('not_checked', [], [`migration failed and was rolled back: ${err.message}`], { code: 'apply_failed' });
+    return result('not_checked', [], [`migration ${err.migration || 'unknown'} failed and was rolled back: ${err.message}`], { code: 'apply_failed' });
   }
 }
 
-module.exports = { runMigrations, listMigrations, parseBlocks, checksumOf, MigrationError, LOCK_KEY };
+const UNDEFINED_TABLE = '42P01';
+
+/**
+ * What runMigrations WOULD do, with no write of any kind (the deploy's `migrate`
+ * step and /api/platform-status use it). Three states:
+ *   'current'     every file is in the ledger with its checksum
+ *   'pending'     the ledger is healthy; `pending` names the files still to apply
+ *   'not_checked' the directory or ledger is unreadable, or an applied file drifted
+ * A database with no schema_migrations table yet is a fresh database: current 0,
+ * everything pending (never the ledger CREATE the apply path owns).
+ */
+async function planMigrations(adapter, dir) {
+  const base = { current: 0, latest: 0, pending: [], notChecked: [] };
+  let files;
+  try {
+    files = listMigrations(dir);
+  } catch (err) {
+    return { ...base, status: 'not_checked', code: err.code || 'unreadable', notChecked: [err.message] };
+  }
+  base.latest = files[files.length - 1].version;
+  let ledger;
+  try {
+    ledger = await readLedger(adapter);
+  } catch (err) {
+    if (!err || err.code !== UNDEFINED_TABLE) {
+      return { ...base, status: 'not_checked', code: 'ledger_unreadable', notChecked: [`database ledger unreadable: ${err && err.message}`] };
+    }
+    ledger = new Map();
+  }
+  const drift = driftOf(files, ledger);
+  if (drift.length > 0) return { ...base, status: 'not_checked', code: 'checksum_drift', notChecked: drift };
+  const pending = files.filter((f) => !ledger.has(f.version));
+  const current = Math.max(0, ...ledger.keys());
+  return { ...base, current, pending: pending.map((f) => f.name), status: pending.length > 0 ? 'pending' : 'current' };
+}
+
+module.exports = { runMigrations, planMigrations, listMigrations, parseBlocks, checksumOf, MigrationError, LOCK_KEY };

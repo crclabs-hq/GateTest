@@ -10,6 +10,8 @@ import * as pullDeployStatus from "@/app/lib/pull-deploy-status";
 import * as engineBuild from "@/app/lib/engine-build";
 import * as backupStatus from "@/app/lib/backup-status";
 import * as dbHealth from "@/app/lib/db-health";
+import * as schemaStatus from "@/app/lib/migrate/status";
+import * as migrateAdapter from "@/app/lib/migrate/adapter";
 
 // The build stamp comes from the ONE definition every surface imports
 // (app/lib/engine-build.js), read per request: the real git SHA baked at
@@ -67,6 +69,13 @@ export async function GET() {
     oldestTransaction = { checked: false, reason: "not checked: no database connection" };
   }
 
+  // ADR-003 stage 3: the applied schema version against the newest migration this
+  // build carries. One cached ledger read; readSchemaStatus never runs DDL and
+  // never throws (an unreachable database is status "not_checked" with the reason).
+  const schema = await schemaStatus.readSchemaStatus({
+    getAdapter: () => migrateAdapter.fromSql(getDb()),
+  });
+
   return NextResponse.json(
     {
       product: PRODUCT,
@@ -82,6 +91,7 @@ export async function GET() {
       // health files; never throws (a missing file is not_checked).
       backups: backupStatus.readBackupStatus(),
       database: { oldestTransaction },
+      schema,
     },
     {
       headers: {

@@ -87,6 +87,7 @@ describe('pull-deploy-status', () => {
       deployNode: null,
       deployNpm: null,
       nodeFloor: null,
+      migrateOverride: null,
     });
   });
 
@@ -133,7 +134,7 @@ describe('pull-deploy-status', () => {
     });
     const _fs = makeFakeFs(new Map([[file, fixture]]));
     const out = readLastPullDeploy({ _fs, filePath: file });
-    assert.deepEqual(Object.keys(out).sort(), ['at', 'buildNode', 'buildNpm', 'builtCommit', 'consecutiveFailures', 'deployNode', 'deployNpm', 'failedAttempts', 'failedStep', 'firstFailedAt', 'from', 'nextRetryAt', 'nodeFloor', 'reason', 'result', 'servingCommit', 'to']);
+    assert.deepEqual(Object.keys(out).sort(), ['at', 'buildNode', 'buildNpm', 'builtCommit', 'consecutiveFailures', 'deployNode', 'deployNpm', 'failedAttempts', 'failedStep', 'firstFailedAt', 'from', 'migrateOverride', 'nextRetryAt', 'nodeFloor', 'reason', 'result', 'servingCommit', 'to']);
     assert.equal(out.result, 'failed');
     assert.match(out.reason, /not a fast-forward/);
     assert.equal(out.consecutiveFailures, 2);
@@ -280,5 +281,20 @@ describe('pull-deploy-status', () => {
     const _fs = makeFakeFs(new Map([[file, '{not json']]));
     const out = readLastPullDeploy({ _fs, filePath: file });
     assert.deepEqual(out, { result: 'unknown', reason: 'status file not readable' });
+  });
+});
+
+describe('migrateOverride (ADR-003 stage 3a operator override)', () => {
+  const read = (migrateOverride) => readLastPullDeploy({
+    filePath: '/x',
+    _fs: { readFileSync: () => JSON.stringify({ at: '2026-11-06T00:00:00Z', result: 'deployed', before: 'a', after: 'b', ...(migrateOverride === undefined ? {} : { migrateOverride }) }) },
+  }).migrateOverride;
+
+  it('carries "<mode>: <reason>" for the two modes', () => {
+    assert.equal(read('skip-snapshot: neon pg_dump too old, PITR taken by hand #123'), 'skip-snapshot: neon pg_dump too old, PITR taken by hand #123');
+    assert.equal(read('skip-migrate: hold schema'), 'skip-migrate: hold schema');
+  });
+  it('CONTROL: anything else (other mode, no reason, odd characters, absent) is null', () => {
+    for (const v of ['skip-everything: x', 'skip-snapshot: ', 'skip-snapshot: <script>', 7, undefined]) assert.equal(read(v), null, String(v));
   });
 });
