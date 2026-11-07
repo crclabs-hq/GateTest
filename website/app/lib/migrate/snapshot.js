@@ -102,8 +102,8 @@ function defaultDb(url, env) {
 function writePitr(file, point, facts) {
   const body = {
     kind: 'neon-point-in-time', host: facts.host, database: facts.database,
-    timestamp: point.ts, lsn: point.lsn, pgDumpMajor: facts.dumpMajor, serverMajor: facts.serverMajor,
-    reason: `pg_dump ${facts.dumpMajor} is older than server ${facts.serverMajor}: a logical dump is not possible, so this records the restore point; restore by branching the Neon project from this timestamp/LSN`,
+    verified: false, timestamp: point.ts, lsn: point.lsn, pgDumpMajor: facts.dumpMajor, serverMajor: facts.serverMajor,
+    reason: `pg_dump ${facts.dumpMajor} is older than server ${facts.serverMajor}: a logical dump is not possible, so this records the restore point; UNVERIFIED: nothing reads this record back or restores from it; restore by branching the Neon project from this timestamp/LSN by hand`,
   };
   fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
   fs.chmodSync(file, 0o600);
@@ -154,7 +154,7 @@ async function takeSnapshot({ url, dir, from, to, keep = DEFAULT_KEEP, env = pro
       const point = await handle.restorePoint();
       const file = `${base}.neon-pitr.json`;
       writePitr(file, point, { host, database: penv.PGDATABASE, dumpMajor, serverMajor });
-      return { ok: true, kind: 'neon-pitr', path: file, ts: point.ts, lsn: point.lsn, pruned: prune(dir, keep), ...info };
+      return { ok: true, kind: 'neon-pitr', verified: false, path: file, ts: point.ts, lsn: point.lsn, pruned: prune(dir, keep), ...info };
     } catch (err) {
       return { ok: false, code: 'dump_failed', reason: `could not record a Neon restore point: ${String(err && err.message).slice(0, 160)}` };
     }
