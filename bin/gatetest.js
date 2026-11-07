@@ -38,12 +38,15 @@ const { resolveReportDir, resolveMemoryRoot, ENV_REPORT_DIR, ENV_NO_ARTIFACTS, D
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
 const { CI_HOST_IDS } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
+const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/registry');
 
 /** The usage error for a --module / --suite name that does not exist, or null. */
 function unknownRunName(gatetest, args) {
   try {
     if (args.module) {
       if (!gatetest.registry.get(args.module)) {
+        const reason = gatetest.registry.loadFailure(args.module);
+        if (reason) throw moduleLoadFailureError(args.module, reason);
         throw unknownNameError('module', args.module, gatetest.registry.list());
       }
     } else if (args.suite) {
@@ -51,7 +54,7 @@ function unknownRunName(gatetest, args) {
     }
     return null;
   } catch (err) {
-    if (err && err.code === 'GATETEST_UNKNOWN_NAME') return err.message;
+    if (err && (err.code === 'GATETEST_UNKNOWN_NAME' || err.code === MODULE_LOAD_FAILED)) return err.message;
     throw err;
   }
 }
@@ -997,7 +1000,9 @@ async function main() {
   const nameProblem = unknownRunName(gatetest, args);
   if (nameProblem) {
     console.error(`[GateTest] Error: ${nameProblem}`);
-    console.error('[GateTest] Nothing was scanned. `gatetest --list` shows every module and suite.');
+    console.error(nameProblem.includes('NOT CHECKED')
+      ? '[GateTest] Nothing was scanned. Fix the load error above, or run `gatetest --list` for the modules that do load.'
+      : '[GateTest] Nothing was scanned. `gatetest --list` shows every module and suite.');
     process.exit(USAGE_EXIT_CODE);
   }
 
