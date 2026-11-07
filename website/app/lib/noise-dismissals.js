@@ -165,6 +165,7 @@ async function handleDismissals({ req, authenticate, getSql, limiter }) {
   }
   let auth;
   try { auth = await authenticate(req); } catch { return notChecked(503, REASON_AUTH); } // error-ok: fixed reason returned
+  if (auth && !auth.ok && auth.status === 503) return notChecked(503, REASON_AUTH); // a lookup that could not run is not a bad key
   if (!auth || !auth.ok) {
     const status = auth && auth.status === 403 ? 403 : 401;
     return { status, body: { status: 'unauthorized' }, headers: {} };
