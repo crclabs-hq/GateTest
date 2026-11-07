@@ -1,5 +1,5 @@
 // =============================================================================
-// STORES THAT STOPPED CREATING TABLES, ON A REAL POSTGRESQL (ADR-003 stage 3, batches 1 to 3a)
+// STORES THAT STOPPED CREATING TABLES, ON A REAL POSTGRESQL (ADR-003 stage 3, batches 1 to 3b)
 // =============================================================================
 // (a) on a database built ONLY by the migration runner, each converted store performs
 //     its core write and read, and issues no DDL of its own
@@ -65,6 +65,12 @@ function okOrNotChecked(r, okKey = 'ok') {
 /** Converted files with no STORES entry, and where they are proven instead. */
 const COVERED_ELSEWHERE = {
   'website/app/api/recipes/route.ts': 'a route, not a store: its table is fix-recipe-store.js\'s (entry below); tests/recipes-route-schema.test.js',
+  // Batch 3b: each of these has its own migrate-first heavy test that proves both checks below,
+  // (a) on a runner-built database and (b) not checked with zero statements on an empty one.
+  'website/app/lib/usage-ledger.js': 'tests/heavy/usage-ledger-pg.test.js',
+  'website/app/lib/secrets/store-pg.js': 'tests/heavy/secrets-store-pg.test.js',
+  'website/app/lib/admin-session-store.ts': 'tests/heavy/admin-session-store-pg.test.js',
+  'lib/rate-limit.js': 'tests/heavy/limiter-namespaces-real-postgres.test.js (a repo-root lib, not under website/app/lib)',
 };
 
 /** Each converted store (keyed by its path under website/app/lib): a core write, then a read that must see it. */
@@ -254,6 +260,28 @@ const STORES = {
     // ops-app/schema.js owns only the schema question; its tables are written by ops-app/http.ts.
     await sql`INSERT INTO ops_app_audit (action, outcome) VALUES ('probe', 'ok')`;
     assert.equal((await sql`SELECT outcome FROM ops_app_audit WHERE action = 'probe'`)[0].outcome, 'ok');
+  },
+  'password-auth-store.js': async (sql) => {
+    const s = lib('password-auth-store').createStore(sql);
+    const c = await s.ensureCustomer('pw-fixture@example.com');
+    assert.equal((await s.findCustomerByEmail('pw-fixture@example.com')).id, c.id);
+  },
+  'admin-lockout.ts': async (sql) => {
+    // The lockout answers checked:false instead of throwing (it must refuse a login, not crash it);
+    // that answer is turned into the throw both checks expect.
+    const prev = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = prev || 'postgres://fixture-not-real/x'; // gluecron:allow-secret fixture URL; the sql passed in is the real database
+    try {
+      const l = tsLib('app/lib/admin-lockout.ts', sql);
+      const r = await l.recordFailure('203.0.113.9', 'fixture-ua');
+      if (r.checked === false) throw Object.assign(new Error(`schema-not-checked: ${r.unchecked}`), { code: r.unchecked === 'schema_not_checked' ? 'schema_not_checked' : 'unavailable' });
+      assert.equal(r.failedCount, 1);
+      const c = await l.checkLockout('203.0.113.9');
+      assert.equal(c.checked, true);
+      assert.equal(c.failedCount, 1);
+    } finally {
+      if (prev === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = prev;
+    }
   },
   'admin-github-profiles.ts': async (sql) => {
     const p = tsLib('app/lib/admin-github-profiles.ts', sql);

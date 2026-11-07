@@ -16,11 +16,8 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 /** The shrinking list (stage 3 removes a file when its store stops creating tables; stage 4 empties it). */
 const DDL_ALLOW_LIST = [
-  'lib/rate-limit.js',
   'website/app/api/db/init/route.ts',
   'website/app/api/web/scan/runtime-callback/route.ts',
-  'website/app/lib/admin-lockout.ts',
-  'website/app/lib/admin-session-store.ts',
   'website/app/lib/control/migrate.ts',
   'website/app/lib/scan-queue-store.js',
   'website/app/lib/schema.sql',
@@ -68,6 +65,9 @@ const CONVERTED_STORES = {
   'website/app/lib/password-auth-store.js': { tables: ['auth_login_failures', 'auth_tokens', 'customers'], indexes: ['idx_auth_login_failures_key_time', 'idx_auth_tokens_customer_kind', 'idx_auth_tokens_expires'] },
   'website/app/lib/secrets/store-pg.js': { tables: ['admin_step_up_attempts', 'platform_secret_audit', 'platform_secret_history', 'platform_secrets'], indexes: ['idx_admin_step_up_claims', 'idx_admin_step_up_key_time', 'idx_platform_secret_history_name'] },
   'website/app/lib/usage-ledger.js': { tables: ['usage_events'], indexes: ['idx_usage_events_account_time', 'idx_usage_events_scan_id', 'idx_usage_events_source_event'] },
+  'lib/rate-limit.js': { tables: ['rate_limit_windows'], indexes: ['idx_rate_limit_windows_expires'] },
+  'website/app/lib/admin-lockout.ts': { tables: ['admin_auth_attempts', 'admin_auth_audit'], indexes: ['admin_auth_audit_ts_idx'] },
+  'website/app/lib/admin-session-store.ts': { tables: ['admin_sessions'], indexes: ['admin_sessions_subject_idx'] },
 };
 
 /** Files whose DDL-shaped text is data about SQL (lint rules, marketing copy), not DDL. */
