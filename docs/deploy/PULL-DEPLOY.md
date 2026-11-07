@@ -711,7 +711,7 @@ same property as a failed build). The step name is `migrate`
      **Neon point-in-time restore point**: `<ts>_<from>_to_<to>.neon-pitr.json`
      (mode 600) holding the host (never credentials), `now()`, the WAL LSN, both
      majors and the reason, and the log says `[deploy] migrate: snapshot = Neon
-     point-in-time restore point <ts> LSN <lsn> (pg_dump 16 < server N)`.
+     point-in-time restore point <ts> LSN <lsn> (pg_dump 16 < server N)`. It is **unverified**: nothing reads the record back or restores from it (the file and the result carry `verified: false`, and the deploy log adds `[deploy] migrate: UNVERIFIED ...`).
    - **older pg_dump, any other host:** refused, exit 20, naming both majors and
      the PGDG client to install (`postgresql-client-N` from apt.postgresql.org).
    - **pooled Neon host (`-pooler`):** dumped through the direct host (the same
@@ -763,7 +763,7 @@ symlink, a file owned by someone else or a world-writable file is ignored with t
 reason printed, and a file with no reason is left in place. The deploy deletes the
 file as soon as it reads it, so it applies **once**, prints `[deploy] migrate:
 OVERRIDE <mode> by operator file: <reason>`, and `pull-deploy.sh` copies the same
-into the status JSON (`lastPullDeploy.migrateOverride` on `/api/platform-status`).
+into the status JSON (`lastPullDeploy.migrateOverride` on `/api/platform-status`). It reads it from a record file deploy-on-box.sh writes (`<status file>.override`, named by `GATETEST_OVERRIDE_RECORD`), never from the deploy log, so build output cannot spoof the field.
 `skip-snapshot` still needs a `DATABASE_URL` (exit 19 stands). Path override for
 tests: `GATETEST_MIGRATE_OVERRIDE`.
 

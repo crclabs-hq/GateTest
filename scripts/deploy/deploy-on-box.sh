@@ -558,7 +558,8 @@ say() { printf '%s\n' "${1//"$MIGRATE_URL"/[redacted]}"; }
 # refused). Honoured only for a regular file owned by root or the deploy user that is
 # not world-writable; anything else is ignored and the reason printed. It applies
 # ONCE: it is deleted as soon as it is read. The audit line goes to the log and
-# pull-deploy.sh copies it into the last-deploy status JSON (migrateOverride).
+# pull-deploy.sh copies it into the last-deploy status JSON (migrateOverride) from
+# the file named by $GATETEST_OVERRIDE_RECORD, not from this log (build output could spoof a log line).
 file_owner_and_mode() {
   local out
   if out="$(stat -c '%u %a' "$1" 2>/dev/null)"; then printf '%s' "$out"; elif out="$(stat -f '%u %Lp' "$1" 2>/dev/null)"; then printf '%s' "$out"; fi
@@ -587,6 +588,9 @@ if [ -e "$OVERRIDE_FILE" ] || [ -L "$OVERRIDE_FILE" ]; then
           OVERRIDE_MODE="$OV_WORD"
           rm -f "$OVERRIDE_FILE" || echo "[deploy] migrate: WARNING could not delete $OVERRIDE_FILE - remove it by hand or it applies again" >&2
           echo "[deploy] migrate: OVERRIDE $OVERRIDE_MODE by operator file: $OV_REASON"
+          if [ -n "${GATETEST_OVERRIDE_RECORD:-}" ]; then
+            printf '%s: %s\n' "$OVERRIDE_MODE" "$OV_REASON" > "$GATETEST_OVERRIDE_RECORD" || echo "[deploy] migrate: WARNING could not write the override record $GATETEST_OVERRIDE_RECORD" >&2
+          fi
         fi ;;
       *) echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - first word must be skip-snapshot or skip-migrate" >&2 ;;
     esac
@@ -631,6 +635,10 @@ else
       SNAP_RC=0
       SNAP_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --snapshot "${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}" --from "$MIG_FROM" --to "$MIG_TO") 2>&1 )" || SNAP_RC=$?
       say "$SNAP_OUT"
+      case "$SNAP_OUT" in
+        *"snapshot = Neon point-in-time restore point"*)
+          echo "[deploy] migrate: UNVERIFIED - the snapshot is only a Neon point-in-time record; nothing reads it back or restores from it, so it is not a verified backup" ;;
+      esac
       if [ "$SNAP_RC" -ne 0 ]; then
         echo "[deploy] ERROR: migrate snapshot failed (exit $SNAP_RC) - nothing was applied; nothing is swapped or restarted, the old build keeps serving. Recovery: docs/deploy/PULL-DEPLOY.md \"The operator override\"" >&2
         exit 20

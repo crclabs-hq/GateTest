@@ -31,7 +31,7 @@ fs.appendFileSync('calls.log', mode + ' url_in_env=' + (process.env.DATABASE_URL
 const e = process.env;
 if (e.FAKE_LEAK) console.log('connecting to ' + process.env.DATABASE_URL);
 if (mode === 'plan') { console.log(e.FAKE_PLAN || 'db:migrate plan CURRENT: current=3 latest=3 pending=0'); process.exit(Number(e.FAKE_PLAN_RC || 0)); }
-if (mode === 'snapshot') { console.log('db:migrate snapshot ' + (e.FAKE_SNAP_RC ? 'FAILED' : 'OK')); process.exit(Number(e.FAKE_SNAP_RC || 0)); }
+if (mode === 'snapshot') { console.log(e.FAKE_SNAP_LINE || 'db:migrate snapshot ' + (e.FAKE_SNAP_RC ? 'FAILED' : 'OK')); process.exit(Number(e.FAKE_SNAP_RC || 0)); }
 console.log(e.FAKE_APPLY_RC ? 'db:migrate NOT CHECKED (apply_failed):\\n  - migration 0004_boom failed and was rolled back: syntax error' : 'db:migrate APPLIED 1: 0004_x');
 process.exit(Number(e.FAKE_APPLY_RC || 0));
 `;
@@ -233,9 +233,66 @@ describe('pull-deploy.sh records the override in the status JSON', () => {
   it('writes "<mode>: <reason>" and keeps the field in the one printf', () => {
     assert.equal(emit('skip-snapshot: neon PITR taken #42'), 'skip-snapshot: neon PITR taken #42');
     assert.match(PULL, /"migrateOverride":"%s"/);
-    assert.match(PULL, /grep -a '\^\\\[deploy\\\] migrate: OVERRIDE '/);
   });
   it('CONTROL: another mode, an unsafe character or an empty value gives ""', () => {
     for (const v of ['skip-everything: x', 'skip-migrate: a"b', 'skip-migrate: $(id)', '']) assert.equal(emit(v), '', v);
+  });
+});
+
+describe('pull-deploy.sh: override truncation and the unspoofable channel (GT-F.154)', () => {
+  const PULL = fs.readFileSync(path.join(__dirname, '..', 'scripts/deploy/pull-deploy.sh'), 'utf8');
+  const fn = PULL.slice(PULL.indexOf('override_or_empty() {'), PULL.indexOf('# What made the build on disk:'));
+  const emit = (v) => spawnSync('bash', ['-c', `${fn}\noverride_or_empty "$1"`, 'x', v], { encoding: 'utf8' }).stdout;
+
+  it('a 300-character override is cut to exactly 230, with no trailing newline', () => {
+    const out = emit(`skip-migrate: ${'a'.repeat(286)}`);
+    assert.equal(out.length, 230);
+    assert.equal(out, `skip-migrate: ${'a'.repeat(216)}`);
+    assert.ok(!out.endsWith('\n'));
+  });
+  it('CONTROL: exactly 230 and shorter values pass whole', () => {
+    const v = `skip-migrate: ${'b'.repeat(216)}`;
+    assert.equal(emit(v), v);
+    assert.equal(emit('skip-migrate: x'), 'skip-migrate: x');
+  });
+  it('the charset check runs on the whole value before the cut', () => {
+    assert.equal(emit(`skip-migrate: ${'c'.repeat(216)}"`), '');
+  });
+
+  const read = PULL.slice(PULL.indexOf('# The operator override this attempt consumed'), PULL.indexOf('if [ "$DEPLOY_RC" -eq 0 ]; then\n  RESULT="deployed"'));
+  const consumed = ({ log, record }) => {
+    const dir = makeTempDir('gt-ovrec-');
+    dirs.push(dir);
+    const logFile = path.join(dir, 'deploy.log');
+    const rec = path.join(dir, 'status.override');
+    fs.writeFileSync(logFile, log);
+    if (record !== undefined) fs.writeFileSync(rec, record);
+    return spawnSync('bash', ['-c', `MIGRATE_OVERRIDE=""\nDEPLOY_LOG="${logFile}"\nOVERRIDE_RECORD="${rec}"\n${read}\nprintf '%s' "$MIGRATE_OVERRIDE"`], { encoding: 'utf8' }).stdout;
+  };
+  const SPOOF = '[deploy] migrate: OVERRIDE skip-migrate by operator file: forged by a build log\n';
+
+  it('a marker-shaped line in the deploy log (build output) does NOT set migrateOverride', () => {
+    assert.ok(read.length > 50, 'the read block was found');
+    assert.equal(consumed({ log: `> next build\n${SPOOF}` }), '');
+    assert.equal(consumed({ log: SPOOF, record: 'skip-snapshot: real one\n' }), 'skip-snapshot: real one');
+  });
+  it('CONTROL: the record file deploy-on-box.sh writes is what sets it', () => {
+    assert.equal(consumed({ log: '', record: 'skip-migrate: holding the schema #7\n' }), 'skip-migrate: holding the schema #7');
+  });
+  it('deploy-on-box.sh writes that record when it consumes the override, and not when it ignores it', () => {
+    const w = (override, mode) => {
+      const rec = path.join(makeTempDir('gt-ovw-'), 'rec');
+      dirs.push(path.dirname(rec));
+      run({ override, overrideMode: mode, env: { GATETEST_OVERRIDE_RECORD: rec } });
+      return fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8') : null;
+    };
+    assert.equal(w('skip-migrate\nholding the schema\n', 0o600), 'skip-migrate: holding the schema\n');
+    assert.equal(w('skip-migrate\n', 0o600), null, 'CONTROL: an empty reason is ignored and records nothing');
+    assert.equal(w('skip-migrate\nx\n', 0o666), null, 'CONTROL: a world-writable file records nothing');
+  });
+  it('the Neon point-in-time snapshot gets an UNVERIFIED line; a real dump line does not', () => {
+    const snap = (line) => run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_LINE: line } });
+    assert.match(snap('[deploy] migrate: snapshot = Neon point-in-time restore point 2026-11-06 LSN 0/1 (pg_dump 16 < server 17)').out, /migrate: UNVERIFIED - the snapshot is only a Neon point-in-time record/);
+    assert.doesNotMatch(snap('db:migrate snapshot OK: /x.dump (3 entries, verified with pg_restore --list)').out, /UNVERIFIED/);
   });
 });
