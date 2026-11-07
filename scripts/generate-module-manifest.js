@@ -14,7 +14,7 @@ const { ModuleRegistry } = require('../src/core/registry');
 
 const FILE = path.join(__dirname, '..', 'src', 'core', 'module-manifest.js');
 
-const MARKER = '// gluecron:allow-static-scan \u2014 generated description text, not code';
+const MARKER = '// gluecron:allow-static-scan no-slop-ok \u2014 generated description text, not code';
 
 const HEADER = [
   "'use strict';",
@@ -22,10 +22,13 @@ const HEADER = [
   '// Regenerate with: node scripts/generate-module-manifest.js',
   '// (tests/module-lazy-load.test.js fails when this file is stale.)',
   '//',
-  '// Every entry line carries the allow-static-scan marker below: the descriptions',
-  '// are prose that quotes the patterns modules detect, and Gluecron\'s merge-time',
-  '// static scan reads text, so it flags the prose as if it were code. Remove the',
-  '// markers with GT-F.31 when Gluecron fixes that.',
+  '// Every entry line carries two markers: the descriptions are prose that quotes',
+  '// the patterns modules detect (eval of a payload, a disabled TLS check, a work-left',
+  '// marker), and two text scanners read that prose as if it were code.',
+  '//   gluecron:allow-static-scan  Gluecron\'s merge-time static scan; remove with',
+  '//                               GT-F.31 when Gluecron fixes it.',
+  '//   no-slop-ok                  our own noSlop banned-line check (a module that',
+  '//                               detects work-left markers must be able to say so).',
   'module.exports = Object.freeze({',
 ];
 
