@@ -6,7 +6,12 @@
 // avoid the network hop / DB dependency.
 // =============================================================================
 
-const { describe, it, beforeEach } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The tables are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 
@@ -20,7 +25,6 @@ const {
   computeRowHash,
   canonicalise,
   GENESIS_HASH,
-  CREATE_TABLE_SQL,
 } = require('../website/app/lib/audit-log-store');
 
 // ---------------------------------------------------------------------------
@@ -185,7 +189,9 @@ describe('computeRowHash', () => {
 // ensureAuditTable + CREATE_TABLE_SQL shape
 // ---------------------------------------------------------------------------
 
-describe('CREATE_TABLE_SQL', () => {
+describe('audit_log schema (owned by the migration runner, ADR-003)', () => {
+  const CREATE_TABLE_SQL = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+
   it('uses IF NOT EXISTS for idempotency', () => {
     assert.match(CREATE_TABLE_SQL, /CREATE TABLE IF NOT EXISTS audit_log/);
   });
@@ -201,13 +207,33 @@ describe('CREATE_TABLE_SQL', () => {
       assert.match(CREATE_TABLE_SQL, new RegExp(idx));
     }
   });
+
+  it('the store itself no longer carries any DDL', () => {
+    assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../website/app/lib/audit-log-store'), 'utf8'), /CREATE\s+(TABLE|INDEX)/i);
+  });
 });
 
 describe('ensureAuditTable', () => {
-  it('runs the create-table statement', async () => {
+  it('schema current: issues no statement', async () => {
     const { sql, state } = makeMockSql();
     await ensureAuditTable(sql);
-    assert.equal(state.ensureCalls, 1);
+    assert.equal(state.ensureCalls, 0);
+  });
+
+  it('schema behind or ledger unreadable: throws schema_not_checked; recordEvent/listEvents/verifyChain write and read nothing', async () => {
+    const { sql, state } = makeMockSql();
+    ledger.at(0);
+    await assert.rejects(() => ensureAuditTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    await assert.rejects(() => recordEvent(sql, { actor: 'a', action: 'x', resourceType: 'r', resourceId: '1' }), (e) => e.code === 'schema_not_checked');
+    ledger.unreadable();
+    await assert.rejects(() => listEvents(sql), (e) => e.code === 'schema_not_checked');
+    await assert.rejects(() => verifyChain(sql), (e) => e.code === 'schema_not_checked');
+    assert.equal(state.rows.length, 0);
+    assert.equal(state.ensureCalls, 0);
+    // recordEventSafe keeps its contract: never throws, writes nothing, says nothing was recorded
+    const origWarn = console.warn; console.warn = () => {};
+    try { assert.equal(await recordEventSafe(sql, { actor: 'a', action: 'x', resourceType: 'r', resourceId: '1' }), null); } finally { console.warn = origWarn; }
+    assert.equal(state.rows.length, 0);
   });
 });
 

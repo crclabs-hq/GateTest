@@ -117,6 +117,10 @@ export async function POST(req: NextRequest) {
     if (result.status !== 200) return NextResponse.json(result.body, { status: result.status });
     return new Response(eventStream(result.body), { status: 200, headers: sseHeaders() });
   } catch (err) {
+    // ADR-003: the migration runner owns the support tables; a database behind the schema is not checked.
+    if ((err as { code?: string } | null)?.code === "schema_not_checked") {
+      return NextResponse.json({ state: "not_checked", error: "Support chat is not available just now. Please try again in a moment." }, { status: 503 });
+    }
     console.warn("[api/chat] support turn failed:", err instanceof Error ? err.message : String(err));
     return NextResponse.json({ error: "The support agent could not answer just now. Please try again in a moment." }, { status: 500 });
   }
