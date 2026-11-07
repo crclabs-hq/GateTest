@@ -11,14 +11,18 @@
  * Serverless-safe: every call is a single Postgres query via the
  * neon serverless driver (no in-memory state).
  *
- * GRACEFUL DEGRADATION:
- *   If DATABASE_URL is not set, OR if the DB query throws, the helpers
- *   degrade to a permissive default (no lockout, no audit row). The
- *   existing jitter delay in the route still applies. This means
- *   misconfigured deployments don't silently lock all admins out — but
- *   the docs MUST flag that lockout is disabled until DATABASE_URL is set.
+ * FAILS CLOSED (2026-11-07, ADR-003 stage 3b; the old text here said the
+ * opposite and was the defect):
+ *   When the lockout state cannot be read or written (no DATABASE_URL, the
+ *   schema is behind, the query throws) checkLockout / recordFailure answer
+ *   `checked: false` and the login route refuses the attempt with a 503
+ *   WITHOUT comparing the password. A database fault must never remove
+ *   brute-force protection. No session can be issued without the database
+ *   anyway (admin-session-store), so nothing that worked is lost.
  *
- * Schema (idempotent — admin_lockout_init() creates if missing):
+ * Schema: owned by website/migrations/schema (ADR-003). This module creates
+ * nothing; a database behind the baseline throws schema_not_checked.
+ * Columns (see 0001_baseline.sql):
  *   admin_auth_attempts(
  *     ip               TEXT PRIMARY KEY,
  *     failed_count     INTEGER NOT NULL DEFAULT 0,
@@ -46,39 +50,16 @@ const WINDOW_MS = 15 * 60 * 1000;        // 15-minute rolling window
 export const LOCKOUT_MS = 30 * 60 * 1000;       // 30-minute cooldown
 
 // ---------------------------------------------------------------------------
-// Schema init — idempotent. Called on the first lockout check per cold
-// start. Cheap (CREATE TABLE IF NOT EXISTS is a few ms on warm Postgres).
+// Schema: owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked.
 // ---------------------------------------------------------------------------
 
-let _initPromise: Promise<void> | null = null;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { assertSchema } = require("./migrate/require-schema") as {
+  assertSchema: (minVersion: number) => Promise<void>;
+};
 
 async function ensureSchema(): Promise<void> {
-  if (_initPromise) return _initPromise;
-  _initPromise = (async () => {
-    try {
-      const sql = getDb();
-      await sql`CREATE TABLE IF NOT EXISTS admin_auth_attempts (
-        ip               TEXT PRIMARY KEY,
-        failed_count     INTEGER NOT NULL DEFAULT 0,
-        first_failure_at TIMESTAMPTZ,
-        last_attempt_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        locked_until     TIMESTAMPTZ
-      )`;
-      await sql`CREATE TABLE IF NOT EXISTS admin_auth_audit (
-        id         BIGSERIAL PRIMARY KEY,
-        ts         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        ip         TEXT,
-        result     TEXT NOT NULL,
-        user_agent TEXT
-      )`;
-      await sql`CREATE INDEX IF NOT EXISTS admin_auth_audit_ts_idx ON admin_auth_audit(ts DESC)`;
-    } catch (err) { // error-ok — log-and-continue is intentional; failure here must not block the caller
-      // Schema failures are not fatal — the helpers degrade.
-      // eslint-disable-next-line no-console
-      console.warn("[admin-lockout] schema init failed (DB unavailable?):", (err as Error)?.message);
-    }
-  })();
-  return _initPromise;
+  await assertSchema(1);
 }
 
 // The lockout is keyed on lib/client-ip.js clientKey() (the IPv4 address or
@@ -94,20 +75,39 @@ async function ensureSchema(): Promise<void> {
 // Public API
 // ---------------------------------------------------------------------------
 
-interface LockoutState {
+export interface LockoutState {
   locked: boolean;
   lockedUntil: Date | null;
   failedCount: number;
+  /** false: the state could not be read or written; the caller must refuse the attempt. */
+  checked: boolean;
+  /** Why it was not checked: the schema is behind (an honest "not checked"), or any other database fault. */
+  unchecked?: "schema_not_checked" | "unavailable";
+}
+
+const OK = (locked: boolean, lockedUntil: Date | null, failedCount: number): LockoutState =>
+  ({ locked, lockedUntil, failedCount, checked: true });
+
+/** Fail closed: unknown state is a refusal, never a pass. */
+function unchecked(err?: unknown): LockoutState {
+  const code = (err as { code?: string } | null)?.code;
+  return {
+    locked: false,
+    lockedUntil: null,
+    failedCount: 0,
+    checked: false,
+    unchecked: code === "schema_not_checked" ? "schema_not_checked" : "unavailable",
+  };
 }
 
 /**
  * Returns the current lockout state for the given IP.
  *
- * Graceful: returns { locked: false, failedCount: 0 } when DB unavailable.
+ * Fails closed: `checked: false` when the DB is unavailable or the schema is behind.
  */
 export async function checkLockout(ip: string): Promise<LockoutState> {
   if (!process.env.DATABASE_URL) {
-    return { locked: false, lockedUntil: null, failedCount: 0 };
+    return unchecked();
   }
   try {
     await ensureSchema();
@@ -118,16 +118,16 @@ export async function checkLockout(ip: string): Promise<LockoutState> {
       WHERE ip = ${ip}
     `) as Array<{ failed_count: number; locked_until: string | null }>;
     if (rows.length === 0) {
-      return { locked: false, lockedUntil: null, failedCount: 0 };
+      return OK(false, null, 0);
     }
     const row = rows[0];
     const lockedUntil = row.locked_until ? new Date(row.locked_until) : null;
     const locked = !!lockedUntil && lockedUntil.getTime() > Date.now();
-    return { locked, lockedUntil, failedCount: row.failed_count };
-  } catch (err) {
+    return OK(locked, lockedUntil, row.failed_count);
+  } catch (err) { // error-ok — fails closed: the caller refuses the attempt on checked:false
     // eslint-disable-next-line no-console
-    console.warn("[admin-lockout] checkLockout failed:", (err as Error)?.message);
-    return { locked: false, lockedUntil: null, failedCount: 0 };
+    console.warn("[admin-lockout] checkLockout not checked (failing closed):", (err as Error)?.message);
+    return unchecked(err);
   }
 }
 
@@ -140,7 +140,7 @@ export async function checkLockout(ip: string): Promise<LockoutState> {
  */
 export async function recordFailure(ip: string, userAgent: string | null, auditIp: string = ip): Promise<LockoutState> {
   if (!process.env.DATABASE_URL) {
-    return { locked: false, lockedUntil: null, failedCount: 0 };
+    return unchecked();
   }
   try {
     await ensureSchema();
@@ -185,16 +185,16 @@ export async function recordFailure(ip: string, userAgent: string | null, auditI
     `;
 
     if (rows.length === 0) {
-      return { locked: false, lockedUntil: null, failedCount: 1 };
+      return OK(false, null, 1);
     }
     const row = rows[0];
     const lockedUntilDate = row.locked_until ? new Date(row.locked_until) : null;
     const isLocked = !!lockedUntilDate && lockedUntilDate.getTime() > Date.now();
-    return { locked: isLocked, lockedUntil: lockedUntilDate, failedCount: row.failed_count };
-  } catch (err) {
+    return OK(isLocked, lockedUntilDate, row.failed_count);
+  } catch (err) { // error-ok — fails closed: the caller refuses on checked:false
     // eslint-disable-next-line no-console
-    console.warn("[admin-lockout] recordFailure failed:", (err as Error)?.message);
-    return { locked: false, lockedUntil: null, failedCount: 0 };
+    console.warn("[admin-lockout] recordFailure not checked (failing closed):", (err as Error)?.message);
+    return unchecked(err);
   }
 }
 

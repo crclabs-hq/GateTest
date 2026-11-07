@@ -113,7 +113,7 @@ beforeEach(() => {
     '@/app/lib/admin-session': session,
     '@lib/client-ip': { clientIp: () => '1.2.3.4', clientKey: () => '1.2.3.4' },
     '@/app/lib/admin-lockout': {
-      checkLockout: async () => ({ locked: false }), recordFailure: async () => {}, recordSuccess: async () => {},
+      checkLockout: async () => ({ locked: false, checked: true }), recordFailure: async () => ({ locked: false, checked: true }), recordSuccess: async () => {},
       recordLockedRejection: async () => {}, LOCKOUT_MS: 1,
     },
     '@/app/lib/password-auth-http': { csrfOk },
@@ -245,6 +245,32 @@ describe('fail closed', () => {
   });
 });
 
+describe('the schema gate (ADR-003): a session that cannot be verified is never valid', () => {
+  it('CONTROL PAIR - a current schema honours a session; a schema that is behind or unreadable denies it, with zero statements', async () => {
+    const a = await mint();
+    assert.equal(await gate(a), null, 'control: schema current, the session works');
+    const orig = console.warn; console.warn = () => {};
+    try {
+      db.behind();
+      db.queries.length = 0;
+      assert.ok(refused(await gate(a)), 'schema behind: denied');
+      assert.equal(await session.issueAdminSession('admin', 'password'), null, 'and no new session can be issued');
+      assert.equal(db.queries.length, 0, 'zero statements against admin_sessions while the schema is behind');
+      db.unreadable();
+      assert.ok(refused(await gate(a)), 'ledger unreadable: denied');
+      db.current();
+      assert.equal(await gate(a), null, 'recovers when the schema is current');
+    } finally { console.warn = orig; db.release(); }
+  });
+
+  it('no statement the store issues is DDL', async () => {
+    const a = await mint();
+    await gate(a);
+    await store.revokeAdminSession(db.rows[0].jti);
+    assert.ok(db.queries.length > 0 && db.queries.every((q) => !/^(CREATE|ALTER|DROP)\b/i.test(q.text)));
+  });
+});
+
 describe('the retired credential and the server-to-server path', () => {
   it('the gt_admin password cookie is no longer accepted; the X-Admin-Token header still is', async () => {
     const legacy = crypto.createHmac('sha256', PASSWORD).update('gatetest-admin-v1').digest('hex');
@@ -280,7 +306,15 @@ describe('the store is parameterised and Postgres-only', () => {
   it('the store source holds no module-level Map/Set of sessions (Forbidden #2)', () => {
     const src = read(path.join(LIB, 'admin-session-store.ts'));
     assert.doesNotMatch(src, /new (Map|Set)\(/);
-    assert.match(src, /CREATE TABLE IF NOT EXISTS admin_sessions/);
+    assert.doesNotMatch(src, /CREATE\s+(TABLE|INDEX)/i, 'the store runs no DDL (ADR-003): the migration runner owns admin_sessions');
+    // The table moved to the baseline; the DDL-shape assertion moves with it (same operand name, same tokens).
+    const baseline = read(path.join(WEB, 'migrations', 'schema', '0001_baseline.sql'));
+    {
+      const src = baseline;
+      assert.match(src, /CREATE TABLE IF NOT EXISTS admin_sessions/);
+      assert.match(src, /CREATE TABLE IF NOT EXISTS admin_sessions \(\s*jti TEXT PRIMARY KEY,\s*subject TEXT NOT NULL,\s*kind TEXT NOT NULL,\s*created_at TIMESTAMPTZ NOT NULL DEFAULT NOW\(\),\s*expires_at TIMESTAMPTZ NOT NULL,\s*revoked_at TIMESTAMPTZ\s*\)/);
+      assert.match(src, /CREATE INDEX IF NOT EXISTS admin_sessions_subject_idx ON admin_sessions\(subject\)/);
+    }
   });
 });
 

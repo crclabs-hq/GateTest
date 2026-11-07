@@ -15,11 +15,16 @@
 
 'use strict';
 
-const { describe, it, after } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { startLocalPg } = require('../helpers/pg-local');
+const path = require('node:path');
 const { dbLimiter } = require('../../website/app/lib/db-rate-limit.js');
+const { runMigrations } = require('../../website/app/lib/migrate/runner');
+const { fromUrl } = require('../../website/app/lib/migrate/adapter');
+const gate = require('../../website/app/lib/migrate/require-schema');
+const MIGRATIONS = path.join(__dirname, '..', '..', 'website', 'migrations', 'schema');
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -35,7 +40,22 @@ const suite = !skip
 const req = (ip) => ({ headers: { get: (n) => (n.toLowerCase() === 'x-forwarded-for' ? ip : null) } });
 
 suite('route limiters on a real PostgreSQL', () => {
-  after(() => pg.stop());
+  after(() => { gate.useAdapterForTests(null); pg.stop(); });
+  before(async () => {
+    // ADR-003: the counter runs no DDL. On an empty database a closed limiter denies (nothing is counted),
+    // after the migration runner has built the schema it counts.
+    gate.useAdapterForTests(fromUrl(pg.url));
+    const warn = console.warn; console.warn = () => {};
+    try {
+      const early = dbLimiter({ namespace: 'pg-early', preset: { windowMs: 60_000, maxRequests: 5 }, failMode: 'closed', getSql: () => pg.sql });
+      const denied = await early.guard(req('10.9.9.9'));
+      assert.equal(denied.allowed, false);
+      assert.equal(denied.status, 503, 'no schema: the limiter could not count');
+    } finally { console.warn = warn; }
+    assert.equal((await pg.sql`SELECT to_regclass('public.rate_limit_windows') IS NOT NULL AS present`)[0].present, false, 'the limiter created nothing');
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
+  });
   const preset = { windowMs: 60_000, maxRequests: 5 };
   const make = (namespace, extra = {}) => dbLimiter({ namespace, preset, getSql: () => pg.sql, ...extra });
 
