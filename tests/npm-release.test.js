@@ -63,7 +63,6 @@ function fakeNpm(script) {
 }
 
 const quiet = () => {};
-const noSleep = async () => {};
 const E404 = { code: 1, stdout: '', stderr: 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@gatetest%2fcli - Not found' };
 
 describe('parseReleaseTag — only a full version tag is a release', () => {
@@ -357,7 +356,89 @@ describe('runPublish — against a fake npm', () => {
   });
 });
 
+// Injected clock: sleep advances it, so no real time passes.
+function clock() {
+  let t = 0;
+  const sleeps = [];
+  return { now: () => t, sleep: async (ms) => { sleeps.push(ms); t += ms; }, sleeps };
+}
+
 describe('runVerify — the post-publish smoke is three-state', () => {
+  it('PASSES when npm answers E404 for several minutes, then serves it inside the default budget', async () => {
+    const dir = pkgDir('@gatetest/cli', '1.63.0');
+    const c = clock();
+    const npm = fakeNpm({
+      view: async (args) => {
+        if (args[1] !== '@gatetest/cli@1.63.0') return { code: 0, stdout: '1.63.0\n', stderr: '' };
+        return c.now() < 300_000 ? E404 : { code: 0, stdout: '1.63.0\n', stderr: '' };
+      },
+    });
+    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: quiet });
+    assert.equal(r.state, 'ok');
+    assert.ok(c.now() >= 300_000 && c.now() <= rel.VERIFY_BUDGET_MS);
+  });
+
+  it('control: E404 for the whole budget FAILS (never passes on timeout) and the log says how long it waited', async () => {
+    const dir = pkgDir('@gatetest/cli', '1.63.0');
+    const c = clock();
+    const lines = [];
+    const npm = fakeNpm({ view: async () => E404 });
+    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: (l) => lines.push(l) });
+    assert.equal(r.state, 'failed');
+    assert.ok(c.now() <= rel.VERIFY_BUDGET_MS, 'never sleeps past the budget');
+    assert.ok(c.now() > rel.VERIFY_BUDGET_MS - 60_000, 'uses nearly all of it');
+    assert.match(lines.join('\n'), /FAILED — npm does not serve @gatetest\/cli@1\.63\.0 after \d+ s \(budget 600 s/);
+  });
+
+  const err = (stderr) => ({ code: 1, stdout: '', stderr });
+  for (const stderr of ['npm error code E503', 'npm error code ETIMEDOUT', 'npm error code ECONNRESET', '']) {
+    it(`a transient error (${stderr || 'empty stderr'}) is retried, then passes once served`, async () => {
+      const dir = pkgDir('@gatetest/cli', '1.63.0');
+      const c = clock();
+      let n = 0;
+      const npm = fakeNpm({
+        view: async (args) => {
+          if (args[1] !== '@gatetest/cli@1.63.0') return { code: 0, stdout: '1.63.0\n', stderr: '' };
+          return ++n <= 3 ? err(stderr) : { code: 0, stdout: '1.63.0\n', stderr: '' };
+        },
+      });
+      const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: quiet });
+      assert.equal(r.state, 'ok');
+      assert.equal(c.sleeps.length, 3);
+    });
+  }
+
+  for (const code of ['E401', 'E403']) {
+    it(`${code} fails on attempt 1 without sleeping`, async () => {
+      const dir = pkgDir('@gatetest/cli', '1.63.0');
+      const c = clock();
+      const npm = fakeNpm({ view: async () => err(`npm error code ${code}\nnpm error denied`) });
+      const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: quiet });
+      assert.equal(r.state, 'failed');
+      assert.match(r.reason, new RegExp(code));
+      assert.equal(npm.calls.length, 1);
+      assert.equal(c.sleeps.length, 0);
+    });
+  }
+
+  it('a transient error for the whole budget FAILS with the elapsed time', async () => {
+    const dir = pkgDir('@gatetest/cli', '1.63.0');
+    const c = clock();
+    const lines = [];
+    const npm = fakeNpm({ view: async () => err('npm error code ETIMEDOUT') });
+    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, now: c.now, sleep: c.sleep, log: (l) => lines.push(l) });
+    assert.equal(r.state, 'failed');
+    assert.match(lines.join('\n'), /after \d+ s \(budget 600 s; last: npm error code ETIMEDOUT/);
+  });
+
+  it('the poll interval backs off and is capped', async () => {
+    const dir = pkgDir('@gatetest/cli', '1.63.0');
+    const c = clock();
+    await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: fakeNpm({ view: async () => E404 }).exec, now: c.now, sleep: c.sleep, log: quiet });
+    assert.deepEqual(c.sleeps.slice(0, 3), [10_000, 15_000, 22_500]);
+    assert.ok(Math.max(...c.sleeps) <= 60_000);
+  });
+
   it('ok once the registry serves exactly this version (after propagation retries)', async () => {
     const dir = pkgDir('@gatetest/cli', '1.62.0');
     const npm = fakeNpm({
@@ -366,7 +447,7 @@ describe('runVerify — the post-publish smoke is three-state', () => {
         return { code: 0, stdout: '1.62.0\n', stderr: '' }; // dist-tags.latest
       },
     });
-    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, sleep: noSleep, attempts: 5, log: quiet });
+    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, ...clock(), log: quiet });
     assert.equal(r.state, 'ok');
     assert.equal(r.distTag, 'latest');
     assert.equal(r.distTagVersion, '1.62.0');
@@ -375,15 +456,15 @@ describe('runVerify — the post-publish smoke is three-state', () => {
   it('failed when the registry never serves it', async () => {
     const dir = pkgDir('@gatetest/cli', '1.62.0');
     const npm = fakeNpm({ view: async () => E404 });
-    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, sleep: noSleep, attempts: 3, log: quiet });
+    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, ...clock(), budgetMs: 25_000, log: quiet });
     assert.equal(r.state, 'failed');
-    assert.equal(npm.calls.length, 3);
+    assert.equal(npm.calls.length, 3); // t=0, 10 s, 25 s; the next wait (22.5 s) would pass 25 s
   });
 
   it('failed when the registry answers a different version', async () => {
     const dir = pkgDir('@gatetest/cli', '1.62.0');
     const npm = fakeNpm({ view: async () => ({ code: 0, stdout: '1.61.1\n', stderr: '' }) });
-    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, sleep: noSleep, attempts: 2, log: quiet });
+    const r = await rel.runVerify({ dir, mode: 'publish', prerelease: false, exec: npm.exec, ...clock(), budgetMs: 20_000, log: quiet });
     assert.equal(r.state, 'failed');
   });
 
@@ -391,7 +472,7 @@ describe('runVerify — the post-publish smoke is three-state', () => {
     const dir = pkgDir('@gatetest/cli', '1.62.0');
     const npm = fakeNpm({});
     const lines = [];
-    const r = await rel.runVerify({ dir, mode: 'dry-run', prerelease: false, exec: npm.exec, sleep: noSleep, attempts: 2, log: (l) => lines.push(l) });
+    const r = await rel.runVerify({ dir, mode: 'dry-run', prerelease: false, exec: npm.exec, ...clock(), log: (l) => lines.push(l) });
     assert.equal(r.state, 'not-checked');
     assert.equal(npm.calls.length, 0);
     assert.match(lines.join('\n'), /NOT CHECKED/);

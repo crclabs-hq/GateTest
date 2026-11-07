@@ -1053,6 +1053,25 @@ html {
 }
 .v2-table tr:hover td { background: color-mix(in srgb, var(--v2-fg) 2%, transparent); }
 
+/* Stacked rows: on narrow screens each row becomes a card and every cell carries
+   its column name (data-label), so nothing is clipped and nothing scrolls unseen. */
+@media (max-width: 1099px) {
+  .v2-table-stack, .v2-table-stack tbody, .v2-table-stack tr, .v2-table-stack td { display: block; width: 100%; }
+  .v2-table-stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .v2-table-stack tr { padding: 14px 0; border-bottom: 1px solid var(--v2-line); }
+  .v2-table-stack td { border: 0; padding: 3px 0; white-space: normal !important; min-width: 0 !important; overflow-wrap: anywhere; }
+  .v2-table-stack td::before {
+    content: attr(data-label);
+    display: block;
+    font-family: var(--v2-mono);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--v2-muted);
+  }
+  .v2-table-stack tr:hover td { background: none; }
+}
+
 /* ── Buttons ────────────────────────────────────────────────────────── */
 .v2-btn {
   display: inline-flex;

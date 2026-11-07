@@ -10,7 +10,8 @@
     "prebuild": "node ../scripts/generate-build-info.js && node ../scripts/generate-changelog.js --if-full-history && node ../scripts/generate-fp-ledger-stats.js --website-only",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "db:migrate": "node ../scripts/db-migrate.js"
   },
   "dependencies": {
     "@babel/generator": "7.29.8",

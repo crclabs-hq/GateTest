@@ -2,6 +2,7 @@ import { PLATFORM_NAME, PLATFORM_HOST, PLATFORM_SITE_URL } from "../lib/platform
 import { Stat, Callout, Card } from "./v2";
 import siteStats from "../data/site-stats.json";
 import Link from "next/link";
+import { monogram } from "../lib/monogram";
 
 /**
  * <HomeStack> — full-weight homepage section for the product stack.
@@ -24,6 +25,8 @@ import Link from "next/link";
  * No invented specs. The Hall of Scans page was retired 2026-09-10 (Craig).
  */
 
+const NEUTRAL_BADGE = "bg-background border border-border-strong text-foreground";
+
 const PRODUCTS = [
   {
     name: "GateTest",
@@ -32,7 +35,7 @@ const PRODUCTS = [
     external: false,
     ctaLabel: "Scan a repo free",
     badge: "G",
-    badgeColor: "bg-accent",
+    badgeColor: "bg-accent text-white",
     accent: "from-accent/15 to-accent/5",
     tagline: "CI quality gate for AI-written code.",
     body:
@@ -53,9 +56,9 @@ const PRODUCTS = [
     href: "https://gluecron.com",
     external: true,
     ctaLabel: "Visit Gluecron",
-    badge: "Gc",
-    badgeColor: "bg-indigo-500",
-    accent: "from-indigo-500/15 to-blue-500/5",
+    badge: monogram("Gluecron"),
+    badgeColor: NEUTRAL_BADGE,
+    accent: "from-accent/10 to-transparent",
     tagline: "A git host, with its own CI gate.",
     body: "A git host built for agents.",
     proofStat: null,
@@ -69,9 +72,9 @@ const PRODUCTS = [
     href: PLATFORM_SITE_URL,
     external: true,
     ctaLabel: `Visit ${PLATFORM_NAME}`,
-    badge: PLATFORM_NAME.charAt(0),
-    badgeColor: "bg-amber-500",
-    accent: "from-amber-500/15 to-orange-500/5",
+    badge: monogram(PLATFORM_NAME),
+    badgeColor: NEUTRAL_BADGE,
+    accent: "from-accent/10 to-transparent",
     tagline: "The developer platform for the next decade.",
     body:
       "Deploy your services and scheduled jobs, run managed Postgres, send email, and register and serve your domains from one dashboard, on infrastructure it owns and operates. One bill, one place.",
@@ -128,7 +131,7 @@ export default function HomeStack() {
             >
               <div className="flex items-center gap-3 mb-4">
                 <div className={`w-10 h-10 rounded-lg ${p.badgeColor} flex items-center justify-center flex-shrink-0`}>
-                  <span className="text-white font-bold text-sm font-[var(--font-mono)]">{p.badge}</span>
+                  <span className="font-bold text-sm font-[var(--font-mono)]">{p.badge}</span>
                 </div>
                 <div>
                   <h3 className="font-bold text-xl text-foreground">{p.name}</h3>

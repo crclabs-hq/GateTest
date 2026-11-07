@@ -131,9 +131,6 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/release/npm-release.js publish
 
-      - name: Post-publish smoke @gatetest/cli (npm serves the tagged version)
-        run: node scripts/release/npm-release.js verify
-
       # Ships from the same tag: it is a thin proxy to @gatetest/cli and pins
       # the CLI range (Craig, 2026-09-13: "the mcp should have been included
       # absolutely"). Its version moves on its own, so an unchanged version is
@@ -142,6 +139,15 @@ jobs:
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/release/npm-release.js publish --dir packages/mcp-server
+
+      # Both packages are published before either is verified: npm says a fresh
+      # package "may take a few minutes to become available", and a slow
+      # @gatetest/cli must not keep @gatetest/mcp-server from shipping (it pins
+      # `@gatetest/cli ^1.62.0`, so it does not need the new CLI visible). Each
+      # smoke below is still fatal, and polls for up to VERIFY_BUDGET_MS
+      # (scripts/release/npm-release.js).
+      - name: Post-publish smoke @gatetest/cli (npm serves the tagged version)
+        run: node scripts/release/npm-release.js verify
 
       - name: Post-publish smoke @gatetest/mcp-server
         run: node scripts/release/npm-release.js verify --dir packages/mcp-server

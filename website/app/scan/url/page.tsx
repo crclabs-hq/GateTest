@@ -120,12 +120,25 @@ function FindingCard({ finding }: { finding: WebFinding }) {
   );
 }
 
+/** Inline validation for the URL field: a message, or null when it is scannable. */
+function urlProblem(value: string): string | null {
+  if (!value) return "Enter a website address to scan, for example https://mywebsite.com.";
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname.includes(".")) throw new Error("bad");
+    return null;
+  } catch {
+    return "That does not look like a website address. Try something like https://mywebsite.com.";
+  }
+}
+
 function UrlScanInner() {
   const searchParams = useSearchParams();
   const [url, setUrl] = useState(() => searchParams.get("q") || "");
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<WebScanResult | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [urlError, setUrlError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const didAutoScan = useRef(false);
 
@@ -165,7 +178,12 @@ function UrlScanInner() {
   function handleScan(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = url.trim();
-    if (!trimmed) return;
+    const problem = urlProblem(trimmed);
+    setUrlError(problem);
+    if (problem) {
+      inputRef.current?.focus();
+      return;
+    }
     runScan(trimmed);
   }
 
@@ -188,7 +206,9 @@ function UrlScanInner() {
                 ref={inputRef}
                 type="text"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => { setUrl(e.target.value); if (urlError) setUrlError(null); }}
+                aria-invalid={urlError ? true : undefined}
+                aria-describedby={urlError ? "scan-url-error" : undefined}
                 placeholder="https://mywebsite.com"
                 aria-label="Website URL to scan"
                 className="flex-1 min-w-0 bg-[var(--surface-solid)] border border-border rounded-xl px-4 py-3.5 text-foreground placeholder:text-muted text-sm focus:outline-none focus:border-accent/50 focus:ring-1 focus:ring-accent/30 transition-all"
@@ -196,14 +216,20 @@ function UrlScanInner() {
               />
               <button
                 type="submit"
-                disabled={scanning || !url.trim()}
+                disabled={scanning}
                 className="btn-cta px-6 py-3.5 text-sm font-semibold rounded-xl disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
               >
                 {scanning ? "Scanning…" : "Scan Now"}
               </button>
             </div>
-            {apiError && (
-              <p className="mt-3 text-sm text-danger text-center">{apiError}</p>
+            {(urlError || apiError) && (
+              <p
+                id={urlError ? "scan-url-error" : undefined}
+                role={urlError ? "alert" : undefined}
+                className="mt-3 text-sm text-danger text-center"
+              >
+                {urlError ?? apiError}
+              </p>
             )}
           </form>
         }

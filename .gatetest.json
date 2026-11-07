@@ -14,7 +14,7 @@
       "maxLinesChangedError": 3000,
       "maxFilesChangedWarning": 80,
       "maxFilesChangedError": 150,
-      "excludePatterns": ["^tests/fixtures/pg-recall/", "(?:^|/)docs/admin-audit/.+\\.html$", "^website/app/data/language-recall\\.json$", "^website/app/data/precision\\.json$",
+      "excludePatterns": ["^tests/fixtures/pg-recall/", "(?:^|/)docs/admin-audit/.+\\.html$", "^website/app/data/language-recall\\.json$", "^website/migrations/schema/\\d{4}_[a-z0-9_]+\\.sql$", "^website/app/data/precision\\.json$",
         "^docs/handoff/pins/[a-z0-9-]+\\.chatlog\\.md$", "^docs/handoff/CHATLOG_\\d{4}-\\d{2}-\\d{2}(?:_to_(?:\\d{2}|\\d{4}-\\d{2}-\\d{2}))?_[A-Za-z0-9._-]+\\.md$","^docs/trainer/\\d{4}-\\d{2}-\\d{2}-[a-z-]+\\.(?:json|md)$"]
     },
     "codeQuality": {
