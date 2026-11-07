@@ -7,7 +7,7 @@
 
 const { GateTestConfig, unknownNameError } = require('./core/config');
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
-const { ModuleRegistry } = require('./core/registry');
+const { ModuleRegistry, moduleLoadFailureError } = require('./core/registry');
 const { isHosted } = require('./core/hosted-mode');
 const { ClaudeMdParser } = require('./core/claude-md-parser');
 const { ConsoleReporter } = require('./reporters/console-reporter');
@@ -129,6 +129,8 @@ class GateTest {
   async runModule(moduleName) {
     // Unregistered used to become a [SKIP] under GATE: PASSED with 0 checks.
     if (!this.registry.get(moduleName)) {
+      const reason = this.registry.loadFailure(moduleName);
+      if (reason) throw moduleLoadFailureError(moduleName, reason);
       throw unknownNameError('module', moduleName, this.registry.list());
     }
     return this._run([moduleName], { module: moduleName });
