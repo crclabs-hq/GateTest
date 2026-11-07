@@ -10,7 +10,7 @@ Module reference: `docs/MODULES.md`. The registry is `src/core/registry.js`; the
 ## Steps
 
 1. Read `docs/MODULES.md` and copy the shape of a similar module under `src/modules/`.
-2. Register it in `src/core/registry.js`. The manifest `src/core/module-manifest.js` supplies descriptions.
+2. Register its path in `BUILT_IN_MODULES` in `src/core/registry.js`. The descriptions come from `src/core/module-manifest.js`, which `scripts/generate-module-manifest.js` generates; regenerate it, never hand-edit it.
 3. Decide the suites. `quick` is Craig's decision (Boss Rule 3): do not add to it. Say which suites you chose and why.
 4. Ship the control pair with every rule (see `rule-precision`): the real line that fires, the idiom that stays quiet.
 5. Regenerate site facts: `scripts/generate-site-stats.js` rewrites `website/app/data/site-stats.json`. Never hand-type a count.

@@ -25,7 +25,7 @@ Design and the stage plan: `docs/plans/ADR-003-schema-and-migrations.md`. This s
 4. Callers catch only the error whose code is `schema_not_checked` and answer 503 with `{state:"not_checked"}` having run zero statements. Every other error is left as it was.
 5. Auth, lockout, session, secrets and spend-guard paths fail CLOSED on not_checked: no request is let through because the schema could not be confirmed.
 6. Unit tests that touch the store need the ledger hooks: `ledger.at(1)` in beforeEach, `ledger.reset()` in afterEach. A suite far from the store can break, so run the whole fast suite, not the store's own file.
-7. Heavy pg tests become migrate-first. The db-migrate script (stage d) omits tables claimed in `CONVERTED_STORES`; the neon-to-local script seeds from the baseline blocks.
+7. Heavy pg tests become migrate-first. Two heavy proofs move with each batch: `tests/heavy/db-migrate-pg.test.js` (check d) omits the tables claimed in `CONVERTED_STORES`, and `tests/heavy/neon-to-local-migrate-pg.test.js` seeds its source walk from the baseline blocks, because a converted store no longer carries its DDL.
 8. Report the `CONVERTED_STORES` and `STORES` entries in your hand-back. Only the orchestrator edits the shared ratchet files.
 
 ## Traps
