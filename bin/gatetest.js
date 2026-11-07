@@ -1028,8 +1028,7 @@ async function main() {
     const modules = gatetest.registry.list();
     console.log('\nAvailable GateTest Modules:\n');
     for (const name of modules) {
-      const mod = gatetest.registry.get(name);
-      console.log(`  ${name.padEnd(20)} ${mod?.description || ''}`);
+      console.log(`  ${name.padEnd(20)} ${gatetest.registry.describe(name)}`);
     }
     console.log('');
     process.exit(0);
