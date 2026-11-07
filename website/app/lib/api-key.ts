@@ -72,6 +72,9 @@ interface AuthFailure {
   ok: false;
   status: number;
   error: string;
+  /** Set (with status 503) when the lookup could not be made: never a verdict on the key. */
+  state?: "not_checked";
+  reason?: string;
 }
 
 /**
@@ -140,7 +143,23 @@ async function authenticateMcpKey(
     return { ok: false, status: 401, error: "Malformed API key" };
   }
   const { findByApiKey } = await import("./mcp-subscription-store");
-  const row = await findByApiKey(getDb(), plaintext);
+  let row;
+  try {
+    row = await findByApiKey(getDb(), plaintext);
+  } catch (err) {
+    // A schema that is behind is "not checked", never "invalid key" and never a pass (GT-F.162).
+    const e = err as { code?: string; reason?: string };
+    if (e && e.code === "schema_not_checked") {
+      return {
+        ok: false,
+        status: 503,
+        error: "Key lookup is not available: schema not checked",
+        state: "not_checked",
+        reason: String(e.reason ?? "schema not checked"),
+      };
+    }
+    throw err;
+  }
   if (!row) return { ok: false, status: 401, error: "Invalid API key" };
   if (row.status !== "active") {
     return { ok: false, status: 403, error: "API key is revoked" };
