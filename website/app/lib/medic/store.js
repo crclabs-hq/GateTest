@@ -1,4 +1,7 @@
 'use strict';
+
+const { assertSchema } = require('../migrate/require-schema');
+
 /**
  * Medic persistence — board, runs, actions, controls (Craig 2026-10-04:
  * "gatetest needs its own medic but please follow tallrig is doing …
@@ -57,46 +60,9 @@ const SWEEP_MIN_INTERVAL_MINUTES = 25;
 /** One escalation per case per this window — reds page once, not hourly. */
 const ESCALATE_COOLDOWN_HOURS = 24;
 
-async function ensureMedicTables(sql) {
-  await sql`
-    CREATE TABLE IF NOT EXISTS medic_board (
-      case_id TEXT PRIMARY KEY,
-      status TEXT NOT NULL,
-      reason TEXT NOT NULL DEFAULT '',
-      evidence_json TEXT,
-      checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      red_since TIMESTAMPTZ
-    )
-  `;
-  await sql`
-    CREATE TABLE IF NOT EXISTS medic_runs (
-      id SERIAL PRIMARY KEY,
-      started_at TIMESTAMPTZ NOT NULL,
-      finished_at TIMESTAMPTZ,
-      cases_total INTEGER NOT NULL DEFAULT 0,
-      reds INTEGER NOT NULL DEFAULT 0,
-      not_checked INTEGER NOT NULL DEFAULT 0,
-      summary_json TEXT
-    )
-  `;
-  await sql`
-    CREATE TABLE IF NOT EXISTS medic_actions (
-      id SERIAL PRIMARY KEY,
-      run_id INTEGER,
-      case_id TEXT NOT NULL,
-      action_id TEXT NOT NULL,
-      status TEXT NOT NULL,
-      detail_json TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `;
-  await sql`
-    CREATE TABLE IF NOT EXISTS medic_controls (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `;
+/** The four tables are owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureMedicTables() {
+  await assertSchema(1);
 }
 
 /**

@@ -5,7 +5,8 @@
 // stand-in. This file runs website/app/lib/installation-store.js over a
 // throwaway PostgreSQL (tests/helpers/pg-local.js: untyped parameters like the
 // Neon driver) and proves:
-//   - ALTER TABLE ... ADD COLUMN IF NOT EXISTS account_login is idempotent
+//   - the schema comes from the migration runner (ADR-003 stage 3b): the store asks
+//     the ledger and creates nothing; on a database behind the schema it is not checked
 //   - the COALESCE upsert keeps account_login when a re-install sends none
 //   - the lookup prefers a matching account_login and excludes a mismatched one
 //   - a row with no account_login still answers with the hint label (control)
@@ -15,7 +16,7 @@
 
 'use strict';
 
-const { describe, it, after } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
@@ -26,6 +27,10 @@ const {
   resolveInstallationForOwner,
 } = require(path.join(ROOT, 'website', 'app', 'lib', 'installation-store.js'));
 const { startLocalPg } = require('../helpers/pg-local');
+const { runMigrations } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'runner'));
+const { fromUrl } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'adapter'));
+const gate = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'require-schema'));
+const MIGRATIONS = path.join(ROOT, 'website', 'migrations', 'schema');
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -40,10 +45,18 @@ const suite = !skip
 
 suite('installation store on a real PostgreSQL', () => {
   const { sql } = pg;
-  after(() => pg.stop());
+  before(() => gate.useAdapterForTests(fromUrl(pg.url)));
+  after(() => { gate.useAdapterForTests(null); pg.stop(); });
 
-  it('ADD COLUMN IF NOT EXISTS account_login is idempotent', async () => {
-    await ensureInstallationsTable(sql);
+  it('before migrations the store is not checked and creates nothing (control)', async () => {
+    await assert.rejects(() => ensureInstallationsTable(sql), (e) => e.code === 'schema_not_checked');
+    const t = await sql`SELECT 1 FROM information_schema.tables WHERE table_name = 'installations'`;
+    assert.equal(t.length, 0);
+  });
+
+  it('after the runner, the store passes its schema check and account_login exists once', async () => {
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
     await ensureInstallationsTable(sql);
     const cols = await sql`SELECT column_name FROM information_schema.columns
       WHERE table_name = 'installations' AND column_name = 'account_login'`;

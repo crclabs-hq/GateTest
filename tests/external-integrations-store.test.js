@@ -8,7 +8,8 @@
 // the encrypted blob never matches the plaintext token.
 // ============================================================================
 
-const { describe, it, test } = require('node:test');
+const { describe, it, test, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
 const assert = require('node:assert');
 const path = require('path');
 
@@ -65,7 +66,7 @@ test('VENDORS object is frozen so callers cannot mutate the contract', () => {
 
 describe('encryptToken / decryptToken', () => {
   it('round-trips a real-shaped Sentry access token', () => {
-    const token = 'sntrys_eyJpYXQiOjE3MTYwMDAwMDAsInVybCI6Imh0dHBzOi8vc2VudHJ5LmlvIn0=_secrethere';
+    const token = 'sntrys_eyJpYXQiOjE3MTYwMDAwMDAsInVybCI6Imh0dHBzOi8vc2VudHJ5LmlvIn0=_secrethere'; // gluecron:allow-secret fake fixture: base64 of {iat, url: sentry.io} plus a literal suffix
     const encrypted = encryptToken(token);
     assert.notStrictEqual(encrypted, token);
     const decrypted = decryptToken(encrypted);
@@ -105,16 +106,28 @@ describe('encryptToken / decryptToken', () => {
 
 // ---------- ensureExternalIntegrationsTable ----------
 
-describe('ensureExternalIntegrationsTable', () => {
-  it('issues CREATE TABLE plus 2 indexes with UNIQUE constraint', async () => {
+describe('ensureExternalIntegrationsTable (no DDL; asks the migration ledger)', () => {
+  beforeEach(() => ledger.at(1));
+  afterEach(() => ledger.reset());
+
+  it('schema current: resolves and issues no statement', async () => {
     const sql = makeFakeSql();
     await ensureExternalIntegrationsTable(sql);
-    const joined = sql.calls.map((c) => c.text).join('\n');
-    assert.match(joined, /CREATE TABLE IF NOT EXISTS external_integrations/);
-    assert.match(joined, /access_token_enc TEXT NOT NULL/);
-    assert.match(joined, /UNIQUE \(repo_url_hash, vendor, org_id, project_id\)/);
-    assert.match(joined, /idx_ext_int_repo_vendor/);
-    assert.match(joined, /idx_ext_int_vendor_updated/);
+    assert.equal(sql.calls.length, 0);
+  });
+
+  it('control: schema at 0 or unreadable is schema_not_checked and no statement', async () => {
+    const sql = makeFakeSql();
+    ledger.at(0);
+    await assert.rejects(() => ensureExternalIntegrationsTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    ledger.unreadable();
+    await assert.rejects(() => ensureExternalIntegrationsTable(sql), (e) => e.code === 'schema_not_checked');
+    assert.equal(sql.calls.length, 0);
+  });
+
+  it('the source holds no DDL', () => {
+    const src = require('fs').readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'external-integrations-store.js'), 'utf8');
+    assert.doesNotMatch(src, /CREATE\s+TABLE/i);
   });
 
   it('throws if sql is missing', async () => {

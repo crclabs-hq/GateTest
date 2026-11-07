@@ -15,7 +15,7 @@
  * the helpers degrade to no-op (record) / empty (read). The route
  * MUST surface a friendly error when persistence fails.
  *
- * Schema (idempotent — ensureDismissalsSchema() creates if missing):
+ * Schema (created by the migration runner, not by this file):
  *   finding_dismissals(
  *     id          BIGSERIAL PRIMARY KEY,
  *     ts          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -30,7 +30,7 @@
  */
 
 import { getDb } from "./db";
-import { ensureOwnerColumn, insertDismissal } from "./noise-dismissals";
+import { insertDismissal } from "./noise-dismissals";
 
 const MAX_COMMENT_LEN = 500;
 const MAX_RULE_LEN = 200;
@@ -46,33 +46,17 @@ const VALID_REASONS = new Set([
   "other",
 ]);
 
-let _initPromise: Promise<void> | null = null;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { requireSchema } = require("./migrate/require-schema") as {
+  requireSchema: (minVersion: number) => Promise<{ ok: true } | { ok: false; state: "not_checked"; reason: string }>;
+};
 
-async function ensureDismissalsSchema(): Promise<void> {
-  if (_initPromise) return _initPromise;
-  _initPromise = (async () => {
-    try {
-      const sql = getDb();
-      await sql`CREATE TABLE IF NOT EXISTS finding_dismissals (
-        id        BIGSERIAL PRIMARY KEY,
-        ts        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        scan_id   TEXT,
-        rule      TEXT NOT NULL,
-        file      TEXT,
-        line      INTEGER,
-        reason    TEXT,
-        comment   TEXT,
-        ip        TEXT
-      )`;
-      await sql`CREATE INDEX IF NOT EXISTS finding_dismissals_rule_idx ON finding_dismissals(rule)`;
-      await sql`CREATE INDEX IF NOT EXISTS finding_dismissals_ts_idx ON finding_dismissals(ts DESC)`;
-      await ensureOwnerColumn(sql);
-    } catch (err) { // error-ok — log-and-continue is intentional; failure here must not block the caller
-      // eslint-disable-next-line no-console
-      console.warn("[finding-feedback] schema init failed:", (err as Error)?.message);
-    }
-  })();
-  return _initPromise;
+/**
+ * The table is owned by website/migrations/schema (ADR-003); this only asks the ledger.
+ * Never throws and never runs DDL: a database behind the migrations answers not_checked.
+ */
+async function ensureDismissalsSchema(): Promise<{ ok: true } | { ok: false; state: "not_checked"; reason: string }> {
+  return requireSchema(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -132,7 +116,8 @@ export async function recordDismissal(input: DismissalInput): Promise<RecordResu
   }
 
   try {
-    await ensureDismissalsSchema();
+    const schema = await ensureDismissalsSchema();
+    if (!schema.ok) return { ok: false, reason: `schema not checked: ${schema.reason}` };
     const sql = getDb();
     const id = await insertDismissal(sql, {
       scanId, rule, file, line, reason, comment, ip, ownerHash: input.ownerHash ?? null,
@@ -174,7 +159,11 @@ export async function statsByRule(sinceDays = 90, ruleLimit = 200): Promise<Rule
     return [];
   }
   try {
-    await ensureDismissalsSchema();
+    const schema = await ensureDismissalsSchema();
+    if (!schema.ok) {
+      console.warn("[finding-feedback-store] schema not checked — statsByRule returning empty:", schema.reason);
+      return [];
+    }
     const sql = getDb();
     const since = new Date(Date.now() - sinceDays * 86_400_000).toISOString();
     const cap = Math.max(1, Math.min(1000, Math.floor(ruleLimit)));

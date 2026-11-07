@@ -31,6 +31,7 @@ const {
   NO_SLOP_OWNER_HOSTS,
 } = require('./no-slop-gate-product');
 const { normalizeRepoUrl } = require('./continuous-subscription-store');
+const { assertSchema } = require('./migrate/require-schema');
 
 const VALID_STATUSES = new Set(['active', 'past_due', 'canceled']);
 const KEY_PATTERN = new RegExp(`^${NO_SLOP_KEY_PREFIX}[0-9a-f]{${NO_SLOP_KEY_LENGTH - NO_SLOP_KEY_PREFIX.length}}$`);
@@ -75,40 +76,16 @@ function normalizeOwnerScope(input) {
   return `${host}/${owner}`;
 }
 
+/** The table, index and columns are owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
 async function ensureSchema(sql) {
   requireSql(sql);
-  await sql`CREATE TABLE IF NOT EXISTS no_slop_gate_subscriptions (
-    id BIGSERIAL PRIMARY KEY,
-    stripe_subscription_id TEXT UNIQUE NOT NULL,
-    stripe_customer_id TEXT,
-    status TEXT NOT NULL DEFAULT 'active',
-    owner_scope TEXT NOT NULL,
-    email TEXT,
-    api_key_hash TEXT UNIQUE NOT NULL,
-    key_prefix TEXT NOT NULL,
-    key_last4 TEXT NOT NULL,
-    key_emailed_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    cancelled_at TIMESTAMPTZ
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_no_slop_gate_owner
-    ON no_slop_gate_subscriptions (owner_scope)`;
-  // Complimentary estate keys (no Stripe): same rows, same verify path.
-  await sql`ALTER TABLE no_slop_gate_subscriptions ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'stripe'`;
-  await sql`ALTER TABLE no_slop_gate_subscriptions ADD COLUMN IF NOT EXISTS label TEXT`;
-  await sql`ALTER TABLE no_slop_gate_subscriptions ADD COLUMN IF NOT EXISTS issued_by TEXT`;
+  await assertSchema(1);
 }
 
-/** Run a read; if the table is not there yet, create it once and read again. */
+/** Run a read once the schema is vouched for. Behind or unreadable it throws schema_not_checked: the verifier answers 503 "not checked", never a 401 "unpaid". */
 async function readWithSchema(sql, read) {
-  try {
-    return await read();
-  } catch (err) {
-    if (!/does not exist/i.test(err instanceof Error ? err.message : String(err))) throw err;
-    await ensureSchema(sql);
-    return read();
-  }
+  await ensureSchema(sql);
+  return read();
 }
 
 /**

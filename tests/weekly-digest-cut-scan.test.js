@@ -1,10 +1,15 @@
 'use strict';
 // GT-F.101 — the weekly digest never grades a week that had a cut or partial scan.
-const { describe, test } = require('node:test');
+const { describe, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { buildTrendFromHistory } = require('../website/app/lib/weekly-digest');
 const { buildDigestEmailHtml, buildDigestEmailText } = require('../website/app/lib/digest-mailer');
 const { BUDGET_SKIP_REASON } = require('../website/app/lib/gate-verdict');
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const hoursAgo = (h) => new Date(Date.now() - h * 3600_000).toISOString();
 const full = (h, issues) => ({ scanned_at: hoursAgo(h), total_issues: issues, total_modules: 2,

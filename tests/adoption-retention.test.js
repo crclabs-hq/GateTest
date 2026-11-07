@@ -290,10 +290,10 @@ describe('the privacy copy says the number the code enforces', () => {
   });
 
   it('what the table says is kept is what the table holds: week start, event, channel, hash only', async () => {
-    const sql = fakeSql();
-    await events.ensureSchema(sql);
-    const create = sql.calls.find((c) => c.text.startsWith('CREATE TABLE IF NOT EXISTS adoption_events'));
-    const cols = [...create.text.matchAll(/(?:\(|,) ?(\w+) (?:BIGSERIAL|TIMESTAMPTZ|TEXT)/g)].map((m) => m[1]);
+    const baseline = read('website/migrations/schema/0001_baseline.sql');
+    const create = baseline.match(/CREATE TABLE IF NOT EXISTS adoption_events \(([\s\S]*?)\n\)/)[0];
+    const cols = [...create.matchAll(/^\s+(\w+) (?:BIGSERIAL|TIMESTAMPTZ|TEXT)/gm)].map((m) => m[1]);
+    assert.doesNotMatch(read('website/app/lib/adoption-events.js'), /CREATE\s+TABLE/i);
     assert.deepEqual(cols, ['id', 'occurred_at', 'event', 'channel', 'subject']);
   });
 });

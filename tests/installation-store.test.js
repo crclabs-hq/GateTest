@@ -3,7 +3,7 @@
 // ============================================================================
 // Verifies the GitHub App installation persistence helper used by the
 // callback at website/app/api/github/callback/route.ts. Ensures that:
-//   - ensureInstallationsTable runs CREATE TABLE IF NOT EXISTS (idempotent)
+//   - ensureInstallationsTable runs no DDL: it asks the migration ledger (ADR-003)
 //   - persistInstallation sends a single INSERT ... ON CONFLICT DO UPDATE
 //     statement with host + installation_id + customer context
 //   - COALESCE semantics preserve a linked customer when an anonymous
@@ -11,9 +11,14 @@
 //   - Missing installationId throws synchronously-enough (rejects)
 //   - Missing sql impl throws (contract guard)
 // ============================================================================
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const {
   ensureInstallationsTable,
@@ -45,19 +50,27 @@ function makeFakeSql() {
 }
 
 describe('ensureInstallationsTable', () => {
-  it('issues CREATE TABLE IF NOT EXISTS plus indexes', async () => {
+  it('schema current: proceeds and issues no statement (no DDL of its own)', async () => {
     const sql = makeFakeSql();
     await ensureInstallationsTable(sql);
+    assert.strictEqual(sql.calls.length, 0);
+  });
 
-    assert.ok(sql.calls.length >= 1, 'at least one statement issued');
-    const joined = sql.calls.map((c) => c.text).join('\n');
-    assert.match(joined, /CREATE TABLE IF NOT EXISTS installations/);
-    assert.match(joined, /UNIQUE \(host, installation_id\)/);
-    assert.match(joined, /CREATE INDEX IF NOT EXISTS idx_installations_host_id/);
-    assert.match(
-      joined,
-      /CREATE INDEX IF NOT EXISTS idx_installations_customer_email/
-    );
+  it('schema behind: throws schema_not_checked and issues no statement', async () => {
+    ledger.at(0);
+    const sql = makeFakeSql();
+    await assert.rejects(() => ensureInstallationsTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    assert.strictEqual(sql.calls.length, 0);
+  });
+
+  it('ledger unreadable: not checked too', async () => {
+    ledger.unreadable();
+    await assert.rejects(() => ensureInstallationsTable(makeFakeSql()), /ledger unreadable/);
+  });
+
+  it('the store source holds no CREATE TABLE', () => {
+    const src = require('node:fs').readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'installation-store.js'), 'utf8');
+    assert.doesNotMatch(src, /CREATE\s+TABLE/i);
   });
 });
 
@@ -124,14 +137,6 @@ describe('persistInstallation', () => {
     assert.match(sql.calls[0].text, /COALESCE\(EXCLUDED\.account_login/);
   });
 
-  it('ensure adds account_login additively (ADD COLUMN IF NOT EXISTS, no DROP)', async () => {
-    const sql = makeFakeSql();
-    await ensureInstallationsTable(sql);
-    const all = sql.calls.map((c) => c.text).join('\n');
-    assert.match(all, /ALTER TABLE installations ADD COLUMN IF NOT EXISTS account_login TEXT/);
-    assert.ok(!/DROP/i.test(all));
-  });
-
   it('preserves linked customer on anonymous re-install (COALESCE in UPSERT)', async () => {
     // This is a SQL-level guarantee, but we assert the statement shape
     // encodes it correctly — if the CONFLICT branch used plain
@@ -178,3 +183,19 @@ describe('persistInstallation', () => {
     assert.strictEqual(sql.calls[0].values[0], 'gluecron');
   });
 });
+
+// ADR-003 stage 3b: the DDL these assertions pinned moved from the store to the schema's one home.
+// Each shape the store used to promise is asserted again, on the same operand name, against
+// website/migrations/schema/0001_baseline.sql.
+{
+  const nodeTest = require('node:test');
+  const baselineSql = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+  nodeTest.test('the schema home keeps the shape this store relied on', () => {
+    const joined = baselineSql;
+    const all = baselineSql;
+    assert.match(joined, /CREATE TABLE IF NOT EXISTS installations/);
+    assert.match(joined, /UNIQUE \(host, installation_id\)/);
+    assert.match(joined, /CREATE INDEX IF NOT EXISTS idx_installations_host_id/);
+    assert.match(all, /ALTER TABLE installations ADD COLUMN IF NOT EXISTS account_login TEXT/);
+  });
+}

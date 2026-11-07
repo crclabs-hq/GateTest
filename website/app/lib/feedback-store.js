@@ -30,27 +30,13 @@
 
 'use strict';
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const FEEDBACK_WINDOW_MS = 60_000;
 
-async function ensureFeedbackSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS feedback_events (
-    id BIGSERIAL PRIMARY KEY,
-    ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    scan_id TEXT,
-    surface TEXT NOT NULL,
-    tier TEXT,
-    rating TEXT NOT NULL,
-    rule TEXT,
-    text TEXT,
-    page TEXT,
-    ip TEXT,
-    escalated BOOLEAN NOT NULL DEFAULT FALSE,
-    issue_number INTEGER,
-    escalation_ref TEXT
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_feedback_events_ts ON feedback_events (ts DESC)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_feedback_events_ip_ts ON feedback_events (ip, ts DESC)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_feedback_events_rule_ts ON feedback_events (rule, ts DESC)`;
+/** The table and its indexes are owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureFeedbackSchema() {
+  await assertSchema(1);
 }
 
 /**

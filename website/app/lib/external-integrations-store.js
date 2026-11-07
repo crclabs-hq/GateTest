@@ -20,6 +20,7 @@
  */
 
 const crypto = require('crypto');
+const { assertSchema } = require('./migrate/require-schema');
 
 /**
  * Vendors we support. Adding a new vendor here is a coordinated change
@@ -90,29 +91,12 @@ function decryptToken(encrypted) {
 }
 
 /**
- * Idempotent migration. Same DI pattern as every other store.
+ * The table is owned by website/migrations/schema (ADR-003); a database behind it throws
+ * schema_not_checked. No DDL here.
  */
 async function ensureExternalIntegrationsTable(sql) {
   if (typeof sql !== 'function') throw new Error('ensureExternalIntegrationsTable: sql is required');
-  await sql`CREATE TABLE IF NOT EXISTS external_integrations (
-    id BIGSERIAL PRIMARY KEY,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    repo_url_hash TEXT NOT NULL,
-    vendor TEXT NOT NULL,
-    org_id TEXT NOT NULL,
-    project_id TEXT,
-    access_token_enc TEXT NOT NULL,
-    refresh_token_enc TEXT,
-    expires_at TIMESTAMPTZ,
-    scope TEXT,
-    last_used_at TIMESTAMPTZ,
-    UNIQUE (repo_url_hash, vendor, org_id, project_id)
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_ext_int_repo_vendor
-    ON external_integrations (repo_url_hash, vendor)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_ext_int_vendor_updated
-    ON external_integrations (vendor, updated_at DESC)`;
+  await assertSchema(1);
 }
 
 /**

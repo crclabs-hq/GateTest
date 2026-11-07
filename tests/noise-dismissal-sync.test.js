@@ -16,6 +16,7 @@ const remote = require('../src/core/noise-remote');
 const { EventEmitter } = require('events');
 const { ConsoleReporter } = require('../src/reporters/console-reporter');
 const { handleDismissals, ownerHashFor, ownerHashFromRequest, ownerForDismissal } = require('../website/app/lib/noise-dismissals');
+const ledger = require('./helpers/schema-ledger');
 
 const KEY_A = 'gtmcp_' + 'a'.repeat(64);
 const KEY_B = 'gtmcp_' + 'b'.repeat(64);
@@ -33,7 +34,6 @@ function makeStore(rows) {
     getSql: () => ({
       async query(text, params) {
         calls.push({ text, params });
-        if (/ALTER TABLE/.test(text)) return [];
         const agg = new Map();
         for (const r of rows.filter((x) => x.owner_hash === params[0])) {
           const k = `${r.rule}\0${r.file || ''}`;
@@ -72,6 +72,7 @@ async function prepared(store) {
 const ENV = ['GATETEST_API_KEY', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_API_BASE_URL', 'NEXT_PUBLIC_BASE_URL', 'GATETEST_PUBLIC_BASE_URL'];
 let saved; let root;
 beforeEach(() => {
+  ledger.at(1); // the owner column and index are the migration runner's (ADR-003)
   saved = {};
   for (const k of ENV) { saved[k] = process.env[k]; delete process.env[k]; }
   root = makeTempDir('noise-sync-');
@@ -79,6 +80,7 @@ beforeEach(() => {
   remote._resetForTests();
 });
 afterEach(() => {
+  ledger.reset();
   for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
   remote._resetForTests();
 });
@@ -145,9 +147,19 @@ describe('GT-F.44 part 2: website dismissals reach the CLI', () => {
     const text = JSON.stringify(r.body);
     for (const leak of ['src/', 'passwd', 'secret note', 'pi_1', 'example.com']) assert.ok(!text.includes(leak), leak);
     for (const c of store.calls) {
-      assert.ok(/owner_hash = \$1|ALTER TABLE|CREATE INDEX IF NOT EXISTS/.test(c.text), 'owner-scoped, parameterised');
+      assert.ok(/owner_hash = \$1/.test(c.text), 'owner-scoped, parameterised');
       assert.ok(!c.text.includes(ownerHashFor(OWNERS[KEY_A])), 'the owner is a parameter, never inlined');
     }
+  });
+
+  it('schema behind: the route is not_checked with the fixed reason and runs no query', async () => {
+    ledger.at(0);
+    const store = makeStore(rowsFor(KEY_A, 'security:eval', 2, 'src/a.js'));
+    const r = await call(store, `Bearer ${KEY_A}`);
+    assert.strictEqual(r.status, 503);
+    assert.strictEqual(r.body.status, 'not_checked');
+    assert.strictEqual(store.calls.length, 0);
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'noise-dismissals.js'), 'utf8'), /CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+INDEX/i);
   });
 
   it('the route: an unreadable store is not_checked with fixed text, never err.message', async () => {

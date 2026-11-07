@@ -1,5 +1,5 @@
 // =============================================================================
-// STORES THAT STOPPED CREATING TABLES, ON A REAL POSTGRESQL (ADR-003 stage 3, batch 1)
+// STORES THAT STOPPED CREATING TABLES, ON A REAL POSTGRESQL (ADR-003 stage 3, batches 1 and 2)
 // =============================================================================
 // (a) on a database built ONLY by the migration runner, each converted store performs
 //     its core write and read, and issues no DDL of its own
@@ -47,7 +47,27 @@ function spied(db) {
   return sql;
 }
 
-/** Each converted store: a core write, then a read that must see it. */
+/** A TypeScript store that reads its connection from lib/db.ts, loaded with `sql` in its place. */
+const tsLib = (rel, sql) => require('../control-harness').loadControl(rel, { 'lib/db.ts': { getDb: () => sql } });
+
+/**
+ * A three-state store answers {ok:false} instead of throwing. A not-checked answer becomes the
+ * same SchemaNotCheckedError a throwing store raises, so (b) judges every store one way; any
+ * other failure fails the test.
+ */
+function okOrNotChecked(r, okKey = 'ok') {
+  const reason = r && (r.reason || r.state);
+  if (r && r[okKey] === false && /schema[ -]not[ -]checked|not_checked/.test(String(reason))) throw new gate.SchemaNotCheckedError(String(reason));
+  assert.equal(r && r[okKey], true, `store answered ${JSON.stringify(r)}`);
+  return r;
+}
+
+/** Converted files with no STORES entry, and where they are proven instead. */
+const COVERED_ELSEWHERE = {
+  'website/app/api/recipes/route.ts': 'a route, not a store: its table is fix-recipe-store.js\'s (entry below); tests/recipes-route-schema.test.js',
+};
+
+/** Each converted store (keyed by its path under website/app/lib): a core write, then a read that must see it. */
 const STORES = {
   'notify-store.js': async (sql) => {
     const s = lib('notify-store');
@@ -103,14 +123,111 @@ const STORES = {
     assert.ok(await s.lookupRecipe(args), 'the recorded recipe is found');
     assert.equal(Number((await s.getRecipeStats(sql)).total_recipes), 1);
   },
+  // ---- batch 2 ----
+  'adoption-events.js': async (sql) => {
+    const s = lib('adoption-events');
+    okOrNotChecked(await s.recordAdoptionEvent({ event: 'playground', channel: 'cli' }, { sql }), 'recorded');
+    const w = await s.weeklyAdoption({}, { sql });
+    if (w.state === 'not_checked') throw new gate.SchemaNotCheckedError(w.reason);
+    assert.ok(w.weeks.some((x) => x.channels.cli && x.channels.cli.playground >= 1));
+  },
+  'marketplace-purchase-store.js': async (sql) => {
+    const s = lib('marketplace-purchase-store');
+    const payload = { action: 'purchased', marketplace_purchase: { account: { login: 'a', type: 'Organization', id: 1 }, plan: { name: 'p', id: 2 }, on_free_trial: false } };
+    assert.equal((await s.recordPurchaseEvent(sql, { deliveryId: 'd-1', payload })).inserted, true);
+    assert.equal((await s.summarize(sql)).counts.purchased, 1);
+  },
+  'scan-telemetry-store.ts': async (sql) => {
+    const s = tsLib('app/lib/scan-telemetry-store.ts', sql);
+    process.env.DATABASE_URL ||= 'postgres://set-for-the-store-guard';
+    assert.ok(Array.isArray(okOrNotChecked(await s.readRuleNoiseRows({ days: 7 })).rows));
+  },
+  'mcp-subscription-store.js': async (sql) => {
+    const s = lib('mcp-subscription-store');
+    const apiKey = s.generateApiKey();
+    await s.upsertMcpSubscription(sql, { stripeSubscriptionId: 'sub_m', apiKey, status: 'active', customerEmail: 'a@b.co' });
+    assert.equal((await s.findByApiKey(sql, apiKey)).status, 'active');
+  },
+  'no-slop-gate-store.js': async (sql) => {
+    const s = lib('no-slop-gate-store');
+    const apiKey = s.generateApiKey();
+    await s.upsertSubscription(sql, { stripeSubscriptionId: 'sub_n', ownerScope: 'acme', apiKey });
+    assert.equal((await s.findActiveByKey(sql, apiKey)).ownerScope, 'github.com/acme');
+  },
+  'installation-store.js': async (sql) => {
+    const s = lib('installation-store');
+    await s.ensureInstallationsTable(sql);
+    await s.persistInstallation({ installationId: '77', accountLogin: 'acme', sql });
+    assert.equal((await s.resolveInstallationForOwner({ owner: 'acme', sql })).installationId, '77');
+  },
+  'scan-fingerprint-store.js': async (sql) => {
+    const s = lib('scan-fingerprint-store');
+    await s.ensureScanFingerprintTable(sql);
+    await s.insertFingerprint({ sql, repoUrl: 'https://x/y', tier: 'quick', fingerprintSignature: 'sig1' });
+    assert.equal((await s.findSimilarFingerprints({ sql, fingerprintSignature: 'sig1' })).length, 1);
+  },
+  'feedback-store.js': async (sql) => {
+    const s = lib('feedback-store');
+    const id = await s.recordFeedback(sql, { surface: 'web', rating: 'up', ip: '203.0.113.9' });
+    assert.ok((await s.listRecentFeedback(sql, 10)).some((r) => String(r.id) === String(id)));
+  },
+  'noise-dismissals.js': async (sql) => {
+    const s = lib('noise-dismissals');
+    await s.ensureOwnerColumn(sql); // the entry point handleDismissals asks before any read or write
+    const id = await s.insertDismissal(sql, { scanId: 's1', rule: 'security:eval', ownerHash: 'h1' });
+    assert.ok(id);
+    const [row] = await sql`SELECT owner_hash FROM finding_dismissals WHERE id = ${id}`;
+    assert.equal(row.owner_hash, 'h1');
+  },
+  'release-notifier.js': async (sql) => {
+    const s = lib('release-notifier');
+    const before = await s.selectRecipients({ sql });
+    await sql`INSERT INTO customers (id, email, release_emails_opt_in) VALUES ('c-release', 'release@example.com', TRUE)`;
+    assert.deepEqual((await s.selectRecipients({ sql })).filter((e) => !before.includes(e)), ['release@example.com']);
+  },
+  'scan-history-store.js': async (sql) => {
+    const s = lib('scan-history-store');
+    await s.saveScanResult({ sql, repoUrl: 'https://github.com/o/r', tier: 'quick', totalIssues: 1, totalModules: 1, modules: [{ name: 'lint', status: 'passed', issues: 1 }] });
+    assert.equal((await s.getRepoHistory(sql, 'https://github.com/o/r')).length, 1);
+  },
+  'medic/store.js': async (sql) => {
+    const s = lib('medic/store');
+    await s.ensureMedicTables(sql); // the entry point the sweep and /api/medic/status ask first
+    await s.recordCaseVerdict(sql, { caseId: 'queue:drain', status: 'fail', reason: 'stuck' });
+    assert.equal((await s.readBoard(sql))[0].caseId, 'queue:drain');
+    assert.ok(await s.openRun(sql));
+  },
+  'external-integrations-store.js': async (sql) => {
+    process.env.INTEGRATIONS_SECRET ||= 'test-secret-with-at-least-32-characters-long';
+    const s = lib('external-integrations-store');
+    const repoUrl = 'https://github.com/o/r';
+    await s.ensureExternalIntegrationsTable(sql); // the entry point its routes ask first
+    await s.connectIntegration({ sql, repoUrl, vendor: 'sentry', orgId: 'org', accessToken: 'tok-1' });
+    assert.equal((await s.getIntegrationCredentials({ sql, repoUrl, vendor: 'sentry' })).accessToken, 'tok-1');
+    assert.equal((await s.listConnectedVendors({ sql, repoUrl })).length, 1);
+  },
+  'customer-memory.ts': async (sql) => {
+    const m = tsLib('app/lib/customer-memory.ts', sql);
+    await m.ensureMemoryTable();
+    await m.setValue('a@x.test', 'repo:o/r', 'k', { v: 1 });
+    assert.deepEqual((await m.getValue('a@x.test', 'repo:o/r', 'k')).value, { v: 1 });
+  },
+  'finding-feedback-store.ts': async (sql) => {
+    process.env.DATABASE_URL ||= 'postgres://set-for-the-store-guard';
+    const f = tsLib('app/lib/finding-feedback-store.ts', sql);
+    okOrNotChecked(await f.recordDismissal({ rule: 'sec:eval', scanId: 's1', reason: 'intended' }));
+    assert.equal((await f.statsByRule()).find((x) => x.rule === 'sec:eval').totalDismissals, 1);
+  },
 };
 
 suite('converted stores on a real PostgreSQL', () => {
   after(async () => { gate.useAdapterForTests(null); await closePools(); pg.stop(); });
 
   it('the test covers exactly the converted stores', () => {
-    const names = Object.keys(CONVERTED_STORES).map((f) => path.basename(f)).sort();
+    const files = Object.keys(CONVERTED_STORES).filter((f) => !COVERED_ELSEWHERE[f]);
+    const names = files.map((f) => path.relative('website/app/lib', f)).sort();
     assert.deepEqual(Object.keys(STORES).sort(), names);
+    assert.deepEqual(Object.keys(COVERED_ELSEWHERE).filter((f) => !CONVERTED_STORES[f]), [], 'a COVERED_ELSEWHERE entry that is not a converted store');
   });
 
   it('(a) on a database built only by the runner, every store writes and reads with no DDL of its own', async () => {
@@ -131,7 +248,7 @@ suite('converted stores on a real PostgreSQL', () => {
     gate.useAdapterForTests(fromUrl(pg.urlFor('stores_empty'), ENV));
     for (const [file, run] of Object.entries(STORES)) {
       const sql = spied('stores_empty');
-      await assert.rejects(() => run(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message), `${file} must be not checked`);
+      await assert.rejects(() => run(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1|schema-not-checked/.test(e.message), `${file} must be not checked`);
       assert.deepEqual(sql.texts, [], `${file} sent no statement to a database it could not vouch for`);
     }
     const tables = await createSql(pg.urlFor('stores_empty'), {}, ENV).query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", []);

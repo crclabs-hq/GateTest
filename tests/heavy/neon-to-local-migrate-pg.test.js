@@ -31,7 +31,11 @@ const hasDump = spawnSync('sh', ['-c', 'command -v pg_dump && command -v pg_rest
 const skip = !pg.available ? `NOT CHECKED — ${pg.reason}` : (!hasDump ? 'NOT CHECKED — pg_dump/pg_restore not on PATH' : false);
 if (skip) process.stdout.write(`# neon-to-local-migrate-pg: ${skip}\n`);
 
+// The schema has one home (ADR-003): website/migrations/schema. Stores converted in stage 3 carry no
+// DDL, so the source walk alone no longer sees their tables; the baseline's statements come first.
 function ddlFromSource() {
+  const { parseBlocks } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'runner'));
+  const baseline = parseBlocks(fs.readFileSync(path.join(ROOT, 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8')).blocks;
   const found = [];
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -43,7 +47,7 @@ function ddlFromSource() {
   };
   walk(path.join(ROOT, 'website', 'app'));
   const re = /`\s*((?:CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS|ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS)[^`]*)`/g;
-  const out = new Set();
+  const out = new Set(baseline.map((b) => String(b).trim()).filter(Boolean));
   for (const text of found) for (const m of text.matchAll(re)) if (!m[1].includes('${')) out.add(m[1].trim());
   return [...out];
 }

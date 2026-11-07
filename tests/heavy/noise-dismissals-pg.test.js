@@ -28,6 +28,15 @@ const {
 } = require(path.join(ROOT, 'website', 'app', 'lib', 'noise-dismissals.js'));
 const usageLedger = require(path.join(ROOT, 'website', 'app', 'lib', 'usage-ledger.js'));
 const { startLocalPg } = require('../helpers/pg-local');
+const { runMigrations } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'runner'));
+const { fromUrl } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'adapter'));
+const gate = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'require-schema'));
+/** ADR-003: the migration runner builds the schema; the store only asks the ledger. */
+async function migrate(pg) {
+  const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+  assert.equal((await runMigrations(adapter, path.join(ROOT, 'website', 'migrations', 'schema'))).status, 'applied');
+  gate.useAdapterForTests(adapter);
+}
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -62,17 +71,15 @@ const OWNER_B = { id: 'mcp-sub_B', customer_email: 'b@example.com' };
 
 suite('finding_dismissals owner scoping on a real PostgreSQL', () => {
   const db = neonLike(pg.sql);
-  after(() => pg.stop());
+  after(() => { gate.useAdapterForTests(null); pg.stop(); });
 
   const dismiss = (rule, file, owner) => insertDismissal(db, {
     scanId: 'pi_1', rule, file, line: 3, reason: 'false-positive', comment: 'private note', ip: '203.0.113.9',
     ownerHash: owner ? ownerHashFor(owner) : null,
   });
 
-  it('the base table, the ALTER and the index are created, and again on a second run', async () => {
-    await pg.sql`CREATE TABLE IF NOT EXISTS finding_dismissals (
-      id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ NOT NULL DEFAULT NOW(), scan_id TEXT, rule TEXT NOT NULL,
-      file TEXT, line INTEGER, reason TEXT, comment TEXT, ip TEXT)`;
+  it('the runner builds the table, owner_hash and its index; the store asks the ledger and runs no DDL', async () => {
+    await migrate(pg);
     await ensureOwnerColumn(db);
     await ensureOwnerColumn(db);
     const cols = await pg.sql`SELECT column_name FROM information_schema.columns WHERE table_name = 'finding_dismissals' AND column_name = 'owner_hash'`;
