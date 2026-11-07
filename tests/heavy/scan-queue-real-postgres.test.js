@@ -25,8 +25,20 @@
 const { describe, it, before, after, mock } = require('node:test');
 const assert = require('node:assert/strict');
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { startLocalPg } = require('../helpers/pg-local');
 const store = require('../../website/app/lib/scan-queue-store.js');
+const { runMigrations } = require('../../website/app/lib/migrate/runner');
+const { fromUrl } = require('../../website/app/lib/migrate/adapter');
+const gate = require('../../website/app/lib/migrate/require-schema');
+
+const MIGRATIONS = path.join(__dirname, '..', '..', 'website', 'migrations', 'schema');
+// The queue's DDL is the baseline's (ADR-003); a test that drops a table or index rebuilds it from there.
+const QUEUE_DDL = fs.readFileSync(path.join(MIGRATIONS, '0001_baseline.sql'), 'utf8')
+  .split(/^--#\s*$/m)
+  .map((x) => x.trim())
+  .filter((x) => /^(CREATE|ALTER)\b/i.test(x) && /\b(scan_queue|scan_slots)\b/.test(x));
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -52,7 +64,13 @@ suite('scan queue on a real PostgreSQL', () => {
   const STALE = store.SLOT_STALE_SECONDS;
   const MAX = store.MAX_ATTEMPTS;
 
-  after(() => pg.stop());
+  after(() => { gate.useAdapterForTests(null); pg.stop(); });
+  before(async () => {
+    // Migrate-first: the runner builds the schema, then the store runs against it.
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
+  });
+  const applyBaseline = async () => { for (const stmt of QUEUE_DDL) await fromUrl(pg.url).query(stmt, []); };
   before(() => { assert.equal(STALE, 90, 'the heartbeat timings below are written for a 90 s staleness window'); });
 
   // ---- helpers -------------------------------------------------------------
@@ -61,6 +79,7 @@ suite('scan queue on a real PostgreSQL', () => {
   async function reset(n, jobs) {
     await sql`DROP TABLE IF EXISTS scan_slots`;
     await sql`DROP TABLE IF EXISTS scan_queue`;
+    await applyBaseline();
     await store.ensureScanQueueTable(sql, { concurrency: n });
     for (let i = 0; i < jobs; i += 1) {
       await store.enqueueScan({ eventId: `e${i}`, repository: `o/r${i}`, sha: SHA, sql });
@@ -380,10 +399,11 @@ suite('scan queue on a real PostgreSQL', () => {
     assert.equal((await claim(2)).deferred, 'concurrency-cap');
   });
 
-  it('a missing or empty scan_slots table is recreated and reseeded by the claim; the CHECK rejects a half-filled slot', async () => {
+  it('an empty scan_slots table is reseeded by the claim; a missing one is NOT recreated by the store; the CHECK rejects a half-filled slot', async () => {
     await reset(2, 2);
     await sql`DROP TABLE scan_slots`;
-    assert.ok((await claim(2)).job, 'scan_slots missing: the claim creates it and proceeds');
+    await assert.rejects(() => claim(2), /scan_slots/, 'scan_slots missing: the store creates no table; the baseline owns it');
+    await fromUrl(pg.url).query(QUEUE_DDL.find((x) => /CREATE TABLE IF NOT EXISTS scan_slots/.test(x)), []);
     await sql`DELETE FROM scan_slots`;
     await sql`UPDATE scan_queue SET status = 'queued', attempts = 0`;
     assert.ok((await claim(2)).job, 'scan_slots empty: the claim reseeds and proceeds');
@@ -523,7 +543,7 @@ suite('scan queue on a real PostgreSQL', () => {
 
     await sql`DROP INDEX idx_scan_queue_due`;
     const before = await planOf();
-    await store.ensureScanQueueTable(sql, { concurrency: 2 });
+    await applyBaseline();
     const after = await planOf();
     process.stdout.write(`# GT-F.121 claim select over 20005 rows: without idx_scan_queue_due ${executionMs(before)} ms, with ${executionMs(after)} ms\n`);
     process.stdout.write(`# plan before:\n#   ${before.split('\n').join('\n#   ')}\n# plan after:\n#   ${after.split('\n').join('\n#   ')}\n`);

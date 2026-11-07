@@ -211,6 +211,12 @@ export async function POST(req: NextRequest) {
       sql,
     });
   } catch (err) {
+    if ((err as { code?: string } | null)?.code === "schema_not_checked") {
+      return NextResponse.json(
+        { state: "not_checked", error: "Scan could not be queued: the database schema was not checked", code: "schema_not_checked" },
+        { status: 503, headers: { "Retry-After": "30", "Cache-Control": "no-store" } }
+      );
+    }
     // A scan that was not recorded is not "queued" — say so instead of
     // returning a 201 the caller can never poll (Doctrine #1).
     console.error(

@@ -207,7 +207,13 @@ export async function POST(req: NextRequest) {
     // exactly the half nobody watches.
     try {
       await queueStore.ensureScanQueueTable(sql);
-    } catch (err) { // error-ok — a migration failure must not stop a tick that might still drain older rows
+    } catch (err) {
+      // The schema is owned by the migration runner (ADR-003). A tick that cannot check it
+      // claims and fails nothing: it reports not_checked with no further statement.
+      if ((err as { code?: string } | null)?.code === "schema_not_checked") {
+        return NextResponse.json({ ok: false, state: "not_checked", code: "schema_not_checked", reason: (err as Error).message }, { status: 503 });
+      }
+      // error-ok — any other ensure failure must not stop a tick that might still drain older rows
       console.error("[scan-worker/tick] schema ensure failed (continuing):", err);
     }
 

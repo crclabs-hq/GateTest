@@ -32,6 +32,9 @@ const store = require('../../website/app/lib/scan-queue-store.js');
 const lib = require('../../website/app/lib/scan-worker-process.js');
 const { dbApi } = require('../../website/app/lib/scan-worker-db.js');
 const { createSql, closePools } = require('../../website/app/lib/db-driver.js');
+const { runMigrations } = require('../../website/app/lib/migrate/runner');
+const { fromUrl } = require('../../website/app/lib/migrate/adapter');
+const gate = require('../../website/app/lib/migrate/require-schema');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const RUNNER = path.join(ROOT, 'tests', 'fixtures', 'scan-worker', 'runner.js');
@@ -68,6 +71,9 @@ suite('isolated scan worker on a real PostgreSQL', () => {
   const settle = (id) => owner`UPDATE scan_queue SET status = 'done' WHERE id = ${id}`;
 
   before(async () => {
+    // Migrate-first: the runner builds the schema, then the store seeds the slots.
+    assert.equal((await runMigrations(fromUrl(pg.url), path.join(ROOT, 'website', 'migrations', 'schema'))).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
     await store.ensureScanQueueTable(owner, { concurrency: 2 });
     await owner`CREATE TABLE decoy_customers (id INT, email TEXT)`;
     await owner`INSERT INTO decoy_customers VALUES (1, 'a@example.test')`;
