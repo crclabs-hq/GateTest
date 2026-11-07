@@ -71,6 +71,7 @@ const COVERED_ELSEWHERE = {
   'website/app/lib/secrets/store-pg.js': 'tests/heavy/secrets-store-pg.test.js',
   'website/app/lib/admin-session-store.ts': 'tests/heavy/admin-session-store-pg.test.js',
   'lib/rate-limit.js': 'tests/heavy/limiter-namespaces-real-postgres.test.js (a repo-root lib, not under website/app/lib)',
+  'website/app/api/web/scan/runtime-callback/route.ts': 'a route, not a store: it shaped scan_queue (scan-queue-store.js entry below); tests/scan-queue-routes-schema.test.js',
 };
 
 /** Each converted store (keyed by its path under website/app/lib): a core write, then a read that must see it. */
@@ -260,6 +261,15 @@ const STORES = {
     // ops-app/schema.js owns only the schema question; its tables are written by ops-app/http.ts.
     await sql`INSERT INTO ops_app_audit (action, outcome) VALUES ('probe', 'ok')`;
     assert.equal((await sql`SELECT outcome FROM ops_app_audit WHERE action = 'probe'`)[0].outcome, 'ok');
+  },
+  'scan-queue-store.js': async (sql) => {
+    const s = lib('scan-queue-store');
+    await s.ensureScanQueueTable(sql, { concurrency: 2 });
+    const q = await s.enqueueScan({ eventId: 'e1', repository: 'o/r', sha: 'a'.repeat(40), sql });
+    assert.equal(q.duplicate, false);
+    const out = await s.claimNextJobOutcome(sql, { concurrency: 2 });
+    assert.equal(out.job.event_id, 'e1');
+    assert.equal((await s.getScanByEventId('e1', sql)).status, 'running');
   },
   'password-auth-store.js': async (sql) => {
     const s = lib('password-auth-store').createStore(sql);

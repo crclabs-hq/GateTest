@@ -17,9 +17,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 /** The shrinking list (stage 3 removes a file when its store stops creating tables; stage 4 empties it). */
 const DDL_ALLOW_LIST = [
   'website/app/api/db/init/route.ts',
-  'website/app/api/web/scan/runtime-callback/route.ts',
   'website/app/lib/control/migrate.ts',
-  'website/app/lib/scan-queue-store.js',
   'website/app/lib/schema.sql',
 ];
 
@@ -68,6 +66,8 @@ const CONVERTED_STORES = {
   'lib/rate-limit.js': { tables: ['rate_limit_windows'], indexes: ['idx_rate_limit_windows_expires'] },
   'website/app/lib/admin-lockout.ts': { tables: ['admin_auth_attempts', 'admin_auth_audit'], indexes: ['admin_auth_audit_ts_idx'] },
   'website/app/lib/admin-session-store.ts': { tables: ['admin_sessions'], indexes: ['admin_sessions_subject_idx'] },
+  'website/app/api/web/scan/runtime-callback/route.ts': { tables: [], indexes: [] },
+  'website/app/lib/scan-queue-store.js': { tables: ['scan_queue', 'scan_slots'], indexes: ['idx_scan_queue_due', 'idx_scan_queue_ready', 'idx_scan_queue_repo_sha'] },
 };
 
 /** Files whose DDL-shaped text is data about SQL (lint rules, marketing copy), not DDL. */
