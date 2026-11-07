@@ -8,9 +8,9 @@ Check state is **not checked** for every skill until its evals have a recorded r
 |---|---|---|---|---|
 | 1 | `merge-contract` | open a PR, merge, land, ship, a green gate | GT-F.155 | not checked |
 | 2 | `sweep` | done, ready, run the sweep, Stop hook findings | GT-F.155 | not checked |
-| 3 | `store-to-migration` | convert a store, add a column or table, migration | GT-F.156 | not built |
-| 4 | `rule-precision` | false positive, new rule, recall gap, module diff | GT-F.156 | not built |
-| 5 | `new-module` | add a module, module 125 | GT-F.156 | not built |
+| 3 | `store-to-migration` | convert a store, add a column or table, migration | GT-F.156 | not checked |
+| 4 | `rule-precision` | false positive, new rule, recall gap, module diff | GT-F.156 | not checked |
+| 5 | `new-module` | add a module, module 125 | GT-F.156 | not checked |
 | 6 | `red-main` | main is red, deploy stalled, production on an old commit | GT-F.157 | not built |
 | 7 | `session-close` | close the session, handoff, stale docs finding | GT-F.155 | not checked |
 | 8 | `sync-surfaces` | tier, capability list, GitHub API call or webhook event changes | GT-F.157 | not built |
