@@ -8,7 +8,7 @@
  * Tokens are stored as-is — the table is admin-only, behind password auth,
  * and never returned in full to the client (GET redacts to last 4 chars).
  *
- * Schema (idempotent):
+ * Schema (owned by website/migrations/schema, ADR-003):
  *   admin_github_profiles(
  *     id           SERIAL PRIMARY KEY,
  *     label        TEXT NOT NULL,
@@ -21,22 +21,14 @@
 
 import { getDb } from "./db";
 
-let _initDone = false;
+// The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { assertSchema } = require("./migrate/require-schema") as {
+  assertSchema: (minVersion: number) => Promise<void>;
+};
 
 async function ensureSchema(): Promise<void> {
-  if (_initDone) return;
-  const sql = getDb();
-  await sql`
-    CREATE TABLE IF NOT EXISTS admin_github_profiles (
-      id           SERIAL PRIMARY KEY,
-      label        TEXT NOT NULL,
-      github_login TEXT,
-      token        TEXT NOT NULL,
-      orgs         TEXT[] NOT NULL DEFAULT '{}',
-      added_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `;
-  _initDone = true;
+  await assertSchema(1);
 }
 
 export interface GitHubProfile {

@@ -496,21 +496,25 @@ describe('lazy schema first: website/app', () => {
   it('finds the lazily created tables and their accessors (positive control)', () => {
     console.log(`lazy tables: ${result.tables.size} (+${result.provisioned.size} provisioned by db/init, not judged), creator functions: ${result.ensures.length}, accessors: ${result.accesses.length}, unreached library functions (not judged): ${result.unreached.size}, tolerated by a not-checked catch: ${result.tolerated.tight.size} (the loose 7815 rule tolerated ${result.tolerated.loose.size})`);
     // feedback_events left the inventory with ADR-003 stage 3b batch 2 (the migration runner owns it);
-    // support_conversations is still created lazily by website/app/lib/support/store.js.
+    // admin_auth_attempts is still created lazily by website/app/lib/admin-lockout.ts (the auth batch, later).
     assert.ok(!result.tables.has('feedback_events'), 'a converted store\'s table must not be inventoried as lazy');
-    assert.ok(result.tables.has('support_conversations'), 'support_conversations must be inventoried');
-    assert.ok(result.tables.size >= 20 && result.accesses.length >= 40, 'inventory collapsed: the scan is no longer seeing the code');
+    assert.ok(result.tables.has('admin_auth_attempts'), 'admin_auth_attempts must be inventoried');
+    // The floor tracks ADR-003 stage 3: each converted store leaves the lazy inventory on purpose
+    // (measured after batch 3a: 11 tables, 57 accessors). Every table the remaining allow-listed
+    // stores create lazily must be seen; the floor is that set, not a count chosen by hand.
+    for (const t of ['admin_auth_attempts', 'auth_tokens', 'platform_secrets', 'usage_events']) assert.ok(result.tables.has(t), `${t} must be inventoried`);
+    assert.ok(result.tables.size >= 8 && result.accesses.length >= 40, 'inventory collapsed: the scan is no longer seeing the code');
   });
   it('the original defect is caught in the real route: removing its ensure is flagged (positive control)', () => {
     // The original route (api/admin/feedback) no longer has a lazy table to guard; the same defect
     // shape on a table that is still lazy must still be flagged.
-    const route = path.join(APP, 'api/chat/rating/route.ts');
-    const line = 'await store.ensureSupportSchema(sql);';
+    const route = path.join(APP, 'lib/admin-lockout.ts');
+    const line = 'await ensureSchema();';
     const src = fs.readFileSync(route, 'utf8');
     assert.ok(src.includes(line), 'the route must still ensure the schema before its reads');
     const mutated = files.map((f) => (f.file === route ? { file: f.file, src: src.replace(line, '') } : f));
-    const offenders = analyze(mutated).offenders.filter((o) => o.includes('api/chat/rating/route.ts'));
-    assert.ok(offenders.length >= 1, 'a support_conversations read with no ensure before it must be flagged');
+    const offenders = analyze(mutated).offenders.filter((o) => o.includes('lib/admin-lockout.ts'));
+    assert.ok(offenders.length >= 1, 'an admin_auth_attempts read with no ensure before it must be flagged');
   });
   it('no access reads a lazily created table before its schema is ensured', () => {
     assert.deepEqual(result.offenders, [], `\n${result.offenders.join('\n')}`);

@@ -2,6 +2,10 @@
 
 const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const schemaLedger = require('./helpers/schema-ledger');
+// The continuous_* tables are the migration runner's (ADR-003): the store asks the ledger first.
+beforeEach(() => schemaLedger.at(1));
+afterEach(() => schemaLedger.reset());
 
 const {
   buildTrendFromHistory,

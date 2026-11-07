@@ -54,6 +54,11 @@ export async function POST(req: NextRequest) {
     if (!ok) return NextResponse.json({ error: "no such conversation" }, { status: 404 });
     return new Response(null, { status: 204 });
   } catch (err) {
+    // ADR-003: the support tables belong to the migration runner; a database behind the schema is
+    // not checked (503), not an outage of this code (500). Anything else is unchanged.
+    if (err && typeof err === "object" && (err as { code?: unknown }).code === "schema_not_checked") {
+      return NextResponse.json({ state: "not_checked", error: "the rating could not be recorded: schema not checked" }, { status: 503 });
+    }
     console.warn("[api/chat/rating] failed:", err instanceof Error ? err.message : String(err));
     return NextResponse.json({ error: "could not record the rating" }, { status: 500 });
   }

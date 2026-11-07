@@ -25,8 +25,14 @@
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 
 const { startLocalPg } = require('../helpers/pg-local');
+const ROOT = path.resolve(__dirname, '..', '..');
+const { runMigrations } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'runner'));
+const { fromUrl } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'adapter'));
+const gate = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'require-schema'));
+const MIGRATIONS = path.join(ROOT, 'website', 'migrations', 'schema');
 const store = require('../../website/app/lib/support/store');
 const { ownAccountFacts } = require('../../website/app/lib/support/account');
 const { supportReport } = require('../../website/app/lib/support/admin-report');
@@ -42,12 +48,17 @@ if (skip) process.stdout.write(`# support-store-pg: ${skip}\n`);
 describe('support store on a real PostgreSQL', { skip }, () => {
   const sql = pg.available ? pg.sql : null;
   before(async () => {
+    gate.useAdapterForTests(fromUrl(pg.url));
+    // Control: on a database with no schema the store is not checked and creates nothing.
+    await assert.rejects(() => store.ensureSupportSchema(sql), (e) => e.code === 'schema_not_checked');
+    assert.equal((await sql`SELECT to_regclass('public.support_conversations') IS NOT NULL AS present`)[0].present, false);
+    // The migration runner owns the tables (ADR-003), scans and continuous_subscriptions included.
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
     await store.ensureSupportSchema(sql);
     await store.ensureSupportSchema(sql); // idempotent
-    await sql`CREATE TABLE scans (id SERIAL PRIMARY KEY, customer_email TEXT, tier TEXT, status TEXT, score INT, repo_url TEXT, created_at TIMESTAMPTZ, results JSONB)`;
-    await sql`CREATE TABLE continuous_subscriptions (id SERIAL PRIMARY KEY, customer_email TEXT, repo_url TEXT, status TEXT, current_period_end TIMESTAMPTZ, updated_at TIMESTAMPTZ DEFAULT NOW())`;
   });
-  after(() => { if (pg.available) pg.stop(); });
+  after(() => { gate.useAdapterForTests(null); if (pg.available) pg.stop(); });
 
   const caps = { perConversation: 5, perIpPerDay: 7, escalationsPerConversation: 3, escalationsPerIpPerDay: 10 };
   const reserveArgs = (conversationId, ipKey, over = {}) => ({ conversationId, ipKey, now: NOW, caps, worstCaseMicros: 1000, spentMicros: 0, capMicros: 1_000_000, ...over });
@@ -164,11 +175,11 @@ describe('support store on a real PostgreSQL', { skip }, () => {
   });
 
   it("the own-account reader returns only the session's rows", async () => {
-    await sql`INSERT INTO scans (customer_email, tier, status, score, repo_url, created_at) VALUES
-      ('Alice@Example.com', 'full', 'completed', 91, 'https://github.com/alice/app', '2026-10-20T10:00:00Z'),
-      ('bob@example.org', 'nuclear', 'completed', 12, 'https://github.com/bob-secret/vault', '2026-10-21T10:00:00Z')`;
-    await sql`INSERT INTO continuous_subscriptions (customer_email, repo_url, status, current_period_end) VALUES
-      ('bob@example.org', 'https://github.com/bob-secret/vault', 'active', '2026-11-01T00:00:00Z')`;
+    await sql`INSERT INTO scans (id, session_id, customer_email, tier, status, score, repo_url, created_at) VALUES
+      ('scan-alice-1', 'sess-alice-1', 'Alice@Example.com', 'full', 'completed', 91, 'https://github.com/alice/app', '2026-10-20T10:00:00Z'),
+      ('scan-bob-1', 'sess-bob-1', 'bob@example.org', 'nuclear', 'completed', 12, 'https://github.com/bob-secret/vault', '2026-10-21T10:00:00Z')`;
+    await sql`INSERT INTO continuous_subscriptions (stripe_subscription_id, customer_email, repo_url, status, current_period_end) VALUES
+      ('sub_bob_1', 'bob@example.org', 'https://github.com/bob-secret/vault', 'active', '2026-11-01T00:00:00Z')`;
     const { facts } = await ownAccountFacts(sql, 'alice@example.com');
     const text = facts.map((f) => f.text).join(' ');
     assert.match(text, /alice\/app/);

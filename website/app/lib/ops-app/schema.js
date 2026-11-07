@@ -1,5 +1,7 @@
 'use strict';
 
+const { assertSchema } = require('../migrate/require-schema');
+
 /**
  * GateTest Ops app — database schema. ONE definition of the tables the app
  * API owns. Everything the app needs to remember between requests lives in
@@ -16,46 +18,9 @@
  *   ops_app_alert_state    when each alert condition was last pushed (dedupe).
  */
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS ops_app_pairing_codes (
-    code_hash TEXT PRIMARY KEY,
-    created_by TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    expires_at TIMESTAMPTZ NOT NULL,
-    used_at TIMESTAMPTZ
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS ops_app_devices (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    public_key TEXT NOT NULL,
-    token_hash TEXT NOT NULL UNIQUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    token_expires_at TIMESTAMPTZ NOT NULL,
-    last_seen_at TIMESTAMPTZ,
-    revoked_at TIMESTAMPTZ,
-    apns_token TEXT,
-    apns_environment TEXT
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS ops_app_nonces (
-    device_id TEXT NOT NULL,
-    nonce TEXT NOT NULL,
-    expires_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (device_id, nonce)
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS ops_app_audit (
-    id BIGSERIAL PRIMARY KEY,
-    at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    device_id TEXT,
-    action TEXT NOT NULL,
-    target TEXT,
-    outcome TEXT NOT NULL,
-    detail TEXT
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_ops_app_audit_at ON ops_app_audit (at DESC)`;
-  await sql`CREATE TABLE IF NOT EXISTS ops_app_alert_state (
-    alert_key TEXT PRIMARY KEY,
-    last_sent_at TIMESTAMPTZ NOT NULL
-  )`;
+/** The tables are owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureSchema(_sql) {
+  await assertSchema(1);
 }
 
 module.exports = { ensureSchema };

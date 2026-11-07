@@ -13,8 +13,12 @@
 
 'use strict';
 
-const { test, describe } = require('node:test');
+const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
+const schemaLedger = require('./helpers/schema-ledger');
+// The continuous_* tables are the migration runner's (ADR-003): the store asks the ledger first.
+beforeEach(() => schemaLedger.at(1));
+afterEach(() => schemaLedger.reset());
 const fs = require('node:fs');
 const path = require('node:path');
 

@@ -28,6 +28,11 @@ const { EventEmitter } = require('node:events');
 
 const { loadRoute, ROOT } = require('./helpers/route-harness');
 const guard = require('../website/app/lib/server-spend-guard');
+const ledger = require('./helpers/schema-ledger');
+
+// The stores these flows use ask the migration ledger (ADR-003 stage 3b): the schema is current here.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const ENV_KEYS = [
   'GATETEST_ADMIN_PASSWORD',

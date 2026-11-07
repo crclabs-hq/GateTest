@@ -761,14 +761,29 @@ describe('fixer — under both budgets', () => {
     assert.deepEqual(sql.state.healLog.map((r) => r.kind), ['sentry', 'ci']);
   });
 
-  it('heal store migration: kind and source_id are ADDED (never the CREATE edited), source_id backfilled from sentry_id', async () => {
+  it('heal store migration: kind and source_id are ADDED (never the CREATE edited), now by the migration runner (ADR-003): the store issues no DDL and the baseline carries the same statements', async () => {
     const statements = [];
     async function recorder(strings) { statements.push(strings.join('$').replace(/\s+/g, ' ').trim()); return []; }
     await healStore.ensureHealLogTable(recorder);
-    assert.ok(statements.some((s) => /ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'sentry'/.test(s)), statements.join('\n'));
-    assert.ok(statements.some((s) => /ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS source_id TEXT/.test(s)));
-    assert.ok(statements.some((s) => /UPDATE heal_log SET source_id = sentry_id WHERE source_id IS NULL AND sentry_id IS NOT NULL/.test(s)));
-    assert.ok(statements.some((s) => /CREATE INDEX IF NOT EXISTS \w+ ON heal_log \(kind, source_id\)/.test(s)));
+    assert.ok(!statements.some((s) => /^(CREATE|ALTER|UPDATE)\b/i.test(s)), `the store ran DDL or a backfill: ${statements.join('\n')}`);
+    assert.doesNotMatch(fs.readFileSync(require.resolve('../website/app/lib/heal/store'), 'utf8'), /CREATE\s+(UNIQUE\s+)?(TABLE|INDEX)/i);
+    const statementsInBaseline = fs.readFileSync(path.join(ROOT, 'website/migrations/schema/0001_baseline.sql'), 'utf8').replace(/\s+/g, ' ');
+    assert.ok(/ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'sentry'/.test(statementsInBaseline));
+    assert.ok(/ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS source_id TEXT/.test(statementsInBaseline));
+    assert.ok(/CREATE INDEX IF NOT EXISTS \w+ ON heal_log \(kind, source_id\)/.test(statementsInBaseline));
+  });
+
+  it('heal store: a schema that is behind or an unreadable ledger throws schema_not_checked and issues no statement (control: current proceeds)', async () => {
+    let seen = 0;
+    async function counted() { seen += 1; return []; }
+    ledger.at(0);
+    await assert.rejects(() => healStore.ensureHealLogTable(counted), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    ledger.unreadable();
+    await assert.rejects(() => healStore.ensureHealLogTable(counted), /ledger unreadable/);
+    assert.equal(seen, 0);
+    ledger.at(1);
+    assert.equal((await healStore.ensureHealLogTable(counted)).uniqueIndex, 'ensured');
+    assert.equal(seen, 1, 'current schema: exactly the one duplicate measurement');
   });
 
   it('D1: a usage_events INSERT the ledger refuses → the row is finished honestly, the action fails ledgerWriteFailed, a human is paged', async () => {
@@ -1205,7 +1220,7 @@ describe('fixer follow-ups (review 04c91058)', () => {
     assert.equal((src.match(/'run logs not readable'/g) || []).length, 1, 'the literal appears once');
   });
 
-  it('H2: the (kind, source_id) unique index is created only when no duplicate key exists among the rows', async () => {
+  it('H2: the (kind, source_id) unique index is baseline-owned; the store only measures duplicates and says so', async () => {
     async function recorderWith(duplicates) {
       const statements = [];
       async function sql(strings) {
@@ -1217,9 +1232,10 @@ describe('fixer follow-ups (review 04c91058)', () => {
       const out = await healStore.ensureHealLogTable(sql);
       return { statements, out };
     }
+    const joined = fs.readFileSync(path.join(ROOT, 'website/migrations/schema/0001_baseline.sql'), 'utf8').replace(/\s+/g, ' ');
+    assert.match(joined, /CREATE UNIQUE INDEX IF NOT EXISTS idx_heal_log_kind_source_unique ON heal_log \(kind, source_id\) WHERE source_id IS NOT NULL/);
     const clean = await recorderWith(0);
-    const unique = clean.statements.filter((s) => /CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON heal_log \(kind, source_id\) WHERE source_id IS NOT NULL/.test(s));
-    assert.equal(unique.length, 1, clean.statements.join('\n'));
+    assert.equal(clean.statements.filter((s) => /CREATE/.test(s)).length, 0, clean.statements.join('\n'));
     assert.equal(clean.out.duplicateKeys, 0);
     assert.equal(clean.out.uniqueIndex, 'ensured');
     const dirty = await recorderWith(2);
@@ -1230,15 +1246,15 @@ describe('fixer follow-ups (review 04c91058)', () => {
     assert.ok(clean.statements.some((s) => /SELECT COUNT\(\*\)::int AS duplicates FROM \(SELECT kind, source_id FROM heal_log WHERE source_id IS NOT NULL GROUP BY kind, source_id HAVING COUNT\(\*\) > 1\)/.test(s)));
   });
 
-  it('H2: a CREATE UNIQUE INDEX the database refuses (a race) never takes the sweep down — reported, not thrown', async () => {
+  it('H2: a duplicates measurement the database refuses never takes the sweep down — reported, not thrown', async () => {
     async function sql(strings) {
       const text = strings.join('$').replace(/\s+/g, ' ');
-      if (/AS duplicates FROM/.test(text)) return [{ duplicates: 0 }];
-      if (/CREATE UNIQUE INDEX/.test(text)) throw new Error('could not create unique index "idx_heal_log_kind_source_unique"');
+      if (/AS duplicates FROM/.test(text)) throw new Error('relation "heal_log" is locked');
       return [];
     }
     const out = await healStore.ensureHealLogTable(sql);
-    assert.match(out.uniqueIndex, /^refused: could not create unique index/);
+    assert.equal(out.duplicateKeys, null);
+    assert.match(out.uniqueIndex, /^refused: duplicates not measurable: relation "heal_log" is locked/);
     const sweepSql = withQueue(makeMockSql());
     const summary = await runMedicSweep(healthyDeps(sweepSql));
     assert.equal(summary.ran, true, 'the sweep still runs over the fake (which answers 0 duplicates)');

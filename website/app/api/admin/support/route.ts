@@ -30,6 +30,15 @@ export const runtime = "nodejs";
 
 const NO_STORE = { "cache-control": "no-store" };
 
+function notChecked(err: unknown) {
+  return (err as { code?: string } | null)?.code === "schema_not_checked";
+}
+
+// ADR-003: the migration runner owns the support tables. A database behind the schema is not checked.
+function schemaBehind(err: unknown) {
+  return NextResponse.json({ ok: false, state: "not_checked", error: "schema not checked", reason: (err as { reason?: string }).reason ?? null }, { status: 503, headers: NO_STORE });
+}
+
 export async function GET(req: NextRequest) {
   const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
@@ -40,6 +49,7 @@ export async function GET(req: NextRequest) {
     const report = await supportReport({ sql: getDb(), env: process.env });
     return NextResponse.json({ ok: true, ...report }, { headers: NO_STORE });
   } catch (err) {
+    if (notChecked(err)) return schemaBehind(err);
     console.warn("[admin/support] report failed:", err instanceof Error ? err.message : String(err));
     return NextResponse.json({ ok: false, error: "could not load the support report" }, { status: 500, headers: NO_STORE });
   }
@@ -66,6 +76,7 @@ export async function POST(req: NextRequest) {
     const value = await store.setModelControl(sql, { on: body.model === "on", by: await adminLoginOfAsync(req) });
     return NextResponse.json({ ok: true, model: value }, { headers: NO_STORE });
   } catch (err) {
+    if (notChecked(err)) return schemaBehind(err);
     console.warn("[admin/support] control write failed:", err instanceof Error ? err.message : String(err));
     return NextResponse.json({ ok: false, error: "could not change the control" }, { status: 500, headers: NO_STORE });
   }
