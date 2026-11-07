@@ -5,7 +5,14 @@
 const path = require('path');
 const fs = require('fs');
 
-const MANIFEST = require('./module-manifest');
+// The generator rebuilds this file by loading the registry, so a missing manifest
+// must not stop the registry loading (GT-F.151); descriptions are then empty.
+let MANIFEST = {};
+try {
+  MANIFEST = require('./module-manifest');
+} catch (err) { // error-ok — only a missing manifest is tolerated; anything else is a real defect
+  if (!(err && err.code === 'MODULE_NOT_FOUND' && String(err.message).includes('module-manifest'))) throw err;
+}
 
 const BUILT_IN_MODULES = {
   syntax: '../modules/syntax.js',
@@ -155,6 +162,15 @@ function describeLoadError(err) {
   return `${name}: ${message}`;
 }
 
+const MODULE_LOAD_FAILED = 'GATETEST_MODULE_LOAD_FAILED';
+
+/** The usage error for a registered module whose file threw on load: NOT CHECKED, never "unknown module". */
+function moduleLoadFailureError(name, reason) {
+  const err = new Error(`Module "${name}" is registered but failed to load, so it was NOT CHECKED: ${reason}`);
+  err.code = MODULE_LOAD_FAILED;
+  return err;
+}
+
 class ModuleRegistry {
   constructor() {
     // paths: built-in name -> file, in registration order; nothing is required
@@ -261,4 +277,4 @@ class ModuleRegistry {
   }
 }
 
-module.exports = { ModuleRegistry, BUILT_IN_MODULES };
+module.exports = { ModuleRegistry, BUILT_IN_MODULES, moduleLoadFailureError, MODULE_LOAD_FAILED };

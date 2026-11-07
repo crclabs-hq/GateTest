@@ -99,3 +99,19 @@ test('GateTest.runModule runs the module and loads no unrelated module file', ()
   assert.ok(out.loaded.includes('syntax.js'));
   assert.ok(out.loaded.length < 8, `loaded ${out.loaded.length}: ${out.loaded.join(', ')}`);
 });
+
+test('GT-F.151: the generator rebuilds a deleted manifest from nothing, byte-identical to the committed one', () => {
+  const { makeTempDir } = require('./helpers/tmp-dir');
+  const tree = makeTempDir('gt-manifest-boot-');
+  fs.cpSync(path.join(ROOT, 'src'), path.join(tree, 'src'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'lib'), path.join(tree, 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(tree, 'scripts'));
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'generate-module-manifest.js'), path.join(tree, 'scripts', 'generate-module-manifest.js'));
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(tree, 'node_modules'), 'dir');
+  const copy = path.join(tree, 'src', 'core', 'module-manifest.js');
+  fs.rmSync(copy);
+  // Control: the tree really has no manifest, so the run below proves the bootstrap.
+  assert.strictEqual(fs.existsSync(copy), false);
+  execFileSync(process.execPath, [path.join(tree, 'scripts', 'generate-module-manifest.js')], { encoding: 'utf8', timeout: 50000 });
+  assert.strictEqual(fs.readFileSync(copy, 'utf8'), fs.readFileSync(path.join(ROOT, 'src', 'core', 'module-manifest.js'), 'utf8'));
+});
