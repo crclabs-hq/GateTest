@@ -188,6 +188,7 @@ describe('takeSnapshot: versions, Neon, pooler, timeout (ADR-003 stage 3a review
     assert.equal(r.ok, true);
     assert.equal(r.kind, 'dump');
     assert.deepEqual(fs.readdirSync(dir), ['20261106T100000Z_3_to_4.dump']);
+    assert.equal(r.verified, undefined, 'CONTROL: a real verified dump carries no unverified flag');
   });
 
   it('16 vs 17 on Neon: no dump; a 0600 restore-point file with host, LSN, both majors and the reason, never the credentials', async () => {
@@ -201,6 +202,9 @@ describe('takeSnapshot: versions, Neon, pooler, timeout (ADR-003 stage 3a review
     const rec = JSON.parse(raw);
     assert.deepEqual([rec.host, rec.lsn, rec.pgDumpMajor, rec.serverMajor], ['ep-cool-123.eu-west-2.aws.neon.tech', '0/1A2B3C8', 16, 17]);
     assert.match(rec.reason, /older than server 17/);
+    assert.equal(rec.verified, false, 'the record says it is unverified');
+    assert.equal(r.verified, false);
+    assert.match(rec.reason, /UNVERIFIED/);
     assert.doesNotMatch(raw, /TOPSECRET|gt:/);
     assert.ok(!fs.existsSync(s.log) || !/-Fc/.test(fs.readFileSync(s.log, 'utf8')), 'pg_dump -Fc was not run');
   });

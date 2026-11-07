@@ -136,7 +136,7 @@
 #                commit before PR 7013 — deploy-on-box.sh warns and builds);
 #                "" when no attempt has said. Carried like deployNode.
 #   migrateOverride  "<mode>: <reason>" when this attempt consumed the operator
-#                override file (deploy-on-box.sh's `[deploy] migrate: OVERRIDE`
+#                override file (recorded by deploy-on-box.sh in $STATUS_FILE.override, not read from the log; its `[deploy] migrate: OVERRIDE`
 #                line, the audit trail of docs/deploy/PULL-DEPLOY.md "The
 #                operator override"); "" otherwise. NOT carried: it records one
 #                attempt. The reason is charset-limited by deploy-on-box.sh.
@@ -782,6 +782,13 @@ DEPLOY_LOG="$STATUS_FILE.deploy.log"
 if ! mkdir -p "$(dirname "$DEPLOY_LOG")" || ! (umask 077 && : > "$DEPLOY_LOG" && chmod 600 "$DEPLOY_LOG"); then
   echo "[pull-deploy] WARNING: could not create $DEPLOY_LOG — a failure will be reported without its step" >&2
 fi
+# The record deploy-on-box.sh writes when it consumes the operator override
+# (a file, not a log line: see "The operator override this attempt consumed").
+OVERRIDE_RECORD="$STATUS_FILE.override"
+if ! rm -f "$OVERRIDE_RECORD"; then
+  echo "[pull-deploy] WARNING: could not clear $OVERRIDE_RECORD - migrateOverride may be stale" >&2
+fi
+export GATETEST_OVERRIDE_RECORD="$OVERRIDE_RECORD"
 set +e
 if [ "$RESTART_MODE" = "in-place" ]; then
   git show origin/main:scripts/deploy/deploy-on-box.sh | env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} GATETEST_APP_DIR="$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"} 2>&1 | tee "$DEPLOY_LOG"
@@ -828,14 +835,12 @@ if [ -n "$TOOLCHAIN_LINE" ]; then
   fi
 fi
 
-# The operator override this attempt consumed (header, migrateOverride).
-if [ -r "$DEPLOY_LOG" ]; then
-  OVERRIDE_LINE=""
-  if ! OVERRIDE_LINE="$(grep -a '^\[deploy\] migrate: OVERRIDE ' "$DEPLOY_LOG" | tail -n1)"; then OVERRIDE_LINE=""; fi
-  if [ -n "$OVERRIDE_LINE" ]; then
-    OV_REST="${OVERRIDE_LINE#\[deploy\] migrate: OVERRIDE }"
-    MIGRATE_OVERRIDE="${OV_REST%% by operator file: *}: ${OV_REST#* by operator file: }"
-  fi
+# The operator override this attempt consumed (header, migrateOverride). Read
+# from the record file deploy-on-box.sh writes, NEVER grepped out of
+# $DEPLOY_LOG: that log carries npm/next build output, and a line shaped like
+# the marker there would spoof the field. override_or_empty re-validates it.
+if [ -r "$OVERRIDE_RECORD" ]; then
+  if ! MIGRATE_OVERRIDE="$(head -n1 "$OVERRIDE_RECORD" | tr -d '\r')"; then MIGRATE_OVERRIDE=""; fi
 fi
 
 if [ "$DEPLOY_RC" -eq 0 ]; then
