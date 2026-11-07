@@ -14,7 +14,7 @@ const { ModuleRegistry } = require('../src/core/registry');
 
 const FILE = path.join(__dirname, '..', 'src', 'core', 'module-manifest.js');
 
-const MARKER = '// gluecron:allow-static-scan no-slop-ok \u2014 generated description text, not code';
+const MARKER = '// no-slop-ok gluecron:allow-static-scan \u2014 generated description text, not code';
 
 const HEADER = [
   "'use strict';",
