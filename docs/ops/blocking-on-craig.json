@@ -1,6 +1,16 @@
 {
-          "updated": "2026-11-07",
+          "updated": "2026-11-09",
           "items": [
+    {
+      "id": "gluecron-gatetest-shared-secret-mismatch",
+      "title": "Re-sync the Gluecron-to-GateTest shared secret: every merge on ccantynz/gatetest is refused with 401 invalid signature",
+      "since": "2026-11-09",
+      "unblocks": "Every merge, and so every production deploy. Gluecron's merge gate calls GateTest and gets 401 invalid signature (measured 2026-11-09T19:17Z on PR 8359). GateTest has the secret set (the endpoint answers 401, not 503), but the value no longer matches. The last good merge was 8356 at 2026-11-07T20:29Z.",
+      "step": "1 Pick one value for GLUECRON_EMITTER_SECRET. 2 Type it into GateTest's /admin/secrets (or the box env file) and into Gluecron's GateTest integration secret, keyboard only, never in chat. 3 Tell the session; it merges 8359, 8362, 8363 and the session-close PR. Do not unset GATETEST_URL on Gluecron: that ungates the repo silently.",
+      "where": "gatetest.io/admin/secrets; Gluecron admin integrations",
+      "priority": 1,
+      "done": false
+    },
     {
       "id": "ci-runner-box",
       "title": "Give GateTest its own Gluecron CI runner: order gatetest-ci-1 and finish ADR-013 section 9 (GT-F.149)",
