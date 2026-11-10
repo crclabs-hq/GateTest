@@ -29,7 +29,7 @@ const GITHUB_DOMAIN = "github.com";
 const GITHUB_HOSTS = Object.freeze([GITHUB_DOMAIN, `api.${GITHUB_DOMAIN}`, `codeload.${GITHUB_DOMAIN}`]);
 /** The REST API origin, the destination every GitHub-bound header is checked against. */
 const GITHUB_API_ORIGIN = `https://api.${GITHUB_DOMAIN}`;
-const { merjaxEnv, gitHostBaseUrl, isGitHostDomain, DEFAULT_GIT_HOST_URL: DEFAULT_GLUECRON_BASE_URL } = require("./git-host-config");
+const { merjaxEnv, gitHostBaseUrl, isSameGitHost, DEFAULT_GIT_HOST_URL: DEFAULT_GLUECRON_BASE_URL } = require("./git-host-config");
 const GITHUB_TOKEN_PREFIXES = Object.freeze(["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]);
 const GLUECRON_TOKEN_PREFIX = "glc_";
 
@@ -98,8 +98,8 @@ function credentialMayGoTo(url, token) {
   const host = parsed.hostname.toLowerCase();
   if (!host) return false;
   if (isGithubHost(host)) return parsed.protocol === "https:" && !isGluecronToken(token);
-  // merjax.com and gluecron.com are one host: while the configured host is on either, both qualify.
-  if (host === gluecronHost() || (isGitHostDomain(gluecronHost()) && isGitHostDomain(host))) {
+  // merjax.com and gluecron.com are one host: exactly those two names twin each other; never a subdomain. The port is not part of the scope (pre-existing).
+  if (isSameGitHost(gluecronHost(), host)) {
     const schemeOk = parsed.protocol === "https:" || (parsed.protocol === "http:" && gluecronScheme() === "http:");
     return schemeOk && isGluecronToken(token);
   }

@@ -54,6 +54,24 @@ function isGitHostDomain(hostname) {
 }
 
 /**
+ * Credential scope: is `host` the SAME host as `configured`? Exactly the same
+ * hostname, or, when `configured` is exactly one of the two domain names, the
+ * other of those two exact names. Never a subdomain (foo.merjax.com is not it),
+ * never a suffix match. Use this, not isGitHostDomain, wherever a token is attached.
+ * @param {unknown} configured
+ * @param {unknown} host
+ * @returns {boolean}
+ */
+function isSameGitHost(configured, host) {
+  if (typeof configured !== 'string' || typeof host !== 'string') return false;
+  const c = configured.trim().toLowerCase();
+  const h = host.trim().toLowerCase();
+  if (!c || !h) return false;
+  if (c === h) return true;
+  return GIT_HOST_DOMAINS.includes(c) && GIT_HOST_DOMAINS.includes(h);
+}
+
+/**
  * Read a git-host environment variable: MERJAX_<suffix>, else the legacy
  * GLUECRON_<suffix>. Empty or whitespace-only counts as unset. Returns the raw
  * string or undefined; never logs.
@@ -88,6 +106,7 @@ module.exports = {
   GIT_HOST_DOMAINS,
   GIT_HOST_REPO_URL_RE,
   isGitHostDomain,
+  isSameGitHost,
   merjaxEnv,
   gitHostBaseUrl,
 };

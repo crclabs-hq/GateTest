@@ -125,3 +125,37 @@ describe('runtime code reads the git host through the one config', () => {
     assert.deepStrictEqual(quiet, []);
   });
 });
+
+describe('stored keys do not move with the rename (merjax.com and gluecron.com map to one value)', () => {
+  const { canonicalScanHost, hostDomainOf, repoUrlFor } = require('../website/app/lib/scan-history-store');
+  const { normalizeOwnerScope } = require('../website/app/lib/no-slop-gate-store');
+
+  it('scan history: a merjax.com host maps to the stored gluecron.com host, github.com stays itself', () => {
+    assert.strictEqual(canonicalScanHost('merjax.com'), 'gluecron.com');
+    assert.strictEqual(canonicalScanHost('gluecron.com'), 'gluecron.com');
+    assert.strictEqual(repoUrlFor(canonicalScanHost('merjax.com'), 'o/r'), repoUrlFor('gluecron.com', 'o/r'));
+    assert.strictEqual(canonicalScanHost('github.com'), 'github.com');
+    assert.notStrictEqual(canonicalScanHost('github.com'), canonicalScanHost('merjax.com'));
+    assert.strictEqual(hostDomainOf('gluecron'), 'gluecron.com');
+  });
+
+  it('no-slop owner scope: both URLs give the same scope; a github.com URL does not', () => {
+    const a = normalizeOwnerScope('https://merjax.com/acme/widgets');
+    const b = normalizeOwnerScope('https://gluecron.com/acme/widgets');
+    assert.strictEqual(a, 'gluecron.com/acme');
+    assert.strictEqual(a, b);
+    assert.strictEqual(normalizeOwnerScope('https://github.com/acme/widgets'), 'github.com/acme');
+    assert.notStrictEqual(normalizeOwnerScope('https://github.com/acme/widgets'), a);
+  });
+});
+
+describe('isSameGitHost — credential scope is exact, never a subdomain', () => {
+  it('exact equality, or the two exact twin names', () => {
+    assert.strictEqual(engine.isSameGitHost('merjax.com', 'gluecron.com'), true);
+    assert.strictEqual(engine.isSameGitHost('gluecron.com', 'merjax.com'), true);
+    assert.strictEqual(engine.isSameGitHost('git.example.com', 'git.example.com'), true);
+    for (const [c, h] of [['merjax.com', 'foo.merjax.com'], ['merjax.com', 'www.gluecron.com'], ['git.example.com', 'merjax.com'], ['merjax.com', 'evilmerjax.com'], ['', ''], [undefined, 'merjax.com']]) {
+      assert.strictEqual(engine.isSameGitHost(c, h), false, `${c} ${h}`);
+    }
+  });
+});
