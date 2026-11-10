@@ -998,6 +998,16 @@
                               "where": "the gatetest.io DNS provider",
                               "priority": 2,
                               "done": false
+                    },
+                    {
+                              "id": "merjax-host-unreachable-2026-11-10",
+                              "title": "The git host (merjax.com / gluecron.com) refuses connections",
+                              "since": "2026-11-10",
+                              "unblocks": "Pushing eight reviewed package fixes, gate runs for ten fixed PRs, every draft PR for wave 5, and all merges.",
+                              "step": "Bring merjax.com back up (measured unreachable 2026-11-10T20:50Z to 21:19Z, curl code 000 on both hostnames; gatetest.io unaffected). If it was taken down on purpose, nothing to do but say so.",
+                              "where": "the Merjax box",
+                              "priority": 1,
+                              "done": false
                     }
           ]
 }
