@@ -41,11 +41,8 @@ const { isAutomaticFixCaller, bookFixSpend, withPaidRun } = require("@/app/lib/s
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
   bookFixSpend: (opts: { run: object; automatic: boolean; snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }; model: string }) => Promise<{ recorded: boolean; reason?: string }>;
 };
-import {
-  CUSTOMER_COOKIE_NAME,
-  getOAuthConfig,
-  verifyCustomerSession,
-} from "@/app/lib/customer-session";
+import { CUSTOMER_COOKIE_NAME, getOAuthConfig } from "@/app/lib/customer-session";
+import { accountFromToken } from "@/app/lib/verified-account";
 import {
   createBranch,
   fetchBlob,
@@ -1557,27 +1554,29 @@ export async function POST(req: NextRequest) {
       const cookieStore = await cookies();
       const sessionCookie = cookieStore.get(CUSTOMER_COOKIE_NAME);
       if (sessionCookie && sessionCookie.value) {
-        const payload = verifyCustomerSession(sessionCookie.value, oauthStatus.config.sessionSecret);
-        // A signed-in customer's e-mail is the strongest identity for the
-        // usage ledger — it is the same one their dashboard session carries.
-        if (payload && typeof payload.e === "string" && payload.e && !ledgerEmail) {
-          ledgerEmail = payload.e;
+        const account = accountFromToken(sessionCookie.value, oauthStatus.config.sessionSecret);
+        // A signed-in customer's VERIFIED e-mail is the strongest identity for
+        // the usage ledger — it is the same one their dashboard session carries.
+        // An unverified address never names a meter (it would bill someone else's).
+        if (account.state === "verified" && !ledgerEmail) {
+          ledgerEmail = account.email;
         }
-        if (payload && typeof payload.a === "string" && payload.a) {
+        const sessionToken = account.state === "signed_out" ? null : account.accessToken;
+        if (sessionToken) {
           // Probe — does the session's OAuth token actually grant access
           // to THIS repo? OAuth tokens are user-scoped so the user might
           // not have access to the pasted repo URL.
           const probeRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
             method: "GET",
             headers: {
-              Authorization: `Bearer ${payload.a}`,
+              Authorization: `Bearer ${sessionToken}`,
               Accept: "application/vnd.github+json",
               "X-GitHub-Api-Version": "2022-11-28",
               "User-Agent": "GateTest-Session-OAuth/1.0",
             },
           });
           if (probeRes.status === 200) {
-            sessionResolvedToken = payload.a;
+            sessionResolvedToken = sessionToken;
           }
           // 401 / 404 / other — fall through to PAT / server cascade.
         }

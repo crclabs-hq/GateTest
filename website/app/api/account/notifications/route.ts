@@ -14,39 +14,32 @@
  *                          pointed at this not-yet-built page).
  *
  * Identity for the session path comes from the VERIFIED session cookie,
- * never the request body — same rule as /api/dashboard.
+ * never the request body — same rule as /api/dashboard: an address the
+ * provider did not verify is refused (403 email_not_verified).
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import crypto from "crypto";
 import { getDb } from "@/app/lib/db";
-import {
-  getOAuthConfig,
-  verifyCustomerSession,
-  CUSTOMER_COOKIE_NAME,
-} from "@/app/lib/customer-session";
+import { emailNotVerified, sessionAccount } from "@/app/lib/verified-account";
 
 const { ensureSchema, verifyUnsubscribeToken } = require("@/app/lib/release-notifier");
 
 export const dynamic = "force-dynamic";
 
-async function sessionEmail(): Promise<string | null> {
-  const oauth = getOAuthConfig();
-  if (!oauth.ok || !oauth.config) return null;
-  const cookieStore = await cookies();
-  const token = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value;
-  const session = verifyCustomerSession(token, oauth.config.sessionSecret);
-  if (!session || typeof session.e !== "string" || !session.e.includes("@")) return null;
-  return session.e.trim().toLowerCase();
+/** The session's verified address, or the refusal to return as is (401 signed out, 403 not verified). */
+async function sessionEmail(): Promise<{ email: string } | { refusal: NextResponse }> {
+  const account = await sessionAccount();
+  if (account.state === "verified") return { email: account.email };
+  if (account.state === "unverified") return { refusal: emailNotVerified() };
+  return { refusal: NextResponse.json({ error: "Sign in to manage notification settings" }, { status: 401 }) };
 }
 
 export async function GET() {
-  const email = await sessionEmail();
-  if (!email) {
-    return NextResponse.json({ error: "Sign in to manage notification settings" }, { status: 401 });
-  }
+  const who = await sessionEmail();
+  if ("refusal" in who) return who.refusal;
+  const email = who.email;
   try {
     const sql = getDb();
     await ensureSchema(sql);
@@ -96,10 +89,9 @@ export async function POST(req: NextRequest) {
   // credential here, so the write must come from this site (the token path above
   // is authenticated by its signed token and needs no Origin).
   if (!csrfOk(req)) return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
-  const email = await sessionEmail();
-  if (!email) {
-    return NextResponse.json({ error: "Sign in to manage notification settings" }, { status: 401 });
-  }
+  const who = await sessionEmail();
+  if ("refusal" in who) return who.refusal;
+  const email = who.email;
   if (typeof body.optIn !== "boolean") {
     return NextResponse.json({ error: "optIn (boolean) is required" }, { status: 400 });
   }
