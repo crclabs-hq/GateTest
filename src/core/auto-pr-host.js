@@ -21,7 +21,7 @@
  */
 
 const { runHostLabel } = require('./ci-run-url');
-const { merjaxEnv, DEFAULT_GIT_HOST_URL } = require('./git-host-config');
+const { merjaxEnv, isSameGitHost, DEFAULT_GIT_HOST_URL } = require('./git-host-config');
 
 const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 
@@ -75,8 +75,12 @@ function _hostnameOf(value) {
 
 /**
  * 'github' | 'gluecron' | 'other' for a parsed remote.
- * A self-hosted Merjax is recognised by MERJAX_BASE_URL (alias GLUECRON_BASE_URL); a GitHub
- * Enterprise host by GITHUB_SERVER_URL (set on Actions runners).
+ * 'gluecron' means "the git host we hold a token for": the remote host must be
+ * the EXACT configured host (MERJAX_BASE_URL / alias GLUECRON_BASE_URL, default
+ * merjax.com), or the other exact twin name (merjax.com / gluecron.com). A
+ * subdomain of the git host is 'other': the token is never sent to it unless the
+ * base URL names that exact host. A GitHub Enterprise host is recognised by
+ * GITHUB_SERVER_URL (set on Actions runners).
  * @param {{host: string}|null} remote
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {'github'|'gluecron'|'other'}
@@ -84,11 +88,15 @@ function _hostnameOf(value) {
 function classifyRemote(remote, env = process.env) {
   if (!remote || !remote.host) return 'other';
   const host = remote.host;
-  if (runHostLabel(`https://${host}/`) === 'Gluecron') return 'gluecron';
-  if (host === _hostnameOf(merjaxEnv('BASE_URL', env))) return 'gluecron';
+  if (isSameGitHost(_configuredHost(env), host)) return 'gluecron';
   if (GITHUB_HOSTS.has(host)) return 'github';
   if (host === _hostnameOf(env.GITHUB_SERVER_URL)) return 'github';
   return 'other';
+}
+
+/** Hostname of the configured git host: MERJAX_BASE_URL (alias GLUECRON_BASE_URL), else the default. */
+function _configuredHost(env) {
+  return _hostnameOf(merjaxEnv('BASE_URL', env)) || _hostnameOf(DEFAULT_GIT_HOST_URL);
 }
 
 function _notOpened(host, reason) {
@@ -120,6 +128,10 @@ async function openPullRequest(p) {
   }
   if (host === 'gluecron') return openGluecronPr(p, remote, env);
   const where = remote ? remote.host : 'no recognisable origin remote';
+  if (remote && runHostLabel(`https://${remote.host}/`) === 'Gluecron') {
+    // Not attempted, and why: the token goes only to the configured host itself.
+    return _notOpened(host, `remote host "${remote.host}" is a subdomain of the git host, not the configured host "${_configuredHost(env)}", so the API token is not sent to it — set MERJAX_BASE_URL to https://${remote.host} if that is your instance, or open the PR from branch ${p.head} into ${p.base} by hand`);
+  }
   return _notOpened(host, `no pull-request integration for git host "${where}" (supported: GitHub, Gluecron) — open the PR from branch ${p.head} into ${p.base} by hand`);
 }
 
