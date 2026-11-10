@@ -30,6 +30,7 @@ import https from "https";
 // next/server (which isn't resolvable outside the Next.js build).
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { SITE_URL } from "@/app/lib/site-url";
+import { GIT_HOST_DOMAINS } from "@/app/lib/git-host-config";
 import { trackFunnel } from "@/app/lib/adoption-track";
 // Sales pause (Craig 2026-10-01) — the one switch that stops checkout.
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
@@ -144,10 +145,10 @@ export async function POST(req: NextRequest) {
   } else if (input.tier !== "mcp") {
     if (
       !input.repoUrl ||
-      !(input.repoUrl.includes("github.com") || input.repoUrl.includes("gluecron.com"))
+      !(input.repoUrl.includes("github.com") || GIT_HOST_DOMAINS.some((d) => (input.repoUrl ?? "").includes(d)))
     ) {
       return NextResponse.json(
-        { error: "A valid GitHub or Gluecron repository URL is required" },
+        { error: "A valid GitHub or Merjax repository URL is required" },
         { status: 400 }
       );
     }

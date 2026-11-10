@@ -24,6 +24,11 @@ import { loadRepoFiles, resolveRepoAuth, isRepoNotFound } from "@/app/lib/gluecr
 import { runEngineForTier, CLI_ENGINE_TIERS } from "@/app/lib/scan-engine-dispatch";
 import { TIERS } from "@/app/lib/scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { GIT_HOST_REPO_URL_RE, merjaxEnv } = require("@/app/lib/git-host-config") as {
+  GIT_HOST_REPO_URL_RE: RegExp;
+  merjaxEnv: (suffix: string, env?: Record<string, string | undefined>) => string | undefined;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
 };
@@ -309,13 +314,13 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     return NextResponse.json({ error: "Missing repo URL" }, { status: 400 });
   }
 
-  // Accept gluecron.com URLs first; fall back to github.com for URLs
+  // Accept merjax.com (and the old gluecron.com) URLs first; fall back to github.com for URLs
   // still in customer bookmarks during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
+  const gluecronMatch = repoUrl.match(GIT_HOST_REPO_URL_RE);
   const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
   const repoMatch = gluecronMatch || githubMatch;
   if (!repoMatch) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)" }, { status: 400 });
   }
 
   const owner = repoMatch[1];
@@ -577,8 +582,8 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
   // env vars are configured. Failure here MUST NOT break the sync response.
   if (
     source === "gluecron" &&
-    process.env.GLUECRON_CALLBACK_URL &&
-    process.env.GLUECRON_CALLBACK_SECRET
+    merjaxEnv("CALLBACK_URL") &&
+    merjaxEnv("CALLBACK_SECRET")
   ) {
     try {
       await sendGluecronCallback({

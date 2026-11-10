@@ -9,7 +9,7 @@
  * branch was pushed and the PR step failed. Now:
  *
  *   github   -> the `gh` CLI, unchanged
- *   gluecron -> GluecronBridge.createPullRequest, token from GLUECRON_API_TOKEN
+ *   gluecron -> GluecronBridge.createPullRequest, token from MERJAX_API_TOKEN (alias GLUECRON_API_TOKEN)
  *   other    -> not opened, and it says so (three-state: opened / not opened
  *               with a reason — never a silent success)
  *
@@ -21,6 +21,7 @@
  */
 
 const { runHostLabel } = require('./ci-run-url');
+const { merjaxEnv, DEFAULT_GIT_HOST_URL } = require('./git-host-config');
 
 const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 
@@ -74,7 +75,7 @@ function _hostnameOf(value) {
 
 /**
  * 'github' | 'gluecron' | 'other' for a parsed remote.
- * A self-hosted Gluecron is recognised by GLUECRON_BASE_URL; a GitHub
+ * A self-hosted Merjax is recognised by MERJAX_BASE_URL (alias GLUECRON_BASE_URL); a GitHub
  * Enterprise host by GITHUB_SERVER_URL (set on Actions runners).
  * @param {{host: string}|null} remote
  * @param {NodeJS.ProcessEnv} [env]
@@ -84,7 +85,7 @@ function classifyRemote(remote, env = process.env) {
   if (!remote || !remote.host) return 'other';
   const host = remote.host;
   if (runHostLabel(`https://${host}/`) === 'Gluecron') return 'gluecron';
-  if (host === _hostnameOf(env.GLUECRON_BASE_URL)) return 'gluecron';
+  if (host === _hostnameOf(merjaxEnv('BASE_URL', env))) return 'gluecron';
   if (GITHUB_HOSTS.has(host)) return 'github';
   if (host === _hostnameOf(env.GITHUB_SERVER_URL)) return 'github';
   return 'other';
@@ -123,13 +124,14 @@ async function openPullRequest(p) {
 }
 
 async function openGluecronPr(p, remote, env) {
-  if (!env.GLUECRON_API_TOKEN) {
-    return _notOpened('gluecron', 'GLUECRON_API_TOKEN is not set — create a token at https://gluecron.com/settings/tokens and export it, or open the PR by hand');
+  const token = merjaxEnv('API_TOKEN', env);
+  if (!token) {
+    return _notOpened('gluecron', `MERJAX_API_TOKEN (or GLUECRON_API_TOKEN) is not set — create a token at ${DEFAULT_GIT_HOST_URL}/settings/tokens and export it, or open the PR by hand`);
   }
   const BridgeClass = p.BridgeClass || require('./gluecron-bridge').GluecronBridge;
-  const baseUrl = env.GLUECRON_BASE_URL || `https://${remote.host}`;
+  const baseUrl = merjaxEnv('BASE_URL', env) || `https://${remote.host}`;
   try {
-    const bridge = new BridgeClass({ token: env.GLUECRON_API_TOKEN, baseUrl });
+    const bridge = new BridgeClass({ token, baseUrl });
     const pr = await bridge.createPullRequest(remote.owner, remote.repo, {
       title: p.title, body: p.body, head: p.head, base: p.base,
     });

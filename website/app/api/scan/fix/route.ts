@@ -22,6 +22,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
 import { cookies } from "next/headers";
+import { GIT_HOST_REPO_URL_RE } from "@/app/lib/git-host-config";
 import https from "https";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
@@ -1515,13 +1516,13 @@ export async function POST(req: NextRequest) {
   // spend: unpaid, so those scans (and their AI review) are gated and booked.
   return await withPaidRun<NextResponse>(!isAdmin, () => (runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
 
-  // Accept gluecron.com URLs first; fall back to github.com for links
+  // Accept merjax.com (and the old gluecron.com) URLs first; fall back to github.com for links
   // still in customer bookmarks during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
+  const gluecronMatch = repoUrl.match(GIT_HOST_REPO_URL_RE);
   const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
   const repoMatch = gluecronMatch || githubMatch;
   if (!repoMatch) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)" }, { status: 400 });
   }
 
   const owner = repoMatch[1];

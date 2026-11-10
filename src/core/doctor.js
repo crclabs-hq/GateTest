@@ -21,6 +21,7 @@ const path = require('path');
 const { execSync } = require('child_process');
 const { describeUnknownKey } = require('./config-keys');
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('./anthropic-config');
+const { merjaxEnv, DEFAULT_GIT_HOST_URL, GIT_HOST_NAME } = require('./git-host-config');
 
 // ANSI colour codes — terminal-only; html-aware viewers will see plain text.
 const C = {
@@ -267,15 +268,16 @@ async function runDoctor(opts = {}) {
   }
 
   // ── 6. Gluecron auth (optional — only if using dual-host) ─────────
-  if (process.env.GLUECRON_API_TOKEN) {
-    const token = process.env.GLUECRON_API_TOKEN;
-    if (token.startsWith('glc_')) {
-      record('ok', `GLUECRON_API_TOKEN set (length ${token.length})`);
+  const hostToken = merjaxEnv('API_TOKEN');
+  if (hostToken) {
+    const tokenVar = process.env.MERJAX_API_TOKEN && process.env.MERJAX_API_TOKEN.trim() ? 'MERJAX_API_TOKEN' : 'GLUECRON_API_TOKEN';
+    if (hostToken.startsWith('glc_')) {
+      record('ok', `${tokenVar} set (length ${hostToken.length})`);
     } else {
-      record('warn', `GLUECRON_API_TOKEN set but doesn't start with glc_ — probably invalid`, 'Generate a new PAT at https://gluecron.com/settings/tokens');
+      record('warn', `${tokenVar} set but doesn't start with glc_ — probably invalid`, `Generate a new PAT at ${DEFAULT_GIT_HOST_URL}/settings/tokens`);
     }
   } else {
-    record('info', `GLUECRON_API_TOKEN not set (only needed if using Gluecron as your git host)`);
+    record('info', `MERJAX_API_TOKEN (alias GLUECRON_API_TOKEN) not set (only needed if using ${GIT_HOST_NAME} as your git host)`);
   }
 
   // ── 6b. Public API platform — for third-party integration partners ────

@@ -144,15 +144,15 @@ async function checkDatabase(): Promise<Check> {
 async function checkGitHost(): Promise<Check> {
   const started = Date.now();
   // The base URL has a default (gluecron-client.ts); only the token is configuration.
-  if (!catalogue.isSet("GLUECRON_API_TOKEN", env())) {
-    return check("git-host", "warn", "Not configured — GLUECRON_API_TOKEN is not set, so private Gluecron repos cannot be read");
+  if (!catalogue.isSet("MERJAX_API_TOKEN", env())) {
+    return check("git-host", "warn", "Not configured — MERJAX_API_TOKEN (or GLUECRON_API_TOKEN) is not set, so private Merjax repos cannot be read");
   }
   try {
     const ping = await pingGluecron();
     if (ping.status !== 200) return check("git-host", "fail", `Ping answered HTTP ${ping.status}`, started);
     const user = await gluecronApi("GET", "/api/v2/user");
     if (user.status !== 200) {
-      return check("git-host", "fail", `Reachable, but the token was refused (HTTP ${user.status}) — check GLUECRON_API_TOKEN and its scope`, started);
+      return check("git-host", "fail", `Reachable, but the token was refused (HTTP ${user.status}) — check MERJAX_API_TOKEN and its scope`, started);
     }
     const data = user.data as { login?: string; username?: string };
     return check("git-host", "ok", `Reachable; authenticated as ${data.login || data.username || "an unnamed user"}`, started);

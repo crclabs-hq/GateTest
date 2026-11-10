@@ -32,6 +32,7 @@ import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-di
 import { loadRepoFiles, resolveRepoAuth } from "@/app/lib/gluecron-client";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
+import { GIT_HOST_REPO_URL_RE } from "@/app/lib/git-host-config";
 import { createFreeSuiteGuard, freeSuiteLimitWords, FREE_SUITE_RATE_LIMIT_MS } from "@/app/lib/free-suite-limit";
 
 // One definition of the free suite (file selection, cap, finding shape) and
@@ -118,12 +119,12 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
+  const gluecronMatch = repoUrl.match(GIT_HOST_REPO_URL_RE);
   const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
   const repoMatch = gluecronMatch || githubMatch;
   if (!repoMatch) {
     return NextResponse.json(
-      { ok: false, error: "expected a github.com or gluecron.com URL", hint: "e.g. https://github.com/vercel/next.js" },
+      { ok: false, error: "expected a github.com or merjax.com URL", hint: "e.g. https://github.com/vercel/next.js" },
       { status: 400 }
     );
   }

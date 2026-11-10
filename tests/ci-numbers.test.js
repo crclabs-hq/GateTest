@@ -220,7 +220,7 @@ describe('fetchRuns - paging, failure and the token', () => {
     let called = false;
     const r = await fetchRuns({ token: '', fetchImpl: async () => { called = true; return page([]); } });
     assert.equal(called, false);
-    assert.match(r.error, /GLUECRON_TOKEN is not set/);
+    assert.match(r.error, /MERJAX_TOKEN \(or GLUECRON_TOKEN\) is not set/);
     assert.deepEqual(r.runs, []);
   });
 

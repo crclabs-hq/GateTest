@@ -13,9 +13,9 @@
  * copy per the HTTP-only coupling rule. Source: Gluecron.com/GATETEST_HOOK.md.
  *
  * POST /api/events/push
- * Auth — ONE secret, GLUECRON_EMITTER_SECRET, accepted two ways:
- *   X-Signal-Signature: sha256=<hmac(GLUECRON_EMITTER_SECRET, rawBody)>
- *   Authorization: Bearer <GLUECRON_EMITTER_SECRET>
+ * Auth — ONE secret, MERJAX_EMITTER_SECRET (alias GLUECRON_EMITTER_SECRET), accepted two ways:
+ *   X-Signal-Signature: sha256=<hmac(MERJAX_EMITTER_SECRET, rawBody)>
+ *   Authorization: Bearer <MERJAX_EMITTER_SECRET>
  * Body (JSON) — Signal Bus shape:
  *   { eventId, eventType:'push.received', repository, sha, ref,
  *     pullRequestNumber, baseSha?, emittedAt }
@@ -39,6 +39,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
+const { merjaxEnv } = require('./git-host-config');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
@@ -224,11 +225,11 @@ async function processPushEvent({
   fetchImpl,
   baseUrl,
 }) {
-  const secret = env.GLUECRON_EMITTER_SECRET;
+  const secret = merjaxEnv('EMITTER_SECRET', env);
   if (!secret) {
     return {
       status: 503,
-      body: { error: 'GLUECRON_EMITTER_SECRET is not set' },
+      body: { error: 'MERJAX_EMITTER_SECRET is not set (the old name GLUECRON_EMITTER_SECRET still works)' },
     };
   }
 

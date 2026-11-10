@@ -114,7 +114,7 @@ describe('openPullRequest — Gluecron path', () => {
     });
     assert.equal(r.opened, false);
     assert.equal(r.host, 'gluecron');
-    assert.match(r.reason, /GLUECRON_API_TOKEN is not set/);
+    assert.match(r.reason, /MERJAX_API_TOKEN \(or GLUECRON_API_TOKEN\) is not set/);
     assert.equal(requests.length, 0);
     assert.equal(calls.length, 0);
   });

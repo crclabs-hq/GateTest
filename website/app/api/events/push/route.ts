@@ -6,8 +6,8 @@
  *
  *   POST /api/events/push
  *   Headers (one secret, either form):
- *     X-Signal-Signature: sha256=<hmac(GLUECRON_EMITTER_SECRET, rawBody)>
- *     Authorization: Bearer <GLUECRON_EMITTER_SECRET>
+ *     X-Signal-Signature: sha256=<hmac(MERJAX_EMITTER_SECRET, rawBody)>
+ *     Authorization: Bearer <MERJAX_EMITTER_SECRET>
  *     Content-Type: application/json
  *   Body — Signal Bus shape, OR Gluecron gate.ts's legacy
  *     { repository, ref, sha, baseSha?, source:"gluecron", mode } which is
@@ -29,7 +29,7 @@
  *     429 queue full, Retry-After: 30
  *     401 invalid signature
  *     400 malformed
- *     503 GLUECRON_EMITTER_SECRET missing
+ *     503 MERJAX_EMITTER_SECRET missing (GLUECRON_EMITTER_SECRET is the alias)
  *
  * Design rationale (Signal Bus E1):
  *   - Gluecron POSTs here on every push; we enqueue immediately and 202

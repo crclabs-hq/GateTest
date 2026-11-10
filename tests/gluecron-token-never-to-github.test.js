@@ -221,7 +221,7 @@ describe('the Gluecron token never reaches a github.com host', () => {
       const glcReads = gluecron.requests.filter((r) => /\/(tree|contents)\//.test(r.path));
       assert.ok(glcReads.length >= 2, `tree and contents were read from Gluecron: ${JSON.stringify(gluecron.requests)}`);
       for (const r of gluecron.requests) {
-        assert.strictEqual(r.hostname, 'gluecron.com');
+        assert.strictEqual(r.hostname, 'merjax.com');
         assert.strictEqual(r.auth, `Bearer ${secret}`, `${r.path} must carry the Gluecron credential`);
       }
 
@@ -361,7 +361,7 @@ describe('host-credential: the one function that builds an Authorization header'
     const [moved, normal] = gluecron.requests;
     assert.strictEqual(moved.hostname, 'evil.example');
     assert.strictEqual(moved.auth, '', 'the credential is withheld from another origin');
-    assert.strictEqual(normal.hostname, 'gluecron.com');
+    assert.strictEqual(normal.hostname, 'merjax.com');
     assert.strictEqual(normal.auth, `Bearer ${GLC_SECRET}`);
   });
 });

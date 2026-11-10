@@ -9,11 +9,11 @@
  * HostBridge + gluecron-client split is that callers shouldn't have to
  * care which host they're talking to beyond the import line.
  *
- * Auth: a single PAT carried in the `GLUECRON_API_TOKEN` env var (format:
+ * Auth: a single PAT carried in the `MERJAX_API_TOKEN` env var (alias `GLUECRON_API_TOKEN`) (format:
  * `glc_<64hex>`, `repo` scope). No JWT, no installation tokens — Gluecron
  * is PAT-first by design.
  *
- * Base URL: `GLUECRON_BASE_URL` (defaults to https://gluecron.com).
+ * Base URL: `MERJAX_BASE_URL` / `GLUECRON_BASE_URL` (defaults to https://merjax.com).
  *
  * Wire contract endpoints used here:
  *   GET  /api/v2/repos/:owner/:repo            — metadata / access probe
@@ -53,11 +53,15 @@ const hostCredential = require("./host-credential") as {
   bearerHeaderFor: (url: string, token: string) => Record<string, string>;
 };
 
-const DEFAULT_BASE_URL = "https://gluecron.com";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const gitHostConfig = require("./git-host-config") as {
+  gitHostBaseUrl: (env?: Record<string, string | undefined>) => string;
+  merjaxEnv: (suffix: string, env?: Record<string, string | undefined>) => string | undefined;
+};
 const GITHUB_API_TIMEOUT_MS = 60000;
 
 function getBaseUrl(): string {
-  const raw = process.env.GLUECRON_BASE_URL || DEFAULT_BASE_URL;
+  const raw = gitHostConfig.gitHostBaseUrl();
   return raw.replace(/\/+$/, "");
 }
 
@@ -73,7 +77,7 @@ function fetchWithTimeout(url: string, options?: RequestInit): Promise<Response>
 }
 
 function getToken(): string {
-  return process.env.GLUECRON_API_TOKEN || "";
+  return gitHostConfig.merjaxEnv("API_TOKEN") || "";
 }
 
 export function getGithubToken(): string {
@@ -261,7 +265,7 @@ export async function resolveRepoAuth(
     source: "none",
     error: glcToken
       ? `Gluecron could not access ${owner}/${repo}. Set GITHUB_TOKEN as fallback.`
-      : "No git host token configured. Set GLUECRON_API_TOKEN or GITHUB_TOKEN.",
+      : "No git host token configured. Set MERJAX_API_TOKEN (GLUECRON_API_TOKEN still works) or GITHUB_TOKEN.",
   };
 }
 

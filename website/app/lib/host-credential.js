@@ -29,12 +29,12 @@ const GITHUB_DOMAIN = "github.com";
 const GITHUB_HOSTS = Object.freeze([GITHUB_DOMAIN, `api.${GITHUB_DOMAIN}`, `codeload.${GITHUB_DOMAIN}`]);
 /** The REST API origin, the destination every GitHub-bound header is checked against. */
 const GITHUB_API_ORIGIN = `https://api.${GITHUB_DOMAIN}`;
-const DEFAULT_GLUECRON_BASE_URL = "https://gluecron.com";
+const { merjaxEnv, gitHostBaseUrl, isGitHostDomain, DEFAULT_GIT_HOST_URL: DEFAULT_GLUECRON_BASE_URL } = require("./git-host-config");
 const GITHUB_TOKEN_PREFIXES = Object.freeze(["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]);
 const GLUECRON_TOKEN_PREFIX = "glc_";
 
 function gluecronToken() {
-  return process.env.GLUECRON_API_TOKEN || "";
+  return merjaxEnv("API_TOKEN") || "";
 }
 
 function githubEnvTokens() {
@@ -43,7 +43,7 @@ function githubEnvTokens() {
 
 /** The Gluecron web/API host, from the same variable gluecron-client reads. */
 function gluecronHost() {
-  const raw = process.env.GLUECRON_BASE_URL || DEFAULT_GLUECRON_BASE_URL;
+  const raw = gitHostBaseUrl();
   try {
     return new URL(raw).hostname.toLowerCase();
   } catch {
@@ -54,7 +54,7 @@ function gluecronHost() {
 /** The configured Gluecron scheme ("https:" unless the base URL is a local http box). */
 function gluecronScheme() {
   try {
-    return new URL(process.env.GLUECRON_BASE_URL || DEFAULT_GLUECRON_BASE_URL).protocol;
+    return new URL(gitHostBaseUrl()).protocol;
   } catch {
     return "https:";
   }
@@ -98,7 +98,8 @@ function credentialMayGoTo(url, token) {
   const host = parsed.hostname.toLowerCase();
   if (!host) return false;
   if (isGithubHost(host)) return parsed.protocol === "https:" && !isGluecronToken(token);
-  if (host === gluecronHost()) {
+  // merjax.com and gluecron.com are one host: while the configured host is on either, both qualify.
+  if (host === gluecronHost() || (isGitHostDomain(gluecronHost()) && isGitHostDomain(host))) {
     const schemeOk = parsed.protocol === "https:" || (parsed.protocol === "http:" && gluecronScheme() === "http:");
     return schemeOk && isGluecronToken(token);
   }

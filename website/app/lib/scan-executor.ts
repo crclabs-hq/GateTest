@@ -14,6 +14,7 @@
 
 import https from "https";
 import { getDb } from "./db";
+import { GIT_HOST_REPO_URL_RE } from "./git-host-config";
 import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
@@ -346,11 +347,11 @@ export async function runScan(
 
   // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
   // links work in either form during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
+  const gluecronMatch = repoUrl.match(GIT_HOST_REPO_URL_RE);
   const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
   const repoMatch = gluecronMatch || githubMatch;
   if (!repoMatch) {
-    return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)");
+    return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)");
   }
 
   const owner = repoMatch[1];
