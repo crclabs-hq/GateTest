@@ -38,24 +38,31 @@ const RULE_RE = /^[A-Za-z][\w-]*(:[A-Za-z][\w./-]*)?$/;
 
 // Vendor-shaped credentials — recognisable from the value alone.
 const VENDOR_TOKEN_RES = [
-  /-----BEGIN[^-]*-----[\s\S]*?-----END[^-]*-----/g,   // PEM blocks
   /\b[sprk]k_(?:live|test)_[A-Za-z0-9]{8,}\b/g,         // Stripe-style keys
   /\bsk-[A-Za-z0-9_-]{16,}/g,                           // sk-… API keys
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,                    // GitHub tokens
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,                  // GitHub fine-grained
-  /\bAKIA[0-9A-Z]{16}\b/g,                              // AWS access key id
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,                     // AWS access key id (long-lived, STS)
+  /\bwhsec_[A-Za-z0-9]{6,}/g,                           // Stripe webhook signing secret
+  /\bglpat-[A-Za-z0-9_-]{10,}/g,                        // GitLab personal access token
+  /\bnpm_[A-Za-z0-9]{16,}/g,                            // npm token
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,                    // Slack tokens
   /\bgtmcp_[A-Za-z0-9]{20,}\b/g,                        // our own hosted-MCP key
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, // JWT
+  // JWT: header, payload, and a signature of ANY length (or none: an unsigned token).
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,               // Authorization headers
 ];
-// `password = …`, `token: …` — identifier-keyed, any 6+ char value.
-const IDENTIFIER_KEYED_RE =
-  /\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|authorization)\b\s*[:=]\s*["']?[^\s"',;]{6,}/gi;
-// user:pass@host inside a URL.
-const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
+// user:pass@host inside a URL (user may be empty: redis://:pw@host; a
+// password may itself contain '@', so it runs to the last '@' before a '/').
+const URL_USERINFO_RE = /(?<![\w+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]*:[^\s/]+@/gi;
 // A 40+ character run mixing letters and digits is key material, not prose.
 const LONG_OPAQUE_RE = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{40,}\b/g;
+// A lone base64 line of 40+ characters (the body of a key block pasted
+// without its header). Over-redacts a 40+ letter identifier alone on a line.
+const BASE64_LINE_RE = /^[ \t]*[A-Za-z0-9+/]{40,}={0,2}[ \t]*$/gm;
+const PEM_END_RE = /-----END[^-\n]*-----/y;
+const PEM_BEGIN_RE = /-----BEGIN[^-\n]*-----/y;
+const PEM_STRAY_RE = /-----(?:BEGIN|END)[^-\n]*-----/g;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 // Payment cards (PCI: a card number is never stored, mailed or logged). A
@@ -181,6 +188,89 @@ function redactCardData(raw) {
   return redacted === s ? original : redacted;
 }
 
+
+// ---- Identifier-keyed values (segments, not substrings: Doctrine 5) ------
+// An identifier is split into lower-case segments on any non-alphanumeric
+// character and on camelCase boundaries; it is secret-bearing when ONE segment
+// is a credential word. `DB_PASSWORD`, `clientSecret`, `x-api-key`,
+// `STRIPE_WEBHOOK` match; `monkey`, `passenger`, `author`, `passed` do not.
+// `key` on its own counts, so `sort_key = 3` is over-redacted on purpose: text
+// bound for a public issue may lose a character it did not need to lose, never
+// leak one.
+const SECRET_SEGMENTS = new Set([
+  'pass', 'passwd', 'password', 'passphrase', 'pwd', 'secret', 'secrets', 'token', 'tokens',
+  'apikey', 'key', 'keys', 'credential', 'credentials', 'auth', 'authorization', 'authorisation',
+  'bearer', 'webhook', 'private',
+]);
+
+function isSecretIdentifier(name) {
+  const segments = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/);
+  return segments.some((seg) => SECRET_SEGMENTS.has(seg));
+}
+
+// `identifier`, then either an assignment separator (optional closing quote
+// of the key, `=`, `==`, `:`, `=>`) or whitespace followed by a quote (the
+// descriptive form `password "value"`). Only the key and separator are
+// matched; the value is read by a sticky regex so a non-secret key never
+// swallows a secret one inside its value (`next=password=x`). The lookbehind
+// confines attempts to identifier starts, so the scan stays linear.
+const KEYED_HEAD_RE = /(?<![\w.-])([A-Za-z_][\w.-]*)(?:["']?\s*(?:=>|={1,3}|:)\s*|(\s+)(?=["']))/g;
+// A quoted value (closing quote optional: an unterminated one runs to the end
+// of the line), or a bare run; a leading `Bearer `/`Basic `/`Token ` scheme
+// word is part of the value. Any length >= 1.
+const KEYED_VALUE_RE = /(?:(?:Bearer|Basic|Token)[ \t]+)?(?:[^\s"']|"[^"\n]*"?|'[^'\n]*'?)+/iy;
+const QUOTED_VALUE_RE = /(?:"[^"\n]+"?|'[^'\n]+'?)/y;
+
+function redactKeyedValues(s) {
+  let out = '';
+  let cursor = 0;
+  for (const m of s.matchAll(KEYED_HEAD_RE)) {
+    const end = m.index + m[0].length;
+    if (m.index < cursor || !isSecretIdentifier(m[1])) continue;
+    const descriptive = m[2] !== undefined;
+    const re = descriptive ? QUOTED_VALUE_RE : KEYED_VALUE_RE;
+    re.lastIndex = end;
+    const v = re.exec(s);
+    if (!v) continue;
+    out += s.slice(cursor, m.index) + m[0] + '[redacted]';
+    cursor = end + v[0].length;
+  }
+  return out + s.slice(cursor);
+}
+
+/**
+ * PEM blocks, linear: from each BEGIN marker to its END marker (or, with no
+ * END, to the end of the text: a header pasted alone is followed by key
+ * material we cannot see the edge of), then any stray BEGIN/END marker line.
+ */
+function redactPem(s) {
+  let out = '';
+  let cursor = 0;
+  let from = 0;
+  for (;;) {
+    const at = s.indexOf('-----BEGIN', from);
+    if (at < 0) break;
+    PEM_BEGIN_RE.lastIndex = at;
+    const head = PEM_BEGIN_RE.exec(s);
+    if (!head) { from = at + 10; continue; }
+    const endAt = s.indexOf('-----END', at + head[0].length);
+    let stop = s.length;
+    if (endAt >= 0) {
+      PEM_END_RE.lastIndex = endAt;
+      const tail = PEM_END_RE.exec(s);
+      stop = tail ? endAt + tail[0].length : endAt + 8;
+    }
+    out += s.slice(cursor, at) + '[redacted]';
+    cursor = stop;
+    from = stop;
+  }
+  return (out + s.slice(cursor)).replace(PEM_STRAY_RE, '[redacted]');
+}
+
 /**
  * Strip anything that looks like a credential or an e-mail address, then
  * cap the result. Returns null for empty / non-string input.
@@ -194,12 +284,13 @@ function redactFeedbackText(raw) {
   // below). Unicode property escape, not `\u` ranges — the homoglyph rule
   // reads escaped control characters in a regex literal as the characters.
   let s = raw.slice(0, MAX_RAW_TEXT_LEN).replace(/(?![\t\n\r])\p{Cc}/gu, '');
+  s = redactPem(s);
   for (const re of VENDOR_TOKEN_RES) s = s.replace(re, '[redacted]');
   s = s.replace(URL_USERINFO_RE, '$1[redacted]@');
-  s = s.replace(IDENTIFIER_KEYED_RE, '$1=[redacted]');
+  s = redactKeyedValues(s);
   s = s.replace(EMAIL_RE, '[redacted-email]');
   s = redactCardData(s);
-  s = s.replace(LONG_OPAQUE_RE, '[redacted]');
+  s = s.replace(LONG_OPAQUE_RE, '[redacted]').replace(BASE64_LINE_RE, '[redacted]');
   s = s.replace(/\s+/g, ' ').trim();
   if (!s) return null;
   return s.slice(0, MAX_TEXT_LEN);
