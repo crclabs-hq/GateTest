@@ -7,14 +7,14 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "./customer-session";
-import { accountOfSession, EMAIL_NOT_VERIFIED } from "./verified-account-core.js";
+import { accountOfSession, EMAIL_NOT_VERIFIED, ledgerEmailFromAccount } from "./verified-account-core.js";
 
 export type SessionAccount =
   | { state: "signed_out" }
   | { state: "unverified"; login: string | null; accessToken: string | null }
   | { state: "verified"; email: string; login: string | null; accessToken: string | null };
 
-export { EMAIL_NOT_VERIFIED };
+export { EMAIL_NOT_VERIFIED, ledgerEmailFromAccount };
 
 /** The account a raw cookie value names under `secret`. */
 export function accountFromToken(token: string | undefined | null, secret: string): SessionAccount {

@@ -42,7 +42,7 @@ const { isAutomaticFixCaller, bookFixSpend, withPaidRun } = require("@/app/lib/s
   bookFixSpend: (opts: { run: object; automatic: boolean; snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }; model: string }) => Promise<{ recorded: boolean; reason?: string }>;
 };
 import { CUSTOMER_COOKIE_NAME, getOAuthConfig } from "@/app/lib/customer-session";
-import { accountFromToken } from "@/app/lib/verified-account";
+import { accountFromToken, ledgerEmailFromAccount } from "@/app/lib/verified-account";
 import {
   createBranch,
   fetchBlob,
@@ -1558,9 +1558,7 @@ export async function POST(req: NextRequest) {
         // A signed-in customer's VERIFIED e-mail is the strongest identity for
         // the usage ledger — it is the same one their dashboard session carries.
         // An unverified address never names a meter (it would bill someone else's).
-        if (account.state === "verified" && !ledgerEmail) {
-          ledgerEmail = account.email;
-        }
+        ledgerEmail = ledgerEmailFromAccount(account, ledgerEmail);
         const sessionToken = account.state === "signed_out" ? null : account.accessToken;
         if (sessionToken) {
           // Probe — does the session's OAuth token actually grant access

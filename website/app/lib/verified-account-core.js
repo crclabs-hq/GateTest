@@ -46,4 +46,21 @@ function accountOfSession(session) {
   return { state: 'unverified', login, accessToken };
 }
 
-module.exports = { EMAIL_NOT_VERIFIED, accountOfSession };
+/**
+ * The e-mail a signed-in session may contribute to the usage-ledger identity
+ * of a paid fix run. The checkout (or hosted-MCP) e-mail, when there is one,
+ * stays canonical; a session adds its address only when it is verified. An
+ * unverified address contributes nothing, so the ledger key falls through to
+ * resolveAccountKey's next identity (the Stripe customer, then the checkout
+ * session id), never to a meter named by an address nobody proved.
+ *
+ * @param {SessionAccount} account
+ * @param {string | null} existing the e-mail already known from the payment
+ * @returns {string | null}
+ */
+function ledgerEmailFromAccount(account, existing) {
+  if (existing) return existing;
+  return account && account.state === 'verified' ? account.email : null;
+}
+
+module.exports = { EMAIL_NOT_VERIFIED, accountOfSession, ledgerEmailFromAccount };

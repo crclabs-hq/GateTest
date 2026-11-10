@@ -576,3 +576,54 @@ describe('requireRepoTenant (the reference, now on the same helper)', () => {
     assert.equal((await tenant(null)).response.status, 401);
   });
 });
+
+describe('POST /api/scan/fix: the usage-ledger identity a session contributes', () => {
+  const fs = require('node:fs');
+  const ledger = require(path.join(LIB, 'usage-ledger.js'));
+  const routeSrc = fs.readFileSync(path.join(LIB, '..', 'api', 'scan', 'fix', 'route.ts'), 'utf8');
+
+  /** The account of a real signed cookie, then the route's own decision, then the real ledger key. */
+  function keyFor(kind, email, { paymentEmail = null } = {}) {
+    const cs = h.customerSession();
+    const { va } = h.sessionMocks(cs, h.jar({}));
+    const account = va.accountFromToken(h.mint(cs, kind, email), SECRET);
+    const ledgerEmail = va.ledgerEmailFromAccount(account, paymentEmail);
+    // The route calls resolveAccountKey with exactly these ids (route.ts, both call sites).
+    return ledger.resolveAccountKey({ email: ledgerEmail, stripeCustomerId: 'cus_PAYER', checkoutSessionId: 'cs_test_PAID', fallback: null });
+  }
+  const emailKey = (e) => ledger.accountKeyForEmail(e);
+
+  it('a verified session\'s ledger identity is its e-mail (the same key every other door uses)', () => {
+    assert.equal(keyFor('verified', ALICE), emailKey(ALICE));
+  });
+  it('an unverified session with the same address is NOT recorded under that address: it gets the payer\'s Stripe customer identity', () => {
+    for (const kind of KINDS) {
+      const key = keyFor(kind, ALICE);
+      assert.notEqual(key, emailKey(ALICE), kind);
+      assert.equal(key, 'stripe:cus_PAYER', kind);
+    }
+  });
+  it('control: with no Stripe customer it falls to the checkout session id, never to the address', () => {
+    const cs = h.customerSession();
+    const { va } = h.sessionMocks(cs, h.jar({}));
+    const account = va.accountFromToken(h.mint(cs, 'unverified', ALICE), SECRET);
+    const key = ledger.resolveAccountKey({ email: va.ledgerEmailFromAccount(account, null), checkoutSessionId: 'cs_test_PAID' });
+    assert.equal(key, 'checkout:cs_test_PAID');
+  });
+  it('the checkout e-mail stays canonical for both kinds; verified B contributes B, never A', () => {
+    assert.equal(keyFor('verified', BOB, { paymentEmail: ALICE }), emailKey(ALICE));
+    assert.equal(keyFor('unverified', BOB, { paymentEmail: ALICE }), emailKey(ALICE));
+    assert.equal(keyFor('verified', BOB), emailKey(BOB));
+    assert.notEqual(keyFor('verified', BOB), emailKey(ALICE));
+  });
+  it('the route\'s only session-derived ledger input is that decision; budget caps and BYOK read nothing from the session e-mail', () => {
+    assert.match(routeSrc, /ledgerEmail = ledgerEmailFromAccount\(account, ledgerEmail\);/);
+    const assignments = routeSrc.match(/\bledgerEmail = /g) || [];
+    assert.equal(assignments.length, 3, 'payment, hosted-MCP and the session helper are the only writers');
+    const reads = routeSrc.match(/email: ledgerEmail/g) || [];
+    assert.equal(reads.length, 2, 'ledgerEmail is read only inside the two resolveAccountKey calls');
+    for (const line of routeSrc.split('\n')) {
+      if (/byokKey|BudgetTracker|budget|tier/i.test(line) && /ledgerEmail/.test(line)) assert.fail(`budget/BYOK/tier logic touches the session identity: ${line.trim()}`);
+    }
+  });
+});
