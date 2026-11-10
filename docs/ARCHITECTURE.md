@@ -214,7 +214,7 @@ GateTest/
 
 ## ENVIRONMENT VARIABLES (production host — Tallrig; see `docs/deploy/VAPRON-DEPLOY.md`)
 
-**Where values live (ADR-007, 2026-10-31):** GateTest's own encrypted vault, edited at `/admin/secrets`, is the single source of truth for runtime secrets; it renders `platform.env`, the web unit's last `EnvironmentFile=`. Tallrig and Gluecron hold none and nothing is pulled from them. Load order for the web unit: `.env.local` (bootstrap only) → legacy `tallrig.env` (migration shim, absent once `scripts/deploy/import-tallrig-env.js` has run) → `platform.env`. Runbook: `docs/ops/secrets-panel.md`; decision: `docs/plans/ADR-007-secrets-platform-separation.md`.
+**Where values live (ADR-007, 2026-10-31):** GateTest's own encrypted vault, edited at `/admin/secrets`, is the single source of truth for runtime secrets; it renders `platform.env`, the web unit's last `EnvironmentFile=`. Tallrig and Merjax (formerly Gluecron) hold none and nothing is pulled from them. Load order for the web unit: `.env.local` (bootstrap only) → legacy `tallrig.env` (migration shim, absent once `scripts/deploy/import-tallrig-env.js` has run) → `platform.env`. Runbook: `docs/ops/secrets-panel.md`; decision: `docs/plans/ADR-007-secrets-platform-separation.md`.
 
 | Variable | Purpose |
 |----------|---------|
@@ -224,8 +224,8 @@ GateTest/
 | `GATETEST_BADGE_ORIGIN` | Origin for NEWLY generated badge/embed snippets only. Leave unset — tracks the base URL. Cannot migrate badges already pasted into customers' READMEs |
 | `GATETEST_SUPPORT_EMAIL` | Public support mailbox (default `support@gatetest.io` — mail moved to gatetest.io on 2026-09-11 once Resend verified the domain and MX delivered; the mailboxes that exist are `admin@`, `support@`, `billing@` — there is no `hello@`) |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing |
-| `GLUECRON_BASE_URL` | Gluecron deployment URL (default https://gluecron.com) |
-| `GLUECRON_API_TOKEN` | Gluecron PAT (scope: `repo`, format `glc_<64hex>`) |
+| `GLUECRON_BASE_URL` | Merjax deployment URL (default https://gluecron.com) |
+| `GLUECRON_API_TOKEN` | Merjax PAT (scope: `repo`, format `glc_<64hex>`) |
 | `ANTHROPIC_API_KEY` | Claude API for AI review |
 | `GATETEST_ADMIN_PASSWORD` | Admin console password for `/admin` (bypasses Stripe) |
 | `CONTINUOUS_AI_BUDGET_USD` | Monthly Claude AI-review allowance per Continuous subscription (default 10) |
@@ -234,7 +234,7 @@ GateTest/
 | `GOOGLE_CLIENT_ID` | Google OAuth Client ID — enables customer "Continue with Google" sign-in at `/dashboard` via `/api/auth/google` |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth Client secret — pairs with GOOGLE_CLIENT_ID; redirect URI `{NEXT_PUBLIC_BASE_URL}/api/auth/google/callback` must be registered in Google Cloud Console |
 | `GLUECRON_OAUTH_CLIENT_ID` | Gluecron OAuth app client ID — enables customer "Sign in with Gluecron" on `/login` via `/api/auth/gluecron` (PKCE S256, scope `read:user`). Register the app at gluecron.com/settings/applications/new with redirect URI `{NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback`. The button is absent until this is set |
-| `GLUECRON_OAUTH_CLIENT_SECRET` | Optional — with it the token exchange uses client_secret_post + PKCE; without it GateTest is a public client with PKCE only (both accepted by Gluecron) |
+| `GLUECRON_OAUTH_CLIENT_SECRET` | Optional — with it the token exchange uses client_secret_post + PKCE; without it GateTest is a public client with PKCE only (both accepted by Merjax) |
 | `GLUECRON_OAUTH_BASE_URL` | Optional — where Gluecron's OAuth server lives. Falls back to `GLUECRON_BASE_URL`, then `https://gluecron.com`. Endpoints are discovered from `/.well-known/oauth-authorization-server` once per process (5 s), fixed URLs if unreachable (`website/app/lib/gluecron-oauth.js`) |
 | `SESSION_SECRET` | Random 40+ char secret — AES-256-GCM encrypts customer session cookies |
 | `SLACK_WEBHOOK_URL` | Default Slack Incoming Webhook URL — scan results posted here when no per-request webhook provided |
@@ -255,7 +255,7 @@ GateTest/
 | `GITHUB_OAUTH_REDIRECT_URI` | Explicit override for the GitHub OAuth callback URL when it can't be derived from `NEXT_PUBLIC_BASE_URL`. |
 | `OPENAI_API_KEY` | Second-agent GPT-4o cross-check for Multi-Agent Consensus (Forensic-tier opt-in, `website/app/lib/openai-client.ts` + `multi-agent-consensus.ts`, Craig-authorized 2026-06-02). Built and tested but **not yet wired into `/api/scan/fix/route.ts`** — see Known Issue in docs/ROADMAP.md added 2026-07-20. |
 | `GATETEST_ADMIN_USERNAMES` | Comma-separated allowlist of admin usernames for `/admin` (pairs with `GATETEST_ADMIN_PASSWORD`). |
-| `GATETEST_ADMIN_EMAILS` | Comma-separated admin email addresses. A customer sign-in (Google, GitHub, Gluecron, email + password) whose provider-verified address is listed is the admin. An entry with `@` in `GATETEST_ADMIN_USERNAMES` counts the same way (`website/app/lib/admin-allowlist.ts`). |
+| `GATETEST_ADMIN_EMAILS` | Comma-separated admin email addresses. A customer sign-in (Google, GitHub, Merjax, email + password) whose provider-verified address is listed is the admin. An entry with `@` in `GATETEST_ADMIN_USERNAMES` counts the same way (`website/app/lib/admin-allowlist.ts`). |
 | `GLUECRON_API_URL` / `GLUECRON_TOKEN` | Fallback aliases for `GLUECRON_BASE_URL` / `GLUECRON_API_TOKEN` above — read by `integrations/gluecron/client.ts` (the `HostBridge` abstraction), NOT by `website/app/lib/gluecron-client.ts` (a different, similarly-named file the website route uses directly). Both files exist; don't assume one covers the other when auditing this connection — confirmed 2026-07-20 after an initial audit pass wrongly flagged these as dead by checking only the website-side file. |
 
 ---
@@ -265,7 +265,7 @@ GateTest/
 ## HOSTED SCAN PATH (2026-08-18 — read before touching any /api/scan/* route)
 
 Every hosted scan — `/api/scan/run`, the worker tick behind the GitHub App /
-Gluecron webhooks, the Stripe `checkout.session.completed` job, `/api/v1/scan`
+Merjax webhooks, the Stripe `checkout.session.completed` job, `/api/v1/scan`
 — goes through TWO shared pieces, and only those:
 
 | Piece | File | Rule |

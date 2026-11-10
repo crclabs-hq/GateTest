@@ -38,7 +38,7 @@ got, zod and hono were all blocked.
 **Method.** `reliability-corpus/real-world.json` pins nineteen third-party
 repositories at exact commits, each with a blocking ceiling that only ratchets
 down, plus OWASP NodeGoat held to a *floor* so precision cannot be bought with
-silence. `node scripts/real-world-precision.js` runs them; the Gluecron
+silence. `node scripts/real-world-precision.js` runs them; the Merjax (formerly Gluecron)
 nightly runs it in shards (`.gluecron/workflows/precision.yml`,
 `docs/ops/precision-nightly.md` — GitHub CI ran it on every push until
 Actions stopped on 2026-10-08); `/precision` renders it. **Any change to a rule's recall or scope is
@@ -157,7 +157,7 @@ identical on every file; `tests/reporter-auto-attach.test.js` pins the one
 env-keyed behaviour from both sides). Locally either mode is fine; run the
 quick self-scan **last**, before every push. A rule
 change also runs the real-world corpus: locally, or by dispatching the
-Gluecron "Precision corpus — Nightly" (`.gluecron/workflows/precision.yml`)
+Merjax "Precision corpus — Nightly" (`.gluecron/workflows/precision.yml`)
 on the branch before merge and citing the run — the merge gate does not run
 the corpus, so a rule change merged without one is unvalidated. A module
 change also runs `scripts/determinism-check.js`. Reproduce a CI failure locally *first*, then
@@ -223,12 +223,12 @@ run, the control they must show, and "do not commit". The orchestrator runs
 the full suite, the self-scan and the corpus once everything lands, and
 commits in coherent units. Never let two agents edit the same file: each agent gets a disjoint file set.
 There is no cap on how many agents run at once (Craig 2026-10-27: "we shouldnt have a two agent limit ive said many times if we need more agents then lets run them rather than starving production"); the cheapest model that passes the control pair and no polling still apply. The earlier two-agent limit is withdrawn.
-A brief for a PR that may be armed also says: never push to an armed PR's head — the orchestrator disarms first, because Gluecron does not disarm on a push (`docs/handoff/LEDGER.json` `mergeContract`).
+A brief for a PR that may be armed also says: never push to an armed PR's head — the orchestrator disarms first, because Merjax does not disarm on a push (`docs/handoff/LEDGER.json` `mergeContract`).
 
 **Proven again 2026-10-21/22 (three lessons, each paid for):**
 - *An exemption is a new way for a real bug to go quiet.* Two false-positive batches passed CI and their own tests, then an adversarial reviewer found 9 and 15 real vulnerabilities that fired on the base and went quiet on the head. The cause each time: the proof judged only the FIRST match on a line, or was not anchored to the use site. The method: every exemption judges every match on the line, is anchored at the match column, masks comments and strings via the one source-strip definition, and a proof that throws keeps the finding. The reviewer writes probes that try to sneak a real bug past the fix, run on base AND head.
 - *Green CI is not a review.* PR 6803 was merged at its unreviewed head by an actor outside the driving session while its review said CHANGES NEEDED; main carried the regression until the fixes landed. A merge needs an APPROVE recorded on the exact head (or a head whose extra commits are only merges of main).
-- *Agents here act as the owner.* The network proxy injects the owner's Gluecron token into every request to *.gluecron.com, so a subagent's "probe" of a merge endpoint is a real, authenticated merge attempt. Every brief forbids Gluecron write and merge calls; only the orchestrator merges.
+- *Agents here act as the owner.* The network proxy injects the owner's Merjax token into every request to *.merjax.com and *.gluecron.com, so a subagent's "probe" of a merge endpoint is a real, authenticated merge attempt. Every brief forbids Merjax write and merge calls; only the orchestrator merges.
 
 ## 12. Edit files the way their bytes are stored
 
@@ -261,11 +261,11 @@ happen. The unit of a commit is one cause — one bug, one move — with the
 measurement in the message; the PR body is a reviewer's map, not a diary.
 
 **Method.** Per commit: what changed, why (with the line that exposed it), how
-it was measured, what was deliberately not done. Per PR: open on Gluecron as
+it was measured, what was deliberately not done. Per PR: open on Merjax as
 draft, gate green on the current head, independent review recorded on that
 head, then the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract`, unsubscribe,
 restart the branch from `main` under the same name. Every merge is a
-production deploy (the box pull-deploys Gluecron main). A red PR is never
+production deploy (the box pull-deploys Merjax main). A red PR is never
 "waiting on review".
 
 ## 14. Speed is a precision feature
