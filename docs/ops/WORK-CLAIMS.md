@@ -91,6 +91,11 @@ node scripts/work-claims.js acquire --host gluecron --repo ccantynz/gatetest \
 node scripts/work-claims.js release --leases <id>,<id>
 ```
 
+Names: the script reads `MERJAX_API_TOKEN` and `MERJAX_BASE_URL` first (default
+`https://merjax.com`) and still accepts the old `GLUECRON_API_TOKEN` and
+`GLUECRON_BASE_URL` as compatibility aliases (`src/core/git-host-config.js`
+`merjaxEnv`); the old names below keep working.
+
 Env: `GLUECRON_API_TOKEN` (repo scope, never printed), `WORK_CLAIM_AGENT_SESSION`
 (this actor's Gluecron agent-session id), optional `GLUECRON_BASE_URL`.
 
@@ -119,9 +124,9 @@ the hand check (above) is the backstop.
    session's **id**. The one-time token it also returns is not needed for leases.
 2. Put the ids where each actor reads them:
    - medic (jarvis box, its env file): `WORK_CLAIM_AGENT_SESSION=<medic id>` and a
-     `GLUECRON_API_TOKEN` with `repo` scope;
+     `MERJAX_API_TOKEN` (alias `GLUECRON_API_TOKEN`) with `repo` scope;
    - Claude sessions (cloud environment env vars): `WORK_CLAIM_AGENT_SESSION=<claude-sessions id>`
-     and `GLUECRON_API_TOKEN`.
+     and `MERJAX_API_TOKEN` (alias `GLUECRON_API_TOKEN`).
 3. In jarvis-platform, make the medic use `medic/` branches and call
    `scripts/work-claims.js acquire` (or the same two MCP calls) before each fix,
    skipping anything `held` or `not_checked`.
