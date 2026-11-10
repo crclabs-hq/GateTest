@@ -1,11 +1,11 @@
 {
-          "updated": "2026-11-10",
+          "updated": "2026-11-11",
           "items": [
     {
       "id": "gluecron-gatetest-shared-secret-mismatch",
       "title": "Re-sync the Gluecron-to-GateTest shared secret: every merge on ccantynz/gatetest is refused with 401 invalid signature",
       "since": "2026-11-09",
-      "unblocks": "Every merge, and so every production deploy. Gluecron's merge gate calls GateTest and gets 401 invalid signature (measured 2026-11-09T19:17Z on PR 8359). GateTest has the secret set (the endpoint answers 401, not 503), but the value no longer matches. The last good merge was 8356 at 2026-11-07T20:29Z. Still refused when re-tried through the night to 2026-11-10T13:30Z. Waiting behind it: a reviewed security fix (PR 8468: an unverified e-mail session was treated as that address's account) and about 25 other reviewed draft PRs. Look at the GateTest side first: the web unit reads the secret from its env files, platform.env (the vault) beats .env.local, and the refusals appear to start at the restart for the 8356 deploy (2026-11-07T20:32Z). Re-measured 2026-11-10T11:00Z: merge_pr on PR 8359 refused again with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07T20:29Z). Also waiting: PR 8467 (approved on head 1734706967a0f6a92ce698ae90d56c565ff9f990), PR 8426 (approved on 4384dda00a86a728052499489f6ff7ae293fddb0), PR 8465 (approved), and PR 8468, whose merge-gate run #1526 was queued behind 46 runs and moved to the host's priority lane. The host's shared CI queue holds 45 runs for 7 slots, 27 of them this repository's.",
+      "unblocks": "Every merge, and so every production deploy. Gluecron's merge gate calls GateTest and gets 401 invalid signature (measured 2026-11-09T19:17Z on PR 8359). GateTest has the secret set (the endpoint answers 401, not 503), but the value no longer matches. The last good merge was 8356 at 2026-11-07T20:29Z. Still refused when re-tried through the night to 2026-11-10T13:30Z. Waiting behind it: a reviewed security fix (PR 8468: an unverified e-mail session was treated as that address's account) and about 25 other reviewed draft PRs. Look at the GateTest side first: the web unit reads the secret from its env files, platform.env (the vault) beats .env.local, and the refusals appear to start at the restart for the 8356 deploy (2026-11-07T20:32Z). Re-measured 2026-11-10T11:00Z: merge_pr on PR 8359 refused again with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07T20:29Z). Also waiting: PR 8467 (approved on head 1734706967a0f6a92ce698ae90d56c565ff9f990), PR 8426 (approved on 4384dda00a86a728052499489f6ff7ae293fddb0), PR 8465 (approved), and PR 8468, whose merge-gate run #1526 was queued behind 46 runs and moved to the host's priority lane. The host's shared CI queue holds 45 runs for 7 slots, 27 of them this repository's. Re-measured 2026-11-11: every merge is still refused with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07). The owner said on 2026-11-11 to continue as lead, so building continued on an integration branch. PR 8468 gate run 1526 was red (authBypass flagged a guarded route; helper renamed, new head c648adc0, delta review approved) and run 1531 is in the priority lane. This session's permission mode denied merge_pr on marco-demo PR 8416 after the owner granted marking it ready; marking other PRs ready and merging need the owner's permission rule or the owner's own hands.",
       "step": "The host sends its env GATETEST_API_KEY as a bearer; GateTest compares it with GLUECRON_EMITTER_SECRET (read from the host's code 2026-11-10). 1 Pick one value. 2 Type it into GateTest's /admin/secrets as GLUECRON_EMITTER_SECRET and into the host at merjax.com/admin/integrations as GATETEST_API_KEY, keyboard only, never in chat. A GateTest licence key (gtmcp_ or No-Slop) under that name on the host is the wrong value. 3 Tell the session; it merges 8359, 8362, 8363 and the session-close PR. Do not unset GATETEST_URL on Gluecron: that ungates the repo silently.",
       "where": "gatetest.io/admin/secrets; merjax.com/admin/integrations",
       "priority": 1,
@@ -15,10 +15,80 @@
       "id": "console-migrations-at-deploy-go",
       "title": "Say go or no: the deploy applies the admin console migrations to the production database (ADR-015 package A30, D-AW item 9)",
       "since": "2026-11-10",
-      "unblocks": "The admin rebuild's fourth wave, the search rate limit and the finding-dispute escalation all wait on it. Measured on main 2026-11-10: console migrations run only when someone signs into the console, and the console stores default to a guard that always answers not_checked, so admin heartbeats, module stats, self-scan and estate writes are skipped in production. Customer scans are not affected. Re-checked 2026-11-10T11:00Z: the fourth wave (A09 to A22) is not dispatched because every package depends on A30 (PR 8464), which must not merge without this go; building them now would stack on a go-gated PR. The go or no on PR 8464 follows the read-only production queries listed on that PR. Separate wording decision raised the same day: the admin sign-in code session-unavailable shows the generic \"Sign-in failed.\" because no sentence of its own was written (PR 8467).",
+      "unblocks": "The admin rebuild's fourth wave, the search rate limit and the finding-dispute escalation all wait on it. Measured on main 2026-11-10: console migrations run only when someone signs into the console, and the console stores default to a guard that always answers not_checked, so admin heartbeats, module stats, self-scan and estate writes are skipped in production. Customer scans are not affected. Re-checked 2026-11-10T11:00Z: the fourth wave (A09 to A22) is not dispatched because every package depends on A30 (PR 8464), which must not merge without this go; building them now would stack on a go-gated PR. The go or no on PR 8464 follows the read-only production queries listed on that PR. Separate wording decision raised the same day: the admin sign-in code session-unavailable shows the generic \"Sign-in failed.\" because no sentence of its own was written (PR 8467). Updated 2026-11-11: the wave 4 pages A10, A11, A12, A14, A15, A18, A19, A20 and A21 were built on the integration branch (PRs 8473 to 8483) in spite of the go-gated A30; each is a draft that must be retargeted to main after its dependencies merge, and none merges before the go. PRs 8442 and 8461 read the session without the verified-identity helper; both fixed and re-approved.",
       "step": "Read ADR-015 section 14 item 10 on PR 8426: what changes in the deploy, what /api/platform-status shows before and after, and what rollback means (the migrations are additive and are not reversed if a later deploy step fails). Then say go or no. The package can be built and reviewed meanwhile; it does not merge without the go.",
       "where": "PR 8426 on merjax.com (ccantynz/gatetest)",
       "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-first-factor-enrolment-no-proof",
+      "title": "Say yes or no: a signed-in console session with no second factor may enrol its first factor with no further proof (PR 8479)",
+      "since": "2026-11-11",
+      "unblocks": "PR 8479 (Security pages) follows ADR-015, which specifies it. Anyone holding such a session can enrol the first factor.",
+      "step": "Say yes to keep the ADR as written, or no to require proof of the sign-in (for example the e-mail code again) before first enrolment.",
+      "where": "PR 8479 and PR 8426 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-customer-reveal-no-step-up",
+      "title": "Say yes or no: customer.reveal needs no step-up (PR 8478)",
+      "since": "2026-11-11",
+      "unblocks": "PR 8478 (Customers pages) follows the ADR table as written. Limit is 30 reveals an hour per login.",
+      "step": "Say yes to keep it as written, or no to add a step-up and say the hourly limit you want.",
+      "where": "PR 8478 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-rate-limit-numbers",
+      "title": "Approve the rate-limit numbers the ADR does not fix: 30 a minute per session for actions, 10 a minute per address for the sign-in bridge (PR 8472)",
+      "since": "2026-11-11",
+      "unblocks": "The control-plane rate limits (A29) cannot be final until the numbers are agreed.",
+      "step": "Say yes, or give other numbers.",
+      "where": "PR 8472 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-watch-actions-owner-scope",
+      "title": "Say yes or no: watch actions are no longer scoped to the operator who created the watch (PR 8483)",
+      "since": "2026-11-11",
+      "unblocks": "PR 8483 (Watches page) lets any operator act on any watch.",
+      "step": "Say yes, or ask for creator scoping to be kept.",
+      "where": "PR 8483 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-operator-wording-new-pages",
+      "title": "Approve the operator wording on every new console page, and write the sign-in code session-unavailable its own sentence (it still shows the generic \"Sign-in failed.\", PR 8467)",
+      "since": "2026-11-11",
+      "unblocks": "Operator wording on every new page is unapproved (Boss Rule 8). Each PR's builder report lists its wording; PRs 8467, 8472 to 8480, 8482 and 8483 are affected.",
+      "step": "Read each builder report's wording list and approve or change it; give the sign-in code its sentence.",
+      "where": "The PRs named above on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-adr-015-amendments",
+      "title": "Approve amending ADR-015 (PR 8426) for five points the build settled",
+      "since": "2026-11-11",
+      "unblocks": "The ADR and the built packages disagree until it is amended.",
+      "step": "Approve these amendments: e-mail search by whole-address equality only (the ADR says exact or prefix; a prefix search let a viewer rebuild an address one character at a time); a factor-removal action (none exists); the sibling heartbeat name; per-owner live-action and job declarations instead of one shared literal (PR 8475); and the row-expectation rule for actions (PR 8440).",
+      "where": "PR 8426 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-estate-rename-merges",
+      "title": "Merge or hold the eleven estate rename PRs, all independently reviewed and approved and none merged",
+      "since": "2026-11-11",
+      "unblocks": "Eleven PRs on tallrig 8425, alecrae.com 8409, jarvis-platform 8412, holdenmercer.com 8418, voxlen 8420, nyilo.com 8421, davenroe 8422, platform-contracts 8413, tallrig-app-kit 8414, tallrig-ask 8415, marco-demo 8416. Holden Mercer has no CI and its tests were not run; Jarvis and Davenroe are stacked on branches not yet on main. The agents' permission mode denied the merge of marco-demo 8416.",
+      "step": "Merge them yourself, or add the permission rule that lets a session merge approved PRs, and say whether Holden Mercer may merge without tests.",
+      "where": "The eleven PRs on merjax.com",
+      "priority": 3,
       "done": false
     },
     {
