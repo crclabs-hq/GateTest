@@ -29,7 +29,7 @@ const { ensureSchema, verifyUnsubscribeToken } = require("@/app/lib/release-noti
 export const dynamic = "force-dynamic";
 
 /** The session's verified address, or the refusal to return as is (401 signed out, 403 not verified). */
-async function sessionEmail(): Promise<{ email: string } | { refusal: NextResponse }> {
+async function requireSessionEmail(): Promise<{ email: string } | { refusal: NextResponse }> {
   const account = await sessionAccount();
   if (account.state === "verified") return { email: account.email };
   if (account.state === "unverified") return { refusal: emailNotVerified() };
@@ -37,7 +37,7 @@ async function sessionEmail(): Promise<{ email: string } | { refusal: NextRespon
 }
 
 export async function GET() {
-  const who = await sessionEmail();
+  const who = await requireSessionEmail();
   if ("refusal" in who) return who.refusal;
   const email = who.email;
   try {
@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
   // credential here, so the write must come from this site (the token path above
   // is authenticated by its signed token and needs no Origin).
   if (!csrfOk(req)) return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
-  const who = await sessionEmail();
+  const who = await requireSessionEmail();
   if ("refusal" in who) return who.refusal;
   const email = who.email;
   if (typeof body.optIn !== "boolean") {
