@@ -1008,6 +1008,46 @@
                               "where": "the Merjax box",
                               "priority": 1,
                               "done": false
+                    },
+                    {
+                              "id": "feedback-repo-posted-text-check-2026-11-10",
+                              "title": "Check posted wrong-finding issues for credential-shaped text",
+                              "since": "2026-11-10",
+                              "unblocks": "Knowing whether a customer-pasted credential was ever published by the feedback escalation.",
+                              "step": "The redactor applied before posting let eight shapes through (for example NAME_PASSWORD = \"value\", a quoted \"password\": \"value\", whsec_ tokens, short JWTs, PEM blocks). Read the issues and comments the escalation opened on the feedback repository; edit or delete any that carry such a value and tell the customer to rotate it. The fix is on local branch fix/feedback-redact-keyed-values and needs a PR and merge.",
+                              "where": "the feedback repository on the customer distribution host",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "triage-three-layer-decision-2026-11-10",
+                              "title": "Admin triage now judges one stored scan: keep, or restore the three-layer run",
+                              "since": "2026-11-10",
+                              "unblocks": "The scan page package (A23) and the truth of the public triage page.",
+                              "step": "The rebuilt triage reads one stored scan and marks the other two layers not checked. The public triage page still says three scans run in parallel. Decide: restore the three-layer run as a background job, or change the page copy.",
+                              "where": "reply in session",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "org-installation-claim-design-2026-11-10",
+                              "title": "How an organisation installation is claimed after sign-in",
+                              "since": "2026-11-10",
+                              "unblocks": "Customers who installed on an organisation while signed out seeing their first results after sign-in.",
+                              "step": "Sign-in will link only user-account installations whose account id equals the signed-in user. For organisations choose: record the installer at install time (a column on installations, from the webhook sender) and link only that user, or require the organisation owner role. Linking any member was rejected in review: the linked customer is treated as owner of every repository under the account.",
+                              "where": "reply in session; then an amendment to ADR-015",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "secrets-fingerprint-and-read-audit-2026-11-10",
+                              "title": "Secrets panel: short-value fingerprint and read audit",
+                              "since": "2026-11-10",
+                              "unblocks": "Closing two findings on the secrets panel package (A26).",
+                              "step": "1) The vault shows the first 8 hex characters of a hash of every secret, with no minimum length: a short stored password can be brute-forced from it. Keep, hide for short values, or drop. 2) On the new surface, listing secrets and reading history or audit no longer write rows to the vault audit chain. Accept, or restore read audit.",
+                              "where": "reply in session",
+                              "priority": 3,
+                              "done": false
                     }
           ]
 }
