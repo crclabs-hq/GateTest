@@ -12,6 +12,16 @@
       "done": false
     },
     {
+      "id": "console-migrations-at-deploy-go",
+      "title": "Say go or no: the deploy applies the admin console migrations to the production database (ADR-015 package A30, D-AW item 9)",
+      "since": "2026-11-10",
+      "unblocks": "The admin rebuild's fourth wave, the search rate limit and the finding-dispute escalation all wait on it. Measured on main 2026-11-10: console migrations run only when someone signs into the console, and the console stores default to a guard that always answers not_checked, so admin heartbeats, module stats, self-scan and estate writes are skipped in production. Customer scans are not affected.",
+      "step": "Read ADR-015 section 14 item 10 on PR 8426: what changes in the deploy, what /api/platform-status shows before and after, and what rollback means (the migrations are additive and are not reversed if a later deploy step fails). Then say go or no. The package can be built and reviewed meanwhile; it does not merge without the go.",
+      "where": "PR 8426 on merjax.com (ccantynz/gatetest)",
+      "priority": 2,
+      "done": false
+    },
+    {
       "id": "ci-runner-box",
       "title": "Give GateTest its own Gluecron CI runner: order gatetest-ci-1 and finish ADR-013 section 9 (GT-F.149)",
       "since": "2026-11-06",
