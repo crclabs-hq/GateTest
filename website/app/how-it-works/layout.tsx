@@ -15,7 +15,7 @@ export const metadata: Metadata = {
     "auto-fix pull requests",
     "Next.js serverless architecture",
     "GitHub App integration",
-    "Gluecron integration",
+    "Merjax integration",
   ],
   alternates: {
     canonical: "/how-it-works",

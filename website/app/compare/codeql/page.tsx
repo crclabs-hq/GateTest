@@ -75,7 +75,7 @@ const comparisonRows = [
   { feature: "Mutation testing (via GitHub Action)", gatetest: true, competitor: false },
   { feature: "Cross-finding attack-chain correlation (Forensic tier)", gatetest: true, competitor: false },
   { feature: "Pay per scan (no per-seat licensing)", gatetest: true, competitor: false },
-  { feature: "Works outside GitHub (Gluecron, CLI, any CI)", gatetest: true, competitor: false },
+  { feature: "Works outside GitHub (Merjax, CLI, any CI)", gatetest: true, competitor: false },
   { feature: "PR / commit status integration", gatetest: true, competitor: true },
 ];
 

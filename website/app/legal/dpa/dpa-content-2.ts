@@ -68,7 +68,7 @@ export const SECTIONS_2: LegalSection[] = [
       { p: "The GitHub App requests exactly the scopes the shipped code needs, and a test in the engine fails if the code ever calls an endpoint outside them:" },
       githubAppPermissionTable(),
       { p: webhookEventsSentence() },
-      { p: "Gluecron repositories are connected through a push contract authenticated by a shared secret (bearer token or HMAC signature); no standing credential to the customer's Gluecron account is held beyond the token the customer issues for scanning." },
+      { p: "Merjax repositories are connected through a push contract authenticated by a shared secret (bearer token or HMAC signature); no standing credential to the customer's Merjax account is held beyond the token the customer issues for scanning." },
       { h3: "Data handling during a scan" },
       { list: [
         `The repository archive is fetched from the git host, memoised in memory for at most ${F.REPO_SNAPSHOT_SECONDS} seconds, unpacked into a temporary workspace on the scanning server, analysed, and the workspace is deleted when the scan ends.`,
@@ -80,7 +80,7 @@ export const SECTIONS_2: LegalSection[] = [
       { list: hostedUnsafeModuleList(F.HOSTED_UNSAFE_MODULES) },
       { h3: "Integrity of inbound events" },
       { list: [
-        "Webhooks from Stripe, GitHub and Gluecron are verified fail-closed: a missing or invalid signature or bearer token is rejected before any processing, using a constant-time comparison.",
+        "Webhooks from Stripe, GitHub and Merjax are verified fail-closed: a missing or invalid signature or bearer token is rejected before any processing, using a constant-time comparison.",
         "Configuration is checked for placeholder secrets; an integration whose secret is still a placeholder is treated as unconfigured rather than trusted.",
         "Scheduled (cron) endpoints require a dedicated secret and cannot be triggered anonymously.",
         "All database access uses parameterised queries.",

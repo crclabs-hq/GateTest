@@ -23,7 +23,7 @@ import { GLUECRON_DOOR } from "@/app/lib/gluecron-door";
  */
 
 export const metadata: Metadata = {
-  title: "GateTest on Gluecron — GateTest",
+  title: "GateTest on Merjax — GateTest",
   description: GLUECRON_DOOR.lede,
   // A waitlist for a door that is not open yet: reachable, not indexed.
   robots: { index: false, follow: true },
