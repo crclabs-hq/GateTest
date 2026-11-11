@@ -263,22 +263,27 @@ function isSecretIdentifier(name) {
 // (`next=password=x`). The lookbehind confines attempts to identifier starts,
 // so the scan stays linear.
 const KEYED_HEAD_RE = /(?<![\w.-])([A-Za-z_][\w.-]*)(?:(?:["'`]|&quot;|&#39;)?\s*(?:=>|={1,3}|:|%3[Dd]|%3[Aa])\s*|(\s+)(?=["'`]))/g;
-// A quoted value (closing quote optional: an unterminated one runs to the end
-// of the line), or a bare run; a leading `Bearer `/`Basic `/`Token ` scheme
-// word (the value may start on the next line) is part of the value.
-const KEYED_VALUE_RE = /(?:(?:Bearer|Basic|Token)\s+)?(?:[^\s"'`]|"[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?)+/iy;
+// A quoted value, or a bare run; a quote inside a bare run belongs to the value only when a
+// non-space follows it (`ab'cd`), so a closing backtick or quote after the value is left alone.
+// A leading `Bearer `/`Basic `/`Token ` scheme word (the value may start on the next line) is part of the value.
+const KEYED_VALUE_RE = /(?:(?:Bearer|Basic|Token)\s+)?(?:"[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`])(?:[^\s"'`]|["'`](?=\S)|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`)*/iy;
 const QUOTED_VALUE_RE = /(?:"[^"\n]+"?|'[^'\n]+'?|`[^`\n]+`?)/y;
-const REST_OF_LINE_RE = /[^\n]+/y;
+const REST_OF_LINE_RE = /[^\n]*/y;
 const BLOCK_SCALAR_RE = /(?:[ \t]*\n[ \t]+[^\n]*)+/y;
-// Code, not data, and only these: the JSX attribute `key={expr}`, a declaration
-// (`const|let|var name =`) of a call or index with no digits or quotes in it, and a
-// call or index on an identifier that repeats the key's own stem (`token = tokens[i]`,
-// `session = getSession()`). Everything else under a secret key is redacted.
+// Code, not data, and only these: the JSX attribute `key={expr}`, and a call or index on an
+// identifier that repeats the key's own stem whose brackets hold nothing, a short lower-case
+// identifier or the stem (`token = tokens[i]`, `session = getSession()`). Everything else
+// under a secret key is redacted, a declaration (`const password = ...`) included.
 const JSX_VALUE_RE = /^\{[^{}\s]*\}[>/]*$/;
-const CALL_CHAIN_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?:\[[^[\]\s]*\]|\([^()\s]*\))(?:\[[^[\]\s]*\]|\([^()\s]*\)|\.[A-Za-z_$][\w$]*)*[;,)]*$/;
-const DECL_BEFORE_RE = /(?:const|let|var)[ \t]+$/;
-const KEBAB_RULE_VALUE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/;
-const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan']);
+const MEMBER_PATH_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
+const CALL_HEAD_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?=[[(])/;
+const CALL_GROUP_RE = /\[([^[\]\s]*)\]|\(([^()\s]*)\)|\.[A-Za-z_$][\w$]*/y;
+const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
+// A value that stands for a value: dots, an ellipsis, <token>, xxx, ***, REDACTED.
+const PLACEHOLDER_RE = /^(?:\$\{?[A-Za-z_]\w*\}?|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted[^\]]*\])$/;
+function isPlaceholder(v) {
+  return PLACEHOLDER_RE.test(v.replace(/^(?:Bearer|Basic|Token)\s+/i, '').replace(/^["'`]+|["'`,;)]+$/g, ''));
+}
 const SOURCE_EXT = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'py', 'rb', 'go', 'java', 'kt', 'rs', 'c', 'h', 'cc', 'cpp', 'cs', 'php', 'md', 'yml', 'yaml', 'toml', 'env', 'txt', 'sh', 'html', 'css', 'vue', 'svelte', 'tf', 'sql', 'xml', 'ini', 'cfg', 'conf', 'lock', 'swift', 'scala', 'ex', 'exs', 'dart', 'pem', 'key']);
 // Ordinary words that follow "is" or a colon in a sentence about a credential.
 const PROSE_WORDS = new Set([
@@ -287,6 +292,23 @@ const PROSE_WORDS = new Set([
   'shown', 'visible', 'hidden', 'logged', 'blank', 'null', 'undefined', 'none', 'this', 'that', 'my', 'your', 'our', 'it', 'stale', 'ok',
 ]);
 
+// Rule ids are `module:rule`; the `module` part is a name the engine's generated manifest lists
+// (camelCase there, kebab in ids), or a hyphenated prefix of one (`cookie-sec` for cookieSecurity).
+// Identity, not shape: `db-password:letmein` is a credential, `auth-bypass:idor-shadow` is a rule.
+const kebab = (n) => n.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+const MODULE_NAMES = (() => {
+  try { return Object.keys(require('../../../src/core/module-manifest.js')).map(kebab); } catch { return []; }
+})();
+function isModuleName(left) {
+  return MODULE_NAMES.includes(left) || (left.length >= 6 && left.includes('-') && MODULE_NAMES.some((n) => n.startsWith(left)));
+}
+function isRuleIdKey(s, at, name, head) {
+  if (head.endsWith(':') && isModuleName(name)) return true;
+  if (s[at - 1] !== ':') return false;
+  const left = /([a-z][a-z0-9-]*)$/.exec(s.slice(Math.max(0, at - 60), at - 1));
+  return Boolean(left) && isModuleName(left[1]);
+}
+
 /** A stop word suppresses only when it is the whole value; trailing !?. still counts as whole. */
 function isProseWord(v) {
   return PROSE_WORDS.has(v.toLowerCase().replace(/[!?.]+$/, ''));
@@ -294,10 +316,11 @@ function isProseWord(v) {
 
 // Does one token look like key material rather than a word? Strong: a digit, an inner capital, or a
 // symbol. Weak: 12+ plain characters, and then only when no lowercase prose word follows it.
+// Three characters or fewer, or no letter or digit at all, is never a secret here.
 const SYMBOL_RE = /[^A-Za-z0-9\s.,;:!?()'"[\]{}]/;
 function looksSecret(value, strongOnly, followedByProse) {
   const v = value.replace(/[.!?,;:]+$/, '');
-  if (v.length < 2) return false;
+  if (v.length < 3 || !/[A-Za-z0-9]/.test(v) || v.startsWith('-') || isPlaceholder(v)) return false;
   if (/\d/.test(v) || /[a-z][A-Z]/.test(v) || SYMBOL_RE.test(v)) return true;
   return !strongOnly && v.length >= 12 && !followedByProse;
 }
@@ -315,13 +338,39 @@ function isCookieHeader(name, s, at, head) {
   return /^[CS]/.test(name) || at === 0 || s[at - 1] === '\n';
 }
 
-function isQuietCode(s, at, name, head, value) {
+const COOKIE_ATTR_RE = /^(?:httponly|secure|samesite|path|domain|max-age|expires|priority|partitioned)\b/i;
+/** A Cookie / Set-Cookie header value, pair by pair: values go, attribute names and placeholders stay. */
+function redactCookiePairs(rest) {
+  return rest.split(';').map((part) => {
+    const lead = /^\s*/.exec(part)[0];
+    const body = part.slice(lead.length);
+    if (!body || COOKIE_ATTR_RE.test(body)) return part;
+    const eq = body.indexOf('=');
+    const value = eq < 0 ? body : body.slice(eq + 1);
+    if (!value.trim() || isPlaceholder(value.trim())) return part;
+    return lead + (eq < 0 ? '' : body.slice(0, eq + 1)) + '[redacted]';
+  }).join(';');
+}
+
+function isQuietCode(name, head, value) {
   if (JSX_VALUE_RE.test(value)) return name === 'key' && head === 'key=';
-  const call = CALL_CHAIN_RE.exec(value);
+  // `req.session.userId = user._id`: a member assigned from a member path is code.
+  if (name.includes('.') && head.includes('=') && MEMBER_PATH_RE.test(value)) return true;
+  const call = CALL_HEAD_RE.exec(value);
   if (!call) return false;
-  if (DECL_BEFORE_RE.test(s.slice(Math.max(0, at - 8), at)) && !/[\d"'`]/.test(value.slice(call[1].length))) return true;
   const stem = call[1].toLowerCase();
-  return identifierSegments(name).some((seg) => SECRET_SEGMENTS.has(seg) && stem.includes(seg));
+  const stems = identifierSegments(name).filter((seg) => SECRET_SEGMENTS.has(seg));
+  if (!stems.some((seg) => stem.includes(seg))) return false;
+  let at = call[1].length;
+  for (;;) {
+    CALL_GROUP_RE.lastIndex = at;
+    const g = CALL_GROUP_RE.exec(value);
+    if (!g) break;
+    const inner = g[1] !== undefined ? g[1] : g[2];
+    if (inner && !(/^[a-z]{1,3}$/.test(inner) || stems.includes(inner.toLowerCase()) || inner.toLowerCase() === stem)) return false;
+    at += g[0].length;
+  }
+  return /^[;,)]*$/.test(value.slice(at));
 }
 
 /** `-e "DB_SECRET=Zq9 xTr4m"`: the key sits just inside an opening quote, so the value runs to the closing one. */
@@ -333,41 +382,50 @@ function openQuoteValue(s, at, name, end, value) {
   return close >= end && (nl < 0 || close < nl) ? s.slice(end, close) : value;
 }
 
-/** True when the keyed match is a sentence, a rule id or other prose, so the value is left alone. */
+/** True when the keyed match is a sentence or other prose, so the value is left alone. */
 function isQuietProse(name, head, value, after) {
   if (/^["'`]/.test(value)) return false;
-  // module:rule ids are lower-case kebab words after a bare colon: auth-bypass:idor-shadow.
-  // A kebab module name takes a plain lower-case word too: secret-rotation:summary.
-  const bare = value.replace(/[.,;:)]+$/, '');
+  const bare = value.replace(/[`'".,;:)]+$/, '');
   if (LITERAL_VALUES.has(bare.toLowerCase())) return true;
-  if (head.endsWith(':') && (KEBAB_RULE_VALUE_RE.test(value.split(':')[0]) || (KEBAB_RULE_VALUE_RE.test(name) && /^(?:[a-z]+|[\w./-]+\.[A-Za-z0-9]+(?::\d+)*)$/.test(bare)))) return true;
   if (!/:\s/.test(head.slice(-4)) && !/:\s+$/.test(head)) return false;
   if (isProseWord(value)) return true;
   const segs = identifierSegments(name);
   return segs.length === 1 && WEAK_SEGMENTS.has(segs[0]) && !looksSecret(value, false, LOWER_WORD_NEXT_RE.test(after));
 }
 
-/** Length of the value after the key that must go, or 0 to leave this match alone. */
-function keyedValueLength(s, m, end) {
+/** A key that is a standard HTTP header or fetch option name, not a credential: Access-Control-Allow-Credentials. */
+function isStandardName(name) {
+  return /^access-control-/i.test(name);
+}
+
+/** [length of the value after the key, replacement text] for what must go, or null to leave this match alone. */
+function keyedValueSpan(s, m, end) {
   const name = m[1];
   const descriptive = m[2] !== undefined;
-  if (isFileLine(name, m[0], s, end)) return 0;
-  // module:rule:path ids: the rule part is a kebab word that follows a colon.
-  if (s[m.index - 1] === ':' && KEBAB_RULE_VALUE_RE.test(name)) return 0;
+  if (isFileLine(name, m[0], s, end) || isRuleIdKey(s, m.index, name, m[0]) || isStandardName(name)) return null;
+  const segs = identifierSegments(name);
   let re = KEYED_VALUE_RE;
   if (descriptive) re = QUOTED_VALUE_RE;
   else if (isCookieHeader(name, s, m.index, m[0])) re = REST_OF_LINE_RE;
   re.lastIndex = end;
   const v = re.exec(s);
-  if (!v || v[0].startsWith('[redacted')) return 0;
-  if (re === REST_OF_LINE_RE && v[0].startsWith('[redacted]')) return '[redacted]'.length;
-  if (descriptive || re === REST_OF_LINE_RE) return v[0].length;
+  if (!v || !v[0] || v[0].startsWith('[redacted')) return null;
+  if (re === REST_OF_LINE_RE) {
+    const text = redactCookiePairs(v[0]);
+    return text === v[0] ? null : [v[0].length, text];
+  }
+  if (descriptive) {
+    // `cookie "sid"` names a cookie; `token '%'` is not a secret.
+    const inner = v[0].replace(/^["'`]|["'`]$/g, '');
+    const code = v[0].startsWith('`') && /[\s:]/.test(inner);
+    return code || segs.includes('cookie') || inner.length < 3 || !/[A-Za-z0-9]/.test(inner) || isPlaceholder(v[0]) ? null : [v[0].length, '[redacted]'];
+  }
   const value = openQuoteValue(s, m.index, name, end, v[0]);
-  if (isQuietCode(s, m.index, name, m[0], value)) return 0;
-  if (isQuietProse(name, m[0], value, s.slice(end + value.length, end + value.length + 40))) return 0;
+  if (isPlaceholder(value) || isQuietCode(name, m[0], value)) return null;
+  if (isQuietProse(name, m[0], value, s.slice(end + value.length, end + value.length + 40))) return null;
   let len = value.length;
   if (/^[|>][+-]?$/.test(value)) { BLOCK_SCALAR_RE.lastIndex = end + len; const b = BLOCK_SCALAR_RE.exec(s); if (b) len += b[0].length; }
-  return len;
+  return [len, '[redacted]'];
 }
 
 function redactKeyedValues(s) {
@@ -376,10 +434,10 @@ function redactKeyedValues(s) {
   for (const m of s.matchAll(KEYED_HEAD_RE)) {
     if (m.index < cursor || !isSecretIdentifier(m[1])) continue;
     const end = m.index + m[0].length;
-    const len = keyedValueLength(s, m, end);
-    if (!len) continue;
-    out += s.slice(cursor, m.index) + m[0] + '[redacted]';
-    cursor = end + len;
+    const span = keyedValueSpan(s, m, end);
+    if (!span) continue;
+    out += s.slice(cursor, m.index) + m[0] + span[1];
+    cursor = end + span[0];
   }
   return out + s.slice(cursor);
 }
@@ -388,9 +446,9 @@ function redactKeyedValues(s) {
 // Each regex restates the flag value: a quoted string, or a run not starting
 // with '-'. Literals, not built strings, so the scanner can read them. The
 // value may start on the next line.
-const LONG_FLAG_RE = /(?<![\w-])--([A-Za-z][A-Za-z0-9_-]*)(=|\s+)("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
-const USER_FLAG_RE = /(?<![\w-])(-u\s+|--user(?:=|\s+))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
-const CLIENT_P_RE = /\b(mysql|MYSQL|Mysql|mysqladmin|MYSQLADMIN|mysqldump|MYSQLDUMP|mysqlimport|mariadb|MARIADB|psql|PSQL|Psql|pg_dump|PG_DUMP|pg_dumpall|pg_restore|redis-cli|REDIS-CLI|mongo|MONGO|mongosh|mongodump|mongorestore|sshpass|SSHPASS)\b([^\n|;&]{0,300}?\s)-p(?:\s+|(?=[^\s-]))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
+const LONG_FLAG_RE = /(?<![\w-])--([A-Za-z][A-Za-z0-9_-]*)(=|\s+(?:\\\s+)?)("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
+const USER_FLAG_RE = /(?<![\w-])(-u\s+(?:\\\s+)?|--user(?:=|\s+(?:\\\s+)?))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
+const CLIENT_P_RE = /\b(mysql|MYSQL|Mysql|mysqladmin|MYSQLADMIN|mysqldump|MYSQLDUMP|mysqlimport|mariadb|MARIADB|psql|PSQL|Psql|pg_dump|PG_DUMP|pg_dumpall|pg_restore|redis-cli|REDIS-CLI|mongo|MONGO|mongosh|mongodump|mongorestore|sshpass|SSHPASS)\b([^\n|;&]{0,300}?\s)-p(?:\s+(?:\\\s+)?|(?=[^\s-]))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
 const FLAG_PROSE = new Set(['flag', 'option', 'argument', 'param', 'parameter', 'instead', 'is', 'and', 'or', 'in', 'on', 'to', 'the', 'a', 'an', 'not', 'required', 'missing']);
 const FLAG_KEY_PREFIX = new Set(['api', 'access', 'private', 'secret', 'client']);
 const FLAG_SEGMENTS = new Set(['password', 'passwd', 'pwd', 'pass', 'passphrase', 'secret', 'secrets', 'token', 'tokens', 'auth', 'authorization', 'credential', 'credentials', 'apikey']);
@@ -415,10 +473,10 @@ function redactFlags(s) {
 // netrc: `machine h login u password x`.
 const NETRC_RE = /\b(login\s+\S+\s+password\s+)("[^"\n]*"?|'[^'\n]*'?|\S+)/g;
 // "the password is x", "token was x", "password is: x", "password -> x", "Password - x".
-const PROSE_IS_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|jwt|pat|sid|api[ _-]?key|credentials?)[ \t]+(?:(?:is|was)[ \t]*:?|->|=>|[-–—])[ \t]+("[^"\n]+"?|'[^'\n]+'?|`[^`\n]+`?|[^\s"'`]+)([ \t]+[a-z]+(?![\w-]))?/gi;
+const PROSE_IS_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|jwt|pat|sid|api[ _-]?key|credentials?)[ \t]+(?:(?:is|was)[ \t]*:?|->|=>)[ \t]+("[^"\n]+"?|'[^'\n]+'?|`[^`\n]+`?|[^\s"'`]+)([ \t]+[a-z]+(?![\w-]))?/gi;
 // "password (x)" and "pw x" / "token x" / "api key x" (a bare word after the credential word).
-const PROSE_PAREN_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|api[ _-]?key)[ \t]+\(([^()\n]{1,100})\)/gi;
-const PROSE_BARE_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|api[ _-]?key)[ \t]+([^\s"'`()]{2,})/gi;
+const PROSE_PAREN_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|api[ _-]?key)[ \t]+\(([^()\s]{3,100})\)/gi;
+const PROSE_BARE_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|api[ _-]?key)[ \t]+([^\s"'`()]{3,})/gi;
 
 function redactProse(s) {
   return s

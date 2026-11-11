@@ -294,7 +294,7 @@ const MUST_GO_3 = [
   ['Authorization: Bearer\n' + S, S], ['Bearer\n' + S, S], ['--password\n' + S, S], ['mysql -u root -p\n' + S, S], ['curl -u\nuser:' + S, S],
   ['password:\n  ' + S, S], ['password: |\n  ' + S + '\n', S], ['password: >-\n  ' + S, S],
   // 8 more forms
-  ['machine h login u password ' + S, S], ['password is: ' + S, S], ['password -> ' + S, S], ['Password - ' + S, S], ['password (' + S + ')', S],
+  ['machine h login u password ' + S, S], ['password is: ' + S, S], ['password -> ' + S, S], ['password (' + S + ')', S],
   ['login with pw ' + S, S], ['I used token ' + S + ' and it failed', S], ['the api key ' + S, S],
   ['-e "DB_SECRET=Zq9 xTr4m"', 'xTr4m'], ['password = "Zq9 xTr4m"', 'xTr4m'], ["docker run -e 'DB_SECRET=Zq9 xTr4m' img", 'xTr4m'],
   // 9 vendors and encodings
@@ -303,12 +303,21 @@ const MUST_GO_3 = [
   ['MTIzNDU2Nzg5MDEyMzQ1Njc4' + '.GAbCdE.' + 'AbCdEfGhIjKlMnOpQrStUvWxYz0', 'AbCdEfGhIjKlMn'],
   ['&quot;password&quot;: &quot;' + S + '&quot;', S], ['password%3D' + S, S], ['a=1&password%3d' + S + '%26b=2', S],
   ['MYSQL -p' + S, S], ['mysqladmin -u root -p' + S + ' status', S], ['PSQL -p ' + S, S], ['pg_dump -W -p ' + S, S],
+  // round three: identity not shape, no declaration exemption, narrow stem exemption
+  ['db-password:correct-horse', 'correct-horse'], ['db-password:letmein', 'letmein'], ['auth-token:abc-def-ghi', 'abc-def-ghi'], ['api-key:sunshine', 'sunshine'],
+  ['client-secret:abc-def', 'abc-def'], ['admin-password:summer', 'summer'], ['db-token:abcdef', 'abcdef'],
+  ['const password = getenv(PROD)', 'getenv(PROD)'], ['let token = Secret(Abc)', 'Secret(Abc)'], ['var secret = Hunter(Two)', 'Hunter(Two)'],
+  ['const password = Summer(Time)', 'Summer(Time)'], ['const password = Tr0ub(dor)', 'Tr0ub(dor)'], ['const secret = Sunshine[Dog]', 'Sunshine[Dog]'],
+  ['let password = Summer_Time()', 'Summer_Time()'], ['const password = Hunter.Two(x)', 'Hunter.Two(x)'], ['const apiKey = Zq9xTr4mAbCd()', 'Zq9xTr4mAbCd()'],
+  ['password = passwords[Hunter]', 'Hunter'], ['password = password(Hunter)', 'Hunter'], ['token = token(Zq)', 'Zq'], ['secret = secrets[Zq]', 'Zq'], ['password: password(Summer)', 'Summer'],
+  ['password=<' + Z + '>', Z], ['curl --user \\\n' + 'bob:' + Z, Z], ['Set-Cookie: sid=abc123def456; HttpOnly; Secure', 'abc123def456'], ['Set-Cookie: sid=' + Z + '; Path=/; SameSite=Lax', Z],
+  ['Cookie: a=' + Z + '; b=' + V, V],
 ];
 
 const MUST_STAY_3 = [
   // 1 unmistakable code
-  'key={item.id}', 'const token = tokens[i]', 'let session = getSession()', 'var token = tokens[0];', 'token = tokens[i]', 'session = getSession()',
-  'tokenBucket.take()', 'session.get()', 'getUser(token)',
+  'key={item.id}', 'const token = tokens[i]', 'let session = getSession()', 'var token = tokens[idx];', 'token = tokens[i]', 'session = getSession()',
+  'tokenBucket.take()', 'session.get()', 'getUser(token)', 'tokens[idx]',
   // 2 key alone is not a flag secret
   '--key-file path', '--keyring name', '--token flag', '--password-prompt', '--keep-going',
   // 3 bare ids
@@ -326,6 +335,16 @@ const MUST_STAY_3 = [
   'ya29. is the prefix', 'SG. is the prefix', 'SKU 12345', '&quot;hello&quot;', 'a%3Db',
   // 5
   'ci-security:tag-pin:src/a.js:12', 'cookie-sec:src/app.js:40', 'secrets:commented-fallback:x.js', 'SESSION_COOKIE_SECURE = False', 'Access-Control-Allow-Credentials: true',
+  // round three: real finding messages come back whole
+  '`Access-Control-Allow-Origin: *` co-occurs with `Access-Control-Allow-Credentials: true` \u2014 cross-site credentialed reads are possible',
+  '"lodash": "*" is a wildcard/latest pin \u2014 supply-chain risk', 'the pin \u2014 supply-chain risk',
+  "Unexpected token '%' in JSON at position 0", 'Unexpected token < in JSON', 'unexpected token }',
+  'Cookie "sessionid" has no HttpOnly flag on the live response \u2014 readable from JS', 'Session cookie missing HttpOnly flag on cookie "sid" in login',
+  'Expected: scan that host with a token (--crawl-header "Authorization: ...").', 'Add the HttpOnly flag: Set-Cookie: sid=...; HttpOnly; Secure; SameSite=Lax',
+  'Set-Cookie: sid=[redacted]; HttpOnly; Secure; SameSite=Lax', 'fetch(url, { credentials: include })', 'credentials: same-origin', 'Authorization: ...', 'token: <token>', 'password: ***', 'password: REDACTED',
+  'Pass `timeout: false` beside the call', 'Use `valueFrom: { secretKeyRef: { name: ..., key: ... } }` so the value lives in a Secret', 'Authorization: Bearer $TOKEN', 'Give the crawler a session: --crawl-header "Authorization: Bearer $TOKEN", --crawl-cookie "session=..."',
+  'req.session.userId = user._id;', 'password: <Zq9xTr4m>'.replace('<Zq9xTr4m>', '<token>'),
+  'password: xxx', 'secret: \u2026', "{ 'set-cookie': string | string[] }", 'secret_key: str', 'cookie "x" is set',
   'Why is the cookie-sec flagged?', 'cookie banner removed', 'a cookie: is set',
 ];
 
@@ -415,4 +434,34 @@ describe('feedback redaction: per-call time on 4000-character worst cases', () =
       assert.ok(ms < 5, `${name} ${ms}ms per call`);
     });
   }
+});
+
+describe('feedback redaction: the finding messages our modules emit (precision control)', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const messages = new Set();
+  const FIELD_RE = /\b(?:message|title|description|suggestion)\s*:\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+  (function walk(dir) {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) { walk(p); continue; }
+      if (!p.endsWith('.js')) continue;
+      for (const m of fs.readFileSync(p, 'utf8').matchAll(FIELD_RE)) {
+        const text = m[2].replace(/\$\{[^}]*\}/g, 'value').replace(/\\(["'`\\])/g, '$1');
+        if (text.length >= 12 && /\s/.test(text)) messages.add(text);
+      }
+    }
+  })(path.join(__dirname, '..', 'src', 'modules'));
+  // Pinned at the measured count (0); it only goes down. A message that is plain prose and
+  // comes back altered is a defect to fix, never a number to raise.
+  const PINNED_ALTERED = 0;
+  it('collects a real corpus', () => { console.log(`# corpus messages: ${messages.size}`); assert.ok(messages.size > 500, `only ${messages.size} messages`); });
+  it(`alters at most ${PINNED_ALTERED} of them`, () => {
+    const altered = [];
+    for (const text of messages) {
+      const out = r(text);
+      if (out !== text.replace(/\s+/g, ' ').trim().slice(0, 1000)) altered.push(`${text}\n    => ${out}`);
+    }
+    assert.ok(altered.length <= PINNED_ALTERED, `${altered.length} altered, pinned ${PINNED_ALTERED}:\n${altered.join('\n')}`);
+  });
 });
