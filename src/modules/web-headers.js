@@ -231,7 +231,7 @@ function liveHeaderChecks(headers) {
     });
   }
 
-  findings.push(...duplicateHeaderChecks((name) => _headerGet(headers, name)));
+  findings.push(...duplicateHeaderChecks(headers));
 
   return findings;
 }
