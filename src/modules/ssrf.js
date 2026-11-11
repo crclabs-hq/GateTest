@@ -536,7 +536,7 @@ class SSRFModule extends BaseModule {
     const sinkLine = lines[lines.length - 1] || '';
     const sinkOff = W.length - sinkLine.length + sc.sinkCol; // the sink's own offset, not its line's
     const { names, schemes, built } = this._derivedNames(W, seeds);
-    const ctx = { names, schemes, built, aliases: new Set(), seeds: new Set(seeds), from, to, sc, W };
+    const ctx = { names, schemes, built, aliases: new Set(), seeds: new Set(seeds), from, to, sc, W, sinkOff };
     ctx.mention = new RegExp(`(?<![\\w$.])(?:${[...names].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\w$])`);
     return this._validatingCall(W, ctx) || this._exitingTest(W, ctx, sinkOff) || this._sinkLineGate(sinkLine, ctx);
   }
@@ -587,6 +587,25 @@ class SSRFModule extends BaseModule {
     return sink.includes(mine[mine.length - 1]);
   }
 
+  // A throw at `off` is swallowed if it sits in a `try {}` block with a `catch`
+  // whose body can fall through (no return / throw) and the sink is outside that
+  // block. try/finally without a catch, a catch that exits and a sink inside
+  // the same try all keep the throw effective.
+  _throwCaught(ctx, off, sinkOff) {
+    const { W } = ctx;
+    for (const m of W.matchAll(/\btry\s*\{/g)) {
+      const open = m.index + m[0].length - 1;
+      const end = matchClose(W, open, 200);
+      if (end < 0 || off < open || off > end || (sinkOff > open && sinkOff <= end)) continue;
+      const c = /^\s*catch\b\s*(?:\([^)]*\))?\s*\{/.exec(W.slice(end + 1));
+      if (!c) continue;
+      const bodyOpen = end + c[0].length;
+      const bodyEnd = matchClose(W, bodyOpen, 200);
+      if (!/\b(?:return|throw)\b|\bprocess\.exit\s*\(/.test(W.slice(bodyOpen, bodyEnd < 0 ? W.length : bodyEnd))) return true;
+    }
+    return false;
+  }
+
   // Assert-style validators as a statement / awaited statement / assignment
   // (they throw on failure); any validator assigned to a name records an alias
   // so a later `if (!ok) return` is judged as the test it is.
@@ -602,7 +621,7 @@ class SSRFModule extends BaseModule {
       const assigned = prefix.match(/(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$.]*)\s*(?<![=!<>])=(?!=)\s*(?:await)?$/);
       if (assigned) ctx.aliases.add(assigned[1]);
       const stmt = /^(?:await|void)?$/.test(prefix);
-      if (((kind !== 'bool' && (assigned || stmt)) || (kind === 'guard' && stmt)) && this._stopsSink(ctx, m.index)) return true;
+      if (((kind !== 'bool' && (assigned || stmt)) || (kind === 'guard' && stmt)) && this._stopsSink(ctx, m.index) && !this._throwCaught(ctx, m.index, ctx.sinkOff)) return true;
     }
     return false;
   }
@@ -653,7 +672,9 @@ class SSRFModule extends BaseModule {
       else { end = W.indexOf(';', q); if (end < 0) end = W.length; }
       const atoms = this._testAtoms(cond, ctx);
       // Exit when the test says "not allowed": reached only when allowed.
-      if (EXIT_RE.test(W.slice(q, end + 1)) && !cond.includes('&&') && atoms.some((a) => !a.allowed) && this._stopsSink(ctx, m.index)) return true;
+      const body = W.slice(q, end + 1);
+      const throwOnly = /\bthrow\b/.test(body) && !/\b(?:return|continue|break)\b|\bprocess\.exit\s*\(|\.(?:end|send|sendStatus|json|status|redirect|reject)\s*\(|\bnext\s*\(/.test(body);
+      if (EXIT_RE.test(body) && !cond.includes('&&') && atoms.some((a) => !a.allowed) && this._stopsSink(ctx, m.index) && !(throwOnly && this._throwCaught(ctx, m.index, sinkOff))) return true;
       // Sink in the ELSE of a not-allowed test: reached only when allowed.
       if (this._sinkInElse(W, end, sinkOff) && !cond.includes('&&') && atoms.some((a) => !a.allowed)) return true;
       // Sink inside the block: reached only when the test says "allowed".

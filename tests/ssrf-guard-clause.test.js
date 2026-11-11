@@ -208,3 +208,16 @@ describe('ssrf — the else of a polarity test', () => {
   it('FIRES: sink in the else of a positive membership test', () => fires(e('ALLOWED.has(host)', 'log(1);', 'await fetch(url);')));
   it('FIRES: sink in the else of a test on an unrelated value', () => fires(e('other !== "a"', 'log(1);', 'await fetch(url);')));
 });
+
+describe('ssrf — a throw swallowed by a catch does not stop the sink', () => {
+  const t = (inner) => `function h(req) {\n  const url = req.query.url;\n  const host = new URL(url).hostname;\n  ${inner}\n  await fetch(url);\n}\n`;
+  it('FIRES: polarity throw in try, catch logs and falls through', () => fires(t('try {\n    if (host !== "a") throw 1;\n  } catch (e) { log(e); }')));
+  it('FIRES: one-line try/catch with an empty catch', () => fires('function h(req){const url=req.query.url;const host=new URL(url).hostname;try{if(host!=="a"){throw 1}}catch(e){}fetch(url)}'));
+  it('FIRES: validateUrl in a try whose catch only logs', () => fires(t('try { validateUrl(url); } catch (e) { log(e); }')));
+  it('FIRES: boolean-call gate throwing inside a swallowing try', () => fires(t('try {\n    if (!isAllowedHost(host)) throw new Error("x");\n  } catch (e) { console.error(e); }')));
+  it('QUIET: try/finally with no catch', () => quiet(t('try {\n    if (host !== "a") throw 1;\n  } finally { log(1); }')));
+  it('QUIET: catch that itself returns', () => quiet(t('try {\n    if (host !== "a") throw 1;\n  } catch (e) { return; }')));
+  it('QUIET: catch that rethrows', () => quiet(t('try {\n    validateUrl(url);\n  } catch (e) { throw e; }')));
+  it('QUIET: a return inside the try is not caught', () => quiet(t('try {\n    if (host !== "a") return;\n  } catch (e) { log(e); }')));
+  it('QUIET: the sink is inside the same try after the validation', () => quiet('function h(req) {\n  const url = req.query.url;\n  try {\n    validateUrl(url);\n    await fetch(url);\n  } catch (e) { log(e); }\n}\n'));
+});
