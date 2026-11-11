@@ -60,8 +60,12 @@ class GateTest {
     // require()s the repository's own JavaScript on our box (GT-3.7). What was
     // left unloaded is recorded and reaches the report as `deferred`.
     const customDir = `${this.projectRoot}/.gatetest/modules`;
+    // An UNTRUSTED scan (AUDIT-1) never loads them either: repository code would run, or replace a built-in of the same name.
+    this.untrustedCustomModules = resolveTrust(this.options).untrusted ? this.registry.listCustom(customDir) : [];
     if (isHosted(this.options)) {
       this.skippedCustomModules = this.registry.listCustom(customDir);
+    } else if (this.untrustedCustomModules.length > 0) {
+      // not loaded; counted and named in summary.trust by the runner
     } else {
       this.registry.loadCustom(customDir);
     }
@@ -196,6 +200,7 @@ class GateTest {
     const runner = new GateTestRunner(this.config, {
       ...this.options,
       deferredModules: [...(runOpts.deferred || []), ...this._hostedCustomDeferrals()],
+      customModulesNotLoaded: this.untrustedCustomModules || [],
       // Carried through to the root-cause block's local replay command
       // (move 12) — never re-derived, since this is the exact invocation
       // that actually ran.

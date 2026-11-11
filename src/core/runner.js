@@ -707,6 +707,7 @@ class GateTestRunner extends EventEmitter {
     this._trust = _trustContext.resolveTrust(options);
     this._configWithheld = _trustContext.applyToConfig(config, this._trust);
     this._markerLedger = _inlineMarkers.newLedger();
+    this._customWithheld = (Array.isArray(options.customModulesNotLoaded) ? options.customModulesNotLoaded : []).map((f) => ({ id: 'customModule', key: `.gatetest/modules/${f}` }));
     const rawReportOnlyUntil = (options.reportOnlyUntil !== undefined && options.reportOnlyUntil !== null)
       ? options.reportOnlyUntil
       : (config && typeof config.get === 'function' ? config.get('reportOnlyUntil') : null);
@@ -772,7 +773,7 @@ class GateTestRunner extends EventEmitter {
       baseline: baselineLoaded ? baselineLoaded.count : 0,
       acceptedRisks: overridesLoaded.length,
       noise: penaltiesLoaded ? Object.keys(penaltiesLoaded).length : 0,
-      ...configCounts(this._configWithheld),
+      ...configCounts([...this._configWithheld, ...this._customWithheld]),
     };
     this._ignoreMatcher = trusted ? ignoreLoaded : null;
     this._confidencePenalties = trusted ? penaltiesLoaded : null;
@@ -2041,7 +2042,7 @@ class GateTestRunner extends EventEmitter {
         acceptedRisks: acceptedRiskOverrides.filter(o => !o.expired).reduce((n, o) => n + o.findings, 0),
         noise: totalFlywheelSoftened,
         flaky: flaky.filter(f => f && f.state === 'quarantined').length,
-      }, suppressedInfo, _foreignMarkers.summarize(this.results), this._configWithheld, configPending(this), inlineTally),
+      }, suppressedInfo, _foreignMarkers.summarize(this.results), [...this._configWithheld, ...this._customWithheld], configPending(this), inlineTally),
       suppressedRules,
       // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
       // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this

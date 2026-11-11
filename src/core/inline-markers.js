@@ -42,6 +42,15 @@ function honoured(name, present) {
   return !s.untrusted;
 }
 
+/**
+ * Does the scan this code runs in honour inline markers? True outside a runner (the owner's local use), false in an
+ * untrusted scan. A process-level cache whose value depends on a marker MUST key on this (import-graph fileEdgeCache).
+ */
+function honoursMarkers() {
+  const s = markerScope();
+  return !s || !s.ledger || !s.untrusted;
+}
+
 /** `marker('cookie-ok', /\bcookie-ok\b/)`: a drop-in for the module's own regex, where only `.test` is used. */
 function marker(name, re) {
   return Object.freeze({ source: re.source, test: (text) => honoured(name, re.test(text)) });
@@ -81,4 +90,4 @@ function runTally(ledger, results) {
   return t;
 }
 
-module.exports = { INLINE_MARKERS, honoured, marker, newLedger, tally, runTally };
+module.exports = { INLINE_MARKERS, honoursMarkers, honoured, marker, newLedger, tally, runTally };

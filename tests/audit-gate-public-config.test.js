@@ -34,7 +34,7 @@ const runScanOf = (files) => async (_repoUrl, tier) => {
   return { ...res, status: 'complete', findings: attributed, changedFiles: 1 };
 };
 
-async function tick(visibility, files) {
+async function tick(visibility, files, tier) {
   const seen = [];
   const done = [];
   const qs = {
@@ -43,7 +43,7 @@ async function tick(visibility, files) {
     markDone: async (_id, result) => { done.push(result); return { updated: true, stale: false }; },
     markFailed: async () => ({ updated: true, stale: false }),
   };
-  await require('../website/app/lib/scan-worker.js').runWorkerTick({ sql: () => [], queueStore: qs, runScan: runScanOf(files), sendCallback: async (a) => { seen.push(a); } });
+  await require('../website/app/lib/scan-worker.js').runWorkerTick({ sql: () => [], queueStore: qs, runScan: runScanOf(files), sendCallback: async (a) => { seen.push(a); }, ...(tier ? { tier } : {}) });
   return { callback: seen[0], stored: done[0] };
 }
 const plan = (a) => callback.planPublicPrComment('alice/webapp', SHA, a.scanResult, 'https://gatetest.io/scan/status', 'advisory');
@@ -78,9 +78,10 @@ describe('public comment: committed config cannot soften it', () => {
     const marked = [base[0], { path: 'src/a.js', content: "'use strict';\nfunction run(input) { return eval(input); } // gatetest-pattern-ok\nmodule.exports = { run };\n" }];
     const before = scans;
     tiers.length = 0;
-    const pub = (await tick('public', marked)).callback;
+    const pub = (await tick('public', marked, 'full')).callback;
     assert.equal(scans - before, 2, 'one trusted run plus one untrusted run for the public view');
     assert.equal(tiers.length, 2);
+    assert.equal(tiers[0], 'full', 'the owner\'s job is the full tier');
     assert.equal(tiers[1], 'deterministic', 'the public view\'s run is the deterministic tier: no model call, no spend');
     assert.equal(securityBlocking(pub.scanResult.findings), 0, 'the owner\'s gate honours their own marker');
     const p = plan(pub);

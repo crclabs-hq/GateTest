@@ -95,7 +95,7 @@ const UNTRUSTED_KEPT_MODULE_OPTIONS = Object.freeze([]);
 
 const CONFIG_SOFTENING = Object.freeze([
   {
-    id: 'configModules', source: '`modules.<name>` in .gatetest.json (severity, enabled, allow-lists, per-module ignores and thresholds)', effect: 'rewrites severity, switches a module off, or tells a module what to skip or allow',
+    id: 'configModules', roots: ['modules'], source: '`modules.<name>` in .gatetest.json (severity, enabled, allow-lists, per-module ignores and thresholds)', effect: 'rewrites severity, switches a module off, or tells a module what to skip or allow',
     find: (cfg, defaults) => {
       const mine = isObj(cfg.modules) ? cfg.modules : {};
       const base = isObj(defaults.modules) ? defaults.modules : {};
@@ -103,42 +103,67 @@ const CONFIG_SOFTENING = Object.freeze([
     },
   },
   {
-    id: 'configReportOnly', source: '`reportOnlyUntil` in .gatetest.json', effect: 'turns the gate into report-only until a date',
+    id: 'configReportOnly', roots: ['reportOnlyUntil'], source: '`reportOnlyUntil` in .gatetest.json', effect: 'turns the gate into report-only until a date',
     find: (cfg, defaults) => (cfg.reportOnlyUntil !== undefined && !same(cfg.reportOnlyUntil, defaults.reportOnlyUntil) ? [['reportOnlyUntil']] : []),
   },
   {
-    id: 'configThresholds', source: '`thresholds.*` in .gatetest.json', effect: 'moves the line a module blocks at',
+    id: 'configThresholds', roots: ['thresholds'], source: '`thresholds.*` in .gatetest.json', effect: 'moves the line a module blocks at',
     find: (cfg, defaults) => differing(cfg, defaults, 'thresholds'),
   },
   {
-    id: 'configSuites', source: '`suites.*` in .gatetest.json', effect: 'redefines which modules a named suite runs',
+    id: 'configSuites', roots: ['suites'], source: '`suites.*` in .gatetest.json', effect: 'redefines which modules a named suite runs',
     find: (cfg, defaults) => differing(cfg, defaults, 'suites'),
   },
   {
-    id: 'configIncremental', source: '`incremental.skipList`, `alwaysRunList` and `sourceExtensions` in .gatetest.json', effect: 'skips modules or file kinds in an incremental run',
+    id: 'configIncremental', roots: ['incremental'], source: '`incremental.skipList`, `alwaysRunList` and `sourceExtensions` in .gatetest.json', effect: 'skips modules or file kinds in an incremental run',
     find: (cfg, defaults) => differing(cfg, defaults, 'incremental'),
   },
   {
-    id: 'configLimits', source: '`maxFileSize` in .gatetest.json', effect: 'refuses files above a size, so they are never read',
+    id: 'configLimits', roots: ['maxFileSize'], source: '`maxFileSize` in .gatetest.json', effect: 'refuses files above a size, so they are never read',
     find: (cfg, defaults) => (cfg.maxFileSize !== undefined && !same(cfg.maxFileSize, defaults.maxFileSize) ? [['maxFileSize']] : []),
   },
   {
-    id: 'configPaths', source: '`paths.include` and `paths.exclude` in .gatetest.json', effect: 'narrows the scan to some files, so the rest are never read',
+    id: 'configPaths', roots: ['paths'], source: '`paths.include` and `paths.exclude` in .gatetest.json', effect: 'narrows the scan to some files, so the rest are never read',
     find: (cfg, defaults) => differing(cfg, defaults, 'paths'),
   },
   {
-    id: 'configGate', source: '`gate.blockOnFailure: false` in .gatetest.json', effect: 'stops a blocked gate failing the process',
+    id: 'configCi', roots: ['ci'], source: '`ci.host` in .gatetest.json', effect: 'retires CI configuration locations, so their workflows are never scanned',
+    find: (cfg, defaults) => (isObj(cfg.ci) && cfg.ci.host !== undefined && !same(cfg.ci.host, isObj(defaults.ci) ? defaults.ci.host : undefined) ? [['ci', 'host']] : []),
+  },
+  {
+    id: 'configGate', roots: ['gate'], source: '`gate.blockOnFailure: false` in .gatetest.json', effect: 'stops a blocked gate failing the process',
     find: (cfg) => (isObj(cfg.gate) && cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []),
   },
   {
-    id: 'configPolicy', source: '`dependencyPolicy.exempt` in .gatetest.json', effect: 'exempts a denied dependency',
+    id: 'configPolicy', roots: ['dependencyPolicy'], source: '`dependencyPolicy.exempt` in .gatetest.json', effect: 'exempts a denied dependency',
     find: (cfg) => (isObj(cfg.dependencyPolicy) && Array.isArray(cfg.dependencyPolicy.exempt) && cfg.dependencyPolicy.exempt.length > 0
       ? [['dependencyPolicy', 'exempt']] : []),
   },
 ]);
 
+/**
+ * Every OTHER config key the engine reads, with the reason a repository-supplied value cannot reduce what is scanned or
+ * reported, lower a severity, or change a verdict. One line each; tests/audit-gate-config-class.test.js fails when a key is
+ * read in src/ or lib/ and is in neither this list nor CONFIG_SOFTENING.
+ */
+const NOT_SOFTENING_CONFIG = Object.freeze({
+  ignore: 'read through the ignore matcher, which an untrusted scan does not load (COMMITTED_SOFTENING.ignore); dead-code.js reads a plain-object alias that GateTestConfig does not carry',
+  moduleTimeouts: 'a shorter timeout makes a module time out, which crashes it and closes the gate (fails closed)',
+  reporting: 'where reports are written and which formats; changes no finding, severity or verdict',
+  scanning: 'schema only: no engine code reads it',
+  flaky: 'tuning of the flaky-test ledger, which an untrusted scan does not read at all (mod.untrusted)',
+  retiredHosts: 'adds hosts the hardcoded-url module flags; can only add findings',
+  owner: 'grants the licensed-module entitlement (more checks run); tracked as its own audit finding, never lowers a result',
+  explorer: 'names a probe URL for the live modules; adds checks, lowers nothing',
+  liveCrawler: 'names a probe URL for the live modules; adds checks, lowers nothing',
+  targetUrl: 'names a probe URL for the live modules; adds checks, lowers nothing',
+  webUrl: 'names a probe URL for the live modules; adds checks, lowers nothing',
+  wpUrl: 'names a probe URL for the WordPress modules; adds checks, lowers nothing',
+});
+
 const COMMITTED_SOFTENING = Object.freeze([
   ...FILE_SOFTENING,
+  { id: 'customModule', source: 'repository modules in .gatetest/modules/*.js', effect: 'runs repository code, or replaces a built-in module of the same name' },
   { id: 'inlineMarker', source: 'inline suppression comments in the scanned source (`secrets-ok`, `error-ok`, `no-slop-ok`, `gitleaks:allow`, ...)', effect: 'silences the finding on that line' },
   ...CONFIG_SOFTENING.map(({ id, source, effect }) => ({ id, source, effect })),
 ]);
@@ -517,9 +542,11 @@ function disclosureSentence(trust) {
   const join = (base) => (base && foreign ? `${base} ${foreign}` : (base || foreign));
   if (trust.mode === TRUST.UNTRUSTED) {
     const w = Array.isArray(trust.withheld) ? trust.withheld : [];
-    const cfg = w.filter((x) => x.id !== 'inlineMarker');
+    const cust = w.filter((x) => x.id === 'customModule');
+    const cfg = w.filter((x) => x.id !== 'inlineMarker' && x.id !== 'customModule');
     const inl = w.filter((x) => x.id === 'inlineMarker');
     const named = (cfg.length > 0 ? ` Config not applied: ${cfg.map((x) => x.key).join(', ')}.` : '')
+      + (cust.length > 0 ? ` Repository modules not loaded: ${cust.map((x) => x.key).join(', ')}.` : '')
       + (inl.length > 0 ? ` Inline suppressions not applied: ${inl.map((x) => `${x.key} (${x.count || 1})`).join(', ')}.` : '');
     return join(total > 0 ? `Repository-committed softening was not applied (${total} rule${total === 1 ? '' : 's'}): this scan does not take the repository's word for its own findings.${named}` : null);
   }
@@ -545,6 +572,7 @@ module.exports = {
   TRUST_ENV,
   COMMITTED_SOFTENING,
   CONFIG_SOFTENING,
+  NOT_SOFTENING_CONFIG,
   UNTRUSTED_KEPT_MODULE_OPTIONS,
   effectiveConfig,
   applyToConfig,

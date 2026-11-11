@@ -43,7 +43,8 @@
  */
 
 const fs = require('fs');
-const { marker } = require('./inline-markers');
+const _markers = require('./inline-markers');
+const { marker } = _markers;
 const path = require('path');
 const { repoRelative } = require('./repo-path');
 const { workspacePackageMap } = require('./workspaces');
@@ -353,7 +354,7 @@ function edgesForFile(absPath, fileSet, ctx = {}, full = true) {
   let cacheKey = null;
   try {
     const st = fs.statSync(absPath);
-    cacheKey = `${absPath}|${st.size}|${st.mtimeMs}|${ctx.projectRoot || ''}|${fileSet.size}|${full ? 'full' : 'cheap'}`;
+    cacheKey = `${absPath}|${st.size}|${st.mtimeMs}|${ctx.projectRoot || ''}|${fileSet.size}|${full ? 'full' : 'cheap'}|${_markers.honoursMarkers() ? 'markers' : 'no-markers'}`;
     const hit = fileEdgeCache.get(cacheKey);
     if (hit) { const copy = hit.edges.map((e) => ({ ...e })); if (hit.unchecked) copy.unchecked = hit.unchecked; if (hit.pending) copy.pending = true; if (hit.skipped) copy.skipped = hit.skipped; if (hit.dynamic) copy.dynamic = hit.dynamic; copy.externals = new Map(hit.externals || []); return copy; }
   } catch {
