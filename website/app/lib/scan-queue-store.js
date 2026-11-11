@@ -29,6 +29,7 @@
  */
 
 const { assertSchema } = require('./migrate/require-schema');
+const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
 
 const MAX_ATTEMPTS = 5;
 /**
@@ -1086,6 +1087,36 @@ function slotsNotChecked(err) {
 }
 
 /**
+ * What happened to scans lately, for the health verdict (queue-recency.js): dead letters
+ * and completions inside the window, and when a scan last completed / last
+ * dead-lettered. The all-time counts above never recover from a past outage; this does.
+ * Answers `{ checked: false, reason }` when the read fails or returns nothing readable:
+ * the counts stay, and the verdict says it cannot tell.
+ */
+async function readRecentTerminal(sql) {
+  const hours = QUEUE_HEALTH_WINDOW_HOURS;
+  const rows = await sql`
+    SELECT
+      (SELECT COUNT(*)::int FROM scan_queue WHERE status = 'dead' AND completed_at >= NOW() - (${hours}::int * INTERVAL '1 hour')) AS dead,
+      (SELECT COUNT(*)::int FROM scan_queue WHERE status = 'done' AND completed_at >= NOW() - (${hours}::int * INTERVAL '1 hour')) AS done,
+      (SELECT MAX(completed_at) FROM scan_queue WHERE status = 'done') AS last_completed_at,
+      (SELECT MAX(completed_at) FROM scan_queue WHERE status = 'dead') AS last_dead_at
+  `;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || typeof row.dead !== 'number' || typeof row.done !== 'number') {
+    return { checked: false, reason: 'not checked: the recent scan read returned no usable row' };
+  }
+  const stamp = (v) => (v instanceof Date ? v.toISOString() : typeof v === 'string' && v ? new Date(v).toISOString() : null);
+  return { checked: true, window_hours: hours, dead: row.dead, done: row.done, last_completed_at: stamp(row.last_completed_at), last_dead_at: stamp(row.last_dead_at) };
+}
+
+/** A recent read that did not answer. Never echoes a connection string. */
+function recentNotChecked(err) {
+  const raw = String(err && err.message ? err.message : err).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>').slice(0, 200);
+  return { checked: false, reason: `not checked: ${raw}` };
+}
+
+/**
  * Full queue posture for /api/status (advancement #11: "queue depth on
  * /api/status"). Grouped counts plus the age of the oldest waiting job — the
  * number that says "the queue is moving" or "nothing has been picked up for
@@ -1104,7 +1135,7 @@ async function getQueueStats(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('getQueueStats: sql tagged-template is required');
   }
-  const [rows, slots] = await Promise.all([
+  const [rows, slots, recent] = await Promise.all([
     sql`
       SELECT status, COUNT(*)::int AS n,
              EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::int AS oldest_age_s
@@ -1112,13 +1143,14 @@ async function getQueueStats(sql, opts = {}) {
       GROUP BY status
     `,
     readSlotUsage(sql, opts).catch(slotsNotChecked),
+    readRecentTerminal(sql).catch(recentNotChecked),
   ]);
   const stats = { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null };
   for (const r of Array.isArray(rows) ? rows : []) {
     if (r.status in stats) stats[r.status] = r.n;
     if (r.status === 'queued') stats.oldest_queued_age_s = r.oldest_age_s;
   }
-  return { ...stats, slots };
+  return { ...stats, slots, recent };
 }
 
 module.exports = {
@@ -1137,6 +1169,7 @@ module.exports = {
   deadLetter,
   getQueueDepth,
   getQueueStats,
+  readRecentTerminal,
   readSlotUsage,
   classifySlotUsage,
   describeSlotUsage,

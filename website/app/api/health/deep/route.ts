@@ -76,7 +76,7 @@ export const runtime = "nodejs";
 type Reading = { status: string; reason: string };
 type Mapped = { state: string; detail: string };
 type Verdict = { ok: boolean; status: string; checks: Record<string, unknown> };
-interface QueueStats { queued: number; running: number; done: number; dead: number; oldest_queued_age_s: number | null }
+interface QueueStats { queued: number; running: number; done: number; dead: number; oldest_queued_age_s: number | null; recent?: unknown }
 type Sql = (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
 
 const DB_TIMEOUT_MS = 2000;
