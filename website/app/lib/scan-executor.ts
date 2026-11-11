@@ -19,6 +19,10 @@ import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("./repo-url") as {
+  parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
+};
 
 // A paid scan is claimed once per checkout session (paid-session-claims.js), and its
 // repository is read with the App installation or anonymously, never the server's own token.
@@ -359,15 +363,15 @@ export async function runScan(
 
   // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
   // links work in either form during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
+  // Exact-host parser (repo-url.js, the one the scan route uses): the old unanchored regexes
+  // read "github.com/a/b#gluecron.com/x/y" as the OTHER host's x/y.
+  const parsedRepo = parseHostedRepoUrl(repoUrl);
+  if (!parsedRepo) {
     return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)");
   }
 
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
+  const owner = parsedRepo.owner;
+  const repo = parsedRepo.repo;
 
   // A caller that supplies a credential (the paid-scan job: App installation or anonymous) never
   // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
@@ -392,7 +396,7 @@ export async function runScan(
     });
     // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
     // on any rung (gluecron-client.ts withoutServerCredential).
-    loaded = await (opts.credential ? withoutServerCredential(gluecronMatch ? "gluecron" : "github", token, load) : load());
+    loaded = await (opts.credential ? withoutServerCredential(parsedRepo.host, token, load) : load());
   } catch (err) {
     // A host read that failed keeps its real reason (AUDIT-4): the repository was
     // NOT checked: not a finding about it and not a clean result. Credential and

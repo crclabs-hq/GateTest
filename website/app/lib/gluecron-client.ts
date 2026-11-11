@@ -169,7 +169,12 @@ export class GitHostReadError extends Error {
     const t = `${owner}/${repo}`;
     let msg: string;
     if (kind === "credential_rejected") msg = `The git host rejected our credential for ${t} (HTTP ${httpStatus}): this is our configuration, not your repository`;
-    else if (kind === "no_credential") msg = `GateTest has no git-host credential configured, so it could not read ${t}: this is our configuration, not your repository`;
+    else if (kind === "no_credential") {
+      // Under "no server credential" the missing credential is the CUSTOMER's, not ours: say the access this scan has cannot read it.
+      msg = readScope.getStore()
+        ? `${t} is not readable with the access this scan has: it is private or access was not granted. Sign in as the repository's owner, or install the GateTest App on it`
+        : `GateTest has no git-host credential configured, so it could not read ${t}: this is our configuration, not your repository`;
+    }
     else if (kind === "host_error") msg = `The git host answered ${httpStatus ? `HTTP ${httpStatus}` : "an unusable response"}${detail ? ` (${detail})` : ""} while reading ${t}: a problem on the host, not a problem with your repository`;
     else if (kind === "unreachable") msg = `The git host could not be reached while reading ${t} (${detail || "network error"}): not a problem with your repository`;
     else if (kind === "tree_refused") msg = `The repository ${t} is readable but the tree at ${refLabel(ref)} was refused or not found (HTTP ${httpStatus})`;

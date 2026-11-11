@@ -105,3 +105,13 @@ describe('CONTROL: the operator path keeps today\'s behaviour', () => {
     assert.ok(hostSeen.length > 0 && hostSeen.every((h) => h.auth === `Bearer ${SERVER_TOKEN}`), JSON.stringify(hostSeen));
   });
 });
+
+describe('the no-credential message blames the right party', () => {
+  it('under the scope a git-host target with no usable credential says the access this scan has cannot read it (not "our configuration")', async () => {
+    await assert.rejects(() => g.withoutServerCredential('gluecron', '', () => g.fetchTree('o', 'r', 'HEAD', '')), (e) => /not readable with the access this scan has/.test(e.message) && !/our configuration/.test(e.message));
+  });
+  it('CONTROL: unscoped, with no credential configured, keeps today\'s text', async () => {
+    delete process.env.GLUECRON_API_TOKEN;
+    await assert.rejects(() => g.fetchTree('o', 'r', 'HEAD', CUSTOMER_GLC), (e) => /no git-host credential configured/.test(e.message) && /our configuration/.test(e.message));
+  });
+});

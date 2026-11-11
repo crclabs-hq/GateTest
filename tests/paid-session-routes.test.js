@@ -320,6 +320,13 @@ describe('webhook-started paid scan (item 5) and its race with the browser', () 
     assert.equal(claimTable.get('cs_1|scan').status, 'done');
   });
 
+  it('the host and repository come from the exact-host parser: a github URL that merely mentions the other host scans github acme/widgets, never x/y', async () => {
+    const { runScanJob } = loadExecutor();
+    const out = await runScanJob(jobParams({ repoUrl: `${A}#gluecron.com/x/y` }));
+    assert.equal(out.skipped, false);
+    assert.deepEqual(calls.loadRepoFiles[0].slice(0, 2), ['acme', 'widgets']);
+  });
+
   it('a git-host outage keeps its own reason (not rewritten to "not public") and counts as a failed try', async () => {
     const { runScanJob } = loadExecutor();
     state.hostOutage = true;
