@@ -1,85 +1,197 @@
 'use strict';
 /**
- * Text-structural parsing helpers for forensic-stub-outcome.js (no parser, so
- * TypeScript reads like JavaScript): function ranges, command calls with their
- * argv tokens, statement ends, whether a call's value is thrown away.
+ * Text-structural parsing for forensic-stub-outcome.js (no parser, so
+ * TypeScript reads like JavaScript). One linear pass builds the bracket table
+ * (`pairs`: opener to closer and back; `encl`: innermost open bracket of every
+ * offset); everything else is a bounded look at that table, so a pathological
+ * file costs time proportional to its size, never its square.
  */
 
-const { matchClose } = require('./forensic-stub-scan');
+const KEYWORDS = new Set([
+  'if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'new', 'await', 'async', 'with',
+  'else', 'do', 'try', 'super', 'import', 'void', 'delete', 'throw', 'case', 'in', 'of', 'yield', 'get', 'set',
+]);
+const MODIFIERS = /(?:^|[\s;{},)])(?:async|static|public|private|protected|readonly|override|abstract|declare)\s+$/;
+const LOOK = 200;
+const OPEN_OF = { 41: 40, 93: 91, 125: 123 };
 
-const BINARIES = new Set(['systemctl', 'kill', 'pkill', 'docker', 'kubectl', 'rm', 'umount', 'launchctl', 'pm2']);
-const READ_VERBS = new Set(['is-active', 'status', 'show', 'ps', 'inspect', 'ls', 'list', 'test', 'pgrep', 'is-enabled']);
+const isIdStart = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+const isIdChar = (c) => isIdStart(c) || (c >= 48 && c <= 57);
+const isWs = (c) => c === 32 || c === 9 || c === 10 || c === 13;
 
-function lineBounds(src, i) {
-  return [src.lastIndexOf('\n', i - 1) + 1, (src.indexOf('\n', i) + 1 || src.length + 1) - 1];
+function buildStructure(m) {
+  const n = m.length;
+  const pairs = new Int32Array(n).fill(-1);
+  const encl = new Int32Array(n).fill(-1);
+  const stack = [];
+  for (let i = 0; i < n; i += 1) {
+    const c = m.charCodeAt(i);
+    encl[i] = stack.length ? stack[stack.length - 1] : -1;
+    if (c === 40 || c === 91 || c === 123) stack.push(i);
+    else if ((c === 41 || c === 93 || c === 125) && stack.length && m.charCodeAt(stack[stack.length - 1]) === OPEN_OF[c]) {
+      const top = stack.pop();
+      pairs[top] = i; pairs[i] = top;
+      encl[i] = stack.length ? stack[stack.length - 1] : -1;
+    }
+  }
+  return { pairs, encl, unmatched: stack.length > 0 };
 }
 
-/** Every function-like range: { name, async, start, end } (offsets of the body). */
-function extractFunctions(m) {
-  const fns = [];
-  const decl = /(?:\basync\s+)?\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)?\s*(?:<[^>(]*>)?\s*\(/g;
-  let r;
-  while ((r = decl.exec(m)) !== null) {
-    const close = matchClose(m, r.index + r[0].length - 1);
-    const open = close < 0 ? -1 : m.indexOf('{', close);
-    const end = open < 0 ? -1 : matchClose(m, open);
-    if (end > 0) fns.push({ name: r[1] || null, start: open + 1, end });
+function lineBounds(src, i) {
+  let a = i; const lo = Math.max(0, i - 600);
+  while (a > lo && src.charCodeAt(a - 1) !== 10) a -= 1;
+  let b = i; const hi = Math.min(src.length, i + 600);
+  while (b < hi && src.charCodeAt(b) !== 10) b += 1;
+  return [a, b];
+}
+
+function skipWs(m, i, cap = 40) {
+  let k = i; const end = Math.min(m.length, i + cap);
+  while (k < end && isWs(m.charCodeAt(k))) k += 1;
+  return k;
+}
+
+/** Every `ident(`, `a.b(` and `$\`` token: { start, open, close, callee, tagged? }; also `function` keyword offsets. */
+function scanTokens(raw, m, S) {
+  const calls = []; const fnKw = []; const n = m.length;
+  let i = 0;
+  while (i < n) {
+    if (!isIdStart(m.charCodeAt(i))) { i += 1; continue; }
+    let j = i + 1;
+    for (;;) {
+      while (j < n && isIdChar(m.charCodeAt(j))) j += 1;
+      if (m.charCodeAt(j) === 46 && isIdStart(m.charCodeAt(j + 1))) j += 2; else break;
+    }
+    const callee = m.slice(i, j);
+    if (callee === 'function') fnKw.push(i);
+    let k = skipWs(m, j, 8);
+    if (m[k] === '<') {
+      const gt = m.slice(k, k + 60).indexOf('>');
+      if (gt > 0 && !/[()';]/.test(m.slice(k, k + gt))) k = skipWs(m, k + gt + 1, 8);
+    }
+    if (m[k] === '(') calls.push({ start: i, open: k, close: S.pairs[k], callee });
+    else if (m[k] === '`' && callee.endsWith('$')) calls.push({ start: i, open: k, close: raw.indexOf('`', k + 1), callee, tagged: true });
+    i = j;
   }
-  const arrow = /=>/g;
-  while ((r = arrow.exec(m)) !== null) {
-    const fn = arrowAt(m, r.index);
-    if (fn) fns.push(fn);
+  return { calls, fnKw };
+}
+
+const NAME_EQ = /(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;]{0,80})?=\s*(?:async\s+)?$/;
+const NAME_COLON = /([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?$/;
+
+function nameBefore(m, at) {
+  const head = m.slice(Math.max(0, at - 160), at);
+  const r = NAME_EQ.exec(head) || NAME_COLON.exec(head);
+  return r ? r[1] : null;
+}
+
+function bodyAfterParams(m, S, close) {
+  if (close < 0) return null;
+  let q = skipWs(m, close + 1);
+  if (m[q] === ':') {
+    const stop = Math.min(m.length, q + LOOK);
+    for (q += 1; q < stop && m[q] !== '{' && m[q] !== ';'; q += 1);
+  }
+  return m[q] === '{' && S.pairs[q] > 0 ? { start: q + 1, end: S.pairs[q] } : null;
+}
+
+function declaredFunction(m, S, kw) {
+  let k = skipWs(m, kw + 8);
+  if (m[k] === '*') k = skipWs(m, k + 1);
+  let name = null;
+  if (isIdStart(m.charCodeAt(k))) { let e = k + 1; while (isIdChar(m.charCodeAt(e))) e += 1; name = m.slice(k, e); k = skipWs(m, e); }
+  if (m[k] === '<') { const gt = m.slice(k, k + 200).indexOf('>'); if (gt < 0) return null; k = skipWs(m, k + gt + 1); }
+  if (m[k] !== '(') return null;
+  const body = bodyAfterParams(m, S, S.pairs[k]);
+  if (!body) return null;
+  return { name: name || nameBefore(m, kw), kind: 'function', ...body };
+}
+
+function methodFrom(m, S, call) {
+  if (call.callee.includes('.') || KEYWORDS.has(call.callee) || call.tagged) return null;
+  const body = bodyAfterParams(m, S, call.close);
+  if (!body) return null;
+  const head = m.slice(Math.max(0, call.start - 60), call.start);
+  const t = head.replace(MODIFIERS, ' ').replace(MODIFIERS, ' ').replace(MODIFIERS, ' ').trimEnd();
+  if (/\b(?:get|set)$/.test(t)) return null;
+  const prev = t.slice(-1);
+  if (t !== '' && !'{};,)*'.includes(prev)) return null;
+  return { name: call.callee, kind: 'method', ...body };
+}
+
+function arrowAt(m, S, at) {
+  let i = at - 1;
+  for (let c = 0; c < 100 && i > 0 && m[i] !== ')' && /[\s\w$:<>[\],|.'"]/.test(m[i]); c += 1) i -= 1; // TS return type
+  let open;
+  if (m[i] === ')') open = S.pairs[i];
+  else { i = at - 1; while (i >= 0 && isWs(m.charCodeAt(i))) i -= 1; open = i; while (open > 0 && isIdChar(m.charCodeAt(open - 1))) open -= 1; if (!isIdChar(m.charCodeAt(i))) return null; }
+  if (open < 0) return null;
+  const name = nameBefore(m, open) || (/\basync\s*$/.test(m.slice(Math.max(0, open - 10), open)) ? nameBefore(m, open - 6) : null);
+  const b = skipWs(m, at + 2);
+  if (m[b] === '{') return S.pairs[b] > 0 ? { name, kind: 'arrow', start: b + 1, end: S.pairs[b] } : null;
+  const cap = Math.min(m.length, b + 500);
+  const level = S.encl[b];
+  let end = b;
+  while (end < cap && S.encl[end] === level && m[end] !== ';' && m[end] !== ',') end += 1;
+  return { name, kind: 'arrow', start: b, end, expr: true };
+}
+
+function extractFunctions(m, S, tokens) {
+  const fns = [];
+  for (const kw of tokens.fnKw) { const f = declaredFunction(m, S, kw); if (f) fns.push(f); }
+  for (const c of tokens.calls) { const f = methodFrom(m, S, c); if (f) fns.push(f); }
+  for (let at = m.indexOf('=>'); at >= 0; at = m.indexOf('=>', at + 2)) { const f = arrowAt(m, S, at); if (f) fns.push(f); }
+  fns.sort((a, b) => a.start - b.start || b.end - a.end);
+  const stack = [];
+  for (const f of fns) {
+    while (stack.length && stack[stack.length - 1].end <= f.start) stack.pop();
+    f.parent = stack[stack.length - 1] || null;
+    stack.push(f);
   }
   return fns;
 }
 
-function arrowAt(m, at) {
-  let i = at - 1;
-  while (i >= 0 && /\s/.test(m[i])) i -= 1;
-  while (i >= 0 && m[i] !== ')' && /[\w$:<>[\],|. ]/.test(m[i]) && m[i] !== '(') i -= 1; // TS return type
-  let open = i;
-  if (m[i] === ')') {
-    let d = 0;
-    for (; open >= 0; open -= 1) { if (m[open] === ')') d += 1; else if (m[open] === '(') { d -= 1; if (d === 0) break; } }
-  } else open = at;
-  const head = m.slice(Math.max(0, open - 160), open);
-  const named = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*(?:async\s+)?$/.exec(head);
-  let b = at + 2;
-  while (b < m.length && /\s/.test(m[b])) b += 1;
-  if (m[b] === '{') { const e = matchClose(m, b); return e < 0 ? null : { name: named && named[1], start: b + 1, end: e }; }
-  let end = b; let d = 0;
-  for (; end < m.length; end += 1) {
-    const c = m[end];
-    if ('([{'.includes(c)) d += 1;
-    else if (')]}'.includes(c)) { if (d === 0) break; d -= 1; } else if (d === 0 && (c === ';' || c === ',')) break;
-  }
-  return { name: named && named[1], start: b, end, expr: true };
-}
-
 function innermost(fns, off) {
-  let best = null;
-  for (const f of fns) if (f.start <= off && off < f.end && (!best || f.end - f.start < best.end - best.start)) best = f;
-  return best;
+  let lo = 0; let hi = fns.length - 1; let best = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (fns[mid].start <= off) { best = mid; lo = mid + 1; } else hi = mid - 1; }
+  let f = best >= 0 ? fns[best] : null;
+  while (f && off >= f.end) f = f.parent;
+  return f;
 }
 
-/** Tokens of the strings in an argument list: ["systemctl","stop","--no-block","u"]. */
+/** End of the statement that starts at `from` (depth-0 `;`, or a newline not followed by `.`), bounded. */
+function stmtEnd(m, S, from, limit) {
+  const level = S.encl[from];
+  const cap = Math.min(limit, from + 4000);
+  for (let i = from; i < cap; i += 1) {
+    if (S.encl[i] !== level) { if (S.encl[i] < level) return i; continue; }
+    const c = m[i];
+    if (c === ';') return i + 1;
+    if (c === '\n' && !/^\s*[.?]/.test(m.slice(i + 1, i + 40))) return i;
+  }
+  return cap;
+}
+
 function argvTokens(raw) {
   const cut = raw.search(/=>|\bfunction\b/);
-  if (cut >= 0) raw = raw.slice(0, cut);
+  const s = cut >= 0 ? raw.slice(0, cut) : raw;
   const out = [];
   const re = /(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
   let r;
-  while ((r = re.exec(raw)) !== null && out.length < 12) out.push(...r[2].split(/[\s,]+/).filter(Boolean));
+  while ((r = re.exec(s)) !== null && out.length < 12) out.push(...r[2].split(/[\s,]+/).filter(Boolean));
   return out;
 }
 
+const BINARIES = new Set(['systemctl', 'kill', 'pkill', 'docker', 'kubectl', 'rm', 'umount', 'launchctl', 'pm2']);
+const READ_VERBS = new Set(['is-active', 'status', 'show', 'ps', 'inspect', 'ls', 'list', 'test', 'pgrep', 'is-enabled']);
 const VERB_TABLE = {
   systemctl: new Set(['stop', 'start', 'restart', 'kill', 'disable', 'enable']),
   docker: new Set(['stop', 'rm', 'kill']), kubectl: new Set(['delete']), pm2: new Set(['stop', 'delete']),
 };
 
 function effectVerb(tokens) {
-  const t = tokens[0] === 'sudo' ? tokens.slice(1) : tokens;
+  let t = tokens[0] === 'sudo' ? tokens.slice(1) : tokens;
+  if (/^(?:sh|bash|zsh)$/.test(t[0]) && t[1] === '-c') t = t.slice(2);
   const bin = (t[0] || '').split('/').pop();
   if (!BINARIES.has(bin) || (bin === 'kill' && t[1] === '-0')) return null;
   if (!VERB_TABLE[bin]) return bin;
@@ -93,65 +205,6 @@ function isReadVerb(tokens) {
   return READ_VERBS.has(bin) || t.slice(1, 5).some((x) => READ_VERBS.has(x)) || (bin === 'kill' && t[1] === '-0');
 }
 
-/** Calls whose argv names a command: { start, open, close, callee, tokens }. */
-function findCommandCalls(raw, m) {
-  const out = [];
-  const re = /([A-Za-z_$][\w$.]*)\s*(?:<[^>()]*>)?\(|(\$)`/g;
-  let r;
-  while ((r = re.exec(m)) !== null) {
-    if (r[2]) {
-      const e = raw.indexOf('`', r.index + 2);
-      if (e > 0) out.push({ start: r.index, close: e, callee: '$', tokens: argvTokens(raw.slice(r.index + 1, e + 1)) });
-      continue;
-    }
-    const open = r.index + r[0].length - 1;
-    const close = matchClose(m, open);
-    if (close < 0 || /^(?:if|for|while|switch|catch|function|return)$/.test(r[1])) continue;
-    out.push({ start: r.index, open, close, callee: r[1], tokens: argvTokens(raw.slice(open, close + 1)) });
-  }
-  return out;
-}
-
-/** End of the statement that starts at `from` (depth-0 `;`, or a newline not followed by `.`). */
-function stmtEnd(m, from, limit) {
-  let d = 0;
-  for (let i = from; i < limit; i += 1) {
-    const c = m[i];
-    if ('([{'.includes(c)) d += 1;
-    else if (')]}'.includes(c)) { if (d === 0) return i; d -= 1; } else if (d === 0 && c === ';') return i + 1;
-    else if (d === 0 && c === '\n' && !/^\s*[.?]/.test(m.slice(i + 1, i + 40))) return i;
-  }
-  return limit;
-}
-
-/** The unmatched opener before `pos` ('(' '[' '{' or null), stopping at `floor`. */
-function openerBefore(m, pos, floor) {
-  let d = 0;
-  for (let i = pos - 1; i >= floor; i -= 1) {
-    const c = m[i];
-    if (')]}'.includes(c)) d += 1;
-    else if ('([{'.includes(c)) { if (d === 0) return { c, at: i }; d -= 1; }
-  }
-  return null;
-}
-
-/** Is the value of the call at `start` (callee start) thrown away? `name` is the variable it lands in. */
-function isDiscarded(m, start, fn) {
-  if (fn.expr && start === fn.start) return false;
-  const op = openerBefore(m, start, fn.start);
-  if (op && op.c !== '{') return false;
-  const [ls] = lineBounds(m, start);
-  let prefix = m.slice(Math.max(ls, op ? op.at + 1 : fn.start), start);
-  prefix = prefix.slice(Math.max(prefix.lastIndexOf(';'), prefix.lastIndexOf('}')) + 1);
-  if (/^\s*(?:(?:await|void)\s+)*$/.test(prefix)) {
-    const before = m.slice(Math.max(fn.start, start - 120), ls).trimEnd();
-    return !/(?:=|\(|,|\?|:|&&|\|\||=>|\breturn|\bawait)$/.test(before) || !prefix.trim() && before === '';
-  }
-  const asg = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)[^=;]*=\s*(?:await\s+)?$/.exec(prefix);
-  if (!asg) return false;
-  return !new RegExp(`(?<![\\w$.])${asg[1].replace(/\$/g, '\\$')}(?![\\w$])`).test(m.slice(start + 1, fn.end));
-}
-
 module.exports = {
-  lineBounds, extractFunctions, innermost, effectVerb, isReadVerb, findCommandCalls, stmtEnd, openerBefore, isDiscarded,
+  buildStructure, lineBounds, skipWs, scanTokens, extractFunctions, innermost, stmtEnd, argvTokens, effectVerb, isReadVerb, LOOK,
 };

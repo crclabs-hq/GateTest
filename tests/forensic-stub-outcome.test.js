@@ -220,3 +220,133 @@ describe('forensicStub - success-before-deferred-effect', () => {
     assert.strictEqual((await hits(B, src, 'src/a.test.js')).length, 0);
   });
 });
+
+// ---- round 2 (review of f41dca27): methods, caller claims, argv variables, runner rules, cost ----
+const fires = async (id, src, n = 1, rel) => assert.strictEqual((await hits(id, src, rel)).length, n);
+const quiet = async (id, src, rel) => fires(id, src, 0, rel);
+
+describe('forensicStub outcome - methods and properties', () => {
+  it('fires: class method with a claiming name', async () => fires(A, [
+    'class S {', '  async stopUnit(u: string): Promise<void> {', '    await this.run(["systemctl", "stop", u]).catch(() => {});', '  }', '}']));
+  it('fires: object-literal method and property arrow with a past-tense log', async () => {
+    await fires(A, ['const svc = {', '  async retire(u) {', '    await run(["systemctl","stop",u]).catch(()=>{});', '    log("stopped");', '  },', '};']);
+    await fires(A, ['const svc = {', '  retire: async (u) => {', '    await run(["systemctl","stop",u]).catch(()=>{});', '    log("stopped");', '  },', '};']);
+  });
+  it('fires: private static method; quiet: the same with a non-claiming name', async () => {
+    await fires(A, ['class S {', '  private static async removeDir(d: string) {', '    await run(["rm", "-rf", d]).catch(() => {});', '  }', '}']);
+    await quiet(A, ['class S {', '  private static async tidy(d: string) {', '    await run(["rm", "-rf", d]).catch(() => {});', '  }', '}']);
+  });
+  it('fires (B): method whose timer is the only effect, called as this.m()', async () => fires(B, [
+    'class S {', '  stopApp(a) { setTimeout(() => process.kill(a.pid), 10); }', '  go(a) { this.stopApp(a); log("stopped"); }', '}']));
+  it('quiet (B): x.stopApp(a) on another object is not the same function', async () => quiet(B, [
+    'function stopApp(a){ setTimeout(() => process.kill(a.pid), 5); }', 'function go(a, other){ other.stopApp(a); log("stopped"); }']));
+});
+
+describe('forensicStub outcome - a claim made only by the caller', () => {
+  it('fires: helper with a neutral name, caller says stopped (reported at the helper)', async () => {
+    const f = await hits(A, [
+      'async function halt(u) {', '  await run(["systemctl","stop",u]).catch(() => {});', '}',
+      'async function retire(u) {', '  await halt(u);', '  log.info("stopped " + u);', '}']);
+    assert.strictEqual(f.length, 1);
+    assert.strictEqual(f[0].line, 2);
+    assert.match(f[0].message, /caller \(line 5\)/);
+  });
+  it('fires: caller deletes the directory the process runs from', async () => fires(A, [
+    'async function halt(u) {', '  await run(["systemctl","stop",u]).catch(() => {});', '}',
+    'async function swap(u, dir) {', '  await halt(u);', '  fs.rmSync(dir, { recursive: true });', '}']));
+  it('quiet: caller speaks in the future tense, or the helper returns its result', async () => {
+    await quiet(A, ['async function halt(u) {', '  await run(["systemctl","stop",u]).catch(() => {});', '}',
+      'async function retire(u) {', '  await halt(u);', '  log.info("will stop " + u);', '}']);
+    await quiet(A, ['async function halt(u) {', '  const r = await run(["systemctl","stop",u]);', '  return r.exitCode === 0;', '}',
+      'async function retire(u) {', '  await halt(u);', '  log.info("stopped " + u);', '}']);
+  });
+});
+
+describe('forensicStub outcome - the argument list built in a variable', () => {
+  it('fires: argv tail in a const array, and the whole argv in a const array', async () => {
+    await fires(A, ['async function stopUnit(unit) {', '  const args = ["stop", unit];', '  await run("systemctl", args);', '}']);
+    await fires(A, ['async function stopUnit(unit) {', '  const argv = ["systemctl", "stop", unit];', '  await run(argv).catch(() => {});', '}']);
+  });
+  it('quiet: the array names a read verb, or another function declares it', async () => {
+    await quiet(A, ['async function stopUnit(unit) {', '  const args = ["is-active", unit];', '  await run("systemctl", args);', '}']);
+    await quiet(A, ['async function stopUnit(unit) {', '  await run(argv);', '}', 'const argv = ["systemctl", "stop", "x"];']);
+  });
+});
+
+describe('forensicStub outcome - promisified runners and what counts as the command', () => {
+  it('quiet: execAsync / execFileP / promisify() ids / execa.sync awaited or sync without a catch', async () => {
+    await quiet(A, ['async function stopContainer(id) {', '  await execAsync(`docker stop ${id}`);', '  log("stopped");', '}']);
+    await quiet(A, ['async function killOrphans() {', '  await execFileP("pkill", ["-f", "w"]);', '  log("killed");', '}']);
+    await quiet(A, ['const sh2 = promisify(execFile);', 'async function removeDir(d) {', '  await sh2("rm", ["-rf", d]);', '  log("removed");', '}']);
+    await quiet(A, ['function removeAll() {', '  execa.sync("rm", ["-rf", "x"]);', '  console.log("removed");', '}']);
+  });
+  it('fires: the same promisified runners with the failure swallowed', async () => {
+    await fires(A, ['async function stopContainer(id) {', '  await execAsync(`docker stop ${id}`).catch(() => {});', '  log("stopped");', '}']);
+    await fires(A, ['const sh2 = promisify(execFile);', 'async function removeDir(d) {', '  await sh2("rm", ["-rf", d]).catch(() => {});', '}']);
+  });
+  it('quiet: a $ template throws by default, fires once the file configures nothrow', async () => {
+    await quiet(A, ['async function removeDir(d) {', '  await $`rm -rf ${d}`;', '  console.log("removed");', '}']);
+    await fires(A, ['async function removeDir(d) {', '  await $`rm -rf ${d}`.nothrow();', '  console.log("removed");', '}']);
+  });
+  it('quiet: log, expect, assert and check calls are never the command', async () => {
+    await quiet(A, ['function killWorker(w) {', '  console.log("kill the worker " + w.id);', '}']);
+    await quiet(A, ['function removeNote() { log("rm -rf of the temp dir is skipped"); return "removed"; }']);
+    await quiet(A, ['async function stopUnit(u) {', '  expect(await run(["systemctl","stop",u])).toBe(0);', '  log("stopped");', '}']);
+    await quiet(A, ['function stopUnit(u) {', '  check(spawnSync("systemctl", ["stop", u]));', '  console.log("stopped");', '}']);
+    await quiet(A, ['async function stopUnit(u) {', '  assert.equal((await run(["systemctl","stop",u])).code, 0);', '}']);
+  });
+  it('fires with an honest note when the runner is imported', async () => {
+    const f = await hits(A, ['import { sh } from "./shell";', 'async function stopUnit(u) {', '  await sh("systemctl", ["stop", u]);', '  log.info("stopped");', '}']);
+    assert.strictEqual(f.length, 1);
+    assert.match(f[0].message, /not defined in this file/);
+  });
+  it('names an anonymous function as one', async () => {
+    const f = await hits(A, ['export default async (u) => {', '  await run(["systemctl","stop",u]).catch(()=>{});', '  log("stopped");', '};']);
+    assert.match(f[0].message, /an anonymous function/);
+  });
+});
+
+describe('forensicStub outcome - catch blocks and claims', () => {
+  it('quiet: a catch that reports through the result', async () => {
+    await quiet(A, ['function stopUnit(u) {', '  try { execFileSync("systemctl", ["stop", u]); return true; } catch { return false; }', '}']);
+    await quiet(A, ['function removeDir(d) {', '  let ok = true;', '  try { execSync("rm -rf " + d); } catch (e) { ok = false; }', '  return ok;', '}']);
+    await quiet(A, ['function stopUnit(u) {', '  try { execFileSync("systemctl", ["stop", u]); } catch (e) { process.exitCode = 1; }', '}']);
+    await quiet(A, ['function stopUnit(u) {', '  try { execSync("systemctl stop " + u); } catch (e) { throw new Error("stop failed"); }', '  log("stopped");', '}']);
+  });
+  it('fires: a catch that only logs, with a claiming name or a later claim', async () => {
+    await fires(A, ['function stopUnit(u) {', '  try { execFileSync("systemctl", ["stop", u]); } catch (e) { logger.warn(e); }', '}']);
+    await fires(A, ['function drop(u) {', '  try { execSync("systemctl stop " + u); } catch (e) { console.error(e); }', '  console.log("stopped");', '}']);
+  });
+  it('quiet: a claiming name is void when the body reports failure afterwards', async () => {
+    await quiet(A, ['async function stopUnit(u) {', '  await run(["systemctl","stop",u]).catch(()=>{});', '  throw new Error("unit could not be stopped");', '}']);
+    await quiet(A, ['async function stopUnit(u) {', '  await run(["systemctl","stop",u]).catch(()=>{});', '  log.warn("unit not stopped");', '}']);
+  });
+  it('best-effort: quiet only because of the exemption; fires once a later log claims removal', async () => {
+    await quiet(A, ['async function removeTempBestEffort(d) {', '  await run(["rm", "-rf", d]).catch(() => {});', '}']);
+    await fires(A, ['async function removeTempBestEffort(d) {', '  await run(["rm", "-rf", d]).catch(() => {});', '  log("removed " + d);', '}']);
+    await fires(A, ['async function removeTemp(d) {', '  await run(["rm", "-rf", d]).catch(() => {});', '}']);
+  });
+});
+
+describe('forensicStub outcome - deferred effects, more cases', () => {
+  it('quiet (B): a past-tense log inside an exit/close callback', async () => quiet(B, [
+    'function drain(s){ setTimeout(() => process.kill(s.pid), 5); }', 'function go(s){ drain(s); s.on("exit", () => log("closed")); }']));
+  it('fires (B): setInterval and process.nextTick are deferrals', async () => {
+    await fires(B, ['function stopApp(a) { setInterval(() => process.kill(a.pid), 10); }', 'function go(a){ stopApp(a); log("stopped"); }']);
+    await fires(B, ['function drain(app) {', '  process.nextTick(() => { execSync("systemctl stop " + app); });', '}', 'function go(app){ drain(app); log("drained"); }']);
+  });
+});
+
+describe('forensicStub outcome - cost on hostile files', () => {
+  const timed = async (src) => { const t = Date.now(); await hits(A, [src]); return Date.now() - t; };
+  const cases = {
+    'short functions': Array.from({ length: 20000 }, (_, i) => `function f${i}(a){ return a+${i}; }`).join('\n') + '\n/* systemctl */',
+    'unterminated calls': '/* systemctl */ ' + 'f('.repeat(40000),
+    'arrows': '/* systemctl */ ' + '(a)=>'.repeat(20000),
+    'function and spaces': '/* systemctl */ function' + ' '.repeat(500) + 'x',
+    'function lt': '/* systemctl */ ' + 'function <'.repeat(20000),
+  };
+  for (const [name, src] of Object.entries(cases)) {
+    it(`stays under 300 ms: ${name}`, async () => assert.ok((await timed(src)) < 300));
+  }
+});
