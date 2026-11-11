@@ -1048,6 +1048,16 @@
                               "where": "reply in session",
                               "priority": 3,
                               "done": false
+                    },
+                    {
+                              "id": "decision-admin-rebuild-landing-path-2026-11-11",
+                              "title": "Decide how the admin and onboarding rebuild lands on main",
+                              "since": "2026-11-11",
+                              "unblocks": "Landing ADR-015 wave 4 and wave 5 (about 20 reviewed packages). They are combined on the integration branch, where the fast suite, type check and site build pass (measured 2026-11-11 on 3c50b9ff). The host has marked each package PR as merged into that branch, so none has an open PR against main.",
+                              "step": "Choose one: (a) land the integration branch as one PR to main, which needs your word on size (577 files and about 31,000 changed lines against ceilings of 150 and 3,000) and replaces PR 8490, which was opened only for a gate run and marked never to merge; or (b) have a session open a fresh PR to main per package in dependency order, each re-gated and re-reviewed, which is slower and keeps every PR under the ceilings where the package itself is. Either way PR 8464 (the deploy applies console migrations) still needs your go first, and the Watches panel file sits at 506 changed lines against 500.",
+                              "where": "reply in a session, or comment on PR 8490",
+                              "priority": 2,
+                              "done": false
                     }
           ]
 }
