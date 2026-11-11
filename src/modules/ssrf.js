@@ -107,7 +107,14 @@ const SUSPICIOUS_VAR_RE = /\b(?:user|target|callback|webhook|redirect|image|sour
 
 // Validation-call shapes that suppress findings when present in the
 // window between the taint assignment and the HTTP call.
-const VALIDATION_RE = /\b(?:validateUrl|isValidUrl|assertSafeUrl|checkUrl|isSafeUrl|sanitizeUrl|allowedHosts?|ALLOW_?LIST|HOST_?ALLOW|safeUrl|isAllowedHost|validateHost|\.hostname\s*(?:===|!==|==|!=|in\b)|SSRF_?FILTER)/;
+// The `\.hostname` alternative sits outside the leading \b: `new URL(x).hostname`
+// has no word boundary between `)` and `.`, so inside it the comparison was never seen.
+const VALIDATION_RE = /\b(?:validateUrl|isValidUrl|assertSafeUrl|checkUrl|isSafeUrl|sanitizeUrl|allowedHosts?|ALLOW_?LIST|HOST_?ALLOW|safeUrl|isAllowedHost|validateHost|SSRF_?FILTER|(?:guard|assertPublic|assertSafe|ssrfCheck|checkSsrf|blockPrivate)\w*\s*\(|\w*Guard\s*\()|\.hostname\s*(?:===|!==|==|!=|in\b)/;
+
+// Control-flow heads: a `{` after one of these opens a block, not a function.
+const CONTROL_HEAD_RE = /\b(?:if|for|while|switch|catch|with|do|else|try|finally)(?:\s+await)?\s*$/;
+
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // SSRF-filter library imports anywhere in the file → library-ok.
 const SSRF_LIB_RE = /(?:require\s*\(\s*['"]|from\s+['"])(?:ssrf-req-filter|ssrf-filter|request-filtering-agent|safe-url|ssrfcheck|@[^/]+\/ssrf[^'"]*)['"]/;
@@ -180,30 +187,40 @@ class SSRFModule extends BaseModule {
 
     // Taint map: `varName` → line number of last assignment from a
     // request body/query/params/headers source (within current function).
-    // We approximate "current function" by resetting the map on lines
-    // that look like function boundaries (`function` / `=>` new blocks
-    // at column 0-ish, class methods, arrow function start).
-    const taintedVars = new Map();
+    // The "current function" is a real function scope on a brace stack
+    // (declaration, method, arrow, function expression); `if`/`for`/`while`/
+    // `switch`/`catch` blocks and nested callbacks never wipe the taint.
+    const stack = [{ fn: true, map: new Map(), startLine: 0 }];
 
+    let pendingAfter = [];
     for (let i = 0; i < lines.length; i += 1) {
+      this._applyEvents(stack, pendingAfter, i);
+      pendingAfter = [];
       const code = masked[i] || '';
       if (!code.trim()) continue;
 
-      // Rough "function boundary" reset.
-      if (/^\s*(?:async\s+)?function\b|^\s*\w+\s*\([^)]*\)\s*\{|^\s*(?:const|let|var)\s+\w+\s*=\s*(?:async\s+)?(?:function|\()|^}$/.test(code)) {
-        // A new function scope could start; we clear prior taint
-        // assignments to stop cross-function leak.
-        // (Keep the map but prune old entries — simple: clear.)
-        taintedVars.clear();
-      }
+      // Scope events: leading `}` close before this line's code, opens apply
+      // before it, any close after an open applies after it.
+      const events = this._braceEvents(masked, i);
+      while (events.length && !events[0].open && events[0].leading) this._applyEvents(stack, [events.shift()], i);
+      const closeAt = events.findIndex((e) => !e.open);
+      const before = closeAt < 0 ? events : events.slice(0, closeAt);
+      const after = closeAt < 0 ? [] : events.slice(closeAt);
+      this._applyEvents(stack, before, i);
+      pendingAfter = after;
+      const top = () => this._fnScopes(stack).pop();
+      const scopeStart = () => top().startLine;
 
       // --- Track taint assignments ---
       // `const x = req.body.url;` / `let x = req.query.target;` / etc.
       const taintAssign = code.match(
         /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]*?\b(?:req|request|ctx|event)\.(?:body|query|params|headers|rawBody)\b/,
       );
+      const plainDecl = code.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
       if (taintAssign) {
-        taintedVars.set(taintAssign[1], i);
+        top().map.set(taintAssign[1], i);
+      } else if (plainDecl) {
+        top().map.set(plainDecl[1], null); // a same-named local shadows outer taint
       }
       // Destructured: `const { url } = req.body;` → treat `url` as tainted
       const destruct = code.match(
@@ -212,7 +229,7 @@ class SSRFModule extends BaseModule {
       if (destruct) {
         for (const name of destruct[1].split(',')) {
           const clean = name.trim().split(/[:=\s]/)[0];
-          if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) taintedVars.set(clean, i);
+          if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) top().map.set(clean, i);
         }
       }
 
@@ -220,7 +237,7 @@ class SSRFModule extends BaseModule {
       if (VALIDATION_RE.test(code)) {
         // crude: any identifier passed to a validator gets untainted
         const valArgs = code.match(/\b(?:validateUrl|isValidUrl|assertSafeUrl|checkUrl|isSafeUrl|sanitizeUrl)\s*\(\s*([A-Za-z_$][\w$]*)/);
-        if (valArgs) taintedVars.delete(valArgs[1]);
+        if (valArgs) this._forgetTaint(stack, valArgs[1]);
       }
 
       // --- HTTP client call site ---
@@ -256,8 +273,8 @@ class SSRFModule extends BaseModule {
       if (INLINE_TAINT_RE.test(argCode)) {
         // Suppress if a validation call is in scope (same line or
         // preceding 5 lines referencing the argument).
-        const windowTxt = masked.slice(Math.max(0, i - 5), i + 1).join('\n');
-        if (VALIDATION_RE.test(windowTxt)) continue;
+        const inline = argCode.match(INLINE_TAINT_RE);
+        if (this._validatedBetween(masked, Math.max(scopeStart(), i - 5), i, [inline[0]])) continue;
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
           severity: isTestFile ? 'info' : 'error',
           file: rel,
@@ -272,11 +289,10 @@ class SSRFModule extends BaseModule {
       // Tainted variable reference: the argument's first identifier
       // is in the taint map AND no validator ran in between.
       const firstIdent = argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
-      if (firstIdent && taintedVars.has(firstIdent[1])) {
-        const taintLine = taintedVars.get(firstIdent[1]);
-        const windowTxt = masked.slice(taintLine, i + 1).join('\n');
-        if (VALIDATION_RE.test(windowTxt)) {
-          taintedVars.delete(firstIdent[1]);
+      const taintLine = firstIdent ? this._lookupTaint(stack, firstIdent[1]) : null;
+      if (taintLine != null) {
+        if (this._validatedBetween(masked, taintLine, i, [firstIdent[1]])) {
+          this._forgetTaint(stack, firstIdent[1]);
           continue;
         }
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
@@ -296,8 +312,7 @@ class SSRFModule extends BaseModule {
       if (susVar && !isTestFile) {
         // Look back 10 lines for a validator call on this var or
         // nearby.
-        const windowTxt = masked.slice(Math.max(0, i - 10), i + 1).join('\n');
-        if (VALIDATION_RE.test(windowTxt)) continue;
+        if (this._validatedBetween(masked, Math.max(scopeStart(), i - 10), i, [susVar[0]])) continue;
         issues += this._flag(result, `ssrf:unvalidated-url-var:${rel}:${i + 1}`, {
           severity: 'warning',
           file: rel,
@@ -311,6 +326,81 @@ class SSRFModule extends BaseModule {
     }
 
     return issues;
+  }
+
+  // Does the `{` at `col` of masked[i] open a FUNCTION body (declaration,
+  // method, arrow or function expression)? Control-flow blocks, object
+  // literals and class bodies are not function scopes.
+  _opensFunction(masked, i, col) {
+    const before = masked.slice(Math.max(0, i - 8), i).join('\n') + '\n' + (masked[i] || '').slice(0, col);
+    const t = before.replace(/\s+$/, '');
+    if (/=>$/.test(t)) return true;
+    if (!t.endsWith(')') && !/\)\s*:\s*[^(){};=]*$/.test(t)) return false;
+    let end = t.lastIndexOf(')');
+    if (!t.endsWith(')')) end = t.search(/\)\s*:\s*[^(){};=]*$/);
+    let depth = 0;
+    let open = -1;
+    for (let k = end; k >= 0; k -= 1) {
+      if (t[k] === ')') depth += 1;
+      else if (t[k] === '(') { depth -= 1; if (depth === 0) { open = k; break; } }
+    }
+    if (open < 0) return false;
+    const head = t.slice(0, open).replace(/\s+$/, '');
+    if (CONTROL_HEAD_RE.test(head)) return false;
+    return /(?:\bfunction\s*\*?\s*[\w$]*|[\w$]+)$/.test(head);
+  }
+
+  // Brace events of a masked line, in order: {open, fn} / {close, leading}.
+  _braceEvents(masked, i) {
+    const code = masked[i] || '';
+    const events = [];
+    let leading = true;
+    for (let j = 0; j < code.length; j += 1) {
+      const ch = code[j];
+      if (ch === '{') { leading = false; events.push({ open: true, fn: this._opensFunction(masked, i, j) }); }
+      else if (ch === '}') { events.push({ open: false, leading }); }
+      else if (!/[\s)\];,]/.test(ch)) leading = false;
+    }
+    return events;
+  }
+
+  // Taint lives per FUNCTION scope on a brace stack: leaving a function drops
+  // its taint, leaving a nested callback or block keeps the handler's.
+  _applyEvents(stack, events, line) {
+    for (const ev of events) {
+      if (ev.open) stack.push({ fn: ev.fn, map: ev.fn ? new Map() : null, startLine: line });
+      else if (stack.length > 1) stack.pop();
+    }
+  }
+
+  _fnScopes(stack) { return stack.filter((s) => s.fn); }
+
+  _lookupTaint(stack, name) {
+    const scopes = this._fnScopes(stack);
+    for (let k = scopes.length - 1; k >= 0; k -= 1) {
+      if (scopes[k].map.has(name)) return scopes[k].map.get(name);
+    }
+    return null;
+  }
+
+  _forgetTaint(stack, name) {
+    for (const s of this._fnScopes(stack)) if (s.map.get(name) != null) s.map.set(name, null);
+  }
+
+  // Validation evidence on THIS variable: a validator or allowlist line in
+  // lines[from..to] that mentions the variable, or a value derived from it
+  // (`const u = new URL(url)`, `const host = u.hostname`). A validator that
+  // only names some other value proves nothing about the sink's argument.
+  _validatedBetween(masked, from, to, seeds) {
+    const names = new Set(seeds);
+    const mentions = (txt) => [...names].some((n) => new RegExp(`(?<![\\w$.])${escapeRe(n)}(?![\\w$])`).test(txt));
+    for (let k = from; k <= to; k += 1) {
+      const code = masked[k] || '';
+      const decl = code.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(.*)$/);
+      if (decl && mentions(decl[2])) names.add(decl[1]);
+      if (VALIDATION_RE.test(code) && mentions(code)) return true;
+    }
+    return false;
   }
 
   _extractFirstArg(masked, lines, startLine, startCol) {
