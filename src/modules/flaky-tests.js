@@ -718,7 +718,7 @@ class FlakyTestsModule extends BaseModule {
         severity: 'warning',
         file: rel,
         line: f.line,
-        message: `${rel}:${f.line} \`${f.name}\` collects evidence from a callback and nothing ever reads it: the path it was meant to cover is untested`,
+        message: `${rel}:${f.line} \`${f.name}\` is filled from a callback and never read, so nothing checks what it recorded.`,
         suggestion: `Assert on \`${f.name}\` (expect(${f.name}).toEqual([...])) or delete it. If it is read elsewhere, add \`// gatetest-ok: evidence-never-asserted <reason>\`.`,
       });
     }

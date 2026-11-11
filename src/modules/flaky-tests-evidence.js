@@ -12,165 +12,32 @@
  * narrower than "never asserted": a binding read by anything may be asserted
  * indirectly, so it stays quiet.
  *
- * Structure comes from acorn with real scopes (shadowing, closures). acorn
- * cannot parse TypeScript and no type-stripper exists in the repo, so a `.ts`
- * file goes through `blankTypes`, a conservative offset-preserving blanker of
- * the annotation shapes tests use; if the result still does not parse the
- * file is reported NOT CHECKED, never passed.
+ * Structure comes from acorn with real scopes (shadowing, closures). TypeScript goes through the
+ * blanker in flaky-tests-evidence-types.js; a file that still does not parse is reported NOT CHECKED,
+ * never passed. So is a file over 512 KB or with a line over 10,000 characters (generated or minified).
+ *
+ * A reset (`x = []`, `n = 0`, `x.length = 0`, `x.clear()`) is neither evidence nor a look at it.
+ * Design guarantee: the blanker can erase a real read (`x as typeof calls`, a comparison it took for a
+ * generic call). A binding is therefore reported only if the ORIGINAL masked text mentions its name no more
+ * often, inside the binding's scope, than the parse did.
+ *
+ * Not covered, by decision: a declaration with no initialiser, a collector that is an object property, a
+ * debugging `console.log(X)` (counts as a read), a same-named key or parameter elsewhere in the block
+ * (counts as a mention), and JSX test files (acorn has no JSX; reported not checked).
  */
 
 const { stripStringsAndComments } = require('../core/source-strip');
+const { blankTypes } = require('./flaky-tests-evidence-types');
 
+const MAX_BYTES = 512 * 1024;
+const MAX_LINE = 10000;
+const MAX_CANDIDATES = 300;
 const TS_EXT = /\.(?:ts|tsx|mts|cts)$/i;
 const CANDIDATE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^\n]*?)?=\s*(?:\[\s*\]|\{\s*\}|new\s+(?:Array|Set|Map)\b|0\b|false\b|""|''|null\b)/g;
 const TESTISH = /\b(?:it|test|describe|suite|context|specify|before|after|beforeEach|afterEach|beforeAll|afterAll)\b/;
 const TEST_ROOTS = new Set(['it', 'test', 'describe', 'suite', 'context', 'specify', 'fit', 'xit', 'xtest', 'fdescribe', 'xdescribe', 'before', 'after', 'beforeEach', 'afterEach', 'beforeAll', 'afterAll']);
 const MUTATORS = new Set(['push', 'add', 'set', 'unshift', 'splice']);
 const FN = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
-
-// ---------------------------------------------------------------- TS blanker
-function matchClose(m, i, open, close) {
-  let d = 0;
-  for (let k = i; k < m.length; k += 1) {
-    if (m[k] === open) d += 1;
-    else if (m[k] === close && !(close === '>' && m[k - 1] === '=')) { d -= 1; if (d === 0) return k; }
-  }
-  return -1;
-}
-/** End of a type starting at `i`: stops (depth 0) at one of `stops`, a newline that ends the type, or a closer. */
-function typeEnd(m, i, stops) {
-  let d = 0;
-  let fnType = false;
-  const lead = /^\s*\(/.exec(m.slice(i, i + 20));
-  if (lead) { const c = matchClose(m, i + lead[0].length - 1, '(', ')'); fnType = c > 0 && /^\s*=>/.test(m.slice(c + 1, c + 5)) && !/^\s*\(/.test(m.slice(i + lead[0].length, c)); }
-  for (let k = i; k < m.length; k += 1) {
-    const c = m[k];
-    if (d === 0 && stops.includes('#') && c === '=' && m[k + 1] === '>') { if (!fnType) return k; fnType = false; }
-    if (d === 0 && c !== '\n' && stops.includes(c) && !(c === '=' && m[k + 1] === '>') && !(c === '{' && /(?:^|[|&:<,(]|\bis)\s*$/.test(m.slice(i, k)))) return k;
-    if ('([{<'.includes(c)) d += 1;
-    else if (')]}>'.includes(c) && !(c === '>' && m[k - 1] === '=')) { if (d === 0) return k; d -= 1; }
-    else if (d === 0 && c === '\n' && stops.includes('\n') && m.slice(i, k).trim() !== '' && !/[|&:<,(=]\s*$/.test(m.slice(i, k)) && !/^\s*[|&.?:]/.test(m.slice(k + 1, k + 600))) return k;
-  }
-  return m.length;
-}
-function blank(out, a, b) { for (let k = a; k < b; k += 1) if (out[k] !== '\n') out[k] = ' '; }
-
-function blankParams(m, out, open) {
-  const close = matchClose(m, open, '(', ')');
-  if (close < 0) return;
-  let seg = open + 1;
-  while (seg < close) {
-    let d = 0; let colon = -1; let eq = -1; let end = close;
-    for (let k = seg; k < close; k += 1) {
-      const c = m[k];
-      if ('([{<'.includes(c)) d += 1;
-      else if (')]}>'.includes(c) && !(c === '>' && m[k - 1] === '=')) d -= 1;
-      else if (d === 0 && c === '=' && m[k + 1] !== '>' && colon < 0 && eq < 0) eq = k;
-      else if (d === 0 && c === ':' && colon < 0 && eq < 0) colon = k;
-      else if (d === 0 && c === ',') { end = k; break; }
-    }
-    if (/^\s*this\b/.test(m.slice(seg, seg + 10))) blank(out, seg, Math.min(end + 1, close));
-    else if (colon >= 0 && colon < end) {
-      const stop = typeEnd(m, colon + 1, '=,');
-      let from = colon; while (from > seg && /\s/.test(m[from - 1])) from -= 1;
-      if (m[from - 1] === '?') from -= 1;
-      blank(out, from, Math.min(stop, end));
-    }
-    each(/\b(?:public|private|protected|readonly)\s+(?=[A-Za-z_$])/g, m.slice(seg, end), (r) => blank(out, seg + r.index, seg + r.index + r[0].length));
-    seg = end + 1;
-  }
-  return close;
-}
-
-function isParamList(m, open, close) {
-  const prev = m.slice(Math.max(0, open - 80), open);
-  if (/\b(?:if|while|for|switch|catch|with|typeof|await|case)\s*$/.test(prev)) return false;
-  const after = m.slice(close + 1, close + 3000);
-  const arrowCtx = /(?:=|\(|,|:|return|=>)\s*(?:async\s*)?(?:<[^()]*>\s*)?$/.test(prev);
-  const fnCtx = /\bfunction\b[^()]*$/.test(prev) || /(?:^|\n)[ \t]*(?:(?:public|private|protected|static|async|override|get|set)\s+)*\*?[\w$]*(?:<[^()]*>)?\s*$/.test(prev);
-  if (/^\s*=>/.test(after)) return true;
-  if (/^\s*\{/.test(after)) return fnCtx || /\)\s*$|[\w$>]\s*$/.test(prev);
-  const r = /^\s*:\s*/.exec(after);
-  if (!r) return false;
-  const tail = m.slice(typeEnd(m, close + 1 + r[0].length, '{=\n;#')).trimStart();
-  return tail.startsWith('=>') ? arrowCtx || fnCtx : tail.startsWith('{') && fnCtx;
-}
-
-const ident = '[A-Za-z_$][\\w$]*';
-const each = (re, m, fn) => { let r; while ((r = re.exec(m))) fn(r, re); };
-
-/** `interface`, `type` aliases, `import type`/`export type`, inline `type` specifiers. */
-function blankDecls(m, out) {
-  const decl = new RegExp(`^[ \\t]*(?:export\\s+)?(?:declare\\s+)?(?:interface\\s+${ident}|type\\s+${ident}(?=\\s*[<=]))|^[ \\t]*(?:import|export)\\s+type\\s`, 'gm');
-  each(decl, m, (r) => {
-    let e;
-    if (/interface/.test(r[0])) { const o = m.indexOf('{', r.index); e = o < 0 ? m.length : matchClose(m, o, '{', '}') + 1; }
-    else if (/^\s*(?:import|export)\s+type\s*$/.test(r[0])) { const f = /\bfrom\s*["'`][^\n]*?["'`]/g; f.lastIndex = decl.lastIndex; const fm = f.exec(m); e = fm ? fm.index + fm[0].length : m.indexOf('\n', r.index); if (m[e] === ';') e += 1; }
-    else { e = typeEnd(m, Math.max(m.indexOf('=', decl.lastIndex) + 1, decl.lastIndex), ';\n'); if (m[e] === ';') e += 1; }
-    blank(out, r.index, e); decl.lastIndex = Math.max(e, decl.lastIndex);
-  });
-  each(/\b(?:import|export)\s*\{[^}]*\}/g, m, (r) => { for (const t of r[0].matchAll(/(?<=[{,]\s*)type\s+(?=[A-Za-z_$])/g)) blank(out, r.index + t.index, r.index + t.index + 4); });
-}
-
-/** Annotations on variables, catch clauses, parameters and return types. */
-function blankBindings(m, out) {
-  each(new RegExp(`\\b(?:const|let|var)\\s+(?:${ident}|\\{[^}]*\\}|\\[[^\\]]*\\])\\s*!?\\s*(:)`, 'g'), m, (r) => { const c = r.index + r[0].length - 1; blank(out, c, typeEnd(m, c + 1, '=;\n,')); });
-  each(new RegExp(`\\bcatch\\s*\\(\\s*${ident}\\s*(:\\s*[^)]*)\\)`, 'g'), m, (r) => blank(out, r.index + r[0].length - r[1].length - 1, r.index + r[0].length - 1));
-  for (let i = 0; i < m.length; i += 1) {
-    if (m[i] !== '(') continue;
-    const close = matchClose(m, i, '(', ')');
-    if (close < 0 || !isParamList(m, i, close)) continue;
-    blankParams(m, out, i);
-    const ret = /^\s*:/.exec(m.slice(close + 1, close + 40));
-    if (!ret) continue;
-    const from = close + ret[0].length; const e = typeEnd(m, from + 1, '{=\n;#');
-    blank(out, from, e);
-    // acorn rejects a line break before `=>`: move the arrow up to where the return type began
-    if (m.startsWith('=>', e) && m.slice(from, e).includes('\n') && m[from] !== '\n' && m[from + 1] !== '\n') { out[from] = '='; out[from + 1] = '>'; blank(out, e, e + 2); }
-  }
-}
-
-/** `as T`, `satisfies T`, non-null `!`, generic call arguments, generic arrows. */
-function blankExpressions(m, out) {
-  each(/\b(?:as|satisfies)\s+(?=[A-Za-z_${(["'`|])/g, m, (r, re) => {
-    if (!/\s/.test(m[r.index - 1] || '')) return;
-    const stmt = m.slice(m.lastIndexOf('\n', r.index) + 1, r.index);
-    if ((/^\s*(?:import|export)\b/.test(stmt) && !/=/.test(stmt)) || /\b(?:import|export)\s*\{[^}]*$/.test(m.slice(Math.max(0, r.index - 600), r.index))) return;
-    const e = typeEnd(m, re.lastIndex, ',;)]}\n'); blank(out, r.index, e); re.lastIndex = e;
-  });
-  each(/[\w$)\]]!(?=[\s.[),;\]}:?])/g, m, (r) => { if (!/^\s*=/.test(m.slice(r.index + 2, r.index + 4))) out[r.index + 1] = ' '; });
-  each(new RegExp(`(${ident})(<)`, 'g'), m, (r) => {
-    const o = r.index + r[1].length; const c = matchClose(m, o, '<', '>'); const inner = c > 0 ? m.slice(o + 1, c) : '';
-    if (c > 0 && /^[\w$.,\s[\]|&{}:?;()=<>'"-]*$/.test(inner) && !/&&|\|\|/.test(inner) && (inner.match(/\(/g) || []).length === (inner.match(/\)/g) || []).length && /^\s*[(`]/.test(m.slice(c + 1, c + 4)) && !/^(?:if|while|for|return)$/.test(r[1])) blank(out, o, c + 1);
-  });
-  each(/<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>(?=\s*\()/g, m, (r) => { if (/[=:(,]\s*(?:async\s*)?$/.test(m.slice(Math.max(0, r.index - 30), r.index))) blank(out, r.index, r.index + r[0].length); });
-}
-
-/** Class members: modifiers, field annotations, `implements`. */
-function blankClasses(m, out) {
-  each(/\bimplements\s+[^{]+(?=\{)/g, m, (r) => blank(out, r.index, r.index + r[0].length));
-  each(new RegExp(`\\b(?:class\\s+${ident}|extends\\s+[\\w$.]+)(<[^{}]*>)(?=\\s*(?:extends|implements|\\{))`, 'g'), m, (r) => blank(out, r.index + r[0].length - r[1].length, r.index + r[0].length));
-  each(/^([ \t]*(?:static\s+)?)((?:(?:public|private|protected|readonly|override|abstract|declare)\s+)+)(?=[\w$#[*])/gm, m, (r) => blank(out, r.index + r[1].length, r.index + r[0].length));
-  each(/\bclass\b[^{]*\{/g, m, (r) => {
-    const open = r.index + r[0].length - 1; const close = matchClose(m, open, '{', '}'); if (close < 0) return;
-    let d = 0;
-    for (let k = open; k < close; k += 1) {
-      if ('{([<'.includes(m[k]) && m[k] !== '<') d += 1; else if ('})]'.includes(m[k])) d -= 1;
-      if (d === 1 && (m[k] === '\n' || k === open)) {
-        const f = new RegExp(`^[ \\t]*(?:(?:static|public|private|protected|readonly|override|abstract|declare)\\s+)*(?:${ident})([?!]?\\s*)(:)`).exec(m.slice(k + 1, k + 120));
-        if (f) { const c = k + 1 + f[0].length - 1; blank(out, c - f[1].length, typeEnd(m, c + 1, '=;\n')); }
-      }
-    }
-  });
-}
-
-/** Blank type syntax in `raw` (offsets preserved); returns the new source. */
-function blankTypes(raw, masked) {
-  const m = masked || stripStringsAndComments(raw);
-  const out = raw.split('');
-  blankDecls(m, out); blankClasses(m, out); blankBindings(m, out); blankExpressions(m, out);
-  return out.join('');
-}
 
 // ------------------------------------------------------------------ analysis
 function parse(source) {
@@ -206,7 +73,7 @@ function isTestCall(call) {
 }
 
 class Scope {
-  constructor(parent, depth, testScope) { this.parent = parent; this.depth = depth; this.testScope = testScope; this.vars = new Map(); }
+  constructor(parent, depth, testScope, node) { this.parent = parent; this.depth = depth; this.testScope = testScope; this.vars = new Map(); this.span = node ? [node.start, node.end] : [0, Infinity]; }
   find(n) { for (let s = this; s; s = s.parent) if (s.vars.has(n)) return s.vars.get(n); return null; }
 }
 
@@ -232,7 +99,7 @@ function patIds(p, out) {
 
 /** Declare what `node`'s own statements introduce: let/const/class/function here, `var` hoisted from below (not across functions). */
 function declareIn(scope, stmts, fnLevel) {
-  const add = (id, extra) => { if (!scope.vars.has(id.name)) scope.vars.set(id.name, { name: id.name, depth: scope.depth, reads: 0, nestedWrites: 0, ...extra }); };
+  const add = (id, extra) => { if (!scope.vars.has(id.name)) scope.vars.set(id.name, { name: id.name, depth: scope.depth, span: scope.span, reads: 0, nestedWrites: 0, ...extra }); };
   const decl = (d) => { for (const x of d.declarations) for (const id of patIds(x.id, [])) add(id, { line: id.loc.start.line, rule: scope.testScope && x.id.type === 'Identifier' && isEmptyInit(x.init) }); };
   const hoistVars = (n) => { if (FN.has(n.type)) return; if (n.type === 'VariableDeclaration' && n.kind === 'var') decl(n); children(n).forEach(([c]) => hoistVars(c)); };
   for (const st of stmts) {
@@ -252,7 +119,12 @@ function classify(id, anc, b) {
   const p = up(i); const g = up(i + 1);
   if (!p) return 'read';
   const pn = p.node;
-  if (pn.type === 'AssignmentExpression' && pn.left === cur && g && stmt(g.node)) return 'write';
+  if (pn.type === 'AssignmentExpression' && pn.left === cur && g && stmt(g.node)) {
+    // re-initialising (`x = []`, `n = 0`, `x.length = 0`) is a reset, not evidence and not a look at it
+    const lenReset = first && first === cur && !cur.computed && cur.property.name === 'length' && pn.right.type === 'Literal' && pn.right.value === 0;
+    return (cur === id && isEmptyInit(pn.right)) || lenReset ? 'reset' : 'write';
+  }
+  if (first && first === cur && !cur.computed && cur.property.name === 'clear' && pn.type === 'CallExpression' && pn.callee === cur && g && stmt(g.node)) return 'reset';
   if (pn.type === 'UpdateExpression' && g && stmt(g.node)) return 'write';
   if (first && first === cur && pn.type === 'CallExpression' && pn.callee === cur && !cur.computed && MUTATORS.has(cur.property.name) && g && (stmt(g.node) || (g.node.type === 'ArrowFunctionExpression' && g.node.body === pn))) return 'write';
   for (let k = anc.length - 1; k >= 0; k -= 1) {
@@ -262,26 +134,30 @@ function classify(id, anc, b) {
   return 'read';
 }
 
-function analyse(ast) {
-  const seen = new Set(); const testFns = new Set();
+function analyse(ast, masked) {
+  const seen = new Set(); const testFns = new Set(); const names = new Map();
   const visit = (n, scope, anc, key) => {
     let s = scope;
     if (FN.has(n.type)) {
-      s = new Scope(scope, scope.depth + 1, testFns.has(n));
+      s = new Scope(scope, scope.depth + 1, testFns.has(n), n);
       patIds({ type: 'ArrayPattern', elements: n.params }, []).forEach((id) => s.vars.set(id.name, { name: id.name, depth: s.depth, reads: 0, nestedWrites: 0, rule: false }));
       if (n.type === 'FunctionExpression' && n.id && !s.vars.has(n.id.name)) s.vars.set(n.id.name, { name: n.id.name, depth: s.depth, reads: 0, nestedWrites: 0, rule: false });
       if (n.body.type === 'BlockStatement') declareIn(s, n.body.body, true);
     } else if (n.type === 'BlockStatement' && !(anc.length && FN.has(anc[anc.length - 1].node.type))) {
-      s = new Scope(scope, scope.depth, scope.testScope); declareIn(s, n.body, false);
+      s = new Scope(scope, scope.depth, scope.testScope, n); declareIn(s, n.body, false);
     } else if (/^For(?:In|Of)?Statement$/.test(n.type) || n.type === 'SwitchStatement') {
-      s = new Scope(scope, scope.depth, scope.testScope);
+      s = new Scope(scope, scope.depth, scope.testScope, n);
       const init = n.init || n.left || null;
       if (init && init.type === 'VariableDeclaration') declareIn(s, [init], false);
       if (n.type === 'SwitchStatement') declareIn(s, n.cases.flatMap((c) => c.consequent), false);
     } else if (n.type === 'CatchClause' && n.param) {
-      s = new Scope(scope, scope.depth, scope.testScope); patIds(n.param, []).forEach((id) => s.vars.set(id.name, { name: id.name, depth: s.depth, reads: 0, nestedWrites: 0, rule: false }));
+      s = new Scope(scope, scope.depth, scope.testScope, n); patIds(n.param, []).forEach((id) => s.vars.set(id.name, { name: id.name, depth: s.depth, reads: 0, nestedWrites: 0, rule: false }));
     } else if (n.type === 'Program') declareIn(s, n.body, true);
     if (n.type === 'CallExpression' && isTestCall(n)) n.arguments.filter((a) => FN.has(a.type)).forEach((a) => testFns.add(a));
+    if (n.type === 'Identifier' && !(anc.length && anc[anc.length - 1].node.type === 'MemberExpression' && key === 'property' && !anc[anc.length - 1].node.computed)) {
+      if (!names.has(n.name)) names.set(n.name, []);
+      names.get(n.name).push(n.start);
+    }
     if (n.type === 'Identifier' && isReference(n, anc[anc.length - 1], key)) {
       const b = s.find(n.name);
       if (b) {
@@ -295,7 +171,15 @@ function analyse(ast) {
     anc.pop();
   };
   visit(ast, new Scope(null, 0, false), [], null);
-  return { seen, findings: () => [...seen].filter((b) => b.rule && b.nestedWrites > 0 && b.reads === 0 && !b.name.startsWith('_')) };
+  const unseenRead = (b) => {
+    // Design guarantee: the type blanker may have erased a read (`x as typeof calls`, a comparison it took for a
+    // generic). Report only when the ORIGINAL text mentions the name no more often, inside the binding's scope, than
+    // the parse did, so a blanked-away mention can never turn into a finding.
+    const [a, z] = b.span; const lit = b.name.replace(/\$/g, '\\$');
+    const orig = [...masked.slice(a, Math.min(z, masked.length)).matchAll(new RegExp(`(?:(?<![\\w$.])|(?<=\\.\\.\\.))${lit}(?![\\w$])`, 'g'))].length;
+    return orig > (names.get(b.name) || []).filter((at) => at >= a && at < z).length;
+  };
+  return { seen, findings: () => [...seen].filter((b) => b.rule && b.nestedWrites > 0 && b.reads === 0 && !b.name.startsWith('_') && !unseenRead(b)) };
 }
 
 function isReference(n, p, key) {
@@ -312,11 +196,34 @@ function isReference(n, p, key) {
 /** The text from `i` to the end of the block that encloses it. */
 function blockRest(m, i) {
   let d = 0;
-  for (let k = i; k < m.length; k += 1) {
+  for (let k = i; k < Math.min(m.length, i + 50000); k += 1) {
     if (m[k] === '{') d += 1;
     else if (m[k] === '}') { if (d === 0) return m.slice(i, k); d -= 1; }
   }
-  return m.slice(i);
+  return m.slice(i, i + 50000);
+}
+
+// What may follow a mention of the binding for it to be a write or a reset (sticky, so no per-name RegExp is built:
+// thousands of distinct dynamic patterns flushed the regexp cache and slowed the import-graph pass that runs later).
+const WRITE_AFTER = /\s*(?:\.\s*(?:push|add|set|unshift|splice|clear)\s*\(|\.\s*length\s*=(?!=)|\[[^\]]*\]\s*[+\-*|&]?=(?!=)|\+\+|--|[+\-*|&]?=(?!=))/y;
+const isWord = (c) => c !== undefined && /[\w$]/.test(c);
+
+/** Mentions of `name` in `text` as whole tokens (not after a `.`, except a spread), as [start, end] pairs. */
+function mentions(text, name) {
+  const out = [];
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.length)) {
+    const end = at + name.length; const before = text[at - 1];
+    if (isWord(before) || isWord(text[end]) || (before === '.' && text.slice(at - 3, at) !== '...')) continue;
+    out.push([at, end]);
+  }
+  return out;
+}
+
+/** Is the mention at [at, end] only a write of the binding: `x.push(`, `x = `, `x++`, `++x`, `x.length = ` (a reset counts as a write here)? */
+function onlyWrites(text, at, end) {
+  if (/(?:\+\+|--)\s*$/.test(text.slice(Math.max(0, at - 12), at))) return true;
+  WRITE_AFTER.lastIndex = end;
+  return WRITE_AFTER.exec(text) !== null;
 }
 
 /**
@@ -326,34 +233,53 @@ function blockRest(m, i) {
  */
 function mayHaveCandidate(m) {
   if (!TESTISH.test(m)) return false;
+  let seen = 0;
   for (const c of m.matchAll(CANDIDATE)) {
     if (c[1].startsWith('_')) continue;
-    const n = c[1].replace(/\$/g, '\\$');
+    if ((seen += 1) > MAX_CANDIDATES) return true; // too many to judge by text: let the parse decide
     const rest = blockRest(m, c.index + c[0].length);
-    const writes = new RegExp(`\\b${n}\\s*(?:\\.\\s*(?:push|add|set|unshift|splice)\\s*\\(|\\[[^\\]]*\\]\\s*[+\\-*|&]?=(?!=)|\\+\\+|--|[+\\-*|&]?=(?!=)(?:\\s*${n}\\b)?)|(?:\\+\\+|--)\\s*${n}\\b`, 'g');
-    const left = rest.replace(writes, ' ');
-    if ((!new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(left) || new RegExp(`\\b(?:const|let|var)\\s+${n}\\b`).test(rest)) && writes.test(rest) && /=>|\bfunction\b/.test(rest)) return true;
+    const hits = mentions(rest, c[1]);
+    if (!hits.length || !/=>|\bfunction\b/.test(rest)) continue;
+    const redeclared = hits.some(([at]) => /\b(?:const|let|var)\s+$/.test(rest.slice(Math.max(0, at - 12), at)));
+    const writes = hits.filter(([at, end]) => onlyWrites(rest, at, end));
+    // a mention that is not a write is a read, unless it is the right-hand side of the binding's own write (`n = n + 1`)
+    const reads = hits.filter((h) => !writes.includes(h) && !writes.some(([, wend]) => /^\s*[+\-*|&]?=\s*$/.test(rest.slice(wend, h[0]))));
+    if (writes.length && (!reads.length || redeclared)) return true;
   }
   return false;
 }
 
-/**
- * @returns {{checked: boolean, findings: {line:number,name:string}[], reason?: string}}
- *   `checked: false` when the file could not be parsed (never a pass).
- */
-function findUnassertedEvidence(source, file, masked) {
+/** Is any line longer than MAX_LINE? (one linear pass; a regex for it is slower than the whole analysis) */
+function hasLongLine(src) {
+  for (let p = 0; p < src.length;) {
+    const e = src.indexOf('\n', p);
+    const end = e < 0 ? src.length : e;
+    if (end - p > MAX_LINE) return true;
+    p = end + 1;
+  }
+  return false;
+}
+
+function findUnassertedEvidence(source, file, masked, opts = {}) {
+  if (source.length > MAX_BYTES || hasLongLine(source)) {
+    return { checked: false, findings: [], reason: `generated or minified (over ${MAX_BYTES / 1024} KB, or a line over ${MAX_LINE.toLocaleString('en-US')} characters)` };
+  }
   // the caller's masked text only lines up with the source when no line ending was normalised
   const m = masked && masked.length === source.length ? masked : stripStringsAndComments(source);
-  if (!mayHaveCandidate(m)) return { checked: true, findings: [] };
+  if (opts.prefilter !== false && !mayHaveCandidate(m)) return { checked: true, findings: [] };
   let ast;
   try { ast = parse(TS_EXT.test(file) ? blankTypes(source, m) : source); } catch (err) {
     return { checked: false, findings: [], reason: `does not parse (${String(err && err.message).slice(0, 60)})` };
   }
   const lines = source.split(/\r?\n/);
-  const findings = analyse(ast).findings()
+  let found;
+  try { found = analyse(ast, m).findings(); } catch (err) {
+    return { checked: false, findings: [], reason: `too deeply nested to analyse (${String(err && err.message).slice(0, 40)})` };
+  }
+  const findings = found
     .filter((b) => !/gatetest-ok:\s*evidence-never-asserted/.test(`${lines[b.line - 1] || ''}\n${lines[b.line - 2] || ''}`))
     .map((b) => ({ line: b.line, name: b.name }));
   return { checked: true, findings };
 }
 
-module.exports = { findUnassertedEvidence, blankTypes, _pre: mayHaveCandidate };
+module.exports = { findUnassertedEvidence, blankTypes };
