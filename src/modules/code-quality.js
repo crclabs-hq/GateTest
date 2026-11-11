@@ -56,6 +56,7 @@ class CodeQualityModule extends BaseModule {
     // Accumulators for grouped findings (file-length, func-length)
     const fileLengthViolations = [];
     const funcLengthViolations = [];
+    let scanned = 0;
 
     for (const file of sourceFiles) {
       const relPath = repoRelative(projectRoot, file);
@@ -66,6 +67,7 @@ class CodeQualityModule extends BaseModule {
         continue;
       }
 
+      scanned += 1;
       const content = fs.readFileSync(file, 'utf-8');
       const lines = content.split(/\r?\n/);
       // Neutralised version for pattern checks — block comments, strings, and
@@ -118,7 +120,16 @@ class CodeQualityModule extends BaseModule {
     }
 
     if (sourceFiles.length === 0) {
-      result.addCheck('code-quality-scan', true, { message: 'No source files to check' });
+      result.addCheck('code-quality-scan', true, { severity: 'info', notApplicable: true, message: 'No source files to check' });
+    } else if (scanned === 0) {
+      result.addCheck('code-quality-scan', true, { severity: 'info', notApplicable: true, message: `All ${sourceFiles.length} source files are under modules.codeQuality.excludePaths` });
+    } else if (Array.isArray(result.checks) && result.checks.length === 0) {
+      // Looked and found nothing: say what was looked at, so a clean tree is a pass with evidence (never an empty run).
+      result.addCheck('quality:scan', true, {
+        severity: 'info',
+        evidence: true,
+        message: `Inspected ${scanned} source file${scanned === 1 ? '' : 's'}: forbidden patterns, function length, file length, commented-out code, unused imports; none found`,
+      });
     }
   }
 
