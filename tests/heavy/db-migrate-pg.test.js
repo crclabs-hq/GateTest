@@ -94,6 +94,10 @@ function tempMigrations(files) {
 
 suite('migration runner and baseline on a real PostgreSQL', () => {
   const baselineNames = schemaNames(parseBlocks(fs.readFileSync(path.join(BASELINE_DIR, '0001_baseline.sql'), 'utf8')).blocks);
+  // Every migration after the baseline (0002 paid_session_claims, ...) is applied by the runner too.
+  const laterFiles = fs.readdirSync(BASELINE_DIR).filter((f) => /^\d{4}_.+\.sql$/.test(f) && f !== '0001_baseline.sql').sort();
+  const laterNames = schemaNames(laterFiles.flatMap((f) => parseBlocks(fs.readFileSync(path.join(BASELINE_DIR, f), 'utf8')).blocks));
+  const allFiles = ['0001_baseline', ...laterFiles.map((f) => f.replace(/\.sql$/, ''))];
   let a;
 
   after(async () => {
@@ -106,7 +110,8 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     a = await freshDb('mig_a');
     const r = await runMigrations(a, BASELINE_DIR);
     assert.equal(r.status, 'applied', JSON.stringify(r));
-    assert.deepEqual(r.applied, ['0001_baseline']);
+    assert.deepEqual(r.applied, allFiles);
+    assert.ok(laterNames.tables.includes('paid_session_claims'), 'migration 0002 is part of this proof');
     const rows = await a.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", []);
     const have = new Set(rows.map((x) => x.table_name));
     assert.deepEqual(baselineNames.tables.filter((t) => !have.has(t)), []);
@@ -117,15 +122,15 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const r = await runMigrations(a, BASELINE_DIR);
     assert.equal(r.status, 'current');
     assert.deepEqual(r.applied, []);
-    assert.equal((await a.query('SELECT version FROM schema_migrations', [])).length, 1);
+    assert.equal((await a.query('SELECT version FROM schema_migrations', [])).length, allFiles.length);
   });
 
-  it('(c) five concurrent runners apply 0001 exactly once and all succeed', async () => {
+  it('(c) five concurrent runners apply every migration exactly once and all succeed', async () => {
     const c = await freshDb('mig_c');
     const results = await Promise.all([1, 2, 3, 4, 5].map(() => runMigrations(c, BASELINE_DIR)));
     for (const r of results) assert.notEqual(r.status, 'not_checked', JSON.stringify(r));
-    assert.equal(results.flatMap((r) => r.applied).length, 1, JSON.stringify(results));
-    assert.equal((await c.query('SELECT version FROM schema_migrations', [])).length, 1);
+    assert.equal(results.flatMap((r) => r.applied).length, allFiles.length, JSON.stringify(results));
+    assert.equal((await c.query('SELECT version FROM schema_migrations', [])).length, allFiles.length);
   });
 
   it('(d) the baseline builds the same schema as the stores\' own DDL', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {
@@ -143,7 +148,8 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const convertedTables = baselineNames.tables.filter((t) => !storeTables.includes(t) || claimed.includes(t));
     const convertedIndexes = baselineNames.indexes.filter((i) => !storeIndexes.includes(i));
     assert.ok(convertedTables.length > 0 && convertedTables.length < baselineNames.tables.length, `${convertedTables.length} converted tables`);
-    const omit = [...convertedTables, ...convertedIndexes];
+    // Tables a later migration owns have no store DDL to compare with: their proof is their own heavy test.
+    const omit = [...convertedTables, ...convertedIndexes, ...laterNames.tables, ...laterNames.indexes];
     const fromBaseline = dumpOf('mig_a', omit);
     const fromStores = dumpOf('mig_stores', omit);
     // Derived floor: every table still compared yields at least one statement (its CREATE), so the

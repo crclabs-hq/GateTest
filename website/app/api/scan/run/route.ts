@@ -18,6 +18,8 @@ import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { bindPaidSession, claimPaidRun, settlePaidRun } from "@/app/lib/paid-run-http";
+import { readCredentialOrAnonymous } from "@/app/lib/customer-repo-credential";
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
 import { loadRepoFiles, resolveRepoAuth, isRepoNotFound } from "@/app/lib/gluecron-client";
@@ -163,7 +165,9 @@ interface ScanRepoResult {
 
 // `paid` is true only for a request whose payment this route verified; it is
 // what keeps a paid scan's AI review outside the daily server-key ceiling.
-async function scanRepo(owner: string, repo: string, tier: string, paid: boolean): Promise<ScanRepoResult> {
+// `credential` is the customer's proving credential or anonymous (a customer request never
+// reaches the server's own token); null is the admin/operator path, which keeps resolveRepoAuth.
+async function scanRepo(owner: string, repo: string, tier: string, paid: boolean, credential: { token: string; source: string; error?: string } | null): Promise<ScanRepoResult> {
   const startTime = Date.now();
   const deadline = startTime + SCAN_TIME_BUDGET_MS;
   // Normalise tier — unknown strings fall back to "quick" explicitly rather
@@ -179,7 +183,7 @@ async function scanRepo(owner: string, repo: string, tier: string, paid: boolean
   // Resolve Gluecron auth. Gluecron is PAT-only; resolveRepoAuth pings
   // the repo endpoint to confirm the token has access before we attempt
   // the tree fetch.
-  const auth = await resolveRepoAuth(owner, repo);
+  const auth = credential ?? await resolveRepoAuth(owner, repo);
   // A missing token is not fatal for a PUBLIC repo — fetchTree/fetchBlob fall
   // back to the anonymous public archive (repo-snapshot.js). Private repos
   // still surface the tree-read failure below with the real cause.
@@ -360,6 +364,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
   // fallback so the row is never lost.
   let ledgerEmail: string | null = null;
   let ledgerStripeCustomerId: string | null = null;
+  let paidBinding: { tier: string; targetKey: string; target?: { host: string; owner: string; name: string } } | null = null;
   if (!isAdmin) {
     if (!sessionId) {
       return NextResponse.json(
@@ -382,6 +387,8 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
         customer?: string | null;
         customer_email?: string | null;
         customer_details?: { email?: string | null } | null;
+        // What the session was bought for (set at checkout), compared with the request's.
+        metadata?: Record<string, string>;
       };
       if (!existing.payment_intent) {
         return NextResponse.json({ error: "Invalid or incomplete checkout session" }, { status: 402 });
@@ -398,6 +405,16 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
         return NextResponse.json({ error: "Payment not completed" }, { status: 402 });
       }
 
+      // The session must be for a tier that includes a scan AND for THIS repository
+      // (paid-session.js), and the URL parser and the owner/repo regexes above must
+      // agree on which repository that is.
+      const bound = bindPaidSession("scan", { paid: true, tier: existing.metadata?.tier || pi.metadata?.tier, repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url }, repoUrl);
+      if (!bound.ok) return bound.response;
+      if (bound.target && (owner.toLowerCase() !== bound.target.owner || repo.toLowerCase() !== bound.target.name)) {
+        return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
+      }
+      paidBinding = bound;
+
       // Authoritative tier override — silently corrects URL manipulation.
       const paidTier = pi.metadata?.tier;
       if (paidTier && paidTier !== tier) {
@@ -408,9 +425,11 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       }
 
       const prevStatus = pi.metadata?.scan_status;
-      if (prevStatus === "complete" || prevStatus === "failed") {
-        // Already processed — return the cached state derived from
-        // metadata rather than re-running the scan or re-capturing.
+      if (prevStatus === "complete") {
+        // Already delivered — return the cached state derived from
+        // metadata rather than re-running the scan or re-capturing. A FAILED
+        // run is not replayed any more: the customer paid and may retry it
+        // (the claim below decides, one run at a time).
         // A replay of a cut run is still a cut run: the gate verdict, the
         // budget numbers and any module that did not complete were stored with
         // it (`gate_status`, `budget_*`, `crashed_*`).
@@ -432,6 +451,12 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
           checked: checkedOf({ engineMeta: replayMeta }),
         });
       }
+
+      // One scan per purchase, claimed atomically BEFORE it starts: of two requests
+      // racing (the buyer's browser and the webhook-started job, or a double click)
+      // exactly one proceeds; the other is told the state and starts nothing.
+      const claimed = await claimPaidRun({ sessionId, kind: "scan" }, bound.targetKey, bound.tier);
+      if (!claimed.ok) return claimed.response;
     } catch (err) { // error-ok — logged below; request is rejected, not silently allowed through
       console.error("[GateTest] Payment verification failed:", err);
       return NextResponse.json({ error: "Could not verify payment — please try again" }, { status: 503 });
@@ -447,8 +472,10 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     // showed `succeeded` (every failure above returned 402/503), so it is a
     // verified PAID run: its AI review is not gated by, or booked on, our daily
     // ceiling. An admin run is OUR spend and stays under it (GT-3.3).
-    result = await scanRepo(owner, repo, tier || "quick", !isAdmin);
+    const credential = isAdmin ? null : await readCredentialOrAnonymous({ owner, repo, repoUrl });
+    result = await scanRepo(owner, repo, tier || "quick", !isAdmin, credential);
   } catch (err) { // error-ok — top-level scan crash guard; preserves Stripe hold for customer retry
+    if (paidBinding && sessionId) await settlePaidRun({ sessionId, kind: "scan" }, "failed");
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[GateTest] scanRepo crashed unexpectedly:", msg);
     // Fire-and-forget audit write for the crash. Failure to write the audit
@@ -467,6 +494,9 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       { status: 500 }
     );
   }
+
+  // Settle the purchase: a delivered scan spends it, a recorded failure frees it for a retry.
+  if (paidBinding && sessionId) await settlePaidRun({ sessionId, kind: "scan" }, result.error ? "failed" : "delivered");
 
   // Audit-log the scan outcome (completion or in-band failure). Fire-and-
   // forget — never blocks the customer's response.
