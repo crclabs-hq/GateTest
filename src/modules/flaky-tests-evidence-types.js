@@ -24,6 +24,8 @@ const CATCH_RE = new RegExp(`\\bcatch\\s*\\(\\s*${ident}\\s*(:\\s*[^)]{0,300})\\
 const GENERIC_CALL_RE = new RegExp(`(${ident})(<)`, 'g');
 const CLASS_GENERIC_RE = new RegExp(`\\b(?:class\\s+${ident}|extends\\s+[\\w$.]+)(<[^{}]{0,300}>)(?=\\s*(?:extends|implements|\\{))`, 'g');
 const FIELD_RE = new RegExp(`^[ \\t]*(?:(?:static|public|private|protected|readonly|override|abstract|declare)\\s+)*(?:${ident})([?!]?\\s*)(:)`);
+const TYPE_PREFIX = /(?:^|[^\w$])(?:is|readonly|keyof|typeof|infer|extends|asserts)$/;
+const isWord = (c) => /[\w$]/.test(c);
 const STATE = { budget: 0, pairs: null };
 const spend = (n) => { STATE.budget -= n; if (STATE.budget < 0) throw new Error('type blanking budget exhausted'); };
 const each = (re, m, fn) => { let r; re.lastIndex = 0; while ((r = re.exec(m))) fn(r, re); };
@@ -68,8 +70,8 @@ function typeEnd(m, i, stops) {
     const arrow = c === '=' && m[k + 1] === '>';
     if (d === 0 && stops.includes('#') && arrow) { if (!fnType) return k; fnType = false; }
     if (d === 0 && stops.includes('~') && ((c === '|' && m[k + 1] === '|') || (c === '&' && m[k + 1] === '&') || (c === '?' && m[k + 1] === '?'))) return k;
-    const typeStart = last === '' || '|&:<,('.includes(last) || (last === 's' && m[lastAt - 1] === 'i' && !/[\w$]/.test(m[lastAt - 2] || ''));
-    if (d === 0 && c !== '\n' && stops.includes(c) && !arrow && !(c === '{' && typeStart)) return k;
+    const typeStart = () => last === '' || '|&:<,('.includes(last) || (isWord(last) && TYPE_PREFIX.test(m.slice(Math.max(0, lastAt - 10), lastAt + 1)));
+    if (d === 0 && c !== '\n' && stops.includes(c) && !arrow && !(c === '{' && typeStart())) return k;
     if ('([{<'.includes(c)) d += 1;
     else if (')]}>'.includes(c) && !(c === '>' && m[k - 1] === '=')) { if (d === 0) return k; d -= 1; }
     else if (d === 0 && c === '\n' && stops.includes('\n') && last !== '' && !'|&:<,(='.includes(last) && !'|&.?:'.includes(nextSig(m, k))) return k;
@@ -168,12 +170,12 @@ function blankBindings(m, bl) {
   }
 }
 
-/** True when `inner` (a would-be type-argument list) holds a `?`, `;` or newline outside braces: a comparison, not a generic. */
+/** True when `inner` (a would-be type-argument list) holds a `?` or `;` outside braces: a comparison, not a generic. */
 function looksLikeComparison(inner) {
   let d = 0;
   for (const c of inner) {
     if (c === '{') d += 1; else if (c === '}') d -= 1;
-    else if (d === 0 && (c === '?' || c === ';' || c === '\n')) return true;
+    else if (d === 0 && (c === '?' || c === ';')) return true;
   }
   return false;
 }

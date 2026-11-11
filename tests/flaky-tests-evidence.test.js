@@ -140,6 +140,11 @@ describe('flaky-tests:evidence-never-asserted — TypeScript tests are read, not
     assert.strictEqual(r.checked, true);
     assert.deepStrictEqual(r.findings, []);
   });
+  it('reads a multi-line generic call and a `readonly {..}[]` return type (both left prisma tests unparsed once)', () => {
+    const r = ts("const calls: string[] = [];\nconst M = blindCast<\n  Issue,\n  'why'\n>({ a: 1 });\nfunction f(): readonly { readonly a?: { readonly b: string } }[] {\n  return [];\n}\nrun(() => { calls.push(M); });\nuse(f);");
+    assert.strictEqual(r.checked, true, r.reason);
+    assert.deepStrictEqual(r.findings.map((f) => f.name), ['calls']);
+  });
   it('a CRLF file keeps offsets aligned (caller-supplied mask is ignored when lengths differ)', () => {
     const src = wrap('const calls: string[] = [];\nrun(() => { calls.push(1); });').replace(/\n/g, '\r\n');
     const r = findUnassertedEvidence(src, 'a.test.ts', src.replace(/\r/g, ''));
