@@ -97,7 +97,7 @@ describe('claims: three-state, never a silent go-ahead', () => {
   afterEach(() => ledger.reset());
   const noSql = async () => { throw new Error('must not run a statement when the schema is behind'); };
 
-  it('schema behind (migration 0002 not applied): not_checked, zero statements', async () => {
+  it('schema behind (migration 0003 not applied): not_checked, zero statements', async () => {
     const r = await claims.claim(noSql, { sessionId: 'cs_1', kind: 'fix', targetKey: 'github.com/a/b' });
     assert.equal(r.state, 'not_checked');
     assert.equal(await claims.complete(noSql, { sessionId: 'cs_1', kind: 'fix' }), false);
@@ -105,7 +105,7 @@ describe('claims: three-state, never a silent go-ahead', () => {
   });
 
   it('a malformed request is refused before any statement, whatever the schema says (control: schema current)', async () => {
-    ledger.at(2);
+    ledger.at(3);
     assert.deepEqual(await claims.claim(noSql, { sessionId: '', kind: 'fix', targetKey: 'x' }), { state: 'refused', reason: 'bad_request' });
     assert.deepEqual(await claims.claim(noSql, { sessionId: 'cs', kind: 'bogus', targetKey: 'x' }), { state: 'refused', reason: 'bad_request' });
     let ran = 0;
@@ -192,6 +192,16 @@ describe('customer repository credential: never the server token', () => {
     } finally {
       if (env === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = env;
     }
+  });
+
+  it('another git host is a fixed 403 with its own reason, not a retry-later 503, and it asks nothing', async () => {
+    let asked = 0;
+    const d = deps({ ownsRepo: async () => { asked += 1; return { state: 'not_checked' }; } });
+    const r = await resolveCustomerRepoCredential({ owner: 'acme', repo: 'widgets', repoUrl: 'https://gluecron.com/acme/widgets' }, d);
+    assert.deepEqual([r.ok, r.status, r.reason], [false, 403, 'host_not_supported']);
+    assert.match(r.error, /not available yet for repositories on this git host/);
+    assert.equal(asked, 0);
+    assert.equal((await resolveCustomerRepoCredential(target, deps({ readSession: async () => null }))).reason, 'no_proving_credential');
   });
 
   it('ownership that cannot be checked is 503, not a guess', async () => {

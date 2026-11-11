@@ -21,7 +21,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
-import { bindPaidSession, claimPaidRun, settlePaidRun, fixRunOutcome, type PaidSessionFacts } from "@/app/lib/paid-run-http";
+import { bindPaidSession, claimPaidRun, settlePaidRun, markPaidDelivering, fixRunOutcome, type PaidSessionFacts } from "@/app/lib/paid-run-http";
 import { resolveCustomerRepoCredential } from "@/app/lib/customer-repo-credential";
 import { cookies } from "next/headers";
 import https from "https";
@@ -1553,7 +1553,7 @@ export async function POST(req: NextRequest) {
 
   // The regexes above search anywhere in the URL; the session was bound to what the
   // URL PARSER says (host/owner/name). A URL where the two disagree is refused.
-  if (paidBinding?.target && (owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
+  if (paidBinding?.target && ((gluecronMatch ? "gluecron.com" : "github.com") !== paidBinding.target.host || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
     return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
   }
 
@@ -1679,8 +1679,13 @@ export async function POST(req: NextRequest) {
     if (!isAdmin) {
       const cred = await resolveCustomerRepoCredential({ owner, repo, repoUrl });
       if (!cred.ok) {
+        // An API client (hosted-MCP key) has no browser session: the key identifies a subscriber, not
+        // the repository's owner, so what it can do is supply its own repository token.
+        const hint = mcpSubscriptionId && cred.reason === "no_proving_credential"
+          ? "API clients: pass customerPat with a token for your own repository (scope 'repo'); a subscription key does not prove ownership."
+          : cred.hint;
         return NextResponse.json(
-          { error: cred.error, hint: cred.hint, reason: "no_proving_credential", installUrl: appInstallUrl() },
+          { error: cred.error, hint, reason: cred.reason, installUrl: appInstallUrl() },
           { status: cred.status },
         );
       }
@@ -2503,6 +2508,11 @@ export async function POST(req: NextRequest) {
 
     // Create branch via Gluecron.
     const branchName = `gatetest/auto-fix-${Date.now()}`;
+    // From here we write to the customer's repository: mark the paid claim 'delivering' first, so a
+    // crash can never be mistaken for "nothing was delivered" and re-run into a second PR.
+    if (claimKey && !(await markPaidDelivering(claimKey))) {
+      return NextResponse.json({ error: "Your purchase could not be marked for delivery right now. Nothing was written; try again in a minute.", reason: "not_checked" }, { status: 503 });
+    }
     const branchRes = await createBranch(owner, repo, branchName, baseSha, token);
 
     if (branchRes.status !== 201) {
@@ -3078,7 +3088,10 @@ export async function POST(req: NextRequest) {
     throw runErr;
   }
   // A delivered PR keeps the claim spent; a recorded failure frees it for a retry.
-  if (claimKey) await settlePaidRun(claimKey, await fixRunOutcome(paidResponse));
+  if (claimKey) {
+    const settled = await fixRunOutcome(paidResponse);
+    await settlePaidRun(claimKey, settled.outcome, settled.ref);
+  }
   return paidResponse;
 }
 

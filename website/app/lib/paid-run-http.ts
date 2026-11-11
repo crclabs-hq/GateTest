@@ -15,7 +15,8 @@ const { decidePaidSession } = require("./paid-session") as {
 const claims = require("./paid-session-claims") as {
   claim: (sql: unknown, p: ClaimKey & { targetKey: string; tier?: string | null }) => Promise<
     { state: "won"; attempts: number } | { state: "refused"; reason: string } | { state: "not_checked"; reason: string }>;
-  complete: (sql: unknown, p: ClaimKey) => Promise<boolean>;
+  complete: (sql: unknown, p: ClaimKey & { ref?: string | null }) => Promise<boolean>;
+  markDelivering: (sql: unknown, p: ClaimKey) => Promise<boolean>;
   release: (sql: unknown, p: ClaimKey & { countAttempt?: boolean }) => Promise<boolean>;
   stateOf: (sql: unknown, p: ClaimKey) => Promise<{ state: string }>;
 };
@@ -40,6 +41,7 @@ const sqlOrNull = (): unknown => { try { return getDb(); } catch { return null; 
 const REFUSED: Record<string, { status: number; error: string }> = {
   already_used: { status: 409, error: "This purchase has already been used. Start a new one to run again." },
   in_progress: { status: 409, error: "A run for this purchase is already in progress. Its result will appear on your scan page." },
+  delivery_unconfirmed: { status: 409, error: "We could not confirm whether the fix for this purchase was delivered. Contact support: do not run it again." },
   attempts_exhausted: { status: 409, error: "This purchase has used all of its retries. Contact support and we will sort it out." },
   other_target: { status: 403, error: "This checkout session was bought for a different target." },
 };
@@ -58,11 +60,17 @@ export async function claimPaidRun(key: ClaimKey, targetKey: string, tier: strin
 }
 
 /** Close the claim after the run: delivered keeps it spent, a recorded failure frees it for a retry. */
-export async function settlePaidRun(key: ClaimKey, outcome: "delivered" | "failed" | "refused_before_work"): Promise<void> {
+export async function settlePaidRun(key: ClaimKey, outcome: "delivered" | "failed" | "refused_before_work", ref: string | null = null): Promise<void> {
   const sql = sqlOrNull();
   if (!sql) { console.error("[GateTest] paid-run settle: no database; the claim lapses on its own"); return; }
-  const ok = outcome === "delivered" ? await claims.complete(sql, key) : await claims.release(sql, { ...key, countAttempt: outcome === "failed" });
+  const ok = outcome === "delivered" ? await claims.complete(sql, { ...key, ref }) : await claims.release(sql, { ...key, countAttempt: outcome === "failed" });
   if (!ok) console.error(`[GateTest] paid-run settle (${outcome}) could not update the claim for ${key.sessionId.slice(0, 12)}...`);
+}
+
+/** Mark the claim 'delivering' just before the first write to the customer's repository; false means do not write. */
+export async function markPaidDelivering(key: ClaimKey): Promise<boolean> {
+  const sql = sqlOrNull();
+  return sql ? claims.markDelivering(sql, key) : false;
 }
 
 export const paidClaimState = async (key: ClaimKey): Promise<{ state: string }> => {
@@ -76,13 +84,13 @@ export const paidClaimState = async (key: ClaimKey): Promise<{ state: string }> 
  * without using a retry; every other end (no fixes, provider down, crash, a branch
  * with no PR) is a recorded failure the customer may retry.
  */
-export async function fixRunOutcome(res: Response): Promise<"delivered" | "failed" | "refused_before_work"> {
-  if ([400, 401, 403, 503].includes(res.status)) return "refused_before_work";
-  if (res.status !== 200) return "failed";
+export async function fixRunOutcome(res: Response): Promise<{ outcome: "delivered" | "failed" | "refused_before_work"; ref: string | null }> {
+  if ([400, 401, 403, 503].includes(res.status)) return { outcome: "refused_before_work", ref: null };
+  if (res.status !== 200) return { outcome: "failed", ref: null };
   try {
-    const body = (await res.clone().json()) as { status?: string };
-    return body.status === "pr_created" ? "delivered" : "failed";
+    const body = (await res.clone().json()) as { status?: string; prUrl?: string };
+    return body.status === "pr_created" ? { outcome: "delivered", ref: typeof body.prUrl === "string" ? body.prUrl.slice(0, 500) : null } : { outcome: "failed", ref: null };
   } catch { // error-ok: a body that cannot be read is not a delivered PR
-    return "failed";
+    return { outcome: "failed", ref: null };
   }
 }

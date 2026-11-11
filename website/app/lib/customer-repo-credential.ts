@@ -26,6 +26,8 @@ import { appInstallUrl } from "./github-app-permissions";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "./customer-session";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { canonicalRepo } = require("./paid-session") as { canonicalRepo: (u: string) => { key: string } | null };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { customerOwnsRepo } = require("./repo-ownership") as {
   customerOwnsRepo: (o: { sql: unknown; email: string; repoUrl: string; userToken: string | null; githubApi: unknown }) => Promise<{ state: "owned" | "not_owned" | "not_checked"; via?: string }>;
 };
@@ -34,7 +36,7 @@ export type CustomerSessionFacts = { email: string; emailVerified: boolean; oaut
 
 export type CustomerCredential =
   | { ok: true; token: string; source: "customer-session" | "app-installation" }
-  | { ok: false; status: 403 | 503; error: string; hint?: string };
+  | { ok: false; status: 403 | 503; error: string; hint?: string; reason: "no_proving_credential" | "host_not_supported" | "not_checked" };
 
 export interface CredentialDeps {
   readSession: () => Promise<CustomerSessionFacts | null>;
@@ -44,7 +46,7 @@ export interface CredentialDeps {
 }
 
 const SIGN_IN_OR_INSTALL = `Sign in with the account that owns this repository, or install the GateTest GitHub App on it, then run this again.`;
-const refuse = (status: 403 | 503, error: string, hint?: string): CustomerCredential => ({ ok: false, status, error, hint });
+const refuse = (status: 403 | 503, error: string, hint?: string, reason: "no_proving_credential" | "host_not_supported" | "not_checked" = status === 503 ? "not_checked" : "no_proving_credential"): CustomerCredential => ({ ok: false, status, error, hint, reason });
 
 const defaultDeps: CredentialDeps = {
   async readSession() {
@@ -62,6 +64,10 @@ export async function resolveCustomerRepoCredential(
   target: { owner: string; repo: string; repoUrl: string },
   deps: CredentialDeps = defaultDeps,
 ): Promise<CustomerCredential> {
+  // Ownership can be proven on GitHub only. Another host is not "try again later": say so.
+  if (!target.repoUrl || !/^github\.com\//.test(canonicalRepo(target.repoUrl)?.key ?? "")) {
+    return refuse(403, "Paid fix runs are not available yet for repositories on this git host.", undefined, "host_not_supported");
+  }
   let session: CustomerSessionFacts | null;
   try { session = await deps.readSession(); } catch { session = null; } // error-ok: no readable session is no credential
   if (!session || !session.emailVerified) return refuse(403, "Sign in with a verified account to run this on your repository.", SIGN_IN_OR_INSTALL);

@@ -94,7 +94,7 @@ function tempMigrations(files) {
 
 suite('migration runner and baseline on a real PostgreSQL', () => {
   const baselineNames = schemaNames(parseBlocks(fs.readFileSync(path.join(BASELINE_DIR, '0001_baseline.sql'), 'utf8')).blocks);
-  // Every migration after the baseline (0002 paid_session_claims, ...) is applied by the runner too.
+  // Every migration after the baseline (0003 paid_session_claims, ...) is applied by the runner too.
   const laterFiles = fs.readdirSync(BASELINE_DIR).filter((f) => /^\d{4}_.+\.sql$/.test(f) && f !== '0001_baseline.sql').sort();
   const laterNames = schemaNames(laterFiles.flatMap((f) => parseBlocks(fs.readFileSync(path.join(BASELINE_DIR, f), 'utf8')).blocks));
   const allFiles = ['0001_baseline', ...laterFiles.map((f) => f.replace(/\.sql$/, ''))];
@@ -111,7 +111,7 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const r = await runMigrations(a, BASELINE_DIR);
     assert.equal(r.status, 'applied', JSON.stringify(r));
     assert.deepEqual(r.applied, allFiles);
-    assert.ok(laterNames.tables.includes('paid_session_claims'), 'migration 0002 is part of this proof');
+    assert.ok(laterNames.tables.includes('paid_session_claims'), 'migration 0003 is part of this proof');
     const rows = await a.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", []);
     const have = new Set(rows.map((x) => x.table_name));
     assert.deepEqual(baselineNames.tables.filter((t) => !have.has(t)), []);

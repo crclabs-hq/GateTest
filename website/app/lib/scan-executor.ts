@@ -19,7 +19,6 @@ import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
-import { appInstallationToken } from "./app-installation-token";
 
 // A paid scan is claimed once per checkout session (paid-session-claims.js), and its
 // repository is read with the App installation or anonymously, never the server's own token.
@@ -30,9 +29,8 @@ const paidClaims = require("./paid-session-claims") as {
   release: (sql: unknown, p: { sessionId: string; kind: "scan"; countAttempt?: boolean }) => Promise<boolean>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { decidePaidSession, canonicalRepo } = require("./paid-session") as {
+const { decidePaidSession } = require("./paid-session") as {
   decidePaidSession: (p: { capability: string; session: { paid: boolean; tier: string; repoUrl: string }; target: { repoUrl: string } }) => { ok: true; targetKey: string } | { ok: false; reason: string };
-  canonicalRepo: (u: string) => { host: string; owner: string; name: string } | null;
 };
 
 // The verdict and budget numbers a paid scan stores as payment-intent metadata
@@ -547,10 +545,11 @@ export async function runScanJob(params: {
 
   let result: ScanResult;
   try {
-    // The repository is read with the App installation that covers it, or anonymously.
-    const target = canonicalRepo(repoUrl);
-    const installed = target && target.host === "github.com" ? await appInstallationToken(target.owner, target.name) : null;
-    result = await runScan(repoUrl, tier, { credential: { token: installed || "", source: installed ? "app-installation" : "anonymous" } });
+    // No customer is proven on this path (the buyer only NAMED the repository at checkout, and a
+    // checkout e-mail is not a verified identity), so it reads ANONYMOUSLY, always: never the App
+    // installation (that would read a private repository for whoever named it, and say whether
+    // the App is installed there) and never the server token.
+    result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" } });
   } catch (err) {
     result = {
       status: "failed",
@@ -562,6 +561,14 @@ export async function runScanJob(params: {
       duration: 0,
       error: `Scan crashed: ${(err as Error).message}`,
     };
+  }
+
+  // A repository that cannot be read anonymously is NOT CHECKED here, not failed: the buyer has to
+  // prove ownership (sign in as the owner) and start the scan from the result page, which takes
+  // this same claim. It frees the claim without counting an attempt.
+  const notReadable = Boolean(result.error) && /^Cannot access/.test(result.error as string);
+  if (notReadable) {
+    result = { ...result, error: "Not checked: this repository is not public. Sign in as the repository's owner, or install the App and sign in, then start the scan from the result page." };
   }
 
   // Write results to Stripe metadata.
@@ -665,7 +672,7 @@ export async function runScanJob(params: {
   try {
     const sql = getDb();
     if (delivered) await paidClaims.complete(sql, { sessionId, kind: "scan" });
-    else await paidClaims.release(sql, { sessionId, kind: "scan" });
+    else await paidClaims.release(sql, { sessionId, kind: "scan", countAttempt: !notReadable });
   } catch (claimErr) { // error-ok — an unsettled claim lapses on its own; the result is already final
     console.error("[GateTest] paid scan claim settle failed:", claimErr instanceof Error ? claimErr.message : String(claimErr));
   }

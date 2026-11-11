@@ -1,10 +1,10 @@
 // =============================================================================
-// PAID-SESSION CLAIMS ON A REAL POSTGRES (migration 0002)
+// PAID-SESSION CLAIMS ON A REAL POSTGRES (migration 0003)
 // =============================================================================
 // The claim is ONE guarded INSERT ... ON CONFLICT statement. Only a real server
 // proves that two concurrent requests cannot both win it, that a completed run is
 // never claimable again, that a recorded failure can be retried (bounded), and
-// that migration 0002 builds the table. No PostgreSQL 16+: NOT CHECKED
+// that migration 0003 builds the table. No PostgreSQL 16+: NOT CHECKED
 // (GATETEST_REQUIRE_PG=1 fails it).
 // =============================================================================
 
@@ -38,7 +38,7 @@ describe('paid-session claims on a real PostgreSQL', { skip }, () => {
   });
   after(() => { gate.useAdapterForTests(null); if (pg.available) pg.stop(); });
 
-  it('migration 0002 builds the table through the runner', async () => {
+  it('migration 0003 builds the table through the runner', async () => {
     assert.equal((await sql`SELECT to_regclass('public.paid_session_claims') IS NOT NULL AS present`)[0].present, true);
   });
 
@@ -86,6 +86,32 @@ describe('paid-session claims on a real PostgreSQL', { skip }, () => {
     assert.deepEqual(await claims.claim(sql, { ...key('cs_stale'), targetKey: A }), { state: 'refused', reason: 'in_progress' });
     await sql`UPDATE paid_session_claims SET claimed_at = NOW() - make_interval(secs => ${claims.STALE_RUNNING_SECONDS + 5}::int) WHERE session_id = 'cs_stale'`;
     assert.deepEqual(await claims.claim(sql, { ...key('cs_stale'), targetKey: A }), { state: 'won', attempts: 2 });
+  });
+
+  it('crash reclaim counts as an attempt and stops at the bound', async () => {
+    for (let i = 1; i <= claims.MAX_ATTEMPTS; i += 1) {
+      assert.equal((await claims.claim(sql, { ...key('cs_crash'), targetKey: A })).state, 'won', `run ${i}`);
+      await sql`UPDATE paid_session_claims SET claimed_at = NOW() - make_interval(secs => ${claims.STALE_RUNNING_SECONDS + 5}::int) WHERE session_id = 'cs_crash'`;
+    }
+    assert.deepEqual(await claims.claim(sql, { ...key('cs_crash'), targetKey: A }), { state: 'refused', reason: 'attempts_exhausted' });
+    assert.equal((await row('cs_crash')).attempts, claims.MAX_ATTEMPTS);
+  });
+
+  it('a delivering claim is never reclaimed, however old; completing it records the PR', async () => {
+    await claims.claim(sql, { ...key('cs_deliver'), targetKey: A });
+    assert.equal(await claims.markDelivering(sql, key('cs_deliver')), true);
+    assert.equal(await claims.markDelivering(sql, key('cs_deliver')), false, 'only a running claim can be marked');
+    await sql`UPDATE paid_session_claims SET claimed_at = NOW() - make_interval(secs => ${claims.STALE_RUNNING_SECONDS * 10}::int) WHERE session_id = 'cs_deliver'`;
+    assert.deepEqual(await claims.claim(sql, { ...key('cs_deliver'), targetKey: A }), { state: 'refused', reason: 'delivery_unconfirmed' });
+    assert.equal(await claims.complete(sql, { ...key('cs_deliver'), ref: 'https://github.com/acme/widgets/pull/7' }), true);
+    assert.deepEqual((await sql`SELECT status, delivery_ref FROM paid_session_claims WHERE session_id = 'cs_deliver'`)[0], { status: 'done', delivery_ref: 'https://github.com/acme/widgets/pull/7' });
+  });
+
+  it('a delivering claim whose run recorded a failure is released and can retry', async () => {
+    await claims.claim(sql, { ...key('cs_delfail'), targetKey: A });
+    await claims.markDelivering(sql, key('cs_delfail'));
+    assert.equal(await claims.release(sql, key('cs_delfail')), true);
+    assert.equal((await claims.claim(sql, { ...key('cs_delfail'), targetKey: A })).state, 'won');
   });
 
   it('scan and fix are separate claims on one session (one scan plus one fix run)', async () => {

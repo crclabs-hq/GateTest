@@ -410,7 +410,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       // agree on which repository that is.
       const bound = bindPaidSession("scan", { paid: true, tier: existing.metadata?.tier || pi.metadata?.tier, repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url }, repoUrl);
       if (!bound.ok) return bound.response;
-      if (bound.target && (owner.toLowerCase() !== bound.target.owner || repo.toLowerCase() !== bound.target.name)) {
+      if (bound.target && ((gluecronMatch ? "gluecron.com" : "github.com") !== bound.target.host || owner.toLowerCase() !== bound.target.owner || repo.toLowerCase() !== bound.target.name)) {
         return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
       }
       paidBinding = bound;

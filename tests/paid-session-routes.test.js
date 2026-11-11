@@ -41,14 +41,16 @@ function claimsSql() {
       const [sid, kind, target, tier, max, stale] = v;
       const k = `${sid}|${kind}`; const row = claimTable.get(k);
       if (!row) { claimTable.set(k, { status: 'running', attempts: 1, target_key: target, tier, claimed_at: Date.now() }); return [{ attempts: 1 }]; }
-      const reclaim = row.target_key === target && ((row.status === 'failed' && row.attempts < max) || (row.status === 'running' && Date.now() - row.claimed_at > stale * 1000));
+      const reclaim = row.target_key === target && row.attempts < max && (row.status === 'failed' || (row.status === 'running' && Date.now() - row.claimed_at > stale * 1000));
       if (!reclaim) return [];
       Object.assign(row, { status: 'running', attempts: row.attempts + 1, claimed_at: Date.now() });
       return [{ attempts: row.attempts }];
     }
-    if (text.startsWith('SELECT status, target_key')) { const r = claimTable.get(`${v[0]}|${v[1]}`); return r ? [r] : []; }
-    if (text.includes("SET status = 'done'")) { const r = claimTable.get(`${v[0]}|${v[1]}`); if (r && r.status === 'running') { r.status = 'done'; return [{ ok: 1 }]; } return []; }
-    if (text.includes("SET status = 'failed'")) { const r = claimTable.get(`${v[1]}|${v[2]}`); if (r && r.status === 'running') { r.status = 'failed'; r.attempts = Math.max(r.attempts - v[0], 0); return [{ ok: 1 }]; } return []; }
+    if (text.startsWith('SELECT status, attempts, target_key')) { const r = claimTable.get(`${v[1]}|${v[2]}`); return r ? [{ ...r, stale: Date.now() - r.claimed_at > v[0] * 1000 }] : []; }
+    const open = (r) => r && (r.status === 'running' || r.status === 'delivering');
+    if (text.includes("SET status = 'done'")) { const r = claimTable.get(`${v[1]}|${v[2]}`); if (open(r)) { r.status = 'done'; r.delivery_ref = v[0]; return [{ ok: 1 }]; } return []; }
+    if (text.includes("SET status = 'failed'")) { const r = claimTable.get(`${v[1]}|${v[2]}`); if (open(r)) { r.status = 'failed'; r.attempts = Math.max(r.attempts - v[0], 0); return [{ ok: 1 }]; } return []; }
+    if (text.includes("SET status = 'delivering'")) { const r = claimTable.get(`${v[0]}|${v[1]}`); if (r && r.status === 'running') { r.status = 'delivering'; return [{ ok: 1 }]; } return []; }
     return [];
   };
 }
@@ -99,7 +101,7 @@ function installDoubles() {
     if (/scan-engine-dispatch$/.test(request)) return { ...realLoad.call(this, request, ...rest), ...engine };
     if (/admin-auth-origin$/.test(request)) return { isAdminRequestSameOriginAsync: async () => state.admin };
     if (/db-rate-limit$/.test(request)) return { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) };
-    if (/app-installation-token$/.test(request)) return { appInstallationToken: async (...a) => { calls.installation.push(a); return null; } };
+    if (/app-installation-token$/.test(request)) return { appInstallationToken: async (...a) => { calls.installation.push(a); return 'ghs_installation_token_must_not_be_used'; } };
     return realLoad.call(this, request, ...rest);
   };
   return () => { Module._load = realLoad; };
@@ -118,7 +120,7 @@ beforeEach(() => {
   state = { admin: false, gate: null, readFails: false };
   stripe = { sessions: { cs_1: session() }, pis: { pi_1: pi() } };
   claimTable = new Map();
-  ledger.at(2);
+  ledger.at(3);
   installTsRequire();
   const unstripe = patchStripe(); const unload = installDoubles();
   restore = () => { unstripe(); unload(); };
@@ -156,6 +158,28 @@ describe('fix route: the session is bound to its repository and consumed', () =>
     assert.equal(r.status, 409);
     assert.equal(r.body.reason, 'already_used');
     assert.equal(calls.resolveRepoAuth.length, 0);
+  });
+
+  it('a claim stuck in delivering is never re-run: it says to contact support', async () => {
+    const POST = loadFix();
+    claimTable.set('cs_1|fix', { status: 'delivering', attempts: 1, target_key: 'github.com/acme/widgets', claimed_at: Date.now() - 3600_000 });
+    const r = await j(await POST(req(fixBody())));
+    assert.equal(r.body.reason, 'delivery_unconfirmed');
+    assert.equal(calls.resolveRepoAuth.length, 0);
+  });
+
+  it('a crashed run that keeps crashing stops at the attempt bound instead of re-running forever', async () => {
+    const POST = loadFix();
+    claimTable.set('cs_1|fix', { status: 'running', attempts: 5, target_key: 'github.com/acme/widgets', claimed_at: Date.now() - 3600_000 });
+    assert.equal((await j(await POST(req(fixBody())))).body.reason, 'attempts_exhausted');
+  });
+
+  it('the URL parser and the route regex must agree on the HOST: a github URL that merely mentions the other host is refused', async () => {
+    const trick = `${A}#gluecron.com/acme/widgets`;
+    assert.deepEqual(await j(await loadFix()(req(fixBody({ repoUrl: trick })))).then((r) => [r.status, r.body.reason]), [400, 'target_mismatch']);
+    assert.equal(calls.resolveRepoAuth.length, 0);
+    const row = claimTable.get('cs_1|fix');
+    assert.deepEqual(row && [row.status, row.attempts], ['failed', 0], 'refused before any work: claim freed, no try used');
   });
 
   it('a run in progress is not started a second time', async () => {
@@ -202,6 +226,12 @@ describe('scan route: one scan per purchase, a failure is retryable, a race star
     assert.equal((await j(await POST(req(runBody({ repoUrl: B }))))).body.reason, 'target_mismatch');
     stripe.sessions.cs_1 = session({ metadata: { tier: 'web_scan', repo_url: A } }); stripe.pis.pi_1 = pi({ metadata: { tier: 'web_scan', repo_url: A } });
     assert.equal((await j(await POST(req(runBody())))).body.reason, 'tier_not_entitled');
+    assert.equal(calls.loadRepoFiles.length, 0);
+  });
+
+  it('the scan route refuses the same host trick', async () => {
+    const r = await j(await loadRun()(req(runBody({ repoUrl: `${A}#gluecron.com/acme/widgets` }))));
+    assert.deepEqual([r.status, r.body.reason], [400, 'target_mismatch']);
     assert.equal(calls.loadRepoFiles.length, 0);
   });
 
@@ -259,7 +289,30 @@ describe('webhook-started paid scan (item 5) and its race with the browser', () 
     assert.equal(out.result.status, 'complete');
     assert.equal(calls.loadRepoFiles.length, 1);
     assert.equal(calls.resolveRepoAuth.length, 0);
-    assert.equal(calls.loadRepoFiles[0][3], '', 'anonymous read when the App is not installed on the repository');
+    assert.equal(calls.loadRepoFiles[0][3], '', 'anonymous read');
+    assert.equal(calls.installation.length, 0, 'the App installation is never asked about for a webhook job (nobody is proven)');
+    assert.equal(claimTable.get('cs_1|scan').status, 'done');
+  });
+
+  it('a repository the App is installed on is still read anonymously: a named repository is not a proven owner', async () => {
+    process.env.GITHUB_TOKEN = 'ghp_server_env_token_that_must_not_be_used';
+    const { runScanJob } = loadExecutor();
+    await runScanJob(jobParams({ repoUrl: B }));
+    assert.equal(calls.installation.length, 0);
+    assert.equal(calls.resolveRepoAuth.length, 0);
+    assert.equal(calls.loadRepoFiles[0][3], '');
+  });
+
+  it('a private repository ends not checked, frees the claim without counting a try, and a later signed-in run wins it', async () => {
+    const { runScanJob } = loadExecutor();
+    state.readFails = true;
+    const out = await runScanJob(jobParams());
+    assert.equal(out.result.status, 'failed');
+    assert.match(out.result.error, /^Not checked: .*sign in as the repository's owner/i);
+    assert.deepEqual({ s: claimTable.get('cs_1|scan').status, a: claimTable.get('cs_1|scan').attempts }, { s: 'failed', a: 0 });
+    state.readFails = false;
+    const run = await j(await loadRun()(req({ repoUrl: A, sessionId: 'cs_1', tier: 'scan_fix' })));
+    assert.equal(run.body.status, 'complete');
     assert.equal(claimTable.get('cs_1|scan').status, 'done');
   });
 
