@@ -676,9 +676,35 @@ function treeFromHostPayload(
   return { paths, truncated, warning };
 }
 
-/** The sha a git-host tree response names: ONE derivation for resolveBaseBranchSha and the branch fallback. */
-function shaFromTreeResponse(data: Record<string, unknown>): string | null {
-  return (data.sha as string | undefined) || ((data as { tree?: Array<{ sha?: string }> }).tree?.[0]?.sha) || null;
+/**
+ * The head COMMIT sha of a branch on the git host, from the commits listing
+ * (GET /api/v2/repos/:o/:r/commits?ref=<branch>&limit=1 answers a JSON array of
+ * { sha, message, author, authorEmail, date, parentShas, attribution }; the first
+ * item is the head). Never from a tree response: the host's tree has no top-level
+ * `sha`, so a "sha" read from it is a blob or tree entry's, which the host refuses
+ * as a revision (404 by design) and which is no base for a branch either.
+ */
+async function readBranchHeadCommit(
+  owner: string,
+  repo: string,
+  branch: string,
+): Promise<{ sha: string } | { reason: string; status: number }> {
+  const res = await gluecronApi(
+    "GET",
+    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(branch)}&limit=1`,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    return { status: res.status, reason: `Gluecron commits listing returned HTTP ${res.status}` };
+  }
+  const list = res.data as unknown;
+  const first = Array.isArray(list) ? (list[0] as { sha?: unknown } | undefined) : undefined;
+  if (!first || typeof first.sha !== "string") {
+    return { status: res.status, reason: `Gluecron commits listing returned no commit (HTTP ${res.status})` };
+  }
+  if (!/^[0-9a-f]{40}$/i.test(first.sha)) {
+    return { status: res.status, reason: `Gluecron commits listing returned a value that is not a commit sha (HTTP ${res.status})` };
+  }
+  return { sha: first.sha.toLowerCase() };
 }
 
 export async function fetchTree(
@@ -871,16 +897,20 @@ async function recoverHostNotFound(owner: string, repo: string, ref: string, bra
   let branchStatus: number | undefined;
   if (branch) {
     try {
-      const res = await gluecronApi("GET", `${base}/tree/${encodeURIComponent(branch)}?recursive=1`);
-      branchStatus = res.status;
-      if (res.status === 200 && (res.data as GluecronTreeResponse).tree) {
-        const headSha = shaFromTreeResponse(res.data);
-        if (headSha && headSha.toLowerCase() === ref.toLowerCase()) {
+      const head = await readBranchHeadCommit(owner, repo, branch);
+      if ("sha" in head) {
+        if (head.sha !== ref.toLowerCase()) {
+          logHostRead(owner, repo, ref, { tree: 404, branch: 200, kind: "ref_moved" });
+          throw new GitHostReadError("ref_moved", owner, repo, ref, 404, branch);
+        }
+        const res = await gluecronApi("GET", `${base}/tree/${encodeURIComponent(branch)}?recursive=1`);
+        branchStatus = res.status;
+        if (res.status === 200 && (res.data as GluecronTreeResponse).tree) {
           logHostRead(owner, repo, ref, { tree: 404, branch: 200, kind: "recovered_by_branch" });
           return treeFromHostPayload(owner, repo, ref, res.data as GluecronTreeResponse & { truncated?: boolean });
         }
-        logHostRead(owner, repo, ref, { tree: 404, branch: 200, kind: "ref_moved" });
-        throw new GitHostReadError("ref_moved", owner, repo, ref, 404, branch);
+      } else {
+        branchStatus = head.status;
       }
     } catch (err) {
       if (isGitHostReadError(err)) throw err;
@@ -1268,18 +1298,9 @@ export async function resolveBaseBranchSha(
           (repoRes.data.default_branch as string) ||
           "main");
 
-      const treeMeta = await gluecronApi(
-        "GET",
-        `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(defaultBranch)}?recursive=1`
-      );
-      const sha = shaFromTreeResponse(treeMeta.data);
-
-      if (sha) return { sha, defaultBranch, source: "gluecron" };
-      attempts.push(
-        treeMeta.status >= 200 && treeMeta.status < 300
-          ? "Gluecron has no sha for this repository"
-          : describeHttpFailure("Gluecron", treeMeta.status)
-      );
+      const head = await readBranchHeadCommit(owner, repo, defaultBranch);
+      if ("sha" in head) return { sha: head.sha, defaultBranch, source: "gluecron" };
+      attempts.push(head.reason);
     }
   } catch (err) {
     attempts.push(describeThrown("Gluecron", err));
@@ -1300,11 +1321,16 @@ export async function resolveBaseBranchSha(
 
   if (!token && attempts.length === 0) attempts.push("no git host token configured");
 
+  // A Gluecron-credentialed call is about a repository on that host: its own
+  // failed step (with the status) is the reason, not the anonymous GitHub
+  // last-ditch 404 that follows it.
+  const hostReason = !isGitHubToken(token) ? attempts.find((a) => a.startsWith("Gluecron")) : undefined;
+
   return {
     sha: null,
     defaultBranch: branch || "main",
     source: "none",
-    reason: attempts[attempts.length - 1] || "sha resolution failed for an unknown reason",
+    reason: hostReason || attempts[attempts.length - 1] || "sha resolution failed for an unknown reason",
   };
 }
 

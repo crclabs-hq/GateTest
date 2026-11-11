@@ -91,13 +91,18 @@ before(async () => {
       }
       match = u.match(/^\/api\/v2\/repos\/([^/]+)\/([^/]+)\/tree\/([^?]+)(?:\?.*)?$/);
       if (m === 'GET' && match) {
+        // The real host's tree response is { tree, truncated, totalCount }: NO top-level sha.
         return jsonRespond(res, 200, {
-          sha: 'deadbeefcafebabedeadbeefcafebabedeadbeef',
           tree: [
             { path: 'README.md', type: 'blob', sha: 'a'.repeat(40), size: 100 },
             { path: 'src/index.ts', type: 'blob', sha: 'b'.repeat(40), size: 2048 },
           ],
         });
+      }
+      match = u.match(/^\/api\/v2\/repos\/([^/]+)\/([^/]+)\/commits\?ref=([^&]+)&limit=1$/);
+      if (m === 'GET' && match) {
+        // The real host answers a JSON array, head commit first.
+        return jsonRespond(res, 200, [{ sha: 'deadbeefcafebabedeadbeefcafebabedeadbeef', message: 'm', author: 'a', authorEmail: 'a@x', date: 'd', parentShas: [] }]);
       }
       match = u.match(/^\/api\/v2\/repos\/([^/]+)\/([^/]+)\/git\/refs$/);
       if (m === 'POST' && match) {
@@ -180,14 +185,14 @@ describe('GluecronBridge — v2 wire contract', () => {
     assert.match(r.headers.authorization, /^Bearer glc_/);
   });
 
-  it('getDefaultBranch() → GET repo meta then recursive tree', async () => {
+  it('getDefaultBranch() → GET repo meta then the commits listing (head COMMIT, never a tree entry sha)', async () => {
     received.length = 0;
     const info = await bridge.getDefaultBranch('ccantynz-alt', 'Gluecron.com');
     assert.strictEqual(info.name, 'main');
     assert.strictEqual(info.sha, 'deadbeefcafebabedeadbeefcafebabedeadbeef');
     assert.strictEqual(received.length, 2);
     assert.strictEqual(received[0].url, '/api/v2/repos/ccantynz-alt/Gluecron.com');
-    assert.strictEqual(received[1].url, '/api/v2/repos/ccantynz-alt/Gluecron.com/tree/main?recursive=1');
+    assert.strictEqual(received[1].url, '/api/v2/repos/ccantynz-alt/Gluecron.com/commits?ref=main&limit=1');
   });
 
   it('createBranch() → POST /git/refs with refs/heads/<name>', async () => {

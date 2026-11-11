@@ -196,7 +196,8 @@ describe('the branch ref recovers a sha the host cannot serve, only for the same
   const world = (branchSha) => (m, p) => {
     if (p === META) return { status: 200, body: { default_branch: 'main' } };
     if (p === treePath(SHA)) return { status: 404, body: {} };
-    if (p === treePath('main')) return { status: 200, body: { sha: branchSha, tree: [BLOB('package.json'), BLOB('src/a.js')] } };
+    if (p === `${META}/commits?ref=main&limit=1`) return { status: 200, body: [{ sha: branchSha }] };
+    if (p === treePath('main')) return { status: 200, body: { tree: [BLOB('package.json'), BLOB('src/a.js')] } };
     return { status: 500, body: {} };
   };
 
