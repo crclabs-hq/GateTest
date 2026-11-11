@@ -290,3 +290,24 @@ describe('DependenciesModule — summary', () => {
     assert.match(summary.message, /1 wildcard/);
   });
 });
+
+describe('DependenciesModule — says what it did not check', () => {
+  let tmpDir;
+  beforeEach(() => { tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-deps-adv-')); });
+  afterEach(() => { fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  it('a scanned manifest carries the advisories not-checked note (info, passing)', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ dependencies: { react: '^19.0.0' } }));
+    const result = await runModule(tmpDir);
+    const note = result.checks.find((c) => c.name === 'dependencies:advisories:not-checked');
+    assert.ok(note, 'expected the not-checked note');
+    assert.strictEqual(note.severity, 'info');
+    assert.strictEqual(note.passed, true);
+    assert.strictEqual(note.message, 'known-vulnerability advisories: not checked by this module');
+  });
+
+  it('control: no manifests means nothing was scanned, so no note', async () => {
+    const result = await runModule(tmpDir);
+    assert.ok(!result.checks.some((c) => c.name === 'dependencies:advisories:not-checked'));
+  });
+});
