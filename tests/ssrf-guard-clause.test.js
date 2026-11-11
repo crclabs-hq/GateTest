@@ -221,3 +221,13 @@ describe('ssrf — a throw swallowed by a catch does not stop the sink', () => {
   it('QUIET: a return inside the try is not caught', () => quiet(t('try {\n    if (host !== "a") return;\n  } catch (e) { log(e); }')));
   it('QUIET: the sink is inside the same try after the validation', () => quiet('function h(req) {\n  const url = req.query.url;\n  try {\n    validateUrl(url);\n    await fetch(url);\n  } catch (e) { log(e); }\n}\n'));
 });
+
+describe('ssrf — "this block exits" means the sink\'s own function, wherever a block is judged', () => {
+  const t = (inner) => `function h(req) {\n  const url = req.query.url;\n  const host = new URL(url).hostname;\n  ${inner}\n  await fetch(url);\n}\n`;
+  it('FIRES: catch whose only return is inside a nested callback', () => fires(t('try { if (host !== "a") throw 1; } catch (e) { list.forEach(() => { return; }); }')));
+  it('FIRES: catch whose only throw is inside a setTimeout callback', () => fires(t('try { if (host !== "a") throw 1; } catch (e) { setTimeout(() => { throw e; }); }')));
+  it('FIRES: exit block of a boolean gate whose only return is in a callback', () => fires(t('if (!isValidUrl(url)) { cb(() => { return; }); }')));
+  it('FIRES: exit block of a polarity gate whose only return is in a callback', () => fires(t('if (host !== "a") { cb(() => { return; }); }')));
+  it('QUIET: catch that returns in its own scope', () => quiet(t('try { if (host !== "a") throw 1; } catch (e) { list.forEach(() => { log(e); }); return; }')));
+  it('QUIET: exit block with a callback and then its own return', () => quiet(t('if (!isValidUrl(url)) { cb(() => { log(1); }); return; }')));
+});

@@ -267,7 +267,9 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PARSE_RE = /\bnew\s+URL\s*\(|\bURL\.parse\s*\(|\burl\.parse\s*\(|\bparseUrl\s*\(|\.(?:hostname|host|origin|protocol)\b/;
 const SCHEME_RE = /\.protocol\b/;
 const TRIVIAL_SIDE_RE = /^\s*(?:null|undefined|NaN|void\s+0|\d[\w.]*|(["'`])\1)\s*\)*\s*$/;
-const EXIT_RE = /\b(?:return|throw|continue|break)\b|\bprocess\.exit\s*\(|\.(?:end|send|sendStatus|json|status|redirect|reject)\s*\(|\bnext\s*\(/;
+const THROW_RE = /\bthrow\b/;
+const LEAVE_RE = /\b(?:return|continue|break)\b|\bprocess\.exit\s*\(|\.(?:end|send|sendStatus|json|status|redirect|reject)\s*\(|\bnext\s*\(/;
+const EXIT_RE = new RegExp(`${THROW_RE.source}|${LEAVE_RE.source}`);
 const MAX_SPAN_LINES = 10;
 
 // Index of the bracket closing the one at `open` (text[open] is the opener),
@@ -576,6 +578,23 @@ class SSRFModule extends BaseModule {
     return { line: ctx.from + (before.match(/\n/g) || []).length, col: off - (nl + 1) };
   }
 
+  // THE definition of "this block exits": the text [from, to) of the window holds
+  // a token matching `re` at the block's OWN function scope, not inside a function
+  // nested in it (a `return` in a callback leaves the callback, not the block).
+  // Used for the polarity/boolean exit block and for the catch body.
+  _exitsIn(ctx, from, to, re) {
+    const innermost = (off) => {
+      const at = this._posOf(ctx, off);
+      const path = this._fnPathAt(ctx, at.line, at.col);
+      return path.length ? path[path.length - 1] : -1;
+    };
+    const own = innermost(from);
+    for (const m of ctx.W.slice(from, to).matchAll(new RegExp(re.source, 'g'))) {
+      if (innermost(from + m.index) === own) return true;
+    }
+    return false;
+  }
+
   // An exit or a throw stops the sink only if it leaves a function scope that
   // contains the sink: the if's innermost function must be the sink's own or one
   // enclosing it, never a callback that merely runs beside it.
@@ -601,7 +620,7 @@ class SSRFModule extends BaseModule {
       if (!c) continue;
       const bodyOpen = end + c[0].length;
       const bodyEnd = matchClose(W, bodyOpen, 200);
-      if (!/\b(?:return|throw)\b|\bprocess\.exit\s*\(/.test(W.slice(bodyOpen, bodyEnd < 0 ? W.length : bodyEnd))) return true;
+      if (!this._exitsIn(ctx, bodyOpen + 1, bodyEnd < 0 ? W.length : bodyEnd, EXIT_RE)) return true;
     }
     return false;
   }
@@ -672,9 +691,9 @@ class SSRFModule extends BaseModule {
       else { end = W.indexOf(';', q); if (end < 0) end = W.length; }
       const atoms = this._testAtoms(cond, ctx);
       // Exit when the test says "not allowed": reached only when allowed.
-      const body = W.slice(q, end + 1);
-      const throwOnly = /\bthrow\b/.test(body) && !/\b(?:return|continue|break)\b|\bprocess\.exit\s*\(|\.(?:end|send|sendStatus|json|status|redirect|reject)\s*\(|\bnext\s*\(/.test(body);
-      if (EXIT_RE.test(body) && !cond.includes('&&') && atoms.some((a) => !a.allowed) && this._stopsSink(ctx, m.index) && !(throwOnly && this._throwCaught(ctx, m.index, sinkOff))) return true;
+      const exits = this._exitsIn(ctx, q, end + 1, EXIT_RE);
+      const throwOnly = exits && !this._exitsIn(ctx, q, end + 1, LEAVE_RE);
+      if (exits && !cond.includes('&&') && atoms.some((a) => !a.allowed) && this._stopsSink(ctx, m.index) && !(throwOnly && this._throwCaught(ctx, m.index, sinkOff))) return true;
       // Sink in the ELSE of a not-allowed test: reached only when allowed.
       if (this._sinkInElse(W, end, sinkOff) && !cond.includes('&&') && atoms.some((a) => !a.allowed)) return true;
       // Sink inside the block: reached only when the test says "allowed".
