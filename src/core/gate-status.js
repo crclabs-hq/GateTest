@@ -169,6 +169,9 @@ function budgetVerdictSentence(summary) {
   if (status === 'NOT_CHECKED') {
     return `${GATE_SHAPES.NOT_CHECKED} Not checked: ${budget} ran out before any of ${plural(intended, 'module')} started — nothing was inspected, this is not a pass.`;
   }
+  if (lic.length > 0 && deferred === 0) {
+    return `${GATE_SHAPES.PARTIAL} Partial: ${lic.map((l) => `${l.module} (${l.reason})`).join('; ')} did not run, so ${plural(lic.length, 'module')} in this suite ${lic.length === 1 ? 'was' : 'were'} not checked and none of the rest blocked — this is not a pass.`;
+  }
   return `${GATE_SHAPES.PARTIAL} Partial: ${ran} of ${plural(intended, 'module')} ran and none blocked; ${deferred} never started before ${budget} ran out — this is not a pass.`;
 }
 

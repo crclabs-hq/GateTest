@@ -1825,6 +1825,20 @@ class GateTestRunner extends EventEmitter {
       .filter((r) => r.licenseNotChecked && required.includes(r.module))
       .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
     if (licenseNotChecked.length > 0 && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
+    // AUDIT-1 C: a licensed module the caller did NOT ask for by name that sits in the suite
+    // they chose (full, nuclear, standard) and did not run for lack of an entitlement is still
+    // not checked. The verdict is never a bare PASSED: PARTIAL (exit 0, like a budget cut; the
+    // exit-code table is unchanged), and the verdict line names the module.
+    // A HOSTED run is chosen by the platform, not by the person reading the verdict: its
+    // entitlement is the tier's (the free public comment never carries No-Slop, by design) and it
+    // already reports that through `entitlementMeta` / the comment footer; PARTIAL there would
+    // silence the free public comment (`publicCommentBasis` steps aside on a partial). So this
+    // verdict applies to runs the user selected: the CLI, the Action and MCP.
+    const licenseSkipped = require('./hosted-mode').isHosted(this.options) ? [] : this.results
+      .filter((r) => r.licenseNotChecked && !required.includes(r.module))
+      .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
+    if (licenseSkipped.length > 0 && gateStatus === 'PASSED') gateStatus = 'PARTIAL';
+
     // Finding registry: one defect = one finding across modules, ranked by
     // blocking → severity → confidence. Counts above are UNTOUCHED (the gate
     // already decided); reporters use `findings`/`findingSummary` to show
@@ -1906,7 +1920,7 @@ class GateTestRunner extends EventEmitter {
     return {
       rootCause,
       gateStatus,
-      ...(licenseNotChecked.length ? { licenseNotChecked } : {}),
+      ...(licenseNotChecked.length || licenseSkipped.length ? { licenseNotChecked: [...licenseNotChecked, ...licenseSkipped] } : {}),
       // KI #107: the pre-override verdict and whether admin softening was
       // applied — always present so no reporter can show "PASSED" with no
       // trace that a blocking result was overridden (Forbidden #16).
