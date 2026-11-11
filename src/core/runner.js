@@ -30,7 +30,7 @@ const {
   wouldBlockFinding,
   foldBlockingChecks,
 } = require('./confidence');
-const { notCheckedVerdict } = require('./not-checked');
+const { notCheckedVerdict, noChecksVerdict } = require('./not-checked');
 const licensed = require('./licensed-modules');
 
 // verdictSource classification (the Fifty, move 14) — ONE table (doctrine
@@ -1166,9 +1166,15 @@ class GateTestRunner extends EventEmitter {
         result.start();
         result.addCheck('incremental:skipped', true, {
           severity: 'info',
+          notChecked: true,
           message: `Module "${name}" skipped in incremental mode (full-graph analysis requires full scan)`,
         });
-        result.pass();
+        // Skipped, never passed: it looked at nothing (AUDIT-1 B).
+        const incVerdict = notCheckedVerdict(result.checks);
+        result.skip(incVerdict.reason);
+        result.skipKind = incVerdict.kind;
+        result.endTime = Date.now();
+        result.duration = result.endTime - result.startTime;
         this.emit('module:end', result);
         return result;
       }
@@ -1226,7 +1232,8 @@ class GateTestRunner extends EventEmitter {
       } else {
         // Nothing to look at, or unable to look: never a green tick (the one
         // definition is src/core/not-checked.js).
-        const verdict = notCheckedVerdict(result.checks);
+        // A run that recorded no check at all proved nothing: skipped, never passed (AUDIT-1 B).
+        const verdict = notCheckedVerdict(result.checks) || noChecksVerdict(result.checks);
         if (verdict) {
           result.skip(verdict.reason);
           result.skipKind = verdict.kind;
@@ -1818,7 +1825,6 @@ class GateTestRunner extends EventEmitter {
       .filter((r) => r.licenseNotChecked && required.includes(r.module))
       .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
     if (licenseNotChecked.length > 0 && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
-
     // Finding registry: one defect = one finding across modules, ranked by
     // blocking → severity → confidence. Counts above are UNTOUCHED (the gate
     // already decided); reporters use `findings`/`findingSummary` to show
