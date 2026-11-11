@@ -38,6 +38,7 @@
 
 import https from "https";
 import http from "http";
+import { AsyncLocalStorage } from "async_hooks";
 import { URL } from "url";
 
 // A credential is bound to its host (host-credential.js, the one definition):
@@ -72,7 +73,30 @@ function fetchWithTimeout(url: string, options?: RequestInit): Promise<Response>
   );
 }
 
+/**
+ * "No server credential" mode: the ONE definition of the rule that a read on behalf of a
+ * customer never uses the operator's own git-host token.
+ *
+ * `withoutServerCredential(host, supplied, fn)` runs `fn` (and everything it awaits) with:
+ *   - host "github": the other host's API is never reached at all (gluecronApi refuses before
+ *     any request), so a repository that exists only on the other host is not read and no
+ *     Authorization header of ours leaves the box;
+ *   - host "gluecron": the git-host API is called with `supplied` when it is a Gluecron
+ *     credential, otherwise it is not called (that API is PAT-only), and no GitHub read is
+ *     attempted for a repository that lives on the other host;
+ *   - never process.env.GLUECRON_API_TOKEN, whatever the caller passed.
+ * The admin/operator path does not enter this scope and keeps today's behaviour. Scoped by
+ * async context, not module state (Forbidden #2: nothing is shared between requests).
+ */
+const readScope = new AsyncLocalStorage<{ host: "github" | "gluecron"; supplied: string }>();
+
+export function withoutServerCredential<T>(host: "github" | "gluecron", supplied: string, fn: () => Promise<T>): Promise<T> {
+  return readScope.run({ host, supplied }, fn);
+}
+
 function getToken(): string {
+  const scope = readScope.getStore();
+  if (scope) return scope.host === "gluecron" && hostCredential.isGluecronToken(scope.supplied) ? scope.supplied : "";
   return process.env.GLUECRON_API_TOKEN || "";
 }
 
@@ -184,6 +208,7 @@ function isGitHubToken(token: string): boolean {
  * then anonymous, and the anonymous GitHub rungs below are the only ones left.
  */
 function readsFromGitHub(token: string): boolean {
+  if (readScope.getStore()?.host === "gluecron") return false; // a repository on the other host is never read from this one
   if (hostCredential.isGluecronToken(token)) return false;
   return !getToken() || hostCredential.isGithubToken(token);
 }
@@ -247,6 +272,8 @@ export async function gluecronApi(
   path: string,
   body?: Record<string, unknown>
 ): Promise<GluecronApiResponse> {
+  const scope = readScope.getStore();
+  if (scope?.host === "github") throw new Error("the git host was not consulted: a github repository is read without the server credential");
   const token = getToken();
   const baseUrl = getBaseUrl();
   const payload = body ? JSON.stringify(body) : undefined;
@@ -379,6 +406,8 @@ const SNAPSHOT_MEMO_MAX = 16;
 const snapshotMemo = new Map<string, { expires: number; promise: Promise<Snapshot> }>();
 
 function publicSnapshot(owner: string, repo: string, ref: string): Promise<Snapshot> {
+  // The anonymous archive is GitHub's: a repository on the other host is never read from it.
+  if (readScope.getStore()?.host === "gluecron") return Promise.reject(new Error("no anonymous archive for a repository on this git host"));
   const key = `${owner}/${repo}@${ref || "HEAD"}`;
   const now = Date.now();
   const hit = snapshotMemo.get(key);
@@ -985,7 +1014,7 @@ export async function loadRepoFiles(
   const anonAttempt = { tok: "", source: "archive-anonymous" as RepoFilesResult["source"] };
   const authAttempt = { tok: archiveToken, source: "archive" as RepoFilesResult["source"] };
   const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
-  const attempts = boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
+  const attempts = readScope.getStore()?.host === "gluecron" ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
   for (const attempt of attempts) {

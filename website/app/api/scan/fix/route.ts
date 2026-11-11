@@ -56,6 +56,7 @@ import {
   openPullRequest,
   resolveBaseBranchSha,
   resolveRepoAuth,
+  withoutServerCredential,
   upsertFile,
   upsertPrComment,
   describeCommentUpsert,
@@ -1537,7 +1538,11 @@ export async function POST(req: NextRequest) {
   }
   let paidResponse: NextResponse;
   try {
-  paidResponse = await withPaidRun<NextResponse>(!isAdmin, () => (runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
+  // A customer fix reads and writes with NO server credential on any rung (workspace hydration,
+  // base-branch resolution, tree and blob reads): gluecron-client.ts withoutServerCredential. The
+  // operator path (admin session) is not scoped and keeps the server token.
+  const scoped = <T,>(fn: () => Promise<T>): Promise<T> => (isAdmin ? fn() : withoutServerCredential(/^https?:\/\/(www\.)?gluecron\.com\//i.test(repoUrl) ? "gluecron" : "github", "", fn));
+  paidResponse = await scoped(() => withPaidRun<NextResponse>(!isAdmin, () => (runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
 
   // Accept gluecron.com URLs first; fall back to github.com for links
   // still in customer bookmarks during the migration window.
@@ -3082,7 +3087,7 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
-  }) as Promise<NextResponse>)); // close runWithTracker IIFE (inside withPaidRun); typed so Next's route validator sees Promise<NextResponse>
+  }) as Promise<NextResponse>))); // close runWithTracker IIFE (inside withPaidRun); typed so Next's route validator sees Promise<NextResponse>
   } catch (runErr) { // error-ok — frees the paid claim for a retry, then rethrows
     if (claimKey) await settlePaidRun(claimKey, "failed");
     throw runErr;

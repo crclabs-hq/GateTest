@@ -88,11 +88,13 @@ function installDoubles() {
     loadRepoFiles: async (...a) => {
       calls.loadRepoFiles.push(a);
       if (state.gate) await state.gate;
-      if (state.readFails) throw new Error('private repository: tree read failed');
+      if (state.hostOutage) throw Object.assign(new Error('git host returned 502'), { code: 'git-host-read-failed', kind: 'host_error', httpStatus: 502 });
+      if (state.readFails) throw Object.assign(new Error('repository not found (check the owner and name)'), { code: 'repo-not-found' });
       return { paths: ['a.js'], fileContents: [{ path: 'a.js', content: 'x' }], truncated: false, warning: null };
     },
-    isRepoNotFound: () => false,
-    isGitHostReadError: () => false,
+    isRepoNotFound: (e) => Boolean(e && e.code === 'repo-not-found'),
+    isGitHostReadError: (e) => Boolean(e && e.code === 'git-host-read-failed'),
+    withoutServerCredential: (_host, _supplied, fn) => fn(),
     loadGitlabRepoFiles: async () => { throw new Error('unused'); },
   };
   const engine = { runEngineForTier: async () => ({ modules: [], totalIssues: 0, engineUsed: 'cli', engineMeta: null }), CLI_ENGINE_TIERS: new Set(['quick', 'full']) };
@@ -316,6 +318,15 @@ describe('webhook-started paid scan (item 5) and its race with the browser', () 
     const run = await j(await loadRun()(req({ repoUrl: A, sessionId: 'cs_1', tier: 'scan_fix' })));
     assert.equal(run.body.status, 'complete');
     assert.equal(claimTable.get('cs_1|scan').status, 'done');
+  });
+
+  it('a git-host outage keeps its own reason (not rewritten to "not public") and counts as a failed try', async () => {
+    const { runScanJob } = loadExecutor();
+    state.hostOutage = true;
+    const out = await runScanJob(jobParams());
+    assert.match(out.result.error, /git host returned 502/);
+    assert.doesNotMatch(out.result.error, /not public/);
+    assert.deepEqual({ s: claimTable.get('cs_1|scan').status, a: claimTable.get('cs_1|scan').attempts }, { s: 'failed', a: 1 });
   });
 
   it('a webhook retry loses the claim and starts nothing', async () => {

@@ -14,7 +14,7 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError } from "./gluecron-client";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
@@ -384,12 +384,15 @@ export async function runScan(
   // 2,000-file repo analysed ~2.5% of it; the engine now sees the repo.
   let loaded;
   try {
-    loaded = await loadRepoFiles(owner, repo, ref, token, {
+    const load = () => loadRepoFiles(owner, repo, ref, token, {
       maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs,
       branchRef: opts.branchRef,
     });
+    // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
+    // on any rung (gluecron-client.ts withoutServerCredential).
+    loaded = await (opts.credential ? withoutServerCredential(gluecronMatch ? "gluecron" : "github", token, load) : load());
   } catch (err) {
     // A host read that failed keeps its real reason (AUDIT-4): the repository was
     // NOT checked: not a finding about it and not a clean result. Credential and
@@ -579,7 +582,12 @@ export async function runScanJob(params: {
   // A repository that cannot be read anonymously is NOT CHECKED here, not failed: the buyer has to
   // prove ownership (sign in as the owner) and start the scan from the result page, which takes
   // this same claim. It frees the claim without counting an attempt.
-  const notReadable = Boolean(result.error) && /^Cannot access/.test(result.error as string);
+  // Only the not-found / no-access kinds say "not public"; a host outage keeps its own typed reason
+  // (and counts as the failure it is).
+  const notReadable = Boolean(result.error) && (
+    result.notCheckedReason === "git-host:credential_rejected" || result.notCheckedReason === "git-host:no_credential"
+    || /^Cannot access repository [^:]+: repository (or ref )?not found/.test(result.error as string)
+  );
   if (notReadable) {
     result = { ...result, error: "Not checked: this repository is not public. Sign in as the repository's owner, or install the App and sign in, then start the scan from the result page." };
   }

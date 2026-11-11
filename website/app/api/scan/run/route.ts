@@ -26,7 +26,7 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
 };
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
-import { loadRepoFiles, resolveRepoAuth, isRepoNotFound } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, resolveRepoAuth, isRepoNotFound, withoutServerCredential } from "@/app/lib/gluecron-client";
 import { runEngineForTier, CLI_ENGINE_TIERS } from "@/app/lib/scan-engine-dispatch";
 import { TIERS } from "@/app/lib/scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -171,7 +171,7 @@ interface ScanRepoResult {
 // what keeps a paid scan's AI review outside the daily server-key ceiling.
 // `credential` is the customer's proving credential or anonymous (a customer request never
 // reaches the server's own token); null is the admin/operator path, which keeps resolveRepoAuth.
-async function scanRepo(owner: string, repo: string, tier: string, paid: boolean, credential: { token: string; source: string; error?: string } | null): Promise<ScanRepoResult> {
+async function scanRepo(owner: string, repo: string, tier: string, paid: boolean, credential: { token: string; source: string; error?: string; host: "github" | "gluecron" } | null): Promise<ScanRepoResult> {
   const startTime = Date.now();
   const deadline = startTime + SCAN_TIME_BUDGET_MS;
   // Normalise tier — unknown strings fall back to "quick" explicitly rather
@@ -202,11 +202,13 @@ async function scanRepo(owner: string, repo: string, tier: string, paid: boolean
   const engineTier = CLI_ENGINE_TIERS.has(shadowTier);
   let loaded;
   try {
-    loaded = await loadRepoFiles(owner, repo, "HEAD", token, {
+    // A customer credential (even the anonymous one) reads with NO server credential on any rung.
+    const load = () => loadRepoFiles(owner, repo, "HEAD", token, {
       maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs: deadline,
     });
+    loaded = await (credential ? withoutServerCredential(credential.host, token, load) : load());
   } catch (err) {
     // A missing repository reads "not found", never a credential problem (GT-F.67).
     if (isRepoNotFound(err)) {
@@ -476,7 +478,8 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     // showed `succeeded` (every failure above returned 402/503), so it is a
     // verified PAID run: its AI review is not gated by, or booked on, our daily
     // ceiling. An admin run is OUR spend and stays under it (GT-3.3).
-    const credential = isAdmin ? null : await readCredentialOrAnonymous({ owner, repo, repoUrl });
+    const read = isAdmin ? null : await readCredentialOrAnonymous({ owner, repo, repoUrl });
+    const credential = read && { ...read, host: parsedRepo.host };
     result = await scanRepo(owner, repo, tier || "quick", !isAdmin, credential);
   } catch (err) { // error-ok — top-level scan crash guard; preserves Stripe hold for customer retry
     if (paidBinding && sessionId) await settlePaidRun({ sessionId, kind: "scan" }, "failed");
