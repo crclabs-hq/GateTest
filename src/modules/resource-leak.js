@@ -68,6 +68,7 @@
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { scanProxyStream } = require('./resource-leak-proxy-stream');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -179,8 +180,15 @@ class ResourceLeakModule extends BaseModule {
     });
 
     let issues = 0;
+    this._proxyNotChecked = [];
     for (const file of files) {
       issues += this._scanFile(file, projectRoot, result);
+    }
+    if (this._proxyNotChecked.length) {
+      result.addCheck('resource-leak:proxy-stream-not-checked', true, {
+        severity: 'info',
+        message: `Proxy-stream rules not checked in ${this._proxyNotChecked.length} file(s) (braces did not balance): ${this._proxyNotChecked.slice(0, 5).join(', ')}`,
+      });
     }
 
     result.addCheck('resource-leak:summary', true, {
@@ -203,6 +211,7 @@ class ResourceLeakModule extends BaseModule {
     const lines = this._maskedLines(content);
     const rawLines = content.split(/\r?\n/);
     let issues = 0;
+    if (!isTestFile) issues += this._proxyStream(content, rel, result);
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] || '';
@@ -553,6 +562,15 @@ class ResourceLeakModule extends BaseModule {
 
   _escapeRegex(s) {
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  _proxyStream(content, rel, result) {
+    const { findings, notChecked } = scanProxyStream(content, rel);
+    if (notChecked) (this._proxyNotChecked ||= []).push(rel);
+    for (const f of findings) {
+      this._flag(result, `resource-leak:${f.rule}:${rel}:${f.line}`, { severity: 'warning', file: rel, line: f.line, message: f.message });
+    }
+    return findings.length;
   }
 
   _flag(result, name, details) {
