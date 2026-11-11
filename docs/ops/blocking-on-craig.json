@@ -1,5 +1,5 @@
 {
-          "updated": "2026-11-10",
+          "updated": "2026-11-11",
           "items": [
     {
       "id": "gluecron-gatetest-shared-secret-mismatch",
@@ -1004,17 +1004,17 @@
                               "title": "The git host (merjax.com / gluecron.com) refuses connections",
                               "since": "2026-11-10",
                               "unblocks": "Pushing eight reviewed package fixes, gate runs for ten fixed PRs, every draft PR for wave 5, and all merges.",
-                              "step": "Bring merjax.com back up (measured unreachable 2026-11-10T20:50Z to 21:19Z, curl code 000 on both hostnames; gatetest.io unaffected). If it was taken down on purpose, nothing to do but say so.",
+                              "step": "Bring merjax.com back up (measured unreachable 2026-11-10T20:50Z to 21:19Z, curl code 000 on both hostnames; gatetest.io unaffected). If it was taken down on purpose, nothing to do but say so. Done: the host answered again when measured 2026-11-10T22:32Z and 2026-11-11T03:17Z; nothing needed from the owner.",
                               "where": "the Merjax box",
                               "priority": 1,
-                              "done": false
+                              "done": true
                     },
                     {
                               "id": "feedback-repo-posted-text-check-2026-11-10",
                               "title": "Check posted wrong-finding issues for credential-shaped text",
                               "since": "2026-11-10",
                               "unblocks": "Knowing whether a customer-pasted credential was ever published by the feedback escalation.",
-                              "step": "The redactor applied before posting let eight shapes through (for example NAME_PASSWORD = \"value\", a quoted \"password\": \"value\", whsec_ tokens, short JWTs, PEM blocks). Read the issues and comments the escalation opened on the feedback repository; edit or delete any that carry such a value and tell the customer to rotate it. The fix is on local branch fix/feedback-redact-keyed-values and needs a PR and merge.",
+                              "step": "The redactor applied before posting let eight shapes through (for example NAME_PASSWORD = \"value\", a quoted \"password\": \"value\", whsec_ tokens, short JWTs, PEM blocks), and a review on 2026-11-10 found fourteen more (a value after the word is, command-line password flags, session and csrf values, short bearer values). Read the issues and comments the escalation opened on the feedback repository; edit or delete any that carry such a value and tell the customer to rotate it. Measured 2026-11-10T22:36Z: that repository answers 404 to an anonymous read, so a session cannot read its issues and they are not publicly listed; the check needs your signed-in account. The fix is draft PR 8496 (being extended to the fourteen further shapes; not yet reviewed) and needs a merge.",
                               "where": "the feedback repository on the customer distribution host",
                               "priority": 1,
                               "done": false
