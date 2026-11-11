@@ -20,6 +20,12 @@ const SUFFIX = new Set(['async', 'p', 'promise', 'promisified']);
 const PAST_RE = /\b(?:stopped|removed|deleted|killed|drained|terminated|closed)\b/i;
 const FAIL_RE = /\b(?:not|never|fail(?:ed|s|ure)?|could not|cannot|unable|error|unsuccessful)\b|n't\b|\bun(?:stopped|removed|deleted|killed)\b/i;
 const LOG_LINE_RE = /\b(?:log|logger|console|append\w*|emit|info|warn|send|json|return|push|status)\b/;
+const DB_RECEIVERS = new Set(['conn', 'db', 'client', 'pool', 'tx', 'trx', 'knex', 'sql', 'cursor', 'stmt', 'redis']);
+const REGEX_RECEIVERS = new Set(['re', 'regex', 'rx', 'pattern']);
+const SUBPROCESS_NS = new Set(['child_process', 'cp', 'execa', 'shell', 'sh', '$', 'Bun', 'Deno', 'this']);
+const DB_VERBS = new Set(['exec', 'run', 'execute', 'query']);
+const EXIT_CALLS = new Set(['process.exit', 'process.abort', 'Deno.exit', 'Bun.exit']);
+const NEVER_RETURNS = new Set(['fail', 'die', 'fatal', 'bail', 'abort', 'panic', 'exitWithError']);
 const NO_THROW_RE = /\.nothrow\b|\bnothrow\s*[:(]|\breject\s*:\s*false/;
 
 function execBase(last) {
@@ -28,9 +34,17 @@ function execBase(last) {
   return w.join(' ');
 }
 
+/** The receiver identifier of a member call (`conn` of `a.conn.run`), or null for a plain call. */
+function receiverOf(callee) {
+  const segs = callee.split('.');
+  return segs.length > 1 ? segs[segs.length - 2] : null;
+}
+
 function isRunner(ctx, call) {
   if (call.tagged) return true;
   const c = call.callee; const last = c.split('.').pop();
+  const recv = receiverOf(c);
+  if (recv && (DB_RECEIVERS.has(recv) || REGEX_RECEIVERS.has(recv))) return false;
   if (PRIMITIVES.has(c) || PRIMITIVES.has(last) || RUNNER_NAMES.has(last)) return true;
   return EXEC_BASES.has(execBase(last)) || ctx.promisified.has(last) || ctx.wrappers.has(last);
 }
@@ -64,9 +78,48 @@ function commandOf(ctx, call, fn) {
   let verb = P.effectVerb(tokens);
   if (!verb && fn) { tokens = tokens.concat(arrayTokens(ctx, call, fn)); verb = P.effectVerb(tokens); }
   if (!verb) return { verb: null, tokens };
+  const recv = receiverOf(call.callee);
+  if (recv && !SUBPROCESS_NS.has(recv) && DB_VERBS.has(call.callee.split('.').pop()) && !args.includes('[') && !tokens.slice(1).some((t) => /^-|[\\/]/.test(t))) return { verb: null, tokens };
   const bin = (tokens[0] === 'sudo' ? tokens[1] : tokens[0]) || '';
   if (!verb.includes(' ') && tokens.length < 2 && !args.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '').replace(/[\s,[\]()]/g, '')) return { verb: null, tokens, bin };
   return { verb, tokens };
+}
+
+/** Is the statement at `pos` run unconditionally within its block (nothing like `if (...)` before it)? */
+function unconditional(m, pos) {
+  const head = m.slice(Math.max(0, pos - 200), pos);
+  const prefix = head.slice(Math.max(head.lastIndexOf(';'), head.lastIndexOf('{'), head.lastIndexOf('}')) + 1);
+  return /^\s*(?:(?:await|return)\s+)?$/.test(prefix);
+}
+
+/** Does this call never return? process.exit and friends; a same-file function judged by its body (one level);
+ *  an unreadable (imported) fail/die/fatal/... is treated as honest. */
+function neverReturns(ctx, call) {
+  const { m, S } = ctx;
+  const c = call.callee; const last = c.split('.').pop();
+  if (EXIT_CALLS.has(c) || (last === 'kill' && /^\(\s*process\.pid/.test(m.slice(call.open, call.open + 20)))) return true;
+  const defs = ctx.byName.get(last);
+  if (!defs) return NEVER_RETURNS.has(last);
+  if (defs.length !== 1 || defs[0].expr) return false;
+  const f = defs[0];
+  const level = f.start - 1;
+  for (let i = C0(ctx.calls, f.start); i < ctx.calls.length && ctx.calls[i].start < f.end; i += 1) {
+    const k = ctx.calls[i];
+    if (S.encl[k.start] === level && unconditional(m, k.start) && (EXIT_CALLS.has(k.callee))) return true;
+  }
+  const t = /\bthrow\b/g;
+  const body = m.slice(f.start, f.end);
+  for (let r = t.exec(body); r; r = t.exec(body)) if (S.encl[f.start + r.index] === level && unconditional(m, f.start + r.index)) return true;
+  return false;
+}
+
+/** The catch block (offsets co..ce) ends the run unconditionally: an exit, or a call that never returns. */
+function catchEndsRun(ctx, co, ce) {
+  for (let i = C0(ctx.calls, co); i < ctx.calls.length && ctx.calls[i].start < ce; i += 1) {
+    const k = ctx.calls[i];
+    if (ctx.S.encl[k.start] === co && unconditional(ctx.m, k.start) && neverReturns(ctx, k)) return true;
+  }
+  return false;
 }
 
 function handlerThrows(ctx, call) {
@@ -77,8 +130,12 @@ function handlerThrows(ctx, call) {
   const open = call.close + 1 + r.index + r[0].length - 1;
   const h = m.slice(open + 1, S.pairs[open] > 0 ? S.pairs[open] : open + 300).trim();
   const id = /^([A-Za-z_$][\w$]*)$/.exec(h);
-  if (id) { const fs = ctx.byName.get(id[1]); return !!(fs && fs.length === 1 && /\bthrow\b/.test(m.slice(fs[0].start, fs[0].end))); }
-  return /\bthrow\b/.test(h);
+  if (id) {
+    const fs = ctx.byName.get(id[1]);
+    if (!fs) return NEVER_RETURNS.has(id[1]); // imported: cannot be read, a die/fail/fatal handler is treated as honest
+    return fs.length === 1 && (/\bthrow\b/.test(m.slice(fs[0].start, fs[0].end)) || neverReturns(ctx, { callee: id[1], open: 0 }));
+  }
+  return /\bthrow\b|\b(?:process\.(?:exit|abort)|Deno\.exit|Bun\.exit)\s*\(/.test(h) || /\b(?:fail|die|fatal|bail|abort|panic|exitWithError)\s*\(/.test(h) && !ctx.byName.has(/\b(fail|die|fatal|bail|abort|panic|exitWithError)\s*\(/.exec(h)[1]);
 }
 
 /** The enclosing try/catch that catches this call, or null: { swallows, reports, after }. */
@@ -99,7 +156,7 @@ function enclosingCatch(ctx, call, fn) {
 }
 
 function catchVerdict(ctx, body, co, ce, fn) {
-  let honest = /\bthrow\b|\breturn\b|process\.exitCode/.test(body);
+  let honest = /\bthrow\b|\breturn\b|process\.exitCode/.test(body) || catchEndsRun(ctx, co, ce);
   const after = ctx.m.slice(ce + 1, Math.min(fn.end, ce + 5000));
   const asg = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])/g;
   let r;
@@ -139,14 +196,45 @@ function stringsOf(ctx, src) {
   return out;
 }
 
-const claimedIn = (ctx, src) => stringsOf(ctx, src).some((s) => PAST_RE.test(s) && !FAIL_RE.test(s));
-const failureIn = (ctx, src) => stringsOf(ctx, src).some((s) => FAIL_RE.test(s));
+/** Every string on a log/return line of the file, with its offset: built once, so a claim lookup costs its window, not the file. */
+function logIndex(ctx) {
+  if (ctx.logIdx) return ctx.logIdx;
+  const out = [];
+  ctx.budget.n -= ctx.raw.length;
+  for (let ls = 0; ls < ctx.raw.length;) {
+    let le = ctx.raw.indexOf('\n', ls);
+    if (le < 0) le = ctx.raw.length;
+    const ln = ctx.raw.slice(ls, le);
+    if (LOG_LINE_RE.test(ln)) {
+      const re = /(["'`])(?:\\.|(?!\1)[^\\])*\1/g;
+      const cut = ln.search(/(^|[^:\w])\/\//);
+      for (let r = re.exec(ln); r; r = re.exec(ln)) if (cut < 0 || r.index < cut) out.push({ at: ls + r.index, s: r[0] });
+    }
+    ls = le + 1;
+  }
+  ctx.logIdx = out;
+  return out;
+}
+
+function stringsBetween(ctx, from, to, skip = []) {
+  const idx = logIndex(ctx);
+  let lo = 0; let hi = idx.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (idx[mid].at < from) lo = mid + 1; else hi = mid; }
+  const out = [];
+  for (let i = lo; i < idx.length && idx[i].at < to; i += 1) if (!skip.some(([a, b]) => idx[i].at >= a && idx[i].at <= b)) out.push(idx[i].s);
+  return out;
+}
+
+const claimedIn = (ctx, from, to, skip) => stringsBetween(ctx, from, to, skip).some((s) => PAST_RE.test(s) && !FAIL_RE.test(s));
+const failureIn = (ctx, from, to) => stringsBetween(ctx, from, to).some((s) => FAIL_RE.test(s));
 
 function firstAfter(calls, off) {
   let lo = 0; let hi = calls.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (calls[mid].start > off) hi = mid; else lo = mid + 1; }
   return lo;
 }
+
+const C0 = (calls, off) => firstAfter(calls, off - 1);
 
 module.exports = {
   isRunner, commandOf, throwsOnFailure, enclosingCatch, stringsOf, claimedIn, failureIn, firstAfter, PRIMITIVES, FAIL_RE, NO_THROW_RE,

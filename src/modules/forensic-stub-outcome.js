@@ -16,8 +16,11 @@
  *     un-awaited chain, F returns first, and a same-file caller states the
  *     outcome in the past tense (or deletes what it depends on) before any
  *     other await.
- * Not checked, counted in the module summary: a file with unbalanced brackets
- * or more work than the budget; a runner imported from another file is judged
+ * Not covered (by design): names like serviceStop/handleStop/doStop, a
+ * `runShell` wrapper imported from elsewhere, argv from an enum, code outside
+ * any function, arrow expression bodies. Not checked, counted once per file in
+ * the module summary: unbalanced brackets or more work than the budget (200
+ * units per character, so a file under the 1 MB ceiling is always read in full); a runner imported from another file is judged
  * by its argv only (the message says so); effects reached through another
  * function's call are not followed.
  */
@@ -51,44 +54,36 @@ function buildCtx(raw, m, stats) {
     if (!C.PRIMITIVES.has(c.callee)) continue;
     for (let f = P.innermost(fns, c.start); f; f = f.parent) if (f.name && f.end - f.start < 1200) { wrappers.add(f.name); break; }
   }
-  if (S.unmatched) stats.notChecked += 1;
-  return { raw, m, S, calls: tokens.calls, fns, byName, byCallee, promisified, wrappers, noThrowCfg: C.NO_THROW_RE.test(m), budget: { n: 4e6 }, stats };
+  return { raw, m, S, calls: tokens.calls, fns, byName, byCallee, promisified, wrappers, noThrowCfg: C.NO_THROW_RE.test(m), budget: { n: raw.length <= 1.1e6 ? 200 * raw.length + 1e6 : 2e7 }, stats, flagged: S.unmatched };
 }
 
 /** Is the value of the runner call thrown away (an expression statement, or an assignment never read)? */
-function isDiscarded(ctx, call, fn) {
-  const { m, S } = ctx;
-  const start = call.start;
-  const op = S.encl[start];
-  if (fn.expr || op < 0 || m[op] !== '{') return false;
-  const [ls] = P.lineBounds(m, start);
-  let prefix = m.slice(Math.max(ls, op + 1), start);
-  prefix = prefix.slice(Math.max(prefix.lastIndexOf(';'), prefix.lastIndexOf('}')) + 1);
-  if (call.close > 0 && /^\s*\??\.(?!catch\b|then\b|finally\b|nothrow\b|quiet\b|timeout\b|verbose\b|cwd\b|env\b)[A-Za-z_$]/.test(m.slice(call.close + 1, call.close + 40))) return false;
-  if (/^\s*(?:(?:await|void)\s+)*$/.test(prefix)) {
-    const before = ls > op + 1 ? m.slice(Math.max(op + 1, ls - 120), ls).trimEnd() : '';
-    return !/(?:=|\(|,|\?|:|&&|\|\||=>|\breturn|\bawait)$/.test(before);
+/** Read-back candidates, indexed once per file: runner calls that read state, and fs existence checks. */
+function readIndex(ctx) {
+  if (ctx.readIdx) return ctx.readIdx;
+  const idx = { verbs: [], empty: new Map(), fs: [] };
+  for (const c of ctx.calls) {
+    if (c.close < 0 || !C.isRunner(ctx, c)) continue;
+    const t = P.argvTokens(ctx.raw.slice(c.open, Math.min(c.close, c.open + 3000) + 1));
+    if (P.effectVerb(t) !== null) continue;
+    if (P.isReadVerb(t)) idx.verbs.push(c);
+    else if (t.length === 0) { if (!idx.empty.has(c.callee)) idx.empty.set(c.callee, []); idx.empty.get(c.callee).push(c); }
   }
-  const asg = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)[^=;]*=\s*(?:await\s+)?$/.exec(prefix);
-  if (!asg) return false;
-  ctx.budget.n -= 20000;
-  return !new RegExp(`(?<![\\w$.])${asg[1].replace(/\$/g, '\\$')}(?![\\w$])`).test(m.slice(start + 1, Math.min(fn.end, start + 20000)));
+  FS_CHECK_RE.lastIndex = 0;
+  for (let r = FS_CHECK_RE.exec(ctx.m); r; r = FS_CHECK_RE.exec(ctx.m)) idx.fs.push({ start: r.index, close: -1 });
+  ctx.readIdx = idx;
+  return idx;
 }
 
 function readsBack(ctx, call, fn) {
-  const { m, raw, calls } = ctx;
+  const idx = readIndex(ctx);
   const lim = Math.min(fn.end, call.close + 20000);
-  for (let i = C.firstAfter(calls, call.close); i < calls.length && calls[i].start < lim; i += 1) {
-    ctx.budget.n -= 8;
-    const c = calls[i];
-    if (c.close < 0 || !C.isRunner(ctx, c)) continue;
-    const t = P.argvTokens(raw.slice(c.open, Math.min(c.close, c.open + 3000) + 1));
-    const readish = (P.isReadVerb(t) || (t.length === 0 && c.callee === call.callee)) && P.effectVerb(t) === null;
-    if (readish && !isDiscarded(ctx, c, fn)) return true;
+  for (const list of [idx.verbs, idx.empty.get(call.callee) || [], idx.fs]) {
+    for (let i = C.firstAfter(list, call.close); i < list.length && list[i].start < lim; i += 1) {
+      ctx.budget.n -= 8;
+      if (!P.isDiscarded(ctx, list[i], fn)) return true;
+    }
   }
-  FS_CHECK_RE.lastIndex = 0;
-  const body = m.slice(call.close, lim);
-  for (let r = FS_CHECK_RE.exec(body); r; r = FS_CHECK_RE.exec(body)) if (!isDiscarded(ctx, { start: call.close + r.index }, fn)) return true;
   return false;
 }
 
@@ -103,15 +98,16 @@ function runnerNote(ctx, call) {
 /** Decide one discarded command call: { fire, candidate }. */
 function judge(ctx, call, fn) {
   const { m, raw } = ctx;
-  const awaited = /\bawait\s+$/.test(m.slice(Math.max(0, call.start - 8), call.start));
-  const status = C.throwsOnFailure(ctx, call, fn, awaited);
+  const pa = P.promiseAllOf(ctx, call.start);
+  const awaited = /\bawait\s+$/.test(m.slice(Math.max(0, call.start - 8), call.start)) || (!!pa && /\bawait\s+$/.test(m.slice(Math.max(0, pa.start - 8), pa.start)));
+  let status = C.throwsOnFailure(ctx, call, fn, awaited);
+  if (pa && pa.kind === 'allSettled' && status === 'throws') status = 'swallowed';
   if (status === 'throws' || readsBack(ctx, call, fn)) return {};
   const caught = status === 'swallowed' ? C.enclosingCatch(ctx, call, fn) : null;
   const from = caught ? caught.after : call.close;
   const to = Math.min(fn.end, from + 20000);
-  const after = raw.slice(from, to);
-  const textClaim = C.claimedIn(ctx, after);
-  const failsLater = /\bthrow\b/.test(m.slice(call.close, to)) || C.failureIn(ctx, after) || !!(caught && caught.reports);
+  const textClaim = C.claimedIn(ctx, from, to);
+  const failsLater = /\bthrow\b/.test(m.slice(call.close, to)) || C.failureIn(ctx, from, to) || !!(caught && caught.reports);
   const nameClaim = !!fn.name && NAME_VERBS.has(nameWords(fn.name)[0]);
   const [ls, le] = P.lineBounds(raw, call.start);
   const best = MARK_RE.test(raw.slice(ls, le)) || (!!fn.name && /best.?effort/i.test(fn.name));
@@ -120,15 +116,15 @@ function judge(ctx, call, fn) {
   return { candidate: true };
 }
 
-function blankExitCallbacks(ctx, from, to) {
-  let src = ctx.raw.slice(from, to);
+function exitCallbackRanges(ctx, from, to) {
+  const src = ctx.raw.slice(from, to);
+  const out = [];
   EXIT_CB_RE.lastIndex = 0;
   for (let r = EXIT_CB_RE.exec(src); r; r = EXIT_CB_RE.exec(src)) {
     const open = from + r.index + r[0].indexOf('(');
-    const close = ctx.S.pairs[open];
-    if (close > open && close <= to) src = src.slice(0, open - from) + ' '.repeat(close - open + 1) + src.slice(close - from + 1);
+    if (ctx.S.pairs[open] > open) out.push([open, ctx.S.pairs[open]]);
   }
-  return src;
+  return out;
 }
 
 /** Calls to the same-file function f: free `name(` (or `this.name(` for a method), never its own declaration. */
@@ -155,7 +151,7 @@ function callerClaim(ctx, site, f, verb = '') {
   const aw = /\bawait\b/.exec(m.slice(from, cap));
   const to = aw ? from + aw.index : cap;
   if (to <= from) return null;
-  if (C.claimedIn(ctx, blankExitCallbacks(ctx, from, to))) return { why: 'says the outcome in the past tense', line: site.start };
+  if (C.claimedIn(ctx, from, to, exitCallbackRanges(ctx, from, to))) return { why: 'says the outcome in the past tense', line: site.start };
   if ((NAME_VERBS.has(nameWords(f.name)[0]) || /\b(?:stop|kill|disable)\b|^(?:kill|pkill)$/.test(verb)) && FOLLOW_RM_RE.test(m.slice(from, to))) return { why: 'deletes what the process depends on', line: site.start };
   return null;
 }
@@ -169,11 +165,11 @@ function lineNo(ctx, off) {
 function scanDiscarded(ctx, out) {
   const cands = [];
   for (const call of ctx.calls) {
-    if (ctx.budget.n < 0) { ctx.stats.notChecked += 1; break; }
+    if (ctx.budget.n < 0) break;
     if (call.close < 0 || !C.isRunner(ctx, call)) continue;
     const fn = P.innermost(ctx.fns, call.start);
     const cmd = fn && C.commandOf(ctx, call, fn);
-    if (!cmd || !cmd.verb || !isDiscarded(ctx, call, fn)) continue;
+    if (!cmd || !cmd.verb || !P.isDiscarded(ctx, call, fn)) continue;
     const v = judge(ctx, call, fn);
     if (v.fire) out.push(hitA(ctx, call, fn, cmd.verb, null));
     else if (v.candidate && fn.name && (ctx.byName.get(fn.name) || []).length === 1) cands.push({ call, fn, verb: cmd.verb });
@@ -274,7 +270,7 @@ function scanOutcome(content, masked, stats = { notChecked: 0 }) {
   const out = [];
   scanCallerClaims(ctx, scanDiscarded(ctx, out), out);
   scanDeferred(ctx, out);
-  if (ctx.budget.n < 0) stats.notChecked += 1;
+  if (ctx.budget.n < 0 || ctx.flagged) stats.notChecked += 1;
   return out;
 }
 

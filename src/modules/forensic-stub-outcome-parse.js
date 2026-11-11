@@ -205,6 +205,44 @@ function isReadVerb(tokens) {
   return READ_VERBS.has(bin) || t.slice(1, 5).some((x) => READ_VERBS.has(x)) || (bin === 'kill' && t[1] === '-0');
 }
 
+
+/** The Promise.all/allSettled/race call whose array literal directly holds the call at `start`, or null. */
+function promiseAllOf(ctx, start) {
+  const { m, S } = ctx;
+  const br = S.encl[start];
+  const paren = br >= 0 && m[br] === '[' ? S.encl[br] : -1;
+  if (paren < 0 || m[paren] !== '(' || S.pairs[paren] < 0) return null;
+  const ss = Math.max(0, paren - 40);
+  const r = /Promise\s*\.\s*(all|allSettled|race)\s*$/.exec(m.slice(ss, paren));
+  return r ? { start: ss + r.index, close: S.pairs[paren], kind: r[1] } : null;
+}
+
+function isDiscarded(ctx, call, fn) {
+  const { m, S } = ctx;
+  const start = call.start;
+  const op = S.encl[start];
+  if (op >= 0 && m[op] === '[') { const pa = promiseAllOf(ctx, start); return pa ? isDiscarded(ctx, pa, fn) : false; }
+  if (fn.expr || op < 0 || m[op] !== '{') return false;
+  const [ls] = lineBounds(m, start);
+  let prefix = m.slice(Math.max(ls, op + 1), start);
+  prefix = prefix.slice(Math.max(prefix.lastIndexOf(';'), prefix.lastIndexOf('}')) + 1);
+  if (call.close > 0 && /^\s*\??\.(?!catch\b|then\b|finally\b|nothrow\b|quiet\b|timeout\b|verbose\b|cwd\b|env\b)[A-Za-z_$]/.test(m.slice(call.close + 1, call.close + 40))) return false;
+  if (/^\s*(?:(?:await|void)\s+)*$/.test(prefix)) {
+    const before = ls > op + 1 ? m.slice(Math.max(op + 1, ls - 120), ls).trimEnd() : '';
+    return !/(?:=|\(|,|\?|:|&&|\|\||=>|\breturn|\bawait)$/.test(before);
+  }
+  const asg = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)[^=;]*=\s*(?:await\s+)?$/.exec(prefix);
+  if (!asg) return false;
+  if (!fn.idCounts) {
+    fn.idCounts = new Map();
+    const body = m.slice(fn.start, fn.end);
+    ctx.budget.n -= body.length;
+    for (const w of body.match(/[A-Za-z_$][\w$]*/g) || []) fn.idCounts.set(w, (fn.idCounts.get(w) || 0) + 1);
+  }
+  return (fn.idCounts.get(asg[1]) || 0) <= 1; // declared and never mentioned again
+}
+
 module.exports = {
+  isDiscarded, promiseAllOf,
   buildStructure, lineBounds, skipWs, scanTokens, extractFunctions, innermost, stmtEnd, argvTokens, effectVerb, isReadVerb, LOOK,
 };

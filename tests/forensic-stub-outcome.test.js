@@ -350,3 +350,85 @@ describe('forensicStub outcome - cost on hostile files', () => {
     it(`stays under 300 ms: ${name}`, async () => assert.ok((await timed(src)) < 300));
   }
 });
+
+// ---- round 3 (re-review of 494d4391): catches that end the run, SQL/regex receivers, scaled budget, Promise.all ----
+describe('forensicStub outcome - a catch that ends the run is not swallowing', () => {
+  const stop = (catchBody, pre = '') => [...(pre ? [pre] : []), 'function stopUnit(u) {', `  try { execSync("systemctl stop " + u); } catch (e) { ${catchBody} }`, '  log("stopped");', '}'];
+  it('quiet: process.exit in the catch, with and without a log first', async () => {
+    await quiet(A, stop('console.error(e); process.exit(1);'));
+    await quiet(A, ['function stopUnit(u) { try { execSync("systemctl stop " + u); } catch (e) { process.exit(1); } }']);
+  });
+  it('quiet: Deno.exit, process.abort', async () => {
+    await quiet(A, stop('Deno.exit(1);'));
+    await quiet(A, stop('process.abort();'));
+  });
+  it('quiet: a same-file helper whose body ends in throw or an exit', async () => {
+    await quiet(A, stop('die(e);', 'function die(e){ throw e; }'));
+    await quiet(A, stop('fail(e);', 'function fail(e){ console.error(e); process.exit(1); }'));
+  });
+  it('quiet: a never-returning helper named fail/die/fatal that is imported (cannot be read: treated as honest)', async () => {
+    await quiet(A, stop('fail(e);', 'import { fail } from "./util";'));
+    await quiet(A, stop('fatal(e);'));
+  });
+  it('quiet: .catch(die) and .catch with an exit on a promise chain', async () => {
+    await quiet(A, ['async function stopUnit(u) {', '  await execAsync("systemctl stop " + u).catch(die);', '  log("stopped");', '}']);
+    await quiet(A, ['async function stopUnit(u) {', '  await execAsync("systemctl stop " + u).catch((e) => { process.exit(1); });', '  log("stopped");', '}']);
+  });
+  it('fires: a same-file fail that only logs, a conditional exit, a helper that only sometimes throws', async () => {
+    await fires(A, stop('fail(e);', 'function fail(e){ console.error(e); }'));
+    await fires(A, stop('if (verbose) process.exit(1);'));
+    await fires(A, stop('die(e);', 'function die(e){ if (e.fatal) throw e; }'));
+  });
+});
+
+describe('forensicStub outcome - SQL and regex receivers are not runners', () => {
+  it('quiet: conn.run / db.exec with SQL words, regex exec', async () => {
+    await quiet(A, ['async function killQuery(conn) {', '  await conn.run("kill query 5").catch(() => {});', '  log("killed");', '}']);
+    await quiet(A, ['function removeNote(re) {', '  re.exec("rm -rf x");', '  log("removed");', '}']);
+    await quiet(A, ['function removeNote(regex) {', '  regex.exec("rm -rf x");', '  return "removed";', '}']);
+    await quiet(A, ['async function killQuery(x) {', '  await x.exec("kill query 5").catch(() => {});', '  log("killed");', '}']);
+  });
+  it('fires: this.run with a flagged command string, other-receiver exec with flags', async () => {
+    await fires(A, ['async function killWorkers() {', '  await this.run("pkill -f worker").catch(() => {});', '}']);
+    await fires(A, ['async function removeTemp(x) {', '  await x.exec("rm -rf /tmp/x").catch(() => {});', '}']);
+  });
+});
+
+describe('forensicStub outcome - the budget scales with the file', () => {
+  const defect = ['async function stopLate(u) {', '  await run(["systemctl", "stop", u]).catch(() => {});', '}'];
+  it('fires: a real defect after 200 assigned state-changing calls', async () => {
+    const bulk = Array.from({ length: 200 }, (_, i) => `async function work${i}(u) { const r = await run(["rm", "-f", u]); log("ok" + i); }`);
+    await fires(A, [...bulk, ...defect]);
+  });
+  it('fires: a real defect after 20,000 short functions', async () => {
+    const bulk = Array.from({ length: 20000 }, (_, i) => `function f${i}(a){ return a+${i}; }`);
+    await fires(A, [...bulk, ...defect]);
+  });
+  it('fires: a real defect after 14,000 assigned calls inside ONE function (0.6 MB)', async () => {
+    const bulk = ['async function big(u) {', ...Array.from({ length: 14000 }, (_, i) => `  const r${i} = await run(["rm", "-f", u]);`), '}'];
+    const t = Date.now();
+    await fires(A, [...bulk, ...defect]);
+    assert.ok(Date.now() - t < 2000);
+  });
+  it('counts a file the rules could not read once in the summary', async () => {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src/open.js'), 'function stopUnit(u) {\n  run(["systemctl","stop",u]);\n');
+    const result = { checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } };
+    await new ForensicStubModule().run(result, { projectRoot: tmp });
+    const sum = result.checks.find((c) => c.name === 'forensicStub:summary');
+    assert.match(sum.message, /could not fully read 1 file\(s\)/);
+  });
+});
+
+describe('forensicStub outcome - Promise.all elements', () => {
+  it('fires: discarded Promise.all of stops in a claiming function; allSettled always swallows', async () => {
+    await fires(A, ['async function stopBoth(a, b) {', '  await Promise.all([run(["systemctl","stop",a]), run(["systemctl","stop",b])]);', '}'], 2);
+    await fires(A, ['async function stopBoth(a) {', '  await Promise.allSettled([execAsync("docker stop " + a)]);', '}']);
+  });
+  it('quiet: the results are destructured and tested', async () => quiet(A, [
+    'async function stopBoth(a, b) {',
+    '  const [x, y] = await Promise.all([run(["systemctl","stop",a]), run(["systemctl","stop",b])]);',
+    '  if (x.code || y.code) throw new Error("no");', '}']));
+  it('quiet: throwing promisified runners inside Promise.all', async () => quiet(A, [
+    'async function stopBoth(a, b) {', '  await Promise.all([execAsync("docker stop " + a), execAsync("docker stop " + b)]);', '}']));
+});
