@@ -104,7 +104,7 @@ function declaredFunction(m, S, kw) {
   if (m[k] !== '(') return null;
   const body = bodyAfterParams(m, S, S.pairs[k]);
   if (!body) return null;
-  return { name: name || nameBefore(m, kw), kind: 'function', ...body };
+  return { name: name || nameBefore(m, kw), kind: 'function', po: k, ...body };
 }
 
 function methodFrom(m, S, call) {
@@ -116,7 +116,7 @@ function methodFrom(m, S, call) {
   if (/\b(?:get|set)$/.test(t)) return null;
   const prev = t.slice(-1);
   if (t !== '' && !'{};,)*'.includes(prev)) return null;
-  return { name: call.callee, kind: 'method', ...body };
+  return { name: call.callee, kind: 'method', po: call.open, ...body };
 }
 
 function arrowAt(m, S, at) {
@@ -128,12 +128,12 @@ function arrowAt(m, S, at) {
   if (open < 0) return null;
   const name = nameBefore(m, open) || (/\basync\s*$/.test(m.slice(Math.max(0, open - 10), open)) ? nameBefore(m, open - 6) : null);
   const b = skipWs(m, at + 2);
-  if (m[b] === '{') return S.pairs[b] > 0 ? { name, kind: 'arrow', start: b + 1, end: S.pairs[b] } : null;
+  if (m[b] === '{') return S.pairs[b] > 0 ? { name, kind: 'arrow', po: open, start: b + 1, end: S.pairs[b] } : null;
   const cap = Math.min(m.length, b + 500);
   const level = S.encl[b];
   let end = b;
   while (end < cap && S.encl[end] === level && m[end] !== ';' && m[end] !== ',') end += 1;
-  return { name, kind: 'arrow', start: b, end, expr: true };
+  return { name, kind: 'arrow', po: open, start: b, end, expr: true };
 }
 
 function extractFunctions(m, S, tokens) {

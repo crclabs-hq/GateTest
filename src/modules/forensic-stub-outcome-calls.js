@@ -24,14 +24,23 @@ const DB_RECEIVERS = new Set(['conn', 'db', 'client', 'pool', 'tx', 'trx', 'knex
 const REGEX_RECEIVERS = new Set(['re', 'regex', 'rx', 'pattern']);
 const SUBPROCESS_NS = new Set(['child_process', 'cp', 'execa', 'shell', 'sh', '$', 'Bun', 'Deno', 'this']);
 const DB_VERBS = new Set(['exec', 'run', 'execute', 'query']);
-const EXIT_CALLS = new Set(['process.exit', 'process.abort', 'Deno.exit', 'Bun.exit']);
-const NEVER_RETURNS = new Set(['fail', 'die', 'fatal', 'bail', 'abort', 'panic', 'exitWithError']);
+const EXIT_CALLS = new Set(['process.exit', 'process.abort', 'Deno.exit', 'Bun.exit', 'assert.fail', 'expect.fail']);
+// Only a BARE identifier call with no same-file definition: an imported helper cannot be read, so it is trusted to stop the run.
+const NEVER_RETURNS = new Set(['fail', 'die', 'fatal', 'bail', 'panic', 'exitWithError']);
+// Binaries that cannot be a SQL statement or a regex subject: a db-named receiver running them is a remote shell.
+const REMOTE_BINS = new Set(['systemctl', 'docker', 'kubectl', 'pm2', 'launchctl', 'pkill', 'umount', 'service', 'supervisorctl']);
 const NO_THROW_RE = /\.nothrow\b|\bnothrow\s*[:(]|\breject\s*:\s*false/;
 
 function execBase(last) {
   const w = nameWords(last);
   while (w.length > 1 && SUFFIX.has(w[w.length - 1])) w.pop();
   return w.join(' ');
+}
+
+/** First whitespace-separated token of the first string argument ('' when the call has none). */
+function firstToken(ctx, call) {
+  const r = /(["'`])\s*([^\s"'`]*)/.exec(ctx.raw.slice(call.open, call.open + 120));
+  return r ? r[2].split('/').pop() : '';
 }
 
 /** The receiver identifier of a member call (`conn` of `a.conn.run`), or null for a plain call. */
@@ -44,7 +53,8 @@ function isRunner(ctx, call) {
   if (call.tagged) return true;
   const c = call.callee; const last = c.split('.').pop();
   const recv = receiverOf(c);
-  if (recv && (DB_RECEIVERS.has(recv) || REGEX_RECEIVERS.has(recv))) return false;
+  if (recv && REGEX_RECEIVERS.has(recv)) return false;
+  if (recv && DB_RECEIVERS.has(recv)) return DB_VERBS.has(last) && REMOTE_BINS.has(firstToken(ctx, call));
   if (PRIMITIVES.has(c) || PRIMITIVES.has(last) || RUNNER_NAMES.has(last)) return true;
   return EXEC_BASES.has(execBase(last)) || ctx.promisified.has(last) || ctx.wrappers.has(last);
 }
@@ -79,7 +89,7 @@ function commandOf(ctx, call, fn) {
   if (!verb && fn) { tokens = tokens.concat(arrayTokens(ctx, call, fn)); verb = P.effectVerb(tokens); }
   if (!verb) return { verb: null, tokens };
   const recv = receiverOf(call.callee);
-  if (recv && !SUBPROCESS_NS.has(recv) && DB_VERBS.has(call.callee.split('.').pop()) && !args.includes('[') && !tokens.slice(1).some((t) => /^-|[\\/]/.test(t))) return { verb: null, tokens };
+  if (recv && !SUBPROCESS_NS.has(recv) && DB_VERBS.has(call.callee.split('.').pop()) && !REMOTE_BINS.has(firstToken(ctx, call)) && !args.includes('[') && !tokens.slice(1).some((t) => /^-|[\\/]/.test(t))) return { verb: null, tokens };
   const bin = (tokens[0] === 'sudo' ? tokens[1] : tokens[0]) || '';
   if (!verb.includes(' ') && tokens.length < 2 && !args.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '').replace(/[\s,[\]()]/g, '')) return { verb: null, tokens, bin };
   return { verb, tokens };
@@ -92,25 +102,31 @@ function unconditional(m, pos) {
   return /^\s*(?:(?:await|return)\s+)?$/.test(prefix);
 }
 
-/** Does this call never return? process.exit and friends; a same-file function judged by its body (one level);
- *  an unreadable (imported) fail/die/fatal/... is treated as honest. */
-function neverReturns(ctx, call) {
+/** Top-level, unconditional statements of the function f end in a throw or an exit call (one level). */
+function fnEndsRun(ctx, f) {
   const { m, S } = ctx;
-  const c = call.callee; const last = c.split('.').pop();
-  if (EXIT_CALLS.has(c) || (last === 'kill' && /^\(\s*process\.pid/.test(m.slice(call.open, call.open + 20)))) return true;
-  const defs = ctx.byName.get(last);
-  if (!defs) return NEVER_RETURNS.has(last);
-  if (defs.length !== 1 || defs[0].expr) return false;
-  const f = defs[0];
+  if (f.expr) return false;
   const level = f.start - 1;
   for (let i = C0(ctx.calls, f.start); i < ctx.calls.length && ctx.calls[i].start < f.end; i += 1) {
     const k = ctx.calls[i];
-    if (S.encl[k.start] === level && unconditional(m, k.start) && (EXIT_CALLS.has(k.callee))) return true;
+    if (S.encl[k.start] === level && unconditional(m, k.start) && EXIT_CALLS.has(k.callee)) return true;
   }
   const t = /\bthrow\b/g;
   const body = m.slice(f.start, f.end);
   for (let r = t.exec(body); r; r = t.exec(body)) if (S.encl[f.start + r.index] === level && unconditional(m, f.start + r.index)) return true;
   return false;
+}
+
+/** Does this call never return? An explicit exit; a bare unreadable fail/die/fatal/...; a bare or `this.` call to a
+ *  same-file function judged by its body. Any other member call (logger.fatal, t.fail, controller.abort) returns. */
+function neverReturns(ctx, call) {
+  const c = call.callee; const last = c.split('.').pop();
+  if (EXIT_CALLS.has(c) || (last === 'kill' && /^\(\s*process\.pid/.test(ctx.m.slice(call.open, call.open + 20)))) return true;
+  const member = c.includes('.');
+  if (member && !(c.startsWith('this.') && c.split('.').length === 2)) return false;
+  const defs = ctx.byName.get(last);
+  if (!defs) return !member && NEVER_RETURNS.has(last);
+  return defs.length === 1 && (!member || defs[0].kind === 'method') && fnEndsRun(ctx, defs[0]);
 }
 
 /** The catch block (offsets co..ce) ends the run unconditionally: an exit, or a call that never returns. */
@@ -122,20 +138,21 @@ function catchEndsRun(ctx, co, ce) {
   return false;
 }
 
+/** Does the `.catch(handler)` on this call's chain stop the run? null when there is no .catch. */
 function handlerThrows(ctx, call) {
   const { m, S } = ctx;
   const stop = Math.min(m.length, call.close + 2000);
   const r = /\.catch\s*\(/.exec(m.slice(call.close + 1, stop));
   if (!r) return null;
   const open = call.close + 1 + r.index + r[0].length - 1;
-  const h = m.slice(open + 1, S.pairs[open] > 0 ? S.pairs[open] : open + 300).trim();
-  const id = /^([A-Za-z_$][\w$]*)$/.exec(h);
-  if (id) {
-    const fs = ctx.byName.get(id[1]);
-    if (!fs) return NEVER_RETURNS.has(id[1]); // imported: cannot be read, a die/fail/fatal handler is treated as honest
-    return fs.length === 1 && (/\bthrow\b/.test(m.slice(fs[0].start, fs[0].end)) || neverReturns(ctx, { callee: id[1], open: 0 }));
-  }
-  return /\bthrow\b|\b(?:process\.(?:exit|abort)|Deno\.exit|Bun\.exit)\s*\(/.test(h) || /\b(?:fail|die|fatal|bail|abort|panic|exitWithError)\s*\(/.test(h) && !ctx.byName.has(/\b(fail|die|fatal|bail|abort|panic|exitWithError)\s*\(/.exec(h)[1]);
+  const close = S.pairs[open] > 0 ? S.pairs[open] : open + 300;
+  const h = m.slice(open + 1, close).trim();
+  if (/^[A-Za-z_$][\w$.]*$/.test(h)) return neverReturns(ctx, { callee: h, open: 0 }) || (!h.includes('.') && !!ctx.byName.get(h) && ctx.byName.get(h).length === 1 && /\bthrow\b/.test(m.slice(ctx.byName.get(h)[0].start, ctx.byName.get(h)[0].end)));
+  let f = null;
+  for (let i = firstAfter(ctx.fns, open); i < ctx.fns.length && ctx.fns[i].start < close; i += 1) if (ctx.fns[i].po > open && !f) f = ctx.fns[i];
+  if (!f) return false;
+  if (f.expr) { const k = ctx.calls[C0(ctx.calls, f.start)]; return !!k && k.start === f.start && neverReturns(ctx, k); }
+  return /\bthrow\b/.test(m.slice(f.start, f.end)) || catchEndsRun(ctx, f.start - 1, f.end);
 }
 
 /** The enclosing try/catch that catches this call, or null: { swallows, reports, after }. */
@@ -237,5 +254,5 @@ function firstAfter(calls, off) {
 const C0 = (calls, off) => firstAfter(calls, off - 1);
 
 module.exports = {
-  isRunner, commandOf, throwsOnFailure, enclosingCatch, stringsOf, claimedIn, failureIn, firstAfter, PRIMITIVES, FAIL_RE, NO_THROW_RE,
+  neverReturns, isRunner, commandOf, throwsOnFailure, enclosingCatch, stringsOf, claimedIn, failureIn, firstAfter, PRIMITIVES, FAIL_RE, NO_THROW_RE,
 };

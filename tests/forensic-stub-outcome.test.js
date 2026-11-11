@@ -432,3 +432,62 @@ describe('forensicStub outcome - Promise.all elements', () => {
   it('quiet: throwing promisified runners inside Promise.all', async () => quiet(A, [
     'async function stopBoth(a, b) {', '  await Promise.all([execAsync("docker stop " + a), execAsync("docker stop " + b)]);', '}']));
 });
+
+// ---- round 4 (third review of 8c5ae1c3): receivers of never-returning names, conditional inline handlers, remote commands, budget pin ----
+describe('forensicStub outcome - only a bare, unreadable fail/die/... is trusted to stop the run', () => {
+  const stop = (c, pre) => [...(pre ? [pre] : []), 'function stopUnit(u) {', `  try { execSync("systemctl stop " + u); } catch (e) { ${c} }`, '  log("stopped");', '}'];
+  for (const c of ['controller.abort();', 'ac.abort();', 'res.fail(e);', 'logger.fatal(e);', 'log.fatal(e);', 'this.logger.fatal(e);', 't.fail();', 'obj.die(e);', 'foo.bail(e);', 'abort(e);']) {
+    it(`fires: catch { ${c} } then "stopped"`, async () => fires(A, stop(c)));
+  }
+  it('quiet: assert.fail / expect.fail throw', async () => {
+    await quiet(A, stop('assert.fail(e);'));
+    await quiet(A, stop('expect.fail(e);'));
+  });
+  it('quiet: process.abort and bare imported die/panic stay honest', async () => {
+    await quiet(A, stop('process.abort();'));
+    await quiet(A, stop('panic(e);'));
+  });
+  it('quiet: this.m() resolving to a same-file method that ends in a throw; fires when it only logs', async () => {
+    await quiet(A, ['class S {', '  die(e) { throw e; }', '  stopUnit(u) {', '    try { execSync("systemctl stop " + u); } catch (e) { this.die(e); }', '    log("stopped");', '  }', '}']);
+    await fires(A, ['class S {', '  die(e) { console.error(e); }', '  stopUnit(u) {', '    try { execSync("systemctl stop " + u); } catch (e) { this.die(e); }', '    log("stopped");', '  }', '}']);
+  });
+});
+
+describe('forensicStub outcome - an inline .catch handler is judged by the same unconditional rule', () => {
+  const chain = (h) => ['async function stopUnit(u) {', `  await execAsync("systemctl stop " + u).catch(${h});`, '  log("stopped");', '}'];
+  it('fires: conditional exits in block and expression handlers', async () => {
+    await fires(A, chain('(e) => { if (e.code) process.exit(1); }'));
+    await fires(A, chain('(e) => { if (e.code) { process.exit(1); } }'));
+    await fires(A, chain('(e) => e.code && process.exit(1)'));
+    await fires(A, chain('(e) => e.code ? process.exit(1) : null'));
+  });
+  it('quiet: unconditional exit, expression-bodied exit, and a rethrow', async () => {
+    await quiet(A, chain('(e) => { console.error(e); process.exit(1); }'));
+    await quiet(A, chain('(e) => process.exit(1)'));
+    await quiet(A, chain('(e) => { throw e; }'));
+  });
+});
+
+describe('forensicStub outcome - remote commands', () => {
+  it('fires: an SSH-style conn.exec whose callback ignores the error, then "stopped"', async () => {
+    await fires(A, ['function stopNginx(conn) {', '  conn.exec("systemctl stop nginx", (err, stream) => { });', '  console.log("stopped");', '}']);
+    await fires(A, ['function stopNginx(client) {', '  client.exec("docker stop web", () => {});', '}']);
+  });
+  it('quiet: the callback tests err, or reads the exit code', async () => {
+    await quiet(A, ['function stopNginx(conn) {', '  conn.exec("systemctl stop nginx", (err, stream) => { if (err) throw err; });', '  console.log("stopped");', '}']);
+    await quiet(A, ['function stopNginx(conn) {', '  conn.exec("systemctl stop nginx", (err, stream) => {', '    stream.on("close", (code) => { if (code) fail(code); });', '  });', '  console.log("stopped");', '}']);
+  });
+  it('quiet: SQL and regex subjects stay quiet', async () => {
+    await quiet(A, ['async function killQuery(conn) {', '  await conn.run("kill query 5").catch(() => {});', '  log("killed");', '}']);
+    await quiet(A, ['function removeNote(re) {', '  re.exec("systemctl stop x");', '  log("removed");', '}']);
+  });
+});
+
+describe('forensicStub outcome - the budget formula is pinned', () => {
+  it('fires: a real defect after 5,000 status/stop pairs that all need read-back scans (a constant 4e6 budget loses it)', async () => {
+    const bulk = ['async function big(u) {'];
+    for (let i = 0; i < 5000; i += 1) { bulk.push(`  const a${i} = await run(["rm", "-f", u]);`, `  const s${i} = await run(["systemctl", "status", u]);`); }
+    bulk.push('}');
+    await fires(A, [...bulk, 'async function stopLate(u) {', '  await run(["systemctl", "stop", u]).catch(() => {});', '}']);
+  });
+});

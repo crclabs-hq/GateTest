@@ -95,9 +95,26 @@ function runnerNote(ctx, call) {
   return known ? '' : ` Its runner \`${call.callee}\` is not defined in this file: if it throws on failure this is safe.`;
 }
 
+/** A callback passed to the runner that tests its error argument, or reads the exit code of a close/exit handler, checks the result. */
+function callbackChecks(ctx, call, fn) {
+  const { m, raw, S } = ctx;
+  for (let i = C.firstAfter(ctx.fns, call.open); i < ctx.fns.length && ctx.fns[i].start < call.close; i += 1) {
+    const f = ctx.fns[i];
+    if (f.parent !== fn || f.po === undefined || f.po < call.open) continue;
+    const head = m[f.po] === '(' ? m.slice(f.po + 1, S.pairs[f.po]) : m.slice(f.po, f.po + 60);
+    const first = /^\s*([A-Za-z_$][\w$]*)/.exec(head);
+    const body = m.slice(f.start, f.end);
+    if (first && new RegExp(`(?<![\\w$.])${first[1].replace(/\$/g, '\\$')}(?![\\w$])`).test(body)) return true;
+    const cl = /\.on\(\s*["'](?:close|exit)["']\s*,\s*\(?\s*([A-Za-z_$][\w$]*)/.exec(raw.slice(f.start, f.end));
+    if (cl && (body.match(new RegExp(`(?<![\\w$.])${cl[1].replace(/\$/g, '\\$')}(?![\\w$])`, 'g')) || []).length >= 1 && raw.slice(f.start, f.end).split(cl[1]).length > 2) return true;
+  }
+  return false;
+}
+
 /** Decide one discarded command call: { fire, candidate }. */
 function judge(ctx, call, fn) {
   const { m, raw } = ctx;
+  if (callbackChecks(ctx, call, fn)) return {};
   const pa = P.promiseAllOf(ctx, call.start);
   const awaited = /\bawait\s+$/.test(m.slice(Math.max(0, call.start - 8), call.start)) || (!!pa && /\bawait\s+$/.test(m.slice(Math.max(0, pa.start - 8), pa.start)));
   let status = C.throwsOnFailure(ctx, call, fn, awaited);
