@@ -38,7 +38,8 @@ const RULE_RE = /^[A-Za-z][\w-]*(:[A-Za-z][\w./-]*)?$/;
 
 // Vendor-shaped credentials — recognisable from the value alone.
 const VENDOR_TOKEN_RES = [
-  /\b[sprk]k_(?:live|test)_[A-Za-z0-9]{8,}\b/g,         // Stripe-style keys
+  /(?<![A-Za-z0-9])[A-Za-z]{0,3}[sprk]k_(?:live|test)_[A-Za-z0-9]{8,}\b/g, // Stripe-style keys, a leading character allowed
+  /\bAIza[A-Za-z0-9_-]{20,}/g,                          // Google API key
   /\bsk-[A-Za-z0-9_-]{16,}/g,                           // sk-… API keys
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,                    // GitHub tokens
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,                  // GitHub fine-grained
@@ -50,13 +51,25 @@ const VENDOR_TOKEN_RES = [
   /\bgtmcp_[A-Za-z0-9]{20,}\b/g,                        // our own hosted-MCP key
   // JWT: header, payload, and a signature of ANY length (or none: an unsigned token).
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,               // Authorization headers
+  /\bBearer[ \t]+[A-Za-z0-9._~+/=-]{16,}/gi,            // Authorization headers
 ];
+// `Bearer <value>` of any length, except where the next word is ordinary prose
+// ("the Bearer token header").
+const BEARER_ANY_RE = /\bBearer[ \t]+([A-Za-z0-9._~+/=-]+)/g;
+const BEARER_PROSE = new Set(['token', 'tokens', 'auth', 'authentication', 'authorization', 'scheme', 'header', 'headers', 'is', 'in', 'the', 'a', 'an', 'and', 'or', 'of', 'for', 'with', 'not', 'to', 'on', 'as', 'are', 'was', 'missing', 'invalid', 'required']);
+function redactBearer(s) {
+  return s.replace(BEARER_ANY_RE, (m, v) => (BEARER_PROSE.has(v.toLowerCase()) ? m : '[redacted]'));
+}
 // user:pass@host inside a URL (user may be empty: redis://:pw@host; a
 // password may itself contain '@', so it runs to the last '@' before a '/').
-const URL_USERINFO_RE = /(?<![\w+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]*:[^\s/]+@/gi;
+const URL_USERINFO_RE = /(?<![\w+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]{0,128}:[^\s/]{1,200}@/gi;
+// A database or broker URL: the password may hold '/' too, so it runs to the
+// last '@' within 200 characters of the same word.
+const DB_URL_USERINFO_RE = /(?<![\w+.-])((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/)[^\s/@:]{0,128}:[^\s]{1,200}@/gi;
 // A 40+ character run mixing letters and digits is key material, not prose.
 const LONG_OPAQUE_RE = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{40,}\b/g;
+// A git object id (40 hex, or 64 for SHA-256) is an identifier people paste on purpose.
+const GIT_HASH_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // A lone base64 line of 40+ characters (the body of a key block pasted
 // without its header). Over-redacts a 40+ letter identifier alone on a line.
 const BASE64_LINE_RE = /^[ \t]*[A-Za-z0-9+/]{40,}={0,2}[ \t]*$/gm;
@@ -198,18 +211,22 @@ function redactCardData(raw) {
 // bound for a public issue may lose a character it did not need to lose, never
 // leak one.
 const SECRET_SEGMENTS = new Set([
-  'pass', 'passwd', 'password', 'passphrase', 'pwd', 'secret', 'secrets', 'token', 'tokens',
+  'pass', 'passwd', 'password', 'passphrase', 'pwd', 'pw', 'secret', 'secrets', 'token', 'tokens',
   'apikey', 'key', 'keys', 'credential', 'credentials', 'auth', 'authorization', 'authorisation',
-  'bearer', 'webhook', 'private',
+  'bearer', 'webhook', 'private', 'sig', 'signature',
+  'session', 'sessionid', 'sid', 'csrf', 'xsrf', 'otp', 'pin', 'jwt', 'pat', 'cookie',
 ]);
 
-function isSecretIdentifier(name) {
-  const segments = name
+function identifierSegments(name) {
+  return name
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .toLowerCase()
     .split(/[^a-z0-9]+/);
-  return segments.some((seg) => SECRET_SEGMENTS.has(seg));
+}
+
+function isSecretIdentifier(name) {
+  return identifierSegments(name).some((seg) => SECRET_SEGMENTS.has(seg));
 }
 
 // `identifier`, then either an assignment separator (optional closing quote
@@ -218,12 +235,17 @@ function isSecretIdentifier(name) {
 // matched; the value is read by a sticky regex so a non-secret key never
 // swallows a secret one inside its value (`next=password=x`). The lookbehind
 // confines attempts to identifier starts, so the scan stays linear.
-const KEYED_HEAD_RE = /(?<![\w.-])([A-Za-z_][\w.-]*)(?:["']?\s*(?:=>|={1,3}|:)\s*|(\s+)(?=["']))/g;
+const KEYED_HEAD_RE = /(?<![\w.-])([A-Za-z_][\w.-]*)(?:["'`]?\s*(?:=>|={1,3}|:)\s*|(\s+)(?=["'`]))/g;
 // A quoted value (closing quote optional: an unterminated one runs to the end
 // of the line), or a bare run; a leading `Bearer `/`Basic `/`Token ` scheme
 // word is part of the value. Any length >= 1.
-const KEYED_VALUE_RE = /(?:(?:Bearer|Basic|Token)[ \t]+)?(?:[^\s"']|"[^"\n]*"?|'[^'\n]*'?)+/iy;
-const QUOTED_VALUE_RE = /(?:"[^"\n]+"?|'[^'\n]+'?)/y;
+const KEYED_VALUE_RE = /(?:(?:Bearer|Basic|Token)[ \t]+)?(?:[^\s"'`]|"[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?)+/iy;
+const QUOTED_VALUE_RE = /(?:"[^"\n]+"?|'[^'\n]+'?|`[^`\n]+`?)/y;
+const REST_OF_LINE_RE = /[^\n]+/y;
+// A value that is code, not data: a JSX expression `{item.id}` or an index /
+// call chain `tokens[i]`, `getToken()`. Plain `a.b` is NOT skipped: a dotted
+// secret is still a secret.
+const CODE_VALUE_RE = /^(?:\{[^{}\s]*\}[>/]*|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\[[\w$.'"-]*\]|\([^()\s]*\))(?:\.[A-Za-z_$][\w$]*|\[[\w$.'"-]*\]|\([^()\s]*\))*[;,)]*)$/;
 
 function redactKeyedValues(s) {
   let out = '';
@@ -231,15 +253,52 @@ function redactKeyedValues(s) {
   for (const m of s.matchAll(KEYED_HEAD_RE)) {
     const end = m.index + m[0].length;
     if (m.index < cursor || !isSecretIdentifier(m[1])) continue;
+    // `src/auth.js:12: msg` is a file and a line number, not a key and a value.
+    if (m[1].includes('.') && m[0].endsWith(':') && /\d/.test(s[end] || '')) continue;
     const descriptive = m[2] !== undefined;
-    const re = descriptive ? QUOTED_VALUE_RE : KEYED_VALUE_RE;
+    const re = descriptive ? QUOTED_VALUE_RE : (identifierSegments(m[1]).includes('cookie') ? REST_OF_LINE_RE : KEYED_VALUE_RE);
     re.lastIndex = end;
     const v = re.exec(s);
     if (!v) continue;
+    if (!descriptive && CODE_VALUE_RE.test(v[0])) continue;
     out += s.slice(cursor, m.index) + m[0] + '[redacted]';
     cursor = end + v[0].length;
   }
   return out + s.slice(cursor);
+}
+
+// ---- Command lines and prose ---------------------------------------------
+// A value after a credential flag (`--password x`, `--api-key=x`, `-u user:pw`)
+// and after `-p` only on a line that starts a known client.
+// Each regex restates the flag value: a quoted string, or a run not starting
+// with '-'. Literals, not built strings, so the scanner can read them.
+const CRED_FLAG_RE = /(?<![\w-])(--(?:password|passwd|pass|passphrase|token|secret|api-?key|access-?token|auth-?token|client-?secret|private-?key)(?:=|[ \t]+))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/gi;
+const USER_FLAG_RE = /(?<![\w-])(-u[ \t]+|--user(?:=|[ \t]+))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
+const CLIENT_P_RE = /\b(mysql|mysqldump|mariadb|psql|redis-cli|mongo|mongosh|sshpass)\b([^\n|;&]{0,300}?\s)-p(?:[ \t]+|(?=[^\s-]))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
+const FLAG_PROSE = new Set(['flag', 'option', 'argument', 'param', 'parameter', 'instead', 'is', 'and', 'or', 'in', 'on', 'to', 'the', 'a', 'an', 'not', 'required', 'missing']);
+
+function redactFlags(s) {
+  return s
+    .replace(CRED_FLAG_RE, (m, head, v) => (head.endsWith('=') || !FLAG_PROSE.has(v.toLowerCase()) ? head + '[redacted]' : m))
+    .replace(USER_FLAG_RE, (m, head, v) => (/^[^\s:]*:/.test(v) || head.startsWith('--') ? head + '[redacted]' : m))
+    .replace(CLIENT_P_RE, (m, client, mid, v) => (client === 'psql' && /^\d{1,5}$/.test(v) ? m : `${client}${mid}-p [redacted]`));
+}
+
+// "the password is x", "token was x": a credential word, `is` / `was`, then a
+// value that is not an ordinary word.
+const PROSE_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|jwt|pat|sid|api[ _-]?key|credentials?)[ \t]+(?:is|was)[ \t]+("[^"\n]+"?|'[^'\n]+'?|`[^`\n]+`?|[^\s"'`,;]+)/gi;
+const PROSE_WORDS = new Set([
+  'required', 'missing', 'invalid', 'wrong', 'incorrect', 'empty', 'set', 'not', 'too', 'weak', 'expired', 'valid', 'hashed', 'stored',
+  'the', 'a', 'an', 'unset', 'optional', 'used', 'sent', 'correct', 'in', 'on', 'also', 'still', 'being', 'always', 'never', 'only',
+  'shown', 'visible', 'hidden', 'logged', 'blank', 'null', 'undefined', 'none', 'this', 'that', 'my', 'your', 'our', 'it', 'stale',
+]);
+
+function redactProse(s) {
+  return s.replace(PROSE_RE, (m, v) => {
+    if (PROSE_WORDS.has(v.toLowerCase().replace(/[.!?]+$/, ''))) return m;
+    const tail = /^["'`]/.test(v) ? '' : (v.match(/[.!?]+$/) || [''])[0];
+    return m.slice(0, m.length - v.length) + '[redacted]' + tail;
+  });
 }
 
 /**
@@ -286,11 +345,14 @@ function redactFeedbackText(raw) {
   let s = raw.slice(0, MAX_RAW_TEXT_LEN).replace(/(?![\t\n\r])\p{Cc}/gu, '');
   s = redactPem(s);
   for (const re of VENDOR_TOKEN_RES) s = s.replace(re, '[redacted]');
-  s = s.replace(URL_USERINFO_RE, '$1[redacted]@');
+  s = redactBearer(s);
+  s = s.replace(DB_URL_USERINFO_RE, '$1[redacted]@').replace(URL_USERINFO_RE, '$1[redacted]@');
+  s = redactFlags(s);
   s = redactKeyedValues(s);
+  s = redactProse(s);
   s = s.replace(EMAIL_RE, '[redacted-email]');
   s = redactCardData(s);
-  s = s.replace(LONG_OPAQUE_RE, '[redacted]').replace(BASE64_LINE_RE, '[redacted]');
+  s = s.replace(LONG_OPAQUE_RE, (m) => (GIT_HASH_RE.test(m) ? m : '[redacted]')).replace(BASE64_LINE_RE, '[redacted]');
   s = s.replace(/\s+/g, ' ').trim();
   if (!s) return null;
   return s.slice(0, MAX_TEXT_LEN);
