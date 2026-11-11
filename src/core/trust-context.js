@@ -56,13 +56,147 @@ const TRUST_ENV = 'GATETEST_TRUST';
  * own (`modules.<name>.enabled: false` is a `deferred` entry, `paths.exclude`
  * is the reported `pathFilter`) are not here: they never hide silently.
  */
-const COMMITTED_SOFTENING = Object.freeze([
+const FILE_SOFTENING = [
   { id: 'ignore', source: '.gatetestignore and `ignore` in .gatetest.json', effect: 'suppresses findings by rule, module or path' },
   { id: 'baseline', source: '.gatetest/baseline.json', effect: 'suppresses findings as already known' },
   { id: 'acceptedRisks', source: '.gatetest/accepted-risks.json', effect: 'stops a finding blocking' },
   { id: 'noise', source: 'memory.json and memory/false-positives.json in the .gatetest directory', effect: 'scales a module\'s confidence down until its findings stop blocking' },
   { id: 'flaky', source: 'the flaky-test ledger inside memory.json', effect: 'turns a failing test into a warning' },
+];
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Key paths under `section` in `cfg` whose value differs from the shipped default. */
+function differing(cfg, defaults, section) {
+  const have = isObj(cfg[section]) ? cfg[section] : {};
+  const base = isObj(defaults[section]) ? defaults[section] : {};
+  return Object.keys(have).filter((k) => !same(have[k], base[k])).map((k) => [section, k]);
+}
+
+/** Key paths `modules.<name>.<field>` whose value satisfies `test`. */
+function moduleFields(cfg, field, test) {
+  const mods = isObj(cfg.modules) ? cfg.modules : {};
+  return Object.keys(mods)
+    .filter((m) => isObj(mods[m]) && test(mods[m][field]))
+    .map((m) => ['modules', m, field]);
+}
+
+/**
+ * Every committed CONFIG value that can lower a severity, stop a finding
+ * blocking, change what blocks, or switch a module, suite entry or file off
+ * (AUDIT-1 A, 2026-11-11). The ONE list: `find` returns the key paths present in a
+ * committed config (each is put back to its shipped default); the
+ * untrusted scan applies it through `applyToConfig`, and each id is a
+ * `summary.trust.counts` key beside the file inputs above. A key that only
+ * makes the gate stricter (`gate.modelVerdictsBlock`) is not here: ignoring
+ * it would soften nothing. A new config key that reaches severity or gate
+ * logic is added HERE (tests/audit-gate-untrusted-config.test.js fails
+ * until it is).
+ */
+const CONFIG_SOFTENING = Object.freeze([
+  {
+    id: 'configSeverity', source: '`modules.<name>.severity` in .gatetest.json', effect: 'rewrites a module\'s findings to a lower severity',
+    find: (cfg) => moduleFields(cfg, 'severity', (v) => v !== undefined && v !== null),
+  },
+  {
+    id: 'configEnabled', source: '`modules.<name>.enabled: false` in .gatetest.json', effect: 'switches a module off',
+    find: (cfg) => moduleFields(cfg, 'enabled', (v) => v === false),
+  },
+  {
+    id: 'configReportOnly', source: '`reportOnlyUntil` in .gatetest.json', effect: 'turns the gate into report-only until a date',
+    find: (cfg, defaults) => (cfg.reportOnlyUntil !== undefined && !same(cfg.reportOnlyUntil, defaults.reportOnlyUntil) ? [['reportOnlyUntil']] : []),
+  },
+  {
+    id: 'configThresholds', source: '`thresholds.*` in .gatetest.json', effect: 'moves the line a module blocks at',
+    find: (cfg, defaults) => differing(cfg, defaults, 'thresholds'),
+  },
+  {
+    id: 'configSuites', source: '`suites.*` in .gatetest.json', effect: 'redefines which modules a named suite runs',
+    find: (cfg, defaults) => differing(cfg, defaults, 'suites'),
+  },
+  {
+    id: 'configIncremental', source: '`incremental.skipList`, `alwaysRunList` and `sourceExtensions` in .gatetest.json', effect: 'skips modules or file kinds in an incremental run',
+    find: (cfg, defaults) => differing(cfg, defaults, 'incremental'),
+  },
+  {
+    id: 'configLimits', source: '`maxFileSize` in .gatetest.json', effect: 'refuses files above a size, so they are never read',
+    find: (cfg, defaults) => (cfg.maxFileSize !== undefined && !same(cfg.maxFileSize, defaults.maxFileSize) ? [['maxFileSize']] : []),
+  },
+  {
+    id: 'configGate', source: '`gate.blockOnFailure: false` in .gatetest.json', effect: 'stops a blocked gate failing the process',
+    find: (cfg) => (isObj(cfg.gate) && cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []),
+  },
+  {
+    id: 'configPolicy', source: '`dependencyPolicy.exempt` in .gatetest.json', effect: 'exempts a denied dependency',
+    find: (cfg) => (isObj(cfg.dependencyPolicy) && Array.isArray(cfg.dependencyPolicy.exempt) && cfg.dependencyPolicy.exempt.length > 0
+      ? [['dependencyPolicy', 'exempt']] : []),
+  },
 ]);
+
+const COMMITTED_SOFTENING = Object.freeze([
+  ...FILE_SOFTENING,
+  ...CONFIG_SOFTENING.map(({ id, source, effect }) => ({ id, source, effect })),
+]);
+
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+/**
+ * The effective config of a scan: the committed config with every softening
+ * value put back to the shipped default when the scan is untrusted, and the
+ * list of what was withheld (`[{id, key}]`). Trusted: the config as it is,
+ * nothing withheld. Pure: `raw` is not mutated (copy on write).
+ *
+ * @param {object} raw       the merged config object (`GateTestConfig.config`)
+ * @param {object} defaults  the shipped defaults (`DEFAULT_CONFIG`)
+ * @param {{untrusted: boolean}} resolved  from resolveTrust
+ * @returns {{config: object, withheld: Array<{id: string, key: string}>}}
+ */
+function effectiveConfig(raw, defaults, resolved) {
+  if (!resolved || resolved.untrusted !== true || !isObj(raw)) return { config: raw, withheld: [] };
+  // Copy on write along each withheld path only: every other value is the SAME object the
+  // trusted run reads (a JSON round trip would change values it cannot represent).
+  const config = { ...raw };
+  const base = isObj(defaults) ? defaults : {};
+  const withheld = [];
+  for (const rule of CONFIG_SOFTENING) {
+    for (const keyPath of rule.find(raw, base)) {
+      withheld.push({ id: rule.id, key: keyPath.join('.') });
+      let parent = config;
+      for (const k of keyPath.slice(0, -1)) {
+        parent[k] = isObj(parent[k]) ? { ...parent[k] } : parent[k];
+        parent = parent[k];
+      }
+      const last = keyPath[keyPath.length - 1];
+      const fallback = keyPath.reduce((o, k) => (isObj(o) ? o[k] : undefined), base);
+      if (fallback === undefined) delete parent[last];
+      else parent[last] = clone(fallback);
+    }
+  }
+  return { config, withheld };
+}
+
+/**
+ * Apply `effectiveConfig` to a GateTestConfig in place, once. Both the facade
+ * (`GateTest`, which reads suites and `enabled` before any runner exists) and
+ * the runner (which can be built straight on a config) call it; the second
+ * call returns the first call's list. The list is kept on the config as
+ * `trustWithheld`. Trusted: nothing changes and the list is empty.
+ *
+ * @param {{config: object, trustWithheld?: Array}} cfg  a GateTestConfig
+ * @param {{untrusted: boolean}} resolved
+ * @returns {Array<{id: string, key: string}>}
+ */
+function applyToConfig(cfg, resolved) {
+  if (!cfg || typeof cfg !== 'object' || !isObj(cfg.config)) return [];
+  if (Array.isArray(cfg.trustWithheld) && cfg.trustAppliedAs === (resolved && resolved.mode)) return cfg.trustWithheld;
+  const { DEFAULT_CONFIG } = require('./config');
+  const { config, withheld } = effectiveConfig(cfg.config, DEFAULT_CONFIG, resolved);
+  if (resolved && resolved.untrusted === true) cfg.config = config;
+  Object.defineProperty(cfg, 'trustWithheld', { value: withheld, writable: true, configurable: true, enumerable: false });
+  Object.defineProperty(cfg, 'trustAppliedAs', { value: resolved && resolved.mode, writable: true, configurable: true, enumerable: false });
+  return withheld;
+}
 
 const VALID = new Set(Object.values(TRUST));
 
@@ -215,7 +349,7 @@ function totalOf(counts) {
  *   so a public comment can list it. Empty when nothing was hidden or the scan was
  *   untrusted (it hid nothing); `null` on a trusted run whose list was not built.
  */
-function buildTrustRecord(resolved, counts, suppressed, foreign) {
+function buildTrustRecord(resolved, counts, suppressed, foreign, withheld) {
   const clean = {};
   for (const { id } of COMMITTED_SOFTENING) clean[id] = Math.max(0, Math.floor(Number(counts && counts[id]) || 0));
   const total = totalOf(clean);
@@ -226,8 +360,10 @@ function buildTrustRecord(resolved, counts, suppressed, foreign) {
     softeningApplied: !isUntrusted && total > 0,
     counts: clean,
     total,
+    // Untrusted: the committed config keys that were NOT applied, named. Trusted: none were withheld.
+    withheld: isUntrusted ? cleanWithheld(withheld) : [],
     foreignMarkers: cleanForeign(foreign),
-    disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total, foreignMarkers: cleanForeign(foreign) }),
+    disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total, foreignMarkers: cleanForeign(foreign), withheld: isUntrusted ? cleanWithheld(withheld) : [] }),
     // Untrusted: it hid nothing, so the list is empty. Trusted: the list the run
     // built, or null when it could not be built (a failure is "not listed", which
     // a public comment says out loud; it is never an empty list that reads clean).
@@ -235,6 +371,12 @@ function buildTrustRecord(resolved, counts, suppressed, foreign) {
     suppressedTotal: !isUntrusted && suppressed && Number.isInteger(suppressed.total) ? suppressed.total : 0,
     suppressedTruncated: !isUntrusted && Boolean(suppressed && suppressed.truncated),
   };
+}
+
+function cleanWithheld(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((w) => w && typeof w.key === 'string' && typeof w.id === 'string')
+    .map((w) => ({ id: w.id, key: w.key }));
 }
 
 /**
@@ -292,7 +434,8 @@ function disclosureSentence(trust) {
   const foreign = foreignSentence(trust);
   const join = (base) => (base && foreign ? `${base} ${foreign}` : (base || foreign));
   if (trust.mode === TRUST.UNTRUSTED) {
-    return join(total > 0 ? `Repository-committed softening was not applied (${total} rule${total === 1 ? '' : 's'}): this scan does not take the repository's word for its own findings.` : null);
+    const named = Array.isArray(trust.withheld) && trust.withheld.length > 0 ? ` Config not applied: ${trust.withheld.map((w) => w.key).join(', ')}.` : '';
+    return join(total > 0 ? `Repository-committed softening was not applied (${total} rule${total === 1 ? '' : 's'}): this scan does not take the repository's word for its own findings.${named}` : null);
   }
   if (trust.mode === TRUST.TRUSTED) {
     return join(total > 0 ? `Repository-committed softening was applied to ${total} finding${total === 1 ? '' : 's'} in this run.` : null);
@@ -315,6 +458,9 @@ module.exports = {
   TRUST,
   TRUST_ENV,
   COMMITTED_SOFTENING,
+  CONFIG_SOFTENING,
+  effectiveConfig,
+  applyToConfig,
   resolveTrust,
   isUntrustedEnv,
   runWithTrust,

@@ -37,10 +37,15 @@ const {
 const { GitHubBridge } = require('./core/github-bridge');
 const { GluecronBridge } = require('./core/gluecron-bridge');
 
+const { resolveTrust, applyToConfig: applyTrustToConfig } = require('./core/trust-context');
+
 class GateTest {
   constructor(projectRoot, options = {}) {
     this.projectRoot = projectRoot || process.cwd();
     this.config = new GateTestConfig(this.projectRoot);
+    // AUDIT-1 A: suites and `enabled` are read here, before any runner exists,
+    // so an untrusted scan withholds committed softening config at the facade too.
+    applyTrustToConfig(this.config, resolveTrust(options));
     this.registry = new ModuleRegistry();
     this.options = options;
   }

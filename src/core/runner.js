@@ -650,6 +650,13 @@ class TestResult {
   }
 }
 
+/** `summary.trust.counts` entries for the config keys an untrusted scan did not apply (one per key). */
+function configCounts(withheld) {
+  const counts = {};
+  for (const w of withheld || []) counts[w.id] = (counts[w.id] || 0) + 1;
+  return counts;
+}
+
 class GateTestRunner extends EventEmitter {
   constructor(config, options = {}) {
     super();
@@ -689,6 +696,11 @@ class GateTestRunner extends EventEmitter {
     // that to `options.reportOnly` directly; here it's applied to the
     // config-file fallback path since this constructor is the one place that
     // reads it).
+    // AUDIT-1 A: committed config that softens the gate (severity, report-only
+    // window, thresholds, suites, ...) is applied only when the scan is trusted.
+    // One function (trust-context.js applyToConfig) withholds it and names it.
+    this._trust = _trustContext.resolveTrust(options);
+    this._configWithheld = _trustContext.applyToConfig(config, this._trust);
     const rawReportOnlyUntil = (options.reportOnlyUntil !== undefined && options.reportOnlyUntil !== null)
       ? options.reportOnlyUntil
       : (config && typeof config.get === 'function' ? config.get('reportOnlyUntil') : null);
@@ -735,7 +747,6 @@ class GateTestRunner extends EventEmitter {
     // (public comment, public grade, hosted scan of an unproven repository)
     // loads them only to COUNT what it did not apply, and says so in
     // `summary.trust`.
-    this._trust = _trustContext.resolveTrust(options);
     const ignoreLoaded = _loadIgnoreMatcher(projectRoot, config);
     const penaltiesLoaded = _loadConfidencePenalties(projectRoot);
     this._noiseStatus = _noiseModelStatus(projectRoot);
@@ -755,6 +766,7 @@ class GateTestRunner extends EventEmitter {
       baseline: baselineLoaded ? baselineLoaded.count : 0,
       acceptedRisks: overridesLoaded.length,
       noise: penaltiesLoaded ? Object.keys(penaltiesLoaded).length : 0,
+      ...configCounts(this._configWithheld),
     };
     this._ignoreMatcher = trusted ? ignoreLoaded : null;
     this._confidencePenalties = trusted ? penaltiesLoaded : null;
@@ -1997,7 +2009,7 @@ class GateTestRunner extends EventEmitter {
         acceptedRisks: acceptedRiskOverrides.filter(o => !o.expired).reduce((n, o) => n + o.findings, 0),
         noise: totalFlywheelSoftened,
         flaky: flaky.filter(f => f && f.state === 'quarantined').length,
-      }, suppressedInfo, _foreignMarkers.summarize(this.results)),
+      }, suppressedInfo, _foreignMarkers.summarize(this.results), this._configWithheld),
       suppressedRules,
       // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
       // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this
