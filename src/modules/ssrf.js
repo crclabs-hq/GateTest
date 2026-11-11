@@ -61,6 +61,19 @@
  *            recorded for dashboard confidence.
  *            (rule: `ssrf:library-ok:<rel>:<line>`)
  *
+ * Validation evidence (closed vocabulary, tied to the sink's variable): a call
+ * whose callee segments begin or end with a validating verb and carry no
+ * negating segment (`guard(u)`, `assertPublic(u)`, `ssrfGuard.check(u)`
+ * validate; `skipGuard(u)`, `safeguard(u)` do not), with the variable or a
+ * value derived from it (`new URL(u)`, `.hostname`) among its arguments; or a
+ * comparison / membership test of it in an `if` whose block exits or holds
+ * the sink. Taint scopes are real function scopes (parameters shadow).
+ *
+ * NOT covered (shared misses, by design for now): destructuring renames
+ * (`const { target: url } = req.query`), default parameters as sources,
+ * template-string URLs, object properties (`opts.url`), taint through helper
+ * calls, `axios({ url })`, and validation that is only a schema parse.
+ *
  * TODO(gluecron): host-neutral — pure source scan.
  */
 
@@ -105,16 +118,157 @@ const METADATA_ENDPOINT_RE = /\b(?:169\.254\.169\.254|100\.100\.100\.200|fd00:ec
 // Variable names that strongly suggest user-controlled URL.
 const SUSPICIOUS_VAR_RE = /\b(?:user|target|callback|webhook|redirect|image|source|remote|import|proxy|forward|destination|external|fetch|third[Pp]arty)(?:Url|URL|Uri|URI|Endpoint|Host)\b/;
 
-// Validation-call shapes that suppress findings when present in the
-// window between the taint assignment and the HTTP call.
-// The `\.hostname` alternative sits outside the leading \b: `new URL(x).hostname`
-// has no word boundary between `)` and `.`, so inside it the comparison was never seen.
-const VALIDATION_RE = /\b(?:validateUrl|isValidUrl|assertSafeUrl|checkUrl|isSafeUrl|sanitizeUrl|allowedHosts?|ALLOW_?LIST|HOST_?ALLOW|safeUrl|isAllowedHost|validateHost|SSRF_?FILTER|(?:guard|assertPublic|assertSafe|ssrfCheck|checkSsrf|blockPrivate)\w*\s*\(|\w*Guard\s*\()|\.hostname\s*(?:===|!==|==|!=|in\b)/;
+// ---------------------------------------------------------------------------
+// Scope pass: ONE linear walk over the masked file (no per-brace re-slicing,
+// so cost is linear in file size however long a line is). A `{` opens a
+// FUNCTION scope after a function head, a method head or `=>`; control-flow
+// blocks, object literals and class bodies are plain blocks.
+// ---------------------------------------------------------------------------
+const CONTROL_HEADS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with']);
+const TYPE_PUNCT = new Set([',', ':', '<', '>', '[', ']', '.', '|', '&', '?']); // keep a pending `(...)` across a TS return type
 
-// Control-flow heads: a `{` after one of these opens a block, not a function.
-const CONTROL_HEAD_RE = /\b(?:if|for|while|switch|catch|with|do|else|try|finally)(?:\s+await)?\s*$/;
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of text) {
+    if (ch === '(' || ch === '{' || ch === '[') depth += 1;
+    else if (ch === ')' || ch === '}' || ch === ']') depth -= 1;
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
+  }
+  parts.push(cur);
+  return parts;
+}
+
+// Names a parameter list binds (plain, destructured, defaulted, decorated).
+function paramNames(text) {
+  const names = [];
+  for (let part of splitTopLevel(text)) {
+    part = part.trim().replace(/@[\w$.]+\s*(?:\([^)]*\))?\s*/g, '').replace(/^\.\.\./, '').replace(/^(?:(?:public|private|protected|readonly)\s+)+/, '');
+    if (part[0] === '{' || part[0] === '[') {
+      let depth = 0;
+      let end = part.length;
+      for (let k = 0; k < part.length; k += 1) {
+        if (part[k] === '{' || part[k] === '[') depth += 1;
+        else if (part[k] === '}' || part[k] === ']') { depth -= 1; if (depth === 0) { end = k; break; } }
+      }
+      for (const m of part.slice(0, end).matchAll(/([A-Za-z_$][\w$]*)(?!\s*:)(?![\w$])/g)) names.push(m[1]);
+    } else {
+      const m = part.match(/^[A-Za-z_$][\w$]*/);
+      if (m && m[0] !== 'this') names.push(m[0]);
+    }
+  }
+  return names;
+}
+
+// Brace events per line: {open:true, fn, params} / {open:false, leading}.
+function scopeEvents(masked) {
+  const full = masked.map((l) => l || '').join('\n');
+  const events = masked.map(() => null);
+  const stack = [];
+  let line = 0;
+  let leading = true;
+  let prevTok = '';
+  let prevPrev = '';
+  let pending = null; // the `(...)` group that just closed (kept across a TS return type)
+  let arrowParams = [];
+  let sawClass = false;
+  const emit = (ev) => { (events[line] || (events[line] = [])).push(ev); };
+  const setTok = (t) => { prevPrev = prevTok; prevTok = t; };
+  const n = full.length;
+  for (let p = 0; p < n;) {
+    const ch = full[p];
+    if (ch === '\n') { line += 1; leading = true; p += 1; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { p += 1; continue; }
+    const cc = full.charCodeAt(p);
+    if ((cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || cc === 95 || cc === 36) {
+      let e = p + 1;
+      for (let c = full.charCodeAt(e); (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36; c = full.charCodeAt(e)) e += 1;
+      const id = full.slice(p, e);
+      if (id === 'class') sawClass = true;
+      p = e; leading = false; setTok(id); continue;
+    }
+    if (ch === '=' && full[p + 1] === '>') {
+      arrowParams = pending ? paramNames(full.slice(pending.open + 1, pending.close)) : (/^[A-Za-z_$]/.test(prevTok) ? [prevTok] : []);
+      pending = null; leading = false; setTok('=>'); p += 2; continue;
+    }
+    p += 1;
+    if (ch === '(') {
+      stack.push({ open: p - 1, head: prevTok === '*' && prevPrev === 'function' ? 'function' : prevTok, headPrev: prevPrev });
+      pending = null; leading = false;
+    } else if (ch === ')') {
+      const g = stack.pop();
+      if (g) { g.close = p - 1; pending = g; } else pending = null;
+    } else if (ch === '{') {
+      let fn = false;
+      let params = [];
+      if (prevTok === '=>') { fn = true; params = arrowParams; }
+      else if (!sawClass && pending) {
+        const { head, headPrev } = pending;
+        const control = CONTROL_HEADS.has(head) || (head === 'await' && headPrev === 'for');
+        if (!control && /^[A-Za-z_$]/.test(head)) { fn = true; params = paramNames(full.slice(pending.open + 1, pending.close)); }
+      }
+      emit({ open: true, fn, params });
+      pending = null; sawClass = false; leading = false;
+    } else if (ch === '}') {
+      emit({ open: false, leading });
+      pending = null; sawClass = false;
+    } else if (ch === ';') {
+      pending = null; sawClass = false;
+    } else if (!TYPE_PUNCT.has(ch)) {
+      pending = null;
+    }
+    if (ch !== '}' && ch !== ')' && ch !== ';' && ch !== ',') leading = false;
+    setTok(ch);
+  }
+  return events;
+}
+
+// --- Validation evidence -----------------------------------------------------
+// A validating CALL is a closed vocabulary over the callee's camel/snake/dot
+// SEGMENTS: the last dotted part must begin (or end) with a validating verb and
+// no segment anywhere in the chain may negate it. `guard(u)`, `assertPublic(u)`,
+// `ssrfGuard.check(u)`, `urlGuard(u)` validate; `skipGuard(u)`, `disableGuard(u)`,
+// `safeguard(u)` (one word, no `guard` segment) and `guardless(u)` do not.
+const NEGATING_SEGS = new Set(['skip', 'disable', 'disabled', 'no', 'bypass', 'ignore', 'unsafe', 'without', 'off', 'not', 'mock', 'fake', 'stub', 'noop']);
+const VERB_SEGS = new Set(['validate', 'assert', 'ensure', 'check', 'verify', 'guard', 'sanitize', 'sanitise', 'require', 'allow', 'safe', 'block']);
+const IS_FORM_SEGS = new Set(['safe', 'valid', 'allowed', 'public', 'trusted', 'permitted', 'whitelisted', 'external', 'private', 'internal', 'local', 'loopback', 'reserved']);
+
+const segmentsOf = (name) => name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2').split(/[\s_$-]+/).filter(Boolean).map((x) => x.toLowerCase());
+
+function calleeValidates(chain) {
+  const parts = chain.replace(/\s+/g, '').split('.');
+  if (parts.flatMap(segmentsOf).some((x) => NEGATING_SEGS.has(x))) return false;
+  if (parts[0] === 'assert' && parts.length > 1) return true;
+  const last = segmentsOf(parts[parts.length - 1]);
+  if (last[0] === 'is') return last.slice(1).some((x) => IS_FORM_SEGS.has(x));
+  return VERB_SEGS.has(last[0]) || (last.length > 1 && VERB_SEGS.has(last[last.length - 1]));
+}
 
 const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const PARSE_RE = /\bnew\s+URL\s*\(|\bURL\.parse\s*\(|\burl\.parse\s*\(|\bparseUrl\s*\(|\.(?:hostname|host|origin|protocol)\b/;
+const EXIT_RE = /\b(?:return|throw|continue|break)\b|\bprocess\.exit\s*\(|\.(?:end|send|sendStatus|json|status|redirect|reject)\s*\(|\bnext\s*\(/;
+const TEST_RE = /[!=]==?|\bin\b|\.(?:includes|has|indexOf|some|every)\s*\(/;
+const MAX_SPAN_LINES = 10;
+
+// Index of the bracket closing the one at `open` (text[open] is the opener),
+// bounded to `maxLines` newlines; -1 when not closed inside the bound.
+function matchClose(text, open, maxLines) {
+  const o = text[open];
+  const c = o === '(' ? ')' : o === '{' ? '}' : ']';
+  let depth = 0;
+  let nl = 0;
+  for (let k = open; k < text.length; k += 1) {
+    const ch = text[k];
+    if (ch === '\n' && (nl += 1) > maxLines) return -1;
+    if (ch === o) depth += 1;
+    else if (ch === c) { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
+
+// A comparison against null / undefined / '' / a number says nothing about the host.
+const stripTrivial = (t) => t.replace(/[!=]==?\s*(?:null|undefined|NaN|\d[\w.]*|(["'`])\1)(?![\w$])|(?<![\w$])(?:null|undefined)\s*[!=]==?|typeof\s+[\w$.]+\s*[!=]==?\s*\S+/g, '');
 
 // SSRF-filter library imports anywhere in the file → library-ok.
 const SSRF_LIB_RE = /(?:require\s*\(\s*['"]|from\s+['"])(?:ssrf-req-filter|ssrf-filter|request-filtering-agent|safe-url|ssrfcheck|@[^/]+\/ssrf[^'"]*)['"]/;
@@ -192,6 +346,7 @@ class SSRFModule extends BaseModule {
     // `switch`/`catch` blocks and nested callbacks never wipe the taint.
     const stack = [{ fn: true, map: new Map(), startLine: 0 }];
 
+    const allEvents = scopeEvents(masked);
     let pendingAfter = [];
     for (let i = 0; i < lines.length; i += 1) {
       this._applyEvents(stack, pendingAfter, i);
@@ -199,9 +354,9 @@ class SSRFModule extends BaseModule {
       const code = masked[i] || '';
       if (!code.trim()) continue;
 
-      // Scope events: leading `}` close before this line's code, opens apply
-      // before it, any close after an open applies after it.
-      const events = this._braceEvents(masked, i);
+      // Scope events for this line (from the one-pass scope walk): leading `}`
+      // close first, opens apply before the line's code, later closes after it.
+      const events = allEvents[i] ? [...allEvents[i]] : [];
       while (events.length && !events[0].open && events[0].leading) this._applyEvents(stack, [events.shift()], i);
       const closeAt = events.findIndex((e) => !e.open);
       const before = closeAt < 0 ? events : events.slice(0, closeAt);
@@ -231,13 +386,6 @@ class SSRFModule extends BaseModule {
           const clean = name.trim().split(/[:=\s]/)[0];
           if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) top().map.set(clean, i);
         }
-      }
-
-      // --- Validation call clears taint on referenced vars ---
-      if (VALIDATION_RE.test(code)) {
-        // crude: any identifier passed to a validator gets untainted
-        const valArgs = code.match(/\b(?:validateUrl|isValidUrl|assertSafeUrl|checkUrl|isSafeUrl|sanitizeUrl)\s*\(\s*([A-Za-z_$][\w$]*)/);
-        if (valArgs) this._forgetTaint(stack, valArgs[1]);
       }
 
       // --- HTTP client call site ---
@@ -328,47 +476,15 @@ class SSRFModule extends BaseModule {
     return issues;
   }
 
-  // Does the `{` at `col` of masked[i] open a FUNCTION body (declaration,
-  // method, arrow or function expression)? Control-flow blocks, object
-  // literals and class bodies are not function scopes.
-  _opensFunction(masked, i, col) {
-    const before = masked.slice(Math.max(0, i - 8), i).join('\n') + '\n' + (masked[i] || '').slice(0, col);
-    const t = before.replace(/\s+$/, '');
-    if (/=>$/.test(t)) return true;
-    if (!t.endsWith(')') && !/\)\s*:\s*[^(){};=]*$/.test(t)) return false;
-    let end = t.lastIndexOf(')');
-    if (!t.endsWith(')')) end = t.search(/\)\s*:\s*[^(){};=]*$/);
-    let depth = 0;
-    let open = -1;
-    for (let k = end; k >= 0; k -= 1) {
-      if (t[k] === ')') depth += 1;
-      else if (t[k] === '(') { depth -= 1; if (depth === 0) { open = k; break; } }
-    }
-    if (open < 0) return false;
-    const head = t.slice(0, open).replace(/\s+$/, '');
-    if (CONTROL_HEAD_RE.test(head)) return false;
-    return /(?:\bfunction\s*\*?\s*[\w$]*|[\w$]+)$/.test(head);
-  }
-
-  // Brace events of a masked line, in order: {open, fn} / {close, leading}.
-  _braceEvents(masked, i) {
-    const code = masked[i] || '';
-    const events = [];
-    let leading = true;
-    for (let j = 0; j < code.length; j += 1) {
-      const ch = code[j];
-      if (ch === '{') { leading = false; events.push({ open: true, fn: this._opensFunction(masked, i, j) }); }
-      else if (ch === '}') { events.push({ open: false, leading }); }
-      else if (!/[\s)\];,]/.test(ch)) leading = false;
-    }
-    return events;
-  }
-
   // Taint lives per FUNCTION scope on a brace stack: leaving a function drops
   // its taint, leaving a nested callback or block keeps the handler's.
   _applyEvents(stack, events, line) {
     for (const ev of events) {
-      if (ev.open) stack.push({ fn: ev.fn, map: ev.fn ? new Map() : null, startLine: line });
+      if (ev.open) {
+        const map = ev.fn ? new Map() : null;
+        if (map) for (const name of ev.params || []) map.set(name, null); // a parameter shadows outer taint
+        stack.push({ fn: ev.fn, map, startLine: line });
+      }
       else if (stack.length > 1) stack.pop();
     }
   }
@@ -387,18 +503,56 @@ class SSRFModule extends BaseModule {
     for (const s of this._fnScopes(stack)) if (s.map.get(name) != null) s.map.set(name, null);
   }
 
-  // Validation evidence on THIS variable: a validator or allowlist line in
-  // lines[from..to] that mentions the variable, or a value derived from it
-  // (`const u = new URL(url)`, `const host = u.hostname`). A validator that
-  // only names some other value proves nothing about the sink's argument.
+  // Validation evidence on THIS variable, over lines[from..to] (the last line
+  // is the sink). Three shapes count, each tied to the variable or a value
+  // DERIVED from it (`new URL(v)`, `.hostname`/`.host`/`.origin` of it, one
+  // intermediate allowed): a call to a validating callee (calleeValidates)
+  // with it among its arguments, however the call wraps; a comparison or
+  // membership test of it in an `if` whose block exits or contains the sink;
+  // or such a test gating the sink on its own line (`&&`, `?`).
   _validatedBetween(masked, from, to, seeds) {
+    const lines = masked.slice(from, to + 1);
+    const W = lines.join('\n');
+    const sinkLine = lines[lines.length - 1] || '';
+    const sinkOff = W.length - sinkLine.length;
+    const names = this._derivedNames(W, seeds);
+    const mention = new RegExp(`(?<![\\w$.])(?:${[...names].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\w$])`);
+    return this._validatingCall(W, mention) || this._exitingTest(W, mention, sinkOff)
+      || (/&&|\?/.test(sinkLine) && mention.test(sinkLine) && TEST_RE.test(stripTrivial(sinkLine)));
+  }
+
+  _derivedNames(W, seeds) {
     const names = new Set(seeds);
-    const mentions = (txt) => [...names].some((n) => new RegExp(`(?<![\\w$.])${escapeRe(n)}(?![\\w$])`).test(txt));
-    for (let k = from; k <= to; k += 1) {
-      const code = masked[k] || '';
-      const decl = code.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(.*)$/);
-      if (decl && mentions(decl[2])) names.add(decl[1]);
-      if (VALIDATION_RE.test(code) && mentions(code)) return true;
+    const mention = () => new RegExp(`(?<![\\w$.])(?:${[...names].map(escapeRe).join('|')})(?![\\w$])`);
+    for (const m of W.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]*)/g)) {
+      const rhs = m[2].split('\n').slice(0, 3).join(' ');
+      if (PARSE_RE.test(rhs) && mention().test(rhs)) names.add(m[1]);
+    }
+    return names;
+  }
+
+  _validatingCall(W, mention) {
+    for (const m of W.matchAll(/([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/g)) {
+      if (!calleeValidates(m[1])) continue;
+      const open = m.index + m[0].length - 1;
+      const close = matchClose(W, open, MAX_SPAN_LINES);
+      if (mention.test(W.slice(open + 1, close < 0 ? W.length : close))) return true;
+    }
+    return false;
+  }
+
+  _exitingTest(W, mention, sinkOff) {
+    for (const m of W.matchAll(/\bif\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const close = matchClose(W, open, MAX_SPAN_LINES);
+      const cond = W.slice(open + 1, close < 0 ? W.length : close);
+      if (close < 0 || !mention.test(cond) || !TEST_RE.test(stripTrivial(cond))) continue;
+      let q = close + 1;
+      while (q < W.length && /\s/.test(W[q])) q += 1;
+      let end;
+      if (W[q] === '{') { end = matchClose(W, q, 60); if (end < 0) end = W.length; }
+      else { end = W.indexOf(';', q); if (end < 0) end = W.length; }
+      if (EXIT_RE.test(W.slice(q, end + 1)) || end >= sinkOff) return true;
     }
     return false;
   }

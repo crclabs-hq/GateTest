@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 
 const SSRFModule = require('../src/modules/ssrf');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 
 async function scanKeep(files) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ssrf-gc-'));
@@ -71,4 +72,65 @@ describe('ssrf — validation must concern the sink variable', () => {
     'async function h(req, res) {\n  let url = String(req.body.url).trim();\n  if (!url) { return res.sendStatus(400); }\n  const g = await guard(url);\n  await fetch(url);\n}\n'));
   it('FIRES: a guard(...) call on a different value does not clear the finding', () => fires(
     'async function h(req, res, other) {\n  let url = String(req.body.url).trim();\n  if (!url) { return res.sendStatus(400); }\n  const g = await guard(other);\n  await fetch(url);\n}\n'));
+});
+
+const body = (lines) => 'function h(req) {\n  const url = req.query.url;\n' + lines.map((l) => '  ' + l + '\n').join('') + '  await fetch(url);\n}\n';
+
+describe('ssrf — validation by call is a closed vocabulary of segments', () => {
+  for (const call of ['guard(url)', 'assertPublic(url)', 'ssrfGuard.check(url)', 'this.guard.check(url)', 'await urlGuard(url)', 'validateUrl(url)', 'ensureSafe(url)', 'verifyHost(url)']) {
+    it(`QUIET: ${call}`, () => quiet(body([call + ';'])));
+  }
+  for (const call of ['skipGuard(url)', 'disableGuard(url)', 'safeguard(url)', 'guardless(url)', 'noCheck(url)', 'bypassValidation(url)', 'logger.info(url)']) {
+    it(`FIRES: ${call}`, () => fires(body([call + ';'])));
+  }
+  it('QUIET: validation call split across lines', () => quiet(body(['validateUrl(', '  url', ');'])));
+  it('FIRES: validation call on a different variable', () => fires(body(['validateUrl(other);'])));
+});
+
+describe('ssrf — derived-value validation needs a test that exits', () => {
+  it('QUIET: host from new URL(url).hostname, membership test, throw', () => quiet(body(['const host = new URL(url).hostname;', 'if (!ALLOWED.has(host)) throw new Error("x");'])));
+  it('QUIET: host compared, return', () => quiet(body(['const host = new URL(url).hostname;', 'if (host !== "a.example") return;'])));
+  it('QUIET: derived through one intermediate', () => quiet(body(['const u = new URL(url);', 'const host = u.hostname;', 'if (!SAFE_LIST.includes(host)) { return res.status(400).end(); }'])));
+  it('QUIET: positive gate with the sink inside the block', () => quiet('function h(req) {\n  const url = req.query.url;\n  const host = new URL(url).hostname;\n  if (ALLOWED.has(host)) {\n    await fetch(url);\n  }\n}\n'));
+  it('FIRES: membership test whose block does not exit', () => fires(body(['const host = new URL(url).hostname;', 'if (!ALLOWED.has(host)) log("x");'])));
+  it('FIRES: derived value comes from a different variable', () => fires(body(['const host = new URL(other).hostname;', 'if (!ALLOWED.has(host)) throw new Error("x");'])));
+  it('FIRES: allow-list BUILT from the tainted value', () => fires(body(['const allowedHosts = [url];'])));
+  it('FIRES: comparison with an empty block', () => fires(body(['if (url.hostname === undefined) {}'])));
+  it('FIRES: null check is not host validation', () => fires(body(['if (url == null) return;'])));
+});
+
+describe('ssrf — parameters shadow outer taint', () => {
+  const cases = {
+    'nested function parameter': 'function a(req) {\n  const url = req.query.url;\n  function inner(url) {\n    fetch(url);\n  }\n}\n',
+    'later top-level parameter after a module-level taint': 'const url = req.query.url;\nfunction b(url) {\n  fetch(url);\n}\n',
+    'destructured parameter': 'function a(req) {\n  const url = req.query.url;\n  const go = ({ url }) => {\n    fetch(url);\n  };\n}\n',
+    'defaulted parameter': 'function a(req) {\n  const url = req.query.url;\n  const go = (url = "x") => {\n    fetch(url);\n  };\n}\n',
+    'arrow parameter without parentheses': 'function a(req) {\n  const url = req.query.url;\n  const go = url => {\n    fetch(url);\n  };\n}\n',
+    'arrow parameter with parentheses': 'function a(req) {\n  const url = req.query.url;\n  [1].map((url) => {\n    fetch(url);\n  });\n}\n',
+  };
+  for (const [name, src] of Object.entries(cases)) it(`QUIET: ${name}`, () => quiet(src));
+  it('FIRES: callback that does not redeclare it still sees the handler taint', () => fires(
+    'function a(req) {\n  const url = req.query.url;\n  [1].map((x) => {\n    fetch(url);\n  });\n}\n'));
+});
+
+describe('ssrf — scope controls (each fails under a named mutation)', () => {
+  // Fails if `if (...) {` is treated as a function scope again (taint declared in the block is dropped at its `}`).
+  it('FIRES: var declared tainted inside an if block, sunk after it', () => fires(
+    'function h(req) {\n  var url;\n  if (req.query.go) {\n    var url = req.query.url;\n  }\n  await fetch(url);\n}\n'));
+  // Fails if the scope is not popped at `}`: a sibling that uses an UNDECLARED free `url`.
+  it('QUIET: sibling function using a free url after a function whose local url was tainted', () => quiet(
+    'function a(req) {\n  const url = req.query.url;\n  log(url);\n}\nfunction b() {\n  await fetch(url);\n}\n'));
+});
+
+describe('ssrf — cost grows linearly with line length', () => {
+  it('one long line of balanced braces', async () => {
+    const mod = new SSRFModule();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ssrf-perf-'));
+    try {
+      const unit = 'function f(a){if(a){return {x:1}}}';
+      const fileFor = (n) => { const f = path.join(tmp, `m${n}.js`); fs.writeFileSync(f, unit.repeat(n)); return f; };
+      const result = { addCheck() {} };
+      await assertNotSuperlinear(assert, 'ssrf _scanFile one-line input', (n) => { const f = fileFor(n); return () => mod._scanFile(f, tmp, result); }, { sizes: [500, 4000] });
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
 });
