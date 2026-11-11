@@ -134,6 +134,14 @@ describe('a customer\'s paid run reads with no server credential from every entr
     noLeak('webhook job');
   });
 
+  it('(a2) a schemeless repository (as checkout stores it) is bound, parsed and scoped the same way: not "Invalid repository URL", still no host read', async () => {
+    const { runScanJob } = require(path.join(ROOT, 'website', 'app', 'lib', 'scan-executor.ts'));
+    const out = await runScanJob({ jobId: 'job_2', sessionId: 'cs_1', paymentIntentId: 'pi_1', repoUrl: 'github.com/acme/widgets', tier: 'scan_fix' });
+    assert.equal(out.skipped, false);
+    assert.doesNotMatch(out.result.error || '', /Invalid repository URL/);
+    noLeak('schemeless webhook job');
+  });
+
   it('(b) the scan route for a customer session', async () => {
     const POST = loadRoute('website/app/api/scan/run/route.ts', {}).POST;
     const res = await POST(req({ repoUrl: REPO, sessionId: 'cs_1', tier: 'scan_fix' }));

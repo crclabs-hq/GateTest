@@ -53,6 +53,14 @@ describe('decidePaidSession: repository', () => {
     }
   });
 
+  it('a schemeless address is bound like a full one, and a schemeless address on the other host is still refused', () => {
+    const on = (repoUrl) => decidePaidSession({ capability: 'fix', session: paid({ repoUrl: 'github.com/Acme/Widgets' }), target: { repoUrl } });
+    assert.equal(on('https://github.com/acme/widgets').ok, true);
+    assert.equal(on('github.com/acme/widgets').ok, true);
+    assert.equal(on('gluecron.com/acme/widgets').reason, 'target_mismatch');
+    assert.equal(on('git@github.com:acme/widgets').reason, 'target_invalid');
+  });
+
   it('refuses an unpaid session and an unreadable request target', () => {
     assert.equal(decidePaidSession({ capability: 'fix', session: paid({ paid: false }), target: { repoUrl: 'https://github.com/acme/widgets' } }).reason, 'not_paid');
     assert.equal(decidePaidSession({ capability: 'fix', session: paid(), target: { repoUrl: '' } }).reason, 'target_invalid');

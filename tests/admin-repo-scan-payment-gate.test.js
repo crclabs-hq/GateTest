@@ -157,7 +157,10 @@ describe('the tab and the route share one parser', () => {
   it('accepts both hosts, exact', () => {
     assert.deepEqual(parseHostedRepoUrl('https://github.com/Acme/app.git'), { host: 'github', owner: 'Acme', repo: 'app' });
     assert.deepEqual(parseHostedRepoUrl(' https://www.gluecron.com/acme/app/tree/main '), { host: 'gluecron', owner: 'acme', repo: 'app' });
-    for (const bad of ['', 'github.com/acme/app', 'ftp://github.com/acme/app', 'https://github.com/acme', 'https://github.com/../app', 'https://x.example/github.com/a/b', null]) {
+    // A scheme is optional (checkout stores the address as typed; repo-url.js withScheme): the same
+    // address the paid binding accepts. Everything that is not exactly a hosted repository stays refused.
+    assert.deepEqual(parseHostedRepoUrl('github.com/acme/app'), { host: 'github', owner: 'acme', repo: 'app' });
+    for (const bad of ['', 'git@github.com:acme/app', 'ftp://github.com/acme/app', 'https://github.com/acme', 'https://github.com/../app', 'https://x.example/github.com/a/b', null]) {
       assert.equal(parseHostedRepoUrl(bad), null, String(bad));
     }
   });

@@ -327,6 +327,16 @@ describe('webhook-started paid scan (item 5) and its race with the browser', () 
     assert.deepEqual(calls.loadRepoFiles[0].slice(0, 2), ['acme', 'widgets']);
   });
 
+  it('a repository typed without a scheme (what checkout accepts and stores) is bound AND scanned as the same github repository', async () => {
+    const { runScanJob } = loadExecutor();
+    for (const typed of ['github.com/acme/widgets', 'www.github.com/acme/widgets']) {
+      calls.loadRepoFiles.length = 0; claimTable.clear();
+      const out = await runScanJob(jobParams({ repoUrl: typed }));
+      assert.equal(out.skipped, false, `${typed}: ${out.reason}`);
+      assert.deepEqual(calls.loadRepoFiles[0].slice(0, 2), ['acme', 'widgets'], typed);
+    }
+  });
+
   it('a git-host outage keeps its own reason (not rewritten to "not public") and counts as a failed try', async () => {
     const { runScanJob } = loadExecutor();
     state.hostOutage = true;

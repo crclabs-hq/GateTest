@@ -19,13 +19,32 @@ const HOSTS = Object.freeze({
 const SEGMENT = /^[A-Za-z0-9._-]{1,100}$/;
 
 /**
+ * The ONE rule for an address typed without a scheme (checkout accepts and stores
+ * "github.com/acme/widgets" as typed): prefix https://. paid-session.js binds with the
+ * same helper, so the binding and the scan can never read one string two ways.
+ * A schemeless address must start with a bare host token (letters, digits, dots,
+ * hyphens, optional :port) followed by / ? # or the end: userinfo ("a@github.com/..."),
+ * the scp form ("git@github.com:a/b"), a leading "//" and backslashes are not addresses.
+ * @param {unknown} raw
+ * @returns {string | null} an absolute URL string, or null when it is not an address
+ */
+function withScheme(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s;
+  return /^[A-Za-z0-9.-]+(:\d+)?([/?#]|$)/.test(s) ? `https://${s}` : null;
+}
+
+/**
  * @param {unknown} raw
  * @returns {{ host: 'github' | 'gluecron', owner: string, repo: string } | null}
  */
 function parseHostedRepoUrl(raw) {
   if (typeof raw !== 'string' || raw.length > 300) return null;
+  const full = withScheme(raw);
+  if (full === null) return null;
   let url;
-  try { url = new URL(raw.trim()); } catch { return null; }
+  try { url = new URL(full); } catch { return null; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
   const host = HOSTS[url.hostname.toLowerCase()];
   if (!host) return null;
@@ -37,4 +56,4 @@ function parseHostedRepoUrl(raw) {
   return { host, owner, repo };
 }
 
-module.exports = { parseHostedRepoUrl };
+module.exports = { parseHostedRepoUrl, withScheme };

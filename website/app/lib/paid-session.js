@@ -18,6 +18,7 @@
  */
 
 const { parseRepo } = require('./repo-ownership');
+const { withScheme } = require('./repo-url');
 
 /** Which tiers grant which capability. The tier ids are the checkout tier table's (checkout-tiers.ts). */
 const CAPABILITY_TIERS = Object.freeze({
@@ -36,12 +37,12 @@ const REASONS = Object.freeze({
   target_mismatch: 'This checkout session was bought for a different target.',
 });
 
-const withScheme = (s) => (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
 
 /** "github.com/Owner/Repo.git" or a full URL -> { host, owner, name, key } (lower case) or null. */
 function canonicalRepo(raw) {
   if (typeof raw !== 'string' || raw.trim() === '') return null;
-  const parsed = parseRepo(withScheme(raw.trim()));
+  const full = withScheme(raw);
+  const parsed = full === null ? null : parseRepo(full);
   if (!parsed) return null;
   const [host, owner, name] = parsed.key.split('/');
   if (!host || !owner || !name) return null;
@@ -52,7 +53,9 @@ function canonicalRepo(raw) {
 function canonicalSiteHost(raw) {
   if (typeof raw !== 'string' || raw.trim() === '') return null;
   let u;
-  try { u = new URL(withScheme(raw.trim())); } catch { return null; } // error-ok: an unparseable address is refused as target_invalid
+  const full = withScheme(raw);
+  if (full === null) return null;
+  try { u = new URL(full); } catch { return null; } // error-ok: an unparseable address is refused as target_invalid
   if (!/^https?:$/.test(u.protocol) || !u.hostname.includes('.')) return null;
   return u.host.toLowerCase().replace(/\.$/, '');
 }
