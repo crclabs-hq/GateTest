@@ -312,6 +312,14 @@ const MUST_GO_3 = [
   ['password = passwords[Hunter]', 'Hunter'], ['password = password(Hunter)', 'Hunter'], ['token = token(Zq)', 'Zq'], ['secret = secrets[Zq]', 'Zq'], ['password: password(Summer)', 'Summer'],
   ['password=<' + Z + '>', Z], ['curl --user \\\n' + 'bob:' + Z, Z], ['Set-Cookie: sid=abc123def456; HttpOnly; Secure', 'abc123def456'], ['Set-Cookie: sid=' + Z + '; Path=/; SameSite=Lax', Z],
   ['Cookie: a=' + Z + '; b=' + V, V],
+  // round four: no member-path shape exemption, whole-value placeholders, real header names only, narrow index, dash forms, typed assignment
+  ['config.password = hunter.two', 'hunter.two'], ['db.password = Zq9x.Tr4m', 'Zq9x.Tr4m'], ['this.secret = abc.def123', 'abc.def123'],
+  ['config.password = Hunter.Two9', 'Hunter.Two9'], ['user.password = pass.word', 'pass.word'], ['db.pass = sunshine.2024', 'sunshine.2024'],
+  ['token=$TOKENabc', 'TOKENabc'], ['token=${tok}x', 'tok}x'], ['password: <token>x9', 'x9'],
+  ['Access-Control-Token: ' + Z, Z], ['Access-Control-Allow-Secret: ' + Z, Z], ['Access-Control-Allow-Credentials: ' + V, V],
+  ['password = passwords[abc]', 'abc'], ['password = passwords[sun]', 'sun'], ['password = password(abc)', 'abc'], ['password = passwords[dog]', 'dog'],
+  ['password - ' + Z, Z], ['Password \u2014 ' + Z, Z], ['Password \u2013 ' + Z, Z], ['the password - ' + Z + '.', Z],
+  ['password: string = ' + V, V], ['secret: str = ' + V, V], ['password: string = "' + V + '"', V],
 ];
 
 const MUST_STAY_3 = [
@@ -336,6 +344,13 @@ const MUST_STAY_3 = [
   // 5
   'ci-security:tag-pin:src/a.js:12', 'cookie-sec:src/app.js:40', 'secrets:commented-fallback:x.js', 'SESSION_COOKIE_SECURE = False', 'Access-Control-Allow-Credentials: true',
   // round three: real finding messages come back whole
+  // round four
+  'token=$TOKEN', 'token=${TOKEN}', 'password = config.password', 'password = process.env.DB_PASSWORD', 'secret = req.body.secret', 'token = request.token',
+  'key = options.key', 'password = this.password;', 'secret: settings.SECRET', 'Access-Control-Allow-Credentials: true', 'Access-Control-Allow-Credentials: false',
+  'Access-Control-Allow-Origin: *', 'Access-Control-Allow-Headers: Content-Type', 'Access-Control-Max-Age: 600', 'Access-Control-Expose-Headers: X-Id',
+  'password = passwords[i]', 'password = passwords[id]', 'token = tokens[name]', 'secret = secrets[key]', 'password = getPassword()',
+  'secret \u2014 see the docs', 'pin \u2014 supply-chain risk', 'password - see below',
+  'password: string', 'secret: str', 'password: string = $PASSWORD',
   '`Access-Control-Allow-Origin: *` co-occurs with `Access-Control-Allow-Credentials: true` \u2014 cross-site credentialed reads are possible',
   '"lodash": "*" is a wildcard/latest pin \u2014 supply-chain risk', 'the pin \u2014 supply-chain risk',
   "Unexpected token '%' in JSON at position 0", 'Unexpected token < in JSON', 'unexpected token }',
@@ -343,7 +358,7 @@ const MUST_STAY_3 = [
   'Expected: scan that host with a token (--crawl-header "Authorization: ...").', 'Add the HttpOnly flag: Set-Cookie: sid=...; HttpOnly; Secure; SameSite=Lax',
   'Set-Cookie: sid=[redacted]; HttpOnly; Secure; SameSite=Lax', 'fetch(url, { credentials: include })', 'credentials: same-origin', 'Authorization: ...', 'token: <token>', 'password: ***', 'password: REDACTED',
   'Pass `timeout: false` beside the call', 'Use `valueFrom: { secretKeyRef: { name: ..., key: ... } }` so the value lives in a Secret', 'Authorization: Bearer $TOKEN', 'Give the crawler a session: --crawl-header "Authorization: Bearer $TOKEN", --crawl-cookie "session=..."',
-  'req.session.userId = user._id;', 'password: <Zq9xTr4m>'.replace('<Zq9xTr4m>', '<token>'),
+  'password: <Zq9xTr4m>'.replace('<Zq9xTr4m>', '<token>'),
   'password: xxx', 'secret: \u2026', "{ 'set-cookie': string | string[] }", 'secret_key: str', 'cookie "x" is set',
   'Why is the cookie-sec flagged?', 'cookie banner removed', 'a cookie: is set',
 ];

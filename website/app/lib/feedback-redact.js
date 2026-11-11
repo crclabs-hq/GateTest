@@ -275,12 +275,13 @@ const BLOCK_SCALAR_RE = /(?:[ \t]*\n[ \t]+[^\n]*)+/y;
 // identifier or the stem (`token = tokens[i]`, `session = getSession()`). Everything else
 // under a secret key is redacted, a declaration (`const password = ...`) included.
 const JSX_VALUE_RE = /^\{[^{}\s]*\}[>/]*$/;
-const MEMBER_PATH_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
+// A right side rooted in a known code root and identifiers all the way: `process.env.X`, `req.body.x`, `this.x`.
+const ROOTED_PATH_RE = /^(?:process\.env|req\.body|req\.query|req\.params|request|os\.environ|env|config|settings|this|self|options|opts|args|params|props)(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
 const CALL_HEAD_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?=[[(])/;
 const CALL_GROUP_RE = /\[([^[\]\s]*)\]|\(([^()\s]*)\)|\.[A-Za-z_$][\w$]*/y;
 const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
 // A value that stands for a value: dots, an ellipsis, <token>, xxx, ***, REDACTED.
-const PLACEHOLDER_RE = /^(?:\$\{?[A-Za-z_]\w*\}?|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted[^\]]*\])$/;
+const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted[^\]]*\])$/;
 function isPlaceholder(v) {
   return PLACEHOLDER_RE.test(v.replace(/^(?:Bearer|Basic|Token)\s+/i, '').replace(/^["'`]+|["'`,;)]+$/g, ''));
 }
@@ -354,8 +355,7 @@ function redactCookiePairs(rest) {
 
 function isQuietCode(name, head, value) {
   if (JSX_VALUE_RE.test(value)) return name === 'key' && head === 'key=';
-  // `req.session.userId = user._id`: a member assigned from a member path is code.
-  if (name.includes('.') && head.includes('=') && MEMBER_PATH_RE.test(value)) return true;
+  if (ROOTED_PATH_RE.test(value)) return true;
   const call = CALL_HEAD_RE.exec(value);
   if (!call) return false;
   const stem = call[1].toLowerCase();
@@ -367,7 +367,7 @@ function isQuietCode(name, head, value) {
     const g = CALL_GROUP_RE.exec(value);
     if (!g) break;
     const inner = g[1] !== undefined ? g[1] : g[2];
-    if (inner && !(/^[a-z]{1,3}$/.test(inner) || stems.includes(inner.toLowerCase()) || inner.toLowerCase() === stem)) return false;
+    if (inner && !/^(?:[A-Za-z]|idx|key|id|name)$/.test(inner)) return false;
     at += g[0].length;
   }
   return /^[;,)]*$/.test(value.slice(at));
@@ -394,15 +394,31 @@ function isQuietProse(name, head, value, after) {
 }
 
 /** A key that is a standard HTTP header or fetch option name, not a credential: Access-Control-Allow-Credentials. */
-function isStandardName(name) {
-  return /^access-control-/i.test(name);
+const ACCESS_CONTROL_RE = /^access-control-(?:allow-(?:origin|credentials|headers|methods)|expose-headers|max-age|request-(?:headers|method))$/i;
+function isStandardName(name, value) {
+  if (!ACCESS_CONTROL_RE.test(name)) return false;
+  return !/credentials$/i.test(name) || /^(?:true|false)$/.test(value);
+}
+
+const TYPED_SEP_RE = /[ \t]*={1,3}[ \t]*/y;
+const TYPE_WORDS = new Set(['string', 'number', 'boolean', 'any', 'unknown', 'object', 'str', 'int', 'bool', 'float', 'bytes']);
+/** `password: string = hunter2x`: a type word then `=` and a value; the value goes, the type stays. */
+function typedAssignment(s, end, value) {
+  if (!TYPE_WORDS.has(value.toLowerCase())) return null;
+  TYPED_SEP_RE.lastIndex = end + value.length;
+  const sep = TYPED_SEP_RE.exec(s);
+  if (!sep) return null;
+  KEYED_VALUE_RE.lastIndex = end + value.length + sep[0].length;
+  const v = KEYED_VALUE_RE.exec(s);
+  if (!v || !v[0] || isPlaceholder(v[0]) || v[0].startsWith('[redacted')) return null;
+  return [value.length + sep[0].length + v[0].length, value + sep[0] + '[redacted]'];
 }
 
 /** [length of the value after the key, replacement text] for what must go, or null to leave this match alone. */
 function keyedValueSpan(s, m, end) {
   const name = m[1];
   const descriptive = m[2] !== undefined;
-  if (isFileLine(name, m[0], s, end) || isRuleIdKey(s, m.index, name, m[0]) || isStandardName(name)) return null;
+  if (isFileLine(name, m[0], s, end) || isRuleIdKey(s, m.index, name, m[0])) return null;
   const segs = identifierSegments(name);
   let re = KEYED_VALUE_RE;
   if (descriptive) re = QUOTED_VALUE_RE;
@@ -421,7 +437,9 @@ function keyedValueSpan(s, m, end) {
     return code || segs.includes('cookie') || inner.length < 3 || !/[A-Za-z0-9]/.test(inner) || isPlaceholder(v[0]) ? null : [v[0].length, '[redacted]'];
   }
   const value = openQuoteValue(s, m.index, name, end, v[0]);
-  if (isPlaceholder(value) || isQuietCode(name, m[0], value)) return null;
+  if (isStandardName(name, value) || isPlaceholder(value) || isQuietCode(name, m[0], value)) return null;
+  const typed = typedAssignment(s, end, value);
+  if (typed) return typed;
   if (isQuietProse(name, m[0], value, s.slice(end + value.length, end + value.length + 40))) return null;
   let len = value.length;
   if (/^[|>][+-]?$/.test(value)) { BLOCK_SCALAR_RE.lastIndex = end + len; const b = BLOCK_SCALAR_RE.exec(s); if (b) len += b[0].length; }
@@ -475,6 +493,9 @@ const NETRC_RE = /\b(login\s+\S+\s+password\s+)("[^"\n]*"?|'[^'\n]*'?|\S+)/g;
 // "the password is x", "token was x", "password is: x", "password -> x", "Password - x".
 const PROSE_IS_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|jwt|pat|sid|api[ _-]?key|credentials?)[ \t]+(?:(?:is|was)[ \t]*:?|->|=>)[ \t]+("[^"\n]+"?|'[^'\n]+'?|`[^`\n]+`?|[^\s"'`]+)([ \t]+[a-z]+(?![\w-]))?/gi;
 // "password (x)" and "pw x" / "token x" / "api key x" (a bare word after the credential word).
+// "password - x" / "Password \u2014 x": a dash form counts only for a secret-looking last token on the line,
+// or one followed by punctuation ("pin \u2014 supply-chain risk" is a sentence).
+const PROSE_DASH_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|jwt|pat|sid|api[ _-]?key|credentials?)[ \t]+[-\u2013\u2014][ \t]+([^\s"'`]+)(?=[ \t]*(?:[.,;:!?)]|$))/gim;
 const PROSE_PAREN_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|api[ _-]?key)[ \t]+\(([^()\s]{3,100})\)/gi;
 const PROSE_BARE_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|api[ _-]?key)[ \t]+([^\s"'`()]{3,})/gi;
 
@@ -488,6 +509,7 @@ function redactProse(s) {
       if (!body) return m;
       return m.slice(0, m.length - v.length - (next || '').length) + '[redacted]' + tail + (next || '');
     })
+    .replace(PROSE_DASH_RE, (m, v) => (!v.startsWith('[redacted') && looksSecret(v, true) ? m.slice(0, m.length - v.length) + '[redacted]' + (v.match(/[.,;:!?)]+$/) || [''])[0] : m))
     .replace(PROSE_PAREN_RE, (m, v) => (!v.startsWith('[redacted') && looksSecret(v, true) ? m.slice(0, m.length - v.length - 1) + '[redacted])' : m))
     .replace(PROSE_BARE_RE, (m, v) => (v.startsWith('[redacted') || !looksSecret(v, true) ? m : m.slice(0, m.length - v.length) + '[redacted]'));
 }
