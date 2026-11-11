@@ -18,16 +18,22 @@
  *    inside a multi-line literal found by a cheap line scan (heredoc, backtick,
  *    triple-quote, raw string, Lua long string, block or markup comment). A
  *    literal that never closes is not a literal.
+ * Oversized files: the shared size ceiling (src/core/scan-limits.js) stops the
+ * walker first and already reports each file it refuses, with its path, as not
+ * checked; nothing here re-decides size.
  *  - QUIET by path: prose and mail formats, fixture/snapshot/golden paths (by
  *    path SEGMENT or file suffix), .gitattributes, diff and patch files.
  */
 const { maskSource } = require('../core/source-strip');
 
-const MAX_BYTES = 2 * 1024 * 1024;
+const CHUNK = 64 * 1024;
+const BINARY_EXT = /\.(?:png|jpe?g|gif|webp|avif|ico|pdf|zip|gz|tgz|bz2|xz|7z|woff2?|ttf|otf|eot|mp3|mp4|mov|webm|wasm|so|dylib|dll|exe|bin|jar|class|pyc|o|a)$/i;
 const MASKED_EXT = /\.(?:[cm]?[jt]sx?|py)$/i;
 const MD_EXT = /\.(?:md|mdx|markdown)$/i;
 const MARKUP_PRE_EXT = /\.(?:md|mdx|markdown|html?)$/i;
 const YAML_EXT = /\.ya?ml$/i;
+// .orig and .rej are merge leftovers by definition (a tool wrote them from a
+// conflicted merge), never the file being judged: quiet.
 const PROSE_EXT = /\.(?:txt|org|tex|adoc|asciidoc|rst|rtf|mbox|eml|log|diff|patch|fixture|snap|golden|sample|orig|rej)$/i;
 const FIXTURE_DIRS = new Set(['testdata', 'fixtures', '__fixtures__', '__snapshots__', 'snapshots', 'golden']);
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock',
@@ -38,11 +44,28 @@ const baseName = (rel) => rel.split('/').pop().toLowerCase();
 const isLockfile = (rel) => LOCKFILES.has(baseName(rel));
 const isJson = (rel) => /\.json$/i.test(rel);
 
+const CONFIG_TXT_WORDS = new Set(['requirements', 'constraints']);
+const CONFIG_TXT_NAMES = new Set(['cmakelists', 'robots', 'versions', 'packages']);
+
+/** A .txt that is configuration, not prose: judged (warning tier), not quiet. */
+function isConfigTxt(segs, name) {
+  if (!name.endsWith('.txt')) return false;
+  const stem = name.slice(0, -4);
+  return CONFIG_TXT_NAMES.has(stem) || stem.split(/[-_.]/).some((w) => CONFIG_TXT_WORDS.has(w)) || segs.includes('requirements');
+}
+
 /** One definition of "never judge this path": prose, fixtures, attributes. */
 function isQuietPath(rel) {
   const segs = rel.toLowerCase().split('/');
   const name = segs.pop();
-  return PROSE_EXT.test(name) || name === '.gitattributes' || segs.some((s) => FIXTURE_DIRS.has(s));
+  if (segs.some((s) => FIXTURE_DIRS.has(s))) return true;
+  if (isConfigTxt(segs, name)) return false;
+  return PROSE_EXT.test(name) || name === '.gitattributes';
+}
+
+/** Decided before any byte is read: binary types and quiet paths are skipped. */
+function shouldRead(rel) {
+  return !BINARY_EXT.test(rel) && !isQuietPath(rel);
 }
 
 /** Is this file one whose certainty is ERROR when the block is in code position? */
@@ -104,9 +127,9 @@ const PAIRS = [
   [/<!--(?!.*-->)/, () => '-->'],
   [/<%(?!.*%>)/, () => '%>'],
 ];
-function pairRegions(lines, inside) {
+function pairRegions(lines, inside, pairs = PAIRS) {
   for (let i = 0; i < lines.length; i++) {
-    for (const [re, closeOf] of PAIRS) {
+    for (const [re, closeOf] of pairs) {
       const m = re.exec(lines[i]);
       if (!m) continue;
       const tok = closeOf(m);
@@ -165,7 +188,11 @@ function maskedAsContent(lines, content, rel) {
     const m = maskSource(content, rel).split(/\r?\n/);
     return lines.map((l, i) => m[i] !== undefined && m[i][0] !== l[0]);
   }
-  if (MD_EXT.test(rel)) return is(fencedLines(lines), preLines(lines));
+  if (MD_EXT.test(rel)) {
+    const comment = new Array(lines.length).fill(false);
+    pairRegions(lines, comment, [PAIRS[3]]); // <!-- ... --> is never rendered
+    return is(fencedLines(lines), preLines(lines), comment);
+  }
   if (YAML_EXT.test(rel)) return is(yamlScalarLines(lines));
   if (isJson(rel) || isLockfile(rel)) return none;
   return is(literalLines(lines, rel), MARKUP_PRE_EXT.test(rel) ? preLines(lines) : none);
@@ -194,6 +221,7 @@ function scanBlocks(lines, dead) {
     if (!cur) continue;
     const n = cur.n;
     if (cur.state === 'open' && isRun(l, '|', n, false)) cur.baseLine = i + 1;
+    else if (cur.state === 'sep' && l === '='.repeat(n)) cur = null; // git never writes two separators
     else if (cur.state === 'open' && l === '='.repeat(n)) { cur.sepLine = i + 1; cur.state = 'sep'; }
     else if (cur.state === 'sep' && isRun(l, '>', n, true)) { cur.closeLine = i + 1; blocks.push(cur); cur = null; }
   }
@@ -206,7 +234,7 @@ function scanBlocks(lines, dead) {
  * @returns {{line:number, sepLine:number, closeLine:number, baseLine?:number, severity:'error'|'warning'}[]}
  */
 function findConflictMarkers(content, rel) {
-  if (typeof content !== 'string' || content.length > MAX_BYTES || content.slice(0, 8192).includes('\u0000')) return [];
+  if (typeof content !== 'string' || content.slice(0, 8192).includes('\u0000')) return [];
   if (isQuietPath(rel) || !content.includes('<<<<<<<')) return [];
   const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
   if (looksLikeDiff(lines)) return [];
@@ -215,18 +243,33 @@ function findConflictMarkers(content, rel) {
   return scanBlocks(lines, dead).map((b) => ({ ...b, severity }));
 }
 
+/** True when the file holds `<<<<<<<` anywhere: read in chunks, decode nothing. */
+function hasCandidate(fs, file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(CHUNK + 8);
+    let carry = 0; // bytes kept from the previous chunk so a marker across the seam is seen
+    for (;;) {
+      const n = fs.readSync(fd, buf, carry, CHUNK, null);
+      if (n === 0) return false;
+      const end = carry + n;
+      if (buf.subarray(0, end).indexOf('<<<<<<<') >= 0) return true;
+      carry = Math.min(6, end);
+      buf.copy(buf, 0, end - carry, end);
+    }
+  } finally { fs.closeSync(fd); }
+}
+
 /** Walk the tracked text files; `mod` is the SyntaxModule (walker + ignore rules). */
 function checkConflictMarkers(mod, projectRoot, result) {
   const fs = require('fs');
   const { repoRelative } = require('../core/repo-path');
   for (const file of mod._collectFiles(projectRoot, ['*'])) {
     const rel = repoRelative(projectRoot, file);
+    if (!shouldRead(rel)) continue;
     let content;
     try {
-      if (fs.statSync(file).size > MAX_BYTES) {
-        if (isLockfile(rel) || isJson(rel)) mod._notChecked(result, `conflict markers not checked in ${rel}: the file is over ${MAX_BYTES / 1024 / 1024} MB`);
-        continue;
-      }
+      if (!hasCandidate(fs, file)) continue;
       content = fs.readFileSync(file, 'utf-8');
     } catch { continue; }
     for (const b of findConflictMarkers(content, rel)) {
@@ -242,4 +285,4 @@ function checkConflictMarkers(mod, projectRoot, result) {
   }
 }
 
-module.exports = { findConflictMarkers, checkConflictMarkers };
+module.exports = { findConflictMarkers, checkConflictMarkers, shouldRead };

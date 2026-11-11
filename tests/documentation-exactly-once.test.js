@@ -123,6 +123,27 @@ describe('exactly-once: QUIET / NOT CHECKED', () => {
     const [c] = await runIn(root, [sw(KEY, 'docs/link.md')]);
     assert.strictEqual(c.passed, true);
   });
+  it('anything that is not a regular file (a FIFO) is NOT CHECKED, never read', async (t) => {
+    const root = makeTempDir('gt-eo-fifo-');
+    try { require('child_process').execFileSync('mkfifo', [path.join(root, 'pipe.md')]); } catch (e) { t.skip(`cannot create a FIFO here: ${e.code || e.message}`); return; }
+    const [c] = await runIn(root, [sw(KEY, 'pipe.md')]);
+    assert.strictEqual(c.notChecked, true);
+    assert.match(c.message, /regular file/);
+  });
+  it('100 entries on one 5 MB file read it once: under 300 ms', () => {
+    const line = 'a'.repeat(1999);
+    const root = makeTempDir('gt-eo-100-');
+    fs.writeFileSync(path.join(root, 'big.md'), Array.from({ length: 2600 }, (_, i) => (i === 7 ? 'MARK one' : line)).join('\n'));
+    const { checkExactlyOnce } = require('../src/modules/documentation-exactly-once');
+    const entries = Array.from({ length: 100 }, () => ({ file: 'big.md', startsWith: 'MARK' }));
+    const out = [];
+    const t0 = process.hrtime.bigint();
+    checkExactlyOnce({ _notChecked() {} }, root, { addCheck: (n, p) => out.push(p) }, { modules: { documentation: { exactlyOnce: entries } } });
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 300, `took ${ms} ms`);
+    assert.strictEqual(out.length, 100);
+    assert.ok(out.every((p) => p === true));
+  });
   it('a non-string label is ignored and never printed as an object', async () => {
     const [c] = await run({ 'S.md': BEFORE }, [{ file: 'S.md', startsWith: KEY, label: { a: 1 } }]);
     assert.doesNotMatch(c.message, /\[object|\{/);

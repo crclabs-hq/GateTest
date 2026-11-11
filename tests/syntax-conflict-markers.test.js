@@ -95,7 +95,7 @@ describe('conflict markers: QUIET by shape (an incomplete block never fires)', (
 describe('conflict markers: QUIET by path and type', () => {
   const quiet = (files) => { for (const [rel, text] of Object.entries(files)) assert.deepStrictEqual(sev(rel, text), [], rel); };
   it('prose and mail formats', () => quiet({
-    'a.txt': `How to resolve\n\n${blk}\nthen edit.\n`, 'a.org': `#+begin_src text\n${blk}#+end_src\n`,
+    'a.txt': `How to resolve\n\n${blk}\nthen edit.\n`, 'LICENSE.txt': blk, 'a.org': `#+begin_src text\n${blk}#+end_src\n`,
     'a.tex': `\\begin{verbatim}\n${blk}\\end{verbatim}\n`, 'a.adoc': `----\n${blk}----\n`,
     'a.rst': `Example::\n\n${ind(blk, 4)}\nEnd\n`, 'a.rtf': blk, 'a.mbox': blk, 'a.eml': blk, 'a.log': blk,
   }));
@@ -105,6 +105,7 @@ describe('conflict markers: QUIET by path and type', () => {
     'src/__snapshots__/x.js': blk, 'snapshots/x.md': blk, 'golden/x.yml': blk, '.gitattributes': blk,
     'a.diff': blk, 'a.patch': blk, 'x': '+<<<<<<< HEAD\n+ours\n+=======\n+theirs\n+>>>>>>> b\n',
   }));
+  it('.orig and .rej are merge leftovers by definition: quiet', () => quiet({ 'a.json.orig': blk, 'a.rej': blk }));
   it('segments, not substrings: "contestdata" is a real directory', () => {
     assert.deepStrictEqual(sev('contestdata/a.json', blk), ['1:error']);
     assert.deepStrictEqual(sev('my.fixtures/a.json', blk), ['1:error']);
@@ -136,6 +137,55 @@ describe('conflict markers: QUIET by path and type', () => {
   it('binary content', () => quiet({ 'b.bin': '\u0000\u0000\n' + blk }));
 });
 
+describe('conflict markers: configuration that happens to end in .txt', () => {
+  const names = ['requirements.txt', 'requirements-dev.txt', 'dev-requirements.txt', 'requirements/base.txt',
+    'constraints.txt', 'constraints-py39.txt', 'CMakeLists.txt', 'robots.txt', 'versions.txt', 'packages.txt'];
+  for (const rel of names) it(`${rel}: a complete block warns`, () => assert.deepStrictEqual(sev(rel, `a==1\n${blk}`), ['2:warning'], rel));
+  it('other .txt stays quiet', () => {
+    for (const rel of ['notes.txt', 'LICENSE.txt', 'CHANGELOG.txt', 'docs/howto.txt']) assert.deepStrictEqual(sev(rel, blk), [], rel);
+  });
+  it('go.mod, Dockerfile, Makefile, .env, Brewfile keep the warning tier', () => {
+    for (const rel of ['go.mod', 'Dockerfile', 'Makefile', '.env', 'Brewfile']) assert.deepStrictEqual(sev(rel, `x\n${blk}`), ['2:warning'], rel);
+  });
+});
+
+describe('conflict markers: ordering', () => {
+  it('a separator before an opener does not start or complete anything', () => {
+    assert.deepStrictEqual(sev('a.json', `${E}\n${blk}`), ['2:error']);
+  });
+  it('a separator and closer with no opener are quiet', () => assert.deepStrictEqual(sev('a.json', `${E}\n${C} b\n`), []));
+  it('two separators in one block are not a complete block', () => {
+    assert.deepStrictEqual(sev('a.json', `${O} a\n${E}\n${E}\n${C} b\n`), []);
+  });
+  it('a closer before the separator is not a block', () => assert.deepStrictEqual(sev('a.json', `${O} a\n${C} b\n${E}\n`), []));
+  it('a second opener restarts: only the inner complete block is reported', () => {
+    assert.deepStrictEqual(sev('a.json', `${O} a\n${O} b\nx\n${E}\ny\n${C} b\n`), ['2:error']);
+  });
+});
+
+describe('conflict markers: Markdown comment', () => {
+  it('a complete block inside an HTML comment is quiet; after the comment it fires', () => {
+    assert.deepStrictEqual(sev('a.md', `<!--\n${blk}-->\n`), []);
+    assert.deepStrictEqual(sev('a.md', `<!--\nnote\n-->\n${blk}`), ['4:error']);
+    assert.deepStrictEqual(sev('a.md', `<!--\nnever closed\n${blk}`), ['3:error']);
+  });
+});
+
+describe('conflict markers: cost (decided before and without reading)', () => {
+  it('binary types and quiet paths are never read; a candidate-free file is not decoded', () => {
+    const { shouldRead } = require('../src/modules/syntax-conflict-markers');
+    for (const rel of ['a.png', 'x.woff2', 'lib.so', 'a.pyc', 'testdata/a.go', 'notes.txt', 'a.diff', 'a.orig']) assert.strictEqual(shouldRead(rel), false, rel);
+    for (const rel of ['a.json', 'requirements.txt', 'a.go', 'yarn.lock', 'Makefile']) assert.strictEqual(shouldRead(rel), true, rel);
+  });
+  it('a conflict past the first 64 KB of a large file is still found', async () => {
+    const root = makeTempDir('gt-cm-');
+    fs.writeFileSync(path.join(root, 'big.json'), '{\n' + '"k": 1,\n'.repeat(30000) + blk);
+    const checks = [];
+    await new SyntaxModule().run({ addCheck(n, p, d = {}) { checks.push({ name: n, ...d }); } }, { projectRoot: root });
+    assert.ok(checks.some((c) => c.name.startsWith('syntax:conflict-marker:big.json:')));
+  });
+});
+
 describe('conflict markers: through the syntax module', () => {
   async function runIn(files, cfg) {
     const root = makeTempDir('gt-cm-');
@@ -156,12 +206,20 @@ describe('conflict markers: through the syntax module', () => {
     assert.deepStrictEqual(c.map((k) => `${k.name} ${k.severity}`), ['syntax:conflict-marker:S.md:2 error', 'syntax:conflict-marker:x.go:2 warning']);
     assert.ok(c.every((k) => k.passed === false));
   });
-  it('over the walker cap the walker reports the path; over our own 2 MB cap a lockfile or .json is NOT CHECKED with its path', async () => {
-    const big = `${blk}` + 'x'.repeat(2 * 1024 * 1024 + 10);
-    const c = await runIn({ 'yarn.lock': big, 'data.json': big, 'big.txt': big }, { limits: '10mb' });
-    const nc = c.filter((k) => k.notChecked).map((k) => k.message).join('\n');
-    assert.match(nc, /yarn\.lock/);
-    assert.match(nc, /data\.json/);
-    assert.doesNotMatch(nc, /big\.txt/);
+});
+
+describe('conflict markers: candidate scan across chunk seams', () => {
+  it('a marker split by the 64 KB chunk boundary is found', async () => {
+    for (const offset of [0, 3, 6]) {
+      const root = makeTempDir('gt-cm-seam-');
+      const pad = '"k": 1,\n';
+      let head = '{\n';
+      while (head.length + pad.length < 65536 - offset) head += pad;
+      head += ' '.repeat(65536 - offset - head.length - 1) + '\n';
+      fs.writeFileSync(path.join(root, 'a.json'), head + blk);
+      const checks = [];
+      await new SyntaxModule().run({ addCheck(n, p, d = {}) { checks.push({ name: n, ...d }); } }, { projectRoot: root });
+      assert.ok(checks.some((c) => c.name.startsWith('syntax:conflict-marker:a.json:')), `offset ${offset}`);
+    }
   });
 });

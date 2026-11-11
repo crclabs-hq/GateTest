@@ -56,9 +56,9 @@ function fenceEnd(lines, i, fence) {
   return -1;
 }
 
-/** 1-based numbers of lines accepted by `test`, outside closed fences. */
-function matchingLines(content, test) {
-  const hits = [];
+/** Lines outside closed fences, trailing whitespace trimmed, as {n, text}; computed once per file. */
+function visibleLines(content) {
+  const out = [];
   const lines = content.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i].replace(/\s+$/, '');
@@ -67,9 +67,9 @@ function matchingLines(content, test) {
       const end = fenceEnd(lines, i, f[1]);
       if (end > 0) { i = end; continue; }
     }
-    if (l.length <= MAX_LINE && test(l)) hits.push(i + 1);
+    if (l.length <= MAX_LINE) out.push({ n: i + 1, text: l });
   }
-  return hits;
+  return out;
 }
 
 function entriesOf(config) {
@@ -82,7 +82,7 @@ function entriesOf(config) {
 }
 
 /** Read `rel` only if it really lives inside the repository (symlinks resolved). */
-function readInside(projectRoot, rel) {
+function readInside(projectRoot, rel, seen) {
   if (!rel) return { reason: 'the file is missing or outside the repository' };
   let real;
   let realRoot;
@@ -92,14 +92,18 @@ function readInside(projectRoot, rel) {
   } catch { return { reason: 'the file does not exist or cannot be read' }; }
   if (!real.startsWith(realRoot + path.sep)) return { reason: 'path resolves outside the repository' };
   try {
-    if (fs.statSync(real).size > MAX_BYTES) return { reason: 'the file is over 5 MB' };
-    return { content: fs.readFileSync(real, 'utf-8') };
+    const st = fs.statSync(real);
+    if (!st.isFile()) return { reason: 'the path is not a regular file' };
+    if (st.size > MAX_BYTES) return { reason: 'the file is over 5 MB' };
+    if (!seen.has(real)) seen.set(real, visibleLines(fs.readFileSync(real, 'utf-8')));
+    return { lines: seen.get(real) };
   } catch { return { reason: 'the file does not exist or cannot be read' }; }
 }
 
 /** @param {object} mod DocumentationModule (supplies `_notChecked`) */
 function checkExactlyOnce(mod, projectRoot, result, config) {
   const entries = entriesOf(config);
+  const seen = new Map(); // real path -> visible lines: each file is read and split once
   entries.slice(0, MAX_ENTRIES).forEach((entry, idx) => {
     const e = entry && typeof entry === 'object' ? entry : {};
     const rel = typeof e.file === 'string' ? e.file : '';
@@ -107,9 +111,9 @@ function checkExactlyOnce(mod, projectRoot, result, config) {
     const skip = (why) => mod._notChecked(result, `exactlyOnce ${rel || '(no file)'}${label ? ` "${label}"` : ''} not checked: ${why}`);
     const m = matcherOf(e);
     if (m.reason) return skip(m.reason);
-    const file = readInside(projectRoot, rel);
+    const file = readInside(projectRoot, rel, seen);
     if (file.reason) return skip(file.reason);
-    const hits = matchingLines(file.content, m.test);
+    const hits = file.lines.filter((l) => m.test(l.text)).map((l) => l.n);
     const id = `documentation:exactly-once:${rel}:${idx + 1}`;
     const what = label || `${m.mode} entry ${idx + 1}`;
     if (hits.length === 1) return result.addCheck(id, true, { file: rel, message: `${what}: appears once (line ${hits[0]})` });
