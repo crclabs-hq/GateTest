@@ -254,3 +254,22 @@ describe('one structured log line, never the token', () => {
     assert.ok(!line.includes(TOKEN));
   });
 });
+
+describe('branchNameOf: only a plain branch name is sent to the host', () => {
+  async function sentFor(branchRef) {
+    hostWorld = (m, p) => (p === META ? { status: 200, body: {} } : { status: 404, body: {} });
+    const { loadRepoFiles } = loadClient();
+    await assert.rejects(loadRepoFiles('acme', 'app', SHA, TOKEN, { maxBlobReads: 0, branchRef }));
+    return hostCalls.map((c) => c.path).some((p) => p.includes('/commits?ref='));
+  }
+  it('a normal name (including a slash) is used; the commits listing is asked', async () => {
+    assert.equal(await sentFor('refs/heads/release/1.2'), true);
+  });
+  it('a leading dash in ANY segment is refused (git option injection), nothing sent', async () => {
+    for (const bad of ['refs/heads/-x', 'refs/heads/ok/-flag', 'refs/heads/--upload-pack=x']) assert.equal(await sentFor(bad), false, bad);
+  });
+  it('a name over 255 characters is refused; 255 is accepted', async () => {
+    assert.equal(await sentFor('refs/heads/' + 'a'.repeat(256)), false);
+    assert.equal(await sentFor('refs/heads/' + 'a'.repeat(255)), true);
+  });
+});

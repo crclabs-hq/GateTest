@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { loadTsTree } = require('./helpers/load-ts-tree');
 const { runWorkerTick } = require('../website/app/lib/scan-worker.js');
-const { isTerminalScanError } = require('../website/app/lib/scan-queue-store.js');
+const { isTerminalScanError, isTerminalScanResult } = require('../website/app/lib/scan-queue-store.js');
 
 const TOKEN = 'glc_' + 'f'.repeat(64);
 const SHA = 'a'.repeat(40);
@@ -99,5 +99,33 @@ describe('the worker', () => {
     const store = qs(job);
     const out = await runWorkerTick({ sql: () => [], queueStore: store, runScan: async () => ({ status: 'failed', modules: [], error: 'Cannot access repository acme/app: The git host answered HTTP 500 while reading acme/app' }), sendCallback: async () => {} });
     assert.equal(out.willRetry, true);
+  });
+});
+
+describe('terminal by the typed kind, not by a status number in the text', () => {
+  const res = (kind, status) => ({ status: 'failed', error: `Cannot access repository acme/app: The git host rejected our credential (HTTP ${status})`, notChecked: true, notCheckedReason: `git-host:${kind}` });
+  it('credential_rejected is terminal for 401 AND 403 (403 used to retry five times)', () => {
+    for (const status of [401, 403]) {
+      const r = res('credential_rejected', status);
+      assert.equal(isTerminalScanResult(r, r.error), true, String(status));
+    }
+    assert.equal(isTerminalScanError(res('credential_rejected', 403).error), false, 'the text rule alone never knew 403: the kind decides');
+  });
+  it('tree_refused and ref_moved are terminal by kind', () => {
+    for (const kind of ['tree_refused', 'ref_moved']) assert.equal(isTerminalScanResult({ notChecked: true, notCheckedReason: `git-host:${kind}`, error: 'x' }, 'x'), true, kind);
+  });
+  it('CONTROL: host_error, unreachable and no_credential are not terminal by kind; a plain failure falls back to the text rule', () => {
+    for (const kind of ['host_error', 'unreachable', 'no_credential']) assert.equal(isTerminalScanResult({ notCheckedReason: `git-host:${kind}`, error: 'x' }, 'x'), false, kind);
+    assert.equal(isTerminalScanResult({ error: 'HTTP 404' }, 'HTTP 404'), true);
+    assert.equal(isTerminalScanResult(null, ''), false);
+  });
+  it('the worker dead-letters a 403 credential rejection at once, with no retry', async () => {
+    const store = (() => {
+      const calls = { markFailed: [] };
+      return { calls, reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }), claimNextJob: async () => ({ id: 1, event_id: 'e', repository: 'acme/app', sha: SHA, ref: 'refs/heads/main', pull_request_number: null, attempts: 1, host: 'gluecron' }), markDone: async () => ({}), markFailed: async (id, err, willRetry) => { calls.markFailed.push({ err, willRetry }); return { updated: true, stale: false }; }, markNotChecked: async () => ({}) };
+    })();
+    const out = await runWorkerTick({ sql: () => [], queueStore: store, runScan: async () => res('credential_rejected', 403), sendCallback: async () => {} });
+    assert.equal(out.terminal, true);
+    assert.equal(store.calls.markFailed[0].willRetry, false);
   });
 });

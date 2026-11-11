@@ -89,7 +89,7 @@ export async function GET() {
     verdict = null;
   }
   const backups = backupStatus.readBackupStatus();
-  const { healthy, healthReasons } = platformHealth.computePlatformHealth({ verdict, backups });
+  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups });
 
   return NextResponse.json(
     {
@@ -99,6 +99,7 @@ export async function GET() {
       builtAt,
       healthy,
       healthReasons,
+      healthNotes,
       timestamp: new Date().toISOString(),
       siblings: siblingUrlMap(),
       lastTallrigDeploy,

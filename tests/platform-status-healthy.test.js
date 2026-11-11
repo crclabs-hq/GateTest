@@ -20,23 +20,57 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { loadTsRoute, ROOT } = require('./helpers/load-ts-route');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { computePlatformHealth, HEALTH_REASONS } = require('../website/app/lib/platform-health.js');
+const { computePlatformHealth, HEALTH_REASONS, HEALTH_NOTES } = require('../website/app/lib/platform-health.js');
 
 const ok = { status: 'ok' };
 const checks = (o = {}) => ({ checks: { db: ok, queue: ok, ai: ok, mail: ok, runtime: ok, ...o } });
 
+describe('the ai check: a quiet day is unverified, not unhealthy', () => {
+  const run = (ai, extra = {}) => computePlatformHealth({ verdict: checks({ ai: { status: ai }, ...extra }), backups: { status: 'ok' } });
+  it('ai unknown (no call in the window): still healthy, with the informational note and no reason', () => {
+    assert.deepEqual(run('unknown'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
+  });
+  it('ai ok: healthy, no notes', () => {
+    assert.deepEqual(run('ok'), { healthy: true, healthReasons: [], healthNotes: [] });
+  });
+  it('ai failing (down, degraded, not-configured, missing): false with its reason, and no note', () => {
+    for (const s of ['down', 'degraded', 'not-configured']) {
+      assert.deepEqual(run(s), { healthy: false, healthReasons: ['deep_ai_not_ok'], healthNotes: [] }, s);
+    }
+    assert.deepEqual(computePlatformHealth({ verdict: { checks: { db: ok, queue: ok } }, backups: { status: 'ok' } }).healthReasons, ['deep_ai_not_ok']);
+  });
+  it('queue and db keep the strict rule: unknown is not healthy; ai unknown beside them adds only the note', () => {
+    for (const name of ['db', 'queue']) {
+      const r = run('unknown', { [name]: { status: 'unknown' } });
+      assert.equal(r.healthy, false, name);
+      assert.deepEqual(r.healthReasons, [`deep_${name}_not_ok`]);
+      assert.deepEqual(r.healthNotes, ['ai_unverified']);
+    }
+  });
+  it('backups keep the strict rule with ai unknown', () => {
+    const r = computePlatformHealth({ verdict: checks({ ai: { status: 'unknown' } }), backups: { status: 'not_checked' } });
+    assert.deepEqual(r, { healthy: false, healthReasons: ['backups_not_checked'], healthNotes: ['ai_unverified'] });
+  });
+  it('notes are a fixed list and never appear as reasons', () => {
+    assert.deepEqual(HEALTH_NOTES, ['ai_unverified']);
+    assert.ok(!HEALTH_REASONS.includes('ai_unverified'));
+  });
+});
+
 describe('computePlatformHealth', () => {
   it('healthy only when db, queue and ai are ok AND the backups are ok', () => {
-    assert.deepEqual(computePlatformHealth({ verdict: checks(), backups: { status: 'ok' } }), { healthy: true, healthReasons: [] });
+    assert.deepEqual(computePlatformHealth({ verdict: checks(), backups: { status: 'ok' } }), { healthy: true, healthReasons: [], healthNotes: [] });
   });
   it('production 2026-11-11: queue degraded, ai unknown, backups failed: false, with all three codes', () => {
     const r = computePlatformHealth({ verdict: checks({ queue: { status: 'degraded' }, ai: { status: 'unknown' } }), backups: { status: 'failed' } });
     assert.equal(r.healthy, false);
-    assert.deepEqual(r.healthReasons, ['deep_queue_not_ok', 'deep_ai_not_ok', 'backups_failed']);
+    assert.deepEqual(r.healthReasons, ['deep_queue_not_ok', 'backups_failed']);
+    assert.deepEqual(r.healthNotes, ['ai_unverified']);
   });
   it('each required check alone, each backup state alone: false with its own code (a control for every one)', () => {
     for (const name of ['db', 'queue', 'ai']) {
       for (const status of ['degraded', 'down', 'unknown', 'not-configured']) {
+        if (name === 'ai' && status === 'unknown') continue; // informational: see the ai describe above
         assert.deepEqual(computePlatformHealth({ verdict: checks({ [name]: { status } }), backups: { status: 'ok' } }).healthReasons, [`deep_${name}_not_ok`], `${name} ${status}`);
       }
     }
@@ -91,7 +125,8 @@ describe('the route', () => {
   it('production: deep degraded and backups failed: healthy false, reasons named, the shape intact', async () => {
     const { body, init } = await route({ required: { db: READING('ok'), queue: READING('degraded'), ai: READING('unknown') }, backups: { status: 'failed', reason: 'never ran', lastOkAt: null } });
     assert.equal(body.healthy, false);
-    assert.deepEqual(body.healthReasons, ['deep_queue_not_ok', 'deep_ai_not_ok', 'backups_failed']);
+    assert.deepEqual(body.healthReasons, ['deep_queue_not_ok', 'backups_failed']);
+    assert.deepEqual(body.healthNotes, ['ai_unverified']);
     for (const key of ['product', 'version', 'commit', 'builtAt', 'timestamp', 'siblings', 'lastTallrigDeploy', 'lastPullDeploy', 'backups', 'database', 'schema']) {
       assert.ok(key in body, `the response keeps ${key}`);
     }
@@ -102,15 +137,17 @@ describe('the route', () => {
     const { body } = await route({ required: { db: READING('ok'), queue: READING('ok'), ai: READING('ok') }, backups: { status: 'ok' } });
     assert.equal(body.healthy, true);
     assert.deepEqual(body.healthReasons, []);
+    assert.deepEqual(body.healthNotes, []);
   });
   it('the readings cannot be made: not healthy, never a 500', async () => {
     const { body } = await route({ throws: true, backups: { status: 'ok' } });
     assert.equal(body.healthy, false);
     assert.deepEqual(body.healthReasons, ['deep_health_unreadable']);
+    assert.ok(Array.isArray(body.healthNotes));
   });
 });
 
-describe('the deploy path never reads `healthy` (an honest false must not fail a deploy)', () => {
+describe('the DEPLOY path never reads `healthy` (an honest false must not fail a deploy); monitors do, by design', () => {
   const BODY_UNHEALTHY = JSON.stringify({
     product: 'gatetest', version: '1.63.0', commit: 'f'.repeat(40), builtAt: 'x', healthy: false,
     healthReasons: ['deep_queue_not_ok', 'backups_failed'], timestamp: 'x', backups: { status: 'failed' },
@@ -138,19 +175,37 @@ describe('the deploy path never reads `healthy` (an honest false must not fail a
     const sa = spawnSync('bash', ['-c', `BODY="$(curl -s x)"; printf '%s' "$BODY" | sed -n 's/.*"commit":"\\([0-9a-f]\\{7,40\\}\\)".*/\\1/p' | head -n 1`], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
     assert.equal(sa.stdout.trim(), 'f'.repeat(40));
   });
-  it('no deploy script, unit or workflow reads the `healthy` field of this document', () => {
-    const roots = ['scripts/deploy', 'scripts/new-box', 'infra', '.gluecron/workflows', '.github/workflows/deploy-box.yml'];
+  // Read-only scan of the tree. Comments are dropped, so prose about "healthy" is not a read.
+  const READS_HEALTHY = /["']healthy["']|\.healthy\b|\bhealthy:\s*(true|false)|payload\.healthy/;
+  const scanFor = (roots) => {
     const hits = [];
     const walk = (p) => {
       const abs = path.join(ROOT, p);
       if (!fs.existsSync(abs)) return;
       if (fs.statSync(abs).isDirectory()) { for (const f of fs.readdirSync(abs)) walk(path.join(p, f)); return; }
-      const code = fs.readFileSync(abs, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
-      if (/["']healthy["']|\.healthy\b|\bhealthy:\s*(true|false)/.test(code)) hits.push(p);
+      const code = fs.readFileSync(abs, 'utf8').split('\n').filter((l) => !/^\s*(#|\/\/|\*)/.test(l)).join('\n');
+      if (READS_HEALTHY.test(code)) hits.push(p);
     };
     roots.forEach(walk);
-    assert.deepEqual(hits, [], 'a deploy-path file reads `healthy`');
+    return hits;
+  };
+
+  // DEPLOY path: decides whether a build is serving. Must never read `healthy`.
+  const DEPLOY_PATH = ['scripts/deploy', 'scripts/new-box', 'infra', '.github/workflows/deploy-box.yml'];
+  // MONITORS: read `healthy` by design (a red status card or a red smoke unit is their job).
+  // The deploy-path directory holds the monitor's systemd wrapper (empire-smoke.sh), which only execs it.
+  const MONITORS = ['integrations/smoke/empire-smoke.js'];
+
+  it('DEPLOY path: no deploy script, unit or workflow reads the `healthy` field of this document', () => {
+    assert.deepEqual(scanFor(DEPLOY_PATH), [], 'a deploy-path file reads `healthy`');
     // positive control for the scan: it does see the commit read
     assert.match(fs.readFileSync(path.join(ROOT, 'scripts/deploy/deploy-on-box.sh'), 'utf8'), /commit\\":\\"/);
+  });
+
+  it('MONITORS read `healthy` by design: the estate smoke probe (integrations/, read-only here) does, so an honest false turns IT red, never a deploy', () => {
+    assert.deepEqual(scanFor(MONITORS), MONITORS, 'the scan must see the smoke probe read healthy (positive control for the deploy-path scan above)');
+    const wrapper = fs.readFileSync(path.join(ROOT, 'scripts/deploy/empire-smoke.sh'), 'utf8');
+    assert.match(wrapper, /empire-smoke\.js/, 'the systemd wrapper runs that probe; it is a monitor, not a deploy step');
+    assert.deepEqual(scanFor(['.gluecron/workflows/estate-probe.yml']), [], 'the estate-probe workflow only runs the probe');
   });
 });

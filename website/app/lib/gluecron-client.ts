@@ -876,10 +876,15 @@ function logHostRead(owner: string, repo: string, ref: string, f: { tree: number
   );
 }
 
-/** `refs/heads/<name>` to `<name>` when it is a plain branch name, else "" (it is sent to the host). */
+/**
+ * `refs/heads/<name>` to `<name>` when it is a plain branch name, else "" (it is sent to the host).
+ * Refused: a leading `-` in any segment (a name that reads as an option), `.`/`..`/empty segments,
+ * and anything over 255 characters.
+ */
 function branchNameOf(branchRef: string | undefined): string {
   const m = /^refs\/heads\/([A-Za-z0-9._\/-]+)$/.exec(branchRef || "");
-  return m && !m[1].split("/").some((seg) => seg === ".." || seg === "." || seg === "") ? m[1] : "";
+  if (!m || m[1].length > 255) return "";
+  return m[1].split("/").some((seg) => seg === ".." || seg === "." || seg === "" || seg.startsWith("-")) ? "" : m[1];
 }
 
 /**

@@ -919,6 +919,23 @@ async function reclaimStuck(sql) {
 const RETRYABLE_HINT_RE = /rate limit|secondary limit|abuse detection|timed? ?out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|503|502|504/i;
 const TERMINAL_RE = /\b404\b|not found|bad credentials|\b401\b|repository (?:access )?(?:blocked|disabled|unavailable)|empty repository|unknown revision|no commit found|has been archived|repository is archived|invalid repository|is no longer the head of/i;
 
+/**
+ * Terminal by the typed read failure (lib/gluecron-client.ts GitHostReadError, carried as
+ * `notCheckedReason: "git-host:<kind>"`), not by a status number in the text: a 403 from
+ * the host retried five times while a 401 did not. A credential the host refuses, a tree
+ * it refuses at a ref, and a commit that is no longer the branch head fail identically on
+ * every attempt. host_error / unreachable / no_credential stay retryable (they can clear).
+ * Anything without a kind falls back to the text rule.
+ */
+const TERMINAL_READ_KINDS = new Set(['credential_rejected', 'tree_refused', 'ref_moved']);
+
+function isTerminalScanResult(scanResult, message) {
+  const reason = scanResult && typeof scanResult.notCheckedReason === 'string' ? scanResult.notCheckedReason : '';
+  const m = /^git-host:([a-z_]+)$/.exec(reason);
+  if (m) return TERMINAL_READ_KINDS.has(m[1]);
+  return isTerminalScanError(message);
+}
+
 function isTerminalScanError(message) {
   const msg = String(message || '');
   if (!msg) return false;
@@ -1175,6 +1192,8 @@ module.exports = {
   describeSlotUsage,
   reclaimStuck,
   isTerminalScanError,
+  isTerminalScanResult,
+  isTerminalScanResult,
   normalizeHost,
   publicStatusFor,
   PUBLIC_STATUS_MAP,
