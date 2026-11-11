@@ -92,6 +92,7 @@ function installDoubles() {
       return { paths: ['a.js'], fileContents: [{ path: 'a.js', content: 'x' }], truncated: false, warning: null };
     },
     isRepoNotFound: () => false,
+    isGitHostReadError: () => false,
     loadGitlabRepoFiles: async () => { throw new Error('unused'); },
   };
   const engine = { runEngineForTier: async () => ({ modules: [], totalIssues: 0, engineUsed: 'cli', engineMeta: null }), CLI_ENGINE_TIERS: new Set(['quick', 'full']) };
@@ -229,10 +230,11 @@ describe('scan route: one scan per purchase, a failure is retryable, a race star
     assert.equal(calls.loadRepoFiles.length, 0);
   });
 
-  it('the scan route refuses the same host trick', async () => {
+  it('the scan route parses by exact host (repo-url.js): the same trick URL is read as the github repository it is, never the other host', async () => {
     const r = await j(await loadRun()(req(runBody({ repoUrl: `${A}#gluecron.com/acme/widgets` }))));
-    assert.deepEqual([r.status, r.body.reason], [400, 'target_mismatch']);
-    assert.equal(calls.loadRepoFiles.length, 0);
+    assert.equal(r.status, 200);
+    assert.deepEqual(calls.loadRepoFiles[0].slice(0, 2), ['acme', 'widgets']);
+    assert.equal(claimTable.get('cs_1|scan').target_key, 'github.com/acme/widgets');
   });
 
   it('a scan that failed can be retried (it used to replay the cached failure forever)', async () => {

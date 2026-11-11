@@ -20,6 +20,10 @@ import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { bindPaidSession, claimPaidRun, settlePaidRun } from "@/app/lib/paid-run-http";
 import { readCredentialOrAnonymous } from "@/app/lib/customer-repo-credential";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
+};
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
 import { loadRepoFiles, resolveRepoAuth, isRepoNotFound } from "@/app/lib/gluecron-client";
@@ -315,15 +319,15 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
 
   // Accept gluecron.com URLs first; fall back to github.com for URLs
   // still in customer bookmarks during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
+  // Exact host match (lib/repo-url.js): the old unanchored regexes accepted
+  // "gluecron.com/..." anywhere in the URL.
+  const parsedRepo = parseHostedRepoUrl(repoUrl);
+  if (!parsedRepo) {
     return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)" }, { status: 400 });
   }
 
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
+  const owner = parsedRepo.owner;
+  const repo = parsedRepo.repo;
 
   // Admin bypass: if the request carries a valid admin cookie, we skip all
   // Stripe interaction entirely. Admin scans never create or capture charges.
@@ -410,7 +414,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       // agree on which repository that is.
       const bound = bindPaidSession("scan", { paid: true, tier: existing.metadata?.tier || pi.metadata?.tier, repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url }, repoUrl);
       if (!bound.ok) return bound.response;
-      if (bound.target && ((gluecronMatch ? "gluecron.com" : "github.com") !== bound.target.host || owner.toLowerCase() !== bound.target.owner || repo.toLowerCase() !== bound.target.name)) {
+      if (bound.target && ((parsedRepo.host === "gluecron" ? "gluecron.com" : "github.com") !== bound.target.host || owner.toLowerCase() !== bound.target.owner || repo.toLowerCase() !== bound.target.name)) {
         return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
       }
       paidBinding = bound;

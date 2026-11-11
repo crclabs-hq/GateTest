@@ -61,9 +61,9 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
 
   it('runScan scans the pushed SHA, and the worker passes it', () => {
     const exec = read('website/app/lib/scan-executor.ts');
-    assert.match(exec, /opts: \{ ref\?: string; baseRef\?: string; trust\?: \"trusted\" \| \"untrusted\"; modules\?: string\[\]; licensedModules\?: string\[\]; credential\?: \{ token: string \| null; source: string; error\?: string \} \} = \{\}/);
+    assert.match(exec, /opts: \{ ref\?: string; branchRef\?: string; baseRef\?: string; trust\?: \"trusted\" \| \"untrusted\"; modules\?: string\[\]; licensedModules\?: string\[\]; credential\?: \{ token: string \| null; source: string; error\?: string \} \} = \{\}/);
     const worker = read('website/app/lib/scan-worker.js');
-    assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules \}\)/);
+    assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, branchRef: job\.ref \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules \}\)/);
   });
 
   // GT-3.12: the scan time budget is not a per-caller flag any more. Every

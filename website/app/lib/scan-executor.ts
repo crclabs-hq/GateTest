@@ -14,7 +14,7 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound } from "./gluecron-client";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
@@ -336,7 +336,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; baseRef?: string; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -388,8 +388,21 @@ export async function runScan(
       maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs,
+      branchRef: opts.branchRef,
     });
   } catch (err) {
+    // A host read that failed keeps its real reason (AUDIT-4): the repository was
+    // NOT checked: not a finding about it and not a clean result. Credential and
+    // host faults are not retried as "notChecked" (the worker retries 5xx and
+    // timeouts itself), so only the ones that cannot fix themselves carry the flag.
+    if (isGitHostReadError(err)) {
+      const result = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message} (not checked: no findings were produced about this repository)`, auth.source);
+      if (err.kind !== "host_error" && err.kind !== "unreachable") {
+        result.notChecked = true;
+        result.notCheckedReason = `git-host:${err.kind}`;
+      }
+      return result;
+    }
     // A missing repository reads "not found", never a credential problem (GT-F.67).
     if (isRepoNotFound(err)) {
       return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message}`, auth.source);
