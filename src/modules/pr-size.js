@@ -92,6 +92,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { honoured } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { resolveDiffBase, isSafeRevision, unsafeRevisions, isRemoteBase } = require('../core/diff-base');
@@ -443,7 +444,7 @@ class PrSizeModule extends BaseModule {
         ['log', `${base}..HEAD`, '--fixed-strings', '--grep=[pr-size-ok]', '--format=%H', '-n', '1'],
         { cwd: projectRoot, timeout: 5000 },
       );
-      return hit.exitCode === 0 && /^[0-9a-f]{7,}/m.test(hit.stdout || '');
+      return honoured('pr-size-ok', hit.exitCode === 0 && /^[0-9a-f]{7,}/m.test(hit.stdout || ''));
     } catch { return false; }
   }
 

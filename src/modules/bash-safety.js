@@ -6,6 +6,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const { stripShellLiterals } = require('../core/source-strip');
 const { collectShellScripts } = require('../core/shell-files');
 const fs   = require('fs');
@@ -13,7 +14,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const shellParamQuote = require('../core/shell-param-quote');
 
-const SWALLOW_OK = /gatetest:swallow-ok/;
+const SWALLOW_OK = marker('gatetest:swallow-ok', /gatetest:swallow-ok/);
 /** `[ -d x ]`, `[[ ! -f x ]]`, `test -s x`, `if ! [ -e x ]`, `$?` — a decision on the artefact. */
 const OUTCOME_TEST_RE = /(?:^|\s|!)(?:\[\[?\s+!?\s*-[a-zA-Z]\s|test\s+!?\s*-[a-zA-Z]\s)|\$\?/;
 

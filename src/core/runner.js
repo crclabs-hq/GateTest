@@ -31,6 +31,7 @@ const {
   foldBlockingChecks,
 } = require('./confidence');
 const { notCheckedVerdict, noChecksVerdict } = require('./not-checked');
+const _inlineMarkers = require('./inline-markers');
 const licensed = require('./licensed-modules');
 
 // verdictSource classification (the Fifty, move 14) — ONE table (doctrine
@@ -705,6 +706,7 @@ class GateTestRunner extends EventEmitter {
     // One function (trust-context.js applyToConfig) withholds it and names it.
     this._trust = _trustContext.resolveTrust(options);
     this._configWithheld = _trustContext.applyToConfig(config, this._trust);
+    this._markerLedger = _inlineMarkers.newLedger();
     const rawReportOnlyUntil = (options.reportOnlyUntil !== undefined && options.reportOnlyUntil !== null)
       ? options.reportOnlyUntil
       : (config && typeof config.get === 'function' ? config.get('reportOnlyUntil') : null);
@@ -1205,7 +1207,12 @@ class GateTestRunner extends EventEmitter {
       // can hand back a partial result instead of losing everything to the
       // timeout below.
       moduleConfig._moduleTimeoutMs = timeoutMs;
-      await this._runModuleWithTimeout(name, mod.run(result, moduleConfig), timeoutMs);
+      // Every inline suppression marker the module tests goes through inline-markers.js `honoured`, which reads
+      // this scope: an untrusted scan does not honour it and counts it (AUDIT-1, review blocker 2).
+      await _trustContext.runWithMarkerScope(
+        { untrusted: this._trust.untrusted === true, module: name, ledger: this._markerLedger },
+        () => this._runModuleWithTimeout(name, mod.run(result, moduleConfig), timeoutMs),
+      );
       this._scopeResultToChangedFiles(result, name);
       this._scopeResultToPathFilter(result);
       // A defensive second pass, run AFTER every module regardless of how it
@@ -1583,6 +1590,7 @@ class GateTestRunner extends EventEmitter {
       ? countIgnoredFiles(this.config.projectRoot)
       : 0;
 
+    const inlineTally = _inlineMarkers.runTally(this._markerLedger, this.results);
     const passed = this.results.filter(r => r.status === 'passed');
     const failed = this.results.filter(r => r.status === 'failed');
     // Modules that threw: named NOT CHECKED beside the verdict. They close the gate like any failed module.
@@ -2027,13 +2035,13 @@ class GateTestRunner extends EventEmitter {
       baseline: baselineInfo,
       // GT-F.93: whether committed softening was believed, and how much of it
       // was applied (trusted) or present and not applied (untrusted).
-      trust: _trustContext.buildTrustRecord(this._trust, this._notApplied || {
+      trust: _trustContext.buildTrustRecord(this._trust, this._notApplied ? { ...this._notApplied, inlineMarker: inlineTally.notHonoured.reduce((n, m) => n + m.count, 0) } : {
         ignore: totalIgnoreSuppressed,
         baseline: totalBaselined,
         acceptedRisks: acceptedRiskOverrides.filter(o => !o.expired).reduce((n, o) => n + o.findings, 0),
         noise: totalFlywheelSoftened,
         flaky: flaky.filter(f => f && f.state === 'quarantined').length,
-      }, suppressedInfo, _foreignMarkers.summarize(this.results), this._configWithheld, configPending(this)),
+      }, suppressedInfo, _foreignMarkers.summarize(this.results), this._configWithheld, configPending(this), inlineTally),
       suppressedRules,
       // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
       // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this

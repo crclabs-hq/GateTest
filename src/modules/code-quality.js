@@ -4,6 +4,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { honoured } = require('../core/inline-markers');
 const { deliberateConsoleReason } = require('../core/console-intent');
 const { readProjectTexts } = require('../core/caller-index');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
@@ -82,7 +83,7 @@ class CodeQualityModule extends BaseModule {
       this._collectFunctionLengthViolations(relPath, lines, thresholds.maxFunctionLength, funcLengthViolations);
 
       // Check file length — collect violations for grouped summary
-      if (lines.length > thresholds.maxFileLength && !content.includes('quality:file-length-ok')) {
+      if (lines.length > thresholds.maxFileLength && !honoured('quality:file-length-ok', content.includes('quality:file-length-ok'))) {
         fileLengthViolations.push({ file: relPath, lines: lines.length, max: thresholds.maxFileLength });
       }
 
@@ -592,7 +593,7 @@ class CodeQualityModule extends BaseModule {
         // silences any forbidden-pattern hit on that line.
         const line = lines[i] || '';
         const prevLine = i > 0 ? (lines[i - 1] || '') : '';
-        if (/\bcode-quality-ok\b/.test(line) || /\bcode-quality-ok\b/.test(prevLine)) continue;
+        if (honoured('code-quality-ok', /\bcode-quality-ok\b/.test(line) || /\bcode-quality-ok\b/.test(prevLine))) continue;
 
         // Use the file-level neutralised view — strings, template literals,
         // regex literals, line comments, AND multi-line block comments have

@@ -53,8 +53,7 @@ const TRUST_ENV = 'GATETEST_TRUST';
  * Every committed input that can lower a finding, stop it blocking or change a
  * grade, and what untrusted mode does about it. `id` is the key of
  * `summary.trust.counts`. Inputs that already read as "not checked" on their
- * own (`modules.<name>.enabled: false` is a `deferred` entry, `paths.exclude`
- * is the reported `pathFilter`) are not here: they never hide silently.
+ * own (`modules.<name>.enabled: false` is a `deferred` entry) are not here: they never hide silently.
  */
 const FILE_SOFTENING = [
   { id: 'ignore', source: '.gatetestignore and `ignore` in .gatetest.json', effect: 'suppresses findings by rule, module or path' },
@@ -124,6 +123,10 @@ const CONFIG_SOFTENING = Object.freeze([
     find: (cfg, defaults) => (cfg.maxFileSize !== undefined && !same(cfg.maxFileSize, defaults.maxFileSize) ? [['maxFileSize']] : []),
   },
   {
+    id: 'configPaths', source: '`paths.include` and `paths.exclude` in .gatetest.json', effect: 'narrows the scan to some files, so the rest are never read',
+    find: (cfg, defaults) => differing(cfg, defaults, 'paths'),
+  },
+  {
     id: 'configGate', source: '`gate.blockOnFailure: false` in .gatetest.json', effect: 'stops a blocked gate failing the process',
     find: (cfg) => (isObj(cfg.gate) && cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []),
   },
@@ -136,6 +139,7 @@ const CONFIG_SOFTENING = Object.freeze([
 
 const COMMITTED_SOFTENING = Object.freeze([
   ...FILE_SOFTENING,
+  { id: 'inlineMarker', source: 'inline suppression comments in the scanned source (`secrets-ok`, `error-ok`, `no-slop-ok`, `gitleaks:allow`, ...)', effect: 'silences the finding on that line' },
   ...CONFIG_SOFTENING.map(({ id, source, effect }) => ({ id, source, effect })),
 ]);
 
@@ -262,6 +266,25 @@ function runWithTrust(mode, fn) {
   return scope().run({ ...scope().getStore(), trust: mode }, fn);
 }
 
+/**
+ * The scope a module runs in (AUDIT-1, review blocker 2): who it is, whether the scan is untrusted, and the run's
+ * marker ledger. `src/core/inline-markers.js` reads it, so every inline suppression marker a module tests goes
+ * through one predicate without the module being handed the trust flag.
+ * @template T
+ * @param {{untrusted: boolean, module: string, ledger: object}} ctx
+ * @param {() => T} fn
+ * @returns {T}
+ */
+function runWithMarkerScope(ctx, fn) {
+  return scope().run({ ...scope().getStore(), marker: ctx }, fn);
+}
+
+/** The enclosing marker scope, or undefined outside a runner's module run. */
+function markerScope() {
+  const store = scope().getStore();
+  return store ? store.marker : undefined;
+}
+
 /** The trust of the enclosing `runWithTrust`, or undefined outside one. */
 function scopedTrust() {
   const store = scope().getStore();
@@ -344,14 +367,19 @@ function stripSuppressed(result) {
  * @param {() => Promise<object>} rerunUntrusted  runs the same scan inside runWithTrust('untrusted', ...)
  * @returns {Promise<object>}
  */
+/** The most findings `trust.publicView` carries (the same ceiling as the carried suppressed records). */
+const PUBLIC_VIEW_MAX_FINDINGS = 200;
+
 async function withUnsoftenedConfigView(result, rerunUntrusted) {
   const trust = result && result.engineMeta && result.engineMeta.trust;
-  if (!trust || !Array.isArray(trust.configPresent) || trust.configPresent.length === 0) return result;
+  const honoured = trust && trust.inlineMarkers && Array.isArray(trust.inlineMarkers.honoured) ? trust.inlineMarkers.honoured.length : 0;
+  if (!trust || ((!Array.isArray(trust.configPresent) || trust.configPresent.length === 0) && honoured === 0)) return result;
   try {
     const again = await rerunUntrusted();
     const t = again && again.engineMeta && again.engineMeta.trust;
     if (!again || !Array.isArray(again.findings) || !t || t.mode !== TRUST.UNTRUSTED) return result;
-    return { ...result, engineMeta: { ...result.engineMeta, trust: { ...trust, publicView: { findings: again.findings, findingSummary: again.findingSummary || null, engineMeta: { ...again.engineMeta, trust: { ...t, suppressed: [] } } } } } };
+    const capped = again.findings.slice(0, PUBLIC_VIEW_MAX_FINDINGS);
+    return { ...result, engineMeta: { ...result.engineMeta, trust: { ...trust, publicView: { findings: capped, truncated: capped.length < again.findings.length, total: again.findings.length, findingSummary: again.findingSummary || null, engineMeta: { ...again.engineMeta, trust: { ...t, suppressed: [] } } } } } };
   } catch { // error-ok — the second run is best effort; without it the public view says "not checked"
     return result;
   }
@@ -385,7 +413,7 @@ function totalOf(counts) {
  *   so a public comment can list it. Empty when nothing was hidden or the scan was
  *   untrusted (it hid nothing); `null` on a trusted run whose list was not built.
  */
-function buildTrustRecord(resolved, counts, suppressed, foreign, withheld, pending) {
+function buildTrustRecord(resolved, counts, suppressed, foreign, withheld, pending, inline) {
   const clean = {};
   for (const { id } of COMMITTED_SOFTENING) clean[id] = Math.max(0, Math.floor(Number(counts && counts[id]) || 0));
   const total = totalOf(clean);
@@ -397,11 +425,13 @@ function buildTrustRecord(resolved, counts, suppressed, foreign, withheld, pendi
     counts: clean,
     total,
     // Untrusted: the committed config keys that were NOT applied, named. Trusted: none were withheld.
-    withheld: isUntrusted ? cleanWithheld(withheld) : [],
+    withheld: isUntrusted ? [...cleanWithheld(withheld), ...inlineWithheld(inline)] : [],
     // Trusted: the committed config keys that softened this run and that an untrusted scan would not apply.
     configPresent: isUntrusted ? [] : cleanWithheld(pending),
+    // Inline suppression markers a module tested: honoured (trusted) or not honoured (untrusted), per module and marker.
+    inlineMarkers: cleanInline(inline),
     foreignMarkers: cleanForeign(foreign),
-    disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total, foreignMarkers: cleanForeign(foreign), withheld: isUntrusted ? cleanWithheld(withheld) : [] }),
+    disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total, foreignMarkers: cleanForeign(foreign), withheld: isUntrusted ? [...cleanWithheld(withheld), ...inlineWithheld(inline)] : [] }),
     // Untrusted: it hid nothing, so the list is empty. Trusted: the list the run
     // built, or null when it could not be built (a failure is "not listed", which
     // a public comment says out loud; it is never an empty list that reads clean).
@@ -414,7 +444,21 @@ function buildTrustRecord(resolved, counts, suppressed, foreign, withheld, pendi
 function cleanWithheld(list) {
   return (Array.isArray(list) ? list : [])
     .filter((w) => w && typeof w.key === 'string' && typeof w.id === 'string')
-    .map((w) => ({ id: w.id, key: w.key }));
+    .map((w) => ({ id: w.id, key: w.key, ...(typeof w.module === 'string' ? { module: w.module } : {}), ...(Number.isInteger(w.count) ? { count: w.count } : {}) }));
+}
+
+const cleanTally = (list) => (Array.isArray(list) ? list : [])
+  .filter((m) => m && typeof m.marker === 'string' && typeof m.module === 'string' && Number.isInteger(m.count) && m.count > 0)
+  .map((m) => ({ module: m.module, marker: m.marker, count: m.count }));
+
+/** `{honoured: [{module, marker, count}], notHonoured: [...]}` of a run's marker ledger, cleaned. */
+function cleanInline(inline) {
+  return { honoured: cleanTally(inline && inline.honoured), notHonoured: cleanTally(inline && inline.notHonoured) };
+}
+
+/** The untrusted run's markers it did not honour, as `withheld` entries named by marker. */
+function inlineWithheld(inline) {
+  return cleanInline(inline).notHonoured.map((m) => ({ id: 'inlineMarker', key: m.marker, module: m.module, count: m.count }));
 }
 
 /**
@@ -472,7 +516,11 @@ function disclosureSentence(trust) {
   const foreign = foreignSentence(trust);
   const join = (base) => (base && foreign ? `${base} ${foreign}` : (base || foreign));
   if (trust.mode === TRUST.UNTRUSTED) {
-    const named = Array.isArray(trust.withheld) && trust.withheld.length > 0 ? ` Config not applied: ${trust.withheld.map((w) => w.key).join(', ')}.` : '';
+    const w = Array.isArray(trust.withheld) ? trust.withheld : [];
+    const cfg = w.filter((x) => x.id !== 'inlineMarker');
+    const inl = w.filter((x) => x.id === 'inlineMarker');
+    const named = (cfg.length > 0 ? ` Config not applied: ${cfg.map((x) => x.key).join(', ')}.` : '')
+      + (inl.length > 0 ? ` Inline suppressions not applied: ${inl.map((x) => `${x.key} (${x.count || 1})`).join(', ')}.` : '');
     return join(total > 0 ? `Repository-committed softening was not applied (${total} rule${total === 1 ? '' : 's'}): this scan does not take the repository's word for its own findings.${named}` : null);
   }
   if (trust.mode === TRUST.TRUSTED) {
@@ -503,12 +551,15 @@ module.exports = {
   resolveTrust,
   isUntrustedEnv,
   runWithTrust,
+  runWithMarkerScope,
+  markerScope,
   scopedTrust,
   runWithSuppressedCarried,
   carriesSuppressed,
   carryAsFindings,
   splitCarried,
   withUnsoftenedConfigView,
+  PUBLIC_VIEW_MAX_FINDINGS,
   stripSuppressed,
   buildTrustRecord,
   disclosureSentence,

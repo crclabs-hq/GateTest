@@ -25,8 +25,10 @@ const base = [
 const withConfig = (cfg) => [...base, { path: '.gatetest.json', content: JSON.stringify(cfg) }];
 
 let scans = 0;
-const runScanOf = (files) => async () => {
+const tiers = [];
+const runScanOf = (files) => async (_repoUrl, tier) => {
   scans += 1;
+  tiers.push(tier);
   const res = await engineRunner.runFullEngine({ fileContents: files, suite: 'full', workspaceParent: makeTempDir('gt-pubcfg-') });
   const attributed = res.findings.map((f) => ({ ...f, inDiff: f.file === 'src/a.js', inChangedFile: f.file === 'src/a.js' }));
   return { ...res, status: 'complete', findings: attributed, changedFiles: 1 };
@@ -71,6 +73,30 @@ describe('public comment: committed config cannot soften it', () => {
       assert.equal(owner.scanResult.engineMeta.trust.publicView, undefined);
     });
   }
+
+  it('an inline marker alone (// gatetest-pattern-ok) also triggers the unsoftened run, and the comment lists the finding it hid', async () => {
+    const marked = [base[0], { path: 'src/a.js', content: "'use strict';\nfunction run(input) { return eval(input); } // gatetest-pattern-ok\nmodule.exports = { run };\n" }];
+    const before = scans;
+    tiers.length = 0;
+    const pub = (await tick('public', marked)).callback;
+    assert.equal(scans - before, 2, 'one trusted run plus one untrusted run for the public view');
+    assert.equal(tiers.length, 2);
+    assert.equal(tiers[1], 'deterministic', 'the public view\'s run is the deterministic tier: no model call, no spend');
+    assert.equal(securityBlocking(pub.scanResult.findings), 0, 'the owner\'s gate honours their own marker');
+    const p = plan(pub);
+    assert.ok(p.findings.some((f) => f.module === 'security' && f.blocking === true));
+    assert.match(p.body, /Inline suppressions not applied: gatetest-pattern-ok/);
+  });
+
+  it('the carried public view is capped and says so', async () => {
+    const { withUnsoftenedConfigView, PUBLIC_VIEW_MAX_FINDINGS } = require('../src/core/trust-context');
+    const many = Array.from({ length: PUBLIC_VIEW_MAX_FINDINGS + 5 }, (_, i) => ({ id: `f${i}`, module: 'security', blocking: false }));
+    const trusted = { findings: [], engineMeta: { trust: { mode: 'trusted', configPresent: [{ id: 'configModules', key: 'modules.x' }], inlineMarkers: { honoured: [], notHonoured: [] } } } };
+    const out = await withUnsoftenedConfigView(trusted, async () => ({ findings: many, engineMeta: { trust: { mode: 'untrusted', suppressed: [] } } }));
+    assert.equal(out.engineMeta.trust.publicView.findings.length, PUBLIC_VIEW_MAX_FINDINGS);
+    assert.equal(out.engineMeta.trust.publicView.truncated, true);
+    assert.equal(out.engineMeta.trust.publicView.total, PUBLIC_VIEW_MAX_FINDINGS + 5);
+  });
 
   it('control: a public repo with no config softening is one run and the public comment lists the eval finding', async () => {
     const before = scans;

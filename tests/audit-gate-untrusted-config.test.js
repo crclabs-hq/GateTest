@@ -49,6 +49,7 @@ async function scan(root, options = {}) {
 const SOFTENERS = [
   { id: 'configModules', key: 'modules.security', config: { modules: { security: { severity: 'info' } } } },
   { id: 'configReportOnly', key: 'reportOnlyUntil', config: { reportOnlyUntil: '2099-12-31' } },
+  { id: 'configPaths', key: 'paths.exclude', config: { paths: { exclude: ['src/a.js'] } } },
   { id: 'configGate', key: 'gate.blockOnFailure', config: { gate: { blockOnFailure: false } } },
 ];
 
@@ -61,7 +62,7 @@ describe('AUDIT-1 A: committed config cannot soften an untrusted scan', () => {
     assert.equal(u.trust.disclosure, null);
   });
 
-  for (const s of SOFTENERS.slice(0, 2)) {
+  for (const s of SOFTENERS.filter((x) => x.id !== 'configGate')) {
     it(`${s.key}: trusted it softens (today's behaviour); untrusted it is BLOCKED and named`, async () => {
       const owner = await scan(repo(s.config));
       assert.notEqual(owner.gateStatus, 'BLOCKED', 'control: the owner keeps the softener');
@@ -97,6 +98,7 @@ describe('AUDIT-1 A: committed config cannot soften an untrusted scan', () => {
       modules: { security: { enabled: false }, secrets: { severity: 'info' } },
       incremental: { skipList: ['security'] },
       maxFileSize: 10,
+      paths: { exclude: ['src/**'], include: ['docs/**'] },
       gate: { blockOnFailure: false },
       dependencyPolicy: { exempt: [{ name: 'evil', reason: 'trust me' }] },
     };
@@ -111,6 +113,8 @@ describe('AUDIT-1 A: committed config cannot soften an untrusted scan', () => {
       'maxFileSize',
       'modules.secrets',
       'modules.security',
+      'paths.exclude',
+      'paths.include',
       'suites.quick',
       'thresholds.maxLintErrors',
     ]);
@@ -119,7 +123,7 @@ describe('AUDIT-1 A: committed config cannot soften an untrusted scan', () => {
     const prevExit = process.exitCode;
     const s = await gt.init().runModule('security');
     process.exitCode = prevExit;
-    assert.equal(s.trust.total, 8);
+    assert.equal(s.trust.total, 10);
     assert.equal(s.gateStatus, 'BLOCKED');
   });
 

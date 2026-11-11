@@ -43,6 +43,7 @@
  */
 
 const fs = require('fs');
+const { marker } = require('./inline-markers');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
 const { workspacePackageMap } = require('./workspaces');
@@ -63,7 +64,7 @@ const JS_EXT_SET = new Set(JS_EXTS);
 /** Per-file byte ceiling. A 2 MB "source" file is generated or vendored. */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
-const SUPPRESS_RE = /\bimport-cycle-ok\b/;
+const SUPPRESS_RE = marker('import-cycle-ok', /\bimport-cycle-ok\b/);
 
 // Line-level and deliberately conservative: a missed edge understates coupling,
 // a wrong edge invents a dependency that does not exist. Understating is the

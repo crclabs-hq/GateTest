@@ -136,13 +136,14 @@ function jobRepoVisibility(job) {
  * @param {() => Promise<object>} run
  * @returns {Promise<object>}
  */
-async function scanForAudience(job, run) {
+async function scanForAudience(job, run, runUnsoftened) {
   if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return stripSuppressed(await run());
   const owners = splitCarried(await runWithSuppressedCarried(run));
   // The repository's committed CONFIG (severity, report-only window, enabled:false, ...) softens that run too, and
   // the carriage above only re-adds what the ignore file, baseline and noise hid. When config softened it, the
   // same scan runs once more untrusted for the public view (a clean config costs nothing extra).
-  return withUnsoftenedConfigView(owners, () => runWithTrust('untrusted', run));
+  // The public view needs findings, not model reviews: the second run is the deterministic tier (no AI call, no spend).
+  return withUnsoftenedConfigView(owners, () => runWithTrust('untrusted', runUnsoftened || run));
 }
 
 /**
@@ -752,7 +753,11 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, licensedModules }))),
+      run: () => withPaidRun(paidRun, () => scanForAudience(
+        job,
+        () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, licensedModules }),
+        () => runScan(repoUrl, 'deterministic', { ref: job.sha || undefined, baseRef: job.base_sha || undefined, licensedModules }),
+      )),
     });
   } catch (err) {
     scanResult = {

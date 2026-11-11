@@ -112,9 +112,11 @@ describe('the trust context: one definition', () => {
   it('lists every committed input once, and the disclosure is silent only when there is nothing to say', () => {
     assert.deepEqual(trust.COMMITTED_SOFTENING.map((s) => s.id), [
       'ignore', 'baseline', 'acceptedRisks', 'noise', 'flaky',
+      // AUDIT-1 review: inline suppression comments in the scanned source.
+      'inlineMarker',
       // AUDIT-1 A: the committed .gatetest.json values that soften a gate (trust-context.js CONFIG_SOFTENING).
       'configModules', 'configReportOnly', 'configThresholds', 'configSuites',
-      'configIncremental', 'configLimits', 'configGate', 'configPolicy',
+      'configIncremental', 'configLimits', 'configPaths', 'configGate', 'configPolicy',
     ]);
     const untrusted = trust.buildTrustRecord(trust.resolveTrust({ trust: 'untrusted' }, {}), { ignore: 2, noise: 1 });
     assert.equal(untrusted.total, 3);
