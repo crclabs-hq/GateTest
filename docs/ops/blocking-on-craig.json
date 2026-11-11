@@ -5,8 +5,8 @@
       "id": "gluecron-gatetest-shared-secret-mismatch",
       "title": "Re-sync the Gluecron-to-GateTest shared secret: every merge on ccantynz/gatetest is refused with 401 invalid signature",
       "since": "2026-11-09",
-      "unblocks": "Every merge, and so every production deploy. Gluecron's merge gate calls GateTest and gets 401 invalid signature (measured 2026-11-09T19:17Z on PR 8359). GateTest has the secret set (the endpoint answers 401, not 503), but the value no longer matches. The last good merge was 8356 at 2026-11-07T20:29Z. Still refused when re-tried through the night to 2026-11-10T13:30Z. Waiting behind it: a reviewed security fix (PR 8468: an unverified e-mail session was treated as that address's account) and about 25 other reviewed draft PRs. Look at the GateTest side first: the web unit reads the secret from its env files, platform.env (the vault) beats .env.local, and the refusals appear to start at the restart for the 8356 deploy (2026-11-07T20:32Z). Re-measured 2026-11-10T11:00Z: merge_pr on PR 8359 refused again with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07T20:29Z). Also waiting: PR 8467 (approved on head 1734706967a0f6a92ce698ae90d56c565ff9f990), PR 8426 (approved on 4384dda00a86a728052499489f6ff7ae293fddb0), PR 8465 (approved), and PR 8468, whose merge-gate run #1526 was queued behind 46 runs and moved to the host's priority lane. The host's shared CI queue holds 45 runs for 7 slots, 27 of them this repository's. Re-measured 2026-11-11: every merge is still refused with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07). The owner said on 2026-11-11 to continue as lead, so building continued on an integration branch. PR 8468 gate run 1526 was red (authBypass flagged a guarded route; helper renamed, new head c648adc0, delta review approved) and run 1531 is in the priority lane. This session's permission mode denied merge_pr on marco-demo PR 8416 after the owner granted marking it ready; marking other PRs ready and merging need the owner's permission rule or the owner's own hands. Re-measured 2026-11-10T20:25Z: this session's permission mode now denies merge_pr outright (denied on PR 8359 and on marco-demo PR 8416) and denied a history-rewriting push; the host-side 401 invalid signature was still in place at the last attempt that reached the host. Merging waits for the owner: allow the merge tool or merge by hand, and fix the shared secret. Gate verdicts read about 19:45Z on PRs into main: GREEN on their current heads: 8359, 8362, 8363, 8423, 8424, 8426 (ADR revision 7, 4384dda0), 8432, 8433, 8435, 8436, 8441 (06f68632), 8444, 8449, 8455, 8456, 8457, 8464, 8468 (c648adc0); 8434 running; 8390 queued. Ten PRs had a RED gate and each now has a fix pushed with an independent re-approval on its new head, but none has had a fresh gate run (one run at a time on the host, queue saturated): 8440 d3c595b6, 8467 6b85a919, 8431 3c24dc49, 8458 27330193, 8442 353f18e2, 8461 0dc4df3b, 8465 9b6d5346, 8428 231c9b95, 8450 c30ff54f, 8462 922ebd77 (8462 still blocked: a block of its browser tests is skipped in every run because nothing sets its switch; a builder is making them run or moving them to a real-database test). PRs based on the integration branch (8472 to 8489) have never been gated, because the gate runs only for PRs into main; PR 8490 is a draft from integration/adr-015-base into main that exists only so the gate judges the combined tree and must never merge (its run was queued at 20:23Z).",
-      "step": "The host sends its env GATETEST_API_KEY as a bearer; GateTest compares it with GLUECRON_EMITTER_SECRET (read from the host's code 2026-11-10). 1 Pick one value. 2 Type it into GateTest's /admin/secrets as GLUECRON_EMITTER_SECRET and into the host at merjax.com/admin/integrations as GATETEST_API_KEY, keyboard only, never in chat. A GateTest licence key (gtmcp_ or No-Slop) under that name on the host is the wrong value. 3 Tell the session; it merges 8359, 8362, 8363 and the session-close PR. Do not unset GATETEST_URL on Gluecron: that ungates the repo silently.",
+      "unblocks": "Every merge, and so every production deploy. Gluecron's merge gate calls GateTest and gets 401 invalid signature (measured 2026-11-09T19:17Z on PR 8359). GateTest has the secret set (the endpoint answers 401, not 503), but the value no longer matches. The last good merge was 8356 at 2026-11-07T20:29Z. Still refused when re-tried through the night to 2026-11-10T13:30Z. Waiting behind it: a reviewed security fix (PR 8468: an unverified e-mail session was treated as that address's account) and about 25 other reviewed draft PRs. Look at the GateTest side first: the web unit reads the secret from its env files, platform.env (the vault) beats .env.local, and the refusals appear to start at the restart for the 8356 deploy (2026-11-07T20:32Z). Re-measured 2026-11-10T11:00Z: merge_pr on PR 8359 refused again with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07T20:29Z). Also waiting: PR 8467 (approved on head 1734706967a0f6a92ce698ae90d56c565ff9f990), PR 8426 (approved on 4384dda00a86a728052499489f6ff7ae293fddb0), PR 8465 (approved), and PR 8468, whose merge-gate run #1526 was queued behind 46 runs and moved to the host's priority lane. The host's shared CI queue holds 45 runs for 7 slots, 27 of them this repository's. Re-measured 2026-11-11: every merge is still refused with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07). The owner said on 2026-11-11 to continue as lead, so building continued on an integration branch. PR 8468 gate run 1526 was red (authBypass flagged a guarded route; helper renamed, new head c648adc0, delta review approved) and run 1531 is in the priority lane. This session's permission mode denied merge_pr on marco-demo PR 8416 after the owner granted marking it ready; marking other PRs ready and merging need the owner's permission rule or the owner's own hands. Re-measured 2026-11-10T20:25Z: this session's permission mode now denies merge_pr outright (denied on PR 8359 and on marco-demo PR 8416) and denied a history-rewriting push; the host-side 401 invalid signature was still in place at the last attempt that reached the host. Merging waits for the owner: allow the merge tool or merge by hand, and fix the shared secret. Gate verdicts read about 19:45Z on PRs into main: GREEN on their current heads: 8359, 8362, 8363, 8423, 8424, 8426 (ADR revision 7, 4384dda0), 8432, 8433, 8435, 8436, 8441 (06f68632), 8444, 8449, 8455, 8456, 8457, 8464, 8468 (c648adc0); 8434 running; 8390 queued. Ten PRs had a RED gate and each now has a fix pushed with an independent re-approval on its new head, but none has had a fresh gate run (one run at a time on the host, queue saturated): 8440 d3c595b6, 8467 6b85a919, 8431 3c24dc49, 8458 27330193, 8442 353f18e2, 8461 0dc4df3b, 8465 9b6d5346, 8428 231c9b95, 8450 c30ff54f, 8462 922ebd77 (8462 still blocked: a block of its browser tests is skipped in every run because nothing sets its switch; a builder is making them run or moving them to a real-database test). PRs based on the integration branch (8472 to 8489) have never been gated, because the gate runs only for PRs into main; PR 8490 is a draft from integration/adr-015-base into main that exists only so the gate judges the combined tree and must never merge (its run was queued at 20:23Z). Re-measured 2026-11-11T20:04:42Z: the cause is confirmed as a value mismatch between the host's GATETEST_API_KEY and GateTest's GLUECRON_EMITTER_SECRET (website/app/lib/events-push.js checks the bearer); the host's own session reports it now refuses every merge on every repository. Waiting behind it in order: 8468, then the audit fixes 8546, 8543, 8544, 8541.",
+      "step": "At gatetest.io/admin/secrets open GLUECRON_EMITTER_SECRET, choose Adopt from env, then Reveal (it asks for the admin password), and paste that value as GATETEST_API_KEY at merjax.com/admin/integrations. No restart is needed. The value goes from one panel to the other by keyboard only: never into a chat, a repository file or an issue.",
       "where": "gatetest.io/admin/secrets; merjax.com/admin/integrations",
       "priority": 1,
       "done": false
@@ -1058,6 +1058,46 @@
       "where": "reply in a session, or comment on PR 8490",
       "priority": 2,
       "done": false
+    },
+    {
+      "where": "docs/audits/AUDIT-2026-11-11.md",
+      "priority": 1,
+      "done": false,
+      "id": "decision-audit-report-2026-11-11",
+      "title": "Decide where the end-to-end audit report lives",
+      "since": "2026-11-11",
+      "unblocks": "The report (docs/audits/AUDIT-2026-11-11.md) is on your disk, untracked and not pushed. It lists open vulnerabilities in the product by file, so pushing it to the repository before the fixes merge would publish them to anyone with read access.",
+      "step": "Say one: commit it after the tier-1 fix PRs (8546, 8543, 8544, 8541) have merged; keep it off the repository for good; or commit it now."
+    },
+    {
+      "where": "integrations/gluecron/adapter.ts",
+      "priority": 1,
+      "done": false,
+      "id": "decision-integrations-gluecron-adapter-sha-2026-11-11",
+      "title": "Allow the wrong-commit read in integrations/gluecron/adapter.ts to be fixed",
+      "since": "2026-11-11",
+      "unblocks": "Line 171 takes the first tree entry's sha as the branch head, the same flaw PR 8546 fixes in the website. Nothing imports the file at runtime, so no scan depends on it today. The directory is protected: no session edits it without your word.",
+      "step": "Say \"go\" for a one-file fix in integrations/gluecron/adapter.ts with its test, or say leave it."
+    },
+    {
+      "where": "the production box",
+      "priority": 1,
+      "done": false,
+      "id": "backups-protect-the-wrong-database-2026-11-11",
+      "title": "Production has no verified backup",
+      "since": "2026-11-11",
+      "unblocks": "/api/platform-status reports backups failed with lastOkAt null. The backup script dumps the box-local PostgreSQL, while production data is on Neon until the ADR-009 cutover, so even a successful run would not protect it. After PR 8546 deploys, healthy reads false until a backup succeeds.",
+      "step": "On the box: run scripts/gatetest-db-backup.sh by hand and read its error; decide whether the interim dump targets the Neon DATABASE_URL until the cutover, and where the off-box copy goes."
+    },
+    {
+      "where": "this workstation",
+      "priority": 1,
+      "done": false,
+      "id": "orphaned-load-generators-2026-11-11",
+      "title": "Stop 36 orphaned test processes on the workstation",
+      "since": "2026-11-11",
+      "unblocks": "They belong to another session, hold the load average at 100 to 175 and make every local test timing unreliable. A session may not stop another session's processes.",
+      "step": "Run: pkill -f 'claude-subscription.test.ts -t N3'"
     }
   ]
 }
