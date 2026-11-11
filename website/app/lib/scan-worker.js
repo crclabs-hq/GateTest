@@ -748,7 +748,7 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, licensedModules }))),
+      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules }))),
     });
   } catch (err) {
     scanResult = {
