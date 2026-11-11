@@ -107,8 +107,10 @@ class GateTest {
       modules = this.config.getSuite(suiteName);
     }
 
+    let skippedByFlag = [];
     if (opts.skipModules && opts.skipModules.length > 0) {
       const skip = new Set(opts.skipModules);
+      skippedByFlag = modules.filter((m) => skip.has(m));
       modules = modules.filter((m) => !skip.has(m));
     }
     // What this suite deliberately does NOT run travels with the result, so
@@ -123,6 +125,8 @@ class GateTest {
     if (disabled.length > 0) modules = modules.filter((m) => !disabled.includes(m));
     const deferred = [
       ...this.config.getSuiteDeferrals(suiteName),
+      // A module the operator excluded on the command line was not expected to run: listed, never a licence cut.
+      ...skippedByFlag.map((m) => ({ module: m, reason: 'excluded with --skip-module', runsIn: 'a run without --skip-module' })),
       ...disabled.map((m) => ({ module: m, reason: `disabled in .gatetest.json (modules.${m}.enabled: false)`, runsIn: 'nowhere until re-enabled' })),
     ];
     return this._run(modules, { deferred, suite: suiteName });
