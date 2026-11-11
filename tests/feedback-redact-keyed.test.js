@@ -267,3 +267,152 @@ describe('feedback redaction: 1 MB adversarial input is bounded', () => {
   }
   it('reports the slowest', () => console.log(`# slowest adversarial input: ${slowest.toFixed(1)} ms`));
 });
+
+// ---- Third review: code-shaped values, long flags, context hex, rule ids,
+// ---- prose, multi-line, more vendors, the cut, seeded idempotence ----------
+const HEX40 = 'a1b2c3d4e5f60718'.repeat(3).slice(0, 40);
+const HEX64 = 'a1b2c3d4e5f60718'.repeat(4);
+const S = 'S3cretPw9';
+
+const MUST_GO_3 = [
+  // 1 code-shaped values under a secret key are secrets unless unmistakably code
+  ['password = foo(bar)', 'foo(bar)'], ['password=abc(1)', 'abc(1)'], ['password=Summer(2024)', 'Summer(2024)'], ['pwd=dog(1)', 'dog(1)'],
+  ['token=abc123xyz()', 'abc123xyz()'], ['password=Winter.is[1]', 'Winter'], ['password=a[1]', 'a[1]'], ['password: {abc}', '{abc}'],
+  ['pass={Xy7!}', 'Xy7!'], ['secret: P@ss(word)1', 'P@ss(word)1'], ['const password = "' + S + '"', S], ['const token = Hunter(2)', 'Hunter(2)'],
+  // 2 long flags by segment
+  ['--db-password=' + S, S], ['--pwd ' + S, S], ['--client_secret=' + S, S], ['--auth ' + S, S], ['--api-key ' + S, S], ['--private-key ' + S, S],
+  ['--access-key ' + S, S], ['--secret-key=' + S, S], ['--db_passwd ' + S, S], ['--credential ' + S, S], ['--db-token=' + S, S],
+  // 3 hex next to a secret word
+  ['here is the token ' + HEX40, HEX40.slice(0, 16)], ['please use ' + HEX40 + ' for auth', HEX40.slice(0, 16)],
+  ['the key ' + HEX64, HEX64.slice(0, 16)], [HEX40 + ' is the password', HEX40.slice(0, 16)],
+  // 4 dotted key then colon-digit
+  ['config.secret:1234abcd', '1234abcd'], ['db.password:123456', '123456'], ['auth.token:9z8y7x', '9z8y7x'], ['token.env:9abc', '9abc'], ['password.txt:1234secret', '1234secret'],
+  // 6 prose: a secret-looking single token
+  ['password is correct-horse-battery', 'correct-horse'], ['password is ' + 'Zq9xTr4m' + '.', 'Zq9xTr4m'],
+  ['password is correct,horse9', 'horse9'], ['password is set;x1', 'x1'], ['password is hunter2x and I logged in', 'hunter2x'], ['the password is correcthorsebatterystaple', 'correcthorse'],
+  // 7 multi-line
+  ['Authorization: Bearer\n' + S, S], ['Bearer\n' + S, S], ['--password\n' + S, S], ['mysql -u root -p\n' + S, S], ['curl -u\nuser:' + S, S],
+  ['password:\n  ' + S, S], ['password: |\n  ' + S + '\n', S], ['password: >-\n  ' + S, S],
+  // 8 more forms
+  ['machine h login u password ' + S, S], ['password is: ' + S, S], ['password -> ' + S, S], ['Password - ' + S, S], ['password (' + S + ')', S],
+  ['login with pw ' + S, S], ['I used token ' + S + ' and it failed', S], ['the api key ' + S, S],
+  ['-e "DB_SECRET=Zq9 xTr4m"', 'xTr4m'], ['password = "Zq9 xTr4m"', 'xTr4m'], ["docker run -e 'DB_SECRET=Zq9 xTr4m' img", 'xTr4m'],
+  // 9 vendors and encodings
+  ['ya29.' + 'a0AfH6SMBx'.repeat(3), 'a0AfH6SMBx'], ['SG.' + 'AbCdEfGhIjKlMnOp' + '.' + 'AbCdEfGhIjKlMnOpQr', 'AbCdEfGhIj'],
+  ['bot' + '123456789' + ':AA' + 'EhBP0av28FzRoIvbUGbc1ZrTqTqXyz012', 'EhBP0av28'], ['SK' + HEX40.slice(0, 32), HEX40.slice(0, 16)],
+  ['MTIzNDU2Nzg5MDEyMzQ1Njc4' + '.GAbCdE.' + 'AbCdEfGhIjKlMnOpQrStUvWxYz0', 'AbCdEfGhIjKlMn'],
+  ['&quot;password&quot;: &quot;' + S + '&quot;', S], ['password%3D' + S, S], ['a=1&password%3d' + S + '%26b=2', S],
+  ['MYSQL -p' + S, S], ['mysqladmin -u root -p' + S + ' status', S], ['PSQL -p ' + S, S], ['pg_dump -W -p ' + S, S],
+];
+
+const MUST_STAY_3 = [
+  // 1 unmistakable code
+  'key={item.id}', 'const token = tokens[i]', 'let session = getSession()', 'var token = tokens[0];', 'token = tokens[i]', 'session = getSession()',
+  'tokenBucket.take()', 'session.get()', 'getUser(token)',
+  // 2 key alone is not a flag secret
+  '--key-file path', '--keyring name', '--token flag', '--password-prompt', '--keep-going',
+  // 3 bare ids
+  HEX40, HEX64, 'commit ' + HEX40 + ' merged', 'the sha ' + HEX40 + ' was reverted', 'one two three four five ' + HEX40 + ' six',
+  // 4 file:line
+  'src/auth.js:12', 'src/auth.js:12: bad', 'password.txt:12 is long', 'token.env:9', 'config.json:100:5 broke',
+  // 6 prose
+  'API key is exposed in client bundle', 'JWT secret is hardcoded', 'this secret is baked into the image', 'credential is written to the log',
+  'key: sort order wrong', 'auth: false positive', 'password is hidden!!', 'password is hidden', 'password is required.', 'token is invalid?',
+  'password is not stored', 'secret is initialization and then more', 'token usage 1200/5000', 'The session: expired message looks wrong',
+  // 8 quiet neighbours of the new forms
+  'password (see docs)'.replace('(see docs)', 'is shown'), 'pw is required', 'token expired', 'token usage', 'token based auth', 'api key rotation', 'machine learning login page',
+  'password reset flow', 'password - required', 'mysql --help', 'psql -p 5432', 'PSQL -p 5432',
+  // 9
+  'ya29. is the prefix', 'SG. is the prefix', 'SKU 12345', '&quot;hello&quot;', 'a%3Db',
+  // 5
+  'ci-security:tag-pin:src/a.js:12', 'cookie-sec:src/app.js:40', 'secrets:commented-fallback:x.js', 'SESSION_COOKIE_SECURE = False', 'Access-Control-Allow-Credentials: true',
+  'Why is the cookie-sec flagged?', 'cookie banner removed', 'a cookie: is set',
+];
+
+describe('feedback redaction (third review): shapes that must go', () => {
+  for (const [input, secret] of MUST_GO_3) it(`redacts: ${JSON.stringify(input).slice(0, 56)}`, () => gone(input, secret));
+});
+describe('feedback redaction (third review): the quiet side, byte for byte', () => {
+  for (const text of MUST_STAY_3) it(`keeps: ${JSON.stringify(text).slice(0, 56)}`, () => assert.strictEqual(r(text), text));
+});
+
+describe('feedback redaction: every module:rule id the modules declare passes through', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const ids = new Set();
+  (function walk(dir) {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) { walk(p); continue; }
+      if (!p.endsWith('.js')) continue;
+      const mod = path.basename(p, '.js');
+      const src = fs.readFileSync(p, 'utf8');
+      for (const m of src.matchAll(/(?:rule|ruleId|id)\s*:\s*['"]([a-z][a-z0-9-]+)['"]/g)) ids.add(`${mod}:${m[1]}`);
+      for (const m of src.matchAll(/['"]([a-z][a-z0-9-]*:[a-z][a-z0-9-]+)['"]/g)) ids.add(m[1]);
+    }
+  })(path.join(__dirname, '..', 'src', 'modules'));
+  it('enumerates a real set of ids', () => assert.ok(ids.size > 300, `only ${ids.size} ids`));
+  it('every id is byte for byte, alone and in a sentence', () => {
+    const bad = [];
+    for (const id of ids) {
+      const sentence = `The ${id} finding is wrong, it is set in settings.py`;
+      if (r(id) !== id || r(sentence) !== sentence) bad.push(`${id} -> ${r(sentence)}`);
+    }
+    assert.deepStrictEqual(bad, []);
+  });
+  it('control: a keyed secret that looks like the first half of an id still goes', () => {
+    gone('secret: ' + S, S);
+    gone('cookie: a=' + S + '; b=2', S);
+  });
+});
+
+describe('feedback redaction: the cut at 4000 characters leaves no recognisable prefix', () => {
+  const TOK = 'gh' + 'p_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+  const pad = (n) => 'x '.repeat(Math.ceil(n / 2)).slice(0, n);
+  const windows8 = (t) => Array.from({ length: t.length - 7 }, (_, i) => t.slice(i, i + 8));
+  for (const at of [3960, 3975, 3990, 3996, 3999]) {
+    it(`token straddling ${at}`, () => {
+      const out = r(pad(at) + TOK);
+      for (const w of windows8(TOK)) assert.ok(!out.includes(w), `window ${w} at ${at}`);
+    });
+  }
+  it('a long unbroken run is dropped back to 3800', () => {
+    const out = r('word ' + 'a'.repeat(4500));
+    assert.ok(out === null || out.length <= 3800);
+  });
+  it('short text is unaffected', () => assert.strictEqual(r('hello world'), 'hello world'));
+});
+
+describe('feedback redaction: 5,000 seeded random inputs are idempotent', () => {
+  let seed = 20261111;
+  const rnd = () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const frags = [...MUST_GO.map((c) => c[0]), ...MUST_GO_3.map((c) => c[0]), ...MUST_STAY, ...MUST_STAY_3, '[redacted]', 'password', 'Bearer', '--password', '-p', 'mysql', 'is', '=', ':', '\n', '  '];
+  it('redact(redact(x)) === redact(x)', () => {
+    const bad = [];
+    for (let i = 0; i < 5000; i++) {
+      const n = 1 + Math.floor(rnd() * 6);
+      let x = '';
+      for (let j = 0; j < n; j++) x += frags[Math.floor(rnd() * frags.length)] + (rnd() < 0.5 ? ' ' : '\n');
+      const once = r(x);
+      if (once !== null && r(once) !== once) bad.push(JSON.stringify(x).slice(0, 120));
+    }
+    assert.deepStrictEqual(bad.slice(0, 5), []);
+  });
+  it('every fixture is idempotent', () => {
+    for (const x of [...MUST_GO_3.map((c) => c[0]), ...MUST_STAY_3]) { const once = r(x); if (once !== null) assert.strictEqual(r(once), once, x); }
+  });
+});
+
+describe('feedback redaction: per-call time on 4000-character worst cases', () => {
+  const CASES = { 'a-': 'a-'.repeat(2000), 'a/': 'a/'.repeat(2000), 'a.': 'a.'.repeat(2000), brace: 'password={' + 'a'.repeat(3980) + '}', digits: '1 '.repeat(2000), pairs: 'password=a '.repeat(360) };
+  for (const [name, text] of Object.entries(CASES)) {
+    it(`${name} averages under 5 ms over 1,000 calls`, () => {
+      r(text);
+      const t0 = process.hrtime.bigint();
+      for (let i = 0; i < 1000; i++) r(text);
+      const ms = Number(process.hrtime.bigint() - t0) / 1e6 / 1000;
+      console.log(`# per call ${name}: ${ms.toFixed(2)} ms`);
+      assert.ok(ms < 5, `${name} ${ms}ms per call`);
+    });
+  }
+});
