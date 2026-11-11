@@ -23,9 +23,9 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { makeTempDir } = require('./helpers/tmp-dir');
 
 const ROOT = path.resolve(__dirname, '..');
 const WEBSITE = path.join(ROOT, 'website');
@@ -51,7 +51,7 @@ function latestMigration() {
  * The child prints one JSON line; that is the result.
  */
 function inServerEnv(script) {
-  const dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-e2e-fake-db-')), 'db.json');
+  const dbFile = path.join(makeTempDir('gt-e2e-fake-db-'), 'db.json');
   const serverEnv = { ...env.e2eServerEnv(BASE, PORT, {}), GATETEST_E2E_FAKE_DB_FILE: dbFile };
   const run = spawnSync(process.execPath, ['--no-warnings', '-e', script], {
     cwd: WEBSITE,
