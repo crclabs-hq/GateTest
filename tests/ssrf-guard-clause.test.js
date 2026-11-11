@@ -176,3 +176,35 @@ describe('ssrf — only the allowed path may reach the sink', () => {
 describe('ssrf — same-line scopes', () => {
   it('QUIET: destructured parameter on a one-line arrow', () => quiet('function a(req) {\n  const url = req.query.url;\n  const g = ({ url }) => { fetch(url); };\n}\n'));
 });
+
+describe('ssrf — an exit only counts in the sink\'s own scope chain', () => {
+  const cb = (inner) => `function h(req) {\n  const url = req.query.url;\n  const host = new URL(url).hostname;\n  ${inner}\n  await fetch(url);\n}\n`;
+  it('FIRES: return inside a forEach callback', () => fires(cb('list.forEach((x) => { if (host !== "a") { return; } });')));
+  it('FIRES: brace-less return inside a callback', () => fires(cb('list.forEach((x) => { if (host !== "a") return; });')));
+  it('FIRES: return inside a setTimeout callback', () => fires(cb('setTimeout(() => { if (host !== "a") return; }, 1);')));
+  it('FIRES: denylist-polarity allow-list test, return inside a callback', () => fires(cb('list.forEach((x) => { if (!ALLOWLIST.has(host)) return; });')));
+  it('FIRES: throw inside a callback', () => fires(cb('list.map((x) => { if (host !== "a") throw 1; return x; });')));
+  it('FIRES: boolean-call gate that exits inside a callback', () => fires(cb('list.forEach((x) => { if (!isAllowedHost(host)) { return; } });')));
+  it('FIRES: exit nested two blocks deep inside a callback', () => fires(cb('if (x) { list.forEach(function (y) { if (host !== "a") return; }); }')));
+  it('QUIET: the same exit in the sink\'s own function', () => quiet(cb('if (host !== "a") { return; }')));
+  it('QUIET: exit inside a try block of the sink\'s function', () => quiet(cb('try { if (!ALLOWLIST.has(host)) { throw new Error("x"); } } catch (e) { return; }')));
+  it('QUIET: sink inside the callback, exit in the enclosing function', () => quiet('function h(req) {\n  const url = req.query.url;\n  const host = new URL(url).hostname;\n  if (host !== "a") { return; }\n  list.forEach(() => { fetch(url); });\n}\n'));
+});
+
+describe('ssrf — a method on a guard-named object must itself validate', () => {
+  for (const c of ['urlGuard.record(url);', 'guard.log(url);', 'guard.add(url);', 'guard.stats(url);', 'ssrfGuard.metrics(url);', 'await hostGuard.audit(url);', 'urlGuard.enabled(url);']) {
+    it(`FIRES: ${c}`, () => fires(body([c])));
+  }
+  for (const c of ['ssrfGuard.check(url);', 'this.guard.check(url);', 'await urlGuard.assert(url);', 'egressGuard.enforce(url);', 'urlGuard.validate(url);']) {
+    it(`QUIET: ${c}`, () => quiet(body([c])));
+  }
+});
+
+describe('ssrf — the else of a polarity test', () => {
+  const e = (cond, thenB, elseB) => `function h(req) {\n  const url = req.query.url;\n  const host = new URL(url).hostname;\n  if (${cond}) { ${thenB} } else { ${elseB} }\n}\n`;
+  it('QUIET: sink in the else of a not-allowed test', () => quiet(e('host !== "a"', 'log(1);', 'await fetch(url);')));
+  it('QUIET: sink in the else of a negated membership test', () => quiet(e('!ALLOWED.has(host)', 'log(1);', 'await fetch(url);')));
+  it('FIRES: sink in the else of an is-allowed test', () => fires(e('host === "a"', 'log(1);', 'await fetch(url);')));
+  it('FIRES: sink in the else of a positive membership test', () => fires(e('ALLOWED.has(host)', 'log(1);', 'await fetch(url);')));
+  it('FIRES: sink in the else of a test on an unrelated value', () => fires(e('other !== "a"', 'log(1);', 'await fetch(url);')));
+});

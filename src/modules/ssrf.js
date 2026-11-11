@@ -167,6 +167,7 @@ function scopeEvents(masked) {
   const events = masked.map(() => null);
   const stack = [];
   let line = 0;
+  let lineStart = 0;
   let leading = true;
   let prevTok = '';
   let prevPrev = '';
@@ -178,7 +179,7 @@ function scopeEvents(masked) {
   const n = full.length;
   for (let p = 0; p < n;) {
     const ch = full[p];
-    if (ch === '\n') { line += 1; leading = true; p += 1; continue; }
+    if (ch === '\n') { line += 1; leading = true; p += 1; lineStart = p; continue; }
     if (ch === ' ' || ch === '\t' || ch === '\r') { p += 1; continue; }
     const cc = full.charCodeAt(p);
     if ((cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || cc === 95 || cc === 36) {
@@ -208,10 +209,10 @@ function scopeEvents(masked) {
         const control = CONTROL_HEADS.has(head) || (head === 'await' && headPrev === 'for');
         if (!control && /^[A-Za-z_$]/.test(head)) { fn = true; params = paramNames(full.slice(pending.open + 1, pending.close)); }
       }
-      emit({ open: true, fn, params });
+      emit({ open: true, fn, params, col: p - 1 - lineStart });
       pending = null; sawClass = false; leading = false;
     } else if (ch === '}') {
-      emit({ open: false, leading });
+      emit({ open: false, leading, col: p - 1 - lineStart });
       pending = null; sawClass = false;
     } else if (ch === ';') {
       pending = null; sawClass = false;
@@ -238,6 +239,7 @@ const DEST_NOUNS = new Set(['url', 'uri', 'href', 'link', 'host', 'hostname', 'o
 const QUALIFIER_SEGS = new Set(['public', 'private', 'internal', 'local', 'loopback', 'reserved']); // only with assert / ensure / is
 const ASSERT_VERBS = new Set(['assert', 'ensure', 'validate', 'verify', 'sanitize', 'sanitise', 'require', 'check', 'block', 'allow']);
 const BOOL_VERBS = new Set(['is', 'has', 'can', 'should']);
+const GUARD_METHOD_VERBS = new Set(['check', 'assert', 'ensure', 'validate', 'verify', 'enforce', 'require', 'guard', 'sanitize', 'sanitise']);
 
 const segmentsOf = (name) => name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2').split(/[\s_$-]+/).filter(Boolean).map((x) => x.toLowerCase());
 
@@ -248,7 +250,12 @@ function classifyCallee(chain) {
   if (all.some((x) => NEGATING_SEGS.has(x))) return null;
   const last = segmentsOf(parts[parts.length - 1]);
   const guardForm = (segs) => segs[segs.length - 1] === 'guard' && (segs.length === 1 || segs.some((x) => DEST_NOUNS.has(x)));
-  if (guardForm(last) || (parts.length > 1 && guardForm(segmentsOf(parts[parts.length - 2])))) return 'guard';
+  if (guardForm(last)) return 'guard'; // the guard object called directly
+  if (parts.length > 1 && guardForm(segmentsOf(parts[parts.length - 2]))) {
+    // a method on a guard object validates only if the method itself is a validating verb
+    if (GUARD_METHOD_VERBS.has(last[0])) return 'guard';
+    return BOOL_VERBS.has(last[0]) ? 'bool' : null;
+  }
   const dest = all.some((x) => DEST_NOUNS.has(x));
   const qual = all.some((x) => QUALIFIER_SEGS.has(x));
   if (ASSERT_VERBS.has(last[0])) return dest || (qual && (last[0] === 'assert' || last[0] === 'ensure')) ? 'assert' : null;
@@ -405,6 +412,7 @@ class SSRFModule extends BaseModule {
         if (m) { httpMatch = m; break; }
       }
       if (!httpMatch) continue;
+      const sinkScope = { events: allEvents, sinkCol: httpMatch.index };
 
       // Pull the first argument: text from after '(' to matching ')' or
       // first ',' at depth 0, on this line + up to 3 continuation lines.
@@ -432,7 +440,7 @@ class SSRFModule extends BaseModule {
         // Suppress if a validation call is in scope (same line or
         // preceding 5 lines referencing the argument).
         const inline = argCode.match(INLINE_TAINT_RE);
-        if (this._validatedBetween(masked, Math.max(scopeStart(), i - 5), i, [inline[0]])) continue;
+        if (this._validatedBetween(masked, Math.max(scopeStart(), i - 5), i, [inline[0]], sinkScope)) continue;
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
           severity: isTestFile ? 'info' : 'error',
           file: rel,
@@ -449,7 +457,7 @@ class SSRFModule extends BaseModule {
       const firstIdent = argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
       const taintLine = firstIdent ? this._lookupTaint(stack, firstIdent[1]) : null;
       if (taintLine != null) {
-        if (this._validatedBetween(masked, taintLine, i, [firstIdent[1]])) {
+        if (this._validatedBetween(masked, taintLine, i, [firstIdent[1]], sinkScope)) {
           this._forgetTaint(stack, firstIdent[1]);
           continue;
         }
@@ -470,7 +478,7 @@ class SSRFModule extends BaseModule {
       if (susVar && !isTestFile) {
         // Look back 10 lines for a validator call on this var or
         // nearby.
-        if (this._validatedBetween(masked, Math.max(scopeStart(), i - 10), i, [susVar[0]])) continue;
+        if (this._validatedBetween(masked, Math.max(scopeStart(), i - 10), i, [susVar[0]], sinkScope)) continue;
         issues += this._flag(result, `ssrf:unvalidated-url-var:${rel}:${i + 1}`, {
           severity: 'warning',
           file: rel,
@@ -522,13 +530,13 @@ class SSRFModule extends BaseModule {
   // allowed, or whose block holds the sink when it IS. A denylist
   // (`host === "localhost"` then return), a scheme-only check and a test whose
   // block neither exits nor holds the sink are not validation.
-  _validatedBetween(masked, from, to, seeds) {
+  _validatedBetween(masked, from, to, seeds, sc) {
     const lines = masked.slice(from, to + 1);
     const W = lines.join('\n');
     const sinkLine = lines[lines.length - 1] || '';
-    const sinkOff = W.length - sinkLine.length;
+    const sinkOff = W.length - sinkLine.length + sc.sinkCol; // the sink's own offset, not its line's
     const { names, schemes, built } = this._derivedNames(W, seeds);
-    const ctx = { names, schemes, built, aliases: new Set(), seeds: new Set(seeds) };
+    const ctx = { names, schemes, built, aliases: new Set(), seeds: new Set(seeds), from, to, sc, W };
     ctx.mention = new RegExp(`(?<![\\w$.])(?:${[...names].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\w$])`);
     return this._validatingCall(W, ctx) || this._exitingTest(W, ctx, sinkOff) || this._sinkLineGate(sinkLine, ctx);
   }
@@ -548,6 +556,37 @@ class SSRFModule extends BaseModule {
     return { names, schemes, built };
   }
 
+  // Function scopes enclosing offset `off` of the window text, innermost last
+  // (ids are the open-brace order from the window start, so two walks agree).
+  _fnPathAt(ctx, line, col) {
+    const stack = [];
+    let id = 0;
+    for (let ln = ctx.from; ln <= line; ln += 1) {
+      for (const ev of ctx.sc.events[ln] || []) {
+        if (ln === line && ev.col >= col) return stack.filter((e) => e.fn).map((e) => e.id);
+        if (ev.open) { id += 1; stack.push({ fn: ev.fn, id }); } else stack.pop();
+      }
+    }
+    return stack.filter((e) => e.fn).map((e) => e.id);
+  }
+
+  _posOf(ctx, off) {
+    const before = ctx.W.slice(0, off);
+    const nl = before.lastIndexOf('\n');
+    return { line: ctx.from + (before.match(/\n/g) || []).length, col: off - (nl + 1) };
+  }
+
+  // An exit or a throw stops the sink only if it leaves a function scope that
+  // contains the sink: the if's innermost function must be the sink's own or one
+  // enclosing it, never a callback that merely runs beside it.
+  _stopsSink(ctx, off) {
+    const at = this._posOf(ctx, off);
+    const mine = this._fnPathAt(ctx, at.line, at.col);
+    if (!mine.length) return true;
+    const sink = this._fnPathAt(ctx, ctx.to, ctx.sc.sinkCol);
+    return sink.includes(mine[mine.length - 1]);
+  }
+
   // Assert-style validators as a statement / awaited statement / assignment
   // (they throw on failure); any validator assigned to a name records an alias
   // so a later `if (!ok) return` is judged as the test it is.
@@ -562,8 +601,8 @@ class SSRFModule extends BaseModule {
       const prefix = W.slice(cut + 1, m.index).trim();
       const assigned = prefix.match(/(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$.]*)\s*(?<![=!<>])=(?!=)\s*(?:await)?$/);
       if (assigned) ctx.aliases.add(assigned[1]);
-      if (kind !== 'bool' && (assigned || /^(?:await|void)?$/.test(prefix))) return true;
-      if (kind === 'guard' && /^(?:await|void)?$/.test(prefix)) return true;
+      const stmt = /^(?:await|void)?$/.test(prefix);
+      if (((kind !== 'bool' && (assigned || stmt)) || (kind === 'guard' && stmt)) && this._stopsSink(ctx, m.index)) return true;
     }
     return false;
   }
@@ -614,11 +653,24 @@ class SSRFModule extends BaseModule {
       else { end = W.indexOf(';', q); if (end < 0) end = W.length; }
       const atoms = this._testAtoms(cond, ctx);
       // Exit when the test says "not allowed": reached only when allowed.
-      if (EXIT_RE.test(W.slice(q, end + 1)) && !cond.includes('&&') && atoms.some((a) => !a.allowed)) return true;
+      if (EXIT_RE.test(W.slice(q, end + 1)) && !cond.includes('&&') && atoms.some((a) => !a.allowed) && this._stopsSink(ctx, m.index)) return true;
+      // Sink in the ELSE of a not-allowed test: reached only when allowed.
+      if (this._sinkInElse(W, end, sinkOff) && !cond.includes('&&') && atoms.some((a) => !a.allowed)) return true;
       // Sink inside the block: reached only when the test says "allowed".
       if (end >= sinkOff && !cond.includes('||') && atoms.some((a) => a.allowed)) return true;
     }
     return false;
+  }
+
+  // Does `else <block|statement>` follow the if-body ending at `end`, with the sink inside it?
+  _sinkInElse(W, end, sinkOff) {
+    const m = /^\s*else\b(?!\s+if\b)\s*/.exec(W.slice(end + 1));
+    if (!m) return false;
+    const q = end + 1 + m[0].length;
+    let stop;
+    if (W[q] === '{') { stop = matchClose(W, q, 60); if (stop < 0) stop = W.length; }
+    else { stop = W.indexOf(';', q); if (stop < 0) stop = W.length; }
+    return q <= sinkOff && sinkOff <= stop + 1;
   }
 
   // `allowed(url) && fetch(url)` / `allowed(url) ? fetch(url) : null` on the sink line.
