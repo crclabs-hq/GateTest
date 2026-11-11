@@ -71,6 +71,7 @@ function NewScanLink({ className, children }: { className: string; children: Rea
 export default function Dashboard() {
   const [customer, setCustomer] = useState<CustomerInfo | null>(null);
   const [loading, setLoading] = useState(true);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   const [data, setData] = useState<DashboardData | null>(null);
   const [expandedScan, setExpandedScan] = useState<string | null>(null);
   const supportMode = useSupportMode();
@@ -110,7 +111,15 @@ export default function Dashboard() {
   }, [customer, loadScans]);
 
   async function logout() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    setLogoutError(null);
+    try {
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+      if (!res.ok) throw new Error(String(res.status));
+    } catch {
+      // Still signed in: say so rather than showing a signed-out page.
+      setLogoutError("Sign out failed. You are still signed in; try again.");
+      return;
+    }
     // The support conversation's browser copy belongs to the account that
     // just signed out (components/support/useSupportChat.ts).
     clearSupportCopy(window, (type) => new Event(type));
@@ -185,6 +194,11 @@ export default function Dashboard() {
             </button>
           </div>
         </div>
+        {logoutError && (
+          <p role="alert" className="text-sm text-red-600 mb-4">
+            {logoutError}
+          </p>
+        )}
 
         {/* Stats. "Total Spent" is a receipt, shown only when something was
             spent: a "$0" tile on a free account reads as a price tag. */}
