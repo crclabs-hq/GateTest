@@ -77,7 +77,7 @@ describe('ssrf — validation must concern the sink variable', () => {
 const body = (lines) => 'function h(req) {\n  const url = req.query.url;\n' + lines.map((l) => '  ' + l + '\n').join('') + '  await fetch(url);\n}\n';
 
 describe('ssrf — validation by call is a closed vocabulary of segments', () => {
-  for (const call of ['guard(url)', 'assertPublic(url)', 'ssrfGuard.check(url)', 'this.guard.check(url)', 'await urlGuard(url)', 'validateUrl(url)', 'ensureSafe(url)', 'verifyHost(url)']) {
+  for (const call of ['guard(url)', 'assertPublic(url)', 'ssrfGuard.check(url)', 'this.guard.check(url)', 'await urlGuard(url)', 'validateUrl(url)', 'ensureSafeUrl(url)', 'verifyHost(url)']) {
     it(`QUIET: ${call}`, () => quiet(body([call + ';'])));
   }
   for (const call of ['skipGuard(url)', 'disableGuard(url)', 'safeguard(url)', 'guardless(url)', 'noCheck(url)', 'bypassValidation(url)', 'logger.info(url)']) {
@@ -133,4 +133,46 @@ describe('ssrf — cost grows linearly with line length', () => {
       await assertNotSuperlinear(assert, 'ssrf _scanFile one-line input', (n) => { const f = fileFor(n); return () => mod._scanFile(f, tmp, result); }, { sizes: [500, 4000] });
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
+});
+
+describe('ssrf — a generic verb on an unrelated noun is not validation (each FIRED on main)', () => {
+  const calls = [
+    'healthCheck(url);', 'checkCache(url);', 'spellCheck(url);', 'check(url);', 'require(url);', 'allow(url);', 'block(url);',
+    'safeParse(url);', 'isSafe(url);', 'assert.ok(url);', 'assert(url);', 'console.assert(isAllowed(url));', 'logger.check(url);',
+    'verifyCaptcha(url);', 'ensureDir(url);', 'sanitizeHtml(url);', 'validateEmail(url);', 'const ok = isSafe(url);',
+    'rateLimiter.allow(url);', 'cache.verify(url);', 'requireAuth(url);', 'allowCors(url);', 'isPublicRoute(url);',
+    'trustedProxy(url);', 'checkRate(req.ip, url);', 'url.split(",").forEach(() => check(url));',
+    'const ok = isValidUrl(url);', 'if (isValidUrl(url)) { log("ok"); }', 'if (isAllowedHost(url)) { return; }',
+  ];
+  for (const c of calls) it(`FIRES: ${c}`, () => fires(body([c])));
+  it('FIRES: inline source, healthCheck then fetch', () => fires('function h(req) {\n  healthCheck(req.query.url);\n  await fetch(req.query.url);\n}\n'));
+});
+
+describe('ssrf — validators that really stop the sink stay quiet', () => {
+  const calls = [
+    'validateUrl(url);', 'assertSafeUrl(url);', 'assertPublic(url);', 'guard(url);', 'await guard(url);', 'ssrfGuard.check(url);',
+    'await this.guard.check(url);', 'urlGuard(url);', 'if (!isValidUrl(url)) throw new Error("x");', 'validateUrl(\n url\n);',
+    'validateUrl({ url });', 'url = sanitizeUrl(url);', 'const ok = isValidUrl(url);\n  if (!ok) return;',
+  ];
+  for (const c of calls) it(`QUIET: ${c.replace(/\n\s*/g, ' ')}`, () => quiet(body([c])));
+  it('QUIET: if (!isAllowedHost(host)) return, host derived', () => quiet(body(['const host = new URL(url).hostname;', 'if (!isAllowedHost(host)) return res.status(400).end();'])));
+  it('QUIET: gate on the sink line', () => quiet('function h(req) {\n  const url = req.query.url;\n  isAllowedHost(url) && await fetch(url);\n}\n'));
+});
+
+describe('ssrf — only the allowed path may reach the sink', () => {
+  const d = (t) => body(['const host = new URL(url).hostname;', t]);
+  it('FIRES: denylist, equality then return', () => fires(d('if (host === "localhost") return;')));
+  it('FIRES: denylist, set membership then throw', () => fires(d('if (BLOCKED.has(host)) throw new Error("x");')));
+  it('FIRES: scheme-only test', () => fires(body(['const u = new URL(url);', 'if (u.protocol !== "https:") throw new Error("x");'])));
+  it('FIRES: protocol assigned then compared', () => fires(body(['const proto = new URL(url).protocol;', 'if (proto !== "https:") return;'])));
+  it('FIRES: typeof check', () => fires(body(['if (typeof url !== "string") return;'])));
+  it('FIRES: allow-list assembled from the tainted value', () => fires(d('const allowedHosts = [url];\n  if (!allowedHosts.includes(host)) throw new Error("x");')));
+  it('QUIET: host !== literal then return', () => quiet(d('if (host !== "a.example") return;')));
+  it('QUIET: !ALLOWED.has(host) then throw', () => quiet(d('if (!ALLOWED.has(host)) throw new Error("x");')));
+  it('QUIET: ALLOWED.has(host) block holds the sink', () => quiet('function h(req) {\n  const url = req.query.url;\n  const host = new URL(url).hostname;\n  if (ALLOWED.has(host)) {\n    await fetch(url);\n  }\n}\n'));
+  it('QUIET: !host.endsWith(".example.com") then return', () => quiet(d('if (!host.endsWith(".example.com")) return;')));
+});
+
+describe('ssrf — same-line scopes', () => {
+  it('QUIET: destructured parameter on a one-line arrow', () => quiet('function a(req) {\n  const url = req.query.url;\n  const g = ({ url }) => { fetch(url); };\n}\n'));
 });

@@ -225,30 +225,42 @@ function scopeEvents(masked) {
 }
 
 // --- Validation evidence -----------------------------------------------------
-// A validating CALL is a closed vocabulary over the callee's camel/snake/dot
-// SEGMENTS: the last dotted part must begin (or end) with a validating verb and
-// no segment anywhere in the chain may negate it. `guard(u)`, `assertPublic(u)`,
-// `ssrfGuard.check(u)`, `urlGuard(u)` validate; `skipGuard(u)`, `disableGuard(u)`,
-// `safeguard(u)` (one word, no `guard` segment) and `guardless(u)` do not.
+// A call validates the sink's variable only when ALL hold: (a) the variable (or
+// a value derived from it) is an argument; (b) the callee is about the
+// DESTINATION (a destination noun among its camel/snake/dot segments, or a bare
+// guard form: `guard`, `<destination>Guard`, `<guard>.method`), and no segment
+// negates it; (c) its failure stops the sink: an assert-style callee used as a
+// statement or assignment (assumed to throw), or any validator whose RESULT
+// gates an exit or the sink, or replaces the variable. `isSafe(url);` with the
+// result dropped, `healthCheck(url)`, `check(url)`, `require(url)` are not.
 const NEGATING_SEGS = new Set(['skip', 'disable', 'disabled', 'no', 'bypass', 'ignore', 'unsafe', 'without', 'off', 'not', 'mock', 'fake', 'stub', 'noop']);
-const VERB_SEGS = new Set(['validate', 'assert', 'ensure', 'check', 'verify', 'guard', 'sanitize', 'sanitise', 'require', 'allow', 'safe', 'block']);
-const IS_FORM_SEGS = new Set(['safe', 'valid', 'allowed', 'public', 'trusted', 'permitted', 'whitelisted', 'external', 'private', 'internal', 'local', 'loopback', 'reserved']);
+const DEST_NOUNS = new Set(['url', 'uri', 'href', 'link', 'host', 'hostname', 'origin', 'domain', 'address', 'addr', 'endpoint', 'target', 'destination', 'dest', 'ssrf', 'egress', 'outbound', 'redirect', 'webhook', 'callback', 'proxy', 'upstream', 'remote', 'network', 'ip']);
+const QUALIFIER_SEGS = new Set(['public', 'private', 'internal', 'local', 'loopback', 'reserved']); // only with assert / ensure / is
+const ASSERT_VERBS = new Set(['assert', 'ensure', 'validate', 'verify', 'sanitize', 'sanitise', 'require', 'check', 'block', 'allow']);
+const BOOL_VERBS = new Set(['is', 'has', 'can', 'should']);
 
 const segmentsOf = (name) => name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2').split(/[\s_$-]+/).filter(Boolean).map((x) => x.toLowerCase());
 
-function calleeValidates(chain) {
+// 'guard' | 'assert' | 'bool' | null for a callee chain such as `this.guard.check`.
+function classifyCallee(chain) {
   const parts = chain.replace(/\s+/g, '').split('.');
-  if (parts.flatMap(segmentsOf).some((x) => NEGATING_SEGS.has(x))) return false;
-  if (parts[0] === 'assert' && parts.length > 1) return true;
+  const all = parts.flatMap(segmentsOf);
+  if (all.some((x) => NEGATING_SEGS.has(x))) return null;
   const last = segmentsOf(parts[parts.length - 1]);
-  if (last[0] === 'is') return last.slice(1).some((x) => IS_FORM_SEGS.has(x));
-  return VERB_SEGS.has(last[0]) || (last.length > 1 && VERB_SEGS.has(last[last.length - 1]));
+  const guardForm = (segs) => segs[segs.length - 1] === 'guard' && (segs.length === 1 || segs.some((x) => DEST_NOUNS.has(x)));
+  if (guardForm(last) || (parts.length > 1 && guardForm(segmentsOf(parts[parts.length - 2])))) return 'guard';
+  const dest = all.some((x) => DEST_NOUNS.has(x));
+  const qual = all.some((x) => QUALIFIER_SEGS.has(x));
+  if (ASSERT_VERBS.has(last[0])) return dest || (qual && (last[0] === 'assert' || last[0] === 'ensure')) ? 'assert' : null;
+  if (BOOL_VERBS.has(last[0])) return dest || qual ? 'bool' : null;
+  return null;
 }
 
 const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PARSE_RE = /\bnew\s+URL\s*\(|\bURL\.parse\s*\(|\burl\.parse\s*\(|\bparseUrl\s*\(|\.(?:hostname|host|origin|protocol)\b/;
+const SCHEME_RE = /\.protocol\b/;
+const TRIVIAL_SIDE_RE = /^\s*(?:null|undefined|NaN|void\s+0|\d[\w.]*|(["'`])\1)\s*\)*\s*$/;
 const EXIT_RE = /\b(?:return|throw|continue|break)\b|\bprocess\.exit\s*\(|\.(?:end|send|sendStatus|json|status|redirect|reject)\s*\(|\bnext\s*\(/;
-const TEST_RE = /[!=]==?|\bin\b|\.(?:includes|has|indexOf|some|every)\s*\(/;
 const MAX_SPAN_LINES = 10;
 
 // Index of the bracket closing the one at `open` (text[open] is the opener),
@@ -266,9 +278,6 @@ function matchClose(text, open, maxLines) {
   }
   return -1;
 }
-
-// A comparison against null / undefined / '' / a number says nothing about the host.
-const stripTrivial = (t) => t.replace(/[!=]==?\s*(?:null|undefined|NaN|\d[\w.]*|(["'`])\1)(?![\w$])|(?<![\w$])(?:null|undefined)\s*[!=]==?|typeof\s+[\w$.]+\s*[!=]==?\s*\S+/g, '');
 
 // SSRF-filter library imports anywhere in the file → library-ok.
 const SSRF_LIB_RE = /(?:require\s*\(\s*['"]|from\s+['"])(?:ssrf-req-filter|ssrf-filter|request-filtering-agent|safe-url|ssrfcheck|@[^/]+\/ssrf[^'"]*)['"]/;
@@ -355,12 +364,13 @@ class SSRFModule extends BaseModule {
       if (!code.trim()) continue;
 
       // Scope events for this line (from the one-pass scope walk): leading `}`
-      // close first, opens apply before the line's code, later closes after it.
+      // close first, everything through the last open before the line's code, trailing closes after it.
       const events = allEvents[i] ? [...allEvents[i]] : [];
       while (events.length && !events[0].open && events[0].leading) this._applyEvents(stack, [events.shift()], i);
-      const closeAt = events.findIndex((e) => !e.open);
-      const before = closeAt < 0 ? events : events.slice(0, closeAt);
-      const after = closeAt < 0 ? [] : events.slice(closeAt);
+      let lastOpen = -1;
+      events.forEach((e, k) => { if (e.open) lastOpen = k; });
+      const before = events.slice(0, lastOpen + 1); // balanced pairs inside the line settle first
+      const after = events.slice(lastOpen + 1); // trailing closes apply after the line's code
       this._applyEvents(stack, before, i);
       pendingAfter = after;
       const top = () => this._fnScopes(stack).pop();
@@ -504,57 +514,120 @@ class SSRFModule extends BaseModule {
   }
 
   // Validation evidence on THIS variable, over lines[from..to] (the last line
-  // is the sink). Three shapes count, each tied to the variable or a value
-  // DERIVED from it (`new URL(v)`, `.hostname`/`.host`/`.origin` of it, one
-  // intermediate allowed): a call to a validating callee (calleeValidates)
-  // with it among its arguments, however the call wraps; a comparison or
-  // membership test of it in an `if` whose block exits or contains the sink;
-  // or such a test gating the sink on its own line (`&&`, `?`).
+  // is the sink). Evidence is a validating CALL (classifyCallee; used as a
+  // statement or assignment when assert-style) or a TEST whose allowed path is
+  // the one that reaches the sink: a membership test or equality with an
+  // allowed value of the variable (or a value derived from it: `new URL(v)`,
+  // `.hostname`/`.host`/`.origin`), in an `if` that exits when the value is NOT
+  // allowed, or whose block holds the sink when it IS. A denylist
+  // (`host === "localhost"` then return), a scheme-only check and a test whose
+  // block neither exits nor holds the sink are not validation.
   _validatedBetween(masked, from, to, seeds) {
     const lines = masked.slice(from, to + 1);
     const W = lines.join('\n');
     const sinkLine = lines[lines.length - 1] || '';
     const sinkOff = W.length - sinkLine.length;
-    const names = this._derivedNames(W, seeds);
-    const mention = new RegExp(`(?<![\\w$.])(?:${[...names].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\w$])`);
-    return this._validatingCall(W, mention) || this._exitingTest(W, mention, sinkOff)
-      || (/&&|\?/.test(sinkLine) && mention.test(sinkLine) && TEST_RE.test(stripTrivial(sinkLine)));
+    const { names, schemes, built } = this._derivedNames(W, seeds);
+    const ctx = { names, schemes, built, aliases: new Set(), seeds: new Set(seeds) };
+    ctx.mention = new RegExp(`(?<![\\w$.])(?:${[...names].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\w$])`);
+    return this._validatingCall(W, ctx) || this._exitingTest(W, ctx, sinkOff) || this._sinkLineGate(sinkLine, ctx);
   }
 
   _derivedNames(W, seeds) {
     const names = new Set(seeds);
+    const schemes = new Set();
+    const built = new Set(); // allow-lists assembled from the tainted value itself
     const mention = () => new RegExp(`(?<![\\w$.])(?:${[...names].map(escapeRe).join('|')})(?![\\w$])`);
     for (const m of W.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]*)/g)) {
       const rhs = m[2].split('\n').slice(0, 3).join(' ');
-      if (PARSE_RE.test(rhs) && mention().test(rhs)) names.add(m[1]);
+      if (!mention().test(rhs)) continue;
+      if (!PARSE_RE.test(rhs)) { built.add(m[1]); continue; }
+      names.add(m[1]);
+      if (SCHEME_RE.test(rhs)) schemes.add(m[1]); // a scheme is not a destination
     }
-    return names;
+    return { names, schemes, built };
   }
 
-  _validatingCall(W, mention) {
+  // Assert-style validators as a statement / awaited statement / assignment
+  // (they throw on failure); any validator assigned to a name records an alias
+  // so a later `if (!ok) return` is judged as the test it is.
+  _validatingCall(W, ctx) {
     for (const m of W.matchAll(/([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/g)) {
-      if (!calleeValidates(m[1])) continue;
+      const kind = classifyCallee(m[1]);
+      if (!kind) continue;
       const open = m.index + m[0].length - 1;
       const close = matchClose(W, open, MAX_SPAN_LINES);
-      if (mention.test(W.slice(open + 1, close < 0 ? W.length : close))) return true;
+      if (!ctx.mention.test(W.slice(open + 1, close < 0 ? W.length : close))) continue;
+      const cut = Math.max(W.lastIndexOf(';', m.index), W.lastIndexOf('{', m.index), W.lastIndexOf('}', m.index), W.lastIndexOf('\n', m.index));
+      const prefix = W.slice(cut + 1, m.index).trim();
+      const assigned = prefix.match(/(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$.]*)\s*(?<![=!<>])=(?!=)\s*(?:await)?$/);
+      if (assigned) ctx.aliases.add(assigned[1]);
+      if (kind !== 'bool' && (assigned || /^(?:await|void)?$/.test(prefix))) return true;
+      if (kind === 'guard' && /^(?:await|void)?$/.test(prefix)) return true;
     }
     return false;
   }
 
-  _exitingTest(W, mention, sinkOff) {
+  // Tests in a text: [{allowed}] where `allowed` is whether the test being TRUE
+  // means the value is in the allowed set / equals an allowed literal / passed.
+  _testAtoms(text, ctx) {
+    const atoms = [];
+    for (const piece of text.split(/&&|\|\|/)) {
+      const neg = (piece.match(/^[\s(]*(!)/) ? 1 : 0);
+      const core = piece.replace(/^[\s(!]+/, '').replace(/[\s)]+$/, '');
+      if (!core) continue;
+      if (ctx.aliases.has(core)) { atoms.push({ allowed: !neg }); continue; }
+      const call = core.match(/^(?:await\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/);
+      if (call) {
+        const open = core.indexOf('(', call.index + call[1].length);
+        const close = matchClose(core, open, MAX_SPAN_LINES);
+        const args = core.slice(open + 1, close < 0 ? core.length : close);
+        const chain = call[1].replace(/\s+/g, '');
+        const lastPart = chain.split('.').pop();
+        if (/^(?:has|includes|some)$/.test(lastPart) && ctx.mention.test(args)) { if (!ctx.built.has(chain.split('.')[0])) atoms.push({ allowed: !neg }); }
+        else if (lastPart === 'endsWith' && chain.includes('.') && ctx.mention.test(chain.slice(0, chain.lastIndexOf('.'))) && !SCHEME_RE.test(chain)) atoms.push({ allowed: !neg });
+        else if (classifyCallee(chain) && ctx.mention.test(args)) atoms.push({ allowed: !neg });
+        continue;
+      }
+      const cmp = core.match(/^(.*?)(===|!==|==|!=)(.*)$/);
+      if (!cmp) continue;
+      const [, left, op, right] = cmp;
+      const side = ctx.mention.test(left) ? left : ctx.mention.test(right) ? right : null;
+      const other = side === left ? right : left;
+      if (!side || TRIVIAL_SIDE_RE.test(other) || SCHEME_RE.test(side) || /^\s*typeof\b|\.length\b/.test(side) || [...ctx.schemes].some((n) => new RegExp(`(?<![\\w$.])${escapeRe(n)}(?![\\w$])`).test(side))) continue;
+      atoms.push({ allowed: op[0] === '=' ? !neg : !!neg });
+    }
+    return atoms;
+  }
+
+  _exitingTest(W, ctx, sinkOff) {
     for (const m of W.matchAll(/\bif\s*\(/g)) {
       const open = m.index + m[0].length - 1;
       const close = matchClose(W, open, MAX_SPAN_LINES);
-      const cond = W.slice(open + 1, close < 0 ? W.length : close);
-      if (close < 0 || !mention.test(cond) || !TEST_RE.test(stripTrivial(cond))) continue;
+      if (close < 0) continue;
+      const cond = W.slice(open + 1, close);
+      if (!ctx.mention.test(cond) && ![...ctx.aliases].some((a) => cond.includes(a))) continue;
       let q = close + 1;
       while (q < W.length && /\s/.test(W[q])) q += 1;
       let end;
       if (W[q] === '{') { end = matchClose(W, q, 60); if (end < 0) end = W.length; }
       else { end = W.indexOf(';', q); if (end < 0) end = W.length; }
-      if (EXIT_RE.test(W.slice(q, end + 1)) || end >= sinkOff) return true;
+      const atoms = this._testAtoms(cond, ctx);
+      // Exit when the test says "not allowed": reached only when allowed.
+      if (EXIT_RE.test(W.slice(q, end + 1)) && !cond.includes('&&') && atoms.some((a) => !a.allowed)) return true;
+      // Sink inside the block: reached only when the test says "allowed".
+      if (end >= sinkOff && !cond.includes('||') && atoms.some((a) => a.allowed)) return true;
     }
     return false;
+  }
+
+  // `allowed(url) && fetch(url)` / `allowed(url) ? fetch(url) : null` on the sink line.
+  _sinkLineGate(sinkLine, ctx) {
+    let guardText = null;
+    const q = sinkLine.indexOf('?');
+    if (q >= 0) guardText = sinkLine.slice(0, q);
+    else if (sinkLine.includes('&&')) guardText = sinkLine.slice(0, sinkLine.lastIndexOf('&&'));
+    return guardText != null && this._testAtoms(guardText, ctx).some((a) => a.allowed);
   }
 
   _extractFirstArg(masked, lines, startLine, startCol) {
