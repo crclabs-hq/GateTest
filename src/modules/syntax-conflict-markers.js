@@ -1,31 +1,61 @@
 'use strict';
 /**
- * syntax:conflict-marker — an unresolved git merge-conflict marker left in a
+ * syntax:conflict-marker — an unresolved git merge-conflict block left in a
  * tracked text file (issue 21430, item 6: a union-merged status document kept
  * both sides of five conflicts and a gate read only the first).
  *
- * A marker line starts at column 0: `<<<<<<< label`, `||||||| label` (diff3
- * base) and `=======` (separator, only between an opener and a closer) and
- * `>>>>>>> label`. A lone `=======` is a Markdown setext underline / RST
- * rule and is never a finding. Quiet by evidence on the line itself: inside a
- * Markdown fence, inside a string/template/comment of a source file (the mask
- * blanked the character), a .diff/.patch file, a file made of diff lines, and
- * an unlabelled `<<<<<<<` (ruler art). Indented or quoted text never starts
- * at column 0, so it never matches.
+ * Certainty decides everything. A finding needs a COMPLETE, ORDERED block at
+ * column 0: opener `<<<<<<< label`, an optional diff3 base `||||||| label`, a
+ * separator of `=======` exactly, a closer `>>>>>>> label`; all runs the same
+ * length (7 or more, git's configurable marker size) and no second opener
+ * between. A lone opener, closer, separator or one-line ruler never fires
+ * (a lone `=======` is a Markdown setext underline). One finding per block, at
+ * the opener.
+ *  - ERROR where a marker line cannot be content: JSON, lockfiles, JS/TS and
+ *    Python code position (the shared masker), YAML, Markdown outside fences,
+ *    `<pre>` and indentation.
+ *  - WARNING ("possible") in every other source type, unless the block sits
+ *    inside a multi-line literal found by a cheap line scan (heredoc, backtick,
+ *    triple-quote, raw string, Lua long string, block or markup comment). A
+ *    literal that never closes is not a literal.
+ *  - QUIET by path: prose and mail formats, fixture/snapshot/golden paths (by
+ *    path SEGMENT or file suffix), .gitattributes, diff and patch files.
  */
 const { maskSource } = require('../core/source-strip');
 
-const OPEN = /^<{7} \S/;
-const BASE = /^\|{7}(?: \S.*)?$/;
-const SEP = /^={7}$/;
-const CLOSE = /^>{7} \S/;
+const MAX_BYTES = 2 * 1024 * 1024;
 const MASKED_EXT = /\.(?:[cm]?[jt]sx?|py)$/i;
 const MD_EXT = /\.(?:md|mdx|markdown)$/i;
-const DIFF_EXT = /\.(?:diff|patch)$/i;
+const MARKUP_PRE_EXT = /\.(?:md|mdx|markdown|html?)$/i;
+const YAML_EXT = /\.ya?ml$/i;
+const PROSE_EXT = /\.(?:txt|org|tex|adoc|asciidoc|rst|rtf|mbox|eml|log|diff|patch|fixture|snap|golden|sample|orig|rej)$/i;
+const FIXTURE_DIRS = new Set(['testdata', 'fixtures', '__fixtures__', '__snapshots__', 'snapshots', 'golden']);
+const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock',
+  'cargo.lock', 'composer.lock', 'gemfile.lock', 'poetry.lock', 'go.sum']);
 const DIFF_LINE = /^(?:[+\- @\\]|diff |index |--- |\+\+\+ )/;
-const MAX_BYTES = 2 * 1024 * 1024;
 
-/** Lines that are inside a ``` / ~~~ fence (the fence lines included). */
+const baseName = (rel) => rel.split('/').pop().toLowerCase();
+const isLockfile = (rel) => LOCKFILES.has(baseName(rel));
+const isJson = (rel) => /\.json$/i.test(rel);
+
+/** One definition of "never judge this path": prose, fixtures, attributes. */
+function isQuietPath(rel) {
+  const segs = rel.toLowerCase().split('/');
+  const name = segs.pop();
+  return PROSE_EXT.test(name) || name === '.gitattributes' || segs.some((s) => FIXTURE_DIRS.has(s));
+}
+
+/** Is this file one whose certainty is ERROR when the block is in code position? */
+function isErrorTier(rel) {
+  return isJson(rel) || isLockfile(rel) || MASKED_EXT.test(rel) || YAML_EXT.test(rel) || MD_EXT.test(rel);
+}
+
+/** True when `lines[start+1 .. end-1]` hold a block between two region ends. */
+function mark(inside, start, end) {
+  for (let i = start + 1; i < end; i++) inside[i] = true;
+}
+
+/** Lines inside a closed ``` / ~~~ fence (an unclosed fence runs to the end). */
 function fencedLines(lines) {
   const inside = new Array(lines.length).fill(false);
   let fence = null;
@@ -34,12 +64,111 @@ function fencedLines(lines) {
     if (fence) {
       inside[i] = true;
       if (m && m[1][0] === fence[0] && m[1].length >= fence.length && /^\s*$/.test(lines[i].slice(m[0].length))) fence = null;
-    } else if (m) {
-      fence = m[1];
-      inside[i] = true;
+    } else if (m) { fence = m[1]; inside[i] = true; }
+  }
+  return inside;
+}
+
+/** First later index satisfying `pred`, or -1. */
+function findFrom(lines, from, pred) {
+  for (let j = from; j < lines.length; j++) if (pred(lines[j])) return j;
+  return -1;
+}
+
+const count = (s, sub) => s.split(sub).length - 1;
+
+/** Open/close pairs for toggled literals (odd count of a token flips state). */
+function toggleRegions(lines, inside, token) {
+  let open = -1;
+  lines.forEach((l, i) => {
+    if (count(l, token) % 2 === 0) return;
+    if (open < 0) open = i; else { mark(inside, open, i); open = -1; }
+  });
+}
+
+/** Heredocs (shell, Ruby, Perl, PHP): `<<ID`, `<<-ID`, `<<~ID`, `<<'ID'`, `<<<ID`. */
+function heredocRegions(lines, inside) {
+  for (let i = 0; i < lines.length; i++) {
+    const m = /<<<?[-~]?(['"]?)([A-Za-z_]\w*)\1/.exec(lines[i]);
+    if (!m) continue;
+    const end = findFrom(lines, i + 1, (l) => l.trim() === m[2] || l.trim().startsWith(m[2] + ';') || l.trim().startsWith(m[2] + ')'));
+    if (end > 0) { mark(inside, i, end); i = end; }
+  }
+}
+
+/** Literals and comments delimited by distinct start/end tokens on different lines. */
+const PAIRS = [
+  [/r(#*)"(?![^"]*"\1)/, (m) => `"${m[1]}`],
+  [/\[(=*)\[(?!.*\]\1\])/, (m) => `]${m[1]}]`],
+  [/\/\*(?!.*\*\/)/, () => '*/'],
+  [/<!--(?!.*-->)/, () => '-->'],
+  [/<%(?!.*%>)/, () => '%>'],
+];
+function pairRegions(lines, inside) {
+  for (let i = 0; i < lines.length; i++) {
+    for (const [re, closeOf] of PAIRS) {
+      const m = re.exec(lines[i]);
+      if (!m) continue;
+      const tok = closeOf(m);
+      const end = findFrom(lines, i + 1, (l) => l.includes(tok));
+      if (end > 0) { mark(inside, i, end); i = end; break; }
+    }
+  }
+}
+
+/** Lines inside a multi-line literal in a language the masker does not know. */
+function literalLines(lines, rel) {
+  const inside = new Array(lines.length).fill(false);
+  heredocRegions(lines, inside);
+  pairRegions(lines, inside);
+  for (const token of ['"""', "'''", '`']) toggleRegions(lines, inside, token);
+  if (/\.nix$/i.test(rel)) toggleRegions(lines, inside, "''");
+  if (/\.cs$/i.test(rel)) {
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].includes('@"') && count(lines[i], '"') % 2 === 1) {
+        const end = findFrom(lines, i + 1, (l) => count(l, '"') % 2 === 1);
+        if (end > 0) { mark(inside, i, end); i = end; }
+      }
     }
   }
   return inside;
+}
+
+/** `<pre>` ... `</pre>` (Markdown and HTML), only where it closes. */
+function preLines(lines) {
+  const inside = new Array(lines.length).fill(false);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/<pre\b/i.test(lines[i]) || /<\/pre>/i.test(lines[i])) continue;
+    const end = findFrom(lines, i + 1, (l) => /<\/pre>/i.test(l));
+    if (end > 0) { mark(inside, i, end); i = end; }
+  }
+  return inside;
+}
+
+/** YAML block scalars: lines more indented than a `key: |` / `- >` header. */
+function yamlScalarLines(lines) {
+  const inside = new Array(lines.length).fill(false);
+  let indent = -1;
+  lines.forEach((l, i) => {
+    const lead = l.length - l.trimStart().length;
+    if (indent >= 0 && (l.trim() === '' || lead > indent)) { inside[i] = true; return; }
+    indent = /[:-]\s+[|>][+-]?\d*\s*(?:#.*)?$/.test(l) ? lead : -1;
+  });
+  return inside;
+}
+
+/** For each line, true when a marker there would be literal text, not code. */
+function maskedAsContent(lines, content, rel) {
+  const none = new Array(lines.length).fill(false);
+  const is = (...a) => a.reduce((acc, x) => acc.map((v, i) => v || x[i]), none);
+  if (MASKED_EXT.test(rel)) {
+    const m = maskSource(content, rel).split(/\r?\n/);
+    return lines.map((l, i) => m[i] !== undefined && m[i][0] !== l[0]);
+  }
+  if (MD_EXT.test(rel)) return is(fencedLines(lines), preLines(lines));
+  if (YAML_EXT.test(rel)) return is(yamlScalarLines(lines));
+  if (isJson(rel) || isLockfile(rel)) return none;
+  return is(literalLines(lines, rel), MARKUP_PRE_EXT.test(rel) ? preLines(lines) : none);
 }
 
 function looksLikeDiff(lines) {
@@ -47,67 +176,66 @@ function looksLikeDiff(lines) {
   return body.length > 0 && body.every((l) => DIFF_LINE.test(l));
 }
 
-/** True for a file we cannot read as text (NUL byte early on). */
-function isBinary(content) {
-  return content.slice(0, 8192).includes('\u0000');
+/** Exactly `n` of `ch`, then (for a label) a space and more text; bare when `labelled` is false. */
+function isRun(l, ch, n, labelled) {
+  if (!l.startsWith(ch.repeat(n)) || l[n] === ch) return false;
+  return l.length === n ? !labelled : l[n] === ' ' && l.length > n + 1 && l[n + 1] !== ' ';
+}
+
+/** Complete ordered blocks over the lines that are in code position. */
+function scanBlocks(lines, dead) {
+  const blocks = [];
+  let cur = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (dead[i]) continue;
+    const l = lines[i];
+    const op = /^(<{7,}) \S/.exec(l);
+    if (op) { cur = { line: i + 1, n: op[1].length, state: 'open' }; continue; }
+    if (!cur) continue;
+    const n = cur.n;
+    if (cur.state === 'open' && isRun(l, '|', n, false)) cur.baseLine = i + 1;
+    else if (cur.state === 'open' && l === '='.repeat(n)) { cur.sepLine = i + 1; cur.state = 'sep'; }
+    else if (cur.state === 'sep' && isRun(l, '>', n, true)) { cur.closeLine = i + 1; blocks.push(cur); cur = null; }
+  }
+  return blocks;
 }
 
 /**
  * @param {string} content
- * @param {string} rel repo-relative path (extension decides the quiet rules)
- * @returns {{line:number, kind:string, text:string}[]} 1-based marker lines
+ * @param {string} rel repo-relative path (decides tier and quiet rules)
+ * @returns {{line:number, sepLine:number, closeLine:number, baseLine?:number, severity:'error'|'warning'}[]}
  */
 function findConflictMarkers(content, rel) {
-  if (typeof content !== 'string' || content.length > MAX_BYTES || isBinary(content)) return [];
-  if (DIFF_EXT.test(rel) || !content.includes('<<<<<<<')) return [];
-  const lines = content.split(/\r?\n/);
+  if (typeof content !== 'string' || content.length > MAX_BYTES || content.slice(0, 8192).includes('\u0000')) return [];
+  if (isQuietPath(rel) || !content.includes('<<<<<<<')) return [];
+  const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
   if (looksLikeDiff(lines)) return [];
-  const skip = MD_EXT.test(rel) ? fencedLines(lines) : null;
-  const masked = MASKED_EXT.test(rel) ? maskSource(content, rel).split(/\r?\n/) : null;
-  const live = (i) => !(skip && skip[i]) && !(masked && masked[i] !== undefined && masked[i][0] !== lines[i][0]);
-  const found = [];
-  let open = -1;
-  let pending = [];
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    if (!live(i)) continue;
-    if (OPEN.test(l)) {
-      if (open >= 0) found.push(...pending);
-      open = i;
-      pending = [{ line: i + 1, kind: 'open', text: l }];
-    } else if (open >= 0 && (BASE.test(l) || SEP.test(l))) {
-      pending.push({ line: i + 1, kind: BASE.test(l) ? 'base' : 'separator', text: l });
-    } else if (CLOSE.test(l)) {
-      if (open >= 0) found.push(...pending);
-      found.push({ line: i + 1, kind: 'close', text: l });
-      open = -1;
-      pending = [];
-    }
-  }
-  found.push(...pending);
-  return found.sort((a, b) => a.line - b.line);
+  const dead = maskedAsContent(lines, content.replace(/^\uFEFF/, ''), rel);
+  const severity = isErrorTier(rel) ? 'error' : 'warning';
+  return scanBlocks(lines, dead).map((b) => ({ ...b, severity }));
 }
 
-/**
- * Walk the tracked text files and raise one error per marker line.
- * `mod` is the SyntaxModule (its walker and ignore rules decide the file set).
- */
+/** Walk the tracked text files; `mod` is the SyntaxModule (walker + ignore rules). */
 function checkConflictMarkers(mod, projectRoot, result) {
   const fs = require('fs');
   const { repoRelative } = require('../core/repo-path');
   for (const file of mod._collectFiles(projectRoot, ['*'])) {
+    const rel = repoRelative(projectRoot, file);
     let content;
     try {
-      if (fs.statSync(file).size > MAX_BYTES) continue;
+      if (fs.statSync(file).size > MAX_BYTES) {
+        if (isLockfile(rel) || isJson(rel)) mod._notChecked(result, `conflict markers not checked in ${rel}: the file is over ${MAX_BYTES / 1024 / 1024} MB`);
+        continue;
+      }
       content = fs.readFileSync(file, 'utf-8');
     } catch { continue; }
-    const rel = repoRelative(projectRoot, file);
-    for (const m of findConflictMarkers(content, rel)) {
-      result.addCheck(`syntax:conflict-marker:${rel}:${m.line}`, false, {
-        file: rel,
-        line: m.line,
-        severity: 'error',
-        message: `Unresolved merge-conflict marker (${m.kind}): ${m.text.slice(0, 60)}`,
+    for (const b of findConflictMarkers(content, rel)) {
+      const tail = `separator line ${b.sepLine}, closer line ${b.closeLine}`;
+      result.addCheck(`syntax:conflict-marker:${rel}:${b.line}`, false, {
+        file: rel, line: b.line, severity: b.severity,
+        message: b.severity === 'error'
+          ? `Unresolved merge-conflict block (${tail})`
+          : `Possible unresolved merge-conflict block (${tail})`,
         suggestion: 'Resolve the conflict: keep the intended side and delete every marker line',
       });
     }

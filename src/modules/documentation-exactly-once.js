@@ -7,53 +7,67 @@
  *
  * `.gatetest.json`:
  *   "modules": { "documentation": { "exactlyOnce": [
- *     { "file": "docs/STATUS.md", "pattern": "^> \\*\\*PRODUCTION GROUND TRUTH", "label": "banner" }
+ *     { "file": "docs/STATUS.md", "startsWith": "> **PRODUCTION GROUND TRUTH", "label": "banner" }
  *   ] } }
  *
- * Per entry, the lines of the file matching the pattern are counted, lines
- * inside fenced code blocks ignored. 1 passes; more than 1 or 0 is an error
- * naming the lines. A missing file or an unusable pattern is NOT CHECKED, with
- * the reason. No configuration: nothing is done and nothing is said.
- * The pattern is repo-owned input, so it is bounded: at most 300 characters,
- * compiled in try/catch, no nested unbounded quantifier, and lines over 2,000
- * characters are not tested.
+ * Exactly one of `startsWith`, `contains`, `equals` (a literal of 1 to 300
+ * characters) per entry; no regular expression is ever compiled from
+ * repository config (it is attacker-controlled in a hosted scan, and no guard
+ * bounds a backtracking pattern). Lines are compared as plain text after
+ * trimming trailing whitespace; leading whitespace is significant. Lines inside
+ * a CLOSED code fence are ignored (an unclosed fence is not a fence). 1 passes;
+ * 0 or more than 1 is an error naming line numbers only. The file must resolve,
+ * through symlinks, inside the repository. Anything unusable is NOT CHECKED
+ * with the reason; no configuration means nothing is done and nothing said.
  */
 const fs = require('fs');
 const path = require('path');
 
-const MAX_PATTERN = 300;
+const MAX_LITERAL = 300;
 const MAX_LINE = 2000;
 const MAX_BYTES = 5 * 1024 * 1024;
-// A quantified group that itself holds an unbounded quantifier: (a+)+, (.*)*
-const NESTED_QUANT = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]/;
+const MAX_ENTRIES = 100;
+const MODES = ['startsWith', 'contains', 'equals'];
+const USE_HINT = 'use startsWith, contains or equals';
 
-/** Compile a repo-supplied pattern or say why not. */
-function compilePattern(pattern) {
-  if (typeof pattern !== 'string' || pattern.length === 0) return { reason: 'the pattern is missing or empty' };
-  if (pattern.length > MAX_PATTERN) return { reason: `the pattern is longer than ${MAX_PATTERN} characters` };
-  if (NESTED_QUANT.test(pattern)) return { reason: 'the pattern nests an unbounded quantifier (backtracking risk)' };
-  try {
-    return { re: new RegExp(pattern) };
-  } catch (err) {
-    return { reason: `the pattern is not a valid regular expression (${err.message})` };
+/** The one matcher an entry asks for, or why it cannot be used. */
+function matcherOf(e) {
+  if ('pattern' in e) return { reason: `the "pattern" key is no longer accepted: ${USE_HINT}` };
+  const used = MODES.filter((k) => k in e);
+  if (used.length !== 1) return { reason: USE_HINT };
+  const lit = e[used[0]];
+  if (typeof lit !== 'string' || lit.length === 0 || lit.length > MAX_LITERAL) {
+    return { reason: `${used[0]} must be a string of 1 to ${MAX_LITERAL} characters` };
   }
+  const test = {
+    startsWith: (l) => l.startsWith(lit),
+    contains: (l) => l.includes(lit),
+    equals: (l) => l === lit,
+  }[used[0]];
+  return { test, mode: used[0] };
 }
 
-/** 1-based line numbers matching `re`, outside ``` / ~~~ fences. */
-function matchingLines(content, re) {
+/** Index of the line closing a fence opened at `i`, or -1 (then it is no fence). */
+function fenceEnd(lines, i, fence) {
+  for (let j = i + 1; j < lines.length; j++) {
+    const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[j]);
+    if (m && m[1][0] === fence[0] && m[1].length >= fence.length) return j;
+  }
+  return -1;
+}
+
+/** 1-based numbers of lines accepted by `test`, outside closed fences. */
+function matchingLines(content, test) {
   const hits = [];
-  let fence = null;
-  const lines = content.split(/\r?\n/);
+  const lines = content.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
+    const l = lines[i].replace(/\s+$/, '');
     const f = /^ {0,3}(`{3,}|~{3,})/.exec(l);
-    if (fence) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
-      continue;
+    if (f) {
+      const end = fenceEnd(lines, i, f[1]);
+      if (end > 0) { i = end; continue; }
     }
-    if (f) { fence = f[1]; continue; }
-    if (l.length > MAX_LINE) continue;
-    if (re.test(l)) hits.push(i + 1);
+    if (l.length <= MAX_LINE && test(l)) hits.push(i + 1);
   }
   return hits;
 }
@@ -64,43 +78,50 @@ function entriesOf(config) {
     if (config && typeof config.getModuleConfig === 'function') mc = config.getModuleConfig('documentation');
     else if (config && config.modules) mc = config.modules.documentation;
   } catch { mc = {}; }
-  const list = mc && mc.exactlyOnce;
-  return Array.isArray(list) ? list : [];
+  return mc && Array.isArray(mc.exactlyOnce) ? mc.exactlyOnce : [];
 }
 
-/**
- * @param {object} mod DocumentationModule (supplies `_notChecked`)
- */
+/** Read `rel` only if it really lives inside the repository (symlinks resolved). */
+function readInside(projectRoot, rel) {
+  if (!rel) return { reason: 'the file is missing or outside the repository' };
+  let real;
+  let realRoot;
+  try {
+    realRoot = fs.realpathSync(projectRoot);
+    real = fs.realpathSync(path.resolve(projectRoot, rel));
+  } catch { return { reason: 'the file does not exist or cannot be read' }; }
+  if (!real.startsWith(realRoot + path.sep)) return { reason: 'path resolves outside the repository' };
+  try {
+    if (fs.statSync(real).size > MAX_BYTES) return { reason: 'the file is over 5 MB' };
+    return { content: fs.readFileSync(real, 'utf-8') };
+  } catch { return { reason: 'the file does not exist or cannot be read' }; }
+}
+
+/** @param {object} mod DocumentationModule (supplies `_notChecked`) */
 function checkExactlyOnce(mod, projectRoot, result, config) {
-  const seen = new Set();
-  for (const entry of entriesOf(config)) {
+  const entries = entriesOf(config);
+  entries.slice(0, MAX_ENTRIES).forEach((entry, idx) => {
     const e = entry && typeof entry === 'object' ? entry : {};
     const rel = typeof e.file === 'string' ? e.file : '';
-    const name = e.label || e.pattern;
-    const skip = (why) => mod._notChecked(result, `exactlyOnce ${rel || '(no file)'} "${name}" not checked: ${why}`);
-    const { re, reason } = compilePattern(e.pattern);
-    if (reason) { skip(reason); continue; }
-    const abs = rel ? path.resolve(projectRoot, rel) : '';
-    if (!rel || !abs.startsWith(path.resolve(projectRoot) + path.sep)) { skip('the file is missing or outside the repository'); continue; }
-    let content;
-    try {
-      if (fs.statSync(abs).size > MAX_BYTES) { skip('the file is over 5 MB'); continue; }
-      content = fs.readFileSync(abs, 'utf-8');
-    } catch { skip('the file does not exist or cannot be read'); continue; }
-    const hits = matchingLines(content, re);
-    // two entries for one file are judged alone, each with its own id
-    const id = `documentation:exactly-once:${rel}${seen.has(rel) ? `:${seen.size}` : ''}`;
-    seen.add(rel);
-    const what = e.label || e.pattern;
-    if (hits.length === 1) { result.addCheck(id, true, { file: rel, message: `${what}: appears once (line ${hits[0]})` }); continue; }
+    const label = typeof e.label === 'string' ? e.label.slice(0, 80) : '';
+    const skip = (why) => mod._notChecked(result, `exactlyOnce ${rel || '(no file)'}${label ? ` "${label}"` : ''} not checked: ${why}`);
+    const m = matcherOf(e);
+    if (m.reason) return skip(m.reason);
+    const file = readInside(projectRoot, rel);
+    if (file.reason) return skip(file.reason);
+    const hits = matchingLines(file.content, m.test);
+    const id = `documentation:exactly-once:${rel}:${idx + 1}`;
+    const what = label || `${m.mode} entry ${idx + 1}`;
+    if (hits.length === 1) return result.addCheck(id, true, { file: rel, message: `${what}: appears once (line ${hits[0]})` });
     const message = hits.length === 0
-      ? `${what}: the marker is missing (0 lines match /${e.pattern}/)`
+      ? `${what}: the marker is missing (0 lines match)`
       : `${what}: ${hits.length} lines match, expected exactly 1: ${hits.join(', ')}`;
-    result.addCheck(id, false, {
+    return result.addCheck(id, false, {
       file: rel, line: hits[0] || 1, severity: 'error', message,
       suggestion: 'Keep one authoritative copy; delete the others (or restore the missing one)',
     });
-  }
+  });
+  if (entries.length > MAX_ENTRIES) mod._notChecked(result, `exactlyOnce: only the first ${MAX_ENTRIES} of ${entries.length} entries were checked`);
 }
 
 module.exports = { checkExactlyOnce };
