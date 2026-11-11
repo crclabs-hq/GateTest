@@ -113,7 +113,7 @@ describe('the trust context: one definition', () => {
     assert.deepEqual(trust.COMMITTED_SOFTENING.map((s) => s.id), [
       'ignore', 'baseline', 'acceptedRisks', 'noise', 'flaky',
       // AUDIT-1 A: the committed .gatetest.json values that soften a gate (trust-context.js CONFIG_SOFTENING).
-      'configSeverity', 'configEnabled', 'configReportOnly', 'configThresholds', 'configSuites',
+      'configModules', 'configReportOnly', 'configThresholds', 'configSuites',
       'configIncremental', 'configLimits', 'configGate', 'configPolicy',
     ]);
     const untrusted = trust.buildTrustRecord(trust.resolveTrust({ trust: 'untrusted' }, {}), { ignore: 2, noise: 1 });

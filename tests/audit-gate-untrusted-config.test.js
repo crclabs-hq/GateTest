@@ -47,7 +47,7 @@ async function scan(root, options = {}) {
 }
 
 const SOFTENERS = [
-  { id: 'configSeverity', key: 'modules.security.severity', config: { modules: { security: { severity: 'info' } } } },
+  { id: 'configModules', key: 'modules.security', config: { modules: { security: { severity: 'info' } } } },
   { id: 'configReportOnly', key: 'reportOnlyUntil', config: { reportOnlyUntil: '2099-12-31' } },
   { id: 'configGate', key: 'gate.blockOnFailure', config: { gate: { blockOnFailure: false } } },
 ];
@@ -109,8 +109,8 @@ describe('AUDIT-1 A: committed config cannot soften an untrusted scan', () => {
       'gate.blockOnFailure',
       'incremental.skipList',
       'maxFileSize',
-      'modules.secrets.severity',
-      'modules.security.enabled',
+      'modules.secrets',
+      'modules.security',
       'suites.quick',
       'thresholds.maxLintErrors',
     ]);
@@ -145,6 +145,48 @@ describe('AUDIT-1 A: committed config cannot soften an untrusted scan', () => {
     const gt = new GateTest(repo({ reportOnlyUntil: '2099-12-31' }), { silent: true, trust: 'untrusted' });
     const again = trust.applyToConfig(gt.config, trust.resolveTrust({ trust: 'untrusted' }, {}));
     assert.equal(again.length, 1);
+  });
+});
+
+describe('AUDIT-1 3: the whole modules subtree is withheld, once per module', () => {
+  const cfg = {
+    modules: {
+      noSlop: { allowDeps: ['left-pad'], ignore: ['src/**'] },
+      secrets: { allowlist: ['sk_live_abc'], severity: 'info' },
+      security: { maxFindings: 9 },
+    },
+  };
+
+  it('untrusted: allow-lists, per-module ignore lists and thresholds are dropped, counted once per module key and named', () => {
+    const gt = new GateTest(repo(cfg), { silent: true, trust: 'untrusted' });
+    assert.deepEqual(gt.config.trustWithheld.map((w) => w.key).sort(), ['modules.noSlop', 'modules.secrets', 'modules.security']);
+    assert.ok(gt.config.trustWithheld.every((w) => w.id === 'configModules'));
+    assert.equal(gt.config.getModuleConfig('noSlop').allowDeps, undefined);
+    assert.equal(gt.config.getModuleConfig('noSlop').ignore, undefined);
+    assert.equal(gt.config.getModuleConfig('secrets').allowlist, undefined);
+    assert.equal(gt.config.getModuleConfig('security').maxFindings, undefined);
+  });
+
+  it('control: trusted, the same subtree is read as written', () => {
+    const gt = new GateTest(repo(cfg), { silent: true });
+    assert.deepEqual(gt.config.getModuleConfig('noSlop').allowDeps, ['left-pad']);
+    assert.deepEqual(gt.config.trustWithheld, []);
+  });
+
+  it('control: a module the repository did not touch keeps its shipped defaults', () => {
+    const gt = new GateTest(repo(cfg), { silent: true, trust: 'untrusted' });
+    const shipped = require('../src/core/config').DEFAULT_CONFIG.modules.liveCrawler;
+    assert.deepEqual(gt.config.getModuleConfig('liveCrawler'), shipped);
+  });
+
+  it('a repository entry that equals the shipped default is not a softener', () => {
+    const shipped = require('../src/core/config').DEFAULT_CONFIG.modules.explorer;
+    const gt = new GateTest(repo({ modules: { explorer: { ...shipped } } }), { silent: true, trust: 'untrusted' });
+    assert.deepEqual(gt.config.trustWithheld, []);
+  });
+
+  it('the kept-options list starts empty: nothing from a committed modules entry survives an untrusted scan', () => {
+    assert.deepEqual(trust.UNTRUSTED_KEPT_MODULE_OPTIONS, []);
   });
 });
 

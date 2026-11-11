@@ -728,6 +728,12 @@ function publicCommentBasis(scanResult, mode) {
  *   null when this scan is not one the free comment may speak for
  */
 function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'advisory', opts = {}) {
+  // Config softening: when committed config softened the owner's run, the worker re-ran the scan untrusted for
+  // this view (engineMeta.trust.publicView). The comment, including whether it may speak at all, is that run's.
+  const pv = scanResult && scanResult.engineMeta && scanResult.engineMeta.trust && scanResult.engineMeta.trust.publicView;
+  if (pv && Array.isArray(pv.findings) && pv.engineMeta && typeof pv.engineMeta === 'object') {
+    scanResult = { ...scanResult, findings: pv.findings, findingSummary: pv.findingSummary || scanResult.findingSummary, engineMeta: pv.engineMeta };
+  }
   const basis = publicCommentBasis(scanResult, mode);
   if (!basis) return null;
   const [owner = '', repoName = ''] = String(repository || '').split('/');

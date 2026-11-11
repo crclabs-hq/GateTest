@@ -74,14 +74,6 @@ function differing(cfg, defaults, section) {
   return Object.keys(have).filter((k) => !same(have[k], base[k])).map((k) => [section, k]);
 }
 
-/** Key paths `modules.<name>.<field>` whose value satisfies `test`. */
-function moduleFields(cfg, field, test) {
-  const mods = isObj(cfg.modules) ? cfg.modules : {};
-  return Object.keys(mods)
-    .filter((m) => isObj(mods[m]) && test(mods[m][field]))
-    .map((m) => ['modules', m, field]);
-}
-
 /**
  * Every committed CONFIG value that can lower a severity, stop a finding
  * blocking, change what blocks, or switch a module, suite entry or file off
@@ -94,14 +86,22 @@ function moduleFields(cfg, field, test) {
  * logic is added HERE (tests/audit-gate-untrusted-config.test.js fails
  * until it is).
  */
+/**
+ * `modules.<name>.<option>` options an untrusted scan KEEPS from the committed config: only options that
+ * can make a scan stricter, or without which it means nothing. EMPTY by design: add an entry only when a
+ * test shows the scan is meaningless without it, and write the reason beside the entry.
+ * @type {ReadonlyArray<{module: string, option: string, reason: string}>}
+ */
+const UNTRUSTED_KEPT_MODULE_OPTIONS = Object.freeze([]);
+
 const CONFIG_SOFTENING = Object.freeze([
   {
-    id: 'configSeverity', source: '`modules.<name>.severity` in .gatetest.json', effect: 'rewrites a module\'s findings to a lower severity',
-    find: (cfg) => moduleFields(cfg, 'severity', (v) => v !== undefined && v !== null),
-  },
-  {
-    id: 'configEnabled', source: '`modules.<name>.enabled: false` in .gatetest.json', effect: 'switches a module off',
-    find: (cfg) => moduleFields(cfg, 'enabled', (v) => v === false),
+    id: 'configModules', source: '`modules.<name>` in .gatetest.json (severity, enabled, allow-lists, per-module ignores and thresholds)', effect: 'rewrites severity, switches a module off, or tells a module what to skip or allow',
+    find: (cfg, defaults) => {
+      const mine = isObj(cfg.modules) ? cfg.modules : {};
+      const base = isObj(defaults.modules) ? defaults.modules : {};
+      return Object.keys(mine).filter((m) => !same(mine[m], base[m])).map((m) => ['modules', m]);
+    },
   },
   {
     id: 'configReportOnly', source: '`reportOnlyUntil` in .gatetest.json', effect: 'turns the gate into report-only until a date',
@@ -139,6 +139,14 @@ const COMMITTED_SOFTENING = Object.freeze([
   ...CONFIG_SOFTENING.map(({ id, source, effect }) => ({ id, source, effect })),
 ]);
 
+function keptOptions(entry, moduleName) {
+  const out = {};
+  for (const k of UNTRUSTED_KEPT_MODULE_OPTIONS) {
+    if (k.module === moduleName && isObj(entry) && entry[k.option] !== undefined) out[k.option] = entry[k.option];
+  }
+  return out;
+}
+
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
 /**
@@ -169,8 +177,10 @@ function effectiveConfig(raw, defaults, resolved) {
       }
       const last = keyPath[keyPath.length - 1];
       const fallback = keyPath.reduce((o, k) => (isObj(o) ? o[k] : undefined), base);
+      const kept = keyPath[0] === 'modules' && keyPath.length === 2 ? keptOptions(raw.modules[keyPath[1]], keyPath[1]) : null;
       if (fallback === undefined) delete parent[last];
       else parent[last] = clone(fallback);
+      if (kept && Object.keys(kept).length > 0) parent[last] = { ...(isObj(parent[last]) ? parent[last] : {}), ...kept };
     }
   }
   return { config, withheld };
@@ -193,6 +203,10 @@ function applyToConfig(cfg, resolved) {
   const { DEFAULT_CONFIG } = require('./config');
   const { config, withheld } = effectiveConfig(cfg.config, DEFAULT_CONFIG, resolved);
   if (resolved && resolved.untrusted === true) cfg.config = config;
+  // A trusted run applies the committed config, and records what an untrusted one would have withheld
+  // (`summary.trust.configPresent`), so a public view knows its result is softened by config.
+  const pending = resolved && resolved.untrusted === true ? [] : effectiveConfig(cfg.config, DEFAULT_CONFIG, { untrusted: true }).withheld;
+  Object.defineProperty(cfg, 'trustPending', { value: pending, writable: true, configurable: true, enumerable: false });
   Object.defineProperty(cfg, 'trustWithheld', { value: withheld, writable: true, configurable: true, enumerable: false });
   Object.defineProperty(cfg, 'trustAppliedAs', { value: resolved && resolved.mode, writable: true, configurable: true, enumerable: false });
   return withheld;
@@ -321,6 +335,28 @@ function stripSuppressed(result) {
   return { ...result, engineMeta: { ...result.engineMeta, trust: { ...trust, suppressed: null } } };
 }
 
+/**
+ * The public comment's view of a trusted run whose committed CONFIG softened it (`trust.configPresent`):
+ * run the scan again as untrusted and carry that result as `trust.publicView` ({findings, findingSummary, engineMeta}), which
+ * `publicView` in lib/public-pr-comment.js reads. A run with no config softening costs nothing extra.
+ * A failed second run leaves the record as it was: the public view then says "not checked", never clean.
+ * @param {object} result  a ScanResult from the trusted run
+ * @param {() => Promise<object>} rerunUntrusted  runs the same scan inside runWithTrust('untrusted', ...)
+ * @returns {Promise<object>}
+ */
+async function withUnsoftenedConfigView(result, rerunUntrusted) {
+  const trust = result && result.engineMeta && result.engineMeta.trust;
+  if (!trust || !Array.isArray(trust.configPresent) || trust.configPresent.length === 0) return result;
+  try {
+    const again = await rerunUntrusted();
+    const t = again && again.engineMeta && again.engineMeta.trust;
+    if (!again || !Array.isArray(again.findings) || !t || t.mode !== TRUST.UNTRUSTED) return result;
+    return { ...result, engineMeta: { ...result.engineMeta, trust: { ...trust, publicView: { findings: again.findings, findingSummary: again.findingSummary || null, engineMeta: { ...again.engineMeta, trust: { ...t, suppressed: [] } } } } } };
+  } catch { // error-ok — the second run is best effort; without it the public view says "not checked"
+    return result;
+  }
+}
+
 /** Is the environment alone asking for an untrusted scan? (for code that holds no engine options) */
 function isUntrustedEnv(env) {
   return resolveTrust({}, env).untrusted;
@@ -349,7 +385,7 @@ function totalOf(counts) {
  *   so a public comment can list it. Empty when nothing was hidden or the scan was
  *   untrusted (it hid nothing); `null` on a trusted run whose list was not built.
  */
-function buildTrustRecord(resolved, counts, suppressed, foreign, withheld) {
+function buildTrustRecord(resolved, counts, suppressed, foreign, withheld, pending) {
   const clean = {};
   for (const { id } of COMMITTED_SOFTENING) clean[id] = Math.max(0, Math.floor(Number(counts && counts[id]) || 0));
   const total = totalOf(clean);
@@ -362,6 +398,8 @@ function buildTrustRecord(resolved, counts, suppressed, foreign, withheld) {
     total,
     // Untrusted: the committed config keys that were NOT applied, named. Trusted: none were withheld.
     withheld: isUntrusted ? cleanWithheld(withheld) : [],
+    // Trusted: the committed config keys that softened this run and that an untrusted scan would not apply.
+    configPresent: isUntrusted ? [] : cleanWithheld(pending),
     foreignMarkers: cleanForeign(foreign),
     disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total, foreignMarkers: cleanForeign(foreign), withheld: isUntrusted ? cleanWithheld(withheld) : [] }),
     // Untrusted: it hid nothing, so the list is empty. Trusted: the list the run
@@ -459,6 +497,7 @@ module.exports = {
   TRUST_ENV,
   COMMITTED_SOFTENING,
   CONFIG_SOFTENING,
+  UNTRUSTED_KEPT_MODULE_OPTIONS,
   effectiveConfig,
   applyToConfig,
   resolveTrust,
@@ -469,6 +508,7 @@ module.exports = {
   carriesSuppressed,
   carryAsFindings,
   splitCarried,
+  withUnsoftenedConfigView,
   stripSuppressed,
   buildTrustRecord,
   disclosureSentence,

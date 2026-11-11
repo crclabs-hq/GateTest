@@ -39,7 +39,7 @@ const { withPaidRun } = require('./server-spend-guard');
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
-const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
+const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -138,7 +138,11 @@ function jobRepoVisibility(job) {
  */
 async function scanForAudience(job, run) {
   if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return stripSuppressed(await run());
-  return splitCarried(await runWithSuppressedCarried(run));
+  const owners = splitCarried(await runWithSuppressedCarried(run));
+  // The repository's committed CONFIG (severity, report-only window, enabled:false, ...) softens that run too, and
+  // the carriage above only re-adds what the ignore file, baseline and noise hid. When config softened it, the
+  // same scan runs once more untrusted for the public view (a clean config costs nothing extra).
+  return withUnsoftenedConfigView(owners, () => runWithTrust('untrusted', run));
 }
 
 /**

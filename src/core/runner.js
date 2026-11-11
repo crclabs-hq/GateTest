@@ -651,6 +651,10 @@ class TestResult {
 }
 
 /** `summary.trust.counts` entries for the config keys an untrusted scan did not apply (one per key). */
+function configPending(runner) {
+  return runner.config && Array.isArray(runner.config.trustPending) ? runner.config.trustPending : [];
+}
+
 function configCounts(withheld) {
   const counts = {};
   for (const w of withheld || []) counts[w.id] = (counts[w.id] || 0) + 1;
@@ -2029,7 +2033,7 @@ class GateTestRunner extends EventEmitter {
         acceptedRisks: acceptedRiskOverrides.filter(o => !o.expired).reduce((n, o) => n + o.findings, 0),
         noise: totalFlywheelSoftened,
         flaky: flaky.filter(f => f && f.state === 'quarantined').length,
-      }, suppressedInfo, _foreignMarkers.summarize(this.results), this._configWithheld),
+      }, suppressedInfo, _foreignMarkers.summarize(this.results), this._configWithheld, configPending(this)),
       suppressedRules,
       // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
       // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this
