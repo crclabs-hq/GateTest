@@ -477,6 +477,8 @@ describe('forensicStub outcome - remote commands', () => {
     await quiet(A, ['function stopNginx(conn) {', '  conn.exec("systemctl stop nginx", (err, stream) => { if (err) throw err; });', '  console.log("stopped");', '}']);
     await quiet(A, ['function stopNginx(conn) {', '  conn.exec("systemctl stop nginx", (err, stream) => {', '    stream.on("close", (code) => { if (code) fail(code); });', '  });', '  console.log("stopped");', '}']);
   });
+  it('fires: an arrow that merely maps the arguments is not a result callback (the preview-gc shape)', async () => fires(A, [
+    'async function main(units) {', '  await run(["systemctl", "disable", "--now", ...units.map((u) => u.unit)]);', '  log("preview-gc.removed");', '}']));
   it('quiet: SQL and regex subjects stay quiet', async () => {
     await quiet(A, ['async function killQuery(conn) {', '  await conn.run("kill query 5").catch(() => {});', '  log("killed");', '}']);
     await quiet(A, ['function removeNote(re) {', '  re.exec("systemctl stop x");', '  log("removed");', '}']);

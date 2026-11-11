@@ -100,7 +100,7 @@ function callbackChecks(ctx, call, fn) {
   const { m, raw, S } = ctx;
   for (let i = C.firstAfter(ctx.fns, call.open); i < ctx.fns.length && ctx.fns[i].start < call.close; i += 1) {
     const f = ctx.fns[i];
-    if (f.parent !== fn || f.po === undefined || f.po < call.open) continue;
+    if (f.parent !== fn || f.po === undefined || S.encl[f.po] !== call.open) continue; // a direct argument only
     const head = m[f.po] === '(' ? m.slice(f.po + 1, S.pairs[f.po]) : m.slice(f.po, f.po + 60);
     const first = /^\s*([A-Za-z_$][\w$]*)/.exec(head);
     const body = m.slice(f.start, f.end);
