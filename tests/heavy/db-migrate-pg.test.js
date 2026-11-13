@@ -33,7 +33,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { startLocalPg } = require('../helpers/pg-local');
 const { DDL_ALLOW_LIST, CONVERTED_STORES, statementsOf, schemaNames } = require('../helpers/ddl-extract');
-const { runMigrations, parseBlocks } = require('../../website/app/lib/migrate/runner');
+const { runMigrations, parseBlocks, listMigrations } = require('../../website/app/lib/migrate/runner');
 const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const { closePools } = require('../../website/app/lib/db-driver');
 const { main, plan, snapshot } = require('../../scripts/db-migrate');
@@ -94,10 +94,12 @@ function tempMigrations(files) {
 
 suite('migration runner and baseline on a real PostgreSQL', () => {
   const baselineNames = schemaNames(parseBlocks(fs.readFileSync(path.join(BASELINE_DIR, '0001_baseline.sql'), 'utf8')).blocks);
-  // Every migration after the baseline (0003 paid_session_claims, ...) is applied by the runner too.
-  const laterFiles = fs.readdirSync(BASELINE_DIR).filter((f) => /^\d{4}_.+\.sql$/.test(f) && f !== '0001_baseline.sql').sort();
-  const laterNames = schemaNames(laterFiles.flatMap((f) => parseBlocks(fs.readFileSync(path.join(BASELINE_DIR, f), 'utf8')).blocks));
-  const allFiles = ['0001_baseline', ...laterFiles.map((f) => f.replace(/\.sql$/, ''))];
+  // The one definition of "every migration": the files on disk. A typed count went stale with 0002.
+  const onDisk = listMigrations(BASELINE_DIR);
+  const allNames = onDisk.map((m) => m.name);
+  // Objects created by migrations after the baseline: the stores' own DDL cannot carry them, so (d)
+  // leaves them out of the comparison (their own proof is that the runner applied them in (a)).
+  const laterNames = schemaNames(onDisk.slice(1).flatMap((m) => m.blocks));
   let a;
 
   after(async () => {
@@ -110,7 +112,8 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     a = await freshDb('mig_a');
     const r = await runMigrations(a, BASELINE_DIR);
     assert.equal(r.status, 'applied', JSON.stringify(r));
-    assert.deepEqual(r.applied, allFiles);
+    assert.deepEqual(r.applied, allNames);
+    assert.equal(allNames[0], '0001_baseline');
     assert.ok(laterNames.tables.includes('paid_session_claims'), 'migration 0003 is part of this proof');
     const rows = await a.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", []);
     const have = new Set(rows.map((x) => x.table_name));
@@ -122,15 +125,15 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const r = await runMigrations(a, BASELINE_DIR);
     assert.equal(r.status, 'current');
     assert.deepEqual(r.applied, []);
-    assert.equal((await a.query('SELECT version FROM schema_migrations', [])).length, allFiles.length);
+    assert.equal((await a.query('SELECT version FROM schema_migrations', [])).length, allNames.length);
   });
 
   it('(c) five concurrent runners apply every migration exactly once and all succeed', async () => {
     const c = await freshDb('mig_c');
     const results = await Promise.all([1, 2, 3, 4, 5].map(() => runMigrations(c, BASELINE_DIR)));
     for (const r of results) assert.notEqual(r.status, 'not_checked', JSON.stringify(r));
-    assert.equal(results.flatMap((r) => r.applied).length, allFiles.length, JSON.stringify(results));
-    assert.equal((await c.query('SELECT version FROM schema_migrations', [])).length, allFiles.length);
+    assert.equal(results.flatMap((r) => r.applied).length, allNames.length, JSON.stringify(results));
+    assert.equal((await c.query('SELECT version FROM schema_migrations', [])).length, allNames.length);
   });
 
   it('(d) the baseline builds the same schema as the stores\' own DDL', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {
