@@ -12,7 +12,7 @@ const { makeTempDir } = require('./helpers/tmp-dir');
 const { compileRegex } = require('../src/core/safe-regex-match');
 const { regexGuards, hasUnverifiableRegex, TRAVERSAL_PROBES, KEY_PROBES, KEY_PROBES_DEEP, ABSOLUTE_PROBES } = require('../src/core/guard-proofs');
 const SecurityModule = require('../src/modules/security');
-const hostile = require('./helpers/rules-security-cases/hostile-regexes');
+const hostile = require('./helpers/rules-security-cases/corpus/hostile-regexes');
 
 const same = (source, flags, inputs) => {
   const ours = compileRegex(source, flags);

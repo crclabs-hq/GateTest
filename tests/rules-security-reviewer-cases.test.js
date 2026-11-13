@@ -1,7 +1,7 @@
 'use strict';
 // The adversarial reviewer's fixtures, run in-process against each rule. Each
 // case is a control pair member: F (must fire), Q (must stay quiet), I (secrets
-// only: info, never blocking). tests/helpers/rules-security-cases/* hold them.
+// only: info, never blocking). tests/helpers/rules-security-cases/corpus/* hold them (fixture data).
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -79,7 +79,7 @@ function expectCases(label, cases, firedMap) {
   });
 }
 
-const dir = path.join(__dirname, 'helpers', 'rules-security-cases');
+const dir = path.join(__dirname, 'helpers', 'rules-security-cases', 'corpus');
 const load = (n) => require(path.join(dir, n));
 
 const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js'), ...load('traversal-r3.js'), ...load('traversal-r3-far.js'), ...load('traversal-r4.js'), ...load('traversal-abs4.js'), ...load('traversal-anchors5.js'), ...load('traversal-basename5.js'), ...load('traversal-join5.js'), ...load('traversal-prefix6.js'), ...load('traversal-sendfile6.js')];
