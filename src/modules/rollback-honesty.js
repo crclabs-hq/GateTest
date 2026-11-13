@@ -11,7 +11,7 @@ const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 // One tokeniser for shell commands (Doctrine 4): src/core/shell-commands.js.
-const { splitCommands, commandOf, unwrap, isInert, notifies } = require('../core/shell-commands');
+const { splitCommands, hereDocLines, commandOf, unwrap, isInert, notifies } = require('../core/shell-commands');
 
 // Patterns that indicate a rollback branch
 const ROLLBACK_MARKERS  = /rollback|revert|restore|fallback|previous|prev_sha|PREV_SHA|prev_version/i;
@@ -135,9 +135,10 @@ function indexLines(lines) {
   const funcs = [];
   const stack = [];
   const open = [];
+  const inDoc = hereDocLines(lines); // here-document bodies are text, not structure
   const newSeg = (kind, openLine, start, branch, parent) => { const s = { kind, open: openLine, start, end: -1, branch, parent }; open.push(s); return s; };
   for (let i = 0; i < lines.length; i++) {
-    const toks = blockTokens(lines[i]);
+    const toks = inDoc.has(i) ? [] : blockTokens(lines[i]);
     let recorded = false;
     for (const t of toks) {
       const top = stack[stack.length - 1];
@@ -251,6 +252,20 @@ function deadCommands(cmds) {
   return dead;
 }
 
+// Commands that ran earlier in every enclosing branch that is part of the failure
+// path: a `case` arm, or an `if` whose condition says failure. Climbs the whole
+// chain, so a nested case inherits from every outer arm.
+function inheritedCommands(cmds, lines, seg) {
+  const out = [];
+  let child = seg;
+  for (let p = seg.parent; p; p = p.parent) {
+    const qualifies = p.kind === 'case' || (p.kind === 'if' && FAILURE_OPEN_RE.test(lines[p.open]));
+    if (qualifies && child.open > p.start) out.unshift(...branchCommands(cmds, p.start, child.open - 1));
+    child = p;
+  }
+  return out;
+}
+
 // Local shell functions of the file as a lookup the inert test can follow (one level).
 function functionTable(funcs, cmds) {
   const table = new Map();
@@ -309,12 +324,10 @@ function rollbackUnits(content, yaml, budget = WORK_BUDGET) {
     if (seen.has(key)) continue;
     seen.add(key);
     let own = chain || branchCommands(cmds, a, b);
-    // Nested inside a FAILURE branch (`if [ "$DEPLOY_FAILED" = 1 ]; then <rollback>; if rb_ok; then notify "rollback
-    // succeeded"; fi; fi`): what the outer failure branch did before this one is part of the same rollback.
-    const parent = seg && seg.parent;
-    if (parent && parent.kind === 'if' && FAILURE_OPEN_RE.test(lines[parent.open]) && seg.start > parent.start) {
-      own = branchCommands(cmds, parent.start, seg.start - 1).concat(own);
-    }
+    // Nested inside a FAILURE branch or a `case` arm (`if [ "$DEPLOY_FAILED" = 1 ]; then <rollback>; if rb_ok; then
+    // notify "rollback succeeded"; fi; fi`; `fail) git checkout x; case ... echo "rolled back"`): what each enclosing
+    // branch did BEFORE this one began is part of the same rollback. What runs after it, or in a sibling arm, is not.
+    if (seg) own = inheritedCommands(cmds, lines, seg).concat(own);
     work += own.length;
     if (work > budget) return { units: [], notChecked: 'judging its rollback branches would exceed the work limit for one file' };
     const head = chain ? null : FUNC_DEF_RE.exec(lines[a] || '');

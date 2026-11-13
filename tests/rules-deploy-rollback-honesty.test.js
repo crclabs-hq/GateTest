@@ -404,6 +404,139 @@ describe('rollbackHonesty: every case-arm layout keeps an arm apart from the oth
   }
 });
 
+describe('rollbackHonesty: a nested case inherits what ran earlier in every enclosing arm', () => {
+  const H = '#!/bin/bash\nPREV=$(cat prev)\n';
+  const NESTED = (outerBefore, outerAfter, sibling) =>
+    H + `case "$A" in\n  fail)\n${outerBefore}    case "$B" in\n      x)\n        echo "rolled back"\n        ;;\n    esac\n${outerAfter}    ;;\n  ok)\n${sibling}    ;;\nesac\n`;
+
+  test('credited: an action in the enclosing arm BEFORE the nested case', async () => {
+    const r = await scan({ 'deploy.sh': NESTED('    git checkout "$PREV"\n', '', '    echo fine\n') });
+    assert.deepStrictEqual(r.lies, []);
+    assert.strictEqual(r.performed.length, 1);
+  });
+
+  test('credited through two levels of nesting (every enclosing arm is climbed)', async () => {
+    const body = H + 'case "$A" in\n  fail)\n    git checkout "$PREV"\n    case "$B" in\n      x)\n        case "$C" in\n          y)\n            echo "rolled back"\n            ;;\n        esac\n        ;;\n    esac\n    ;;\nesac\n';
+    assert.deepStrictEqual((await scan({ 'deploy.sh': body })).lies, []);
+  });
+
+  test('error: the action is only in a SIBLING outer arm', async () => {
+    const r = await scan({ 'deploy.sh': NESTED('', '', '    git checkout "$PREV"\n') });
+    assert.strictEqual(r.lies.length, 1);
+    assert.strictEqual(r.performed.length, 0);
+  });
+
+  test('error: an action in the enclosing arm AFTER the nested case is not credited (same rule as an if-block: only what ran BEFORE counts)', async () => {
+    const r = await scan({ 'deploy.sh': NESTED('', '    git checkout "$PREV"\n', '    echo fine\n') });
+    assert.strictEqual(r.lies.length, 1);
+    const ifBlock = H + 'if [ "$DEPLOY_FAILED" = 1 ]; then\n  if [ "$ok" = 1 ]; then\n    echo "rolled back"\n  fi\n  git checkout "$PREV"\nfi\n';
+    assert.strictEqual((await scan({ 'deploy.sh': ifBlock })).lies.length, 1);
+  });
+});
+
+describe('rollbackHonesty: case-arm boundaries that used to leak', () => {
+  const H = '#!/bin/bash\nPREV=$(cat prev)\n';
+  const ACTION_ARM = '  *)\n    git checkout "$PREV"\n    ;;\nesac\n';
+  const LIE = {
+    'a pattern list a|b) followed by *)': 'case "$RC" in\n  a|b)\n    echo "rolled back"\n    ;;\n' + ACTION_ARM,
+    'a longer list a|b|c) with the announcement on the pattern line': 'case "$RC" in\n  a|b|c) echo "rolled back" ;;\n' + ACTION_ARM,
+    'quoted alternatives "fail"|\'x\')': 'case "$RC" in\n  "fail"|\'x\')\n    echo "rolled back"\n    ;;\n' + ACTION_ARM,
+    'a bracket pattern [a-z]*)': 'case "$RC" in\n  [a-z]*)\n    echo "rolled back"\n    ;;\n' + ACTION_ARM,
+    'arithmetic $(( 1 + 2 )) in the arm': 'case "$RC" in\n  fail)\n    n=$(( 1 + 2 ))\n    echo "rolled back $n"\n    ;;\n' + ACTION_ARM,
+    'an arithmetic command (( n++ )) in the arm': 'case "$RC" in\n  fail)\n    (( n++ ))\n    echo "rolled back"\n    ;;\n' + ACTION_ARM,
+    'a here-document holding text that looks like commands and `;;`': 'case "$RC" in\n  fail)\n    cat <<EOF\ngit checkout main\nsystemctl restart app\n;;\nEOF\n    echo "rolled back"\n    ;;\n' + ACTION_ARM,
+    'a quoted here-document and <<-': 'case "$RC" in\n  fail)\n    cat <<-\'EOF\'\n\tgit checkout main\n\tEOF\n    echo "rolled back"\n    ;;\n' + ACTION_ARM,
+    '`;;&` trailing the announce line': 'case "$RC" in\n  fail) echo "rolled back" ;;&\n' + ACTION_ARM,
+    '`;;&` on its own line': 'case "$RC" in\n  fail)\n    echo "rolled back"\n    ;;&\n' + ACTION_ARM,
+  };
+  for (const [name, body] of Object.entries(LIE)) {
+    test(`error: the action in the next arm does not credit it: ${name}`, async () => {
+      const r = await scan({ 'deploy.sh': H + body });
+      assert.strictEqual(r.lies.length, 1, name);
+      assert.strictEqual(r.performed.length, 0, name);
+    });
+  }
+
+  test('credited: the same shapes with the action in the announce arm itself', async () => {
+    const same = [
+      'case "$RC" in\n  a|b)\n    git checkout "$PREV"\n    echo "rolled back"\n    ;;\n  *)\n    echo fine\n    ;;\nesac\n',
+      'case "$RC" in\n  "fail"|\'x\')\n    git checkout "$PREV"\n    echo "rolled back"\n    ;;\nesac\n',
+      'case "$RC" in\n  fail)\n    n=$(( 1 + 2 ))\n    git checkout "$PREV"\n    echo "rolled back $n"\n    ;;\nesac\n',
+      'case "$RC" in\n  fail)\n    cat <<EOF\ntext ;;\nEOF\n    git checkout "$PREV"\n    echo "rolled back"\n    ;;\nesac\n',
+      'case "$RC" in\n  fail) git checkout "$PREV"; echo "rolled back" ;;&\n  *) echo fine ;;\nesac\n',
+    ];
+    for (const body of same) {
+      const r = await scan({ 'deploy.sh': H + body });
+      assert.deepStrictEqual(r.lies, [], body);
+      assert.strictEqual(r.performed.length, 1, body);
+    }
+  });
+
+  test('a here-document outside a case: its body is text, so `git checkout` in it is not an action', async () => {
+    const body = H + 'if ! curl -f http://localhost/health; then\n  cat <<EOF\ngit checkout main\nEOF\n  echo "rolled back"\nfi\n';
+    assert.strictEqual((await scan({ 'deploy.sh': body })).lies.length, 1);
+  });
+});
+
+describe('rollbackHonesty: more notifications are inert (and their look-alikes are actions)', () => {
+  const inBranch = (cmd) => DEPLOY_HEAD + `if ! curl -fsS http://localhost:3000/health; then\n  ${cmd}\n  echo "rolled back"\nfi\n`;
+  const NOTIFY = [
+    'curl -X POST https://api.sendgrid.com/v3/mail/send -d "x"',
+    'curl -X POST https://api.mailgun.net/v3/mg.example.com/messages -d "x"',
+    'curl -X POST https://api.postmarkapp.com/email -d "x"',
+    'curl -X POST https://api.resend.com/emails -d "x"',
+    'curl -X POST https://api.twilio.com/2010-04-01/Accounts/AC1/Messages.json -d "x"',
+    'curl -X POST https://chat.googleapis.com/v1/spaces/S/messages -d "x"',
+    'curl -X POST https://team.mattermost.com/hooks/abc -d "x"',
+    'curl -X PUT https://matrix.org/_matrix/client/r0/rooms/r/send/m.room.message/1 -d "x"',
+    'aws sns publish --topic-arn arn:aws:sns:us-east-1:1:t --message x',
+    'aws ses send-email --from a@b.c --to d@e.f',
+    'aws sqs send-message --queue-url q --message-body x',
+    'gcloud pubsub topics publish alerts --message x',
+    'gh api repos/o/r/issues/1/comments -f body=x',
+    'curl -X POST https://metrics.example.com/push -d "x"',
+    'curl -X POST https://logs-prod.example.com/ingest -d "x"',
+    'curl -X POST https://events.example.com/e -d "x"',
+    'curl -X POST https://analytics.example.com/t -d "x"',
+    'curl -X POST https://pushgateway.example.com/metrics/job/health -d "x"',
+    'curl -X POST "$LOG_ENDPOINT" -d "x"',
+    'curl -X POST "$METRICS_URL" -d "x"',
+    'curl -X POST "$EVENTS_URL" -d "x"',
+    'curl -X POST "$ANALYTICS_URL" -d "x"',
+    'curl -X POST "$PUSHGATEWAY_URL" -d "x"',
+  ];
+  for (const cmd of NOTIFY) {
+    test(`announce-only: ${cmd}`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.strictEqual(lies.length, 1, cmd);
+      assert.strictEqual(performed.length, 0, cmd);
+    });
+  }
+
+  const ACTIONS = [
+    'curl -X POST "$BLOG_DEPLOY_URL"',
+    'curl -X POST https://catalog.example.com/switch',
+    'curl -X POST "$DEPLOY_HOOK"',
+    'curl -X POST "$RENDER_HOOK"',
+    'curl -X POST "$WEBHOOK_URL"',
+    'curl -X POST https://api.example.com/event',
+    'curl -X POST https://api.example.com/log',
+    'curl -X POST https://api.example.com/metrics/reset',
+    'aws deploy create-deployment --application-name a',
+    'aws ecs update-service --cluster c --service s',
+    'gcloud run deploy svc --image i',
+    'gh api repos/o/r/actions/runs/1/rerun -X POST',
+    'gh api repos/o/r/dispatches -f event_type=rollback',
+  ];
+  for (const cmd of ACTIONS) {
+    test(`credited (an action): ${cmd}`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.deepStrictEqual(lies, [], cmd);
+      assert.strictEqual(performed.length, 1, cmd);
+    });
+  }
+});
+
 describe('rollbackHonesty: a database restore after a failed deploy announces', () => {
   const INBRANCH = (msg) => DEPLOY_HEAD + `if ! curl -fsS http://localhost/health; then\n  echo "${msg}"\nfi\n`;
   for (const msg of ['restore complete', 'restored the database', 'restoring db from snapshot']) {

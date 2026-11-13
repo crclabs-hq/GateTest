@@ -18,6 +18,51 @@
 
 'use strict';
 
+// Index of the `)` that closes the `((` starting at text[open] (or the end of text).
+function arithmeticEnd(text, open) {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')' && --depth === 0) return text[i + 1] === ')' ? i + 1 : i;
+  }
+  return text.length - 1;
+}
+
+// Index just past the body of a here-document that starts at `from`: the line
+// that is exactly its delimiter (tab-stripped for `<<-`) ends it. `onLine` is
+// called once per line consumed so the caller keeps its line count.
+function skipHereDoc(text, from, doc, onLine) {
+  let i = from;
+  while (i < text.length) {
+    let end = text.indexOf('\n', i);
+    if (end < 0) end = text.length;
+    const lineText = text.slice(i, end).replace(/\r$/, '');
+    onLine();
+    i = end + 1;
+    if ((doc.strip ? lineText.replace(/^\t+/, '') : lineText) === doc.tag) break;
+  }
+  return Math.min(i, text.length);
+}
+
+/**
+ * The 0-based indexes of lines that are the BODY (and delimiter) of a
+ * here-document: text, not commands, so a `;;` or an `fi` inside one opens
+ * and closes nothing. Used by the line-based block index in rollbackHonesty.
+ */
+function hereDocLines(lines) {
+  const out = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    const m = /<<(?!<)(-?)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(lines[i]);
+    if (!m) continue;
+    const tag = m[2] || m[3] || m[4];
+    for (let j = i + 1; j < lines.length; j++) {
+      out.add(j);
+      if ((m[1] === '-' ? lines[j].replace(/^\t+/, '') : lines[j]).replace(/\r$/, '') === tag) { i = j; break; }
+    }
+  }
+  return out;
+}
+
 function splitCommands(text, opts = {}) {
   const commands = [];
   const modes = ['u'];
@@ -32,11 +77,14 @@ function splitCommands(text, opts = {}) {
   const flushCmd = (next, pattern) => {
     flushWord();
     if (words.length) commands.push(pattern ? { words, line: cmdLine, sep, pattern: true } : { words, line: cmdLine, sep });
+    // `a|b|c)`: the alternatives before the last one were split at '|' and are patterns too.
+    if (pattern && words.length) for (let k = commands.length - 1; k > 0 && commands[k].sep === '|'; k--) commands[k - 1].pattern = true;
     words = [];
     sep = next;
   };
   const begin = () => { if (word === null) { word = ''; if (words.length === 0) cmdLine = line; } };
   const add = (ch) => { begin(); word += ch; };
+  const pendingDocs = []; // here-document delimiters waiting for the end of their line
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     const mode = modes[modes.length - 1];
@@ -46,16 +94,22 @@ function splitCommands(text, opts = {}) {
       if ((mode === 'sq' || mode === 'dq') && !opts.quotesEndAtEol) { add(ch); continue; }
       if (mode === 'sq' || mode === 'dq') modes.length = 1;
       flushCmd('\n');
+      for (const doc of pendingDocs.splice(0)) i = skipHereDoc(text, i + 1, doc, () => { line++; }) - 1;
     } else if (mode === 'sq') {
       if (ch === "'") modes.pop(); else add(ch);
     } else if (ch === '\\') {
       if (next === '\n') { line++; i++; if (mode !== 'dq') flushWord(); } else if (next !== undefined) { add(next); i++; }
     } else if (mode === 'dq') {
       if (ch === '"') modes.pop();
+      else if (ch === '$' && next === '(' && text[i + 2] === '(') { const end = arithmeticEnd(text, i + 1); add(text.slice(i, end + 1)); i = end; }
       else if (ch === '$' && next === '(') { modes.push('sub'); i++; flushCmd(''); } else add(ch);
     } else if (ch === "'") { begin(); modes.push('sq'); }
     else if (ch === '"') { begin(); modes.push('dq'); }
     else if (ch === '#' && word === null) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; }
+    else if (ch === '<' && next === '<' && text[i + 2] !== '<') {
+      const m = /^<<(-?)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(text.slice(i, i + 200));
+      if (m) { pendingDocs.push({ tag: m[2] || m[3] || m[4], strip: m[1] === '-' }); i += m[0].length - 1; flushWord(); } else add(ch);
+    }
     else if (ch === ' ' || ch === '\t' || ch === '\r') flushWord();
     else if (ch === ';') {
       // `;;`, `;&`, `;;&` end a `case` arm: the next command's sep says so.
@@ -65,7 +119,9 @@ function splitCommands(text, opts = {}) {
     else if (ch === '&') {
       const prev = text[i - 1];
       if (next === '&') { i++; flushCmd('&&'); } else if (prev === '>' || prev === '<' || next === '>') add(ch); else flushCmd('&');
-    } else if (ch === '(') { flushCmd('('); modes.push('sub'); }
+    } else if (ch === '(' && word !== null && word.endsWith('$') && next === '(') { const end = arithmeticEnd(text, i); add(text.slice(i, end + 1)); i = end; }
+    else if (ch === '(' && next === '(' && word === null && words.length === 0) { const end = arithmeticEnd(text, i); add('(('); flushWord(); i = end; }
+    else if (ch === '(') { flushCmd('('); modes.push('sub'); }
     else if (ch === ')') { flushCmd(')', mode !== 'sub'); if (mode === 'sub') modes.pop(); }
     else if (ch === '`') flushCmd('`');
     else add(ch);
@@ -156,7 +212,7 @@ const INERT_NAMES = new Set([
   'read', 'test', '[', '[[', ']', ']]', 'cd', 'pwd', 'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'date', 'sort',
   'uniq', 'cut', 'tr', 'diff', 'stat', 'file', 'du', 'df', 'ps', 'uptime', 'whoami', 'id', 'hostname', 'uname', 'which', 'type',
   'set', 'unset', 'export', 'local', 'declare', 'readonly', 'shift', 'wait', 'journalctl', 'basename', 'dirname', 'readlink',
-  'realpath', 'seq', 'jq', 'ping', 'traceroute', 'nslookup', 'dig', 'fi', 'done', 'esac', '}', ')', ';;', 'then', 'else', 'elif', 'do', 'if', 'while', 'until', 'for', 'case', 'in',
+  'realpath', 'seq', 'jq', '((', 'ping', 'traceroute', 'nslookup', 'dig', 'fi', 'done', 'esac', '}', ')', ';;', 'then', 'else', 'elif', 'do', 'if', 'while', 'until', 'for', 'case', 'in',
 ]);
 const READONLY_SUB = {
   git: new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'describe', 'ls-files', 'ls-remote', 'blame', 'shortlog', 'fetch', 'cat-file', 'name-rev', 'remote', 'branch', 'tag', 'config']),
@@ -189,8 +245,13 @@ function curlIsInert(args) {
 // deploy hook, an Argo CD or Jenkins job, a machine start). A truly unknown
 // project command (`./deploy.sh`, `fly deploy`, `frobnicate`) is an action too.
 const NOTIFY_NAME = /^(?:notify[\w-]*|slack[\w-]*|mail|mailx|sendmail|msmtp|wall|telegram-send|pagerduty[\w-]*)$/;
-const CHAT_HOST = /(?:^|\.)(?:slack\.com|discord(?:app)?\.com|office(?:365)?\.com|pagerduty\.com|opsgenie\.com|sentry\.io|datadoghq\.[a-z.]+|statuspage\.io|ntfy\.sh|pushover\.net|telegram\.org|zapier\.com|healthchecks\.io|hc-ping\.com|betteruptime\.com|uptimerobot\.com)$/i;
+const CHAT_HOST = /(?:^|\.)(?:sendgrid\.(?:com|net)|mailgun\.(?:net|org|com)|postmarkapp\.com|resend\.com|twilio\.com|chat\.googleapis\.com|mattermost\.[a-z.]+|matrix\.[a-z.]+|slack\.com|discord(?:app)?\.com|office(?:365)?\.com|pagerduty\.com|opsgenie\.com|sentry\.io|datadoghq\.[a-z.]+|statuspage\.io|ntfy\.sh|pushover\.net|telegram\.org|zapier\.com|healthchecks\.io|hc-ping\.com|betteruptime\.com|uptimerobot\.com)$/i;
 const CHAT_VARIABLE = /SLACK|DISCORD|TEAMS|PAGERDUTY|OPSGENIE|ALERT|NOTIFY|CHAT|TELEGRAM/i;
+// A host whose FIRST LABEL, or a `$VAR` whose name, holds one of these as a whole
+// token (split on . - _) sends telemetry, not a deploy: `metrics.example.com`,
+// `$LOG_ENDPOINT` yes; `catalog.example.com`, `$BLOG_DEPLOY_URL` no. Path words
+// are never matched (`/event` on a deploy API is plausible).
+const TELEMETRY_TOKEN = /^(?:metrics|log|logs|event|events|analytics|pushgateway)$/i;
 const ACTION_WORDS = /deploy|release|rollback|argo|jenkins|switch|promote/i;
 
 function wgetMutates(args) {
@@ -200,6 +261,9 @@ function wgetMutates(args) {
 function notifies(leaf) {
   const { name, args } = leaf;
   if (NOTIFY_NAME.test(name)) return true;
+  if (name === 'aws') return (args[0] === 'sns' && args[1] === 'publish') || (args[0] === 'ses' && /^send-/.test(args[1] || '')) || (args[0] === 'sqs' && /^send-message/.test(args[1] || ''));
+  if (name === 'gcloud') return args[0] === 'pubsub' && args[1] === 'topics' && args[2] === 'publish';
+  if (name === 'gh' && args[0] === 'api') return args.some((a) => /issues\/[^/\s]+\/comments/.test(a));
   if (name === 'gh') return args.includes('comment') || (/^(?:issue|pr)$/.test(args[0] || '') && /^(?:create|comment|review)$/.test(args[1] || ''));
   const mutating = (name === 'curl' && !curlIsInert(args)) || (name === 'wget' && wgetMutates(args));
   if (!mutating) return false;
@@ -208,7 +272,8 @@ function notifies(leaf) {
   const u = splitUrl(target);
   const hostWithoutPort = u.host.replace(/:\d+$/, '');
   if (u.local || ACTION_WORDS.test(target)) return false;
-  return u.hostIsVariable ? CHAT_VARIABLE.test(u.host) : CHAT_HOST.test(hostWithoutPort);
+  if (u.hostIsVariable) return CHAT_VARIABLE.test(u.host) || u.host.replace(/[${}]/g, '').split(/[_-]+/).some((t) => TELEMETRY_TOKEN.test(t));
+  return CHAT_HOST.test(hostWithoutPort) || hostWithoutPort.split('.')[0].split(/[_-]+/).some((t) => TELEMETRY_TOKEN.test(t));
 }
 
 function isInert(leaf, functions) {
@@ -327,5 +392,5 @@ function splitUrl(raw) {
 }
 
 module.exports = {
-  splitCommands, commandOf, unwrap, isInert, notifies, dropFlags, positionals, requestCalls, urlTarget, splitUrl, LOCAL_HOST_RE,
+  splitCommands, hereDocLines, commandOf, unwrap, isInert, notifies, dropFlags, positionals, requestCalls, urlTarget, splitUrl, LOCAL_HOST_RE,
 };
