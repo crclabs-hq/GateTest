@@ -435,8 +435,13 @@ class LogPiiModule extends BaseModule {
       if (!match) continue;
       const method = match[1];
       const callStart = match.index + match[0].length;
-      const args = this._extractArgs(line, callStart) || this._extractArgsAcrossLines(lines, i, callStart);
+      const singleLineArgs = this._extractArgs(line, callStart);
+      const args = singleLineArgs || this._extractArgsAcrossLines(lines, i, callStart);
       if (!args) continue;
+      // A call that runs past its line is read only for credential-bearing members (Rule 5): the
+      // older identifier/interpolation rules were never validated on multi-line calls and fired on
+      // bundled react-dom and playwright output.
+      const multiLine = !singleLineArgs;
 
       // Rule 5: a credential passed as a member chain, a header read, or an
       // object property / shorthand (`{ email, password: pw }`, `req.body.password`).
@@ -454,6 +459,8 @@ class LogPiiModule extends BaseModule {
         issues += 1;
         break;
       }
+
+      if (multiLine) continue;
 
       // Rule 1: argument is a bare sensitive identifier
       for (const arg of args) {

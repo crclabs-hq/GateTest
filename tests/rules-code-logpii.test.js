@@ -54,4 +54,17 @@ describe('logPii credential values, properties and shorthands (item 8)', () => {
       assert.deepStrictEqual(await rules(`${src}\n`), [], src);
     }
   });
+
+  it('a call that runs past its line is read only for credential members, not for old interpolation rules', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rcr-logpii-'));
+    try {
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src/out.js'), "console.log(\n  `session ${session}`,\n  props,\n);\nconsole.error(\n  'x',\n  body\n);\n");
+      const names = [];
+      await new LogPii().run({ addCheck: (n, p) => { if (p === false) names.push(n.split(':')[1]); } }, { projectRoot: root });
+      assert.deepStrictEqual(names, []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
