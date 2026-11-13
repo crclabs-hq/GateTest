@@ -94,6 +94,10 @@ const EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.cjs', '.mjs', '.json', '.md
 // — the 2026-08-18 audit found 26 stale claims of exactly that shape which
 // the tighter form let through. Case-insensitive for headings.
 const CLAIM_RE = /\b(\d{3})[\s-](?:[A-Za-z][A-Za-z+-]*[\s-]){0,3}modules?\b/gi;
+// A static shields.io badge states the count as `modules-<N>-<colour>` (README.md
+// still carried `modules-121` after the count was 124 while every prose claim
+// was right, because the prose pattern above never matches that order).
+const BADGE_RE = /\bmodules-(\d{3})-[a-z]+\b/gi;
 
 /** Lower bounds and approximations are deliberately loose, not stale. */
 const LOOSE_RE = /(>=|≥|~|at least|no fewer|minimum|was\s+\d)/i;
@@ -126,10 +130,14 @@ function collectClaims() {
     // case-sensitive, no-intervening-word regex, so a file whose only stale
     // claim was "See All 120 Modules" (for/nodejs) was skipped whole-file
     // while this suite reported green (2026-09-02 audit).
-    if (!/\d{3}[\s-](?:[A-Za-z][A-Za-z+-]*[\s-]){0,3}modules?/i.test(src)) continue;
+    if (!/\d{3}[\s-](?:[A-Za-z][A-Za-z+-]*[\s-]){0,3}modules?/i.test(src) && !BADGE_RE.test(src)) continue;
+    BADGE_RE.lastIndex = 0;
 
     src.split(/\r?\n/).forEach((line, i) => {
       if (LOOSE_RE.test(line)) return;
+      for (const m of line.matchAll(BADGE_RE)) {
+        claims.push({ rel, line: i + 1, claimed: Number(m[1]), text: line.trim().slice(0, 120) });
+      }
       for (const m of line.matchAll(CLAIM_RE)) {
         claims.push({ rel, line: i + 1, claimed: Number(m[1]), text: line.trim().slice(0, 120) });
       }
@@ -207,6 +215,11 @@ describe('module count — the website must match the engine', () => {
       unique.size, Object.keys(BUILT_IN_MODULES).length,
       'the catalogue TOTAL_MODULES counts disagrees with the registry',
     );
+  });
+
+  it('the badge pattern fires on a stale badge and stays quiet on a tier count (control pair)', () => {
+    assert.strictEqual([...'[![Modules](https://img.shields.io/badge/modules-121-purple.svg)]'.matchAll(BADGE_RE)].length, 1);
+    assert.strictEqual([...'https://img.shields.io/badge/modules-4-purple.svg'.matchAll(BADGE_RE)].length, 0);
   });
 
   it('finds claims at all — the guard is not vacuous', () => {
