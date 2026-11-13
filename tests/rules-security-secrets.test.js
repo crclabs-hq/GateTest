@@ -68,3 +68,35 @@ describe('secrets: public-by-design rests on the key own evidence (item 2)', () 
     assert.strictEqual(blocking(await run({ 'src/s.js': src })).length, 0);
   });
 });
+
+describe('secrets vs security: one detector per line in a suite holding both (item 4)', () => {
+  const SecurityModule = require('../src/modules/security');
+  const KEY = 'AKIA' + 'Q7X2P9M4K8R3T6V1';
+  async function both(suite) {
+    const root = makeTempDir('gt-rules-dup-');
+    try {
+      fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n.env\n*.pem\n');
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src', 'a.js'), `const id = '${KEY}';\n`);
+      const config = {
+        projectRoot: root, _runnerOptions: { suite }, getSuite: () => ['security', 'secrets'],
+        get: () => undefined, getModuleConfig: () => ({}),
+      };
+      const out = {};
+      for (const [name, M] of [['security', SecurityModule], ['secrets', SecretsModule]]) {
+        const checks = [];
+        await new M().run({ addCheck(id, passed, meta) { checks.push({ id, passed, ...(meta || {}) }); }, addInfo() {} }, config);
+        out[name] = checks.filter((c) => !c.passed && /^(?:security:secret:|secrets:src)/.test(c.id)).length;
+      }
+      return out;
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+  it('in a named suite the key is reported once, by security (secrets defers)', async () => {
+    assert.deepStrictEqual(await both('standard'), { security: 1, secrets: 0 });
+  });
+  it('POSITIVE CONTROL: without a suite secrets reports it itself (no silent loss)', async () => {
+    assert.strictEqual((await both(null)).secrets, 1);
+  });
+});
