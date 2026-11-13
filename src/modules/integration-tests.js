@@ -82,6 +82,7 @@ class IntegrationTestsModule extends BaseModule {
     if (endpoints.length === 0 && dbOps.length === 0 && externalServices.length === 0) {
       result.addCheck('integration-tests:not-needed', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No API endpoints, database ops, or external services detected — skipping',
       });
       return;

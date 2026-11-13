@@ -50,7 +50,7 @@ const STATIC_NO_FILES = [
   'cookieSecurity', 'crossFileTaint', 'deployScriptValidator', 'serviceConsistency', 'nativeBundlerGuard',
   'authBypass', 'aiHallucination', 'claudeCompliance', 'duplicateCode', 'trpcContract', 'webhookPayload',
   'deployReadiness', 'deployContract', 'bashSafety', 'envIntegrity', 'systemd', 'rollbackHonesty',
-  'forensicStub', 'noSlop', 'integrationTests',
+  'forensicStub', 'noSlop',
 ];
 
 // Their `<name>:noop` / `:no-key` check says (in words) that the probe did not
