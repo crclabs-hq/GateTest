@@ -90,4 +90,16 @@ describe('redos module: flags written as escapes, unknown flags, bounded-repeat 
     assert.match(f[0], /^warning:.*degree 3/);
     assert.match((await findings('const r = /(a+){1,5}b/;\n'))[0], /degree 5/);
   });
+
+  it('legacy octal escapes: \\101 is A in non-u mode; in u/v mode a back-reference with no such group is NOT CHECKED', async () => {
+    const { analyzeRegex } = require('../src/core/regex-ambiguity');
+    assert.strictEqual(analyzeRegex('(a+)+\\101', '').kind, 'exponential');
+    assert.strictEqual(analyzeRegex('(a+)+\\101', 'i').kind, null);
+    assert.strictEqual(analyzeRegex('(a+)+\\1', '').kind, null); // a real back-reference
+    const u = analyzeRegex('(a+)+\\101', 'u');
+    assert.strictEqual(u.unknown, true);
+    assert.strictEqual(u.reason, 'syntax');
+    assert.strictEqual(u.kind, null);
+  });
 });
+

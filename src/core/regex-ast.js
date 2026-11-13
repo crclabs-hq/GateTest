@@ -24,6 +24,20 @@ const EMPTY = new Uint8Array(128);
 
 class TooComplex extends Error {}
 
+/** Capture groups in a pattern source (escapes and classes skipped): decides whether `\N` is a back-reference (Annex B). */
+function countCaptures(src) {
+  let n = 0;
+  let inClass = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src[i];
+    if (c === '\\') { i += 1; continue; }
+    if (inClass) { if (c === ']') inClass = false; continue; }
+    if (c === '[') inClass = true;
+    else if (c === '(' && (src[i + 1] !== '?' || (src[i + 2] === '<' && src[i + 3] !== '=' && src[i + 3] !== '!') || (src[i + 2] === 'P' && src[i + 3] === '<'))) n += 1;
+  }
+  return n;
+}
+
 // ---- a counted work budget (steps, never a clock: the same pattern costs the same on every machine) ----
 // Every loop that can multiply (the continuation matcher, the probes, the walk over nodes, the pairwise branch
 // comparisons) charges the meter; when the limit is passed the analysis throws BudgetExceeded and the pattern is
@@ -39,6 +53,7 @@ class Parser {
     this.fold = flags.includes('i'); // ASCII case folding
     this.dotAll = flags.includes('s');
     this.unicode = flags.includes('u') || flags.includes('v');
+    this.groupCount = countCaptures(src);
     this.multiline = flags.includes('m');
     this.s = src; this.i = 0; this.depth = 0;
     this.caps = [null]; // capture groups by index (1-based)
@@ -160,8 +175,13 @@ class Parser {
     if (!inClass && /[bBAZGz]/.test(c)) return { t: 'empty', k: { b: 'wordb', B: 'nwordb', A: 'start', Z: 'end', z: 'end' }[c] || 'other' };
     if (!inClass && /[1-9]/.test(c)) {
       const m = /^\d*/.exec(this.s.slice(this.i, this.i + 3));
-      this.i += m[0].length;
-      return this.backref(Number(c + m[0]));
+      const n = Number(c + m[0]);
+      if (n <= this.groupCount) { this.i += m[0].length; return this.backref(n); }
+      // Annex B: with fewer groups than that, `\N` is a legacy octal escape (`\101` is `A`), `\8` and `\9` are the digits;
+      // in u/v mode it is a syntax error (the pattern cannot be analysed: NOT CHECKED).
+      if (this.unicode) throw new TooComplex('syntax');
+      const code = this.legacyOctal(c);
+      return { t: 'set', m: this.folded(mask((x) => x === code)) };
     }
     if (!inClass && c === 'k') {
       const m = /^<(\w+)>/.exec(this.s.slice(this.i, this.i + 40));
@@ -180,7 +200,18 @@ class Parser {
     return { t: 'set', m: mask(() => false) }; // unknown set: never claims an overlap
   }
 
+  /** Legacy octal escape starting at digit `first` (already consumed): up to 3 digits, value <= 0o377. */
+  legacyOctal(first) {
+    if (first === '8' || first === '9') return first.charCodeAt(0);
+    let value = Number(first);
+    const max = Number(first) <= 3 ? 2 : 1; // further digits allowed
+    for (let k = 0; k < max && /[0-7]/.test(this.s[this.i] || ''); k += 1) { value = value * 8 + Number(this.s[this.i]); this.i += 1; }
+    return value;
+  }
+
   escapeCode(c) {
+    if (c === '0' && !this.unicode && /[0-7]/.test(this.s[this.i] || '')) return this.legacyOctal(c);
+    if (/[1-7]/.test(c) && !this.unicode) return this.legacyOctal(c); // inside a class
     if (c in CTRL) return CTRL[c];
     const rest = this.s.slice(this.i, this.i + 12);
     if (c === 'u' && this.unicode) {

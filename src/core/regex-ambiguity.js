@@ -291,7 +291,7 @@ function analyzeKnown(src, flags, shared = false) {
   let ast;
   try { ast = new Parser(text, String(flags)).parse(); } catch (e) {
     // too deep is NOT CHECKED; text that is not a regex at all (a division the extractor took for one) is nothing to check
-    return e instanceof TooComplex ? { ...none, unknown: true, reason: 'depth' } : none;
+    return e instanceof TooComplex ? { ...none, unknown: true, reason: e.message === 'syntax' ? 'syntax' : 'depth' } : none;
   }
   const found = { hit: null, unknown: false };
   try { walk(ast, [], found); } catch (e) {

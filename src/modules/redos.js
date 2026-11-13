@@ -81,6 +81,7 @@ const REASON_TEXT = {
   width: 'with more than 64 alternatives',
   budget: 'over the per-pattern analysis budget',
   'file-budget': 'skipped by the per-file analysis budget',
+  syntax: 'a back-reference with no such group in u/v mode (a syntax error)',
   error: 'not analysable',
   unparseable: 'not analysable',
 };

@@ -64,6 +64,15 @@ module.exports = [
   { re: '(a+)+A', flags: 'iu', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
   { re: '(a+)+\\cA', flags: 'i', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` }, // \cA is U+0001, no letter to fold
 
+  // round 5: legacy octal escapes (non-u mode, Annex B): \N is a back-reference only when the pattern has that many groups
+  { re: '(a+)+\\101', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\101', flags: 'i', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\141$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a)(b+)+\\2', verdict: 'linear', attack: (n) => `a${rep('b', n)}!` }, // a real back-reference to the repeat's own group
+  { re: '(a+)+\\1', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\0', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\8', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+
   // a bounded outer repeat over an ambiguous inner one: polynomial of the outer bound's degree (sizes scaled so the probes finish)
   { re: '(a+){1,2}b', verdict: 'quadratic', attack: (n) => `${rep('a', n <= 36 ? n : n)}cb` },
   { re: '(a+){1,3}b', verdict: 'quadratic', attack: (n) => `${rep('a', n <= 36 ? n : Math.round(n / 20))}cb` },
