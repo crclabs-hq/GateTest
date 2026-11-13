@@ -138,6 +138,35 @@ describe('a receiver is a router only with evidence', () => {
   }
 });
 
+describe('name-only, factory-only and mount evidence each register (and override the client-name list)', () => {
+  const CASES = {
+    'a *Router name with a non-function handler': ["healthRouter.get('/health', ctrl.check);\n", '/health'],
+    'a factory-only router with an arbitrary name': ["const hz = express.Router();\nhz.get('/health', ctrl.check);\n", '/health'],
+    'a Hono app named api': ["const api = new Hono();\napi.get('/health', ctrl.check);\n", '/health'],
+    'an express.Router named api, mounted from another file': ["const api = express.Router();\napi.get('/health', ctrl.check);\nmodule.exports = api;\n", '/v1/health', { 'src/app.js': "const api = require('./routes');\napp.use('/v1', api);\napp.get('/seed', h);\n" }],
+    'a local function factory (makeRouter) assigned to h': ["function makeRouter() {\n  return express.Router();\n}\nconst h = makeRouter();\nh.get('/health', ctrl.check);\n", '/health'],
+    'a local arrow factory assigned to h': ["const makeRouter = () => express.Router();\nconst h = makeRouter();\nh.get('/health', ctrl.check);\n", '/health'],
+    'a factory defined in another file': ["const h = makeRouter();\nh.get('/health', ctrl.check);\n", '/health', { 'src/lib.js': "export function makeRouter() { const r = Router(); return new Hono(); }\n" }],
+  };
+  for (const [name, Mod] of BOTH) {
+    for (const [label, [code, url, extra]] of Object.entries(CASES)) {
+      test(`${name}: ${label}`, async () => {
+        const files = { 'src/routes.js': code, 'src/seed.js': "app.get('/seed', h);\n", ...(extra || {}), 'scripts/deploy.sh': probe(`http://localhost:3000${url}`) };
+        const r = await scan(Mod, files);
+        assert.deepStrictEqual(r.errors, [], label);
+        assert.deepStrictEqual(r.warnings, [], label);
+      });
+    }
+  }
+
+  test('control: the same names WITHOUT evidence still register nothing (an `api` HTTP client, an `h` that is a hash)', async () => {
+    for (const code of ["api.get('/health', (data) => data);\n", "const h = hash();\nh.get('/health', k);\n"]) {
+      const r = await scan(DeployContract, { 'src/x.js': code, 'src/seed.js': "app.get('/seed', h);\n", 'scripts/deploy.sh': probe('http://localhost:3000/health') });
+      assert.strictEqual(r.errors.length, 1, code);
+    }
+  });
+});
+
 describe('file-system routes are complete knowledge', () => {
   const next = () => {
     const files = {

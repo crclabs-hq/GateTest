@@ -35,7 +35,12 @@ const ID = '[A-Za-z_$][\\w$]*';
 const ROUTE_CALL = new RegExp(`(?<![\\w$.)\\]])(${ID})\\s*\\.\\s*(${VERBS}|use|route)\\s*\\(\\s*(['"\`])(\\/[^'"\`\\n]*)\\3\\s*([,)])`, 'g');
 const CHAIN_CALL = new RegExp(`\\)\\s*\\.\\s*(?:${VERBS})\\s*\\(\\s*(['"\`])(\\/[^'"\`\\n]*)\\1\\s*,`, 'g');
 const ROUTE_OBJECT = /\.route\(\s*\{[^}]*?\burl\s*:\s*(['"`])(\/[^'"`\n]*)\1/g;
-const ROUTER_DECL = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*(?::[^=\\n]+)?=\\s*(?:await\\s+)?(?:new\\s+)?(?:express\\s*\\(|(?:express\\s*\\.\\s*)?Router\\s*\\(|(?:Open[Aa][Pp][Ii])?Hono\\b|[Ff]astify\\s*\\(|Elysia\\b|Koa\\b|KoaRouter\\b|createRouter\\s*\\(|createApp\\s*\\(|polka\\s*\\(|restify\\s*\\.\\s*createServer|connect\\s*\\()`, 'g');
+const KNOWN_FACTORY = '(?:express\\s*\\(|(?:express\\s*\\.\\s*)?Router\\s*\\(|(?:Open[Aa][Pp][Ii])?Hono\\b|[Ff]astify\\s*\\(|Elysia\\b|Koa\\b|KoaRouter\\b|createRouter\\s*\\(|createApp\\s*\\(|polka\\s*\\(|restify\\s*\\.\\s*createServer|connect\\s*\\()';
+// `const x = <factory>(...)`; a local factory (`makeRouter`) is added per scan.
+const declRegex = (factories) => new RegExp(`(?:const|let|var)\\s+(${ID})\\s*(?::[^=\\n]+)?=\\s*(?:await\\s+)?(?:new\\s+)?(?:${[KNOWN_FACTORY, ...[...factories].map((f) => `${f}\\s*\\(`)].join('|')})`, 'g');
+// A local factory: a function whose body returns a known router factory's result.
+const LOCAL_FACTORY_FN = new RegExp(`function\\s+(${ID})\\s*\\([^)]*\\)\\s*(?::[^{]+)?\\{[^}]*?\\breturn\\s+(?:new\\s+)?${KNOWN_FACTORY}`, 'g');
+const LOCAL_FACTORY_ARROW = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*(?:async\\s*)?\\([^)]*\\)\\s*=>\\s*(?:\\{[^}]*?\\breturn\\s+)?(?:new\\s+)?${KNOWN_FACTORY}`, 'g');
 // A registration whose path is not a literal: `app.get(path, h)`, `` app.get(`/x/${y}`, h) ``.
 const DYNAMIC_CALL = new RegExp(`(?<![\\w$.)\\]])(${ID})\\s*\\.\\s*(?:get|post|put|patch|delete|all)\\s*\\(\\s*(?:\`[^\`\\n]*\\$\\{|${ID}(?:\\.${ID})*\\s*,)`, 'g');
 // A receiver is a ROUTER only with evidence: a conventional router name, assigned
@@ -81,14 +86,15 @@ function scanFile(content, file, out) {
   const code = stripComments(content);
   const routers = new Set();
   let m;
-  ROUTER_DECL.lastIndex = 0;
-  while ((m = ROUTER_DECL.exec(code)) !== null) routers.add(m[1]);
+  const decl = declRegex(out.factories);
+  while ((m = decl.exec(code)) !== null) routers.add(m[1]);
   const isRouter = (ident) => CONVENTIONAL_ROUTER.test(ident) || routers.has(ident) || out.mounted.has(ident);
 
   ROUTE_CALL.lastIndex = 0;
   while ((m = ROUTE_CALL.exec(code)) !== null) {
     const [, ident, verb, , route, follow] = m;
-    if (CLIENTS.has(ident)) continue;
+    // A name on the client list (`api`, `h`...) is still a router with FACTORY or MOUNT evidence.
+    if (CLIENTS.has(ident) && !routers.has(ident) && !out.mounted.has(ident)) continue;
     const after = code.slice(m.index + m[0].length, m.index + m[0].length + 200);
     if (verb === 'use' || verb === 'route') {
       if (follow === ',') {
@@ -136,7 +142,7 @@ function scanBases(code, file, out) {
  */
 function discoverRoutes(mod, root) {
   VARIANTS.clear();
-  const out = { routes: new Map(), bases: new Set(), baseFiles: new Map(), mounts: new Set(), incomplete: new Set(), sourceFiles: 0, fsRoutes: 0, mounted: new Set() };
+  const out = { routes: new Map(), bases: new Set(), baseFiles: new Map(), mounts: new Set(), incomplete: new Set(), sourceFiles: 0, fsRoutes: 0, mounted: new Set(), factories: new Set() };
   const files = mod._collectFiles(root, SOURCE_EXTS).filter((f) => !mod._isTestPath(repoRelative(root, f)));
   const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; /* error-ok — an unreadable file registers nothing */ } };
   // Pass 1: which identifiers are mounted as routers anywhere in the repo.
@@ -145,6 +151,10 @@ function discoverRoutes(mod, root) {
     MOUNTED_IDENT.lastIndex = 0;
     let m;
     while ((m = MOUNTED_IDENT.exec(code)) !== null) out.mounted.add(m[2]);
+    for (const re of [LOCAL_FACTORY_FN, LOCAL_FACTORY_ARROW]) {
+      re.lastIndex = 0;
+      while ((m = re.exec(code)) !== null) out.factories.add(m[1]);
+    }
   }
   // Pass 2: the routes.
   for (const file of files) {
