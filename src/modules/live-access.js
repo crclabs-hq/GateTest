@@ -46,7 +46,7 @@ async function pageTitle(page) {
 
 /** Plain-English reason for a navigation that threw (DNS, refused, TLS, timeout). */
 function unreachableReason(url, message) {
-  return `${url} could not be loaded (${String(message || 'unknown error').split('\n')[0].slice(0, 200)}) — nothing was inspected`;
+  return `${url} could not be loaded (${String(message || 'unknown error').split(/\r?\n/)[0].slice(0, 200)}) — nothing was inspected`;
 }
 
 module.exports = { accessBlock, unreachableReason, pageTitle };
