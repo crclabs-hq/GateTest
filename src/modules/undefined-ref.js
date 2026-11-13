@@ -176,7 +176,7 @@ class UndefinedRefModule extends BaseModule {
   constructor() {
     super(
       'undefinedRef',
-      'Undefined-reference detector — catches TS2304-shape bugs (name used but not imported / declared) that crash modules at load time',
+      'Undefined-reference detector — flags an object-property value ({ key: name }) that names an identifier never imported or declared in the file, which crashes the module at load time',
     );
   }
 
