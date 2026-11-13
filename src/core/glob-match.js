@@ -27,9 +27,10 @@
  * Bounds (second line of defence; every overflow sets `budget.capped` so a
  * caller can say NOT CHECKED instead of passing silently):
  *   glob pattern <= 1,024, name <= 4,096, path <= 8,192 => no match;
- *   robots wildcard pattern <= 1,024 => no match (the rule is ignored, the
- *   existing "a rule that does not match does not apply" direction); a longer
- *   path is truncated to 8,192 for an unanchored rule and fails an anchored one.
+ *   robots wildcard pattern <= 1,024 and path <= 8,192 => the rule could not be
+ *   evaluated: no match here, `budget.capped` set and `budget.reason` is
+ *   'rule-too-long' or 'path-too-long'; robots-txt.js `isAllowed` turns that
+ *   into "do not fetch" for a Disallow rule (fail closed) and ignores an Allow.
  *   A robots rule with no `*` is linear and is never capped.
  */
 
@@ -41,7 +42,7 @@ const SLASH = 47;
 const STAR = 42;
 const QMARK = 63;
 
-const newBudget = () => ({ steps: 0, capped: false });
+const newBudget = () => ({ steps: 0, capped: false, reason: null });
 
 /**
  * Iterative wildcard core. `single` makes `?` match one character; `prefix`
@@ -155,14 +156,9 @@ const ROBOTS_ANCHORED = { single: false, prefix: false, barred: ROBOTS_BARRED };
 function matchRobots(body, path, anchored, budget) {
   const b = budget || newBudget();
   const wildcard = body.indexOf('*') !== -1;
-  if (wildcard && body.length > MAX_PATTERN) { b.capped = true; return false; }
-  let target = path;
-  if (wildcard && target.length > MAX_PATH) {
-    b.capped = true;
-    if (anchored) return false;
-    target = target.slice(0, MAX_PATH);
-  }
-  return wild(body, target, anchored ? ROBOTS_ANCHORED : ROBOTS_PREFIX, b);
+  if (wildcard && body.length > MAX_PATTERN) { b.capped = true; b.reason = 'rule-too-long'; return false; }
+  if (wildcard && path.length > MAX_PATH) { b.capped = true; b.reason = 'path-too-long'; return false; }
+  return wild(body, path, anchored ? ROBOTS_ANCHORED : ROBOTS_PREFIX, b);
 }
 
 // ---- ignore-file globs (.gatetestignore, .gatetest.json `ignore`) ---------
