@@ -48,7 +48,7 @@ class WpThemeAbandonmentModule extends BaseModule {
   constructor() {
     super(
       'wpThemeAbandonment',
-      'WordPress — detects the active theme and flags it if abandoned, deprecated, or carrying known CVEs'
+      'WordPress — detects the active theme; reports it as not checked unless a verified advisory list is supplied'
     );
   }
 
@@ -60,7 +60,8 @@ class WpThemeAbandonmentModule extends BaseModule {
     if (!url) {
       result.addCheck('wp-theme:no-url', true, {
         severity: 'info',
-        message: 'wpThemeAbandonment: no URL provided — skipped (WP-URL mode only)',
+        notChecked: true,
+        message: 'wpThemeAbandonment: NOT CHECKED, no URL provided (WP-URL mode only)',
       });
       return;
     }

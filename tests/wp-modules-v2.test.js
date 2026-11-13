@@ -23,7 +23,7 @@ describe('WpPluginCveCheck — shape', () => {
   it('has expected name + description', () => {
     const m = new WpPluginCveCheck();
     assert.equal(m.name, 'wpPluginCveCheck');
-    assert.match(m.description, /CVE/);
+    assert.match(m.description, /advisory snapshot/);
   });
 
   it('exposes CURATED_PLUGIN_CVES with the expected shape', () => {

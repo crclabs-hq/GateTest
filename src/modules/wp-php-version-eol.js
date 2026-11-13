@@ -121,7 +121,8 @@ class WpPhpVersionEolModule extends BaseModule {
     if (!url) {
       result.addCheck('wp-php-eol:no-url', true, {
         severity: 'info',
-        message: 'wpPhpVersionEol: no URL provided — skipped (WP-URL mode only)',
+        notChecked: true,
+        message: 'wpPhpVersionEol: NOT CHECKED, no URL provided (WP-URL mode only)',
       });
       return;
     }
