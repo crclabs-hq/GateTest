@@ -47,6 +47,21 @@ const meter = { steps: 0, limit: Infinity };
 function startMeter(limit) { meter.steps = 0; meter.limit = limit; }
 function charge(n = 1) { meter.steps += n; if (meter.steps > meter.limit) throw new BudgetExceeded('analysis budget'); }
 const stepsUsed = () => meter.steps;
+const meterExhausted = () => meter.steps > meter.limit;
+
+/**
+ * Run `fn` with at most `slice` more steps (never past the meter's own limit). Returns { ok: true, value }, or
+ * { ok: false, exhausted } where `exhausted` says the WHOLE meter ran out (not only this slice), so the caller
+ * keeps what it had already established and decides what to do about the part that was not analysed.
+ */
+function sliced(slice, fn) {
+  const outer = meter.limit;
+  meter.limit = Math.min(outer, meter.steps + slice);
+  try { return { ok: true, value: fn() }; } catch (e) {
+    if (!(e instanceof BudgetExceeded)) throw e;
+    return { ok: false, exhausted: meter.steps > outer };
+  } finally { meter.limit = outer; }
+}
 
 class Parser {
   constructor(src, flags = '') {
@@ -364,6 +379,6 @@ function firstSet(n) {
 
 
 module.exports = {
-  INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, Parser,
+  INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, meterExhausted, sliced, Parser,
   mask, isWord, overlap, union, refTarget, singleSetOf, nullable, firstSet, firstOfSeq,
 };

@@ -44,6 +44,20 @@ function matchSeq(seq, i, input, pos, guardValue, kont) {
   return matchNode(seq[i], input, pos, guardValue, (next) => matchSeq(seq, i + 1, input, next, guardValue, kont));
 }
 
+/**
+ * The continuation proper: the same match as matchSeq with the final continuation fixed, so "does seq[i..] match from
+ * pos" has one answer per (i, pos) and a failure is remembered. A run of optional items (`(a|a)*(a|a)*...$`) then
+ * costs items x positions instead of every way of dividing the input among them.
+ */
+function matchTop(seq, i, input, pos, guardValue, failed) {
+  if (i === seq.length) return true;
+  const key = i * 64 + pos;
+  if (failed.has(key)) return false;
+  const ok = matchNode(seq[i], input, pos, guardValue, (next) => matchTop(seq, i + 1, input, next, guardValue, failed));
+  if (!ok) failed.add(key);
+  return ok;
+}
+
 function assertionHolds(node, input, pos, guardValue) {
   if (node.guard) return guardValue;
   const wordAt = (i) => i >= 0 && i < input.length && isWord(input[i]);
@@ -70,11 +84,25 @@ function alphabetOf(nodes, out = new Set()) {
   return out;
 }
 
+/**
+ * Matches however the input looks: a repeat that may take zero iterations, or a group with a branch made only of
+ * such items. Conservative: `false` means "not known to always match", never "can fail".
+ */
+function alwaysMatches(node) {
+  if (node._am !== undefined) return node._am;
+  let r = false;
+  if (node.t === 'q') r = node.min === 0 || alwaysMatches(node.node);
+  else if (node.t === 'group') r = node.alts.some((seq) => seq.every(alwaysMatches));
+  node._am = r;
+  return r;
+}
+
 const PROBE_BASE = [97, 48, 32, 65, 95, 45, 44, 46, 33, 10, 120, 98, 34, 39];
 
 /** @returns {'definite'|'maybe'|null} whether a failing continuation exists for a repeat over `bodyFirst`. */
 function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []) {
   if (cont.length === 0) return null;
+  if (cont.every(alwaysMatches)) return null; // nothing after the repeat can fail, whatever the input
   charge(1 + (cont.length >> 3));
   const alphabet = alphabetOf(cont);
   const pool = [...new Set([...PROBE_BASE, ...alphabet])].filter((c) => c < 128);
@@ -92,7 +120,7 @@ function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []
         for (let m = 0; m < PROBE_RUN; m += 1) {
           const input = Array(m + 1).fill(c); // the repeat's last character, then m given-back ones
           if (f >= 0) input.push(f);
-          if (matchSeq(cont, 0, input, 1, guardValue, () => true)) return false;
+          if (matchTop(cont, 0, input, 1, guardValue, new Set())) return false;
         }
         return true;
       };
@@ -105,4 +133,4 @@ function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []
 
 
 
-module.exports = { continuationFailure, alphabetOf };
+module.exports = { continuationFailure, alphabetOf, alwaysMatches };

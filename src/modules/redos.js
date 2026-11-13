@@ -347,6 +347,11 @@ class RedosModule extends BaseModule {
 
   _verdictMessage(verdict, pat) {
     const shown = this._truncate(pat);
+    const rest = verdict.incomplete ? ' The analysis reached its work limit before the whole pattern was examined, so other places in it were not checked.' : '';
+    if (verdict.flagSets) {
+      const sets = (list) => list.map((f) => `"${f}"`).join(', ') || 'none';
+      return `Regex flags are not statically known: ${verdict.kind === 'polynomial' ? 'polynomial' : 'catastrophic'} backtracking under the flag sets ${sets(verdict.flagSets.found)}; not evaluated (work limit): ${sets(verdict.flagSets.notEvaluated)}: /${shown}/.${rest}`;
+    }
     if (verdict.conditional) {
       const flags = verdict.conditional.flags.join('/');
       const how = verdict.conditional.when === 'unless' ? `exponential unless the runtime flags include ${flags}` : `exponential only when the runtime flags include ${flags}`;

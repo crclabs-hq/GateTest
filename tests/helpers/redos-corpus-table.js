@@ -3,6 +3,7 @@
 // verdict: 'exponential' (time multiplies per added character), 'quadratic', 'linear'.
 // scripts: `node tests/helpers/redos-corpus-table.js` re-measures the table on this machine.
 const rep = (s, n) => s.repeat(n);
+const LIT = (n) => rep('abcdefghij', n / 10);
 
 module.exports = [
   // ---- exponential: nested or overlapping unbounded repeats with a failable tail ----
@@ -118,6 +119,26 @@ module.exports = [
   { re: '(\\s*,\\s*\\w+)*$', verdict: 'linear', attack: (n) => `${rep(' , a', n)}!` },
   { re: '(?:\\s*=\\s*[^>]+)?', verdict: 'linear', attack: (n) => rep(' = a', n) },
   { re: '^(\\d{1,3}\\.){3}\\d{1,3}$', verdict: 'linear', attack: (n) => rep('1.', n) },
+
+  // ---- round 6: a definite finding is kept however much other text there is, and literal text costs nothing ----
+  // (long patterns are generated here, not typed; each row is measured with its own attack by the script below)
+  // (a literal tail straight after `$` can never match and V8 then fails at once, measured linear; the 3000-character
+  // `(a+)+$` + literal form is pinned in the budget test as the analysis's answer, and here the text sits beside the finding)
+  { re: `(a+)+$|${LIT(3000)}`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: `${LIT(3000)}(a+)+$`, verdict: 'exponential', attack: (n) => `${LIT(3000)}${rep('a', n)}!` },
+  { re: `(a+)+$${rep('(a|a)*', 200)}`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: `${rep('(a|a)*', 15)}$`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: `${rep('(a|a)*', 20)}$`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: `${rep('(a|a)*', 80)}$`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: `${rep('(a|a)*', 240)}$`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: `${rep('(?:[a-z]+\\s*)*', 260)}$`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: `${rep('(a*)*', 260)}$`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  // the flags are not statically known (null): the same verdict under every flag set, and 12 chained repeats are decided
+  { re: `${rep('(a|a)*', 12)}$`, flags: null, measureFlags: '', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  // literal text alone: quiet at every length up to the 4000-character limit
+  { re: LIT(1000), verdict: 'linear', attack: (n) => `${rep('abcdefghij', n)}!` },
+  { re: LIT(2000), verdict: 'linear', attack: (n) => `${rep('abcdefghij', n)}!` },
+  { re: LIT(3990), verdict: 'linear', attack: (n) => `${rep('abcdefghij', n)}!` },
 ];
 
 if (require.main === module) {
@@ -129,7 +150,7 @@ if (require.main === module) {
   const probe = (c, n) => {
     // the row is found by INDEX: the same pattern appears with different flags
     const script = `const c=require(${JSON.stringify(__filename)})[${module.exports.indexOf(c)}];` +
-      'const s=c.attack(' + n + ');const r=new RegExp("^(?:"+c.re+")",c.flags);const t=process.hrtime.bigint();r.test(s);console.log(Number(process.hrtime.bigint()-t)/1e6)';
+      'const s=c.attack(' + n + ');const r=new RegExp("^(?:"+c.re+")",c.measureFlags===undefined?c.flags:c.measureFlags);const t=process.hrtime.bigint();r.test(s);console.log(Number(process.hrtime.bigint()-t)/1e6)';
     const out = spawnSync(process.execPath, ['-e', script], { timeout: 8000, encoding: 'utf8' });
     return out.error || out.status !== 0 ? Infinity : Number(out.stdout);
   };

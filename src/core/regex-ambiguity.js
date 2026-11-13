@@ -30,10 +30,10 @@
  * ASCII code is in both. Unparseable input is `unknown`.
  */
 const {
-  INF, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, Parser,
+  INF, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, sliced, Parser,
   mask, overlap, union, singleSetOf, nullable, firstSet, firstOfSeq,
 } = require('./regex-ast');
-const { continuationFailure, alphabetOf } = require('./regex-continuation');
+const { continuationFailure, alphabetOf, alwaysMatches } = require('./regex-continuation');
 
 const isVariable = (r) => r.t !== 'set' && (r.t !== 'q' || r.min !== r.max);
 const worse = (a, b) => (a === 'exponential' || b === 'exponential' ? 'exponential' : a || b || null);
@@ -154,7 +154,7 @@ function alphabetMask(nodes) {
   return mask((c) => chars.has(c));
 }
 
-function loopFinding(g, found, cont) {
+function loopFinding(g, found, ctx) {
   const bodyFirst = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
   let kind = null;
   let shape = null;
@@ -170,7 +170,7 @@ function loopFinding(g, found, cont) {
   }
   if (!kind) return null;
   const bodyAll = alphabetMask(g.alts.flat());
-  const failure = continuationFailure(cont, bodyFirst, bodyAll, g.alts); // can anything after the repeat fail?
+  const failure = continuationFailure(buildCont(ctx), bodyFirst, bodyAll, g.alts); // can anything after the repeat fail?
   if (!failure) return null;
   return { kind, shape, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
 }
@@ -188,7 +188,7 @@ function alternativesOverlap(alts, bodyFirst) {
  * between them (`\\s*(?:\\))*\\s*x`) share one run of characters n ways, so a
  * failing match costs n^2. Polynomial, never exponential.
  */
-function adjacentFinding(seq, cont) {
+function adjacentFinding(seq, ctx) {
   for (let i = 0; i < seq.length; i += 1) {
     const a = seq[i];
     if (a.t !== 'q' || a.max !== INF || a.node.t !== 'set') continue;
@@ -196,7 +196,7 @@ function adjacentFinding(seq, cont) {
       const b = seq[j];
       charge();
       if (b.t === 'q' && b.max === INF && b.node.t === 'set' && overlap(a.node.m, b.node.m)) {
-        if (continuationFailure(seq.slice(j + 1).concat(cont), a.node.m, a.node.m, [[a.node]])) return { kind: 'polynomial', shape: 'adjacent', uncertain: false };
+        if (continuationFailure(buildCont(frame(seq, j + 1, ctx)), a.node.m, a.node.m, [[a.node]])) return { kind: 'polynomial', shape: 'adjacent', uncertain: false };
         break;
       }
       if (!nullable(b) || b.t === 'empty') break;
@@ -210,38 +210,97 @@ function adjacentFinding(seq, cont) {
  * `max` iterations, so the cost is polynomial of degree `max` (measured: degree 5, 160 characters cost 4 CPU s),
  * not exponential. `(a{1,3}){1,3}b` has no unbounded inner repeat and is constant.
  */
-function boundedFinding(n, cont) {
+function boundedFinding(n, ctx) {
   const g = n.node;
   const bodyFirst = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
   if (!g.alts.some((seq) => unboundedInside(seq, [], bodyFirst, false))) return null;
   const bodyAll = alphabetMask(g.alts.flat());
-  const failure = continuationFailure(cont, bodyFirst, bodyAll, g.alts);
+  const failure = continuationFailure(buildCont(ctx), bodyFirst, bodyAll, g.alts);
   if (!failure) return null;
   return { kind: 'polynomial', shape: 'nested', degree: n.max, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
 }
 
-/** Visit every unbounded-quantified group that something can still fail after. */
-function walk(alts, contParent, found) {
+// What follows a repeat matters only as far as the symbolic input reaches: the probes are at most PROBE_RUN + 1
+// characters long, so once CONT_REQUIRED atoms that each need a character have been seen, the rest cannot change
+// whether the continuation fails (a failure of that prefix is a failure of the whole). Everything before them,
+// optional or not, is kept, so a literal run is never copied or matched per repeat.
+const CONT_REQUIRED = 5;
+
+/** A place in the pattern: the atoms after `from` in `seq`, then whatever follows the enclosing group (`parent`). */
+function frame(seq, from, parent) {
+  if (!seq._inert) { // seq._inert[k]: every atom from k on always matches
+    const inert = new Array(seq.length + 1).fill(true);
+    for (let k = seq.length - 1; k >= 0; k -= 1) inert[k] = inert[k + 1] && alwaysMatches(seq[k]);
+    seq._inert = inert;
+  }
+  return { seq, from, parent, tail: seq.length - from + (parent ? parent.tail : 0), inert: seq._inert[from] && (!parent || parent.inert) };
+}
+
+/** The continuation as a flat atom list, from a linked list of (sequence, start) frames, cut as above. */
+function buildCont(ctx) {
+  const out = [];
+  if (ctx.inert) return out; // everything after is optional and cannot fail: there is nothing to match
+  let required = 0;
+  for (let f = ctx; f; f = f.parent) {
+    for (let k = f.from; k < f.seq.length; k += 1) {
+      const atom = f.seq[k];
+      charge();
+      out.push(atom);
+      if (!nullable(atom) && (required += 1) >= CONT_REQUIRED) return out;
+    }
+  }
+  return out;
+}
+
+/** One pass over the pattern: every place that can hold a finding, in order, none evaluated yet. */
+function collect(alts, ctxParent, out) {
   for (const seq of alts) {
     for (let j = 0; j < seq.length; j += 1) {
       const n = seq[j];
-      const cont = seq.slice(j + 1).concat(contParent);
-      charge(1 + (cont.length >> 4));
-      if (j === 0 && !found.hit) {
-        const adj = adjacentFinding(seq, contParent);
-        if (adj) found.hit = adj;
-      }
-      if (n.t === 'q' && n.max === INF && n.node.t === 'group') {
-        const f = loopFinding(n.node, found, cont);
-        if (f && (!found.hit || (f.kind === 'exponential' && found.hit.kind !== 'exponential'))) found.hit = f;
-      }
-      if (n.t === 'q' && n.max !== INF && n.max >= 2 && n.node.t === 'group' && !found.hit) {
-        const f = boundedFinding(n, cont);
-        if (f) found.hit = f;
-      }
+      const ctx = frame(seq, j + 1, ctxParent);
+      charge();
+      if (j === 0) out.push({ kind: 'adjacent', tail: seq.length + (ctxParent ? ctxParent.tail : 0), run: () => adjacentFinding(seq, ctxParent) });
+      if (n.t === 'q' && n.max === INF && n.node.t === 'group') out.push({ kind: 'loop', tail: ctx.tail, run: (found) => loopFinding(n.node, found, ctx) });
+      if (n.t === 'q' && n.max !== INF && n.max >= 2 && n.node.t === 'group') out.push({ kind: 'bounded', tail: ctx.tail, run: () => boundedFinding(n, ctx) });
       const inner = n.t === 'q' ? n.node : n;
-      if (inner.t === 'group') walk(inner.alts, cont, found);
+      if (inner.t === 'group') collect(inner.alts, ctx, out);
     }
+  }
+}
+
+/**
+ * Evaluate the candidates in order, each with its own slice of the budget, and keep what is proven: a candidate that
+ * runs out of its slice is skipped (`found.incomplete`), a definite exponential ends the search, and a finding
+ * already made is never thrown away because a later candidate was too costly.
+ */
+function evaluate(candidates, found) {
+  const apply = (cand, slice) => {
+    if (cand.kind !== 'loop' && found.hit) return { ok: true };
+    const r = sliced(slice, () => cand.run(found));
+    const f = r.ok ? r.value : null;
+    if (f && (!found.hit || (f.kind === 'exponential' && found.hit.kind !== 'exponential'))) found.hit = f;
+    return r;
+  };
+  // Round one: the places with the least after them first (the work to check a place grows with what follows it), each
+  // with a small slice and the round with a small allowance in all, so a cheap proof is not starved by expensive places.
+  const ranked = candidates.map((c, i) => [c, i]).sort((x, y) => x[0].tail - y[0].tail || x[1] - y[1]).map((x) => x[0]);
+  const started = stepsUsed();
+  const left = new Set(candidates);
+  for (const cand of ranked) {
+    if (found.hit && found.hit.kind === 'exponential') return;
+    if (stepsUsed() - started > PATTERN_BUDGET * QUICK_ROUND_SHARE) break;
+    const r = apply(cand, QUICK_CANDIDATE_BUDGET);
+    if (r.ok) left.delete(cand);
+    else if (r.exhausted) { found.incomplete = true; return; }
+  }
+  // Round two: whatever is left, in the order of the pattern, each with the full slice.
+  for (const cand of candidates) {
+    if (!left.has(cand)) continue;
+    if (found.hit && found.hit.kind === 'exponential') return;
+    const r = apply(cand, CANDIDATE_BUDGET);
+    if (r.ok) continue;
+    found.incomplete = true;
+    if (r.exhausted) return;
   }
 }
 
@@ -253,6 +312,11 @@ function walk(alts, contParent, found) {
 const PATTERN_BUDGET = 100000;
 // Unknown flags run the analysis under eight flag sets that share one meter.
 const UNKNOWN_FLAGS_BUDGET = PATTERN_BUDGET * 2;
+// A candidate (a repeat and what follows it) retried after the quick round may spend this much; the pattern's own budget bounds the sum.
+const CANDIDATE_BUDGET = 50000;
+// Round one of the candidate search: a small slice per place, and at most this share of the budget in all.
+const QUICK_CANDIDATE_BUDGET = 600;
+const QUICK_ROUND_SHARE = 0.2;
 
 function analyzeRegex(src, flags = '') {
   const none = { kind: null, shape: null, uncertain: false, unknown: true, reason: 'budget' };
@@ -270,15 +334,33 @@ const FLAG_COMBOS = ['', 'i', 's', 'm', 'is', 'im', 'sm', 'ism'];
 /**
  * The flags are not statically known (`new RegExp(src, flags)` with a variable). When the verdict is the same under
  * every i/s/m combination it is reported as is; when it DEPENDS on a flag the result is uncertain and says which
- * flags change it: `conditional: { when: 'unless'|'only', flags: ['i'] }`.
+ * flags change it: `conditional: { when: 'unless'|'only', flags: ['i'] }`. The eight sets share one meter. Each set's
+ * verdict is kept as it is established: if the meter runs out part-way the result is built from the sets that were
+ * evaluated and says which were not (`flagSets`), and is NOT CHECKED only when none of them found anything.
  */
 function analyzeUnknownFlags(src) {
   startMeter(UNKNOWN_FLAGS_BUDGET);
-  const base = analyzeKnown(src, '', true);
-  const all = FLAG_COMBOS.map((f) => analyzeKnown(src, f, true));
-  if (all.every((a) => a.kind === base.kind)) return base;
-  const relevant = ['i', 's', 'm'].filter((f) => analyzeKnown(src, f, true).kind !== base.kind);
-  const worst = all.find((a) => a.kind === 'exponential') || all.find((a) => a.kind) || base;
+  const verdicts = {};
+  for (const f of FLAG_COMBOS) {
+    try { verdicts[f] = analyzeKnown(src, f, true); } catch (e) {
+      if (!(e instanceof BudgetExceeded)) throw e;
+      break;
+    }
+    // text that cannot be analysed at all (too long, too deep, not a regex) is the same under every flag set
+    if (f === '' && verdicts[f].unknown && !verdicts[f].kind && verdicts[f].reason !== 'budget') return verdicts[f];
+  }
+  const names = (pick) => FLAG_COMBOS.filter((f) => verdicts[f] && pick(verdicts[f]));
+  const found = names((v) => v.kind);
+  const open = FLAG_COMBOS.filter((f) => !verdicts[f] || (!verdicts[f].kind && verdicts[f].unknown));
+  const rank = (v) => (v.kind === 'exponential' ? 2 : 1);
+  const worst = found.map((f) => verdicts[f]).sort((x, y) => rank(y) - rank(x))[0];
+  if (open.length) {
+    if (!worst) return { kind: null, shape: null, uncertain: false, unknown: true, reason: 'budget' };
+    return { ...worst, uncertain: true, flagSets: { found, clear: names((v) => !v.kind && !v.unknown), notEvaluated: open } };
+  }
+  const base = verdicts[''];
+  if (FLAG_COMBOS.every((f) => verdicts[f].kind === base.kind)) return base;
+  const relevant = ['i', 's', 'm'].filter((f) => verdicts[f].kind !== base.kind);
   if (base.kind) return { ...base, uncertain: true, conditional: { when: 'unless', flags: relevant } };
   return { ...worst, uncertain: true, conditional: { when: 'only', flags: relevant } };
 }
@@ -293,14 +375,26 @@ function analyzeKnown(src, flags, shared = false) {
     // too deep is NOT CHECKED; text that is not a regex at all (a division the extractor took for one) is nothing to check
     return e instanceof TooComplex ? { ...none, unknown: true, reason: e.message === 'syntax' ? 'syntax' : 'depth' } : none;
   }
-  const found = { hit: null, unknown: false };
-  try { walk(ast, [], found); } catch (e) {
-    if (e instanceof BudgetExceeded) throw e;
+  const found = { hit: null, unknown: false, incomplete: false };
+  let failure = null;
+  try {
+    const candidates = [];
+    collect(ast, null, candidates);
+    evaluate(candidates, found);
+  } catch (e) {
+    if (e instanceof BudgetExceeded) throw e; // the collecting pass ran out of the whole budget: nothing was established
     // a continuation too long for the matcher's recursion is a pattern too deep to analyse, not a quiet one
-    return { ...none, unknown: true, reason: e instanceof RangeError ? 'depth' : 'error' };
+    failure = e instanceof RangeError ? 'depth' : 'error';
+    found.incomplete = true;
   }
-  if (!found.hit) return { ...none, unknown: found.unknown, ...(found.unknown ? { reason: 'width' } : {}) };
-  return { kind: found.hit.kind, shape: found.hit.shape, uncertain: found.hit.uncertain, unknown: found.unknown, ...(found.hit.degree ? { degree: found.hit.degree } : {}) };
+  if (!found.hit) {
+    if (found.incomplete) return { ...none, unknown: true, reason: failure || 'budget' };
+    return { ...none, unknown: found.unknown, ...(found.unknown ? { reason: 'width' } : {}) };
+  }
+  return {
+    kind: found.hit.kind, shape: found.hit.shape, uncertain: found.hit.uncertain, unknown: found.unknown,
+    ...(found.hit.degree ? { degree: found.hit.degree } : {}), ...(found.incomplete ? { incomplete: true } : {}),
+  };
 }
 
 function nestedQuantifier(src) {
