@@ -22,8 +22,9 @@ test('run() returns gracefully when no URL is configured', async () => {
   const config = { getModuleConfig: () => ({}), get: () => undefined };
   await m.run(result, config);
   assert.equal(checks.length, 1);
-  assert.equal(checks[0].name, 'form-testing:config');
-  assert.equal(checks[0].passed, true);
+  assert.equal(checks[0].name, 'formTesting:not-checked');
+  assert.equal(checks[0].passed, false);
+  assert.equal(checks[0].details.notChecked, true);
   assert.equal(checks[0].details.severity, 'info');
 });
 
@@ -44,7 +45,7 @@ test('run() falls back gracefully when playwright is not installed', async () =>
     const config = { getModuleConfig: () => ({ url: 'https://example.com' }), get: () => undefined };
     await m.run(result, config);
     assert.equal(checks.length, 1);
-    assert.equal(checks[0].name, 'form-testing:playwright-missing');
+    assert.equal(checks[0].name, 'formTesting:not-checked');
   } finally {
     Module._resolveFilename = originalResolve;
   }

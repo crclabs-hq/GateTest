@@ -38,6 +38,7 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { accessBlock, pageTitle } = require('./live-access');
 
 const DEFAULT_RUNS = 3;
 const DEFAULT_BUDGETS = {
@@ -129,20 +130,13 @@ class PerformanceBudgetModule extends BaseModule {
       config.get('targetUrl');
 
     if (!baseUrl) {
-      result.addCheck('performance-budget:config', true, {
-        severity: 'info',
-        message: 'No target URL configured — set GATETEST_PERF_BUDGET_URL or modules.performanceBudget.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_PERF_BUDGET_URL or modules.performanceBudget.url in .gatetest/config.json');
       return;
     }
 
     const playwright = resolvePlaywright();
     if (!playwright) {
-      result.addCheck('performance-budget:playwright-missing', true, {
-        severity: 'info',
-        message: 'Playwright not available in this environment — performance budget checks skipped.',
-        suggestion: 'npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result, 'Playwright not available in this environment — performance budget checks skipped. npm install playwright && npx playwright install chromium');
       return;
     }
 
@@ -155,10 +149,7 @@ class PerformanceBudgetModule extends BaseModule {
     try {
       browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      result.addCheck('performance-budget:browser-launch', true, {
-        severity: 'info',
-        message: `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`,
-      });
+      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
     }
 
@@ -182,16 +173,16 @@ class PerformanceBudgetModule extends BaseModule {
     await this._measureOnce(browser, url, timeout).catch(() => null); // error-ok: best-effort metric collection; missing metric is reported as absent
 
     const samples = [];
+    let lastError = null;
     for (let i = 0; i < runs; i++) {
       const sample = await this._measureOnce(browser, url, timeout).catch((err) => ({ error: err.message || String(err) }));
       if (!sample.error) samples.push(sample);
+      else lastError = sample.error;
     }
 
     if (samples.length === 0) {
-      result.addCheck(`performance-budget:${route}`, false, {
-        severity: 'warning',
-        message: `Could not measure ${route} — all ${runs} run(s) failed to load`,
-      });
+      // Nothing was measured: not a verdict on the page (unreachable, refused, timed out).
+      this._notChecked(result, `Could not measure ${route} at ${url} — all ${runs} run(s) failed to load (${lastError || 'unknown error'})`);
       return;
     }
 
@@ -220,11 +211,19 @@ class PerformanceBudgetModule extends BaseModule {
 
     try {
       await page.addInitScript(installObservers);
+      let response;
       try {
-        await page.goto(url, { waitUntil: 'networkidle', timeout });
+        response = await page.goto(url, { waitUntil: 'networkidle', timeout });
       } catch {
-        await page.goto(url, { waitUntil: 'load', timeout });
+        response = await page.goto(url, { waitUntil: 'load', timeout });
       }
+      const blocked = response ? accessBlock({
+        status: response.status(),
+        headers: typeof response.headers === 'function' ? response.headers() : {},
+        title: await pageTitle(page),
+      }) : null;
+      if (blocked) throw new Error(blocked);
+      if (response && response.status() >= 400) throw new Error(`HTTP ${response.status()}`);
       // Let async LCP/CLS observers flush their final buffered entries.
       await page.waitForTimeout(500);
 

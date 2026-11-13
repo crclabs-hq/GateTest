@@ -28,8 +28,9 @@ test('run() returns gracefully when no URL is configured', async () => {
   };
   await m.run(result, config);
   assert.equal(checks.length, 1);
-  assert.equal(checks[0].name, 'runtime-errors:config');
-  assert.equal(checks[0].passed, true);
+  assert.equal(checks[0].name, 'runtimeErrors:not-checked');
+  assert.equal(checks[0].passed, false);
+  assert.equal(checks[0].details.notChecked, true);
 });
 
 test('run() falls back gracefully when playwright is not installed', async () => {
@@ -56,7 +57,7 @@ test('run() falls back gracefully when playwright is not installed', async () =>
     };
     await m.run(result, config);
     assert.equal(checks.length, 1);
-    assert.equal(checks[0].name, 'runtime-errors:playwright-missing');
+    assert.equal(checks[0].name, 'runtimeErrors:not-checked');
     assert.equal(checks[0].details.severity, 'info');
   } finally {
     Module._resolveFilename = originalResolve;

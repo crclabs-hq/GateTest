@@ -28,6 +28,7 @@ const path = require('path');
 const { FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { accessBlock, unreachableReason, pageTitle } = require('./live-access');
 
 class ExplorerModule extends BaseModule {
   constructor() {
@@ -45,9 +46,7 @@ class ExplorerModule extends BaseModule {
       config.get('wpUrl');
 
     if (!baseUrl) {
-      result.addCheck('explorer:config', true, {
-        message: 'No URL configured — set modules.explorer.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No URL configured (no URL was given) — set modules.explorer.url in .gatetest/config.json');
       return;
     }
 
@@ -69,12 +68,10 @@ class ExplorerModule extends BaseModule {
     try {
       playwright = require('playwright');
     } catch {
-      result.addCheck('explorer:playwright-unavailable', true, {
-        message:
-          'Skipped autonomous exploration — this scanner has no browser installed. ' +
-          'Nothing was checked, and this says nothing about the target site.',
-        suggestion: 'To enable it locally: npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result,
+        'Skipped autonomous exploration — this scanner has no browser installed. ' +
+        'Nothing was checked, and this says nothing about the target site. ' +
+        'To enable it locally: npm install playwright && npx playwright install chromium');
       return;
     }
 
@@ -112,6 +109,8 @@ class ExplorerModule extends BaseModule {
         const queue = [baseUrl];
         const interactions = [];
         const errors = [];
+        let loadedPages = 0;
+        let startIssue = null;
 
         while (queue.length > 0 && visited.size < maxPages) {
           const url = queue.shift();
@@ -124,7 +123,19 @@ class ExplorerModule extends BaseModule {
               waitUntil: 'networkidle',
             });
 
+            const blocked = response ? accessBlock({
+              status: response.status(),
+              headers: typeof response.headers === 'function' ? response.headers() : {},
+              title: await pageTitle(page),
+            }) : null;
+            if (blocked) {
+              // The site refused the scan: nothing on this page was inspected.
+              if (url === baseUrl) startIssue = blocked;
+              continue;
+            }
+
             if (!response || response.status() >= 400) {
+              if (url === baseUrl) startIssue = response ? `HTTP ${response.status()}` : 'no response';
               errors.push({
                 url,
                 type: 'http-error',
@@ -133,6 +144,8 @@ class ExplorerModule extends BaseModule {
               });
               continue;
             }
+
+            loadedPages++;
 
             // Wait for page to stabilize
             await page.waitForTimeout(500);
@@ -199,6 +212,7 @@ class ExplorerModule extends BaseModule {
             await this._checkVisualIssues(page, url, viewport, result, baseUrl);
 
           } catch (err) {
+            if (url === baseUrl && loadedPages === 0) startIssue = unreachableReason(url, err.message);
             errors.push({
               url,
               type: 'page-error',
@@ -206,6 +220,15 @@ class ExplorerModule extends BaseModule {
               viewport: viewport.name,
             });
           }
+        }
+
+        // The start page never loaded in this viewport (unreachable, timed out, refused or an
+        // error page): nothing was explored, so this is NOT CHECKED, not a clean run and not
+        // a finding about the site.
+        if (loadedPages === 0) {
+          this._notChecked(result, `${viewport.name}: ${baseUrl} was not loaded and explored (${startIssue || 'no page loaded'}) — nothing was inspected`);
+          await context.close();
+          continue;
         }
 
         // Record console errors

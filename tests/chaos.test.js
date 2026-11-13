@@ -76,8 +76,10 @@ test('run — no URL configured anywhere → fails soft with config message, nev
 
   assert.equal(result.calls.length, 1);
   const c = result.calls[0];
-  assert.equal(c.name, 'chaos:config');
-  assert.equal(c.passed, true); // info, not a failure — we don't punish absence
+  assert.equal(c.name, 'chaos:not-checked');
+  assert.equal(c.passed, false); // never a pass: nothing was looked at
+  assert.equal(c.meta.notChecked, true);
+  assert.equal(c.meta.severity, 'info'); // and not a finding about the target either
   assert.match(c.meta.message, /No URL configured/);
 });
 
@@ -117,12 +119,14 @@ test('run — chaos.url takes precedence over explorer.url and liveCrawler.url',
   // addCheck(..., false) would default it to ERROR severity and report it to
   // the customer as a defect in their site. This assertion used to pin
   // `passed === false`, i.e. it pinned the bug.
-  const pwCheck = result.calls.find((c) => c.name === 'chaos:playwright-unavailable');
+  const pwCheck = result.calls.find((c) => c.name === 'chaos:not-checked');
   assert.ok(pwCheck, 'expected chaos:playwright-unavailable check to fire');
-  assert.equal(pwCheck.passed, true, 'a missing local browser is not a finding about the target');
+  assert.equal(pwCheck.passed, false, 'a missing local browser is never a pass');
+  assert.equal(pwCheck.meta.notChecked, true);
+  assert.equal(pwCheck.meta.severity, 'info', 'and not a finding about the target');
   assert.match(pwCheck.meta.message, /Skipped chaos testing/);
   assert.match(pwCheck.meta.message, /says nothing about the target site/);
-  assert.match(pwCheck.meta.suggestion, /npm install playwright/);
+  assert.match(pwCheck.meta.message, /npm install playwright/);
 });
 
 test('run — falls back to liveCrawler.url when no chaos.url configured', async () => {
@@ -146,7 +150,7 @@ test('run — falls back to liveCrawler.url when no chaos.url configured', async
 
   // URL fallback worked → we got past the no-URL early return →
   // hit the playwright-missing branch (which is what we want to assert).
-  const pwCheck = result.calls.find((c) => c.name === 'chaos:playwright-unavailable');
+  const pwCheck = result.calls.find((c) => c.name === 'chaos:not-checked');
   assert.ok(pwCheck, 'expected to reach the Playwright-load step');
 });
 

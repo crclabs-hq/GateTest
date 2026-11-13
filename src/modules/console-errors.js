@@ -43,6 +43,7 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { accessBlock, unreachableReason, pageTitle } = require('./live-access');
 
 // Matched against the error/warning TEXT. Deliberately narrow (specific
 // script names / vendor phrasing) rather than broad keyword matches, so
@@ -139,20 +140,13 @@ class ConsoleErrorsModule extends BaseModule {
       config.get('targetUrl');
 
     if (!baseUrl) {
-      result.addCheck('console-errors:config', true, {
-        severity: 'info',
-        message: 'No target URL configured — set GATETEST_CONSOLE_ERRORS_URL or modules.consoleErrors.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_CONSOLE_ERRORS_URL or modules.consoleErrors.url in .gatetest/config.json');
       return;
     }
 
     const playwright = resolvePlaywright();
     if (!playwright) {
-      result.addCheck('console-errors:playwright-missing', true, {
-        severity: 'info',
-        message: 'Playwright not available in this environment — console-errors checks skipped.',
-        suggestion: 'npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result, 'Playwright not available in this environment — console-errors checks skipped. npm install playwright && npx playwright install chromium');
       return;
     }
 
@@ -160,10 +154,7 @@ class ConsoleErrorsModule extends BaseModule {
     try {
       browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      result.addCheck('console-errors:browser-launch', true, {
-        severity: 'info',
-        message: `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`,
-      });
+      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
     }
 
@@ -194,6 +185,7 @@ class ConsoleErrorsModule extends BaseModule {
     const findings = new Map();
     let noisySuppressed = 0;
     let pagesVisited = 0;
+    let startIssue = null;
 
     const onConsole = (msg, pageUrl) => {
       const type = msg.type();
@@ -243,17 +235,28 @@ class ConsoleErrorsModule extends BaseModule {
         page.on('pageerror', pageErrorHandler);
 
         let response;
+        let navError = null;
         try {
           response = await page.goto(url, { timeout, waitUntil: 'networkidle' });
         } catch {
           try {
             response = await page.goto(url, { timeout, waitUntil: 'load' });
-          } catch {
+          } catch (err) {
             response = null;
+            navError = err && err.message ? err.message : String(err);
           }
         }
 
-        if (response && response.status() < 400) {
+        const blocked = response ? accessBlock({
+          status: response.status(),
+          headers: typeof response.headers === 'function' ? response.headers() : {},
+          title: await pageTitle(page),
+        }) : null;
+        if (url === baseUrl && (!response || blocked || response.status() >= 400)) {
+          startIssue = blocked || (response ? `HTTP ${response.status()}` : unreachableReason(url, navError));
+        }
+
+        if (response && !blocked && response.status() < 400) {
           pagesVisited++;
           await page.waitForTimeout(waitMs);
 
@@ -272,11 +275,15 @@ class ConsoleErrorsModule extends BaseModule {
       await context.close().catch(() => {}); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
     }
 
-    return { findings, pagesVisited, noisySuppressed };
+    return { findings, pagesVisited, noisySuppressed, startIssue };
   }
 
   _report(result, stats, baseUrl) {
-    const { findings, pagesVisited, noisySuppressed } = stats;
+    const { findings, pagesVisited, noisySuppressed, startIssue } = stats;
+    if (pagesVisited === 0) {
+      this._notChecked(result, `No page at ${baseUrl} was loaded and inspected (${startIssue || 'no page was loaded'}) — console output was not checked`);
+      return;
+    }
     const entries = Array.from(findings.values()).map((f) => ({
       text: f.text,
       severity: f.severity,
