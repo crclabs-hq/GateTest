@@ -33,14 +33,17 @@ const noUrlConfig = { getModuleConfig: () => ({}), get: () => undefined };
 // ── the one definition of "the site would not let us look" ───────────────
 
 test('accessBlock: refused, rate limited, challenged and challenge-titled pages are blocked', () => {
-  assert.match(accessBlock({ status: 403 }), /refused/);
   assert.match(accessBlock({ status: 429 }), /rate-limited/);
+  assert.match(accessBlock({ status: 403, headers: { 'cf-mitigated': 'challenge' } }), /bot challenge/);
   assert.match(accessBlock({ status: 503, headers: { 'cf-mitigated': 'challenge' } }), /bot challenge/);
-  assert.match(accessBlock({ status: 200, title: 'Just a moment...' }), /challenge page/);
+  assert.match(accessBlock({ status: 403, headers: { server: 'cloudflare' } }), /bot challenge/);
+  assert.match(accessBlock({ status: 403, title: 'Just a moment...' }), /challenge page/);
 });
 
 test('accessBlock control: a served page, and an ordinary 404 / 500, are not "blocked"', () => {
   assert.equal(accessBlock({ status: 200, headers: {}, title: 'Home - Acme' }), null);
+  assert.equal(accessBlock({ status: 403, headers: { server: 'nginx' }, title: 'Forbidden' }), null, 'a plain 403 is a finding');
+  assert.equal(accessBlock({ status: 200, headers: {}, title: 'Access Denied Policy - Our Docs' }), null, 'a 2xx title never blocks');
   assert.equal(accessBlock({ status: 404 }), null);
   assert.equal(accessBlock({ status: 500, headers: {} }), null);
   assert.equal(accessBlock({}), null);
@@ -67,21 +70,27 @@ const captured = (over) => ({
   status: 200, headers: {}, title: 'Home', memoryLeak: null, ...over,
 });
 
-test('runtimeErrors: an unreachable page is NOT CHECKED, not an error finding', () => {
+test('runtimeErrors: an unreachable page stays an error finding (a down site is a finding)', () => {
   const r = recorder();
   new RuntimeErrorsModule()._reportCaptured(r, captured({ navigationFailure: 'net::ERR_CONNECTION_REFUSED' }), 'https://x.test/');
-  assert.equal(notChecked(r).length, 1);
-  assert.match(notChecked(r)[0].message, /could not be loaded/);
-  assert.equal(r.checks.filter((c) => c.severity === 'error').length, 0);
+  assert.equal(notChecked(r).length, 0);
+  const nav = r.checks.find((c) => c.name === 'runtime-errors:navigation');
+  assert.ok(nav && nav.passed === false && nav.severity === 'error');
+  assert.match(nav.message, /Page failed to load: net::ERR_CONNECTION_REFUSED/);
 });
 
-test('runtimeErrors: a 403 and a challenge page are NOT CHECKED', () => {
-  for (const over of [{ status: 403 }, { status: 429 }, { status: 200, title: 'Attention Required! | Cloudflare' }]) {
+test('runtimeErrors: a 429 and a challenge-signalled 403 are NOT CHECKED; a plain 403 is a finding', () => {
+  for (const over of [{ status: 429 }, { status: 403, headers: { 'cf-mitigated': 'challenge' } }, { status: 403, title: 'Attention Required! | Cloudflare' }]) {
     const r = recorder();
     new RuntimeErrorsModule()._reportCaptured(r, captured(over), 'https://x.test/');
     assert.equal(notChecked(r).length, 1, JSON.stringify(over));
     assert.equal(r.checks.length, 1);
+    assert.match(notChecked(r)[0].message, /nothing was inspected/);
   }
+  const plain = recorder();
+  new RuntimeErrorsModule()._reportCaptured(plain, captured({ status: 403 }), 'https://x.test/');
+  assert.equal(notChecked(plain).length, 0);
+  assert.ok(plain.checks.some((c) => c.name === 'runtime-errors:initial-status' && c.passed === false));
 });
 
 test('runtimeErrors control: a page that loaded and was inspected is clean, with no not-checked', () => {
@@ -123,8 +132,8 @@ function fakeBrowser(status, title) {
   return { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
 }
 
-test('consoleErrors._crawl: a 403 start page and a challenge-titled 200 are not counted as visited', async () => {
-  for (const [status, title] of [[403, 'Forbidden'], [200, 'Just a moment...']]) {
+test('consoleErrors._crawl: a 4xx/5xx start page is not counted as visited', async () => {
+  for (const [status, title] of [[403, 'Forbidden'], [429, 'Too Many Requests'], [500, 'Error']]) {
     const stats = await new ConsoleErrorsModule()._crawl(fakeBrowser(status, title), 'https://x.test/', { maxPages: 1 });
     assert.equal(stats.pagesVisited, 0, `${status} ${title}`);
     assert.ok(stats.startIssue, 'the reason is carried to the report');
@@ -152,13 +161,18 @@ test('formTesting: zero pages loaded is NOT CHECKED; a loaded page keeps its sum
   assert.ok(some.checks.some((c) => c.name === 'form-testing:summary'));
 });
 
-test('mobileRendering: nothing loaded is NOT CHECKED, never "no horizontal overflow"; a checked page is clean', () => {
+test('mobileRendering: a refusal is NOT CHECKED, never "no horizontal overflow"; a load error keeps its warning; a checked page is clean', () => {
   const m = new MobileRenderingModule();
-  const base = { overflow: [], clipped: [], tinyText: [], exempted: [] };
+  const base = { overflow: [], clipped: [], tinyText: [], exempted: [], refused: [] };
   const none = recorder();
-  m._report(none, { ...base, pageErrors: [{ error: 'HTTP 403' }], pagesChecked: 0 }, 'https://x.test/');
+  m._report(none, { ...base, refused: [{ reason: 'the site rate-limited the scan (HTTP 429)' }], pageErrors: [], pagesChecked: 0 }, 'https://x.test/');
   assert.equal(notChecked(none).length, 1);
+  assert.match(notChecked(none)[0].message, /rate-limited/);
   assert.ok(!none.checks.some((c) => c.name === 'mobile-rendering:overflow'));
+  const down = recorder();
+  m._report(down, { ...base, pageErrors: [{ error: 'net::ERR_CONNECTION_REFUSED' }], pagesChecked: 0 }, 'https://x.test/');
+  assert.equal(notChecked(down).length, 0);
+  assert.ok(down.checks.some((c) => c.name === 'mobile-rendering:page-errors' && c.passed === false && c.severity === 'warning'));
   const some = recorder();
   m._report(some, { ...base, pageErrors: [], pagesChecked: 2 }, 'https://x.test/');
   assert.equal(notChecked(some).length, 0);
@@ -180,7 +194,7 @@ test('interactiveElements._report: a blocked start page is NOT CHECKED and says 
 
 // ── explorer and chaos: a page that never loads ──────────────────────────
 
-test('explorer: a start page that never loads is NOT CHECKED, not a blocking finding', async () => {
+test('explorer: a start page that never loads is still a blocking page-error finding (a down site is a finding)', async () => {
   const page = {
     on() {}, waitForTimeout: async () => {}, url: () => 'https://x.test/',
     goto: async () => { throw new Error('net::ERR_NAME_NOT_RESOLVED'); },
@@ -196,16 +210,18 @@ test('explorer: a start page that never loads is NOT CHECKED, not a blocking fin
     const cfg = { getModuleConfig: () => ({ url: 'https://x.test/', viewports: [{ width: 800, height: 600, name: 'desktop' }] }), get: () => undefined, projectRoot: makeTempDir('gt-nc-explorer-') };
     await new ExplorerModule().run(r, cfg);
   } finally { Module._load = original; }
-  assert.equal(notChecked(r).length, 1);
-  assert.match(notChecked(r)[0].message, /ERR_NAME_NOT_RESOLVED/);
-  assert.equal(r.checks.filter((c) => c.passed === false && c.severity !== 'info' && !c.notChecked).length, 0);
+  assert.equal(notChecked(r).length, 0);
+  const err = r.checks.find((c) => c.name === 'explorer:desktop:page-error');
+  assert.ok(err && err.passed === false);
+  assert.match(JSON.stringify(err.details), /ERR_NAME_NOT_RESOLVED/);
 });
 
-test('chaos._preflight: unreachable and refused pages are reported; a served page is null', async () => {
+test('chaos._preflight: a refusal is reported; a down or erroring page is null (the chaos tests report it)', async () => {
   const mk = (goto, title = 'Home') => ({ newContext: async () => ({ newPage: async () => ({ goto, title: async () => title }), close: async () => {} }) });
   const m = new ChaosModule();
-  assert.match(await m._preflight(mk(async () => { throw new Error('timeout 30000ms'); }), 'https://x.test/'), /could not be loaded/);
-  assert.match(await m._preflight(mk(async () => ({ status: () => 403, headers: () => ({}) })), 'https://x.test/'), /refused/);
+  assert.equal(await m._preflight(mk(async () => { throw new Error('timeout 30000ms'); }), 'https://x.test/'), null);
+  assert.equal(await m._preflight(mk(async () => ({ status: () => 403, headers: () => ({}) })), 'https://x.test/'), null, 'plain 403');
+  assert.match(await m._preflight(mk(async () => ({ status: () => 429, headers: () => ({}) })), 'https://x.test/'), /rate-limited/);
   assert.equal(await m._preflight(mk(async () => ({ status: () => 200, headers: () => ({}) })), 'https://x.test/'), null);
 });
 
@@ -220,15 +236,17 @@ test('mutation: no test framework is NOT CHECKED, not a passing "skipping"', asy
   assert.ok(!r.checks.some((c) => c.passed === true && !c.notChecked));
 });
 
-test('lint: JS with no ESLint configuration keeps its warning AND says NOT CHECKED; a non-JS tree has neither', async () => {
+test('lint: JS with no ESLint configuration says NOT CHECKED once, with the hint; a non-JS tree says nothing', async () => {
   const withJs = makeTempDir('gt-nc-lint-js-');
   fs.writeFileSync(path.join(withJs, 'a.js'), 'var a = 1;\n');
   const r = recorder();
   await new LintModule().run(r, { projectRoot: withJs });
-  const warn = r.checks.find((c) => c.name === 'lint:eslint-config');
-  assert.ok(warn && warn.passed === false && warn.severity === 'warning', 'the warning is kept at the same severity (gate outcome unchanged)');
+  assert.equal(r.checks.length, 1, 'one note for one fact');
+  assert.equal(r.checks.some((c) => c.name === 'lint:eslint-config'), false);
   assert.equal(notChecked(r).length, 1);
   assert.match(notChecked(r)[0].message, /not linted/);
+  assert.match(notChecked(r)[0].message, /npx eslint --init/);
+  assert.notEqual(r.checks[0].severity, 'error', 'it never blocks (same gate outcome as the old warning)');
 
   const noJs = makeTempDir('gt-nc-lint-nojs-');
   const r2 = recorder();

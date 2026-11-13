@@ -21,6 +21,7 @@ test('run() returns gracefully when no URL is configured', async () => {
   await m.run(result, config);
   assert.equal(checks.length, 1);
   assert.equal(checks[0].name, 'designSystemCompliance:not-checked');
+  assert.match(checks[0].details.message, /No target URL configured \(no URL was given\)/);
 });
 
 test('run() falls back gracefully when playwright is not installed', async () => {
@@ -41,6 +42,7 @@ test('run() falls back gracefully when playwright is not installed', async () =>
     await m.run(result, config);
     assert.equal(checks.length, 1);
     assert.equal(checks[0].name, 'designSystemCompliance:not-checked');
+    assert.match(checks[0].details.message, /Playwright not available in this environment/);
   } finally {
     Module._resolveFilename = originalResolve;
   }
@@ -157,6 +159,7 @@ test('_report reports zero pages crawled distinctly from zero findings', () => {
   m._report(result, baseStats({ pagesVisited: 0 }), 'https://example.com', {});
   assert.equal(checks.length, 1);
   assert.equal(checks[0].name, 'designSystemCompliance:not-checked');
+  assert.match(checks[0].details.message, /was loaded and inspected/);
 });
 
 // ── False-positive elimination: third-party widget exclusion ────────────

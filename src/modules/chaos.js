@@ -16,7 +16,7 @@
 
 const BaseModule = require('./base-module');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { accessBlock, unreachableReason, pageTitle } = require('./live-access');
+const { accessBlock, pageTitle } = require('./live-access');
 
 class ChaosModule extends BaseModule {
   constructor() {
@@ -59,9 +59,8 @@ class ChaosModule extends BaseModule {
     const browser = guardBrowser(await playwright.chromium.launch({ headless: true }), this._isHosted(config));
 
     try {
-      // Every chaos test judges how the page degrades from a working baseline. If the
-      // page does not load at all (unreachable, timed out, refused), no resilience was
-      // measured: NOT CHECKED, never a verdict on the site.
+      // A site that refuses the scan (429, bot challenge) cannot be judged: NOT CHECKED. A site that
+      // is down or erroring is judged by the tests below, as before.
       const unloaded = await this._preflight(browser, baseUrl);
       if (unloaded) {
         this._notChecked(result, unloaded);
@@ -88,7 +87,7 @@ class ChaosModule extends BaseModule {
     }
   }
 
-  /** Load the page once, undisturbed. Returns why it could not be inspected, or null. */
+  /** Load the page once, undisturbed. Returns why bot protection refused it, or null (down and erroring pages are the tests' findings). */
   async _preflight(browser, baseUrl) {
     const context = await browser.newContext();
     try {
@@ -96,8 +95,8 @@ class ChaosModule extends BaseModule {
       let response;
       try {
         response = await page.goto(baseUrl, { timeout: 30000, waitUntil: 'domcontentloaded' });
-      } catch (err) {
-        return unreachableReason(baseUrl, err && err.message);
+      } catch {
+        return null; // down / timed out: the chaos tests report it as before
       }
       const blocked = response ? accessBlock({
         status: response.status(),
@@ -105,7 +104,6 @@ class ChaosModule extends BaseModule {
         title: await pageTitle(page),
       }) : null;
       if (blocked) return `${baseUrl}: ${blocked} — nothing was inspected`;
-      if (!response) return `${baseUrl} gave no response — nothing was inspected`;
       return null;
     } finally {
       await context.close().catch(() => {}); // error-ok: teardown of a context we are discarding

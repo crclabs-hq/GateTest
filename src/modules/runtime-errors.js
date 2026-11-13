@@ -32,7 +32,7 @@
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { accessBlock, unreachableReason, pageTitle } = require('./live-access');
+const { accessBlock, pageTitle } = require('./live-access');
 
 const HYDRATION_HINTS = [
   /hydration mismatch/i,
@@ -248,8 +248,12 @@ class RuntimeErrorsModule extends BaseModule {
 
   _reportCaptured(result, captured, baseUrl) {
     if (captured.navigationFailure) {
-      // Unreachable / timed out: nothing was inspected, so this is not a verdict on the page.
-      this._notChecked(result, unreachableReason(baseUrl, captured.navigationFailure));
+      // Down (refused, DNS, TLS, timeout) is a finding about the site the customer asked us to check.
+      result.addCheck('runtime-errors:navigation', false, {
+        severity: 'error',
+        message: `Page failed to load: ${captured.navigationFailure}`,
+        suggestion: 'Verify the URL is reachable from the public internet and returns a 2xx status quickly.',
+      });
       return;
     }
 

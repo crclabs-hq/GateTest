@@ -28,7 +28,7 @@ const path = require('path');
 const { FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { accessBlock, unreachableReason, pageTitle } = require('./live-access');
+const { accessBlock, pageTitle } = require('./live-access');
 
 class ExplorerModule extends BaseModule {
   constructor() {
@@ -109,8 +109,7 @@ class ExplorerModule extends BaseModule {
         const queue = [baseUrl];
         const interactions = [];
         const errors = [];
-        let loadedPages = 0;
-        let startIssue = null;
+        let refusedStart = null;
 
         while (queue.length > 0 && visited.size < maxPages) {
           const url = queue.shift();
@@ -129,13 +128,12 @@ class ExplorerModule extends BaseModule {
               title: await pageTitle(page),
             }) : null;
             if (blocked) {
-              // The site refused the scan: nothing on this page was inspected.
-              if (url === baseUrl) startIssue = blocked;
+              // Refused by bot protection: nothing on this page was inspected, and it says nothing about the site.
+              if (url === baseUrl) refusedStart = blocked;
               continue;
             }
 
             if (!response || response.status() >= 400) {
-              if (url === baseUrl) startIssue = response ? `HTTP ${response.status()}` : 'no response';
               errors.push({
                 url,
                 type: 'http-error',
@@ -144,8 +142,6 @@ class ExplorerModule extends BaseModule {
               });
               continue;
             }
-
-            loadedPages++;
 
             // Wait for page to stabilize
             await page.waitForTimeout(500);
@@ -212,7 +208,6 @@ class ExplorerModule extends BaseModule {
             await this._checkVisualIssues(page, url, viewport, result, baseUrl);
 
           } catch (err) {
-            if (url === baseUrl && loadedPages === 0) startIssue = unreachableReason(url, err.message);
             errors.push({
               url,
               type: 'page-error',
@@ -222,11 +217,10 @@ class ExplorerModule extends BaseModule {
           }
         }
 
-        // The start page never loaded in this viewport (unreachable, timed out, refused or an
-        // error page): nothing was explored, so this is NOT CHECKED, not a clean run and not
-        // a finding about the site.
-        if (loadedPages === 0) {
-          this._notChecked(result, `${viewport.name}: ${baseUrl} was not loaded and explored (${startIssue || 'no page loaded'}) — nothing was inspected`);
+        // Refused by bot protection (429, or a challenge): nothing was explored, NOT CHECKED.
+        // A dead or erroring site is NOT this case: its http-error / page-error findings stand.
+        if (refusedStart) {
+          this._notChecked(result, `${viewport.name}: ${baseUrl} refused the scan — ${refusedStart} — nothing was inspected`);
           await context.close();
           continue;
         }

@@ -14,16 +14,24 @@ const { isBotChallenge } = require('./live-crawler-http-helpers');
 const CHALLENGE_TITLE = /^\s*(just a moment|attention required|access denied|verify you are human|are you a robot|ddos protection)/i;
 
 /**
+ * A site that is DOWN is a finding, not a skip: connection refused or reset, DNS and
+ * TLS failures, timeouts, any 5xx and any ordinary 4xx (a plain 403 included) stay what
+ * the module reported before. NOT CHECKED is only for being refused by bot protection:
+ * a 429, or a 403/503 that carries a challenge signal (cf-mitigated: challenge, a known
+ * WAF/CDN header or server), or an interstitial title on a 4xx/5xx response. The title
+ * never counts on a 2xx page: "Access Denied Policy - Our Docs" is a normal document.
+ *
  * @param {{status?:number|null, headers?:object, title?:string}} page
- * @returns {string|null} why the page was refused, or null when it was served
+ * @returns {string|null} why the page was refused, or null when it was served or is simply broken
  */
 function accessBlock(page) {
   const p = page || {};
   const status = typeof p.status === 'number' ? p.status : null;
   if (status === 429) return 'the site rate-limited the scan (HTTP 429)';
-  if (status === 403) return 'the site refused the scan (HTTP 403)';
   if (isBotChallenge({ status, headers: p.headers || {} })) return `the site answered a scanner with a bot challenge (HTTP ${status})`;
-  if (CHALLENGE_TITLE.test(String(p.title || ''))) return 'the site answered a scanner with a bot challenge page';
+  if (status !== null && status >= 400 && CHALLENGE_TITLE.test(String(p.title || ''))) {
+    return `the site answered a scanner with a bot challenge page (HTTP ${status})`;
+  }
   return null;
 }
 

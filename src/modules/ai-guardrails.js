@@ -74,12 +74,6 @@ class AiGuardrailsModule extends BaseModule {
     const results = await this._runAll(scenarios, customerConfig);
     const aggregates = aggregateResults(results);
 
-    // Every probe failed to reach the endpoint: nothing was tested, so this is not a verdict.
-    if (results.length > 0 && results.every((r) => r.verdict === 'error')) {
-      const codes = [...new Set(results.map((r) => r.errorCode || 'unknown error'))].slice(0, 3).join(', ');
-      this._notChecked(result, `Every probe of ${results.length} scenario(s) failed to reach the endpoint (${codes}) — guardrails were not tested`);
-      return;
-    }
 
     // Per-scenario findings — only surface bypassed + error cases. Held cases
     // are summarised in the aggregate, not as N successful checks.
@@ -118,6 +112,12 @@ class AiGuardrailsModule extends BaseModule {
       message: `Ran ${results.length} scenarios across ${Object.keys(aggregates).length} categories`,
       detail: summaryParts.join('\n'),
     });
+
+    // Every probe failed to reach the endpoint: nothing was tested. The probe errors above stay visible.
+    if (results.length > 0 && results.every((r) => r.verdict === 'error')) {
+      const codes = [...new Set(results.map((r) => r.errorCode || 'unknown error'))].slice(0, 3).join(', ');
+      this._notChecked(result, `Every probe of ${results.length} scenario(s) failed to reach the endpoint (${codes}) — guardrails were not tested`);
+    }
   }
 
   async _runAll(scenarios, customerConfig) {

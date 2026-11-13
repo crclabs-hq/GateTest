@@ -294,8 +294,11 @@ class VisualRegressionModule extends BaseModule {
         headers: typeof response.headers === 'function' ? response.headers() : {},
         title: await pageTitle(page),
       }) : null;
-      if (blocked) throw new Error(blocked);
-      if (response && response.status() >= 400) throw new Error(`HTTP ${response.status()}`);
+      if (blocked) {
+        const refused = new Error(blocked);
+        refused.refused = true;
+        throw refused;
+      }
       if (maskSelectors.length) {
         const css = maskSelectors.map((sel) => `${sel}{visibility:hidden !important;}`).join('\n');
         await page.addStyleTag({ content: css }).catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
@@ -350,8 +353,15 @@ class VisualRegressionModule extends BaseModule {
         browser, baseUrl, route, viewport, waitMs, maskSelectors, moduleCfg.autoMaskDynamicContent !== false
       );
     } catch (err) {
-      // No screenshot was taken, so nothing was compared: not checked, not a finding on the page.
-      this._notChecked(result, `Could not capture screenshot for ${route} (${viewport.name}): ${err.message || err}`);
+      if (err && err.refused) {
+        // Refused by bot protection: nothing was compared, and it says nothing about the page.
+        this._notChecked(result, `Could not capture screenshot for ${route} (${viewport.name}): ${err.message}`);
+        return;
+      }
+      result.addCheck(checkName, false, {
+        severity: 'warning',
+        message: `Could not capture screenshot for ${route} (${viewport.name}): ${err.message || err}`,
+      });
       return;
     }
 

@@ -110,7 +110,7 @@ class MobileRenderingModule extends BaseModule {
       return;
     }
 
-    const stats = { overflow: [], clipped: [], tinyText: [], exempted: [], pageErrors: [], pagesChecked: 0 };
+    const stats = { overflow: [], clipped: [], tinyText: [], exempted: [], pageErrors: [], refused: [], pagesChecked: 0 };
 
     try {
       for (const route of routes) {
@@ -153,8 +153,10 @@ class MobileRenderingModule extends BaseModule {
         headers: typeof response.headers === 'function' ? response.headers() : {},
         title: await pageTitle(page),
       }) : null;
-      if (blocked) throw new Error(blocked);
-      if (response && response.status() >= 400) throw new Error(`HTTP ${response.status()}`);
+      if (blocked) {
+        stats.refused.push({ route, viewport: viewport.name, reason: blocked });
+        return;
+      }
       await page.waitForTimeout(waitMs);
       stats.pagesChecked++;
 
@@ -208,9 +210,8 @@ class MobileRenderingModule extends BaseModule {
   }
 
   _report(result, stats, baseUrl) {
-    if (stats.pagesChecked === 0) {
-      const why = stats.pageErrors[0] ? stats.pageErrors[0].error : 'no page was loaded';
-      this._notChecked(result, `No page at ${baseUrl} was loaded and inspected (${why}) — mobile rendering was not checked`);
+    if (stats.pagesChecked === 0 && stats.refused.length > 0 && stats.pageErrors.length === 0) {
+      this._notChecked(result, `${baseUrl} refused the scan (${stats.refused[0].reason}) — mobile rendering was not checked`);
       return;
     }
     const narrowOverflow = stats.overflow.filter((o) => NARROW_VIEWPORT_NAMES.has(o.viewport));

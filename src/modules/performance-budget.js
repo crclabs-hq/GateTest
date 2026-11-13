@@ -174,15 +174,23 @@ class PerformanceBudgetModule extends BaseModule {
 
     const samples = [];
     let lastError = null;
+    let refusedRuns = 0;
     for (let i = 0; i < runs; i++) {
-      const sample = await this._measureOnce(browser, url, timeout).catch((err) => ({ error: err.message || String(err) }));
+      const sample = await this._measureOnce(browser, url, timeout).catch((err) => ({ error: err.message || String(err), refused: err.refused === true }));
       if (!sample.error) samples.push(sample);
-      else lastError = sample.error;
+      else { lastError = sample.error; if (sample.refused) refusedRuns++; }
     }
 
     if (samples.length === 0) {
-      // Nothing was measured: not a verdict on the page (unreachable, refused, timed out).
-      this._notChecked(result, `Could not measure ${route} at ${url} — all ${runs} run(s) failed to load (${lastError || 'unknown error'})`);
+      if (refusedRuns > 0) {
+        // Refused by bot protection: nothing was measured, and it says nothing about the page.
+        this._notChecked(result, `Could not measure ${route} at ${url} — the site refused the scan (${lastError})`);
+        return;
+      }
+      result.addCheck(`performance-budget:${route}`, false, {
+        severity: 'warning',
+        message: `Could not measure ${route} — all ${runs} run(s) failed to load`,
+      });
       return;
     }
 
@@ -222,8 +230,11 @@ class PerformanceBudgetModule extends BaseModule {
         headers: typeof response.headers === 'function' ? response.headers() : {},
         title: await pageTitle(page),
       }) : null;
-      if (blocked) throw new Error(blocked);
-      if (response && response.status() >= 400) throw new Error(`HTTP ${response.status()}`);
+      if (blocked) {
+        const refused = new Error(blocked);
+        refused.refused = true;
+        throw refused;
+      }
       // Let async LCP/CLS observers flush their final buffered entries.
       await page.waitForTimeout(500);
 

@@ -23,6 +23,7 @@ test('run() returns gracefully when no URL is configured', async () => {
   await m.run(result, config);
   assert.equal(checks.length, 1);
   assert.equal(checks[0].name, 'formTesting:not-checked');
+  assert.match(checks[0].details.message, /No target URL configured \(no URL was given\)/);
   assert.equal(checks[0].passed, false);
   assert.equal(checks[0].details.notChecked, true);
   assert.equal(checks[0].details.severity, 'info');
@@ -46,6 +47,7 @@ test('run() falls back gracefully when playwright is not installed', async () =>
     await m.run(result, config);
     assert.equal(checks.length, 1);
     assert.equal(checks[0].name, 'formTesting:not-checked');
+    assert.match(checks[0].details.message, /Playwright not available in this environment/);
   } finally {
     Module._resolveFilename = originalResolve;
   }
