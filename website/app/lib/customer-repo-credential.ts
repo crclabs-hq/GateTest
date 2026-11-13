@@ -18,12 +18,11 @@
  * real session cookie, database, GitHub client and App.
  */
 
-import { cookies } from "next/headers";
 import { getDb } from "./db";
 import { githubApi } from "./github-app";
 import { appInstallationToken } from "./app-installation-token";
 import { appInstallUrl } from "./github-app-permissions";
-import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "./customer-session";
+import { sessionAccount, type SessionAccount } from "./verified-account";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { canonicalRepo } = require("./paid-session") as { canonicalRepo: (u: string) => { key: string } | null };
@@ -38,6 +37,17 @@ export type CustomerCredential =
   | { ok: true; token: string; source: "customer-session" | "app-installation" }
   | { ok: false; status: 403 | 503; error: string; hint?: string; reason: "no_proving_credential" | "host_not_supported" | "not_checked" };
 
+/**
+ * The session facts a credential may rest on, from the ONE verified-account helper. Only a verified
+ * account is an identity: a signed-out or unverified session is null (the same as no session), and
+ * an unverified session's OAuth token is never carried, so it can neither be matched to an account
+ * that owns a repository nor be used as the buyer's credential.
+ */
+export function verifiedFacts(account: SessionAccount): CustomerSessionFacts | null {
+  if (account.state !== "verified") return null;
+  return { email: account.email, emailVerified: true, oauthToken: account.accessToken };
+}
+
 export interface CredentialDeps {
   readSession: () => Promise<CustomerSessionFacts | null>;
   ownsRepo: (o: { email: string; repoUrl: string; userToken: string | null }) => Promise<{ state: "owned" | "not_owned" | "not_checked"; via?: string }>;
@@ -50,11 +60,7 @@ const refuse = (status: 403 | 503, error: string, hint?: string, reason: "no_pro
 
 const defaultDeps: CredentialDeps = {
   async readSession() {
-    const secret = process.env.SESSION_SECRET || "";
-    if (!secret) return null;
-    const session = verifyCustomerSession((await cookies()).get(CUSTOMER_COOKIE_NAME)?.value, secret);
-    if (!session || typeof session.e !== "string" || !session.e.includes("@")) return null;
-    return { email: session.e.trim().toLowerCase(), emailVerified: session.ev === true, oauthToken: typeof session.a === "string" && session.a ? session.a : null };
+    return verifiedFacts(await sessionAccount());
   },
   ownsRepo: (o) => customerOwnsRepo({ sql: getDb(), email: o.email, repoUrl: o.repoUrl, userToken: o.userToken, githubApi }),
   installationToken: appInstallationToken,
