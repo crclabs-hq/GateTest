@@ -277,18 +277,18 @@ class RedosModule extends BaseModule {
     // Inside a string literal, regex metacharacters are double-escaped
     // (e.g. `"\\d+"` represents the regex `\d+`). Collapse one level of
     // backslash escaping before pattern-matching.
-    const ctorRe = /\b(?:new\s+)?RegExp\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/gd;
+    const ctorRe = /\b(?:new\s+)?RegExp\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = ctorRe.exec(code)) !== null) {
       out.push({ pattern: this._unescapeStringLiteral(raw(m)), index: m.index });
     }
 
     // Python: `re.compile(r"pattern")` / `re.compile("pattern")`
     // Raw strings (prefix `r`) don't need unescaping; regular ones do.
-    const pyRawRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*r(['"])((?:\\.|(?!\1).)*)\1/gd;
+    const pyRawRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*r(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyRawRe.exec(code)) !== null) {
       out.push({ pattern: raw(m), index: m.index });
     }
-    const pyStrRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*(['"])((?:\\.|(?!\1).)*)\1/gd;
+    const pyStrRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyStrRe.exec(code)) !== null) {
       // Skip raw strings (already captured above)
       const prefixIdx = m.index + m[0].indexOf(m[1]) - 1;

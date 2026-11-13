@@ -32,7 +32,7 @@ const PROMPT_OTHER_RE = /SYSTEM_|systemMessage|\bsystem\s*[:=]|role\s*:\s*['"`](
 // Copy-bearing keys in component files: `label: "Coming soon"`, `description="..."`.
 const COPY_RE = /\b(?:label|title|description|body|text|heading|subtitle|caption|tagline|summary|cta)\s*[:=]/;
 const COPY_EXTS = new Set(['.tsx', '.jsx']);
-const STRING_RE = /(["'`])((?:\\.|(?!\1).)*?)\1/g;
+const STRING_RE = /(["'`])((?:\\[\s\S]|(?!\1)[^\\])*?)\1/g;
 
 function phraseIn(text, kind) {
   const m = PHRASE_CI.exec(text) || TODO_CS.exec(text);
