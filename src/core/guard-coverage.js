@@ -8,16 +8,23 @@
  *     if (req.query.mode.startsWith('x')) { ... }
  *     fs.readFile('/data/' + req.query.name, cb);     // "guarded" by startsWith
  *
- * A guard counts only when all three hold:
+ * A guard counts only when all of these hold:
  *   1. its CONDITION references the tainted expression that reaches the sink
- *      (the expression itself, a plain alias `const n = <expr>`, or a variable
- *      derived from it by resolve/normalize/join/realpath/basename),
+ *      (the expression itself, an alias of it through a value-preserving
+ *      wrapper, a variable derived from it by resolve/normalize/join/relative/
+ *      realpath/basename, or a variable holding a check on it), and that alias
+ *      was assigned BEFORE the guard and not reassigned between guard and sink;
  *   2. it performs a guard operation (the caller's `isGuardOp`, tested on the
- *      raw line because the operand is often a string: includes('..')),
- *   3. it DOMINATES the sink: it is an early-exit `if` whose enclosing block
- *      is still open at the sink, an `if` whose body contains the sink, an
- *      assert-style call, or sits on the sink's own line. A guard in a block
- *      that closed before the sink, or one that falls through, covers nothing.
+ *      raw text because the operand is often a string: includes('..')), or is
+ *      a call of a helper predicate on the value;
+ *   3. it DOMINATES the sink and has the right polarity: an `if` that STARTS
+ *      on its own line whose body exits (return/throw/continue/break/
+ *      process.exit) when the condition REJECTS, with the enclosing block still
+ *      open at the sink; or an `if` whose body contains the sink when the
+ *      condition ACCEPTS; a `switch` with an exiting default; an assert-style
+ *      call; or a guard on the sink's own line. A response call without a
+ *      `return` is not an exit. A guard in a block that closed before the
+ *      sink, in a callback, or in a try that swallows its throw covers nothing.
  *
  * Inline wrapping (`basename(<expr>)` inside the sink) is `wrappedBy`.
  *
@@ -27,43 +34,37 @@
 
 const MAX_BACK = 40;
 const MAX_SPAN = 12;
-const EXIT_RE = /\b(?:return|throw|continue|break)\b|\bnext\s*\(|\bprocess\s*\.\s*exit|\.\s*(?:end|sendStatus)\s*\(|\bstatus\s*\(|\bres\s*\.\s*(?:send|json|redirect)\b/;
+const EXIT_RE = /\b(?:return|throw|continue|break)\b|\bprocess\s*\.\s*exit\b/;
 const ASSERT_RE = /\b(?:assert|invariant|expect|ensure|check)\w*\s*\(/;
-const DERIVE_RE = /\b(?:resolve|normalize|join|realpath|realpathSync|basename)\s*\(/;
+const DERIVE_RE = /\b(?:resolve|normalize|join|relative|realpath|realpathSync|basename)\s*\(/;
+const DECODE_RE = /\bdecodeURI(?:Component)?\b|\bunescape\b/;
+const ASSIGN_RE = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.*)$/;
+const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([^;]*?)\s*;?\s*$/;
+const WEAK_PREFIXES = new Set(['', '/', '\\', '.', './']);
+const BUILTIN_CALLS = /^(?:typeof|String|Number|Boolean|parseInt|parseFloat|isNaN|isFinite|Array\.isArray|Number\.isNaN|Number\.isFinite|Number\.isInteger|JSON\.\w+|Object\.\w+|decodeURIComponent|encodeURIComponent|require|console\.\w+|log|Buffer\.\w+|path\.(?:join|resolve|normalize|basename|dirname|extname))$/;
 
 const norm = (s) => String(s || '').replace(/\s*\.\s*/g, '.').replace(/\s+/g, ' ');
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const word = (name) => new RegExp(`(?<![\\w$.])${esc(name)}(?![\\w$])`);
 
 /** Normalised request-data expressions found on a masked line. */
 function taintedExpressions(maskedLine, rootRe) {
   const out = new Set();
   const re = new RegExp(rootRe.source, 'g');
   let m;
-  while ((m = re.exec(maskedLine || '')) !== null) out.add(norm(m[0]));
+  const text = maskedLine || '';
+  while ((m = re.exec(text)) !== null) {
+    let expr = norm(m[0]);
+    // `req.query.name.trim()`: the method is not part of the value.
+    if (/^\s*\(/.test(text.slice(m.index + m[0].length)) && expr.includes('.', expr.indexOf('.') + 1)) expr = expr.slice(0, expr.lastIndexOf('.'));
+    out.add(expr);
+  }
   return [...out];
 }
 
 /** Does normalised text reference `expr` as a whole token path? */
 function references(text, expr) {
   return new RegExp(`(?<![\\w$.])${esc(expr)}(?![\\w$])`).test(norm(text));
-}
-
-/** Names that carry `exprs` to the sink: plain aliases and path derivations. */
-function carriers(masked, sinkIdx, exprs) {
-  const names = [];
-  const from = Math.max(0, sinkIdx - MAX_BACK);
-  for (let pass = 0; pass < 2; pass++) {
-    for (let j = from; j < sinkIdx; j++) {
-      const m = (masked[j] || '').match(/(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.*)$/);
-      if (!m || names.includes(m[1])) continue;
-      const rhs = norm(m[2]).replace(/;\s*$/, '');
-      const live = [...exprs, ...names];
-      const plain = live.some((e) => rhs === e);
-      const derived = DERIVE_RE.test(rhs) && live.some((e) => references(rhs, e));
-      if (plain || derived) names.push(m[1]);
-    }
-  }
-  return names;
 }
 
 /** Index of the `)` closing the `(` at `open` in `text`, or -1. */
@@ -74,6 +75,26 @@ function closeParen(text, open) {
     else if (text[k] === ')' && --depth === 0) return k;
   }
   return -1;
+}
+
+/**
+ * The value a wrapper passes through: `String(x)`, `x.toString()`,
+ * `decodeURIComponent(x)`, `(x || '').trim()`, `x as string`, `x!`. A
+ * wrapped alias carries the same attacker value, so a guard on it counts.
+ */
+function unwrapValue(rhs) {
+  let s = norm(rhs).replace(/;\s*$/, '').trim();
+  for (let k = 0; k < 8; k++) {
+    const before = s;
+    s = s.replace(/\s+as\s+[\w.<>[\]| ]+$/, '').replace(/!$/, '').trim();
+    if (s.startsWith('(') && closeParen(s, 0) === s.length - 1) s = s.slice(1, -1).trim();
+    const call = s.match(/^(?:String|decodeURIComponent|decodeURI|unescape)\(/);
+    if (call && closeParen(s, call[0].length - 1) === s.length - 1) s = s.slice(call[0].length, -1).trim();
+    s = s.replace(/\.(?:toString|trim|toLowerCase|toUpperCase|normalize)\(\s*\)$/, '');
+    s = s.replace(/\s*(?:\|\||\?\?)\s*(?:''|""|``)$/, '');
+    if (s === before) break;
+  }
+  return s;
 }
 
 /** Is `expr` an argument inside a call to one of `fnRe`'s functions on this line? */
@@ -89,23 +110,154 @@ function wrappedBy(maskedLine, expr, fnRe) {
   return false;
 }
 
-function lineOf(text, pos) {
-  let n = 0;
-  for (let k = 0; k < pos && k < text.length; k++) if (text[k] === '\n') n++;
-  return n;
+/**
+ * Names that carry `exprs` toward the sink, each with the line it was assigned
+ * on: plain aliases (through value-preserving wrappers and destructuring),
+ * path derivations, and "check" variables that hold a guard result.
+ * @returns {{recs: {name: string, line: number, kind: string, rhs: string, raw: string}[], assigns: Map<string, number[]>}}
+ */
+function carriers(masked, lines, sinkIdx, exprs, isGuardOp) {
+  const recs = [];
+  const assigns = new Map();
+  const live = [...exprs];
+  for (let j = Math.max(0, sinkIdx - MAX_BACK); j < sinkIdx; j++) {
+    const code = masked[j] || '';
+    if (!code.includes('=')) continue;
+    const dm = DESTRUCTURE_RE.exec(code);
+    if (dm) {
+      const parent = unwrapValue(dm[2]);
+      for (const part of dm[1].split(',')) {
+        const [key, alias] = part.split('=')[0].split(':').map((x) => x.trim());
+        const name = alias || key;
+        if (name && exprs.includes(`${parent}.${key}`)) { recs.push({ name, line: j, kind: 'alias', rhs: '', raw: '' }); live.push(name); }
+      }
+      continue;
+    }
+    const m = ASSIGN_RE.exec(code);
+    if (!m) continue;
+    const name = m[1];
+    (assigns.get(name) || assigns.set(name, []).get(name)).push(j);
+    const start = m.index + m[0].length - m[2].length;
+    const rhs = norm(m[2]).replace(/;\s*$/, '');
+    const raw = (lines[j] || '').slice(start).replace(/;\s*$/, '');
+    const hits = live.some((e) => references(rhs, e));
+    if (!hits) continue;
+    if (live.includes(unwrapValue(rhs))) recs.push({ name, line: j, kind: 'alias', rhs, raw });
+    else if (DERIVE_RE.test(rhs)) recs.push({ name, line: j, kind: 'derived', rhs, raw });
+    else if (isGuardOp(rhs, raw)) recs.push({ name, line: j, kind: 'check', rhs, raw });
+    if (recs.length && recs[recs.length - 1].line === j && recs[recs.length - 1].kind !== 'check') live.push(name);
+  }
+  return { recs, assigns };
 }
 
-/** The if-statement starting on line g: its body text and body line range. */
-function ifStatement(masked, lines, g) {
+// ---- condition polarity -------------------------------------------------
+
+/** Split `{m, r}` (masked, raw; same offsets) at top-level `op`. */
+function splitTop(m, r, op) {
+  const parts = [];
+  let depth = 0;
+  let from = 0;
+  for (let k = 0; k < m.length; k++) {
+    const ch = m[k];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (depth === 0 && m.startsWith(op, k)) {
+      parts.push({ m: m.slice(from, k), r: r.slice(from, k) });
+      from = k + op.length;
+      k += op.length - 1;
+    }
+  }
+  parts.push({ m: m.slice(from), r: r.slice(from) });
+  return parts;
+}
+
+/** Trim whitespace and strip balanced outer parentheses (keeping offsets in step). */
+function strip(p) {
+  let { m, r } = p;
+  for (;;) {
+    const lead = m.length - m.trimStart().length;
+    m = m.trim(); r = r.slice(lead, lead + m.length);
+    if (m.startsWith('(') && closeParen(m, 0) === m.length - 1) { m = m.slice(1, -1); r = r.slice(1, -1); } else return { m, r };
+  }
+}
+
+/** Kind and polarity of one leaf test: deny-list style or allow-list style. */
+function leafKind(p, ctx) {
+  let { m, r } = strip(p);
+  let neg = false;
+  while (m.startsWith('!') && m[1] !== '=') { neg = !neg; ({ m, r } = strip({ m: m.slice(1), r: r.slice(1) })); }
+  if (/indexOf\s*\([^)]*\)\s*(?:===?|<)\s*(?:-1|0)\b/.test(r) && !/indexOf\s*\([^)]*\)\s*===?\s*0\b/.test(r)) neg = !neg;
+  if (/(?:!==|!=)\s*['"`](?:__proto__|constructor|prototype)['"`]|['"`](?:__proto__|constructor|prototype)['"`]\s*(?:!==|!=)/.test(r)) neg = !neg;
+  const deny = ctx.denyNames.some((n) => word(n).test(m)) || /['"`]\.\.['"`]/.test(r)
+    || /['"`](?:__proto__|constructor|prototype)['"`]/.test(r);
+  if (deny) return { kind: 'deny', neg };
+  if (/\bstartsWith\s*\(/.test(r) && weakPrefix(r, ctx)) return { kind: 'none', neg };
+  const allow = /\b(?:hasOwnProperty|hasOwn)\b|\.has\s*\(|\.test\s*\(|\.startsWith\s*\(|\.includes\s*\(|\bin\s+[A-Za-z_$]/.test(m)
+    || helperCallOn(m, ctx.refs);
+  return allow ? { kind: 'allow', neg } : { kind: 'none', neg };
+}
+
+/** `x.startsWith('/')`, `startsWith('')`, `startsWith(<attacker value>)` prove nothing. */
+function weakPrefix(raw, ctx) {
+  const arg = (raw.match(/\bstartsWith\s*\(\s*([^,)]*)/) || [])[1];
+  if (arg === undefined) return false;
+  const lit = arg.trim().match(/^(['"`])(.*)\1$/);
+  if (lit) return WEAK_PREFIXES.has(lit[2]);
+  return ctx.refs.some((e) => references(arg, e));
+}
+
+/** A call of a (non-builtin) helper whose argument is the guarded value. */
+function helperCallOn(masked, refs) {
+  const re = /(?<![\w$.])([A-Za-z_$][\w$.]*)\s*\(([^()]*)\)/g;
+  let m;
+  while ((m = re.exec(masked)) !== null) {
+    if (!BUILTIN_CALLS.test(m[1]) && refs.some((e) => references(m[2], e))) return true;
+  }
+  return false;
+}
+
+/** True when the condition, being TRUE, means the value was rejected. */
+function rejects(p, ctx) {
+  const ors = splitTop(strip(p).m, strip(p).r, '||');
+  if (ors.length > 1) return ors.some((o) => rejects(o, ctx));
+  if (splitTop(strip(p).m, strip(p).r, '&&').length > 1) return false;
+  const k = leafKind(p, ctx);
+  return (k.kind === 'deny' && !k.neg) || (k.kind === 'allow' && k.neg);
+}
+
+/** True when the condition, being TRUE, means the value was accepted. */
+function accepts(p, ctx) {
+  const s = strip(p);
+  const ors = splitTop(s.m, s.r, '||');
+  if (ors.length > 1) return ors.every((o) => accepts(o, ctx));
+  const ands = splitTop(s.m, s.r, '&&');
+  if (ands.length > 1) return ands.some((o) => accepts(o, ctx));
+  const k = leafKind(p, ctx);
+  return (k.kind === 'deny' && k.neg) || (k.kind === 'allow' && !k.neg);
+}
+
+// ---- statements ---------------------------------------------------------
+
+const ifCache = new WeakMap();
+
+/** The `if` statement that STARTS on line g: its condition, body and body line range. */
+function ifAt(masked, lines, g) {
+  let byLine = ifCache.get(masked);
+  if (!byLine) { byLine = new Map(); ifCache.set(masked, byLine); }
+  if (byLine.has(g)) return byLine.get(g);
+  const found = parseIf(masked, lines, g);
+  byLine.set(g, found);
+  return found;
+}
+
+function parseIf(masked, lines, g) {
+  const fm = /\bif\s*\(/.exec(masked[g] || '');
+  if (!fm) return null;
   const text = masked.slice(g, g + MAX_SPAN).join('\n');
   const rawText = lines.slice(g, g + MAX_SPAN).join('\n');
-  const m = text.match(/\bif\s*\(/);
-  if (!m) return null;
-  const open = m.index + m[0].length - 1;
+  const open = fm.index + fm[0].length - 1;
   const close = closeParen(text, open);
   if (close === -1) return null;
-  const cond = text.slice(open, close + 1);
-  const condRaw = rawText.slice(open, close + 1);
   let bodyStart = close + 1;
   while (/\s/.test(text[bodyStart] || '')) bodyStart++;
   let bodyEnd = text.indexOf('\n', bodyStart);
@@ -118,14 +270,23 @@ function ifStatement(masked, lines, g) {
     }
   }
   if (bodyEnd === -1) bodyEnd = text.length;
-  return { cond, condRaw, body: text.slice(bodyStart, bodyEnd), first: g + lineOf(text, bodyStart), last: g + lineOf(text, bodyEnd) };
+  const lineOf = (pos) => g + (text.slice(0, pos).match(/\n/g) || []).length;
+  return {
+    startCol: fm.index,
+    m: text.slice(open, close + 1),
+    r: rawText.slice(open, close + 1),
+    body: text.slice(bodyStart, bodyEnd),
+    first: lineOf(bodyStart),
+    last: lineOf(bodyEnd),
+  };
 }
 
-/** Lowest brace depth reached between the start of line g and the start of line s. */
-function scopeStaysOpen(masked, g, s) {
+/** Is the guard's enclosing block still open at the sink? Counted from the statement itself. */
+function scopeStaysOpen(masked, g, s, startCol) {
   let depth = 0;
   for (let j = g; j < s; j++) {
-    for (const ch of masked[j] || '') {
+    const text = j === g ? (masked[j] || '').slice(startCol) : (masked[j] || '');
+    for (const ch of text) {
       if (ch === '{') depth++;
       else if (ch === '}' && --depth < 0) return false;
     }
@@ -133,17 +294,76 @@ function scopeStaysOpen(masked, g, s) {
   return true;
 }
 
-function guardLineCovers(ctx, g) {
-  const { lines, masked, sinkIdx, refs, isGuardOp } = ctx;
-  if (!(masked[g] || '').trim()) return false;
-  const stmt = ifStatement(masked, lines, g);
-  if (stmt && isGuardOp(stmt.cond, stmt.condRaw) && refs.some((r) => references(stmt.cond, r))) {
-    if (sinkIdx >= stmt.first && sinkIdx <= stmt.last) return true; // sink inside the guarded body
-    return EXIT_RE.test(stmt.body) && stmt.last < sinkIdx && scopeStaysOpen(masked, g, sinkIdx);
+/** Carriers usable by a guard on line g: assigned before it, not reassigned before the sink. */
+function refsAt(ctx, g) {
+  const out = [...ctx.tainted];
+  const checks = [];
+  for (const rec of ctx.recs) {
+    if (rec.line >= g) continue;
+    const later = (ctx.assigns.get(rec.name) || []).some((l) => l > g && l < ctx.sinkIdx);
+    if (later) continue;
+    (rec.kind === 'check' ? checks : out).push(rec.kind === 'check' ? rec : rec.name);
   }
-  const raw = lines[g] || '';
-  return ASSERT_RE.test(masked[g]) && isGuardOp(raw, raw) && refs.some((r) => references(masked[g], r))
-    && scopeStaysOpen(masked, g, sinkIdx);
+  return { refs: out, checks };
+}
+
+/** Replace check variables in a condition by the check they hold. */
+function expandChecks(cond, checks) {
+  let m = cond.m;
+  let r = cond.r;
+  for (const c of checks) {
+    if (!word(c.name).test(m)) continue;
+    m = m.replace(new RegExp(`(?<![\\w$.])${esc(c.name)}(?![\\w$])`, 'g'), `(${c.rhs})`);
+    r = r.replace(new RegExp(`(?<![\\w$.])${esc(c.name)}(?![\\w$])`, 'g'), `(${c.raw})`);
+  }
+  return { m, r };
+}
+
+function ifCovers(ctx, g, stmt) {
+  const { refs, checks } = refsAt(ctx, g);
+  const { m, r } = expandChecks(stmt, checks);
+  if (!refs.some((e) => references(m, e))) return false;
+  const kctx = { refs, denyNames: ctx.denyNames };
+  if (!(ctx.isGuardOp(m, r) || helperCallOn(m, refs) || checks.length)) return false;
+  if (ctx.decodes && !DECODE_RE.test(r)) return false;
+  const cond = { m, r };
+  if (ctx.sinkIdx >= stmt.first && ctx.sinkIdx <= stmt.last) return accepts(cond, kctx);
+  return rejects(cond, kctx) && EXIT_RE.test(stmt.body) && stmt.last < ctx.sinkIdx
+    && scopeStaysOpen(ctx.masked, g, ctx.sinkIdx, stmt.startCol);
+}
+
+/** `switch (x) { … default: return … }` narrows x to the listed cases. */
+function switchCovers(ctx, g, names) {
+  const { masked, sinkIdx } = ctx;
+  const sm = /\bswitch\s*\(/.exec(masked[g] || '');
+  if (!sm) return false;
+  const text = masked.slice(g, g + MAX_SPAN * 3).join('\n');
+  const open = sm.index + sm[0].length - 1;
+  const close = closeParen(text, open);
+  if (close === -1 || !names.some((e) => references(text.slice(open, close + 1), e))) return false;
+  const bs = text.indexOf('{', close);
+  let depth = 0;
+  let end = -1;
+  for (let k = bs; k >= 0 && k < text.length; k++) {
+    if (text[k] === '{') depth++;
+    else if (text[k] === '}' && --depth === 0) { end = k; break; }
+  }
+  if (end === -1) return false;
+  const last = g + (text.slice(0, end).match(/\n/g) || []).length;
+  const def = /\bdefault\s*:([\s\S]*)$/.exec(text.slice(bs, end));
+  return !!def && EXIT_RE.test(def[1]) && last < sinkIdx && scopeStaysOpen(masked, g, sinkIdx, sm.index);
+}
+
+function assertCovers(ctx, g) {
+  const code = ctx.masked[g] || '';
+  const am = ASSERT_RE.exec(code);
+  if (!am) return false;
+  const { refs } = refsAt(ctx, g);
+  const close = closeParen(code, am.index + am[0].length - 1);
+  const inner = { m: code.slice(am.index + am[0].length, close === -1 ? code.length : close), r: '' };
+  inner.r = (ctx.lines[g] || '').slice(am.index + am[0].length, am.index + am[0].length + inner.m.length);
+  return refs.some((e) => references(inner.m, e)) && ctx.isGuardOp(inner.m, inner.r)
+    && accepts(inner, { refs, denyNames: ctx.denyNames }) && scopeStaysOpen(ctx.masked, g, ctx.sinkIdx, am.index);
 }
 
 /**
@@ -153,21 +373,42 @@ function guardLineCovers(ctx, g) {
  * @param {number}   a.sinkIdx     0-based sink line
  * @param {string[]} a.tainted     expressions reaching the sink (taintedExpressions)
  * @param {(condMasked: string, condRaw: string) => boolean} a.isGuardOp
- *        does this condition perform the guard operation? Tested on raw text
- *        too, because the operand may be a string (`includes('..')`).
+ *        does this condition perform the guard operation?
+ * @param {string[]} [a.denyNames] identifiers that name a deny-list (a hit
+ *        means REJECT), e.g. a `BLOCKED` array of `__proto__`/`constructor`
  * @returns {boolean} true when a guard on the SAME value dominates the sink
  */
-function guardCoversSink({ lines, masked, sinkIdx, tainted, isGuardOp }) {
+function guardCoversSink({ lines, masked, sinkIdx, tainted, isGuardOp, denyNames = [] }) {
   if (!tainted || tainted.length === 0) return false;
-  const refs = [...tainted, ...carriers(masked, sinkIdx, tainted)];
-  const ctx = { lines, masked, sinkIdx, refs, isGuardOp };
-  const sameLine = (masked[sinkIdx] || '');
-  if (isGuardOp(sameLine, lines[sinkIdx] || '') && /&&|\?|\|\|/.test(sameLine)
-    && refs.some((r) => references(sameLine, r))) return true;
-  for (let g = sinkIdx - 1; g >= Math.max(0, sinkIdx - MAX_BACK); g--) {
-    if (guardLineCovers(ctx, g)) return true;
+  const sinkCode = masked[sinkIdx] || '';
+  const sameLine = isGuardOp(sinkCode, lines[sinkIdx] || '') && /&&|\?|\|\|/.test(sinkCode)
+    && tainted.some((e) => references(sinkCode, e));
+  if (sameLine) return true;
+  const from = Math.max(0, sinkIdx - MAX_BACK);
+  let ctx = null;
+  for (let g = sinkIdx - 1; g >= from; g--) {
+    const code = masked[g] || '';
+    if (!/\b(?:if|switch)\s*\(|\w\s*\(/.test(code)) continue;
+    if (!ctx) {
+      const { recs, assigns } = carriers(masked, lines, sinkIdx, tainted, isGuardOp);
+      const decodes = tainted.some((e) => wrappedBy(sinkCode, e, DECODE_RE));
+      ctx = { lines, masked, sinkIdx, tainted, isGuardOp, denyNames, recs, assigns, decodes };
+    }
+    const stmt = ifAt(masked, lines, g);
+    const covered = stmt ? ifCovers(ctx, g, stmt)
+      : /\bswitch\s*\(/.test(code) ? switchCovers(ctx, g, refsAt(ctx, g).refs) : assertCovers(ctx, g);
+    if (covered) return true;
   }
   return false;
 }
 
-module.exports = { guardCoversSink, taintedExpressions, wrappedBy, references, carriers };
+/** For other rules: does an earlier `switch` with an exiting default narrow one of `names` before line `idx`? */
+function narrowedBySwitch(lines, masked, idx, names) {
+  const ctx = { lines, masked, sinkIdx: idx };
+  for (let g = idx - 1; g >= Math.max(0, idx - MAX_BACK); g--) {
+    if (/\bswitch\s*\(/.test(masked[g] || '') && switchCovers(ctx, g, names)) return true;
+  }
+  return false;
+}
+
+module.exports = { guardCoversSink, taintedExpressions, wrappedBy, references, carriers, unwrapValue, narrowedBySwitch };

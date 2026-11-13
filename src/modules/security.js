@@ -1235,7 +1235,7 @@ class SecurityModule extends BaseModule {
     // `something[req.body…] = ` / `[req.query…]` / `[req.params…]`, also
     // ctx/request/event for Koa/Lambda-style handlers.
     const SINK_RE =
-      /[\w$\].]\s*\[\s*(?:req|request|ctx|event)\.(?:body|query|params|payload)\b[^\]]*\]\s*=(?!=)/;
+      new RegExp(String.raw`[\w$\].]\s*\[\s*${REQUEST_DATA_RE.source}[^\]]*\]\s*=(?!=)`);
 
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file);
@@ -1297,11 +1297,9 @@ class SecurityModule extends BaseModule {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
 
-    const FS_SINK_RE =
-      /\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\([^)]*(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload)\b/;
+    const FS_SINK_RE = new RegExp(String.raw`\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\([^)]*${REQUEST_DATA_RE.source}`);
     // sendFile/download take a path just as directly.
-    const RES_SINK_RE =
-      /\bres\s*\.\s*(?:sendFile|download)\s*\([^)]*(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload)\b/;
+    const RES_SINK_RE = new RegExp(String.raw`\bres\s*\.\s*(?:sendFile|download)\s*\([^)]*${REQUEST_DATA_RE.source}`);
 
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file);
@@ -1349,7 +1347,7 @@ class SecurityModule extends BaseModule {
     if (tainted.some((e) => wrappedBy(code, e, /\bbasename/))) return true;
     // The actual defences. path.join is NOT one of them.
     const isGuardOp = (cond, raw) =>
-      /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)/i.test(raw);
+      /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|(?:allow|safe|white|valid|known|permit)\w*\s*\.\s*(?:has|includes)\s*\(/i.test(raw);
     return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp });
   }
 
@@ -1360,8 +1358,8 @@ class SecurityModule extends BaseModule {
    */
   _pollutionGuarded(lines, masked, i, sinkText) {
     const tainted = taintedExpressions(sinkText, REQUEST_DATA_RE);
-    const target = ((masked[i] || '').match(/([\w$.]+)\s*\[\s*(?:req|request|ctx|event)\./) || [])[1];
-    const POISON = /__proto__|\bconstructor\b|\bprototype\b|hasOwnProperty|\bhasOwn\b/;
+    const target = ((masked[i] || '').match(new RegExp(String.raw`([\w$.]+)\s*\[\s*${REQUEST_DATA_RE.source}`)) || [])[1];
+    const POISON = /__proto__|\bconstructor\b|\bprototype\b|hasOwnProperty|\bhasOwn\b|\.has\s*\(|\.test\s*\(|\bin\s+[A-Za-z_$]/;
     const from = Math.max(0, i - 40);
     if (target) {
       const t = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1372,10 +1370,10 @@ class SecurityModule extends BaseModule {
     const lists = [];
     for (let j = from; j < i; j++) {
       const d = (masked[j] || '').match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
-      if (d && POISON.test(lines.slice(j, j + 3).join(' '))) lists.push(d[1]);
+      if (d && /__proto__|\bconstructor\b|\bprototype\b/.test(lines.slice(j, j + 3).join(' '))) lists.push(d[1]);
     }
     const isGuardOp = (cond, raw) => POISON.test(raw) || lists.some((n) => new RegExp(`\\b${n}\\b`).test(cond));
-    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp });
+    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, denyNames: lists });
   }
 
   /**
@@ -1386,6 +1384,7 @@ class SecurityModule extends BaseModule {
   _checkReflectedXss(projectRoot, result) {
     this._requestSinkRule(projectRoot, result, findReflectedXss, {
       id: 'reflected-xss',
+      prefilter: /\b(?:res|response)\b/,
       message: (at) => `${at} HIGH: request data is concatenated into an HTML response body — a crafted value runs script in the visitor's browser (reflected XSS)`,
       suggestion: 'Escape the value with an HTML escaper before it enters the markup (escapeHtml(value)), or send it as JSON / text/plain, or render through a template engine that escapes by default.',
     });
@@ -1399,6 +1398,7 @@ class SecurityModule extends BaseModule {
   _checkHardcodedJwtSecret(projectRoot, result) {
     this._requestSinkRule(projectRoot, result, findHardcodedJwtSecret, {
       id: 'jwt-hardcoded-secret',
+      prefilter: /jwt|jsonwebtoken|\bsign\s*\(|\bverify\s*\(/i,
       message: (at) => `${at} HIGH: the JWT signing/verification secret is a string literal in source — anyone who can read the code can forge tokens`,
       suggestion: 'Read the secret from an environment variable or a secrets manager and rotate the one that was committed.',
     });
@@ -1412,6 +1412,9 @@ class SecurityModule extends BaseModule {
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      // Cheap text test first: masking is the expensive part, and most files
+      // never mention the sink at all.
+      if (!spec.prefilter.test(content)) continue;
       const lines = content.split(/\r?\n/);
       const hit = finder(lines, this._maskedLines(content))[0];
       if (!hit) continue;

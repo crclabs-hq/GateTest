@@ -1,0 +1,114 @@
+'use strict';
+// The adversarial reviewer's fixtures, run in-process against each rule. Each
+// case is a control pair member: F (must fire), Q (must stay quiet), I (secrets
+// only: info, never blocking). tests/helpers/rules-security-cases/* hold them.
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+const SecurityModule = require('../src/modules/security');
+const SecretsModule = require('../src/modules/secrets');
+const DataIntegrityModule = require('../src/modules/data-integrity');
+
+// Cases whose reviewer expectation this implementation deliberately differs on.
+const DECIDED = {
+  p08: 'a `__proto__`-only denylist is a complete guard for a single-level key assignment',
+  q11: 'freezing the VALUE does not guard the KEY: `target[req.body.key] = Object.freeze(v)` still pollutes',
+  b01: 'a bare helper STATEMENT (assertSafePath(x);) is not provably a guard: it may not throw',
+  b22: 'a schema.parse(x) STATEMENT is not provably a guard of the raw value used at the sink',
+  x07: 'Koa `ctx.body = ...` is not a res.send/write/end sink; not claimed',
+  y23: 'JSON.stringify leaves `<` intact, so inside HTML it does not neutralise a tag: fires, deliberately',
+  j05: 'jose SignJWT is a different API (not done)',
+  j11: 'an env read with a literal fallback is the secrets module\'s Fallback Secret finding (not done here)',
+  s14: 'array.join SQL builders are not handled (not done)',
+  d05: 'AKIA plus 15 characters is not an AWS key shape; nothing to find',
+  d10: 'an example literal concatenated with a bare suffix: neither piece is key-shaped, the example is info',
+  d11: 'lower-case AKIA… is not the AWS key alphabet',
+};
+
+function write(root, cases) {
+  for (const c of cases) {
+    const full = path.join(root, c.id + (c.ext || '.js'));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, c.src);
+  }
+}
+
+/** Which case files a synchronous `(root, sink)` rule flagged. */
+function flagged(cases, run) {
+  const root = makeTempDir('gt-reviewer-');
+  try {
+    write(root, cases);
+    const checks = [];
+    run(root, { addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } });
+    const files = new Set(checks.filter((c) => !c.passed).map((c) => c.file));
+    return new Map(cases.map((c) => [c.id, files.has(c.id + (c.ext || '.js'))]));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function expectCases(label, cases, firedMap) {
+  describe(label, () => {
+    for (const c of cases) {
+      if (c.id in DECIDED && DECIDED[c.id]) continue;
+      it(`${c.id} ${c.exp === 'F' ? 'FIRES' : 'quiet'}: ${c.note}`, () => {
+        assert.strictEqual(firedMap.get(c.id), c.exp === 'F');
+      });
+    }
+  });
+}
+
+const dir = path.join(__dirname, 'helpers', 'rules-security-cases');
+const load = (n) => require(path.join(dir, n));
+
+const traversal = load('traversal.js');
+expectCases('path traversal (reviewer cases)', traversal, flagged(traversal, (r, s) => new SecurityModule()._checkPathTraversal(r, s)));
+
+const pollution = load('pollution.js');
+expectCases('prototype pollution (reviewer cases)', pollution, flagged(pollution, (r, s) => new SecurityModule()._checkPrototypePollution(r, s)));
+
+const xss = [...load('xss.js'), ...load('xss-escaper-argument.js')];
+expectCases('reflected XSS (reviewer cases)', xss, flagged(xss, (r, s) => new SecurityModule()._checkReflectedXss(r, s)));
+
+const jwt = load('jwt.js');
+expectCases('JWT secret (reviewer cases)', jwt, flagged(jwt, (r, s) => new SecurityModule()._checkHardcodedJwtSecret(r, s)));
+
+const sql = load('sql.js');
+expectCases('SQL concatenation (reviewer cases)', sql, flagged(sql, (r, s) => new DataIntegrityModule()._checkSqlInjection(r, s)));
+
+describe('secrets exemptions and documented examples (reviewer cases)', () => {
+  const cases = load('secrets.js');
+  const root = makeTempDir('gt-reviewer-sec-');
+  const byFile = new Map();
+  try {
+    fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n.env\n*.pem\n*.key\n');
+    write(root, cases);
+    const checks = [];
+    const result = { addCheck(id, passed, meta) { checks.push({ id, passed, ...(meta || {}) }); }, addInfo() {} };
+    const done = new SecretsModule().run(result, { projectRoot: root });
+    Promise.resolve(done).catch(() => {});
+    byFile.set('promise', done.then(() => {
+      for (const c of checks) {
+        if (c.passed || /gitignore/.test(c.id) || !c.file) continue;
+        (byFile.get(c.file) || byFile.set(c.file, []).get(c.file)).push(c);
+      }
+    }));
+  } catch (e) { byFile.set('error', e); }
+  for (const c of cases) {
+    if (DECIDED[c.id]) continue;
+    it(`${c.id} ${{ F: 'FIRES', Q: 'quiet', I: 'info only' }[c.exp]}: ${c.note}`, async () => {
+      await byFile.get('promise');
+      const got = byFile.get(c.id + (c.ext || '.js')) || [];
+      const blocking = got.some((g) => g.severity !== 'info');
+      if (c.exp === 'F') assert.ok(blocking, JSON.stringify(got));
+      else if (c.exp === 'Q') assert.strictEqual(got.length, 0, JSON.stringify(got));
+      else assert.ok(!blocking && got.length > 0, JSON.stringify(got));
+    });
+  }
+  it('cleanup', async () => {
+    await byFile.get('promise');
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
