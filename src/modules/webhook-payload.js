@@ -33,6 +33,8 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
 const { ROUTE_OBJECTS, hasMutatingHandler } = require('../core/route-grammar');
+const { maskSource } = require('../core/source-strip');
+const { signatureHeaderRead, verifiesBeforeUse, authGateBeforeUse } = require('../core/webhook-verification');
 
 // ─── patterns ─────────────────────────────────────────────────────────────
 
@@ -47,6 +49,9 @@ const WEBHOOK_PATH_WORDS = String.raw`(?:webhook|hook|event|callback|ipn)`;
 const WEBHOOK_ROUTE_RE = new RegExp(
   String.raw`\b${ROUTE_OBJECTS}\s*\.\s*post\s*\(\s*['"\x60]([^'"\x60,]*${WEBHOOK_PATH_WORDS}[^'"\x60,]*)['"\x60]`, 'gi',
 );
+// Any POST route: its path need not say webhook. It is a webhook receiver anyway when its handler READS a provider
+// signature header (`stripe-signature`, `x-hub-signature-256`, `x-slack-signature`, any `*-hmac-*`).
+const ANY_POST_ROUTE_RE = new RegExp(String.raw`\b${ROUTE_OBJECTS}\s*\.\s*post\s*\(\s*['"\x60]([^'"\x60,]*)['"\x60]`, 'gi');
 const WEBHOOK_DECORATOR_RE = new RegExp(
   String.raw`@Post\s*\(\s*['"\x60]([^'"\x60]*${WEBHOOK_PATH_WORDS}[^'"\x60]*)['"\x60]\s*\)`, 'gi',
 );
@@ -56,6 +61,8 @@ const WEBHOOK_DECORATOR_RE = new RegExp(
 // App Router / Hono / Elysia `await req.json()` / `await c.req.json()`.
 const BODY_ACCESS_RE   = /\b(?:req|request)\s*\.\s*body\s*\.\s*[a-zA-Z_$]|\bctx\s*\.\s*request\s*\.\s*body\b|\bawait\s+(?:req|request|c\s*\.\s*req)\s*\.\s*json\s*\(/;
 
+// Shape/schema validation only. A signature header, an HMAC or a verifier call is NOT here: reading or mentioning one
+// proves nothing, so verification is credited only when it gates the body use (src/core/webhook-verification.js).
 const VALIDATION_SIGNALS = [
   // Zod / Valibot / any schema library with a parse: `schema.parse(req.body)`,
   // `.safeParse(await req.json())`, `v.parse(Schema, body)`
@@ -75,16 +82,6 @@ const VALIDATION_SIGNALS = [
   /validate\s*\(\s*(?:schema|[a-zA-Z]+Schema)\s*,\s*(?:req|request)\s*\.\s*body/,
   // Manual type checks
   /typeof\s+(?:req|request)\s*\.\s*body/,
-  // Stripe signature verification (proves the payload is authentic)
-  /stripe\s*\.\s*webhooks\s*\.\s*constructEvent/,
-  /webhook(?:s)?\s*\.\s*constructEvent/,
-  // GitHub / generic HMAC signature
-  /crypto\s*\.\s*createHmac/,
-  /x-hub-signature|x-stripe-signature|x-github-event/i,
-  // any provider's signature header, a verify*Signature helper, or a signing secret
-  /\bx-[\w-]*signature\b|\bverify\w*Signature\s*\(|\bsigning[_-]?secret\b/i,
-  // Svix / Clerk webhook verification
-  /svix|wh\.verify|webhook\.verify/i,
 ];
 
 // The body held in a name: `const event = req.body`, `const { data } = await req.json()`.
@@ -130,17 +127,6 @@ function aliasValidated(body) {
   });
 }
 
-// An authentication check that dominates the body use: the caller already proved who it is (a local-only or
-// bearer/session gate, or a shared-secret header compared before the body is read). Such an endpoint reading
-// req.body is an authenticated internal API, not an unvalidated third-party webhook: warning, not error.
-const AUTH_GATE_RE = new RegExp(
-  String.raw`\b(?:is(?:Local\w*|Auth\w*)|require(?:Auth|Login|Admin)\w*|authenticate\w*|authorize\w*|verify(?:Token|Auth|Jwt|Bearer)\w*|checkAuth\w*)\s*\(` +
-  String.raw`|\b(?:req|request)\s*\.\s*(?:user|auth|session)\b` +
-  String.raw`|\b(?:req|request)\s*\.\s*(?:header|get)\s*\(\s*['"][\w-]*(?:token|secret|key|auth)[\w-]*['"]` +
-  String.raw`|\bheaders\s*\[\s*['"][\w-]*(?:token|secret|key|auth)[\w-]*['"]\s*\]`,
-  'i',
-);
-
 // ─── module ────────────────────────────────────────────────────────────────
 
 
@@ -185,28 +171,34 @@ class WebhookPayloadValidator extends BaseModule {
         (/(?:^|\/)hooks?\//.test(relUnix) && hasMutatingHandler(content))
       );
 
+      // Strings and comments blanked, offsets kept: every decision below is made on code, never on a comment or a string.
+      const masked = maskSource(content, rel);
+
       // Extract handler bodies for webhook routes
       const handlerBodies = isWebhookFile
-        ? [{ body: content, route: rel, line: 1 }]
-        : this._extractWebhookHandlers(content);
+        ? [{ body: content, route: rel, line: 1, start: 0, middleware: '' }]
+        : this._extractWebhookHandlers(content, masked);
 
-      for (const { body, route, line } of handlerBodies) {
+      for (const { body, route, line, start, middleware } of handlerBodies) {
         webhookHandlers++;
+        const code = masked.slice(start, start + body.length);
 
         // Check if body is accessed
-        if (!BODY_ACCESS_RE.test(body) && !aliasBodyAccessed(body)) continue;
+        if (!BODY_ACCESS_RE.test(code) && !aliasBodyAccessed(code)) continue;
 
-        // Check for validation signal
-        const validated = VALIDATION_SIGNALS.some(re => re.test(body)) || aliasValidated(body);
+        // Shape validation, or a verification that gates the body use
+        const validated = VALIDATION_SIGNALS.some(re => re.test(code)) || aliasValidated(code) || verifiesBeforeUse(code);
         if (validated) continue;
 
         unvalidated++;
-        const authenticated = AUTH_GATE_RE.test(body);
+        const authenticated = authGateBeforeUse(code, middleware);
+        const signatureOnly = signatureHeaderRead(code, body);
+        const what = signatureOnly ? 'a signature header is read but never verified (nothing compares it before the body is used)' : 'accesses `req.body.*` without schema validation';
         result.addCheck(`webhook-payload:unvalidated:${rel}:${route || 'handler'}`, false, {
           severity: authenticated ? 'warning' : 'error',
           message: authenticated
-            ? `Authenticated callback at \`${rel}:${line}\` reads \`req.body\` without schema validation (an auth check precedes the body use, so this is not an open webhook)`
-            : `Webhook handler at \`${rel}:${line}\` accesses \`req.body.*\` without schema validation`,
+            ? `Authenticated callback at \`${rel}:${line}\` reads \`req.body\` without schema validation (an auth check that exits on failure precedes the body use, so this is not an open webhook)`
+            : `Webhook handler at \`${rel}:${line}\` ${what}`,
           file: rel,
           line,
           fix: `Add Zod validation: \`const payload = PayloadSchema.safeParse(req.body); if (!payload.success) return res.status(400).json({ error: 'Invalid payload' });\``,
@@ -237,24 +229,50 @@ class WebhookPayloadValidator extends BaseModule {
     }
   }
 
-  _extractWebhookHandlers(content) {
+  _extractWebhookHandlers(content, masked = content) {
     const handlers = [];
+    const seen = new Set();
+    const take = (index, route, body, middleware = '') => {
+      const start = content.indexOf(body, index);
+      if (start < 0 || seen.has(start)) return;
+      seen.add(start);
+      handlers.push({ body, route, line: content.slice(0, index).split(/\r?\n/).length, start, middleware });
+    };
     for (const re of [WEBHOOK_ROUTE_RE, WEBHOOK_DECORATOR_RE]) {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(content)) !== null) {
-        const route   = m[1];
-        const lineNo  = content.slice(0, m.index).split(/\r?\n/).length;
         // For a decorator the body is the method that follows; its
         // signature (`@Body() dto: CreateDto`) is part of what we judge.
-        const body    = re === WEBHOOK_DECORATOR_RE
-          ? content.slice(m.index, m.index + 200) + this._extractFunctionBody(content, m.index + m[0].length)
-          : this._extractFunctionBody(content, m.index);
-        handlers.push({ body, route, line: lineNo });
+        let body;
+        if (re === WEBHOOK_DECORATOR_RE) {
+          const fn = this._extractFunctionBody(content, m.index + m[0].length);
+          body = content.slice(m.index, content.indexOf(fn, m.index + m[0].length) + fn.length); // decorator + signature + body, contiguous
+        } else {
+          body = this._extractFunctionBody(content, m.index);
+        }
+        take(m.index, m[1], body, this._middlewareBetween(masked, m.index + m[0].length, content.indexOf(body, m.index)));
       }
       re.lastIndex = 0;
     }
+    // A route whose path does not say webhook is still a receiver when its handler reads a provider signature header.
+    ANY_POST_ROUTE_RE.lastIndex = 0;
+    let any;
+    while ((any = ANY_POST_ROUTE_RE.exec(content)) !== null) {
+      const body = this._extractFunctionBody(content, any.index);
+      const start = content.indexOf(body, any.index);
+      if (start < 0 || seen.has(start)) continue;
+      if (signatureHeaderRead(masked.slice(start, start + body.length), body)) take(any.index, any[1], body, this._middlewareBetween(masked, any.index + any[0].length, start));
+    }
     return handlers;
+  }
+
+  /** The route's middleware arguments: the text between the path and the handler (`, requireAuth, async (req, res) =>`). */
+  _middlewareBetween(masked, from, bodyStart) {
+    if (bodyStart < from) return '';
+    const between = masked.slice(from, bodyStart);
+    const handler = between.search(/\b(?:async|function)\b|\(\s*(?:req|request|ctx|c)\b|\b(?:req|request|ctx|c)\s*=>/);
+    return handler === -1 ? between : between.slice(0, handler);
   }
 
   _extractFunctionBody(content, startIdx) {
