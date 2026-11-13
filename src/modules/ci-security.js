@@ -77,6 +77,9 @@ const TRIGGER_KEY_RE = /^["']?on["']?\s*:\s*(.*)$/;
 const EVENT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const unquote = (t) => t.trim().replace(/^["']|["']$/g, '');
 
+/** Net open brackets in a flow value; above zero means it continues on the next line. */
+const flowDepth = (text) => [...text].reduce((d, ch) => d + ('[{'.includes(ch) ? 1 : (']}'.includes(ch) ? -1 : 0)), 0);
+
 /** Top-level entries of a flow value (`[a, b]` or `{ a: {}, b: }`); each entry's name is the text before any colon. */
 function flowEvents(value) {
   const inner = value.replace(/^[[{]/, '').replace(/[\]}]\s*$/, '');
@@ -101,16 +104,25 @@ function workflowTriggers(lines) {
   const events = new Set();
   let inOn = false;
   let childIndent = -1;
+  let flowBuf = null; // a flow sequence/mapping still open across lines
   for (const raw of lines) {
     const line = raw.replace(/(^|\s)#.*$/, '').replace(/\s+$/, '');
     if (!line.trim()) continue;
+    if (flowBuf !== null) {
+      flowBuf += ' ' + line.trim();
+      if (flowDepth(flowBuf) <= 0) { flowEvents(flowBuf).forEach((e) => events.add(e)); flowBuf = null; }
+      continue;
+    }
     const indent = line.length - line.trimStart().length;
     if (indent === 0) {
       const m = TRIGGER_KEY_RE.exec(line);
       inOn = Boolean(m);
       childIndent = -1;
       const value = m ? m[1].trim() : '';
-      if (/^[[{]/.test(value)) flowEvents(value).forEach((e) => events.add(e));
+      if (/^[[{]/.test(value)) {
+        if (flowDepth(value) > 0) flowBuf = value;
+        else flowEvents(value).forEach((e) => events.add(e));
+      }
       else if (value) events.add(unquote(value));
       continue;
     }

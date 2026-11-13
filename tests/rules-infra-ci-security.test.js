@@ -75,3 +75,29 @@ describe('ciSecurity pwn-request: on: trigger in every YAML form', () => {
     });
   }
 });
+
+describe('ciSecurity pwn-request: flow sequence spanning lines', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ri-ci2-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const wf = (on) => ['permissions: { contents: read }', ...on, ...HEAD_CHECKOUT].join('\n');
+
+  it('fires for on: [push,\\n  pull_request_target]', async () => {
+    write(tmp, wf(['on: [push,', '  pull_request_target]']));
+    assert.ok(has(await scan(tmp), 'ci-security:pwn-request:'));
+  });
+  it('fires for a multi-line list with a comment and a closing bracket line', async () => {
+    write(tmp, wf(['on: [', '  push, # main', '  pull_request_target,', ']']));
+    assert.ok(has(await scan(tmp), 'ci-security:pwn-request:'));
+  });
+  it('control: [push,\\n  pull_request] stays quiet', async () => {
+    write(tmp, wf(['on: [push,', '  pull_request]']));
+    const r = await scan(tmp);
+    assert.ok(!has(r, 'ci-security:pwn-request:'));
+    assert.ok(!has(r, 'ci-security:pr-target:'));
+  });
+  it('control: a key after the closed list is not read as a trigger', async () => {
+    write(tmp, wf(['on: [push,', '  pull_request]', 'pull_request_target: x']));
+    assert.ok(!has(await scan(tmp), 'ci-security:pwn-request:'));
+  });
+});
