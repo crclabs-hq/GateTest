@@ -70,6 +70,7 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
+const { nestedQuantifier, overlappingAlternation } = require('../core/regex-ambiguity');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -93,19 +94,6 @@ const TAINT_RE = /\b(?:req|request|ctx|event|input|body|query|params?|headers?|c
 // These run against the *source text* of a regex, not via `new RegExp`
 // (we don't want to actually execute untrusted patterns). Each pattern
 // is conservative — matches must be syntactically unambiguous.
-
-// Nested quantifier: `(X+)+`, `(X*)*`, `(X+)*`, `(X*)+`
-// Inner X is one of: `.` / `\w` / `\d` / `\s` / `[...]` / `[^...]`
-const NESTED_QUANT_RE = /\(\s*(?:\?\s*:)?(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)\s*[*+]/;
-
-// Nested quantifier (variant): `(?:[abc]+)*`, `(?:\d+)+`
-const NESTED_QUANT_NONCAP_RE = /\(\?\s*:\s*(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)\s*[*+]/;
-
-// Alternation with overlap: `(a|a)*`, `(\d|\d+)*`
-// Conservative: same branch repeated, or one branch is a prefix of
-// another inside a quantified group.
-const ALT_OVERLAP_RE = /\((?:\?\s*:)?\s*([^()|]+)\s*\|\s*\1[+*]?\s*\)\s*[*+]/;
-const ALT_PREFIX_RE = /\((?:\?\s*:)?\s*(\\[dws]|[A-Za-z])\s*\|\s*\1[+*]\s*\)\s*[*+]/;
 
 // Greedy `.*` / `.+` with trailing literal — only flag when the
 // expression is truly unanchored AND contains the `.*` twice with a
@@ -208,10 +196,10 @@ class RedosModule extends BaseModule {
         if (suppressed) continue;
         const sev = isTest ? 'warning' : 'error';
 
-        if (NESTED_QUANT_RE.test(pat) || NESTED_QUANT_NONCAP_RE.test(pat)) {
-          result.addCheck(`redos:nested-quantifier:${rel}:${lineNo}`, false, {
+        if (overlappingAlternation(pat)) {
+          result.addCheck(`redos:overlapping-alternation:${rel}:${lineNo}`, false, {
             severity: sev,
-            message: `Nested quantifier in regex — catastrophic backtracking risk: /${this._truncate(pat)}/`,
+            message: `Alternation with overlapping branches inside quantifier: /${this._truncate(pat)}/`,
             file: rel,
             line: lineNo,
             pattern: this._truncate(pat),
@@ -219,10 +207,10 @@ class RedosModule extends BaseModule {
           issues += 1;
           continue;
         }
-        if (ALT_OVERLAP_RE.test(pat) || ALT_PREFIX_RE.test(pat)) {
-          result.addCheck(`redos:overlapping-alternation:${rel}:${lineNo}`, false, {
+        if (nestedQuantifier(pat)) {
+          result.addCheck(`redos:nested-quantifier:${rel}:${lineNo}`, false, {
             severity: sev,
-            message: `Alternation with overlapping branches inside quantifier: /${this._truncate(pat)}/`,
+            message: `Nested quantifier in regex — catastrophic backtracking risk: /${this._truncate(pat)}/`,
             file: rel,
             line: lineNo,
             pattern: this._truncate(pat),
