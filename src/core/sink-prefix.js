@@ -42,12 +42,22 @@ const OS_BOUND = /\b(?:const|let|var)\s+os\s*=\s*require\(\s*['"](?:node:)?os['"
 const FILESYSTEM_ROOT = /^(?:[\\/]*|[A-Za-z]:[\\/]*)$/;
 const TRAILING_PLUS = /\+\s*$/;
 const TEMPLATE_HOLE_END = /\$\{\s*$/;
+// A cache keyed by scanned text must not grow without bound across scans of a long-lived worker: cleared past this many entries.
+const VALUE_REGEX_CACHE_MAX = 256;
 const valueRegexCache = new Map();
 const osCache = new WeakMap();
 
-/** Is `value` (statically known) a filesystem root: nothing a request value could be confined under? */
+/**
+ * Is `value` (statically known) a filesystem root: nothing a request value could be confined
+ * under? THE one place a static prefix is judged, for `+` chains, templates, consts, imported
+ * consts, path.join and sendFile roots alike: backslashes are read as separators and the value
+ * is path-normalised first, so '/./', '/.', '/../', '/srv/..' and '/srv/x/../../' are all the
+ * root, while './', '.', '../' and '/srv/data/../public/' (really /srv/public/) are not.
+ */
 function isFilesystemRoot(value) {
-  return value !== null && FILESYSTEM_ROOT.test(value);
+  if (value === null) return false;
+  if (value === '') return true;
+  return FILESYSTEM_ROOT.test(nodePath.normalize(value.replace(/\\/g, '/')));
 }
 
 /** Does `os` in this file name Node's os module (declared exactly once that way)? Answered once per file. */
@@ -145,7 +155,11 @@ function identifierConstant(name, ctx, depth, seen) {
 /** The value's first occurrence on the masked line, as a regex tolerant of spaces around dots (built once per expression). */
 function valueRegex(expr) {
   let re = valueRegexCache.get(expr);
-  if (!re) { re = new RegExp(esc(expr).replace(/\\\./g, '\\s*\\.\\s*')); valueRegexCache.set(expr, re); }
+  if (!re) {
+    re = new RegExp(esc(expr).replace(/\\\./g, '\\s*\\.\\s*'));
+    if (valueRegexCache.size >= VALUE_REGEX_CACHE_MAX) valueRegexCache.clear();
+    valueRegexCache.set(expr, re);
+  }
   return re;
 }
 
@@ -264,4 +278,9 @@ function provenConstant(text, ctx) {
   return constant(text, text, ctx, 0);
 }
 
-module.exports = { valueIsPrefixed, sendFileRootIsConstant, provenConstant };
+/** Test seam: entries currently held by the (bounded) per-expression regex cache. */
+function valueRegexCacheSize() {
+  return valueRegexCache.size;
+}
+
+module.exports = { valueIsPrefixed, sendFileRootIsConstant, provenConstant, valueRegexCacheSize, VALUE_REGEX_CACHE_MAX };
