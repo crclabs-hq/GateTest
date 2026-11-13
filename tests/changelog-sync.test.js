@@ -260,7 +260,7 @@ describe('/changelog — the page, the footer and the sitemap', () => {
   });
   it('the footer and the sitemap link /changelog', () => {
     assert.match(fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'Footer.tsx'), 'utf8'), /href="\/changelog"/);
-    assert.match(fs.readFileSync(path.join(ROOT, 'website', 'app', 'sitemap.ts'), 'utf8'), /\$\{base\}\/changelog`/);
+    assert.ok(require(path.join(ROOT, 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.join(ROOT, 'website', 'app')).includes('/changelog'));
   });
   it('the website prebuild and the nightly regenerate the file', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'website', 'package.json'), 'utf8'));

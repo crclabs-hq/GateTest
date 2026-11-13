@@ -75,23 +75,17 @@ test("sitemap.ts: includes /modules + programmatic module pages + all compare pa
   // Module slugs come from getAllModuleSlugs()
   assert.match(src, /getAllModuleSlugs\(\)/);
   // Compare pages that previously existed but weren't in sitemap
-  assert.match(src, /semgrep/);
-  assert.match(src, /codeql/);
-  assert.match(src, /nodejs/);
+  // Compare and /for pages are discovered from the page files (lib/seo/static-routes.js).
+  const routes = require(path.join(__dirname, '..', 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.resolve(__dirname, '..', 'website', 'app'));
+  for (const r of ['/compare/semgrep', '/compare/codeql', '/for/nodejs']) assert.ok(routes.includes(r), r);
 });
 
 test("sitemap.ts: every comparison slug we ship is referenced by the sitemap", () => {
   const compareDir = path.resolve(__dirname, "..", "website", "app", "compare");
   const dirs = fs.readdirSync(compareDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-  const sitemap = fs.readFileSync(SITEMAP_PATH, "utf8");
+  const routes = require(path.join(__dirname, '..', 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.resolve(__dirname, "..", "website", "app"));
   for (const dir of dirs) {
-    // The sitemap builds compare URLs from a comparisonSlugs array — slug
-    // appears as a quoted literal there.
-    assert.match(
-      sitemap,
-      new RegExp(`["']${dir}["']`),
-      `compare/${dir} missing from sitemap comparisonSlugs array`
-    );
+    assert.ok(routes.includes(`/compare/${dir}`), `compare/${dir} missing from the sitemap (discovered from the page files)`);
   }
 });
 

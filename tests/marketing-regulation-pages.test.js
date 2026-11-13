@@ -242,8 +242,9 @@ test("regulation factory page: renders chip row for countriesAffected linking to
 
 test("regulation factory page: renders pricing strip with 4 tiers including $399 Forensic", () => {
   const src = readSrc(FACTORY_PAGE);
-  for (const price of ["$29", "$99", "$199", "$399"]) {
-    assert.ok(src.includes(price), `expected pricing strip to include ${price}`);
+  // Prices come from lib/checkout-tiers.ts through tierPrice, never typed on the page.
+  for (const tier of ["quick", "full", "scan_fix", "nuclear"]) {
+    assert.ok(src.includes(`tierPrice("${tier}")`), `expected pricing strip to read the ${tier} price from its home`);
   }
 });
 
@@ -328,8 +329,8 @@ test("sitemap: emits a URL per regulation slug under /regulation/", () => {
 });
 
 test("sitemap: includes the /regulation index URL", () => {
-  const src = readSrc(SITEMAP);
-  assert.match(src, /\$\{base\}\/regulation`/);
+  const routes = require(path.join(ROOT, 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.join(ROOT, "website/app"));
+  assert.ok(routes.includes("/regulation"));
 });
 
 test("sitemap: regulation pages use monthly changeFrequency and priority 0.7", () => {

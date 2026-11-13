@@ -271,10 +271,10 @@ describe("/for/[country]/page.tsx factory", () => {
       __dirname, "..", "website", "app", "data", "site-stats.json",
     ));
     const liveCount = siteStats.modules.total;
-    assert.match(
-      src,
-      new RegExp(`MODULE_COUNT\\s*=\\s*${liveCount}\\b`),
-      `MODULE_COUNT must equal the measured count (${liveCount})`,
+    // Either the measured literal or (preferred) the one import of the count.
+    assert.ok(
+      new RegExp(`MODULE_COUNT\\s*=\\s*${liveCount}\\b`).test(src) || /MODULE_COUNT\s*=\s*TOTAL_MODULES\b/.test(src),
+      `MODULE_COUNT must equal the measured count (${liveCount}) or import TOTAL_MODULES`,
     );
     assert.ok(!/\b(91|102|104|110) modules\b/.test(src), "stale module count reference");
   });
@@ -319,7 +319,7 @@ describe("Sitemap includes the 7 country URLs", () => {
   });
 
   it("includes /for index in the sitemap", () => {
-    assert.match(src, /\/for`/, "sitemap missing /for index");
+    assert.ok(require(path.join(__dirname + "/..", 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.join(__dirname + "/..", 'website', 'app')).includes("/for"), "sitemap missing /for index");
   });
 
   it("emits per-country sitemap entries with monthly + 0.7 priority", () => {

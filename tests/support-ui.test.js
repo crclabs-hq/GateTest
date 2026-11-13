@@ -32,7 +32,7 @@ describe('support UI wiring', () => {
     const cfg = read('next.config.ts');
     assert.doesNotMatch(cfg, /source: "\/support"/);
     assert.match(cfg, /\{ source: "\/contact", destination: "\/support", permanent: false \}/);
-    assert.match(read('app/sitemap.ts'), /\$\{base\}\/support`/);
+    assert.ok(require(path.join(__dirname, '..', 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.join(__dirname, '..', 'website', 'app')).includes('/support'));
   });
 
   it('the browser sends only the message, the conversation id and an optional reply address', () => {
