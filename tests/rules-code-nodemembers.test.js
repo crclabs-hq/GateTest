@@ -63,6 +63,17 @@ describe('aiHallucination Node built-in members (item 11)', () => {
     assert.deepStrictEqual(await methodFindings(inline), []);
   });
 
+  it('a hallucinated child_process method is flagged, a real one is not (static export table)', async () => {
+    const src = "const child_process = require('child_process');\nchild_process.execFileAsync('ls');\nchild_process.execFileSync('ls');\nchild_process.spawn('ls');\n";
+    assert.deepStrictEqual(await methodFindings(src), ['L2']);
+  });
+
+  it('the static child_process table covers every export of the running Node', async () => {
+    const real = Object.keys(require('child_process'));
+    const src = `const child_process = require('child_process');\n${real.map((k) => `void child_process.${k};`).join('\n')}\n`;
+    assert.deepStrictEqual(await methodFindings(src), []);
+  });
+
   it('control: the same call without a probe still fires', async () => {
     assert.deepStrictEqual(await methodFindings("const fs = require('fs');\nfs.foo('x');\n"), ['L2']);
   });

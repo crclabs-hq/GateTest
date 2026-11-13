@@ -17,7 +17,7 @@
  *     workspace resolution that importCycle and deadCode read — this module
  *     no longer keeps its own harvester or its own tsconfig `paths` reader.
  *   - Scan for known-hallucinated method shapes on popular library objects.
- *   - Members that a Node built-in (fs, path, crypto, os, url, util,
+ *   - Members that a Node built-in (fs, path, crypto, os, url, util, child_process,
  *     http, https, stream, events, buffer) does not have, checked against the
  *     real exports of the Node running the scan: `fs.readFileAsync('x')`.
  *   - AI engine (Claude) analyses the diff for invented API calls when
@@ -75,13 +75,17 @@ const HALLUCINATED_METHODS = [
 // A name is only judged when the binding is unambiguous: declared once, never
 // reassigned, never a parameter, never augmented (`fs.readFileAsync = …`,
 // `Object.assign(fs, …)`). The verdict is about the Node that runs the scan.
-// The real module objects (member lists come from the running Node, never from a typed list). child_process is
-// deliberately absent: importing it would make this module look like one that runs customer code to the hosted-mode privacy guard.
+// The real module objects (member lists come from the running Node). child_process is not required here: importing it would
+// make this module look like one that runs customer code to the hosted-mode privacy guard; see CHILD_PROCESS_EXPORTS.
 const NODE_BUILTINS = {
   fs: require('fs'), path: require('path'), crypto: require('crypto'), os: require('os'), url: require('url'), util: require('util'),
   http: require('http'), https: require('https'), stream: require('stream'),
   events: require('events'), buffer: require('buffer'),
 };
+// child_process cannot be required here (see above), so its public export names are written out. Every other
+// namespace reads the running Node. Frozen, documented API: a member outside this list is not one Node ships.
+const CHILD_PROCESS_EXPORTS = ['ChildProcess', '_forkChild', 'exec', 'execFile', 'execFileSync', 'execSync', 'fork', 'spawn', 'spawnSync'];
+NODE_BUILTINS.child_process = Object.fromEntries(CHILD_PROCESS_EXPORTS.map((name) => [name, true]));
 const NODE_NAMESPACES = Object.keys(NODE_BUILTINS);
 const NODE_BINDING_RES = [
   /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*(['"`])( *)\2\s*\)(?!\s*[.([])/dg,
