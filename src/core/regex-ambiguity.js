@@ -105,7 +105,8 @@ class Parser {
     if (c === '[') return this.charClass();
     if (c === '\\') return this.escape(false);
     if (c === '.') return { t: 'set', m: mask((x) => x !== 10 && x !== 13) };
-    if (c === '^' || c === '$') return { t: 'empty' };
+    if (c === '^') return { t: 'empty', k: 'start' };
+    if (c === '$') return { t: 'empty', k: 'end' };
     return { t: 'set', m: mask((x) => x === c.charCodeAt(0)) };
   }
 
@@ -158,7 +159,7 @@ class Parser {
     this.i += 1;
     if (c === undefined) throw new Error('dangling');
     if (CLASS_ESC[c]) return { t: 'set', m: mask(CLASS_ESC[c]) };
-    if (!inClass && /[bBAZGz]/.test(c)) return { t: 'empty' };
+    if (!inClass && /[bBAZGz]/.test(c)) return { t: 'empty', k: { b: 'wordb', B: 'nwordb', A: 'start', Z: 'end', z: 'end' }[c] || 'other' };
     if (!inClass && /[1-9]/.test(c)) {
       const m = /^\d*/.exec(this.s.slice(this.i, this.i + 3));
       this.i += m[0].length;
@@ -235,11 +236,19 @@ class Parser {
  * A negative lookahead that is only PARTLY modelled (`(?!\\2|\\\\)`: a backreference and a backslash)
  * still excludes the characters it does name; the rest stays a guard.
  */
+function singleSetOf(node) {
+  if (node.t === 'set') return node.m;
+  const target = node.t === 'bref' ? refTarget(node) : node;
+  if (target && target.t === 'group' && target.single) return mask((c) => target.alts.some((seq) => seq[0].m[c]));
+  if (target && target.t === 'set') return target.m;
+  return null;
+}
+
 function lookaheadMask(look) {
-  const single = look.alts.filter((seq) => seq.length === 1 && seq[0].t === 'set');
-  const whole = single.length === look.alts.length;
-  if (!whole && !(look.neg && single.length > 0)) return null;
-  return { neg: look.neg, m: mask((c) => single.some((seq) => seq[0].m[c])), partial: !whole };
+  const masks = look.alts.map((seq) => (seq.length === 1 ? singleSetOf(seq[0]) : null)).filter(Boolean);
+  const whole = masks.length === look.alts.length;
+  if (!whole && !(look.neg && masks.length > 0)) return null;
+  return { neg: look.neg, m: mask((c) => masks.some((m) => m[c])), partial: !whole };
 }
 
 /** `(?!['\\]).` narrows the `.` it guards; a lookahead that cannot be fully modelled leaves a guard marker. */
@@ -255,11 +264,22 @@ function foldLookaheads(seq) {
       seq[j + 1] = next.t === 'set' ? narrowed : { ...next, node: narrowed };
       if (lm.partial) seq[j] = { t: 'empty', guard: true };
       else { seq.splice(j, 1); j -= 1; }
-    } else {
+    } else if (!modelable(n.alts)) {
       seq[j] = { t: 'empty', guard: true };
     }
   }
   return seq;
+}
+
+/** Can the continuation matcher evaluate these alternatives (no unresolved backreference, no guard)? */
+function modelable(alts) {
+  return alts.every((seq) => seq.every((n) => {
+    if (n.t === 'bref') return singleSetOf(n) !== null;
+    if (n.t === 'empty') return n.guard !== true;
+    if (n.t === 'q') return modelable([[n.node]]);
+    if (n.t === 'group' || n.t === 'look') return modelable(n.alts);
+    return true;
+  }));
 }
 
 const overlap = (a, b) => { for (let c = 0; c < 128; c += 1) if (a[c] && b[c]) return true; return false; };
@@ -303,9 +323,96 @@ function firstSet(n) {
   return r;
 }
 
-const failableNode = (n) => n.t === 'empty' || n.t === 'bref' || !nullable(n);
 const isVariable = (r) => r.t !== 'set' && (r.t !== 'q' || r.min !== r.max);
 const worse = (a, b) => (a === 'exponential' || b === 'exponential' ? 'exponential' : a || b || null);
+
+// ---- Can the continuation fail? ----
+//
+// Backtracking explodes only if the match can FAIL after the ambiguous repeat has consumed its run. The
+// question is asked of the continuation (everything after the repeat, parents included): is there a run
+// character c and a following symbol f (a character the repeat cannot take, or end of input) such that the
+// continuation matches no prefix of c^m f for every m the repeat could stop at? `(a+)+a` cannot fail (one
+// character is given back); `(a+)+(?:x|$)` and `(a+)+(?:\s|$)` can (f = '!'). An alternation fails only
+// where every branch fails. Guards (unmodelled lookarounds) are tried both ways: a failure that survives
+// the optimistic reading is definite, one that needs the pessimistic reading is uncertain.
+const PROBE_RUN = 3;
+
+function matchNode(node, input, pos, guardValue, kont) {
+  switch (node.t) {
+    case 'set': return pos < input.length && node.m[input[pos]] === 1 && kont(pos + 1);
+    case 'empty': return assertionHolds(node, input, pos, guardValue) && kont(pos);
+    case 'look': {
+      const inside = node.alts.some((seq) => matchSeq(seq, 0, input, pos, guardValue, () => true));
+      return (node.neg ? !inside : inside) && kont(pos);
+    }
+    case 'bref': { const t = refTarget(node); return t ? matchNode(t, input, pos, guardValue, kont) : kont(pos); }
+    case 'group': return node.alts.some((seq) => matchSeq(seq, 0, input, pos, guardValue, kont));
+    case 'q': return matchRepeat(node, 0, input, pos, guardValue, kont);
+    default: return false;
+  }
+}
+
+function matchRepeat(q, count, input, pos, guardValue, kont) {
+  if (count >= q.min && kont(pos)) return true;
+  if (count >= Math.min(q.max, input.length + q.min)) return false;
+  return matchNode(q.node, input, pos, guardValue, (next) => (next === pos && count >= q.min ? false : matchRepeat(q, count + 1, input, next, guardValue, kont)));
+}
+
+function matchSeq(seq, i, input, pos, guardValue, kont) {
+  if (i === seq.length) return kont(pos);
+  return matchNode(seq[i], input, pos, guardValue, (next) => matchSeq(seq, i + 1, input, next, guardValue, kont));
+}
+
+function assertionHolds(node, input, pos, guardValue) {
+  if (node.guard) return guardValue;
+  const wordAt = (i) => i >= 0 && i < input.length && isWord(input[i]);
+  switch (node.k) {
+    case 'end': return pos === input.length;
+    case 'start': return false; // the repeat has consumed at least one character
+    case 'wordb': return wordAt(pos - 1) !== wordAt(pos);
+    case 'nwordb': return wordAt(pos - 1) === wordAt(pos);
+    default: return guardValue;
+  }
+}
+
+/** Every set mask appearing in the continuation, for choosing probe characters that matter to it. */
+function alphabetOf(nodes, out = new Set()) {
+  for (const n of nodes) {
+    if (n.t === 'set') for (let c = 0; c < 128; c += 1) if (n.m[c]) out.add(c);
+    else if (n.t === 'q') alphabetOf([n.node], out);
+    else if (n.t === 'group' || n.t === 'look') n.alts.forEach((seq) => alphabetOf(seq, out));
+    else if (n.t === 'bref') { const t = refTarget(n); if (t) alphabetOf([t], out); }
+  }
+  return out;
+}
+
+const PROBE_BASE = [97, 48, 32, 65, 95, 45, 44, 46, 33, 10, 120, 98, 34, 39];
+
+/** @returns {'definite'|'maybe'|null} whether a failing continuation exists for a repeat over `bodyFirst`. */
+function continuationFailure(cont, bodyFirst) {
+  if (cont.length === 0) return null;
+  const alphabet = alphabetOf(cont);
+  const pool = [...new Set([...PROBE_BASE, ...alphabet])].filter((c) => c < 128);
+  const runs = pool.filter((c) => bodyFirst[c]).slice(0, 12);
+  const nexts = [-1, ...pool.filter((c) => !bodyFirst[c]).slice(0, 14)];
+  let maybe = false;
+  for (const c of runs) {
+    for (const f of nexts) {
+      const fails = (guardValue) => {
+        for (let m = 0; m < PROBE_RUN; m += 1) {
+          const input = Array(m + 1).fill(c); // the repeat's last character, then m given-back ones
+          if (f >= 0) input.push(f);
+          if (matchSeq(cont, 0, input, 1, guardValue, () => true)) return false;
+        }
+        return true;
+      };
+      if (fails(true)) return 'definite';
+      if (fails(false)) maybe = true;
+    }
+  }
+  return maybe ? 'maybe' : null;
+}
+
 
 /** Does a guard (an unmodelled lookaround) sit inside `node`? */
 function hasGuard(node) {
@@ -374,14 +481,15 @@ function unboundedInside(seq, parentRest, outerFirst, anchoredIn, rootIn) {
  * dead end, which is linear.
  */
 function branchesOverlap(rawA, rawB, bodyFirst) {
-  const a = rawA.filter((n) => n.t !== 'empty');
-  const b = rawB.filter((n) => n.t !== 'empty');
+  const a = rawA.filter((n) => n.t !== 'empty' && n.t !== 'look');
+  const b = rawB.filter((n) => n.t !== 'empty' && n.t !== 'look');
   const len = Math.min(a.length, b.length);
   if (len === 0) return null;
   for (let i = 0; i < len; i += 1) if (!overlap(firstSet(a[i]), firstSet(b[i]))) return null;
   const longer = a.length >= b.length ? a : b;
   const remainder = longer.slice(len);
   if (remainder.length === 0) return 'exponential';
+  if (excludedByTrailingLookahead(a.length >= b.length ? rawB : rawA, remainder)) return null;
   // Every required item of the remainder must be something the loop itself can take, or the two parses
   // never meet again (`\\[(?:...)*\\]` against a `.` that excludes `]`): a dead end. A dead end that first
   // runs an unbounded repeat the loop can also take costs O(n) per entry: quadratic, not exponential.
@@ -395,7 +503,23 @@ function branchesOverlap(rawA, rawB, bodyFirst) {
   return 'exponential';
 }
 
-function loopFinding(g, found) {
+/**
+ * `\\$(?!\\{)` against `\\$\\{…`: the shorter branch ends in a NEGATIVE lookahead naming exactly what the longer
+ * branch needs next, so the two can never both apply.
+ */
+function excludedByTrailingLookahead(rawShorter, remainder) {
+  const last = rawShorter[rawShorter.length - 1];
+  if (!last || last.t !== 'look' || !last.neg) return false;
+  return last.alts.some((seq) => seq.length > 0 && seq.every((n, i) => {
+    const r = remainder[i];
+    const allowed = n.t === 'set' || n.t === 'bref' ? singleSetOf(n) : null;
+    if (!allowed || !r) return false;
+    const rm = r.t === 'set' ? r.m : (r.t === 'q' && r.min === 1 && r.max === 1 ? singleSetOf(r.node) : null);
+    return rm !== null && rm.every((v, c) => !v || allowed[c]);
+  }));
+}
+
+function loopFinding(g, found, cont) {
   const bodyFirst = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
   let kind = null;
   let shape = null;
@@ -409,7 +533,10 @@ function loopFinding(g, found) {
     kind = worse(kind, alt);
     shape = alt === 'exponential' || !shape ? 'alternation' : shape;
   }
-  return kind ? { kind, shape, uncertain: hasGuard({ t: 'group', alts: g.alts }) } : null;
+  if (!kind) return null;
+  const failure = continuationFailure(cont, bodyFirst); // can anything after the repeat fail?
+  if (!failure) return null;
+  return { kind, shape, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
 }
 
 function alternativesOverlap(alts, bodyFirst) {
@@ -432,7 +559,7 @@ function adjacentFinding(seq, cont) {
     for (let j = i + 1; j < seq.length; j += 1) {
       const b = seq[j];
       if (b.t === 'q' && b.max === INF && b.node.t === 'set' && overlap(a.node.m, b.node.m)) {
-        if (seq.slice(j + 1).concat(cont).some(failableNode)) return { kind: 'polynomial', shape: 'adjacent', uncertain: false };
+        if (continuationFailure(seq.slice(j + 1).concat(cont), a.node.m)) return { kind: 'polynomial', shape: 'adjacent', uncertain: false };
         break;
       }
       if (!nullable(b) || b.t === 'empty') break;
@@ -451,8 +578,8 @@ function walk(alts, contParent, found) {
         const adj = adjacentFinding(seq, contParent);
         if (adj) found.hit = adj;
       }
-      if (n.t === 'q' && n.max === INF && n.node.t === 'group' && cont.some(failableNode)) {
-        const f = loopFinding(n.node, found);
+      if (n.t === 'q' && n.max === INF && n.node.t === 'group') {
+        const f = loopFinding(n.node, found, cont);
         if (f && (!found.hit || (f.kind === 'exponential' && found.hit.kind !== 'exponential'))) found.hit = f;
       }
       const inner = n.t === 'q' ? n.node : n;

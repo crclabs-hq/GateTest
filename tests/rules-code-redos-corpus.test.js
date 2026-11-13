@@ -3,7 +3,7 @@
 // (tests/helpers/redos-corpus-table.js; re-measure it with `node tests/helpers/redos-corpus-table.js`).
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
-const table = require('./helpers/redos-corpus-table');
+const table = [...require('./helpers/redos-corpus-table'), ...require('./helpers/redos-corpus-review.json')];
 const { analyzeRegex } = require('../src/core/regex-ambiguity');
 
 const EXPECT = { exponential: 'exponential', quadratic: 'polynomial', linear: null };
@@ -40,7 +40,7 @@ describe('redos analysis limits', () => {
   });
 
   it('an unmodelled lookaround guarding the repeat makes the finding uncertain, not an error', () => {
-    const a = analyzeRegex('^(?<n>b)(a|(?!\\k<n>)\\w)+$');
+    const a = analyzeRegex('^(?<n>bc)(a|(?!\\k<n>)\\w)+$');
     assert.strictEqual(a.kind, 'exponential');
     assert.strictEqual(a.uncertain, true);
     assert.strictEqual(analyzeRegex('^(a|\\w)+$').uncertain, false);
