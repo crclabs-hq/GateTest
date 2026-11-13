@@ -271,7 +271,7 @@ function credentialProps(objectText) {
   return found;
 }
 
-/** `req.headers['authorization']` / `req.headers["x-api-key"]`: the header name is the key. */
+/** `req.headers['authorization']` / an API-key header read by name: the header name is the key. */
 const HEADER_INDEX_RE = /^(?:req|request)\.headers\s*\[\s*(['"`])([\w-]+)\1\s*\]$/;
 
 /** What a single logger argument leaks beyond a bare identifier: member chains, header reads, object members. */
