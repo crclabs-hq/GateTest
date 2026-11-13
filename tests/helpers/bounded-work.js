@@ -29,18 +29,23 @@
  * tests/bounded-work.test.js with the small size clean at 2.3 ms and the large
  * size's BEST of 4-8 samples at 71-128 ms, x31-x55 against a limit of x22.6):
  *   1. The clock is the process's CPU time (process.cpuUsage user + system),
- *      not the wall clock. A busy neighbour stretches wall time by
+ *      not the wall clock. CAVEAT: CPU time does not see WAITING: sleep, I/O wait
+ *      and child processes cost wall time, not this process's CPU. A caller whose
+ *      work waits (a timer, a socket, a spawn) must pass the wall clock,
+ *      `clock: () => performance.now()`, and then owns the load tolerance that
+ *      implies; none of the callers in this repo measures waiting. A busy neighbour stretches wall time by
  *      (runnable processes / cores) but takes nothing off the CPU time this
  *      process is charged, so most of the theft is never measured at all.
  *   2. The estimator is a MINIMUM over many samples, and the number of samples
  *      is adaptive, not fixed: the two sizes are sampled in alternating blocks
- *      until neither minimum has improved by more than 3 % for two rounds
- *      (floor of 3 rounds, a CPU budget, and a hard cap on rounds). One
+ *      until neither minimum has improved by more than 3 % for one round
+ *      (floor of 2 rounds, a CPU budget, and a hard cap on rounds). One
  *      undisturbed sample per size is enough; a fixed 4-8 samples did not
  *      guarantee even one on the size whose samples are single long calls.
  *   3. On a miss it does not fail on the first look: it keeps sampling both
  *      sizes (interleaved, same accumulators) on a larger budget, and fails
  *      only when the minima still say super-linear after that.
+ *   (When `maxRounds` is passed the CPU budget is hard; the defaults keep a floor of 6 rounds' worth.)
  *   The minimum can only move toward the truth: extra samples lower either
  *   minimum, and a real quadratic stays far over the limit at any sample.
  *
@@ -54,13 +59,13 @@ const DEFAULT_RUNS = 5;
 const TARGET_MS = 100; // climb until the large run takes this long (a gauge for the climb, never asserted)
 const MAX_ESCALATION = 64;
 const BUDGET_FACTOR = 400; // the climb may spend this many times the base window's own CPU cost (or 40 x targetMs), so a slow machine gets proportionally more
-const MIN_ROUNDS = 3; // sampling rounds before "stable" may end the sampling
-const STABLE_ROUNDS = 2; // consecutive rounds in which neither minimum improved by more than IMPROVED
+const MIN_ROUNDS = 2; // sampling rounds before "stable" may end the sampling
+const STABLE_ROUNDS = 1; // consecutive rounds in which neither minimum improved by more than IMPROVED
 const IMPROVED = 0.03;
-const MAX_ROUNDS = 40;
-const SAMPLING_BUDGET_MS = 500; // CPU the first sampling phase may spend (or 12 rounds' worth, if larger)
-const MISS_BUDGET_FACTOR = 3; // the confirm-before-failing phase may spend this many times that
-const MISS_STABLE_ROUNDS = 3;
+const MAX_ROUNDS = 16;
+const SAMPLING_BUDGET_MS = 400; // CPU the first sampling phase may spend (or 6 rounds' worth, if larger)
+const MISS_BUDGET_FACTOR = 2; // the confirm-before-failing phase may spend this many times that
+const MISS_STABLE_ROUNDS = 2;
 
 /** Cumulative CPU milliseconds of this process (user + system). Only differences are meaningful. */
 const cpuClock = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
@@ -94,10 +99,10 @@ async function calibrate(thunk, clock) {
  * measure the cache miss. `refine` adds rounds until both minima are stable or the budget is spent,
  * and may be called again on the same sampler: the minima only ever fall.
  */
-async function makeSampler(small, large, runs, clock, disturb) {
+async function makeSampler(small, large, runs, clock, disturb, limits) {
   const repsSmall = await calibrate(small, clock);
   const repsLarge = await calibrate(large, clock);
-  const perBlock = Math.max(2, Math.ceil(runs / 2));
+  const perBlock = Math.max(2, Math.ceil(runs / 2)); // 3 samples a size a round at the default 5 runs: the happy path (2 rounds) costs what the old fixed 2 x 3 did
   const best = { small: Infinity, large: Infinity };
   let rounds = 0;
   let roundCost = 0;
@@ -114,13 +119,13 @@ async function makeSampler(small, large, runs, clock, disturb) {
     const spent0 = clock();
     let stable = 0;
     const startRounds = rounds;
-    while (rounds < MAX_ROUNDS) {
+    while (rounds < limits.maxRounds) {
       const before = { small: best.small, large: best.large };
       await round();
       const improved = best.small < before.small * (1 - IMPROVED) || best.large < before.large * (1 - IMPROVED);
       stable = improved ? 0 : stable + 1;
-      if (rounds - startRounds >= MIN_ROUNDS && stable >= stableNeeded) break;
-      if (clock() - spent0 > Math.max(budgetMs, 12 * roundCost)) break;
+      if (rounds - startRounds >= limits.minRounds && stable >= stableNeeded) break;
+      if (rounds - startRounds >= limits.minRounds && clock() - spent0 > Math.max(budgetMs, limits.floorRounds * roundCost)) break;
     }
   };
   return { best, refine, rounds: () => rounds };
@@ -164,6 +169,8 @@ async function measureSteps({ sizes, count }) {
  * machine gets proportionally more; `budgetMs` overrides), and when it runs out the highest window
  * reached is judged: super-linear still fails, a clean ratio passes with `stoppedEarly: true` and a
  * one-line note on stderr. `notChecked` is only for a window too fast to time.
+ * `samplingBudgetMs`, `minRounds` and `maxRounds` bound the sampling (CPU ms; defaults 400, 2, 40); a caller
+ * that passes `maxRounds` also drops the 12-rounds floor on the budget, which is how the self-tests keep small.
  * Two seams exist for the self-tests only: `clock` (default: process CPU time), a function returning
  * cumulative ms, and `disturb(which, index)`, called before each timed sample ('small' | 'large', the
  * index counting that size's samples), returning a stretch factor (1 = leave it alone) that is burnt
@@ -192,13 +199,14 @@ async function measureGrowth(makeWork, opts) {
     process.stderr.write(`bounded-work: climb stopped early at x${factor} of the given sizes (CPU budget ${budget.toFixed(0)} ms spent); judged that window\n`);
   }
   const used = [small0 * factor, large0 * factor];
-  const sampler = await makeSampler(makeWork(used[0]), makeWork(used[1]), runs, clock, disturb);
-  await sampler.refine(SAMPLING_BUDGET_MS, STABLE_ROUNDS);
+  const sampler = await makeSampler(makeWork(used[0]), makeWork(used[1]), runs, clock, disturb, { minRounds: opts.minRounds || MIN_ROUNDS, maxRounds: opts.maxRounds || MAX_ROUNDS, floorRounds: opts.maxRounds ? 0 : 6 });
+  const sampling = opts.samplingBudgetMs === undefined ? SAMPLING_BUDGET_MS : opts.samplingBudgetMs;
+  await sampler.refine(sampling, STABLE_ROUNDS);
   const limit = k ** 1.5;
   if (sampler.best.large / sampler.best.small >= limit) {
     // Confirm before failing: a real super-linear term shows again at every sample, one disturbed
     // sample does not. Keep sampling both sizes on a bigger budget; the minima only fall.
-    await sampler.refine(SAMPLING_BUDGET_MS * MISS_BUDGET_FACTOR, MISS_STABLE_ROUNDS);
+    await sampler.refine(sampling * MISS_BUDGET_FACTOR, MISS_STABLE_ROUNDS);
   }
   const tSmall = sampler.best.small;
   const tLarge = sampler.best.large;
