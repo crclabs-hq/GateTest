@@ -26,6 +26,7 @@ const fs     = require('fs');
 const path   = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { aiCallError, aiNotCheckedReason } = require('../core/ai-call-errors');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
@@ -60,7 +61,8 @@ function callAnthropic(apiKey, systemPrompt, userMessage) {
       res.on('end', () => {
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-          if (parsed.error) return reject(new Error(parsed.error.message));
+          if (parsed.error) return reject(aiCallError(String(parsed.error.type || 'api_error'), res.statusCode));
+          if (parsed.stop_reason === 'refusal') return reject(aiCallError('refusal', res.statusCode));
           resolve(parsed?.content?.[0]?.text || '');
         } catch (e) { reject(e); }
       });
@@ -147,10 +149,8 @@ class RegressionPredictor extends BaseModule {
   async run(result, config) {
     const apiKey = process.env.ANTHROPIC_API_KEY;
     if (!apiKey) {
-      result.addCheck('regression-predictor:no-key', true, {
-        severity: 'info',
-        message: 'Regression prediction skipped — set ANTHROPIC_API_KEY to enable',
-      });
+      // No key means the review did not run: not checked, never a pass.
+      this._notChecked(result, 'Regression prediction did not run: no ANTHROPIC_API_KEY is set (reason: no key)');
       return;
     }
 
@@ -251,10 +251,9 @@ Limit top_risk_files to 8 entries. Focus on files not in the diff that are likel
       }
 
     } catch (err) {
-      result.addCheck('regression-predictor:error', true, {
-        severity: 'info',
-        message: `Regression prediction failed: ${err.message}`,
-      });
+      // A key typo, an outage, a timeout or a refusal ends the review without a
+      // verdict: not checked, with the error CLASS (never the key or the body).
+      this._notChecked(result, aiNotCheckedReason('Regression prediction', err));
     }
   }
 }
