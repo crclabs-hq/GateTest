@@ -12,6 +12,8 @@ import PageHero from "../../components/site/PageHero";
 import { availabilityFor } from "./availability";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { readSalesState } from "@/app/lib/sales-state";
+import { moduleLabel } from "@/app/lib/module-label";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -50,13 +52,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
   };
 }
 
-function prettify(name: string): string {
-  // Convert camelCase to spaced Title Case for headings
-  return name
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/^./, (c) => c.toUpperCase());
-}
+const prettify = moduleLabel;
 
 function buildKeywords(mod: { name: string }): string[] {
   const pretty = prettify(mod.name).toLowerCase();
@@ -145,7 +141,7 @@ export default async function ModulePage({ params }: PageParams) {
     name: `GateTest — ${pretty}`,
     applicationCategory: "DeveloperApplication",
     operatingSystem: "Cross-platform (Node.js 20+)",
-    ...(comingSoon || !avail.offer
+    ...(comingSoon || !avail.offer || readSalesState() !== "open"
       ? {}
       : {
           offers: {

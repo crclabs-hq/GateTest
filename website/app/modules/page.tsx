@@ -6,6 +6,7 @@ import { Hero, Section, Card } from "../components/v2";
 import { PaidOnly } from "@/app/components/ScanCta";
 import { tierPrice } from "@/app/lib/format-price";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { moduleLabel } from "@/app/lib/module-label";
 
 export const metadata: Metadata = {
   title: `${getTotalModuleCount()} GateTest modules — one config, every QA check in 2026`,
@@ -20,12 +21,7 @@ export const metadata: Metadata = {
   },
 };
 
-function prettify(name: string): string {
-  return name
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/^./, (c) => c.toUpperCase());
-}
+const prettify = moduleLabel;
 
 export default function ModulesIndexPage() {
   const categories = getModulesByCategory();

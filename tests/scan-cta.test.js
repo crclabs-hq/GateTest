@@ -153,6 +153,18 @@ describe('no hand-typed price beside call-to-action text', () => {
     assert.deepEqual(bad, []);
   });
 
+  it('every JSON-LD Offer goes through offersWhenOpen (no offer advertised while paused)', () => {
+    const bad = [];
+    for (const f of walk(APP)) {
+      const rel = path.relative(APP, f);
+      if (WALK_ALLOW.some((re) => re.test(rel))) continue;
+      const src = fs.readFileSync(f, 'utf8');
+      if (/"@type": "Offer"/.test(src) && !/offersWhenOpen\(|readSalesState\(/.test(src)) bad.push(rel);
+    }
+    assert.deepEqual(bad, []);
+    assert.match(fs.readFileSync(path.join(APP, 'layout.tsx'), 'utf8'), /offersWhenOpen\(/, 'control: the site-wide Offer block is gated');
+  });
+
   it('control: pages that carried the CTA now import it', () => {
     for (const rel of ['compare/snyk/page.tsx', 'for/nextjs/page.tsx', 'glossary/[slug]/page.tsx', 'blog/[slug]/page.tsx']) {
       assert.match(fs.readFileSync(path.join(APP, rel), 'utf8'), /components\/ScanCta/, rel);

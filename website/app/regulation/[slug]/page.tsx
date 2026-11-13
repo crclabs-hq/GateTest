@@ -14,6 +14,7 @@ import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly, SalesLine } from "@/app/components/ScanCta";
 import { tierPrice } from "@/app/lib/format-price";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 
 interface PageParams {
@@ -65,12 +66,12 @@ export default async function RegulationPage({ params }: PageParams) {
     operatingSystem: "Cross-platform (Node.js 20+)",
     url: canonical,
     description: `GateTest catches the technical findings auditors look for under ${reg.name} (${reg.longName}). One scan, modules including ${reg.topThreeModules.join(", ")}.`,
-    offers: {
+    offers: offersWhenOpen({
       "@type": "Offer",
-      price: "99",
+      price: schemaPrice("full"),
       priceCurrency: "USD",
-      description: `Full Scan — all GateTest modules including ${reg.topThreeModules.join(", ")}`,
-    },
+      description: `Full Scan — ${FULL_SCAN_MODULES} of ${TOTAL_MODULES} GateTest modules including ${reg.topThreeModules.join(", ")}`,
+    }),
   };
 
   // BreadcrumbList structured data
