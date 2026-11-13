@@ -51,6 +51,7 @@ const { RUST_SPEC } = require('./language-rules/rust');
 // Proofs for the raw-line specs below (ruby, php, kotlin). The four measured
 // languages import theirs inside src/core/language-rules/.
 const idioms = require('./language-idioms');
+const { shellInterpDowngrade } = require('./language-rules/ruby-shell');
 
 /**
  * Skip these files & directories entirely.
@@ -141,24 +142,14 @@ const LANGUAGE_SPECS = {
         exempt: idioms.isLiteralOnlyCommandWrapper,
         message: 'Shell command with string interpolation — command injection risk',
         suggestion: 'Use the array form: system("cmd", arg1, arg2) to avoid shell parsing.',
-        // `system "kill -9 #{pid}"` where pid came from `fork` cannot inject
-        // anything — an Integer has no shell metacharacters. When EVERY
-        // interpolation on the line is provably numeric ($$, Process.pid,
-        // .to_i/.size/.length/.count, Integer(...), a digit literal, or an
-        // identifier the file assigns from fork/Process.*/an integer), keep
-        // the finding visible but below the block threshold. 2026-08-18
-        // audit residue (sinatra, "debatable").
-        downgrade(line, content) {
-          const interps = [...line.matchAll(/#\{([^}]*)\}/g)].map((m) => m[1].trim());
-          if (interps.length === 0) return null;
-          const NUMERIC_RE = /^(?:\$\$|\d+|Process\.pid|Integer\([^)]*\)|[\w.@$[\]]+\.(?:to_i|size|length|count))$/;
-          const numericById = (id) => new RegExp(
-            `^\\s*${id}\\s*=\\s*(?:fork\\b|Process\\.(?:fork|spawn|pid)\\b|\\d+\\s*$|[^\\n]*\\.to_i\\s*$)`, 'm'
-          ).test(content);
-          const allNumeric = interps.every((expr) =>
-            NUMERIC_RE.test(expr) || (/^[a-z_][\w]*$/.test(expr) && numericById(expr)));
-          return allNumeric ? 'every interpolated value is a provable integer (pid/count), which cannot carry shell metacharacters' : null;
-        } },
+        // A shape match is a finding; EVIDENCE that no request or user input
+        // reaches the shell keeps it visible but below the block threshold.
+        // `system "kill -9 #{pid}"` (a provable integer), a Shellwords-escaped
+        // value, a constant / Rails.root / `executable(:diff)` helper whose
+        // arguments are all literals. `params[:x]`, a bare local or a method
+        // parameter has no such proof and keeps the error. The classifier and
+        // its fixtures: language-rules/ruby-shell.js.
+        downgrade: shellInterpDowngrade },
       { name: 'rescue-all', pattern: /^\s*rescue\s*(=>|\n|$)/, severity: 'warning',
         message: 'rescue without a class catches StandardError silently',
         suggestion: 'Rescue a specific exception, e.g. `rescue ArgumentError => e`.' },
