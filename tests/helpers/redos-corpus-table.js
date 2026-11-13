@@ -145,6 +145,13 @@ module.exports = [
   { re: LIT(1000), verdict: 'linear', attack: (n) => `${rep('abcdefghij', n)}!` },
   { re: LIT(2000), verdict: 'linear', attack: (n) => `${rep('abcdefghij', n)}!` },
   { re: LIT(3990), verdict: 'linear', attack: (n) => `${rep('abcdefghij', n)}!` },
+  // ---- real code (hono's routers): a branch written as a group is the sequence inside it, and a dead end whose run cannot restart it is linear ----
+  { re: '\\/(:\\w+(?:{(?:(?:{[\\d,]+})|[^}])+})?)|\\/[^\\/\\?]+|(\\?)', verdict: 'linear', attack: (n) => `/:a{${rep('{1,', n)}!` },
+  { re: '\\/?(:\\w+(?:{(?:(?:{[\\d,]+})|[^}])+})?)|\\/?[^\\/\\?]+', verdict: 'linear', attack: (n) => `/:a{${rep('{1}', n)}!` },
+  { re: '{(?:(?:{[\\d,]+})|[^}])+}', verdict: 'linear', attack: (n) => `{{1${rep('1', n)}!` },
+  // ...and the same shape with the dead end removed (the longer branch's remainder CAN be taken by the loop) stays exponential, wrapped or not
+  { re: '(?:(?:aa)|a)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(?:(?:a+)|a)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
 ];
 
 if (require.main === module) {

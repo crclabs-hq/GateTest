@@ -102,14 +102,28 @@ function unboundedInside(seq, parentRest, outerFirst, anchoredIn, rootIn) {
 }
 
 /**
+ * A branch written `(?:{[\\d,]+})` is the sequence `{`, `[\\d,]+`, `}`: a group with one alternative and no quantifier
+ * adds nothing but brackets, and comparing it to a one-character branch as a single "item" hides that it is longer.
+ */
+function flattenGroups(seq) {
+  const out = [];
+  for (const n of seq) {
+    charge();
+    if (n.t === 'group' && n.alts.length === 1) out.push(...flattenGroups(n.alts[0]));
+    else out.push(n);
+  }
+  return out;
+}
+
+/**
  * Two branches of a repeated group match the same prefix AND the longer one's
  * remainder can still continue the loop. A remainder the loop cannot take
  * (`'(?:\\'|[^'])*'`: after a lone backslash the quote ends the loop) leaves a
  * dead end, which costs O(1) per entry (constant, not growing with the input).
  */
 function branchesOverlap(rawA, rawB, bodyFirst) {
-  const a = rawA.filter((n) => n.t !== 'empty' && n.t !== 'look');
-  const b = rawB.filter((n) => n.t !== 'empty' && n.t !== 'look');
+  const a = flattenGroups(rawA).filter((n) => n.t !== 'empty' && n.t !== 'look');
+  const b = flattenGroups(rawB).filter((n) => n.t !== 'empty' && n.t !== 'look');
   const len = Math.min(a.length, b.length);
   charge(1 + len);
   if (len === 0) return null;
@@ -124,7 +138,8 @@ function branchesOverlap(rawA, rawB, bodyFirst) {
   let runsRepeat = false;
   for (const n of remainder) {
     const takes = overlap(firstSet(n), bodyFirst);
-    if (takes && isVariable(n)) runsRepeat = true;
+    // quadratic only if the dead end can be ENTERED again inside its own run: the run's characters must be able to start this branch
+    if (takes && isVariable(n) && overlap(firstSet(n), firstSet(longer[0]))) runsRepeat = true;
     if (nullable(n)) continue;
     if (!takes) return runsRepeat ? 'polynomial' : null;
   }
