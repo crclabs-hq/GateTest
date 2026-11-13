@@ -377,13 +377,22 @@ function branchesOverlap(rawA, rawB, bodyFirst) {
   const a = rawA.filter((n) => n.t !== 'empty');
   const b = rawB.filter((n) => n.t !== 'empty');
   const len = Math.min(a.length, b.length);
-  if (len === 0) return false;
-  for (let i = 0; i < len; i += 1) if (!overlap(firstSet(a[i]), firstSet(b[i]))) return false;
+  if (len === 0) return null;
+  for (let i = 0; i < len; i += 1) if (!overlap(firstSet(a[i]), firstSet(b[i]))) return null;
   const longer = a.length >= b.length ? a : b;
-  if (longer.length === len) return true;
-  // every required item of the longer branch's remainder must be something the loop itself can take,
-  // or the two parses never meet again (`\\[(?:...)*\\]` against `.` that excludes `]`): a dead end
-  return longer.slice(len).every((n) => nullable(n) || overlap(firstSet(n), bodyFirst));
+  const remainder = longer.slice(len);
+  if (remainder.length === 0) return 'exponential';
+  // Every required item of the remainder must be something the loop itself can take, or the two parses
+  // never meet again (`\\[(?:...)*\\]` against a `.` that excludes `]`): a dead end. A dead end that first
+  // runs an unbounded repeat the loop can also take costs O(n) per entry: quadratic, not exponential.
+  let runsRepeat = false;
+  for (const n of remainder) {
+    const takes = overlap(firstSet(n), bodyFirst);
+    if (takes && isVariable(n)) runsRepeat = true;
+    if (nullable(n)) continue;
+    if (!takes) return runsRepeat ? 'polynomial' : null;
+  }
+  return 'exponential';
 }
 
 function loopFinding(g, found) {
@@ -395,18 +404,20 @@ function loopFinding(g, found) {
     if (k) { kind = worse(kind, k); shape = shape || 'nested'; }
   }
   if (g.alts.length > MAX_ALTERNATIVES) found.unknown = true;
-  if (g.alts.length > 1 && g.alts.length <= MAX_ALTERNATIVES && alternativesOverlap(g.alts, bodyFirst)) {
-    kind = 'exponential';
-    shape = 'alternation';
+  const alt = g.alts.length > 1 && g.alts.length <= MAX_ALTERNATIVES ? alternativesOverlap(g.alts, bodyFirst) : null;
+  if (alt && (alt === 'exponential' || kind !== 'exponential')) {
+    kind = worse(kind, alt);
+    shape = alt === 'exponential' || !shape ? 'alternation' : shape;
   }
   return kind ? { kind, shape, uncertain: hasGuard({ t: 'group', alts: g.alts }) } : null;
 }
 
 function alternativesOverlap(alts, bodyFirst) {
-  for (let i = 0; i < alts.length; i += 1) {
-    for (let j = i + 1; j < alts.length; j += 1) if (branchesOverlap(alts[i], alts[j], bodyFirst)) return true;
+  let best = null;
+  for (let i = 0; i < alts.length && best !== 'exponential'; i += 1) {
+    for (let j = i + 1; j < alts.length; j += 1) best = worse(best, branchesOverlap(alts[i], alts[j], bodyFirst));
   }
-  return false;
+  return best;
 }
 
 /**

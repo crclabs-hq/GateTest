@@ -48,8 +48,8 @@ module.exports = [
   { re: '^([*\\-_])(?:\\s*\\1){2,}\\s*$', verdict: 'linear', attack: (n) => `*${rep(' *', n)}x` },
   { re: '^(?<w>\\w+)(?:\\s+\\k<w>)*$', verdict: 'linear', attack: (n) => `a${rep(' a', n)}!` },
   { re: "((['\"])(?:(?!\\2|\\\\).|\\\\(?:\\r\\n|[\\s\\S]))*(\\2)?|`(?:[^`\\\\$]|\\\\[\\s\\S]|\\$(?!\\{))*(`)?)", verdict: 'linear', attack: (n) => `"${rep('\\a', n)}` },
-  // js-tokens regex-literal pattern: `[` may start a class or be a character, but the class ends at a `]` the character route cannot take
-  { re: "\\/(?!\\*)(?:\\[(?:(?![\\]\\\\]).|\\\\.)*\\]|(?![\\/\\]\\\\]).|\\\\.)+\\/", verdict: 'linear', attack: (n) => `/${rep('[', n)}` },
+  // js-tokens regex-literal pattern: `[` may start a class or be a character, but the class ends at a `]` the character route cannot take: a dead end that first runs an unbounded repeat, so quadratic (measured, anchored)
+  { re: "\\/(?!\\*)(?:\\[(?:(?![\\]\\\\]).|\\\\.)*\\]|(?![\\/\\]\\\\]).|\\\\.)+\\/", verdict: 'quadratic', attack: (n) => `/${rep('[', n)}` },
   { re: '^\\s+|\\s+$', verdict: 'linear', attack: (n) => `${rep(' ', n)}x` },
   { re: '(\\r\\n|\\n|\\r)', verdict: 'linear', attack: (n) => rep('\r\n', n) },
   { re: '^(\\d{3}-){2}\\d{4}$', verdict: 'linear', attack: (n) => rep('123-', n) },
