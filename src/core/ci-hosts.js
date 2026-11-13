@@ -80,4 +80,4 @@ function isCiEnvironment(env = process.env) {
   return CI_ENV_MARKERS.some((k) => env[k] && String(env[k]).toLowerCase() !== 'false' && String(env[k]) !== '0');
 }
 
-module.exports = { CI_LOCATIONS, KNOWN_HOSTS, discoverCi, declaredLiveHosts, isCiEnvironment };
+module.exports = { CI_LOCATIONS, KNOWN_HOSTS, CI_ENV_MARKERS, discoverCi, declaredLiveHosts, isCiEnvironment };
