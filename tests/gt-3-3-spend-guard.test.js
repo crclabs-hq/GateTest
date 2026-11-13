@@ -451,7 +451,9 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     assert.match(read('website/app/api/scan/fix/route.ts'), /withPaidRun<NextResponse>\(!isAdmin, \(\) => \(runWithTracker\(/);
     const worker = read('website/app/lib/scan-worker.js');
     assert.match(worker, /paidRun = Boolean\(allowance\.allowed\)/);
-    assert.match(worker, /withPaidRun\(paidRun, \(\) => scanForAudience\(job, \(\) => runScan\(repoUrl, scanTier/);
+    // Order, not just presence: withPaidRun opens first, then scanForAudience, whose FIRST thunk is the paid-tier
+  // runScan; the SECOND thunk (the public-view re-run) must be the deterministic tier, which makes no AI call.
+  assert.match(worker, /withPaidRun\(paidRun, \(\) => scanForAudience\(\s*job,\s*\(\) => runScan\(repoUrl, scanTier,[^\n]*\n\s*\(\) => runScan\(repoUrl, 'deterministic',/);
     assert.equal((worker.match(/withPaidRun\(/g) || []).length, 1, 'the api-host and other worker paths stay unpaid');
   });
 });
