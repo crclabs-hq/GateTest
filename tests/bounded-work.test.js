@@ -115,3 +115,83 @@ describe('bounded-work: growth, not the wall clock', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------------
+// Count mode: assert on deterministic step counts. Nothing can disturb a count, so these cases carry no
+// load tolerance at all. The work is a real instrumented scan, not a formula, so a counter that stopped
+// counting would be seen (the quadratic one must exceed the limit on its own steps).
+// ---------------------------------------------------------------------------------------------------
+const stepsLinear = (n) => { let steps = 0; for (let i = 0; i < n * 3; i += 1) steps += 1; return steps + 7; };
+const stepsQuadratic = (n) => { let steps = 0; for (let i = 0; i < n; i += 1) for (let j = 0; j < n; j += 1) steps += 1; return steps; };
+
+describe('bounded-work: count mode', () => {
+  it('passes a linear step count, and never runs makeWork', async () => {
+    let built = 0;
+    const m = await assertNotSuperlinear(assert, 'linear steps', () => { built += 1; return () => {}; }, { sizes: [100, 800], count: stepsLinear });
+    assert.strictEqual(m.mode, 'count');
+    assert.strictEqual(built, 0, 'count mode does not time anything');
+    assert.ok(m.ratio < m.limit, `x${m.ratio} against the limit x${m.limit}`);
+    assert.strictEqual(m.tSmall, 307);
+  });
+
+  it('CONTROL: fails a quadratic step count, with the counts in the message', async () => {
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'quadratic steps', null, { sizes: [100, 800], count: stepsQuadratic }),
+      /10000 steps at 100 -> 640000 steps at 800 .*super-linear growth/,
+    );
+  });
+
+  it('CONTROL: fails a tiny-constant quadratic that hides inside linear steps at the base window (n^2/400 over 3n)', async () => {
+    const sneakySteps = (n) => stepsLinear(n) + Math.floor((n * n) / 400);
+    assert.ok(sneakySteps(800) / sneakySteps(100) < 8 ** 1.5, 'hidden at this window: the plant only shows higher up');
+    await assert.rejects(assertNotSuperlinear(assert, 'sneaky steps', null, { sizes: [4000, 32000], count: sneakySteps }), /super-linear growth/);
+  });
+
+  it('takes a promise-returning counter, and is not checked (never a pass) when the count is not a positive number', async () => {
+    await assertNotSuperlinear(assert, 'async steps', null, { sizes: [100, 800], count: async (n) => stepsLinear(n) });
+    await assert.rejects(assertNotSuperlinear(assert, 'zero', null, { sizes: [100, 800], count: () => 0 }), /not checked/);
+    await assert.rejects(assertNotSuperlinear(assert, 'nan', null, { sizes: [100, 800], count: () => undefined }), /not checked/);
+  });
+
+  it('needs either makeWork or count', async () => {
+    await assert.rejects(assertNotSuperlinear(assert, 'neither', null, { sizes: [100, 800] }), /makeWork/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// One-sided load. The merge gate's failure (2026-11-14, six PRs): the small size came in clean while every
+// large-size sample was stolen from. `disturb(which, index)` burns extra CPU inside chosen samples of ONE size:
+// 3 of every 4 samples of that size are stretched x8 here, the 4th is clean.
+// ---------------------------------------------------------------------------------------------------
+const heavyLinear = (n) => () => { let s = 0; for (let i = 0; i < n * 1500; i += 1) s += i % 7; return s; };
+const heavyQuadratic = (n) => () => { let s = 0; const m = n * 3; for (let i = 0; i < m; i += 1) for (let j = 0; j < m; j += 1) s += (i ^ j) & 1; return s; };
+const theftOn = (size) => (which, index) => (which === size && index % 4 !== 3 ? 8 : 1);
+const HEAVY = { sizes: [300, 2400], runs: 3, targetMs: 5, maxEscalation: 1 };
+
+describe('bounded-work: theft that hits only one size', () => {
+  for (const size of ['large', 'small']) {
+    it(`linear work stays linear when 3 of 4 ${size}-size samples are stolen from`, async () => {
+      const m = await assertNotSuperlinear(assert, `linear, ${size} stolen`, heavyLinear, { ...HEAVY, disturb: theftOn(size) });
+      assert.ok(m.rounds >= 3, 'it kept sampling until the clean sample showed');
+    });
+
+    it(`CONTROL: planted quadratic work still fails when 3 of 4 ${size}-size samples are stolen from`, async () => {
+      await assert.rejects(
+        assertNotSuperlinear(assert, `quadratic, ${size} stolen`, heavyQuadratic, { ...HEAVY, sizes: [100, 800], disturb: theftOn(size) }),
+        /super-linear growth/,
+      );
+    });
+  }
+
+  it('CONTROL: the injected theft is real: with every sample of the large size stolen from, linear work is judged super-linear (so the cases above prove the clean sample is found, not that the seam is inert)', async () => {
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'linear, every large sample stolen', heavyLinear, { ...HEAVY, disturb: (which) => (which === 'large' ? 6 : 1) }),
+      /super-linear growth/,
+    );
+  });
+
+  it('the clock is CPU time: time spent waiting (not computing) on the large size is not counted', async () => {
+    const waits = (make) => (n) => { const fn = make(n); return n >= 2400 ? () => { const r = fn(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40); return r; } : fn; };
+    await assertNotSuperlinear(assert, 'linear with 40 ms waits at the large size', waits(heavyLinear), HEAVY);
+  });
+});
