@@ -48,11 +48,19 @@ describe('reflected XSS: request data into an HTML response body', () => {
   });
   it('CONTROL: static HTML, plain text, a number and a non-HTML body stay quiet', () => {
     assert.strictEqual(xss('res.send("<h1>Hello</h1>");\n').length, 0);
-    assert.strictEqual(xss('res.send("Hello " + req.query.name);\n').length, 0);
+    assert.strictEqual(xss('res.type("text/plain").send("Hello " + req.query.name);\n').length, 0);
+    assert.strictEqual(xss('res.setHeader("Content-Type", "text/plain");\nres.send("<b>" + req.query.name);\n').length, 0);
     assert.strictEqual(xss('res.send("<b>" + Number(req.query.n) + "</b>");\n').length, 0);
   });
   it('CONTROL: a sink quoted in a string or comment is not a call', () => {
     assert.strictEqual(xss('const doc = \'res.send("<p>" + req.query.x)\';\n// res.send("<p>" + req.query.x)\n').length, 0);
+  });
+});
+
+describe('a tag-less string body is still HTML in Express (decided: fires)', () => {
+  it('res.send("Hello " + req.query.name) fires; JSON and typed text stay quiet', () => {
+    assert.strictEqual(xss('res.send("Hello " + req.query.name);\n').length, 1);
+    assert.strictEqual(xss('res.json("Hello " + req.query.name);\n').length, 0);
   });
 });
 
