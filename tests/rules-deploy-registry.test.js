@@ -203,6 +203,18 @@ describe('an unmounted router serves nothing; the prefix of a mount applies to a
     }
   });
 
+  test('middleware before the router in a mount: app.use("/v1", auth, x) mounts x at /v1; app.use(auth, x) mounts it at /', async () => {
+    const routes = { 'src/routes.js': "const x = express.Router();\nx.get('/health', ctrl.check);\nmodule.exports = x;\n" };
+    const prefixed = { ...routes, 'src/app.js': "const x = require('./routes');\napp.use('/v1', auth, x);\napp.get('/seed', h);\n" };
+    assert.deepStrictEqual((await scan(DeployContract, { ...prefixed, 'scripts/deploy.sh': probe('http://localhost:3000/v1/health') })).errors, []);
+    assert.deepStrictEqual((await scan(DeployContract, { ...prefixed, 'scripts/deploy.sh': probe('http://localhost:3000/health') })).errors, ['deploy-contract:basepath:/health']);
+    const root = { ...routes, 'src/app.js': "const x = require('./routes');\napp.use(auth, x);\napp.get('/seed', h);\n" };
+    for (const [, Mod] of BOTH) assert.deepStrictEqual((await scan(Mod, { ...root, 'scripts/deploy.sh': probe('http://localhost:3000/health') })).errors, []);
+    // control: an unmounted, unexported router next to the same middleware shape still registers nothing
+    const lone = { 'src/routes.js': "const x = express.Router();\nx.get('/health', ctrl.check);\n", 'src/app.js': "app.use(auth, other);\napp.get('/seed', h);\n" };
+    assert.strictEqual((await scan(DeployContract, { ...lone, 'scripts/deploy.sh': probe('http://localhost:3000/health') })).errors.length, 1);
+  });
+
   test('a factory exported from another file counts: exports.makeRouter = function, module.exports.makeRouter = arrow, export function', async () => {
     const LIBS = {
       'exports.makeRouter = function () { return express.Router(); };\n': 'const { makeRouter } = require("./lib");\n',
