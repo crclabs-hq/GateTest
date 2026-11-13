@@ -352,10 +352,13 @@ export async function GET(req: NextRequest) {
     });
 
   } catch (err) {
+    console.error("[api/scan/status] STATUS_LOOKUP_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json({
       id: scanId, status: "failed", progress: 0, modules: [],
       totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0,
-      error: `Error: ${err instanceof Error ? err.message : "unknown"}`,
+      // The "Error:" prefix is what scan/status/page.tsx reads to tell a broken lookup from an unknown id.
+      error: "Error: the scan status lookup failed",
+      code: "STATUS_LOOKUP_FAILED",
     });
   }
 }
