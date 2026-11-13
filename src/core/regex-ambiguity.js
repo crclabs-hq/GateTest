@@ -378,7 +378,7 @@ function assertionHolds(node, input, pos, guardValue) {
 /** Every set mask appearing in the continuation, for choosing probe characters that matter to it. */
 function alphabetOf(nodes, out = new Set()) {
   for (const n of nodes) {
-    if (n.t === 'set') for (let c = 0; c < 128; c += 1) if (n.m[c]) out.add(c);
+    if (n.t === 'set') { for (let c = 0; c < 128; c += 1) if (n.m[c]) out.add(c); }
     else if (n.t === 'q') alphabetOf([n.node], out);
     else if (n.t === 'group' || n.t === 'look') n.alts.forEach((seq) => alphabetOf(seq, out));
     else if (n.t === 'bref') { const t = refTarget(n); if (t) alphabetOf([t], out); }
@@ -389,12 +389,14 @@ function alphabetOf(nodes, out = new Set()) {
 const PROBE_BASE = [97, 48, 32, 65, 95, 45, 44, 46, 33, 10, 120, 98, 34, 39];
 
 /** @returns {'definite'|'maybe'|null} whether a failing continuation exists for a repeat over `bodyFirst`. */
-function continuationFailure(cont, bodyFirst) {
+function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst) {
   if (cont.length === 0) return null;
   const alphabet = alphabetOf(cont);
   const pool = [...new Set([...PROBE_BASE, ...alphabet])].filter((c) => c < 128);
   const runs = pool.filter((c) => bodyFirst[c]).slice(0, 12);
-  const nexts = [-1, ...pool.filter((c) => !bodyFirst[c]).slice(0, 14)];
+  // the next symbol must be one the repeat cannot take anywhere in its body, or it would simply continue
+  // or one that can only START a further iteration (then the iteration needs more and can die there)
+  const nexts = [-1, ...pool.filter((c) => !bodyAll[c] || bodyFirst[c]).slice(0, 18)];
   let maybe = false;
   for (const c of runs) {
     for (const f of nexts) {
@@ -534,7 +536,8 @@ function loopFinding(g, found, cont) {
     shape = alt === 'exponential' || !shape ? 'alternation' : shape;
   }
   if (!kind) return null;
-  const failure = continuationFailure(cont, bodyFirst); // can anything after the repeat fail?
+  const bodyAll = mask((c) => alphabetOf(g.alts.flat()).has(c));
+  const failure = continuationFailure(cont, bodyFirst, bodyAll); // can anything after the repeat fail?
   if (!failure) return null;
   return { kind, shape, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
 }
