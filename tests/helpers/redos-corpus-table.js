@@ -34,8 +34,8 @@ module.exports = [
   { re: "(['\"`])((?:\\\\.|(?!\\1).)*)\\1", verdict: 'exponential', attack: (n) => `'${rep('\\\\', n)}` },
 
   // ---- quadratic: the overlap cannot multiply across iterations ----
-  { re: '\\s*(?:\\)|\\]|\\))*\\s*(?:\\|\\||\\?\\?)', verdict: 'quadratic', attack: (n) => `${rep(' ', n)}x` },
-  { re: 'a*a*b', verdict: 'quadratic', attack: (n) => rep('a', n) },
+  { re: '\\s*(?:\\)|\\]|\\))*\\s*(?:\\|\\||\\?\\?)', verdict: 'quadratic', attack: (n) => `${rep(' ', n)}x||` }, // the required '||' appears later, so the engine cannot fail fast on its absence
+  { re: 'a*a*b', verdict: 'quadratic', attack: (n) => `${rep('a', n)}cb` },
 
   // ---- linear: no ambiguity, or nothing after it can fail, or a dead end ----
   { re: '(a+)+', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
