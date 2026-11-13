@@ -39,13 +39,29 @@ function blank(out, from, to) {
 
 /** Index just past the bracket that closes the one already opened at `from - 1`, or -1. Strings inside the hole are not parsed. */
 function holeClose(src, from, open, close) {
-  let depth = 1;
-  for (let k = from; k < src.length; k += 1) {
-    if (src[k] === '\n') return -1;
-    if (src[k] === open) depth += 1;
-    else if (src[k] === close && (depth -= 1) === 0) return k + 1;
+  return matchTable(src, open, close).get(from - 1) ?? -1;
+}
+
+// Opener index → index just past its closer, for one bracket pair, built in ONE
+// pass over the source with a stack that a newline empties (a hole never spans
+// lines). Per-hole scanning made 50,000 unclosed holes quadratic.
+let tableSrc = null;
+let tables = new Map();
+function matchTable(src, open, close) {
+  if (tableSrc !== src) { tableSrc = src; tables = new Map(); }
+  const key = open + close;
+  let table = tables.get(key);
+  if (table) return table;
+  table = new Map();
+  const stack = [];
+  for (let k = 0; k < src.length; k += 1) {
+    const c = src[k];
+    if (c === '\n') stack.length = 0;
+    else if (c === open) stack.push(k);
+    else if (c === close && stack.length) table.set(stack.pop(), k + 1);
   }
-  return -1;
+  tables.set(key, table);
+  return table;
 }
 
 function identEnd(src, from) {
@@ -59,8 +75,8 @@ function phpVarHole(src, j) {
   if (src[j] !== '$' || !IDENT_START.test(src[j + 1] || '')) return -1;
   let k = identEnd(src, j + 1);
   if (src[k] === '[') {
-    const e = src.indexOf(']', k);
-    if (e !== -1 && !src.slice(k, e).includes('\n')) k = e + 1;
+    const m = /^\[[^\]\n]{0,200}\]/.exec(src.slice(k, k + 204));
+    if (m) k += m[0].length;
   } else if (src[k] === '-' && src[k + 1] === '>' && IDENT_START.test(src[k + 2] || '')) {
     k = identEnd(src, k + 2);
   }
@@ -210,8 +226,8 @@ function commentEnd(lang, src, i) {
   if (slashes || lineStart) {
     let e = src.indexOf('\n', i);
     if (e === -1) e = src.length;
-    const close = lang === 'php' ? src.indexOf('?>', i) : -1;
-    return close !== -1 && close < e ? close : e;
+    const close = lang === 'php' ? src.slice(i, e).indexOf('?>') : -1;
+    return close !== -1 ? i + close : e;
   }
   if (lang === 'ruby' && c === '=' && src.startsWith('=begin', i) && (i === 0 || src[i - 1] === '\n')) {
     const e = src.indexOf('\n=end', i);
