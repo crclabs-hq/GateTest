@@ -219,6 +219,10 @@ const LOST_UPDATE_RES = [
   /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.[A-Za-z_$][\w$]*\s*(?:[-+*]=|\+\+|--)/,
 ];
 
+// `const acct = await prisma.account.findUnique(...)` -- a row read into a variable, to be written back with a
+// value computed from it (`data: { balance: acct.balance + 10 }`).
+const ROW_READ_RE = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?((?:prisma\.)?[A-Za-z_$][\w$]*)\.(?:findUnique|findFirst|findOne|findByPk|findById|findOneBy)\s*\(/;
+
 class RaceConditionModule extends BaseModule {
   constructor() {
     super(
@@ -350,6 +354,7 @@ class RaceConditionModule extends BaseModule {
       }
 
       issues += this._lostUpdate(lines, masked, i, rel, result);
+      issues += this._ormLostUpdate(lines, masked, i, rel, result);
 
       // --- DB get-or-create / get-then-update races ---
       for (const findRe of DB_FIND_RES) {
@@ -403,6 +408,27 @@ class RaceConditionModule extends BaseModule {
     if (guardNearTable) return true;
     const handled = /\bcatch\b/.test(this._forwardWindow(masked, i, 15));
     return handled && UNIQUE_CODE_RES.some((re) => re.test(text));
+  }
+
+  /** `const acct = await db.account.findUnique(..); db.account.update({ data: { balance: acct.balance + 10 } })`. */
+  _ormLostUpdate(lines, masked, i, rel, result) {
+    const read = ROW_READ_RE.exec(masked[i]);
+    if (!read) return 0;
+    const [, row, model] = read;
+    const esc = (t) => t.replace(/[.$]/g, (c) => `\\${c}`);
+    const window = this._forwardWindow(masked, i, 12);
+    const update = new RegExp(`\\b${esc(model)}\\.(?:update|updateOne|updateMany)\\s*\\(`).exec(window);
+    if (!update) return 0;
+    const call = window.slice(update.index, update.index + 500);
+    const derived = new RegExp(`\\b${esc(row)}\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*\\s*[-+*]\\s*[\\w$(]`).exec(call);
+    if (!derived || this._dbRaceGuarded(lines, masked, i, read, model)) return 0;
+    return this._flag(result, `race-condition:lost-update:${rel}:${i + 1}`, {
+      severity: 'warning',
+      file: rel,
+      line: i + 1,
+      message: `${rel}:${i + 1} lost-update race — \`${row}\` is read, then \`${update[0].trim()}\` writes a value computed from it (\`${derived[0].trim()}\`); two concurrent requests read the same value and one change is lost`,
+      suggestion: 'Use an atomic update (`{ increment: n }`, `UPDATE ... SET n = n + $1`, `{ $inc: ... }`) or read with `FOR UPDATE` inside a transaction.',
+    });
   }
 
   /** `row.count = row.count + 1; await row.save()` -- the in-memory read-modify-write (lost update). */
