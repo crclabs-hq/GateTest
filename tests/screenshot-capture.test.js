@@ -105,6 +105,7 @@ describe('captureUrlScreenshot — coded errors + validation', () => {
     const res = await captureUrlScreenshot({
       url: 'https://example.com/x',
       playwright: fakePw,
+      hosted: false,
       format: 'jpeg',
       quality: 55,
     });
@@ -138,6 +139,7 @@ describe('captureUrlScreenshot — coded errors + validation', () => {
     const res = await captureUrlScreenshot({
       url: 'https://example.com',
       playwright: fakePw,
+      hosted: false,
       format: 'png',
       fullPage: true,
     });

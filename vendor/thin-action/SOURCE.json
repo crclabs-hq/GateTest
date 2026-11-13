@@ -6,5 +6,6 @@
   "ref": "v1.0.0",
   "commit": "1d86ff3aac01033ec36a8e90a32ac71e8e586a26",
   "cliVersion": "1.62.0",
-  "addedInputs": ["cli-version"]
+  "addedInputs": ["cli-version"],
+  "pendingChanges": "GT-D.11 (2026-10-30): this copy is AHEAD of the tag above. The check-run and sarif-upload inputs and the check-run step exist only here until the thin repository is updated and re-tagged; ref and commit are unchanged on purpose."
 }

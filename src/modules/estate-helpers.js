@@ -11,7 +11,7 @@ const https = require('https');
 const net = require('net');
 const tls = require('tls');
 const { guardedFetch } = require('../core/guarded-fetch');
-const { resolveAndValidateUrl } = require('../core/ssrf-guard');
+const { resolveAndValidateUrl, isPrivateOrReservedIp } = require('../core/ssrf-guard');
 
 const CONCURRENCY = 5;
 const PROBE_TIMEOUT_MS = 10000;
@@ -40,16 +40,6 @@ const TWO_LEVEL_SUFFIXES = new Set([
   'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'org.nz',
   'co.jp', 'co.za', 'com.br', 'com.mx', 'co.in', 'com.cn', 'com.sg', 'com.hk', 'co.kr',
 ]);
-
-const NON_PUBLIC = (() => {
-  const l = new net.BlockList();
-  for (const [a, p] of [
-    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
-    ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
-  ]) l.addSubnet(a, p, 'ipv4');
-  for (const [a, p] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10]]) l.addSubnet(a, p, 'ipv6');
-  return l;
-})();
 
 /* ------------------------------------------------------------------ */
 /* Pure helpers (exported for the control pairs)                       */
@@ -156,8 +146,8 @@ function extractSameSiteLinkHosts(html, baseUrl) {
 }
 
 /** Public-address test used before a discovered host is sent a request. */
-function isNonPublicAddress(address, family) {
-  return NON_PUBLIC.check(address, family === 6 ? 'ipv6' : 'ipv4');
+function isNonPublicAddress(address) {
+  return isPrivateOrReservedIp(address); // the one private-address rule: src/core/ssrf-guard.js (Doctrine 4)
 }
 
 /**
@@ -255,6 +245,55 @@ async function defaultResolve(host, confirmers = DEFAULT_CONFIRM_RESOLVERS) {
     if (NXDOMAIN_CODES.has(q.errors[4])) answered++; // the A query itself must say so — an ENODATA on AAAA after an A timeout agrees with nothing
   }
   return { ...system, confirm: answered > 0 ? 'confirmed' : 'unavailable', checkedBy: codes };
+}
+
+const MAX_CNAME_HOPS = 8;
+
+/**
+ * Does `host` sit behind a CNAME chain whose final target does not exist?
+ * Such a name is not just dead: the CNAME is still in the zone, so whoever
+ * registers or claims the target serves content on our name (subdomain takeover).
+ *
+ * Returns `{ chain: [] }` when the host has no CNAME (or the first lookup
+ * failed), else `{ chain, dead, confirm, checkedBy }`. `dead` needs the final
+ * target to answer NXDOMAIN (ENOTFOUND on the A query: ENODATA means the name
+ * exists) from the system resolver AND an independent resolver, the same rule
+ * defaultResolve applies to a dead host. A positive answer from any resolver
+ * wins. `confirm` is 'confirmed', 'unavailable' (no confirmer answered, not a
+ * verdict) or 'unconfirmed' (`confirmers: []`).
+ */
+async function defaultResolveCname(host, confirmers = DEFAULT_CONFIRM_RESOLVERS) {
+  const sys = new dns.promises.Resolver({ timeout: 4000, tries: 2 });
+  const chain = [];
+  let cur = host;
+  while (chain.length < MAX_CNAME_HOPS) {
+    let targets;
+    try {
+      targets = await sys.resolveCname(cur);
+    } catch {
+      break; // error-ok — no CNAME at this name (or lookup failed): the chain ends here
+    }
+    const next = normalizeHost(targets && targets[0]);
+    if (!next || chain.includes(next) || next === host) break;
+    chain.push(next);
+    cur = next;
+  }
+  if (chain.length === 0) return { chain };
+  const last = chain[chain.length - 1];
+  const q = await queryAddresses(sys, last);
+  if (q.addresses.length > 0 || q.errors[4] !== 'ENOTFOUND') return { chain, dead: false };
+  const checkedBy = [`system ${q.errors[4]}`];
+  if (confirmers.length === 0) return { chain, dead: true, confirm: 'unconfirmed', checkedBy };
+  let agreed = 0;
+  for (const server of confirmers) {
+    const r = new dns.promises.Resolver({ timeout: 3000, tries: 1 });
+    r.setServers([server]);
+    const c = await queryAddresses(r, last);
+    if (c.addresses.length > 0) return { chain, dead: false };
+    checkedBy.push(`${server} ${Object.values(c.errors).join('/')}`);
+    if (c.errors[4] === 'ENOTFOUND') agreed++;
+  }
+  return { chain, dead: true, confirm: agreed > 0 ? 'confirmed' : 'unavailable', checkedBy };
 }
 
 /**
@@ -419,7 +458,6 @@ module.exports = {
   GATEWAY_BODY_RE,
   SHORT_BODY_BYTES,
   TWO_LEVEL_SUFFIXES,
-  NON_PUBLIC,
   HOSTNAME_RE,
   normalizeHost,
   registrableDomain,
@@ -435,6 +473,7 @@ module.exports = {
   queryAddresses,
   NXDOMAIN_CODES,
   defaultResolve,
+  defaultResolveCname,
   pinnedLookup,
   defaultProbe,
   defaultFetchText,

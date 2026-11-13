@@ -28,6 +28,8 @@
  *                 read to the customer as "scanned clean".
  */
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const MAX_ATTEMPTS = 5;
 /**
  * Wall-clock budget for ONE hosted scan, in ms — the engine run a worker tick
@@ -208,52 +210,23 @@ function normalizeHost(host) {
 }
 
 /**
- * Ensure the `scan_queue` table exists. Idempotent. Mirrors the schema in
- * /api/db/init/route.ts — keep in sync.
+ * Check the `scan_queue` schema is in place, then seed the slots. The tables,
+ * columns and indexes are owned by website/migrations/schema/0001_baseline.sql
+ * (ADR-003); this runs no DDL. A database behind version 1, or a ledger that
+ * cannot be read, throws SchemaNotCheckedError (code 'schema_not_checked')
+ * before any statement touches scan_queue.
  *
  * @param {Function} sql - tagged-template SQL function
  * @param {{concurrency?:number, env?:object}} [opts]  the slot cap to seed (default: GATETEST_SCAN_CONCURRENCY)
  */
 async function ensureScanQueueTable(sql, opts = {}) {
-  await sql`CREATE TABLE IF NOT EXISTS scan_queue (
-    id BIGSERIAL PRIMARY KEY,
-    event_id TEXT UNIQUE NOT NULL,
-    repository TEXT NOT NULL,
-    sha TEXT NOT NULL,
-    ref TEXT,
-    pull_request_number INT,
-    host TEXT NOT NULL DEFAULT 'gluecron',
-    status TEXT NOT NULL DEFAULT 'queued',
-    attempts INT NOT NULL DEFAULT 0,
-    last_error TEXT,
-    result_json JSONB,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    started_at TIMESTAMPTZ,
-    completed_at TIMESTAMPTZ,
-    next_run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    triggered_by TEXT,
-    metadata JSONB
-  )`;
-  await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS host TEXT NOT NULL DEFAULT 'gluecron'`;
-  // base_sha: the commit this push/PR is compared against, so findings can
-  // say whether they sit in code THIS change touched (2026-08-18).
-  await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS base_sha TEXT`;
-  // triggered_by / metadata (KI #113, 2026-09-16): who asked for the scan
-  // ("api_key:<id>", "webhook:<delivery>", …) and the producer's own payload
-  // (URL, suite, callback for API scans). NULL = unattributed row from before
-  // the columns existed, or a producer that passes nothing.
-  await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS triggered_by TEXT`;
-  await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS metadata JSONB`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_ready
-    ON scan_queue (status, next_run_at)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_repo_sha
-    ON scan_queue (repository, sha)`;
+  await assertSchema(1);
   await ensureScanSlots(sql, opts);
 }
 
 /**
- * Ensure the `scan_slots` capacity table exists and slots 1..N are seeded.
- * Idempotent (CREATE TABLE IF NOT EXISTS + INSERT ... ON CONFLICT DO NOTHING).
+ * Check the schema (assertSchema(1)) and seed `scan_slots` slots 1..N.
+ * Idempotent (INSERT ... ON CONFLICT DO NOTHING); the table itself is created by the baseline.
  * Raising N adds slots; lowering N removes none — the extra rows stay, are
  * never claimable (the claim only takes `slot <= N`), and drain as their
  * scans finish. A slot is free when job_id IS NULL; job_id / attempts /
@@ -268,13 +241,7 @@ async function ensureScanSlots(sql, opts = {}) {
     throw new Error('ensureScanSlots: sql tagged-template is required');
   }
   const n = resolveConcurrency(opts, 'ensureScanSlots');
-  await sql`CREATE TABLE IF NOT EXISTS scan_slots (
-    slot INT PRIMARY KEY,
-    job_id BIGINT,
-    attempts INT,
-    claimed_at TIMESTAMPTZ,
-    CHECK ((job_id IS NULL) = (attempts IS NULL) AND (job_id IS NULL) = (claimed_at IS NULL))
-  )`;
+  await assertSchema(1);
   await sql`INSERT INTO scan_slots (slot)
     SELECT g FROM generate_series(1, ${n}::int) AS g
     ON CONFLICT (slot) DO NOTHING`;
@@ -414,14 +381,8 @@ async function claimNextJobOutcome(sql, opts = {}) {
   }
   const concurrency = resolveConcurrency(opts, 'claimNextJob');
 
-  let rows;
-  try {
-    rows = await runSlotClaim(sql, concurrency);
-  } catch (err) {
-    if (!isMissingSlotsTable(err)) throw err;
-    await ensureScanSlots(sql, { concurrency });
-    rows = await runSlotClaim(sql, concurrency);
-  }
+  // A missing scan_slots table is the baseline's to create (ADR-003): the error propagates.
+  const rows = await runSlotClaim(sql, concurrency);
   let outcome = interpretClaim(rows);
   if (outcome.deferred && outcome.slots < concurrency) {
     await ensureScanSlots(sql, { concurrency });
@@ -433,11 +394,6 @@ async function claimNextJobOutcome(sql, opts = {}) {
 /** Legacy contract: the claimed job, or null (idle OR deferred — use claimNextJobOutcome to tell them apart). */
 async function claimNextJob(sql, opts = {}) {
   return (await claimNextJobOutcome(sql, opts)).job;
-}
-
-function isMissingSlotsTable(err) {
-  const msg = String(err && err.message ? err.message : err);
-  return /scan_slots/.test(msg) && /does not exist/i.test(msg);
 }
 
 function interpretClaim(rows) {

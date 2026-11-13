@@ -31,6 +31,7 @@
 
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
+const { guardBrowser } = require('../core/ssrf-guard');
 
 const HYDRATION_HINTS = [
   /hydration mismatch/i,
@@ -106,10 +107,10 @@ class RuntimeErrorsModule extends BaseModule {
 
     let browser;
     try {
-      browser = await playwright.chromium.launch({
+      browser = guardBrowser(await playwright.chromium.launch({
         headless: true,
         timeout: 15000,
-      });
+      }), this._isHosted(config));
     } catch (err) {
       result.addCheck('runtime-errors:browser-launch', true, {
         severity: 'info',

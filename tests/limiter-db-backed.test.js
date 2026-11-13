@@ -17,7 +17,7 @@
 // Every rule has a positive control: the scanner is run over source that SHOULD
 // trip it, so "found nothing" is evidence and not silence.
 
-const { test, describe, before, afterEach } = require("node:test");
+const { test, describe, before, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -26,6 +26,7 @@ const ROOT = path.join(__dirname, "..");
 const APP = path.join(ROOT, "website", "app");
 const { dbLimiter } = require("../website/app/lib/db-rate-limit.js");
 const { PRESETS, createFixedWindowCounter } = require("../lib/rate-limit");
+const ledger = require("./helpers/schema-ledger");
 
 // ─── The scanner (one definition; the controls below run it on synthetic source) ───
 
@@ -105,6 +106,8 @@ const FAIL_CLOSED = {
   "scan-fix": "spends OUR paid-API key (up to the tier cap per request); an unmetered window is real money",
   "scan-server-fix": "same preset and same key as scan-fix (its Forensic branch)",
   "scan-guidance": "up to 20 model calls per request on OUR key",
+  "scan-fleet": "up to 20 sequential paid inner scans per request, and the request uses the operator's GitHub token",
+  "scan-fix-stream": "wrapper in front of scan-fix, which spends OUR paid-API key; same preset, same fail mode",
 };
 
 let scanned;
@@ -226,6 +229,9 @@ const origWarn = console.warn;
 afterEach(() => { console.warn = origWarn; });
 
 describe("dbLimiter", () => {
+  beforeEach(() => ledger.at(1));
+  afterEach(() => ledger.reset());
+
   test("two namespaces on one database keep independent limits for the same client", async () => {
     const db = fakeSharedSql();
     const preset = { windowMs: 60_000, maxRequests: 2 };
@@ -313,13 +319,13 @@ describe("dbLimiter", () => {
     console.warn = () => {};
     try {
       process.env.DATABASE_URL = "postgresql://u:p@127.0.0.1:1/none";
-      const down = loadTsRoute("app/api/billing/portal/route.ts", { "next/server": nextServer });
+      const down = loadTsRoute("app/api/billing/portal/route.ts", { "next/server": nextServer, "@/app/lib/password-auth-http": { csrfOk: () => true } });
       const denied = await down.POST(badJson);
       assert.equal(denied.status, 503, "the limiter could not count, so it did not let the request reach the mailer");
       assert.ok(denied.headers["Retry-After"]);
 
       delete process.env.DATABASE_URL;
-      const local = loadTsRoute("app/api/billing/portal/route.ts", { "next/server": nextServer });
+      const local = loadTsRoute("app/api/billing/portal/route.ts", { "next/server": nextServer, "@/app/lib/password-auth-http": { csrfOk: () => true } });
       const served = await local.POST(badJson);
       assert.equal(served.status, 400, "CONTROL: past the limiter, the route's own validation answers (invalid JSON)");
     } finally {
@@ -327,9 +333,47 @@ describe("dbLimiter", () => {
     }
   });
 
+  test("CONTROL PAIR (ADR-003): a current schema counts; a schema that is behind runs ZERO statements and is a store failure", async () => {
+    const warned = [];
+    console.warn = (m) => warned.push(String(m));
+    const db = fakeSharedSql();
+    const statements = [];
+    const sql = async (strings, ...values) => { statements.push(strings.join("?")); return db.sql(strings, ...values); };
+    const preset = { windowMs: 60_000, maxRequests: 9 };
+    const closed = dbLimiter({ namespace: "schema-closed", preset, failMode: "closed", getSql: () => sql });
+    const open = dbLimiter({ namespace: "schema-open", preset, getSql: () => sql });
+
+    assert.equal((await closed.guard(req("9.9.9.9"))).allowed, true, "control: schema current, the counter runs");
+    assert.ok(statements.length > 0 && statements.every((t) => /rate_limit_windows/.test(t) && !/^\s*CREATE/i.test(t)), "and it runs no DDL");
+
+    ledger.at(0);
+    statements.length = 0;
+    const denied = await closed.guard(req("9.9.9.9"));
+    assert.equal(denied.allowed, false, "fail-closed: a schema that is behind denies");
+    assert.equal(denied.status, 503);
+    const degraded = await open.limiter.check("9.9.9.9");
+    assert.equal(degraded.allowed, true, "fail-open: admitted on the in-process count");
+    assert.equal(degraded.degraded, true, "and said so");
+    assert.match(String(degraded.dbError), /schema not checked: schema at 0, needs 1/);
+    assert.deepEqual(statements, [], "zero statements against rate_limit_windows when the schema is behind");
+    assert.ok(warned.some((w) => /schema not checked/.test(w)));
+
+    ledger.unreadable();
+    assert.equal((await closed.guard(req("9.9.8.8"))).status, 503, "an unreadable ledger is the same refusal");
+  });
+
+  test("lib/rate-limit.js carries no DDL; the baseline defines the table and index it counts in", () => {
+    const lib = fs.readFileSync(path.join(ROOT, "lib", "rate-limit.js"), "utf8");
+    assert.doesNotMatch(lib, /CREATE\s+(TABLE|INDEX)/i);
+    const baseline = fs.readFileSync(path.join(ROOT, "website", "migrations", "schema", "0001_baseline.sql"), "utf8");
+    assert.match(baseline, /CREATE TABLE IF NOT EXISTS rate_limit_windows \(\s*bucket TEXT NOT NULL,\s*expires_ms BIGINT NOT NULL,\s*hits INTEGER NOT NULL DEFAULT 0,\s*PRIMARY KEY \(bucket, expires_ms\)\s*\)/);
+    assert.match(baseline, /CREATE INDEX IF NOT EXISTS idx_rate_limit_windows_expires ON rate_limit_windows \(expires_ms\)/);
+  });
+
   test("the counter helper is the one the limiter uses (one definition)", () => {
     assert.equal(typeof createFixedWindowCounter, "function");
     const src = fs.readFileSync(path.join(APP, "lib", "db-rate-limit.js"), "utf8");
     assert.match(src, /dbBackedFn: createFixedWindowCounter\(/);
+    assert.match(src, /assertSchema: \(\) => assertSchema\(1\)/);
   });
 });

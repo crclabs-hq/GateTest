@@ -1,3 +1,5 @@
+> **Superseded by ADR-007 (`docs/plans/ADR-007-secrets-platform-separation.md`), Craig 2026-10-31.** GateTest's own vault is the single source of truth again; nothing is pulled from Tallrig. Kept below as the record of what was proposed and measured.
+
 # ADR-002: GateTest's secrets, owned by the platform, built for the next decade
 
 **Status:** PROPOSED, revision 3, 2026-10-28.
@@ -53,7 +55,7 @@ Measured 2026-10-28. GateTest facts come from Gluecron main; Tallrig facts come 
 | `/self/env` serves the tenant's `account_secrets`. It **never** serves the infra `platform_secrets` store, which is the one with the name-bound psv2 envelope. Rows with an empty tenant id are account-level and go to **every** tenant of the owner | `platform.ts:271-278` |
 | `whoami` returns the key's tenant name, slug, plan and status | `platform.ts:241-267` |
 | A platform key resolves to the owner's **oldest** tenant that has not been offboarded. It is not bound to an explicit tenant | `apps/api/src/middleware/platform-key-auth.ts:130-149,419-427` |
-| Reveal step-up accepts a password, a TOTP or recovery code, or a sign-in within 15 minutes. It allows 5 failed attempts and 10 reveals per 10 minutes per user, then blocks for 24 hours with a critical alert. It fails closed when the audit is down. It covers tenant secrets (`secrets.reveal`) | `apps/api/src/auth/step-up.ts:1-110` |
+| Reveal step-up accepts a password, a TOTP or recovery code, or a sign-in within 15 minutes (Tallrig's rule; GateTest dropped the sign-in proof on 2026-11-02, so its step-up needs a typed factor). It allows 5 failed attempts and 10 reveals per 10 minutes per user, then blocks for 24 hours with a critical alert. It fails closed when the audit is down. It covers tenant secrets (`secrets.reveal`) | `apps/api/src/auth/step-up.ts:1-110` |
 | Tenant secrets have no name-bound AAD and no value history | `packages/platform-secrets/src/secret-crypto.ts`; `packages/db/src/schema.ts:554` |
 
 ## 2. Target design

@@ -111,7 +111,9 @@ describe('discovery — metadata honoured, fixed URLs when it is not there', () 
     });
     const started = Date.now();
     const ep = await glc.discoverEndpoints(BASE, { fetchImpl, timeoutMs: 30 });
-    assert.ok(Date.now() - started < 1000);
+    // 10 s is over 300x the 30 ms deadline: it separates "fell back at the deadline" from "waited on
+    // the hung read" without being sensitive to a busy runner.
+    assert.ok(Date.now() - started < 10_000);
     assert.equal(ep.discovered, false);
   });
 

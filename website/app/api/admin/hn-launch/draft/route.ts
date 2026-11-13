@@ -13,7 +13,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 
 const { draftReply } = require("@/app/lib/hn-reply-assistant/drafter.js") as {
   draftReply: (args: {
@@ -35,7 +35,7 @@ const HN_AUTHOR = "McCracken49";
 
 export async function POST(req: NextRequest) {
   try {
-    const refused = requireAdminRoute(req, { mutating: true });
+    const refused = await requireAdminRouteAsync(req, { mutating: true });
     if (refused) return refused;
     let body: unknown;
     try {

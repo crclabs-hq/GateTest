@@ -10,11 +10,13 @@ const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
 const RN = require('../website/app/lib/release-notifier');
+const ledger = require('./helpers/schema-ledger');
 
 const ENV_VARS = ['GATETEST_RELEASE_NOTIFY_ENABLED', 'SESSION_SECRET', 'GATETEST_INTERNAL_TOKEN', 'GATETEST_ADMIN_PASSWORD'];
 let saved = {};
 
 beforeEach(() => {
+  ledger.at(1); // customers and release_notifications are the migration runner's (ADR-003)
   saved = {};
   for (const k of ENV_VARS) saved[k] = process.env[k];
   delete process.env.GATETEST_RELEASE_NOTIFY_ENABLED;
@@ -24,13 +26,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  ledger.reset();
   for (const k of ENV_VARS) {
     if (saved[k] === undefined) delete process.env[k];
     else process.env[k] = saved[k];
   }
 });
 
-/** Fake sql tagged-template: schema statements are no-ops; data queries are
+/** Fake sql tagged-template: data queries are
  * routed by a simple table so tests don't have to count query order. */
 function fakeSql({ customers = [], releaseNotifications = [] } = {}) {
   const queries = [];
@@ -38,7 +41,6 @@ function fakeSql({ customers = [], releaseNotifications = [] } = {}) {
   const sql = (strings, ...values) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
     queries.push({ text, values });
-    if (/^CREATE TABLE|^ALTER TABLE|^CREATE INDEX/i.test(text)) return Promise.resolve([]);
     if (/^SELECT email FROM customers/i.test(text)) {
       return Promise.resolve(state.customers.filter((c) => c.release_emails_opt_in === true));
     }
@@ -57,6 +59,23 @@ function fakeSql({ customers = [], releaseNotifications = [] } = {}) {
   sql.state = state;
   return sql;
 }
+
+describe('schema behind or unreadable (control: never a success, never a query)', () => {
+  test('selectRecipients and notifyRelease throw schema_not_checked, issue no statement and send nothing', async () => {
+    process.env.GATETEST_RELEASE_NOTIFY_ENABLED = '1';
+    const entries = { entries: [{ version: '9.9.9', title: 't', date: '2026-01-01', items: ['x'] }] };
+    ledger.at(0);
+    const sql = fakeSql({ customers: [{ email: 'a@example.com', release_emails_opt_in: true }] });
+    const transport = fakeTransport();
+    await assert.rejects(() => RN.selectRecipients({ sql }), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    await assert.rejects(() => RN.notifyRelease({ sql, transport, version: '9.9.9', changelog: entries }), (e) => e.code === 'schema_not_checked' || /no changelog/.test(String(e)));
+    ledger.unreadable();
+    await assert.rejects(() => RN.selectRecipients({ sql }), /ledger unreadable/);
+    assert.strictEqual(sql.queries.length, 0);
+    assert.strictEqual(transport.calls.length, 0);
+    assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../website/app/lib/release-notifier'), 'utf8'), /CREATE\s+TABLE|ALTER\s+TABLE/i);
+  });
+});
 
 /** Fake transport: records every send, always succeeds unless told not to. */
 function fakeTransport(shouldFail = () => false) {

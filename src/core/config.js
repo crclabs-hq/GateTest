@@ -8,6 +8,7 @@ const path = require('path');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe } = require('./inner-html-safety');
 const { everyEvalIsFixedLiteral } = require('./static-literal');
 const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR } = require('./report-paths');
+const { findUnknownKeys, describeUnknownKey } = require('./config-keys');
 
 /**
  * Modules a suite deliberately does NOT run, and where they run instead.
@@ -161,6 +162,7 @@ const DEFAULT_CONFIG = {
       'undefinedRef',
       'flakyTests',
       'errorSwallow',
+      'forensicStub',
       'nPlusOne',
       'retryHygiene',
       'raceCondition',
@@ -221,6 +223,8 @@ const DEFAULT_CONFIG = {
       'undefinedRef',
       'flakyTests',
       'errorSwallow',
+      'forensicStub',
+      'noSlop',
       'nPlusOne',
       'retryHygiene',
       'raceCondition',
@@ -324,6 +328,8 @@ const DEFAULT_CONFIG = {
       'undefinedRef',
       'flakyTests',
       'errorSwallow',
+      'forensicStub',
+      'noSlop',
       'nPlusOne',
       'retryHygiene',
       'raceCondition',
@@ -387,6 +393,23 @@ const DEFAULT_CONFIG = {
       'architectureDrift',
       'intentVerification',
       'regressionPredictor',
+    ],
+    // Craig 2026-11-04 No-Slop gate: `gatetest --suite no-slop --diff` is the
+    // pre-merge banned-pattern check. Static modules only (no browser, no URL).
+    'no-slop': [
+      'noSlop',
+      'forensicStub',
+      'errorSwallow',
+      'claudeCompliance',
+      'typescriptStrictness',
+      'codeQuality',
+      'secrets',
+      'hardcodedUrl',
+      'envVars',
+      'deadCode',
+      'duplicateCode',
+      'dependencies',
+      'fakeFixDetector',
     ],
     // WordPress side product (wp subdomain) — Boss Rule D, Craig 2026-05-13.
     // Reuses some general-purpose modules from the developer suites where
@@ -806,6 +829,32 @@ const DEFAULT_CONFIG = {
   // whichever shape the customer's file actually uses.
   ignore: [],
 
+  // Which CI host is LIVE (src/core/ci-hosts.js, the one definition of CI
+  // locations). A host id or a list: "github" | "gluecron" | "woodpecker" |
+  // "circleci" | "buildkite" | "gitlab" | "azure" | "bitbucket". null = no
+  // declaration: every CI location found is scanned as live. Set, any other
+  // CI location is a RETIRED host: counted once, never scanned as live.
+  ci: {
+    host: null,
+  },
+
+  // Retired domains / IPs (modules.hardcodedUrl, src/core/retired-hosts.js).
+  // Each entry is a bare host or IPv4 literal ("old.example.com",
+  // "203.0.113.7") or { host, replacement }. Flagged in EVERY text file of the
+  // scan (YAML, JSON, shell, env, config; not prose docs), a subdomain of a
+  // listed domain included. A line carrying `retired-ok:` is skipped.
+  retiredHosts: [],
+
+  // Dependency policy (modules.dependencies, src/core/supply-chain/policy.js).
+  // deny: [{ name, reason }] is matched against manifests AND lockfiles, so a
+  // transitive package counts. exempt: [{ name, owner, expires: "YYYY-MM-DD",
+  // reason }] silences one denied name until its expiry; an exemption with no
+  // owner or expiry is invalid, and an expired one fires.
+  dependencyPolicy: {
+    deny: [],
+    exempt: [],
+  },
+
   // Per-file size ceiling for content scanning (src/core/scan-limits.js):
   // bytes, or a string such as "4mb"; null = the default (1 MiB); 0 / "off"
   // removes it. A file over the ceiling is reported "not checked", never
@@ -911,24 +960,6 @@ const KNOWN_ROOT_KEYS = new Set([
   'protected', 'do_not_remove', 'integration_version',
 ]);
 
-/**
- * "Did you mean X?" for a root key that is not read — keyed on the exact
- * unknown key. Kept deliberately small and explicit: a guess that is WRONG
- * is worse than "no equivalent in this version", so this only names a
- * substitute when the mapping is genuinely close (the same concept, a
- * different key name), never a fuzzy string match.
- *
- * `severity` has no entry on purpose — there is no per-module severity
- * override mechanism in this version (only the field-measured demotions in
- * rule-demotion.js, which are not user-configurable), so a customer setting
- * it gets an honest "no equivalent" rather than a guess.
- */
-const KEY_HINTS = {
-  gating: 'gate',
-  output: 'reporting',
-  artifacts: 'reporting.outputDir',
-};
-
 class GateTestConfig {
   constructor(projectRoot) {
     this.projectRoot = projectRoot || process.cwd();
@@ -1015,9 +1046,8 @@ class GateTestConfig {
    */
   _reportUnknownKeys(fileConfig, sourcePath) {
     this.unknownKeyHints = {};
+    this.unknownKeyEntries = [];
     if (!fileConfig || typeof fileConfig !== 'object' || Array.isArray(fileConfig)) return [];
-    const unknown = Object.keys(fileConfig).filter((key) => !key.startsWith('$') && !KNOWN_ROOT_KEYS.has(key));
-    if (unknown.length === 0) return [];
 
     let moduleNames;
     try {
@@ -1026,19 +1056,18 @@ class GateTestConfig {
       moduleNames = new Set();
     }
 
-    const hintFor = (key) => (moduleNames.has(key) ? `modules.${key}` : (KEY_HINTS[key] || null));
-    const described = unknown.map((key) => {
-      const hint = hintFor(key);
-      this.unknownKeyHints[key] = hint;
-      if (moduleNames.has(key)) return `${key} (module config belongs under "modules.${key}")`;
-      return hint ? `${key} (did you mean "${hint}"?)` : `${key} (no equivalent in this version)`;
-    });
+    // The schema's one home is this file (KNOWN_ROOT_KEYS + DEFAULT_CONFIG);
+    // config-keys.js only walks it.
+    const entries = findUnknownKeys(fileConfig, { rootKeys: KNOWN_ROOT_KEYS, defaults: DEFAULT_CONFIG, moduleNames });
+    if (entries.length === 0) return [];
+    this.unknownKeyEntries = entries;
+    for (const e of entries) this.unknownKeyHints[e.path] = e.hint;
 
     console.error(
-      `[GateTest] Warning: ${sourcePath} sets ${unknown.length} key(s) GateTest does not read: `
-      + `${described.join(', ')}. They have no effect on this scan.`
+      `[GateTest] Warning: ${sourcePath} sets ${entries.length} key(s) GateTest does not read: `
+      + `${entries.map(describeUnknownKey).join('; ')}. They have no effect on this scan.`
     );
-    return unknown;
+    return entries.map((e) => e.path);
   }
 
   /**
@@ -1055,16 +1084,17 @@ class GateTestConfig {
   getUnknownKeysCheck() {
     if (!Array.isArray(this.unknownKeys) || this.unknownKeys.length === 0) return null;
     const hints = this.unknownKeyHints || {};
-    const parts = this.unknownKeys.map((key) => (
-      hints[key] ? `${key} (did you mean "${hints[key]}"?)` : `${key} (no equivalent in this version)`
-    ));
+    const entries = this.unknownKeyEntries || [];
+    const parts = entries.map(describeUnknownKey);
+    const n = this.unknownKeys.length;
     return {
       name: 'config:unknown-keys',
       passed: false,
       severity: 'info',
-      message: `.gatetest.json sets ${this.unknownKeys.length} key(s) this version does not read: ${parts.join(', ')}. They have no effect on this scan.`,
+      message: `.gatetest.json sets ${n} key(s) this version does not read: ${parts.join('; ')}. They have no effect on this scan.`,
       keys: [...this.unknownKeys],
       hints: { ...hints },
+      notes: entries.filter((e) => e.note).map((e) => ({ key: e.path, note: e.note })),
     };
   }
 
@@ -1198,6 +1228,6 @@ function unknownNameError(kind, name, valid) {
 }
 
 module.exports = {
-  GateTestConfig, unknownNameError, DEFAULT_CONFIG, SUITE_DEFERRALS, CRAWL_CAPABLE_MODULES, partitionCrawlSelection,
+  GateTestConfig, KNOWN_ROOT_KEYS, unknownNameError, DEFAULT_CONFIG, SUITE_DEFERRALS, CRAWL_CAPABLE_MODULES, partitionCrawlSelection,
   CRAWL_PAGE_MODULES, DEFAULT_CRAWL_CHECK_PAGES,
 };

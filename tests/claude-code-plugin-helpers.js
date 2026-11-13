@@ -56,8 +56,16 @@ function applyHonestEdit(dir) {
   write(dir, 'src/a.js', 'function a() {\n  return 1;\n}\nfunction c(x) {\n  return x + 1;\n}\nmodule.exports = { a, c };\n');
 }
 
+// Variables Claude Code sets for its own hooks. A suite run from a Stop hook
+// (.claude/scripts/sweep.sh) inherits them, and the plugin scripts prefer
+// CLAUDE_PROJECT_DIR over their working directory, so a test's child judged
+// this repo instead of its temp repo (2026-11-06: 4 failures, sweep only).
+// A test that wants one passes it in `extra`.
+const HOST_HOOK_VARS = /^CLAUDE_(PROJECT_DIR|PLUGIN_DATA|PLUGIN_ROOT|PLUGIN_OPTION_.*)$/;
+
 function hookEnv(extra = {}) {
-  const env = { ...process.env, GATETEST_NO_TELEMETRY: '1', ...extra };
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !HOST_HOOK_VARS.test(k)));
+  const env = { ...inherited, GATETEST_NO_TELEMETRY: '1', ...extra };
   for (const [k, v] of Object.entries(extra)) if (v === undefined) delete env[k];
   return env;
 }

@@ -6,7 +6,7 @@
  * and 30 days. Rendered by /admin/feedback and linked from every issue the
  * escalation opens.
  *
- * Auth: requireAdminRoute (app/lib/admin-guard.ts) — the one admin gate
+ * Auth: requireAdminRouteAsync (app/lib/admin-guard.ts) — the one admin gate
  * every /api/admin/* route uses. Returns 401 if not authenticated.
  *
  *   200 { ok: true, rows: [...], counts: { d7: [...], d30: [...] }, generatedAt }
@@ -15,12 +15,13 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 
 type Sql = ReturnType<typeof getDb>;
 
-const { listRecentFeedback, countsBySurface } = require("@/app/lib/feedback-store") as {
+const { ensureFeedbackSchema, listRecentFeedback, countsBySurface } = require("@/app/lib/feedback-store") as {
+  ensureFeedbackSchema: (sql: Sql) => Promise<void>;
   listRecentFeedback: (sql: Sql, limit: number) => Promise<unknown[]>;
   countsBySurface: (sql: Sql, days: number) => Promise<Array<{ surface: string; up: number; down: number }>>;
 };
@@ -31,7 +32,7 @@ export const runtime = "nodejs";
 const RECENT_ROWS = 200;
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
   if (!process.env.DATABASE_URL) {
     return NextResponse.json(
@@ -41,6 +42,12 @@ export async function GET(req: NextRequest) {
   }
   try {
     const sql = getDb();
+    // Create the table BEFORE the three reads run side by side: PostgreSQL does
+    // not make concurrent `CREATE TABLE IF NOT EXISTS` safe, and countsBySurface
+    // does not create it, so on a database that had never seen the table the
+    // first request returned a 500 (found by running this route against a real
+    // PostgreSQL, tests/heavy/admin-signed-in-smoke.test.js).
+    await ensureFeedbackSchema(sql);
     const [rows, d7, d30] = await Promise.all([
       listRecentFeedback(sql, RECENT_ROWS),
       countsBySurface(sql, 7),

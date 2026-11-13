@@ -10,7 +10,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import crypto from "crypto";
 import { getDb } from "@/app/lib/db";
 import { generateApiKey } from "@/app/lib/api-key";
@@ -18,7 +18,7 @@ import { generateApiKey } from "@/app/lib/api-key";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   let sql: ReturnType<typeof getDb>;
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
 
   const url = new URL(req.url);

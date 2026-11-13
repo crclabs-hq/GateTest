@@ -21,12 +21,12 @@ test("heal/ssh route: file exists", () => {
 
 test("heal/ssh route: imports the shared admin gate", () => {
   const src = fs.readFileSync(ROUTE, "utf8");
-  assert.match(src, /import \{ requireAdminRoute \} from "@\/app\/lib\/admin-guard"/);
+  assert.match(src, /import \{ requireAdminRouteAsync \} from "@\/app\/lib\/admin-guard"/);
 });
 
-test("heal/ssh route: admin-only and same-origin — requireAdminRoute is the first statement", () => {
+test("heal/ssh route: admin-only and same-origin — requireAdminRouteAsync is the first statement", () => {
   const src = fs.readFileSync(ROUTE, "utf8");
-  assert.match(src, /export async function POST\(req: NextRequest\) \{[\s\S]*?const refused = requireAdminRoute\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
+  assert.match(src, /export async function POST\(req: NextRequest\) \{[\s\S]*?const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
 });
 
 // The decisions moved to website/app/lib/ssh-heal.js (tested by behaviour in

@@ -136,6 +136,18 @@ jobs:
             exit 1
           fi
 
+      # Craig 2026-11-04, mandatory for every platform that runs CI: an ADDED
+      # line may not carry an unfinished-work marker, a type or lint escape
+      # hatch, an empty catch or console output (docs/NO-SLOP-RULES.md section
+      # 5; rule `noSlop:banned-line`, src/modules/no-slop-diff.js). The run
+      # exits 1 on an error finding (scanExitCode in src/core/json-output.js
+      # maps gateStatus BLOCKED to gateExitCode 1, src/core/report-schema.js),
+      # so there is no flag to add and no soft-fail. Judged against the
+      # merge-base the step above proved resolves; with no base the rule
+      # prints "not checked" instead of passing quietly.
+      - name: No-Slop banned lines (Craig 2026-11-04, added lines only)
+        run: GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --module noSlop --since origin/main
+
       # GT-P.2 (decision D-7): a living doc changes with the code it covers.
       # docs/LIVING-DOCS.json lists each doc and its globs; a change to covered
       # code must change the doc or carry "Docs-Reviewed: <doc> - <reason>" in a
@@ -285,6 +297,15 @@ jobs:
       # that loses the server package goes red here instead of passing quietly.
       - name: Scan queue SQL holds on a real PostgreSQL
         run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/scan-queue-real-postgres.test.js
+
+      # The admin session store (GT-3.4 part 2): revocation is SQL, and the unit
+      # tests only see it through a stand-in. Same REQUIRE_PG rule as above.
+      # Also inbound support mail (GT-F.12): its partial unique index and
+      # ON CONFLICT insert had never run on a real server.
+      # The nightly backup script (ADR-009) dumps, verifies and restores against
+      # a real server here too: about 40 s, too slow for the fast suite's 60 s.
+      - name: Admin session, inbound mail, installation store and noise dismissals SQL hold on a real PostgreSQL
+        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js
 
       # The pipelines `gatetest --ci-init` writes for customers (GitHub,
       # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on

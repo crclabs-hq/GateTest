@@ -4,52 +4,33 @@ Owner directive 2026-09-30: "we need our own infra secrets panel in admin — co
 Tallrig's setup." This is that panel, with the holes found in Tallrig's version
 closed rather than copied.
 
-## Source of truth: Tallrig (GT-F.96, Craig 2026-10-28)
+## Source of truth: GateTest's own vault (ADR-007, Craig 2026-10-31)
 
-Runtime secrets are edited in Tallrig's tenant secrets page
-(`/dashboard/secrets` on the platform's site, the page `GET
-/api/platform/self/env` serves). A box timer pulls them into
-`/var/lib/gatetest/unit-env/tallrig.env`; a changed pull triggers the existing
-blue/green restart. The panel's top card shows that source, in plain words:
+This panel and the encrypted store behind it are the single source of truth for
+GateTest's runtime secrets. Tallrig and Gluecron hold none, nothing is pulled
+from them, and the panel links nowhere into them ("these platforms need to be
+kept separate mandatory end of story"). Decision record:
+`docs/plans/ADR-007-secrets-platform-separation.md`.
 
-- **Fresh** (pass mark): the last pull succeeded and the env file matches Tallrig.
-- **Stale** (half-filled mark; this panel never uses an amber hue): the last
-  pull failed. The box keeps the last good pull, and the card says why.
-- **Not set up** (hollow, grey): no pull has ever succeeded. The card lists the
-  setup steps: mint a GateTest-tenant platform key in Tallrig, add
-  `TALLRIG_ENV_PULL_KEY` to the box env file, run the installer (see
-  `docs/ops/tallrig-env-pull.md`). The local controls work as before.
+Each row's Source column says where its live value comes from: **Local store
+(platform.env)**, **Env file (.env.local)**, **Process environment** or **Not
+set**.
 
-The card reads one file, `tallrig-pull.json`, whose paths and shape are defined
-once in `website/app/lib/secrets/tallrig-pull-contract.js`
-(`lib/secrets/tallrig-source.js` reads it). It holds names, fingerprints and
-the outcome of the last attempt, never a value, and the panel never opens
-`tallrig.env`. A missing, unreadable, malformed or newer-version file reads as
-"not set up" with the reason, never as fresh. A fresh or stale status whose
-`tallrig.env` is gone reads as stale (`env_file_missing`).
+### Moving off the retired Tallrig pull
 
-Each row's Source column says where its live value comes from: **Tallrig**
-(its fingerprint matches the status file; "waiting for the restart" until the
-running process holds it), **Local override (platform.env)**, **Env file
-(.env.local)**, **Process environment** or **Not set**. A name Tallrig holds
-that the catalogue does not know is listed too.
+Boxes that ran the former pull may still hold `/var/lib/gatetest/unit-env/tallrig.env`.
+`deploy-on-box.sh` runs `scripts/deploy/import-tallrig-env.js` once per box
+(marker `.tallrig-env-imported`): names the vault lacks are stored (audit actor
+`migration:tallrig-env`), `platform.env` is rendered so no live value changes,
+and only then is `tallrig.env` renamed to `tallrig.env.migrated`. Read the
+deploy log line `[tallrig-env-import] state=...`:
 
-While the source is fresh or stale, the local vault's Set, Reveal, Delete, Add
-and Apply controls are hidden behind **Local break-glass override**: "Tallrig
-is the source of truth; a local value overrides it until removed." While it is
-not set up, they behave as they always did.
-
-- **Pull now** (step-up) writes a timestamp to `.pull-request` in the unit-env
-  directory (temp file, then rename); the box's path unit runs the pull. The
-  answer is 202 "requested", and the panel re-reads the status file, the only
-  proof a pull ran. An unwritable directory is a 503 with the reason, never a
-  fake success. Pulls are limited to one every 2 minutes (`rate_limited`).
-- **Apply removals** (step-up) appears when a pull stopped with
-  `would_drop_keys`: it lists the names that would be removed and writes the
-  request file with the exact content `allow-drop`.
-- Refused names show their plain reason. `not_in_catalogue` means the name is
-  not in GateTest's env catalogue: add it to `GATETEST_TALLRIG_EXTRA_NAMES` on
-  the box, or remove it in Tallrig.
+- `imported` or `done`: finished. Delete `tallrig.env.migrated` after a day.
+- `nothing_to_import`: the box never had the file.
+- `not_checked`: the file stays and keeps loading, so nothing is lost; the
+  `reason` names why (`store_not_ready:*` means the master key or database is
+  missing, `names_refused` lists names the vault will not store). Fix it and
+  redeploy.
 
 ## What it is
 
@@ -66,9 +47,7 @@ not set up, they behave as they always did.
   `/var/lib/gatetest/unit-env/platform.env`, which the web unit loads last.
   A path unit sees the file change and runs the existing blue/green restart.
   The web process never restarts itself and never needs sudo.
-- Tallrig is the source of truth for runtime secrets; the box also pulls them
-  into `tallrig.env`, which this panel's `platform.env` overrides (break-glass).
-  See `docs/ops/tallrig-env-pull.md`.
+- GateTest's vault is the source of truth for runtime secrets (ADR-007); `platform.env` is the last file the web unit loads.
 
 ## How a value reaches the running site
 
@@ -229,8 +208,7 @@ All under `/api/admin/`, admin-only, same-origin checked when mutating,
 ## What the panel's messages mean
 
 Every reason the panel can give for a store that is not ready has a plain-words
-entry in `website/app/lib/secrets/reasons.js` (the Tallrig pull's reason codes
-are there too). The status card names the actual cause and links here.
+entry in `website/app/lib/secrets/reasons.js`. The status card names the actual cause and links here.
 
 ### The master key is not set
 
@@ -302,3 +280,31 @@ check the service log.
 - The fingerprint is the first 8 hex of an unsalted SHA-256 — fine for
   high-entropy credentials, not a secret for low-entropy values.
 - `.env.local` lines are never removed automatically.
+
+## Parity with Tallrig's infra secrets panel (Craig 2026-10-31)
+
+Decision: the platforms stay fully separate. This panel is a copy of the
+*design and behaviour* of Tallrig's infra secrets panel, implemented entirely
+inside GateTest; nothing calls Tallrig at run time. Tallrig has no value
+history; GateTest adds one (listed below) because the brief asked for it.
+
+| Behaviour | Tallrig | GateTest |
+|---|---|---|
+| Name-bound envelope | `packages/platform-secrets/src/envelope.ts` psv2, AAD = name | `lib/secrets/crypto.js` v2, AAD = `gatetest-secret:v2:<key_version>:<NAME>` (name AND key version); v1 rows still read, chosen by the row's version, never retried |
+| Rotation and rekey | `platform-secrets-reencrypt.ts` | `scripts/ops/secrets-rekey.js` (moves v1 rows to v2 too) and `scripts/ops/secrets-history-rekey.js` for kept versions |
+| Value history, restore | none | `platform_secret_history` (additive table, last 10 versions), `store.history/restore`, `GET/POST /api/admin/secrets/[name]/history`; a change that cannot keep the old value is refused |
+| Step-up proof | password, TOTP or recovery code (the sign-in proof Tallrig also accepts is not part of GateTest's design) | `lib/secrets/step-up-flow.js`: admin password, `GATETEST_ADMIN_TOTP_SECRET` code or `GATETEST_ADMIN_RECOVERY_CODES` (hashed, single use). No recent-sign-in proof (a stolen fresh session must not step up), so an admin re-enters a factor once per 15 minutes; the `gt_admin_fresh` cookie is bound to the admin session it was minted in |
+| Limits | 5 failures and 10 reveals per 10 minutes, counted in the audit log | `lib/secrets/reveal-guard.js`, counted in Postgres `admin_step_up_attempts` (no process memory) |
+| 24 h lockout and alarm | 3 capped windows in 24 h blocks step-up 24 h, critical alert once | same rule; alert over `lib/mail-transport.js` to the admin allowlist (else support), outcome audited as `lockout_alert` |
+| Audit fails closed | reveal refused when the grant row cannot persist | reveal, set, delete and restore take effect only with their audit row; an unwritable counter refuses |
+| Per-row audit | audit_logs rows per key | `GET /api/admin/secrets/audit?name=`, the Audit button on each row |
+
+Enrolling a second factor (owner, on the box): put a base32 seed in
+`GATETEST_ADMIN_TOTP_SECRET` and scan it into an authenticator app. Recovery
+codes: generate codes, store `totp.recoveryHash(code)` of each, comma-separated,
+in `GATETEST_ADMIN_RECOVERY_CODES`; the codes themselves are never stored. Not
+set means the password is the only proof, and the dialog
+says so by failing the code path.
+
+Rolling back to a build older than this one is not safe: it cannot read v2
+rows. Roll forward, or run the rekey sweep after pinning the old build is gone.

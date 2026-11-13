@@ -67,8 +67,8 @@ describe('route, gating and navigation', () => {
   it('page.tsx is a server component gated by the shared admin-session helper before mounting the panel', () => {
     const src = read(rel('page.tsx'));
     assert.doesNotMatch(src, /^\s*["']use client["']/m, 'the gate must run on the server');
-    assert.match(src, /import\s*\{\s*getAdminLoginFromCookies\s*\}\s*from\s*["'][./]*lib\/admin-session["']/);
-    assert.match(src, /getAdminLoginFromCookies\(\s*await cookies\(\)\s*\)/);
+    assert.match(src, /import\s*\{\s*getAdminLoginFromCookiesAsync\s*\}\s*from\s*["'][./]*lib\/admin-session["']/);
+    assert.match(src, /getAdminLoginFromCookiesAsync\(\s*await cookies\(\)\s*\)/);
     const gate = src.indexOf('if (!adminLogin)');
     const mount = src.indexOf('<SecretsPanel');
     assert.ok(gate > -1 && mount > gate, 'the panel must only mount after the signed-out branch returns');
@@ -77,7 +77,7 @@ describe('route, gating and navigation', () => {
 
   it('the route sits under the admin layout, which gates the shell with the same helper', () => {
     const layout = read(path.join(ROOT, 'website', 'app', 'admin', 'layout.tsx'));
-    assert.match(layout, /getAdminLoginFromCookies/);
+    assert.match(layout, /getAdminLoginFromCookiesAsync/);
   });
 
   it('the admin nav links to /admin/secrets as "Secrets"', () => {

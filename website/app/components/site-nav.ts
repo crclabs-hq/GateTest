@@ -1,6 +1,5 @@
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
 import { VSCODE_MARKETPLACE_URL, distribution } from "../lib/distribution";
-import { GLUECRON_DOOR_PATH } from "../lib/gluecron-door";
 /**
  * The site's navigation — ONE definition, consumed by the header, the mobile
  * drawer and the footer. Copy here is customer-facing; keep it short and
@@ -42,9 +41,6 @@ export const NAV_GROUPS: NavGroup[] = [
           ? "The GitHub App or the Marketplace Action. Every push and PR gets a gate."
           : "The GitHub App. Every push and PR gets a gate.",
       },
-      // The door, not the product site: GateTest on Gluecron is not open yet,
-      // and the page says so (onboarding audit 05-synthesis.md §7 PR 9).
-      { label: "Gluecron", href: GLUECRON_DOOR_PATH, desc: "Not available yet. Get one email when it opens." },
       { label: "WordPress", href: "/wp", desc: "Scan a WordPress site. No code, no plugin." },
       { label: "Websites", href: "/web", desc: "Scan any URL for security, a11y and performance." },
       { label: "VS Code extension", href: VSCODE_MARKETPLACE_URL, desc: "The whole engine in your Problems panel. Free.", external: true },
@@ -73,13 +69,8 @@ export const NAV_ACTIONS = {
   // /login is the one sign-in screen (onboarding audit §2); /dashboard
   // bounced a signed-out visitor through it anyway.
   signIn: { label: "Sign in", href: "/login" },
-  // Owner directive 2026-09-29: the header sells our own git host. The
-  // GitHub App stays one click away on the home hero, /github/setup and the
-  // footer (the Marketplace listing depends on it). Onboarding audit
-  // 2026-10-08 §2 / PR 9: the action stays ON-SITE — gluecron.com has no way
-  // to install GateTest yet, so the door page says "not available yet" and
-  // offers one email when it opens, instead of an off-site dead end.
-  install: { label: "Install Gluecron", href: GLUECRON_DOOR_PATH },
+  // No Gluecron install action (GT-D.2): nothing installs GateTest on Gluecron
+  // yet, so the header does not offer it. The door page /connect/gluecron stays.
   primary: { label: "Scan free", href: "/playground" },
 } as const;
 

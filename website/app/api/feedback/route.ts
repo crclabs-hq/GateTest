@@ -76,7 +76,8 @@ const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
 const { validateFeedbackBody } = require("@/app/lib/feedback-redact") as {
   validateFeedbackBody: (body: unknown) => { ok: true; event: FeedbackEvent } | { ok: false; status: 400; error: string };
 };
-const { recordFeedback, markEscalated, countRecentByIp, findRecentEscalation } = require("@/app/lib/feedback-store") as {
+const { recordFeedback, ensureFeedbackSchema, markEscalated, countRecentByIp, findRecentEscalation } = require("@/app/lib/feedback-store") as {
+  ensureFeedbackSchema: (sql: Sql) => Promise<void>;
   recordFeedback: (sql: Sql, event: FeedbackEvent) => Promise<string | null>;
   markEscalated: (sql: Sql, id: string | null, o: { issueNumber?: number; ref?: string | null }) => Promise<boolean>;
   countRecentByIp: (sql: Sql, ip: string, windowMs: number) => Promise<{ count: number; ttl: number }>;
@@ -100,7 +101,10 @@ const _feedbackLimiter = createLimiter({
   ...PRESETS.feedback,
   dbBackedFn: async (ip, windowMs) => {
     if (!process.env.DATABASE_URL) throw new Error("persistence unavailable");
-    return countRecentByIp(getDb(), ip, windowMs);
+    const sql = getDb();
+    // The count reads feedback_events, which a database that has never taken a feedback row lacks.
+    await ensureFeedbackSchema(sql);
+    return countRecentByIp(sql, ip, windowMs);
   },
 });
 

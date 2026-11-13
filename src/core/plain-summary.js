@@ -19,7 +19,7 @@ const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
 const { budgetVerdictSentence, emptyScanVerdictLine, presentedGateStatus } = require('./gate-status');
 const { formatWarning: formatIgnoreWarning } = require('./ignore-file');
-const { untrustedDisclosure } = require('./trust-context');
+const { untrustedDisclosure, foreignMarkerNote } = require('./trust-context');
 const { describeNotChecked } = require('./scan-limits');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
@@ -102,7 +102,7 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     lines.push(`  ${c.y}Warning: ${formatIgnoreWarning(w)}${c.off}`);
   }
   // GT-F.93: an untrusted scan ignored the repository's own softening; say so.
-  const notApplied = untrustedDisclosure(summary.trust);
+  const notApplied = untrustedDisclosure(summary.trust) || foreignMarkerNote(summary.trust);
   if (notApplied) lines.push(`  ${c.y}Note: ${notApplied}${c.off}`);
 
   // Files the size ceiling kept out of the scan: a file that was not read must
@@ -149,7 +149,10 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     if (summary.gateStatus === 'REPORT_ONLY') {
       lines.push(`  ${c.dim}Also report only: the gate was not applied, so nothing here was enforced either.${c.off}`);
     }
-    lines.push(`  ${c.dim}Next: rerun the same command without --budget (or with a higher one) to get a verdict.${c.off}`, '');
+    const next = Array.isArray(summary.licenseNotChecked) && summary.licenseNotChecked.length
+      ? 'Next: set GATETEST_API_KEY (a GateTest key) and rerun to get a verdict.'
+      : 'Next: rerun the same command without --budget (or with a higher one) to get a verdict.';
+    lines.push(`  ${c.dim}${next}${c.off}`, '');
     return lines;
   }
 

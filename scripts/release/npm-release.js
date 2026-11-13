@@ -36,8 +36,18 @@ const lib = require('./npm-release-lib');
 
 const WIN = process.platform === 'win32';
 const NPM_TIMEOUT_MS = 300_000;
-const VERIFY_ATTEMPTS = 12;
+// npm: "your package is being processed and may take a few minutes to become
+// available". The whole wait is this one budget; the poll interval backs off
+// from the first value by the factor up to the cap. Run #6 (2026-11-06) gave
+// up after 12 x 10 s = ~2 min on a release that appeared minutes later.
+const VERIFY_BUDGET_MS = 600_000;
 const VERIFY_INTERVAL_MS = 10_000;
+const VERIFY_INTERVAL_CAP_MS = 60_000;
+const VERIFY_BACKOFF = 1.5;
+// Errors that cannot clear by waiting (auth, usage) fail at once. Everything
+// else (E404, E429, E5xx, ETIMEDOUT, ECONNRESET, empty stderr, ...) is
+// propagation or a network blip and retries inside the budget.
+const VERIFY_FATAL_ERRORS = /\b(E401|E403|ENEEDAUTH|EUSAGE)\b/;
 
 const out = (line) => process.stdout.write(`${line}\n`);
 
@@ -192,7 +202,7 @@ async function runPublish({ dir, mode, prerelease, env, exec, log }) {
  * because a fresh publish takes a moment to propagate); failed = it never
  * did; not-checked = a dry run published nothing to look for.
  */
-async function runVerify({ dir, mode, prerelease, exec, sleep, attempts = VERIFY_ATTEMPTS, intervalMs = VERIFY_INTERVAL_MS, log }) {
+async function runVerify({ dir, mode, prerelease, exec, sleep, now = Date.now, budgetMs = VERIFY_BUDGET_MS, intervalMs = VERIFY_INTERVAL_MS, log }) {
   const pkg = readPackage(dir);
   const id = `${pkg.name}@${pkg.version}`;
   if (mode === 'dry-run') {
@@ -200,23 +210,32 @@ async function runVerify({ dir, mode, prerelease, exec, sleep, attempts = VERIFY
     return { state: 'not-checked' };
   }
   const env = { ...process.env };
+  const started = now();
+  const elapsed = () => `${Math.round((now() - started) / 1000)} s`;
   let last = '';
-  for (let i = 1; i <= attempts; i++) {
+  let wait = intervalMs;
+  for (let i = 1; ; i++) {
     const r = await exec(['view', id, 'version', '--registry', lib.REGISTRY], { cwd: dir, env });
     last = r.code === 0 ? `answered "${r.stdout.trim()}"` : r.stderr.trim().split('\n')[0];
     if (r.code === 0 && r.stdout.trim() === pkg.version) {
       const distTag = prerelease ? 'next' : 'latest';
       const t = await exec(['view', pkg.name, `dist-tags.${distTag}`, '--registry', lib.REGISTRY], { cwd: dir, env });
       const distTagVersion = t.code === 0 ? t.stdout.trim() : '(unreadable)';
-      log(`post-publish check: ok — npm serves ${id}`);
+      log(`post-publish check: ok — npm serves ${id} (after ${i} attempt(s), ${elapsed()})`);
       if (distTagVersion !== pkg.version) {
         log(`note: dist-tag ${distTag} is ${distTagVersion}, not ${pkg.version} — \`npx ${pkg.name}\` does not resolve this version`);
       }
       return { state: 'ok', distTag, distTagVersion };
     }
-    if (i < attempts) await sleep(intervalMs);
+    if (r.code !== 0 && VERIFY_FATAL_ERRORS.test(r.stderr)) {
+      log(`post-publish check: FAILED — npm view ${id} errored after ${i} attempt(s), ${elapsed()} (${last})`);
+      return failed(`npm view ${id} errored: ${last}`);
+    }
+    if (now() - started + wait > budgetMs) break;
+    await sleep(wait);
+    wait = Math.min(Math.round(wait * VERIFY_BACKOFF), VERIFY_INTERVAL_CAP_MS);
   }
-  log(`post-publish check: FAILED — npm does not serve ${id} after ${attempts} attempts (last: ${last})`);
+  log(`post-publish check: FAILED — npm does not serve ${id} after ${elapsed()} (budget ${Math.round(budgetMs / 1000)} s; last: ${last})`);
   return failed(`npm does not serve ${id}`);
 }
 
@@ -268,7 +287,7 @@ async function main(argv) {
   return lib.exitCodeFor(result.state);
 }
 
-module.exports = { ...lib, runPublish, runVerify, main };
+module.exports = { ...lib, runPublish, runVerify, main, VERIFY_BUDGET_MS };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(

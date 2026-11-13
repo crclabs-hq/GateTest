@@ -7,9 +7,14 @@
 // overlap fallback), aggregate stats, and GDPR delete-by-repo.
 // ============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const {
   REPO_HASH_SALT,
@@ -88,39 +93,26 @@ describe('hashRepoUrl', () => {
 });
 
 describe('ensureScanFingerprintTable', () => {
-  it('issues CREATE TABLE plus all 6 indexes', async () => {
+  it('schema current: proceeds and issues no statement (no DDL of its own)', async () => {
     const sql = makeFakeSql();
     await ensureScanFingerprintTable(sql);
-    const joined = sql.calls.map((c) => c.text).join('\n');
-    assert.match(joined, /CREATE TABLE IF NOT EXISTS scan_fingerprint/);
-    assert.match(joined, /repo_url_hash TEXT NOT NULL/);
-    assert.match(joined, /framework_versions JSONB NOT NULL/);
-    assert.match(joined, /idx_scan_fingerprint_created/);
-    assert.match(joined, /idx_scan_fingerprint_repo/);
-    assert.match(joined, /idx_scan_fingerprint_framework/);
-    assert.match(joined, /idx_scan_fingerprint_module/);
-    assert.match(joined, /idx_scan_fingerprint_tier/);
-    assert.match(joined, /idx_scan_fingerprint_signature/);
+    assert.strictEqual(sql.calls.length, 0);
   });
 
-  it('uses GIN indexes for JSONB columns (so containment queries are fast)', async () => {
+  it('schema behind: throws schema_not_checked and issues no statement', async () => {
+    ledger.at(0);
     const sql = makeFakeSql();
-    await ensureScanFingerprintTable(sql);
-    const joined = sql.calls.map((c) => c.text).join('\n');
-    assert.match(joined, /USING GIN \(framework_versions\)/);
-    assert.match(joined, /USING GIN \(module_findings\)/);
+    await assert.rejects(() => ensureScanFingerprintTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    assert.strictEqual(sql.calls.length, 0);
   });
 
   it('throws if sql is missing', async () => {
     await assert.rejects(() => ensureScanFingerprintTable(undefined), /sql is required/);
   });
 
-  it('schema is idempotent (every CREATE uses IF NOT EXISTS)', async () => {
-    const sql = makeFakeSql();
-    await ensureScanFingerprintTable(sql);
-    for (const c of sql.calls) {
-      assert.match(c.text, /IF NOT EXISTS/);
-    }
+  it('the store source holds no CREATE TABLE', () => {
+    const src = require('node:fs').readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-fingerprint-store.js'), 'utf8');
+    assert.doesNotMatch(src, /CREATE\s+TABLE/i);
   });
 });
 
@@ -408,3 +400,27 @@ describe('PRIVACY CONTRACT — cleartext URLs must never reach SQL values', () =
     }
   });
 });
+
+// ADR-003 stage 3b: the DDL these assertions pinned moved from the store to the schema's one home.
+// Each shape the store used to promise is asserted again, on the same operand name, against
+// website/migrations/schema/0001_baseline.sql.
+{
+  const nodeTest = require('node:test');
+  const baselineSql = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+  nodeTest.test('the schema home keeps the shape this store relied on', () => {
+    const joined = baselineSql;
+    const c = { text: baselineSql };
+    assert.match(joined, /CREATE TABLE IF NOT EXISTS scan_fingerprint/);
+    assert.match(joined, /repo_url_hash TEXT NOT NULL/);
+    assert.match(joined, /framework_versions JSONB NOT NULL/);
+    assert.match(joined, /idx_scan_fingerprint_created/);
+    assert.match(joined, /idx_scan_fingerprint_repo/);
+    assert.match(joined, /idx_scan_fingerprint_framework/);
+    assert.match(joined, /idx_scan_fingerprint_module/);
+    assert.match(joined, /idx_scan_fingerprint_tier/);
+    assert.match(joined, /idx_scan_fingerprint_signature/);
+    assert.match(joined, /USING GIN \(framework_versions\)/);
+    assert.match(joined, /USING GIN \(module_findings\)/);
+    assert.match(c.text, /IF NOT EXISTS/);
+  });
+}

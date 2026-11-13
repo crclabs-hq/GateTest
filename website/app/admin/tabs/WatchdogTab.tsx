@@ -89,7 +89,7 @@ export function WatchdogTab() {
     setTickOutcome(null);
     try {
       // POST: the tick spends scan + AI budget, so the admin-session path
-      // runs the same-origin check (requireAdminRoute mutating) server-side.
+      // runs the same-origin check (requireAdminRouteAsync mutating) server-side.
       const res = await fetch("/api/watches/tick", { method: "POST" });
       const data = await readJsonBody(res);
       if (!res.ok) {

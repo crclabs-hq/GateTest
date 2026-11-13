@@ -8,7 +8,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "../../../lib/db";
 // Single source of truth for the scan_queue schema + its migrations.
 // Same require-style as /api/webhook's `queueStore` import — the store is CJS.
@@ -20,7 +20,7 @@ const { ensureScanQueueTable } = require("@/app/lib/scan-queue-store");
 const { ensureSchema: ensurePasswordAuthSchema } = require("@/app/lib/password-auth-store");
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
   try {
@@ -174,6 +174,11 @@ export async function POST(req: NextRequest) {
       message: "Schema initialized (idempotent — safe to run multiple times)",
     });
   } catch (err) {
+    // ADR-003 stage 3b: the converted stores no longer create their tables here; the migration
+    // runner does. A database behind the baseline is not checked (503), and the fix is the runner.
+    if (err && typeof err === "object" && (err as { code?: unknown }).code === "schema_not_checked") {
+      return NextResponse.json({ state: "not_checked", error: (err as Error).message, fix: "npm run db:migrate" }, { status: 503 });
+    }
     const message = err instanceof Error ? err.message : "Unknown error";
     return NextResponse.json({ error: message }, { status: 500 });
   }

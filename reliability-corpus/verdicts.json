@@ -1,0 +1,81 @@
+{
+  "_comment": [
+    "Per-finding verdicts for the real-world corpus (GT-F.11). A repo listed in `repos` is gated on this list:",
+    "a blocking rule finding with no entry fails, a \"real\" entry no longer found fails, a \"false-positive\" entry no longer found fails (fixed: delete it).",
+    "A repo NOT listed in `repos` is reported as 'verdicts: not covered' and still gated by its ceiling in real-world.json; `--require-verdicts` makes that a failure.",
+    "To turn the gate on for a repo: run `node scripts/real-world-precision.js --repo <name> --triage`, judge each printed finding (real / false-positive with a fixRef / environment) with a reason,",
+    "paste them under `verdicts`, and add the repo to `repos` with the sha the corpus pins. Identity is src/core/baseline.js fingerprint over the rule identity (line stripped); `line` pairs findings that share one.",
+    "Live advisories (npm audit) and unit-tests:run are not rule evidence and are never judged or listed."
+  ],
+  "schemaVersion": 1,
+  "repos": {
+    "flask": {
+      "sha": "d318b683471101618febed18996405ad26462110"
+    },
+    "ktor": {
+      "sha": "f92fad04353817c7eacf8599c8d69d517ba4882c"
+    },
+    "cleanarchitecture": {
+      "sha": "3a06afb9258c1f5a9d8e7103bd1479246fa4166a"
+    }
+  },
+  "verdicts": [
+    {
+      "repo": "flask",
+      "module": "python",
+      "rule": "python:exec",
+      "file": "src/flask/config.py",
+      "line": 209,
+      "fingerprint": "python::python:exec::src/flask/config.py",
+      "verdict": "false-positive",
+      "reason": "Config.from_pyfile runs `exec(compile(config_file.read(), filename, \"exec\"), d.__dict__)` on a developer-named config file under root_path (the documented purpose of the API), not on request or user-supplied data; no tainted input reaches exec.",
+      "fixRef": "src/modules/python.js: python:exec flags every exec() call; it should stay quiet when the code string is the compiled contents of a file opened from a path joined to a trusted root, and fire only when the source is request/env/user-tainted.",
+      "checkedOn": "2026-10-30"
+    },
+    {
+      "repo": "ktor",
+      "module": "ciSecurity",
+      "rule": "ci-security:branch-pin",
+      "file": ".github/workflows/junie.yml",
+      "line": 20,
+      "fingerprint": "cisecurity::ci-security:branch-pin::.github/workflows/junie.yml",
+      "verdict": "real",
+      "reason": "`uses: jetbrains-junie/junie-workflows/.github/workflows/ej-issue.yml@main` calls a third-party reusable workflow pinned to a mutable branch while the caller grants `contents: write` and `pull-requests: write`; a push to that branch changes code run with write tokens.",
+      "checkedOn": "2026-10-30"
+    },
+    {
+      "repo": "cleanarchitecture",
+      "module": "accessibility",
+      "rule": "a11y:input-label",
+      "file": "src/Web/ClientApp/src/app/todo/todo.component.html",
+      "line": 39,
+      "fingerprint": "accessibility::a11y:input-label::src/web/clientapp/src/app/todo/todo.component.html",
+      "verdict": "real",
+      "reason": "`<input type=\"checkbox\" [(ngModel)]=\"item.done\" (change)=\"updateItem(item)\" />` has no label, aria-label or aria-labelledby; the item title is a sibling <span> not associated with it, so a screen reader announces an unnamed checkbox.",
+      "checkedOn": "2026-10-30"
+    },
+    {
+      "repo": "cleanarchitecture",
+      "module": "accessibility",
+      "rule": "a11y:input-label",
+      "file": "src/Web/ClientApp/src/app/todo/todo.component.html",
+      "line": 57,
+      "fingerprint": "accessibility::a11y:input-label::src/web/clientapp/src/app/todo/todo.component.html",
+      "verdict": "real",
+      "reason": "`<input type=\"checkbox\" disabled />` in the new-item row has no accessible name; it is a disabled placeholder control but is still exposed to assistive technology unlabeled (low severity, genuine).",
+      "checkedOn": "2026-10-30"
+    },
+    {
+      "repo": "cleanarchitecture",
+      "module": "links",
+      "rule": "links:dead-links",
+      "file": null,
+      "line": null,
+      "fingerprint": "links::links:dead-links::",
+      "verdict": "false-positive",
+      "reason": "The two hits are nav-menu.component.html:14 `<a href=\"#\" (click)=\"logout($event)\">` and NavMenu.jsx:16 `<a href=\"#\" onClick={handleLogout}>`: each link is wired to a handler that performs logout, so it is not a placeholder link going nowhere (a button would be better markup, but that is an a11y/semantics point, not a dead link).",
+      "fixRef": "src/modules/links.js: links:dead-links reports href=\"#\" even when the same tag carries a click handler (Angular (click)=, JSX onClick=); it should stay quiet there.",
+      "checkedOn": "2026-10-30"
+    }
+  ]
+}

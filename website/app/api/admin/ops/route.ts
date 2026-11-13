@@ -9,7 +9,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 
 const { buildOpsSnapshot, defaultDeps } = require("@/app/lib/admin-ops") as {
@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   const snapshot = await buildOpsSnapshot({ ...defaultDeps(), getSql: getDb });

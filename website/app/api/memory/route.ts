@@ -31,6 +31,23 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+/** 503 not_checked when the schema ledger is behind (GT-F.162); any other error rethrows as before. */
+async function schemaGate(): Promise<NextResponse | null> {
+  try {
+    await ensureMemoryTable();
+    return null;
+  } catch (err) {
+    const e = err as { code?: string; reason?: string };
+    if (e && e.code === "schema_not_checked") {
+      return NextResponse.json(
+        { state: "not_checked", reason: String(e.reason ?? "schema not checked") },
+        { status: 503 }
+      );
+    }
+    throw err;
+  }
+}
+
 async function authorise(req: NextRequest) {
   const auth = await authenticateApiKey(req);
   if (!auth.ok) return { fail: NextResponse.json({ error: auth.error }, { status: auth.status }) };
@@ -60,7 +77,8 @@ export async function GET(req: NextRequest) {
   const scope = validateScope(scopeRaw);
   if (!scope.ok) return NextResponse.json({ error: scope.error }, { status: scope.status });
 
-  await ensureMemoryTable();
+  const behind = await schemaGate();
+  if (behind) return behind;
   // gatetest-fire-and-forget — usage telemetry must never block the API response
   void recordApiCall({ apiKeyId: a.auth.key.id, statusCode: 200 });
 
@@ -93,7 +111,8 @@ export async function POST(req: NextRequest) {
   const value = validateValue(body.value);
   if (!value.ok) return NextResponse.json({ error: value.error }, { status: value.status });
 
-  await ensureMemoryTable();
+  const behind = await schemaGate();
+  if (behind) return behind;
   // gatetest-fire-and-forget — usage telemetry must never block the API response
   void recordApiCall({ apiKeyId: a.auth.key.id, statusCode: 200 });
 
@@ -110,7 +129,8 @@ export async function DELETE(req: NextRequest) {
   const key = validateKey(searchParams.get("key"));
   if (!key.ok) return NextResponse.json({ error: key.error }, { status: key.status });
 
-  await ensureMemoryTable();
+  const behind = await schemaGate();
+  if (behind) return behind;
   // gatetest-fire-and-forget — usage telemetry must never block the API response
   void recordApiCall({ apiKeyId: a.auth.key.id, statusCode: 200 });
 

@@ -144,15 +144,46 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
     byName.get(fn.name).push(fn);
   }
 
+  // innermost(idx): of the functions whose body contains idx, the one with the
+  // greatest bodyStart (the first listed on a tie). A block body starts at its
+  // `{`, so idx must be past it; an expression body (`() => fn()`) starts at its
+  // first token, which is inside it. Answered in O(log n) from the functions
+  // sorted by (bodyStart, reverse source order) and a max-bodyEnd tree over
+  // them: the rightmost entry at or before idx whose body still reaches idx.
+  // (A linear scan per call site made a 3200-function file quadratic.)
+  const order = fns.map((fn, i) => i).sort((a, b) => fns[a].bodyStart - fns[b].bodyStart || b - a);
+  let size = 1;
+  while (size < order.length) size *= 2;
+  const reach = new Float64Array(2 * size).fill(-Infinity);
+  order.forEach((fi, pos) => { reach[size + pos] = fns[fi].bodyEnd; });
+  for (let i = size - 1; i >= 1; i--) reach[i] = Math.max(reach[2 * i], reach[2 * i + 1]);
+  // Rightmost position <= limit whose bodyEnd >= idx, or -1.
+  const rightmostReaching = (limit, idx) => {
+    const walk = (node, lo, hi) => {
+      if (lo > limit || reach[node] < idx) return -1;
+      if (lo === hi) return lo;
+      const mid = (lo + hi) >> 1;
+      const right = walk(2 * node + 1, mid + 1, hi);
+      return right >= 0 ? right : walk(2 * node, lo, mid);
+    };
+    return walk(1, 0, size - 1);
+  };
   const innermost = (idx) => {
-    let best = null;
-    for (const fn of fns) {
-      // A block body starts at its `{`; an expression body (`() => fn()`)
-      // starts at its first token, which is inside it.
-      const inside = (fn.expression ? fn.bodyStart <= idx : fn.bodyStart < idx) && idx <= fn.bodyEnd;
-      if (inside && (!best || fn.bodyStart > best.bodyStart)) best = fn;
+    // Last position whose bodyStart <= idx.
+    let lo = 0;
+    let hi = order.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (fns[order[mid]].bodyStart <= idx) lo = mid + 1; else hi = mid;
     }
-    return best;
+    for (let limit = lo - 1; limit >= 0;) {
+      const pos = rightmostReaching(limit, idx);
+      if (pos < 0) return null;
+      const fn = fns[order[pos]];
+      if (fn.expression || fn.bodyStart < idx) return fn;
+      limit = pos - 1; // a block body that starts exactly at idx does not contain it
+    }
+    return null;
   };
 
   // A classic (non-module) script shares its top-level bindings with every

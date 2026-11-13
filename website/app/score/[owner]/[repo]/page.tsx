@@ -32,13 +32,13 @@ interface ScoreData {
   message?: string;
 }
 
-async function fetchScore(owner: string, repo: string): Promise<ScoreData> {
+async function fetchScore(owner: string, repo: string, host?: string): Promise<ScoreData> {
   // SITE_URL rather than a raw env read: the resolver strips a trailing slash,
   // which a hand-typed env var usually has, and which turns this into a
   // double-slash fetch.
   const base = SITE_URL;
   try {
-    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}`, { cache: "no-store" });
+    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&host=${encodeURIComponent(host)}` : ""}`, { cache: "no-store" });
     return res.json();
   } catch {
     return { owner, repo, score: null, grade: null, label: null, color: null, message: "Could not load score" };
@@ -73,11 +73,14 @@ function GradeRing({ score, grade, color }: { score: number; grade: string; colo
 
 export default async function ScorePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ owner: string; repo: string }>;
+  searchParams: Promise<{ host?: string }>;
 }) {
   const { owner, repo } = await params;
-  const data = await fetchScore(owner, repo);
+  const { host } = await searchParams;
+  const data = await fetchScore(owner, repo, host);
 
   const hasScore = data.score !== null;
   const tierLabel: Record<string, string> = {

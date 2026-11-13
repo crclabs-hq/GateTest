@@ -42,7 +42,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest post commit statuses and PR comments like GitHub Code Scanning does?",
-    a: `Yes — identical workflow integration. Install the GateTest GitHub App once (private beta today — the GitHub Action on the Marketplace gives you the same gate in CI now), and every push gets a commit status (pass/fail) with a link to the full report. Every PR gets a formatted comment with per-module results, severity counts, file references, and line numbers. The developer workflow is indistinguishable from GitHub Code Scanning — but with ${TOTAL_MODULES} modules instead of CodeQL's security-only scope.`,
+    a: `Yes — identical workflow integration. Install the GateTest GitHub App once (the GitHub Action on the Marketplace gives you the same gate in CI now), and every push gets a commit status (pass/fail) with a link to the full report. Every PR gets a formatted comment with per-module results, severity counts, file references, and line numbers. The developer workflow is indistinguishable from GitHub Code Scanning — but with ${TOTAL_MODULES} modules instead of CodeQL's security-only scope.`,
   },
   {
     q: "GitHub Code Scanning is free for public repos. Does GateTest offer anything similar?",
@@ -156,7 +156,7 @@ export default function GitHubCodeScanningPage() {
         <section className="mb-16">
           <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[560px]">
+            <table className="v2-table min-w-140">
               <thead>
                 <tr>
                   <th>Feature</th>
@@ -196,7 +196,7 @@ export default function GitHubCodeScanningPage() {
             {[
               {
                 title: `Same workflow, ${TOTAL_MODULES} modules of coverage`,
-                body: `GateTest posts commit statuses and PR comments in exactly the same format as GitHub Code Scanning. The developer experience is identical — install the GitHub App (private beta) or the Marketplace Action, push code, see results on the PR. But instead of security-only CodeQL alerts, you get ${TOTAL_MODULES} modules: security, performance, accessibility, AI safety, visual regression, and more.`,
+                body: `GateTest posts commit statuses and PR comments in exactly the same format as GitHub Code Scanning. The developer experience is identical — install the GitHub App or the Marketplace Action, push code, see results on the PR. But instead of security-only CodeQL alerts, you get ${TOTAL_MODULES} modules: security, performance, accessibility, AI safety, visual regression, and more.`,
               },
               {
                 title: "AI code review CodeQL can't do",

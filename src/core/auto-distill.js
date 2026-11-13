@@ -546,7 +546,7 @@ function applyRecipe(content, recipe) {
     return null;
   }
   if (!content.includes(recipe.before)) return null;
-  return content.replace(recipe.before, recipe.after);
+  return content.replace(recipe.before, () => recipe.after); // function replacer: `$&` in a recipe's text must stay literal
 }
 
 /**

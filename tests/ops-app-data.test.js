@@ -7,6 +7,9 @@
  */
 
 const { describe, it, afterEach } = require('node:test');
+const schemaLedger = require('./helpers/schema-ledger');
+require('node:test').beforeEach(() => schemaLedger.at(1));
+require('node:test').afterEach(() => schemaLedger.reset());
 const assert = require('node:assert/strict');
 const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, guarded } = require('./ops-app-helpers');
 const { buildOwner, markOwnerDone } = require('../website/app/lib/ops-app/owner');

@@ -15,6 +15,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { guardBrowser } = require('../core/ssrf-guard');
 
 class ChaosModule extends BaseModule {
   constructor() {
@@ -58,7 +59,7 @@ class ChaosModule extends BaseModule {
       return;
     }
 
-    const browser = await playwright.chromium.launch({ headless: true });
+    const browser = guardBrowser(await playwright.chromium.launch({ headless: true }), this._isHosted(config));
 
     try {
       // Test 1: Slow network (3G simulation)

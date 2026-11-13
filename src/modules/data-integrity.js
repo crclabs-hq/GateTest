@@ -1,6 +1,8 @@
 /**
  * Data Integrity Module - Deep validation of data handling, migrations, models,
- * PII compliance, backup procedures, and data validation patterns.
+ * PII compliance (including credentials persisted in web storage), backup
+ * procedures, data validation patterns, and delivery-status honesty (a relay
+ * accept recorded as delivered).
  */
 
 const BaseModule = require('./base-module');
@@ -12,6 +14,36 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
+const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
+const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
+
+/** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
+ *  not matched: only the literal builders). */
+const DRIZZLE_TABLE_RE = /\b(?:pgTable|sqliteTable|mysqlTable)\s*\(/g;
+const DRIZZLE_IMPORT_RE = /(?:from\s+|require\s*\(\s*|import\s+)['"]drizzle-orm(?:\/[^'"]*)?['"]/;
+/** A real primary key: `.primaryKey(` on a column or a composite `primaryKey({`. A column
+ *  merely NAMED primaryKey-something is not one. */
+const DRIZZLE_PK_RE = /\.primaryKey\s*\(|\bprimaryKey\s*\(\s*\{/;
+
+/** Drizzle tables in one file: `{ index, body }` where body is the text inside
+ *  the balanced parentheses of the table call. Empty unless the file imports
+ *  drizzle-orm (a function called pgTable elsewhere is not a Drizzle table). */
+function drizzleTables(content) {
+  if (!DRIZZLE_IMPORT_RE.test(content)) return [];
+  const tables = [];
+  const re = new RegExp(DRIZZLE_TABLE_RE.source, 'g');
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    let depth = 1;
+    let j = re.lastIndex;
+    for (; j < content.length && depth > 0; j += 1) {
+      if (content[j] === '(') depth += 1;
+      else if (content[j] === ')') depth -= 1;
+    }
+    tables.push({ index: m.index, body: content.slice(re.lastIndex, j) });
+  }
+  return tables;
+}
 
 const SENSITIVE_WORD_RE = /password|secret|token/i;
 
@@ -62,6 +94,7 @@ class DataIntegrityModule extends BaseModule {
     this._checkMigrations(projectRoot, result, migrationDirs, notChecked);
     this._checkModels(projectRoot, result);
     this._checkPiiHandling(projectRoot, result);
+    this._checkRelayDelivery(projectRoot, result);
     this._checkDataValidation(projectRoot, result);
     this._checkSqlInjection(projectRoot, result);
     this._checkIdempotency(projectRoot, result, migrationDirs);
@@ -222,8 +255,23 @@ class DataIntegrityModule extends BaseModule {
     // Mongoose
     const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS_NO_JSX);
     let hasMongoose = false;
+    let drizzleTableCount = 0;
     for (const file of jsFiles) {
       const content = fs.readFileSync(file, 'utf-8');
+      const tables = drizzleTables(content);
+      drizzleTableCount += tables.length;
+      for (const t of tables) {
+        if (DRIZZLE_PK_RE.test(t.body)) continue;
+        const relPath = repoRelative(projectRoot, file);
+        const line = content.slice(0, t.index).split(/\r?\n/).length;
+        result.addCheck(`data:drizzle-no-primary-key:${relPath}:${line}`, false, {
+          file: relPath,
+          line,
+          severity: 'warning',
+          message: 'Drizzle table defined without a primary key',
+          suggestion: 'Add .primaryKey() to an id column, or a composite primaryKey({ columns }) for a join table',
+        });
+      }
       if (content.includes('mongoose.Schema') || content.includes('new Schema(')) {
         hasMongoose = true;
         const relPath = repoRelative(projectRoot, file);
@@ -240,7 +288,14 @@ class DataIntegrityModule extends BaseModule {
       }
     }
 
-    if (!hasMongoose && !hasPrisma) {
+    if (drizzleTableCount > 0) {
+      result.addCheck('data:drizzle-schema', true, {
+        severity: 'info',
+        message: `Drizzle schema checked: ${drizzleTableCount} table(s)`,
+      });
+    }
+
+    if (!hasMongoose && !hasPrisma && drizzleTableCount === 0) {
       result.addCheck('data:models', true, {
         message: 'No ORM schema detected — skipping',
         severity: 'info',
@@ -280,7 +335,8 @@ class DataIntegrityModule extends BaseModule {
         // Every `JSON.stringify(` on the line is judged on its own argument.
         exempt: (line) => !stringifyCallsOnLine(line).some((c) => SENSITIVE_WORD_RE.test(c.args) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
       },
-      { regex: /localStorage\.setItem\s*\(.*(?:token|password|secret)/gi, type: 'Sensitive data in localStorage' },
+      // Credentials in web storage are judged by src/core/web-storage-secrets.js (key and value read
+      // together; constant keys, wrappers and sessionStorage included) in _checkWebStorage below.
       { regex: /document\.cookie\s*=.*(?:token|password|auth)/gi, type: 'Sensitive data in cookies' },
     ];
 
@@ -288,6 +344,7 @@ class DataIntegrityModule extends BaseModule {
     const PII_OK = /\/\/\s*(pii-ok|data-ok)\b/;
 
     let piiCount = 0;
+    const webStorageNotChecked = [];
     for (const file of jsFiles) {
       const relPath = repoRelative(projectRoot, file);
       if (this._isTestPath(relPath)) continue;
@@ -361,6 +418,30 @@ class DataIntegrityModule extends BaseModule {
           }
         }
       }
+
+      const stored = this._webStorageHit(content, lines, relPath);
+      for (const ln of stored.notChecked) webStorageNotChecked.push(`${relPath}:${ln}`);
+      if (stored.hit) {
+        piiCount++;
+        if (piiCount <= 5) {
+          result.addCheck(`data:pii:Sensitive data in ${stored.hit.store}:${relPath}`, false, {
+            file: relPath,
+            line: stored.hit.line,
+            column: stored.hit.column,
+            severity: 'error',
+            message: `A credential is written to ${stored.hit.store}${stored.hit.key ? ` (key "${stored.hit.key}")` : ''}: any script on the page can read it, so one XSS bug steals the session`,
+            suggestion: 'Keep refresh and session tokens in an httpOnly, Secure, SameSite cookie set by the server; keep an access token in memory only',
+          });
+        }
+      }
+    }
+
+    if (webStorageNotChecked.length > 0) {
+      result.addCheck('data:pii:web-storage-not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: `NOT CHECKED: ${webStorageNotChecked.length} web-storage write(s) whose key could not be read (imported or computed constant) and whose value names no credential either way: ${webStorageNotChecked.slice(0, 5).join(', ')}`,
+      });
     }
 
     if (piiCount > 5) {
@@ -370,6 +451,56 @@ class DataIntegrityModule extends BaseModule {
       });
     } else if (piiCount === 0) {
       result.addCheck('data:pii', true, { severity: 'info', message: 'No PII handling issues detected' });
+    }
+  }
+
+  /** First credential written to web storage in one file (src/core/web-storage-secrets.js),
+   *  honouring the `// pii-ok` marker on the line or the line above. */
+  _webStorageHit(content, lines, relPath) {
+    if (!/[sS]torage\b|localforage|idb-keyval/i.test(content)) return { hit: null, notChecked: [] };
+    const { writes, notChecked } = findWebStorageSecretWrites(content, relPath);
+    const hit = writes.find((w) => !/\/\/\s*(pii-ok|data-ok)\b/.test(`${lines[w.line - 2] || ''}\n${lines[w.line - 1] || ''}`));
+    return { hit: hit || null, notChecked };
+  }
+
+  /**
+   * A relay that ACCEPTED a message is not a recipient server that DELIVERED it
+   * (src/core/relay-delivery-claims.js). Server-side JS/TS only; a worker in
+   * another language is reported as not checked by the language walk, not here.
+   */
+  _checkRelayDelivery(projectRoot, result) {
+    const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
+    const unlinked = [];
+    let fired = 0;
+    for (const file of files) {
+      const relPath = repoRelative(projectRoot, file);
+      if (this._isTestPath(relPath) || /^src[\\/]modules[\\/]/.test(relPath)) continue;
+      const content = fs.readFileSync(file, 'utf-8');
+      if (!/delivered/i.test(content) || !/sendMail|relay|smtp|\.send\w*\s*\(/i.test(content)) continue;
+      const lines = content.split(/\r?\n/);
+      const { claims, notChecked } = findRelayAcceptAsDelivered(content, relPath);
+      if (notChecked) unlinked.push(relPath);
+      for (const c of claims) {
+        if (/\bdelivery-ok\b/.test(`${lines[c.line - 2] || ''}\n${lines[c.line - 1] || ''}`)) continue;
+        fired++;
+        result.addCheck(`data:relay-accept-as-delivered:${relPath}:${c.line}`, false, {
+          file: relPath,
+          line: c.line,
+          severity: 'error',
+          message: `Recorded as "delivered" on the success path of the relay/send call at line ${c.sendLine}: the relay only ACCEPTED the message, nothing confirmed the recipient's server took it`,
+          suggestion: 'Record "accepted" (or "sent"/"relayed") here, and set "delivered" only from a DSN, webhook or delivery-receipt handler',
+        });
+      }
+    }
+    if (unlinked.length > 0) {
+      result.addCheck('data:relay-delivered-not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: `NOT CHECKED: ${unlinked.length} file(s) send through a relay and also record "delivered", but not on the same success path (the link runs through another function): ${unlinked.slice(0, 5).join(', ')}`,
+      });
+    }
+    if (fired === 0 && unlinked.length === 0) {
+      result.addCheck('data:relay-delivered', true, { severity: 'info', message: 'No relay accept recorded as delivered' });
     }
   }
 

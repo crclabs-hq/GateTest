@@ -17,7 +17,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDb } from "../../../lib/db";
-import { trackInstallation, verifyInstallation, installationIdOf } from "../../../lib/adoption-track";
+import { trackInstallation, installationIdOf } from "../../../lib/adoption-track";
 // Redirects MUST be built on the public origin, never on `req.url`. Behind
 // the box's reverse proxy `req.url` is the INTERNAL origin, and the live
 // endpoint answered every install with a 307 to a private 10.x address —
@@ -33,22 +33,29 @@ import {
   ensureInstallationsTable,
   persistInstallation,
 } from "../../../lib/installation-store";
+import { githubApi as githubUserApi } from "../../../lib/github-app";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { installationOwnership, identityToLink } = require("../../../lib/installation-claim") as {
+  installationOwnership: (o: { userToken: string | null; installationId: string; githubApi: typeof githubUserApi }) => Promise<{ state: "owned" | "not_owned" } | { state: "not_checked"; reason: string }>;
+  identityToLink: (o: { ownership: unknown; email: string | null; login: string | null }) => { email: string | null; login: string | null; linked: boolean; why: string };
+};
 
-async function getActiveCustomer(): Promise<{ email: string | null; login: string | null }> {
+async function getActiveCustomer(): Promise<{ email: string | null; login: string | null; token: string | null }> {
   const status = getOAuthConfig();
-  if (!status.ok || !status.config) return { email: null, login: null };
+  if (!status.ok || !status.config) return { email: null, login: null, token: null };
 
   const cookieStore = await cookies();
   const token = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value;
   const session = verifyCustomerSession(token, status.config.sessionSecret);
-  if (!session) return { email: null, login: null };
+  if (!session) return { email: null, login: null, token: null };
 
-  return { email: session.e || null, login: session.u || null };
+  return { email: session.e || null, login: session.u || null, token: typeof session.a === "string" && session.a ? session.a : null };
 }
 
 async function storeInstallation(
   installationId: string,
-  setupAction: string
+  setupAction: string,
+  accountLogin: string | null = null
 ): Promise<void> {
   // Silently skip if DATABASE_URL is not configured — persistence is
   // best-effort at callback time; the user must still land on the success
@@ -57,12 +64,22 @@ async function storeInstallation(
 
   try {
     const sql = getDb();
-    await ensureInstallationsTable(sql);
-    const { email, login } = await getActiveCustomer();
+    await ensureInstallationsTable();
+    const customer = await getActiveCustomer();
+    // Tenant scoping: `installation_id` is a claim from an unauthenticated GET.
+    // The signed-in customer is linked to it only when GitHub lists that
+    // installation for their own OAuth token; otherwise it is stored unlinked
+    // and the reason is logged (never silently linked, never silently dropped).
+    const ownership = accountLogin
+      ? await installationOwnership({ userToken: customer.token, installationId, githubApi: githubUserApi })
+      : ({ state: "not_checked", reason: "installation not verified with GitHub" } as const);
+    const link = identityToLink({ ownership, email: customer.email, login: customer.login });
+    if (!link.linked && (customer.email || customer.login)) console.warn(`[github-callback] installation ${installationId} ${link.why}`);
     await persistInstallation({
       installationId,
-      customerEmail: email,
-      customerLogin: login,
+      customerEmail: link.email,
+      customerLogin: link.login,
+      accountLogin,
       setupAction,
       sql,
     });
@@ -147,14 +164,23 @@ async function startFirstScans(
 async function memoVerify(installationId: string) {
   const id = installationIdOf(installationId);
   let verdict: "verified" | "not_verified" | "not_checked" = "not_verified";
+  let accountLogin: string | null = null;
   if (id) {
     try {
-      verdict = await verifyInstallation(id);
+      // The same one GET /app/installations/{id} as before; it also yields
+      // account.login, stored only for a verified installation (GT-F.66).
+      const { createAppJwt, githubApi } = await import("../../../lib/github-app");
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { makeInstallationInspector } = require("../../../lib/adoption-ref");
+      const got = await makeInstallationInspector({ createAppJwt, githubApi })(id);
+      verdict = got.verdict;
+      accountLogin = got.verdict === "verified" ? got.accountLogin : null;
     } catch {
       verdict = "not_checked"; // error-ok: booked as "not counted" by trackInstallation
     }
   }
-  return async () => verdict;
+  const verify = async () => verdict;
+  return Object.assign(verify, { accountLogin });
 }
 
 export async function GET(req: NextRequest) {
@@ -162,12 +188,12 @@ export async function GET(req: NextRequest) {
   const setupAction = req.nextUrl.searchParams.get("setup_action");
 
   if (setupAction === "install" && installationId) {
-    await storeInstallation(installationId, setupAction);
     // GT-D.1: App install, counted once per installation, and only for an
     // installation GitHub confirms exists: this callback is an unauthenticated
     // GET, so `installation_id` is a claim until checked. GitHub is asked once
-    // and the answer is shared with the first-scan booking below.
+    // and the answer is shared with the store write and the first-scan booking.
     const verify = await memoVerify(installationId);
+    await storeInstallation(installationId, setupAction, verify.accountLogin);
     await trackInstallation(req, "app_install", installationId, verify);
     // Onboarding: queue a scan of their most active repos NOW, so results
     // are waiting when they land. Before this, installing produced nothing
@@ -180,7 +206,8 @@ export async function GET(req: NextRequest) {
 
   // Handle uninstall or other actions
   if (setupAction === "update" && installationId) {
-    await storeInstallation(installationId, setupAction);
+    const verify = await memoVerify(installationId);
+    await storeInstallation(installationId, setupAction, verify.accountLogin);
     return NextResponse.redirect(siteUrl("/github/installed"));
   }
 

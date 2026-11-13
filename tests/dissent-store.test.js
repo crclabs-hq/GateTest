@@ -6,9 +6,15 @@
 // reviewer identities are hashed before SQL binding.
 // ============================================================================
 
-const { describe, it, test } = require('node:test');
+const { describe, it, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
+const ledger = require('./helpers/schema-ledger');
+const baseline = require('fs').readFileSync(path.resolve(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+
+// The dissent table is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const {
   DISSENT_KINDS,
@@ -91,9 +97,7 @@ describe('hashReviewer', () => {
 
 describe('ensureDissentTable', () => {
   it('issues CREATE TABLE plus all 4 indexes', async () => {
-    const sql = makeFakeSql();
-    await ensureDissentTable(sql);
-    const joined = sql.calls.map((c) => c.text).join('\n');
+    const joined = baseline; // the DDL lives in the migration now (ADR-003)
     assert.match(joined, /CREATE TABLE IF NOT EXISTS dissent/);
     assert.match(joined, /repo_url_hash TEXT NOT NULL/);
     assert.match(joined, /pattern_hash TEXT,/);
@@ -105,11 +109,25 @@ describe('ensureDissentTable', () => {
   });
 
   it('every CREATE uses IF NOT EXISTS (idempotent migrations)', async () => {
-    const sql = makeFakeSql();
-    await ensureDissentTable(sql);
+    const sql = { calls: (baseline.match(/^CREATE [^\n]*/gm) || []).map((text) => ({ text })) };
     for (const c of sql.calls) {
       assert.match(c.text, /IF NOT EXISTS/);
     }
+  });
+
+  it('runs no DDL: dissent and its indexes belong to the migration runner', async () => {
+    const sql = makeFakeSql();
+    await ensureDissentTable(sql);
+    assert.strictEqual(sql.calls.length, 0);
+  });
+
+  it('control: a schema behind the migrations is schema_not_checked, with no statement issued', async () => {
+    ledger.at(0);
+    const sql = makeFakeSql();
+    await assert.rejects(() => ensureDissentTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    ledger.unreadable();
+    await assert.rejects(() => ensureDissentTable(sql), /ledger unreadable: connection refused/);
+    assert.strictEqual(sql.calls.length, 0);
   });
 
   it('throws if sql is missing', async () => {

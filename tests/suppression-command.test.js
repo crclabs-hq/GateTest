@@ -4,7 +4,7 @@
  * committed to .gatetestignore on the PR head branch. Safety controls are
  * the point: strict command grammar, insider-only, no forks, no injection.
  */
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 
 const {
@@ -13,6 +13,10 @@ const {
   applySuppression,
   recordSuppression,
 } = require('../website/app/lib/suppression-command');
+const ledger = require('./helpers/schema-ledger');
+
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 describe('parseSuppressionCommand', () => {
   it('parses the command on its own line, with surrounding prose', () => {
@@ -126,14 +130,25 @@ describe('applySuppression', () => {
 });
 
 describe('recordSuppression', () => {
-  it('creates the table and inserts the row', async () => {
+  it('inserts the row and issues no DDL (the table belongs to the migration runner)', async () => {
     const statements = [];
     const sql = async (strings, ...values) => { statements.push({ text: strings.join('?'), values }); return []; };
     const ok = await recordSuppression(sql, { repository: 'octo/demo', rule: 'security:no-helmet', actor: 'craig', prNumber: 7 });
     assert.strictEqual(ok, true);
-    assert.match(statements[0].text, /CREATE TABLE IF NOT EXISTS rule_suppressions/);
-    assert.match(statements[1].text, /INSERT INTO rule_suppressions/);
-    assert.deepStrictEqual(statements[1].values, ['octo/demo', 'security:no-helmet', 'craig', 7]);
+    assert.strictEqual(statements.length, 1);
+    assert.match(statements[0].text, /INSERT INTO rule_suppressions/);
+    assert.deepStrictEqual(statements[0].values, ['octo/demo', 'security:no-helmet', 'craig', 7]);
+  });
+
+  it('control: a schema behind the migrations is not recorded as a success and writes nothing', async () => {
+    ledger.at(0);
+    const statements = [];
+    const sql = async (strings, ...values) => { statements.push({ text: strings.join('?'), values }); return []; };
+    await assert.rejects(
+      () => recordSuppression(sql, { repository: 'octo/demo', rule: 'security:no-helmet', actor: 'craig', prNumber: 7 }),
+      (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message),
+    );
+    assert.strictEqual(statements.length, 0);
   });
 });
 

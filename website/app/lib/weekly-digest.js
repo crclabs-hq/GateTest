@@ -18,10 +18,13 @@
  */
 
 const { getRepoHistory }  = require('./scan-history-store');
+const subscriptionStore = require('./continuous-subscription-store');
 const { notifyDigest }    = require('./slack-notifier');
 const { sendDigestEmail } = require('./digest-mailer');
 
 const { SITE_URL: BASE_URL } = require('./site-url');
+// ONE definition of "this stored scan was cut or partial" (GT-F.90/GT-F.15).
+const { storedGradeWithheldOf } = require('./gate-verdict');
 
 // ── Trend computation ─────────────────────────────────────────────────────────
 
@@ -32,17 +35,40 @@ const { SITE_URL: BASE_URL } = require('./site-url');
  * @param {number} windowDays  — look-back window (default 7)
  * @returns {{ trend, netDelta, scansInWindow, topModule, lastGrade, lastScore }}
  */
+/**
+ * Was this scan_history row cut or partial? Judged by the one stored-row rule
+ * (`storedGradeWithheldOf`) over what the row keeps: its module summary. A row
+ * with no module summary cannot be told from a full scan and counts as full.
+ * The row stores no score, so a placeholder number stands in for "present".
+ */
+function cutStatusOfHistoryRow(row) {
+  const mods = row && Array.isArray(row.module_summary) ? row.module_summary : [];
+  if (mods.length === 0) return null;
+  return storedGradeWithheldOf({ score: 100, results: mods });
+}
+
 function buildTrendFromHistory(rows, windowDays = 7) {
-  const empty = { trend: 'insufficient-data', netDelta: 0, scansInWindow: 0, topModule: null, lastGrade: null, lastScore: null };
+  const empty = { trend: 'insufficient-data', netDelta: 0, scansInWindow: 0, cutScansInWindow: 0, topModule: null, lastGrade: null, lastScore: null, gradeNote: null };
   if (!rows || rows.length === 0) return empty;
 
   const cutoff = new Date(Date.now() - windowDays * 86_400_000);
   const recent = rows.filter(r => new Date(r.scanned_at) >= cutoff);
   if (recent.length === 0) return empty;
 
+  // A cut scan finds fewer issues because it looked at less: it is neither a
+  // trend point nor a grade (Doctrine 1). Only complete scans are compared.
+  const complete = recent.filter(r => !cutStatusOfHistoryRow(r));
+  const cutCount = recent.length - complete.length;
+  const gradeNote = cutCount > 0
+    ? `Not checked: ${cutCount} of ${recent.length} scan${recent.length === 1 ? '' : 's'} this week ${cutCount === 1 ? 'was' : 'were'} cut or partial, so no health grade is given — this is not a pass.`
+    : null;
+  if (complete.length === 0) {
+    return { ...empty, scansInWindow: recent.length, cutScansInWindow: cutCount, gradeNote };
+  }
+
   // Oldest → newest in the window so we can compute a delta
-  const newest = recent[0];
-  const oldest = recent[recent.length - 1];
+  const newest = complete[0];
+  const oldest = complete[complete.length - 1];
   const netDelta = newest.total_issues - oldest.total_issues;
   const trend = netDelta < -3 ? 'improving' : netDelta > 3 ? 'declining' : 'stable';
 
@@ -53,12 +79,15 @@ function buildTrendFromHistory(rows, windowDays = 7) {
     if ((m.issues || 0) > topCount) { topCount = m.issues; topModule = m.name; }
   }
 
-  // Approximate grade from latest issue count
+  // Approximate grade from latest issue count — withheld for a week with any cut scan
+  if (cutCount > 0) {
+    return { trend, netDelta, scansInWindow: recent.length, cutScansInWindow: cutCount, topModule, lastGrade: null, lastScore: null, gradeNote };
+  }
   const penalty     = Math.min(50, newest.total_issues * 2);
   const lastScore   = Math.max(0, 100 - penalty);
   const lastGrade   = lastScore >= 90 ? 'A' : lastScore >= 75 ? 'B' : lastScore >= 60 ? 'C' : lastScore >= 40 ? 'D' : 'F';
 
-  return { trend, netDelta, scansInWindow: recent.length, topModule, lastGrade, lastScore };
+  return { trend, netDelta, scansInWindow: recent.length, cutScansInWindow: 0, topModule, lastGrade, lastScore, gradeNote: null };
 }
 
 // ── Single-repo dispatch ──────────────────────────────────────────────────────
@@ -100,6 +129,7 @@ async function sendRepoDigest(opts) {
     topModule:      trend.topModule,
     grade:          trend.lastGrade,
     score:          trend.lastScore,
+    gradeNote:      trend.gradeNote,
     patterns:       [],
     dashboardUrl:   `${BASE_URL}/dashboard`,
     unsubscribeUrl: `${BASE_URL}/account/notifications`,
@@ -154,6 +184,9 @@ async function runWeeklyDigests(sql) {
   if (typeof sql !== 'function') throw new Error('runWeeklyDigests: sql is required');
 
   let subs = [];
+
+  // A database that has never seen a subscription has no table to read: create it first.
+  await subscriptionStore.ensureSchema(sql);
 
   // Try the full schema first; fall back to minimal if columns don't exist yet
   try {

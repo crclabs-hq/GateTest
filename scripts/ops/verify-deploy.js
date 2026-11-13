@@ -50,8 +50,17 @@ function parseArgs(argv) {
 }
 
 /** `git(args)` returns trimmed stdout or throws — the whole adapter contract. */
-function defaultGit(args) {
-  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+const GIT_TIMEOUT_MS = 60000;
+
+/**
+ * A stuck `git fetch` on a dead network must not hold the job until the CI
+ * limit: execFileSync kills the child at the bound and THROWS (ETIMEDOUT),
+ * which the compare reads as "could not read" (not checked), never a pass.
+ */
+function defaultGit(args, timeoutMs = GIT_TIMEOUT_MS) {
+  return execFileSync('git', args, {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: timeoutMs, killSignal: 'SIGKILL',
+  }).trim();
 }
 
 function annotate(report, env) {
@@ -123,4 +132,4 @@ if (require.main === module) {
 // so its plain-environment branch (no GITHUB_ACTIONS: print nothing, write
 // nothing) is pinned by a test that sets its own env (GT-1.2 review). The git
 // adapter stays CLI-internal.
-module.exports = { parseArgs, annotate };
+module.exports = { parseArgs, annotate, defaultGit, GIT_TIMEOUT_MS };

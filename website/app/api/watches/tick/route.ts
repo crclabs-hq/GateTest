@@ -12,8 +12,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import { getDb } from "../../../lib/db";
 import { deriveAdminToken } from "../../../lib/admin-auth";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { SITE_URL } from "@/app/lib/site-url";
+import { beat } from "@/app/lib/control/stores/heartbeats";
 import {
   resolveRepoAuth,
   resolveBaseBranchSha,
@@ -163,16 +164,16 @@ function authorizedTick(req: NextRequest): boolean {
  *   1. the scheduler — `Authorization: Bearer $CRON_SECRET` (authorizedTick,
  *      unchanged above);
  *   2. the signed-in admin pressing "Run Tick Now" in the Watchdog tab —
- *      the one admin gate every /api/admin route uses (requireAdminRoute),
+ *      the one admin gate every /api/admin route uses (requireAdminRouteAsync),
  *      with the same-origin check on (`mutating: true`) because a tick
  *      spends scan and AI budget.
  * Before this the button sent only the admin cookie, got a 401 in
  * production, and reported "Tick complete: checked undefined watches".
  * Returns the refusal to send, or null to run the tick.
  */
-function tickRefusal(req: NextRequest): NextResponse | null {
+async function tickRefusal(req: NextRequest): Promise<NextResponse | null> {
   if (authorizedTick(req)) return null;
-  return requireAdminRoute(req, { mutating: true });
+  return await requireAdminRouteAsync(req, { mutating: true });
 }
 
 async function scanServer(target: string, baseUrl: string): Promise<ScanResult | null> {
@@ -315,7 +316,7 @@ function extractFixableIssues(modules: Array<{ name: string; status: string; det
 }
 
 export async function GET(req: NextRequest) {
-  const refused = tickRefusal(req);
+  const refused = await tickRefusal(req);
   if (refused) return refused;
 
   let sql;
@@ -637,10 +638,20 @@ export async function GET(req: NextRequest) {
     adoptionRetention = { ran: false, state: "not_checked", reason: `errored: ${err instanceof Error ? err.message : String(err)}` };
   }
 
+  // Mission Control S0 heartbeats. Failures are reported, never thrown.
+  const watchesBeat = await beat(sql, "watches_tick", "ok", { checked: due.length });
+  const medicRan = (medic as { ran?: boolean; reason?: string } | null)?.ran === true;
+  const medicErrored = (medic as { reason?: string } | null)?.reason === "sweep errored";
+  // A "swept recently" skip is not a new sweep, so it is not a beat.
+  const medicBeat = medicRan || medicErrored
+    ? await beat(sql, "medic", medicRan ? "ok" : "error", {})
+    : { state: "ok" as const, skipped: "no new sweep this tick" };
+
   return NextResponse.json({
     checked: due.length,
     results,
     medic,
+    persistence: watchesBeat.state === "ok" && medicBeat.state === "ok" ? { state: "ok" } : { watches_tick: watchesBeat, medic: medicBeat },
     adoptionRetention,
     timestamp: new Date().toISOString(),
   });

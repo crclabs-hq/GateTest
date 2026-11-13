@@ -15,7 +15,7 @@
  *     install id exists.
  */
 
-const { describe, it, afterEach } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -32,6 +32,11 @@ const notice = require('../src/core/telemetry-notice');
 const adoption = require('../website/app/lib/adoption-events');
 const adoptionRef = require('../website/app/lib/adoption-ref');
 const facts = require('../website/app/legal/_facts');
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -191,10 +196,13 @@ describe('adoption events — a planted event shows up per channel', () => {
     assert.strictEqual(sql.rows.length, 1);
   });
 
-  it('the table follows the repo pattern: CREATE TABLE IF NOT EXISTS, hash-only subject, unique (event, subject)', () => {
+  it('the store owns no DDL (the migration runner does); hash-only subject, unique (event, subject) lives in the baseline', () => {
     const src = read('website/app/lib/adoption-events.js');
-    assert.match(src, /CREATE TABLE IF NOT EXISTS adoption_events/);
-    assert.match(src, /CREATE UNIQUE INDEX IF NOT EXISTS idx_adoption_events_subject[\s\S]*?\(event, subject\)/);
+    assert.doesNotMatch(src, /CREATE\s+TABLE/i);
+    assert.doesNotMatch(src, /CREATE\s+(UNIQUE\s+)?INDEX/i);
+    const baseline = read('website/migrations/schema/0001_baseline.sql');
+    assert.match(baseline, /CREATE TABLE IF NOT EXISTS adoption_events/);
+    assert.match(baseline, /CREATE UNIQUE INDEX IF NOT EXISTS idx_adoption_events_subject ON adoption_events \(event, subject\)/);
     assert.match(src, /ON CONFLICT DO NOTHING/);
   });
 });
@@ -601,33 +609,51 @@ describe('an App install is booked only for an installation GitHub confirms', ()
   it('the callback books through the gate only (never trackFunnel), and asks GitHub once per callback', () => {
     const src = read('website/app/api/github/callback/route.ts');
     assert.doesNotMatch(src, /trackFunnel/);
-    assert.strictEqual((src.match(/verifyInstallation\(/g) || []).length, 1, 'one GitHub round trip, shared by both bookings');
+    assert.strictEqual((src.match(/makeInstallationInspector\(/g) || []).length, 1, 'one GitHub round trip, shared by both bookings');
     assert.ok(src.indexOf('memoVerify(installationId)') < src.indexOf('trackInstallation(req, "app_install"'));
   });
 });
 
-describe('/api/stats/public: the schema is created once, and the route is rate limited', () => {
-  it('the DDL is not issued on a second read, nor on a write after it', async () => {
+describe('/api/stats/public: no DDL from the store, and the route is rate limited', () => {
+  it('schema current: reads and writes proceed and no CREATE is ever issued', async () => {
     const sql = fakeSql();
     const first = await adoption.weeklyAdoption({}, { sql });
     assert.strictEqual(first.state, 'checked');
-    assert.strictEqual(sql.ddl, 3, 'first read: the table and its two indexes');
+    // The three statements the store's first read used to issue now live in the baseline, and only there.
+    const baselineDdl = read('website/migrations/schema/0001_baseline.sql').match(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (?:adoption_events\b|idx_adoption_events_\w+ ON adoption_events)/g) || [];
+    assert.strictEqual(sql.ddl, 0, 'the store issued none of them');
+    assert.strictEqual(sql.ddl + baselineDdl.length, 3, 'first read: the table and its two indexes, all from the baseline');
     await adoption.weeklyAdoption({}, { sql });
-    await adoption.recordAdoptionEvent({ event: 'playground' }, { sql });
-    await adoption.weeklyAdoption({}, { sql });
-    assert.strictEqual(sql.ddl, 3, 'no CREATE on later reads or writes');
+    assert.strictEqual((await adoption.recordAdoptionEvent({ event: 'playground' }, { sql })).recorded, true);
+    assert.strictEqual(sql.ddl, 0, 'the store issues no CREATE');
   });
 
-  it('control: a failed DDL is not remembered, so the next call tries again and succeeds', async () => {
+  it('control: schema at 0 is not_checked / not booked, with zero statements issued', async () => {
+    ledger.at(0);
+    const sql = fakeSql();
+    assert.deepStrictEqual(await adoption.weeklyAdoption({}, { sql }), { state: 'not_checked', reason: 'schema-not-checked' });
+    assert.deepStrictEqual(await adoption.recordAdoptionEvent({ event: 'playground' }, { sql }), { recorded: false, reason: 'schema-not-checked' });
+    assert.strictEqual(sql.rows.length, 0);
+    assert.strictEqual(sql.ddl, 0);
+  });
+
+  it('control: a failed schema check is not remembered, so the next call asks again and succeeds', async () => {
+    // The old shape (a failed CREATE retried on the next call) is now the ledger catching up:
+    // a database behind the schema, then migrated, must be answered again, not stuck not_checked.
     const base = fakeSql();
-    let fail = true;
-    const sql = async (strings, ...values) => {
-      if (fail && /^\s*CREATE /i.test(strings.join('?'))) { fail = false; throw new Error('boom'); }
-      return base(strings, ...values);
-    };
+    const sql = base;
+    ledger.at(0);
     assert.strictEqual((await adoption.weeklyAdoption({}, { sql })).state, 'not_checked');
+    ledger.at(1);
     assert.strictEqual((await adoption.weeklyAdoption({}, { sql })).state, 'checked');
-    assert.strictEqual(base.ddl, 3);
+    assert.strictEqual(base.ddl, 0, 'the recovery came from the ledger, the store created nothing (was 3 when the store built its own table)');
+  });
+
+  it('control: an unreadable ledger is not_checked too, never a pass', async () => {
+    ledger.unreadable();
+    const out = await adoption.weeklyAdoption({}, { sql: fakeSql() });
+    assert.strictEqual(out.state, 'not_checked');
+    assert.strictEqual(out.weeks, undefined);
   });
 
   it('the route uses the repo limiter preset for public reads, and that preset refuses the request after its limit', async () => {
@@ -675,8 +701,9 @@ describe('the table keeps the week, never the moment (the privacy copy says "the
   it('the SQL cannot store a moment: the INSERT passes the truncated week, and the column default is truncated too', () => {
     const src = read('website/app/lib/adoption-events.js');
     assert.match(src, /VALUES \(\$\{row\.event\}, \$\{row\.channel\}, \$\{row\.subject\}, \$\{weekStartOf\(opts\.now\)\}::timestamptz\)/);
-    assert.match(src, /occurred_at TIMESTAMPTZ NOT NULL DEFAULT \(date_trunc\('week'/);
-    assert.doesNotMatch(src.replace(/\/\*[\s\S]*?\*\//g, ''), /DEFAULT NOW\(\)/);
+    const table = read('website/migrations/schema/0001_baseline.sql').match(/CREATE TABLE IF NOT EXISTS adoption_events \([\s\S]*?\n\)/)[0];
+    assert.match(table, /occurred_at TIMESTAMPTZ NOT NULL DEFAULT \(date_trunc\('week'/);
+    assert.doesNotMatch(table, /DEFAULT NOW\(\)/);
   });
 });
 
@@ -709,3 +736,17 @@ describe('the funnel copy says what the code does', () => {
     assert.doesNotMatch(facts, /ADOPTION_RETENTION_MONTHS\s*=\s*\d/);
   });
 });
+
+// ADR-003 stage 3b: the DDL these assertions pinned moved from the store to the schema's one home.
+// Each shape the store used to promise is asserted again, on the same operand name, against
+// website/migrations/schema/0001_baseline.sql.
+{
+  const nodeTest = require('node:test');
+  const baselineSql = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+  nodeTest.test('the schema home keeps the shape this store relied on', () => {
+    const src = baselineSql;
+    assert.match(src, /CREATE TABLE IF NOT EXISTS adoption_events/);
+    assert.match(src, /CREATE UNIQUE INDEX IF NOT EXISTS idx_adoption_events_subject[\s\S]*?\(event, subject\)/);
+    assert.match(src, /occurred_at TIMESTAMPTZ NOT NULL DEFAULT \(date_trunc\('week'/);
+  });
+}

@@ -49,9 +49,9 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
   it('the shared guard checks the admin session first and every answer is no-store', () => {
     // Steps 1-2 delegate to the one admin gate (app/lib/admin-guard.ts),
     // with `mutating` passed through as an explicit boolean — no behaviour change.
-    assert.match(HTTP, /export function requireAdmin\([\s\S]*?const refused = requireAdminRoute\(req, \{ mutating: Boolean\(opts\.mutating\) \}\);\s*if \(refused\) return refused;/);
-    assert.match(GUARD, /return isAdminRequest\(req\) \|\| Boolean\(getAdminLoginFromCookies\(req\.cookies\)\)/);
-    assert.match(GUARD, /if \(!isAdminRouteRequest\(req\)\) return refuse\("unauthorized", 401\)/);
+    assert.match(HTTP, /export async function requireAdminAsync\([\s\S]*?const refused = await requireAdminRouteAsync\(req, \{ mutating: Boolean\(opts\.mutating\) \}\);\s*if \(refused\) return refused;/);
+    assert.match(GUARD, /return await isAdminRequestAsync\(req\) \|\| Boolean\(await getAdminLoginFromCookiesAsync\(req\.cookies\)\)/);
+    assert.match(GUARD, /if \(!await isAdminRouteRequestAsync\(req\)\) return refuse\("unauthorized", 401\)/);
     assert.match(GUARD, /if \(mutating && !csrfOk\(req\)\) return refuse\("cross_origin", 403\)/);
     assert.match(GUARD, /"cache-control": "no-store"/);
     assert.match(HTTP, /opts\.fresh[\s\S]*?verifyFreshToken\(/);
@@ -62,14 +62,14 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
   for (const file of ROUTES) {
     const rel = path.relative(ROOT, file).split(path.sep).join('/');
     const src = stripComments(read(file));
-    it(`${rel}: each handler calls requireAdmin() first and answers only through noStoreJson`, () => {
+    it(`${rel}: each handler calls requireAdminAsync() first and answers only through noStoreJson`, () => {
       const handlers = [...src.matchAll(/export async function (GET|POST|PUT|DELETE|PATCH)\(/g)].map((m) => m[1]);
       assert.ok(handlers.length > 0, 'at least one handler');
       for (const h of handlers) {
         const body = src.slice(src.indexOf(`export async function ${h}(`)).split(/\nexport /)[0];
         const sig = /\)\s*\{\s*\n/.exec(body);
         const firstStmt = body.slice(sig.index + sig[0].length).trim().split('\n')[0];
-        assert.match(firstStmt, /const refused = requireAdmin\(req/, `${h} must start with requireAdmin()`);
+        assert.match(firstStmt, /const refused = await requireAdminAsync\(req/, `${h} must start with requireAdminAsync()`);
         if (h !== 'GET') assert.match(firstStmt, /mutating: true/, `${h} must run the same-origin check`);
       }
       assert.doesNotMatch(src, /NextResponse\.json\(|new Response\(/, 'no response bypasses noStoreJson');
@@ -77,12 +77,13 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
     });
   }
 
-  it('set, delete, reveal, apply and pull require step-up; list, verify, audit and step-up itself do not', () => {
-    const fresh = (rel) => read(path.join(WEB, 'app', 'api', 'admin', ...rel.split('/'), 'route.ts')).match(/requireAdmin\(req, \{[^}]*fresh: true/g) || [];
+  it('set, delete, reveal and apply require step-up; list, verify, audit and step-up itself do not', () => {
+    const fresh = (rel) => read(path.join(WEB, 'app', 'api', 'admin', ...rel.split('/'), 'route.ts')).match(/requireAdminAsync\(req, \{[^}]*fresh: true/g) || [];
     assert.equal(fresh('secrets/[name]').length, 2, 'PUT and DELETE');
     assert.equal(fresh('secrets/[name]/reveal').length, 1);
+    assert.equal(fresh('secrets/[name]/history').length, 1, 'restore (POST); the GET listing is metadata only');
     assert.equal(fresh('secrets/apply').length, 1);
-    assert.equal(fresh('secrets/pull').length, 1, 'Pull now / Apply removals');
+    assert.equal(fs.existsSync(path.join(WEB, 'app', 'api', 'admin', 'secrets', 'pull')), false, 'the Tallrig pull route is retired (ADR-007)');
     assert.equal(fresh('secrets').length, 0);
     assert.equal(fresh('secrets/[name]/verify').length, 0);
     assert.equal(fresh('secrets/audit').length, 0);
@@ -96,8 +97,11 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
       .map((f) => path.relative(WEB, f).split(path.sep).join('/'));
     assert.deepEqual(minters.sort(), ['app/api/admin/step-up/route.ts', 'app/lib/secrets/step-up.js']);
     const src = stripComments(read(path.join(WEB, 'app', 'api', 'admin', 'step-up', 'route.ts')));
-    assert.ok(src.indexOf('verifyAdminPassword(password)') > 0 && src.indexOf('verifyAdminPassword(password)') < src.indexOf('mintFreshToken('));
-    assert.ok(src.indexOf('stepUpAttempts(') < src.indexOf('verifyAdminPassword('), 'the DB throttle runs before the password compare');
+    // The route hands the password check to the flow and mints only after the flow said ok.
+    assert.ok(src.indexOf('verifyPassword: verifyAdminPassword') > 0 && src.indexOf('confirmStepUp(') < src.indexOf('mintFreshToken('));
+    assert.ok(src.indexOf('if (!verdict.ok)') < src.indexOf('mintFreshToken('), 'a refusal returns before any cookie is minted');
+    const flow = read(path.join(WEB, 'app', 'lib', 'secrets', 'step-up-flow.js'));
+    assert.ok(flow.indexOf('assertNotLocked(') < flow.indexOf('beginAttempt(') && flow.indexOf('beginAttempt(') < flow.indexOf('a.verifyPassword('), 'lockout, then the counted attempt row, THEN the password compare');
   });
 });
 
@@ -227,14 +231,10 @@ describe('systemd: credentials only via EnvironmentFile, and the store file is t
       for (const l of refs) {
         const allowed = (u === 'gatetest-web@.service' && /^EnvironmentFile=-/.test(l))
           || (u === 'gatetest-secrets-apply.path' && /^PathChanged=/.test(l))
-          // GT-F.95: the Tallrig pull is the one helper that WRITES the directory, so it
-          // is the one unit that cannot hide it. It gets a read-only file system instead.
-          || (u === 'gatetest-env-pull.path' && /^PathChanged=\/var\/lib\/gatetest\/unit-env\/\.pull-request$/.test(l))
-          || (u === 'gatetest-env-pull.service' && /^ReadWritePaths=\/var\/lib\/gatetest\/unit-env$/.test(l))
           || /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/.test(l);
         assert.ok(allowed, `${u}: ${l}`);
       }
-      if (u.endsWith('.service') && u !== 'gatetest-web@.service' && u !== 'gatetest-env-pull.service') {
+      if (u.endsWith('.service') && u !== 'gatetest-web@.service') {
         assert.match(src, /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/m, `${u} must hide the rendered secrets`);
       }
     }

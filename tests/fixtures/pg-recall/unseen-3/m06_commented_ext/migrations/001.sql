@@ -1,0 +1,3 @@
+-- CREATE EXTENSION plpython3u;
+/* CREATE EXTENSION dblink; */
+SELECT 1;

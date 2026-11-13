@@ -7,7 +7,7 @@
  *           the token against GitHub's /user endpoint to get the login name
  * DELETE — ?id=<id> → remove a profile by id
  *
- * All endpoints go through requireAdminRoute (app/lib/admin-guard.ts): the
+ * All endpoints go through requireAdminRouteAsync (app/lib/admin-guard.ts): the
  * gt_admin session cookie or the OAuth admin session, same-origin on POST /
  * DELETE. They used to demand the PLAINTEXT admin password in a request
  * header, which the Accounts tab tried to read from a cookie it cannot see
@@ -21,12 +21,12 @@ import {
   listGitHubProfiles,
   removeGitHubProfile,
 } from "@/app/lib/admin-github-profiles";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
   const listed = await listGitHubProfiles();
   if (!listed.ok) return NextResponse.json({ error: listed.reason }, { status: 503, headers: NO_STORE });
@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
   let body: { label?: string; token?: string; orgs?: string[] };
@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
 
   const id = Number(new URL(req.url).searchParams.get("id") || "0");

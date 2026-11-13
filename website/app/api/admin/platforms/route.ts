@@ -9,11 +9,11 @@
  * the gate runs strict (errors → failure) but without any advisory-mode
  * messaging. Craig pastes a GitHub URL or org name; GateTest handles the rest.
  *
- * Auth: requireAdminRoute (app/lib/admin-guard.ts), like every /api/admin/* route.
+ * Auth: requireAdminRouteAsync (app/lib/admin-guard.ts), like every /api/admin/* route.
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import {
   listAdminPlatforms,
   addAdminPlatform,
@@ -24,7 +24,7 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
   try {
     const platforms = await listAdminPlatforms();
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
   let body: { url?: string };
@@ -70,7 +70,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
 
   const org = new URL(req.url).searchParams.get("org");

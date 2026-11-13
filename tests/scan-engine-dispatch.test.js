@@ -61,9 +61,9 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
 
   it('runScan scans the pushed SHA, and the worker passes it', () => {
     const exec = read('website/app/lib/scan-executor.ts');
-    assert.match(exec, /opts: \{ ref\?: string; baseRef\?: string \} = \{\}/);
+    assert.match(exec, /opts: \{ ref\?: string; baseRef\?: string; trust\?: \"trusted\" \| \"untrusted\"; modules\?: string\[\]; licensedModules\?: string\[\] \} = \{\}/);
     const worker = read('website/app/lib/scan-worker.js');
-    assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined \}\)/);
+    assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules \}\)/);
   });
 
   // GT-3.12: the scan time budget is not a per-caller flag any more. Every
@@ -81,8 +81,13 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
     assert.match(worker, /runScan\(targetUrl, tier\)/, 'the api-host job');
     const exec = read('website/app/lib/scan-executor.ts');
     assert.doesNotMatch(exec, /enforceBudget/);
-    assert.match(exec, /runGitlabScan\(projectPath, ref, tier, startTime\)/);
-    assert.strictEqual((exec.match(/^\s+deadlineMs,\n  \}\);$/gm) || []).length, 2, 'gitlab and github engine calls pass the deadline and nothing else');
+    assert.match(exec, /runGitlabScan\(projectPath, ref, tier, startTime, opts\.modules\)/);
+    // gitlab passes the deadline (and the module scope when asked); github also
+    // passes the caller's trust option (GT-F.105: absent = the worker's scope,
+    // else trusted). `modules` is spread in only when the caller named some, so
+    // the unscoped call is unchanged.
+    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    \.\.\.\(scopedModules \? \{ modules: scopedModules \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the gitlab engine call passes the deadline and the optional module scope');
+    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    trust: opts\.trust,\n    \.\.\.\(opts\.licensedModules \? \{ licensedModules: opts\.licensedModules \} : \{\}\),\n    \.\.\.\(opts\.modules \? \{ modules: opts\.modules \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the github engine call passes the deadline, the trust option and the optional module scope');
     const dispatch = read('website/app/lib/scan-engine-dispatch.ts');
     assert.doesNotMatch(dispatch, /enforceBudget/);
     assert.match(dispatch, /runFullEngine\(\{[\s\S]*?deadlineMs,\s+skipModules/);

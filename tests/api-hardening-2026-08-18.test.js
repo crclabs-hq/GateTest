@@ -66,7 +66,7 @@ describe('fail-closed auth', () => {
   });
   it('server-fix Forensic branch requires the admin session; guidance and server-fix are rate limited', () => {
     const sf = read('website/app/api/scan/server-fix/route.ts');
-    assert.match(sf, /const forensicAllowed = body\.tier === "nuclear" && isAdminRequest\(req\)/);
+    assert.match(sf, /const forensicAllowed = body\.tier === "nuclear" && await isAdminRequestSameOriginAsync\(req\)/);
     assert.match(sf, /if \(forensicAllowed && ANTHROPIC_API_KEY\)/);
     assert.match(sf, /_serverFixLimiter\.guard\(req\)/);
     const g = read('website/app/api/scan/guidance/route.ts');

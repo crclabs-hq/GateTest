@@ -87,15 +87,33 @@ function installationIdOf(v) {
  * @returns {(id: string) => Promise<'verified'|'not_verified'|'not_checked'>}
  */
 function makeInstallationVerifier(deps) {
+  const inspect = makeInstallationInspector(deps);
   return async function verifyInstallation(id) {
+    return (await inspect(id)).verdict;
+  };
+}
+
+/**
+ * The same single `GET /app/installations/{id}` as the verifier, returning the
+ * verdict AND the installation's `account.login` (GT-F.66). accountLogin is set
+ * only when the verdict is 'verified' and GitHub sent a non-empty string; every
+ * other outcome is null. No extra request is made.
+ *
+ * @returns {(id: string) => Promise<{ verdict: 'verified'|'not_verified'|'not_checked', accountLogin: string|null }>}
+ */
+function makeInstallationInspector(deps) {
+  return async function inspectInstallation(id) {
     try {
       const jwt = deps.createAppJwt();
       const res = await deps.githubApi('GET', `/app/installations/${id}`, jwt);
-      if (res && res.status === 200 && res.data && String(res.data.id) === id) return 'verified';
-      if (res && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 403 && res.status !== 429) return 'not_verified';
-      return 'not_checked';
+      if (res && res.status === 200 && res.data && String(res.data.id) === id) {
+        const login = res.data.account && res.data.account.login;
+        return { verdict: 'verified', accountLogin: typeof login === 'string' && login !== '' ? login : null };
+      }
+      if (res && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 403 && res.status !== 429) return { verdict: 'not_verified', accountLogin: null };
+      return { verdict: 'not_checked', accountLogin: null };
     } catch {
-      return 'not_checked'; // error-ok: unverifiable is reported as not counted by the caller
+      return { verdict: 'not_checked', accountLogin: null }; // error-ok: unverifiable is reported as not counted by the caller
     }
   };
 }
@@ -135,5 +153,5 @@ function notCounted(event, reason) {
 
 module.exports = {
   refFromHeaders, trackFunnel,
-  INSTALLATION_ID_RE, installationIdOf, makeInstallationVerifier, trackInstallation,
+  INSTALLATION_ID_RE, installationIdOf, makeInstallationVerifier, makeInstallationInspector, trackInstallation,
 };

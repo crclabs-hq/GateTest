@@ -393,20 +393,16 @@ describe('header: Install Gluecron replaces Install GitHub App', () => {
   const nav = read('app/components/site-nav.ts');
   const navbar = read('app/components/Navbar.tsx');
 
-  // Onboarding audit 2026-10-08 §2 / PR 9 supersedes "external": gluecron.com
-  // has no way to install GateTest, so the action opens the on-site door page
-  // (app/connect/gluecron), which says "not available yet" and takes one email.
-  it('NAV_ACTIONS.install is "Install Gluecron", on-site at the door page', () => {
-    assert.match(nav, /install: \{ label: "Install Gluecron", href: GLUECRON_DOOR_PATH \}/);
-    assert.match(read('app/lib/gluecron-door.ts'), /export const GLUECRON_DOOR_PATH = "\/connect\/gluecron";/);
+  // GT-D.2: nothing installs GateTest on Gluecron yet, so the header offers no
+  // "Install Gluecron" action and no nav item leads to "Not available yet".
+  it('the header has no Install Gluecron action; the door page remains', () => {
+    assert.doesNotMatch(nav, /install: \{/);
+    assert.doesNotMatch(nav, /Install Gluecron/);
+    assert.doesNotMatch(navbar, /NAV_ACTIONS\.install/);
     assert.ok(fs.existsSync(path.join(WEB, 'app', 'connect', 'gluecron', 'page.tsx')), 'the door page exists');
+    assert.doesNotMatch(navbar, /target="_blank"/, 'no header action opens a new tab');
     assert.doesNotMatch(nav, /install: \{[^}]*external: true/, 'the header action never leaves the site');
     assert.doesNotMatch(nav, /Install GitHub App/);
-  });
-
-  it('Navbar renders the install action as a same-tab Next Link, desktop and drawer', () => {
-    assert.equal((navbar.match(/<Link href=\{NAV_ACTIONS\.install\.href\}/g) || []).length, 2, 'desktop + phone drawer');
-    assert.doesNotMatch(navbar, /target="_blank"/, 'no header action opens a new tab');
   });
 
   it('no other header/nav surface still says "Install GitHub App"', () => {
@@ -416,9 +412,7 @@ describe('header: Install Gluecron replaces Install GitHub App', () => {
   });
 
   // Onboarding audit 2026-10-08 (PR 1b) supersedes the 30 Sep hero order:
-  // the hero has ONE primary action, the scan box. Gluecron is still promoted
-  // in the header on every page (NAV_ACTIONS.install, pinned above); the
-  // GitHub App is the hero's second, outlined button.
+  // the hero has ONE primary action, the scan box; the GitHub App is the hero's second, outlined button.
   it('the home hero has one primary button, the scan box; the GitHub App is second', () => {
     const home = read('app/page.tsx');
     const hero = read('app/components/HeroScan.tsx');

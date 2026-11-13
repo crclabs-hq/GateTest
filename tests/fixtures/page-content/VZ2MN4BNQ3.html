@@ -1,0 +1,141 @@
+<!-- zbLocalBiz --><!-- zbScriptMerge --><!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rye &amp; Ember</title>
+  <meta name="description" content="Sun-drenched sourdough energy — full-saturation amber and crimson with overlapping diagonal cards, like a youthful street-food zine crossed with a Brooklyn morning-market poster." />
+  <meta name="theme-color" content="#E4471C" />
+  <meta property="og:title" content="Rye & Ember" />
+  <meta property="og:description" content="Sun-drenched sourdough energy — full-saturation amber and crimson with overlapping diagonal cards, like a youthful street-food zine crossed with a Brooklyn morning-market poster." />
+  <meta property="og:type" content="website" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700;9..144,900&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+  nav a:hover{opacity:.8;transition:opacity .2s}
+  p,li,td,th{overflow-wrap:break-word}
+  button{cursor:pointer}
+  html{scroll-behavior:smooth}
+  html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+    :root{ --bg:#FBF3E4; --ink:#2A1A10; --muted:#8A6B52; --surface:#FFFBF3; --accent:#E4471C; --accent-ink:#ffffff; }
+    html,body{ margin:0; background:#FBF3E4; color:#2A1A10;
+      font-family:"DM Sans",system-ui,-apple-system,sans-serif; -webkit-font-smoothing:antialiased; }
+    h1,h2,h3{ font-family:"Fraunces","DM Sans",serif; }
+    *{ box-sizing:border-box; }
+    /* Scroll reveal */
+    [data-reveal]{ opacity:0; transform:translateY(28px); transition:opacity .5s cubic-bezier(.16,1,.3,1), transform .5s cubic-bezier(.16,1,.3,1); }
+    [data-reveal].in{ opacity:1; transform:none; }
+    /* Staggered grid entrance — each child of a revealed grid container animates
+       in with a cascade delay so cards enter one-by-one, not all at once.
+       Uses animation (not transition) so it's additive: container reveal +
+       child stagger are independent and don't interfere. */
+    [data-reveal].in > *{ animation:fade-up .55s cubic-bezier(.16,1,.3,1) both; }
+    [data-reveal].in > *:nth-child(2){ animation-delay:.09s; }
+    [data-reveal].in > *:nth-child(3){ animation-delay:.18s; }
+    [data-reveal].in > *:nth-child(4){ animation-delay:.27s; }
+    [data-reveal].in > *:nth-child(5){ animation-delay:.36s; }
+    [data-reveal].in > *:nth-child(6){ animation-delay:.45s; }
+    [data-reveal].in > *:nth-child(n+7){ animation-delay:.54s; }
+    /* Glass utilities — adaptive: correct on both light and dark palettes */
+    .glass-card{ background:rgba(255,255,255,0.72); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); border:1px solid rgba(0,0,0,0.08); box-shadow:0 8px 32px rgba(0,0,0,0.10); }
+    .glass-nav{ background:rgba(255,255,255,0.88); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); border-bottom:1px solid rgba(0,0,0,0.06); }
+    /* Gradient text */
+    .gradient-text{ background:linear-gradient(135deg,#2A1A10 0%,#E4471C 100%); -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text; }
+    /* Brand-matched text selection — a premium signal, often overlooked */
+    ::selection{ background:#E4471C; color:#ffffff; }
+    /* Accessible focus ring uses the accent so keyboard users get branded feedback */
+    :focus-visible{ outline:2px solid #E4471C; outline-offset:3px; }
+    /* Brand-palette scrollbar — replaces the default browser grey.
+       Chrome/Edge only; Firefox and Safari keep system scrollbar. */
+    ::-webkit-scrollbar{ width:6px; height:6px; }
+    ::-webkit-scrollbar-track{ background:#FBF3E4; }
+    ::-webkit-scrollbar-thumb{ background:#E4471C; border-radius:999px; }
+    ::-webkit-scrollbar-thumb:hover{ background:#2A1A10; }
+    /* Animations */
+    @keyframes float{ 0%,100%{ transform:translateY(0); } 50%{ transform:translateY(-10px); } }
+    @keyframes shimmer{ 0%{ background-position:-200% center; } 100%{ background-position:200% center; } }
+    @keyframes fade-up{ from{ opacity:0; transform:translateY(24px); } to{ opacity:1; transform:none; } }
+    .animate-float{ animation:float 5s ease-in-out infinite; }
+    .animate-fade-up{ animation:fade-up .7s ease both; }
+    /* Hover lift */
+    .hover-lift{ transition:transform .25s ease, box-shadow .25s ease; }
+    .hover-lift:hover{ transform:translateY(-4px); box-shadow:0 16px 40px rgba(0,0,0,0.15); }
+    /* Image utilities */
+    .img-cover{ width:100%; height:100%; object-fit:cover; display:block; }
+    .img-hover{ overflow:hidden; }
+    .img-hover img{ transition:transform .5s ease; }
+    .img-hover:hover img{ transform:scale(1.06); }
+    /* Accent primitives */
+    .tag{ display:inline-flex; align-items:center; gap:.25rem; padding:.2rem .75rem; border-radius:9999px; font-size:.75rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; background:#E4471C; color:#ffffff; }
+    .divider{ width:3rem; height:3px; background:#E4471C; border-radius:9999px; margin:.75rem 0; }
+    /* Icon box — pre-styled accent-tinted container for trust/feature icons.
+       Usage: <div class="icon-box"><svg class="w-7 h-7" …/></div>
+       Eliminates verbose inline style="background:var(--accent);opacity:.10;…" on every icon. */
+    .icon-box{ display:inline-flex; align-items:center; justify-content:center; width:3rem; height:3rem; border-radius:.75rem; background:#E4471C18; flex-shrink:0; }
+    .icon-box svg{ width:1.6rem; height:1.6rem; color:#E4471C; stroke-width:1.8; }
+    /* Animated gradient background */
+    .gradient-bg{ background:linear-gradient(135deg,#FBF3E4 0%,#FFFBF3 50%,#FBF3E4 100%); background-size:400% 400%;  }
+    @keyframes gradient-shift{ 0%,100%{ background-position:0% 50%; } 50%{ background-position:100% 50%; } }
+    /* Section spacing utility */
+    .section{ padding:5rem 1.5rem; }
+    @media(min-width:768px){ .section{ padding:6rem 2rem; } }
+    @media(min-width:1280px){ .section{ padding:7rem 2rem; } }
+    /* Parallax hero bg — set data-parallax on a position:relative hero container */
+    [data-parallax]{ background-attachment:fixed; }
+    @media(max-width:768px){ [data-parallax]{ background-attachment:scroll; } }
+    /* Sticky nav — add class="sticky-nav" to <nav> or <header> */
+    .sticky-nav{ position:sticky; top:0; z-index:50; }
+    /* Scroll offset so sticky nav doesn't cover anchor targets */
+    html{ scroll-padding-top:5rem; }
+    /* Heading rhythm — ensure consistent spacing across all sections */
+    h1,h2,h3,h4{ line-height:1.1; letter-spacing:-0.025em; text-wrap:balance; }
+    h2{ margin-bottom:1.5rem; }
+    /* Eyebrow + heading pair — tag above an h2 gets a small gap */
+    .tag + h2, .tag + h1{ margin-top:.5rem; }
+    /* Mobile typography scaling — large desktop headings overflow on phones.
+       Clamp down on sm breakpoint so text-6xl/7xl doesn't spill the viewport. */
+    @media(max-width:640px){
+      h1{ font-size:clamp(2rem,8vw,3.5rem) !important; }
+      h2{ font-size:clamp(1.5rem,6vw,2.5rem) !important; }
+      h3{ font-size:clamp(1.125rem,5vw,1.5rem) !important; }
+      .text-8xl,.text-9xl{ font-size:clamp(3rem,12vw,5rem) !important; }
+      .text-7xl{ font-size:clamp(2.5rem,10vw,4rem) !important; }
+      .text-6xl{ font-size:clamp(2rem,8vw,3rem) !important; }
+      .text-5xl{ font-size:clamp(1.75rem,7vw,2.5rem) !important; }
+    }
+    /* Pre-styled buttons — use these instead of writing inline styles */
+    .btn-accent{ display:inline-flex; align-items:center; gap:.5rem; padding:.75rem 1.75rem; border-radius:.5rem; background:#E4471C; color:#ffffff; font-weight:700; font-size:1rem; text-decoration:none; border:none; cursor:pointer; transition:opacity .2s, transform .2s; white-space:nowrap; position:relative; overflow:hidden; }
+    .btn-accent:hover{ opacity:.88; transform:translateY(-1px); }
+    .btn-accent:active{ transform:translateY(0); }
+    /* Diagonal shimmer sweep on hover — signals quality and invites clicks */
+    .btn-accent::after{ content:''; position:absolute; inset:0; background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.28) 50%,transparent 70%); transform:translateX(-110%); transition:transform .5s ease; pointer-events:none; border-radius:inherit; }
+    .btn-accent:hover::after{ transform:translateX(120%); }
+    .btn-ghost{ display:inline-flex; align-items:center; gap:.5rem; padding:.75rem 1.75rem; border-radius:.5rem; background:transparent; color:#2A1A10; font-weight:700; font-size:1rem; text-decoration:none; border:2px solid #2A1A10; cursor:pointer; transition:background .2s, color .2s; white-space:nowrap; }
+    .btn-ghost:hover{ background:#2A1A10; color:#FBF3E4; }
+    .btn-ghost-inv{ display:inline-flex; align-items:center; gap:.5rem; padding:.75rem 1.75rem; border-radius:.5rem; background:transparent; color:#FBF3E4; font-weight:700; font-size:1rem; text-decoration:none; border:2px solid #FBF3E4; cursor:pointer; transition:background .2s, color .2s; white-space:nowrap; }
+    .btn-ghost-inv:hover{ background:#FBF3E4; color:#2A1A10; }
+    /* Card surface */
+    .card{ background:#FFFBF3; border-radius:1rem; padding:2rem; border:1px solid rgba(128,128,128,0.12); }
+    .card-accent{ background:#E4471C; border-radius:1rem; padding:2rem; color:#ffffff; }
+    /* Accent text + border helpers */
+    .text-accent{ color:#E4471C; }
+    .border-accent{ border-color:#E4471C; }
+    .bg-accent{ background:#E4471C; color:#ffffff; }
+    .bg-surface{ background:#FFFBF3; }
+    /* Form elements — palette-matched so contact forms look polished */
+    input:not([type=checkbox]):not([type=radio]), textarea, select{
+      display:block; width:100%; padding:.75rem 1rem; border-radius:.5rem;
+      border:1.5px solid rgba(128,128,128,0.25); background:#FBF3E4; color:#2A1A10;
+      font-family:inherit; font-size:1rem; line-height:1.5; outline:none;
+      transition:border-color .2s, box-shadow .2s; }
+    input:not([type=checkbox]):not([type=radio]):focus, textarea:focus, select:focus{
+      border-color:#E4471C; box-shadow:0 0 0 3px #E4471C33; }
+    textarea{ resize:vertical; min-height:130px; }
+    label{ display:block; font-weight:600; font-size:.9rem; margin-bottom:.35rem; color:#2A1A10; }
+    /* Explicit form utility classes — use class="form-input" when the element
+       selector alone is ambiguous (e.g. inside a component library override) */
+    .form-input{ display:block; width:100%; padding:.75rem 1rem; border-radius:.5rem;
+      border:1.5px solid rgba(128,128,128,0.25); background:#FBF3E4; color:#2A1A10;
+</main></body></html>

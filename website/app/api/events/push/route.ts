@@ -49,6 +49,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { siteUrl } from "@/app/lib/site-url";
 import { getDb } from "@/app/lib/db";
 
 // CommonJS interop — the helpers are .js and our lib/* use require-style.
@@ -76,9 +77,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: msg }, { status: 503 });
   }
 
-  const baseUrl =
-    process.env.NEXT_PUBLIC_BASE_URL ||
-    (req.nextUrl.origin ? req.nextUrl.origin : "");
+  // The platform's own origin from the one definition (site-url.js), never the request's Host header.
+  const baseUrl = siteUrl();
 
   const result = await eventsPush.processPushEvent({
     rawBody,

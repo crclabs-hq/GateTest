@@ -22,7 +22,7 @@ export const metadata: Metadata = contentMetadata({
 });
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
-const label = "text-xs font-mono uppercase tracking-[0.13em] mb-4";
+const label = "text-xs font-mono uppercase tracking-widest mb-4";
 
 export default async function NoisePage() {
   const read = await readRuleNoiseRows({ days: 90 });
@@ -45,7 +45,7 @@ export default async function NoisePage() {
         lede={
           <>
             Every scan that opts into telemetry sends the rule ids that fired and the ones the team had
-            silenced in <code className="font-mono text-foreground text-[0.92em]">.gatetestignore</code> —
+            silenced in <code className="font-mono text-foreground text-sm">.gatetestignore</code> —
             integers per rule id, never code, paths or repository names. A silenced rule is a rule someone
             judged not worth acting on in their codebase. That is the closest thing to a false-positive rate
             a scanner can publish without reading customers&rsquo; code, so it is published, rule by rule,
@@ -83,7 +83,7 @@ export default async function NoisePage() {
                 Silenced rate — last {read.windowDays} days, {agg.scans} scans
               </h2>
               <div className="overflow-x-auto">
-                <table className="v2-table min-w-[720px]">
+                <table className="v2-table min-w-180">
                   <thead>
                     <tr>
                       <th>Rule</th>

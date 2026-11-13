@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Place the one-time Gluecron runner registration token on this box. Run as root,
+# on the box, in a terminal: the token is read from the keyboard with echo off,
+# written to a root-only file, and never printed, logged or passed as an argument.
+set -euo pipefail
+
+[ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+[ -r /dev/tty ] || { echo "needs a terminal: the token is typed, never piped" >&2; exit 1; }
+
+printf 'Paste the one-time runner registration token, then Enter: ' >&2
+IFS= read -rs token < /dev/tty
+echo >&2
+[ -n "$token" ] || { echo "no token entered" >&2; exit 1; }
+case "$token" in
+  glrr_*) ;;
+  *) echo "that does not look like a runner registration token (expected the glrr_ prefix)" >&2; exit 1 ;;
+esac
+( umask 077; printf '%s\n' "$token" > /etc/gatetest-ci/registration.token )
+unset token
+chown root:root /etc/gatetest-ci/registration.token
+chmod 0600 /etc/gatetest-ci/registration.token
+echo "token stored (root-only). Starting the runner." >&2
+systemctl restart gatetest-ci-runner.service
+echo "Watch: journalctl -u gatetest-ci-runner -f   (look for: registered as runner)" >&2

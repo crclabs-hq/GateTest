@@ -79,6 +79,7 @@ const { GateTest, GateTestConfig } = require('../src/index.js');
 // the hosted result use. This surface used to re-derive its own, worse.
 const { normalizeFindings } = require('../src/core/finding-registry.js');
 const { countFixable } = require('../src/core/fixable.js');
+const { formatCompact } = require('../src/reporters/compact-reporter.js');
 const { aiFix } = require('../src/core/ai-fix-engine.js');
 const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
@@ -355,6 +356,14 @@ const TOOLS = [
           items: { type: 'string' },
           description: 'Optional list of specific module names to run instead of a suite',
         },
+        format: {
+          type: 'string',
+          enum: ['compact', 'full'],
+          description:
+            'Output size (default: compact): one line per finding grouped by module, totals and the not-checked ' +
+            'list. "full" adds the long-form findings and the complete JSON result (tens of thousands of characters); ' +
+            'get_report returns the full result of the last scan at any time.',
+        },
       },
       required: ['path'],
     },
@@ -549,7 +558,9 @@ const TOOLS = [
       'Scan any live website URL for free — no account, no API key, no install. ' +
       'Checks real security headers, TLS config, accessibility, broken links, runtime errors, and more. ' +
       'Use this whenever a user shares a website and asks "can you check this?" or "is this secure?". ' +
-      'Returns health grade (A-F) + top findings. Full deep scan available at gatetest.io. Needs network.',
+      'Returns health grade (A-F) + top findings, and lists what was NOT checked. ' +
+      'Does not run JavaScript: a page whose content is loaded by script or an iframe is reported as not inspected, never graded A. ' +
+      'Full deep scan available at gatetest.io. Needs network.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -906,7 +917,8 @@ function formatScanResult(result) {
   // it is invisible in the normalized list. Losing this line while its three
   // usages stayed made every MCP scan throw "passed is not defined"; see
   // tests/heavy/mcp-scan-local.test.js.
-  const passed = allResults.filter(r => (r.errors || 0) === 0 && (r.warnings || 0) === 0);
+  // A skipped module (not checked: no licence, nothing to check) did not pass.
+  const passed = allResults.filter(r => r.status !== 'skipped' && (r.errors || 0) === 0 && (r.warnings || 0) === 0);
 
   const render = (f) => {
     const loc = f.file ? ` — \`${f.file}${f.line ? `:${f.line}` : ''}\`` : '';
@@ -980,7 +992,7 @@ function formatScanResult(result) {
 }
 
 async function handleScanLocal(args) {
-  const { path: scanPath, suite, modules } = args;
+  const { path: scanPath, suite, modules, format } = args;
 
   if (!scanPath || typeof scanPath !== 'string') {
     return { content: [{ type: 'text', text: 'Error: path is required and must be a string' }], isError: true };
@@ -1018,6 +1030,11 @@ async function handleScanLocal(args) {
       }
     } catch { /* telemetry is best-effort */ } // error-ok
 
+    if (format !== 'full') {
+      return {
+        content: [{ type: 'text', text: formatCompact(result, { fullToolHint: '`get_report` or `format: "full"`' }) }],
+      };
+    }
     const text = formatScanResult(result);
     const json = JSON.stringify(result, null, 2);
     return {
@@ -1045,7 +1062,13 @@ async function handleRunModule(args) {
     const gt = new GateTest(scanPath, { silent: true }).init();
     const result = await runPreservingExitCode(() => gt.runModule(moduleName));
     const text = formatScanResult(result);
-    return { content: [{ type: 'text', text }] };
+    // #19550: a module that could not run is not a pass. The result carries the
+    // status itself and the error flag, so a client cannot read it as success.
+    const notChecked = result.gateStatus === 'NOT_CHECKED';
+    return {
+      content: [{ type: 'text', text }],
+      ...(notChecked ? { isError: true, status: 'not_checked', notChecked: result.licenseNotChecked || [] } : {}),
+    };
   } catch (err) {
     return {
       content: [{ type: 'text', text: `Module run failed: ${err && err.message ? err.message : String(err)}` }],
@@ -1439,10 +1462,22 @@ async function handleScanUrl(args) {
       return { content: [{ type: 'text', text: `scan_url failed: ${data.error || `HTTP ${status}`}` }], isError: true };
     }
     lastScanResult = { source: 'scan_url', url, data, at: new Date().toISOString() };
+    const uninspected = data.contentCoverage && data.contentCoverage.inspected === false;
+    const scoreLine = uninspected
+      ? `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'}) — CAPPED: page content was NOT inspected, so this is not a verdict on the page itself`
+      : `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'})`;
+    const gradeLine = data.siteGrade
+      ? `\n**Website grade:** ${data.siteGrade.grade ?? 'not graded'} — ${data.siteGrade.summary || ''}`
+      : '';
+    const reasons = Array.isArray(data.notCheckedReasons) ? data.notCheckedReasons : [];
+    const notChecked = reasons.length > 0
+      ? reasons.map((n) => `- ${n.module}: ${n.reason}`)
+      : (Array.isArray(data.notCheckedModules) ? data.notCheckedModules.map((m) => `- ${m}`) : []);
+    const notCheckedText = notChecked.length > 0 ? `\n### NOT CHECKED\n${notChecked.join('\n')}\n` : '';
     const header =
       `## GateTest scan — ${url}\n\n` +
-      `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'})  |  ` +
-      `**Total findings:** ${data.totalFindings ?? '?'} (${data.errorCount ?? 0} errors, ${data.warningCount ?? 0} warnings)\n`;
+      `${scoreLine}  |  ` +
+      `**Total findings:** ${data.totalFindings ?? '?'} (${data.errorCount ?? 0} errors, ${data.warningCount ?? 0} warnings)${gradeLine}\n${notCheckedText}`;
     const findingsText = formatHostedFindings('### Findings (free-tier preview)', data.findings);
     const upsell = data.paywall
       ? `\n\n---\n${data.paywall.remainingCount} more finding(s) available — full report from $${data.paywall.fullReportPriceUsd} at ${API_BASE_URL}${data.paywall.ctaUrl || '/#pricing'}`
@@ -1684,6 +1719,7 @@ async function handleCaptureScreenshot(args) {
         waitMs: typeof waitMs === 'number' ? waitMs : 1000,
         format: fmt,
         quality: q,
+        hosted: false, // local MCP may screenshot localhost; a hosted caller leaves this unset and is guarded
       });
       if (shot.buffer.length <= MAX_IMAGE_BYTES) break;
     }

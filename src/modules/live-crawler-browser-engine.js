@@ -2,11 +2,36 @@
 
 const {
   normaliseCrawlUrl, aliasTarget, errorContentTypes,
-  createExternalLinkChecker, recordBrokenLink,
+  createExternalLinkChecker, recordBrokenLink, paceHost,
 } = require('./live-crawler-http-helpers');
+const { createMeter } = require('./live-crawler-timing');
+const { createPolicy } = require('./live-crawler-politeness');
 const { sameOrigin, parseCookiesForBrowser } = require('./live-crawler-auth');
+const { guardBrowserContext } = require('../core/ssrf-guard');
 
 
+
+// A browser load has no per-attempt request meter: `totalMs` is the whole navigation
+// (it waits for the network to go idle), TTFB is Chromium's own responseStart. The
+// browser engine does not back off on a 429, so a 429 is recorded, never waited on.
+function recordBrowserTiming({ url, response, status, body, startedAt, pageTimings, pageMeter }) {
+  let ttfbMs = null;
+  try {
+    const t = response && response.request().timing();
+    if (t && t.responseStart >= 0) ttfbMs = Math.round(t.responseStart);
+  } catch { /* error-ok — timing is advisory; a missing figure is reported as null */ }
+  const limited = status === 429;
+  const retryAfter = limited && response && response.headers()['retry-after'];
+  const totalMs = Date.now() - startedAt;
+  pageMeter.networkMs += totalMs;
+  pageMeter.requests += 1;
+  if (limited) { pageMeter.rateLimitResponses += 1; pageMeter.http429 += 1; if (retryAfter) pageMeter.retryAfter.push(String(retryAfter)); pageMeter.limited.push({ url, status, retryAfter: retryAfter ? String(retryAfter) : null }); }
+  pageTimings.push({
+    url, status, ttfbMs, totalMs, bytes: Buffer.byteLength(body || ''), requests: 1,
+    rateLimited: limited ? { responses: 1, http429: 1, retryAfter: retryAfter ? [String(retryAfter)] : [] } : null,
+    politenessDelayMs: 0, retryAfterWaitMs: 0, subrequestMs: 0,
+  });
+}
 
 async function crawlWithBrowser(playwright, ctx) {
   const {
@@ -14,9 +39,16 @@ async function crawlWithBrowser(playwright, ctx) {
     visited, pages, errors, brokenLinks, brokenImages, queue,
     redirects, timedOutPages, auth, crawlDeadlineTs,
     aliasOf = new Map(), // #806: canonical alias URL -> the canonical it was folded into
-    rateLimited = [],
+    rateLimited = [], guard,
+    pageTimings = [], pageMeter = createMeter(), meter = createMeter(),
+    // What may be requested at all (live-crawler-politeness.js): robots.txt Disallow, sensitive auth URLs.
+    robots = null,
+    policy = createPolicy({ baseUrl, robots }),
+    subrequestsNotRun = { count: 0 },
   } = ctx;
-  const checkExternalLink = createExternalLinkChecker(timeout);
+  // URLs the policy declined to request: kept in `visited` (never retried) but not charged to the page budget.
+  let skippedPages = 0;
+  const checkExternalLink = createExternalLinkChecker(timeout, undefined, guard, meter);
 
   let budgetExhausted = false;
 
@@ -48,6 +80,10 @@ async function crawlWithBrowser(playwright, ctx) {
     }
   }
 
+  // Hosted scan: every request Chromium makes, redirect hops included, is checked (guard is set
+  // by the runner's hosted flag alone). Registered after the auth route so it runs first.
+  if (guard) await guardBrowserContext(context);
+
   const consoleErrors = [];
   const jsErrors = [];
 
@@ -63,10 +99,10 @@ async function crawlWithBrowser(playwright, ctx) {
       jsErrors.push({ message: err.message, url: page.url() });
     });
 
-    while (queue.length > 0 && visited.size < maxPages) {
+    while (queue.length > 0 && visited.size - skippedPages < maxPages) {
       // Crawl-wide wall-clock budget (#640) — same deadline, reasoning, and
       // always-attempt-the-first-page exception as the HTTP engine.
-      if (crawlDeadlineTs && visited.size > 0 && Date.now() + pageTimeout > crawlDeadlineTs) {
+      if (crawlDeadlineTs && visited.size - skippedPages > 0 && Date.now() + pageTimeout > crawlDeadlineTs) {
         budgetExhausted = true;
         break;
       }
@@ -75,7 +111,10 @@ async function crawlWithBrowser(playwright, ctx) {
       const url = rawUrl && normaliseCrawlUrl(rawUrl);
       if (!url || visited.has(url)) continue;
       visited.add(url);
+      // Not requested: robots.txt Disallow or a sensitive auth URL (recorded by the policy, reported as not fetched).
+      if (policy.check(url)) { skippedPages += 1; continue; }
 
+      await paceHost(url, pageMeter);
       const pageStartedAt = Date.now();
       try {
         // Same per-page budget as the HTTP engine (live-crawler.js's
@@ -84,6 +123,7 @@ async function crawlWithBrowser(playwright, ctx) {
         const response = await page.goto(url, { timeout: pageTimeout, waitUntil: 'networkidle' });
         const status = response?.status() || 0;
         const body = await page.content();
+        recordBrowserTiming({ url, response, status, body, startedAt: pageStartedAt, pageTimings, pageMeter });
 
         // #806: same canonical-alias fold as the HTTP engine — one definition
         // (aliasTarget), fed the rendered DOM's canonical link.
@@ -143,6 +183,12 @@ async function crawlWithBrowser(playwright, ctx) {
           brokenImages.push({ page: url, image: imgSrc, status: 'failed-to-render' });
         }
 
+        // A link the page marks as non-GET (data-method, data-turbo-method, hx-post...) is never requested.
+        policy.markPostOnly(await page.evaluate(() => Array.from(document.querySelectorAll(
+          'a[href][data-method], a[href][data-turbo-method], a[href][hx-post], a[href][hx-put], a[href][hx-patch], a[href][hx-delete]'))
+          .filter((a) => /^(post|put|patch|delete)$/i.test(a.getAttribute('data-method') || a.getAttribute('data-turbo-method') || 'post'))
+          .map((a) => a.href)));
+
         const renderedLinks = await page.evaluate((base) => {
           return Array.from(document.querySelectorAll('a[href]'))
             .map(a => a.href)
@@ -159,7 +205,8 @@ async function crawlWithBrowser(playwright, ctx) {
               .map(a => a.href)
               .filter(href => href.startsWith('http') && !href.startsWith(base));
           }, baseUrl);
-          for (const extLink of extLinks.slice(0, 20)) {
+          for (const extLink of extLinks.filter((l) => !policy.check(l, { kind: 'external-link' })).slice(0, 20)) {
+            if (crawlDeadlineTs && Date.now() > crawlDeadlineTs) { subrequestsNotRun.count += 1; continue; }
             const linkResult = await checkExternalLink(extLink);
             if (linkResult.error) {
               recordBrokenLink(brokenLinks, { page: url, link: extLink, status: 'timeout/error', type: 'external' });

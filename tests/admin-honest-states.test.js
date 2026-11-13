@@ -12,12 +12,13 @@
  * shape the old file had and the new one must not.
  */
 
-const { describe, it, before, after } = require('node:test');
+const { describe, it, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const crypto = require('node:crypto');
+const { fakeAdminSessionDb } = require('./helpers/admin-session-db');
 
 const ROOT = path.join(__dirname, '..');
 const WEB = path.join(ROOT, 'website');
@@ -79,14 +80,13 @@ function fakeSql(route) {
 describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET', () => {
   const ENV_KEYS = [
     'GATETEST_ADMIN_PASSWORD', 'CRON_SECRET', 'NODE_ENV', 'NEXT_PUBLIC_BASE_URL', 'SESSION_SECRET',
-    'GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'GATETEST_ADMIN_USERNAMES', 'GATETEST_ADMIN_EMAILS',
+    'GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'GATETEST_ADMIN_USERNAMES', 'GATETEST_ADMIN_EMAILS', 'DATABASE_URL',
   ];
   const PASSWORD = 'tick-test-' + crypto.randomBytes(6).toString('hex');
   const CRON = 'cron-' + crypto.randomBytes(8).toString('hex');
-  const adminCookie = crypto.createHmac('sha256', PASSWORD).update('gatetest-admin-v1').digest('hex');
-  let route, saved;
+  let route, saved, adminCookie;
 
-  before(() => {
+  before(async () => {
     saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
     process.env.GATETEST_ADMIN_PASSWORD = PASSWORD;
     process.env.CRON_SECRET = CRON;
@@ -108,12 +108,15 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
         forwardedHost: h.get('x-forwarded-host'), forwardedProto: h.get('x-forwarded-proto'),
       }, siteUrl()).ok;
     };
-    const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': fakeNextServer });
+    process.env.DATABASE_URL = 'postgres://fake';
+    const store = loadTs(path.join(LIB, 'admin-session-store.ts'), { './db': fakeAdminSessionDb().module });
     const allowlist = loadTs(path.join(LIB, 'admin-allowlist.ts'), {});
     const customerSession = loadTs(path.join(LIB, 'customer-session.ts'), {});
     const session = loadTs(path.join(LIB, 'admin-session.ts'), {
-      './admin-auth': auth, './admin-allowlist': allowlist, './customer-session': customerSession,
+      './admin-allowlist': allowlist, './customer-session': customerSession, './admin-session-store': store,
     });
+    const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': fakeNextServer, './admin-session': session });
+    adminCookie = (await session.issueAdminSession('admin', 'password')).token;
     const guard = loadTs(path.join(LIB, 'admin-guard.ts'), {
       'next/server': fakeNextServer, './admin-auth': auth, './admin-session': session,
       './password-auth-http': { csrfOk },
@@ -125,6 +128,7 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
       '../../../lib/admin-auth': auth,
       '@/app/lib/admin-guard': guard,
       '@/app/lib/site-url': { SITE_URL: 'https://gatetest.example' },
+      '@/app/lib/control/stores/heartbeats': { beat: async () => ({ state: 'ok' }) },
       '@/app/lib/engine-models': { CHEAP_MODEL: 'cheap-model' },
       '@/app/lib/anthropic-config': { apiUrl: () => 'http://127.0.0.1:9/never', apiVersion: () => 'x' },
       '@/app/lib/server-spend-guard': {
@@ -162,7 +166,7 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
 
   it('the admin cookie from the admin panel (same-origin POST) runs the tick — was a 401', async () => {
     const r = await route.POST(fakeReq({
-      method: 'POST', cookies: { gt_admin: adminCookie }, headers: { 'sec-fetch-site': 'same-origin' },
+      method: 'POST', cookies: { gatetest_admin_session: adminCookie }, headers: { 'sec-fetch-site': 'same-origin' },
     }));
     assert.equal(r.status, 200, `admin "Run Tick Now" must run the tick, got ${r.status} ${JSON.stringify(r.body)}`);
     assert.equal(r.body.checked, 0);
@@ -175,7 +179,7 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
 
   it('the admin cookie from another site → 403 (a tick spends budget, so writes are same-origin)', async () => {
     const r = await route.POST(fakeReq({
-      method: 'POST', cookies: { gt_admin: adminCookie }, headers: { 'sec-fetch-site': 'cross-site' },
+      method: 'POST', cookies: { gatetest_admin_session: adminCookie }, headers: { 'sec-fetch-site': 'cross-site' },
     }));
     assert.equal(r.status, 403);
   });
@@ -238,7 +242,7 @@ describe('4. KeysTab never shows "Loading..." forever or "No keys" on a failed r
     assert.match(src, /\{keysLoadError \? \(/);
   });
   it('revoke checks the response', () => {
-    assert.match(src, /const res = await fetch\(`\/api\/admin\/keys\?revoke=/);
+    assert.match(src, /const res = await fetchStep\(`\/api\/admin\/keys\?revoke=/);
     assert.match(src, /setRevokeError\(`Revoke \$\{id\} failed — \$\{httpFailure\(res, data\)\}/);
   });
 });
@@ -385,6 +389,9 @@ describe('7. LiveScanFeed reconnects with backoff and says what is true', () => 
 // ─── 8. admin-platforms — a DB failure is not an empty registry ─────────────
 
 describe('8. listAdminPlatforms propagates a read failure', () => {
+  const ledger = require('./helpers/schema-ledger');
+  beforeEach(() => ledger.at(1)); // admin_platforms is the migration runner's (ADR-003)
+  afterEach(() => ledger.reset());
   const load = (getDb) => loadTs(path.join(LIB, 'admin-platforms.ts'), { './db': { getDb } });
 
   it('DATABASE_URL unset → rejects with the reason (was: resolved [])', async () => {
@@ -394,7 +401,6 @@ describe('8. listAdminPlatforms propagates a read failure', () => {
 
   it('query error → rejects with the reason', async () => {
     const lib = load(() => fakeSql((q) => {
-      if (q.startsWith('CREATE TABLE')) return [];
       throw new Error('permission denied for table admin_platforms');
     }));
     await assert.rejects(lib.listAdminPlatforms(), /permission denied/);
@@ -403,6 +409,14 @@ describe('8. listAdminPlatforms propagates a read failure', () => {
   it('control: a readable empty registry is still []', async () => {
     const lib = load(() => fakeSql(() => []));
     assert.deepEqual(await lib.listAdminPlatforms(), []);
+  });
+
+  it('schema behind the migration runner → rejects schema not checked, zero queries (never an empty registry)', async () => {
+    ledger.at(0);
+    let queries = 0;
+    const lib = load(() => fakeSql(() => { queries += 1; return []; }));
+    await assert.rejects(lib.listAdminPlatforms(), /schema not checked/);
+    assert.equal(queries, 0);
   });
 
   it('PlatformsTab renders a failed GET instead of "No admin platforms registered yet"', () => {
@@ -418,7 +432,7 @@ describe('8. listAdminPlatforms propagates a read failure', () => {
 describe('9. /api/admin/integrations/tallrig reports an unreadable ledger', () => {
   const load = (listRecent) => loadTs(app('api/admin/integrations/tallrig/route.ts'), {
     'next/server': fakeNextServer,
-    '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+    '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
     '@/app/lib/tallrig-push-event-store': { listRecent },
   });
   const quiet = (fn) => async () => {
@@ -461,5 +475,29 @@ describe('10. FleetIntelligencePanel shows the route note as not-checked', () =>
     assert.ok(noteIdx !== -1 && noteIdx < emptyIdx, 'the note branch must come before the empty branch');
     assert.match(src, /Not checked — \{data\.note\}/);
     assert.match(src, /setError\(`HTTP \$\{res\.status\}: /);
+  });
+});
+
+// ─── 10. admin-github-profiles — a schema behind the runner is never "no accounts" ──
+
+describe('10. admin-github-profiles answers not-checked, never an empty list, behind the schema', () => {
+  const ledger = require('./helpers/schema-ledger');
+  beforeEach(() => ledger.at(1));
+  afterEach(() => ledger.reset());
+  const load = (getDb) => loadTs(path.join(LIB, 'admin-github-profiles.ts'), { './db': { getDb } });
+
+  it('schema at 0: list is store_unavailable, add/remove are ok:false, zero queries', async () => {
+    ledger.at(0);
+    let queries = 0;
+    const lib = load(() => fakeSql(() => { queries += 1; return []; }));
+    assert.deepEqual(await lib.listGitHubProfiles(), { ok: false, reason: 'store_unavailable' });
+    assert.equal((await lib.addGitHubProfile('l', 't', null, [])).ok, false);
+    assert.equal((await lib.removeGitHubProfile(1)).ok, false);
+    assert.equal(queries, 0);
+  });
+
+  it('control: a current schema lists an empty table as ok with no profiles', async () => {
+    const lib = load(() => fakeSql(() => []));
+    assert.deepEqual(await lib.listGitHubProfiles(), { ok: true, profiles: [] });
   });
 });

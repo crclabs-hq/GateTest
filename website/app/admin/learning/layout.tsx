@@ -8,7 +8,7 @@
  */
 
 import { cookies } from "next/headers";
-import { getAdminConfig, getAdminLoginFromCookies } from "../../lib/admin-session";
+import { getAdminConfig, getAdminLoginFromCookiesAsync } from "../../lib/admin-session";
 import AdminLogin from "../AdminLogin";
 
 export default async function AdminLearningLayout({
@@ -18,7 +18,7 @@ export default async function AdminLearningLayout({
 }) {
   const cookieStore = await cookies();
 
-  if (getAdminLoginFromCookies(cookieStore)) {
+  if (await getAdminLoginFromCookiesAsync(cookieStore)) {
     return <>{children}</>;
   }
 

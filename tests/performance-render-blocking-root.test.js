@@ -10,6 +10,7 @@
 // second blocking script beside the guard keep firing.
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -147,15 +148,19 @@ describe('perf:render-blocking — review 913ef1e3 positive controls', () => {
     }), []);
   });
 
-  it('the writer analysis is linear enough for a 400-function same-file call chain', { timeout: 20000 }, () => {
+  it('the writer analysis is linear enough for a 400-function same-file call chain', { timeout: 20000 }, async () => {
     // The reviewer's shape: each function calls the NEXT one and the writer
     // is defined last, so a pass in source order promotes one caller at a
     // time (74 s on 24d86bd4).
-    const chain = Array.from({ length: 400 }, (_, i) => `function f${i}(){ f${i + 1}(); }`);
-    chain.push('function f400(){ document.documentElement.dataset.t = 1; }', 'f0();');
-    const started = process.hrtime.bigint();
-    assert.strictEqual(new PerformanceModule()._writesRootAtEvaluation(chain.join('\n'), 'chain.js'), true);
-    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 3000, 'writer fixpoint took too long');
+    const chainOf = (n) => {
+      const chain = Array.from({ length: n }, (_, i) => `function f${i}(){ f${i + 1}(); }`);
+      chain.push(`function f${n}(){ document.documentElement.dataset.t = 1; }`, 'f0();');
+      return chain.join('\n');
+    };
+    const mod = new PerformanceModule();
+    assert.strictEqual(mod._writesRootAtEvaluation(chainOf(400), 'chain.js'), true);
+    // Growth, not a wall clock: 8x the chain must not cost ~64x (the fix removed a 74 s fixpoint).
+    await assertNotSuperlinear(assert, 'writer fixpoint', (n) => { const src = chainOf(n); return () => mod._writesRootAtEvaluation(src, 'chain.js'); }, { sizes: [50, 400] });
   });
 });
 

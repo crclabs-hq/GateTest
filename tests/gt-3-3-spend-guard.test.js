@@ -28,6 +28,11 @@ const { EventEmitter } = require('node:events');
 
 const { loadRoute, ROOT } = require('./helpers/route-harness');
 const guard = require('../website/app/lib/server-spend-guard');
+const ledger = require('./helpers/schema-ledger');
+
+// The stores these flows use ask the migration ledger (ADR-003 stage 3b): the schema is current here.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const ENV_KEYS = [
   'GATETEST_ADMIN_PASSWORD',
@@ -56,7 +61,7 @@ function makeSql({ spentUsd = 0, watches = [] } = {}) {
     if (/FROM watches/i.test(text) && /^SELECT/i.test(text)) return Promise.resolve(watches);
     return Promise.resolve([]);
   };
-  sql.unsafe = (text) => sql(String(text));
+  sql.query = (text) => sql(String(text)); // the driver's executor for dynamic text (`.unsafe` only builds a fragment)
   sql.queries = queries;
   sql.usageInserts = () => queries.filter((q) => /^INSERT INTO usage_events/i.test(q.text));
   return sql;
@@ -103,7 +108,7 @@ afterEach(() => {
 
 function withLedger(sqlOpts) {
   state.sql = makeSql(sqlOpts);
-  process.env.DATABASE_URL = 'postgres://fake/db';
+  process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
   return state.sql;
 }
 
@@ -195,7 +200,7 @@ describe('only the automatic watch fix counts toward the daily total', () => {
       if (failNext && /^\s*INSERT INTO usage_events/i.test(text.trim())) { failNext = false; return Promise.reject(new Error('db down')); }
       return base(strings, ...values);
     };
-    flaky.unsafe = base.unsafe;
+    flaky.query = base.query;
     const run = {};
     assert.equal((await guard.bookFixSpend({ sql: flaky, automatic: true, snap, model: 'claude-sonnet-5', run })).recorded, false);
     assert.equal((await guard.bookFixSpend({ sql: flaky, automatic: true, snap, model: 'claude-sonnet-5', run })).recorded, true);
@@ -599,7 +604,7 @@ describe('admin health AI probe under the daily ceiling', () => {
       return req;
     });
     ({ GET } = loadRoute('website/app/api/admin/health/route.ts', {
-      '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+      '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
       '@/app/lib/admin-session': { getAdminConfig: () => ({ ok: true, missing: [] }) },
       '@/app/lib/db': { getDb: () => { throw new Error('no db in this test'); } },
       '@/app/lib/gluecron-client': { gluecronApi: async () => ({}), pingGluecron: async () => ({ ok: false }) },

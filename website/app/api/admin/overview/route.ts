@@ -1,7 +1,7 @@
 /**
  * GET /api/admin/overview
  *
- * Admin only (requireAdminRoute — the same guard as every /api/admin/*
+ * Admin only (requireAdminRouteAsync — the same guard as every /api/admin/*
  * route; anyone else gets its 401/403 and no facts). Backs the Overview: the
  * verdict, Next actions and every panel come from this ONE payload, so they
  * cannot disagree (docs/admin-audit/05-synthesis.md §1, §6 PR 3). The reads
@@ -17,7 +17,7 @@
 
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getOverviewFacts } from "@/app/lib/admin-overview";
 import { failedReads } from "@/app/lib/admin-overview-model";
 
@@ -25,7 +25,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   const requestId = `ov_${randomUUID()}`;

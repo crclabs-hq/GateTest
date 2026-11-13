@@ -43,7 +43,7 @@ export default function GluecronDoorPage() {
             </p>
           </div>
 
-          <p className="text-[17px] leading-relaxed text-[var(--v2-muted)] max-w-2xl">{d.lede}</p>
+          <p className="text-lg leading-relaxed text-[var(--v2-muted)] max-w-2xl">{d.lede}</p>
           <p className="text-sm text-muted">{d.cannotSee}</p>
 
           <div className="rounded-xl border border-dashed border-border p-5 grid gap-3" data-testid="door-notify">

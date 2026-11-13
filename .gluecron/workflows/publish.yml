@@ -50,10 +50,12 @@ name: Publish to npm
 # Gluecron names its runs: a tag push is `push`; the Actions page's Run
 # button queues `manual` (default branch, no inputs, no ref picker) and is
 # ALWAYS a dry run; Re-run queues `rerun` with the original ref, which on a
-# release tag publishes what npm is missing (so Re-run of an API dry-run
-# dispatch whose ref was a release tag publishes too: a re-run carries no
-# inputs and cannot be told from a re-run of a tag push) and on a branch
-# stays a dry run;
+# release tag publishes what npm is missing whatever dry_run says (Gluecron
+# fills the input default, dry_run true, into a re-run; measured run
+# 9ae1e470, 2026-11-06, a re-run of the v1.63.0 tag push logged dry-run and
+# published nothing; a re-run cannot be told from a re-run of a tag push, so
+# a Re-run of an API dry-run dispatch on a release tag publishes too) and on
+# a branch stays a dry run;
 # only the API/MCP dispatch (`workflow_dispatch`) carries dry_run, and a real
 # publish from it needs dry_run=false on a release tag ref
 # (scripts/release/npm-release-lib.js decideMode). A dry run packs both
@@ -129,9 +131,6 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/release/npm-release.js publish
 
-      - name: Post-publish smoke @gatetest/cli (npm serves the tagged version)
-        run: node scripts/release/npm-release.js verify
-
       # Ships from the same tag: it is a thin proxy to @gatetest/cli and pins
       # the CLI range (Craig, 2026-09-13: "the mcp should have been included
       # absolutely"). Its version moves on its own, so an unchanged version is
@@ -140,6 +139,15 @@ jobs:
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/release/npm-release.js publish --dir packages/mcp-server
+
+      # Both packages are published before either is verified: npm says a fresh
+      # package "may take a few minutes to become available", and a slow
+      # @gatetest/cli must not keep @gatetest/mcp-server from shipping (it pins
+      # `@gatetest/cli ^1.62.0`, so it does not need the new CLI visible). Each
+      # smoke below is still fatal, and polls for up to VERIFY_BUDGET_MS
+      # (scripts/release/npm-release.js).
+      - name: Post-publish smoke @gatetest/cli (npm serves the tagged version)
+        run: node scripts/release/npm-release.js verify
 
       - name: Post-publish smoke @gatetest/mcp-server
         run: node scripts/release/npm-release.js verify --dir packages/mcp-server

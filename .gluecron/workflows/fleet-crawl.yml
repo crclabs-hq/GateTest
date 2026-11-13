@@ -108,3 +108,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/ops/fleet-crawl-escalate.js --current fleet-crawl-result.json
+# Schedule re-sync (2026-10-31): Gluecron had never fired this file's cron (its stored
+# schedule list was never populated); a push touching the file re-syncs it. See docs/ops/off-github.md.

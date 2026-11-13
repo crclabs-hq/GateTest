@@ -39,8 +39,17 @@ const dnsCallbacks = require("dns");
 const net = require("net");
 const { validateDomainForProbing } = require("./pentest/dns-verify");
 
+/**
+ * The internal service mesh, 10.77.0.0/24. It sits inside 10.0.0.0/8 today, so the RFC 1918 row
+ * below already refuses it; it is named on its own so narrowing that row (a customer who really
+ * runs a 10.x network) can never expose the mesh. It is also denied unconditionally, like the
+ * metadata addresses: no `allowAddresses` exemption reaches it (isInternalMeshAddress).
+ */
+const INTERNAL_MESH_V4 = /^10\.77\.0\./;
+
 const PRIVATE_V4_RANGES = [
   /^127\./,
+  INTERNAL_MESH_V4,
   /^10\./,
   /^192\.168\./,
   /^169\.254\./,
@@ -50,6 +59,11 @@ const PRIVATE_V4_RANGES = [
   // production box is on Tailscale (memory: that is how Craig reaches it),
   // so a scan of http://100.x.y.z would have probed our own tailnet.
   /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./,
+  /^192\.0\.0\./,           // 192.0.0.0/24 IETF protocol assignments (RFC 6890)
+  /^192\.31\.196\./,       // 192.31.196.0/24 AS112-v4 (RFC 7535)
+  /^192\.52\.193\./,       // 192.52.193.0/24 AMT (RFC 7450)
+  /^192\.88\.99\./,        // 192.88.99.0/24 6to4 relay anycast (deprecated)
+  /^192\.175\.48\./,       // 192.175.48.0/24 direct delegation AS112 (RFC 7534)
   /^198\.1[89]\./,          // 198.18.0.0/15 benchmark
   /^(22[4-9]|23[0-9])\./,    // 224.0.0.0/4 multicast
   /^(24[0-9]|25[0-5])\./,    // 240.0.0.0/4 reserved + broadcast
@@ -117,7 +131,54 @@ function isPrivateV6(ip) {
   if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   if (g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
   if (g[0] === 0x2001 && g[1] === 0xdb8) return true; // 2001:db8::/32 documentation
+  if (g[0] === 0x2001 && g[1] === 0) return true; // 2001::/32 Teredo (embeds IPv4)
+  if (g[0] === 0x2001 && (g[1] & 0xfff0) === 0x20) return true; // 2001:20::/28 ORCHIDv2
   return false;
+}
+
+/**
+ * The internal mesh, by canonical parse, in any spelling an address can arrive in: dotted quad,
+ * IPv4-mapped (::ffff:10.77.0.5, ::ffff:a4d:5), NAT64 or 6to4. Denied before any exemption.
+ */
+function isInternalMeshAddress(ip) {
+  if (!ip || typeof ip !== "string") return false;
+  const host = ip.replace(/^\[|\]$/g, "");
+  if (!host.includes(":")) return isCanonicalV4(host) && INTERNAL_MESH_V4.test(host);
+  const g = parseIPv6(host);
+  if (!g) return false;
+  if (g.slice(0, 5).every((n) => n === 0) && g[5] === 0xffff) return isInternalMeshAddress(v4FromGroups(g[6], g[7]));
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((n) => n === 0)) return isInternalMeshAddress(v4FromGroups(g[6], g[7]));
+  if (g[0] === 0x2002) return isInternalMeshAddress(v4FromGroups(g[1], g[2]));
+  return false;
+}
+
+const METADATA_V4 = new Set(["100.100.100.200"]); // Alibaba; the rest of the family is 169.254.0.0/16
+const METADATA_NAMES = new Set(["metadata.google.internal", "metadata", "instance-data"]);
+
+/**
+ * Cloud-metadata address, by canonical parse: the whole 169.254.0.0/16 link-local range
+ * (AWS/GCP/Azure/ECS task metadata), 100.100.100.200, fd00:ec2::254, and any of those carried
+ * inside IPv4-mapped (::ffff:), NAT64 (64:ff9b::/96) or 6to4 (2002::/16) IPv6. The ONE
+ * definition (Doctrine 4): denied unconditionally, before any scope exemption. Unreadable = false
+ * here; the private-range predicate already fails closed on those.
+ */
+function isMetadataAddress(ip) {
+  if (!ip || typeof ip !== "string") return false;
+  const host = ip.replace(/^\[|\]$/g, "");
+  if (!host.includes(":")) return isCanonicalV4(host) && (host.startsWith("169.254.") || METADATA_V4.has(host));
+  const g = parseIPv6(host);
+  if (!g) return false;
+  if (g[0] === 0xfd00 && g[1] === 0x0ec2 && g.slice(2, 7).every((n) => n === 0) && g[7] === 0x254) return true;
+  if (g.slice(0, 5).every((n) => n === 0) && g[5] === 0xffff) return isMetadataAddress(v4FromGroups(g[6], g[7]));
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((n) => n === 0)) return isMetadataAddress(v4FromGroups(g[6], g[7]));
+  if (g[0] === 0x2002) return isMetadataAddress(v4FromGroups(g[1], g[2]));
+  return false;
+}
+
+/** A metadata host: by address (any spelling) or by well-known name. */
+function isMetadataHost(host) {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return METADATA_NAMES.has(h) || isMetadataAddress(h);
 }
 
 /**
@@ -204,17 +265,125 @@ function literalHostBlockReason(hostname) {
  * at connect time, so the address that is dialled is the address that was
  * checked (a name that passed validation and then rebinds is refused).
  */
-function guardedLookup(hostname, options, callback) {
-  const opts = typeof options === "function" ? {} : options;
-  const done = typeof options === "function" ? options : callback;
-  dnsCallbacks.lookup(hostname, opts, (err, address, family) => {
-    if (err) return done(err);
-    const list = Array.isArray(address) ? address : [{ address, family }];
-    for (const a of list) {
-      if (isPrivateOrReservedIp(a.address)) return done(new Error("resolves-to-private-address"));
+function makeGuardedLookup({ allowAddresses = [], lookup = null } = {}) {
+  const allowed = new Set(allowAddresses);
+  return function guardedLookupWith(hostname, options, callback) {
+    const opts = typeof options === "function" ? {} : options;
+    const done = typeof options === "function" ? options : callback;
+    (lookup || dnsCallbacks.lookup)(hostname, opts, (err, address, family) => {
+      if (err) return done(err);
+      const list = Array.isArray(address) ? address : [{ address, family }];
+      for (const a of list) {
+        if (isMetadataAddress(a.address) || isInternalMeshAddress(a.address)) return done(new Error("resolves-to-private-address")); // never exempt
+        if (isPrivateOrReservedIp(a.address) && !allowed.has(a.address)) return done(new Error("resolves-to-private-address"));
+      }
+      return done(null, address, family);
+    });
+  };
+}
+
+/** The default guard: no private or reserved address is ever dialled. */
+const guardedLookup = makeGuardedLookup();
+
+/**
+ * Make a Playwright browser context refuse every network request, redirect hops included,
+ * whose host is (or resolves to) a private or reserved address. A browser follows redirects
+ * inside Chromium, outside guardedFetch, so the route handler is the only place each hop is seen.
+ * Register it AFTER any other context.route (the last-registered handler runs first and passes
+ * the request on with route.fallback()). Non-network schemes (data:, blob:, about:) pass.
+ * Verdicts are cached per host for the life of the context. DNS rebinding between this check
+ * and Chromium's own lookup is not closed (needs a proxy or an undici-class hook; D-AU).
+ *
+ * @param {{ route: Function }} context
+ * @param {{ onBlocked?: (url: string, reason: string) => void, validate?: Function, dnsAdapter?: object }} [opts]
+ */
+async function guardBrowserContext(context, opts = {}) {
+  const verdicts = new Map();
+  const validate = opts.validate || ((u) => resolveAndValidateUrl(u, opts.dnsAdapter ? { _dnsAdapter: opts.dnsAdapter } : {}));
+  await context.route("**/*", async (route) => {
+    const href = route.request().url();
+    let host;
+    try {
+      const u = new URL(href);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return route.fallback();
+      host = u.host;
+    } catch {
+      return route.abort("blockedbyclient"); // error-ok: an unparseable URL is refused, not fetched
     }
-    return done(null, address, family);
+    if (!verdicts.has(host)) verdicts.set(host, validate(href).catch(() => ({ ok: false, reason: "validation-failed" })));
+    const verdict = await verdicts.get(host);
+    if (verdict && verdict.ok === true) return route.fallback();
+    if (typeof opts.onBlocked === "function") opts.onBlocked(href, (verdict && verdict.reason) || "blocked");
+    return route.abort("blockedbyclient");
   });
+  await guardWebSockets(context, validate, opts.onBlocked);
+}
+
+/** Init script for a Playwright without routeWebSocket: no page may open a WebSocket at all. */
+const WEBSOCKET_REFUSAL_SCRIPT =
+  "window.WebSocket = function WebSocket() { throw new DOMException('WebSocket refused by the hosted scan egress guard', 'SecurityError'); };";
+
+/**
+ * context.route never sees a WebSocket, so a scanned page could open one to a private address.
+ * With routeWebSocket (Playwright 1.48+) each ws/wss target gets the same verdict as an HTTP
+ * request: public targets are connected through, private ones are closed. Without it, an init
+ * script removes WebSocket from every page (fail closed; an init script cannot resolve DNS, so it
+ * could not classify a name). DNS rebinding between this check and Chromium's lookup stays open (D-AU).
+ */
+async function guardWebSockets(context, validate, onBlocked) {
+  if (typeof context.routeWebSocket === "function") {
+    await context.routeWebSocket(/.*/, async (ws) => {
+      const href = ws.url();
+      let verdict;
+      try {
+        const u = new URL(href);
+        u.protocol = u.protocol === "wss:" ? "https:" : "http:";
+        verdict = await validate(u.href);
+      } catch {
+        verdict = { ok: false, reason: "validation-failed" };
+      }
+      if (verdict && verdict.ok === true) return ws.connectToServer();
+      if (typeof onBlocked === "function") onBlocked(href, (verdict && verdict.reason) || "blocked");
+      return ws.close({ code: 1008, reason: "blocked by egress guard" });
+    });
+    return;
+  }
+  if (typeof context.addInitScript !== "function") {
+    throw new Error("ssrf-guard: this browser context cannot guard WebSockets (no routeWebSocket, no addInitScript)");
+  }
+  await context.addInitScript(WEBSOCKET_REFUSAL_SCRIPT);
+}
+
+/**
+ * Wrap a launched Playwright browser so every context and page it creates is guarded
+ * (guardBrowserContext). `hosted` other than true returns the browser untouched: a local run on
+ * the operator's machine may crawl localhost. Every file that launches a browser calls this once
+ * at launch; tests/ssrf-browser-guard.test.js fails any browser-creating file that does not.
+ */
+/** A service worker's fetches bypass context.route, so a hosted context never lets one register. */
+function withBlockedServiceWorkers(args) {
+  return [{ ...(args[0] || {}), serviceWorkers: "block" }, ...args.slice(1)];
+}
+
+const GUARDED = Symbol.for("gatetest.guardedBrowser");
+function guardBrowser(browser, hosted) {
+  if (hosted !== true || !browser || browser[GUARDED]) return browser;
+  browser[GUARDED] = true;
+  const newContext = browser.newContext.bind(browser);
+  const newPage = typeof browser.newPage === "function" ? browser.newPage.bind(browser) : null;
+  browser.newContext = async (...args) => {
+    const context = await newContext(...withBlockedServiceWorkers(args));
+    await guardBrowserContext(context);
+    return context;
+  };
+  if (newPage) {
+    browser.newPage = async (...args) => {
+      const page = await newPage(...withBlockedServiceWorkers(args));
+      await guardBrowserContext(page.context());
+      return page;
+    };
+  }
+  return browser;
 }
 
 /** What a node:http / node:net fetcher applies when the scan is hosted: `{ lookup, blockReason }`. */
@@ -223,7 +392,15 @@ const NODE_EGRESS_GUARD = Object.freeze({ lookup: guardedLookup, blockReason: li
 module.exports = {
   resolveAndValidateUrl,
   isPrivateOrReservedIp,
+  isMetadataAddress,
+  isInternalMeshAddress,
+  INTERNAL_MESH_V4,
+  isMetadataHost,
   literalHostBlockReason,
   guardedLookup,
+  makeGuardedLookup,
   NODE_EGRESS_GUARD,
+  guardBrowserContext,
+  guardBrowser,
+  withBlockedServiceWorkers,
 };

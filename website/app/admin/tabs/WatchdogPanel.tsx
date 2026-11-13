@@ -260,7 +260,7 @@ export function WatchdogPanel() {
         <div className="rounded-xl bg-red-50 border border-red-200 p-4 text-sm text-red-700">
           <strong>Could not load repos:</strong> {error}
           {error.includes("token") && (
-            <p className="mt-2 text-xs text-red-700/70">Set <code className="font-mono">GATETEST_GITHUB_TOKEN</code> or <code className="font-mono">GITHUB_TOKEN</code> in Tallrig → Platform secrets.</p>
+            <p className="mt-2 text-xs text-red-700/70">Set <code className="font-mono">GATETEST_GITHUB_TOKEN</code> or <code className="font-mono">GITHUB_TOKEN</code> in Admin → Secrets.</p>
           )}
         </div>
       )}
@@ -344,9 +344,9 @@ export function WatchdogPanel() {
                     {repo.full_name}
                   </a>
                   {repo.private && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-medium">private</span>
+                    <span className="text-2xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-medium">private</span>
                   )}
-                  <span className={`text-[11px] font-bold font-mono ${ciColor}`}>{ciLabel}</span>
+                  <span className={`text-2xs font-bold font-mono ${ciColor}`}>{ciLabel}</span>
                 </div>
                 {repo.latestRun && (
                   <div className={`text-xs mt-0.5 flex items-center gap-2 flex-wrap ${

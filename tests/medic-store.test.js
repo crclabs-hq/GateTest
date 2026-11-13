@@ -5,10 +5,15 @@
 // in the audit-log-store.test.js style — no network, no DB.
 // =============================================================================
 
-const { describe, it, beforeEach } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
 const store = require('../website/app/lib/medic/store');
+const ledger = require('./helpers/schema-ledger');
+
+// The tables are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 function makeMockSql() {
   const state = {
@@ -25,8 +30,6 @@ function makeMockSql() {
       if (i < values.length) text += `$${i + 1}`;
     }
     const lower = text.toLowerCase();
-
-    if (lower.includes('create table')) return [];
 
     if (lower.includes('insert into medic_board')) {
       const [caseId, status, reason, evidenceJson, now, redSinceInsert] = values;
@@ -134,6 +137,27 @@ describe('medic store — board verdicts', () => {
       store.recordCaseVerdict(sql, { caseId: 'x', status: 'green', reason: '' }),
       /unknown case status/,
     );
+  });
+});
+
+describe('medic store — schema behind or unreadable (control: not checked, never a query)', () => {
+  it('ensureMedicTables and lastRunStartedAt throw schema_not_checked and issue no statement', async () => {
+    const sql = makeMockSql();
+    let seen = 0;
+    const counted = (...a) => { seen += 1; return sql(...a); };
+    ledger.at(0);
+    await assert.rejects(() => store.ensureMedicTables(counted), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    await assert.rejects(() => store.lastRunStartedAt(counted), (e) => e.code === 'schema_not_checked');
+    ledger.unreadable();
+    await assert.rejects(() => store.ensureMedicTables(counted), /ledger unreadable/);
+    assert.equal(seen, 0);
+    assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../website/app/lib/medic/store'), 'utf8'), /CREATE\s+TABLE/i);
+  });
+
+  it('schema current: ensureMedicTables is a no-op that issues no statement', async () => {
+    let seen = 0;
+    await store.ensureMedicTables(() => { seen += 1; });
+    assert.equal(seen, 0);
   });
 });
 

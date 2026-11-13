@@ -28,7 +28,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { recentAudit } from "@/app/lib/admin-lockout";
 
 export const dynamic = "force-dynamic";
@@ -55,7 +55,7 @@ function toCsv(entries: Array<{ ts: Date; ip: string | null; result: string; use
 }
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   if (!process.env.DATABASE_URL) {

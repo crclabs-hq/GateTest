@@ -35,6 +35,8 @@
  *   node scripts/real-world-precision.js                  # all repos
  *   node scripts/real-world-precision.js --repo express   # one repo
  *   node scripts/real-world-precision.js --update         # print measured counts
+ *   node scripts/real-world-precision.js --triage         # print each blocking finding with no verdict, as paste-ready entries for reliability-corpus/verdicts.json
+ *   node scripts/real-world-precision.js --require-verdicts  # fail any repo that verdicts.json does not cover (default: print it as not covered, ceiling gates)
  *   node scripts/real-world-precision.js --ratchet        # lower any ceiling to this run's count (never raise; floors untouched)
  *   node scripts/real-world-precision.js --shard 2/3 --write-json out.json --reports-dir reports/
  *                                                         # one shard of the manifest (see shardOf); never with --ratchet or --repo
@@ -62,19 +64,23 @@ const { runFreshScan } = require('./lib/fresh-scan-report');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
-const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
+// The CLI with the first-party licence grant (ADR-011): licensed modules run on the corpus.
+const GATETEST = path.join(ROOT, 'scripts', 'lib', 'first-party-cli.js');
 const { calibrate, findingsFromReport } = require(path.join(ROOT, 'src', 'core', 'confidence-calibration'));
 const { ruleIdentity } = require(path.join(ROOT, 'src', 'core', 'rule-identity'));
 const { BLOCK_THRESHOLD, wouldBlockFinding } = require(path.join(ROOT, 'src', 'core', 'confidence'));
 const { controlPairCounts } = require(path.join(ROOT, 'src', 'core', 'control-pairs'));
+const verdictsLib = require('./corpus-verdicts');
 
 
 function parseArgs(argv) {
-  const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false, shard: null, reportsDir: null };
+  const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false, shard: null, reportsDir: null, triage: false, requireVerdicts: false };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--repo') { opts.repo = argv[i + 1]; i += 1; }
     else if (argv[i] === '--update') opts.update = true;
     else if (argv[i] === '--ratchet') opts.ratchet = true;
+    else if (argv[i] === '--triage') opts.triage = true;
+    else if (argv[i] === '--require-verdicts') opts.requireVerdicts = true;
     else if (argv[i] === '--keep') opts.keep = true;
     else if (argv[i] === '--write-json') { opts.writeJson = argv[i + 1]; i += 1; }
     else if (argv[i] === '--shard') { opts.shard = argv[i + 1]; i += 1; }
@@ -156,6 +162,17 @@ function blocked(f) {
   if (f.foldedInto) return false;
   if (typeof f.blocking === 'boolean') return f.blocking;
   return wouldBlockFinding({ severity: 'error', confidence: typeof f.confidence === 'number' ? f.confidence : 1 }, BLOCK_THRESHOLD);
+}
+
+/**
+ * The findings a verdict is about: those in the blocking count that are rule
+ * evidence (not folded, not live/environment). Pure. Null when the report
+ * could not be read.
+ * @param {Array<object>|null} findings
+ */
+function verdictFindings(findings) {
+  if (!Array.isArray(findings)) return null;
+  return findings.filter((f) => blocked(f) && !evidenceKind(f.rule));
 }
 
 /**
@@ -608,6 +625,17 @@ function main() {
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-realworld-'));
   const failures = [];
+  const triage = [];
+  let verdictsDoc;
+  try {
+    verdictsDoc = verdictsLib.loadVerdicts();
+    const problems = verdictsLib.validateVerdicts(verdictsDoc, manifest);
+    if (problems.length) throw new Error(`malformed:\n  - ${problems.join('\n  - ')}`);
+  } catch (err) {
+    // No readable verdict list is a gate that silently went back to counting.
+    console.error(`Cannot load reliability-corpus/verdicts.json - ${err.message}`);
+    process.exit(2);
+  }
   const measured = [];
   const allFindings = [];
 
@@ -708,10 +736,19 @@ function main() {
       if (v.planted) for (const id of v.planted.present) console.log(`    planted ok   ${id}`);
       if (v.planted) for (const x of v.planted.missing) console.log(`    planted MISSING ${x.id} (${x.file}:${x.line}, ${x.kind})`);
       if (v.failure) failures.push(v.failure);
+      const vd = verdictsLib.judgeForGate({ repo, found: verdictFindings(findings), doc: verdictsDoc, requireVerdicts: opts.requireVerdicts });
+      console.log(`    ${vd.failures.length ? 'FAIL' : 'info'}   ${vd.line}`);
+      failures.push(...vd.failures);
+      triage.push(...verdictsLib.triageEntries(repo.name, vd.judged ? vd.judged.unlisted : verdictFindings(findings)));
       writeShard();
     }
   } finally {
     if (!opts.keep) removeTmp(tmp);
+  }
+
+  if (opts.triage) {
+    console.log('\nTriage - blocking findings with no verdict (set `verdict`, a real `reason`, and `fixRef` for a false positive; add the repo to `repos`):');
+    console.log(JSON.stringify(triage, null, 2));
   }
 
   if (opts.update) {
@@ -817,5 +854,5 @@ if (require.main === module) main();
 module.exports = {
   scan, clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
   NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard, keepReport,
-  foldsOf, plantedPresence, loadPlanted, readFindings,
+  verdictFindings, foldsOf, plantedPresence, loadPlanted, readFindings,
 };

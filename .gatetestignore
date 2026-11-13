@@ -64,3 +64,37 @@ docs/admin-audit/**
 # authBypass does not yet recognize the verified-signed-token idiom — rule
 # gap filed as a GitHub issue; remove this line when the rule learns it.
 authBypass@website/app/api/scans/claim/route.ts
+
+# docs/handoff/briefs/*-workflow.js are archived Workflow-tool scripts (the
+# 2026-09-29 account switch, e5552ee8): `export const meta` plus a top-level
+# `return`, which only the Workflow runner accepts. They are dated records,
+# never required, built or run by Node, so `node --check` rejecting them is
+# the format, not a defect. syntax only: every other module still reads them.
+# Surfaced 2026-10-29 by the full-tree quick self-scan (the merge gate scans
+# the diff, so it never saw them).
+syntax@docs/handoff/briefs/*-workflow.js
+
+# packages/mcp-remote: authentication is enforced DOWNSTREAM, not in this thin
+# Hono edge. GET /mcp returns 405 (no endpoint); POST /mcp forwards to
+# website/app/lib/mcp-remote-core.cjs, which refuses every non-free tool without
+# a valid gtmcp_ key (mcp-remote-core.cjs:456-466). The free tools (check_health,
+# list_modules, get_badge, scan_url, scan_repo) are public by design.
+# Whole-file scope; this file is a single-purpose forwarder to mcp-remote-core.cjs;
+# re-check if routes are added here.
+authBypass:*@packages/mcp-remote/src/index.ts
+
+# Retired-host references that are the point of the file, not a leak (recall #17804): the legacy-host
+# redirect list, the HN monitor's old-name search terms, and the dated changelog (evidence, never rewritten).
+hardcoded-url:retired-host@website/app/lib/legacy-site-hosts.js
+hardcoded-url:retired-host@website/app/lib/trainers/hacker-news-monitor.js
+hardcoded-url:retired-host@website/app/data/changelog.json
+
+# SaveScan keeps the scan's signed share token in sessionStorage for one tab
+# (website/app/components/SaveScan.tsx:110) so the post-sign-in landing can
+# re-render the same signed result. The token is a signed copy of a result
+# already rendered on that page, not a session or auth credential: script
+# that could read sessionStorage can already read the result from the DOM,
+# and claiming it still needs the reader's own session. Judged 2026-11-01
+# when the web-storage credentials rule (PR 7712) first fired on it. Scoped
+# to the pii rule in this one file; any other pii finding anywhere still blocks.
+dataIntegrity:pii@website/app/components/SaveScan.tsx

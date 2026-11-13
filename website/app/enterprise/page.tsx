@@ -186,8 +186,8 @@ export default function EnterprisePage() {
               Evaluating GateTest for a team?
             </h2>
             <p className="text-base text-foreground-secondary leading-relaxed max-w-2xl mx-auto">
-              You do not need a contract to start. The engine is open source and
-              runs on your own machine, and every self-serve tier is priced in
+              You do not need a contract to start. The engine runs on
+              your own machine, and every self-serve tier is priced in
               public.
             </p>
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3">

@@ -13,6 +13,8 @@
  *   exit 1  lagging      deployed is an ancestor of expected, N commits behind
  *                        — or deployed is NOT on main at all (also 1: whatever
  *                        it is running, it is not what we shipped)
+ *   exit 2  not checked  a commit missing from a shallow checkout, after one
+ *                        deepen, is "not checked", never "not on main" (GT-F.22)
  *   exit 2  unreachable  the endpoint did not answer, answered non-JSON, or
  *                        carries no commit stamp — we cannot tell fresh from
  *                        stale, and "cannot tell" is never green (Doctrine §1)
@@ -97,11 +99,28 @@ function shaMatches(a, b) {
   return x.startsWith(y) || y.startsWith(x);
 }
 
+function isShallow(git) {
+  return tryGit(git, ['rev-parse', '--is-shallow-repository']) === 'true';
+}
+
+/** Best-effort: fetch the rest of the history so ancestry can be measured. */
+function deepen(git) {
+  if (isShallow(git)) tryGit(git, ['fetch', '--quiet', '--unshallow', 'origin']);
+  else tryGit(git, ['fetch', '--quiet', 'origin']);
+}
+
+function notChecked(deployed, expected) {
+  return {
+    state: 'not-checked', behind: null, exitCode: EXIT.UNREACHABLE,
+    message: `not checked: commit ${short(deployed)} is not in the local history (shallow checkout), so it cannot be placed against ${short(expected)}`,
+  };
+}
+
 /**
  * Compare the deployed commit with the expected one. Pure, given a git
  * adapter (`git(args)` returns trimmed stdout or throws).
  *
- * @returns {{state:'in-sync'|'lagging'|'not-on-main', behind:number|null, exitCode:number, message:string}}
+ * @returns {{state:'in-sync'|'lagging'|'not-on-main'|'not-checked', behind:number|null, exitCode:number, message:string}}
  */
 function compare({ deployed, expected, git }) {
   const inSync = { state: 'in-sync', behind: 0, exitCode: EXIT.IN_SYNC, message: `in sync — production is on ${short(expected)}` };
@@ -116,9 +135,14 @@ function compare({ deployed, expected, git }) {
     };
   }
 
-  // A sha the repository has never seen cannot be counted against anything —
-  // but it is still not what we shipped, so the verdict is a lag, not "unknown".
-  if (tryGit(git, ['cat-file', '-e', `${deployed}^{commit}`]) === null) {
+  // A sha the checkout has never seen. On a shallow clone that only means the
+  // clone is older than production (a merge minutes ago): deepen once, look
+  // again, and if the history is still truncated say NOT CHECKED, never
+  // "not on main" (GT-F.22). Only a complete history can say "unknown".
+  const has = () => tryGit(git, ['cat-file', '-e', `${deployed}^{commit}`]) !== null;
+  if (!has()) deepen(git);
+  if (!has()) {
+    if (isShallow(git)) return notChecked(deployed, expected);
     return {
       state: 'not-on-main', behind: null, exitCode: EXIT.LAGGING,
       message: `deployed commit ${short(deployed)} is not on main (unknown to this repository) — expected ${short(expected)}`,
@@ -144,6 +168,13 @@ function compare({ deployed, expected, git }) {
         message: `deployed commit ${short(deployed)} is ahead of ${short(expected)} but not confirmed on main (origin/main ${main ? short(main) : 'unreadable'})`,
       };
     }
+    // Truncated history can hide the path between the two commits: deepen,
+    // then re-ask once; still shallow means the ancestry is unknown, not false.
+    if (isShallow(git)) {
+      deepen(git);
+      if (tryGit(git, ['merge-base', '--is-ancestor', deployed, expected]) !== null) return compare({ deployed, expected, git });
+      if (isShallow(git)) return notChecked(deployed, expected);
+    }
     return {
       state: 'not-on-main', behind: null, exitCode: EXIT.LAGGING,
       message: `deployed commit ${short(deployed)} is not on main (not an ancestor of ${short(expected)})`,
@@ -156,7 +187,7 @@ function compare({ deployed, expected, git }) {
     state: 'lagging', behind, exitCode: EXIT.LAGGING,
     message: behind === null
       ? `lagging — production is on ${short(deployed)}, expected ${short(expected)} (commit count unavailable)`
-      : `lagging by ${behind} commit${behind === 1 ? '' : 's'} — production is on ${short(deployed)}, expected ${short(expected)}`,
+      : `behind main by ${behind} commit${behind === 1 ? '' : 's'} — production is on ${short(deployed)}, expected ${short(expected)}`,
   };
 }
 
@@ -255,7 +286,7 @@ async function verify(opts, deps = {}) {
   return report;
 }
 
-const STATE_LABEL = { 'in-sync': 'IN SYNC', deploying: 'DEPLOYING', lagging: 'LAGGING', 'not-on-main': 'NOT ON MAIN', unreachable: 'UNREACHABLE' };
+const STATE_LABEL = { 'in-sync': 'IN SYNC', deploying: 'DEPLOYING', lagging: 'LAGGING', 'not-on-main': 'NOT ON MAIN', unreachable: 'UNREACHABLE', 'not-checked': 'NOT CHECKED' };
 
 /** Human rendering of a report, one screen. */
 function render(report) {

@@ -50,10 +50,10 @@ test('compliance-status: verifies recent chain (200-row probe)', () => {
 test('compliance route: file exists, admin-only via the shared gate', () => {
   assert.ok(fs.existsSync(ROUTE_PATH));
   const src = fs.readFileSync(ROUTE_PATH, 'utf8');
-  // requireAdminRoute: OAuth admin session or gt_admin cookie → else 401
+  // requireAdminRouteAsync: OAuth admin session or gt_admin cookie → else 401
   // (behaviour pinned in tests/admin-route-guard.test.js).
-  assert.match(src, /import \{ requireAdminRoute \} from "@\/app\/lib\/admin-guard"/);
-  assert.match(src, /const refused = requireAdminRoute\(req\);\s*if \(refused\) return refused;/);
+  assert.match(src, /import \{ requireAdminRouteAsync \} from "@\/app\/lib\/admin-guard"/);
+  assert.match(src, /const refused = await requireAdminRouteAsync\(req\);\s*if \(refused\) return refused;/);
   assert.match(src, /buildComplianceSnapshot\(\)/);
 });
 

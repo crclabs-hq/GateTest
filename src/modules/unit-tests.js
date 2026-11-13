@@ -9,6 +9,7 @@ const path = require('path');
 const { looksLikeMissingToolchain, isPassingTestLine, looksLikeToolchainBuildFailure, firstToolchainErrorLine } = require('../core/toolchain-signals');
 const { repoRelative } = require('../core/repo-path');
 const { planTestRun } = require('../core/test-impact');
+const { customerSuiteEnv } = require('../core/suite-env');
 const flakyLedger = require('../core/flaky-ledger');
 const { parseTestOutcomes } = require('../core/test-outcomes');
 
@@ -58,6 +59,7 @@ class UnitTestsModule extends BaseModule {
     if (testCommand.needsBinary && !this._binaryAvailable(testCommand.needsBinary)) {
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
+        notChecked: true,
         message: `Skipped — ${testCommand.name} runner (${testCommand.needsBinary}) is not available in this scan environment`,
         suggestion: 'Run the scan where the toolchain is installed (CI) to include test results',
       });
@@ -76,6 +78,7 @@ class UnitTestsModule extends BaseModule {
     if (this._dependenciesMissing(projectRoot)) {
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
+        notChecked: true,
         message: 'Skipped — dependencies are not installed, so the test runner cannot start',
         suggestion: 'Run "npm ci" (or your package manager\'s install) before scanning to include test results',
       });
@@ -92,9 +95,7 @@ class UnitTestsModule extends BaseModule {
     // a subtest of the OUTER runner instead of a standalone process, which exits
     // 0 regardless of its own failures (same fix already applied to the fix
     // engine's own test runner in cli-fix-orchestrator.js's _runTests).
-    const env = { ...process.env };
-    for (const k of Object.keys(env)) if (/^GATETEST_/.test(k)) delete env[k];
-    delete env.NODE_TEST_CONTEXT;
+    const env = customerSuiteEnv();
     // `--diff`: run only the test files the import graph says the diff can
     // touch (src/core/test-impact.js). Null when the scan is not narrowed.
     let command = testCommand.command;
@@ -106,6 +107,7 @@ class UnitTestsModule extends BaseModule {
       if (plan.command === null) {
         result.addCheck('unit-tests:run', true, {
           severity: 'info',
+          notChecked: true,
           message: `Not executed — no test file imports a changed file (0 of ${plan.impact.totalTestFiles} selected); the unchanged tests were not run`,
           suggestion: 'Run the full set with --all-tests (or without --diff) to include every test',
         });
@@ -140,6 +142,7 @@ class UnitTestsModule extends BaseModule {
       // suite (2026-09-05).
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
+        notChecked: true,
         message: `Not executed — the test command did not finish within ${Math.round(this._testTimeoutMs / 1000)}s here`,
         suggestion: 'Run the scan where the suite normally runs (CI) to include test results',
       });
@@ -148,6 +151,7 @@ class UnitTestsModule extends BaseModule {
       // environment, not the tests, failed.
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
+        notChecked: true,
         message: `Skipped — the test runner could not start in this environment (${this._firstLine(out)})`,
         suggestion: 'Install the project dependencies before scanning to include test results',
       });
@@ -250,7 +254,7 @@ class UnitTestsModule extends BaseModule {
   _flakyLedger(projectRoot, config, out) {
     const cfg = flakyLedger.resolveFlakyConfig(config);
     try {
-      const gate = flakyLedger.ledgerGate(projectRoot);
+      const gate = flakyLedger.ledgerGate(projectRoot, process.env, { untrusted: this.untrusted === true });
       if (!gate.enabled) return { state: 'off', reason: gate.reason, cfg };
       const parsed = parseTestOutcomes(out);
       if (!parsed.format) {
@@ -749,6 +753,7 @@ class UnitTestsModule extends BaseModule {
           });
         } else {
           result.addCheck('unit-tests:coverage', true, {
+            evidence: true,
             message: `Line coverage: ${total?.lines?.pct || 'N/A'}%`,
           });
         }

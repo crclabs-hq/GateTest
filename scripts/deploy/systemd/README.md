@@ -19,6 +19,18 @@ should not hang off an external system. These timers are the only driver:
 the off-box cron-ticks workflow was deleted on 2026-10-26 (decision D-F,
 `docs/plans/build-plan.json` GT-0.6).
 
+## The queue drain (`gatetest-queue-drain`, GT-F.120)
+
+Each tick claims at most one job, so a 2-minute timer alone made a hosted scan
+wait up to two minutes to start. `gatetest-queue-drain.service` is a long-lived
+service running `scripts/deploy/queue-drain.js`: `GATETEST_DRAIN_LANES`
+(default 2, clamped 1..8) lanes POST `/api/scan/worker/tick`, ask again at once
+while the answer says `"claimed":true`, sleep `GATETEST_DRAIN_IDLE_MS`
+(default 3000) when idle or deferred, and back off exponentially (max 60 s) on
+an error. `gatetest-tick.timer` stays: it is the sweeper that reclaims stuck
+rows and the backstop if the drain service is down. Unlike the timers, the
+drain unit is not a oneshot: it needs `systemctl enable --now`, not a timer.
+
 ## The estate probe (`gatetest-empire-smoke`)
 
 Added 2026-08-29 for the same reason, with the same evidence.
@@ -55,7 +67,8 @@ install -m 755 scripts/deploy/tick.sh /opt/gatetest/scripts/deploy/tick.sh
 install -m 755 scripts/deploy/empire-smoke.sh /opt/gatetest/scripts/deploy/empire-smoke.sh
 cp scripts/deploy/systemd/*.service scripts/deploy/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-empire-smoke.timer
+systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-empire-smoke.timer
+systemctl enable --now gatetest-queue-drain.service   # the cp above installed it; this starts it
 ```
 
 ## Verify
@@ -63,6 +76,7 @@ systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-empir
 ```bash
 systemctl list-timers | grep gatetest
 journalctl -u gatetest-tick.service -n 20 --no-pager
+journalctl -u gatetest-queue-drain.service -n 20 --no-pager   # one line per state change
 journalctl -u gatetest-empire-smoke.service -n 20 --no-pager
 ```
 
@@ -72,6 +86,11 @@ design — failing every run for the 13 days a cert sits in its window would
 train everyone to mute the unit. `RED` exits 1 and marks the unit failed, so
 `systemctl list-units --failed` is the signal.
 
+On `gatetest-1`, `scripts/new-box/bootstrap.sh` installs the drain unit and its
+drop-ins (`infra/systemd/gatetest-queue-drain.service.d-*`) but, like the tick
+timers, does not start it: enable it with the command above once the app is
+serving.
+
 A healthy tick logs `tick /api/scan/worker/tick -> HTTP 200 {"ok":true,...}`.
 
 `tick.sh` deliberately **fails** when the endpoint returns `"ok":false` even
@@ -79,28 +98,18 @@ though the HTTP status is 200 — that combination is exactly how the broken
 `q.host` column stayed invisible for weeks. A red unit in
 `systemctl list-timers` is the point.
 
-## The Tallrig env pull (`gatetest-env-pull.*`)
+## Secrets: GateTest's own vault (ADR-007)
 
-Tallrig stores GateTest's runtime secrets and its admin panel edits them. The
-box pulls them with its own platform key; nothing is pushed in.
+GateTest holds its runtime secrets in its own encrypted vault, edited at
+`/admin/secrets` and rendered to `/var/lib/gatetest/unit-env/platform.env`
+(`docs/ops/secrets-panel.md`). Tallrig and Gluecron never hold them. The
+former Tallrig pull (`gatetest-env-pull.*`) is retired.
 
-| Unit | Does |
-|---|---|
-| `gatetest-env-pull.service` | oneshot: `scripts/deploy/tallrig-env-pull.js`. Reads `TALLRIG_ENV_PULL_KEY` (a dedicated key, never the mail transport's `TALLRIG_API_KEY`) from `.env.local` (no leading `-`, so a missing file fails loudly). Writes `/var/lib/gatetest/unit-env/tallrig.env` and `tallrig-pull.json`. The one helper that cannot hide `unit-env`, so it has a read-only file system except that directory instead. |
-| `gatetest-env-pull.timer` | boot + 30 s, then every 5 minutes. About 8 pulls per 10 minutes in the worst case, against Tallrig's alarm above 20 per key. |
-| `gatetest-env-pull.path` | the admin panel's "Pull now" touches `.pull-request`; the script allows one real pull per 2 minutes. |
-| `gatetest-secrets-apply.path` | also watches `tallrig.env`, so a changed pull runs the blue/green restart. An unchanged pull writes nothing and restarts nothing. |
-| `gatetest-web@.service` | `Wants=` + `After=` the pull so a boot pulls first (a failed pull never stops the site), and reads `.env.local`, then `tallrig.env`, then `platform.env` (break-glass, last). |
-
-Install from the box, as root (needs `TALLRIG_ENV_PULL_KEY` in the app env file
-first; the script checks by name and refuses otherwise). The first run is a
-preview: it runs `tallrig-env-pull.js --dry-run`, prints names only (what would
-be written or removed, and which `.env.local` values Tallrig would override),
-installs nothing, and stops. Re-run with `CONFIRM=1` to enable:
-
-```bash
-sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh            # preview, changes nothing
-sudo CONFIRM=1 bash /opt/gatetest/scripts/deploy/install-env-pull.sh  # install and enable
-```
-
-Runbook, reason codes and rollback: `docs/ops/tallrig-env-pull.md`.
+`gatetest-web@.service` still lists `tallrig.env` as an optional
+`EnvironmentFile=-` line, before `platform.env`. It is a migration shim only:
+`scripts/deploy/import-tallrig-env.js` (called once by `deploy-on-box.sh`,
+marker `.tallrig-env-imported`) copies any names in that file into the vault,
+renders them into `platform.env`, and renames the file to `tallrig.env.migrated`.
+If the import is not proved, the file stays and keeps loading. The retired
+pull's installed units are removed by the same deploy step after a successful
+import. `gatetest-secrets-apply.path` watches `platform.env` only.

@@ -2,7 +2,7 @@
 // WATCHDOG AUDIT TESTS — verifies the red→green fixes
 // =============================================================================
 // Covers the three root-cause fixes:
-//   1. isAdminRequest now accepts X-Admin-Token header (server-to-server auth)
+//   1. isAdminRequestAsync now accepts X-Admin-Token header (server-to-server auth)
 //   2. deriveAdminToken returns the correct HMAC token
 //   3. watches/tick uses tier:"quick" (not "full") to stay under 60s maxDuration
 //   4. watches/tick passes x-admin-token in outbound scan requests
@@ -113,10 +113,10 @@ describe('admin-auth — source file includes header check', () => {
   const AUTH_PATH = path.resolve(__dirname, '../website/app/lib/admin-auth.ts');
   const src = fs.readFileSync(AUTH_PATH, 'utf-8');
 
-  it('isAdminRequest checks x-admin-token header', () => {
+  it('isAdminRequestAsync checks x-admin-token header', () => {
     assert.ok(
       src.includes('x-admin-token'),
-      'isAdminRequest must check X-Admin-Token header for server-to-server auth'
+      'isAdminRequestAsync must check X-Admin-Token header for server-to-server auth'
     );
   });
 

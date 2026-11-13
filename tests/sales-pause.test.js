@@ -73,9 +73,18 @@ describe('POST /api/checkout enforces it first', () => {
       if (/["'`](?:https:\/\/api\.stripe\.com)?\/v1\/checkout\/sessions["'`]/.test(s)) creators.push(path.relative(APP, f).split(path.sep).join("/"));
     }
     // lib/stripe-checkout.js is the test-only twin of the route; it is gated too.
-    assert.deepEqual(creators.sort(), ['api/checkout/route.ts', 'lib/stripe-checkout.js'].sort(),
+    // lib/no-slop-gate-checkout.js builds the No-Slop Gate subscription session (ADR-011);
+    // its route and the builder itself both check the switch first.
+    assert.deepEqual(creators.sort(), ['api/checkout/route.ts', 'lib/no-slop-gate-checkout.js', 'lib/stripe-checkout.js'].sort(),
       'a new Checkout Session creator must go through lib/sales-pause.js');
     assert.match(read('lib/stripe-checkout.js'), /salesPaused\(/, 'the twin is gated as well');
+    assert.match(read('lib/no-slop-gate-checkout.js'), /if \(salesPaused\(/, 'the No-Slop Gate session builder is gated');
+    const nsRoute = read('api/no-slop-gate/checkout/route.ts');
+    const nsPost = nsRoute.slice(nsRoute.indexOf('export async function POST'));
+    assert.ok(nsPost.indexOf('if (salesPaused())') > 0, 'the No-Slop Gate route checks salesPaused() first');
+    for (const later of ['req.json()', '_checkoutLimiter.guard', 'createNoSlopCheckoutSession']) {
+      assert.ok(nsPost.indexOf(later) > nsPost.indexOf('if (salesPaused())'), `${later} must come after the pause check`);
+    }
   });
 });
 

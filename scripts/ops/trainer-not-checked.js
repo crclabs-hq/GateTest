@@ -39,7 +39,21 @@ function linesFor(name, file) {
   return list.map((n) => `${name}: ${n && n.input ? `${n.input}: ` : ''}${n && n.reason ? n.reason : 'no reason given'}`);
 }
 
-function main(argv) {
+// The workflow's own calibrator step already writes "confidence-calibrator:
+// DATABASE_URL is not set ..." to not-checked.txt before this runs; the
+// calibrator's report says the same fact again. One fact is one line: drop a
+// report line about an unset DATABASE_URL when the file already has one for
+// that trainer.
+const UNSET = /DATABASE_URL is not set/;
+function alreadySaid(existing, line) {
+  if (!UNSET.test(line)) return false;
+  const name = line.slice(0, line.indexOf(':') + 1);
+  return existing.split('\n').some((l) => l.startsWith(name) && UNSET.test(l));
+}
+
+function main(argv, existingPath = '.gatetest-train/not-checked.txt') {
+  let existing = '';
+  try { existing = fs.readFileSync(existingPath, 'utf8'); } catch { /* error-ok — no file means nothing was said before */ }
   const out = [];
   for (const arg of argv) {
     const eq = arg.indexOf('=');
@@ -47,7 +61,7 @@ function main(argv) {
       process.stderr.write(`trainer-not-checked: expected name=path, got "${arg}"\n`);
       return 2;
     }
-    out.push(...linesFor(arg.slice(0, eq), arg.slice(eq + 1)));
+    out.push(...linesFor(arg.slice(0, eq), arg.slice(eq + 1)).filter((l) => !alreadySaid(existing, l)));
   }
   if (out.length) process.stdout.write(out.join('\n') + '\n');
   return 0;
@@ -55,4 +69,4 @@ function main(argv) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { linesFor, main };
+module.exports = { linesFor, main, alreadySaid };

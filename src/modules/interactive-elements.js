@@ -39,6 +39,7 @@
 const path = require('path');
 const BaseModule = require('./base-module');
 const { checkUrl, fetchPage } = require('./live-crawler-http-helpers');
+const { NODE_EGRESS_GUARD, guardBrowserContext } = require('../core/ssrf-guard');
 const { botUserAgent } = require('../core/site-url');
 
 const DESTRUCTIVE_PATTERNS = [
@@ -185,6 +186,9 @@ class InteractiveElementsModule extends BaseModule {
       return;
     }
 
+    // Hosted: the browser and the link checks refuse private targets; the CLI on the
+    // operator's own machine is not guarded (same rule as live-crawler).
+    this._guard = this._isHosted(config) ? NODE_EGRESS_GUARD : null;
     try {
       const stats = await this._crawl(browser, baseUrl, moduleCfg);
       this._report(result, stats, baseUrl);
@@ -229,6 +233,7 @@ class InteractiveElementsModule extends BaseModule {
       viewport: { width: 1280, height: 900 },
       userAgent: botUserAgent('InteractiveElements'),
     });
+    if (this._guard) await guardBrowserContext(context);
     const page = await context.newPage();
 
     const checkedLinkUrls = new Set();
@@ -369,12 +374,12 @@ class InteractiveElementsModule extends BaseModule {
    */
   async _checkLinkLive(url, timeout) {
     try {
-      const headRes = await checkUrl(url, timeout);
+      const headRes = await checkUrl(url, timeout, undefined, this._guard);
       if (headRes.status < 400) return headRes.status;
     } catch {
       /* error-ok — HEAD failed outright — fall through to a GET verification */
     }
-    const getRes = await fetchPage(url, timeout);
+    const getRes = await fetchPage(url, timeout, undefined, this._guard);
     return getRes.status;
   }
 

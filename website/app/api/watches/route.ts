@@ -9,13 +9,13 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute, adminLoginOf } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync, adminLoginOfAsync } from "@/app/lib/admin-guard";
 import { getDb } from "../../lib/db";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   try {
@@ -35,9 +35,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
-  const admin = { login: adminLoginOf(req) };
+  const admin = { login: await adminLoginOfAsync(req) };
 
   let body: { target_type?: string; target?: string; interval_minutes?: number; auto_fix_enabled?: boolean };
   try { body = await req.json(); } catch {
@@ -76,9 +76,9 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
-  const admin = { login: adminLoginOf(req) };
+  const admin = { login: await adminLoginOfAsync(req) };
 
   const id = req.nextUrl.searchParams.get("id");
   if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
@@ -93,9 +93,9 @@ export async function DELETE(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
-  const admin = { login: adminLoginOf(req) };
+  const admin = { login: await adminLoginOfAsync(req) };
 
   const id = req.nextUrl.searchParams.get("id");
   if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });

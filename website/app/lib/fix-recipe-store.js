@@ -8,10 +8,10 @@
  * call required.
  *
  * Follows the established store pattern: helpers accept a `sql` tagged-template
- * via dependency injection. Callers pass @neondatabase/serverless `neon(url)`.
+ * via dependency injection. Callers pass `createSql(url)` from db-driver.js.
  * Tests inject a fake-sql. Stateless. Serverless-safe. No Pool kept alive.
  *
- * Schema (Neon Postgres, idempotent CREATE TABLE IF NOT EXISTS):
+ * Schema (Neon Postgres; created by the migration runner, not by this file):
  *
  *   fix_recipes (
  *     id              SERIAL PRIMARY KEY,
@@ -32,40 +32,16 @@
  */
 
 const crypto = require('crypto');
+const { assertSchema } = require('./migrate/require-schema');
 
 // ---------------------------------------------------------------------------
-// Schema bootstrap (idempotent)
+// Schema: owned by website/migrations/schema (ADR-003). A database behind it
+// throws schema_not_checked.
 // ---------------------------------------------------------------------------
 
 async function ensureRecipeTable(sql) {
   if (typeof sql !== 'function') throw new Error('ensureRecipeTable: sql is required');
-  await sql`
-    CREATE TABLE IF NOT EXISTS fix_recipes (
-      id              SERIAL PRIMARY KEY,
-      module          TEXT NOT NULL,
-      finding_type    TEXT NOT NULL,
-      file_extension  TEXT NOT NULL,
-      before_hash     TEXT NOT NULL,
-      before_snippet  TEXT NOT NULL,
-      after_snippet   TEXT NOT NULL,
-      usage_count     INTEGER NOT NULL DEFAULT 1,
-      confidence      REAL    NOT NULL DEFAULT 0.5,
-      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      last_used_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `;
-  await sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS fix_recipes_dedup
-      ON fix_recipes (module, finding_type, file_extension, before_hash)
-  `;
-  await sql`
-    CREATE INDEX IF NOT EXISTS fix_recipes_lookup
-      ON fix_recipes (module, finding_type, file_extension, confidence DESC)
-  `;
-  await sql`
-    CREATE INDEX IF NOT EXISTS fix_recipes_popular
-      ON fix_recipes (usage_count DESC)
-  `;
+  await assertSchema(1);
 }
 
 // ---------------------------------------------------------------------------

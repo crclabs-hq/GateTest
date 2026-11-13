@@ -62,6 +62,7 @@ const STEPS = Object.freeze([
   'npm-install-website',
   'prebuild',
   'build',
+  'migrate',
   'swap',
   'restart',
   'health',

@@ -10,14 +10,14 @@
  * benefit, and would sit awkwardly around a full-bleed login screen.
  *
  * Auth check is the SAME shared helper the root /admin page and every
- * /api/admin/* route use (`getAdminLoginFromCookies`, Doctrine #4) — so the
+ * /api/admin/* route use (`getAdminLoginFromCookiesAsync`, Doctrine #4) — so the
  * shell's decision to render chrome can never disagree with whether the
  * page underneath is actually signed in.
  */
 
 import localFont from "next/font/local";
 import { cookies, headers } from "next/headers";
-import { getAdminLoginFromCookies } from "@/app/lib/admin-session";
+import { getAdminLoginFromCookiesAsync } from "@/app/lib/admin-session";
 import { AdminShell } from "./AdminShell";
 import { getAdminThemeScript } from "./theme-script";
 import { MarkSprite } from "./_ui/Mark";
@@ -51,7 +51,7 @@ const SCOPE_CLASS = `gt-admin-scope ${geist.variable} ${geistMono.variable}`;
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const cookieStore = await cookies();
-  const adminLogin = getAdminLoginFromCookies(cookieStore);
+  const adminLogin = await getAdminLoginFromCookiesAsync(cookieStore);
   // GT-10 (outside reviewer, 2026-09-26): script-src no longer carries
   // 'unsafe-inline' (website/proxy.ts + app/lib/csp.js) — the inline theme
   // script below needs the per-request nonce.
@@ -71,7 +71,13 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       <div className={SCOPE_CLASS}>
         {/* One mark sprite per page; every <Mark> is a <use> of it (_ui/Mark.tsx). */}
         <MarkSprite />
-        {adminLogin ? <AdminShell adminLogin={adminLogin}>{children}</AdminShell> : children}
+        {adminLogin ? (
+          <AdminShell adminLogin={adminLogin} consoleOwnsRoutes={process.env.GATETEST_CONSOLE === "1"}>
+            {children}
+          </AdminShell>
+        ) : (
+          children
+        )}
       </div>
     </>
   );

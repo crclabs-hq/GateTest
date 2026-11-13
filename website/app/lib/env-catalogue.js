@@ -79,6 +79,7 @@ const IMPORTANT = [
 
 // Purely optional integrations.
 const OPTIONAL = [
+  "GATETEST_CONSOLE",
   "SLACK_WEBHOOK_URL",
   "GATETEST_SHARE_SIGNING_KEY",
   "GITLAB_CLIENT_ID", "GITLAB_CLIENT_SECRET",
@@ -88,6 +89,7 @@ const OPTIONAL = [
   "GLUECRON_OAUTH_CLIENT_SECRET", "GLUECRON_OAUTH_BASE_URL",
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
+  "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
   "GATETEST_SCAN_CONCURRENCY",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
@@ -98,7 +100,8 @@ const OPTIONAL = [
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY", "OPENAI_API_KEY",
   "SENTRY_CLIENT_ID", "SENTRY_CLIENT_SECRET", "SENTRY_WEBHOOK_SECRET_HEAL",
   "SLACK_SIGNING_SECRET", "RESEND_FROM", "GATETEST_ADMIN_USERNAMES", "GATETEST_ADMIN_EMAILS",
-  "GATETEST_STATUS_TOKEN",
+  "GATETEST_ADMIN_TOTP_SECRET", "GATETEST_ADMIN_RECOVERY_CODES",
+  "GATETEST_STATUS_TOKEN", "CONTROL_AUDIT_KEY",
   "GATETEST_SSH_HOST", "GATETEST_SSH_PORT", "GATETEST_SSH_USER", "GATETEST_SSH_KEY", "GATETEST_SSH_PASSWORD",
   "GATETEST_SSH_HOSTNAMES",
   "GATETEST_SECRETS_MASTER_KEY_NEXT",
@@ -107,7 +110,7 @@ const OPTIONAL = [
   // Added 2026-10-01: read through an injected `env` object or platformEnv(),
   // which the drift test could not see until then — TALLRIG_PUSH_SECRET was
   // read in production and listed nowhere.
-  "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "TALLRIG_ENV_PULL_KEY", "GATETEST_TALLRIG_TENANT", "GATETEST_TALLRIG_EXTRA_NAMES", "MAIL_PROVIDER", "MAIL_FROM",
+  "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "MAIL_PROVIDER", "MAIL_FROM",
   "GATETEST_HMAC_SECRET", "GATETEST_ADMIN_ORGS",
   "SENTRY_ORG", "SENTRY_PROJECT", "DATADOG_APP_KEY", "DD_SITE", "DD_SERVICE",
   // The GateTest Ops iPhone app's push sender (lib/ops-app/apns.js, 2026-10-22).
@@ -133,13 +136,11 @@ const OPTIONAL = [
 // object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
 // secrets module (and to every other scanner a customer runs on this repo).
 const OPTIONAL_WHY_LIST = [
+  { name: "GATETEST_CONSOLE", why: "set to 1 to serve the Mission Control console at /admin (the legacy admin moves to /admin/legacy); unset or anything else keeps the legacy admin and 404s the console routes (ADR-008)" },
   { name: "GATETEST_SHARE_SIGNING_KEY", why: "signs playground share links; unset, a key derived from SESSION_SECRET signs them" },
   { name: "GATETEST_SALES_PAUSED", why: "the sales switch: paid checkout is CLOSED unless this is exactly 0 — unset keeps every paid plan off sale (Craig 2026-10-01)" },
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
-  { name: "TALLRIG_ENV_PULL_KEY", why: "BOX-ONLY bootstrap secret: the dedicated key gatetest-env-pull.service uses to pull these secrets from Tallrig. Lives in .env.local only (reserved: the panel and the pull both refuse to store or deliver it); never falls back to TALLRIG_API_KEY (docs/ops/tallrig-env-pull.md)" },
-  { name: "GATETEST_TALLRIG_TENANT", why: "BOX-ONLY: the Tallrig tenant slug the env pull must see from whoami (default gatetest); a different tenant pulls and writes nothing. Set in .env.local, never delivered by Tallrig" },
-  { name: "GATETEST_TALLRIG_EXTRA_NAMES", why: "BOX-ONLY: comma-separated names the env pull may accept from Tallrig beyond this catalogue (everything else is refused as not_in_catalogue). Set in .env.local, never delivered by Tallrig" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
   { name: "MAIL_FROM", why: "From-address for outgoing mail — unset uses watchdog@ on the site domain" },
   { name: "GATETEST_HMAC_SECRET", why: "alternative to GLUECRON_CALLBACK_SECRET: signs scan-result callbacks to Gluecron with X-GateTest-Signature" },
@@ -163,6 +164,11 @@ const OPTIONAL_WHY_LIST = [
   { name: "ROLLBAR_READ_TOKEN", why: "production-error correlation skips Rollbar" },
   { name: "GATETEST_FIX_MODEL", why: "fix model override — unset uses the engine default" },
   { name: "CONTINUOUS_AI_BUDGET_USD", why: "Continuous tier monthly AI allowance — unset defaults to 10 USD" },
+  { name: "GATETEST_DB_DRIVER", why: "force the database driver (neon or pg) instead of letting DATABASE_URL's host choose it (db-driver.js); unset = by host, a Neon host uses the Neon driver, any other postgres:// URL the pg pool" },
+  { name: "GATETEST_DB_POOL_MAX", why: "pg pool size when DATABASE_URL is the box's own PostgreSQL — positive integer, default 10; ignored on Neon" },
+  { name: "GATETEST_DB_CONNECT_TIMEOUT_MS", why: "pg pool: how long to wait for a connection before the query fails visibly — default 10000; ignored on Neon" },
+  { name: "GATETEST_DB_IDLE_TIMEOUT_MS", why: "pg pool: how long an idle connection is kept — default 30000; ignored on Neon" },
+  { name: "GATETEST_DB_STATEMENT_TIMEOUT_MS", why: "pg pool: server-side statement_timeout so a stuck query frees its connection — default 30000; ignored on Neon" },
   { name: "GATETEST_SCAN_CONCURRENCY", why: "hosted scans the box runs at once (scan_slots in scan-queue-store.js) — unset, blank or invalid uses 2, values above 32 are clamped; a bad value never stops the queue" },
   { name: "GITHUB_WEBHOOK_SECRET", why: "GitHub App webhook deliveries (/api/webhook) are refused with 503 — no push/PR scans from GitHub" },
   { name: "GITHUB_MARKETPLACE_WEBHOOK_SECRET", why: "GitHub Marketplace purchase webhook fails closed with 503" },
@@ -195,6 +201,9 @@ const OPTIONAL_WHY_LIST = [
   { name: "RESEND_FROM", why: "legacy From-address name for outgoing mail (MAIL_FROM is preferred)" },
   { name: "GATETEST_ADMIN_USERNAMES", why: "admin allowlist: GitHub logins for the admin GitHub OAuth; an entry with @ counts as an admin email — empty means nobody gets in that way" },
   { name: "GATETEST_ADMIN_EMAILS", why: "admin allowlist by email: a Google / GitHub / Gluecron / email+password sign-in whose provider-verified address is listed opens /admin — unset means only the password or the GitHub admin login do" },
+  { name: "CONTROL_AUDIT_KEY", why: "Mission Control audit chain key (HMAC-SHA256, at least 16 characters) — unset means every console action and console login is refused as not_checked, because an unaudited change must not happen" },
+  { name: "GATETEST_ADMIN_TOTP_SECRET", why: "secrets-panel step-up by authenticator code is off — the admin password (or a recovery code) is the only proof" },
+  { name: "GATETEST_ADMIN_RECOVERY_CODES", why: "secrets-panel step-up by recovery code is off (comma-separated hashes of single-use codes)" },
   { name: "GATETEST_STATUS_TOKEN", why: "optional total lock in front of /api/status" },
   { name: "GATETEST_SSH_HOST", why: "self-heal SSH route disabled" },
   { name: "GATETEST_SSH_PORT", why: "self-heal SSH port — defaults to 22" },
@@ -235,8 +244,8 @@ const IGNORED = [
   {
     reason: 'injected by the runtime / build / CI, never set by an operator in the app env file',
     names: ['NODE_ENV', 'PORT', 'HOME', 'VERCEL_ENV', 'APP_VERSION', 'GIT_COMMIT', 'GITHUB_ACTIONS',
-      'GITHUB_REPOSITORY', 'GITHUB_WORKSPACE', 'GITHUB_SHA', 'PULL_DEPLOY_STATUS_FILE',
-      'GITHUB_RUN_ID', 'GITHUB_SERVER_URL', 'GITHUB_API_URL', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH', 'GITHUB_BASE_REF', 'CI',
+      'GITHUB_REPOSITORY', 'GITHUB_WORKSPACE', 'GITHUB_SHA', 'PULL_DEPLOY_STATUS_FILE', 'GATETEST_BACKUP_DIR', 'GATETEST_MIGRATE_DUMP_TIMEOUT_S',
+      'GITHUB_RUN_ID', 'GITHUB_SERVER_URL', 'GITHUB_API_URL', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH', 'GITHUB_BASE_REF', 'CI', 'CI_PROJECT_PATH', 'CI_SERVER_URL', 'CI_PIPELINE_URL', 'CI_PROJECT_ID', 'CI_API_V4_URL', 'CI_MERGE_REQUEST_IID', 'GATETEST_GITLAB_TOKEN',
       'NO_COLOR', 'FORCE_COLOR', 'NODE_TEST_CONTEXT', 'GATETEST_BUILD_COMMIT',
       // Set by scripts/run-tests.js per test file so test runs never write
       // into the flywheel store the nightly trainer reads (src/core/telemetry-home.js).
@@ -258,6 +267,10 @@ const IGNORED = [
       'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE'],
   },
   {
+    reason: "read only by the isolated scan worker (ADR-010) from ITS OWN unit's environment, which holds no website secret; not configuration of this website",
+    names: ['PATH', 'GATETEST_SCAN_WORKER_ALLOW_UNISOLATED'],
+  },
+  {
     reason: 'non-secret tunables and build-time public flags — they belong in the app env file, not the secrets panel',
     names: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION', 'ARENA_REPO', 'GATETEST_REPO', 'GATETEST_BADGE_ORIGIN',
       'GATETEST_PUBLIC_BASE_URL', 'GATETEST_SUPPORT_EMAIL', 'GATETEST_CHEAP_MODEL', 'GATETEST_FALLBACK_MODEL',
@@ -273,7 +286,7 @@ const IGNORED = [
   },
   {
     reason: "the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",
-    names: ['GATETEST_UNIT_ENV_PATH', 'GATETEST_APP_ENV_PATH', 'GATETEST_UNIT_ENV_DIR'],
+    names: ['GATETEST_UNIT_ENV_PATH', 'GATETEST_APP_ENV_PATH'],
   },
 ];
 

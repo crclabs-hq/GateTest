@@ -8,7 +8,7 @@
  * normalises each into a ScanLayer, hands them to the pure correlator,
  * and returns the localised verdict + a renderable markdown block.
  *
- * Auth: requireAdminRoute (app/lib/admin-guard.ts) — the one admin gate
+ * Auth: requireAdminRouteAsync (app/lib/admin-guard.ts) — the one admin gate
  * every /api/admin/* route uses; same-origin on this POST. Returns 401 if
  * not authenticated.
  *
@@ -20,7 +20,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { SITE_URL } from "@/app/lib/site-url";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { deriveAdminToken } from "@/app/lib/admin-auth";
 
 export const dynamic = "force-dynamic";
@@ -170,7 +171,7 @@ function outcomeToLayer(outcome: FetchOutcome, source: LayerSource): ScanLayer {
 // ----------------------------------------------------------------------------
 
 export async function POST(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
   const startedAt = Date.now();
@@ -212,11 +213,10 @@ export async function POST(req: NextRequest) {
   const serverUrl =
     serverUrlRaw && isValidLiveUrl(serverUrlRaw) ? serverUrlRaw : liveUrlRaw;
 
-  // Resolve base URL the same way /api/watches/tick does, with a fallback
-  // to the incoming request's host header for local dev / preview.
-  const baseUrl =
-    process.env.NEXT_PUBLIC_BASE_URL ||
-    `http://${req.headers.get("host") || "localhost:3000"}`;
+  // The site's own origin, from the one definition (site-url.ts), exactly as /api/watches/tick does.
+  // It used to fall back to the request's Host header, which made this route fetch an
+  // attacker-chosen host with the admin token attached.
+  const baseUrl = SITE_URL;
 
   try {
     // Fan out the three scans in parallel. allSettled means a thrown

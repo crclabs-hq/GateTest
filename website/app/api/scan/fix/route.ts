@@ -23,7 +23,7 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
 import { cookies } from "next/headers";
 import https from "https";
-import { isAdminRequest } from "@/app/lib/admin-auth";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
@@ -1309,7 +1309,7 @@ export async function POST(req: NextRequest) {
   // the checkout session id is the fallback so the row is never lost.
   let ledgerEmail: string | null = null;
   let ledgerStripeCustomerId: string | null = null;
-  const isAdmin = isAdminRequest(req);
+  const isAdmin = await isAdminRequestSameOriginAsync(req);
   const automaticCaller = isAutomaticFixCaller({ isAdmin, headers: req.headers });
   // Hosted-MCP subscribers ($29/mo) pay by key, not by checkout session:
   // the MCP server forwards `Authorization: Bearer gtmcp_…`. An entitled key

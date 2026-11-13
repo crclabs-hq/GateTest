@@ -19,7 +19,7 @@
  * `scan_findings` (scan-telemetry-store.ts) is the per-scan finding signal
  * and must stay free of identity. This table holds only an event name, a
  * channel from a closed list and, where an event must count once, a SHA-256
- * of the id. The create follows the repo's CREATE TABLE IF NOT EXISTS pattern.
+ * of the id. The table is created by the migration runner.
  *
  * The week, not the moment. The only time a row keeps is the Monday that
  * starts its week (weekStartOf), truncated before the INSERT, so the table
@@ -52,6 +52,8 @@
  * usage-ledger.js, the caller may inject the tagged-template `sql` (tests);
  * otherwise the Neon client is built from DATABASE_URL.
  */
+
+const { assertSchema } = require('./migrate/require-schema');
 
 const crypto = require('crypto');
 const { UNATTRIBUTED, refOf } = require('./attribution');
@@ -106,41 +108,24 @@ function weekStartOf(now = new Date()) {
   return new Date(day - sinceMonday * DAY_MS).toISOString();
 }
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS adoption_events (
-    id BIGSERIAL PRIMARY KEY,
-    occurred_at TIMESTAMPTZ NOT NULL DEFAULT (date_trunc('week', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),
-    event TEXT NOT NULL,
-    channel TEXT NOT NULL DEFAULT 'unattributed',
-    subject TEXT
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_adoption_events_time
-    ON adoption_events (occurred_at DESC)`;
-  await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_adoption_events_subject
-    ON adoption_events (event, subject)
-    WHERE subject IS NOT NULL`;
+/**
+ * The table and its indexes are owned by website/migrations/schema (ADR-003). A database behind
+ * the schema (or an unreadable ledger) throws schema_not_checked; the callers below turn that
+ * into their not-booked / not_checked answers, never a success.
+ */
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
-/**
- * The DDL once per process (and per database), not once per request: it is
- * three IF NOT EXISTS statements, and the public stats route used to issue
- * all three on every GET. Idempotent, so a process that restarts or a second
- * instance simply runs it once itself; nothing here is state a request needs.
- * A failed run is not remembered, so the next call tries again.
- */
-const _schemaDone = new Set();
-async function ensureSchemaOnce(sql, opts) {
-  const key = opts && typeof opts.sql === 'function' ? opts.sql : process.env.DATABASE_URL;
-  if (_schemaDone.has(key)) return;
+async function ensureSchemaOnce(sql) {
   await ensureSchema(sql);
-  _schemaDone.add(key);
 }
 
 function _sql(opts) {
   if (opts && typeof opts.sql === 'function') return opts.sql;
   if (!process.env.DATABASE_URL) return null;
-  const { neon } = require('@neondatabase/serverless');
-  return neon(process.env.DATABASE_URL);
+  const { createSql } = require('./db-driver');
+  return createSql(process.env.DATABASE_URL);
 }
 
 /**
@@ -167,7 +152,7 @@ async function recordAdoptionEvent(event, opts = {}) {
     return row.subject ? { recorded: false, duplicate: true } : { recorded: false, reason: 'write-failed' };
   } catch (err) { // error-ok: adoption counting is observability, never the customer's request
     console.warn('[adoption-events] write skipped:', err && err.message ? err.message : err);
-    return { recorded: false, reason: 'write-failed' };
+    return { recorded: false, reason: err && err.code === 'schema_not_checked' ? 'schema-not-checked' : 'write-failed' };
   }
 }
 
@@ -238,8 +223,8 @@ async function weeklyAdoption(input = {}, opts = {}) {
       GROUP BY 1, 2, 3
       ORDER BY 1 DESC`;
     return { state: 'checked', window_weeks: weeks, weeks: shapeWeekly(rows) };
-  } catch { // error-ok: reported as not_checked, the caller prints it
-    return { state: 'not_checked', reason: 'read-failed' };
+  } catch (err) { // error-ok: reported as not_checked, the caller prints it
+    return { state: 'not_checked', reason: err && err.code === 'schema_not_checked' ? 'schema-not-checked' : 'read-failed' };
   }
 }
 

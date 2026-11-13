@@ -61,7 +61,7 @@ export default function WebLanding() {
               <h3 className="font-semibold text-lg mb-2 text-[var(--v2-fg)]">
                 {title}
                 {browserPass && (
-                  <span className="ml-2 align-middle inline-block v2-kicker rounded-full border border-[var(--v2-warn)]/40 px-2 py-0.5 !text-[11px] font-semibold text-[var(--v2-warn)]">
+                  <span className="ml-2 align-middle inline-block v2-kicker rounded-full border border-[var(--v2-warn)]/40 px-2 py-0.5 !text-2xs font-semibold text-[var(--v2-warn)]">
                     browser pass · rolling out
                   </span>
                 )}

@@ -51,10 +51,12 @@ When the gate blocks and an `ANTHROPIC_API_KEY` is present, the action opens a f
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `suite` | `quick` | Which suite to run: `quick` (42 modules), `standard` (47), `full` (89), `nuclear` (97). Unknown values fall back to `standard`. |
+| `suite` | `quick` | Which suite to run: `quick` (42 modules), `standard` (48), `full` (91), `nuclear` (99). Unknown values fall back to `standard`. |
 | `auto-fix` | `false` | When `true` AND the gate blocks AND `ANTHROPIC_API_KEY` is set, run the AI CI-fixer. |
 | `node-version` | `22` | Node.js version to set up on the runner. GateTest requires Node 20+. |
 | `working-directory` | `.` | Repository sub-directory to scan. Useful for monorepos. |
+| `check-run` | `true` | Post the findings as a check run named GateTest, each finding annotated on its file and line (Checks API). Needs `checks: write`; without it the step warns and posts nothing. |
+| `sarif-upload` | `true` | Write the SARIF report and upload it to the Security tab with `github/codeql-action/upload-sarif`. Needs `security-events: write`; without it the upload warns and the gate verdict is unchanged. |
 | `report-format` | `console` | Output format: `console`, `json`, `sarif`, or `junit`. |
 | `fail-on-warning` | `false` | When `true`, warning-severity findings also block the gate. |
 | `mutation` | `false` | When `true`, run mutation testing after the gate. Exercises the customer test runner. See Forensic-tier deliverables below. |
@@ -63,21 +65,17 @@ When the gate blocks and an `ANTHROPIC_API_KEY` is present, the action opens a f
 | `mutation-blocks-merge` | `false` | When `true`, a failing mutation score blocks the merge. Off by default — mutation testing is coaching, not a gate. |
 | `chaos-blocks-merge` | `false` | When `true`, chaos / runtime failures block the merge. Off by default — runtime resilience is graded, not binary. |
 
-### Example: SARIF upload for GitHub Code Scanning
+### Example: the three lines (check run and SARIF upload)
+
+Both are on by default. Inside a job that has the permissions listed under "Permissions" below:
 
 ```yaml
+- uses: actions/checkout@v4
 - uses: crclabs-hq/GateTest@v1
-  id: gatetest
-  with:
-    suite: full
-    report-format: sarif
-
-- name: Upload SARIF
-  if: always()
-  uses: github/codeql-action/upload-sarif@v3
-  with:
-    sarif_file: ${{ steps.gatetest.outputs.report-path }}
+  with: { suite: quick }
 ```
+
+Set `check-run: false` or `sarif-upload: false` to turn either off. With `sarif-upload: false` you can still choose `report-format: sarif` and upload `${{ steps.gatetest.outputs.report-path }}` with your own `github/codeql-action/upload-sarif` step.
 
 ### Example: monorepo
 
@@ -187,23 +185,29 @@ The action runs with the workflow's own token. Grant the job only what the featu
 | `contents: read` | Always — checking out and scanning the repo. |
 | `pull-requests: write` | The PR summary comment (`summary-comment`, on by default), inline `suggestion` blocks and the auto-repair PR (`auto-fix: true`). |
 | `issues: write` | `track-non-fixable: true` — filing findings the fixer cannot patch as issues. |
-| `security-events: write` | Uploading `report-format: sarif` output to the Security tab with `github/codeql-action/upload-sarif` (add `actions: read` too, which that action needs to attach results to the run). |
+| `checks: write` | The check run and its line annotations (`check-run`, on by default). |
+| `security-events: write` | The SARIF upload to the Security tab (`sarif-upload`, on by default; the upload is `github/codeql-action/upload-sarif`) (add `actions: read` too, which that action needs to attach results to the run). |
 
-The minimum for the Quickstart above:
+The minimum for the Quickstart above, with the check run and SARIF upload on by default:
 
 ```yaml
 permissions:
   contents: read
   pull-requests: write
+  checks: write
+  security-events: write
 ```
 
-With SARIF upload and issue tracking:
+Without `checks: write` or `security-events: write` the gate still runs and still blocks; those two steps print a warning that they posted nothing.
+
+With issue tracking, and `actions: read` for the SARIF upload on a private repository:
 
 ```yaml
 permissions:
   contents: read
   pull-requests: write
   issues: write
+  checks: write
   security-events: write
   actions: read
 ```
@@ -217,9 +221,9 @@ These are the engine suites the `suite` input accepts (sizes come from `src/core
 | Suite | Modules | What runs | Typical use |
 | --- | --- | --- | --- |
 | `quick` | 42 | Fast static checks: secrets, syntax, dependencies, lint, memory (deliberately omits `security` — too slow for the sub-10s bar; runs in `standard`/`full`/`nuclear` instead) | PR gate on every push |
-| `standard` | 47 | `quick` plus deeper code-quality, unit/integration tests, and the `security` OWASP module (injection, XSS, auth-bypass, SSRF-style probes) | Default suite (CLI default, and when an unknown suite is named) |
-| `full` | 89 | Everything that can run without a CI runner (mutation is deferred to `nuclear`) | Pre-merge to main, nightly scan |
-| `nuclear` | 97 | `full` plus mutation testing and the CI-only adversarial modules | Forensic-tier deliverables via the Action |
+| `standard` | 48 | `quick` plus deeper code-quality, unit/integration tests, and the `security` OWASP module (injection, XSS, auth-bypass, SSRF-style probes) | Default suite (CLI default, and when an unknown suite is named) |
+| `full` | 91 | Everything that can run without a CI runner (mutation is deferred to `nuclear`) | Pre-merge to main, nightly scan |
+| `nuclear` | 99 | `full` plus mutation testing and the CI-only adversarial modules | Forensic-tier deliverables via the Action |
 
 `quick` finishes in under 15 seconds on a typical repo. `full` targets under 60 seconds.
 
@@ -260,9 +264,9 @@ The action falls back to cloning the repo at runtime when `@gatetest/cli` is not
 | Tier | Price | What ships |
 | --- | --- | --- |
 | Quick Scan | $29 | 4 critical modules, single scan |
-| Full Scan | $99 | All 122 modules, single scan |
-| Scan + Fix | $199 | 122 modules + iterative AI fix loop, pair-review of every fix, architecture annotator |
-| Forensic | $399 | 122 modules + per-finding AI diagnosis, attack-chain correlation, executive summary, CISO report; mutation testing and chaos/fuzz ship via this Action (`mutation: true` / `chaos: true`), not the website-only flow |
+| Full Scan | $99 | All 124 modules, single scan |
+| Scan + Fix | $199 | 124 modules + iterative AI fix loop, pair-review of every fix, architecture annotator |
+| Forensic | $399 | 124 modules + per-finding AI diagnosis, attack-chain correlation, executive summary, CISO report; mutation testing and chaos/fuzz ship via this Action (`mutation: true` / `chaos: true`), not the website-only flow |
 | Continuous | $49/month | Unlimited push-triggered scans across every repo in your org |
 | MCP | $29/month | Hosted remote MCP endpoint + hosted scan history (the local stdio MCP server is free) |
 

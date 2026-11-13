@@ -3,26 +3,29 @@
  *
  * Design:
  *   - Password lives in env var `GATETEST_ADMIN_PASSWORD` — never shipped to client.
- *   - On successful login, we set an httpOnly cookie `gt_admin` whose value is
- *     an HMAC-SHA256 of a constant payload using the password as key.
- *   - On each admin-protected request we recompute the HMAC from the env var
- *     and compare with the cookie. If the env password changes, all existing
- *     admin sessions are invalidated automatically.
- *   - No shared state, no database, no JWT library needed. Fits Vercel serverless.
+ *   - A browser signs in with the password and gets a per-session cookie
+ *     (`gatetest_admin_session`, lib/admin-session.ts) that names a row in
+ *     admin_sessions, so logout and "sign out everywhere" revoke it (GT-3.4).
+ *     The old `gt_admin` cookie was an HMAC of the password: identical for
+ *     every login, valid until the password changed, impossible to revoke. It is
+ *     no longer issued or accepted; logout still clears a leftover copy.
+ *   - Server-to-server callers (the watchdog tick) keep the `X-Admin-Token`
+ *     header: the same HMAC, derived from the env password, sent where a
+ *     cross-site page cannot send a custom header. Rotating the password
+ *     invalidates it.
  *
  * Security notes:
  *   - Uses `crypto.timingSafeEqual` for constant-time comparison.
- *   - Cookie is httpOnly (JS cannot read it) + secure (HTTPS only in production)
- *     + sameSite=lax (prevents CSRF from other origins).
+ *   - Cookie is httpOnly + secure (production) + sameSite=lax.
  *   - If `GATETEST_ADMIN_PASSWORD` is unset, all auth attempts fail — never
  *     accidentally open.
  */
 
 import { createHmac, timingSafeEqual } from "crypto";
 import type { NextRequest } from "next/server";
+import { getAdminSessionLoginAsync } from "./admin-session";
 
 const COOKIE_NAME = "gt_admin";
-const COOKIE_MAX_AGE = 60 * 60 * 24; // 24 hours
 const HMAC_PAYLOAD = "gatetest-admin-v1";
 
 /**
@@ -55,25 +58,7 @@ export function verifyAdminPassword(password: string): boolean {
 }
 
 /**
- * Build the Set-Cookie header value for the admin session.
- */
-export function buildAdminCookieHeader(): string {
-  const password = process.env.GATETEST_ADMIN_PASSWORD || "";
-  const token = deriveToken(password);
-  const isProduction = process.env.NODE_ENV === "production";
-  const parts = [
-    `${COOKIE_NAME}=${token}`,
-    `Max-Age=${COOKIE_MAX_AGE}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-  ];
-  if (isProduction) parts.push("Secure");
-  return parts.join("; ");
-}
-
-/**
- * Build the Set-Cookie header that clears the admin cookie.
+ * Set-Cookie header that clears a leftover legacy `gt_admin` cookie.
  */
 export function buildAdminClearCookieHeader(): string {
   return `${COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`;
@@ -83,22 +68,27 @@ export function buildAdminClearCookieHeader(): string {
  * Check whether a request carries a valid admin cookie OR a valid
  * X-Admin-Token header (for server-to-server internal calls such as
  * the watchdog tick calling /api/scan/run without browser cookies).
+ * Says WHICH credential matched: the header cannot be sent cross-site without
+ * a CORS preflight, the cookie can be ridden by any page the admin visits.
  */
-export function isAdminRequest(req: NextRequest): boolean {
-  const expectedPassword = process.env.GATETEST_ADMIN_PASSWORD || "";
-  if (!expectedPassword) return false;
-
-  const expectedToken = deriveToken(expectedPassword);
-
-  // Cookie path — browser/admin-panel requests
-  const cookieValue = req.cookies.get(COOKIE_NAME)?.value || "";
-  if (cookieValue && safeEqual(cookieValue, expectedToken)) return true;
-
+export async function adminCredentialKindAsync(req: NextRequest): Promise<"token" | "cookie" | null> {
   // Header path — server-to-server internal calls (watchdog tick → scan/run)
-  const headerValue = req.headers.get("x-admin-token") || "";
-  if (headerValue && safeEqual(headerValue, expectedToken)) return true;
+  const expectedPassword = process.env.GATETEST_ADMIN_PASSWORD || "";
+  if (expectedPassword) {
+    const headerValue = req.headers.get("x-admin-token") || "";
+    if (headerValue && safeEqual(headerValue, deriveToken(expectedPassword))) return "token";
+  }
+  // Cookie path — the browser admin session, live in admin_sessions
+  return (await getAdminSessionLoginAsync(req.cookies)) ? "cookie" : null;
+}
 
-  return false;
+/**
+ * Cookie-or-token admin check for READ-ONLY callers. Mutating routes must use
+ * isAdminRequestSameOriginAsync (lib/admin-auth-origin.ts) so a cross-site page
+ * cannot ride the admin's cookie (GT-F.111).
+ */
+export async function isAdminRequestAsync(req: NextRequest): Promise<boolean> {
+  return await adminCredentialKindAsync(req) !== null;
 }
 
 /**
@@ -110,5 +100,3 @@ export function deriveAdminToken(): string {
   if (!password) return "";
   return deriveToken(password);
 }
-
-export const ADMIN_COOKIE_NAME = COOKIE_NAME;

@@ -21,6 +21,8 @@
 const fs = require('fs');
 const { resolveSeededRead } = require('./report-paths');
 
+const { remoteDismissals, REASON_PREFIX } = require('./noise-remote');
+
 let persistentMemory = null;
 try { persistentMemory = require('./persistent-memory'); } catch { /* optional */ } // error-ok
 
@@ -66,6 +68,10 @@ function getNoiseReport(projectRoot) {
   const root = projectRoot || process.cwd();
   const mem = persistentMemory ? safeLoad(root) : { modules: {} };
   const dismissals = _dismissalsByModule(root);
+  // GT-F.44 part 2: the key owner's website dismissals, an extra source that
+  // can only raise a module's count (merged with max, like suppressions).
+  const remote = remoteDismissals(root).byModule;
+  for (const [mod, n] of Object.entries(remote)) dismissals[mod] = Math.max(dismissals[mod] || 0, n);
 
   const names = new Set([
     ...Object.keys((mem && mem.modules) || {}),
@@ -123,4 +129,34 @@ function safeLoad(root) {
   catch { return { modules: {} }; }
 }
 
-module.exports = { computePenalties, getNoiseReport, MIN_RUNS, MIN_DISMISSALS };
+/**
+ * Whether the noise model's inputs could be read (Doctrine #6). A missing file
+ * is "no history yet" (checked, nothing to soften); a file that exists but does
+ * not parse, or a model that cannot load, is NOT CHECKED — the scan must say so
+ * instead of reporting zero softened.
+ * @param {string} projectRoot
+ * @returns {{checked: boolean, reason: string|null}}
+ */
+function noiseStatus(projectRoot) {
+  const root = projectRoot || process.cwd();
+  if (!persistentMemory) return { checked: false, reason: 'persistent memory unavailable' };
+  const inputs = [
+    ['memory.json', resolveSeededRead(root, 'memory.json')],
+    ['false-positives.json', resolveSeededRead(root, 'memory', 'false-positives.json')],
+  ];
+  for (const [name, file] of inputs) {
+    let raw;
+    try { raw = fs.readFileSync(file, 'utf-8'); } catch (e) {
+      if (e && e.code === 'ENOENT') continue;
+      return { checked: false, reason: `${name} unreadable` };
+    }
+    try { JSON.parse(raw); } catch { return { checked: false, reason: `${name} is not valid JSON` }; }
+  }
+  const remote = remoteDismissals(root);
+  if (remote.state === 'not_checked') {
+    return { checked: false, reason: `${REASON_PREFIX}${remote.reason}` };
+  }
+  return { checked: true, reason: null };
+}
+
+module.exports = { computePenalties, getNoiseReport, noiseStatus, MIN_RUNS, MIN_DISMISSALS };

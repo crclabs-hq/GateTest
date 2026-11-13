@@ -54,7 +54,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest work without GitHub Actions?",
-    a: "Yes. GateTest's website scan (/pricing) runs on-demand via a direct API call — you paste a repo URL, pay, and get results without touching your CI. The GitHub App (private beta) and the Marketplace Action deliver results as commit statuses and PR comments. The CLI (npm install -g @gatetest/cli) runs locally or in any CI environment. CodeQL requires either GitHub Actions or a local CodeQL runner installed from GitHub's release page.",
+    a: "Yes. GateTest's website scan (/pricing) runs on-demand via a direct API call — you paste a repo URL, pay, and get results without touching your CI. The GitHub App and the Marketplace Action deliver results as commit statuses and PR comments. The CLI (npm install -g @gatetest/cli) runs locally or in any CI environment. CodeQL requires either GitHub Actions or a local CodeQL runner installed from GitHub's release page.",
   },
 ];
 
@@ -182,7 +182,7 @@ export default function CodeQLPage() {
         <section className="mb-16">
           <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[560px]">
+            <table className="v2-table min-w-140">
               <thead>
                 <tr>
                   <th>Feature</th>

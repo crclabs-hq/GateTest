@@ -20,11 +20,12 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute, type AdminRefusal } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync, type AdminRefusal } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
  
 const fingerprintStore = require("@/app/lib/scan-fingerprint-store.js") as {
   hashRepoUrl: (url: string) => string;
+  ensureScanFingerprintTable: (sql: unknown) => Promise<void>;
   findSimilarFingerprints: (opts: {
     sql: unknown;
     fingerprintSignature: string;
@@ -83,7 +84,7 @@ interface IntelligenceResponse {
 }
 
 export async function GET(req: NextRequest): Promise<NextResponse<IntelligenceResponse | AdminRefusal>> {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   const url = new URL(req.url);
@@ -110,6 +111,8 @@ export async function GET(req: NextRequest): Promise<NextResponse<IntelligenceRe
   // Look up the customer's most recent fingerprint for this repo.
   let myLatest: Record<string, unknown> | null = null;
   try {
+    // Create the table before the first read: a fresh database has no scan_fingerprint yet.
+    await fingerprintStore.ensureScanFingerprintTable(sql);
     const rows = (await sql`
       SELECT created_at, tier, framework_versions, language_mix,
              module_findings, fix_outcomes, total_findings, total_fixed,

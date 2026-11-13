@@ -1,12 +1,12 @@
 /**
  * HTTP glue shared by every /api/admin/secrets/** route and /api/admin/step-up.
  *
- * One gate for all of them, in this order (1 and 2 are requireAdminRoute in
+ * One gate for all of them, in this order (1 and 2 are requireAdminRouteAsync in
  * app/lib/admin-guard.ts, the gate every admin route shares):
- *   1. isAdminRequest()          — the admin password cookie (or the internal
+ *   1. isAdminRequestAsync()          — the admin password cookie (or the internal
  *      admin token); the GitHub-OAuth admin session and the allowlisted,
  *      provider-verified customer email the /admin pages also accept
- *      (getAdminLoginFromCookies) are honoured too, so a page that
+ *      (getAdminLoginFromCookiesAsync) are honoured too, so a page that
  *      renders never answers 401 on its own API. Neither is enough to write:
  *   2. csrfOk() on every mutating request — the same-origin check the password
  *      routes use (app/lib/password-auth-http.ts), imported, not re-written
@@ -19,13 +19,14 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
-import { getAdminLoginFromCookies } from "@/app/lib/admin-session";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
+import { adminStepUpBindingAsync, getAdminLoginFromCookiesAsync } from "@/app/lib/admin-session";
 import { clientIp } from "@lib/client-ip";
 import { getDb } from "@/app/lib/db";
 import { createSecretsStore } from "./store";
 import { createPgAdapter } from "./store-pg";
 import { FRESH_COOKIE_NAME, freshKey, verifyFreshToken } from "./step-up";
+import { sendSecurityAlert } from "./security-alert";
 import { unitEnvPath } from "./materialize";
 import { appEnvPath, readAppEnv } from "./shadow";
 
@@ -42,22 +43,22 @@ export function noStoreJson(body: unknown, status = 200, headers: Record<string,
  * Authenticate a request. Returns a response to send when refused, or null.
  * `mutating` adds the same-origin check; `fresh` adds the step-up check.
  */
-export function requireAdmin(req: NextRequest, opts: { mutating?: boolean; fresh?: boolean } = {}): NextResponse | null {
+export async function requireAdminAsync(req: NextRequest, opts: { mutating?: boolean; fresh?: boolean } = {}): Promise<NextResponse | null> {
   // Steps 1 and 2 are the one admin gate every admin route uses
   // (lib/admin-guard.ts): 401 unauthorized / 403 cross_origin, no-store.
   // `mutating` is passed as an explicit boolean so this gate behaves exactly
   // as before — same-origin only when the route asks for it.
-  const refused = requireAdminRoute(req, { mutating: Boolean(opts.mutating) });
+  const refused = await requireAdminRouteAsync(req, { mutating: Boolean(opts.mutating) });
   if (refused) return refused;
   if (opts.fresh) {
-    const verdict = verifyFreshToken(req.cookies.get(FRESH_COOKIE_NAME)?.value || "", freshKey(process.env), Date.now());
+    const verdict = verifyFreshToken(req.cookies.get(FRESH_COOKIE_NAME)?.value || "", freshKey(process.env), await adminStepUpBindingAsync(req.cookies), Date.now());
     if (!verdict.ok) return noStoreJson({ error: "step_up_required", reason: verdict.reason }, 403);
   }
   return null;
 }
 
-export function actorOf(req: NextRequest): { actor: string; ip: string } {
-  const login = getAdminLoginFromCookies(req.cookies);
+export async function actorOfAsync(req: NextRequest): Promise<{ actor: string; ip: string }> {
+  const login = await getAdminLoginFromCookiesAsync(req.cookies);
   // An allowlisted customer sign-in is labelled by its email (admin-session.ts).
   const actor = !login || login === "admin" ? "admin" : login.includes("@") ? `email:${login}` : `github:${login}`;
   return { actor, ip: clientIp(req) };
@@ -66,7 +67,15 @@ export function actorOf(req: NextRequest): { actor: string; ip: string } {
 /** The store over Postgres, or null when DATABASE_URL is not configured. */
 export function openStore(): SecretsStore | null {
   try {
-    return createSecretsStore({ adapter: createPgAdapter(getDb()) });
+    // The lockout alarm goes out over GateTest's own mail path and its outcome
+    // (delivered / not delivered) is written to the audit trail either way.
+    let store: SecretsStore | null = null;
+    const alert = async (text: string): Promise<void> => {
+      const r = await sendSecurityAlert(text);
+      await auditQuietly(store, { actor: "system", action: "lockout_alert", ip: "server", outcome: r.delivered ? "delivered" : "not_delivered", detail: r.reason || null });
+    };
+    store = createSecretsStore({ adapter: createPgAdapter(getDb()), alert });
+    return store;
   } catch {
     return null;
   }
@@ -84,9 +93,26 @@ export function appEnvMap(): Map<string, string> | null {
 export function errorResponse(err: unknown): NextResponse {
   const e = err as { name?: string; code?: string; status?: number; reason?: string };
   if (e && e.name === "SecretsError" && e.code && e.status) return noStoreJson({ error: e.code }, e.status);
+  if (e && e.code === "schema_not_checked") return notChecked(e.reason);
+  if (e && e.name === "GuardRefusal") return guardResponse(err as GuardLike);
   if (e && e.name === "StoreUnavailable") return noStoreJson({ error: "store_unavailable", reason: e.reason }, 503);
   if (e && e.name === "DecryptFailed") return noStoreJson({ error: "store_unavailable", reason: "decrypt_failed" }, 503);
   return noStoreJson({ error: "store_unavailable", reason: "database_error" }, 503);
+}
+
+/** The schema ledger could not vouch for the tables: 503 not_checked, never a pass. */
+export function notChecked(reason?: string): NextResponse {
+  return noStoreJson({ error: "not_checked", state: "not_checked", ...(reason ? { reason } : {}) }, 503);
+}
+
+type GuardLike = { code: string; status: number; retryAfter: number | null };
+
+/** A step-up / reveal limit refusal: 429 with Retry-After, or 503 when the counters are down. */
+export function guardResponse(g: GuardLike): NextResponse {
+  if (g.code === "not_checked") return notChecked();
+  if (g.status === 503) return noStoreJson({ error: "store_unavailable", reason: g.code }, 503);
+  const headers: Record<string, string> = g.retryAfter ? { "Retry-After": String(g.retryAfter) } : {};
+  return noStoreJson({ error: g.code, ...(g.retryAfter ? { retryAfter: g.retryAfter } : {}) }, g.status, headers);
 }
 
 export const storeUnavailable = (): NextResponse =>

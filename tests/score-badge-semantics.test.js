@@ -125,8 +125,10 @@ describe('score — no invented denominator', () => {
 });
 
 describe('score — reads scans, not the fix log', () => {
-  it('queries scan_history', () => {
-    assert.match(src, /FROM scan_history/);
+  it('queries scan_history (the query lives in the store, which the route imports)', () => {
+    const store = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'scan-history-store.js'), 'utf8');
+    assert.match(src, /getLatestScanForRepo/);
+    assert.match(store, /FROM scan_history/);
   });
 
   it('does not read fixes_log', () => {

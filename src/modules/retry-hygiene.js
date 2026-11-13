@@ -179,12 +179,101 @@ const DEADLINE_VAR_EXIT_RES = [
   new RegExp(String.raw`\b${DEADLINE_WORD}\s*(?:>=|<=|>|<)\s*(?:Date\.now\s*\(\s*\)|[A-Za-z_$][\w$.]*)[^\n{;]*?\)\s*\{?\s*(?:return|throw|break)\b`, 'i'),
 ];
 
-function hasVisibleBound(body) {
+// Elapsed-time and abort bounds (Tallrig #17805, process-manager.test.ts:129):
+// `const started = Date.now(); for (;;) { if (done || Date.now() - started > ms)
+// return logs; ... }` is deadline-bounded though no operand is NAMED deadline.
+// Each shape must EXIT (return/throw/break) AND be able to end THIS loop:
+//   - clock difference vs a limit: `Date.now() - t0 > ms` -- t0 is declared
+//     OUTSIDE the loop and never reset inside it
+//   - budget-shaped compare: `elapsed >= budget` -- the operands are defined
+//     (declared before the loop or a literal) and one is advanced in the loop
+//   - an AbortSignal check -- the signal is a parameter / outer value, or a
+//     local controller something actually aborts
+const CLOCK_NOW = String.raw`(?:Date\.now|performance\.now|hrtime\.bigint)\s*\(\s*\)`;
+const EXIT_TAIL = String.raw`[^\n{;]*?\)\s*\{?\s*(?:return|throw|break)\b`;
+const BUDGET_WORD = String.raw`[\w$.]*(?:elapsed|budget|timeout|timedOut|waited)\w*`;
+const CMP = String.raw`(?:>=|<=|>|<)`;
+const CLOCK_DIFF_RES = [
+  new RegExp(String.raw`${CLOCK_NOW}\s*-\s*([A-Za-z_$][\w$]*)\s*${CMP}\s*[\w$.]+${EXIT_TAIL}`),
+  new RegExp(String.raw`[\w$.]+\s*${CMP}\s*${CLOCK_NOW}\s*-\s*([A-Za-z_$][\w$]*)${EXIT_TAIL}`),
+];
+const BUDGET_CMP_RES = [
+  new RegExp(String.raw`\b(${BUDGET_WORD})\s*${CMP}\s*([\w$.]+)${EXIT_TAIL}`, 'i'),
+  new RegExp(String.raw`([\w$.]+)\s*${CMP}\s*(${BUDGET_WORD})\b${EXIT_TAIL}`, 'i'),
+];
+const SIGNAL_RES = [
+  new RegExp(String.raw`([\w$.]*signal[\w$.]*)\.aborted\b${EXIT_TAIL}`, 'i'),
+  /([\w$.]+)\.throwIfAborted\s*\(/,
+];
+
+const esc = (n) => n.replace(/\$/g, '\\$');
+const root = (n) => n.split('.')[0];
+const declaredIn = (name, text) => new RegExp(String.raw`\b(?:const|let|var)\s+${esc(root(name))}\b|[(,]\s*${esc(root(name))}\s*[,)=:?]`).test(text);
+const assignedIn = (name, text) => new RegExp(String.raw`\b${esc(root(name))}\s*(?:\+\+|--|[-+*]=|=(?![=>]))|(?:\+\+|--)\s*${esc(root(name))}\b`).test(text);
+// Declared inside the loop body itself (`const start = Date.now()` per pass)?
+const declaredInLoop = (name, body) => new RegExp(String.raw`\b(?:const|let|var)\s+${esc(root(name))}\b`).test(body);
+
+function clockBound(body, pre) {
+  for (const re of CLOCK_DIFF_RES) {
+    const m = re.exec(body);
+    if (!m) continue;
+    const t0 = m[1];
+    if (declaredIn(t0, pre) && !declaredInLoop(t0, body) && !assignedIn(t0, body)) return true;
+  }
+  return false;
+}
+
+function budgetBound(body, pre) {
+  for (const re of BUDGET_CMP_RES) {
+    const m = re.exec(body);
+    if (!m) continue;
+    const ops = (re === BUDGET_CMP_RES[0] ? [m[1], m[2]] : [m[1], m[2]]).filter((o) => !/^\d/.test(o));
+    const defined = ops.every((o) => declaredIn(o, pre) || declaredIn(o, body));
+    const advanced = ops.some((o) => assignedIn(o, body));
+    const insideOnly = ops.some((o) => declaredInLoop(o, body) && !declaredIn(o, pre));
+    if (defined && advanced && !insideOnly) return true;
+  }
+  return false;
+}
+
+function signalBound(body, pre) {
+  const all = `${pre}\n${body}`;
+  for (const re of SIGNAL_RES) {
+    const m = re.exec(body);
+    if (!m) continue;
+    const r = root(m[1]);
+    // The signal may be an alias of a local controller's: follow one level
+    // (`const ctrl = new AbortController(); const signal = ctrl.signal;`).
+    const names = [r];
+    const alias = new RegExp(String.raw`\b(?:const|let|var)\s+${esc(r)}\s*=\s*([A-Za-z_$][\w$]*)\.signal\b`).exec(all);
+    if (alias) names.push(alias[1]);
+    const local = names.some((n) => new RegExp(String.raw`\b(?:const|let|var)\s+${esc(n)}\s*=\s*new\s+AbortController\b`).test(all));
+    const aborted = names.some((n) => new RegExp(String.raw`\b${esc(n)}\.abort\s*\(`).test(all));
+    if (!local || aborted) return true;
+  }
+  return false;
+}
+
+function hasElapsedBound(body, pre) {
+  return clockBound(body, pre) || budgetBound(body, pre) || signalBound(body, pre);
+}
+
+function hasVisibleBound(body, pre = '') {
   return /\b(?:attempts?|tries|retries|maxAttempts|MAX_[A-Z_]*)\b/.test(body)
     || COUNTER_BOUND_EXIT_RE.test(body)
     || hasCounterCompareBound(body)
     || DEADLINE_BOUND_RE.test(body)
-    || DEADLINE_VAR_EXIT_RES.some((re) => re.test(body));
+    || DEADLINE_VAR_EXIT_RES.some((re) => re.test(body))
+    || hasElapsedBound(body, pre);
+}
+
+// What makes a sleeping loop a RETRY rather than pacing: the loop's own text
+// catches a failure, checks a response status, or names its attempts. A bare
+// `for (...) { scrollBy(); await sleep(300); }` has none of these.
+function hasRetryEvidence(loopText) {
+  return /\bcatch\b/.test(loopText)
+    || /\b(?:status|statusCode)\b|\.ok\b/.test(loopText)
+    || /\b(?:attempts?|tries|retr(?:y|ies|ying)|maxAttempts)\b/i.test(loopText);
 }
 
 class RetryHygieneModule extends BaseModule {
@@ -258,7 +347,7 @@ class RetryHygieneModule extends BaseModule {
       // Rule: unbounded loop — `while (true)` or `for (;;)` with an
       // HTTP call and no `break` in the body.
       const isInfinite = /\bwhile\s*\(\s*true\s*\)/.test(head) || /\bfor\s*\(\s*;\s*;\s*\)/.test(head);
-      if (isInfinite && !hasVisibleBound(body)) {
+      if (isInfinite && !hasVisibleBound(body, masked.slice(Math.max(0, block.start - 80), block.start).join('\n'))) {
         issues += this._flag(result, `retry-hygiene:unbounded-loop:${rel}:${block.start + 1}`, {
           severity: 'error',
           file: rel,
@@ -352,7 +441,9 @@ class RetryHygieneModule extends BaseModule {
       const bodyStr = masked.slice(braceLine, end + 1).join('\n');
       const hasHttp = HTTP_CALL_RES.some((re) => re.test(bodyStr));
       const hasSleep = LITERAL_SLEEP_RES.some((re) => re.test(bodyStr));
-      if (hasHttp || hasSleep) {
+      // A sleep alone is pacing (scroll/animation/poll cadence), not a retry:
+      // it needs retry evidence of its own (see hasRetryEvidence).
+      if (hasHttp || (hasSleep && hasRetryEvidence(masked.slice(i, end + 1).join('\n')))) {
         blocks.push({ start: i, end });
       }
     }

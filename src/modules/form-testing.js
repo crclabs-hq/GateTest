@@ -42,6 +42,7 @@
 const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent, FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
+const { guardBrowser } = require('../core/ssrf-guard');
 
 const PAYMENT_FIELD_PATTERNS = [
   /card.?number/i, /cc.?number/i, /cardnum/i, /\bcvv\b/i, /\bcvc\b/i,
@@ -149,7 +150,7 @@ class FormTestingModule extends BaseModule {
 
     let browser;
     try {
-      browser = await playwright.chromium.launch({ headless: true, timeout: 15000 });
+      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
       result.addCheck('form-testing:browser-launch', true, {
         severity: 'info',

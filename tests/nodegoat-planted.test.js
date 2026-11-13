@@ -67,8 +67,9 @@ describe('the checked-in planted list', () => {
   });
 
   it('the floor was raised by the promoted gaps, lowered by the two cleartext demotions, with each reason recorded, and is backed by the per-vulnerability check', () => {
-    assert.equal(goat.minBlocking, 40);
-    assert.match(goat.floorReason, /42 -> 40/);
+    assert.equal(goat.minBlocking, 42);
+    assert.match(goat.floorReason, /rollups no longer count as a second blocking unit \(PR 7639\).*43 -> 42/);
+    assert.match(goat.floorReason, /raised 40 -> 43/);
     assert.match(goat.floorReason, /load balancer/);
     assert.match(goat.floorReason, /33 -> 42/);
     assert.match(goat.floorReason, /duplicate fold/);

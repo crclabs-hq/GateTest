@@ -360,8 +360,16 @@ class SarifReporter {
         invocations: [{
           // REPORT_ONLY (#842 DR-a) and PARTIAL ran to completion with exit 0; BLOCKED and
           // NOT_CHECKED (a --budget cut before any module ran — nothing was analysed) did not.
-          executionSuccessful: gateExitCode(summary.gateStatus) === 0,
+          executionSuccessful: gateExitCode(summary.gateStatus) === 0 && !(summary.notCheckedModules || []).length,
           startTimeUtc: summary.timestamp,
+          // A module that threw did not check anything: one notification per crash (SARIF 3.58),
+          // so a viewer shows it beside the findings the other modules produced.
+          toolExecutionNotifications: (summary.notCheckedModules || []).map((m) => ({
+            level: 'error',
+            message: { text: `NOT CHECKED — the ${m.module} module crashed: ${m.error}` },
+            descriptor: { id: 'gatetest/module-crashed' },
+            properties: { module: m.module },
+          })),
         }],
         // Root cause on every red run (move 12) — same why/since/replay the
         // console and PR comment carry; rootCause is absent on a PASSED run.
@@ -441,4 +449,4 @@ class SarifReporter {
   }
 }
 
-module.exports = { SarifReporter };
+module.exports = { SarifReporter, MODULE_SECURITY_META, bandedSecuritySeverity };

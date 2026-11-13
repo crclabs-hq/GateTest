@@ -238,10 +238,10 @@ export default function HnLaunchDashboard() {
     <main className="gt-admin-page">
       <header className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
-          <h1 className="text-[20px] leading-7 font-semibold">HN launch</h1>
-          <p className={`text-[13px] ${ink3}`}>Drafts replies for review. Nothing here posts to HN.</p>
+          <h1 className="text-xl leading-7 font-semibold">HN launch</h1>
+          <p className={`text-sm ${ink3}`}>Drafts replies for review. Nothing here posts to HN.</p>
         </div>
-        <a href="/admin" className={`text-[13px] underline underline-offset-4 ${ink2}`}>Back to overview</a>
+        <a href="/admin" className={`text-sm underline underline-offset-4 ${ink2}`}>Back to overview</a>
       </header>
 
       <section className="max-w-5xl">
@@ -253,14 +253,14 @@ export default function HnLaunchDashboard() {
             type="text"
             defaultValue={storyId}
             placeholder="HN item id or full URL (e.g. 43210000 or https://news.ycombinator.com/item?id=43210000)"
-            className="flex-1 min-h-[30px] px-3 rounded-[6px] border text-[13px]"
+            className="flex-1 min-h-7.5 px-3 rounded-sm border text-sm"
           />
           <button type="submit" className="gt-admin-btn gt-admin-btn-primary">
             Watch this thread
           </button>
         </form>
 
-        <div className={`flex flex-wrap items-center gap-3 text-[12px] mb-6 ${ink3}`}>
+        <div className={`flex flex-wrap items-center gap-3 text-xs mb-6 ${ink3}`}>
           <button onClick={poll} disabled={!storyId || polling} className="gt-admin-btn">
             {polling ? "Polling…" : "Poll now"}
           </button>
@@ -281,9 +281,9 @@ export default function HnLaunchDashboard() {
 
         {storyMeta && (
           <div className="gt-admin-card mb-6">
-            <div className={`text-[12px] ${ink3} mb-1`}>Watching</div>
+            <div className={`text-xs ${ink3} mb-1`}>Watching</div>
             <div className="font-semibold">{storyMeta.title || `Item #${storyMeta.id}`}</div>
-            <div className={`text-[12px] mt-1 ${ink3}`}>
+            <div className={`text-xs mt-1 ${ink3}`}>
               by {storyMeta.author || "?"} &middot; {storyMeta.points ?? 0} pts &middot;{" "}
               {stats?.totalCommentsInThread ?? 0} comments &middot;{" "}
               {stats?.voiceExamplesUsed ?? 0} voice examples loaded
@@ -304,13 +304,13 @@ export default function HnLaunchDashboard() {
         )}
 
         {visibleDrafts.length === 0 && storyId && !polling && (
-          <div className={`text-[13px] py-12 text-center ${ink3}`}>
+          <div className={`text-sm py-12 text-center ${ink3}`}>
             No new comments to reply to. The dashboard auto-polls every 60s.
           </div>
         )}
 
         {!storyId && (
-          <div className={`text-[13px] py-12 text-center ${ink3}`}>
+          <div className={`text-sm py-12 text-center ${ink3}`}>
             Paste the HN item id or URL above to start watching.
           </div>
         )}
@@ -318,7 +318,7 @@ export default function HnLaunchDashboard() {
         <div className="space-y-4">
           {visibleDrafts.map((d) => (
             <article key={d.commentId} className="gt-admin-card">
-              <header className={`flex items-center justify-between mb-3 text-[12px] ${ink3}`}>
+              <header className={`flex items-center justify-between mb-3 text-xs ${ink3}`}>
                 <div className="flex items-center gap-2">
                   <a href={d.authorProfileUrl} target="_blank" rel="noreferrer" className="font-medium text-[var(--gt-admin-ink-1)] underline underline-offset-4">
                     {d.author}
@@ -332,7 +332,7 @@ export default function HnLaunchDashboard() {
                 </div>
                 <button
                   onClick={() => handleMarkReplied(d.commentId)}
-                  className={`min-h-[24px] underline underline-offset-4 ${ink2}`}
+                  className={`min-h-6 underline underline-offset-4 ${ink2}`}
                   title="Hide this card — don't redraft"
                 >
                   Mark replied
@@ -340,17 +340,17 @@ export default function HnLaunchDashboard() {
               </header>
 
               {d.parentAuthor && d.parentText && (
-                <div className={`text-[12px] mb-2 italic border-l-2 border-[var(--gt-admin-line-strong)] pl-3 ${ink3}`}>
+                <div className={`text-xs mb-2 italic border-l-2 border-[var(--gt-admin-line-strong)] pl-3 ${ink3}`}>
                   Replying to <strong className={ink2}>{d.parentAuthor}</strong>:{" "}
                   {d.parentText.slice(0, 200)}{d.parentText.length > 200 ? "…" : ""}
                 </div>
               )}
 
-              <div className="text-[14px] leading-relaxed mb-4 whitespace-pre-wrap break-words">{d.text}</div>
+              <div className="text-sm leading-relaxed mb-4 whitespace-pre-wrap break-words">{d.text}</div>
 
-              <div className="rounded-[6px] bg-[var(--gt-admin-surface-2)] border border-[var(--gt-admin-line)] p-3 mb-3">
-                <div className={`text-[12px] font-medium mb-2 ${ink3}`}>Suggested reply</div>
-                <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words font-mono">
+              <div className="rounded-sm bg-[var(--gt-admin-surface-2)] border border-[var(--gt-admin-line)] p-3 mb-3">
+                <div className={`text-xs font-medium mb-2 ${ink3}`}>Suggested reply</div>
+                <div className="text-sm leading-relaxed whitespace-pre-wrap break-words font-mono">
                   {d.error ? <span className="font-semibold">Draft failed: {d.error}</span> : d.draft}
                 </div>
               </div>
@@ -365,7 +365,7 @@ export default function HnLaunchDashboard() {
               </div>
 
               <details className="mt-3">
-                <summary className={`text-[12px] cursor-pointer ${ink3}`}>Regenerate with hint</summary>
+                <summary className={`text-xs cursor-pointer ${ink3}`}>Regenerate with hint</summary>
                 <div className="flex gap-2 mt-2">
                   <label htmlFor={`hn-hint-${d.commentId}`} className="sr-only">Hint for the redraft</label>
                   <input
@@ -374,7 +374,7 @@ export default function HnLaunchDashboard() {
                     value={hint[d.commentId] || ""}
                     onChange={(e) => setHint({ ...hint, [d.commentId]: e.target.value })}
                     placeholder="e.g. shorter, more technical, less defensive"
-                    className="flex-1 min-h-[28px] px-2 rounded-[6px] border text-[12px]"
+                    className="flex-1 min-h-7 px-2 rounded-sm border text-xs"
                   />
                   <button
                     onClick={() => handleRegenerate(d)}
@@ -389,7 +389,7 @@ export default function HnLaunchDashboard() {
           ))}
         </div>
 
-        <footer className={`mt-12 text-[12px] text-center ${ink3}`}>
+        <footer className={`mt-12 text-xs text-center ${ink3}`}>
           Drafts are <strong>never</strong> auto-posted. The Copy button puts text on your clipboard;
           the Open HN button takes you to HN&apos;s reply form where YOU click submit.
         </footer>

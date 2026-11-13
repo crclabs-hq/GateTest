@@ -18,23 +18,17 @@ export const maxDuration = 15;
 
 interface RecommendRequest { url?: string }
 
-function parseUrl(input: string): URL | null {
+// One definition of "public" (Doctrine 4): the shared SSRF guard resolves the name and refuses
+// loopback, private, link-local, metadata, mesh and IPv6 equivalents. This route used to carry its own
+// string-prefix blocklist that missed IPv6 and every non-dotted spelling of an address.
+const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
+  resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
+};
+
+async function parseUrl(input: string): Promise<URL | null> {
   if (!input || typeof input !== "string") return null;
-  let raw = input.trim();
-  if (!raw) return null;
-  if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
-  try {
-    const u = new URL(raw);
-    if (
-      u.hostname === "localhost" ||
-      u.hostname.startsWith("127.") ||
-      u.hostname.startsWith("10.") ||
-      u.hostname.startsWith("192.168.") ||
-      u.hostname.startsWith("169.254.") ||
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(u.hostname)
-    ) return null;
-    return u;
-  } catch { return null; }
+  const checked = await resolveAndValidateUrl(input);
+  return checked.ok ? checked.url : null;
 }
 
 // auth-public — pre-scan stack detection behind the homepage Hero and /web, /wp.
@@ -44,7 +38,7 @@ export async function POST(req: NextRequest) {
   try { body = await req.json(); } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
-  const parsed = parseUrl(body.url || "");
+  const parsed = await parseUrl(body.url || "");
   if (!parsed) {
     return NextResponse.json({
       error: "Please paste a valid public URL. Localhost and internal addresses are blocked.",

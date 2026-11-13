@@ -10,7 +10,8 @@
     "prebuild": "node ../scripts/generate-build-info.js && node ../scripts/generate-changelog.js --if-full-history && node ../scripts/generate-fp-ledger-stats.js --website-only",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "db:migrate": "node ../scripts/db-migrate.js"
   },
   "dependencies": {
     "@babel/generator": "7.29.8",
@@ -18,11 +19,14 @@
     "@babel/traverse": "7.29.8",
     "@babel/types": "7.29.8",
     "@neondatabase/serverless": "^1.0.2",
-    "@sentry/nextjs": "^10.51.0",
+    "@sentry/nextjs": "^10.76.2",
+    "@simplewebauthn/browser": "14.0.0",
+    "@simplewebauthn/server": "14.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.31.0",
-    "next": "16.3.1",
+    "next": "16.4.1",
+    "pg": "8.23.1",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "ssh2": "^1.17.0",

@@ -232,7 +232,7 @@ describe('runWorkerTick — idle', () => {
       runScan,
       sendCallback,
     });
-    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0 });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0, claimed: false });
     assert.strictEqual(qs.calls.reclaimStuck, 1, 'always reclaims first');
     assert.strictEqual(qs.calls.claimNextJob, 1);
   });
@@ -250,6 +250,35 @@ describe('runWorkerTick — idle', () => {
     });
     assert.strictEqual(result.ok, true);
     assert.strictEqual(result.idle, true);
+  });
+});
+
+describe('runWorkerTick — the claimed flag (queue drain, GT-F.120)', () => {
+  it('a tick that ran a job says claimed: true so the drain loop asks again at once', async () => {
+    const qs = makeQueueStore({ nextJob: makeJob({ host: 'github', triggered_by: 'webhook:c1' }) });
+    const result = await runWorkerTick({
+      sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback: async () => {},
+    });
+    assert.strictEqual(result.ran, 42);
+    assert.strictEqual(result.claimed, true);
+  });
+
+  it('control: an idle tick says claimed: false (the drain loop sleeps)', async () => {
+    const qs = makeQueueStore({ nextJob: null });
+    const result = await runWorkerTick({
+      sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback: async () => {},
+    });
+    assert.strictEqual(result.claimed, false);
+  });
+
+  it('control: a deferred tick (every slot taken) says claimed: false', async () => {
+    const qs = makeQueueStore({ nextJob: null });
+    qs.claimNextJobOutcome = async () => ({ job: null, deferred: 'slots_full', concurrency: { cap: 1 } });
+    const result = await runWorkerTick({
+      sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback: async () => {},
+    });
+    assert.strictEqual(result.deferred, 'slots_full');
+    assert.strictEqual(result.claimed, false);
   });
 });
 
@@ -626,7 +655,7 @@ describe('runWorkerTick — concurrency cap (GT-3.13)', () => {
   it('DEFERRED — due work but no free slot: { ok, deferred: "concurrency-cap", concurrency, reclaimed }, not idle', async () => {
     const qs = withOutcome(makeQueueStore({ reclaimCount: 1 }), { job: null, deferred: 'concurrency-cap', concurrency: 2 });
     const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: noCallback });
-    assert.deepStrictEqual(result, { ok: true, deferred: 'concurrency-cap', concurrency: 2, reclaimed: 1 });
+    assert.deepStrictEqual(result, { ok: true, deferred: 'concurrency-cap', concurrency: 2, reclaimed: 1, claimed: false });
     assert.strictEqual(result.idle, undefined, 'a deferral is never reported as idle');
     assert.strictEqual(qs.calls.claimNextJobOutcome, 1);
     assert.strictEqual(qs.calls.claimNextJob, 0, 'the outcome form is used when the store has it');
@@ -636,7 +665,7 @@ describe('runWorkerTick — concurrency cap (GT-3.13)', () => {
   it('CONTROL — nothing due is still idle (and carries no deferral)', async () => {
     const qs = withOutcome(makeQueueStore(), { job: null, deferred: null, concurrency: 2 });
     const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: noCallback });
-    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0 });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0, claimed: false });
   });
 
   it('CONTROL — a claimed job still runs normally through the outcome form', async () => {
@@ -677,7 +706,7 @@ describe('runWorkerTick — concurrency cap (GT-3.13)', () => {
     const qs = makeQueueStore({ nextJob: null });
     assert.strictEqual(qs.claimNextJobOutcome, undefined);
     const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: noCallback });
-    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0 });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0, claimed: false });
     assert.strictEqual(qs.calls.claimNextJob, 1);
   });
 
@@ -1217,7 +1246,7 @@ describe('runWorkerTick — reclaim dead-letters (worker lost MAX_ATTEMPTS times
     const qs = makeQueueStore({ reclaimCount: 2, reclaimDead: [], nextJob: null });
     const { calls, sendCallback } = recorder();
     const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback });
-    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 2 });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 2, claimed: false });
     assert.strictEqual(calls.length, 0, 'a requeued row is still in flight; nobody is told anything');
   });
 
@@ -1280,7 +1309,7 @@ describe('runWorkerTick — reclaim dead-letters (worker lost MAX_ATTEMPTS times
     qs.reclaimStuck = async () => 0;
     const { calls, sendCallback } = recorder();
     const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback });
-    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0 });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0, claimed: false });
     assert.strictEqual(calls.length, 0);
   });
 });

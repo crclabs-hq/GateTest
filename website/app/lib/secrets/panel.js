@@ -147,6 +147,7 @@ async function buildListing(d) {
   try {
     rows = await d.store.list();
   } catch (err) {
+    if (err && err.code === 'schema_not_checked') throw err; // the route answers 503 not_checked, not an empty panel
     storeError = storeError || `database_unavailable: ${errReason(err)}`;
   }
   const byName = new Map(rows.map((r) => [r.name, r]));
@@ -233,8 +234,10 @@ async function applyNow(d) {
   let result;
   try {
     entries = await d.store.readAll();
-  } catch {
-    result = { applied: false, reason: 'store_unavailable', path: d.unitEnvFile, count: 0 };
+  } catch (err) {
+    // Nothing is rendered: no empty env file, no partial one. A schema the ledger cannot vouch for is not_checked.
+    const nc = Boolean(err && err.code === 'schema_not_checked');
+    result = { applied: false, reason: nc ? 'not_checked' : 'store_unavailable', path: d.unitEnvFile, count: 0 };
   }
   if (!result) {
     const allowRemoving = [...(d.allowRemoving || []), ...(await deletedSinceRender(d.store, d.unitEnvFile, d.fs || nodeFs))];
@@ -253,6 +256,7 @@ async function applyNow(d) {
   const out = { applied: result.applied, path: result.path, count: result.count };
   if (result.auditWritten === false) out.auditWritten = false;
   if (result.reason) out.reason = result.reason;
+  if (result.reason === 'not_checked') out.state = 'not_checked';
   if (result.dropped) out.dropped = result.dropped;
   return out;
 }
@@ -306,7 +310,11 @@ async function auditProof(d, liveness, stored, persisted, values) {
  */
 async function verifyOne(d) {
   let storedNames = new Set();
-  try { storedNames = new Set((await d.store.list()).map((r) => r.name)); } catch { storedNames = new Set(); }
+  try { storedNames = new Set((await d.store.list()).map((r) => r.name)); } catch (e) {
+    // A schema the ledger cannot vouch for is not checked: no probe of a value nobody could read (503).
+    if (e && e.code === 'schema_not_checked') throw e;
+    storedNames = new Set();
+  }
   const resolve = resolver(d.store, d.runtimeEnv, storedNames);
   const pairs = ['STRIPE_SECRET_KEY', 'RESEND_API_KEY', 'GATETEST_APP_ID', 'GATETEST_PRIVATE_KEY', 'ANTHROPIC_API_KEY'];
   const values = new Map();

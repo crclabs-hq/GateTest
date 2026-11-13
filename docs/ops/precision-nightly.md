@@ -331,3 +331,15 @@ runner's wall time per shard; which toolchains the runner has (and so how
 many `unit-tests:run` findings are environment there); whether the runner
 user is root; the determinism step's wall time on the runner; the artifact
 upload on a shared-checkout runner.
+
+## Nightly record (GT-F.29, GT-F.79)
+
+| Date read | What was read | Result |
+|---|---|---|
+| 2026-10-31 | `gluecron_list_workflow_runs` for `ccantynz/gatetest`, `event=schedule`, `branch=main` (newest 100 and the `failure` filter at offset 150) | **NOT CHECKED.** The tool has no workflow filter, and every row returned belongs to workflow `48526966` — the 5-minute cron-ticks workflow (deleted by PR 7088; last run 2026-10-26 19:05Z, run 4124). No "Precision corpus" run, commit, conclusion or NodeGoat count was read, so the 2026-10-26 05:00Z night and the nights since are unrecorded. |
+| 2026-10-31 | "Precision corpus — Nightly" run #23 (id `90656412-506e-4d11-aab9-b645b7f524f9`), `workflow_dispatch` on main at `967347ed`, 09:00-09:18Z, read with `gluecron_get_workflow_logs` | **success. PRECISION VERDICT: GREEN, 20 of 20 repos measured, every one within its bound.** express 0/0, flask 1/1, fastify 0/0, got 0/0, hono 6/6, zod 0/0, django 19/19, rails 9/9, spring-petclinic 7/7, gin 0/0, axum 4/4, laravel 0/0, cleanarchitecture 3/3, ktor 1/1, vapor 0/0, nest 0/0, trpc 6/6, apollo-server 0/0, prisma 5/5 (blocking/ceiling), NodeGoat 43 against a floor of 40. Manual dispatch; Gluecron schedules silent since 2026-10-26. |
+
+Run #23 read NodeGoat 43 on main; the floor stays 40 until the whole-corpus
+generator rewrites precision.json (it alone writes that file), then ratchet to 43. Next read: get the
+Precision workflow's id and list its runs, then record per run the date,
+commit, conclusion, NodeGoat blocking count and any repo over its ceiling.

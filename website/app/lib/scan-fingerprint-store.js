@@ -24,6 +24,7 @@
 
 const crypto = require('crypto');
 const { siteHost } = require('./site-url');
+const { assertSchema } = require('./migrate/require-schema');
 
 /**
  * Stable salt for repo-URL hashing. NOT a secret — it's just a domain
@@ -59,9 +60,9 @@ function hashRepoUrl(repoUrl) {
 }
 
 /**
- * Ensure the scan_fingerprint table exists. Idempotent. Includes the
- * GIN index on framework_versions so JSON-shaped lookups ("all repos
- * with next >= 16") run in milliseconds against millions of rows.
+ * The scan_fingerprint table and its six indexes (two GIN) are owned by
+ * website/migrations/schema (ADR-003). A database behind the schema throws
+ * schema_not_checked.
  *
  * @param {Function} sql - tagged-template SQL function
  */
@@ -69,46 +70,7 @@ async function ensureScanFingerprintTable(sql) {
   if (typeof sql !== 'function') {
     throw new Error('ensureScanFingerprintTable: sql is required');
   }
-  await sql`CREATE TABLE IF NOT EXISTS scan_fingerprint (
-    id BIGSERIAL PRIMARY KEY,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    -- Spelled out rather than interpolated from siteHost(): this is a tagged
-    -- SQL template, so an interpolation becomes a BOUND PARAMETER and a
-    -- parameter is not valid in DDL. It is close to inert either way —
-    -- insertFingerprint() always passes an explicit host (defaulting to
-    -- siteHost()), and editing a DEFAULT does not migrate an existing table,
-    -- so rows created before the .ai -> .io move keep their old host value.
-    host TEXT NOT NULL DEFAULT 'gatetest.io',
-    repo_url_hash TEXT NOT NULL,
-    tier TEXT NOT NULL,
-    framework_versions JSONB NOT NULL DEFAULT '{}'::jsonb,
-    language_mix JSONB NOT NULL DEFAULT '{}'::jsonb,
-    module_findings JSONB NOT NULL DEFAULT '{}'::jsonb,
-    fix_outcomes JSONB NOT NULL DEFAULT '{}'::jsonb,
-    total_findings INT NOT NULL DEFAULT 0,
-    total_fixed INT NOT NULL DEFAULT 0,
-    duration_ms INT,
-    fingerprint_signature TEXT NOT NULL
-  )`;
-  // Time-series queries: "scans in last 7 days for this host"
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_fingerprint_created
-    ON scan_fingerprint (host, created_at DESC)`;
-  // Repo-history queries: "every prior scan of this repo"
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_fingerprint_repo
-    ON scan_fingerprint (repo_url_hash, created_at DESC)`;
-  // Stack-similarity queries: "all repos with next 16 + react 19"
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_fingerprint_framework
-    ON scan_fingerprint USING GIN (framework_versions)`;
-  // Pattern-similarity queries: "all repos that hit this finding cluster"
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_fingerprint_module
-    ON scan_fingerprint USING GIN (module_findings)`;
-  // Tier-aggregate queries: "median findings for $99 customers this month"
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_fingerprint_tier
-    ON scan_fingerprint (tier, created_at DESC)`;
-  // Fast direct-signature lookup ("show me all repos that share my exact
-  // shape today" — used by the brain's similarity-first lookup)
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_fingerprint_signature
-    ON scan_fingerprint (fingerprint_signature)`;
+  await assertSchema(1);
 }
 
 /**

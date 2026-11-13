@@ -103,10 +103,10 @@ describe('scan/fix payment gate', () => {
     // goes through verifyFixPayment, and an inactive/unverifiable key returns.
     assert.match(
       scanFixSrc,
-      /const isAdmin = isAdminRequest\(req\);[\s\S]{0,1600}if \(mcpEntitlement\.state === "active"\) \{[\s\S]{0,300}\} else if \(!isAdmin\) \{\s*\n\s*const paymentCheck = await verifyFixPayment\(input\.sessionId\);/,
+      /const isAdmin = await isAdminRequestSameOriginAsync\(req\);[\s\S]{0,1600}if \(mcpEntitlement\.state === "active"\) \{[\s\S]{0,300}\} else if \(!isAdmin\) \{\s*\n\s*const paymentCheck = await verifyFixPayment\(input\.sessionId\);/,
       'scan/fix must call verifyFixPayment(input.sessionId) for non-admin requests without an active MCP subscription'
     );
-    const gate = scanFixSrc.slice(scanFixSrc.indexOf('const isAdmin = isAdminRequest(req);'), scanFixSrc.indexOf('await verifyFixPayment(input.sessionId)'));
+    const gate = scanFixSrc.slice(scanFixSrc.indexOf('const isAdmin = await isAdminRequestSameOriginAsync(req);'), scanFixSrc.indexOf('await verifyFixPayment(input.sessionId)'));
     assert.match(gate, /state === "inactive"\) \{\s*return NextResponse\.json/);
     assert.match(gate, /state === "not_checked"\) \{\s*return NextResponse\.json/);
   });

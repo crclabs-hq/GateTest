@@ -65,7 +65,7 @@ export function Artifacts() {
           <div>
             <div className="v2-kicker mb-3">{s.n}</div>
             <h3 className="v2-h2">{s.title}</h3>
-            <p className="mt-4 text-[15px] leading-relaxed text-[var(--v2-muted)] max-w-md">{s.body}</p>
+            <p className="mt-4 text-base leading-relaxed text-[var(--v2-muted)] max-w-md">{s.body}</p>
           </div>
           <div className="gh">
             <div className="gh-head"><span className="v2-mono">{s.lang}</span></div>

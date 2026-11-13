@@ -38,7 +38,7 @@ const faqItems = [
   },
   {
     q: "DeepSource has a free tier. Does GateTest?",
-    a: `GateTest charges per scan: $29 quick scan (4 modules), $99 full scan (${TOTAL_MODULES} modules). The open-source CLI runs quick and full scans locally for free, and the website offers a free preview scan. The key difference: GateTest's $99 scan includes AI code review, performance analysis, accessibility, visual regression, and 60+ other modules that require multi-tool subscriptions to replicate with DeepSource + extras.`,
+    a: `GateTest charges per scan: $29 quick scan (4 modules), $99 full scan (${TOTAL_MODULES} modules). The CLI runs quick and full scans locally for free, and the website offers a free preview scan. The key difference: GateTest's $99 scan includes AI code review, performance analysis, accessibility, visual regression, and 60+ other modules that require multi-tool subscriptions to replicate with DeepSource + extras.`,
   },
   {
     q: "Does GateTest's AI fix code like DeepSource's Autofix?",
@@ -54,7 +54,7 @@ const faqItems = [
   },
   {
     q: "Can GateTest replace DeepSource for continuous scanning?",
-    a: "Yes. Install the GateTest GitHub App (private beta today — the GitHub Action on the Marketplace runs the same gate in your CI now) and every push to your repo triggers a scan automatically — commit status posted, PR comment added, full report available. The Continuous plan ($49/month, one flat price for every repo in your org) is what enables scans on every push; the one-time tiers are single scans. Continuous includes unlimited deterministic scans plus a monthly AI-review allowance; fix PRs remain a per-scan purchase.",
+    a: "Yes. Install the GateTest GitHub App (the GitHub Action on the Marketplace runs the same gate in your CI now) and every push to your repo triggers a scan automatically — commit status posted, PR comment added, full report available. The Continuous plan ($49/month, one flat price for every repo in your org) is what enables scans on every push; the one-time tiers are single scans. Continuous includes unlimited deterministic scans plus a monthly AI-review allowance; fix PRs remain a per-scan purchase.",
   },
 ];
 
@@ -147,7 +147,7 @@ export default function DeepSourcePage() {
         <section className="mb-16">
           <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[560px]">
+            <table className="v2-table min-w-140">
               <thead>
                 <tr>
                   <th>Feature</th>

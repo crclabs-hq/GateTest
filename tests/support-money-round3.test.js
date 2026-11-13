@@ -25,7 +25,12 @@
 // Each block below was red on the head under review (e1afc352).
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The tables are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 
 const { handleChat, handleStatelessMessage, filesTicket, AGENT_ENABLED_ENV } = require('../website/app/lib/support/chat-handler');

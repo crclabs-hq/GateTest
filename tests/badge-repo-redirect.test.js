@@ -23,7 +23,10 @@ describe('/api/badge?repo= redirects to the graded badge', () => {
   const src = read('website/app/api/badge/route.ts');
   it('reads the repo param and redirects to /badge/{owner}/{repo}.svg', () => {
     assert.match(src, /searchParams\.get\("repo"\)/);
-    assert.match(src, /NextResponse\.redirect\(new URL\(`\/badge\/\$\{owner\}\/\$\{name\}\.svg`/);
+    // The host is the platform's own origin from site-url, never the request's (Host header).
+    assert.match(src, /NextResponse\.redirect\(siteUrl\(`\/badge\/\$\{owner\}\/\$\{name\}\.svg`\)/);
+    assert.match(src, /import \{ siteUrl \} from "@\/app\/lib\/site-url";/);
+    assert.doesNotMatch(src, /nextUrl\.origin/);
   });
   it('only for a well-formed owner/name — never an open redirect', () => {
     assert.match(src, /\/\^\[\\w\.-\]\+\\\/\[\\w\.-\]\+\$\/\.test\(repoParam\)/);

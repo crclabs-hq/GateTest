@@ -14,7 +14,7 @@
 
 import { cookies } from "next/headers";
 import Link from "next/link";
-import { getAdminLoginFromCookies } from "../../lib/admin-session";
+import { getAdminLoginFromCookiesAsync } from "../../lib/admin-session";
 import { ADMIN_READ_TIMEOUT_MS } from "../../lib/admin-fetch";
 import { PrimitivesFixture } from "./PrimitivesFixture";
 
@@ -37,7 +37,7 @@ export default async function AdminPrimitivesPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const adminLogin = getAdminLoginFromCookies(await cookies());
+  const adminLogin = await getAdminLoginFromCookiesAsync(await cookies());
   if (!adminLogin) {
     return (
       <div className="gt-admin-page">

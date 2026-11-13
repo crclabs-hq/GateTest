@@ -77,7 +77,8 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
+// The CLI with the first-party licence grant (ADR-011): licensed modules run on the corpus.
+const GATETEST = path.join(ROOT, 'scripts', 'lib', 'first-party-cli.js');
 const OUT_DEFAULT = path.join(ROOT, 'website', 'app', 'data', 'head-to-head.json');
 const { clone, removeTmp, MANIFEST } = require('./real-world-precision');
 const { runFreshScan } = require('./lib/fresh-scan-report');

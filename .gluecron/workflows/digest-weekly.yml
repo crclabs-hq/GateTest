@@ -54,3 +54,5 @@ jobs:
             process.stdout.write(`Digest complete — sent: ${n("sent")}, failed: ${n("failed")}, skipped: ${n("skipped")}\n`);
             if (n("failed") > 0) process.stdout.write(`WARNING: ${n("failed")} digest(s) failed to deliver — check the /api/digest logs on the box.\n`);
           '
+# Schedule re-sync (2026-10-31): Gluecron had never fired this file's cron (its stored
+# schedule list was never populated); a push touching the file re-syncs it. See docs/ops/off-github.md.

@@ -18,9 +18,8 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { LiveProbeRunner } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 const { AUTH_BYPASS_HEADERS } = require('../core/payload-library');
-const { authorize, AuthorizationRefusedError } = require('../core/authorization-gate');
 
 function isAuthBlocked(status) {
   return status === 401 || status === 403;
@@ -50,23 +49,15 @@ class LiveAuthBypassModule extends BaseModule {
       return;
     }
 
-    try {
-      await authorize({
-        url: baseUrl, consent: cfg.consent, actorId: cfg.actorId,
-        actorIp: cfg.actorIp, moduleName: 'liveAuthBypass',
-        dnsResolver: cfg.dnsResolver, auditDir: cfg.auditDir,
-      });
-    } catch (err) {
-      if (err instanceof AuthorizationRefusedError) {
-        result.addCheck('live-auth-bypass:refused', true, {
-          severity: 'info', message: `Authorization refused: ${err.reason}`, reason: err.reason,
-        });
-        return;
-      }
-      throw err;
+    // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
+    const prepared = await prepareLiveRunner(cfg, 'liveAuthBypass', baseUrl);
+    noteIgnoredConfig(result, 'live-auth-bypass', prepared);
+    if (prepared.refusal) {
+      recordNotTested(result, 'live-auth-bypass', prepared.refusal);
+      return;
     }
 
-    const runner = cfg.runner || new LiveProbeRunner(cfg.runnerOpts || {});
+    const runner = prepared.runner;
     const findings = [];
 
     for (const target of targets.slice(0, cfg.maxTargets || 50)) {

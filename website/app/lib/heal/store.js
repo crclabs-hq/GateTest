@@ -46,6 +46,8 @@
  * tagged-template (same DI as lib/medic/store.js).
  */
 
+const { assertSchema } = require('../migrate/require-schema');
+
 const HEAL_STATUSES = Object.freeze(['observed', 'diagnosed', 'proposed', 'failed', 'legacy']);
 
 /** Row kinds — ONE definition; every work-list read names one. */
@@ -61,60 +63,16 @@ function assertKind(kind) {
 /** The case evidence lists at most this many observed rows. */
 const OBSERVED_EVIDENCE_CAP = 10;
 
-async function ensureHealLogTable(sql) {
-  await sql`
-    CREATE TABLE IF NOT EXISTS heal_log (
-      id          BIGSERIAL PRIMARY KEY,
-      created_at  TIMESTAMPTZ DEFAULT NOW(),
-      sentry_id   TEXT,
-      repo_name   TEXT,
-      error_type  TEXT,
-      file_path   TEXT,
-      diagnosis   TEXT,
-      patch       TEXT,
-      confidence  TEXT,
-      github_url  TEXT,
-      duration_ms INT
-    )
-  `;
-  // Safe migration slot (same shape as usage-ledger.js): the pre-medic table
-  // exists in production, so columns are ADDED, never the CREATE edited.
-  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'observed'`;
-  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS medic_run_id INTEGER`;
-  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS proposal_url TEXT`;
-  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS observed_at TIMESTAMPTZ DEFAULT NOW()`;
-  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS failure_reason TEXT`;
-  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS target_json TEXT`;
-  // Rows the old route wrote already carry a diagnosis; the new default
-  // would read them as a backlog for the surgeon to spend on. Name them.
-  // A surgeon write sets diagnosis and status in ONE statement, so no row
-  // is ever observed with a diagnosis — the predicate is exact, and the
-  // statement is a no-op on every run after the first.
-  await sql`UPDATE heal_log SET status = 'legacy' WHERE status = 'observed' AND diagnosis IS NOT NULL`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_heal_log_status_observed ON heal_log (status, observed_at)`;
-  // Rung a part 2: the kind of the row and its dedupe key. Every row before
-  // this column is a Sentry row (the only writer until now), so the default
-  // names them; source_id is backfilled from sentry_id once and the
-  // statement is a no-op on every later run.
-  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'sentry'`;
-  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS source_id TEXT`;
-  await sql`UPDATE heal_log SET source_id = sentry_id WHERE source_id IS NULL AND sentry_id IS NOT NULL`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_heal_log_kind_source ON heal_log (kind, source_id)`;
-  return ensureUniqueSourceIndex(sql);
-}
-
 /**
- * The (kind, source_id) UNIQUE index that makes `observe`'s idempotence a
- * database fact (review of PR 6965, H2) — created only when the rows carry
- * no duplicate key: the legacy Sentry rows were deduped by application
- * code, so a duplicate pair may exist, and CREATE UNIQUE INDEX over one
- * would throw and take the sweep down with it. Measured first, every run;
- * skipped (with the count) while duplicates exist; a refusal from the
- * database is reported, never thrown. The answer is informational: the
- * medic keeps running either way.
+ * heal_log, its columns and its indexes (incl. the (kind, source_id) UNIQUE one) are owned by
+ * website/migrations/schema (ADR-003); a database behind it throws schema_not_checked.
+ * What stays here is the measurement the sweep summary carries: how many duplicate
+ * (kind, source_id) keys the rows hold. Duplicates mean the unique index could not exist, said
+ * in the answer, never thrown. The answer is informational: the medic keeps running either way.
  * @returns {Promise<{ duplicateKeys: number|null, uniqueIndex: string }>}
  */
-async function ensureUniqueSourceIndex(sql) {
+async function ensureHealLogTable(sql) {
+  await assertSchema(1);
   let duplicateKeys;
   try {
     const rows = await sql`
@@ -126,11 +84,6 @@ async function ensureUniqueSourceIndex(sql) {
   }
   if (duplicateKeys > 0) {
     return { duplicateKeys, uniqueIndex: `skipped: ${duplicateKeys} duplicate (kind, source_id) key(s) among the rows — review them before the index can exist` };
-  }
-  try {
-    await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_heal_log_kind_source_unique ON heal_log (kind, source_id) WHERE source_id IS NOT NULL`;
-  } catch (err) {
-    return { duplicateKeys, uniqueIndex: `refused: ${err instanceof Error ? err.message : String(err)}` };
   }
   return { duplicateKeys, uniqueIndex: 'ensured' };
 }

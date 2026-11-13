@@ -1,16 +1,62 @@
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   extractFindingType,
   diffedLines,
   extractBeforeSnippet,
   applyRecipe,
+  ensureRecipeTable,
+  recordRecipe,
+  lookupRecipe,
+  tryRecipeFix,
+  getRecipeStats,
 } = require('../website/app/lib/fix-recipe-store.js');
+const ledger = require('./helpers/schema-ledger');
 
-// Note: DB-dependent functions (recordRecipe, lookupRecipe, tryRecipeFix,
-// recordSuccessfulFixes, getRecipeStats) are not tested here — they require
-// a live Neon connection. Tested via integration tests against staging.
-// The pure helper functions below are the algorithmic core and are tested fully.
+// fix_recipes is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
+
+// The pure helper functions below are the algorithmic core and are tested fully. The
+// database-facing functions are checked here only for the schema gate (no DDL of their own;
+// not-checked when the ledger is behind); the SQL itself runs in tests/heavy/stores-schema-pg.test.js.
+
+function recorder(rows = []) {
+  const calls = [];
+  const sql = async (strings, ...values) => { calls.push({ text: strings.join('?'), values }); return rows; };
+  sql.calls = calls;
+  return sql;
+}
+
+describe('schema gate (no DDL; not checked when the ledger is behind)', () => {
+  it('with the schema current, lookupRecipe issues the SELECT and nothing else', async () => {
+    const sql = recorder([]);
+    assert.equal(await lookupRecipe({ sql, module: 'lint', issue: 'x', filePath: 'a.js' }), null);
+    assert.equal(sql.calls.length, 1);
+    assert.match(sql.calls[0].text, /SELECT before_snippet/);
+    await ensureRecipeTable(sql);
+    assert.equal(sql.calls.length, 1, 'ensureRecipeTable runs no DDL');
+  });
+
+  it('control: a schema behind the migrations is schema_not_checked and no statement is issued', async () => {
+    ledger.at(0);
+    const sql = recorder([]);
+    const notChecked = (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message);
+    await assert.rejects(() => ensureRecipeTable(sql), notChecked);
+    await assert.rejects(() => lookupRecipe({ sql, module: 'lint', issue: 'x', filePath: 'a.js' }), notChecked);
+    await assert.rejects(() => recordRecipe({ sql, module: 'lint', issue: 'x', filePath: 'a.js', beforeContent: 'a', afterContent: 'b' }), notChecked);
+    await assert.rejects(() => getRecipeStats(sql), notChecked);
+    assert.equal(sql.calls.length, 0);
+  });
+
+  it('control: tryRecipeFix keeps its documented fallback (null: the AI path) and never claims a recipe fix', async () => {
+    ledger.at(0);
+    const sql = recorder([{ before_snippet: 'a', after_snippet: 'b', confidence: 0.9 }]);
+    const out = await tryRecipeFix({ sql, content: 'a', filePath: 'a.js', issueObjects: [{ module: 'lint', issue: 'x' }] });
+    assert.equal(out, null);
+    assert.equal(sql.calls.length, 0);
+  });
+});
 
 // ---------------------------------------------------------------------------
 // extractFindingType

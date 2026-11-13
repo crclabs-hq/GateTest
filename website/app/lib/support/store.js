@@ -47,6 +47,7 @@
  */
 
 const crypto = require('node:crypto');
+const { assertSchema } = require('../migrate/require-schema');
 const { accountKeyForEmail } = require('../usage-ledger');
 const { redactCardData } = require('../feedback-redact');
 const { REASON_CONVERSATION_CAP, REASON_IP_CAP, REASON_DAILY_CAP, REASON_ESCALATION_CAP, REASON_ESCALATION_IP_CAP } = require('./budget');
@@ -86,69 +87,9 @@ function ownerKeyFor(sessionEmail) {
   return sessionEmail ? accountKeyForEmail(sessionEmail) : null;
 }
 
-async function ensureSupportSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS support_conversations (
-    id TEXT PRIMARY KEY,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    channel TEXT NOT NULL,
-    owner_key TEXT,
-    contact_email TEXT,
-    ip_key TEXT,
-    model_calls INTEGER NOT NULL DEFAULT 0,
-    last_state TEXT,
-    handoff_reason TEXT,
-    ticket_status TEXT NOT NULL DEFAULT 'none',
-    ticket_at TIMESTAMPTZ,
-    ticket_ref TEXT,
-    rating TEXT,
-    rated_at TIMESTAMPTZ
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_support_conversations_created ON support_conversations (created_at DESC)`;
-  await sql`CREATE TABLE IF NOT EXISTS support_messages (
-    id BIGSERIAL PRIMARY KEY,
-    conversation_id TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    role TEXT NOT NULL,
-    content TEXT NOT NULL,
-    state TEXT,
-    model_state TEXT,
-    citations TEXT
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_support_messages_conversation ON support_messages (conversation_id, id)`;
-  await sql`CREATE TABLE IF NOT EXISTS support_ip_calls (
-    ip_key TEXT NOT NULL,
-    day DATE NOT NULL,
-    calls INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (ip_key, day)
-  )`;
-  // Escalation-tier calls, counted beside all calls (budget.js sub-caps).
-  await sql`ALTER TABLE support_conversations ADD COLUMN IF NOT EXISTS escalations INTEGER NOT NULL DEFAULT 0`;
-  await sql`ALTER TABLE support_ip_calls ADD COLUMN IF NOT EXISTS escalations INTEGER NOT NULL DEFAULT 0`;
-  // Tickets per UTC day: one row per client key plus the 'global' row.
-  await sql`CREATE TABLE IF NOT EXISTS support_ticket_day (
-    scope TEXT NOT NULL,
-    day DATE NOT NULL,
-    n INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (scope, day)
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS support_rate_hits (
-    ip_key TEXT NOT NULL,
-    window_start TIMESTAMPTZ NOT NULL,
-    hits INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (ip_key, window_start)
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS support_spend_day (
-    day DATE PRIMARY KEY,
-    held_micros BIGINT NOT NULL DEFAULT 0,
-    booked_micros BIGINT NOT NULL DEFAULT 0
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS support_controls (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_by TEXT
-  )`;
+/** The tables, indexes and columns are owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureSupportSchema() {
+  await assertSchema(1);
 }
 
 // ── conversations ──────────────────────────────────────────────────────────

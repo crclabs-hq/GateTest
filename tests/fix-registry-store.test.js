@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
@@ -13,6 +13,11 @@ const {
   PAGE_SIZE,
   MAX_MESSAGE_CHARS,
 } = require('../website/app/lib/fix-registry-store');
+const ledger = require('./helpers/schema-ledger');
+
+// fix_registry is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 // ─── Helper — minimal sql mock ────────────────────────────────────────────────
 
@@ -22,8 +27,8 @@ function makeSql(rows = []) {
     calls.push({ strings: strings.join('?'), vals });
     return Promise.resolve(rows);
   };
-  tag.unsafe = (q) => {
-    calls.push({ unsafe: q });
+  tag.query = (q) => {
+    calls.push({ query: q });
     return Promise.resolve([]);
   };
   tag._calls = calls;
@@ -61,11 +66,12 @@ describe('recordFix', () => {
     );
   });
 
-  it('calls ensureTable before INSERT', async () => {
+  it('issues the INSERT and no DDL of its own', async () => {
     const sql = makeSql([{ id: 1n }]);
     await recordFix(sql, { repoName: 'owner/repo', prUrl: 'https://github.com/x/y/pull/1' });
-    const unsafeCalls = sql._calls.filter((c) => c.unsafe);
-    assert.ok(unsafeCalls.length > 0);
+    assert.equal(sql._calls.filter((c) => c.query).length, 0, 'no sql.query DDL script');
+    assert.equal(sql._calls.length, 1);
+    assert.match(sql._calls[0].strings, /INSERT INTO fix_registry/);
   });
 
   it('returns the inserted id', async () => {
@@ -93,7 +99,7 @@ describe('recordFix', () => {
     const longMsg = 'a'.repeat(MAX_MESSAGE_CHARS + 100);
     await recordFix(sql, { repoName: 'x/y', prUrl: 'https://p', message: longMsg });
     // Verify the last tagged SQL call used a truncated message value
-    const tagCalls = sql._calls.filter((c) => !c.unsafe);
+    const tagCalls = sql._calls.filter((c) => !c.query);
     const msgVal = tagCalls[tagCalls.length - 1]?.vals?.find(
       (v) => typeof v === 'string' && v.length <= MAX_MESSAGE_CHARS,
     );
@@ -196,14 +202,14 @@ describe('optOutRepo', () => {
   it('calls UPDATE with repo name', async () => {
     const sql = makeSql([]);
     await optOutRepo(sql, 'sensitive/repo');
-    const tagCalls = sql._calls.filter((c) => !c.unsafe);
+    const tagCalls = sql._calls.filter((c) => !c.query);
     assert.ok(tagCalls.length > 0);
   });
 
   it('does nothing for empty repoName', async () => {
     const sql = makeSql([]);
     await optOutRepo(sql, '');
-    const tagCalls = sql._calls.filter((c) => !c.unsafe);
+    const tagCalls = sql._calls.filter((c) => !c.query);
     assert.equal(tagCalls.length, 0);
   });
 
@@ -217,11 +223,22 @@ describe('optOutRepo', () => {
 // ─── ensureTable ──────────────────────────────────────────────────────────────
 
 describe('ensureTable', () => {
-  it('calls sql.unsafe with CREATE TABLE', async () => {
+  it('runs no DDL: the table belongs to the migration runner', async () => {
     const sql = makeSql([]);
     await ensureTable(sql);
-    const unsafeCalls = sql._calls.filter((c) => c.unsafe);
-    assert.ok(unsafeCalls.length > 0);
-    assert.ok(unsafeCalls[0].unsafe.includes('fix_registry'));
+    assert.equal(sql._calls.length, 0);
+  });
+
+  it('control: a schema behind the migrations is schema_not_checked from every operation, with no statement issued', async () => {
+    ledger.at(0);
+    const sql = makeSql([{ id: 1n }]);
+    const notChecked = (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message);
+    await assert.rejects(() => ensureTable(sql), notChecked);
+    await assert.rejects(() => recordFix(sql, { repoName: 'owner/repo', prUrl: 'https://github.com/x/y/pull/1' }), notChecked);
+    await assert.rejects(() => listPublicFixes(sql), notChecked);
+    await assert.rejects(() => countPublicFixes(sql), notChecked);
+    await assert.rejects(() => getFixStats(sql), notChecked);
+    await assert.rejects(() => optOutRepo(sql, 'owner/repo'), notChecked);
+    assert.equal(sql._calls.length, 0);
   });
 });

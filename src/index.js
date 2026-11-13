@@ -7,15 +7,18 @@
 
 const { GateTestConfig, unknownNameError } = require('./core/config');
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
-const { ModuleRegistry } = require('./core/registry');
+const { ModuleRegistry, moduleLoadFailureError } = require('./core/registry');
 const { isHosted } = require('./core/hosted-mode');
 const { ClaudeMdParser } = require('./core/claude-md-parser');
 const { ConsoleReporter } = require('./reporters/console-reporter');
 const { JsonReporter } = require('./reporters/json-reporter');
 const { HtmlReporter } = require('./reporters/html-reporter');
 const { SarifReporter } = require('./reporters/sarif-reporter');
+const { GitlabReporter } = require('./reporters/gitlab-reporter');
 const { JunitReporter } = require('./reporters/junit-reporter');
 const { ComplianceReporter } = require('./reporters/compliance-reporter');
+const { CraReporter } = require('./reporters/cra-reporter');
+const { EaaReporter } = require('./reporters/eaa-reporter');
 const { GithubAnnotationsReporter } = require('./reporters/github-annotations-reporter');
 const { CiSummaryReporter } = require('./reporters/ci-summary-reporter');
 const { GateTestCache } = require('./core/cache');
@@ -126,6 +129,8 @@ class GateTest {
   async runModule(moduleName) {
     // Unregistered used to become a [SKIP] under GATE: PASSED with 0 checks.
     if (!this.registry.get(moduleName)) {
+      const reason = this.registry.loadFailure(moduleName);
+      if (reason) throw moduleLoadFailureError(moduleName, reason);
       throw unknownNameError('module', moduleName, this.registry.list());
     }
     return this._run([moduleName], { module: moduleName });
@@ -190,9 +195,13 @@ class GateTest {
     });
 
     // Register modules
-    const allModules = this.registry.getAll();
-    for (const [name, mod] of allModules) {
-      runner.register(name, mod);
+    // Only the modules this run names are required (GT-F.106): the rest stay
+    // unloaded. A name the registry cannot load is simply not registered, as
+    // before, and the runner reports it as not run.
+    for (const name of moduleNames || this.registry.list()) {
+      const mod = this.registry.get(name);
+      if (mod) runner.register(name, mod);
+      else if (this.registry.loadFailure(name)) runner.registerLoadFailure(name, this.registry.loadFailure(name));
     }
 
     // Attach reporters — skip ConsoleReporter in silent mode (e.g. MCP server).
@@ -207,8 +216,11 @@ class GateTest {
       new HtmlReporter(runner, this.config);
     }
     if (this.options.sarif && !noArtifacts) new SarifReporter(runner, this.config);
+    if (this.options.gitlab && !noArtifacts) new GitlabReporter(runner, this.config);
     if (this.options.junit && !noArtifacts) new JunitReporter(runner, this.config);
     if (this.options.compliance && !noArtifacts) new ComplianceReporter(runner, this.config);
+    if (this.options.cra && !noArtifacts) new CraReporter(runner, this.config);
+    if (this.options.eaa && !noArtifacts) new EaaReporter(runner, this.config);
     // Inline PR annotations — auto-on when running inside GitHub Actions
     // (the GITHUB_ACTIONS env var is set by every Actions runner). Customers
     // get red squiggles on the PR diff with zero configuration. Can be
@@ -277,6 +289,7 @@ module.exports = {
   JsonReporter,
   HtmlReporter,
   SarifReporter,
+  GitlabReporter,
   JunitReporter,
   GithubAnnotationsReporter,
   CiSummaryReporter,

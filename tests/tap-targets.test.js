@@ -79,8 +79,7 @@ describe('Navbar.tsx — shared chrome', () => {
     assert.match(m[1], /min-h-11/, `cls = "${m[1]}"`);
   });
 
-  it('desktop Install (Gluecron) / Scan free buttons are sized', () => {
-    assert.match(src, /className="inline-flex items-center min-h-6 px-3\.5 py-2[^"]*"/);
+  it('desktop Scan free button is sized', () => {
     // Scan free is filled everywhere but "/", where it steps down to an
     // outline (scanAction) — the sizing classes follow either branch.
     assert.match(src, /"btn-cta" : "[^"]*"\} inline-flex items-center min-h-6 px-4 py-2/);
@@ -104,9 +103,9 @@ describe('Navbar.tsx — shared chrome', () => {
     assert.match(account, /className="inline-flex items-center justify-center min-h-6 min-w-6 rounded-full"/, 'signed-in bar link');
   });
 
-  it('phone drawer Install / Scan free buttons are sized to 44px', () => {
+  it('phone drawer Scan free button is sized to 44px', () => {
     const count = (src.match(/flex items-center justify-center min-h-11 text-center px-4 py-3/g) || []).length;
-    assert.equal(count, 2, 'expected the drawer Install and Scan-free buttons both sized');
+    assert.equal(count, 1, 'expected the drawer Scan-free button sized');
   });
 });
 

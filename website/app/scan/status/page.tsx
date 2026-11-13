@@ -5,8 +5,11 @@ import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import FindingsPanel, { type Finding } from "@/app/components/FindingsPanel";
+import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components/ForensicFindingsTable";
+import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
+import { IconLock } from "@/app/components/v2/Icons";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
@@ -44,10 +47,12 @@ interface ScanResult {
   canRetry?: boolean;
   fixableIssues?: FixableIssue[];
   /** What the engine actually covered — /api/scan/run `coverage`. */
-  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null };
+  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null; licensedNotChecked?: { module: string; label: string; reason: string }[] };
   /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
   partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
   checked?: "full" | "partial" | "not_checked";
+  /** GT-F.99: a CI fix that could not run for this repository (`ci_fix.not_checked`); absent when none. */
+  ciFix?: { status: "not_checked"; sentence: string } | null;
   /** The engine's verdict and what the budget never started (`deferred[].module`): names the modules that did not run. */
   engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
 }
@@ -188,7 +193,7 @@ export default function ScanStatus() {
   // Setup the in-progress module grid from the REAL registry (the hosted
   // MCP manifest is generated from src/core/registry.js). The previous list
   // hand-typed 22 names, 7 of which are not GateTest modules at all, and
-  // showed "Module 3 of 22" for a 122-module scan (2026-08-18 audit).
+  // showed "Module 3 of 22" for a full-engine scan (2026-08-18 audit).
   useEffect(() => {
     if (!params.tier) return;
     const names = params.tier === "quick"
@@ -432,8 +437,8 @@ export default function ScanStatus() {
           {params.repo && (
             <p className="text-sm text-muted font-mono">{params.repo}</p>
           )}
-          <p className="mt-2 text-xs text-muted">
-            🔒 Your source is held only while the scan runs and never stored; findings stay in your scan history.
+          <p className="mt-2 text-xs text-muted flex items-center justify-center gap-1.5">
+            <IconLock size={12} className="shrink-0" />Your source is held only while the scan runs and never stored; findings stay in your scan history.
           </p>
           {/* Not checked — a fallback engine or the file cap must never wear "All Clear" unqualified. */}
           {cut && (
@@ -449,6 +454,12 @@ export default function ScanStatus() {
                 Rerun the scan, or contact{" "}
                 <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
               </p>
+            </div>
+          )}
+          {scanResult?.ciFix && (
+            <div role="status" data-ci-fix-not-checked className="mt-4 rounded-xl border border-border bg-[var(--surface-solid)] p-3 text-left text-sm text-foreground">
+              <p className="font-semibold">CI fix not checked</p>
+              <p className="mt-1">{scanResult.ciFix.sentence}</p>
             </div>
           )}
           {isComplete && notCheckedNotices(scanResult?.coverage).length > 0 && (
@@ -664,6 +675,15 @@ export default function ScanStatus() {
               </div>
             )}
 
+            {/* Forensic modules (forensicStub, errorSwallow) get their own table */}
+            {scanResult && scanResult.modules.some((m) => isForensicModule(m.name)) && (
+              <ForensicFindingsTable
+                state={isFailed ? "failed" : isComplete ? "complete" : "scanning"}
+                rows={forensicRowsFromModules(scanResult.modules)}
+                error={scanResult.error}
+              />
+            )}
+
             {/* Beautiful findings panel — severity, file:line, filter, search */}
             {scanResult && scanResult.modules.length > 0 && (
               <FindingsPanel
@@ -772,7 +792,7 @@ export default function ScanStatus() {
                               or paste a one-shot PAT instead &rarr;
                             </button>
                           </div>
-                          <p className="text-[11px] text-muted">
+                          <p className="text-2xs text-muted">
                             Sign-in uses GitHub OAuth — we get a token scoped to your repos,
                             you stay in control. See <Link href="/trust" className="text-accent-light hover:underline">/trust</Link>.
                           </p>
@@ -792,7 +812,7 @@ export default function ScanStatus() {
                             placeholder="ghp_… or github_pat_…"
                             className="w-full px-3 py-2 rounded-lg border border-border bg-[var(--surface-solid)]text-sm font-mono"
                           />
-                          <p className="text-[11px] text-muted mt-2 leading-relaxed">
+                          <p className="text-2xs text-muted mt-2 leading-relaxed">
                             Used <strong>only for this one fix request</strong>, never persisted,
                             never logged. Generate one at{" "}
                             <a
@@ -965,7 +985,7 @@ export default function ScanStatus() {
                       disabled={upgradingToFix}
                       className="group relative p-5 rounded-lg border-2 border-accent bg-[var(--surface-solid)]hover:bg-accent/5 hover:shadow-lg transition-all text-left ring-2 ring-accent/20 disabled:opacity-60"
                     >
-                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-[10px] font-bold uppercase tracking-wider">
+                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-2xs font-bold uppercase tracking-wider">
                         Most popular
                       </div>
                       <p className="text-xs uppercase tracking-wider text-accent font-semibold mb-1 mt-1">Recommended for you</p>

@@ -22,6 +22,8 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
+const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
+const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { computeGateVerdict, partialSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence } = require('./gate-verdict');
@@ -324,6 +326,7 @@ function notCheckedLines(scanResult, modules) {
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
   ];
   if (notRun.length) out.push(`> **Not checked:** ${notRun.join(', ')}`);
+  for (const l of licensedNotCheckedLines(scanResult.engineMeta)) out.push(`> **Not checked:** ${l}`);
   if (out.length) out.push('');
   return out;
 }
@@ -741,8 +744,12 @@ function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'adv
     && trustRecord.suppressed.some((f) => f && typeof f.inDiff === 'boolean'));
   const view = publicView(scanResult.findings, trustRecord, { placement: attributed ? 'diff' : 'none' });
   const note = view.note;
-  const live = reportable(view.findings);
-  const plan = planPublicComment({ findings: attributed ? newFindings(live) : live, scopeKnown: attributed });
+  // ADR-011: the free comment never lists a licensed module's findings; it
+  // counts the ones it would have listed and says so once, in the footer.
+  const scoped = attributed ? newFindings : (x) => x;
+  const live = reportable(view.findings).filter((f) => !isLicensedFinding(f));
+  const heldBack = scoped(reportable(view.findings).filter((f) => isLicensedFinding(f))).length;
+  const plan = planPublicComment({ findings: scoped(live), scopeKnown: attributed });
   if (plan.action === 'quiet' && note.loud) {
     return { action: 'post', body: softenedCleanBody({ note, marker: GATETEST_PR_COMMENT_MARKER, base: opts && opts.siteBase }), findings: [], attributed };
   }
@@ -760,8 +767,8 @@ function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'adv
   if (notChecked.length) lines.push('', ...notChecked);
   if (targetUrl) lines.push('', `[View full report](${withRef(targetUrl, 'pr-comment')})`);
   lines.push(...softeningLines(note));
-  lines.push(...publicFooterLines({ base: opts && opts.siteBase }), '', GATETEST_PR_COMMENT_MARKER);
-  return { action: 'post', body: lines.join('\n'), findings: plan.findings, attributed };
+  lines.push(...publicFooterLines({ base: opts && opts.siteBase, heldBack, usd: NO_SLOP_GATE_USD_PER_MONTH }), '', GATETEST_PR_COMMENT_MARKER);
+  return { action: 'post', body: lines.join('\n'), findings: plan.findings, attributed, heldBack };
 }
 
 /**

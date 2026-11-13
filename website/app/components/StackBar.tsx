@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
+import { monogram } from "../lib/monogram";
 
 /**
  * StackBar — cross-promotion block surfacing the three Craig-owned
@@ -12,6 +13,9 @@ import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
  * Author: GateTest session 016MgmXrLw4Y35fnyTBLS96m, 2026-05-13.
  */
 
+// Sibling badges use theme tokens only: the siblings are neutral, GateTest is the accent.
+const NEUTRAL_BADGE = "bg-background border border-border-strong text-foreground";
+
 const STACK_PRODUCTS = [
   {
     name: "GateTest",
@@ -19,7 +23,7 @@ const STACK_PRODUCTS = [
     href: "/",
     accent: "from-teal-500/20 to-transparent",
     badge: "G",
-    badgeColor: "bg-accent",
+    badgeColor: "bg-accent text-white",
     isHome: true,
   },
   {
@@ -27,19 +31,19 @@ const STACK_PRODUCTS = [
     tagline: "A git host, with its own CI gate.",
     href: "https://gluecron.com",
     external: true,
-    accent: "from-indigo-500/20 to-blue-500/10",
-    badge: "Gc",
-    badgeColor: "bg-indigo-500",
+    accent: "from-accent/10 to-transparent",
+    badge: monogram("Gluecron"),
+    badgeColor: NEUTRAL_BADGE,
   },
   {
     name: PLATFORM_NAME,
     tagline: "Scheduled jobs with a record per run.",
     href: PLATFORM_SITE_URL,
     external: true,
-    // No warm hues anywhere (owner design law): the badge is neutral slate.
-    accent: "from-slate-500/20 to-transparent",
-    badge: "Ct",
-    badgeColor: "bg-slate-600",
+    // No warm hues anywhere (owner design law): the badge is neutral.
+    accent: "from-accent/10 to-transparent",
+    badge: monogram(PLATFORM_NAME),
+    badgeColor: NEUTRAL_BADGE,
   },
 ];
 
@@ -76,14 +80,14 @@ export default function StackBar({ currentProduct = "GateTest" }: Props) {
                 <div
                   className={`w-7 h-7 rounded ${p.badgeColor} flex items-center justify-center flex-shrink-0`}
                 >
-                  <span className="text-white font-bold text-[10px] font-[var(--font-mono)]">
+                  <span className="font-bold text-2xs font-[var(--font-mono)]">
                     {p.badge}
                   </span>
                 </div>
                 <h3 className="font-bold text-sm">
                   {p.name}
                   {isCurrent && (
-                    <span className="ml-2 text-[10px] uppercase tracking-wide text-accent font-semibold">
+                    <span className="ml-2 text-2xs uppercase tracking-wide text-accent font-semibold">
                       you are here
                     </span>
                   )}
@@ -91,7 +95,7 @@ export default function StackBar({ currentProduct = "GateTest" }: Props) {
               </div>
               <p className="text-xs text-muted leading-relaxed">{p.tagline}</p>
               {!isCurrent && (
-                <p className="text-[11px] text-accent mt-3 font-semibold group-hover:underline">
+                <p className="text-2xs text-accent mt-3 font-semibold group-hover:underline">
                   {p.external ? "Visit →" : "Learn more →"}
                 </p>
               )}
@@ -124,7 +128,7 @@ export default function StackBar({ currentProduct = "GateTest" }: Props) {
           );
         })}
       </div>
-      <p className="text-[11px] text-muted text-center mt-6">
+      <p className="text-2xs text-muted text-center mt-6">
         Built by the same team. Each product is independent — use whichever solves your problem.
       </p>
     </section>

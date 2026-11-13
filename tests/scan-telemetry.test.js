@@ -14,6 +14,11 @@ const path = require('path');
 
 const scanTelemetry = require('../src/core/scan-telemetry');
 const uploader = require('../src/core/telemetry-uploader');
+const schemaLedger = require('./helpers/schema-ledger');
+
+// Tables are created by the migration runner (ADR-003); the stores under test only ask the ledger.
+beforeEach(() => schemaLedger.at(1));
+afterEach(() => schemaLedger.reset());
 
 // A runner-summary fixture in the real _buildSummary shape.
 function makeSummary() {
@@ -243,6 +248,8 @@ describe('scan-telemetry-sanitize — PII rejection', () => {
 // ---------------------------------------------------------------------------
 // Store + route structural wiring (DB path integration-tested at deploy).
 // ---------------------------------------------------------------------------
+const read_baseline = () => fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+
 describe('scan-telemetry store + route — wiring', () => {
   const STORE = path.join(__dirname, '..', 'website', 'app', 'lib', 'scan-telemetry-store.ts');
   const ROUTE = path.join(__dirname, '..', 'website', 'app', 'api', 'telemetry', 'scan', 'route.ts');
@@ -252,6 +259,20 @@ describe('scan-telemetry store + route — wiring', () => {
     assert.match(src, /scan-telemetry-sanitize/);
     assert.match(src, /export\s+async\s+function\s+recordScanBatch/);
     assert.match(src, /DATABASE_URL/); // graceful degradation guard present
+  });
+
+  it('store owns no DDL and asks the ledger before every query (schema behind = not-checked, no statement)', () => {
+    const src = fs.readFileSync(STORE, 'utf8');
+    assert.doesNotMatch(src, /CREATE\s+TABLE/i);
+    assert.doesNotMatch(src, /ALTER\s+TABLE/i);
+    assert.match(read_baseline(), /CREATE TABLE IF NOT EXISTS scan_findings/);
+    for (const fn of ['export async function recordScanBatch', 'export async function readRuleNoiseRows']) {
+      const body = src.slice(src.indexOf(fn));
+      const gate = body.indexOf('requireSchema(1)');
+      assert.ok(gate > 0, fn + ' asks the ledger');
+      assert.ok(gate < body.indexOf('getDb()'), fn + ' asks before it opens a connection');
+      assert.match(body.slice(gate, gate + 220), /if \(!gate\.ok\) return \{ ok: false,[^\n]*schema not checked: \$\{gate\.reason\}/);
+    }
   });
 
   it('route exports POST, is rate-limited, and 503s on persistence-unavailable', () => {
@@ -694,8 +715,10 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
 
   it('the schema migration is idempotent SQL: ADD COLUMN IF NOT EXISTS + a unique partial index + ON CONFLICT DO NOTHING', () => {
     const src = fs.readFileSync(path.join(APP, 'lib', 'usage-ledger.js'), 'utf8');
-    assert.match(src, /ADD COLUMN IF NOT EXISTS source_event_id TEXT/);
-    assert.match(src, /CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event\s+ON usage_events \(account_key, source_event_id\)\s+WHERE source_event_id IS NOT NULL/);
+    // The DDL is the baseline's (ADR-003); the writer keeps the idempotent insert.
+    const baseline = fs.readFileSync(path.join(APP, '..', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+    assert.match(baseline, /ADD COLUMN IF NOT EXISTS source_event_id TEXT/);
+    assert.match(baseline, /CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event ON usage_events \(account_key, source_event_id\) WHERE source_event_id IS NOT NULL/);
     assert.match(src, /ON CONFLICT DO NOTHING\s+RETURNING id/);
   });
 

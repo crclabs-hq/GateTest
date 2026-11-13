@@ -26,6 +26,7 @@ Every tool here was chosen because it is the **best in its class right now.** If
 | **UI components** | shadcn/ui + Radix UI (Craig-authorized 2026-08-12 — "should be available to us for any coding session to help with output/polish") | Pre-approved under Boss Rule #2. Base wired up: `cn()` in `website/app/lib/cn.ts`, `website/components.json`, and the four base deps. **`shadcn init` was deliberately NOT run** — its default tokens redefine `--muted` and `--accent`, which mean different things here (482 + 486 call sites). Read **`docs/UI-COMPONENTS.md`** before running `shadcn add`. |
 | **Hosting** | **Tallrig** (Craig's platform — named Vapron until 2026-09-14; 2026-07-14 cutover, re-confirmed "zero old services" 2026-07-23) | Deploy per `docs/deploy/VAPRON-DEPLOY.md` (file keeps its pre-rename name). Vercel is RETIRED for production — its GitHub integration may still build PR previews until Craig disconnects it. |
 | **Domain** | gatetest.io | Secured |
+| **Database driver** | `@neondatabase/serverless` (Neon hosts) and `pg` 8.23.1, node-postgres (the box's own PostgreSQL), chosen by `DATABASE_URL` in `website/app/lib/db-driver.js` (GT-4.4) | `pg` approved by Craig 2026-11-02 ("box 161 will be destroyed we need to create own very small database"; decides D-G). One client factory, Neon's calling convention either way; `GATETEST_DB_DRIVER=neon\|pg` overrides the URL; pool bounds `GATETEST_DB_POOL_MAX` (10), `GATETEST_DB_CONNECT_TIMEOUT_MS` (10000), `GATETEST_DB_IDLE_TIMEOUT_MS` (30000), `GATETEST_DB_STATEMENT_TIMEOUT_MS` (30000). The pool is a resource, not request state. Reversible: flip the URL back |
 
 ### Payments
 | Layer | Choice | Why |
@@ -73,6 +74,10 @@ BaseModule (abstract)
   └── Registered in src/core/registry.js
   └── Added to suites in src/core/config.js
 ```
+
+### Licensed modules (ADR-011)
+
+A module listed in `LICENSED_MODULES` (`src/core/licensed-modules.js`, module id to entitlement; today `noSlop` to `no-slop`) runs only when the run holds the entitlement. `resolveEntitlements` resolves once per run, in this order: a hosted dispatcher grant (`licensedModules` in the runner options, no network; a hosted run never takes the owner key or the environment key), the first-party `.gatetest.json` `owner` (`FIRST_PARTY_OWNER` in `src/core/admin-override.js`), then `GATETEST_API_KEY` verified by `src/core/license-client.js` against `POST /api/v1/license/verify` (5 s timeout). Anything else, including an unreachable verifier, is `not checked` and is recorded through the existing not-checked path (a passing info check marked `notChecked`, the module filed `skipped`); the exit code is unaffected. The key is read from the environment only, never from `.gatetest.json`, and is never logged. Local gating is a product boundary, not a cryptographic one (the engine is open JavaScript); the enforced boundary is hosted.
 
 ### Stateless control-plane rules (the Vercel-era "Serverless Rules", superseded 2026-10-23)
 The serverless checklist was contradicted by the system as built — every
@@ -209,7 +214,7 @@ GateTest/
 
 ## ENVIRONMENT VARIABLES (production host — Tallrig; see `docs/deploy/VAPRON-DEPLOY.md`)
 
-**Where values live (ADR-002, 2026-10-28):** Tallrig's tenant secrets panel is the source of truth for runtime secrets. The box pulls them every 5 minutes (and on "Pull now" in `/admin/secrets`) into `tallrig.env`; only catalogued names are accepted. Load order for the web unit: `.env.local` (bootstrap only) → `tallrig.env` → `platform.env` (local break-glass override, wins). Box runbook: `docs/ops/tallrig-env-pull.md`.
+**Where values live (ADR-007, 2026-10-31):** GateTest's own encrypted vault, edited at `/admin/secrets`, is the single source of truth for runtime secrets; it renders `platform.env`, the web unit's last `EnvironmentFile=`. Tallrig and Gluecron hold none and nothing is pulled from them. Load order for the web unit: `.env.local` (bootstrap only) → legacy `tallrig.env` (migration shim, absent once `scripts/deploy/import-tallrig-env.js` has run) → `platform.env`. Runbook: `docs/ops/secrets-panel.md`; decision: `docs/plans/ADR-007-secrets-platform-separation.md`.
 
 | Variable | Purpose |
 |----------|---------|
@@ -239,6 +244,7 @@ GateTest/
 | `RESEND_FROM` | Override the From address for digest emails (default: `GateTest <watchdog@gatetest.ai>`) |
 | `GATETEST_API_KEY` | *(MCP server env, not Vercel)* Premium MCP subscription key (`gtmcp_<64hex>`, 70 chars). Set in the MCP server's environment. Unlocks premium tools in `bin/gatetest-mcp.mjs`. Free tools work without it. |
 | `CRON_SECRET` | Cron-endpoint auth — the scheduler (Tallrig cron / systemd timer / GH Actions stopgap) sends `Authorization: Bearer <value>` to `/api/scan/worker/tick` (~2 min) and `/api/watches/tick` (~5 min). **Both endpoints fail closed without it (KI #57e), and nothing schedules them off-Vercel unless Vapron does (KI #41).** |
+| `GLUECRON_API_TOKEN` (estate sweep) | The nightly estate sweep (ADR-012) reads each registry repo's head with this token and POSTs `/api/estate/sweep` (`CRON_SECRET`-authed) from `gatetest-estate-sweep.timer`, 03:30 UTC. The repo list is `website/app/data/estate-repos.json`; estate scans feed the flywheel with `source=estate` (customer scans do not). |
 | `GATETEST_APP_ID` | GitHub App ID for the dual-host GitHub Marketplace distribution flow — backs the JWT (RS256) auth described above. |
 | `GATETEST_PRIVATE_KEY` | GitHub App private key (`.pem`) — pairs with `GATETEST_APP_ID` for JWT signing. |
 | `GATETEST_WEBHOOK_SECRET` | GitHub App webhook payload signature verification. |
@@ -272,6 +278,7 @@ pushed SHA (`runScan(repoUrl, tier, { ref })`), and responses carry
 `coverage { filesAnalysed, filesInRepo, truncated, engine }` so a customer can
 see how much of the repo the engine actually saw. `tests/scan-engine-dispatch.test.js`
 fails the suite if any path bypasses the dispatcher.
+The dispatcher derives `licensedModules` from the scan's tier (`website/app/lib/licensed-entitlement.js`); Quick and the free public-repo PR path carry none, and the comment and status page say so.
 
 **Why:** until 2026-08-18 only `/api/scan/run` bridged to the real engine; the
 worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a

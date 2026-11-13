@@ -28,6 +28,16 @@ const RULE_ID_RE = /^[A-Za-z0-9_.:@*-]{1,120}$/;
 // SURFACES; ledger: usage-ledger.js SURFACES). Anything else is not trusted.
 const LOCAL_SURFACES = Object.freeze(['cli', 'mcp', 'action', 'vscode']);
 
+// The sources a PUBLIC figure (the /noise page and /api/noise) may count: the
+// real surfaces plus the hosted scan route's own 'website' record. The
+// sanitizer keeps any other `source` string as sent, so a test, fixture or
+// probe row ('test', 'unknown', ...) is stored but never published (GT-F.27).
+const PUBLIC_FIGURE_SOURCES = Object.freeze([...LOCAL_SURFACES, 'website']);
+
+function isPublicFigureSource(v) {
+  return typeof v === 'string' && PUBLIC_FIGURE_SOURCES.includes(v);
+}
+
 // The client-minted per-scan id (engine: scan-telemetry.js eventId). Accepted only
 // as a UUID, so it cannot be used to smuggle text; anything else is dropped and
 // the record is simply not de-duplicable (an older client).
@@ -130,4 +140,4 @@ function sanitizeRecord(raw) {
   };
 }
 
-module.exports = { sanitizeRecord, LOCAL_SURFACES };
+module.exports = { sanitizeRecord, LOCAL_SURFACES, PUBLIC_FIGURE_SOURCES, isPublicFigureSource };

@@ -156,6 +156,15 @@ describe('publish — no provenance, checks first, smoke after', () => {
     }
   });
 
+  it('publishes both packages before verifying either: a slow-propagating CLI must not block the MCP publish', () => {
+    const cliPub = indexOfRun(/npm-release\.js publish\s*$/m);
+    const mcpPub = indexOfRun(/npm-release\.js publish --dir packages\/mcp-server/);
+    const cliVer = indexOfRun(/npm-release\.js verify\s*$/m);
+    const mcpVer = indexOfRun(/npm-release\.js verify --dir packages\/mcp-server/);
+    assert.ok(cliPub >= 0 && mcpPub > cliPub, 'cli publish, then mcp publish');
+    assert.ok(cliVer > mcpPub && mcpVer > cliVer, 'both publishes, then the cli smoke, then the mcp smoke');
+  });
+
   it('every script the workflow calls exists', () => {
     for (const rel of ['scripts/release/npm-release.js', 'scripts/install-workspaces.sh', 'scripts/run-tests.js', 'packages/mcp-server/package.json']) {
       assert.ok(fs.existsSync(path.join(ROOT, rel)), rel);

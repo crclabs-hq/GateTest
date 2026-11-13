@@ -26,6 +26,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -349,51 +350,57 @@ describe('console — a parameter flag is proven only for a module-private funct
 describe('console-intent — linear on large and deeply nested files (review of #6980)', () => {
   const { deliberateConsoleReason } = require('../src/core/console-intent');
   const { maskSource } = require('../src/core/source-strip');
-  const timed = (src) => {
+  // The input is built outside the clock; the thunk does only the measured scan.
+  const scan = (src) => {
     const raw = src.split('\n');
     const masked = maskSource(src, 'a.js').split('\n');
-    const t = Date.now();
-    raw.forEach((l, i) => { const k = l.indexOf('console.log'); if (k >= 0) deliberateConsoleReason(raw, masked, i, k); });
-    return Date.now() - t;
+    return () => { raw.forEach((l, i) => { const k = l.indexOf('console.log'); if (k >= 0) deliberateConsoleReason(raw, masked, i, k); }); };
   };
+  // Growth, not a wall clock (PR 7751 failed on a loaded runner): 8x the input costs ~8x the
+  // time when the scan is linear and ~64x under the quadratic / exponential bugs named below.
+  const SIZES = [250, 2000];
 
-  it('a 600 KB block with one call (16 s before the fix) stays under 2 s', () => {
-    let b = 'export function init(root) {\n  if (typeof window !== "undefined") {\n';
-    for (let i = 0; i < 16000; i++) b += `    var v${i} = compute(${i}, root);\n`;
-    b += '    console.log("ready");\n  }\n  return root;\n}\n';
-    assert.ok(b.length > 590000);
-    const ms = timed(b);
-    assert.ok(ms < 2000, `${ms} ms`);
+  it('a 600 KB block with one call (16 s before the fix) grows linearly with the block', async () => {
+    const build = (n) => {
+      let b = 'export function init(root) {\n  if (typeof window !== "undefined") {\n';
+      for (let i = 0; i < n * 8; i++) b += `    var v${i} = compute(${i}, root);\n`;
+      return `${b}    console.log("ready");\n  }\n  return root;\n}\n`;
+    };
+    assert.ok(build(2000).length > 590000);
+    await assertNotSuperlinear(assert, 'one call in a big block', (n) => scan(build(n)), { sizes: SIZES, targetMs: 30 });
   });
 
-  it('3 000 nested ifs around one call (186 s before) stay under 2 s', () => {
-    let b = 'export function g(x) {\n';
-    for (let i = 0; i < 3000; i++) b += 'if (x) {\n';
-    b += 'console.log(x);\n';
-    for (let i = 0; i < 3000; i++) b += '}\n';
-    b += '}\n';
-    const ms = timed(b);
-    assert.ok(ms < 2000, `${ms} ms`);
+  it('3 000 nested ifs around one call (186 s before) grow linearly with the depth', async () => {
+    const build = (n) => {
+      let b = 'export function g(x) {\n';
+      for (let i = 0; i < n * 1.5; i++) b += 'if (x) {\n';
+      b += 'console.log(x);\n';
+      for (let i = 0; i < n * 1.5; i++) b += '}\n';
+      return `${b}}\n`;
+    };
+    await assertNotSuperlinear(assert, 'nested ifs', (n) => scan(build(n)), { sizes: SIZES, targetMs: 30 });
   });
 
-  it('4 000 calls under 20 nested ifs (14 s before) stay under 2 s', () => {
-    let b = 'export function g(x) {\n';
-    for (let i = 0; i < 20; i++) b += 'if (x) {\n';
-    for (let k = 0; k < 4000; k++) b += `console.log(x, ${k}); y${k}();\n`;
-    for (let i = 0; i < 20; i++) b += '}\n';
-    b += '}\n';
-    const ms = timed(b);
-    assert.ok(ms < 2000, `${ms} ms`);
+  it('4 000 calls under 20 nested ifs (14 s before) grow linearly with the call count', async () => {
+    const build = (n) => {
+      let b = 'export function g(x) {\n';
+      for (let i = 0; i < 20; i++) b += 'if (x) {\n';
+      for (let k = 0; k < n * 2; k++) b += `console.log(x, ${k}); y${k}();\n`;
+      for (let i = 0; i < 20; i++) b += '}\n';
+      return `${b}}\n`;
+    };
+    await assertNotSuperlinear(assert, 'many calls, nested ifs', (n) => scan(build(n)), { sizes: SIZES, targetMs: 30 });
   });
 
-  it('4 000 calls in one else block of a reporter, and 4 000 debug-guarded calls, stay under 2 s', () => {
-    let b = 'export function g(cb, opts, x) {\n  if (cb) { cb(x) } else {\n';
-    for (let k = 0; k < 4000; k++) b += `    console.log(x);\n`;
-    b += '  }\n';
-    for (let k = 0; k < 4000; k++) b += `  if (opts.debug) console.log(x, ${k});\n`;
-    b += '}\n';
-    const ms = timed(b);
-    assert.ok(ms < 2000, `${ms} ms`);
+  it('4 000 calls in one else block of a reporter, and 4 000 debug-guarded calls, grow linearly', async () => {
+    const build = (n) => {
+      let b = 'export function g(cb, opts, x) {\n  if (cb) { cb(x) } else {\n';
+      for (let k = 0; k < n * 2; k++) b += `    console.log(x);\n`;
+      b += '  }\n';
+      for (let k = 0; k < n * 2; k++) b += `  if (opts.debug) console.log(x, ${k});\n`;
+      return `${b}}\n`;
+    };
+    await assertNotSuperlinear(assert, 'reporter else block and guarded calls', (n) => scan(build(n)), { sizes: SIZES, targetMs: 30 });
   });
 });
 

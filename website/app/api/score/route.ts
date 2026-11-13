@@ -19,10 +19,10 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { neon } from "@neondatabase/serverless";
+import { createSql } from "@/app/lib/db-driver.js";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
-import { hashRepoUrl } from "@/app/lib/scan-history-store";
+import { getLatestScanForRepo, countModuleStatuses, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 
 function computeScore(scan: {
   issues: number;
@@ -122,38 +122,27 @@ function buildBadgeSvg(owner: string, repo: string, score: number, grade: string
  * scanned — better than deriving a grade from a fix log that cannot express
  * pass or fail.
  */
-async function getLatestScan(owner: string, repo: string) {
+async function getLatestScan(owner: string, repo: string, host: string) {
   const dbUrl = process.env.DATABASE_URL;
   if (!dbUrl) return null;
 
   try {
-    const sql = neon(dbUrl);
+    const sql = createSql(dbUrl);
     // Scans are stored under a hash of the repo URL, never the cleartext URL.
-    const repoHash = hashRepoUrl(`https://github.com/${owner}/${repo}`);
-
-    const rows = await sql`
-      SELECT tier, total_issues, total_modules, module_summary,
-             scanned_at AS "scannedAt"
-      FROM scan_history
-      WHERE repo_hash = ${repoHash}
-      ORDER BY scanned_at DESC
-      LIMIT 1
-    `;
-
-    if (rows.length === 0) return null;
-    const r = rows[0] as {
+    // One named host only (default github.com): a same-named repo on another
+    // host must never supply the score shown for this one.
+    const r = (await getLatestScanForRepo(sql, owner, repo, host)) as {
       tier: string;
       total_issues: number;
       total_modules: number;
       module_summary: Array<{ name: string; status: string; issues: number }> | null;
       scannedAt: string;
-    };
+    } | null;
+    if (!r) return null;
 
-    const summary = Array.isArray(r.module_summary) ? r.module_summary : [];
-    // A module counts as passed only if it says so. An unrecognised status is
-    // NOT counted as a pass — inventing passes is how the previous version
-    // flattered every grade.
-    const modulesPassed = summary.filter((m) => m && m.status === 'pass').length;
+    // A module counts as passed only if its status normalises to passed. An
+    // unrecognised status is counted as unknown, not as a pass.
+    const modulesPassed = countModuleStatuses(r.module_summary).passed;
 
     return {
       issues: Number(r.total_issues) || 0,
@@ -177,7 +166,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "owner and repo are required" }, { status: 400 });
   }
 
-  const scan = await getLatestScan(owner, repo);
+  const host = searchParams.get("host") || "github.com";
+  if (!(SCAN_HOSTS as string[]).includes(host)) {
+    return NextResponse.json({ error: `host must be one of: ${SCAN_HOSTS.join(", ")}` }, { status: 400 });
+  }
+
+  const scan = await getLatestScan(owner, repo, host);
 
   if (!scan) {
     if (format === "badge") {

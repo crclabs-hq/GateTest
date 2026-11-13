@@ -60,6 +60,7 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { compareScreenshots } = require('../core/visual-diff-engine');
 const { botUserAgent } = require('../core/site-url');
+const { guardBrowser } = require('../core/ssrf-guard');
 
 const ENGINES = ['chromium', 'firefox', 'webkit'];
 const REFERENCE_ENGINE = 'chromium';
@@ -123,17 +124,17 @@ class CrossBrowserModule extends BaseModule {
 
     const engineResults = {};
     for (const engine of ENGINES) {
-      engineResults[engine] = await this._captureEngine(playwright, engine, baseUrl, moduleCfg);
+      engineResults[engine] = await this._captureEngine(playwright, engine, baseUrl, moduleCfg, this._isHosted(config));
     }
 
     this._report(result, engineResults, baseUrl, moduleCfg);
   }
 
-  async _captureEngine(playwright, engine, url, moduleCfg) {
+  async _captureEngine(playwright, engine, url, moduleCfg, hosted) {
     const timeout = moduleCfg.timeout || 20000;
     let browser;
     try {
-      browser = await playwright[engine].launch({ headless: true, timeout: 15000 });
+      browser = guardBrowser(await playwright[engine].launch({ headless: true, timeout: 15000 }), hosted);
     } catch (err) {
       return { launched: false, skipReason: err && err.message ? err.message.split(/\r?\n/)[0] : String(err) };
     }

@@ -18,6 +18,7 @@
 const path = require('path');
 const fs = require('fs');
 const { GateTest } = require('../src/index');
+const { siteUrl: publicSiteUrl } = require('../src/core/site-url');
 // Argument parsing lives in src/core so it can be unit-tested — this file
 // runs main() at import time and exports nothing, so anything defined here
 // is unreachable from a test. See the module header for the silent
@@ -37,12 +38,15 @@ const { resolveReportDir, resolveMemoryRoot, ENV_REPORT_DIR, ENV_NO_ARTIFACTS, D
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
 const { CI_HOST_IDS } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
+const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/registry');
 
 /** The usage error for a --module / --suite name that does not exist, or null. */
 function unknownRunName(gatetest, args) {
   try {
     if (args.module) {
       if (!gatetest.registry.get(args.module)) {
+        const reason = gatetest.registry.loadFailure(args.module);
+        if (reason) throw moduleLoadFailureError(args.module, reason);
         throw unknownNameError('module', args.module, gatetest.registry.list());
       }
     } else if (args.suite) {
@@ -50,7 +54,7 @@ function unknownRunName(gatetest, args) {
     }
     return null;
   } catch (err) {
-    if (err && err.code === 'GATETEST_UNKNOWN_NAME') return err.message;
+    if (err && (err.code === 'GATETEST_UNKNOWN_NAME' || err.code === MODULE_LOAD_FAILED)) return err.message;
     throw err;
   }
 }
@@ -85,9 +89,9 @@ const HELP = `
                                      subcommand). Useful for unambiguous
                                      scripts.
     gatetest verify-report <file>    Check a report's signature + findings digest
-    gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
+    gatetest grade | comment-summary | check-run | ci-fix | suggestions | track-non-fixable
                                      The CI Action's helper steps (grade, PR
-                                     summary comment, AI auto-repair, inline
+                                     summary comment, check run, AI auto-repair, inline
                                      suggestions, issue tracking). They read
                                      the job's env and post to the git host
                                      named by GITHUB_API_URL (GitHub or
@@ -152,6 +156,10 @@ const HELP = `
                        nuclear / the GitHub Action, where a CI runner can
                        afford a complete pass.
     --module <name>    Run a specific module by name
+                       Licensed modules (noSlop, the No-Slop Gate, $49/mo
+                       per org) run only with a key in GATETEST_API_KEY;
+                       without one they report "not checked" and the exit
+                       code is unaffected. ${publicSiteUrl('/pricing')}
     --skip-module <name>
                        Skip a specific module within the chosen suite.
                        Repeatable. Useful for CI gates that want most of
@@ -315,6 +323,8 @@ const HELP = `
                        Alias: --files.
     --sarif            Output results in SARIF format (for GitHub Security)
     --junit            Output results in JUnit XML format (for CI)
+    --gitlab           Write GitLab Code Quality (gl-code-quality-report.json) and
+                       SAST (gl-sast-report.json) reports for the merge request widget
     --offline          Air-gapped mode: nothing leaves this machine. No
                        telemetry upload, no AI calls (--fix / --auto-pr are
                        refused with a message, not silently skipped), no
@@ -326,6 +336,28 @@ const HELP = `
                        provenance (${DEFAULT_REPORT_DIR}/gatetest-compliance-*).
                        A control is PASS only when a mapped module ran and
                        found nothing; "not checked" is printed, never hidden.
+    --cra              Write the EU Cyber Resilience Act evidence pack: a
+                       CycloneDX 1.5 SBOM from package-lock.json, signed like
+                       every report (${DEFAULT_REPORT_DIR}/gatetest-cra-*).
+                       Other lockfiles are listed as not checked; conformity
+                       is not certified.
+    --eaa              Write the European Accessibility Act evidence pack from
+                       the accessibility module (add --module accessibility):
+                       findings mapped to WCAG 2.1 AA criteria, a DRAFT
+                       accessibility statement, and what is not covered
+                       (manual and assistive-technology testing, non-web
+                       content), signed like every report
+                       (${DEFAULT_REPORT_DIR}/gatetest-eaa-*). Evidence, not a
+                       verdict; not run means "not checked".
+    --pci <url>        Write the PCI DSS 6.4.3 / 11.6.1 payment-page script
+                       evidence pack for one page: every script (external,
+                       inline, and runtime-added when a browser is present)
+                       with its sha256, SRI, CSP coverage and first/third
+                       party, signed like every report
+                       (${DEFAULT_REPORT_DIR}/gatetest-pci-*). Change detection
+                       compares to --pci-baseline <file> (default: the
+                       previous gatetest-pci-latest.json); with none it says
+                       "not checked". Not a QSA assessment or certification.
     --github-annotations
                        Emit GitHub Actions workflow commands so findings
                        appear as inline annotations on the PR diff (red
@@ -439,6 +471,7 @@ const HELP = `
                        and the human report go to stderr instead. Shape:
                          { url, pagesScanned, generatedAt, result, exitCode,
                            findings: [ { type, severity, message, url, pages? } ],
+                           timing?, pageTimings?, indexability?, politeness?,
                            pageChecks?: { crawled, checked, notChecked, cap } }
                        Default (no flag): unchanged text output.
                        --crawl alone runs the crawl (liveCrawler) only.
@@ -473,6 +506,20 @@ const HELP = `
     --crawl-storage-state <file>   Playwright storage-state JSON for a fully
                        logged-in browser crawl (export via
                        npx playwright codegen --save-storage=state.json <url>)
+    --crawl-allow-sensitive-auth  Also request the sensitive auth URLs a crawl never
+                       touches by default (password reset, forgot-password,
+                       magic link, 2FA/OTP, verify-email, unsubscribe, logout,
+                       delete-account). For the owner's own authenticated runs;
+                       a link that requires POST is never requested. Without it
+                       the report says "N sensitive auth URLs not fetched".
+                       robots.txt Disallow is always honoured for fetching
+                       ("N pages not fetched (robots.txt Disallow)", assets as
+                       "N assets not checked"); skipped URLs make the result
+                       "ALL CLEAR (N URLs not fetched: ...)", never a bare
+                       ALL CLEAR. A Crawl-delay is applied up to 10s and
+                       reported. With the browser engine, what Chromium loads
+                       for a page itself is outside this policy and reported
+                       as not checked.
     --hosts a.example,b.example  Extra hosts for the estate module (--module estate; URL from
                        modules.estate.url in .gatetest.json)
     --feedback         Show the latest crawl feedback report
@@ -534,13 +581,17 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'gitlab-mr-note', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
     // — the Action's helper steps, defined once in src/core/action-steps.js
     // so action.yml and the public thin action run the same entry point.
     const code = await runActionStep(first, rawArgs.slice(1));
     process.exit(code);
+  }
+  if (first === 'gitlab-mr-note') {
+    // gatetest gitlab-mr-note: post/update the merge request note (GitLab component); never fails the job
+    process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
   }
   if (first === 'verify-report') {
     // gatetest verify-report <report.json> [--key <key>]
@@ -905,6 +956,7 @@ async function main() {
     ...(fileFilter ? { changedFiles: fileFilter } : {}),
     silent: jsonMode,
     sarif: args.sarif || false,
+    gitlab: args.gitlab || false,
     // --all restores the full per-module finding dump. Default output is a
     // ranked shortlist: 813 streamed warnings reads as noise and the
     // developer stops running the tool.
@@ -914,6 +966,8 @@ async function main() {
     timings: args.timings || false,
     junit: args.junit || false,
     compliance: args.compliance || false,
+    cra: args.cra || false,
+    eaa: args.eaa || false,
     githubAnnotations: args.githubAnnotations || false,
     // Report-only mode — gate reports findings but never fails the
     // workflow on them. Strict mode (default OFF) reverses this and
@@ -946,7 +1000,9 @@ async function main() {
   const nameProblem = unknownRunName(gatetest, args);
   if (nameProblem) {
     console.error(`[GateTest] Error: ${nameProblem}`);
-    console.error('[GateTest] Nothing was scanned. `gatetest --list` shows every module and suite.');
+    console.error(nameProblem.includes('NOT CHECKED')
+      ? '[GateTest] Nothing was scanned. Fix the load error above, or run `gatetest --list` for the modules that do load.'
+      : '[GateTest] Nothing was scanned. `gatetest --list` shows every module and suite.');
     process.exit(USAGE_EXIT_CODE);
   }
 
@@ -977,8 +1033,7 @@ async function main() {
     const modules = gatetest.registry.list();
     console.log('\nAvailable GateTest Modules:\n');
     for (const name of modules) {
-      const mod = gatetest.registry.get(name);
-      console.log(`  ${name.padEnd(20)} ${mod?.description || ''}`);
+      console.log(`  ${name.padEnd(20)} ${gatetest.registry.describe(name)}`);
     }
     console.log('');
     process.exit(0);
@@ -1003,6 +1058,15 @@ async function main() {
   if (args.hosts) {
     const estate = gatetest.config.config.modules.estate || {};
     gatetest.config.config.modules.estate = { ...estate, hosts: [...(estate.hosts || []), ...args.hosts] };
+  }
+
+  // PCI DSS payment-page script inventory (GT-D.14 part B)
+  if (args.pci) {
+    const { writePciPack, printPciSummary } = require('../src/reporters/pci-reporter');
+    const { isHosted } = require('../src/core/hosted-mode');
+    const { report, jsonPath } = await writePciPack(gatetest.config, args.pci, { baseline: args.pciBaseline, hosted: isHosted(gatetest.options) });
+    printPciSummary(report, jsonPath, projectRoot);
+    process.exit(report.inventory.status === 'inventoried' ? 0 : 1);
   }
 
   // Live site crawl
@@ -1289,7 +1353,7 @@ async function main() {
   // Plain-English recap + the single next command — the approachability layer
   // for entry-level users. Suppressed for machine-readable output modes and
   // when the developer opted into automation (--auto-pr / --sarif / --junit).
-  if (!jsonMode && !args.sarif && !args.junit && !args.githubAnnotations && !args.reportOnly) {
+  if (!jsonMode && !args.sarif && !args.gitlab && !args.junit && !args.githubAnnotations && !args.reportOnly) {
     printPlainSummary(summary, projectRoot);
   }
 
@@ -1506,6 +1570,7 @@ async function runAutoPr(summary, projectRoot, args) {
 
   const { accepted, testFiles, allFixes, prBody } = orchestration;
   printWithheld(orchestration);
+  if (orchestration.recipe) console.log(`  ${orchestration.recipe.line}`);
 
   if (accepted.length === 0) {
     const why = (orchestration.withheld || []).length > 0
@@ -1601,6 +1666,7 @@ async function runFixApply(argv, rootDir) {
     else if (a === '--dry-run') localArgs.dryRun = true;
     else if (a === '--suite' && argv[i + 1]) localArgs.suite = argv[++i];
     else if (a === '--model' && argv[i + 1]) localArgs.model = argv[++i];
+    else if (a === '--recipe' && argv[i + 1]) localArgs.recipe = argv[++i];
     else if (a === '--project' && argv[i + 1]) { rootDir = path.resolve(argv[++i]); }
   }
 
@@ -1621,6 +1687,12 @@ async function runFixApply(argv, rootDir) {
     --project <path>      Project root (default: cwd)
     --dry-run             Print the plan (per-file diff) and write NOTHING —
                           no fixes, no temp files, no test swap-in
+    --recipe <file>       Recipe store to play back (default: recipes.json in
+                          the GateTest home, ~/.gatetest). A stable recipe is
+                          applied with no model call; the report says when
+                          none was played back. New fixes are saved into the
+                          default store only when telemetry is on; an explicit
+                          --recipe file is your own choice and is saved into.
     --model <name>        AI model for the fix engine. One of:
 ${Object.entries(ALLOWED_FIX_MODELS)
     .map(([id, m]) => `                            ${m.aliases[0]}${id === CHEAP_MODEL ? ' [default]' : ''}`)
@@ -1701,6 +1773,7 @@ ${Object.entries(ALLOWED_FIX_MODELS)
   try {
     orchestration = await runFixBatch(fixable, rootDir, apiKey, {
       maxAttempts: 3, fileCap: 50, model: fixModel, dryRun: Boolean(localArgs.dryRun),
+      recipePath: localArgs.recipe || undefined,
     });
   } catch (err) {
     console.error(`\n  \x1b[31m[GateTest fix]\x1b[0m Fix engine error: ${err.message?.slice(0, 300) || err}\n`);
@@ -1709,6 +1782,7 @@ ${Object.entries(ALLOWED_FIX_MODELS)
 
   const { accepted, testFiles } = orchestration;
   printWithheld(orchestration);
+  if (orchestration.recipe) console.log(`  ${orchestration.recipe.line}`);
 
   if (accepted.length === 0) {
     const testChangeProposed = (orchestration.failed || []).find((f) => f.reason === 'test-change proposed');
@@ -1879,6 +1953,7 @@ function crawlAuthFromArgs(args) {
   }
   if (args.crawlCookie) auth.cookie = args.crawlCookie;
   if (args.crawlStorageState) auth.storageState = args.crawlStorageState;
+  if (args.crawlAllowSensitiveAuth) auth.allowSensitiveAuth = true;
   return auth;
 }
 
@@ -2109,6 +2184,11 @@ async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = f
           ...(Array.isArray(f.pages) ? { pages: f.pages } : {}),
         })),
       ],
+      // Where the crawl's time went, per page and in total, and what the SEO indexability checks skipped.
+      ...(data.timing ? { timing: data.timing, pageTimings: data.pageTimings || [] } : {}),
+      ...(data.indexability ? { indexability: data.indexability } : {}),
+      // What the crawl chose not to request: robots.txt Disallow, sensitive auth URLs, and any Crawl-delay applied.
+      ...(data.politeness ? { politeness: data.politeness } : {}),
       ...(selection.requestedBy ? { modules: { ran: ['liveCrawler', ...extraModules], notCrawlCapable: selection.skipped } } : {}),
       ...(pageChecks ? { pageChecks: { crawled: pageChecks.crawled, checked: pageChecks.checked, notChecked: pageChecks.notChecked, cap: pageChecks.cap } } : {}),
     };

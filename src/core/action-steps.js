@@ -37,6 +37,11 @@ const ACTION_STEPS = Object.freeze({
     export: 'main',
     summary: 'Post or update the one PR summary comment (pull_request events)',
   },
+  'check-run': {
+    script: 'src/reporters/check-run-reporter.js',
+    export: 'main',
+    summary: 'Post the findings as a check run with line annotations (needs checks: write)',
+  },
   'ci-fix': {
     script: 'scripts/ai-ci-fixer.js',
     export: 'main',

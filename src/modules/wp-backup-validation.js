@@ -285,12 +285,12 @@ class WpBackupValidationModule extends BaseModule {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
-      const res = await fetch(url, {
+      // First hop validated too; a redirect is returned, never followed (src/core/guarded-fetch.js).
+      const { response: res } = await guardedFetch(url, {
         method: 'HEAD',
         signal: ac.signal,
-        redirect: 'manual',
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
-      });
+      }, { ...this._egress(), follow: false });
       return { status: res.status };
     } finally {
       clearTimeout(timer);

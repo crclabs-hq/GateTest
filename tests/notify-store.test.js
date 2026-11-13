@@ -10,10 +10,15 @@
 
 'use strict';
 
-const { test, describe } = require('node:test');
+const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 
 const Store = require('../website/app/lib/notify-store');
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 function fakeSql(results = []) {
   const queries = [];
@@ -21,9 +26,6 @@ function fakeSql(results = []) {
   const sql = (strings, ...values) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
     queries.push({ text, values });
-    if (/^(CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(text)) {
-      return Promise.resolve([]);
-    }
     const result = i < results.length ? results[i] : [];
     i += 1;
     return Promise.resolve(result);
@@ -56,6 +58,26 @@ describe('isValidEmail', () => {
   test('rejects addresses over the RFC 5321 length cap', () => {
     const long = `${'a'.repeat(250)}@example.com`;
     assert.strictEqual(Store.isValidEmail(long), false);
+  });
+});
+
+describe('schema behind or unreadable (control: never a success, never a query)', () => {
+  test('every operation throws schema_not_checked and issues no statement when the ledger is behind', async () => {
+    ledger.at(0);
+    const sql = fakeSql([[{ id: 1 }]]);
+    const args = { email: 'a@example.com', topic: 'pentest' };
+    for (const run of [() => Store.addSignup(sql, args), () => Store.listSignups(sql, 'pentest'), () => Store.removeSignup(sql, args)]) {
+      await assert.rejects(run, (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    }
+    assert.strictEqual(sql.queries.length, 0);
+  });
+
+  test('an unreadable ledger is not checked too, and the store runs no DDL of its own', async () => {
+    ledger.unreadable();
+    const sql = fakeSql();
+    await assert.rejects(() => Store.addSignup(sql, { email: 'a@example.com', topic: 'pentest' }), /ledger unreadable: connection refused/);
+    assert.strictEqual(sql.queries.length, 0);
+    assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../website/app/lib/notify-store'), 'utf8'), /CREATE\s+TABLE/i);
   });
 });
 
@@ -185,7 +207,6 @@ function tableSql() {
   let nextId = 1;
   const sql = (strings, ...values) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
-    if (/^CREATE TABLE/i.test(text)) return Promise.resolve([]);
     if (text.startsWith('INSERT INTO notify_signups')) {
       const [email, topic] = values;
       if (rows.some((r) => r.email === email && r.topic === topic)) return Promise.resolve([]);

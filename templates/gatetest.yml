@@ -1,0 +1,53 @@
+# GateTest - GitLab CI/CD Catalog component (one include line).
+#
+#   include:
+#     - component: $CI_SERVER_FQDN/<group>/gatetest-component/gatetest@1.0.0
+#
+# Runs the GateTest gate on merge requests and writes GitLab's Code Quality
+# report (gl-code-quality-report.json) and SAST report (gl-sast-report.json)
+# so findings appear in the merge request widget. GitLab's own Code Quality
+# template is deprecated (17.3, removal 19.0); this replaces it.
+#
+# NOT YET RUN ON GITLAB: validated by parsing and by tests only
+# (docs/gitlab/README.md). Publishing to the Catalog needs a GitLab project.
+spec:
+  inputs:
+    stage:
+      default: test
+      description: 'The pipeline stage the gate job runs in.'
+    suite:
+      default: quick
+      description: 'GateTest suite: quick, standard, full or nuclear.'
+    cli_version:
+      default: '1.63.0'
+      description: 'Pinned @gatetest/cli version (never latest). Tests tie it to the package version.'
+    image:
+      default: node:22
+      description: 'Container image with Node 20 or newer.'
+    post_note:
+      type: boolean
+      default: true
+      description: 'Post one merge request note. Needs the GATETEST_GITLAB_TOKEN CI/CD variable (a project access token with api scope); without it the step prints "not posted" and never fails.'
+---
+gatetest:
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.image ]]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    GIT_DEPTH: "0"
+    GATETEST_NO_TELEMETRY: "1"
+  script:
+    # The gate. No allow_failure: a blocked gate fails the job (the exit code is the verdict).
+    - git fetch --no-tags origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" || echo "not checked - could not fetch the target branch, scanning without a diff base"
+    - npx --yes -p @gatetest/cli@$[[ inputs.cli_version ]] gatetest --suite $[[ inputs.suite ]] --diff --gitlab
+  after_script:
+    # Informational only: after_script cannot change the job's result.
+    - if [ "$[[ inputs.post_note ]]" = "true" ]; then npx --yes -p @gatetest/cli@$[[ inputs.cli_version ]] gatetest gitlab-mr-note || echo "gitlab-mr-note: not posted (step failed)"; fi
+  artifacts:
+    when: always
+    paths:
+      - .gatetest/reports/
+    reports:
+      codequality: .gatetest/reports/gl-code-quality-report.json
+      sast: .gatetest/reports/gl-sast-report.json

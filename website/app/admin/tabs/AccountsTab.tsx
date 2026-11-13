@@ -2,12 +2,13 @@
 
 import { useState, useEffect, useCallback } from "react";
 import type { GitHubProfile } from "@/app/lib/admin-github-profiles";
+import { useAdminStepUp } from "../useAdminStepUp";
 
 // The "GitHub Accounts" tab — multiple GitHub PATs; GateTest picks the token
 // whose orgs list matches the repo owner when the admin triggers a scan.
 
 // Same-origin fetches: the browser attaches the HttpOnly gt_admin session
-// cookie itself and the route checks it with requireAdminRoute. (This tab
+// cookie itself and the route checks it with requireAdminRouteAsync. (This tab
 // used to read a cookie JavaScript cannot see and send it as a password
 // header, so every call was refused and the list read "none".)
 
@@ -103,12 +104,14 @@ export function AccountsTab() {
     setRemoveError("");
   };
 
+  const { fetchStep, dialog } = useAdminStepUp("remove a connected GitHub account");
+
   const confirmRemove = async () => {
     if (!removing || confirmText !== removing.label) return;
     setRemoveBusy(true);
     setRemoveError("");
     try {
-      const res = await fetch(`${API}?id=${encodeURIComponent(String(removing.id))}`, { ...FETCH_OPTS, method: "DELETE" });
+      const res = await fetchStep(`${API}?id=${encodeURIComponent(String(removing.id))}`, { ...FETCH_OPTS, method: "DELETE" });
       if (!res.ok) { setRemoveError(await describeFailure(res, "remove the account")); return; }
       cancelRemove();
       loadGhProfiles();
@@ -119,6 +122,7 @@ export function AccountsTab() {
 
   return (
     <div className="space-y-6">
+      {dialog}
       <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-6">
         <h3 className="text-base font-semibold text-gray-900 mb-1">Connected GitHub Accounts</h3>
         <p className="text-sm text-gray-500 mb-4">
@@ -183,7 +187,7 @@ export function AccountsTab() {
         ) : load.profiles.length === 0 ? (
           <div className="p-8 text-center text-gray-400">
             No GitHub accounts connected yet. Add one above, or set{" "}
-            <code className="bg-gray-100 px-1 rounded">GATETEST_GITHUB_TOKEN</code> in Tallrig → Platform secrets as a fallback.
+            <code className="bg-gray-100 px-1 rounded">GATETEST_GITHUB_TOKEN</code> in Admin → Secrets as a fallback.
           </div>
         ) : (
           <table className="w-full text-sm">

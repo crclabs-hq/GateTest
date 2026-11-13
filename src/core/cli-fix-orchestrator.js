@@ -26,6 +26,7 @@ const {
   executePlaybackSimulation,
   distillRecipes,
 } = require('./flywheel-playback-engine');
+const { resolveRecipePath, countRecipes, describePlayback } = require('./recipe-store-path');
 
 const { CHEAP_MODEL } = require('./engine-models');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('./anthropic-config');
@@ -283,7 +284,9 @@ async function runFixOrchestration(opts) {
   // Honor an explicitly-passed apiKey even when empty (caller forcing the
   // no-key early-exit); only fall back to the env var when omitted entirely.
   const apiKey = opts.apiKey !== undefined ? opts.apiKey : process.env.ANTHROPIC_API_KEY;
-  if (!apiKey)   return { fixed: false, reason: 'no-api-key' };
+  // A stable recipe needs no model, so playback (below) runs before the key
+  // is demanded; a miss with no key still returns 'no-api-key'.
+  if (!apiKey && !issues?.length) return { fixed: false, reason: 'no-api-key' };
   if (!issues?.length) return { fixed: false, reason: 'no-issues-provided' };
 
   let content;
@@ -300,7 +303,6 @@ async function runFixOrchestration(opts) {
   const enforceNoTestEdit = Boolean(opts.testFilePath);
   // Dry run creates no scratch directory either — "never writes to disk"
   // means the temp dir too, not just the project tree.
-  const tmpDir   = dryRun ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hyp-'));
   let priorError = '';
   const t0 = Date.now();
   // Convergence guard (complaint C23, src/core/convergence-guard.js): if
@@ -318,7 +320,9 @@ async function runFixOrchestration(opts) {
     issues,
     fileExt: ext,
     recipePath: opts.recipePath || null,
+    dryRun,
   });
+  if (!(playback.hit && playback.code) && !apiKey) return { fixed: false, reason: 'no-api-key' };
   if (playback.hit && playback.code) {
     if (!dryRun) {
       fs.writeFileSync(filePath, playback.code, 'utf-8');
@@ -347,6 +351,8 @@ async function runFixOrchestration(opts) {
     };
   }
 
+  // Created after playback and the key check: an early return above must not leak it.
+  const tmpDir   = dryRun ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hyp-'));
   try {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const systemPrompt = [
@@ -535,13 +541,13 @@ async function runFixOrchestration(opts) {
         // If the fix was bidirectionally certified AND a recipe path is
         // configured, distill the win into the recipe store so the next
         // identical pattern is served for free.
-        if (testGate?.certified && opts.recipePath) {
+        if (testGate?.certified && opts.distillPath) {
           distillRecipes({
             originalContent: content,
             fixedContent:    winner.code,
             ruleKey:         issues[0] || '',
             fileExt:         ext,
-            recipePath:      opts.recipePath,
+            recipePath:      opts.distillPath,
           });
         }
 
@@ -616,7 +622,7 @@ async function runFixOrchestration(opts) {
  *   Every accepted change is judged by the fake-fix detector
  *   (src/core/fix-proof.js); a symptom patch is withheld — restored on disk,
  *   moved to `failed` and listed in `withheld` — never returned as accepted.
- * @returns {Promise<{accepted: object[], testFiles: object[], allFixes: object[], prBody: string, failed: object[], withheld: object[], fixProof: object, testRun: object, dryRun: boolean}>}
+ * @returns {Promise<{recipe: {state: string, path: string|null, played: number, recipes: number, line: string}, accepted: object[], testFiles: object[], allFixes: object[], prBody: string, failed: object[], withheld: object[], fixProof: object, testRun: object, dryRun: boolean}>}
  */
 async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
   const { maxAttempts = MAX_ATTEMPTS, fileCap = 50, model = CHEAP_MODEL, dryRun = false } = opts;
@@ -632,6 +638,8 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
   }
 
   const files = [...byFile.keys()].slice(0, fileCap);
+  // One answer to "which recipe store, and may it be read" (recipe-store-path.js).
+  const recipeStore = resolveRecipePath(opts, process.env, projectRoot);
   const accepted = [];
   const failed = [];
   for (const file of files) {
@@ -652,6 +660,8 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
       maxAttempts,
       model,
       dryRun,
+      recipePath: recipeStore.path,
+      distillPath: recipeStore.distill.allowed ? recipeStore.path : null,
       ...failingTestOpts,
       ...(opts._callClaude ? { _callClaude: opts._callClaude } : {}),
     });
@@ -707,7 +717,15 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
     testRun,
   });
   // The orchestrator verifies existing tests; it does not generate new ones.
-  return { accepted: shipped, testFiles: [], allFixes: shipped, prBody, failed, withheld, fixProof: judgement.proof, testRun, dryRun };
+  const played = shipped.filter((a) => a.result && a.result.playback === true).length;
+  const recipe = {
+    state: recipeStore.state,
+    path: recipeStore.path,
+    played,
+    recipes: countRecipes(recipeStore.path),
+  };
+  recipe.line = describePlayback(recipeStore, recipe);
+  return { accepted: shipped, testFiles: [], allFixes: shipped, prBody, failed, withheld, fixProof: judgement.proof, testRun, dryRun, recipe };
 }
 
 // ── Dry-run plan ─────────────────────────────────────────────────────────────

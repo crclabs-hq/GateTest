@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const { URL } = require('url');
 const { resolveReportDir, artifactsDisabled } = require('../core/report-paths');
+const { timingLine } = require('./live-crawler-timing');
 
 /**
  * The crawl report's directory (move 17): the report dir like every other
@@ -95,6 +96,39 @@ function notCheckedLine(data) {
   return `${count} page${count === 1 ? '' : 's'} not checked (${notCheckedReason(data) || 'unknown'})`;
 }
 
+/**
+ * What the crawl chose not to request, as lines for the report: robots.txt Disallow and sensitive
+ * auth URLs are NOT CHECKED (never clean), a Crawl-delay it paced itself by is stated. Empty when none.
+ */
+function notFetchedLines(data) {
+  const p = data.politeness;
+  if (!p) return [];
+  const out = [];
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  if (p.robotsSkippedPages > 0) out.push(`${plural(p.robotsSkippedPages, 'page', 'pages')} not fetched (robots.txt Disallow)`);
+  if (p.robotsSkippedAssets > 0) out.push(`${plural(p.robotsSkippedAssets, 'asset', 'assets')} not checked: robots.txt Disallow (broken image / script / stylesheet checks)`);
+  if (p.sensitiveAuthSkipped > 0) {
+    out.push(`${plural(p.sensitiveAuthSkipped, 'sensitive auth URL', 'sensitive auth URLs')} not fetched (${p.sensitiveAuthSkippedPages} page(s), ${p.sensitiveAuthSkippedAssets} asset(s), ${p.sensitiveAuthSkippedLinks} link(s))`);
+  }
+  if (p.sensitiveAuthFetchedByOptIn > 0) out.push(`${p.sensitiveAuthFetchedByOptIn} sensitive auth URL(s) fetched by opt-in (--crawl-allow-sensitive-auth)`);
+  if (p.crawlDelay) {
+    out.push(`robots.txt Crawl-delay ${p.crawlDelay.requestedSeconds}s, applied ${p.crawlDelay.appliedMs / 1000}s${p.crawlDelay.capped ? ' (capped)' : ''}`);
+  }
+  if (p.politenessBudget && p.politenessBudget.hit) out.push(`politeness waits hit their cap of ${Math.round(p.politenessBudget.capMs / 1000)}s (half the crawl budget); later waits were skipped`);
+  if (p.subrequestsNotRun > 0) out.push(`${plural(p.subrequestsNotRun, 'asset / link check', 'asset / link checks')} not run: crawl time budget ran out`);
+  if (p.browserSubresources) out.push(`browser engine: ${p.browserSubresources}`);
+  return out;
+}
+
+/** URLs the crawl declined to request, by robots.txt and by the sensitive-auth policy: { total, reasons }. */
+function skippedUrlSummary(data) {
+  const p = data.politeness || {};
+  const robots = (p.robotsSkippedPages || 0) + (p.robotsSkippedAssets || 0) + (p.robotsSkippedLinks || 0);
+  const sensitive = p.sensitiveAuthSkipped || 0;
+  const reasons = [robots > 0 ? 'robots.txt' : null, sensitive > 0 ? 'sensitive auth' : null].filter(Boolean);
+  return { total: robots + sensitive, reasons };
+}
+
 /** Total hard (error-severity) findings — the ones that always fail the crawl regardless of the not-checked share. */
 function hardFindingCount(data) {
   return (data.errors || []).length
@@ -129,7 +163,11 @@ function crawlResultLabel(data) {
     && rateLimitedPages(data).length === 0
     && !data.budgetExhausted
     && (data.pagesScanned || 0) > 0;
-  return clean ? 'ALL CLEAR' : 'ISSUES FOUND';
+  if (!clean) return 'ISSUES FOUND';
+  // Doctrine #1 and #6: never an unqualified ALL CLEAR when URLs were deliberately not fetched. They stay out
+  // of the not-checked share (an owner's own exclusions must not fail a crawl) but are always said.
+  const skipped = skippedUrlSummary(data);
+  return skipped.total > 0 ? `ALL CLEAR (${skipped.total} URL${skipped.total === 1 ? '' : 's'} not fetched: ${skipped.reasons.join(' / ')})` : 'ALL CLEAR';
 }
 
 /**
@@ -196,6 +234,20 @@ function buildCrawlFindings(data) {
         : `not checked: the site answered HTTP ${r.status} (rate limited) to this ${r.kind || 'URL'} even after backing off — not counted as broken`,
       url: r.url || null,
     });
+  }
+  // Not requested on purpose (info): one finding each, so the JSON states what was NOT CHECKED.
+  const politeness = data.politeness || {};
+  if (politeness.robotsSkippedPages > 0) {
+    findings.push({ type: 'robots-not-fetched', severity: 'info', url: null,
+      message: `${politeness.robotsSkippedPages} page${politeness.robotsSkippedPages === 1 ? '' : 's'} not fetched (robots.txt Disallow)` });
+  }
+  if (politeness.robotsSkippedAssets > 0) {
+    findings.push({ type: 'assets-not-checked', severity: 'info', url: null,
+      message: `${politeness.robotsSkippedAssets} asset${politeness.robotsSkippedAssets === 1 ? '' : 's'} not checked: robots.txt Disallow` });
+  }
+  if (politeness.sensitiveAuthSkipped > 0) {
+    findings.push({ type: 'sensitive-auth-not-fetched', severity: 'info', url: null,
+      message: `${politeness.sensitiveAuthSkipped} sensitive auth URL${politeness.sensitiveAuthSkipped === 1 ? '' : 's'} not fetched` });
   }
   if (data.budgetExhausted) {
     findings.push({
@@ -267,12 +319,18 @@ function generateFeedbackReport(config, data) {
   // bin/gatetest.js's --crawl exit code reads via crawlExitCode() (issue
   // #677 item 2), so the report and the exit code can never disagree.
   if (notChecked) lines.push(`# Not checked: ${notChecked}`);
+  if (data.indexability && data.indexability.skippedPages > 0) {
+    lines.push(`# SEO indexability checks: ${data.indexability.skippedPages} pages skipped (noindex or robots-disallowed)`);
+  }
+  if (data.indexability && data.indexability.note) lines.push(`# SEO indexability checks: ${data.indexability.note}`);
+  for (const l of notFetchedLines(data)) lines.push(`# Not fetched: ${l}`);
+  if (data.timing) lines.push(`# Timing: ${timingLine(data.timing)}`);
   lines.push(`# Generated: ${new Date().toISOString()}`);
   lines.push('');
 
-  if (resultLabel === 'ALL CLEAR') {
-    lines.push('## RESULT: ALL CLEAR');
-    lines.push('No errors, broken links, or broken images found.');
+  if (resultLabel.startsWith('ALL CLEAR')) {
+    lines.push(`## RESULT: ${resultLabel}`);
+    lines.push('No errors, broken links, or broken images found' + (resultLabel === 'ALL CLEAR' ? '.' : ' among the URLs that were fetched; the URLs listed above as not fetched were NOT CHECKED.'));
     lines.push('');
     pushWarningsSection(lines, warnings);
   } else {
@@ -365,6 +423,8 @@ module.exports = {
   buildCrawlFindings,
   crawlFindingIds,
   notCheckedLine,
+  notFetchedLines,
+  skippedUrlSummary,
   notCheckedCount,
   hardFindingCount,
   NOT_CHECKED_BLOCK_SHARE,

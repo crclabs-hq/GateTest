@@ -37,6 +37,7 @@
 const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
+const { guardBrowser } = require('../core/ssrf-guard');
 
 const DEFAULT_RUNS = 3;
 const DEFAULT_BUDGETS = {
@@ -152,7 +153,7 @@ class PerformanceBudgetModule extends BaseModule {
 
     let browser;
     try {
-      browser = await playwright.chromium.launch({ headless: true, timeout: 15000 });
+      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
       result.addCheck('performance-budget:browser-launch', true, {
         severity: 'info',

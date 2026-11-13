@@ -80,8 +80,30 @@ function coerce(v) {
   if (v === null) return null;
   if (v === 't') return true;
   if (v === 'f') return false;
-  if (/^-?\d+(?:\.\d+)?$/.test(v)) return Number(v);
+  // Only a value that survives the round trip is a number: a 64-zero hash is text, not 0.
+  if (/^-?\d+(?:\.\d+)?$/.test(v) && String(Number(v)) === v) return Number(v);
   return v;
+}
+
+/**
+ * `<query> \bind <params> <terminator>` for text parameters (null = SQL NULL,
+ * inlined because psql's \bind has no NULL literal). `terminator` is the psql
+ * command that runs the statement; `\g` prints its rows.
+ */
+function bindStatement(q0, params, terminator = '\\g') {
+  let q = q0;
+  if (params.some((p) => p === null)) {
+    // psql's \bind has no NULL literal: inline NULL for those positions.
+    let n = 0;
+    const map = params.map((p) => (p === null ? null : (n += 1)));
+    q = q.replace(/\$(\d+)/g, (_, k) => (map[k - 1] === null ? 'NULL' : `$${map[k - 1]}`));
+  }
+  const kept = params.filter((p) => p !== null);
+  // psql meta-command quoting: inside '…', a quote is doubled and a
+  // backslash escapes (\\ for a literal backslash).
+  // A meta-command is one line, so newlines/tabs travel as escapes.
+  const bindArgs = kept.map((p) => `'${p.replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}'`).join(' ');
+  return { q, text: `${q.replace(/;\s*$/, '')} \\bind ${bindArgs} ${terminator}\n` };
 }
 
 function startLocalPg() {
@@ -124,18 +146,7 @@ function startLocalPg() {
       if (Array.isArray(v)) return `{${v.map((x) => `"${String(x).replace(/"/g, '\\"')}"`).join(',')}}`;
       return String(v);
     });
-    if (params.some((p) => p === null)) {
-      // psql's \bind has no NULL literal: inline NULL for those positions.
-      let n = 0;
-      const map = params.map((p) => (p === null ? null : (n += 1)));
-      q = q.replace(/\$(\d+)/g, (_, k) => (map[k - 1] === null ? 'NULL' : `$${map[k - 1]}`));
-    }
-    const kept = params.filter((p) => p !== null);
-    // psql meta-command quoting: inside '…', a quote is doubled and a
-    // backslash escapes (\\ for a literal backslash).
-    // A meta-command is one line, so newlines/tabs travel as escapes.
-    const bindArgs = kept.map((p) => `'${p.replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}'`).join(' ');
-    return { q, text: `${q.replace(/;\s*$/, '')} \\bind ${bindArgs} \\g\n` };
+    return bindStatement(q, params);
   }
 
   function rowsOf(out) {
@@ -159,6 +170,25 @@ function startLocalPg() {
         return resolve(rowsOf(out));
       });
       child.stdin.end(text);
+    });
+  }
+
+  /**
+   * One psql run over a whole script (several statements, \\echo markers, a
+   * transaction), for callers that need psql's own output rather than a
+   * coerced row set. `args` are extra psql flags appended after the shared
+   * connection flags (so a later -v overrides an earlier one). Resolves
+   * `{ code, out, err }` and never rejects on a non-zero exit.
+   */
+  function runScript(textIn, args = []) {
+    return new Promise((resolve) => {
+      const child = spawn(psql, [...conn, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('close', (code) => resolve({ code, out, err }));
+      child.stdin.end(textIn);
     });
   }
 
@@ -236,7 +266,14 @@ function startLocalPg() {
     process.once(sig, onSignal);
   }
 
-  return { available: true, sql, openSession, stop };
+  /** A libpq URL (unix socket, no password) for tools that take a connection string. */
+  const urlFor = (db) => `postgresql://gt@localhost/${db}?host=${encodeURIComponent(sock)}`;
+  // A DATABASE_URL for a real driver (the `pg` Pool): TCP is off, so the socket directory is the host.
+  const url = urlFor('postgres');
+
+  // socketDir lets a test point libpq clients (psql, pg_dump, shell scripts) at
+  // this server with PGHOST; there is no TCP listener.
+  return { available: true, sql, url, openSession, runScript, urlFor, stop, socketDir: sock };
 }
 
-module.exports = { startLocalPg };
+module.exports = { startLocalPg, parseCsv, bindStatement };

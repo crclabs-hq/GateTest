@@ -54,7 +54,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest work with private repos?",
-    a: "Yes. GateTest scans private repos via the GitHub App (private beta today; you install it once and scope it to the repos you choose — read access for scanning, write access only so a fix PR can push its branch), via the GitHub Action in your own CI, or via the GitHub API with a personal access token. All scans run server-side: your source is held only for the duration of the scan and never stored; the findings (message, file path, line) are kept in your scan history.",
+    a: "Yes. GateTest scans private repos via the GitHub App (you install it once and scope it to the repos you choose — read access for scanning, write access only so a fix PR can push its branch), via the GitHub Action in your own CI, or via the GitHub API with a personal access token. All scans run server-side: your source is held only for the duration of the scan and never stored; the findings (message, file path, line) are kept in your scan history.",
   },
 ];
 
@@ -161,7 +161,7 @@ export default function SnykPage() {
         <section className="mb-16">
           <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[560px]">
+            <table className="v2-table min-w-140">
               <thead>
                 <tr>
                   <th>Feature</th>

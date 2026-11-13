@@ -8,7 +8,7 @@
  * check at all. Any anonymous caller could send `{fullReport: true}` and
  * get the paid tier for free. Found during a 2026-07-01 review (see
  * gatetest-questions.txt session 38 log) — the streaming variants also
- * didn't even call `isAdminRequest`, so the admin bypass silently didn't
+ * didn't even call `isAdminRequestAsync`, so the admin bypass silently didn't
  * work there either.
  *
  * This is the ONLY function allowed to decide fullReport=true. It checks,
@@ -30,7 +30,7 @@
  */
 
 import type { NextRequest } from "next/server";
-import { isAdminRequest } from "@/app/lib/admin-auth";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveFullReportAccess: resolveCore, defaultFetchStripeSession } = require("@/app/lib/full-report-auth-core.js");
 
@@ -51,7 +51,7 @@ export async function resolveFullReportAccess(
   body: FullReportRequestBody
 ): Promise<boolean> {
   return resolveCore({
-    isAdmin: isAdminRequest(req),
+    isAdmin: await isAdminRequestSameOriginAsync(req),
     sessionId: body.sessionId,
     stripeSecretKey: STRIPE_SECRET_KEY,
     fetchStripeSession: defaultFetchStripeSession,

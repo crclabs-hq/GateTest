@@ -98,7 +98,7 @@ test('compare: an ancestor N commits back is lagging by N, exit 1', () => {
   assert.equal(r.state, 'lagging');
   assert.equal(r.behind, 35);
   assert.equal(r.exitCode, EXIT.LAGGING);
-  assert.match(r.message, /lagging by 35 commits/);
+  assert.match(r.message, /behind main by 35 commits/);
   assert.ok(git.calls.some((c) => c === `rev-list --count ${DEPLOYED}..${EXPECTED}`), 'must count with git rev-list --count deployed..expected');
 });
 
@@ -108,7 +108,7 @@ test('compare: singular "1 commit"', () => {
     [`merge-base --is-ancestor ${DEPLOYED} ${EXPECTED}`]: '',
     [`rev-list --count ${DEPLOYED}..${EXPECTED}`]: '1',
   });
-  assert.match(compare({ deployed: DEPLOYED, expected: EXPECTED, git }).message, /lagging by 1 commit —/);
+  assert.match(compare({ deployed: DEPLOYED, expected: EXPECTED, git }).message, /behind main by 1 commit —/);
 });
 
 test('compare: deployed sha not an ancestor → "not on main", exit 1, no count attempted', () => {
@@ -249,7 +249,8 @@ test('fetchPlatformStatus: a hanging endpoint times out via the abort signal', a
   const r = await fetchPlatformStatus(fetchStub(200, '', { hang: true }), 'u', 30);
   assert.equal(r.ok, false);
   assert.match(r.error, /timed out after 30ms/);
-  assert.ok(Date.now() - started < 5000, 'must not wait for the hung request');
+  // 20 s is over 600x the 30 ms deadline; the request never settles, so only "waited on it" can exceed it.
+  assert.ok(Date.now() - started < 20_000, 'must not wait for the hung request');
 });
 
 // ---------------------------------------------------------------------------
@@ -511,4 +512,82 @@ test('control: under GITHUB_ACTIONS it annotates the lag and writes the report f
   assert.match(logs.join('\n'), /::error title=Production is behind main::lagging by 3 commits/);
   assert.match(fs.readFileSync(out, 'utf8'), /^state=lagging$/m);
   fs.rmSync(path.dirname(out), { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// GT-F.22 — a shallow checkout must never read "not on main"
+// Real repositories: an origin, a shallow clone of it, a full clone.
+// ---------------------------------------------------------------------------
+
+const { execFileSync } = require('node:child_process');
+const { makeTempDir } = require('./helpers/tmp-dir');
+
+function runGit(cwd, args) {
+  return execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' },
+  }).trim();
+}
+const adapterFor = (cwd) => (args) => runGit(cwd, args);
+
+function makeOrigin(commits) {
+  const dir = makeTempDir('gt-f22-origin-');
+  runGit(dir, ['init', '-q', '-b', 'main']);
+  const shas = [];
+  for (let i = 1; i <= commits; i++) {
+    runGit(dir, ['commit', '-q', '--allow-empty', '-m', `c${i}`]);
+    shas.push(runGit(dir, ['rev-parse', 'HEAD']));
+  }
+  return { dir, shas };
+}
+
+function cloneOf(origin, extra) {
+  const clone = path.join(makeTempDir('gt-f22-clone-'), 'c');
+  runGit(origin.dir, ['clone', '-q', ...extra, `file://${origin.dir}`, clone]);
+  return clone;
+}
+
+test('GT-F.22 control: production is newer than a shallow checkout → never "not on main"', () => {
+  const origin = makeOrigin(3);
+  const clone = cloneOf(origin, ['--depth', '1']);
+  runGit(origin.dir, ['commit', '-q', '--allow-empty', '-m', 'c4']);
+  const prod = runGit(origin.dir, ['rev-parse', 'HEAD']);
+  assert.equal(runGit(clone, ['rev-parse', '--is-shallow-repository']), 'true');
+  assert.throws(() => runGit(clone, ['cat-file', '-e', `${prod}^{commit}`]), 'precondition: prod is unknown to the clone');
+  const r = compare({ deployed: prod, expected: origin.shas[2], git: adapterFor(clone) });
+  assert.doesNotMatch(r.message, /not on main/);
+  assert.equal(r.state, 'in-sync', r.message);
+});
+
+test('control: an ancestor N commits back, seen from a shallow checkout, reads "behind main by N"', () => {
+  const origin = makeOrigin(6);
+  const clone = cloneOf(origin, ['--depth', '1']);
+  const r = compare({ deployed: origin.shas[2], expected: origin.shas[5], git: adapterFor(clone) });
+  assert.equal(r.state, 'lagging');
+  assert.equal(r.behind, 3);
+  assert.match(r.message, /behind main by 3 commits/);
+});
+
+test('control: a shallow checkout that cannot be deepened says "not checked", exit 2, never "not on main"', () => {
+  const origin = makeOrigin(3);
+  const clone = cloneOf(origin, ['--depth', '1']);
+  runGit(clone, ['remote', 'set-url', 'origin', `file://${origin.dir}-gone`]);
+  const r = compare({ deployed: origin.shas[0], expected: origin.shas[2], git: adapterFor(clone) });
+  assert.equal(r.state, 'not-checked');
+  assert.equal(r.exitCode, EXIT.UNREACHABLE);
+  assert.match(r.message, /^not checked: commit \w+ is not in the local history \(shallow checkout\)/);
+});
+
+test('control: a commit on no branch, in a full history, still reads "not on main"', () => {
+  const origin = makeOrigin(3);
+  const clone = cloneOf(origin, []);
+  runGit(clone, ['checkout', '-q', '--detach', origin.shas[0]]);
+  runGit(clone, ['commit', '-q', '--allow-empty', '-m', 'orphan']);
+  const orphan = runGit(clone, ['rev-parse', 'HEAD']);
+  runGit(clone, ['checkout', '-q', 'main']);
+  assert.equal(runGit(clone, ['rev-parse', '--is-shallow-repository']), 'false');
+  const r = compare({ deployed: orphan, expected: origin.shas[2], git: adapterFor(clone) });
+  assert.equal(r.state, 'not-on-main');
+  assert.equal(r.exitCode, EXIT.LAGGING);
+  assert.match(r.message, /is not on main/);
 });

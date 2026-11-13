@@ -175,7 +175,7 @@ class ApiHealthModule extends BaseModule {
       return;
     }
 
-    const runner = moduleCfg.runner || new LiveProbeRunner(moduleCfg.runnerOpts || {});
+    const runner = moduleCfg.runner || new LiveProbeRunner({ ...(moduleCfg.runnerOpts || {}), benign: true });
     const maxEndpoints = moduleCfg.maxEndpoints || DEFAULT_MAX_ENDPOINTS;
     const slowMs = typeof moduleCfg.slowMs === 'number' ? moduleCfg.slowMs : DEFAULT_SLOW_MS;
     const criticalMs = typeof moduleCfg.criticalMs === 'number' ? moduleCfg.criticalMs : DEFAULT_CRITICAL_MS;

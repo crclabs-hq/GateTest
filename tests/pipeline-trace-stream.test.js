@@ -23,12 +23,12 @@ test("stream route: exports GET handler", () => {
 
 test("stream route: admin-only — the shared gate answers 401 before any stream opens", () => {
   const src = fs.readFileSync(ROUTE, "utf8");
-  assert.match(src, /export async function GET\(req: NextRequest\) \{\s*const refused = requireAdminRoute\(req\);\s*if \(refused\) return refused;/);
+  assert.match(src, /export async function GET\(req: NextRequest\) \{\s*const refused = await requireAdminRouteAsync\(req\);\s*if \(refused\) return refused;/);
 });
 
-test("stream route: imports requireAdminRoute from admin-guard", () => {
+test("stream route: imports requireAdminRouteAsync from admin-guard", () => {
   const src = fs.readFileSync(ROUTE, "utf8");
-  assert.match(src, /import \{ requireAdminRoute \} from "@\/app\/lib\/admin-guard"/);
+  assert.match(src, /import \{ requireAdminRouteAsync \} from "@\/app\/lib\/admin-guard"/);
 });
 
 test("stream route: uses ReadableStream", () => {

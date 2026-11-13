@@ -30,7 +30,8 @@
 import { NextRequest, NextResponse } from "next/server";
 // The build stamp: one definition, read per request (onboarding PR 13).
 import * as engineBuild from "@/app/lib/engine-build";
-import { isAdminRequest } from "@/app/lib/admin-auth";
+import { isAdminRequestAsync } from "@/app/lib/admin-auth";
+import { adminSigninPosture } from "@/app/lib/admin-signin-posture";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { findPlaceholders } = require("@/app/lib/env-placeholder");
 // Which brand the platform variables are pointed at (Vapron → Tallrig rename,
@@ -102,7 +103,7 @@ export async function GET(req: NextRequest) {
   const authHeader = req.headers.get("authorization") || "";
   const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
   const cronHeader = req.headers.get("x-vercel-cron-secret") || bearer || null;
-  const authed = isAuthorisedTick({ cronHeader, isAdmin: isAdminRequest(req), env: process.env });
+  const authed = isAuthorisedTick({ cronHeader, isAdmin: await isAdminRequestAsync(req), env: process.env });
 
   if (!authed) {
     // The same catalogue.ready() as the full body below (and as the
@@ -231,6 +232,8 @@ export async function GET(req: NextRequest) {
       // Brand each platform variable resolves from (tallrig / legacy),
       // independent of one another — no values, no pre-rename names.
       platform: platformPointing(process.env),
+      // Who can open /admin: booleans and a sentence, never an address or login.
+      adminAllowlist: adminSigninPosture(process.env),
       environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown",
       // Present-count so a healthy deploy reads cleanly.
       summary: {

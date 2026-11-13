@@ -1,0 +1,236 @@
+// =============================================================================
+// THE MIGRATION RUNNER AND THE BASELINE ON A REAL POSTGRESQL (ADR-003 stage 1)
+// =============================================================================
+// (a) a fresh database + the runner creates every baseline table
+// (b) a second run applies nothing (status current)
+// (c) five concurrent runners apply 0001 exactly once and all report success
+// (d) THE KEY PROOF: a fresh database built by the baseline and a fresh database
+//     built by applying the stores' own DDL give an identical normalised
+//     `pg_dump --schema-only`
+// (e) an edited applied file is refused by name; a failing migration leaves no
+//     half-applied DDL and no ledger row
+// (f) db:migrate with no URL / an unreachable database is NOT CHECKED and non-zero
+//
+// What (d) does and does not do: the stores' ensure functions are not exported
+// (most are module-private, several are TypeScript), so the "stores' own DDL" is
+// read statically from the allow-listed files by tests/helpers/ddl-extract.js and
+// applied statement by statement in file order (stores already converted in stage 3 are
+// no longer on that list, so their tables are left out of the baseline side of the comparison) (retrying across passes for
+// foreign keys). That proves the consolidation lost nothing; it does NOT prove the
+// stores run those statements (the stage-3 shrink does, store by store) and it
+// says nothing about production (no dump was available: NOT CHECKED).
+// When no PostgreSQL 16+ is installed the suite says NOT CHECKED, never a pass;
+// GATETEST_REQUIRE_PG=1 turns that into a failure.
+// =============================================================================
+
+'use strict';
+
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { startLocalPg } = require('../helpers/pg-local');
+const { DDL_ALLOW_LIST, CONVERTED_STORES, statementsOf, schemaNames } = require('../helpers/ddl-extract');
+const { runMigrations, parseBlocks } = require('../../website/app/lib/migrate/runner');
+const { fromUrl } = require('../../website/app/lib/migrate/adapter');
+const { closePools } = require('../../website/app/lib/db-driver');
+const { main, plan, snapshot } = require('../../scripts/db-migrate');
+
+const BASELINE_DIR = path.join(__dirname, '..', '..', 'website', 'migrations', 'schema');
+const ENV = { ...process.env, GATETEST_DB_DRIVER: 'pg' };
+
+const pg = startLocalPg();
+const hasDump = pg.available && spawnSync('pg_dump', ['--version']).status === 0;
+const skip = pg.available ? false : `not checked: ${pg.reason}`;
+if (skip) process.stdout.write(`# db-migrate-pg: ${skip}\n`);
+
+const required = process.env.GATETEST_REQUIRE_PG === '1';
+const suite = !skip
+  ? describe
+  : (name) => (required
+    ? it(name, () => { assert.fail(`GATETEST_REQUIRE_PG=1 but ${skip}`); })
+    : it(name, { skip }, () => {}));
+
+async function freshDb(name) {
+  const r = await pg.runScript(`CREATE DATABASE ${name};`);
+  assert.equal(r.code, 0, r.err);
+  return fromUrl(pg.urlFor(name), ENV);
+}
+
+/** Normalised schema-only dump: comments, SET lines and psql \restrict keys dropped, statements sorted. */
+function dumpOf(db, drop = []) {
+  const r = spawnSync('pg_dump', ['--schema-only', '--no-owner', '--no-privileges', '--exclude-table=schema_migrations', '-h', pg.socketDir, '-U', 'gt', db], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split('\n').filter((l) => l.trim() && !l.startsWith('--') && !l.startsWith('\\') && !/^SET |^SELECT pg_catalog\.set_config/.test(l));
+  // `drop` names objects left out of the comparison: a statement that mentions one (as a whole
+  // name, so `dissent_id_seq` and `idx_dissent_created` go with `dissent`) is removed.
+  const named = drop.map((n) => new RegExp(`(^|[^a-z0-9])${n}($|[^a-z0-9])`, 'i'));
+  return lines.join('\n').split(/;\n/).map((s) => s.trim()).filter(Boolean).filter((s) => !named.some((re) => re.test(s))).sort();
+}
+
+/** Apply the stores' own statements, retrying across passes until none fail (foreign keys). */
+async function applyStoreDdl(adapter) {
+  let pending = DDL_ALLOW_LIST.flatMap((rel) => statementsOf(rel).map((s) => s.sql));
+  for (let pass = 0; pass < 6 && pending.length > 0; pass += 1) {
+    const failed = [];
+    for (const text of pending) {
+      try { await adapter.query(text, []); } catch { failed.push(text); }
+    }
+    if (failed.length === pending.length) break;
+    pending = failed;
+  }
+  assert.deepEqual(pending, [], 'statements that never applied');
+}
+
+const tempDirs = [];
+function tempMigrations(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mig-'));
+  tempDirs.push(dir);
+  for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body);
+  return dir;
+}
+
+suite('migration runner and baseline on a real PostgreSQL', () => {
+  const baselineNames = schemaNames(parseBlocks(fs.readFileSync(path.join(BASELINE_DIR, '0001_baseline.sql'), 'utf8')).blocks);
+  let a;
+
+  after(async () => {
+    for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
+    await closePools();
+    pg.stop();
+  });
+
+  it('(a) a fresh database plus the runner creates every baseline table', async () => {
+    a = await freshDb('mig_a');
+    const r = await runMigrations(a, BASELINE_DIR);
+    assert.equal(r.status, 'applied', JSON.stringify(r));
+    assert.deepEqual(r.applied, ['0001_baseline']);
+    const rows = await a.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", []);
+    const have = new Set(rows.map((x) => x.table_name));
+    assert.deepEqual(baselineNames.tables.filter((t) => !have.has(t)), []);
+    assert.ok(baselineNames.tables.length >= 60, `${baselineNames.tables.length} baseline tables`);
+  });
+
+  it('(b) running it again applies nothing', async () => {
+    const r = await runMigrations(a, BASELINE_DIR);
+    assert.equal(r.status, 'current');
+    assert.deepEqual(r.applied, []);
+    assert.equal((await a.query('SELECT version FROM schema_migrations', [])).length, 1);
+  });
+
+  it('(c) five concurrent runners apply 0001 exactly once and all succeed', async () => {
+    const c = await freshDb('mig_c');
+    const results = await Promise.all([1, 2, 3, 4, 5].map(() => runMigrations(c, BASELINE_DIR)));
+    for (const r of results) assert.notEqual(r.status, 'not_checked', JSON.stringify(r));
+    assert.equal(results.flatMap((r) => r.applied).length, 1, JSON.stringify(results));
+    assert.equal((await c.query('SELECT version FROM schema_migrations', [])).length, 1);
+  });
+
+  it('(d) the baseline builds the same schema as the stores\' own DDL', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {
+    const stores = await freshDb('mig_stores');
+    await applyStoreDdl(stores);
+    // Stage 3 converts stores one batch at a time: a converted store no longer carries DDL, so the
+    // baseline is compared with those tables (and their indexes) left out of its dump. The converted
+    // stores' own proof is tests/heavy/stores-schema-pg.test.js.
+    const storeTables = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql)).tables;
+    const storeIndexes = schemaNames(DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql)).indexes;
+    // A table a converted store still shaped (an ALTER it carried) while an unconverted file creates
+    // it (customers: schema.sql creates it, release-notifier.js added release_emails_opt_in) is the
+    // converted store's too: omitted here, proven by stores-schema-pg.test.js on the baseline.
+    const claimed = Object.values(CONVERTED_STORES).flatMap((c) => c.tables);
+    const convertedTables = baselineNames.tables.filter((t) => !storeTables.includes(t) || claimed.includes(t));
+    const convertedIndexes = baselineNames.indexes.filter((i) => !storeIndexes.includes(i));
+    assert.ok(convertedTables.length > 0 && convertedTables.length < baselineNames.tables.length, `${convertedTables.length} converted tables`);
+    const omit = [...convertedTables, ...convertedIndexes];
+    const fromBaseline = dumpOf('mig_a', omit);
+    const fromStores = dumpOf('mig_stores', omit);
+    // Derived floor: every table still compared yields at least one statement (its CREATE), so the
+    // dump cannot be empty or truncated; a typed count went stale with every stage 3b batch.
+    const compared = baselineNames.tables.filter((t) => !convertedTables.includes(t));
+    assert.ok(compared.length > 0 && fromStores.length >= compared.length, `dump has ${fromStores.length} statements for ${compared.length} compared tables`);
+    assert.deepEqual(fromBaseline.filter((s) => !fromStores.includes(s)), [], 'only in the baseline');
+    assert.deepEqual(fromStores.filter((s) => !fromBaseline.includes(s)), [], 'only in the stores');
+  });
+
+  it('(d) control: the comparison notices a missing column', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {
+    const drifted = await freshDb('mig_drift');
+    await runMigrations(drifted, BASELINE_DIR);
+    await drifted.query('ALTER TABLE customers ADD COLUMN planted_drift TEXT', []);
+    assert.notDeepEqual(dumpOf('mig_drift'), dumpOf('mig_a'));
+    // and the exclusion does not hide a drift in a table that is still compared
+    assert.notDeepEqual(dumpOf('mig_drift', ['notify_signups']), dumpOf('mig_a', ['notify_signups']));
+    assert.deepEqual(dumpOf('mig_a', ['notify_signups']).filter((s) => /notify_signups/.test(s)), [], 'the omission removes what it names');
+  });
+
+  it('(e) an edited applied file is refused by name', async () => {
+    const e = await freshDb('mig_e');
+    const dir = tempMigrations({ '0001_one.sql': 'CREATE TABLE IF NOT EXISTS mig_one (id INT)\n' });
+    assert.equal((await runMigrations(e, dir)).status, 'applied');
+    fs.writeFileSync(path.join(dir, '0001_one.sql'), 'CREATE TABLE IF NOT EXISTS mig_one (id BIGINT)\n');
+    const r = await runMigrations(e, dir);
+    assert.equal(r.status, 'not_checked');
+    assert.equal(r.code, 'checksum_drift');
+    assert.match(r.notChecked[0], /0001_one/);
+  });
+
+  it('(e) a failing migration leaves no half-applied DDL and no ledger row', async () => {
+    const f = await freshDb('mig_f');
+    const dir = tempMigrations({ '0001_bad.sql': 'CREATE TABLE half_done (id INT)\n--#\nCREATE TABLE half_done_two (id INT)\n--#\nSELECT nope FROM nowhere\n' });
+    const r = await runMigrations(f, dir);
+    assert.equal(r.status, 'not_checked');
+    assert.equal(r.code, 'apply_failed');
+    assert.equal((await f.query("SELECT 1 FROM information_schema.tables WHERE table_name IN ('half_done','half_done_two')", [])).length, 0);
+    assert.equal((await f.query('SELECT version FROM schema_migrations', [])).length, 0);
+    fs.writeFileSync(path.join(dir, '0001_bad.sql'), 'CREATE TABLE half_done (id INT)\n');
+    assert.equal((await runMigrations(f, dir)).status, 'applied', 'control: the good file applies on the same harness');
+  });
+
+  it('(f) db:migrate: no URL and an unreachable database are not checked and non-zero; a good URL passes', async () => {
+    const none = await main({}, BASELINE_DIR);
+    assert.equal(none.code, 2);
+    assert.match(none.lines[0], /NOT CHECKED/);
+    const dead = await main({ ...ENV, DATABASE_URL: 'postgresql://gt@127.0.0.1:1/none' }, BASELINE_DIR);
+    assert.equal(dead.code, 1);
+    assert.match(dead.lines.join('\n'), /NOT CHECKED/);
+    const good = await main({ ...ENV, DATABASE_URL: pg.urlFor('mig_a') }, BASELINE_DIR);
+    assert.equal(good.code, 0, good.lines.join('\n'));
+    assert.match(good.lines[0], /CURRENT/);
+  });
+
+  // ADR-003 stage 3: what the deploy's migrate step does, on a real server.
+  const hasRestore = hasDump && spawnSync('pg_restore', ['--version']).status === 0;
+  it('(g) plan -> snapshot -> apply leaves a restorable dump of the PRE-migration schema', { skip: hasRestore ? false : 'not checked: pg_dump / pg_restore not found' }, async () => {
+    const g = await freshDb('mig_g');
+    const url = pg.urlFor('mig_g');
+    const dir = tempMigrations({ '0001_one.sql': 'CREATE TABLE IF NOT EXISTS mig_one (id INT)\n' });
+    assert.equal((await runMigrations(g, dir)).status, 'applied');
+    fs.writeFileSync(path.join(dir, '0002_two.sql'), 'CREATE TABLE IF NOT EXISTS mig_two (id INT)\n');
+
+    const env = { ...ENV, DATABASE_URL: url };
+    const planned = await plan(env, dir);
+    assert.equal(planned.code, 0);
+    assert.match(planned.lines[0], /PENDING: current=1 latest=2 pending=1/);
+    assert.equal((await g.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_two'", [])).length, 0, 'a plan writes nothing');
+
+    const snapDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-snap-')), 'pre-migrate');
+    const snap = await snapshot(['--snapshot', snapDir, '--from', '1', '--to', '2'], env);
+    assert.equal(snap.code, 0, snap.lines.join('\n'));
+    const [dump] = fs.readdirSync(snapDir);
+    assert.match(dump, /^\d{8}T\d{6}Z_1_to_2\.dump$/);
+    assert.equal(fs.statSync(path.join(snapDir, dump)).mode & 0o777, 0o600);
+
+    assert.equal((await main(env, dir)).code, 0);
+    assert.equal((await g.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_two'", [])).length, 1, 'the apply ran after the snapshot');
+
+    // Restore the snapshot into a scratch database: it is the schema BEFORE 0002.
+    const scratch = await freshDb('mig_g_restore');
+    const rest = spawnSync('pg_restore', ['--no-owner', '--no-privileges', '-h', pg.socketDir, '-U', 'gt', '-d', 'mig_g_restore', path.join(snapDir, dump)], { encoding: 'utf8' });
+    assert.equal(rest.status, 0, rest.stderr);
+    assert.equal((await scratch.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_one'", [])).length, 1);
+    assert.equal((await scratch.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'mig_two'", [])).length, 0, 'the restored dump predates the migration');
+    assert.deepEqual((await scratch.query('SELECT version FROM schema_migrations ORDER BY version', [])).map((r) => Number(r.version)), [1]);
+    fs.rmSync(path.dirname(snapDir), { recursive: true, force: true });
+  });
+});

@@ -22,6 +22,7 @@
 const lang = require('./test-integrity-lang');
 const { TITLE_BY_ID } = require('./test-integrity-catalog');
 const { testSubjectStem } = require('./test-paths');
+const { wallClockEvidence } = require('./wall-clock-ceiling');
 
 const { prepareHunk, changeRun, tokensOf, groupByFile, removedLineBag, consumeFromBag, focusKind, skipKind } = lang;
 
@@ -83,6 +84,20 @@ function addedAssertionPools(prepared) {
     });
   }
   return pools;
+}
+
+/**
+ * An unused added assertion in ANOTHER file with exactly this token set: the line
+ * moved files. Exact only (every token, nothing more), so a rewritten or weaker
+ * assertion elsewhere never excuses a removal here.
+ */
+function exactMoveElsewhere(pools, file, removed) {
+  for (const [other, pool] of pools) {
+    if (other === file) continue;
+    const hit = pool.find((e) => !e.used && e.size === removed.size && [...removed].every((t) => e.tokens.has(t)));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /** The assertion that took this removed one's place in the same edit, by order within the change run. */
@@ -186,6 +201,15 @@ function collectAssertions(prepared, out) {
       // The whole test went: test-count-drop says so once, at its opener, and the
       // older per-assertion warning inside it has nothing to add.
       if (insideRemovedTest(p, i) || openerDropped(out, p, i) || replacedBySkip(p, i)) { claim(out.claimed, p, i); continue; }
+      // A wall-clock ceiling measures the runner, not the code: deleting one is how a test stops
+      // failing on a busy machine. Exempt only on evidence (a clock difference on the line, or the
+      // clock assignment removed in this hunk); the exemption is reported at info, never silent.
+      const clockLine = wallClockEvidence(p.raw[i], p.raw.filter((_, k) => p.sign[k] === '-'));
+      if (clockLine) {
+        claim(out.claimed, p, i);
+        out.findings.push(finding('assertion-removed', p, i, 'info', 'wall-clock ceiling', `wall-clock ceiling removed (clock evidence: ${clockLine.slice(0, 80)}). A busy runner fails it whatever the code does; keep asserting the deterministic outcome.`));
+        continue;
+      }
       const removed = new Set(tokensOf(p.raw[i]));
       // Moved, re-indented or strengthened: some added assertion carries every token.
       const moved = pools.get(p.file).find((e) => !e.used && [...removed].every((t) => e.tokens.has(t)));
@@ -196,6 +220,10 @@ function collectAssertions(prepared, out) {
         if (moved.size === removed.size) claim(out.claimed, p, i);
         continue;
       }
+      // Moved to another test file in the same change (setup lines of a suite split
+      // into a heavy tier, say). Only an exact match counts across files.
+      const movedAway = exactMoveElsewhere(pools, p.file, removed);
+      if (movedAway) { movedAway.used = true; claim(out.claimed, p, i); continue; }
       // Extracted: the same change adds a helper that asserts, and calls it here.
       // The assertion runs from the helper now; quiet, the older warning too.
       if (callsAddedHelper(p, helpers)) { claim(out.claimed, p, i); continue; }

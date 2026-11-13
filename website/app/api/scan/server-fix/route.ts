@@ -9,7 +9,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { isAdminRequest } from "@/app/lib/admin-auth";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _serverFixLimiter = dbLimiter({ namespace: "scan-server-fix", preset: "scanFix", failMode: "closed" });
 import https from "https";
@@ -447,7 +447,7 @@ export async function POST(req: NextRequest) {
   // (2026-08-18 audit). This route is only called from the admin console
   // tabs, so the branch requires the admin session; everyone else gets the
   // free template path below.
-  const forensicAllowed = body.tier === "nuclear" && isAdminRequest(req);
+  const forensicAllowed = body.tier === "nuclear" && await isAdminRequestSameOriginAsync(req);
 
   // Phase 3.1 — Forensic-tier diagnosis branch. When the caller's tier
   // is `nuclear`, replace category-matched shell templates with

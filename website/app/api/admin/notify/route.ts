@@ -8,7 +8,7 @@
  * BEFORE topic `gluecron` starts collecting). The owner honours a reply by
  * calling this route with the address that wrote in.
  *
- * Who may call it: the admin only — requireAdminRoute (app/lib/admin-guard.ts),
+ * Who may call it: the admin only — requireAdminRouteAsync (app/lib/admin-guard.ts),
  * same-origin on this write. A visitor cannot remove someone else's address
  * because nothing here trusts the caller's claim to own an email.
  *
@@ -22,7 +22,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 const { removeSignup, isValidEmail, VALID_TOPICS } = require("@/app/lib/notify-store") as {
   removeSignup: (
@@ -43,7 +43,7 @@ function reply(body: Record<string, unknown>, status: number): NextResponse {
 }
 
 export async function DELETE(req: NextRequest) {
-  const refused = requireAdminRoute(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
 
   let body: { email?: unknown; topic?: unknown };

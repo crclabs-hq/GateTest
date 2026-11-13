@@ -1,7 +1,7 @@
 /**
  * Admin Page — server-rendered entry point.
  *
- * Signed in as the admin (getAdminLoginFromCookies, lib/admin-session.ts)
+ * Signed in as the admin (getAdminLoginFromCookiesAsync, lib/admin-session.ts)
  * when ANY of:
  *   1. GitHub OAuth admin session — HMAC-signed cookie, allowlisted by login
  *   2. Customer sign-in (Google, GitHub, Gluecron, email + password) whose
@@ -15,20 +15,31 @@
  */
 
 import { cookies } from "next/headers";
-import { getAdminConfig, getAdminLoginFromCookies, getCustomerAdminStatus } from "../lib/admin-session";
+import { getAdminConfig, getAdminLoginFromCookiesAsync, getCustomerAdminStatus } from "../lib/admin-session";
 import { getGoogleOAuthConfig } from "../lib/customer-session";
 import AdminPanel from "./AdminPanel";
 import AdminLogin from "./AdminLogin";
 
-export default async function AdminPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ error?: string; tab?: string | string[] }>;
-}) {
+// `legacy` is passed only by ./legacy/page.tsx: /admin/legacy is this same page with the
+// GATETEST_CONSOLE switch ignored (Next supplies props alone, so it is false for /admin).
+export default async function AdminPage(
+  {
+    searchParams,
+  }: {
+    searchParams: Promise<{ error?: string; tab?: string | string[] }>;
+  },
+  legacy = false,
+) {
   const cookieStore = await cookies();
   const params = await searchParams;
 
-  const adminLogin = getAdminLoginFromCookies(cookieStore);
+  const adminLogin = await getAdminLoginFromCookiesAsync(cookieStore);
+  // GATETEST_CONSOLE=1: a signed-in admin gets the Mission Control Overview (ADR-008).
+  // Loaded lazily, and only when the flag is on, so the legacy page never pulls the console graph.
+  if (adminLogin && !legacy && process.env.GATETEST_CONSOLE === "1") {
+    const { ConsoleOverviewPage } = await import("./(console)/ConsoleOverviewPage");
+    return <ConsoleOverviewPage />;
+  }
   if (adminLogin) {
     // `?tab=` is how the Overview's numbers link to their lists until PR 4 routes them.
     const tab = Array.isArray(params.tab) ? params.tab[0] : params.tab;

@@ -18,11 +18,11 @@
  * and current defaults are documented in that module, next to the
  * measurements that justify them.
  *
- * Admin-gated: requireAdminRoute (app/lib/admin-guard.ts), like every /api/admin/* route.
+ * Admin-gated: requireAdminRouteAsync (app/lib/admin-guard.ts), like every /api/admin/* route.
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { SIBLING_REGISTRY, resolveSiblingUrl } from "@/app/lib/platform-siblings";
 
 export const dynamic = "force-dynamic";
@@ -175,7 +175,7 @@ async function fetchSibling(
 }
 
 export async function GET(req: NextRequest) {
-  const refused = requireAdminRoute(req);
+  const refused = await requireAdminRouteAsync(req);
   if (refused) return refused;
 
   const now = Date.now();

@@ -5,7 +5,7 @@
  * Tier gate: only `scan_fix` and `nuclear` API keys can write. Read is allowed
  * for the same tiers. Lower tiers get 403.
  *
- * Schema is idempotent — first call ensures the table.
+ * Schema: created by the migration runner, not by this file (ADR-003).
  */
 
 import { getDb } from "./db";
@@ -16,24 +16,14 @@ const MAX_SCOPE_LEN = 200;
 const MAX_KEY_LEN = 200;
 const MAX_VALUE_BYTES = 64 * 1024;
 
-const CREATE_TABLE_SQL = `
-  CREATE TABLE IF NOT EXISTS customer_memory (
-    id              BIGSERIAL PRIMARY KEY,
-    customer_email  TEXT NOT NULL,
-    scope           TEXT NOT NULL,
-    key             TEXT NOT NULL,
-    value           JSONB NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (customer_email, scope, key)
-  );
-  CREATE INDEX IF NOT EXISTS customer_memory_owner ON customer_memory (customer_email, scope);
-  CREATE INDEX IF NOT EXISTS customer_memory_updated ON customer_memory (updated_at DESC);
-`;
+// The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { assertSchema } = require("./migrate/require-schema") as {
+  assertSchema: (minVersion: number) => Promise<void>;
+};
 
 export async function ensureMemoryTable(): Promise<void> {
-  const sql = getDb();
-  await sql.unsafe(CREATE_TABLE_SQL);
+  await assertSchema(1);
 }
 
 interface ValidationError {

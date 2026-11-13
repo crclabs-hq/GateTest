@@ -16,6 +16,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { SITE_URL } from "@/app/lib/site-url";
+import { requireRepoTenant } from "@/app/lib/repo-tenant-http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -45,6 +46,10 @@ export async function GET(req: NextRequest) {
       { status: 400 }
     );
   }
+
+  // Tenant scoping: only the repository's own customer may start the flow.
+  const tenant = await requireRepoTenant(repoUrl);
+  if (!tenant.ok) return tenant.response;
 
   // CSRF protection — random state + repoUrl encoded together. The
   // callback verifies the state matches before exchanging the code.

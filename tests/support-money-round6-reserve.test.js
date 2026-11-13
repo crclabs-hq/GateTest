@@ -5,7 +5,12 @@
 // Each block failed on f73ccd01 (the head the round-5 review read) and passes now. No model call anywhere.
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The tables are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 
 const { classify } = require('../website/app/lib/support/intent');

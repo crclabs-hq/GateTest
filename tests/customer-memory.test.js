@@ -40,10 +40,27 @@ test('customer-memory: tier allowlist contains only scan_fix + nuclear', () => {
   assert.match(src, /MEMORY_TIERS\s*=\s*\[\s*["']scan_fix["']\s*,\s*["']nuclear["']\s*\]/);
 });
 
-test('customer-memory: schema is idempotent (CREATE TABLE IF NOT EXISTS)', () => {
+test('customer-memory: no DDL in the source; the table comes from the migration runner (ADR-003)', () => {
   const src = fs.readFileSync(LIB_PATH, 'utf8');
-  assert.match(src, /CREATE TABLE IF NOT EXISTS customer_memory/);
-  assert.match(src, /UNIQUE\s*\(customer_email,\s*scope,\s*key\)/);
+  assert.doesNotMatch(src, /CREATE\s+TABLE/i);
+  assert.match(src, /assertSchema\(1\)/);
+});
+
+test('customer-memory: ensureMemoryTable proceeds on a current schema and is schema_not_checked behind it, with no query', async () => {
+  const { loadControl } = require('./control-harness');
+  const ledger = require('./helpers/schema-ledger');
+  const calls = [];
+  const sql = async (s) => { calls.push(s.join('?')); return []; };
+  const { ensureMemoryTable } = loadControl('app/lib/customer-memory.ts', { 'lib/db.ts': { getDb: () => sql } });
+  try {
+    ledger.at(1);
+    await ensureMemoryTable();
+    ledger.at(0);
+    await assert.rejects(() => ensureMemoryTable(), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    assert.equal(calls.length, 0);
+  } finally {
+    ledger.reset();
+  }
 });
 
 test('customer-memory: validateScope rejects empty, oversize, whitespace-wrapped, control-char', async () => {

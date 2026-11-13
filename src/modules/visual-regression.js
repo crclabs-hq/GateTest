@@ -56,6 +56,8 @@ const { resolvePlaywright, slugifyRoute } = require('../core/screenshot-capture'
 const { extractDiffRegions, collectVisualFacts, renderFactsDigest } = require('../core/visual-facts');
 const { botUserAgent } = require('../core/site-url');
 const { resolveVisualStorage, artifactsDisabled } = require('../core/report-paths');
+const { guardBrowser } = require('../core/ssrf-guard');
+const { guardedFetch } = require('../core/guarded-fetch');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 900 },
@@ -112,33 +114,20 @@ function safePlatformName(baseUrl) {
 }
 
 /** Post a Block-Kit text summary to a Slack Incoming Webhook. Best-effort. */
-function postSlackWebhookText(webhookUrl, text) {
-  return new Promise((resolve) => {
-    let url;
-    try {
-      url = new URL(webhookUrl);
-    } catch (e) {
-      resolve({ ok: false, error: e.message });
-      return;
-    }
-    const body = JSON.stringify({ text });
-    const req = https.request(
-      {
-        hostname: url.hostname,
-        path: url.pathname + (url.search || ''),
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-      },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300 }));
-      },
-    );
-    req.on('error', (e) => resolve({ ok: false, error: e.message }));
-    req.write(body);
-    req.end();
-  });
+async function postSlackWebhookText(webhookUrl, text, egress = {}) {
+  // The webhook comes from the scanned repo's config or the environment: an SSRF vector, so it
+  // goes through the one guarded fetch (src/core/guarded-fetch.js) and never follows a redirect.
+  try {
+    const { response } = await guardedFetch(String(webhookUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(10_000),
+    }, { ...egress, follow: false });
+    return { ok: response.status >= 200 && response.status < 300 };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 }
 
 /** Upload an image to a Slack channel via the bot-token files.upload API. Best-effort. */
@@ -239,7 +228,7 @@ class VisualRegressionModule extends BaseModule {
 
     let browser;
     try {
-      browser = await playwright.chromium.launch({ headless: true, timeout: 15000 });
+      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
       result.addCheck('visual-regression:browser-launch', true, {
         severity: 'info',
@@ -524,7 +513,7 @@ class VisualRegressionModule extends BaseModule {
     }
 
     if (webhook) {
-      await postSlackWebhookText(webhook, summary);
+      await postSlackWebhookText(webhook, summary, this._egress());
     }
   }
 }

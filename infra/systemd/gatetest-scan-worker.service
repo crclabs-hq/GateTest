@@ -1,0 +1,101 @@
+[Unit]
+Description=GateTest scan supervisor (ADR-010): claims jobs, holds the database role, never touches customer code
+Documentation=file:///opt/gatetest/docs/plans/ADR-010-scanner-isolation.md
+After=network-online.target postgresql.service gatetest-web.service gatetest-scan-prepare.service gatetest-scan-job.socket
+Wants=network-online.target
+# The accounts, the kernel egress table and the database role come from the prepare
+# unit, the per-job child from the socket; if either fails this unit does not start.
+Requires=gatetest-scan-prepare.service gatetest-scan-job.socket
+# The unit exists but stays disabled until ADR-010 stage 2 (the web side finalizes
+# what this worker stores) AND the web unit no longer runs as root (D-AV-2).
+
+[Service]
+Type=simple
+User=gatetest-scan
+Group=gatetest-scan
+WorkingDirectory=/
+
+# ---- Identity and secrets ---------------------------------------------------
+# No EnvironmentFile on purpose: the web unit's .env.local, tallrig.env and the
+# vault's platform.env are NOT read here. The only configuration is below, and
+# scripts/scan-worker.js refuses to start if any other name is present.
+Environment=GATETEST_SCAN_WORKER=separate
+Environment=NODE_ENV=production
+Environment=GATETEST_NO_TELEMETRY=1
+Environment=GATETEST_SCAN_CONCURRENCY=1
+Environment=GATETEST_SCAN_JOB_SOCKET=/run/gatetest-scan-job/job.sock
+# Peer auth over the local unix socket: the role "gatetest-scan" has no password.
+Environment=GATETEST_SCAN_DB_URL=postgresql://gatetest-scan@localhost/gatetest?host=%%2Frun%%2Fpostgresql
+# The hosted runner module (built in ADR-010 stage 2). Unset = the worker refuses to start.
+#Environment=GATETEST_SCAN_RUNNER=/opt/gatetest/build/scan-runner.js
+
+ExecStart=/usr/local/bin/node /opt/gatetest/scripts/scan-worker.js
+Restart=on-failure
+RestartSec=5
+# A refusal to start (78) is a configuration fault, not a crash to retry in a loop.
+RestartPreventExitStatus=78
+TimeoutStopSec=330
+KillMode=control-group
+
+# ---- Resources: the supervisor only talks SQL and shuffles one JSON document ---
+MemoryMax=256M
+MemorySwapMax=0
+CPUQuota=25%
+Nice=10
+TasksMax=64
+LimitNOFILE=1024
+LimitCORE=0
+OOMScoreAdjust=500
+
+# ---- Filesystem: an allowlist -------------------------------------------------
+# Empty root plus exactly: the runtime, the code, the Postgres socket directory and
+# the job socket directory. docker.sock, /etc/letsencrypt, /var, /root and the web
+# app's secrets do not exist for this service.
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=/usr /lib /bin /sbin
+BindReadOnlyPaths=-/lib64
+BindReadOnlyPaths=/etc/ssl /etc/ca-certificates /etc/ld.so.cache /etc/nsswitch.conf /etc/hosts /etc/passwd /etc/group /etc/localtime
+BindReadOnlyPaths=/opt/gatetest/scripts /opt/gatetest/src /opt/gatetest/lib /opt/gatetest/website/app /opt/gatetest/node_modules /opt/gatetest/website/node_modules /opt/gatetest/package.json /opt/gatetest/website/package.json
+BindReadOnlyPaths=/run/postgresql /run/gatetest-scan-job
+PrivateTmp=yes
+PrivateDevices=yes
+# ProtectSystem=strict is deliberately absent: it re-binds the real root over the empty one
+# and silently defeats TemporaryFileSystem=/ (measured, systemd 255). The empty root plus
+# read-only binds is the stricter setting.
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+UMask=0077
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RemoveIPC=yes
+KeyringMode=private
+
+# ---- Privileges --------------------------------------------------------------
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+# Unix sockets only (Postgres, the job socket). Those two directories are the only
+# ones visible. No IP at all: the supervisor never opens a network connection.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @debug @module @reboot @swap @raw-io @obsolete
+# Not set, deliberately: MemoryDenyWriteExecute (V8's JIT needs W+X), PrivateUsers
+# (peer authentication would see a mapped uid).
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=gatetest-scan-worker
+
+[Install]
+WantedBy=multi-user.target

@@ -3,6 +3,7 @@
 // Pricing tiers mirror the checkout backend exactly — website/app/api/checkout/route.ts TIERS.
 // Source of truth for prices: that TIERS map. Keep these in sync (Bible Forbidden #17).
 //   quick $29 · full $99 · scan_fix $199 · nuclear/Forensic $399 (one-time) · continuous $49/mo · mcp $29/mo
+//   The No-Slop Gate's price is NO_SLOP_GATE_USD_PER_MONTH (lib/no-slop-gate-product.js), never typed here.
 import { useSalesStatus } from "./useSalesStatus";
 import { useState } from "react";
 // Wire the count to the catalogue rather than typing it — these cards said
@@ -11,6 +12,7 @@ import { useState } from "react";
 // claims, so a two-digit stale number slipped through it (2026-08-04).
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { refHeaders } from "@/app/lib/adoption-client";
+import { NO_SLOP_GATE_USD_PER_MONTH, NO_SLOP_GATE_NAME, NO_SLOP_GATE_CHECKS } from "@/app/lib/no-slop-gate-product";
 
 export const pricingScans = [
   {
@@ -118,12 +120,46 @@ export const mcpPlan = {
   tier: "mcp"
 };
 
+export const noSlopGatePlan = {
+  name: NO_SLOP_GATE_NAME.replace(/^GateTest /, ""),
+  price: `$${NO_SLOP_GATE_USD_PER_MONTH}`,
+  frequency: "month, per org",
+  description: "One key for every repo in your org: the No-Slop module and the pre-merge banned-line gate, wherever GateTest runs. Included in Full, Scan + Fix, Forensic and Continuous.",
+  features: [
+    ...NO_SLOP_GATE_CHECKS,
+    "Pre-merge gate in CI: gatetest --suite no-slop --diff",
+    "API key emailed when checkout completes"
+  ],
+  cta: "Get the No-Slop Gate",
+  tier: "no-slop-gate"
+};
+
+async function startNoSlopCheckout(repoUrl?: string): Promise<string> {
+  try {
+    const res = await fetch("/api/no-slop-gate/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...refHeaders() },
+      body: JSON.stringify({ repoUrl }),
+    });
+    const data = (await res.json()) as { checkoutUrl?: string; error?: string };
+    if (data.checkoutUrl) {
+      window.location.href = data.checkoutUrl;
+      return ""; // redirecting
+    }
+    return data.error || "Could not start checkout. Please try again.";
+  } catch {
+    return "Network error. Please try again.";
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Checkout: POST /api/checkout { tier, repoUrl } → { checkoutUrl } → redirect.
 // Scan + continuous tiers need a repo URL; MCP is key-based (no repo).
 // Returns an error string, or redirects (and never resolves) on success.
 // ---------------------------------------------------------------------------
 async function startCheckout(tier: string, repoUrl?: string): Promise<string> {
+  // The No-Slop Gate is per org: its own session builder reads the owner from the repo URL.
+  if (tier === noSlopGatePlan.tier) return startNoSlopCheckout(repoUrl);
   try {
     const res = await fetch("/api/checkout", {
       method: "POST",
@@ -202,13 +238,13 @@ function TierCard({
       }`}
     >
       {(popular || badge) && (
-        <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-[var(--accent)] text-white text-[11px] font-bold px-3 py-1 rounded-full uppercase tracking-wider whitespace-nowrap">
+        <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-[var(--accent)] text-white text-2xs font-bold px-3 py-1 rounded-full uppercase tracking-wider whitespace-nowrap">
           {badge || "Most Popular"}
         </span>
       )}
       <div className="mb-5">
         <h3 className="text-lg font-bold text-[var(--foreground)]">{name}</h3>
-        <p className="text-xs text-[var(--muted)] mt-1.5 min-h-[48px] leading-relaxed">{description}</p>
+        <p className="text-xs text-[var(--muted)] mt-1.5 min-h-12 leading-relaxed">{description}</p>
       </div>
       <div className="flex items-baseline mb-5">
         <span className="text-4xl font-semibold text-[var(--accent)] tracking-tight">{price}</span>
@@ -265,7 +301,7 @@ export default function Pricing() {
         Pay per scan, not per seat
       </h2>
       <p className="text-[var(--muted)] text-center mb-10 max-w-2xl mx-auto text-sm leading-relaxed">
-        The engine is free and open-source if you run it yourself —{" "}
+        The engine is free if you run it yourself —{" "}
         <code className="bg-[var(--background-alt)] text-[var(--accent)] px-1.5 py-0.5 rounded text-xs font-mono border border-[var(--border)]">
           npx -p @gatetest/cli gatetest --suite full
         </code>
@@ -289,7 +325,13 @@ export default function Pricing() {
       <p className="text-center text-xs uppercase tracking-wider text-[var(--muted)] mt-12 mb-5 font-semibold">
         Subscriptions
       </p>
-      <div className="grid md:grid-cols-2 gap-5 items-stretch max-w-3xl mx-auto">
+      <div className="grid md:grid-cols-3 gap-5 items-stretch max-w-6xl mx-auto">
+        <TierCard
+          {...noSlopGatePlan}
+          period={noSlopGatePlan.frequency}
+          needsRepo
+          paused={paused}
+        />
         <TierCard
           {...mcpPlan}
           period={mcpPlan.frequency}

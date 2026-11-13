@@ -421,7 +421,7 @@ describe('5. one definition per primitive under website/app/admin', () => {
 
   it('/admin/primitives is server-gated by the shared admin helper', () => {
     const page = code(read(path.join(ADMIN, 'primitives', 'page.tsx')));
-    assert.match(page, /getAdminLoginFromCookies\(await cookies\(\)\)/);
+    assert.match(page, /getAdminLoginFromCookiesAsync\(await cookies\(\)\)/);
     assert.match(page, /if \(!adminLogin\)/);
   });
 });

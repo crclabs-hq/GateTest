@@ -15,7 +15,7 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getAdminLoginFromCookies } from "../../../lib/admin-session";
+import { getAdminLoginFromCookiesAsync } from "../../../lib/admin-session";
 import SecretsPanel from "../SecretsPanel";
 import "../secrets.css";
 
@@ -44,7 +44,7 @@ function decodeId(raw: string): string | null {
 export default async function AdminSecretPage({ params }: { params: Promise<{ id: string }> }) {
   const id = decodeId((await params).id);
   if (!id) notFound();
-  const adminLogin = getAdminLoginFromCookies(await cookies());
+  const adminLogin = await getAdminLoginFromCookiesAsync(await cookies());
   if (!adminLogin) {
     return (
       <div className="gs-wrap">

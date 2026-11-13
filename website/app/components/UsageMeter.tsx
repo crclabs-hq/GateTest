@@ -158,7 +158,7 @@ const KEY_PILL: Record<UsageEvent["keyOwner"], { pill: string; label: string }> 
 function KeyPill({ owner }: { owner: UsageEvent["keyOwner"] }) {
   const s = KEY_PILL[owner] || KEY_PILL.gatetest;
   return (
-    <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full border ${s.pill}`}>
+    <span className={`inline-block text-2xs font-semibold px-2 py-0.5 rounded-full border ${s.pill}`}>
       {s.label}
     </span>
   );
@@ -169,7 +169,7 @@ function Tile({ value, label, sub }: { value: string; label: string; sub?: strin
     <div className="card p-4 text-center">
       <p className="text-2xl font-bold tabular-nums">{value}</p>
       <p className="text-xs text-muted">{label}</p>
-      {sub && <p className="text-[11px] text-muted mt-0.5">{sub}</p>}
+      {sub && <p className="text-2xs text-muted mt-0.5">{sub}</p>}
     </div>
   );
 }
@@ -198,7 +198,7 @@ function CeilingBar({ c }: { c: UsageCeiling }) {
     <div className="rounded-xl border border-border bg-[var(--background-alt)] p-4" data-ceiling-level={c.level}>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <span className="text-sm font-semibold">{label}</span>
-        <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full border ${st.badge}`}>
+        <span className={`inline-block text-2xs font-semibold px-2 py-0.5 rounded-full border ${st.badge}`}>
           {st.word}
         </span>
       </div>
@@ -253,7 +253,7 @@ function Ceilings({ report }: { report: UsageReport }) {
   );
 }
 
-const TH = "px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-muted";
+const TH = "px-3 py-2 text-left text-2xs font-semibold uppercase tracking-wide text-muted";
 const TD = "px-3 py-2 text-sm";
 const NUM = "text-right tabular-nums";
 
@@ -336,7 +336,7 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
             </p>
           </div>
         </div>
-        <p className="text-[11px] text-muted mt-3">
+        <p className="text-2xs text-muted mt-3">
           Estimates are derived from the token counts each run recorded. This page is a meter, not an invoice.
         </p>
       </section>
@@ -383,7 +383,7 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
         <section>
           <h2 className="text-base font-bold mb-3">By surface</h2>
           <div className="card overflow-x-auto">
-            <table className="w-full min-w-[560px]">
+            <table className="w-full min-w-140">
               <thead className="border-b border-border">
                 <tr>
                   <th className={TH}>Surface</th>
@@ -426,7 +426,7 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
             </span>
           </h2>
           <div className="card overflow-x-auto">
-            <table className="w-full min-w-[720px]">
+            <table className="w-full min-w-180">
               <thead className="border-b border-border">
                 <tr>
                   <th className={TH}>When (UTC)</th>

@@ -25,7 +25,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
-import { isAdminRequest } from "@/app/lib/admin-auth";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { runScan } from "@/app/lib/scan-executor";
 import { sendGluecronCallback } from "@/app/lib/gluecron-callback";
 import { sendGithubCallback, buildMarkdownComment } from "@/app/lib/github-callback";
@@ -39,6 +39,11 @@ import {
 } from "@/app/lib/gluecron-client";
 import { computeGateVerdict } from "@/app/lib/gate-verdict";
 import { siteUrl } from "@/app/lib/site-url";
+import { beat } from "@/app/lib/control/stores/heartbeats";
+import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { makeEstateFeed } = require("@/app/lib/estate-flywheel") as { makeEstateFeed: (deps: { recordBatch: (records: unknown[]) => Promise<{ ok: boolean; reason?: string }> }) => (job: unknown) => Promise<{ state: string }> };
+import { record as recordModuleStatsRows } from "@/app/lib/control/stores/module-stats";
 
 // CommonJS interop.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -170,7 +175,7 @@ export async function POST(req: NextRequest) {
     const authHeader = req.headers.get("authorization") || "";
     const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
     const cronHeader = req.headers.get("x-vercel-cron-secret") || bearer || null;
-    const isAdmin = isAdminRequest(req);
+    const isAdmin = await isAdminRequestSameOriginAsync(req);
 
     const authed = scanWorker.isAuthorisedTick({
       cronHeader,
@@ -202,7 +207,13 @@ export async function POST(req: NextRequest) {
     // exactly the half nobody watches.
     try {
       await queueStore.ensureScanQueueTable(sql);
-    } catch (err) { // error-ok — a migration failure must not stop a tick that might still drain older rows
+    } catch (err) {
+      // The schema is owned by the migration runner (ADR-003). A tick that cannot check it
+      // claims and fails nothing: it reports not_checked with no further statement.
+      if ((err as { code?: string } | null)?.code === "schema_not_checked") {
+        return NextResponse.json({ ok: false, state: "not_checked", code: "schema_not_checked", reason: (err as Error).message }, { status: 503 });
+      }
+      // error-ok — any other ensure failure must not stop a tick that might still drain older rows
       console.error("[scan-worker/tick] schema ensure failed (continuing):", err);
     }
 
@@ -213,9 +224,18 @@ export async function POST(req: NextRequest) {
       sendCallback: (args: CallbackArgs) => dispatchCallback(args),
       continuousStore,
       usageStore,
+      recordModuleStats: (scanId: string, modules: unknown[]) =>
+        recordModuleStatsRows(sql, scanId, modules as Parameters<typeof recordModuleStatsRows>[2]),
+      recordEstateTelemetry: makeEstateFeed({ recordBatch: recordScanBatch }),
     });
 
-    return NextResponse.json(result, { status: 200 });
+    // Mission Control S0: the tick's own heartbeat. A failed write never
+    // changes the tick's outcome; it is reported as persistence: not_checked.
+    const heartbeat = await beat(sql, "worker_tick", result && result.ok === false ? "error" : "ok", {
+      ran: (result as { ran?: unknown })?.ran ?? null,
+    });
+    const persistence = (result as { persistence?: unknown })?.persistence ?? heartbeat;
+    return NextResponse.json({ ...result, persistence, heartbeat }, { status: 200 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "worker tick crashed";
     console.error("[scan-worker/tick] crashed:", msg);

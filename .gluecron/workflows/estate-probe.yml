@@ -233,3 +233,5 @@ jobs:
             echo "MEDIC HEARTBEAT: NOT ALIVE (HTTP $CODE) - see the body above for fresh/stale/not_checked and the owner table in the workflow header" >&2
             exit 1
           fi
+# Schedule re-sync (2026-10-31): Gluecron had never fired this file's cron (its stored
+# schedule list was never populated); a push touching the file re-syncs it. See docs/ops/off-github.md.

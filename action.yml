@@ -1,7 +1,7 @@
 # ============================================================================
 # GateTest — Composite GitHub Action
 # ============================================================================
-# Lets any repo run the GateTest gate (122-module engine) with a single
+# Lets any repo run the GateTest gate (124-module engine) with a single
 # `uses: crclabs-hq/GateTest@v1` line in their workflow.
 #
 # PLANNED HOME (decided 2026-10-16) — Not live yet: customers'
@@ -34,7 +34,7 @@
 # ============================================================================
 
 name: 'GateTest Quality Gate'
-description: '122-module AI-powered quality gate with self-healing CI'
+description: '124-module AI-powered quality gate with self-healing CI'
 author: 'GateTest (gatetest.io)'
 
 branding:
@@ -43,7 +43,7 @@ branding:
 
 inputs:
   suite:
-    description: 'Which GateTest suite to run: quick (42 modules) / standard (47) / full (89) / nuclear (97). Unknown values fall back to standard.'
+    description: 'Which GateTest suite to run: quick (42 modules) / standard (48) / full (91) / nuclear (99). Unknown values fall back to standard.'
     required: false
     default: 'quick'
   diff-only:
@@ -86,6 +86,14 @@ inputs:
     description: 'Minimum acceptable letter grade (A/B/C/D) computed from the scan (same A-F scale as gatetest.io/playground). When set, the gate ALSO fails if the computed grade is below this — on top of, not instead of, the `block`/`fail-on-warning` error-count gate. Default empty = grade never gates on its own. A report-only run or a run cut short by --budget has no grade, so the threshold is NOT evaluated for it: the step logs a ::warning:: saying the grade gate did not run and why, and the grade gate does not fail on its own for it (the main gate still decides).'
     required: false
     default: ''
+  check-run:
+    description: 'Post the findings as a GitHub check run named GateTest, with each finding annotated on its file and line in the PR diff (Checks API, at most 50 annotations per request). The conclusion follows the gate verdict; a run that skipped modules says "Not checked" in its summary and is never reported as a pass. Needs `permissions: checks: write` on the job; without it the step logs a warning and the gate verdict is unaffected. Set to false to turn it off.'
+    required: false
+    default: 'true'
+  sarif-upload:
+    description: 'Write the SARIF report and upload it to the repository Security tab (Code Scanning) with github/codeql-action/upload-sarif. Needs `permissions: security-events: write` (plus `actions: read` on private repositories); the upload never changes the gate verdict, a failed upload is a warning. Set to false to turn it off.'
+    required: false
+    default: 'true'
   summary-comment:
     description: 'Post (and keep updated across re-runs) one PR comment with the grade, error/warning counts, and top findings. Default true on pull_request events.'
     required: false
@@ -221,6 +229,11 @@ runs:
         if [ "${{ inputs.compliance }}" = "true" ]; then
           EXTRA_FLAGS="$EXTRA_FLAGS --compliance"
         fi
+        # The Security-tab upload below reads the SARIF file; --sarif ADDS a
+        # format, so the JSON report the counts and grade read is unchanged.
+        if [ "${{ inputs.sarif-upload }}" = "true" ] && [ "$REPORT_FORMAT" != "sarif" ]; then
+          EXTRA_FLAGS="$EXTRA_FLAGS --sarif"
+        fi
 
         # Whether the workflow exits non-zero on a blocking finding.
         #
@@ -352,6 +365,46 @@ runs:
         # Defer the failure to the final step so auto-fix can run first
         # without `failure()` propagating up the workflow short-circuit.
         exit 0
+
+    # ----------------------------------------------------------------------
+    # 3a. Check run with line annotations (Checks API). The token is the
+    # job's own (github-token input, default github.token), so the workflow
+    # grants `checks: write`; no App install is involved. Never fatal: the
+    # step prints "not posted: <reason>" as a warning (a fork PR's read-only
+    # token, a missing permission, a host without the Checks API) and the
+    # gate verdict is untouched.
+    # ----------------------------------------------------------------------
+    - name: Post GateTest check run with annotations
+      if: ${{ always() && inputs.check-run == 'true' }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
+      run: |
+        set -uo pipefail
+        if [ -z "${GATETEST_BIN:-}" ]; then
+          echo "::warning title=GateTest check run::not posted: GATETEST_BIN is not set, the install step did not run"
+          exit 0
+        fi
+        cd "${{ inputs.working-directory }}"
+        # The report sits in the working directory; findings are placed from the repo root.
+        ${GATETEST_BIN} check-run --working-directory "${{ inputs.working-directory }}" && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then echo "::warning title=GateTest check run::gatetest check-run exited $rc, the check run may be missing; the gate verdict is unaffected"; fi
+        exit 0
+
+    # ----------------------------------------------------------------------
+    # 3a2. Upload the SARIF report to the Security tab. Pinned by SHA, the
+    # same pin integrations/github-actions/gatetest-gate.yml uses. A failed
+    # upload (no security-events: write, a fork PR, Code Scanning off on a
+    # private repository) is a warning on this step only; the gate verdict
+    # is decided by the gate step and the enforce step, never here.
+    # ----------------------------------------------------------------------
+    - name: Upload SARIF to the Security tab
+      if: ${{ always() && inputs.sarif-upload == 'true' && hashFiles(format('{0}/.gatetest/reports/gatetest-results.sarif', inputs.working-directory)) != '' }}
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@b7351df727350dca84cb9d725d57dcf5bc82ba26  # v3.37.1
+      with:
+        sarif_file: ${{ inputs.working-directory }}/.gatetest/reports/gatetest-results.sarif
+        category: gatetest
 
     # ----------------------------------------------------------------------
     # 3b. Compute a letter grade (A-F) from the JSON report the gate step

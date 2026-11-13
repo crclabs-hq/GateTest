@@ -27,19 +27,41 @@ test('confidence-calibrator: DATABASE_URL unset is NOT CHECKED (2026-10-25 print
   assert.doesNotMatch(md, /No actionable suppression patterns yet/);
 });
 
-test('confidence-calibrator: a store that cannot be loaded is NOT CHECKED even with DATABASE_URL set', async () => {
-  const report = await CC.calibrate({ env: { DATABASE_URL: 'postgres://x' }, _loadStore: () => { throw new Error('Cannot find module ../finding-feedback-store'); } });
+test('confidence-calibrator: a reader that cannot be made is NOT CHECKED even with DATABASE_URL set', async () => {
+  const report = await CC.calibrate({ env: { DATABASE_URL: 'postgres://x' }, _makeReader: () => { throw new Error('no driver'); } });
   assert.strictEqual(report.notChecked.length, 1);
-  assert.match(report.notChecked[0].reason, /could not be loaded/);
+  assert.match(report.notChecked[0].reason, /could not be read \(no driver\)/);
 });
 
-test('confidence-calibrator: plain Node cannot load the TypeScript store, so the nightly never read the DB', async () => {
-  // Measured: website/app/lib/finding-feedback-store.ts has no .js twin, and
-  // the trainer runs under plain `node`. Pinned so a fix to the loader shows up.
-  const report = await CC.calibrate({ env: { DATABASE_URL: 'postgres://127.0.0.1:1/none' } });
+test('confidence-calibrator: a non-Neon DATABASE_URL names exactly that as the one NOT CHECKED reason', async () => {
+  const report = await CC.calibrate({ env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/none' } });
   assert.strictEqual(report.rulesAnalysed, 0);
   assert.strictEqual(report.notChecked.length, 1);
-  assert.match(report.notChecked[0].reason, /could not be loaded/);
+  assert.match(report.notChecked[0].reason, /127\.0\.0\.1, which is not a Neon host/);
+});
+
+test('confidence-calibrator: a Neon DATABASE_URL is read over HTTP (control: the rows come back as the store shape)', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    const q = JSON.parse(init.body).query;
+    const rows = /GROUP BY rule, reason/.test(q)
+      ? [{ rule: 'r1', reason: 'false-positive', n: 4 }, { rule: 'r1', reason: 'other', n: 1 }]
+      : [{ rule: 'r1', total_dismissals: 5, unique_scans: 4, unique_ips: 4, first_seen_at: '2026-10-01T00:00:00Z', last_seen_at: '2026-10-30T00:00:00Z' }];
+    return { ok: true, status: 200, json: async () => ({ rows }) };
+  };
+  const report = await CC.calibrate({ env: { DATABASE_URL: 'postgres://u:p@ep-x-pooler.eu.neon.tech/db' }, fetchImpl });
+  assert.deepStrictEqual(report.notChecked, []);
+  assert.strictEqual(report.rulesAnalysed, 1);
+  assert.strictEqual(report.recommendations[0].kind, 'downgrade-severity');
+  assert.strictEqual(calls[0].url, 'https://ep-x-pooler.eu.neon.tech/sql');
+});
+
+test('confidence-calibrator: an HTTP failure from the database is NOT CHECKED, not an empty table', async () => {
+  const fetchImpl = async () => ({ ok: false, status: 401, json: async () => ({}) });
+  const report = await CC.calibrate({ env: { DATABASE_URL: 'postgres://u:p@ep-x.neon.tech/db' }, fetchImpl });
+  assert.strictEqual(report.notChecked.length, 1);
+  assert.match(report.notChecked[0].reason, /HTTP 401/);
 });
 
 test('confidence-calibrator: statsByRule throwing is NOT CHECKED', async () => {
@@ -124,4 +146,13 @@ test('the nightly workflow collects every trainer report\'s NOT CHECKED before i
   for (const name of ['adversarial-mutator', 'recipe-auto-promoter', 'cross-repo-promoter', 'confidence-calibrator', 'hacker-news']) {
     assert.ok(yml.includes(`rm -f "$HOME/.gatetest/trainers/${name}-latest.json"`), `${name}: stale latest.json removed before the run`);
   }
+});
+
+test('trainer-not-checked: an unset DATABASE_URL already said by the workflow is not said twice (control: other reasons stay)', () => {
+  const { alreadySaid } = require('../scripts/ops/trainer-not-checked.js');
+  const said = "confidence-calibrator: DATABASE_URL is not set in Gluecron's secrets, so its report is empty\n";
+  assert.strictEqual(alreadySaid(said, 'confidence-calibrator: finding_dismissals: DATABASE_URL is not set, so none'), true);
+  assert.strictEqual(alreadySaid(said, 'confidence-calibrator: finding_dismissals: HTTP 401'), false);
+  assert.strictEqual(alreadySaid(said, 'pattern-miner: x: DATABASE_URL is not set'), false);
+  assert.strictEqual(alreadySaid('', 'confidence-calibrator: finding_dismissals: DATABASE_URL is not set'), false);
 });

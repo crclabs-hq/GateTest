@@ -159,8 +159,42 @@ describe('PromptSafetyModule — browser-exposed API keys', () => {
     );
   });
 
-  it('DOES flag a PUBLIC_*-shaped constant passed to a request header (#713 control pair)', async () => {
+  it('does NOT flag a server-side PUBLIC_*-shaped constant that signs an outbound request (#17805)', async () => {
     write(tmp, 'src/gateway.js', [
+      'import OpenAI from "openai";',
+      'const PUBLIC_API_KEY = "sk-live-abc123";',
+      'fetch(url, { headers: { Authorization: PUBLIC_API_KEY } });',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.strictEqual(r.checks.find((c) => c.name.startsWith('prompt-safety:public-api-key:')), undefined);
+  });
+
+  it('DOES flag the same constant in a \'use client\' file (#17805 control)', async () => {
+    write(tmp, 'src/widget.tsx', [
+      "'use client';",
+      'import OpenAI from "openai";',
+      'const PUBLIC_API_KEY = "sk-live-abc123";',
+      'fetch(url, { headers: { Authorization: PUBLIC_API_KEY } });',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.ok(r.checks.find((c) => c.name.startsWith('prompt-safety:public-api-key:')), 'expected public-api-key finding');
+  });
+
+  it('DOES flag the same constant in a bundle under public/ (#17805 control)', async () => {
+    write(tmp, 'public/chat.js', [
+      'import OpenAI from "openai";',
+      'const PUBLIC_API_KEY = "sk-live-abc123";',
+      'fetch(url, { headers: { Authorization: PUBLIC_API_KEY } });',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.ok(r.checks.find((c) => c.name.startsWith('prompt-safety:public-api-key:')), 'expected public-api-key finding');
+  });
+
+  it('DOES flag a PUBLIC_*-shaped constant passed to a request header in a client dir (#713 control pair)', async () => {
+    write(tmp, 'src/client/gateway.js', [
       'import OpenAI from "openai";',
       'const PUBLIC_API_KEY = "sk-live-abc123";',
       'fetch(url, { headers: { Authorization: PUBLIC_API_KEY } });',

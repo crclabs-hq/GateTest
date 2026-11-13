@@ -20,8 +20,8 @@ const PAGE_PATH = path.join(ROOT, "website/app/admin/hn-launch/page.tsx");
 // API budget — tests/admin-route-guard.test.js covers the gate itself.
 test("poll route: enforces the shared admin gate, same-origin", () => {
   const src = fs.readFileSync(POLL_ROUTE_PATH, "utf8");
-  assert.match(src, /import \{ requireAdminRoute \} from "@\/app\/lib\/admin-guard"/);
-  assert.match(src, /const refused = requireAdminRoute\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
+  assert.match(src, /import \{ requireAdminRouteAsync \} from "@\/app\/lib\/admin-guard"/);
+  assert.match(src, /const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
   assert.doesNotMatch(src, /cookies\.get\("gatetest_admin"\)/);
 });
 
@@ -59,7 +59,7 @@ test("poll route: does NOT contain any post-to-HN logic", () => {
 
 test("draft route: enforces the shared admin gate + uses drafter library", () => {
   const src = fs.readFileSync(DRAFT_ROUTE_PATH, "utf8");
-  assert.match(src, /const refused = requireAdminRoute\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
+  assert.match(src, /const refused = await requireAdminRouteAsync\(req, \{ mutating: true \}\);\s*if \(refused\) return refused;/);
   assert.doesNotMatch(src, /cookies\.get\("gatetest_admin"\)/);
   assert.match(src, /draftReply/);
 });

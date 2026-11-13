@@ -16,26 +16,14 @@
  * inject a fake-sql. Safe for Vercel serverless.
  */
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const PAGE_SIZE = 50;
 
+/** The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
 async function ensureFixesTable(sql) {
   if (typeof sql !== 'function') throw new Error('ensureFixesTable: sql is required');
-  await sql`
-    CREATE TABLE IF NOT EXISTS fixes_log (
-      id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      repo_name   TEXT NOT NULL,
-      pr_url      TEXT NOT NULL,
-      tier        TEXT NOT NULL DEFAULT 'full',
-      errors_fixed   INTEGER NOT NULL DEFAULT 0,
-      warnings_fixed INTEGER NOT NULL DEFAULT 0,
-      modules_fired  TEXT[] NOT NULL DEFAULT '{}',
-      message     TEXT
-    )
-  `;
-  await sql`CREATE INDEX IF NOT EXISTS idx_fixes_log_created   ON fixes_log (created_at DESC)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_fixes_log_repo      ON fixes_log (repo_name)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_fixes_log_tier      ON fixes_log (tier)`;
+  await assertSchema(1);
 }
 
 /**

@@ -6,12 +6,17 @@
  * the route's enumeration-safety contract (source-text).
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const Portal = require('../website/app/lib/billing-portal');
+const ledger = require('./helpers/schema-ledger');
+
+// The subscription stores' tables come from the migration runner (ADR-003): they ask the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 /** Fake Neon tagged-template sql — same recorder pattern as the store tests. */
 function fakeSql(results = []) {
@@ -44,19 +49,67 @@ describe('billing-portal — isValidEmail', () => {
 });
 
 describe('billing-portal — findStripeCustomersByEmail', () => {
-  it('collects customers from BOTH stores, deduped, lowercased lookup', async () => {
+  it('collects customers from ALL stores, deduped, lowercased lookup', async () => {
     const sql = fakeSql([
       [{ stripe_customer_id: 'cus_A', status: 'active' }],
       [{ stripe_customer_id: 'cus_A', status: 'active' }, { stripe_customer_id: 'cus_B', status: 'past_due' }],
+      [],
     ]);
     const customers = await Portal.findStripeCustomersByEmail(sql, 'Craig@Example.COM');
     assert.deepStrictEqual(customers.map((c) => c.customerId), ['cus_A', 'cus_B']);
     assert.deepStrictEqual(customers.map((c) => c.source), ['continuous', 'mcp']);
     const dataQueries = sql.queries.filter((q) => q.text.startsWith('SELECT'));
-    assert.strictEqual(dataQueries.length, 2);
+    assert.strictEqual(dataQueries.length, 3);
     for (const q of dataQueries) {
-      assert.match(q.text, /LOWER\(customer_email\)/);
+      assert.match(q.text, /LOWER\((customer_)?email\)/);
       assert.ok(q.values.includes('craig@example.com'), 'email must be lowercased before the query');
+    }
+  });
+
+  it('finds a No-Slop Gate subscriber so they can reach the portal and cancel (control: a customer with no row gets none)', async () => {
+    const sql = fakeSql([
+      [],
+      [],
+      [{ stripe_subscription_id: 'sub_n', stripe_customer_id: 'cus_N', owner_scope: 'github.com/acme', status: 'active', key_prefix: 'gtns_ab12', key_last4: 'wxyz', cancelled_at: null }],
+    ]);
+    const found = await Portal.findStripeCustomersByEmail(sql, 'Dev@Acme.example');
+    assert.deepStrictEqual(found, [{ customerId: 'cus_N', source: 'no-slop-gate', status: 'active' }]);
+    const q = sql.queries.find((x) => /no_slop_gate_subscriptions/.test(x.text) && x.text.startsWith('SELECT'));
+    assert.ok(q.values.includes('dev@acme.example'), 'email lowercased before the query');
+    assert.deepStrictEqual(await Portal.findStripeCustomersByEmail(fakeSql([[], [], []]), 'nobody@acme.example'), []);
+  });
+
+  it('a No-Slop Gate row with no Stripe customer is skipped, and a canceled one is still offered (invoices)', async () => {
+    const row = (id, status) => ({ stripe_subscription_id: 's', stripe_customer_id: id, owner_scope: 'github.com/a', status, key_prefix: 'gtns_aaaa', key_last4: 'bbbb', cancelled_at: null });
+    const sql = fakeSql([[], [], [row(null, 'active'), row('cus_C', 'canceled')]]);
+    const found = await Portal.findStripeCustomersByEmail(sql, 'x@y.example');
+    assert.deepStrictEqual(found.map((c) => [c.customerId, c.status]), [['cus_C', 'canceled']]);
+  });
+
+  it('the portal e-mail labels the No-Slop Gate link (control: the Continuous link keeps its label)', async () => {
+    // Answer the transport with a recorder, then load a fresh digest-mailer against it.
+    const transportPath = require.resolve('../website/app/lib/mail-transport');
+    const mailerPath = require.resolve('../website/app/lib/digest-mailer');
+    const sent = [];
+    const savedTransport = require.cache[transportPath];
+    const savedMailer = require.cache[mailerPath];
+    require.cache[transportPath] = { id: transportPath, filename: transportPath, loaded: true, children: [], paths: [],
+      exports: { mailConfigured: () => true, deliver: async (m) => { sent.push(m); return { ok: true, id: 'x' }; } } };
+    delete require.cache[mailerPath];
+    try {
+      const mailer = require('../website/app/lib/digest-mailer');
+      const out = await mailer.sendBillingPortalEmail({ to: 'dev@acme.example', links: [
+        { url: 'https://billing.stripe.example/p/1', source: 'no-slop-gate' },
+        { url: 'https://billing.stripe.example/p/2', source: 'continuous' },
+      ] });
+      assert.strictEqual(out.ok, true);
+      assert.strictEqual(sent.length, 1);
+      assert.match(sent[0].html, /Manage No-Slop Gate subscription/);
+      assert.match(sent[0].html, /Manage Continuous \(\$49\/mo\) subscription/);
+      assert.match(sent[0].text, /No-Slop Gate/);
+    } finally {
+      if (savedTransport) require.cache[transportPath] = savedTransport; else delete require.cache[transportPath];
+      if (savedMailer) require.cache[mailerPath] = savedMailer; else delete require.cache[mailerPath];
     }
   });
 

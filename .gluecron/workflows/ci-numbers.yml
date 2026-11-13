@@ -1,0 +1,45 @@
+name: CI numbers
+
+# GT-0.2: regenerates docs/ops/CI-NUMBERS.md from Gluecron's runs API
+# (scripts/ci-numbers.js). Every number on the page cites its source; a number
+# the API could not give prints NOT CHECKED, and the run goes red (exit 2)
+# rather than publishing zeros. The page carries its own data block, and
+# tests/ci-numbers.test.js fails a committed page whose numbers were typed.
+#
+# Gluecron schedules have not fired since 2026-10-26 (Craig's open item
+# gluecron-schedules-not-firing), so workflow_dispatch is the working path; the
+# daily schedule is here for when they do.
+#
+# This workflow does not commit the page: there is no bot write path on
+# Gluecron yet (see dogfood-nightly.yml). It prints the page into the run log;
+# commit it from the log or by running the script with a read token.
+#
+# The token is the per-job GITHUB_TOKEN; if the runs API refuses it the page
+# says NOT CHECKED with the HTTP status. It is only ever the Authorization
+# header and is never printed.
+
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-numbers
+
+jobs:
+  numbers:
+    runs-on: self
+    timeout-minutes: 15
+    steps:
+      - name: Generate the page
+        env:
+          GLUECRON_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          node scripts/ci-numbers.js --out "${RUNNER_TEMP:-/tmp}/CI-NUMBERS.md"
+          code=$?
+          cat "${RUNNER_TEMP:-/tmp}/CI-NUMBERS.md"
+          exit $code

@@ -57,7 +57,7 @@ describe('the heartbeat route — source-level pins', () => {
   );
 
   it('is public BY DESIGN: no admin gate, and the choice is documented', () => {
-    assert.doesNotMatch(src, /requireAdminRoute/, 'the outside monitor has no credentials');
+    assert.doesNotMatch(src, /requireAdminRouteAsync/, 'the outside monitor has no credentials');
     assert.match(src, /PUBLIC BY DESIGN/, 'the deliberate choice must be stated where the next reader edits');
   });
 

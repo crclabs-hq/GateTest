@@ -24,43 +24,19 @@ import { getDb } from "./db";
 // Pure PII-rejection sanitizer, shared with the unit tests (plain JS so it's
 // require()-able from node --test without compiling TS).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { sanitizeRecord } = require("./scan-telemetry-sanitize") as {
+const { sanitizeRecord, PUBLIC_FIGURE_SOURCES } = require("./scan-telemetry-sanitize") as {
   sanitizeRecord: (raw: unknown) => SanitizeResult;
+  PUBLIC_FIGURE_SOURCES: readonly string[];
 };
 
 const MAX_RECORDS_PER_BATCH = 500;
 
-let _initPromise: Promise<void> | null = null;
-
-async function ensureSchema(): Promise<void> {
-  if (_initPromise) return _initPromise;
-  _initPromise = (async () => {
-    try {
-      const sql = getDb();
-      await sql`CREATE TABLE IF NOT EXISTS scan_findings (
-        id           BIGSERIAL PRIMARY KEY,
-        ts           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        source       TEXT,
-        suite        TEXT,
-        gate_status  TEXT,
-        duration_ms  INTEGER,
-        module_count INTEGER,
-        total_errors INTEGER,
-        total_warnings INTEGER,
-        modules      JSONB
-      )`;
-      // Per-rule fired / silenced counts (the Fifty, move 07) — added after
-      // the table shipped, so ALTER rather than a second CREATE.
-      await sql`ALTER TABLE scan_findings ADD COLUMN IF NOT EXISTS rules JSONB`;
-      await sql`CREATE INDEX IF NOT EXISTS scan_findings_ts_idx ON scan_findings(ts DESC)`;
-      await sql`CREATE INDEX IF NOT EXISTS scan_findings_source_idx ON scan_findings(source)`;
-    } catch (err) { // error-ok — log-and-continue; never block the caller
-      // eslint-disable-next-line no-console
-      console.warn("[scan-telemetry] schema init failed:", (err as Error)?.message);
-    }
-  })();
-  return _initPromise;
-}
+// The table and its indexes are owned by website/migrations/schema (ADR-003); this store only asks
+// the ledger. A database behind the schema answers not-checked, never a quiet success.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { requireSchema } = require("./migrate/require-schema") as {
+  requireSchema: (minVersion: number) => Promise<{ ok: true } | { ok: false; state: "not_checked"; reason: string }>;
+};
 
 // ---------------------------------------------------------------------------
 // Validation / sanitisation — delegated to the shared pure sanitizer
@@ -123,7 +99,8 @@ export async function recordScanBatch(rawRecords: unknown[]): Promise<IngestResu
   }
 
   try {
-    await ensureSchema();
+    const gate = await requireSchema(1);
+    if (!gate.ok) return { ok: false, accepted: 0, rejected, reason: `schema not checked: ${gate.reason}` };
     const sql = getDb();
     for (const r of clean) {
       await sql`
@@ -162,12 +139,14 @@ export async function readRuleNoiseRows(opts: { days?: number; limit?: number } 
   const limit = Math.max(1, Math.min(50000, Math.round(opts.limit ?? 20000)));
   if (!process.env.DATABASE_URL) return { ok: false, reason: "persistence unavailable", windowDays };
   try {
-    await ensureSchema();
+    const gate = await requireSchema(1);
+    if (!gate.ok) return { ok: false, reason: `schema not checked: ${gate.reason}`, windowDays };
     const sql = getDb();
     const rows = (await sql`
       SELECT ts, rules FROM scan_findings
       WHERE rules IS NOT NULL AND jsonb_array_length(rules) > 0
         AND ts > NOW() - (${windowDays} || ' days')::interval
+        AND source = ANY(${[...PUBLIC_FIGURE_SOURCES]})
       ORDER BY ts DESC
       LIMIT ${limit}
     `) as unknown as Array<{ ts: string | Date; rules: unknown }>;

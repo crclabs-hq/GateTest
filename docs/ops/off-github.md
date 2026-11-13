@@ -115,7 +115,8 @@ One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
 | `ai-ci-fixer-remote.yml` | **stays** | — | `G-THIRD-PARTY-ACTIONS` | The GitHub App's CI fixer for CUSTOMER repos, dispatched by `website/app/api/scan/ci-fix/route.ts:37`; mints an App installation token with `actions/create-github-app-token`. A GitHub App product. Calls the model provider directly (Tallrig table). |
 | `ai-ci-fixer.yml` | **blocked** | — | `G-WORKFLOW-RUN-TRIGGER` | Fires on a failed run of GitHub's `CI` workflow — which is no longer the gate, so on GitHub it now watches a non-gate. On Gluecron it needs `on: workflow_run`. Its `gh api` rate check becomes `curl`. Calls the model provider directly (Tallrig table). |
 | `blocking-on-craig.yml` | **moved** | `.gluecron/workflows/blocking-on-craig.yml` | `G-ISSUE-PIN` | Validates `docs/ops/blocking-on-craig.json`, then keeps ONE open `craig-only` issue in step with it (`scripts/ops/blocking-on-craig.js --sync-issue` over the REST API, no `gh`); on push to main touching the queue files (or the docs-audit scripts), daily 07:00 UTC, and manual. **Also runs the docs audit (GT-P.5, 2026-10-27):** before the sync, `scripts/ops/docs-audit.js` runs every doc-truth checker (`scripts/ops/doc-truth.js`: cadences, bind address, cited paths and links, retired names) plus the living docs in `docs/LIVING-DOCS.json` untouched for 30 days, with no AI call, and `--sync-issue --append docs-audit.md` puts its section in the issue under the queue (no audit file: the issue says `docs audit: not checked`). The audit step cannot fail the sync; a final verdict step turns the run red when the audit exits 1 (findings) or 2 (not checked). No new schedule: this daily run is the nightly audit. Permissions are `issues: write` and `contents: read`: the audit deepens the shallow checkout with the job token, which without `contents: read` gets "Repository not found" (dispatch run 636f55f2, 2026-10-27). The job installs nothing, so the audit step unsets the token after the fetch, then `scripts/ops/docs-audit-deps.js` writes a lockfile holding only `js-yaml`'s closure copied from `package-lock.json`, and `npm ci --ignore-scripts` installs it into a temp prefix on `NODE_PATH` (a tarball whose hash differs from ours is refused); if that fails, the cadence section says NOT CHECKED (dispatch run 4c699da0; review of PR 7176). Not carried over: **no commit of the rendered markdown to main** (the Gluecron file's header: which host's main is the source of truth is undecided; render on demand with `--markdown`), and **no pin** — Gluecron has no pin endpoint (`G-ISSUE-PIN`). Exits 3, red, with `NOT CHECKED` when the token is missing, refused or the host unreachable. The GitHub original stays beside it until this one is proven. |
-| `ci.yml` | **moved** | `.gluecron/workflows/ci.yml` | — | Merge gate: every blocking step (#994). Since GT-3.16 (2026-10-27) it also runs `tests/heavy/scan-queue-real-postgres.test.js` against a throwaway PostgreSQL with `GATETEST_REQUIRE_PG=1`, so a runner without the server binaries fails the gate rather than skipping it. Left on GitHub only: SARIF upload to GitHub code scanning (`github/codeql-action/upload-sarif`) and the advisory heavy-tests job. |
+| `ci.yml` | **moved** | `.gluecron/workflows/ci.yml` | — | Merge gate: every blocking step (#994). Since GT-3.16 (2026-10-27) it also runs `tests/heavy/scan-queue-real-postgres.test.js` against a throwaway PostgreSQL with `GATETEST_REQUIRE_PG=1`, and since GT-3.4 part 2b (2026-10-31) `tests/heavy/admin-session-store-pg.test.js` the same way (the admin_sessions DDL and queries behind per-session admin revocation), and `tests/heavy/support-inbound-pg.test.js` in the same step (the inbound support mail partial unique index and ON CONFLICT insert, GT-F.12 follow-up), and `tests/heavy/installation-store-pg.test.js` in the same step (the installations `account_login` column, its COALESCE upsert and the owner-matched lookup, GT-F.66 follow-up), and `tests/heavy/noise-dismissals-pg.test.js` in the same step (the finding_dismissals `owner_hash` column and its index, the owner-scoped read, and the scan-capability owner lookup on `usage_events`, GT-F.44 part 2), and `tests/heavy/control-core-pg.test.js` in the same step (the Mission Control core migrations: hash-chained audit, sessions, action grants and the event outbox, ADR-008), and since 2026-11-06 `tests/heavy/db-backup-pg.test.js` in the same step (the ADR-009 database backup script dumping, verifying and restoring against a real server; about 40 s, so it was cancelled at the fast suite's 60 s per-file limit on a loaded runner, CI #1384), and `tests/heavy/db-migrate-pg.test.js` in the same step (the migration runner and the baseline schema: a fresh database built by the runner equals one built from the stores' own DDL, five concurrent runners apply once, ADR-003 stage 1), so a runner without the server binaries fails the gate rather than skipping it. Left on GitHub only: SARIF upload to GitHub code scanning (`github/codeql-action/upload-sarif`) and the advisory heavy-tests job. |
+| `ci-numbers.yml` | **native** | `.gluecron/workflows/ci-numbers.yml` | — | GT-0.2: regenerates `docs/ops/CI-NUMBERS.md` from the Gluecron runs API (`scripts/ci-numbers.js`); daily schedule plus `workflow_dispatch`. Gluecron schedules have not fired since 2026-10-26, so dispatch is the working path. It prints the page into the run log and does not commit it (no bot write path yet); a number the API cannot give is NOT CHECKED and the run is red. |
 | `cron-ticks.yml` | **retire** | — | — | **Deleted from Gluecron 2026-10-26 (Craig, decision D-F; GT-0.6).** It drained the scan queue and ran the watches every 5 min (two POSTs: `/api/scan/worker/tick`, `/api/watches/tick`) as an off-box secondary driver: 288 runs a day on the shared CI lane. It had turned green by 2026-10-26 (the `CRON_SECRET` was set), but the box's own systemd timers (`scripts/deploy/systemd/gatetest-tick.timer`, `gatetest-watches.timer`) are the driver, and the estate probe's readiness steps catch a dead queue. The GitHub original stays only as the frozen mirror. |
 | `deploy-box.yml` | **retire** | — | — | SSH deploy: port 22 is closed and the box pulls (`scripts/deploy/pull-deploy.sh`). Its push-side stall check is covered by the Gluecron readiness probe's drift step; its "deploy stalled" issue could be added there with the workflow token. |
 | `digest-weekly.yml` | **moved** | `.gluecron/workflows/digest-weekly.yml` | — | Monday digest. Needs `GATETEST_ADMIN_PASSWORD` in Gluecron secrets; whether it is set was not measured this pass. |
@@ -128,9 +129,10 @@ One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
 | `fleet-crawl.yml` | **moved** | `.gluecron/workflows/fleet-crawl.yml` | — | Crawl + verdicts moved. **Portable remainder:** the "two misses" escalation read the PREVIOUS run's artifact; Gluecron's `download-artifact` is same-run only (`docs/RUNNER.md` built-ins table), so the port keeps the miss count in the escalation issue instead. |
 | `flywheel-train.yml` | **moved** | `.gluecron/workflows/flywheel-train.yml` | — | **Daily at 02:20 UTC** since 2026-10-26 (GT-0.1; it ran hourly, 24 full installs a day). Nothing reads its output but the run log, so no consumer needs a faster cadence. Green on Gluecron (workflow `173782c1…`, success runs 2026-10-12 → 10-26). |
 | `head-to-head.yml` | **portable** | — | — | Weekly corpus vs other scanners, 420 min. Fits 480; Semgrep installs with `pip`; the CodeQL CLI bundle is not on the image and is downloaded per run (size and time not measured on Gluecron). Rolling PR via the workflow token + `workflow_dispatch` of the gate. |
+| `heavy-nightly.yml` | **native** | `.gluecron/workflows/heavy-nightly.yml` | — | EVERY `tests/heavy/*.test.js` nightly at 07:20 UTC and on dispatch, with `GATETEST_REQUIRE_PG=1`, **non-blocking**: installs, builds the website once, then runs the files in three round-robin shard steps plus the CI-templates file alone (each file capped at 10 minutes, that one at 15; every step `if: always()` so one red hides nothing). Born on Gluecron 2026-11-01 — never had a GitHub file. Why: the merge gate runs only the heavy files it names, so `admin-signed-in-smoke.test.js` failed on main for a day after GT-3.4 PR-b (`c9614c96`) with no workflow noticing. `tests/heavy-coverage.test.js` fails the fast suite for any heavy file no workflow runs. The admin smoke now signs in against a real PostgreSQL through `tests/helpers/neon-http-shim.js`. |
 | `holden-mercer-gate.yml` | **retire** | — | — | Gate for an external "Holden Mercer" dashboard's `claude/**`, `holden/**`, `hm/**` branches. Last task file in `.holdenmercer/tasks/` is dated 2026-05-06; nothing in code dispatches it. Needs Craig: confirm the dashboard is gone. |
 | `holden-mercer-task.yml` | **retire** | — | — | That dashboard's 6-hour agent loop: commits with `GITHUB_TOKEN`, calls the model provider directly (`holden-mercer-task.yml:63`). Same Craig confirmation. |
-| `mutation-nightly.yml` | **moved** | `.gluecron/workflows/mutation-nightly.yml` | — | **Born again on Gluecron 2026-10-26: from 2026-10-08 mutation ran in no gate** (`quick` defers it, the Gluecron merge gate passes `--skip-module mutation`). Nightly at 06:02 UTC and on dispatch (`max_mutants`, `budget_minutes`): `bin/gatetest.js --module mutation --format json`, 400-minute job, three-state verdict (no score = `NOT CHECKED`, score under 80 = `FAIL`, both red; a run that stopped at its cap prints `SAMPLE`). The port fixed what the GitHub file never did: it left `timeBudgetMs` at the module's 120 s default and the runner's 10-minute heavy-module timeout in force (so the "uncapped" nightly was a two-minute sample), wrote a `baselineTimeoutMs` nothing reads, and saved console text as `mutation-run.json`. **Not verified:** that Gluecron lets a single step run for hours (precision.yml and fleet-crawl.yml cite a 30-minute step cap; this page says `timeout-minutes` is honoured up to 480): the first run decides, and a stopped step is `NOT CHECKED`, red. **Not ported:** the "score dropped" GitHub issue (`gh` is not on the runner; the red run is the signal). **Module limit, open:** the module walks source files in a fixed order with no rotation or shard option, so a capped run measures the same first files every night. |
+| `mutation-nightly.yml` | **moved** | `.gluecron/workflows/mutation-nightly.yml` | — | **Born again on Gluecron 2026-10-26: from 2026-10-08 mutation ran in no gate** (`quick` defers it, the Gluecron merge gate passes `--skip-module mutation`). Nightly at 06:02 UTC and on dispatch (`max_mutants`, `budget_minutes`): `bin/gatetest.js --module mutation --format json`, 400-minute job, three-state verdict (no score = `NOT CHECKED`, score under 80 = `FAIL`, both red; a run that stopped at its cap prints `SAMPLE`). The port fixed what the GitHub file never did: it left `timeBudgetMs` at the module's 120 s default and the runner's 10-minute heavy-module timeout in force (so the "uncapped" nightly was a two-minute sample), wrote a `baselineTimeoutMs` nothing reads, and saved console text as `mutation-run.json`. **Run #6 (2026-10-31, dispatched) measured nothing: the baseline suite failed in the sandbox copy** (the copy lacked tracked files under excluded dirs, a git index, and leaked `GATETEST_REPORT_DIR` into the suite; the 120 s baseline cap was also below this repo's ~125 s suite). Fixed by GT-F.2: the copy carries tracked files and a fresh index, the suite runs in a scrubbed env, `modules.mutation.baselineTimeoutMs` (default 600 s) is now read, and a skipped baseline names its failing tests. A truncated SAMPLE below the threshold is `sample-below` in `classifyScore` (src/core/mutation-engine.js, the one definition): the module reports it as a warning, and this job stays red on it by design because it is a measurement job, not a build. **Not verified:** that Gluecron lets a single step run for hours (precision.yml and fleet-crawl.yml cite a 30-minute step cap; this page says `timeout-minutes` is honoured up to 480): the first run decides, and a stopped step is `NOT CHECKED`, red. **Not ported:** the "score dropped" GitHub issue (`gh` is not on the runner; the red run is the signal). **Module limit, open:** the module walks source files in a fixed order with no rotation or shard option, so a capped run measures the same first files every night. |
 | `nightly-quarantine.yml` | **moved** | `.gluecron/workflows/nightly-quarantine.yml` | — | Goes red naming a quarantined test that now passes. |
 | `post-publish-smoke.yml` | **portable** | — | `G-WORKFLOW-RUN-TRIGGER` | Installs every published artifact anonymously (npm, VS Code, ghcr, Action listing) every 6 h. The schedule half is portable (anonymous, plain Node; issue via token). The "right after publish" half needs `on: workflow_run`; partly covered meanwhile: the Gluecron `publish.yml` checks after each publish that npm serves exactly the tagged version, not the fresh-install smoke of every channel (`scripts/ops/smoke-published.js`) or its issue. |
 | `pre-listing-chase.yml` | **stays** | — | — | Chases GitHub Marketplace pre-listing items on GitHub issue 627. Every item is a GitHub item; retire it with the listing work. |
@@ -189,9 +191,15 @@ deleted 2026-10-26; it still guards the tick endpoints on the box), `GATETEST_AD
 pushed to `ccantynz/gatetest` on Gluecron. The steps are those of the GitHub
 `publish.yml`: the tag must equal `package.json`'s version, then install,
 `--list`, the full fast suite, then `npm publish --access public` for each
-package (skipped when npm already has that version), and after each publish
-a check that npm serves exactly that version
-(`scripts/release/npm-release.js`).
+package (skipped when npm already has that version), then a check per
+package that npm serves exactly that version
+(`scripts/release/npm-release.js`). Both publishes run before either check, so
+a slow-propagating CLI cannot keep the MCP server from shipping. Each check
+polls with a growing interval for up to 10 minutes
+(`VERIFY_BUDGET_MS`; npm says a fresh package "may take a few minutes"), fails
+at once on any registry error other than 404, and fails when the budget runs
+out (run #6 gave up after about 2 minutes on a release that was live minutes
+later).
 
 **What it does not do, and why**
 
@@ -248,16 +256,17 @@ a check that npm serves exactly that version
    hand with `npm view @gatetest/cli version`.
    **Finishing a release that stopped part-way** (for example one that failed
    `E403` on the MCP package, or ran before `NPM_TOKEN` existed): press
-   **Re-run** on that tag's run. A re-run keeps the original ref and has no
-   inputs, so on a release tag it publishes only what npm is missing (both
-   publish steps are idempotent). A re-run of the **Run button's** dry run (on
-   `main`) stays a dry run, and a re-run of a dispatch that passed
-   `dry_run: true` keeps that input and stays a dry run. **Caution:** a re-run of
-   a dispatch that passed *no* inputs carries none, and Gluecron does not tell it
-   from a re-run of a tag push, so Re-run on an API/MCP dispatch *with `dry_run`
-   omitted whose ref was a release tag* publishes. It only publishes a real release tag whose version matches
-   `package.json`, and what npm already has is skipped, but it is a publish —
-   do not press Re-run on a tag-ref dry run expecting another dry run.
+   **Re-run** on that tag's run. Any re-run on a release-tag ref publishes
+   what npm is missing (both publish steps are idempotent), whatever its
+   `dry_run` input says: Gluecron fills the dispatch input's declared default
+   (`dry_run: true`) into a re-run, so a re-run of a tag push cannot be told
+   from a re-run of a tag-ref dry-run dispatch. Measured 2026-11-06: before
+   the fix, the re-run of the `v1.63.0` tag push (run 9ae1e470) read that
+   default, ran as a dry run, and went green with nothing on npm. A re-run on
+   a branch (the Run button's dry run on `main`) stays a dry run. **Caution:**
+   do not press Re-run on a tag-ref dry run expecting another dry run; it
+   publishes (only a real release tag whose version matches `package.json`,
+   and what npm already has is skipped).
    **A real publish without pushing a tag** (rare): the Run button cannot do
    it — it has no ref and no inputs. Dispatch through the API/MCP with the
    full ref and the input, e.g. the `gluecron_trigger_workflow` tool with
@@ -286,6 +295,26 @@ box's systemd timer is the primary — and failing for the missing `CRON_SECRET`
 (run #1711), not `workflow_missing`. `fbe027be-…` was not re-measured.
 (2026-10-26: the Gluecron `cron-ticks.yml` was deleted under decision D-F, so
 that registration retires with it; the systemd timers are the only driver.)
+
+## Most native schedules have never fired (measured 2026-10-31)
+
+Measured by the Gluecron session on 2026-10-31 against every `event=schedule`
+run this repo has had: only three workflow ids ever fired on a schedule —
+Cron Ticks (355 runs, 2026-10-12 to 2026-10-26 19:05Z), Empire smoke (56, last
+2026-10-26 12:34Z) and Readiness probe (9, 2026-10-24/25) — and all three files
+are now deleted, so their silence is correct. `precision.yml`,
+`mutation-nightly.yml`, `flywheel-train.yml`, `estate-probe.yml`,
+`fleet-crawl.yml` and `e2e.yml` have **zero** scheduled runs ever;
+`estate-probe.yml` was created 2026-10-26 16:41Z with a valid `11,41 * * * *`
+and has never fired. The scheduler itself is alive (another repo's schedule
+fired 03:17Z the same day). Gluecron's leading hypothesis: the stored cron list
+for these workflows was never populated, so the tick never selects them;
+confirming needs a production read on Gluecron's side. Workaround applied the
+same day: one commit touching every scheduled file in `.gluecron/workflows`
+(a trailing comment) to force the push sync to rewrite the stored list. Until
+a scheduled run of each is read, every nightly here is NOT CHECKED unless it
+was dispatched by hand (Precision #23 and the 2026-10-31 fleet-crawl and
+mutation dispatches were).
 
 ## Source of truth
 

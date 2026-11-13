@@ -80,7 +80,7 @@ export default function CweIndexPage() {
                 </div>
                 <div className="font-display text-foreground font-semibold mb-1">{cwe.name}</div>
                 <div className="text-foreground-secondary text-sm leading-snug">{cwe.shortDesc.slice(0, 120)}{cwe.shortDesc.length > 120 ? "…" : ""}</div>
-                <div className="text-[10px] text-muted mt-2 uppercase tracking-wider">#{cwe.rank} in Top 25</div>
+                <div className="text-2xs text-muted mt-2 uppercase tracking-wider">#{cwe.rank} in Top 25</div>
               </Link>
             );
           })}

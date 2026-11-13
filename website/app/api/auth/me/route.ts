@@ -2,7 +2,7 @@
  * GET /api/auth/me — return current customer session info.
  * Returns { login, email, admin } if authenticated, 401 if not. `admin` is
  * true when this same request would be let into /admin
- * (getAdminLoginFromCookies — e.g. a provider-verified email on the admin
+ * (getAdminLoginFromCookiesAsync — e.g. a provider-verified email on the admin
  * allowlist), so the dashboard can link there; it grants nothing itself.
  *
  * `?optional=1` is for public pages that only want to know whether someone
@@ -19,7 +19,7 @@ import {
   verifyCustomerSession,
   CUSTOMER_COOKIE_NAME,
 } from "../../../lib/customer-session";
-import { getAdminLoginFromCookies } from "../../../lib/admin-session";
+import { getAdminLoginFromCookiesAsync } from "../../../lib/admin-session";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +41,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
-  const admin = Boolean(getAdminLoginFromCookies(cookieStore));
+  const admin = Boolean(await getAdminLoginFromCookiesAsync(cookieStore));
   return NextResponse.json({ login: session.u, email: session.e, admin });
 }

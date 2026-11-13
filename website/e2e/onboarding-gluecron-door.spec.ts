@@ -69,22 +69,28 @@ async function expectDesignLaw(page: Page, theme: "white" | "black", where: stri
   await expectNoHorizontalScroll(page, where);
 }
 
-test("the header's Install Gluecron stays on-site and opens the door page", async ({ page }, testInfo) => {
+test("the header offers no Install Gluecron action (GT-D.2)", async ({ page }, testInfo) => {
   const { theme, width } = projectOf(testInfo);
   await mockSalesStatusPaused(page);
   await gotoInTheme(page, "/", theme);
 
   const scope = width === 1440 ? page.getByRole("banner") : await openMobileMenu(page);
-  const install = scope.getByRole("link", { name: "Install Gluecron" });
+  await expect(scope.getByRole("link", { name: "Install Gluecron" })).toHaveCount(0);
+  await expect(scope.locator(`a[href="${GLUECRON_DOOR_PATH}"]`)).toHaveCount(0);
+  await expect(scope.getByText("Not available yet")).toHaveCount(0);
+  // The remaining header install action is the scan link; it stays on-site.
+  const install = scope.getByRole("link", { name: "Scan free" });
   await expect(install).toBeVisible();
-  const href = await install.evaluate((a) => (a as HTMLAnchorElement).href);
+  let href = await install.evaluate((a) => (a as HTMLAnchorElement).href);
   expect(new URL(href).origin, "the header action is same-origin").toBe(new URL(page.url()).origin);
-  expect(new URL(href).pathname).toBe(GLUECRON_DOOR_PATH);
   await expect(install).not.toHaveAttribute("target", "_blank");
 
-  await install.click();
+  // The door page stays reachable directly, with its honest heading.
+  await gotoInTheme(page, GLUECRON_DOOR_PATH, theme);
   await page.waitForURL((u) => u.pathname === GLUECRON_DOOR_PATH, { waitUntil: "domcontentloaded" });
   await settle(page);
+  href = page.url();
+  expect(new URL(href).pathname).toBe(GLUECRON_DOOR_PATH);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(GLUECRON_DOOR.title);
 });
 

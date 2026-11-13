@@ -310,7 +310,7 @@ describe('GET /api/admin/overview — admin only, one payload, a request id', ()
     let called = 0;
     const mod = loadTs('app/api/admin/overview/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
-      '@/app/lib/admin-guard': { requireAdminRoute: () => (refuse ? { status: 401 } : null) },
+      '@/app/lib/admin-guard': { requireAdminRouteAsync: () => (refuse ? { status: 401 } : null) },
       '@/app/lib/admin-overview': {
         getOverviewFacts: async () => {
           called += 1;
@@ -353,7 +353,7 @@ describe('GET /api/admin/overview — nested failed reads are logged under the r
     };
     const mod = loadTs('app/api/admin/overview/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
-      '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+      '@/app/lib/admin-guard': { requireAdminRouteAsync: () => null },
       '@/app/lib/admin-overview': { getOverviewFacts: async () => ({ panels }) },
     });
     const realError = console.error;

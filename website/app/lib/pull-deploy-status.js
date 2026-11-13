@@ -101,7 +101,7 @@ function readLastPullDeploy(opts = {}) {
   return {
     at: typeof data.at === 'string' ? data.at : null,
     result: typeof data.result === 'string' && data.result ? data.result : 'unknown',
-    reason: typeof data.reason === 'string' ? data.reason : '',
+    reason: typeof data.reason === 'string' ? safeReason(data.reason) : '',
     from: typeof data.before === 'string' ? data.before : null,
     to: typeof data.after === 'string' ? data.after : null,
     // #706 part 3 — absent on a status file written before that change;
@@ -121,8 +121,23 @@ function readLastPullDeploy(opts = {}) {
     deployNode: versionOrNull(data.deployNode),
     deployNpm: versionOrNull(data.deployNpm),
     nodeFloor: nodeFloorOrNull(data.nodeFloor),
+    migrateOverride: migrateOverrideOrNull(data.migrateOverride),
     ...(includeLogTail ? { logTail: textOrNull(data.logTail) } : {}),
   };
+}
+
+/**
+ * The refusal clause pull-deploy.sh appends ("; refused: unexpected tracked
+ * changes: a, b, +2 more", "; refused: wrong branch: name") is the one part of
+ * the reason built from the box's own file and branch names. Served publicly
+ * it must be exactly that shape; anything else is cut and said to be cut.
+ */
+const REFUSAL_CLAUSE = /^refused: (unexpected tracked changes|wrong branch): [A-Za-z0-9._/@+(), -]{1,700}$/;
+function safeReason(reason) {
+  const at = reason.indexOf('; refused: ');
+  if (at < 0) return reason;
+  const clause = reason.slice(at + 2);
+  return REFUSAL_CLAUSE.test(clause) ? reason : `${reason.slice(0, at)}; refused: (unvalidated, omitted)`;
 }
 
 /**
@@ -140,12 +155,18 @@ function nodeFloorOrNull(v) {
   return typeof v === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v) ? v : null;
 }
 
+/** "<skip-snapshot|skip-migrate>: <reason>" as deploy-on-box.sh audits it (reason charset-limited), else null. */
+function migrateOverrideOrNull(v) {
+  return typeof v === 'string' && /^skip-(snapshot|migrate): [A-Za-z0-9 .,:;_/@()#=+-]{1,200}$/.test(v) ? v : null;
+}
+
 /** A non-empty string, else null ("" in the file means "not recorded"). */
 function textOrNull(v) {
   return typeof v === 'string' && v ? v : null;
 }
 
 module.exports = {
+  safeReason,
   DEFAULT_STATUS_FILE,
   statusFilePath,
   readLastPullDeploy,
