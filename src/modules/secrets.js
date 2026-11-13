@@ -204,6 +204,10 @@ const PUBLISHED_EXAMPLE_CREDENTIALS = new Set([
   // AWS IAM user guide, "Access keys": https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html
   'AKIAIOSFODNN7EXAMPLE',
   'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+  // AWS CLI v1 guide, "Configuration and credential file settings" (the [user1] profile example):
+  // https://docs.aws.amazon.com/cli/v1/userguide/cli-configure-files.html
+  'AKIAI44QH8DHBEXAMPLE',
+  'je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY',
 ]);
 
 /**
