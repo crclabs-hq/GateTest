@@ -37,12 +37,13 @@ function codeView(src) {
   while (i < src.length) {
     const c = src[i];
     const n = src[i + 1];
-    if (c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') { blank(src[i]); i++; } continue; }
-    if (c === '/' && n === '*') {
+    const inText = stack.length > 0 && stack[stack.length - 1].tpl === 'text';
+    if (!inText && c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') { blank(src[i]); i++; } continue; }
+    if (!inText && c === '/' && n === '*') {
       while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { blank(src[i]); i++; }
       blank('*'); blank('/'); i += 2; continue;
     }
-    if (c === '"' || c === "'") {
+    if (!inText && (c === '"' || c === "'")) {
       keep(c); i++;
       while (i < src.length && src[i] !== c && src[i] !== '\n') { if (src[i] === '\\') { blank(src[i]); i++; } blank(src[i]); i++; }
       keep(c); i++; continue;
@@ -117,6 +118,10 @@ function findErrorTextLeaks(src) {
   const bodies = [
     ...callArgs(code, /\bjson\s*\(/),
     ...callArgs(code, /\bJSON\.stringify\s*\(/),
+    // Text laundered through a helper: `return problem(500, (err as Error).message)` builds the response
+    // inside `problem`, so any call whose result is returned (or any `new Response(`) counts.
+    ...callArgs(code, /\breturn\s+(?:await\s+)?[A-Za-z_$][\w$.]*\s*\(/),
+    ...callArgs(code, /\bnew\s+(?:Next)?Response\s*\(/),
   ];
   const out = [];
   for (const arg of bodies) {
@@ -152,6 +157,11 @@ describe('class 1: no route returns an error\'s own text', () => {
       'return NextResponse.json({ error: String(e) });',
       'const msg = err instanceof Error ? err.message : "x";\nreturn NextResponse.json({ error: msg });',
       'return new Response(JSON.stringify({ detail: err.message }));',
+      'return problem(500, (err as Error).message);',
+      'const x = `a ${k}" b\'s ${j}`;\nreturn NextResponse.json({ e: err.message });',
+      'return await fail(500, `broke: ${error.message}`, "CODE");',
+      'return new Response(err.message, { status: 500 });',
+      'const m = String(err);\nreturn problem(500, m);',
       'return NextResponse.json(\n  { error: err\n    .message },\n);',
       // a template with several expressions must not swallow the code after it
       'const id = `${a}_${b.toString("hex")}`;\nreturn NextResponse.json({ error: err.message });',
@@ -165,6 +175,8 @@ describe('class 1: no route returns an error\'s own text', () => {
       'console.error("failed", err.message);\nreturn NextResponse.json({ error: "internal", code: "X" }, { status: 500 });',
       'const msg = err.message;\nconsole.error(msg);\nreturn NextResponse.json({ ok: true });',
       'return NextResponse.json({ error: body.message });',
+      'console.error(err.message);\nreturn problem(500, "Internal error");',
+      'return logAndFail(500, "x");',
     ];
     for (const src of good) assert.deepStrictEqual(findErrorTextLeaks(src), [], src);
   });
@@ -178,16 +190,16 @@ describe('class 1: no route returns an error\'s own text', () => {
     'releases/notify/route.ts': 'owned by PR gt-adr016-e03-service-keys',
     'fixes/route.ts': 'owned by PR gt-adr016-e03-service-keys',
     'scan/fix/route.ts': 'owned by PR fix/audit-paid-session-binding',
+    'wp/scan/route.ts': 'owned by PR fix/wp-surface-honesty',
   };
   const FOLLOW_UP = [
-    'admin/hn-launch/draft', 'admin/hn-launch/poll', 'admin/integrations/tallrig', 'admin/keys',
-    'admin/learning/cron', 'admin/learning/refresh', 'admin/learning', 'admin/learning/trend',
-    'admin/metrics/fp-rate', 'admin/metrics/launch', 'admin/platforms', 'admin/seo/submit',
-    'admin/stats', 'admin/triage/pipeline', 'admin/triage', 'dashboard/intelligence', 'db/init',
-    'dissent', 'estate/sweep', 'feedback', 'heal/sentry-webhook',
-    'integrations/sentry/callback', 'medic/status', 'scan/history', 'scan/preview',
-    'scan/server-fix', 'scan/status', 'scan/url', 'scan/worker/tick', 'status', 'v1/scans',
-    'watches', 'watches/tick',
+    'admin/health', 'admin/hn-launch/draft', 'admin/hn-launch/poll',
+    'admin/integrations/tallrig', 'admin/keys', 'admin/learning/cron', 'admin/learning/refresh',
+    'admin/learning', 'admin/learning/trend', 'admin/metrics/fp-rate', 'admin/metrics/launch',
+    'admin/platforms', 'admin/seo/submit', 'admin/stats', 'admin/triage/pipeline',
+    'admin/triage', 'checkout', 'db/init', 'dissent', 'estate/sweep', 'heal/sentry-webhook',
+    'integrations/ai-generators', 'scan/server-fix', 'scan/worker/tick', 'status', 'watches',
+    'watches/tick', 'web/scan',
   ].map((d) => `${d}/route.ts`);
   const ALLOW = new Set([...Object.keys(OWNED), ...FOLLOW_UP]);
 

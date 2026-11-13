@@ -177,9 +177,9 @@ export async function POST(req: NextRequest) {
       }
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "unknown error";
+    console.error("[api/v1/scan] V1_SCAN_FAILED:", err instanceof Error ? err.message : String(err));
     await recordApiCall({ apiKeyId: key.id, repoUrl: scanLabel, tier, statusCode: 500, durationMs: Date.now() - started, idempotencyKey });
-    return problem(500, `Scan crashed: ${msg}`);
+    return problem(500, "The scan did not complete. Try again; if it keeps failing, contact support.");
   }
 
   const statusCode = result.error ? 502 : 200;
