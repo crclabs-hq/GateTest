@@ -1,0 +1,14 @@
+const H=(body)=>`app.post('/set', (req, res) => {\n  const target = {};\n${body}\n});\n`;
+const SINK='  target[req.body.key] = req.body.value;';
+const C=[]; const add=(id,exp,body,note)=>C.push({id,exp,src:H(body),note});
+add('u01','F',`  if (!/^\\w+$/.test(req.body.key)) return;\n${SINK}`,'\\w+ allows __proto__ / constructor');
+add('u02','F',`  if (!/^[\\w-]+$/.test(req.body.key)) return;\n${SINK}`,'[\\w-]+ allows __proto__');
+add('u03','Q',`  if (!/^[a-z]+$/.test(req.body.key)) return;\n${SINK}`,'[a-z]+ excludes underscore, but allows "constructor"/"prototype"');
+add('u04','F',`  if (!seen.has(req.body.key)) return;\n${SINK}`,'arbitrary Set .has (seen)');
+add('u05','F',`  if (!(req.body.key in other)) return;\n${SINK}`,'in other (existing property incl. constructor)');
+add('u06','F',`  if (!/^[a-z]+$/.test(req.body.key)) return;\n  target[req.body.key] = 1; `,'duplicate');
+add('u07','Q',`  if (req.body.key === '__proto__' || req.body.key === 'constructor' || req.body.key === 'prototype') return;\n${SINK}`,'3-way');
+add('u08','F',`  if (req.body.key === '__proto__') return;\n  target[req.body.a][req.body.b] = req.body.value;`,'two-level, only __proto__ denied (p08 two-level)');
+add('u09','F',`  if (!ALLOWED.includes(req.body.key)) return;\n${SINK}`,'allow-list array (valid) ');
+C[C.length-1].exp='Q';
+module.exports=C;

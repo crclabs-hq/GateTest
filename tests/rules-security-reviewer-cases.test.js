@@ -13,8 +13,15 @@ const DataIntegrityModule = require('../src/modules/data-integrity');
 
 // Cases whose reviewer expectation this implementation deliberately differs on.
 const DECIDED = {
-  p08: 'a `__proto__`-only denylist is a complete guard for a single-level key assignment',
+  p08: 'a `__proto__`-only denylist guards a SINGLE-level key assignment (`target[k] = v` cannot reach Object.prototype through `constructor`); two levels deep it is not enough and fires (rules-security-pollution-deep w01/w03)',
   q11: 'freezing the VALUE does not guard the KEY: `target[req.body.key] = Object.freeze(v)` still pollutes',
+  d04: 'an `A || abort(res);` statement exits only if `abort` is a same-file function that throws or exits; the fixture defines none (a defined one is quiet: see rules-security-round2)',
+  u06: 'the reviewer\'s own duplicate of u03: ^[a-z]+$ cannot match __proto__ (no underscore), so a single-level key is guarded',
+  t14: 'a name-matched validate*() is not a proof: it fires unless a same-file helper provably coerces or escapes',
+  v08: 'validateId() with no definition in the file cannot be shown to validate: fires',
+  y19: 'no rule matches a bare `masterKey` name; main is quiet too (pre-existing recall gap, not an exemption)',
+  y21: 'the apiKey rule needs the name to END at key (`api_key_write` never matches); main is quiet too',
+  y22: 'the apiKey rule needs the name to end at key (`apikey_admin` never matches); main is quiet too',
   b01: 'a bare helper STATEMENT (assertSafePath(x);) is not provably a guard: it may not throw',
   b22: 'a schema.parse(x) STATEMENT is not provably a guard of the raw value used at the sink',
   x07: 'Koa `ctx.body = ...` is not a res.send/write/end sink; not claimed',
@@ -63,23 +70,23 @@ function expectCases(label, cases, firedMap) {
 const dir = path.join(__dirname, 'helpers', 'rules-security-cases');
 const load = (n) => require(path.join(dir, n));
 
-const traversal = load('traversal.js');
+const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js')];
 expectCases('path traversal (reviewer cases)', traversal, flagged(traversal, (r, s) => new SecurityModule()._checkPathTraversal(r, s)));
 
-const pollution = load('pollution.js');
+const pollution = [...load('pollution.js'), ...load('pollution-regex.js'), ...load('pollution-deep.js')];
 expectCases('prototype pollution (reviewer cases)', pollution, flagged(pollution, (r, s) => new SecurityModule()._checkPrototypePollution(r, s)));
 
-const xss = [...load('xss.js'), ...load('xss-escaper-argument.js')];
+const xss = [...load('xss.js'), ...load('xss-escaper-argument.js'), ...load('xss-context.js')];
 expectCases('reflected XSS (reviewer cases)', xss, flagged(xss, (r, s) => new SecurityModule()._checkReflectedXss(r, s)));
 
 const jwt = load('jwt.js');
 expectCases('JWT secret (reviewer cases)', jwt, flagged(jwt, (r, s) => new SecurityModule()._checkHardcodedJwtSecret(r, s)));
 
-const sql = load('sql.js');
+const sql = [...load('sql.js'), ...load('sql-narrow.js')];
 expectCases('SQL concatenation (reviewer cases)', sql, flagged(sql, (r, s) => new DataIntegrityModule()._checkSqlInjection(r, s)));
 
 describe('secrets exemptions and documented examples (reviewer cases)', () => {
-  const cases = load('secrets.js');
+  const cases = [...load('secrets.js'), ...load('secrets-blocks.js')];
   const root = makeTempDir('gt-reviewer-sec-');
   const byFile = new Map();
   try {

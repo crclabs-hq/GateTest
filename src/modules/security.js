@@ -41,7 +41,10 @@ const { isTestPath } = require('../core/test-paths');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
-const { guardCoversSink, taintedExpressions, wrappedBy } = require('../core/guard-coverage');
+const {
+  guardCoversSink, taintedExpressions, wrappedBy, unprovenHelpers,
+  TRAVERSAL_PROBES, KEY_PROBES, KEY_PROBES_DEEP, traversalHelperProves, pollutionHelperProves,
+} = require('../core/guard-coverage');
 const { gitignoreCovers } = require('../core/gitignore-covers');
 // REQUEST_DATA_RE: the one definition of "request data" for the sink rules.
 const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
@@ -1328,7 +1331,7 @@ class SecurityModule extends BaseModule {
           line: i + 1,
           column: m.index,
           severity: 'error',
-          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)`,
+          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)${this._helperNote(lines, masked, i, code)}`,
           suggestion: 'Take path.basename() of the user value, or resolve() it and verify the result startsWith the intended root before touching the filesystem. path.join alone is not a defence.',
         });
         break; // one finding per file; the remedy is the same throughout
@@ -1347,8 +1350,14 @@ class SecurityModule extends BaseModule {
     if (tainted.some((e) => wrappedBy(code, e, /\bbasename/))) return true;
     // The actual defences. path.join is NOT one of them.
     const isGuardOp = (cond, raw) =>
-      /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|(?:allow|safe|white|valid|known|permit)\w*\s*\.\s*(?:has|includes)\s*\(/i.test(raw);
-    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp });
+      /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|\.\s*(?:has|includes)\s*\(|\bin\s+[A-Za-z_$]/i.test(raw);
+    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, probes: TRAVERSAL_PROBES, proveHelper: traversalHelperProves });
+  }
+
+  /** " — the helper X could not be shown to validate the path" when a guard-shaped call on the value was not provable. */
+  _helperNote(lines, masked, i, code) {
+    const names = unprovenHelpers(lines, masked, i, taintedExpressions(code, REQUEST_DATA_RE), traversalHelperProves);
+    return names.length ? ` — the helper ${names.join(', ')} could not be shown to validate the path` : '';
   }
 
   /**
@@ -1357,11 +1366,14 @@ class SecurityModule extends BaseModule {
    * elsewhere in the window does not.
    */
   _pollutionGuarded(lines, masked, i, sinkText) {
-    const tainted = taintedExpressions(sinkText, REQUEST_DATA_RE);
+    // Every request-derived key in the chain must be covered: `target[req.body.a][req.body.b]`
+    // is two levels deep, where `constructor.prototype` is open as well as `__proto__`.
+    const keys = taintedExpressions(masked[i] || '', new RegExp(String.raw`\[\s*(${REQUEST_DATA_RE.source})\s*\]`)).map((k) => k.replace(/^\[|\]$/g, ''));
+    const tainted = keys.length ? keys : taintedExpressions(sinkText, REQUEST_DATA_RE);
+    const deep = (masked[i] || '').split('=')[0].split(/\]\s*\[/).length > 1;
     const target = ((masked[i] || '').match(new RegExp(String.raw`([\w$.]+)\s*\[\s*${REQUEST_DATA_RE.source}`)) || [])[1];
-    const POISON = /__proto__|\bconstructor\b|\bprototype\b|hasOwnProperty|\bhasOwn\b|\.has\s*\(|\.test\s*\(|\bin\s+[A-Za-z_$]/;
     const from = Math.max(0, i - 40);
-    if (target) {
+    if (target && !deep) {
       const t = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const safeTarget = new RegExp(`${t}\\s*=\\s*(?:Object\\.create\\s*\\(\\s*null\\s*\\)|new\\s+Map\\b)|freeze\\s*\\(\\s*${t}\\b`);
       if (masked.slice(from, i + 1).some((l) => safeTarget.test(l))) return true;
@@ -1370,10 +1382,17 @@ class SecurityModule extends BaseModule {
     const lists = [];
     for (let j = from; j < i; j++) {
       const d = (masked[j] || '').match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
-      if (d && /__proto__|\bconstructor\b|\bprototype\b/.test(lines.slice(j, j + 3).join(' '))) lists.push(d[1]);
+      const text = lines.slice(j, j + 3).join(' ');
+      if (d && /__proto__/.test(text) && (!deep || /constructor/.test(text))) lists.push(d[1]);
     }
-    const isGuardOp = (cond, raw) => POISON.test(raw) || lists.some((n) => new RegExp(`\\b${n}\\b`).test(cond));
-    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, denyNames: lists });
+    // A literal denylist guards a two-level chain only if it names both __proto__ and constructor.
+    const literal = (raw) => /__proto__/.test(raw) && (!deep || /constructor/.test(raw));
+    const isGuardOp = (cond, raw) => literal(raw) || /\bhasOwn(?:Property)?\b|\.has\s*\(|\.includes\s*\(|\.test\s*\(|\bin\s+[A-Za-z_$]/.test(raw)
+      || lists.some((n) => new RegExp(`\\b${n}\\b`).test(cond));
+    return tainted.every((k) => guardCoversSink({
+      lines, masked, sinkIdx: i, tainted: [k], isGuardOp, denyNames: lists,
+      probes: deep ? KEY_PROBES_DEEP : KEY_PROBES, proveHelper: pollutionHelperProves,
+    }));
   }
 
   /**
@@ -1385,7 +1404,7 @@ class SecurityModule extends BaseModule {
     this._requestSinkRule(projectRoot, result, findReflectedXss, {
       id: 'reflected-xss',
       prefilter: /\b(?:res|response)\b/,
-      message: (at) => `${at} HIGH: request data is concatenated into an HTML response body — a crafted value runs script in the visitor's browser (reflected XSS)`,
+      message: (at, hit) => `${at} HIGH: request data is concatenated into an HTML response body — a crafted value runs script in the visitor's browser (reflected XSS)${hit && hit.context && hit.context !== 'text' ? `; the value lands in a ${hit.context} context, where a < escape or no escape is not enough` : ''}`,
       suggestion: 'Escape the value with an HTML escaper before it enters the markup (escapeHtml(value)), or send it as JSON / text/plain, or render through a template engine that escapes by default.',
     });
   }
@@ -1423,7 +1442,7 @@ class SecurityModule extends BaseModule {
         impact: 'high',
         line: hit.line,
         severity: 'error',
-        message: spec.message(`${relPath}:${hit.line}`),
+        message: spec.message(`${relPath}:${hit.line}`, hit),
         suggestion: spec.suggestion,
       });
     }

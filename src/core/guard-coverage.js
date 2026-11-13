@@ -37,7 +37,9 @@ const MAX_SPAN = 12;
 const EXIT_RE = /\b(?:return|throw|continue|break)\b|\bprocess\s*\.\s*exit\b/;
 const ASSERT_RE = /\b(?:assert|invariant|expect|ensure|check)\w*\s*\(/;
 const DERIVE_RE = /\b(?:resolve|normalize|join|relative|realpath|realpathSync|basename)\s*\(/;
-const DECODE_RE = /\bdecodeURI(?:Component)?\b|\bunescape\b/;
+// Transforms that can re-introduce `..` or `/` after a check made on the raw value.
+const DECODE_RE = /\bdecodeURI(?:Component)?\b|\bunescape\b|\batob\b|\bBuffer\s*\.\s*from\b|\bJSON\s*\.\s*parse\b/;
+const REPLACE_CALL_RE = /\.\s*replace(?:All)?\s*\(/;
 const ASSIGN_RE = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.*)$/;
 const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([^;]*?)\s*;?\s*$/;
 const WEAK_PREFIXES = new Set(['', '/', '\\', '.', './']);
@@ -181,19 +183,176 @@ function strip(p) {
   }
 }
 
+// ---- what a test is worth: regexes, lists, helpers ---------------------
+
+const POISON_WORD_RE = /__proto__|\bconstructor\b|\bprototype\b/;
+const ALLOW_NAME_RE = /allow|safe|white|valid|known|permit/i;
+const REGEX_LITERAL_RE = /\/(?![*/])((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\n\\[])+)\/([a-z]*)(?=\s*\.\s*test\s*\()/g;
+const MAX_REGEX_LEN = 120;
+
+/**
+ * Examine the regex literal a `/…/.test(x)` guard uses by EXECUTING it on the
+ * strings it must keep out. It is a guard only if it is fully anchored (^…$,
+ * no `m` flag) and matches none of `probes`: for a path, `..` steps; for a
+ * key, `__proto__` (and `constructor`/`prototype` two levels deep).
+ * `/^[\w./-]+$/` lets `../..` through, `/\.txt$/` is not anchored, `/^\w+$/`
+ * matches `__proto__`: none of those is a guard. A computed or non-literal
+ * regex cannot be examined and does not count.
+ */
+function regexGuards(raw, probes) {
+  if (!probes || probes.length === 0) return false;
+  const re = new RegExp(REGEX_LITERAL_RE.source, 'g');
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    const [, source, flags] = m;
+    if (source.length > MAX_REGEX_LEN || flags.includes('m')) continue;
+    if (!source.startsWith('^') || !/(?<!\\)\$$/.test(source)) continue;
+    try {
+      const rx = new RegExp(source, flags.replace(/[gy]/g, ''));
+      if (!probes.some((p) => rx.test(p))) return true;
+    } catch { /* an unparseable regex proves nothing */ }
+  }
+  return false;
+}
+
+const declCache = new WeakMap();
+
+/** Where `const|let|var NAME =` is declared in the file (line index), cached per file. */
+function declarations(masked) {
+  let map = declCache.get(masked);
+  if (map) return map;
+  map = new Map();
+  for (let j = 0; j < masked.length; j++) {
+    const m = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(masked[j] || '');
+    if (m && !map.has(m[1])) map.set(m[1], j);
+  }
+  declCache.set(masked, map);
+  return map;
+}
+
+/**
+ * Is `name` a list whose members are VISIBLE in this file and hold no poison
+ * word and no `..`? An undeclared name counts only when it names an allow-list
+ * (it is then imported or injected, and its contents are unknowable); a name
+ * declared as anything but a literal collection does not.
+ */
+function isVisibleAllowList(name, ctx) {
+  const last = name.split('.').pop();
+  const at = name.includes('.') ? undefined : declarations(ctx.masked).get(name);
+  if (at === undefined) return ALLOW_NAME_RE.test(last);
+  const text = ctx.lines.slice(at, at + 20).join('\n');
+  const body = /=\s*(?:Object\.freeze\(\s*)?(?:new\s+(?:Set|Map)\(\s*)?(\[[\s\S]*?\]|\{[\s\S]*?\})/.exec(text);
+  return !!body && !POISON_WORD_RE.test(body[1]) && !/['"`]\.\.['"`]/.test(body[1]);
+}
+
+/** `NAME.has(x)` / `NAME.includes(x)` / `x in NAME` / `['a','b'].includes(x)` that is a real allow-list. */
+function listAllows(m, r, ctx) {
+  const lit = /\[([^\]]*)\]\s*\.\s*includes\s*\(/.exec(r);
+  if (lit) return !POISON_WORD_RE.test(lit[1]);
+  const re = /([A-Za-z_$][\w$.]*)\s*\.\s*(?:has|includes)\s*\(|\bin\s+([A-Za-z_$][\w$.]*)/g;
+  let x;
+  while ((x = re.exec(m)) !== null) if (isVisibleAllowList(x[1] || x[2], ctx)) return true;
+  return false;
+}
+
+const defCache = new WeakMap();
+
+/** Functions defined in this file: name -> {params, body (raw text)}. */
+function functionDefs(masked, lines) {
+  let defs = defCache.get(masked);
+  if (defs) return defs;
+  defs = new Map();
+  const sigRe = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\s*\(([^)]*)\)|\(([^)]*)\)\s*=>|([A-Za-z_$][\w$]*)\s*=>)/;
+  for (let j = 0; j < masked.length; j++) {
+    const m = sigRe.exec(masked[j] || '');
+    if (!m) continue;
+    const name = m[1] || m[3];
+    const params = (m[2] ?? m[4] ?? m[5] ?? m[6] ?? '').split(',').map((p) => (p.trim().match(/^[A-Za-z_$][\w$]*/) || [''])[0]);
+    const text = masked.slice(j, j + 60).join('\n');
+    const rawText = lines.slice(j, j + 60).join('\n');
+    const from = m.index + m[0].length;
+    const brace = /^\s*(?::\s*[\w<>[\]|. ]+)?\s*\{/.exec(text.slice(from));
+    let end;
+    if (brace) {
+      let depth = 0;
+      const open = from + brace[0].length - 1;
+      end = text.length;
+      for (let k = open; k < text.length; k++) {
+        if (text[k] === '{') depth++;
+        else if (text[k] === '}' && --depth === 0) { end = k; break; }
+      }
+      if (!defs.has(name)) defs.set(name, { params, body: rawText.slice(open, end), code: text.slice(open, end) });
+    } else if (!defs.has(name)) {
+      const stop = text.slice(from).search(/;|\n/);
+      const to = from + (stop === -1 ? text.length : stop);
+      defs.set(name, { params, body: rawText.slice(from, to), code: text.slice(from, to) });
+    }
+  }
+  defCache.set(masked, defs);
+  return defs;
+}
+
+/** Calls `name(args)` in a masked condition whose arguments reference the guarded value. */
+function callsOn(masked, refs) {
+  const out = [];
+  const re = /(?<![\w$.])([A-Za-z_$][\w$.]*)\s*\(([^()]*)\)/g;
+  let m;
+  while ((m = re.exec(masked)) !== null) {
+    if (BUILTIN_CALLS.test(m[1])) continue;
+    const args = m[2].split(',');
+    const at = args.findIndex((a) => refs.some((e) => references(a, e)));
+    if (at !== -1) out.push({ name: m[1], argIndex: at });
+  }
+  return out;
+}
+
+/**
+ * A call of a helper counts only when it is PROVABLY a check: the helper is
+ * defined in this file and `proveHelper(body, parameterName)` finds a real
+ * check of its own parameter in the body. A helper that returns its input,
+ * always returns true, or cannot be found (imported, a method) proves nothing.
+ */
+function provenHelperCall(masked, refs, ctx) {
+  if (!ctx.proveHelper) return false;
+  const defs = functionDefs(ctx.masked, ctx.lines);
+  return callsOn(masked, refs).some((c) => {
+    const def = defs.get(c.name);
+    const param = def && def.params[c.argIndex];
+    return !!param && ctx.proveHelper(def.body, param);
+  });
+}
+
+/** Names of helpers called on the guarded value that could NOT be shown to validate it. */
+function unprovenHelpers(lines, masked, sinkIdx, tainted, proveHelper) {
+  const ctx = { lines, masked, proveHelper, refs: tainted };
+  const names = [];
+  for (let g = sinkIdx - 1; g >= Math.max(0, sinkIdx - MAX_BACK); g--) {
+    const stmt = /\bif\s*\(/.test(masked[g] || '') ? ifAt(masked, lines, g) : null;
+    if (!stmt) continue;
+    for (const c of callsOn(stmt.m, tainted)) {
+      if (!provenHelperCall(stmt.m, tainted, ctx) && !names.includes(c.name)) names.push(c.name);
+    }
+  }
+  return names;
+}
+
 /** Kind and polarity of one leaf test: deny-list style or allow-list style. */
 function leafKind(p, ctx) {
   let { m, r } = strip(p);
   let neg = false;
   while (m.startsWith('!') && m[1] !== '=') { neg = !neg; ({ m, r } = strip({ m: m.slice(1), r: r.slice(1) })); }
+  if (/\)\s*===?\s*false\s*$/.test(r)) { neg = !neg; r = r.replace(/\s*===?\s*false\s*$/, ''); m = m.replace(/\s*===?\s*false\s*$/, ''); }
+  else if (/\)\s*===?\s*true\s*$/.test(r)) { r = r.replace(/\s*===?\s*true\s*$/, ''); m = m.replace(/\s*===?\s*true\s*$/, ''); }
   if (/indexOf\s*\([^)]*\)\s*(?:===?|<)\s*(?:-1|0)\b/.test(r) && !/indexOf\s*\([^)]*\)\s*===?\s*0\b/.test(r)) neg = !neg;
   if (/(?:!==|!=)\s*['"`](?:__proto__|constructor|prototype)['"`]|['"`](?:__proto__|constructor|prototype)['"`]\s*(?:!==|!=)/.test(r)) neg = !neg;
   const deny = ctx.denyNames.some((n) => word(n).test(m)) || /['"`]\.\.['"`]/.test(r)
     || /['"`](?:__proto__|constructor|prototype)['"`]/.test(r);
   if (deny) return { kind: 'deny', neg };
   if (/\bstartsWith\s*\(/.test(r) && weakPrefix(r, ctx)) return { kind: 'none', neg };
-  const allow = /\b(?:hasOwnProperty|hasOwn)\b|\.has\s*\(|\.test\s*\(|\.startsWith\s*\(|\.includes\s*\(|\bin\s+[A-Za-z_$]/.test(m)
-    || helperCallOn(m, ctx.refs);
+  const allow = /\b(?:hasOwnProperty|hasOwn)\b|\.startsWith\s*\(/.test(m)
+    || (/\.test\s*\(/.test(m) && regexGuards(r, ctx.probes))
+    || listAllows(m, r, ctx)
+    || provenHelperCall(m, ctx.refs, ctx);
   return allow ? { kind: 'allow', neg } : { kind: 'none', neg };
 }
 
@@ -206,27 +365,30 @@ function weakPrefix(raw, ctx) {
   return ctx.refs.some((e) => references(arg, e));
 }
 
-/** A call of a (non-builtin) helper whose argument is the guarded value. */
-function helperCallOn(masked, refs) {
-  const re = /(?<![\w$.])([A-Za-z_$][\w$.]*)\s*\(([^()]*)\)/g;
-  let m;
-  while ((m = re.exec(masked)) !== null) {
-    if (!BUILTIN_CALLS.test(m[1]) && refs.some((e) => references(m[2], e))) return true;
-  }
-  return false;
+/** `!( … )` around a group: its polarity is the group's, inverted. */
+function negatedGroup(p) {
+  const s = strip(p);
+  if (!s.m.startsWith('!') || s.m[1] === '=') return null;
+  const inner = { m: s.m.slice(1).trim(), r: s.r.slice(1).trim() };
+  return inner.m.startsWith('(') && closeParen(inner.m, 0) === inner.m.length - 1 ? inner : null;
 }
 
 /** True when the condition, being TRUE, means the value was rejected. */
 function rejects(p, ctx) {
-  const ors = splitTop(strip(p).m, strip(p).r, '||');
+  const group = negatedGroup(p);
+  if (group) return accepts(group, ctx);
+  const s = strip(p);
+  const ors = splitTop(s.m, s.r, '||');
   if (ors.length > 1) return ors.some((o) => rejects(o, ctx));
-  if (splitTop(strip(p).m, strip(p).r, '&&').length > 1) return false;
+  if (splitTop(s.m, s.r, '&&').length > 1) return false;
   const k = leafKind(p, ctx);
   return (k.kind === 'deny' && !k.neg) || (k.kind === 'allow' && k.neg);
 }
 
 /** True when the condition, being TRUE, means the value was accepted. */
 function accepts(p, ctx) {
+  const group = negatedGroup(p);
+  if (group) return rejects(group, ctx);
   const s = strip(p);
   const ors = splitTop(s.m, s.r, '||');
   if (ors.length > 1) return ors.every((o) => accepts(o, ctx));
@@ -296,15 +458,25 @@ function scopeStaysOpen(masked, g, s, startCol) {
 
 /** Carriers usable by a guard on line g: assigned before it, not reassigned before the sink. */
 function refsAt(ctx, g) {
-  const out = [...ctx.tainted];
+  const out = ctx.tainted.filter((e) => !reassignedBetween(ctx, e, g));
   const checks = [];
+  const latest = new Map();
   for (const rec of ctx.recs) {
-    if (rec.line >= g) continue;
-    const later = (ctx.assigns.get(rec.name) || []).some((l) => l > g && l < ctx.sinkIdx);
-    if (later) continue;
+    if (rec.line < g && (!latest.has(rec.name) || latest.get(rec.name).line < rec.line)) latest.set(rec.name, rec);
+  }
+  for (const rec of latest.values()) {
+    // Any other assignment of the name between the alias and the sink makes it a different value.
+    if ((ctx.assigns.get(rec.name) || []).some((l) => l > rec.line && l < ctx.sinkIdx)) continue;
     (rec.kind === 'check' ? checks : out).push(rec.kind === 'check' ? rec : rec.name);
   }
   return { refs: out, checks };
+}
+
+/** Is the tainted expression itself assigned between the guard and the sink? */
+function reassignedBetween(ctx, expr, g) {
+  const re = new RegExp(`(?<![\\w$.])${esc(expr)}\\s*=(?![=>])`);
+  for (let l = g + 1; l < ctx.sinkIdx; l++) if (re.test(norm(ctx.masked[l] || ''))) return true;
+  return false;
 }
 
 /** Replace check variables in a condition by the check they hold. */
@@ -319,13 +491,18 @@ function expandChecks(cond, checks) {
   return { m, r };
 }
 
+/** The context leafKind judges a test in. */
+function kindContext(ctx, refs) {
+  return { refs, denyNames: ctx.denyNames, lines: ctx.lines, masked: ctx.masked, probes: ctx.probes, proveHelper: ctx.proveHelper };
+}
+
 function ifCovers(ctx, g, stmt) {
   const { refs, checks } = refsAt(ctx, g);
   const { m, r } = expandChecks(stmt, checks);
   if (!refs.some((e) => references(m, e))) return false;
-  const kctx = { refs, denyNames: ctx.denyNames };
-  if (!(ctx.isGuardOp(m, r) || helperCallOn(m, refs) || checks.length)) return false;
-  if (ctx.decodes && !DECODE_RE.test(r)) return false;
+  const kctx = kindContext(ctx, refs);
+  if (!(ctx.isGuardOp(m, r) || provenHelperCall(m, refs, kctx) || checks.length)) return false;
+  if (ctx.decodes && !(DECODE_RE.test(r) || REPLACE_CALL_RE.test(r))) return false;
   const cond = { m, r };
   if (ctx.sinkIdx >= stmt.first && ctx.sinkIdx <= stmt.last) return accepts(cond, kctx);
   return rejects(cond, kctx) && EXIT_RE.test(stmt.body) && stmt.last < ctx.sinkIdx
@@ -363,7 +540,20 @@ function assertCovers(ctx, g) {
   const inner = { m: code.slice(am.index + am[0].length, close === -1 ? code.length : close), r: '' };
   inner.r = (ctx.lines[g] || '').slice(am.index + am[0].length, am.index + am[0].length + inner.m.length);
   return refs.some((e) => references(inner.m, e)) && ctx.isGuardOp(inner.m, inner.r)
-    && accepts(inner, { refs, denyNames: ctx.denyNames }) && scopeStaysOpen(ctx.masked, g, ctx.sinkIdx, am.index);
+    && accepts(inner, kindContext(ctx, refs)) && scopeStaysOpen(ctx.masked, g, ctx.sinkIdx, am.index);
+}
+
+/** `A || abort(res);` — continues only when A holds, if `abort` is a function in this file that throws or exits. */
+function orExitCovers(ctx, g) {
+  const code = ctx.masked[g] || '';
+  const m = /^(\s*)(.+?)\s*\|\|\s*([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*;?\s*$/.exec(code);
+  if (!m) return false;
+  const def = functionDefs(ctx.masked, ctx.lines).get(m[3]);
+  if (!def || !/\bthrow\b|\bprocess\s*\.\s*exit\b/.test(def.code)) return false;
+  const { refs } = refsAt(ctx, g);
+  const cond = { m: m[2], r: (ctx.lines[g] || '').slice(m[1].length, m[1].length + m[2].length) };
+  return refs.some((e) => references(cond.m, e)) && ctx.isGuardOp(cond.m, cond.r)
+    && accepts(cond, kindContext(ctx, refs)) && scopeStaysOpen(ctx.masked, g, ctx.sinkIdx, m[1].length);
 }
 
 /**
@@ -376,9 +566,14 @@ function assertCovers(ctx, g) {
  *        does this condition perform the guard operation?
  * @param {string[]} [a.denyNames] identifiers that name a deny-list (a hit
  *        means REJECT), e.g. a `BLOCKED` array of `__proto__`/`constructor`
+ * @param {string[]} [a.probes] strings a `/^…$/.test(x)` guard must reject
+ *        (path steps, poison keys); with none, no regex counts as a guard
+ * @param {(body: string, param: string) => boolean} [a.proveHelper] does a
+ *        same-file helper's body really check its parameter? Without it, no
+ *        helper call counts as a guard
  * @returns {boolean} true when a guard on the SAME value dominates the sink
  */
-function guardCoversSink({ lines, masked, sinkIdx, tainted, isGuardOp, denyNames = [] }) {
+function guardCoversSink({ lines, masked, sinkIdx, tainted, isGuardOp, denyNames = [], probes = null, proveHelper = null }) {
   if (!tainted || tainted.length === 0) return false;
   const sinkCode = masked[sinkIdx] || '';
   const sameLine = isGuardOp(sinkCode, lines[sinkIdx] || '') && /&&|\?|\|\|/.test(sinkCode)
@@ -391,12 +586,12 @@ function guardCoversSink({ lines, masked, sinkIdx, tainted, isGuardOp, denyNames
     if (!/\b(?:if|switch)\s*\(|\w\s*\(/.test(code)) continue;
     if (!ctx) {
       const { recs, assigns } = carriers(masked, lines, sinkIdx, tainted, isGuardOp);
-      const decodes = tainted.some((e) => wrappedBy(sinkCode, e, DECODE_RE));
-      ctx = { lines, masked, sinkIdx, tainted, isGuardOp, denyNames, recs, assigns, decodes };
+      const decodes = tainted.some((e) => wrappedBy(sinkCode, e, DECODE_RE) || new RegExp(`(?<![\\w$.])${esc(e)}\\s*${REPLACE_CALL_RE.source}`).test(norm(sinkCode)));
+      ctx = { lines, masked, sinkIdx, tainted, isGuardOp, denyNames, probes, proveHelper, recs, assigns, decodes };
     }
     const stmt = ifAt(masked, lines, g);
     const covered = stmt ? ifCovers(ctx, g, stmt)
-      : /\bswitch\s*\(/.test(code) ? switchCovers(ctx, g, refsAt(ctx, g).refs) : assertCovers(ctx, g);
+      : /\bswitch\s*\(/.test(code) ? switchCovers(ctx, g, refsAt(ctx, g).refs) : (assertCovers(ctx, g) || orExitCovers(ctx, g));
     if (covered) return true;
   }
   return false;
@@ -411,4 +606,39 @@ function narrowedBySwitch(lines, masked, idx, names) {
   return false;
 }
 
-module.exports = { guardCoversSink, taintedExpressions, wrappedBy, references, carriers, unwrapValue, narrowedBySwitch };
+// ---- presets: what proves a helper / regex for each rule ---------------
+
+const TRAVERSAL_PROBES = ['..', '../x', 'a/../b', '../..', '..\\x'];
+const KEY_PROBES = ['__proto__'];
+const KEY_PROBES_DEEP = ['__proto__', 'constructor', 'prototype'];
+
+const paramRef = (param) => new RegExp(`(?<![\\w$.])${esc(param)}(?![\\w$])`);
+
+/** A same-file helper's body really checks its own parameter as a path. */
+function traversalHelperProves(body, param) {
+  if (!param || !paramRef(param).test(body)) return false;
+  const p = esc(param);
+  const prefixed = new RegExp(`${p}\\s*\\.\\s*startsWith\\s*\\(\\s*(?:[A-Za-z_$][\\w$.]*|['"\`][^'"\`]{2,}['"\`])`).test(body)
+    && !new RegExp(`${p}\\s*\\.\\s*startsWith\\s*\\(\\s*${p}\\b`).test(body);
+  const dotdot = new RegExp(`${p}\\s*\\.\\s*(?:includes|indexOf)\\s*\\(\\s*['"\`]\\.\\.['"\`]`).test(body);
+  const contained = /\bstartsWith\s*\(/.test(body) && /\b(?:resolve|normalize|join|relative|realpath\w*)\s*\([^)]*/.test(body);
+  return prefixed || dotdot || contained
+    || new RegExp(`\\bbasename\\s*\\(\\s*${p}\\b`).test(body)
+    || new RegExp(`\\.\\s*(?:has|includes)\\s*\\(\\s*${p}\\b`).test(body)
+    || (new RegExp(`\\.test\\s*\\(\\s*${p}\\b`).test(body) && regexGuards(body, TRAVERSAL_PROBES));
+}
+
+/** A same-file helper's body really checks its own parameter as an object key. */
+function pollutionHelperProves(body, param) {
+  if (!param || !paramRef(param).test(body)) return false;
+  const p = esc(param);
+  return /['"`](?:__proto__|constructor|prototype)['"`]/.test(body)
+    || new RegExp(`hasOwn(?:Property)?\\b[^;]*\\b${p}\\b`).test(body)
+    || (new RegExp(`\\.test\\s*\\(\\s*${p}\\b`).test(body) && regexGuards(body, KEY_PROBES));
+}
+
+module.exports = {
+  guardCoversSink, taintedExpressions, wrappedBy, references, carriers, unwrapValue, narrowedBySwitch,
+  functionDefs, unprovenHelpers, regexGuards,
+  TRAVERSAL_PROBES, KEY_PROBES, KEY_PROBES_DEEP, traversalHelperProves, pollutionHelperProves,
+};
