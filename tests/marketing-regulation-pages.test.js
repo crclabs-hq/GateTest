@@ -17,6 +17,7 @@
  * walks the source file and asserts the presence of structural markers.
  */
 
+const { listedRoutes, routeRe } = require('./helpers/sitemap-routes');
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
@@ -329,8 +330,7 @@ test("sitemap: emits a URL per regulation slug under /regulation/", () => {
 });
 
 test("sitemap: includes the /regulation index URL", () => {
-  const routes = require(path.join(ROOT, 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.join(ROOT, "website/app"));
-  assert.ok(routes.includes("/regulation"));
+  assert.match(listedRoutes(), routeRe("/regulation"));
 });
 
 test("sitemap: regulation pages use monthly changeFrequency and priority 0.7", () => {

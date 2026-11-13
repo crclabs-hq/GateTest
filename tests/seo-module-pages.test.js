@@ -1,5 +1,6 @@
 "use strict";
 
+const { listedRoutes, routeRe } = require('./helpers/sitemap-routes');
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
@@ -76,16 +77,14 @@ test("sitemap.ts: includes /modules + programmatic module pages + all compare pa
   assert.match(src, /getAllModuleSlugs\(\)/);
   // Compare pages that previously existed but weren't in sitemap
   // Compare and /for pages are discovered from the page files (lib/seo/static-routes.js).
-  const routes = require(path.join(__dirname, '..', 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.resolve(__dirname, '..', 'website', 'app'));
-  for (const r of ['/compare/semgrep', '/compare/codeql', '/for/nodejs']) assert.ok(routes.includes(r), r);
+  for (const r of ['/compare/semgrep', '/compare/codeql', '/for/nodejs']) assert.match(listedRoutes(), routeRe(r), r);
 });
 
 test("sitemap.ts: every comparison slug we ship is referenced by the sitemap", () => {
   const compareDir = path.resolve(__dirname, "..", "website", "app", "compare");
   const dirs = fs.readdirSync(compareDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-  const routes = require(path.join(__dirname, '..', 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.resolve(__dirname, "..", "website", "app"));
   for (const dir of dirs) {
-    assert.ok(routes.includes(`/compare/${dir}`), `compare/${dir} missing from the sitemap (discovered from the page files)`);
+    assert.match(listedRoutes(), routeRe(`/compare/${dir}`), `compare/${dir} missing from the sitemap (discovered from the page files)`);
   }
 });
 

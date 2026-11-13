@@ -9,6 +9,7 @@
 // body never carrying history.
 // =============================================================================
 
+const { listedRoutes, routeRe } = require('./helpers/sitemap-routes');
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -32,7 +33,7 @@ describe('support UI wiring', () => {
     const cfg = read('next.config.ts');
     assert.doesNotMatch(cfg, /source: "\/support"/);
     assert.match(cfg, /\{ source: "\/contact", destination: "\/support", permanent: false \}/);
-    assert.ok(require(path.join(__dirname, '..', 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.join(__dirname, '..', 'website', 'app')).includes('/support'));
+    assert.match(listedRoutes(), routeRe('/support'));
   });
 
   it('the browser sends only the message, the conversation id and an optional reply address', () => {
