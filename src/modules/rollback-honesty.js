@@ -67,6 +67,7 @@ const PRINT_COMMANDS = new Set(['echo', 'printf', 'log', 'info', 'warn', 'say', 
 const FUNC_DEF_RE = /^\s*(?:function\s+([\w-]+)\s*(?:\(\s*\))?|([\w-]+)\s*\(\s*\))\s*\{/;
 const ROLLBACK_FUNC_RE = /rollback|revert/i;
 const SUBCOMMAND_TOOLS = new Set('git systemctl service docker podman kubectl helm pm2 supervisorctl npm yarn pnpm fly flyctl heroku vercel aws gcloud'.split(' '));
+const MAX_LIES_PER_FILE = 25;   // announce-without-action findings listed per file; the rest are counted in one summary
 const MAX_DEPTH = 200;          // nested open blocks before a file is called pathological
 const WORK_BUDGET = 3000000;     // command visits per file
 
@@ -252,15 +253,42 @@ function deadCommands(cmds) {
   return dead;
 }
 
-// Commands that ran earlier in every enclosing branch that is part of the failure
-// path: a `case` arm, or an `if` whose condition says failure. Climbs the whole
-// chain, so a nested case inherits from every outer arm.
-function inheritedCommands(cmds, lines, seg) {
+const SUCCESS_ARM_RE = /^(?:ok|okay|success|succeeded|pass|passed|healthy|green|up|0|200|true|yes|done)$/i;
+
+// Is this `case` arm a SUCCESS arm (`ok)`, `0)`, `healthy)`)? Judged on the alternatives of its pattern list.
+function armIsSuccess(cmds, seg) {
+  const names = [];
+  for (let k = lowerBound(cmds, seg.start + 1); k < cmds.length && cmds[k].line <= seg.end + 1; k++) {
+    if (cmds[k].pattern) names.push(cmds[k].words[cmds[k].words.length - 1]);
+    else if (names.length) break;
+  }
+  return names.length > 0 && names.every((n) => SUCCESS_ARM_RE.test(n));
+}
+
+// A branch that is part of the failure path: a `case` arm that is not a success arm, or an
+// `if` whose condition says failure.
+function onFailurePath(cmds, lines, p) {
+  return (p.kind === 'case' && !armIsSuccess(cmds, p)) || (p.kind === 'if' && FAILURE_OPEN_RE.test(lines[p.open]));
+}
+
+// The commands of lines [a, b] that sit DIRECTLY in branch `p`: not in a block nested inside it
+// (an unrelated `if` that closed before the announcement ran only conditionally).
+function directCommands(cmds, index, p, a, b) {
+  return branchCommands(cmds, a, b).filter((c) => index.segAt[c.line - 1] === p);
+}
+
+// Commands that ran earlier in every enclosing branch on the failure path. Climbs the
+// whole chain, so a nested case inherits from every outer arm. `self` is the line of an
+// announcement that shares its line with the branch's own earlier commands (a one-line
+// arm `a) echo "rolled back" ;;`, `if [ -n "$T" ]; then echo ...; fi`): the lines of `seg`
+// before it count too. `-1` when `seg` is the announcement's own branch already read in full.
+function inheritedCommands(cmds, lines, index, seg, self) {
   const out = [];
+  if (!seg) return out;
+  if (self > seg.start && onFailurePath(cmds, lines, seg)) out.push(...directCommands(cmds, index, seg, seg.start, self - 1));
   let child = seg;
   for (let p = seg.parent; p; p = p.parent) {
-    const qualifies = p.kind === 'case' || (p.kind === 'if' && FAILURE_OPEN_RE.test(lines[p.open]));
-    if (qualifies && child.open > p.start) out.unshift(...branchCommands(cmds, p.start, child.open - 1));
+    if (onFailurePath(cmds, lines, p) && child.open > p.start) out.unshift(...directCommands(cmds, index, p, p.start, child.open - 1));
     child = p;
   }
   return out;
@@ -316,7 +344,8 @@ function rollbackUnits(content, yaml, budget = WORK_BUDGET) {
       continue;
     }
     const chain = chainOf(cmds, i, groups);
-    const seg = chain ? null : index.segAt[idx];
+    const base = index.segAt[idx];
+    const seg = chain ? null : base;
     const failure = chain ? chain.some((c) => c.sep === '||') : !!seg && (seg.branch === 'else' || FAILURE_OPEN_RE.test(lines[seg.open]));
     if (ann.weak && !failure && !FAILURE_OPEN_RE.test(ann.text)) continue;
     const [a, b] = chain ? [idx, idx] : (seg ? [seg.start, seg.end] : paragraph(lines, idx, yaml));
@@ -327,7 +356,7 @@ function rollbackUnits(content, yaml, budget = WORK_BUDGET) {
     // Nested inside a FAILURE branch or a `case` arm (`if [ "$DEPLOY_FAILED" = 1 ]; then <rollback>; if rb_ok; then
     // notify "rollback succeeded"; fi; fi`; `fail) git checkout x; case ... echo "rolled back"`): what each enclosing
     // branch did BEFORE this one began is part of the same rollback. What runs after it, or in a sibling arm, is not.
-    if (seg) own = inheritedCommands(cmds, lines, seg).concat(own);
+    own = inheritedCommands(cmds, lines, index, chain ? base : seg, chain ? idx : -1).concat(own);
     work += own.length;
     if (work > budget) return { units: [], notChecked: 'judging its rollback branches would exceed the work limit for one file' };
     const head = chain ? null : FUNC_DEF_RE.exec(lines[a] || '');
@@ -446,6 +475,7 @@ class RollbackHonestyModule extends BaseModule {
       result.addCheck(`rollback:not-checked:${rel}`, true, { severity: 'info', notChecked: true, file, message: `${rel}: rollback branches not examined: ${notChecked}` });
       return null;
     }
+    let lies = 0;
     for (const u of units) {
       const { real, swallowed } = judgeUnit(u, functions, dead);
       const line = u.announced || u.line;
@@ -462,6 +492,8 @@ class RollbackHonestyModule extends BaseModule {
           file,
           message: `${rel}:${u.line}: ${u.label} contains command(s) that can change deployed state: ${[...new Set([...real, ...swallowed])].join('; ')} (seen; not verified to be a correct rollback)`,
         });
+      } else if (u.announced !== null && ++lies > MAX_LIES_PER_FILE) {
+        // counted, not listed: a 976 KB file produced 31,232 findings and a 4.2 MB report
       } else if (u.announced !== null) {
         result.addCheck(`rollback:announces-without-action:${rel}:${line}`, false, {
           severity: 'error',
@@ -470,6 +502,13 @@ class RollbackHonestyModule extends BaseModule {
           fix: `${rel}:${line}: announces a rollback but the same branch contains nothing that changes deployed state: only print, read-only or no-op commands${u.dead ? ' (the branch is under a condition that is never true)' : ''}.\nA deploy that fails its health check and prints "rolled back" leaves production broken while the log says otherwise.\nFix: perform the rollback in this branch (e.g. git reset --hard "$PREV_SHA" && systemctl restart app), or print what really happened.`,
         });
       }
+    }
+    if (lies > MAX_LIES_PER_FILE) {
+      result.addCheck(`rollback:announces-without-action-more:${rel}`, false, {
+        severity: 'error',
+        file,
+        fix: `${lies - MAX_LIES_PER_FILE} more announce-without-action lines in ${rel} (${lies} in all; the first ${MAX_LIES_PER_FILE} are listed above): each announces a rollback in a branch that contains nothing that changes deployed state.`,
+      });
     }
     return units.length > 0;
   }

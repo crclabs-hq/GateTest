@@ -31,11 +31,12 @@ function arithmeticEnd(text, open) {
 // Index just past the body of a here-document that starts at `from`: the line
 // that is exactly its delimiter (tab-stripped for `<<-`) ends it. `onLine` is
 // called once per line consumed so the caller keeps its line count.
-function skipHereDoc(text, from, doc, onLine) {
+function skipHereDoc(text, from, doc, onLine, stats) {
   let i = from;
   while (i < text.length) {
     let end = text.indexOf('\n', i);
     if (end < 0) end = text.length;
+    if (stats) stats.steps += end - i + 1;
     const lineText = text.slice(i, end).replace(/\r$/, '');
     onLine();
     i = end + 1;
@@ -49,16 +50,24 @@ function skipHereDoc(text, from, doc, onLine) {
  * here-document: text, not commands, so a `;;` or an `fi` inside one opens
  * and closes nothing. Used by the line-based block index in rollbackHonesty.
  */
-function hereDocLines(lines) {
+function hereDocLines(lines, stats) {
   const out = new Set();
   for (let i = 0; i < lines.length; i++) {
-    const m = /<<(?!<)(-?)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(lines[i]);
+    if (stats) stats.steps++;
+    // `<<` starts a here-document only where the previous character is not '<' and the next is not '<'
+    // (`<<<` is a here-string).
+    const m = /(?<!<)<<(?!<)(-?)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(lines[i]);
     if (!m) continue;
     const tag = m[2] || m[3] || m[4];
-    for (let j = i + 1; j < lines.length; j++) {
+    let closed = false;
+    for (let j = i + 1; j < lines.length && !closed; j++) {
+      if (stats) stats.steps++;
       out.add(j);
-      if ((m[1] === '-' ? lines[j].replace(/^\t+/, '') : lines[j]).replace(/\r$/, '') === tag) { i = j; break; }
+      if ((m[1] === '-' ? lines[j].replace(/^\t+/, '') : lines[j]).replace(/\r$/, '') === tag) { i = j; closed = true; }
     }
+    // No terminator: the body runs to the end of the file and nothing after it can open another.
+    // One forward pass; no region is ever scanned twice.
+    if (!closed) break;
   }
   return out;
 }
@@ -86,6 +95,7 @@ function splitCommands(text, opts = {}) {
   const add = (ch) => { begin(); word += ch; };
   const pendingDocs = []; // here-document delimiters waiting for the end of their line
   for (let i = 0; i < text.length; i++) {
+    if (opts.stats) opts.stats.steps++;
     const ch = text[i];
     const mode = modes[modes.length - 1];
     const next = text[i + 1];
@@ -94,7 +104,7 @@ function splitCommands(text, opts = {}) {
       if ((mode === 'sq' || mode === 'dq') && !opts.quotesEndAtEol) { add(ch); continue; }
       if (mode === 'sq' || mode === 'dq') modes.length = 1;
       flushCmd('\n');
-      for (const doc of pendingDocs.splice(0)) i = skipHereDoc(text, i + 1, doc, () => { line++; }) - 1;
+      for (const doc of pendingDocs.splice(0)) i = skipHereDoc(text, i + 1, doc, () => { line++; }, opts.stats) - 1;
     } else if (mode === 'sq') {
       if (ch === "'") modes.pop(); else add(ch);
     } else if (ch === '\\') {
@@ -106,7 +116,7 @@ function splitCommands(text, opts = {}) {
     } else if (ch === "'") { begin(); modes.push('sq'); }
     else if (ch === '"') { begin(); modes.push('dq'); }
     else if (ch === '#' && word === null) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; }
-    else if (ch === '<' && next === '<' && text[i + 2] !== '<') {
+    else if (ch === '<' && next === '<' && text[i - 1] !== '<' && text[i + 2] !== '<') {
       const m = /^<<(-?)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(text.slice(i, i + 200));
       if (m) { pendingDocs.push({ tag: m[2] || m[3] || m[4], strip: m[1] === '-' }); i += m[0].length - 1; flushWord(); } else add(ch);
     }
@@ -245,14 +255,14 @@ function curlIsInert(args) {
 // deploy hook, an Argo CD or Jenkins job, a machine start). A truly unknown
 // project command (`./deploy.sh`, `fly deploy`, `frobnicate`) is an action too.
 const NOTIFY_NAME = /^(?:notify[\w-]*|slack[\w-]*|mail|mailx|sendmail|msmtp|wall|telegram-send|pagerduty[\w-]*)$/;
-const CHAT_HOST = /(?:^|\.)(?:sendgrid\.(?:com|net)|mailgun\.(?:net|org|com)|postmarkapp\.com|resend\.com|twilio\.com|chat\.googleapis\.com|mattermost\.[a-z.]+|matrix\.[a-z.]+|slack\.com|discord(?:app)?\.com|office(?:365)?\.com|pagerduty\.com|opsgenie\.com|sentry\.io|datadoghq\.[a-z.]+|statuspage\.io|ntfy\.sh|pushover\.net|telegram\.org|zapier\.com|healthchecks\.io|hc-ping\.com|betteruptime\.com|uptimerobot\.com)$/i;
+const CHAT_HOST = /(?:^|\.)(?:sendgrid\.(?:com|net)|mailgun\.(?:net|org|com)|postmarkapp\.com|resend\.com|twilio\.com|chat\.googleapis\.com|mattermost(?:\.[a-z.]+)?|matrix(?:\.[a-z.]+)?|statuscake\.com|slack\.com|discord(?:app)?\.com|office(?:365)?\.com|pagerduty\.com|opsgenie\.com|sentry\.io|datadoghq\.[a-z.]+|statuspage\.io|ntfy\.sh|pushover\.net|telegram\.org|zapier\.com|healthchecks\.io|hc-ping\.com|betteruptime\.com|uptimerobot\.com)$/i;
 const CHAT_VARIABLE = /SLACK|DISCORD|TEAMS|PAGERDUTY|OPSGENIE|ALERT|NOTIFY|CHAT|TELEGRAM/i;
 // A host whose FIRST LABEL, or a `$VAR` whose name, holds one of these as a whole
 // token (split on . - _) sends telemetry, not a deploy: `metrics.example.com`,
 // `$LOG_ENDPOINT` yes; `catalog.example.com`, `$BLOG_DEPLOY_URL` no. Path words
 // are never matched (`/event` on a deploy API is plausible).
 const TELEMETRY_TOKEN = /^(?:metrics|log|logs|event|events|analytics|pushgateway)$/i;
-const ACTION_WORDS = /deploy|release|rollback|argo|jenkins|switch|promote/i;
+const ACTION_WORDS = /deploy|release|rollback|restore|revert|argo|jenkins|switch|promote/i;
 
 function wgetMutates(args) {
   return args.some((a) => /^--(?:post|method)/.test(a));
@@ -261,7 +271,7 @@ function wgetMutates(args) {
 function notifies(leaf) {
   const { name, args } = leaf;
   if (NOTIFY_NAME.test(name)) return true;
-  if (name === 'aws') return (args[0] === 'sns' && args[1] === 'publish') || (args[0] === 'ses' && /^send-/.test(args[1] || '')) || (args[0] === 'sqs' && /^send-message/.test(args[1] || ''));
+  if (name === 'aws') return (args[0] === 'events' && args[1] === 'put-events') || (args[0] === 'sns' && args[1] === 'publish') || (args[0] === 'ses' && /^send-/.test(args[1] || '')) || (args[0] === 'sqs' && /^send-message/.test(args[1] || ''));
   if (name === 'gcloud') return args[0] === 'pubsub' && args[1] === 'topics' && args[2] === 'publish';
   if (name === 'gh' && args[0] === 'api') return args.some((a) => /issues\/[^/\s]+\/comments/.test(a));
   if (name === 'gh') return args.includes('comment') || (/^(?:issue|pr)$/.test(args[0] || '') && /^(?:create|comment|review)$/.test(args[1] || ''));

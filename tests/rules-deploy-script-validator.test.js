@@ -127,6 +127,15 @@ describe('deployScriptValidator: nothing of this kind is NOT APPLICABLE (not "no
   });
 });
 
+describe('a here-string (<<<) does not hide the rest of the script', () => {
+  test('fires: the URL after `read x <<< "$y"` is harvested; control: one inside a here-document is not', async () => {
+    const after = await scan({ 'scripts/deploy.sh': 'read x <<< "$y"\ncurl -fsS http://localhost:3000/api/health\n', ...ROUTE });
+    assert.deepStrictEqual(after.mismatches, ['deploy-script-validator:mismatch:/api/health']);
+    const inDoc = await scan({ 'scripts/deploy.sh': 'cat <<EOF\ncurl -fsS http://localhost:3000/api/health\nEOF\n', ...ROUTE });
+    assert.deepStrictEqual(inDoc.mismatches, []);
+  });
+});
+
 describe('shared tokeniser (exported by deployContract)', () => {
   test('flag values are skipped, redirections and comments ignored', () => {
     const calls = DeployContract.requestCalls('curl -s -o out.txt http://h/a 2>&1 # curl http://h/ignored\n');

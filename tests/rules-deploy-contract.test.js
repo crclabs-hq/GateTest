@@ -69,6 +69,17 @@ describe('deployContract: route match is per path segment', () => {
   });
 });
 
+describe('tokeniser: a here-string (<<<) is not a here-document', () => {
+  test('deployContract still sees the URL after `read x <<< "$y"` (a here-doc reading would swallow the rest of the file)', async () => {
+    const errors = await scan("app.get('/ready', h);\n", 'read x <<< "$y"\ncurl -f http://localhost:3000/gone-health\n');
+    assert.deepStrictEqual(errors, ['deploy-contract:/gone-health']);
+  });
+  test('control: a real here-document still hides its body, and the line after it is seen', async () => {
+    const errors = await scan("app.get('/ready', h);\n", 'cat <<EOF\ncurl -f http://localhost:3000/in-the-doc-health\nEOF\ncurl -f http://localhost:3000/gone-health\n');
+    assert.deepStrictEqual(errors, ['deploy-contract:/gone-health']);
+  });
+});
+
 describe('tokeniser: quoting', () => {
   const targets = (text) => DeployContract.requestCalls(text).map(c => c.targets);
   test('a `;` / `|` / `&&` inside single or double quotes does not end the command', () => {

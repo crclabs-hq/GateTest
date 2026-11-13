@@ -537,6 +537,141 @@ describe('rollbackHonesty: more notifications are inert (and their look-alikes a
   }
 });
 
+describe('here-strings are not here-documents (<<< must not swallow the file)', () => {
+  const FAIL = (inner) => DEPLOY_HEAD + `if ! curl -fsS http://localhost/health; then\n${inner}\nfi\n`;
+  test('credited as before: `read x <<< "$y"` then the real rollback', async () => {
+    const r = await scan({ 'deploy.sh': FAIL('  read x <<< "$y"\n  git checkout prev\n  systemctl restart app\n  echo "rolled back"') });
+    assert.deepStrictEqual(r.lies, []);
+    assert.strictEqual(r.performed.length, 1);
+  });
+  test('announce-only error: `cat <<< "text"` then the echo', async () => {
+    assert.strictEqual((await scan({ 'deploy.sh': FAIL('  cat <<< "text"\n  echo "rolled back"') })).lies.length, 1);
+  });
+  test('control: a real here-document still hides its body ("git checkout" inside it is text)', async () => {
+    assert.strictEqual((await scan({ 'deploy.sh': FAIL('  cat <<EOF\ngit checkout prev\nEOF\n  echo "rolled back"') })).lies.length, 1);
+  });
+  test('after a here-string in the middle of a case arm the arms are still kept apart', async () => {
+    const body = DEPLOY_HEAD + 'case "$RC" in\n  fail)\n    read x <<< "$y"\n    echo "rolled back"\n    ;;\n  *)\n    git checkout prev\n    ;;\nesac\n';
+    assert.strictEqual((await scan({ 'deploy.sh': body })).lies.length, 1);
+  });
+});
+
+describe('here-document handling is linear by construction (a counted bound, not a clock)', () => {
+  const { splitCommands, hereDocLines } = require('../src/core/shell-commands');
+  const SHAPES = {
+    '4,000 unterminated here-docs': 'cat <<EOF\n'.repeat(4000),
+    '16,000 unterminated here-docs': 'cat <<EOF\n'.repeat(16000),
+    '16,000 here-strings': 'read x <<< "$y"\n'.repeat(16000),
+    '16,000 terminated here-docs': 'cat <<EOF\nbody\nEOF\n'.repeat(16000),
+    '16,000 quoted/stripped here-docs': "cat <<-'END'\n\tx\n\tEND\n".repeat(16000),
+  };
+  for (const [name, text] of Object.entries(SHAPES)) {
+    test(`${name}: steps <= 4 x characters in the tokeniser and the line index`, () => {
+      const a = { steps: 0 };
+      splitCommands(text, { stats: a });
+      assert(a.steps <= 4 * text.length, `tokeniser ${a.steps} > ${4 * text.length}`);
+      const b = { steps: 0 };
+      hereDocLines(text.split('\n'), b);
+      assert(b.steps <= 4 * text.length, `line index ${b.steps} > ${4 * text.length}`);
+    });
+  }
+  test('control: the counter really counts (a terminated body is counted, the here-string file opens no here-doc)', () => {
+    const a = { steps: 0 };
+    splitCommands('cat <<EOF\nbody\nEOF\n', { stats: a });
+    assert(a.steps > 10);
+    assert.strictEqual(hereDocLines('read x <<< "$y"\ngit checkout\n'.split('\n')).size, 0);
+    assert.strictEqual(hereDocLines('cat <<EOF\nbody\nEOF\nafter'.split('\n')).size, 2);
+  });
+});
+
+describe('rollbackHonesty: one-line arms and ifs inherit; success arms and closed ifs do not credit', () => {
+  const H = '#!/bin/bash\nPREV=$(cat prev)\n';
+  test('credited: a one-line inner arm after the outer arm acted', async () => {
+    const body = H + 'case "$A" in\n  fail)\n    git checkout "$PREV"\n    case "$T" in\n      a) echo "rolled back" ;;\n    esac\n    ;;\nesac\n';
+    const r = await scan({ 'deploy.sh': body });
+    assert.deepStrictEqual(r.lies, []);
+    assert.strictEqual(r.performed.length, 1);
+  });
+  test('credited: a one-line if after the action, inside a failure if and inside a case arm', async () => {
+    const inIf = H + 'if [ "$DEPLOY_FAILED" = 1 ]; then\n  git checkout "$PREV"\n  if [ -n "$T" ]; then echo "rolled back"; fi\nfi\n';
+    const inArm = H + 'case "$A" in\n  fail)\n    git checkout "$PREV"\n    if [ -n "$T" ]; then echo "rolled back"; fi\n    ;;\nesac\n';
+    for (const body of [inIf, inArm]) {
+      const r = await scan({ 'deploy.sh': body });
+      assert.deepStrictEqual(r.lies, [], body);
+      assert.strictEqual(r.performed.length, 1, body);
+    }
+  });
+  test('error: the same one-line shapes with the action AFTER them, or in a sibling arm', async () => {
+    const after = H + 'if [ "$DEPLOY_FAILED" = 1 ]; then\n  if [ -n "$T" ]; then echo "rolled back"; fi\n  git checkout "$PREV"\nfi\n';
+    const sibling = H + 'case "$A" in\n  fail)\n    case "$T" in\n      a) echo "rolled back" ;;\n    esac\n    ;;\n  other)\n    git checkout "$PREV"\n    ;;\nesac\n';
+    assert.strictEqual((await scan({ 'deploy.sh': after })).lies.length, 1);
+    assert.strictEqual((await scan({ 'deploy.sh': sibling })).lies.length, 1);
+  });
+  test('error: an enclosing SUCCESS arm (ok) action does not credit an inner failure echo; the same under a failure arm does', async () => {
+    const mk = (arm) => H + `case "$A" in\n  ${arm})\n    git checkout "$PREV"\n    case "$B" in\n      x)\n        echo "rolled back"\n        ;;\n    esac\n    ;;\nesac\n`;
+    for (const ok of ['ok', 'healthy', '0', 'ok|success']) assert.strictEqual((await scan({ 'deploy.sh': mk(ok) })).lies.length, 1, ok);
+    for (const bad of ['fail', 'error|bad', '*']) assert.deepStrictEqual((await scan({ 'deploy.sh': mk(bad) })).lies, [], bad);
+  });
+  test('error: an action in an unrelated if that closed before the nested case does not credit; a direct action does', async () => {
+    const closed = H + 'case "$A" in\n  fail)\n    if [ -z "$X" ]; then\n      git checkout "$PREV"\n    fi\n    case "$B" in\n      x)\n        echo "rolled back"\n        ;;\n    esac\n    ;;\nesac\n';
+    const direct = H + 'case "$A" in\n  fail)\n    git checkout "$PREV"\n    case "$B" in\n      x)\n        echo "rolled back"\n        ;;\n    esac\n    ;;\nesac\n';
+    assert.strictEqual((await scan({ 'deploy.sh': closed })).lies.length, 1);
+    assert.deepStrictEqual((await scan({ 'deploy.sh': direct })).lies, []);
+    const closedIf = H + 'if [ "$DEPLOY_FAILED" = 1 ]; then\n  if [ -z "$X" ]; then\n    git checkout "$PREV"\n  fi\n  if [ -n "$T" ]; then\n    echo "rolled back"\n  fi\nfi\n';
+    assert.strictEqual((await scan({ 'deploy.sh': closedIf })).lies.length, 1);
+  });
+});
+
+describe('rollbackHonesty: whole-token telemetry hosts, more notification tools, deploy words win', () => {
+  const inBranch = (cmd) => DEPLOY_HEAD + `if ! curl -fsS http://localhost:3000/health; then\n  ${cmd}\n  echo "rolled back"\nfi\n`;
+  for (const cmd of ['curl -X POST "$CHANGELOG_URL"', 'curl -X POST "$DIALOG_HOOK"', 'curl -X POST https://blog.example.com/x', 'curl -X POST https://catalog.example.com/x', 'curl -X POST "$BLOG_URL"']) {
+    test(`credited (whole token, not a substring): ${cmd}`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.deepStrictEqual(lies, [], cmd);
+      assert.strictEqual(performed.length, 1, cmd);
+    });
+  }
+  for (const cmd of [
+    'curl -X POST http://mattermost:8065/hooks/abc -d x',
+    'curl -X POST http://pushgateway:9091/metrics/job/health -d x',
+    'curl -X POST https://push.statuscake.com/?PK=a -d x',
+    'aws events put-events --entries file://e.json',
+  ]) {
+    test(`announce-only: ${cmd}`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.strictEqual(lies.length, 1, cmd);
+      assert.strictEqual(performed.length, 0, cmd);
+    });
+  }
+  for (const cmd of ['curl -X POST http://pushgateway:9091/metrics/job/deploy -d x', 'curl -X POST https://events.example.com/restore', 'curl -X POST https://metrics.example.com/revert', 'curl -X POST "$EVENTS_PROMOTE_URL"']) {
+    test(`credited (a deploy-like word wins over a telemetry host): ${cmd}`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.deepStrictEqual(lies, [], cmd);
+      assert.strictEqual(performed.length, 1, cmd);
+    });
+  }
+});
+
+describe('rollbackHonesty: announce-without-action findings are capped per file, with the total stated', () => {
+  test('100 lies in one file: 25 listed and ONE summary check, same severity, stating 75 more and 100 in all', async () => {
+    const body = DEPLOY_HEAD + Array.from({ length: 100 }, () => '\necho "rolled back"\n').join('');
+    const { r, lies } = await scan({ 'deploy.sh': body });
+    const listed = r.checks.filter(c => !c.passed && c.name.startsWith('rollback:announces-without-action:'));
+    const more = r.checks.filter(c => !c.passed && c.name.startsWith('rollback:announces-without-action-more:'));
+    assert.strictEqual(listed.length, 25);
+    assert.strictEqual(more.length, 1);
+    assert.strictEqual(more[0].severity, 'error');
+    assert.match(more[0].fix, /75 more announce-without-action lines in deploy\.sh \(100 in all/);
+    assert(lies.length >= 25);
+  });
+  test('control: 25 or fewer lies produce no summary', async () => {
+    const body = DEPLOY_HEAD + Array.from({ length: 25 }, () => '\necho "rolled back"\n').join('');
+    const { r } = await scan({ 'deploy.sh': body });
+    assert.strictEqual(r.checks.filter(c => c.name.startsWith('rollback:announces-without-action-more:')).length, 0);
+    assert.strictEqual(r.checks.filter(c => c.name.startsWith('rollback:announces-without-action:')).length, 25);
+  });
+});
+
 describe('rollbackHonesty: a database restore after a failed deploy announces', () => {
   const INBRANCH = (msg) => DEPLOY_HEAD + `if ! curl -fsS http://localhost/health; then\n  echo "${msg}"\nfi\n`;
   for (const msg of ['restore complete', 'restored the database', 'restoring db from snapshot']) {
@@ -608,7 +743,9 @@ describe('rollbackHonesty: cost is linear in the file, and a pathological file i
     assert(!small.r.checks.some(c => c.name.startsWith('rollback:announces-without-action')), 'and nothing is judged');
     assert(small.ms < 2000);
     const full = await run();
-    assert.strictEqual(full.r.checks.filter(c => c.name.startsWith('rollback:announces-without-action')).length, 500, 'control: the default budget judges all 500');
+    // control: the default budget judges all 500 (25 listed + one summary that states the total)
+    assert.strictEqual(full.r.checks.filter(c => c.name.startsWith('rollback:announces-without-action:')).length, 25);
+    assert.match(full.r.checks.find(c => c.name.startsWith('rollback:announces-without-action-more:')).fix, /500 in all/);
   });
 
   test('a command is judged in its own file and branch (memo is per command, not per text): the same `do_it` call in two files and two branches gets different verdicts', async () => {
