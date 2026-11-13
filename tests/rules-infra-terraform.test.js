@@ -137,7 +137,7 @@ describe('terraform: hostile input is parsed in linear time and never throws', (
     '500k nested braces': rep('{', 500000),
     'an unterminated string': 'resource "a" "b" { x = "' + rep('y', 300000),
     'an unterminated heredoc': 'resource "a" "b" {\n x = <<EOT\n' + rep('line\n', 100000),
-    '100k heredocs': rep('x = <<E\nbody\nE\n', 100000),
+    '60k heredocs': rep('x = <<E\nb\nE\n', 60000), // ~700 KB: under the scan size limit, so it is really parsed
     '100k nested interpolations': 'x = "' + rep('${"', 100000),
   };
   for (const [name, hcl] of Object.entries(cases)) {
