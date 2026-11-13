@@ -41,12 +41,16 @@ const { isTestPath } = require('../core/test-paths');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
+const { guardCoversSink, taintedExpressions, wrappedBy } = require('../core/guard-coverage');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
 const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
+// Request-data expressions that taint a sink (one definition for the
+// path-traversal and prototype-pollution rules).
+const REQUEST_DATA_RE = /\b(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload)(?:\s*\.\s*[\w$]+)*/;
 const http = require('http');
 const https = require('https');
 
@@ -1229,9 +1233,6 @@ class SecurityModule extends BaseModule {
     // ctx/request/event for Koa/Lambda-style handlers.
     const SINK_RE =
       /[\w$\].]\s*\[\s*(?:req|request|ctx|event)\.(?:body|query|params|payload)\b[^\]]*\]\s*=(?!=)/;
-    // Evidence the author already defends against this.
-    const GUARD_RE =
-      /__proto__|\bconstructor\b|\bprototype\b|Object\.create\s*\(\s*null\s*\)|hasOwnProperty|new\s+Map\b|\bfreeze\s*\(/;
 
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file);
@@ -1251,10 +1252,7 @@ class SecurityModule extends BaseModule {
         const m = (masked[i] || '').match(SINK_RE);
         if (!m) continue;
 
-        // Wider window than the weak-hash check: a key denylist is usually a
-        // few lines above the assignment, not adjacent to it.
-        const windowText = lines.slice(Math.max(0, i - 6), i + 3).join('\n');
-        if (GUARD_RE.test(windowText)) continue;
+        if (this._pollutionGuarded(lines, masked, i, m[0])) continue;
 
         result.addCheck(`security:prototype-pollution:${relPath}:${i + 1}`, false, {
           file: relPath,
@@ -1301,9 +1299,6 @@ class SecurityModule extends BaseModule {
     // sendFile/download take a path just as directly.
     const RES_SINK_RE =
       /\bres\s*\.\s*(?:sendFile|download)\s*\([^)]*(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload)\b/;
-    // The actual defences. path.join is NOT one of them.
-    const GUARD_RE =
-      /\bbasename\s*\(|startsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|allow(?:ed)?[_-]?(?:list|files|paths)/i;
 
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file);
@@ -1324,8 +1319,7 @@ class SecurityModule extends BaseModule {
         const m = code.match(FS_SINK_RE) || code.match(RES_SINK_RE);
         if (!m) continue;
 
-        const windowText = lines.slice(Math.max(0, i - 6), i + 3).join('\n');
-        if (GUARD_RE.test(windowText)) continue;
+        if (this._traversalGuarded(lines, masked, i, code)) continue;
 
         result.addCheck(`security:path-traversal:${relPath}:${i + 1}`, false, {
           file: relPath,
@@ -1339,6 +1333,46 @@ class SecurityModule extends BaseModule {
         break; // one finding per file; the remedy is the same throughout
       }
     }
+  }
+
+  /**
+   * The guard must cover the SAME request value that reaches the sink and
+   * dominate it (src/core/guard-coverage.js). A `startsWith` or `basename`
+   * on some other input within a few lines used to clear the finding.
+   */
+  _traversalGuarded(lines, masked, i, code) {
+    const tainted = taintedExpressions(code, REQUEST_DATA_RE);
+    // basename() discards directory parts; wrapped around the value it is the fix.
+    if (tainted.some((e) => wrappedBy(code, e, /\bbasename/))) return true;
+    // The actual defences. path.join is NOT one of them.
+    const isGuardOp = (cond, raw) =>
+      /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)/i.test(raw);
+    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp });
+  }
+
+  /**
+   * A key denylist / own-property check on the SAME key, or a target that is
+   * a prototype-less object or Map, clears the finding; a `constructor` word
+   * elsewhere in the window does not.
+   */
+  _pollutionGuarded(lines, masked, i, sinkText) {
+    const tainted = taintedExpressions(sinkText, REQUEST_DATA_RE);
+    const target = ((masked[i] || '').match(/([\w$.]+)\s*\[\s*(?:req|request|ctx|event)\./) || [])[1];
+    const POISON = /__proto__|\bconstructor\b|\bprototype\b|hasOwnProperty|\bhasOwn\b/;
+    const from = Math.max(0, i - 40);
+    if (target) {
+      const t = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const safeTarget = new RegExp(`${t}\\s*=\\s*(?:Object\\.create\\s*\\(\\s*null\\s*\\)|new\\s+Map\\b)|freeze\\s*\\(\\s*${t}\\b`);
+      if (masked.slice(from, i + 1).some((l) => safeTarget.test(l))) return true;
+    }
+    // `const BLOCKED = ['__proto__', 'constructor']; if (BLOCKED.includes(key)) return`
+    const lists = [];
+    for (let j = from; j < i; j++) {
+      const d = (masked[j] || '').match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
+      if (d && POISON.test(lines.slice(j, j + 3).join(' '))) lists.push(d[1]);
+    }
+    const isGuardOp = (cond, raw) => POISON.test(raw) || lists.some((n) => new RegExp(`\\b${n}\\b`).test(cond));
+    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp });
   }
 
   _checkFilePermissions(projectRoot, result) {
