@@ -116,4 +116,31 @@ describe('retryHygiene loops bounded inside the catch or by a deadline (review o
     // control: the same loop that continues on EVERY error is a blind retry
     assert.deepStrictEqual(await rules(slug.replace('if (code === "23505") continue;', 'continue;')), ['no-delay-loop']);
   });
+
 });
+
+describe('retryHygiene: a named error is no excuse unless the retried input changes (round 4)', () => {
+  const catchLoop = (cond, setup = '') => `async function f(db, op, base) {\n  for (let attempt = 0; attempt < 30; attempt++) {\n    ${setup}\n    try {\n      return await op(base);\n    } catch (e) {\n      if (${cond}) continue;\n      throw e;\n    }\n  }\n}\n`;
+
+  it('named TRANSIENT errors with no delay are exactly the finding', async () => {
+    for (const cond of ["e.code === 'ECONNRESET'", "e.code === 'ETIMEDOUT' || e.status === 503", 'e.status === 429', 'e instanceof NetworkError', 'isTransient(e)']) {
+      assert.deepStrictEqual(await rules(catchLoop(cond)), ['no-delay-loop'], cond);
+      // even with a fresh value per attempt: the dependency is down, not colliding
+      assert.deepStrictEqual(await rules(catchLoop(cond, 'const v = Math.random();')), ['no-delay-loop'], `${cond} + fresh value`);
+    }
+  });
+
+  it('a collision class on a FIXED value is a finding; with a fresh value per attempt it is not', async () => {
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'")), ['no-delay-loop']);
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = base + "-" + Math.floor(Math.random() * 65535);')), []);
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = attempt === 0 ? base : `${base}-${attempt}`;')), []);
+  });
+
+  it('a catch that puts the item back is a retry loop even though the loop consumes a queue', async () => {
+    const queueLoop = 'async function drain(queue) {\n  while (queue.length) {\n    const job = queue.shift();\n    try {\n      await run(job);\n    } catch {\n      queue.push(job);\n      continue;\n    }\n  }\n}\n';
+    assert.deepStrictEqual(await rules(queueLoop), ['no-delay-loop']);
+    // control: dropping the failed item is not a retry
+    assert.deepStrictEqual(await rules(queueLoop.replace('queue.push(job);\n      continue;', 'log(job);\n      continue;')), []);
+  });
+});
+

@@ -375,13 +375,31 @@ function reattemptsAnOperation(attempt) {
 }
 
 /** Does the loop re-attempt the SAME operation after it fails? */
-function hasRetryLoopShape(body, head = '') {
+// A named failure that is TRANSIENT (the dependency is down or throttling): retrying it with no delay is the retry storm
+// this rule exists for, whatever the condition looks like.
+const TRANSIENT_RE = /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|EPIPE|ENOTFOUND|\b(?:429|502|503|504)\b|timeout|timed?[ _-]?out|network|transient|retryable|retriable|unavailable|throttl|rate[ _-]?limit|NetworkError|\bisTransient|\bisRetr/i;
+// What makes a targeted continue legitimate: the retried INPUT is different each attempt (a fresh random or time value,
+// or one built from the loop counter), so the same failure cannot repeat. A fixed value retried on a unique violation can never succeed.
+const FRESH_INPUT_RE = /\b(?:Math\.random|randomBytes|randomUUID|randomInt|nanoid|uuid\w*|crypto\.\w+|Date\.now|rand\w*)\s*\(/;
+
+function inputChangesEachAttempt(rawBody, head) {
+  if (FRESH_INPUT_RE.test(rawBody)) return true;
+  const counter = /\bfor\s*\(\s*(?:let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(head);
+  return Boolean(counter) && new RegExp(String.raw`=[^=;\n]*\b${counter[1].replace(/\$/g, '\\$')}\b[^;\n]*[?+\`]`).test(rawBody);
+}
+
+/** Does the loop re-attempt the SAME operation after it fails? `rawBody` keeps strings (error codes live there). */
+function hasRetryLoopShape(body, head = '', rawBody = body) {
   const attempt = tryBlock(body);
   if (!attempt || !reattemptsAnOperation(attempt)) return false; // parsing a frame is not a re-attempted call
-  if (CONSUMES_INPUT_RE.test(head) || CONSUMES_INPUT_RE.test(body.replace(attempt, ''))) return false;
   const catches = catchBlocks(body);
+  // A catch that puts the item back (`queue.push(job); continue`) re-attempts it: consuming the queue is no excuse.
+  const requeues = catches.some((c) => /\.\s*(?:push|unshift)\s*\(/.test(c));
+  if (!requeues && (CONSUMES_INPUT_RE.test(head) || CONSUMES_INPUT_RE.test(body.replace(attempt, '')))) return false;
   if (catches.some((c) => /\bcontinue\b/.test(c))) {
-    return !catches.some((c) => TARGETED_CONTINUE_RE.test(c) && /\b(?:return|throw|break)\b/.test(c));
+    const rawCatches = catchBlocks(rawBody);
+    const targeted = rawCatches.some((c) => TARGETED_CONTINUE_RE.test(c) && /\b(?:return|throw|break)\b/.test(c) && !TRANSIENT_RE.test(c.slice(0, c.search(/\bcontinue\b/) + 8)));
+    return !(targeted && inputChangesEachAttempt(rawBody, head));
   }
   const catchAt = body.search(/\bcatch\b/);
   const tryAt = body.search(/\btry\b/);
@@ -548,9 +566,12 @@ class RetryHygieneModule extends BaseModule {
       if (end < 0) continue;
       const head = masked.slice(i, braceLine + 1).join(' ');
       const body = masked.slice(braceLine, end + 1).join('\n');
-      const bound = retryBound(head, fileText);
+      const rawBody = lines.slice(braceLine, end + 1).join('\n');
+      // a queue drain that puts a failed item back (`while (queue.length) { ... catch { queue.push(job); continue } }`) has no bound either
+      const requeue = /\bwhile\s*\(/.test(head) && catchBlocks(body).some((c) => /\.\s*(?:push|unshift)\s*\(/.test(c) && /\bcontinue\b/.test(c));
+      const bound = retryBound(head, fileText) || (requeue ? { unbounded: true } : null);
       if (!bound || (!bound.unbounded && bound.bound <= SMALL_RETRY_BOUND)) continue;
-      if (DELAY_TOKEN_RE.test(body) || !hasRetryLoopShape(body, head)) continue;
+      if (DELAY_TOKEN_RE.test(body) || !hasRetryLoopShape(body, head, rawBody)) continue;
       const inner = bound.unbounded ? bodyBound(body, fileText) : null;
       if (inner && inner.attempts !== undefined && inner.attempts <= SMALL_RETRY_BOUND) continue;
       let why = bound.unbounded ? 'has no attempt bound' : `allows ${bound.bound} attempts`;
