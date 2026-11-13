@@ -41,7 +41,9 @@ const { ROUTE_OBJECTS, hasMutatingHandler } = require('../core/route-grammar');
 // 2026-09-05 only `app|router|fastify|server` were known, so a Hono, Koa,
 // Elysia or `api.post('/webhooks/stripe', …)` handler, and every NestJS
 // `@Post('webhook')`, was never a webhook to this module (KI #106).
-const WEBHOOK_PATH_WORDS = String.raw`(?:webhook|event|hook|notify|callback|push|pull|receive|ipn)`;
+// notify / push / pull / receive were here and made internal endpoints (`/internal/notify`, `/api/push/subscribe`) webhooks:
+// a route is a webhook receiver when its path says webhook, hook, event(s), callback or ipn.
+const WEBHOOK_PATH_WORDS = String.raw`(?:webhook|hook|event|callback|ipn)`;
 const WEBHOOK_ROUTE_RE = new RegExp(
   String.raw`\b${ROUTE_OBJECTS}\s*\.\s*post\s*\(\s*['"\x60]([^'"\x60,]*${WEBHOOK_PATH_WORDS}[^'"\x60,]*)['"\x60]`, 'gi',
 );
@@ -79,6 +81,8 @@ const VALIDATION_SIGNALS = [
   // GitHub / generic HMAC signature
   /crypto\s*\.\s*createHmac/,
   /x-hub-signature|x-stripe-signature|x-github-event/i,
+  // any provider's signature header, a verify*Signature helper, or a signing secret
+  /\bx-[\w-]*signature\b|\bverify\w*Signature\s*\(|\bsigning[_-]?secret\b/i,
   // Svix / Clerk webhook verification
   /svix|wh\.verify|webhook\.verify/i,
 ];
@@ -125,6 +129,17 @@ function aliasValidated(body) {
       || new RegExp(String.raw`\bvalidate\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*${n}\b`).test(body);
   });
 }
+
+// An authentication check that dominates the body use: the caller already proved who it is (a local-only or
+// bearer/session gate, or a shared-secret header compared before the body is read). Such an endpoint reading
+// req.body is an authenticated internal API, not an unvalidated third-party webhook: warning, not error.
+const AUTH_GATE_RE = new RegExp(
+  String.raw`\b(?:is(?:Local\w*|Auth\w*)|require(?:Auth|Login|Admin)\w*|authenticate\w*|authorize\w*|verify(?:Token|Auth|Jwt|Bearer)\w*|checkAuth\w*)\s*\(` +
+  String.raw`|\b(?:req|request)\s*\.\s*(?:user|auth|session)\b` +
+  String.raw`|\b(?:req|request)\s*\.\s*(?:header|get)\s*\(\s*['"][\w-]*(?:token|secret|key|auth)[\w-]*['"]` +
+  String.raw`|\bheaders\s*\[\s*['"][\w-]*(?:token|secret|key|auth)[\w-]*['"]\s*\]`,
+  'i',
+);
 
 // ─── module ────────────────────────────────────────────────────────────────
 
@@ -186,9 +201,12 @@ class WebhookPayloadValidator extends BaseModule {
         if (validated) continue;
 
         unvalidated++;
+        const authenticated = AUTH_GATE_RE.test(body);
         result.addCheck(`webhook-payload:unvalidated:${rel}:${route || 'handler'}`, false, {
-          severity: 'error',
-          message: `Webhook handler at \`${rel}:${line}\` accesses \`req.body.*\` without schema validation`,
+          severity: authenticated ? 'warning' : 'error',
+          message: authenticated
+            ? `Authenticated callback at \`${rel}:${line}\` reads \`req.body\` without schema validation (an auth check precedes the body use, so this is not an open webhook)`
+            : `Webhook handler at \`${rel}:${line}\` accesses \`req.body.*\` without schema validation`,
           file: rel,
           line,
           fix: `Add Zod validation: \`const payload = PayloadSchema.safeParse(req.body); if (!payload.success) return res.status(400).json({ error: 'Invalid payload' });\``,

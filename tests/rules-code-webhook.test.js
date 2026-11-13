@@ -44,4 +44,27 @@ describe('webhookPayload aliases and destructuring (item 7)', () => {
   it('stays quiet when the alias is never used', async () => {
     assert.deepStrictEqual(await unvalidated('  const event = req.body;\n  await db.touch();'), []);
   });
+
+  it('internal notify / push endpoints are not webhooks; an authenticated callback is a warning; an open Slack events receiver is an error', async () => {
+    const run = async (route, bodyCode) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rcr-wh-'));
+      try {
+        fs.mkdirSync(path.join(root, 'src'));
+        fs.writeFileSync(path.join(root, 'src/routes.js'), `app.post('${route}', async (req, res) => {\n${bodyCode}\n});\n`);
+        const sev = [];
+        await new WebhookPayload().run({ addCheck: (n, p, d = {}) => { if (p === false) sev.push(d.severity); } }, { projectRoot: root });
+        return sev;
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    };
+    // jarvis deck-server.js:237 and gateway-server.js:173: internal notify behind an auth/local gate
+    assert.deepStrictEqual(await run('/internal/notify', "  if (!isLocalDirect(req) && !isAuthed(req)) return res.status(403).end();\n  const { id, level = 'info', title } = req.body || {};\n  push(title);"), []);
+    // deck-server.js:323: push subscription (path says push, not webhook), validated by validSubscription
+    assert.deepStrictEqual(await run('/api/push/subscribe', "  if (!isAuthed(req)) return res.status(403).end();\n  const { subscription, label } = req.body || {};\n  save(subscription);"), []);
+    // orchestrator.js:1362: a callback authenticated by a per-job token header
+    assert.deepStrictEqual(await run('/dispatch/callback', "  const provided = req.header('X-Jarvis-Token');\n  const { jobId, ok, summary } = req.body || {};\n  save(jobId, ok, summary);"), ['warning']);
+    // slack-bridge.js:948: a real webhook receiver with no signature check
+    assert.deepStrictEqual(await run('/slack/events', "  const { type, challenge, event } = req.body;\n  handle(event.text);"), ['error']);
+    // control: the same Slack receiver with a signature check is quiet
+    assert.deepStrictEqual(await run('/slack/events', "  verifySlackSignature(req.headers['x-slack-signature'], req.rawBody);\n  const { type, event } = req.body;\n  handle(event.text);"), []);
+  });
 });
