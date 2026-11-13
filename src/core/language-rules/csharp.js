@@ -1,17 +1,17 @@
 'use strict';
 /**
  * csharp:catch-all — a catch that swallows everything and does nothing. Until
- * 2026-11-13 the regex needed a bare `Exception`, so `catch (System.Exception)
- * { }`, `catch { }` and `catch (Exception) when (…) { }` were all missed, and
- * the multi-line shapes real code takes (`catch (Exception) {` then `}`, or
- * Allman `{` on its own line) were never seen. Matched on the masked line; the
+ * 2026-11-13 the regex needed an unqualified exception type, so a
+ * namespace-qualified or global:: type, a catch with no type and a catch with a
+ * `when` filter were all missed, and so were the multi-line shapes real code
+ * takes (the brace on the catch line or on the next one). Matched on the masked line; the
  * raw one says whether the empty block carries a comment (a recorded decision,
  * as in the java rule).
  */
 
-// catch | catch (Exception [name]) | catch (System.Exception [name]), optional `when (…)`, then `{`
+// no type | Exception, System.Exception or global::System.Exception with an optional name, optional `when (…)`, then `{`
 // on the same line (group 1 is what follows it) or the line ends (Allman style: `{` is on the next).
-const CATCH_HEAD_RE = /\bcatch\s*(?:\(\s*(?:[A-Za-z_]\w*\s*\.\s*)*Exception\b[^)]*\))?\s*(?:when\s*\(.*\)\s*)?(?:\{(.*)|\s*)$/;
+const CATCH_HEAD_RE = /\bcatch\s*(?:\(\s*(?:global\s*::\s*)?(?:[A-Za-z_]\w*\s*\.\s*)*Exception\b[^)]*\))?\s*(?:when\s*\(.*\)\s*)?(?:\{(.*)|\s*)$/;
 
 /**
  * Judge a block opened at `braceAt` of line `index`: the raw text inside it when

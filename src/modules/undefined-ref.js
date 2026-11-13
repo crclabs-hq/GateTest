@@ -581,9 +581,10 @@ class UndefinedRefModule extends BaseModule {
         // Object destructure rename: `x: y` → y is the binding; the value
         // may itself be a pattern: `x: { y, z }` / `x: [y]`.
         // A `:` after the `=` belongs to the DEFAULT value (`a = { x: 1 }`), not a rename.
-        const colon = s.indexOf(':');
+        const firstColon = s.indexOf(':');
         const eq = s.indexOf('=');
-        if (colon !== -1 && (eq === -1 || colon < eq)) {
+        const colon = eq !== -1 && firstColon > eq ? -1 : firstColon;
+        if (colon !== -1) {
           s = s.slice(colon + 1).trim();
           if (s[0] === '{' || s[0] === '[') { nested(s); continue; }
         }

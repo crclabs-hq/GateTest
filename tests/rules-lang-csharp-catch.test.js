@@ -13,6 +13,8 @@ describe('csharp:catch-all', () => {
     'try { Run(); } catch (System.Exception) { }\n',
     'try { Run(); } catch (System.Exception e) { }\n',
     'try { Run(); } catch { }\n',
+    'try { Run(); } catch (global::System.Exception) { }\n',
+    'try { Run(); } catch (global::System.Exception e) { }\n',
     'try { Run(); } catch (Exception) when (x > 1) { }\n',
     'try {\n  Run();\n} catch (Exception e)\n{\n}\n',
     'try {\n  Run();\n} catch (Exception e) {\n\n}\n',
@@ -24,6 +26,7 @@ describe('csharp:catch-all', () => {
     'try { Run(); } catch (Exception) { /* shutting down, nothing to do */ }\n',
     'try { Run(); } catch (Exception) {\n  // best effort\n}\n',
     'try { Run(); } catch (FileNotFoundException) { }\n',
+    'try { Run(); } catch (global::System.Exception e) { _log.Error(e); }\n',
   ];
   for (const src of fires) {
     it(`fires: ${JSON.stringify(src.trim().split('\n').join(' '))}`, () => {
