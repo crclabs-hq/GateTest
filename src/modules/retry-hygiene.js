@@ -55,6 +55,12 @@
  *            out. Retrying 400/401/403 is wasteful.
  *            (rule: `retry-hygiene:retry-on-4xx:<rel>:<line>`)
  *
+ *   warning: A loop that re-runs after a caught failure (`catch { continue }`
+ *            or a `try` that breaks on success) with no sleep/delay/backoff
+ *            and an unbounded or large (> 5) literal bound. Quiet when a
+ *            delay is present or the bound is small.
+ *            (rule: `retry-hygiene:no-delay-loop:<rel>:<line>`)
+ *
  *   info:    Retry block using `async-retry` / `p-retry` / `retry`
  *            library — these libraries handle backoff + jitter for
  *            you. Recorded for dashboard confidence.
@@ -276,6 +282,59 @@ function hasRetryEvidence(loopText) {
     || /\b(?:attempts?|tries|retr(?:y|ies|ying)|maxAttempts)\b/i.test(loopText);
 }
 
+// ---- Retry loops with no pause between attempts (rule `no-delay-loop`) ----
+//
+// A loop that re-runs an operation after a caught failure (`catch { continue }`,
+// or a `try` that `break`s on success) and never waits hammers the
+// dependency as fast as the CPU allows. It is only reported when the loop is
+// unbounded or its bound is a literal above SMALL_RETRY_BOUND (resolved through a
+// file-level numeric constant); a name the file does not define is not guessed.
+const SMALL_RETRY_BOUND = 5;
+const DELAY_TOKEN_RE = /\b(?:sleep|delay|wait|backoff|pause|throttle|setTimeout|setInterval|setImmediate|nextTick|retryAfter|Atomics)\b/i;
+const COUNT_COMPARE_RE = /([A-Za-z_$][\w$.]*)\s*(<=|<)\s*([A-Za-z_$][\w$.]*|\d[\d_]*)\b/;
+const INFINITE_HEAD_RE = /\bwhile\s*\(\s*(?:true|1|!\s*[A-Za-z_$][\w$.]*)\s*\)|\bfor\s*\(\s*;\s*;\s*\)/;
+
+/** Inner text of every `catch (...) { ... }` block in `body` (masked, so braces are real). */
+function catchBlocks(body) {
+  const blocks = [];
+  const re = /\bcatch\b/g;
+  let m;
+  while ((m = re.exec(body)) !== null) {
+    const open = body.indexOf('{', m.index);
+    if (open === -1) break;
+    let depth = 0;
+    for (let k = open; k < body.length; k += 1) {
+      if (body[k] === '{') depth += 1;
+      else if (body[k] === '}' && --depth === 0) { blocks.push(body.slice(open + 1, k)); break; }
+    }
+  }
+  return blocks;
+}
+
+/** The loop's retry bound: { unbounded: true } | { bound: N } | null when it cannot be read. */
+function retryBound(head, fileText) {
+  if (INFINITE_HEAD_RE.test(head)) return { unbounded: true };
+  const cmp = COUNT_COMPARE_RE.exec(head);
+  if (!cmp) return null;
+  let limit = cmp[3].replace(/_/g, '');
+  if (!/^\d+$/.test(limit)) {
+    const decl = new RegExp(String.raw`\b(?:const|let|var)\s+${limit.replace(/\$/g, '\\$')}\s*=\s*(\d[\d_]*)\b`).exec(fileText);
+    if (!decl) return null;
+    limit = decl[1].replace(/_/g, '');
+  }
+  return { bound: Number(limit) + (cmp[2] === '<=' ? 1 : 0) };
+}
+
+/** Does the loop body re-run an operation after a caught failure? */
+function hasRetryLoopShape(body) {
+  const tryAt = body.search(/\btry\b/);
+  if (tryAt === -1) return false;
+  const catches = catchBlocks(body);
+  if (catches.some((c) => /\bcontinue\b/.test(c))) return true;
+  const catchAt = body.search(/\bcatch\b/);
+  return catches.length > 0 && catchAt > tryAt && /\bbreak\b/.test(body.slice(tryAt, catchAt));
+}
+
 class RetryHygieneModule extends BaseModule {
   constructor() {
     super(
@@ -420,7 +479,41 @@ class RetryHygieneModule extends BaseModule {
       }
     }
 
+    const handled = new Set(retryBlocks.filter((b) => this._isHttpInfinite(masked, b)).map((b) => b.start));
+    issues += this._noDelayLoops(lines, masked, rel, result, handled);
     return issues;
+  }
+
+  // A loop that retries after a caught failure with no pause and no small bound.
+  _noDelayLoops(lines, masked, rel, result, skipStarts) {
+    const fileText = masked.join('\n');
+    let issues = 0;
+    for (let i = 0; i < masked.length; i += 1) {
+      if (skipStarts.has(i) || !/\b(?:while|for)\s*\(/.test(masked[i])) continue;
+      const braceLine = this._findOpenBraceLine(masked, i);
+      const end = braceLine < 0 ? -1 : this._findMatchingBrace(masked, braceLine);
+      if (end < 0) continue;
+      const head = masked.slice(i, braceLine + 1).join(' ');
+      const body = masked.slice(braceLine, end + 1).join('\n');
+      const bound = retryBound(head, fileText);
+      if (!bound || (!bound.unbounded && bound.bound <= SMALL_RETRY_BOUND)) continue;
+      if (DELAY_TOKEN_RE.test(body) || !hasRetryLoopShape(body)) continue;
+      const why = bound.unbounded ? 'has no attempt bound' : `allows ${bound.bound} attempts`;
+      issues += this._flag(result, `retry-hygiene:no-delay-loop:${rel}:${i + 1}`, {
+        severity: 'warning',
+        file: rel,
+        line: i + 1,
+        message: `${rel}:${i + 1} retry loop (\`${(lines[i] || '').trim().slice(0, 50)}\`) re-runs after a caught failure with no delay or backoff and ${why} — it hammers the failing dependency as fast as the CPU allows`,
+        suggestion: 'Wait between attempts with exponential backoff and jitter (`await sleep(base * 2 ** attempt * (0.5 + Math.random()))`) and cap the attempts, or use a retry library.',
+      });
+    }
+    return issues;
+  }
+
+  // The existing unbounded-loop rule owns an infinite loop that makes HTTP calls.
+  _isHttpInfinite(masked, block) {
+    const head = masked[block.start] || '';
+    return INFINITE_HEAD_RE.test(head) && HTTP_CALL_RES.some((re) => re.test(masked.slice(block.start, block.end + 1).join('\n')));
   }
 
   // A retry block is a loop whose body awaits an HTTP call.
