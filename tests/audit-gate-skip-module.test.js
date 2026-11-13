@@ -17,7 +17,7 @@ process.env.GATETEST_NO_TELEMETRY = '1';
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { GateTest } = require('../src/index.js');
 const { scanExitCode } = require('../src/core/json-output');
-const { budgetVerdictSentence } = require('../src/core/gate-status');
+const { licensedNotRunSentence } = require('../src/core/gate-status');
 
 function repo(config) {
   const root = makeTempDir('gt-skipmod-');
@@ -45,21 +45,27 @@ describe('a licensed module the operator excluded is not a licence cut', () => {
     assert.ok(s.deferred.some((d) => d.module === 'noSlop' && /--skip-module/.test(d.reason)));
   });
 
-  it('without it: PARTIAL, and the line says how to run it and how to opt out', async () => {
+  it('without it: PASSED, exit 0 and 0 under --strict, listed as not checked; the line says how to run it and how to opt out', async () => {
     const s = await full(repo());
-    assert.equal(s.gateStatus, 'PARTIAL');
-    const line = budgetVerdictSentence(s);
+    assert.equal(s.gateStatus, 'PASSED');
+    assert.equal(scanExitCode(s), 0);
+    assert.equal(scanExitCode(s, { strict: true }), 0);
+    assert.equal(s.licenseNotChecked, undefined, 'only a module asked for by name is licenseNotChecked');
+    assert.equal(s.licensedNotRun[0].module, 'noSlop');
+    const line = licensedNotRunSentence(s);
+    assert.match(line, /1 licensed module not run: noSlop/);
     assert.match(line, /Set GATETEST_API_KEY to run it/);
     assert.match(line, /exclude it with --skip-module noSlop/);
     assert.match(line, /gatetest\.io\/pricing/, 'the pricing link stays');
     assert.doesNotMatch(line, /claude|anthropic|fable|sonnet|opus/i);
   });
 
-  it('a trusted modules.noSlop.enabled:false is the owner\'s choice: PASSED; untrusted it is withheld and the cut shows', async () => {
+  it('a trusted modules.noSlop.enabled:false is the owner\'s choice: PASSED; untrusted it is withheld and the module is listed as not run', async () => {
     const cfg = { modules: { noSlop: { enabled: false } } };
     assert.equal((await full(repo(cfg))).gateStatus, 'PASSED');
     const stranger = await full(repo(cfg), { trust: 'untrusted' });
-    assert.equal(stranger.gateStatus, 'PARTIAL');
+    assert.equal(stranger.gateStatus, 'PASSED');
+    assert.equal(stranger.licensedNotRun[0].module, 'noSlop', 'the withheld softening shows as a listed not-run module');
     assert.ok(stranger.trust.withheld.some((w) => w.key === 'modules.noSlop'));
   });
 });

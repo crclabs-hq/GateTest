@@ -21,7 +21,7 @@ const { makeTempDir } = require('./helpers/tmp-dir');
 const { GateTestRunner } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
 const { scanExitCode } = require('../src/core/json-output');
-const { budgetVerdictSentence, presentedGateStatus } = require('../src/core/gate-status');
+const { licensedNotRunSentence, presentedGateStatus } = require('../src/core/gate-status');
 const { FIRST_PARTY_OWNER } = require('../src/core/admin-override');
 const { notCheckedVerdict, noChecksVerdict } = require('../src/core/not-checked');
 
@@ -94,18 +94,18 @@ describe('AUDIT-1 C: a licensed module that did not run is not a bare PASSED', (
   // `noSlop` is the registry's licensed module; the stub stands in for its body.
   const noSlop = { async run(result) { result.addCheck('s:clean', true, { message: 'no slop' }); } };
 
-  it('full-style run without an entitlement: PARTIAL, exit 0, the verdict line names the module', async () => {
+  it('full-style run without an entitlement: PASSED, exit 0 even under --strict, the module is listed as not checked', async () => {
     const { summary, byName } = await run(repo(), { worker, noSlop }, { suite: 'full' });
     assert.equal(byName.noSlop.status, 'skipped');
-    assert.equal(summary.gateStatus, 'PARTIAL');
-    assert.equal(scanExitCode(summary), 0, 'PARTIAL exits 0 today, unchanged');
-    assert.equal(scanExitCode(summary, { strict: true }), 2, '--strict escalates exactly as it does for a budget cut');
-    assert.equal(summary.licenseNotChecked[0].module, 'noSlop');
-    const line = budgetVerdictSentence(summary);
+    assert.equal(summary.gateStatus, 'PASSED');
+    assert.equal(scanExitCode(summary), 0);
+    assert.equal(scanExitCode(summary, { strict: true }), 0, 'a licence gap never turns a clean run red');
+    assert.equal(summary.licenseNotChecked, undefined);
+    assert.equal(summary.licensedNotRun[0].module, 'noSlop');
+    const line = licensedNotRunSentence(summary);
     assert.match(line, /noSlop/);
     assert.match(line, /needs a GateTest key/);
-    assert.match(line, /not a pass/);
-    assert.equal(presentedGateStatus(summary), 'PARTIAL');
+    assert.equal(presentedGateStatus(summary), 'PASSED');
   });
 
   it('control: with the entitlement (the repository owner) the module runs and the gate is PASSED', async () => {
@@ -113,13 +113,13 @@ describe('AUDIT-1 C: a licensed module that did not run is not a bare PASSED', (
     const { summary, byName } = await run(root, { worker, noSlop }, { suite: 'full' });
     assert.equal(byName.noSlop.status, 'passed');
     assert.equal(summary.gateStatus, 'PASSED');
-    assert.equal(summary.licenseNotChecked, undefined);
+    assert.equal(summary.licensedNotRun, undefined);
   });
 
   it('control: a HOSTED run (the platform chose the suite; its tier entitlement is reported elsewhere) is unchanged', async () => {
     const { summary } = await run(repo(), { worker, noSlop }, { suite: 'full', hosted: true });
     assert.equal(summary.gateStatus, 'PASSED');
-    assert.equal(summary.licenseNotChecked, undefined);
+    assert.equal(summary.licensedNotRun, undefined);
   });
 
   it('control: a run with no licensed module in it is PASSED as before', async () => {
@@ -133,7 +133,7 @@ describe('AUDIT-1 C: a licensed module that did not run is not a bare PASSED', (
     assert.equal(scanExitCode(summary), 3);
   });
 
-  it('a real blocking finding elsewhere still BLOCKS (PARTIAL never hides it)', async () => {
+  it('a real blocking finding elsewhere still BLOCKS (a licence gap never hides it)', async () => {
     const blocker = { async run(result) { result.addCheck('b:bad', false, { severity: 'error', message: 'bad', confidence: 1 }); } };
     const { summary } = await run(repo(), { blocker, noSlop }, { suite: 'full' });
     assert.equal(summary.gateStatus, 'BLOCKED');
