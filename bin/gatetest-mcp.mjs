@@ -1115,6 +1115,14 @@ async function handleListModules() {
   }
 }
 
+/**
+ * Did this check skip because no browser was available? Keys on the explicit
+ * `notChecked: true` marker, or the legacy check names it replaces.
+ */
+function isBrowserSkipCheck(c) {
+  return Boolean(c) && (c.notChecked === true || /playwright-missing|browser-launch/.test(c.name || ''));
+}
+
 async function handleCheckHealth() {
   try {
     const gt = new GateTest(process.cwd()).init();
@@ -2028,7 +2036,7 @@ async function handleRunLiveChecks(args) {
       }
     }
     const skippedEars = allChecks
-      .filter((c) => /playwright-missing|browser-launch/.test(c.name || ''))
+      .filter(isBrowserSkipCheck)
       .map((c) => c.module);
     const liveEars = requested.filter((m) => !skippedEars.includes(m));
 
@@ -2721,6 +2729,7 @@ function describeArtifactPolicy(policy) {
 // tests/mcp-eyes-tools.test.js and tests/report-dir-everywhere.test.js.
 export {
   TOOLS,
+  isBrowserSkipCheck,
   ARTIFACT_POLICY,
   handleScanLocal,
   handleRunModule,
