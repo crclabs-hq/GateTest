@@ -98,3 +98,54 @@ describe('terraform: block parsing independent of line breaks', () => {
     assert.strictEqual(has(await scan(tmp), 'terraform:iam-wildcard:').length, 1);
   });
 });
+
+describe('terraform: interpolation with quoted braces', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ri-tf-i-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const put = (hcl) => fs.writeFileSync(path.join(tmp, 'main.tf'), hcl + '\n');
+
+  it('a quoted brace inside ${ } does not close the block early (finding kept)', async () => {
+    put([
+      'resource "aws_s3_bucket" "b" {',
+      '  name = "${lookup(var.m, "k}", "{")}"',
+      '  acl = "public-read"',
+      '}',
+    ].join('\n'));
+    assert.strictEqual(has(await scan(tmp), 'terraform:public-bucket:').length, 1);
+  });
+
+  it('control: the same interpolation with a private acl stays quiet', async () => {
+    put([
+      'resource "aws_s3_bucket" "b" {',
+      '  name = "${lookup(var.m, "k}", "{")}"',
+      '  acl = "private"',
+      '}',
+    ].join('\n'));
+    assert.strictEqual(has(await scan(tmp), 'terraform:public-bucket:').length, 0);
+  });
+});
+
+describe('terraform: hostile input is parsed in linear time and never throws', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ri-tf-p-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const rep = (s, n) => s.repeat(n);
+  const cases = {
+    '30k unterminated openers with a body': rep('resource "a" "b" {\n  acl = "x"\n', 30000),
+    '50k bare openers': rep('resource "a" "b" {', 50000),
+    '500k nested braces': rep('{', 500000),
+    'an unterminated string': 'resource "a" "b" { x = "' + rep('y', 300000),
+    'an unterminated heredoc': 'resource "a" "b" {\n x = <<EOT\n' + rep('line\n', 100000),
+    '100k heredocs': rep('x = <<E\nbody\nE\n', 100000),
+    '100k nested interpolations': 'x = "' + rep('${"', 100000),
+  };
+  for (const [name, hcl] of Object.entries(cases)) {
+    it(`${name} completes under 1 s`, async () => {
+      fs.writeFileSync(path.join(tmp, 'main.tf'), hcl);
+      const t0 = Date.now();
+      await assert.doesNotReject(scan(tmp));
+      assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+    });
+  }
+});

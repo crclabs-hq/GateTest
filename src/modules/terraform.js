@@ -64,27 +64,31 @@ const SECRET_PATTERNS = [
 
 const blankOf = (ch) => (ch === '\n' || ch === '\r' ? ch : ' ');
 
-/** Index just past the string opening at `i` (honours `\"` and `${ ... }`); stops at a newline. */
+/**
+ * Index just past the string opening at `i` (honours `\"`, and `${ ... }` with
+ * its own nested strings and braces); a plain string stops at a newline.
+ * Iterative with an explicit stack: nesting depth cannot overflow the call stack.
+ */
 function skipString(src, i) {
+  const stack = ['s']; // 's' = inside a string; a number = brace depth inside `${ }`
   let j = i + 1;
-  while (j < src.length) {
+  while (j < src.length && stack.length > 0) {
     const c = src[j];
-    if (c === '\\') { j += 2; continue; }
-    if (c === '$' && src[j + 1] === '{') {
-      let depth = 1;
-      j += 2;
-      while (j < src.length && depth > 0) {
-        if (src[j] === '{') depth += 1;
-        else if (src[j] === '}') depth -= 1;
-        j += 1;
-      }
+    const top = stack[stack.length - 1];
+    if (top === 's') {
+      if (c === '\\') j += 2;
+      else if (c === '$' && src[j + 1] === '{') { stack.push(1); j += 2; }
+      else if (c === '"') { stack.pop(); j += 1; }
+      else if (c === '\n') return j;
+      else j += 1;
       continue;
     }
-    if (c === '"') return j + 1;
-    if (c === '\n') return j;
+    if (c === '"') stack.push('s');
+    else if (c === '{') stack[stack.length - 1] += 1;
+    else if (c === '}') { stack[stack.length - 1] -= 1; if (stack[stack.length - 1] === 0) stack.pop(); }
     j += 1;
   }
-  return j;
+  return Math.min(j, src.length);
 }
 
 /** Where a heredoc opened at `start` (first body char) ends: { bodyEnd, next }. */
@@ -150,25 +154,46 @@ function matchBrace(code, open) {
 }
 
 const RESOURCE_RE = /resource\s+"([^"]+)"\s+"([^"]+)"\s*\{/y;
-const lineAt = (text, idx) => text.slice(0, idx).split('\n').length;
 
-/** Every top-level `resource "type" "name" { ... }` block, whatever its line layout. */
+/** 1-based line number of a text index, by binary search over precomputed line starts. */
+function lineIndex(text) {
+  const starts = [0];
+  for (let k = text.indexOf('\n'); k >= 0; k = text.indexOf('\n', k + 1)) starts.push(k + 1);
+  return (idx) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= idx) lo = mid; else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
+
+/**
+ * Every top-level `resource "type" "name" { ... }` block, whatever its line
+ * layout. One forward pass: each block is matched once and scanning resumes
+ * after it. An opener that never closes ends the scan (everything after it is
+ * inside it), so unterminated input costs one pass, not one pass per opener.
+ */
 function findResources(code, docs) {
   const out = [];
+  const lineAt = lineIndex(code);
   let i = 0;
   while (i < code.length) {
     if (code[i] === '"') { i = skipString(code, i); continue; }
     if (code[i] === 'r' && !/[\w-]/.test(code[i - 1] || ' ')) {
       RESOURCE_RE.lastIndex = i;
       const m = RESOURCE_RE.exec(code);
-      const open = m ? i + m[0].length - 1 : -1;
-      const close = m ? matchBrace(code, open) : -1;
-      if (close > 0) {
-        const openLine = lineAt(code, open);
+      if (m) {
+        const open = i + m[0].length - 1;
+        const close = matchBrace(code, open);
+        if (close < 0) break;
+        const openLine = lineAt(open);
         out.push({
           type: m[1],
           name: m[2],
-          startLine: lineAt(code, i),
+          startLine: lineAt(i),
           bodyLines: code.slice(open + 1, close).split(/\r?\n/).map((line, k) => ({ line, lineNo: openLine + k })),
           docBody: docs.slice(open + 1, close),
         });
