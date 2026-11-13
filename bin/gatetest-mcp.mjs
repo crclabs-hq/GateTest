@@ -104,17 +104,12 @@ const ARTIFACT_POLICY = applyEmbedderArtifactPolicy(process.env);
 const PKG_VERSION = require('../package.json').version;
 // The MCP package (@gatetest/mcp-server) versions on its own (1.3.0 while the
 // engine was 1.63.0), and a client shows serverInfo.version as the server's
-// version. Source: GATETEST_MCP_PACKAGE_VERSION (set by the package's launcher),
-// else the package.json beside this file in a repository checkout, else null
-// and the server reports the engine version rather than inventing one.
+// version. Source: GATETEST_MCP_PACKAGE_VERSION, set by the package's launcher
+// (packages/ is not published, so nothing else can supply it). Absent, the
+// server reports the engine version and check_health says so.
 function mcpPackageVersion() {
   const fromEnv = (process.env.GATETEST_MCP_PACKAGE_VERSION || '').trim();
-  if (/^\d+\.\d+\.\d+/.test(fromEnv)) return fromEnv;
-  try {
-    const pkg = require('../packages/mcp-server/package.json');
-    if (pkg && pkg.name === '@gatetest/mcp-server' && pkg.version) return pkg.version;
-  } catch { /* error-ok: not a checkout; the engine version is reported */ }
-  return null;
+  return /^\d+\.\d+\.\d+/.test(fromEnv) ? fromEnv : null;
 }
 const MCP_VERSION = mcpPackageVersion();
 const SERVER_VERSION = MCP_VERSION || PKG_VERSION;

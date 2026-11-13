@@ -31,11 +31,11 @@ function repoWithUntrackedFinding() {
   return dir;
 }
 
-function talk(dir) {
+function talk(dir, extraEnv) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BIN], {
       cwd: dir,
-      env: { PATH: process.env.PATH, GATETEST_NO_TELEMETRY: '1', TMPDIR: process.env.TMPDIR },
+      env: { PATH: process.env.PATH, GATETEST_NO_TELEMETRY: '1', TMPDIR: process.env.TMPDIR, ...(extraEnv || {}) },
     });
     let out = '';
     let err = '';
@@ -61,7 +61,8 @@ function talk(dir) {
 
 test('MCP server: own version, engine version in check_health, quiet stderr, vendor-neutral', async () => {
   assert.notStrictEqual(MCP_PKG.version, ENGINE.version, 'precondition: the two packages version separately');
-  const { byId, err } = await talk(repoWithUntrackedFinding());
+  // The launcher supplies the package version (see cli-adoption-mcp-published.test.js).
+  const { byId, err } = await talk(repoWithUntrackedFinding(), { GATETEST_MCP_PACKAGE_VERSION: MCP_PKG.version });
   assert.strictEqual(byId[1].result.serverInfo.version, MCP_PKG.version);
   const health = byId[3].result.content[0].text;
   assert.ok(health.includes(`Engine version: ${ENGINE.version}`), health.slice(0, 300));
