@@ -969,13 +969,6 @@ class GateTestConfig {
   }
 
   /**
-   * The shipped defaults, handed to trust-context so it never has to require this file: a module-reachable
-   * helper that required config.js would reach registry.js, whose computed-path module loads the hosted scanner
-   * must never be steerable into (tests/privacy-no-code-execution.test.js).
-   */
-  get shippedDefaults() { return DEFAULT_CONFIG; }
-
-  /**
    * `--report-dir` / `--no-artifacts` (bin/gatetest.js, complaint C22)
    * normalize into GATETEST_REPORT_DIR / GATETEST_NO_ARTIFACTS BEFORE
    * GateTest is constructed, so applying them here — after the

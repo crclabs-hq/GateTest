@@ -147,7 +147,7 @@ describe('AUDIT-1 A: committed config cannot soften an untrusted scan', () => {
 
   it('applying twice withholds once (the runner and the facade both apply it)', () => {
     const gt = new GateTest(repo({ reportOnlyUntil: '2099-12-31' }), { silent: true, trust: 'untrusted' });
-    const again = trust.applyToConfig(gt.config, trust.resolveTrust({ trust: 'untrusted' }, {}));
+    const again = trust.applyToConfig(gt.config, trust.resolveTrust({ trust: 'untrusted' }, {}), require('../src/core/config').DEFAULT_CONFIG);
     assert.equal(again.length, 1);
   });
 });

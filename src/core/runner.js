@@ -705,7 +705,7 @@ class GateTestRunner extends EventEmitter {
     // window, thresholds, suites, ...) is applied only when the scan is trusted.
     // One function (trust-context.js applyToConfig) withholds it and names it.
     this._trust = _trustContext.resolveTrust(options);
-    this._configWithheld = _trustContext.applyToConfig(config, this._trust);
+    this._configWithheld = _trustContext.applyToConfig(config, this._trust, require('./config').DEFAULT_CONFIG);
     this._markerLedger = _inlineMarkers.newLedger();
     this._customWithheld = (Array.isArray(options.customModulesNotLoaded) ? options.customModulesNotLoaded : []).map((f) => ({ id: 'customModule', key: `.gatetest/modules/${f}` }));
     const rawReportOnlyUntil = (options.reportOnlyUntil !== undefined && options.reportOnlyUntil !== null)

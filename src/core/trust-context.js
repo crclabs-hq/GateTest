@@ -224,15 +224,15 @@ function effectiveConfig(raw, defaults, resolved) {
  *
  * @param {{config: object, trustWithheld?: Array}} cfg  a GateTestConfig
  * @param {{untrusted: boolean}} resolved
+ * @param {object} DEFAULT_CONFIG  the shipped defaults, from config.js (the caller's require)
  * @returns {Array<{id: string, key: string}>}
  */
-function applyToConfig(cfg, resolved) {
+function applyToConfig(cfg, resolved, DEFAULT_CONFIG) {
   if (!cfg || typeof cfg !== 'object' || !isObj(cfg.config)) return [];
   if (Array.isArray(cfg.trustWithheld) && cfg.trustAppliedAs === (resolved && resolved.mode)) return cfg.trustWithheld;
-  // The defaults come from the config object itself (GateTestConfig#shippedDefaults), not from a require of config.js:
-  // that require would make every module that reads an inline marker reach registry.js (a computed-path load).
-  const DEFAULT_CONFIG = cfg.shippedDefaults;
-  if (!isObj(DEFAULT_CONFIG)) throw new Error('applyToConfig needs a GateTestConfig (no shippedDefaults): refusing to guess what the defaults are');
+  // The shipped defaults are passed in, never required here: a require of config.js would make every module that reads
+  // an inline marker reach registry.js (a computed-path load; tests/privacy-no-code-execution.test.js).
+  if (!isObj(DEFAULT_CONFIG)) throw new Error('applyToConfig needs the shipped defaults (third argument): refusing to guess them');
   const { config, withheld } = effectiveConfig(cfg.config, DEFAULT_CONFIG, resolved);
   if (resolved && resolved.untrusted === true) cfg.config = config;
   // A trusted run applies the committed config, and records what an untrusted one would have withheld
