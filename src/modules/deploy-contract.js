@@ -125,16 +125,40 @@ function positionals(tool, args) {
 }
 
 const REQUEST_TOOLS = new Set(['curl', 'wget', 'http', 'https', 'xh']);
+// Commands that print or search text: `echo curl http://x/health` mentions a
+// tool, it does not run it.
+const TEXT_COMMANDS = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'man', 'which', 'type', 'log', 'warn', 'info', 'say', 'die', 'fail']);
+
+// A word with the JSON-array / Dockerfile / unit-file punctuation removed:
+// `["curl",` -> `curl`, `ExecStartPost=-/usr/bin/curl` -> `curl`.
+function bareWord(w) {
+  return w.replace(/^[[\]",]+|[[\]",]+$/g, '').replace(/^[A-Za-z_]\w*=-?/, '');
+}
+
+// The calls in one command: the request tool may follow `docker exec c`,
+// `ssh host`, `sudo`, `HEALTHCHECK ... CMD` or sit inside `sh -c '...'`.
+function callsInCommand(cmd, opts, depth) {
+  const words = cmd.words.map(bareWord);
+  const first = commandOf({ words });
+  if (first && TEXT_COMMANDS.has(first.name)) return [];
+  const calls = [];
+  const shellAt = words.findIndex((w, i) => /^(?:ba|z|da|k)?sh$/.test(w.split('/').pop()) && /^-\w*c$/.test(words[i + 1] || ''));
+  if (shellAt >= 0 && words[shellAt + 2] !== undefined && depth < 3) {
+    for (const inner of splitCommands(words[shellAt + 2], opts)) calls.push(...callsInCommand({ ...inner, line: cmd.line }, opts, depth + 1));
+    return calls;
+  }
+  const at = words.findIndex((w) => REQUEST_TOOLS.has(w.split('/').pop()));
+  if (at < 0) return calls;
+  const tool = words[at].split('/').pop();
+  calls.push({ tool, targets: positionals(tool, words.slice(at + 1)), line: cmd.line });
+  return calls;
+}
 
 // Every request-tool call in `text`: `{ tool, targets, line }`, `targets`
 // being the positional arguments (the URL), never an output file or a header.
 function requestCalls(text, opts = {}) {
   const calls = [];
-  for (const cmd of splitCommands(text, opts)) {
-    const c = commandOf(cmd);
-    if (!c || !REQUEST_TOOLS.has(c.name)) continue;
-    calls.push({ tool: c.name, targets: positionals(c.name, c.args), line: cmd.line });
-  }
+  for (const cmd of splitCommands(text, opts)) calls.push(...callsInCommand(cmd, opts, 0));
   return calls;
 }
 
@@ -262,12 +286,18 @@ class DeployContractModule extends BaseModule {
     return found;
   }
 
+  /**
+   * The path of a health URL, or null when it cannot be resolved statically.
+   * The authority (`http://${HOST}:${PORT}`, `$BASE_URL`, `localhost:3000`) is
+   * skipped as text, variables included: replacing `${HOST}` with a whole URL
+   * produced the path "//localhost:http://localhost/api/..." (self-scan).
+   */
   _urlPath(raw) {
-    try {
-      const placeholder = 'http://localhost'; // hardcoded-url-ok — URL parsing placeholder, never used in network calls
-      const full = raw.replace(/\$\{?[A-Z_]+\}?/g, placeholder);
-      return new URL(full.startsWith('http') ? full : `${placeholder}${full}`).pathname;
-    } catch { return null; /* error-ok — a URL built from a variable cannot be parsed — the path stays null, the raw string is still recorded */ }
+    const rest = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+    const m = rest.match(/^(?:\$\{[^}]*\}|\$[A-Za-z_]\w*|[^/?#$])*([^?#]*)/);
+    const p = m ? m[1] : '';
+    if (p.includes('$')) return null; // a variable in the path: cannot be resolved statically
+    try { return new URL(p || '/', 'http://localhost').pathname; } catch { return null; /* error-ok — an unparseable path stays null, the raw string is still recorded */ }
   }
 
   /**
@@ -383,6 +413,7 @@ class DeployContractModule extends BaseModule {
   }
 }
 
+DeployContractModule.pathMatches = (urlPath, route) => DeployContractModule.prototype._pathMatches(urlPath, route);
 DeployContractModule.splitCommands = splitCommands;
 DeployContractModule.commandOf = commandOf;
 DeployContractModule.requestCalls = requestCalls;

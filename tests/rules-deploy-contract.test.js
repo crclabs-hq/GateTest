@@ -69,6 +69,14 @@ describe('deployContract: route match is per path segment', () => {
   });
 });
 
+describe('deployContract: a variable authority is skipped, not substituted', () => {
+  test('quiet then fires: http://${HOST}:${PORT}/api/platform-status resolves to its path', async () => {
+    const line = 'PREV="$(curl -s -m 5 "http://${HOST}:${ACTIVE_PORT}/api/platform-status")"\n';
+    assert.deepStrictEqual(await scan("app.get('/api/platform-status', h);\n", line), []);
+    assert.deepStrictEqual(await scan("app.get('/api/other', h);\n", line), ['deploy-contract:/api/platform-status']);
+  });
+});
+
 describe('deployContract: tokenised curl parse is linear', () => {
   test('perf: a 1 MB one-line adversarial `curl -s -s ...` input finishes under 1 s', async () => {
     // Just under the 1 MiB scan size ceiling, so the file really is read.

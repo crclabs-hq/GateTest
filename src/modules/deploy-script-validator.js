@@ -23,14 +23,15 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
+// One tokeniser for shell commands (Doctrine 4): defined in deployContract.
+const { requestCalls, urlTarget, pathMatches } = require('./deploy-contract');
 
 // ─── patterns ─────────────────────────────────────────────────────────────
 
 // Health-check URL in CI/shell/docker — two forms:
 //   quoted: curl "$BASE_URL/api/health"  →  captures the /path after "
-//   unquoted from full URL: curl http://host:3000/api/health → captures /path
+//   unquoted: found by tokenising each request-tool command (harvestRequestCalls)
 const HEALTH_URL_RE_QUOTED = /(?:curl|wget|fetch|healthcheck|health.?check|ready.?check|liveness|readiness|probe)[^\n'"]{0,80}(['"`])(\/[a-z/_\-0-9]{1,60})\1/gi;
-const HEALTH_URL_RE_BARE   = /(?:curl|wget)\s+https?:\/\/[^\s/'"]{1,80}(\/[a-z/_\-0-9]{1,60})(?:\s|$|['"?])/gi;
 
 // k8s probe path — `path:` ONLY (never `mountPath:` / `subPath:` — a secret
 // volume mount is not a health URL; 2026-08-18 audit on spring-petclinic).
@@ -109,25 +110,59 @@ const EXPRESS_HEALTH_RE = /(?:app|router|fastify)\s*\.\s*(?:get|all)\s*\(\s*['"`
 
 // ─── file categorisation ──────────────────────────────────────────────────
 
+// Path TOKENS, not substrings: `lower.includes('deploy')` matched
+// `deployable-things.yml`, `undeploy-map.js` and `docs/deployment-notes.md`
+// alike. A token is a path segment, or a piece of one split on `. _ -`.
+const DEPLOY_TOKENS = new Set(['deploy', 'deploys', 'deployment', 'deployments', 'deployer']);
+const K8S_TOKENS = new Set(['k8s', 'kubernetes', 'manifest', 'manifests', ...DEPLOY_TOKENS]);
+
+function pathTokens(rel) {
+  return rel.toLowerCase().split('/').flatMap((seg) => [seg, ...seg.split(/[._-]+/)]).filter(Boolean);
+}
+
 function isDeployFile(rel) {
   const lower = rel.toLowerCase();
+  const base = lower.split('/').pop();
+  const segments = lower.split('/');
+  const yaml = /\.ya?ml$/.test(lower);
   return (
-    lower.endsWith('.sh') ||
-    lower.includes('deploy') ||
-    lower.includes('dockerfile') ||
-    lower.endsWith('docker-compose.yml') ||
-    lower.endsWith('docker-compose.yaml') ||
-    lower.endsWith('.service') ||
-    (lower.includes('.github/workflows') && (lower.endsWith('.yml') || lower.endsWith('.yaml')))
+    base.endsWith('.sh') ||
+    pathTokens(rel).some((t) => DEPLOY_TOKENS.has(t)) ||
+    base === 'dockerfile' || base.startsWith('dockerfile.') || base.endsWith('.dockerfile') ||
+    base === 'docker-compose.yml' || base === 'docker-compose.yaml' ||
+    base.endsWith('.service') ||
+    (yaml && segments.some((s, i) => s === '.github' && segments[i + 1] === 'workflows'))
   );
 }
 
 function isK8sFile(rel) {
-  const lower = rel.toLowerCase();
-  return (
-    (lower.endsWith('.yml') || lower.endsWith('.yaml')) &&
-    (lower.includes('k8s') || lower.includes('kubernetes') || lower.includes('deploy') || lower.includes('manifest'))
-  );
+  return /\.ya?ml$/i.test(rel) && pathTokens(rel).some((t) => K8S_TOKENS.has(t));
+}
+
+// Health URLs from request-tool calls, found by TOKENISING each command
+// (flags and their values skipped), so `curl -fsS http://localhost:3000/api/health`
+// is harvested, not only `curl http://...` with the URL right after the tool.
+// A URL counts when it names a literal local host, or a path that reads like a
+// probe: `curl -fsSL https://api.github.com/repos/o/r` and
+// `curl "$RAW_BASE/integrations/husky/pre-push"` are downloads (self-scan).
+const LOCAL_HOST_RE = /^(?:localhost(?::\d+)?|127\.[0-9.]+(?::\d+)?|0\.0\.0\.0(?::\d+)?|\[::1\](?::\d+)?)$/;
+const BARE_PATH_RE = /^\/[a-z/_\-0-9]{1,60}$/i;
+function probePathOf(raw) {
+  const rest = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const m = rest.match(/^(\$\{?[A-Za-z_]\w*\}?|[^/?#]*)(\/[^?#]*)?/);
+  const p = m && m[2];
+  if (!p || !BARE_PATH_RE.test(p)) return null;
+  return LOCAL_HOST_RE.test(m[1]) || PROBE_PATH_WORD_RE.test(p) ? p : null;
+}
+
+function harvestRequestCalls(content, yaml, add) {
+  for (const call of requestCalls(content, { quotesEndAtEol: yaml })) {
+    for (const target of call.targets) {
+      const raw = urlTarget(target);
+      const p = raw && probePathOf(raw);
+      if (p) add(p, call.line);
+    }
+  }
 }
 
 // ─── module ────────────────────────────────────────────────────────────────
@@ -144,6 +179,7 @@ class DeployScriptValidator extends BaseModule {
     const registeredRoutes = new Set();
 
     const allFiles = this._collectFiles(projectRoot, ['*']);
+    let deployFiles = 0;
 
     for (const file of allFiles) {
       // Forward slashes always — the Next.js route regex below matched
@@ -169,6 +205,7 @@ class DeployScriptValidator extends BaseModule {
 
       // Harvest health-check URLs from deploy/CI files
       if (isDeployFile(rel) || isK8sFile(rel)) {
+        deployFiles++;
         let m;
         HEALTH_URL_RE_QUOTED.lastIndex = 0;
         while ((m = HEALTH_URL_RE_QUOTED.exec(content)) !== null) {
@@ -180,14 +217,9 @@ class DeployScriptValidator extends BaseModule {
             deployHealthUrls.set(url, { file: rel, line: lineNo });
           }
         }
-        HEALTH_URL_RE_BARE.lastIndex = 0;
-        while ((m = HEALTH_URL_RE_BARE.exec(content)) !== null) {
-          const url    = m[1].split('?')[0];
-          const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
-          if (!deployHealthUrls.has(url)) {
-            deployHealthUrls.set(url, { file: rel, line: lineNo });
-          }
-        }
+        harvestRequestCalls(content, /\.ya?ml$/i.test(rel), (url, lineNo) => {
+          if (!deployHealthUrls.has(url)) deployHealthUrls.set(url, { file: rel, line: lineNo });
+        });
 
         K8S_PROBE_RE.lastIndex = 0;
         while ((m = K8S_PROBE_RE.exec(content)) !== null) {
@@ -218,10 +250,16 @@ class DeployScriptValidator extends BaseModule {
       }
     }
 
+    if (deployFiles === 0) {
+      // No deploy script, workflow, Dockerfile, unit or manifest to read: that
+      // is "not checked", never a pass (Doctrine 1).
+      this._notChecked(result, 'no deploy script, CI workflow, Dockerfile, systemd unit or Kubernetes manifest was found, so no health-check URL could be compared with the app routes');
+      return;
+    }
     if (deployHealthUrls.size === 0) {
       result.addCheck('deploy-script-validator:no-health-checks', true, {
         severity: 'info',
-        message: 'No health-check URLs found in deploy/CI scripts',
+        message: `Read ${deployFiles} deploy/CI file(s); none calls a health-check URL`,
       });
       return;
     }
@@ -233,10 +271,11 @@ class DeployScriptValidator extends BaseModule {
     const registryIsBlind = registeredRoutes.size === 0;
     let mismatches = 0;
     for (const [url, { file, line }] of deployHealthUrls) {
-      // Check exact match or prefix match (e.g. /health matches /health or /healthz)
+      // Segment match (deployContract's one definition): `/healthz` is not
+      // route `/health`, and `app.get('/')` serves only `/`.
       const matched = registeredRoutes.has(url) ||
         FRAMEWORK_BUILTIN_HEALTH.test(url) ||
-        Array.from(registeredRoutes).some(r => r === url || url.startsWith(r) || r.startsWith(url));
+        Array.from(registeredRoutes).some(r => pathMatches(url, r));
 
       if (!matched) {
         mismatches++;
