@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "ai.gatetest.www/gatetest",
   "version": "1.2.0",
-  "description": "124-module QA gate for coding agents: scan the code, look at the live page, read production errors, verify the fix.",
+  "description": "GateTest MCP server: scan code, check the live page, read production errors, verify fixes.",
   "license": "MIT",
   "homepage": "https://gatetest.io",
   "repository": {
