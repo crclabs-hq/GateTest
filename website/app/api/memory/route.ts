@@ -99,7 +99,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const behind = await schemaGate();
-    if (behind) return booked(keyId, behind);
+    if (behind) return behind;
 
     if (keyRaw === null) {
       const limitParam = Number(searchParams.get("limit") || "100");
@@ -132,7 +132,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const behind = await schemaGate();
-    if (behind) return booked(keyId, behind);
+    if (behind) return behind;
     await setValue(a.auth.key.customer_email!, scope.value, key.value, value.value);
     return booked(keyId, NextResponse.json({ ok: true, scope: scope.value, key: key.value }));
   } catch (err) {
@@ -152,7 +152,7 @@ export async function DELETE(req: NextRequest) {
 
   try {
     const behind = await schemaGate();
-    if (behind) return booked(keyId, behind);
+    if (behind) return behind;
     const deleted = await deleteValue(a.auth.key.customer_email!, scope.value, key.value);
     if (!deleted) return booked(keyId, NextResponse.json({ error: "not found" }, { status: 404 }));
     return booked(keyId, NextResponse.json({ ok: true }));
