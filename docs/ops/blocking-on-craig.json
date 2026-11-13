@@ -2,6 +2,16 @@
   "updated": "2026-11-13",
   "items": [
     {
+      "id": "weekly-usage-limit-2026-11-13",
+      "title": "The weekly usage limit stopped every build and review agent until 16 Nov 17:00 NZ",
+      "since": "2026-11-13",
+      "unblocks": "Finishing three rule branches (code rules, webhook and retry rules, language rules 8604), the gate timing-noise fix and the open review rounds. The orchestrator still runs; it has not moved this work onto the top model, because the project rule is the cheapest model that passes and never to raise an agent model.",
+      "step": "Decide one: wait for the reset, or say that the remaining builder and reviewer work may run on the top model until then.",
+      "where": "This session, or the next one after the reset.",
+      "priority": 1,
+      "done": false
+    },
+    {
       "id": "gluecron-gatetest-shared-secret-mismatch",
       "title": "Merges are still refused: the shared secret is fixed, three more links remain before the host gets a verdict",
       "since": "2026-11-09",
