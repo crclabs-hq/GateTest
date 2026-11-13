@@ -82,6 +82,8 @@ const path = require('path');
 const SUMMARY_RE = /^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/;
 const END_RE = /^# duration_ms /;
 const RESULT_RE = /^\s*(not )?ok \d+ - (.*)$/;
+const ERROR_RE = /^\s+error: (.*)$/;
+const DIRECTIVE_RE = /(?<!\\) # (?:SKIP|TODO)\b/i;
 const GLOB_RE = /[*?]/;
 const WIN = process.platform === 'win32';
 const SUMMARY_GRACE_MS = 5000;
@@ -162,7 +164,16 @@ function absorbLine(res, line, child) {
   // when its event loop never drained) — a file with nothing in it says
   // `# tests 1 / # pass 1`. Count results that are not the file itself.
   const r = RESULT_RE.exec(line);
-  if (r && pathKey(tapUnescape(r[2].trim())) !== res.selfKey) res.named += 1;
+  if (r && pathKey(tapUnescape(r[2].trim())) !== res.selfKey) {
+    res.named += 1;
+    // A `not ok` that is not a TODO/SKIP is a failure whatever the summary counts say: a describe that
+    // THROWS prints `not ok N - <suite>` (type: 'suite') yet Node's `# fail` stays 0 and its exit code 0
+    // (measured 2026-11-14: one throwing describe beside a passing one was reported SUITE: PASSED).
+    res.pendingNotOk = r[1] && !DIRECTIVE_RE.test(line) ? { name: tapUnescape(r[2].trim()), error: null } : null;
+    if (res.pendingNotOk) res.notOk.push(res.pendingNotOk);
+  } else if (r) res.pendingNotOk = null;
+  const e = ERROR_RE.exec(line);
+  if (e && res.pendingNotOk && res.pendingNotOk.error === null) res.pendingNotOk.error = e[1];
   if (END_RE.test(line)) {
     // Every result is in. A leaked timer / socket / child in the test
     // process is the runner's problem no longer — end it now.
@@ -258,7 +269,7 @@ function tmpLeftovers(dir) {
 /** Run one file; resolve with its parsed result. Never rejects. */
 function runFile(file, opts) {
   return new Promise((resolve) => {
-    const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
+    const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, notOk: [], pendingNotOk: null, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
     const tmpDir = tmpRoot ? makeTmp(tmpRoot, 'f') : null;
     const telemetryDir = tmpRoot ? makeTmp(tmpRoot, 't') : null;
     const startedAt = Date.now();
@@ -365,6 +376,10 @@ function testVerdict(r) {
   if (!r.finished) return r.timedOut ? `did not finish within the file timeout` : `ended before its summary (exit ${r.exitCode}${r.signal ? `, ${r.signal}` : ''}) — its tests are NOT counted`;
   if (r.timedOut) return `${r.fail} failing, ${r.cancelled} cancelled — still running at the file timeout, so its test process was ended and the results it had are counted (${LEAK}, or a test never ended — run it alone to tell which)`;
   if (r.fail > 0 || r.cancelled > 0) return `${r.fail} failing, ${r.cancelled} cancelled${r.cancelled ? ` (Node cancels a file when --test-timeout elapses for the file itself: ${LEAK}, or its tests took longer than the timeout — run it alone to tell which)` : ''}`;
+  if (r.notOk && r.notOk.length) {
+    const shown = r.notOk.slice(0, 5).map((n) => `${n.name}${n.error ? ` (${n.error})` : ''}`).join('; ');
+    return `${r.notOk.length} suite${r.notOk.length === 1 ? '' : 's'} failed to load, or reported \`not ok\`, while the summary counted 0 failing: ${shown}`;
+  }
   if (r.tests === 0 || r.named === 0) return 'reported zero tests';
   return null;
 }

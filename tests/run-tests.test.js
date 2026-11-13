@@ -368,7 +368,9 @@ describe('scripts/run-tests.js — progress heartbeat', () => {
   });
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const go = (extra, files) => {
-    const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd: dir, encoding: 'utf-8' });
+    const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd: dir, encoding: 'utf-8', timeout: 30000 });
+    // A heartbeat timer left running keeps the runner alive after the summary: spawnSync times out, status is null.
+    assert.ok(!r.error, `the runner did not exit (${r.error && r.error.message}): a heartbeat timer was not cleared`);
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
 
@@ -404,5 +406,46 @@ describe('scripts/run-tests.js — progress heartbeat', () => {
     const r = go(['--heartbeat', '-5'], [fast]);
     assert.strictEqual(r.code, 2);
     assert.match(r.err, /--heartbeat needs a whole number/);
+  });
+});
+
+// Doctrine 1: a file where one describe THROWS beside a passing one printed `not ok N - <suite>`
+// (type: 'suite') but Node's summary said `# fail 0` and exited 0, so the runner reported SUITE: PASSED
+// and the throwing describe's tests silently never ran (measured 2026-11-14, tests/badge-free-scan-honesty).
+describe('scripts/run-tests.js — a suite that fails to load fails the file', () => {
+  let dir;
+  const HEAD = "const { describe, it, test } = require('node:test'); const assert = require('node:assert');\n";
+  const make = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, HEAD + body); return f; };
+  const go = (f) => {
+    const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', f], { cwd: dir, encoding: 'utf-8', timeout: 60000 });
+    return { code: r.status, out: r.stdout + r.stderr };
+  };
+  before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-suite-')); });
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('(e) one describe throws while another passes: FAILED, exit 1, naming the suite and its error', () => {
+    const r = go(make('e.test.js', "describe('boom', () => { throw new Error('kaboom'); });\ndescribe('fine', () => { it('ok', () => {}); });\n"));
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, /1 suite failed to load.*boom.*kaboom/);
+    assert.match(r.out, /SUITE: FAILED/);
+  });
+
+  for (const [id, label, body] of [
+    ['a', '(a) a top-level throw', "throw new Error('top');\n"],
+    ['b', '(b) the only describe throws', "describe('only', () => { throw new Error('x'); });\n"],
+    ['c', '(c) a missing require inside a describe', "describe('m', () => { require('./no-such-module-xyz'); it('a', () => {}); });\n"],
+    ['d', '(d) zero tests', "const unused = 1;\n"],
+  ]) {
+    it(`CONTROL ${label}: still FAILED`, () => {
+      const r = go(make(`c-${id}.test.js`, body));
+      assert.strictEqual(r.code, 1, r.out);
+      assert.match(r.out, /SUITE: FAILED/);
+    });
+  }
+
+  it('CONTROL: a passing file with a SKIP and a TODO that fails stays passed (TAP semantics: TODO failures are expected)', () => {
+    const r = go(make('ok.test.js', "it('p', () => {});\nit('s', { skip: 'why' }, () => {});\nit('t', { todo: true }, () => { assert.fail('expected'); });\n"));
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /SUITE: PASSED/);
   });
 });
