@@ -36,9 +36,8 @@ export async function GET(req: NextRequest) {
     // not checked, never an empty board that reads as healthy.
     const code = err && typeof err === "object" ? (err as { code?: unknown }).code : undefined;
     if (code !== "schema_not_checked") throw err;
-    console.error("[api/medic/status] MEDIC_SCHEMA_NOT_CHECKED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
-      { state: "not_checked", reason: "medic schema not checked", timestamp: new Date().toISOString() },
+      { state: "not_checked", reason: err instanceof Error ? err.message : String(err), timestamp: new Date().toISOString() },
       { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
