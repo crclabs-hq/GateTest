@@ -68,7 +68,6 @@ const FUNC_DEF_RE = /^\s*(?:function\s+([\w-]+)\s*(?:\(\s*\))?|([\w-]+)\s*\(\s*\
 const ROLLBACK_FUNC_RE = /rollback|revert/i;
 const SUBCOMMAND_TOOLS = new Set('git systemctl service docker podman kubectl helm pm2 supervisorctl npm yarn pnpm fly flyctl heroku vercel aws gcloud'.split(' '));
 const MAX_DEPTH = 200;          // nested open blocks before a file is called pathological
-const MAX_BRANCH_LINES = 300;   // a longer branch is judged on this window around the announcement
 const WORK_BUDGET = 3000000;     // command visits per file
 
 // A leaf command as a short, SAFE label: its name and a plain subcommand word,
@@ -90,38 +89,23 @@ function variablesOf(cmds) {
   return vars;
 }
 
-// Hosts the script itself deploys to (ssh / scp / rsync / sftp targets): a
-// mutating request to any OTHER literal host is a notification or probe.
-function deployHostsOf(cmds) {
-  const hosts = new Set();
-  for (const cmd of cmds) {
-    const c = commandOf(cmd);
-    if (!c || !/^(?:ssh|scp|rsync|sftp)$/.test(c.name)) continue;
-    for (const a of c.args) {
-      const m = !a.startsWith('-') && /^(?:[\w.-]+@)?([A-Za-z0-9][A-Za-z0-9.-]*)(?::|$)/.exec(a);
-      if (m && (a.includes('@') || a.includes(':') || c.name === 'ssh')) { hosts.add(m[1]); if (c.name === 'ssh') break; }
-    }
-  }
-  return hosts;
-}
-
 // The text an announcing command prints (an echo, a notification), else null.
-function printedText(cmd, vars, hosts) {
+function printedText(cmd, vars) {
   const leaf = unwrap(cmd)[0];
-  if (!leaf || !(PRINT_COMMANDS.has(leaf.name) || notifies(leaf, hosts))) return null;
+  if (!leaf || !(PRINT_COMMANDS.has(leaf.name) || notifies(leaf))) return null;
   return leaf.args.join(' ').replace(/\$\{?(\w+)\}?/g, (m, k) => (vars.has(k) ? vars.get(k) : m)).replace(DB_TRANSACTION_RE, 'transaction');
 }
 
 // `{ text, weak }` when the printed text announces a deploy rollback. `weak` =
 // a database restore, which counts only in a failure branch.
-function announcement(cmd, vars, hosts) {
-  const text = printedText(cmd, vars, hosts);
+function announcement(cmd, vars) {
+  const text = printedText(cmd, vars);
   if (text === null || NEGATED_RE.test(text)) return null;
   if (ANNOUNCE_RE.test(text)) return { text, weak: false };
   return DB_RESTORE_RE.test(text) ? { text, weak: true } : null;
 }
 
-const BLOCK_TOKEN_RE = /(?:^|[\s;&|(])(if|then|elif|else|fi|case|esac|while|until|for|do|done|\{|\})(?=$|[\s;&|)])|;;/g;
+const BLOCK_TOKEN_RE = /(?:^|[\s;&|(])(if|then|elif|else|fi|case|esac|while|until|for|do|done|\{|\})(?=$|[\s;&|)])|;;&|;&|;;/g;
 const OPENERS = new Set(['if', 'case', 'while', 'until', 'for', '{']);
 const CLOSERS = new Set(['fi', 'esac', 'done', '}']);
 
@@ -158,7 +142,8 @@ function indexLines(lines) {
     for (const t of toks) {
       const top = stack[stack.length - 1];
       const structural = OPENERS.has(t) || CLOSERS.has(t);
-      if (structural && !recorded) { segAt[i] = top ? top.seg : null; recorded = true; }
+      // A trailing `;;` ends the arm the line's commands belong to: record before it applies.
+      if ((structural || t === ';;') && !recorded) { segAt[i] = top ? top.seg : null; recorded = true; }
       if (OPENERS.has(t)) {
         if (stack.length >= MAX_DEPTH) return { tooDeep: true };
         const frame = { seg: newSeg(t, i, i, 'then', top ? top.seg : null), func: -1 };
@@ -217,14 +202,15 @@ const CHAIN_REACH = 200; // commands looked at either side of an announcement on
 function chainOf(cmds, i, groups) {
   if (groups.first[i] === i) return null;
   const first = Math.max(groups.first[i], i - CHAIN_REACH);
-  const end = Math.min(groups.last[i], i + CHAIN_REACH);
+  let end = Math.min(groups.last[i], i + CHAIN_REACH);
+  for (let k = i + 1; k <= end; k++) if (cmds[k].sep === ';;') { end = k - 1; break; } // the next `case` arm is not this branch
   let open = -1;
   for (let k = i - 1, depth = 0; k >= first && open < 0; k--) {
     if (cmds[k].words[0] === '}') depth++;
     else if (cmds[k].words[0] === '{') { if (depth === 0) open = k; else depth--; }
   }
   let start = open >= 0 ? open : i;
-  while (open < 0 && start > first && cmds[start].sep !== '||' && !/^(?:then|else|elif|do)$/.test(cmds[start].words[0])) start--;
+  while (open < 0 && start > first && cmds[start].sep !== '||' && cmds[start].sep !== ')' && cmds[start].sep !== ';;' && !/^(?:then|else|elif|do)$/.test(cmds[start].words[0])) start--;
   return cmds.slice(start, end + 1);
 }
 
@@ -266,7 +252,7 @@ function deadCommands(cmds) {
 }
 
 // Local shell functions of the file as a lookup the inert test can follow (one level).
-function functionTable(funcs, cmds, hosts) {
+function functionTable(funcs, cmds) {
   const table = new Map();
   funcs.forEach((f) => { if (!table.has(f.name)) table.set(f.name, f); });
   const bodies = new Map();
@@ -275,7 +261,6 @@ function functionTable(funcs, cmds, hosts) {
     has: (n) => table.has(n),
     get: (n) => { if (!bodies.has(n)) bodies.set(n, body(table.get(n))); return bodies.get(n); },
     active: new Set(),
-    deployHosts: hosts,
   };
 }
 
@@ -288,15 +273,14 @@ function bodyCommands(cmds, f) {
 // Every rollback "unit" in a script: each rollback()/revert() function, and each
 // announcement outside one, with the commands of its own branch. `notChecked`
 // carries the reason when the file is too deep or too costly to judge.
-function rollbackUnits(content, yaml) {
+function rollbackUnits(content, yaml, budget = WORK_BUDGET) {
   const lines = content.split(/\r?\n/);
   const cmds = splitCommands(content, { quotesEndAtEol: yaml });
   const index = indexLines(lines);
   if (index.tooDeep) return { units: [], notChecked: `blocks nest deeper than ${MAX_DEPTH} levels` };
   const vars = variablesOf(cmds);
-  const hosts = deployHostsOf(cmds);
   const dead = deadCommands(cmds);
-  const functions = functionTable(index.funcs, cmds, hosts);
+  const functions = functionTable(index.funcs, cmds);
   const groups = lineGroups(cmds);
   const fnUnits = new Map();
   const units = [];
@@ -304,7 +288,7 @@ function rollbackUnits(content, yaml) {
   let work = 0;
   for (let i = 0; i < cmds.length; i++) {
     const cmd = cmds[i];
-    const ann = announcement(cmd, vars, hosts);
+    const ann = announcement(cmd, vars);
     if (ann === null) continue;
     const idx = cmd.line - 1;
     const k = index.funcAt[idx];
@@ -320,8 +304,7 @@ function rollbackUnits(content, yaml) {
     const seg = chain ? null : index.segAt[idx];
     const failure = chain ? chain.some((c) => c.sep === '||') : !!seg && (seg.branch === 'else' || FAILURE_OPEN_RE.test(lines[seg.open]));
     if (ann.weak && !failure && !FAILURE_OPEN_RE.test(ann.text)) continue;
-    let [a, b] = chain ? [idx, idx] : (seg ? [seg.start, seg.end] : paragraph(lines, idx, yaml));
-    if (b - a > MAX_BRANCH_LINES) { a = Math.max(a, idx - MAX_BRANCH_LINES / 2); b = Math.min(b, idx + MAX_BRANCH_LINES / 2); }
+    const [a, b] = chain ? [idx, idx] : (seg ? [seg.start, seg.end] : paragraph(lines, idx, yaml));
     const key = chain ? `c${i}` : `b${a}-${b}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -330,10 +313,10 @@ function rollbackUnits(content, yaml) {
     // succeeded"; fi; fi`): what the outer failure branch did before this one is part of the same rollback.
     const parent = seg && seg.parent;
     if (parent && parent.kind === 'if' && FAILURE_OPEN_RE.test(lines[parent.open]) && seg.start > parent.start) {
-      own = branchCommands(cmds, Math.max(parent.start, seg.start - MAX_BRANCH_LINES), seg.start - 1).concat(own);
+      own = branchCommands(cmds, parent.start, seg.start - 1).concat(own);
     }
     work += own.length;
-    if (work > WORK_BUDGET) return { units: [], notChecked: 'judging its rollback branches would exceed the work limit for one file' };
+    if (work > budget) return { units: [], notChecked: 'judging its rollback branches would exceed the work limit for one file' };
     const head = chain ? null : FUNC_DEF_RE.exec(lines[a] || '');
     units.push({ line: cmd.line, label: 'rollback branch', text: ann.text, dead: dead.has(cmd), self: head ? (head[1] || head[2]) : undefined, cmds: own });
   }
@@ -372,9 +355,7 @@ function judgeUnit(u, functions, dead) {
   u.cmds.forEach((cmd, i) => {
     const next = u.cmds[i + 1];
     if (dead.has(cmd)) return;
-    // A `case` pattern (`0)`, `*)`, `a|b)`) is not a command.
-    if (cmd.words.length === 1 && /^(?:\d+|[\w.*?[\]-]*[*?|][\w.*?|[\]-]*)$/.test(cmd.words[0])) return;
-    if (next && next.sep === ')' && cmd.sep !== '(') return;
+    if (cmd.pattern) return; // a `case` pattern (`fail)`, `0)`, `a|b)`), not a command
     const nc = next && next.sep === '||' ? commandOf(next) : null;
     const swallows = !!nc && /^(?:true|:)$/.test(nc.name);
     for (const label of leafLabels(cmd, functions)) (swallows ? swallowed : real).push(label);
@@ -389,36 +370,52 @@ function safeUrl(u) {
 }
 
 class RollbackHonestyModule extends BaseModule {
-  constructor() { super('rollbackHonesty', 'Rollback Honesty Checker'); }
+  constructor() {
+    super('rollbackHonesty', 'Rollback Honesty Checker');
+    this._workBudget = WORK_BUDGET; // command visits per file; a test lowers it
+  }
 
   async run(result, config) {
     const root = config.projectRoot;
     const deployFiles = this._findDeployFiles(root);
 
     if (deployFiles.length === 0) {
-      // Nothing to read is "not checked", never a pass (Doctrine 1).
-      this._notChecked(result, 'no deploy script or deploy workflow was found, so no rollback branch could be examined');
+      // Nothing of this kind here: NOT APPLICABLE (not "not checked": that is
+      // reserved for something we could not look at). Same shape as
+      // origin/fix/not-checked-one-definition so the two merge cleanly.
+      result.addCheck('rollback-no-deploy-scripts', true, { severity: 'info', notApplicable: true, message: 'No deploy scripts found — nothing to validate', fix: 'No deploy scripts found — nothing to validate' });
       return;
     }
 
     let foundRollback = false;
+    const notExamined = [];
 
     for (const file of deployFiles) {
       const rel = repoRelative(root, file);
-      const found = this._analyzeScript(file, rel, result);
-      if (found) foundRollback = true;
+      const r = this._analyzeScript(file, rel, result);
+      if (r.found) foundRollback = true;
+      if (!r.examined) notExamined.push(rel);
     }
 
-    if (!foundRollback) {
+    if (notExamined.length > 0) {
+      // Something was there to look at and we could not: the summary says so, and
+      // there is NO "none found" pass for the files we did not read.
+      result.addCheck('rollback-not-examined', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `${deployFiles.length - notExamined.length} of ${deployFiles.length} deploy script(s) examined, ${notExamined.length} not examined: ${notExamined.slice(0, 10).join(', ')}${notExamined.length > 10 ? ' and more' : ''}`,
+      });
+    } else if (!foundRollback) {
       result.addCheck('rollback-none-found', true, { severity: 'info', fix: `Read ${deployFiles.length} deploy script(s); none announces or performs a rollback` });
     }
   }
 
   _analyzeScript(file, rel, result) {
     let content;
-    try { content = fs.readFileSync(file, 'utf8'); } catch { return false; }
+    try { content = fs.readFileSync(file, 'utf8'); } catch { return { found: false, examined: false }; /* error-ok — an unreadable script is reported as not examined */ }
     const units = this._checkUnits(content, file, rel, result);
-    return this._checkStructure(content, file, rel, result) || units;
+    if (units === null) return { found: false, examined: false };
+    return { found: this._checkStructure(content, file, rel, result) || units, examined: true };
   }
 
   /**
@@ -429,10 +426,12 @@ class RollbackHonestyModule extends BaseModule {
    * rollback is correct.
    */
   _checkUnits(content, file, rel, result) {
-    const { units, functions, dead, notChecked } = rollbackUnits(content, /\.ya?ml$/i.test(rel));
+    const { units, functions, dead, notChecked } = rollbackUnits(content, /\.ya?ml$/i.test(rel), this._workBudget);
     if (notChecked) {
-      result.addCheck(`rollback:not-checked:${rel}`, false, { severity: 'info', notChecked: true, file, message: `${rel}: rollback branches not examined: ${notChecked}` });
-      return false;
+      // A passing info check marked notChecked: the runner files the module "skipped,
+      // NOT CHECKED" when nothing else was found, never a green tick.
+      result.addCheck(`rollback:not-checked:${rel}`, true, { severity: 'info', notChecked: true, file, message: `${rel}: rollback branches not examined: ${notChecked}` });
+      return null;
     }
     for (const u of units) {
       const { real, swallowed } = judgeUnit(u, functions, dead);

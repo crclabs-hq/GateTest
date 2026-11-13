@@ -27,9 +27,11 @@ function splitCommands(text, opts = {}) {
   let cmdLine = 1;
   let sep = '';
   const flushWord = () => { if (word !== null) { words.push(word); word = null; } };
-  const flushCmd = (next) => {
+  // `pattern`: the command ended at a `)` that closes no `(` or `$(`: a `case`
+  // pattern (`fail)`, `0)`, `a|b)`), not a command.
+  const flushCmd = (next, pattern) => {
     flushWord();
-    if (words.length) commands.push({ words, line: cmdLine, sep });
+    if (words.length) commands.push(pattern ? { words, line: cmdLine, sep, pattern: true } : { words, line: cmdLine, sep });
     words = [];
     sep = next;
   };
@@ -55,13 +57,16 @@ function splitCommands(text, opts = {}) {
     else if (ch === '"') { begin(); modes.push('dq'); }
     else if (ch === '#' && word === null) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; }
     else if (ch === ' ' || ch === '\t' || ch === '\r') flushWord();
-    else if (ch === ';') flushCmd(';');
+    else if (ch === ';') {
+      // `;;`, `;&`, `;;&` end a `case` arm: the next command's sep says so.
+      if (next === ';') { i++; if (text[i + 1] === '&') i++; flushCmd(';;'); } else if (next === '&') { i++; flushCmd(';;'); } else flushCmd(';');
+    }
     else if (ch === '|') { if (next === '|') { i++; flushCmd('||'); } else flushCmd('|'); }
     else if (ch === '&') {
       const prev = text[i - 1];
       if (next === '&') { i++; flushCmd('&&'); } else if (prev === '>' || prev === '<' || next === '>') add(ch); else flushCmd('&');
     } else if (ch === '(') { flushCmd('('); modes.push('sub'); }
-    else if (ch === ')') { flushCmd(')'); if (mode === 'sub') modes.pop(); }
+    else if (ch === ')') { flushCmd(')', mode !== 'sub'); if (mode === 'sub') modes.pop(); }
     else if (ch === '`') flushCmd('`');
     else add(ch);
   }
@@ -174,23 +179,25 @@ function curlIsInert(args) {
 }
 
 // ─── notifications and probes ────────────────────────────────────────────
-// A command that TELLS someone (a chat message, an e-mail, a webhook, an issue
+// A command that TELLS someone (a chat message, an e-mail, an alert, an issue
 // comment) or probes the network does not change what is deployed. A mutating
-// curl/wget counts as one when its literal target host is a chat/webhook host
-// or any host that is neither the app (loopback), a host the script deploys to
-// (`deployHosts`: its ssh/scp/rsync targets), nor a deploy/cloud provider; a
-// `$HOOK`-style variable host counts when its NAME says so. A truly unknown
-// project command (`./deploy.sh`, `fly deploy`, `frobnicate`) is not one.
+// curl/wget is a NOTIFICATION only when its host is a KNOWN chat, alert or
+// monitoring host, or a `$VAR` whose name says chat/alert unambiguously. Anything
+// else is an ACTION: any other literal host, a private address, a bare
+// `$DEPLOY_HOOK` / `$WEBHOOK_URL` variable, and any URL whose host or path says
+// deploy, release, rollback, argo, jenkins, switch or promote (the classic
+// deploy hook, an Argo CD or Jenkins job, a machine start). A truly unknown
+// project command (`./deploy.sh`, `fly deploy`, `frobnicate`) is an action too.
 const NOTIFY_NAME = /^(?:notify[\w-]*|slack[\w-]*|mail|mailx|sendmail|msmtp|wall|telegram-send|pagerduty[\w-]*)$/;
-const CHAT_HOST = /hook|slack|discord|teams|telegram|pagerduty|opsgenie|ntfy|pushover|statuspage|sentry|datadog|newrelic/i;
-const CHAT_VARIABLE = /hook|slack|notify|discord|teams|alert|chat/i;
-const PROVIDER_HOST = /vercel|netlify|heroku|fly\.io|render\.com|railway|cloudflare|digitalocean|amazonaws|googleapis|azure|github|gitlab|gluecron|merjax|tallrig|kubernetes|k8s|docker|registry|ecr\.|gcr\.|quay/i;
+const CHAT_HOST = /(?:^|\.)(?:slack\.com|discord(?:app)?\.com|office(?:365)?\.com|pagerduty\.com|opsgenie\.com|sentry\.io|datadoghq\.[a-z.]+|statuspage\.io|ntfy\.sh|pushover\.net|telegram\.org|zapier\.com|healthchecks\.io|hc-ping\.com|betteruptime\.com|uptimerobot\.com)$/i;
+const CHAT_VARIABLE = /SLACK|DISCORD|TEAMS|PAGERDUTY|OPSGENIE|ALERT|NOTIFY|CHAT|TELEGRAM/i;
+const ACTION_WORDS = /deploy|release|rollback|argo|jenkins|switch|promote/i;
 
 function wgetMutates(args) {
   return args.some((a) => /^--(?:post|method)/.test(a));
 }
 
-function notifies(leaf, deployHosts) {
+function notifies(leaf) {
   const { name, args } = leaf;
   if (NOTIFY_NAME.test(name)) return true;
   if (name === 'gh') return args.includes('comment') || (/^(?:issue|pr)$/.test(args[0] || '') && /^(?:create|comment|review)$/.test(args[1] || ''));
@@ -199,15 +206,14 @@ function notifies(leaf, deployHosts) {
   const target = positionals(name, args).map(urlTarget).find(Boolean);
   if (!target) return false;
   const u = splitUrl(target);
-  if (u.local) return false;
-  if (u.hostIsVariable) return CHAT_VARIABLE.test(u.host);
-  if (CHAT_HOST.test(u.host)) return true;
-  return !PROVIDER_HOST.test(u.host) && !(deployHosts && deployHosts.has(u.host.replace(/:\d+$/, '')));
+  const hostWithoutPort = u.host.replace(/:\d+$/, '');
+  if (u.local || ACTION_WORDS.test(target)) return false;
+  return u.hostIsVariable ? CHAT_VARIABLE.test(u.host) : CHAT_HOST.test(hostWithoutPort);
 }
 
 function isInert(leaf, functions) {
   const { name, args } = leaf;
-  if (INERT_NAMES.has(name) || notifies(leaf, functions && functions.deployHosts)) return true;
+  if (INERT_NAMES.has(name) || notifies(leaf)) return true;
   if (/^(?:nc|ncat|netcat)$/.test(name)) return args.some((a) => /^-\w*z\w*$/.test(a));
   if (name === 'touch') return args.filter((a) => !a.startsWith('-')).every((a) => a.startsWith('/tmp/'));
   if (name === 'curl') return curlIsInert(args);

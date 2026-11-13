@@ -284,7 +284,6 @@ describe('rollbackHonesty: an outcome report nested in a failure branch shares t
 describe('rollbackHonesty: a notification or probe is not a rollback; an unknown project command is', () => {
   const inBranch = (cmd) => DEPLOY_HEAD + `if ! curl -fsS http://localhost:3000/health; then\n  ${cmd}\n  echo "rolled back"\nfi\n`;
   const NOTIFY = [
-    'curl -X PUT http://x/y',
     'curl -s -X POST https://hooks.slack.com/services/T/B/x -d \'{"text":"hi"}\'',
     'gh issue comment 1 -b "failed"',
     'nc -z host 22',
@@ -326,6 +325,83 @@ describe('rollbackHonesty: a notification or probe is not a rollback; an unknown
     assert.deepStrictEqual(lies, []);
     assert.strictEqual(performed.length, 1);
   });
+});
+
+describe('rollbackHonesty: a request to a deploy API or hook is an action; only a KNOWN chat/alert host is a notification', () => {
+  const inBranch = (cmd) => DEPLOY_HEAD + `if ! curl -fsS http://localhost:3000/health; then\n  ${cmd}\n  echo "rolled back"\nfi\n`;
+  const ACTIONS = [
+    'curl -X POST "$DEPLOY_HOOK"',
+    'curl -X POST $RENDER_HOOK',
+    'curl -X POST "$WEBHOOK_URL"',
+    'curl -X POST https://deploy.internal.example/rollback',
+    'curl -X POST https://argocd.example.com/api/v1/applications/a/rollback',
+    'curl -X POST https://jenkins.example.com/job/rollback/build',
+    'curl -X POST https://api.machines.dev/v1/apps/a/machines/m/start',
+    'curl -X POST http://10.0.0.5/rollback',
+    'curl -X PUT https://a.example.com/switch',
+    'wget --method=POST https://deploy.example.com/rollback',
+    'curl -X POST https://api.example.com/promote',
+    'curl -X PUT http://x/y',
+  ];
+  for (const cmd of ACTIONS) {
+    test(`credited (an action): ${cmd}`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.deepStrictEqual(lies, [], cmd);
+      assert.strictEqual(performed.length, 1, cmd);
+    });
+  }
+
+  const CHAT = [
+    'curl -s -X POST https://hooks.slack.com/services/T/B/x -d \'{"text":"hi"}\'',
+    'curl -X POST "$SLACK_WEBHOOK" -d "msg"',
+    'curl -X POST $DISCORD_URL -d "msg"',
+    'curl -X POST https://discord.com/api/webhooks/1/x -d "msg"',
+    'curl -X POST https://example.webhook.office.com/webhookb2/x -d "msg"',
+    'curl -X POST https://events.pagerduty.com/v2/enqueue -d "x"',
+    'curl -X POST https://hc-ping.com/abc-uuid/fail',
+    'curl -X POST https://api.telegram.org/bot1/sendMessage -d "x"',
+    'curl -X POST https://o1.ingest.sentry.io/api/1/store/ -d "x"',
+    'curl -X POST $ALERT_URL -d "x"',
+  ];
+  for (const cmd of CHAT) {
+    test(`announce-only (a notification): ${cmd}`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.strictEqual(lies.length, 1, cmd);
+      assert.strictEqual(performed.length, 0, cmd);
+    });
+  }
+
+  test('control pair: $DEPLOY_HOOK is credited and $SLACK_WEBHOOK is not', async () => {
+    assert.strictEqual((await scan({ 'deploy.sh': inBranch('curl -X POST "$DEPLOY_HOOK"') })).lies.length, 0);
+    assert.strictEqual((await scan({ 'deploy.sh': inBranch('curl -X POST "$SLACK_WEBHOOK"') })).lies.length, 1);
+  });
+});
+
+describe('rollbackHonesty: every case-arm layout keeps an arm apart from the others', () => {
+  const HEAD = '#!/bin/bash\nPREV=$(cat prev)\n';
+  const LAYOUTS = {
+    'pattern on its own line, `;;` on its own line': 'case "$RC" in\n  fail)\n    echo "rolled back"\n    ;;\n  ok)\n    git checkout "$PREV"\n    ;;\nesac\n',
+    'body line with a trailing `;;`': 'case "$RC" in\n  fail)\n    echo "rolled back" ;;\n  ok)\n    git checkout "$PREV" ;;\nesac\n',
+    '`;&` on its own line': 'case "$RC" in\n  fail)\n    echo "rolled back"\n    ;&\n  ok)\n    git checkout "$PREV"\n    ;;\nesac\n',
+    '`;;&` on its own line': 'case "$RC" in\n  fail)\n    echo "rolled back"\n    ;;&\n  ok)\n    git checkout "$PREV"\n    ;;\nesac\n',
+    'pattern and body on one line, `;;` below': 'case "$RC" in\n  fail) echo "rolled back"\n    ;;\n  ok) git checkout "$PREV" ;;\nesac\n',
+    'pattern on its own line, trailing `;;`, one-line next arm': 'case "$RC" in\n  fail)\n    echo "rolled back" ;;\n  ok) git checkout "$PREV" ;;\nesac\n',
+    'nested case': 'case "$A" in\n  x)\n    case "$B" in\n      fail)\n        echo "rolled back"\n        ;;\n      ok)\n        git checkout "$PREV"\n        ;;\n    esac\n    ;;\nesac\n',
+    'everything on one line': 'case "$RC" in fail) echo "rolled back" ;; ok) git checkout "$PREV" ;; esac\n',
+  };
+  for (const [name, body] of Object.entries(LAYOUTS)) {
+    test(`error: an action in ANOTHER arm does not credit the announce-only arm: ${name}`, async () => {
+      const r = await scan({ 'deploy.sh': HEAD + body });
+      assert.strictEqual(r.lies.length, 1, name);
+      assert.strictEqual(r.performed.length, 0, name);
+    });
+    test(`credited: the action in the SAME arm: ${name}`, async () => {
+      const same = HEAD + body.replace('echo "rolled back"', 'git checkout "$PREV"; echo "rolled back"').replace('git checkout "$PREV"\n', 'echo ok\n').replace('git checkout "$PREV" ;;', 'echo ok ;;');
+      const r = await scan({ 'deploy.sh': same });
+      assert.deepStrictEqual(r.lies, [], name);
+      assert.strictEqual(r.performed.length, 1, name);
+    });
+  }
 });
 
 describe('rollbackHonesty: a database restore after a failed deploy announces', () => {
@@ -383,6 +459,47 @@ describe('rollbackHonesty: cost is linear in the file, and a pathological file i
     assert.match(nc.message, /deploy\.sh/);
   });
 
+  test('the per-file visit budget is enforced: a lowered budget turns a judged file into NOT CHECKED, within the time bound', async () => {
+    const tmp = makeTempDir('gt-rules-budget-');
+    fs.writeFileSync(path.join(tmp, 'deploy.sh'), 'echo "rolled back"\n\n'.repeat(500));
+    const run = async (budget) => {
+      const r = makeResult();
+      const m = new RollbackHonesty();
+      if (budget !== undefined) m._workBudget = budget;
+      const t0 = Date.now();
+      await m.run(r, { projectRoot: tmp });
+      return { r, ms: Date.now() - t0 };
+    };
+    const small = await run(50);
+    assert(small.r.checks.some(c => c.name === 'rollback:not-checked:deploy.sh' && c.notChecked === true), 'over the budget: not checked');
+    assert(!small.r.checks.some(c => c.name.startsWith('rollback:announces-without-action')), 'and nothing is judged');
+    assert(small.ms < 2000);
+    const full = await run();
+    assert.strictEqual(full.r.checks.filter(c => c.name.startsWith('rollback:announces-without-action')).length, 500, 'control: the default budget judges all 500');
+  });
+
+  test('a command is judged in its own file and branch (memo is per command, not per text): the same `do_it` call in two files and two branches gets different verdicts', async () => {
+    const call = (body) => DEPLOY_HEAD + `do_it() {\n  ${body}\n}\nif ! curl -fsS http://localhost/health; then\n  do_it\n  echo "rolled back"\nfi\n`;
+    const r = await scan({ 'a/deploy.sh': call('git checkout "$PREV_SHA"'), 'b/deploy.sh': call('echo hi') });
+    assert.deepStrictEqual(r.lies.map(c => c.file.replace(/^.*\/(\w)\/deploy\.sh$/, '$1')), ['b']);
+    assert.strictEqual(r.performed.length, 1);
+    // Same text twice in ONE file: a failure branch that already acted, then one that did not.
+    const twice = DEPLOY_HEAD + 'if ! curl -f http://localhost/health; then\n  ./deploy.sh "$PREV_SHA"\n  echo "rolled back"\nfi\n\nif ! curl -f http://localhost/ready; then\n  echo "rolled back"\nfi\n';
+    const t = await scan({ 'deploy.sh': twice });
+    assert.strictEqual(t.lies.length, 1);
+    assert.strictEqual(t.performed.length, 1);
+  });
+
+  test('a long branch is judged on its REAL extent: an action 400 lines before the announcement still counts; with none it is a lie', async () => {
+    const filler = Array.from({ length: 400 }, (_, i) => `  echo "step ${i}"`).join('\n');
+    const withAction = DEPLOY_HEAD + `if ! curl -f http://localhost/health; then\n  git checkout "$PREV_SHA"\n${filler}\n  echo "rolled back"\nfi\n`;
+    const without = DEPLOY_HEAD + `if ! curl -f http://localhost/health; then\n${filler}\n  echo "rolled back"\nfi\n`;
+    const a = await scan({ 'deploy.sh': withAction });
+    assert.deepStrictEqual(a.lies, []);
+    assert.strictEqual(a.performed.length, 1);
+    assert.strictEqual((await scan({ 'deploy.sh': without })).lies.length, 1);
+  });
+
   test('control: ordinary nesting well under the limit is judged', async () => {
     const body = 'if true; then\n  if true; then\n    echo "rolled back"\n  fi\nfi\n';
     assert.strictEqual((await scan({ 'deploy.sh': body })).lies.length, 1);
@@ -397,16 +514,35 @@ describe('rollbackHonesty: test fixtures are not deploy scripts', () => {
   });
 });
 
-describe('rollbackHonesty: no deploy script is NOT CHECKED', () => {
-  test('fires: nothing to read reports not checked, not an info pass', async () => {
+describe('rollbackHonesty: no deploy script is NOT APPLICABLE; an unexamined script is NOT CHECKED', () => {
+  test('no deploy script: the passing info check marked notApplicable (shape of origin/fix/not-checked-one-definition)', async () => {
     const { notChecked, r } = await scan({ 'src/index.js': 'module.exports = {};\n' });
-    assert.strictEqual(notChecked, true);
-    assert(!r.checks.some(c => c.name === 'rollback-no-deploy-scripts'));
+    const c = r.checks.find(c => c.name === 'rollback-no-deploy-scripts');
+    assert(c && c.passed && c.notApplicable === true && c.severity === 'info');
+    assert.strictEqual(c.message, 'No deploy scripts found — nothing to validate');
+    assert.strictEqual(notChecked, false);
   });
 
   test('quiet: a deploy script with no rollback branch is a counted pass', async () => {
     const { notChecked, r } = await scan({ 'deploy.sh': DEPLOY_HEAD });
     assert.strictEqual(notChecked, false);
     assert(r.checks.some(c => c.name === 'rollback-none-found' && c.passed));
+  });
+
+  test('a file that could not be examined is NOT CHECKED and gets NO "none found" pass; the summary counts both', async () => {
+    const deep = 'if true; then\n  echo "rolled back"\n'.repeat(1000);
+    const { r } = await scan({ 'deploy.sh': deep, 'ok/deploy.sh': DEPLOY_HEAD });
+    assert(!r.checks.some(c => c.name === 'rollback-none-found'), 'no none-found for a run that skipped a file');
+    const s = r.checks.find(c => c.name === 'rollback-not-examined');
+    assert(s && s.notChecked === true && s.passed === true);
+    assert.match(s.message, /1 of 2 deploy script\(s\) examined, 1 not examined: deploy\.sh/);
+    const f = r.checks.find(c => c.name === 'rollback:not-checked:deploy.sh');
+    assert(f && f.notChecked === true);
+  });
+
+  test('control: when every file was examined the none-found pass is back', async () => {
+    const { r } = await scan({ 'deploy.sh': DEPLOY_HEAD, 'ok/deploy.sh': DEPLOY_HEAD });
+    assert(r.checks.some(c => c.name === 'rollback-none-found'));
+    assert(!r.checks.some(c => c.name === 'rollback-not-examined'));
   });
 });
