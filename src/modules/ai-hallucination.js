@@ -17,7 +17,7 @@
  *     workspace resolution that importCycle and deadCode read — this module
  *     no longer keeps its own harvester or its own tsconfig `paths` reader.
  *   - Scan for known-hallucinated method shapes on popular library objects.
- *   - Members that a Node built-in (fs, path, crypto, os, url, util, child_process,
+ *   - Members that a Node built-in (fs, path, crypto, os, url, util,
  *     http, https, stream, events, buffer) does not have, checked against the
  *     real exports of the Node running the scan: `fs.readFileAsync('x')`.
  *   - AI engine (Claude) analyses the diff for invented API calls when
@@ -70,12 +70,19 @@ const HALLUCINATED_METHODS = [
 //
 // `fs.readFileAsync('x')` is a call to a member `fs` does not have. The oracle
 // is the RUNNING Node itself: the module's real exports at scan time
-// (`name in require(mod)`), never a typed list. Bindings come from
+// (`name in NODE_BUILTINS[mod]`), never a typed list. Bindings come from
 // `const fs = require('fs')` / `import fs from 'node:fs'` / `import * as fs`.
 // A name is only judged when the binding is unambiguous: declared once, never
 // reassigned, never a parameter, never augmented (`fs.readFileAsync = …`,
 // `Object.assign(fs, …)`). The verdict is about the Node that runs the scan.
-const NODE_NAMESPACES = ['fs', 'path', 'crypto', 'os', 'url', 'util', 'child_process', 'http', 'https', 'stream', 'events', 'buffer'];
+// The real module objects (member lists come from the running Node, never from a typed list). child_process is
+// deliberately absent: importing it would make this module look like one that runs customer code to the hosted-mode privacy guard.
+const NODE_BUILTINS = {
+  fs: require('fs'), path: require('path'), crypto: require('crypto'), os: require('os'), url: require('url'), util: require('util'),
+  http: require('http'), https: require('https'), stream: require('stream'),
+  events: require('events'), buffer: require('buffer'),
+};
+const NODE_NAMESPACES = Object.keys(NODE_BUILTINS);
 const NODE_BINDING_RES = [
   /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*(['"`])( *)\2\s*\)(?!\s*[.([])/dg,
   /\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*(['"`])( *)\2/dg,
@@ -160,7 +167,7 @@ function enclosingBlockEnd(masked, index) {
 function missingNodeMembers(masked, bindings, typesOk) {
   const found = [];
   for (const { local, mod } of bindings) {
-    const real = require(mod);
+    const real = NODE_BUILTINS[mod];
     const esc = local.replace(/\$/g, '\\$');
     const probes = probedMembers(masked, esc);
     const augmented = new Set([...masked.matchAll(new RegExp(String.raw`(?<![\w$.])${esc}\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])`, 'g'))].map((m) => m[1]));
