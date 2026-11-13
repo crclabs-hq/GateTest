@@ -321,10 +321,13 @@ class KubernetesModule extends BaseModule {
         const l = lines[j];
         if (!l.trim()) { j += 1; continue; }
         const ind = (l.match(/^(\s*)/) || [''])[0].length;
-        if (ind <= baseIndent) break;
+        // Items sit deeper than `containers:` (indented) or level with it
+        // (indentless, valid YAML many generators emit): a `- ` line at the
+        // same indent is still this sequence; any other line at that indent ends it.
+        if (ind < baseIndent || (ind === baseIndent && !/^\s*-(\s|$)/.test(l))) break;
 
         const itemMatch = l.match(/^(\s*)-\s+name\s*:\s*["']?([^"'\s]+)["']?/);
-        if (itemMatch && itemMatch[1].length > baseIndent) {
+        if (itemMatch && itemMatch[1].length >= baseIndent) {
           const itemIndent = itemMatch[1].length;
           const c = {
             name: itemMatch[2],
