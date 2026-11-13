@@ -196,9 +196,37 @@ const VENDOR_SHAPED_TYPES = new Set([
  * placeholder someone will replace in place, and stays an error.
  */
 const PUBLISHED_EXAMPLE_CREDENTIALS = new Set([
+  // Exact strings only (never a pattern, never the word EXAMPLE alone): a key
+  // one character different is a real-shaped key and still fires.
+  // AWS IAM user guide, "Access keys": https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html
   'AKIAIOSFODNN7EXAMPLE',
   'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
 ]);
+
+/**
+ * Documented example values on a line: every published example that appears
+ * in `text` as a whole token. They are reported at info, "documented example
+ * value", wherever they sit; they authenticate nothing anywhere.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+function documentedExamplesIn(text) {
+  return [...PUBLISHED_EXAMPLE_CREDENTIALS].filter((e) => {
+    const at = text.indexOf(e);
+    return at !== -1 && !/[A-Za-z0-9/+]/.test(text[at - 1] || '') && !/[A-Za-z0-9/+=]/.test(text[at + e.length] || '');
+  });
+}
+
+/** `text` with each documented example (and the quotes around it) replaced by `0`. */
+function withoutDocumentedExamples(text, examples) {
+  let out = text;
+  for (const e of examples) {
+    const bare = e.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    out = out.replace(new RegExp(`(['"\`])${bare}\\1|${bare}`, 'g'), '0');
+  }
+  return out;
+}
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -1066,6 +1094,7 @@ class SecretsModule extends BaseModule {
       const content = fs.readFileSync(file, 'utf-8');
       const lines = content.split(/\r?\n/);
       const found = [];
+      const documentedLines = [];
       this._readNames = envNamesReadIn(content);
       // Block-comment / docstring / regex-literal context, from the shared
       // stripper — only for the languages it parses (DOC_CONTEXT_EXTENSIONS).
@@ -1105,6 +1134,15 @@ class SecretsModule extends BaseModule {
         // which is a live key the module has an explicit pattern for.
         // Strip the operands; whatever literal is left is still a literal.
         let scanLine = this._stripComparisonLiterals(line);
+
+        // A vendor-DOCUMENTED example credential (exact value, see
+        // PUBLISHED_EXAMPLE_CREDENTIALS) authenticates nothing anywhere: it is
+        // recorded at info and taken off the line before the patterns run.
+        const documented = isFullLineComment ? [] : documentedExamplesIn(line);
+        if (documented.length) {
+          documentedLines.push(i + 1);
+          scanLine = withoutDocumentedExamples(scanLine, documented);
+        }
 
         // Env-var lines are handled on their own terms and never reach the
         // generic patterns below. A bare read (`password = process.env.PW`)
@@ -1262,6 +1300,16 @@ class SecretsModule extends BaseModule {
       const ownedHere = securityOwns.get(relUnix);
       if (ownedHere) {
         for (let k = found.length - 1; k >= 0; k--) if (ownedHere.has(found[k].line)) found.splice(k, 1);
+      }
+
+      if (documentedLines.length > 0) {
+        result.addCheck(`secrets:documented-example:${relPath}`, false, {
+          severity: 'info',
+          file: relPath,
+          line: documentedLines[0],
+          message: `${documentedLines.length} documented example value(s) — credentials a vendor publishes for its docs; they authenticate nothing`,
+          details: documentedLines.map((line) => ({ type: 'Documented Example Value', line })),
+        });
       }
 
       if (found.length > 0) {

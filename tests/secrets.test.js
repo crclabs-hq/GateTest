@@ -245,7 +245,7 @@ describe('SecretsModule — test-tree detection is the canonical predicate', () 
   async function severityOf(rel) {
     const f = path.join(tmp, rel);
     fs.mkdirSync(path.dirname(f), { recursive: true });
-    fs.writeFileSync(f, 'const aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";\nconst k = "AKIAIOSFODNN7EXAMPLE";\n');
+    fs.writeFileSync(f, 'const k = "AKIAAAAAAAAAAAAAAAAA";\n'); // typed run: a fixture shape, not a documented example
     const result = makeResult();
     await new SecretsModule().run(result, { projectRoot: tmp });
     const check = result.checks.find((c) => c.name === `secrets:${rel}`);
