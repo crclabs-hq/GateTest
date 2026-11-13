@@ -21,7 +21,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
-const { probe: { blockedReason, addNotChecked } } = require('./wp-exposed-files');
+const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
 const VERSION_LEAK_VECTORS = [
   {

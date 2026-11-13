@@ -1,0 +1,169 @@
+/**
+ * Shared judgement for the WordPress HTTP probe modules (the ONE definition;
+ * wpExposedFiles, wpBackupValidation, wpUserEnumerate, wpAdminProtection,
+ * wpVersionLeak and wpXmlrpcExposed import it). Not a registered module: the
+ * registry names its modules explicitly, so this file is never instantiated.
+ *
+ * A 2xx is not an exposure. A catch-all site (SPA, headless front end,
+ * maintenance page) answers 200 to every path. A probe counts only when it
+ * differs from the site's own soft-404 AND its bytes look like the file it
+ * names. A bot-protection CHALLENGE is a challenge, not a mention of the word
+ * "captcha": a normal page with a reCAPTCHA widget is judged like any other.
+ */
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { guardedFetch } = require('../core/guarded-fetch');
+
+const PREFIX_BYTES = 2048;
+
+// A challenge answered with an error status: the block page may say any of these.
+const BLOCK_PAGE_RE = /just a moment|cf[-_]chl|cdn-cgi\/challenge|challenge-platform|attention required|checking your browser|enable javascript and cookies|request blocked|incapsula|_Incapsula_Resource|sucuri website firewall|access denied|you have been blocked|captcha|are you (a )?(human|robot)|akamai|reference #[0-9a-f]+\./i;
+// A challenge answered 200 (an interstitial): only a specific title or a
+// challenge-only marker, in a SHORT page. Never a mere mention in a full page.
+const INTERSTITIAL_TITLE_RE = /<title[^>]*>\s*(just a moment|attention required|checking your browser|please wait[^<]*|one more step|security check|are you (a )?human\??|verify you are human|access denied|request blocked|you have been blocked)[^<]*<\/title>/i;
+const INTERSTITIAL_MARKER_RE = /cf[-_]chl[-_]|__cf_chl|cf_chl_opt|_Incapsula_Resource|Checking your browser before accessing|Pardon Our Interruption/i;
+const INTERSTITIAL_MAX_BYTES = 16 * 1024;
+
+const HTML_RE = /^\s*(<!doctype html|<html|<head|<body|<\?xml)/i;
+const SQL_RE = /CREATE TABLE|INSERT INTO|DROP TABLE IF EXISTS|LOCK TABLES|^-- (MySQL|MariaDB|PostgreSQL) (database )?dump|^-- (Server version|Host: .*Database:|Dumping data for table|Table structure for table|Dump completed)|^SET (NAMES|SQL_MODE|FOREIGN_KEY_CHECKS|statement_timeout|client_encoding|@OLD_)|^\/\*!\d{5}/im;
+
+const startsWith = (buf, bytes) => bytes.every((b, i) => buf[i] === b);
+const isJsonObject = (t, re) => { try { const j = JSON.parse(t); return !!j && typeof j === 'object' && re.test(Object.keys(j).join(' ')); } catch { return false; } };
+const mediaType = (type) => String(type || '').split(';')[0].trim().toLowerCase();
+
+// kind -> does this content look like the file it names?
+const SIGNATURES = {
+  config: (f) => /DB_PASSWORD|DB_NAME|DB_HOST|DB_USER|\$table_prefix|AUTH_KEY|define\s*\(\s*['"]/.test(f.text),
+  log: (f) => !f.isHtml && /PHP (Warning|Notice|Fatal|Deprecated|Parse)|Stack trace|\bon line \d+|^\[\d{1,2}-\w{3}-\d{4}/m.test(f.text),
+  'git-head': (f) => /^ref:\s*refs\//.test(f.text) || /^[0-9a-f]{40}\s*$/.test(f.text),
+  'git-config': (f) => /^\s*\[(core|remote ["'][^"']+["']|branch ["'][^"']+["'])\]/m.test(f.text),
+  env: (f) => !f.isHtml && /^(export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*\S/m.test(f.text),
+  'ds-store': (f) => startsWith(f.buf, [0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]),
+  'wp-readme': (f) => /WordPress/.test(f.text) && /Version\s+\d/i.test(f.text),
+  license: (f) => /GNU GENERAL PUBLIC LICENSE|WordPress/i.test(f.text),
+  sql: (f) => !f.isHtml && SQL_RE.test(f.text),
+  archive: (f) => startsWith(f.buf, [0x50, 0x4b, 3, 4]) || startsWith(f.buf, [0x1f, 0x8b]) || f.text.slice(257, 262) === 'ustar'
+    || (!f.isHtml && /^application\/(zip|x-zip-compressed|gzip|x-gzip|x-tar|octet-stream)/.test(f.type)),
+  'composer-json': (f) => isJsonObject(f.text, /require|name|autoload/),
+  'composer-lock': (f) => isJsonObject(f.text, /packages|content-hash/),
+  'package-json': (f) => isJsonObject(f.text, /name|dependencies|scripts|version/),
+  listing: (f) => /<title>Index of|Parent Directory|<h1>Index of/i.test(f.text),
+};
+
+/** Normalise a probe response (real or injected) into the fields judged. */
+function viewOf(res) {
+  const buf = res.head instanceof Buffer ? res.head : Buffer.from(typeof res.body === 'string' ? res.body : '', 'latin1');
+  const text = buf.toString('latin1');
+  const type = mediaType(res.contentType || (res.headers && res.headers['content-type']));
+  return {
+    status: res.status, buf, text, type, isHtml: /html/.test(type) || HTML_RE.test(text),
+    hash: crypto.createHash('sha1').update(buf.subarray(0, 1024)).digest('hex'),
+    length: Number(res.length) || buf.length,
+  };
+}
+
+/**
+ * Why a response means "the site refused to be measured", or null.
+ * An error status (>= 400) carrying a block-page signature, a 429, or a short
+ * 2xx interstitial page. A full page that merely contains a captcha widget is
+ * not a challenge. `strict` (the baseline request) also treats a bare
+ * 401/403/503/5xx as blocked: every unknown path being refused leaves nothing
+ * to compare against.
+ */
+function blockedReason(res, strict) {
+  const status = res.status;
+  if (status === 429) return 'the site rate-limited the scanner (429)';
+  const v = viewOf(res);
+  const head = v.text.slice(0, 4096);
+  if (status >= 400 && BLOCK_PAGE_RE.test(head)) return `a bot-protection block page answered (HTTP ${status})`;
+  if (status >= 200 && status < 300 && v.isHtml && v.buf.length < INTERSTITIAL_MAX_BYTES
+    && (INTERSTITIAL_TITLE_RE.test(head) || INTERSTITIAL_MARKER_RE.test(head))) {
+    return `a bot-protection interstitial page answered (HTTP ${status})`;
+  }
+  if (strict && (status === 401 || status === 403 || status === 503 || status >= 500)) {
+    return `unknown paths answer HTTP ${status}, so the site blocks or fails the scanner`;
+  }
+  return null;
+}
+
+async function baselineProbe(probe, base, timeoutMs) {
+  const token = crypto.randomBytes(8).toString('hex');
+  try { return { res: await probe(`${base}/gt-baseline-${token}`, { timeoutMs }) }; } catch (err) {
+    return { err: (err && err.message) || String(err) };
+  }
+}
+
+/**
+ * Learn the site's soft-404 signature from TWO random paths that cannot exist
+ * (a catch-all whose body varies per path still shares its content type and
+ * shape). Returns { soft, fps, redirect } or { notChecked: reason }.
+ */
+async function learnBaseline(probe, base, timeoutMs) {
+  const tries = [await baselineProbe(probe, base, timeoutMs), await baselineProbe(probe, base, timeoutMs)];
+  for (const t of tries) {
+    if (t.err) return { notChecked: `the baseline request failed (${t.err}), so no probe could be judged` };
+    const reason = blockedReason(t.res, true);
+    if (reason) return { notChecked: reason };
+  }
+  const soft = tries.filter((t) => t.res.status >= 200 && t.res.status < 300);
+  const redirect = tries.every((t) => t.res.status >= 300 && t.res.status < 400);
+  return { soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), redirect };
+}
+
+const sameAsBaseline = (f, baseline) => !!(baseline && baseline.soft
+  && baseline.fps.some((fp) => fp.hash === f.hash || (fp.type === f.type && (f.type !== '' || fp.isHtml === f.isHtml))));
+
+/** 'absent' | 'exposed' | 'quiet' (catch-all look-alike) | 'unclassified' (2xx we cannot verify). */
+function classifyProbe(kind, res, baseline) {
+  if (res.status < 200 || res.status >= 300) return 'absent';
+  const f = viewOf(res);
+  const sig = SIGNATURES[kind];
+  if (sig && sig(f)) return baseline && baseline.soft && baseline.fps.some((fp) => fp.hash === f.hash) ? 'quiet' : 'exposed';
+  if (sameAsBaseline(f, baseline)) return 'quiet';
+  if (baseline && baseline.soft && f.isHtml) return 'quiet';
+  return 'unclassified';
+}
+
+/** A passing info check the verdict (src/core/not-checked.js) files as NOT CHECKED. */
+function addNotChecked(result, name, message) {
+  result.addCheck(name, true, { severity: 'info', notChecked: true, message });
+}
+
+/** GET with a bounded prefix (Range + early cancel); a redirect is returned, never followed. */
+async function fetchPrefix(url, { timeoutMs }, egress) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const { response: res } = await guardedFetch(url, {
+      method: 'GET', signal: ac.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)', Range: `bytes=0-${PREFIX_BYTES - 1}` },
+    }, { ...egress, follow: false });
+    const chunks = [];
+    let got = 0;
+    const reader = res.body && res.body.getReader ? res.body.getReader() : null;
+    while (reader && got < PREFIX_BYTES) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+      got += value.byteLength;
+    }
+    if (reader) { try { await reader.cancel(); } catch { /* error-ok — stream already closed; bytes read are kept */ } }
+    const head = Buffer.concat(chunks).subarray(0, PREFIX_BYTES);
+    return {
+      status: res.status, contentType: res.headers.get('content-type') || '', location: res.headers.get('location') || '',
+      length: Number(res.headers.get('content-length')) || head.length, head,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The directory is evidently a deployable WordPress web root (core entry point + core directory). */
+function isWebRoot(dir) {
+  const has = (n) => { try { return fs.existsSync(path.join(dir, n)); } catch { return false; } };
+  return has('wp-load.php') && has('wp-includes');
+}
+
+module.exports = { learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };

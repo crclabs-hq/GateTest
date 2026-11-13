@@ -32,8 +32,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { guardedFetch } = require('../core/guarded-fetch');
 const BaseModule = require('./base-module');
+const { learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix, isWebRoot } = require('./wp-probe-judge');
 
 const KNOWN_BAD_PATHS = [
   // Editor / system backup files (highest impact — database credentials)
@@ -72,128 +72,9 @@ const KNOWN_BAD_PATHS = [
   { path: 'package.json',              kind: 'package-json', scope: 'webroot-only', severity: 'info',    reason: 'package.json readable — leaks dependency versions if customer mixes WP with Node tooling' },
 ];
 
-// ---------------------------------------------------------------------------
-// Shared probe judgement (the ONE definition; wpBackupValidation and
-// wpUserEnumerate import it). A 2xx is not an exposure: a catch-all site (SPA,
-// headless front end, maintenance page) answers 200 to every path. A probe
-// counts only when it differs from the site's own soft-404 AND its bytes look
-// like the file it names.
-// ---------------------------------------------------------------------------
-
-const PREFIX_BYTES = 2048;
-const CHALLENGE_RE = /just a moment|cf-chl|attention required|checking your browser|enable javascript and cookies|request blocked|incapsula|captcha|are you (a )?(human|robot)|access denied|sucuri website firewall/i;
-const HTML_RE = /^\s*(<!doctype html|<html|<head|<body|<\?xml)/i;
-const SQL_RE = /CREATE TABLE|INSERT INTO|DROP TABLE IF EXISTS|-- (MySQL|MariaDB|PostgreSQL) dump|-- Dump completed/i;
-
-const textOf = (buf) => buf.toString('latin1');
-const startsWith = (buf, bytes) => bytes.every((b, i) => buf[i] === b);
-const isJsonObject = (t, re) => { try { const j = JSON.parse(t); return !!j && typeof j === 'object' && re.test(Object.keys(j).join(' ')); } catch { return false; } };
-
-// kind -> does this (non-HTML-catch-all) content look like the file it names?
-const SIGNATURES = {
-  config: (f) => /DB_PASSWORD|DB_NAME|DB_HOST|define\s*\(\s*['"]/.test(f.text),
-  log: (f) => !f.isHtml && /PHP (Warning|Notice|Fatal|Deprecated|Parse)|Stack trace|\bon line \d+|^\[\d{1,2}-\w{3}-\d{4}/m.test(f.text),
-  'git-head': (f) => /^ref:\s*refs\//.test(f.text) || /^[0-9a-f]{40}\s*$/.test(f.text),
-  'git-config': (f) => /^\s*\[(core|remote ["'][^"']+["']|branch ["'][^"']+["'])\]/m.test(f.text),
-  env: (f) => !f.isHtml && /^[A-Za-z_][A-Za-z0-9_]*\s*=\s*\S/m.test(f.text),
-  'ds-store': (f) => startsWith(f.buf, [0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]),
-  'wp-readme': (f) => /WordPress/.test(f.text) && /Version\s+\d/i.test(f.text),
-  license: (f) => /GNU GENERAL PUBLIC LICENSE|WordPress/i.test(f.text),
-  sql: (f) => !f.isHtml && SQL_RE.test(f.text),
-  archive: (f) => startsWith(f.buf, [0x50, 0x4b, 3, 4]) || startsWith(f.buf, [0x1f, 0x8b]) || f.text.slice(257, 262) === 'ustar'
-    || (!f.isHtml && /^application\/(zip|x-zip-compressed|gzip|x-gzip|x-tar|octet-stream)/.test(f.type)),
-  'composer-json': (f) => isJsonObject(f.text, /require|name|autoload/),
-  'composer-lock': (f) => isJsonObject(f.text, /packages|content-hash/),
-  'package-json': (f) => isJsonObject(f.text, /name|dependencies|scripts|version/),
-  listing: (f) => /<title>Index of|Parent Directory|<h1>Index of/i.test(f.text),
-};
-
-/** Normalise a probe response (real or injected) into the fields judged. */
-function viewOf(res) {
-  const buf = res.head instanceof Buffer ? res.head : Buffer.from(typeof res.body === 'string' ? res.body : '', 'latin1');
-  const text = textOf(buf);
-  const type = String(res.contentType || (res.headers && res.headers['content-type']) || '').toLowerCase();
-  return { status: res.status, buf, text, type, isHtml: /html/.test(type) || HTML_RE.test(text),
-    hash: require('crypto').createHash('sha1').update(buf.subarray(0, 1024)).digest('hex'), length: Number(res.length) || buf.length };
-}
-
-/** Why a response means "the site refused to be measured", or null. */
-function blockedReason(res, strict) {
-  const status = res.status;
-  const v = viewOf(res);
-  if (status === 429) return 'the site rate-limited the scanner (429)';
-  if (CHALLENGE_RE.test(v.text) && (v.isHtml || status >= 400)) return `a bot-protection challenge page answered (HTTP ${status})`;
-  if (strict && (status === 401 || status === 403 || status === 503 || status >= 500)) return `unknown paths answer HTTP ${status}, so the site blocks or fails the scanner`;
-  return null;
-}
-
-/**
- * Learn the site's soft-404 signature from a random path that cannot exist.
- * Returns { soft, fp } or { notChecked: reason }.
- */
-async function learnBaseline(probe, base, timeoutMs) {
-  const token = require('crypto').randomBytes(8).toString('hex');
-  let res;
-  try { res = await probe(`${base}/gt-baseline-${token}`, { timeoutMs }); } catch (err) {
-    return { notChecked: `the baseline request failed (${(err && err.message) || err}), so no probe could be judged` };
-  }
-  const reason = blockedReason(res, true);
-  if (reason) return { notChecked: reason };
-  const soft = res.status >= 200 && res.status < 300;
-  return { soft, fp: soft ? viewOf(res) : null };
-}
-
-const sameAsBaseline = (f, baseline) => !!(baseline && baseline.soft && baseline.fp
-  && (baseline.fp.hash === f.hash
-    || (baseline.fp.type === f.type && Math.abs(baseline.fp.length - f.length) <= Math.max(32, baseline.fp.length * 0.1))));
-
-/** 'absent' | 'exposed' | 'quiet' (catch-all look-alike) | 'unclassified' (2xx we cannot verify). */
-function classifyProbe(kind, res, baseline) {
-  if (res.status < 200 || res.status >= 300) return 'absent';
-  const f = viewOf(res);
-  const sig = SIGNATURES[kind];
-  if (sig && sig(f)) return baseline && baseline.soft && baseline.fp && baseline.fp.hash === f.hash ? 'quiet' : 'exposed';
-  if (sameAsBaseline(f, baseline)) return 'quiet';
-  if (baseline && baseline.soft && f.isHtml) return 'quiet';
-  return 'unclassified';
-}
-
-/** A passing info check the verdict (src/core/not-checked.js) files as NOT CHECKED. */
-function addNotChecked(result, name, message) {
-  result.addCheck(name, true, { severity: 'info', notChecked: true, message });
-}
-
-/** GET with a bounded prefix (Range + early cancel); a redirect is returned, never followed. */
-async function fetchPrefix(url, { timeoutMs }, egress) {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const { response: res } = await guardedFetch(url, {
-      method: 'GET', signal: ac.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)', Range: `bytes=0-${PREFIX_BYTES - 1}` },
-    }, { ...egress, follow: false });
-    const chunks = [];
-    let got = 0;
-    const reader = res.body && res.body.getReader ? res.body.getReader() : null;
-    while (reader && got < PREFIX_BYTES) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      chunks.push(Buffer.from(value));
-      got += value.byteLength;
-    }
-    if (reader) { try { await reader.cancel(); } catch { /* error-ok — stream already closed; bytes read are kept */ } }
-    const head = Buffer.concat(chunks).subarray(0, PREFIX_BYTES);
-    return { status: res.status, contentType: res.headers.get('content-type') || '', length: Number(res.headers.get('content-length')) || head.length, head };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** The directory is evidently a deployable WordPress web root (core entry point + core directory). */
-function isWebRoot(dir) {
-  const has = (n) => { try { return fs.existsSync(path.join(dir, n)); } catch { return false; } };
-  return has('wp-load.php') && has('wp-includes');
-}
+const FS_MAX_DEPTH = 2;
+const FS_MAX_DIRS = 200;
+const FS_SKIP_DIRS = new Set(['node_modules', 'vendor', 'wp-includes', 'wp-admin', 'dist', 'build']);
 
 class WpExposedFilesModule extends BaseModule {
   constructor() {
@@ -206,6 +87,11 @@ class WpExposedFilesModule extends BaseModule {
   /**
    * Run mode is determined by config.wpExposedFiles.url (HTTP probe) OR
    * the presence of files on disk (filesystem scan).
+   *
+   * With no URL this module runs FILESYSTEM mode rather than reporting NOT
+   * CHECKED, on purpose: unlike the other WordPress probes it has a real
+   * second way to look (a checkout that commits wp-config.php.bak, a dump or a
+   * .env is a true finding before any deploy), and that scan really happens.
    */
   async run(result, config) {
     const moduleConfig = (config && config.wpExposedFiles) || {};
@@ -250,7 +136,7 @@ class WpExposedFilesModule extends BaseModule {
       return;
     }
 
-    const tally = { probed: 0, errors: 0, found: 0, unverified: 0 };
+    const tally = { probed: 0, errors: 0, found: 0, unverified: 0, redirects: 0 };
     let cursor = 0;
     const worker = async () => {
       while (cursor < total) {
@@ -283,6 +169,7 @@ class WpExposedFilesModule extends BaseModule {
       return;
     }
     tally.probed += 1;
+    if (res.status >= 300 && res.status < 400) tally.redirects += 1;
     const verdict = classifyProbe(entry.kind, res, baseline);
     if (verdict === 'exposed') {
       tally.found += 1;
@@ -302,6 +189,12 @@ class WpExposedFilesModule extends BaseModule {
 
   _summarise(result, base, total, tally, baseline) {
     const catchAll = baseline.soft ? ' The site answers 200 to unknown paths (catch-all); matches were judged by content.' : '';
+    if (baseline.redirect && tally.probed > 0 && tally.redirects === tally.probed) {
+      // Redirects are deliberately not followed (SSRF guard), so nothing was inspected.
+      addNotChecked(result, 'wp-exposed-files:summary', `wpExposedFiles: NOT CHECKED — every path on ${base} answers with a `
+        + 'redirect and redirects are not followed, so no known-bad path could be inspected. This is not a clean result.');
+      return;
+    }
     if (tally.probed === 0) {
       addNotChecked(result, 'wp-exposed-files:summary', `wpExposedFiles: NOT CHECKED — all ${total} probes against ${base} `
         + 'failed to complete. This is not a clean result; exposed backups and config files may still be public.');
@@ -321,23 +214,48 @@ class WpExposedFilesModule extends BaseModule {
     // A repository checkout is not a web root. .git/* is the checkout's own
     // VCS metadata (exposure is an HTTP-mode fact), and composer.json,
     // package.json, composer.lock and .DS_Store are ordinary project files in
-    // any checkout; they are reported only where the directory is evidently a
-    // deployable WordPress web root (wp-load.php beside wp-includes/).
-    const webRoot = isWebRoot(projectRoot);
-    const entries = KNOWN_BAD_PATHS.filter((e) => e.scope !== 'http-only' && (webRoot || e.scope !== 'webroot-only'));
+    // any checkout; they are reported only in a directory that is evidently a
+    // deployable WordPress web root (wp-load.php beside wp-includes/). The root
+    // and its subfolders down to FS_MAX_DEPTH are searched (a site often lives
+    // in wp/ or public_html/), each judged as its own directory.
+    const dirs = this._collectDirs(projectRoot);
     let foundCount = 0;
-    for (const entry of entries) {
-      if (!this._safeExists(path.join(projectRoot, entry.path))) continue;
-      foundCount += 1;
-      result.addCheck(`wp-exposed-files:fs:${entry.path}`, false, {
-        severity: entry.severity,
-        message: `FILE PRESENT: ${entry.path} — ${entry.reason}. Delete before deploying.`,
-      });
+    let checked = 0;
+    for (const dir of dirs) {
+      const webRoot = isWebRoot(dir);
+      const entries = KNOWN_BAD_PATHS.filter((e) => e.scope !== 'http-only' && (webRoot || e.scope !== 'webroot-only'));
+      checked += entries.length;
+      for (const entry of entries) {
+        if (!this._safeExists(path.join(dir, entry.path))) continue;
+        foundCount += 1;
+        const rel = path.relative(projectRoot, path.join(dir, entry.path)).split(path.sep).join('/');
+        result.addCheck(`wp-exposed-files:fs:${rel}`, false, {
+          severity: entry.severity,
+          message: `FILE PRESENT: ${rel} — ${entry.reason}. Delete before deploying.`,
+        });
+      }
     }
     result.addCheck('wp-exposed-files:fs-summary', true, {
       severity: 'info',
-      message: `wpExposedFiles (filesystem mode): checked ${entries.length} known-bad paths${webRoot ? ' (WordPress web root)' : ' (checkout, not a web root)'}; ${foundCount} found in checkout`,
+      message: `wpExposedFiles (filesystem mode): checked ${checked} known-bad path(s) across ${dirs.length} director${dirs.length === 1 ? 'y' : 'ies'} (depth <= ${FS_MAX_DEPTH}); ${foundCount} found in checkout`,
     });
+  }
+
+  /** projectRoot plus its subfolders to FS_MAX_DEPTH (segments, bounded count, no dot-dirs / dependency dirs). */
+  _collectDirs(projectRoot) {
+    const out = [projectRoot];
+    const walk = (dir, depth) => {
+      if (depth >= FS_MAX_DEPTH || out.length >= FS_MAX_DIRS) return;
+      let names;
+      try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; } // error-ok — unreadable directory: skipped
+      for (const d of names) {
+        if (!d.isDirectory() || d.name.startsWith('.') || FS_SKIP_DIRS.has(d.name) || out.length >= FS_MAX_DIRS) continue;
+        out.push(path.join(dir, d.name));
+        walk(path.join(dir, d.name), depth + 1);
+      }
+    };
+    walk(projectRoot, 0);
+    return out;
   }
 
   _safeExists(p) {
@@ -369,6 +287,5 @@ class WpExposedFilesModule extends BaseModule {
 }
 
 module.exports = WpExposedFilesModule;
-// Exported for tests and for wpBackupValidation / wpUserEnumerate (one definition)
+// Exported for tests
 module.exports.KNOWN_BAD_PATHS = KNOWN_BAD_PATHS;
-module.exports.probe = { learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };

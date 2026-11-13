@@ -30,7 +30,7 @@
 
 const { guardedFetch } = require('../core/guarded-fetch');
 const BaseModule = require('./base-module');
-const { probe: { blockedReason, addNotChecked } } = require('./wp-exposed-files');
+const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
 const GET_FINGERPRINT = /XML-RPC server accepts POST requests only/i;
 const POST_FINGERPRINT = /<methodResponse>|<methodCall>|<param>/i;

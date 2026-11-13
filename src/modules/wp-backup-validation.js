@@ -36,7 +36,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
-const { probe: { learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix } } = require('./wp-exposed-files');
+const { learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix } = require('./wp-probe-judge');
 
 const BACKUP_PLUGIN_SLUGS = [
   'updraftplus',
@@ -188,7 +188,7 @@ class WpBackupValidationModule extends BaseModule {
   async _probeExposure(result, probeFn, base, timeoutMs) {
     const baseline = await learnBaseline(probeFn, base, timeoutMs);
     if (baseline.notChecked) return { notChecked: baseline.notChecked, total: EXPOSED_BACKUP_PATHS.length };
-    const t = { total: EXPOSED_BACKUP_PATHS.length, found: 0, unverified: 0, errors: 0, soft: baseline.soft };
+    const t = { total: EXPOSED_BACKUP_PATHS.length, found: 0, unverified: 0, errors: 0, redirects: 0, redirectAll: false };
     for (const entry of EXPOSED_BACKUP_PATHS) {
       const probeUrl = `${base}/${entry.path}`;
       let res;
@@ -199,6 +199,7 @@ class WpBackupValidationModule extends BaseModule {
         continue;
       }
       if (blockedReason(res, false)) { t.errors += 1; continue; }
+      if (res.status >= 300 && res.status < 400) t.redirects += 1;
       const verdict = classifyProbe(entry.kind, res, baseline);
       if (verdict === 'exposed') {
         t.found += 1;
@@ -222,10 +223,15 @@ class WpBackupValidationModule extends BaseModule {
         });
       }
     }
+    // Redirects are not followed (SSRF guard): a site that redirects every path was not inspected.
+    t.redirectAll = baseline.redirect && t.redirects > 0 && t.redirects === t.total - t.errors;
     return t;
   }
 
   _summarise(result, home, t) {
+    if (t.redirectAll) {
+      t.notChecked = 'every path answers with a redirect and redirects are not followed, so no backup path could be inspected';
+    }
     if (t.notChecked || t.errors >= t.total) {
       addNotChecked(result, 'wp-backup:summary',
         `wpBackupValidation: NOT CHECKED — ${t.notChecked ? `the ${t.total} exposed-backup probes were not run: ${t.notChecked}`

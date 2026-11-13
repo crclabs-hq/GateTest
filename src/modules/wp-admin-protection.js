@@ -38,7 +38,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
-const { probe: { blockedReason, addNotChecked } } = require('./wp-exposed-files');
+const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
 // Cookies that carry authentication or session state. wordpress_test_cookie is
 // set by WordPress core on every login page, without HttpOnly, by design (it
@@ -67,6 +67,10 @@ const TWOFA_MARKERS = [
   'duo_universal',
   'wp-google-authenticator',
 ];
+
+// A CAPTCHA widget on the login form throttles scripted guessing, so it counts
+// as a hardening marker (like a WAF header) when it is seen from outside.
+const CAPTCHA_MARKERS = ['g-recaptcha', 'grecaptcha', 'recaptcha/api', 'h-captcha', 'hcaptcha.com', 'cf-turnstile', 'challenges.cloudflare.com/turnstile'];
 
 const WAF_HEADERS = [
   // Cloudflare
@@ -147,13 +151,14 @@ class WpAdminProtectionModule extends BaseModule {
       // Reachable — check for hardening signals
       const wafDetected = WAF_HEADERS.some((h) => loginHeaders[h.toLowerCase()]);
       const twofaDetected = TWOFA_MARKERS.some((m) => loginBody.includes(m));
+      const captchaDetected = CAPTCHA_MARKERS.some((m) => loginBody.includes(m));
       // Judge only auth/session cookies. An unauthenticated GET of the login
       // page sets none of them, so there is then nothing to judge.
       const cookies = authCookies(loginCookies);
       const httpOnly = cookies.every((c) => c.httpOnly);
       const secure = cookies.every((c) => c.secure);
 
-      if (!wafDetected && !twofaDetected) {
+      if (!wafDetected && !twofaDetected && !captchaDetected) {
         // Absence of an externally visible marker is not evidence of absence:
         // server-side rate limiting, fail2ban, IP allow-lists and WAFs that add
         // no header are all invisible from outside. A warning, never an error.
@@ -169,7 +174,7 @@ class WpAdminProtectionModule extends BaseModule {
         result.addCheck('wp-admin-protection:no-2fa-detected', false, {
           severity: 'warning',
           message:
-            `/wp-login.php is behind a WAF (good) but no 2FA marker detected. ` +
+            `/wp-login.php shows a protection layer (${wafDetected ? 'WAF' : 'login CAPTCHA'}, good) but no 2FA marker detected. ` +
             `A WAF rate-limits attackers; 2FA stops them entirely if they get a correct password. ` +
             `Add a 2FA plugin for defence-in-depth.`,
         });
@@ -330,3 +335,4 @@ class WpAdminProtectionModule extends BaseModule {
 module.exports = WpAdminProtectionModule;
 module.exports.TWOFA_MARKERS = TWOFA_MARKERS;
 module.exports.WAF_HEADERS = WAF_HEADERS;
+module.exports.CAPTCHA_MARKERS = CAPTCHA_MARKERS;

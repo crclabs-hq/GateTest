@@ -30,7 +30,7 @@
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
 const crypto = require('crypto');
-const { probe: { blockedReason, addNotChecked } } = require('./wp-exposed-files');
+const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
 /** Is `body` (for /author/<slug>/) the same page as the control, once each page's own slug is removed? */
 function sameModuloSlug(body, slug, baseline) {
