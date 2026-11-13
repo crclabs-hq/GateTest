@@ -781,14 +781,44 @@ class SecretsModule extends BaseModule {
    * @param {string} match - the full regex match
    * @returns {boolean}
    */
-  _isPublicByDesign(lines, i, match) {
+  _isPublicByDesign(lines, i, match, masked = null, col = 0) {
     const q = match.match(/['"]([^'"]*)$/);
     if (!q) return false;
     const value = q[1];
     if (PUBLISHABLE_KEY_RE.test(value)) return true;
     if (!ALGOLIA_KEY_RE.test(value) || !/^api[_-]?key\s*[:=]/i.test(match)) return false;
+    // A nearby comment can VETO the exemption ("admin key"), never grant it:
+    // "unlike algolia we use our own billing" hid a real key (2026-11-13).
     const window = lines.slice(Math.max(0, i - SEARCH_CONFIG_WINDOW), i + 1).join('\n');
-    return /\b(?:algolia|docsearch)\b/i.test(window) && !/\b(?:admin|write|secret)\b/i.test(window);
+    if (/\b(?:admin|write|secret)\b/i.test(window)) return false;
+    return this._nameSaysSearchOnly(lines[i], col) || this._inAlgoliaConfig(lines, masked, i, col);
+  }
+
+  /** The key's own name carries a `search` token: `searchApiKey`, `ALGOLIA_SEARCH_API_KEY`. */
+  _nameSaysSearchOnly(line, col) {
+    const prefix = ((line || '').slice(0, col).match(/[\w$-]*$/) || [''])[0];
+    const tokens = prefix.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/).map((t) => t.toLowerCase());
+    return tokens.includes('search') && !tokens.some((t) => t === 'admin' || t === 'write');
+  }
+
+  /**
+   * Is the key INSIDE an object literal that `algolia:` / `docsearch:` opens
+   * and that is still open at the key? Braces are read from the masked text
+   * (no string or comment braces); the opener's name from the raw line.
+   */
+  _inAlgoliaConfig(lines, masked, i, col) {
+    const src = masked || lines.map((l) => (/^\s*(?:#|\/\/)/.test(l) ? '' : l));
+    let depth = 0;
+    for (let j = i; j >= Math.max(0, i - SEARCH_CONFIG_WINDOW * 2); j--) {
+      const text = j === i ? (src[j] || '').slice(0, col) : (src[j] || '');
+      for (let k = text.length - 1; k >= 0; k--) {
+        if (text[k] === '}') depth++;
+        else if (text[k] === '{' && depth-- === 0) {
+          return /\b(?:algolia|docsearch)['"]?\s*[:=]$/i.test((lines[j] || '').slice(0, k).trimEnd());
+        }
+      }
+    }
+    return false;
   }
 
   /**
@@ -1193,7 +1223,7 @@ class SecretsModule extends BaseModule {
               // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
               if (this._isSelfReferentialValue(scanLine, m)) continue;
               // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
-              if (this._isPublicByDesign(lines, i, m[0])) continue;
+              if (this._isPublicByDesign(lines, i, m[0], masked, Math.max(0, line.indexOf(m[0])))) continue;
               if (IDENTIFIER_KEYED_TYPES.has(pattern.type)) {
                 // A name-keyed match is only as good as its value and its
                 // context. `token = "make.bat"`, `reset_url_token =
