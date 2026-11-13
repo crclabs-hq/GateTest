@@ -151,7 +151,7 @@ const INERT_NAMES = new Set([
   'read', 'test', '[', '[[', ']', ']]', 'cd', 'pwd', 'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'date', 'sort',
   'uniq', 'cut', 'tr', 'diff', 'stat', 'file', 'du', 'df', 'ps', 'uptime', 'whoami', 'id', 'hostname', 'uname', 'which', 'type',
   'set', 'unset', 'export', 'local', 'declare', 'readonly', 'shift', 'wait', 'journalctl', 'basename', 'dirname', 'readlink',
-  'realpath', 'seq', 'jq', 'fi', 'done', 'esac', '}', ')', ';;', 'then', 'else', 'elif', 'do', 'if', 'while', 'until', 'for', 'case', 'in',
+  'realpath', 'seq', 'jq', 'ping', 'traceroute', 'nslookup', 'dig', 'fi', 'done', 'esac', '}', ')', ';;', 'then', 'else', 'elif', 'do', 'if', 'while', 'until', 'for', 'case', 'in',
 ]);
 const READONLY_SUB = {
   git: new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'describe', 'ls-files', 'ls-remote', 'blame', 'shortlog', 'fetch', 'cat-file', 'name-rev', 'remote', 'branch', 'tag', 'config']),
@@ -173,9 +173,43 @@ function curlIsInert(args) {
   return true;
 }
 
+// ─── notifications and probes ────────────────────────────────────────────
+// A command that TELLS someone (a chat message, an e-mail, a webhook, an issue
+// comment) or probes the network does not change what is deployed. A mutating
+// curl/wget counts as one when its literal target host is a chat/webhook host
+// or any host that is neither the app (loopback), a host the script deploys to
+// (`deployHosts`: its ssh/scp/rsync targets), nor a deploy/cloud provider; a
+// `$HOOK`-style variable host counts when its NAME says so. A truly unknown
+// project command (`./deploy.sh`, `fly deploy`, `frobnicate`) is not one.
+const NOTIFY_NAME = /^(?:notify[\w-]*|slack[\w-]*|mail|mailx|sendmail|msmtp|wall|telegram-send|pagerduty[\w-]*)$/;
+const CHAT_HOST = /hook|slack|discord|teams|telegram|pagerduty|opsgenie|ntfy|pushover|statuspage|sentry|datadog|newrelic/i;
+const CHAT_VARIABLE = /hook|slack|notify|discord|teams|alert|chat/i;
+const PROVIDER_HOST = /vercel|netlify|heroku|fly\.io|render\.com|railway|cloudflare|digitalocean|amazonaws|googleapis|azure|github|gitlab|gluecron|merjax|tallrig|kubernetes|k8s|docker|registry|ecr\.|gcr\.|quay/i;
+
+function wgetMutates(args) {
+  return args.some((a) => /^--(?:post|method)/.test(a));
+}
+
+function notifies(leaf, deployHosts) {
+  const { name, args } = leaf;
+  if (NOTIFY_NAME.test(name)) return true;
+  if (name === 'gh') return args.includes('comment') || (/^(?:issue|pr)$/.test(args[0] || '') && /^(?:create|comment|review)$/.test(args[1] || ''));
+  const mutating = (name === 'curl' && !curlIsInert(args)) || (name === 'wget' && wgetMutates(args));
+  if (!mutating) return false;
+  const target = positionals(name, args).map(urlTarget).find(Boolean);
+  if (!target) return false;
+  const u = splitUrl(target);
+  if (u.local) return false;
+  if (u.hostIsVariable) return CHAT_VARIABLE.test(u.host);
+  if (CHAT_HOST.test(u.host)) return true;
+  return !PROVIDER_HOST.test(u.host) && !(deployHosts && deployHosts.has(u.host.replace(/:\d+$/, '')));
+}
+
 function isInert(leaf, functions) {
   const { name, args } = leaf;
-  if (INERT_NAMES.has(name)) return true;
+  if (INERT_NAMES.has(name) || notifies(leaf, functions && functions.deployHosts)) return true;
+  if (/^(?:nc|ncat|netcat)$/.test(name)) return args.some((a) => /^-\w*z\w*$/.test(a));
+  if (name === 'touch') return args.filter((a) => !a.startsWith('-')).every((a) => a.startsWith('/tmp/'));
   if (name === 'curl') return curlIsInert(args);
   if (name === 'wget') return args.includes('--spider') || (!args.some((a) => /^--(?:post|method)/.test(a)) && args.some((a) => /^-\w*O-$/.test(a)));
   if (name === 'service') return args.includes('status');
@@ -287,5 +321,5 @@ function splitUrl(raw) {
 }
 
 module.exports = {
-  splitCommands, commandOf, unwrap, isInert, dropFlags, positionals, requestCalls, urlTarget, splitUrl, LOCAL_HOST_RE,
+  splitCommands, commandOf, unwrap, isInert, notifies, dropFlags, positionals, requestCalls, urlTarget, splitUrl, LOCAL_HOST_RE,
 };

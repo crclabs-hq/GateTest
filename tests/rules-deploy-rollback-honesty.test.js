@@ -210,16 +210,182 @@ describe('rollbackHonesty: look-alikes that do not announce a DEPLOY rollback st
     'a DB transaction the engine rolled back (scripts/deploy/deploy-on-box.sh:651)': 'if ! node migrate.js; then\n  echo "migrate apply failed - its transaction rolled back; nothing is swapped" >&2\n  exit 21\nfi',
   })) {
     test(`quiet: ${name}`, async () => {
-      const { lies } = await scan({ 'deploy.sh': DEPLOY_HEAD + line + '\n' });
+      // Its own paragraph: the deploy lines above must not credit an action.
+      const { lies } = await scan({ 'deploy.sh': DEPLOY_HEAD + '\n' + line + '\n' });
       assert.deepStrictEqual(lies, []);
     });
   }
+
+  test('control: the isolation is real - a bare announcement on its own paragraph does fire', async () => {
+    assert.strictEqual((await scan({ 'deploy.sh': DEPLOY_HEAD + '\necho "rolled back"\n' })).lies.length, 1);
+    assert.strictEqual((await scan({ 'deploy.sh': DEPLOY_HEAD + '\necho "reverted to the previous release"\n' })).lies.length, 1);
+  });
 
   test('fires: revert/restore beside a deploy noun is an announcement', async () => {
     for (const msg of ['reverted to the previous release', 'restoring the last known good build', 'Reverting deployment']) {
       const { lies } = await scan({ 'deploy.sh': DEPLOY_HEAD + `curl -f http://localhost/health || echo "${msg}"\n` });
       assert.strictEqual(lies.length, 1, msg);
     }
+  });
+});
+
+describe('rollbackHonesty: literal-false branches and case arms', () => {
+  const FAIL = (inner) => DEPLOY_HEAD + `if ! curl -fsS http://localhost/health; then\n${inner}\nfi\n`;
+
+  test('error: an action under `if false` / `if ! true` / `if [ 0 -eq 1 ]` never runs (one-line and multi-line, announcement after the fi)', async () => {
+    for (const guard of ['false', '! true', '[ 0 -eq 1 ]', '[ 1 -eq 0 ]']) {
+      const oneLine = FAIL(`  if ${guard}; then git checkout "$PREV"; fi\n  echo "rolled back"`);
+      const multi = FAIL(`  if ${guard}; then\n    git checkout "$PREV"\n  fi\n  echo "rolled back"`);
+      const top = DEPLOY_HEAD.replace('systemctl restart app\n', '') + `\nif ${guard}; then git checkout "$PREV"; fi\necho "rolled back"\n`;
+      for (const body of [oneLine, multi, top]) {
+        const { lies, performed } = await scan({ 'deploy.sh': body });
+        assert.strictEqual(lies.length, 1, `${guard}\n${body}`);
+        assert.strictEqual(performed.length, 0, guard);
+      }
+    }
+  });
+
+  test('credited: the same lines under `if true`, a real condition, or the else of `if false`', async () => {
+    for (const head of ['if true; then', 'if [ -n "$PREV" ]; then']) {
+      const { lies, performed } = await scan({ 'deploy.sh': FAIL(`  ${head} git checkout "$PREV"; fi\n  echo "rolled back"`) });
+      assert.deepStrictEqual(lies, [], head);
+      assert.strictEqual(performed.length, 1, head);
+    }
+    const els = FAIL('  if false; then true; else git checkout "$PREV"; fi\n  echo "rolled back"');
+    assert.deepStrictEqual((await scan({ 'deploy.sh': els })).lies, []);
+  });
+
+  test('error: a case arm that only prints is not saved by an action in ANOTHER arm; credited when the action is in its own arm', async () => {
+    const other = DEPLOY_HEAD + 'case "$RC" in\n  0) git checkout "$PREV" ;;\n  *)\n    echo "rolled back"\n    ;;\nesac\n';
+    assert.strictEqual((await scan({ 'deploy.sh': other })).lies.length, 1);
+    const sameArm = DEPLOY_HEAD + 'case "$RC" in\n  0) echo ok ;;\n  *)\n    git checkout "$PREV"\n    echo "rolled back"\n    ;;\nesac\n';
+    const r = await scan({ 'deploy.sh': sameArm });
+    assert.deepStrictEqual(r.lies, []);
+    assert.strictEqual(r.performed.length, 1);
+  });
+});
+
+describe('rollbackHonesty: an outcome report nested in a failure branch shares that branch (scripts/self-deploy.sh:363)', () => {
+  const NESTED = (rollback) => DEPLOY_HEAD + `if [ "$DEPLOY_FAILED" = "1" ]; then\n${rollback}  if [ "$ok" = "1" ]; then\n    notify_step "rollback" "succeeded"\n  fi\nfi\n`;
+  test('credited: the outer failure branch reset the checkout before the nested report', async () => {
+    const r = await scan({ 'deploy.sh': NESTED('  git reset --hard "$PREV_SHA"\n  systemctl restart app\n') });
+    assert.deepStrictEqual(r.lies, []);
+    assert.strictEqual(r.performed.length, 1);
+  });
+  test('error: the same nesting with nothing in the outer failure branch but prints', async () => {
+    assert.strictEqual((await scan({ 'deploy.sh': NESTED('  echo "deploy failed"\n') })).lies.length, 1);
+  });
+  test('error: an outer branch that is NOT a failure branch does not lend its actions', async () => {
+    const body = DEPLOY_HEAD + 'if [ "$MODE" = "fast" ]; then\n  git reset --hard "$PREV_SHA"\n  if [ "$ok" = "1" ]; then\n    echo "rolled back"\n  fi\nfi\n';
+    assert.strictEqual((await scan({ 'deploy.sh': body })).lies.length, 1);
+  });
+});
+
+describe('rollbackHonesty: a notification or probe is not a rollback; an unknown project command is', () => {
+  const inBranch = (cmd) => DEPLOY_HEAD + `if ! curl -fsS http://localhost:3000/health; then\n  ${cmd}\n  echo "rolled back"\nfi\n`;
+  const NOTIFY = [
+    'curl -X PUT http://x/y',
+    'curl -s -X POST https://hooks.slack.com/services/T/B/x -d \'{"text":"hi"}\'',
+    'gh issue comment 1 -b "failed"',
+    'nc -z host 22',
+    'ping -c1 host',
+    'touch /tmp/rolledback',
+    'notify-slack "deploy failed"',
+    'mail -s "deploy failed" ops@example.com </dev/null',
+    'stat current',
+    'uname -a',
+    'id',
+  ];
+  for (const cmd of NOTIFY) {
+    test(`error: ${cmd} + echo is still announce-only`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.strictEqual(lies.length, 1, cmd);
+      assert.strictEqual(performed.length, 0, cmd);
+    });
+  }
+
+  const ACTIONS = [
+    './deploy.sh $PREV_SHA',
+    'fly deploy --image $PREV_IMAGE',
+    'frobnicate --now',
+    'curl -X POST http://localhost:8080/rollback',
+    'curl -X POST https://api.vercel.com/v13/deployments/x/rollback',
+    'touch /var/app/current/RESTART',
+  ];
+  for (const cmd of ACTIONS) {
+    test(`credited: ${cmd}`, async () => {
+      const { lies, performed } = await scan({ 'deploy.sh': inBranch(cmd) });
+      assert.deepStrictEqual(lies, [], cmd);
+      assert.strictEqual(performed.length, 1, cmd);
+    });
+  }
+
+  test('credited: a mutating curl to a host the script deploys to (its ssh target)', async () => {
+    const body = DEPLOY_HEAD + 'ssh deploy@prod.example.com uptime\nif ! curl -fsS http://localhost/health; then\n  curl -X POST https://prod.example.com/admin/rollback\n  echo "rolled back"\nfi\n';
+    const { lies, performed } = await scan({ 'deploy.sh': body });
+    assert.deepStrictEqual(lies, []);
+    assert.strictEqual(performed.length, 1);
+  });
+});
+
+describe('rollbackHonesty: a database restore after a failed deploy announces', () => {
+  const INBRANCH = (msg) => DEPLOY_HEAD + `if ! curl -fsS http://localhost/health; then\n  echo "${msg}"\nfi\n`;
+  for (const msg of ['restore complete', 'restored the database', 'restoring db from snapshot']) {
+    test(`error: "${msg}" in a failure branch with no restore command`, async () => {
+      assert.strictEqual((await scan({ 'deploy.sh': INBRANCH(msg) })).lies.length, 1, msg);
+    });
+  }
+
+  test('quiet: the same words outside a failure branch, and the cache-layer look-alike inside one', async () => {
+    assert.deepStrictEqual((await scan({ 'deploy.sh': DEPLOY_HEAD + '\necho "restore complete"\n' })).lies, []);
+    assert.deepStrictEqual((await scan({ 'deploy.sh': INBRANCH('restored the previous cache layer') })).lies, []);
+  });
+
+  test('credited: pg_restore in the branch', async () => {
+    const body = DEPLOY_HEAD + 'if ! curl -fsS http://localhost/health; then\n  pg_restore -d app backup.dump\n  echo "restore complete"\nfi\n';
+    const r = await scan({ 'deploy.sh': body });
+    assert.deepStrictEqual(r.lies, []);
+    assert.strictEqual(r.performed.length, 1);
+  });
+});
+
+describe('rollbackHonesty: cost is linear in the file, and a pathological file is NOT CHECKED', () => {
+  const os = require('node:os');
+  const SIZE = 990 * 1024;
+  const timeIt = async (content) => {
+    const t0 = Date.now();
+    const r = await scan({ 'deploy.sh': content });
+    return { ms: Date.now() - t0, r, load: os.loadavg()[0].toFixed(1) };
+  };
+  const SHAPES = {
+    '20,000 announce lines': () => 'echo "rolled back"\n'.repeat(20000),
+    '8,000 rollback functions': () => 'rollback() {\n  echo "rolled back"\n}\n'.repeat(8000),
+    '4,000 nested unclosed ifs': () => 'if true; then\n  echo "rolled back"\n'.repeat(4000),
+    'a 990 KB rollback() file': () => `rollback() {\n${'  echo "rolled back"\n  git checkout "$PREV"\n'.repeat(Math.floor(SIZE / 48))}}\n`,
+    'a 990 KB file of rollback() functions': () => 'rollback() {\n echo "rolled back"\n}\n'.repeat(Math.floor(SIZE / 36)),
+    'a 990 KB nested-if file': () => 'if true; then\n echo "rolled back"\n'.repeat(Math.floor(SIZE / 34)),
+    'one 990 KB logical line': () => 'echo rolled back; '.repeat(Math.floor(SIZE / 18)),
+  };
+  for (const [name, make] of Object.entries(SHAPES)) {
+    test(`${name}: under 2 s, no throw`, async () => {
+      const content = make();
+      assert(content.length < 1048576, `${name} must stay under the scan size ceiling (${content.length})`);
+      const { ms, r, load } = await timeIt(content);
+      assert(ms < 2000, `${name}: ${ms} ms (1-minute load ${load})`);
+      assert(r.r.checks.length > 0, 'the file was read: at least one check');
+    });
+  }
+
+  test('nesting past the limit is NOT CHECKED, said by name, not scanned', async () => {
+    const { r } = await timeIt('if true; then\n  echo "rolled back"\n'.repeat(1000));
+    const nc = r.r.checks.find(c => c.notChecked === true && c.name.startsWith('rollback:not-checked:'));
+    assert(nc, 'a not-checked check names the file');
+    assert.match(nc.message, /deploy\.sh/);
+  });
+
+  test('control: ordinary nesting well under the limit is judged', async () => {
+    const body = 'if true; then\n  if true; then\n    echo "rolled back"\n  fi\nfi\n';
+    assert.strictEqual((await scan({ 'deploy.sh': body })).lies.length, 1);
   });
 });
 
