@@ -693,6 +693,11 @@ async function main() {
   // argProblemsAreFatal in src/core/cli-args.js.
   // (`--help` / `--version` still answer: the operator is asking what the
   // flags are, which is the one time a wrong one should not end the run.)
+  for (const e of (args.emptyLists || [])) {
+    if (args.help || args.version) break;
+    console.error(`[GateTest] Error: ${e.arg} ${e.reason} (got "${e.value}"). Nothing was scanned.`);
+    process.exit(USAGE_EXIT_CODE);
+  }
   const fatalArgs = argProblemsAreFatal(args) && !args.help && !args.version;
   for (const line of describeArgProblems(args, { fatal: fatalArgs })) console.error(line);
   if (fatalArgs) process.exit(USAGE_EXIT_CODE);

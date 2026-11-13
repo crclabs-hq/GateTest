@@ -39,3 +39,14 @@ test('every command line --ci-init emits parses cleanly and selects every named 
   }
   assert.ok(moduleLines > 0, 'positive control: at least one generated line names --module (github security job)');
 });
+
+test('an empty --module list is exit 2 "names no module" on an interactive run, never the default suite', () => {
+  const { spawnSync } = require('node:child_process');
+  const bin = require('node:path').join(__dirname, '..', 'bin', 'gatetest.js');
+  for (const v of [',', ' , ,']) {
+    const r = spawnSync(process.execPath, [bin, '--module', v], { env: { PATH: process.env.PATH, GATETEST_NO_TELEMETRY: '1' }, encoding: 'utf8' });
+    assert.strictEqual(r.status, 2, `"${v}"`);
+    assert.match(r.stderr, /--module names no module/);
+    assert.doesNotMatch(r.stdout, /GATE:/);
+  }
+});
