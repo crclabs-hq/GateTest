@@ -545,34 +545,19 @@ const HELP = `
     gatetest --module security        Security scan only
     gatetest --module visual          Visual regression only
     gatetest --suite quick            Fast pre-commit checks
-    gatetest --server https://gatetest.io    Scan server SSL, headers, DNS
-    gatetest --crawl https://zoobicon.com   Crawl and test live site
+    gatetest --server https://example.com    Scan server SSL, headers, DNS
+    gatetest --crawl https://example.com   Crawl and test live site
     gatetest --crawl https://app.example.com --crawl-cookie "session=\${SESSION}"
                                       Authenticated crawl (reaches /dashboard/*)
-    gatetest --diagnose https://mysite.com  Full real-time diagnosis + action plan
-    gatetest --monitor https://mysite.com   Start continuous monitoring (60s poll)
-    gatetest --monitor https://mysite.com --monitor-interval 30 --monitor-heal
-    gatetest --flush https://mysite.com     Flush CDN cache (Vercel/Cloudflare/webhook)
-    gatetest --crawl-loop https://zoobicon.com  Continuous test-fix loop
+    gatetest --diagnose https://example.com  Full real-time diagnosis + action plan
+    gatetest --monitor https://example.com   Start continuous monitoring (60s poll)
+    gatetest --monitor https://example.com --monitor-interval 30 --monitor-heal
+    gatetest --flush https://example.com     Flush CDN cache
+    gatetest --crawl-loop https://example.com  Continuous test-fix loop
 
   MODULES
-    syntax         Syntax & compilation validation
-    lint           ESLint, Stylelint, Markdownlint
-    secrets        Secret & credential detection
-    codeQuality    Code quality analysis
-    unitTests      Unit test execution
-    integrationTests  Integration test execution
-    e2e            End-to-end test execution
-    visual         Visual regression testing
-    accessibility  WCAG 2.2 automated audit (AA + AAA-aligned)
-    performance    Performance & Web Vitals
-    security       Security analysis
-    seo            SEO & metadata validation
-    links          Broken link detection
-    compatibility  Browser compatibility
-    dataIntegrity  Data integrity validation
-    documentation  Documentation completeness
-    liveCrawler    Live site crawl & verification
+    Run "gatetest --list" for every module with its description
+    (the list is generated from the registry, so it is always current).
 `;
 
 async function main() {
