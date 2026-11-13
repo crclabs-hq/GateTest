@@ -111,6 +111,8 @@ describe('retryHygiene loops bounded inside the catch or by a deadline (review o
   it('a slug-collision loop that continues only for one named error and exits on the rest is not a blind retry', async () => {
     const slug = 'async function create(db, base) {\n  for (let attempt = 0; attempt < 6; attempt++) {\n    const slug = attempt === 0 ? base : base + "-" + rand();\n    try {\n      const [row] = await db.insert(t).values({ slug }).returning();\n      return row;\n    } catch (err) {\n      const code = err && err.code;\n      if (code === "23505") continue;\n      console.error(err);\n      return null;\n    }\n  }\n  return null;\n}\n';
     assert.deepStrictEqual(await rules(slug), []);
+    // gluecron marketplace.ts:192: the condition is a call chain on the message
+    assert.deepStrictEqual(await rules(slug.replace('if (code === "23505") continue;', 'if (String(err?.message || "").includes("duplicate")) continue;')), []);
     // control: the same loop that continues on EVERY error is a blind retry
     assert.deepStrictEqual(await rules(slug.replace('if (code === "23505") continue;', 'continue;')), ['no-delay-loop']);
   });

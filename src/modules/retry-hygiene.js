@@ -366,7 +366,7 @@ function tryBlock(body) {
 const CONSUMES_INPUT_RE = /\bfor\s+await\b|\.\s*(?:read|next|shift|pop|readLine|readline)\s*\(|\[\s*(?:i|idx|index|n|k)\s*(?:\+\+|--)?\s*\]/;
 // `catch (e) { if (e.code === '23505') continue; return null; }`: continues for ONE named failure and exits on
 // every other, so a failing dependency is not hammered (a slug-collision retry).
-const TARGETED_CONTINUE_RE = /\bif\s*\([^)]*(?:\bcode\b|\bstatus\b|\berrno\b|\.name\b|\.message\b|\binstanceof\b|\bis[A-Z]\w*\s*\()[^)]*\)\s*\{?\s*continue\b/;
+const TARGETED_CONTINUE_RE = /\bif\s*\([^\n]*?(?:\bcode\b|\bstatus\b|\berrno\b|\.name\b|\.message\b|\binstanceof\b|\bis[A-Z]\w*\s*\()[^\n]*?\)\s*\{?\s*continue\b/;
 
 // Calls that only transform the value in hand: failing them is a bad ITEM, retrying them changes nothing.
 const PURE_CALL_RE = /\b(?:JSON\.parse|parse[A-Z]\w*|Number|String|Boolean|BigInt|decodeURIComponent|decodeURI|atob|Buffer\.from|new\s+URL|Date\.parse)\s*\(/g;
