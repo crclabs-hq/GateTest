@@ -137,3 +137,18 @@ describe('generated changelog text is vendor-neutral', () => {
     for (const e of shown) assert.doesNotMatch(e.title, FORBIDDEN, e.title);
   });
 });
+
+describe('a dated measurement stays labelled as one; one value for the test count', () => {
+  const tiles = fs.readFileSync(path.join(APP, 'components', 'site', 'StatTiles.tsx'), 'utf8');
+  it('the green-modules tile carries its date and its scanned-of-total scope', () => {
+    assert.match(tiles, /m\.scanned\} of \$\{m\.total\} modules scanned/);
+    assert.match(tiles, /measured \$\{m\.greenMeasuredAt\.slice\(0, 10\)\}/);
+    assert.match(tiles, /last measured/);
+  });
+  it('home and /developers render the same generated tests value', () => {
+    const home = fs.readFileSync(path.join(APP, 'page.tsx'), 'utf8');
+    assert.match(home, /siteStats\.tests\.displayPassing\.replace/);
+    assert.match(tiles, /t\.displayPassing/);
+    assert.doesNotMatch(home, /siteStats\.tests\.passing\b/);
+  });
+});
