@@ -25,7 +25,10 @@ const EMPTY = new Uint8Array(128);
 class TooComplex extends Error {}
 
 class Parser {
-  constructor(src) {
+  constructor(src, flags = '') {
+    this.fold = flags.includes('i'); // ASCII case folding
+    this.dotAll = flags.includes('s');
+    this.multiline = flags.includes('m');
     this.s = src; this.i = 0; this.depth = 0;
     this.caps = [null]; // capture groups by index (1-based)
     this.names = new Map();
@@ -80,10 +83,10 @@ class Parser {
     if (c === '(') return this.group();
     if (c === '[') return this.charClass();
     if (c === '\\') return this.escape(false);
-    if (c === '.') return { t: 'set', m: mask((x) => x !== 10 && x !== 13) };
-    if (c === '^') return { t: 'empty', k: 'start' };
-    if (c === '$') return { t: 'empty', k: 'end' };
-    return { t: 'set', m: mask((x) => x === c.charCodeAt(0)) };
+    if (c === '.') return { t: 'set', m: mask((x) => this.dotAll || (x !== 10 && x !== 13)) };
+    if (c === '^') return { t: 'empty', k: this.multiline ? 'mstart' : 'start' };
+    if (c === '$') return { t: 'empty', k: this.multiline ? 'mend' : 'end' };
+    return { t: 'set', m: this.folded(mask((x) => x === c.charCodeAt(0))) };
   }
 
   group() {
@@ -126,6 +129,14 @@ class Parser {
     return node;
   }
 
+  /** Under the i flag a letter's mask also holds its other case (ASCII). */
+  folded(m) {
+    if (!this.fold) return m;
+    const out = Uint8Array.from(m);
+    for (let c = 65; c <= 90; c += 1) if (m[c] || m[c + 32]) { out[c] = 1; out[c + 32] = 1; }
+    return out;
+  }
+
   backref(ref) {
     return { t: 'bref', ref, parser: this };
   }
@@ -148,7 +159,7 @@ class Parser {
       return this.backref(m[1]);
     }
     if (c === 'p' || c === 'P') return this.property();
-    return { t: 'set', m: mask((x) => x === this.escapeCode(c)) };
+    return { t: 'set', m: this.folded(mask((x) => x === this.escapeCode(c))) };
   }
 
   property() {
@@ -178,7 +189,8 @@ class Parser {
     if (this.s[this.i] !== ']') throw new Error('class');
     this.i += 1;
     if (this.unknownClass) return { t: 'set', m: new Uint8Array(128) }; // \p{..} member: membership unknown
-    return { t: 'set', m: neg ? mask((x) => !m[x]) : m };
+    const folded = this.folded(m);
+    return { t: 'set', m: neg ? mask((x) => !folded[x]) : folded };
   }
 
   classItem(m) {

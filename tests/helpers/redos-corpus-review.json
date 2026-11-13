@@ -408,5 +408,10 @@
   "re": "(['\"`])((?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*)\\1",
   "verdict": "linear",
   "source": "review-r2"
+ },
+ {
+  "re": "(a+){1,10}b",
+  "verdict": "quadratic",
+  "source": "polynomial of degree 10 (the outer bound): no probe size both finishes and separates it from exponential growth, so it is labelled by derivation, not by the harness"
  }
 ]

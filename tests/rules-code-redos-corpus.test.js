@@ -11,7 +11,7 @@ const EXPECT = { exponential: 'exponential', quadratic: 'polynomial', linear: nu
 describe('redos rule agrees with the measured corpus', () => {
   for (const c of table) {
     it(`${c.verdict.padEnd(11)} ${c.re.slice(0, 70)}`, () => {
-      const a = analyzeRegex(c.re);
+      const a = analyzeRegex(c.re, c.flags);
       assert.strictEqual(a.kind, EXPECT[c.verdict], JSON.stringify(a));
       assert.strictEqual(a.uncertain, c.uncertain === true, JSON.stringify(a));
     });

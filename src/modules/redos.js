@@ -83,7 +83,6 @@ const SOURCE_EXTS = new Set([
   '.py',
 ]);
 
-const SUPPRESS_RE = /\bredos-ok\b/;
 
 // Request-taint sources. Narrow on purpose — we only want to flag the
 // classic injection shapes.
@@ -180,10 +179,8 @@ class RedosModule extends BaseModule {
       const line = lines[i];        // raw: the pattern text, the RegExp argument, suppressions
       const code = masked[i] || ''; // masked: where a regex literal or RegExp call really sits
 
-      // Suppression: same or preceding line contains `redos-ok`
-      const suppressed =
-        SUPPRESS_RE.test(line) ||
-        (i > 0 && SUPPRESS_RE.test(lines[i - 1]));
+      // A `// redos-ok` comment on this line or the comment-only line above is honoured by the runner through
+      // src/core/foreign-markers.js (comment text only, trusted scans only, counted like every inline marker).
 
       // Regex literals and RegExp / re.compile arguments, located on the
       // masked line: a pattern quoted inside another string literal is
@@ -195,16 +192,16 @@ class RedosModule extends BaseModule {
       // real findings (same class as tls-security/cookie-security 2026-07-15).
       const patterns = this._extractRegexSources(code, line);
 
-      for (const { pattern: pat } of patterns) {
+      for (const { pattern: pat, flags } of patterns) {
         const lineNo = i + 1;
-        if (suppressed) continue;
         const sev = isTest ? 'warning' : 'error';
 
-        const verdict = analyzeRegex(pat);
+        const verdict = analyzeRegex(pat, flags);
         if (verdict.unknown) this._unknownPatterns += 1;
         // Adjacent overlapping repeats (`a*a*b`) are quadratic by construction and ubiquitous (297 on this
         // repo alone): the analysis classifies them, the report does not carry them.
-        if (verdict.kind && verdict.shape !== 'adjacent') {
+        // A bounded outer repeat of degree < 3 over an ambiguous inner repeat is quadratic at worst: also analysed, not reported.
+        if (verdict.kind && verdict.shape !== 'adjacent' && !(verdict.degree && verdict.degree < 3)) {
           const exponential = verdict.kind === 'exponential' && !verdict.uncertain;
           const shape = verdict.shape === 'alternation' ? 'overlapping-alternation' : 'nested-quantifier';
           result.addCheck(`redos:${shape}:${rel}:${lineNo}`, false, {
@@ -233,7 +230,7 @@ class RedosModule extends BaseModule {
 
       // Data-flow rule: new RegExp(tainted) / RegExp(tainted)
       const ctorMatch = /\b(?:new\s+)?RegExp\s*\(\s*([^)]+?)\s*\)/.exec(code);
-      if (ctorMatch && !suppressed) {
+      if (ctorMatch) {
         const arg = rawCallArgument(line, ctorMatch);
         // Only flag if arg looks like user input, not a string literal
         const isLiteral = /^['"`]/.test(arg.trim());
@@ -267,19 +264,21 @@ class RedosModule extends BaseModule {
     // Regex literal: `/pattern/flags` — must be preceded by an
     // expression-start context, not a division.
     // Conservative heuristic: preceded by one of `=([,!&|?:;` or start-of-line.
-    const literalRe = /(^|[=([,!&|?:;{}]|\breturn\b|\btypeof\b|\b=>\s*)\s*\/((?:\\.|[^/\n\\])+?)\/[gimsuy]*/gd;
+    const literalRe = /(^|[=([,!&|?:;{}]|\breturn\b|\btypeof\b|\b=>\s*)\s*\/((?:\\.|[^/\n\\])+?)\/([gimsuy]*)/gd;
     let m;
     while ((m = literalRe.exec(code)) !== null) {
-      out.push({ pattern: raw(m), index: m.index });
+      out.push({ pattern: raw(m), flags: line.slice(m.indices[3][0], m.indices[3][1]), index: m.index });
     }
 
     // `new RegExp("pattern"...)` / `RegExp("pattern"...)`
     // Inside a string literal, regex metacharacters are double-escaped
     // (e.g. `"\\d+"` represents the regex `\d+`). Collapse one level of
     // backslash escaping before pattern-matching.
-    const ctorRe = /\b(?:new\s+)?RegExp\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
+    const ctorRe = /\b(?:new\s+)?RegExp\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1(?:\s*,\s*(['"`])([ ]*)\3)?/gd;
     while ((m = ctorRe.exec(code)) !== null) {
-      out.push({ pattern: this._unescapeStringLiteral(raw(m)), index: m.index });
+      // flags only when the second argument is a string literal; a variable means "flags unknown", analysed without them
+      const flags = m.indices[4] ? line.slice(m.indices[4][0], m.indices[4][1]) : '';
+      out.push({ pattern: this._unescapeStringLiteral(raw(m)), flags, index: m.index });
     }
 
     // Python: `re.compile(r"pattern")` / `re.compile("pattern")`
@@ -301,7 +300,10 @@ class RedosModule extends BaseModule {
 
   _verdictMessage(verdict, pat) {
     const shown = this._truncate(pat);
-    if (verdict.kind === 'polynomial') return `Overlapping repeats in regex — polynomial (quadratic or worse) backtracking on a failing match: /${shown}/`;
+    if (verdict.kind === 'polynomial') {
+      const degree = verdict.degree ? `degree ${verdict.degree} (the outer repeat's bound)` : 'at least quadratic';
+      return `Overlapping repeats in regex — polynomial backtracking, ${degree}, on a failing match: /${shown}/`;
+    }
     const lead = verdict.shape === 'alternation' ? 'Alternation with overlapping branches inside quantifier' : 'Nested quantifier in regex';
     if (verdict.uncertain) return `${lead} — possible exponential backtracking, but a lookaround guards the repeat and was not modelled: /${shown}/`;
     return `${lead} — catastrophic (exponential) backtracking risk: /${shown}/`;

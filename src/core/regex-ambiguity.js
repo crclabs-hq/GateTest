@@ -159,7 +159,7 @@ function loopFinding(g, found, cont) {
   }
   if (!kind) return null;
   const bodyAll = mask((c) => alphabetOf(g.alts.flat()).has(c));
-  const failure = continuationFailure(cont, bodyFirst, bodyAll); // can anything after the repeat fail?
+  const failure = continuationFailure(cont, bodyFirst, bodyAll, g.alts); // can anything after the repeat fail?
   if (!failure) return null;
   return { kind, shape, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
 }
@@ -184,13 +184,28 @@ function adjacentFinding(seq, cont) {
     for (let j = i + 1; j < seq.length; j += 1) {
       const b = seq[j];
       if (b.t === 'q' && b.max === INF && b.node.t === 'set' && overlap(a.node.m, b.node.m)) {
-        if (continuationFailure(seq.slice(j + 1).concat(cont), a.node.m)) return { kind: 'polynomial', shape: 'adjacent', uncertain: false };
+        if (continuationFailure(seq.slice(j + 1).concat(cont), a.node.m, a.node.m, [[a.node]])) return { kind: 'polynomial', shape: 'adjacent', uncertain: false };
         break;
       }
       if (!nullable(b) || b.t === 'empty') break;
     }
   }
   return null;
+}
+
+/**
+ * A BOUNDED outer repeat over an ambiguous inner repeat (`(a+){1,5}b`): the inner run can be split among at most
+ * `max` iterations, so the cost is polynomial of degree `max` (measured: degree 5, 160 characters cost 4 CPU s),
+ * not exponential. `(a{1,3}){1,3}b` has no unbounded inner repeat and is constant.
+ */
+function boundedFinding(n, cont) {
+  const g = n.node;
+  const bodyFirst = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
+  if (!g.alts.some((seq) => unboundedInside(seq, [], bodyFirst, false))) return null;
+  const bodyAll = mask((c) => alphabetOf(g.alts.flat()).has(c));
+  const failure = continuationFailure(cont, bodyFirst, bodyAll, g.alts);
+  if (!failure) return null;
+  return { kind: 'polynomial', shape: 'nested', degree: n.max, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
 }
 
 /** Visit every unbounded-quantified group that something can still fail after. */
@@ -207,6 +222,10 @@ function walk(alts, contParent, found) {
         const f = loopFinding(n.node, found, cont);
         if (f && (!found.hit || (f.kind === 'exponential' && found.hit.kind !== 'exponential'))) found.hit = f;
       }
+      if (n.t === 'q' && n.max !== INF && n.max >= 2 && n.node.t === 'group' && !found.hit) {
+        const f = boundedFinding(n, cont);
+        if (f) found.hit = f;
+      }
       const inner = n.t === 'q' ? n.node : n;
       if (inner.t === 'group') walk(inner.alts, cont, found);
     }
@@ -217,19 +236,19 @@ function walk(alts, contParent, found) {
  * @returns {{ kind: 'exponential'|'polynomial'|null, shape: 'nested'|'alternation'|null,
  *             uncertain: boolean, unknown: boolean }}
  */
-function analyzeRegex(src) {
+function analyzeRegex(src, flags = '') {
   const none = { kind: null, shape: null, uncertain: false, unknown: false };
   const text = String(src);
   if (text.length > MAX_LENGTH) return { ...none, unknown: true };
   let ast;
-  try { ast = new Parser(text).parse(); } catch (e) {
+  try { ast = new Parser(text, String(flags)).parse(); } catch (e) {
     // too deep is NOT CHECKED; text that is not a regex at all (a division the extractor took for one) is nothing to check
     return e instanceof TooComplex ? { ...none, unknown: true } : none;
   }
   const found = { hit: null, unknown: false };
   try { walk(ast, [], found); } catch { return { ...none, unknown: true }; }
   if (!found.hit) return { ...none, unknown: found.unknown };
-  return { kind: found.hit.kind, shape: found.hit.shape, uncertain: found.hit.uncertain, unknown: found.unknown };
+  return { kind: found.hit.kind, shape: found.hit.shape, uncertain: found.hit.uncertain, unknown: found.unknown, ...(found.hit.degree ? { degree: found.hit.degree } : {}) };
 }
 
 function nestedQuantifier(src) {

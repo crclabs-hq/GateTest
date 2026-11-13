@@ -47,7 +47,9 @@ function assertionHolds(node, input, pos, guardValue) {
   const wordAt = (i) => i >= 0 && i < input.length && isWord(input[i]);
   switch (node.k) {
     case 'end': return pos === input.length;
+    case 'mend': return pos === input.length || input[pos] === 10 || input[pos] === 13;
     case 'start': return false; // the repeat has consumed at least one character
+    case 'mstart': return pos > 0 && (input[pos - 1] === 10 || input[pos - 1] === 13);
     case 'wordb': return wordAt(pos - 1) !== wordAt(pos);
     case 'nwordb': return wordAt(pos - 1) === wordAt(pos);
     default: return guardValue;
@@ -68,14 +70,16 @@ function alphabetOf(nodes, out = new Set()) {
 const PROBE_BASE = [97, 48, 32, 65, 95, 45, 44, 46, 33, 10, 120, 98, 34, 39];
 
 /** @returns {'definite'|'maybe'|null} whether a failing continuation exists for a repeat over `bodyFirst`. */
-function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst) {
+function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []) {
   if (cont.length === 0) return null;
   const alphabet = alphabetOf(cont);
   const pool = [...new Set([...PROBE_BASE, ...alphabet])].filter((c) => c < 128);
   const runs = pool.filter((c) => bodyFirst[c]).slice(0, 12);
   // the next symbol must be one the repeat cannot take anywhere in its body, or it would simply continue
   // or one that can only START a further iteration (then the iteration needs more and can die there)
-  const nexts = [-1, ...pool.filter((c) => !bodyAll[c] || bodyFirst[c]).slice(0, 18)];
+  // A symbol the body takes completely on its own (`a` for `a+`) just extends the run: the repeat is maximal, so it is never the next symbol.
+  const completes = (c) => bodyAlts.some((seq) => matchSeq(seq, 0, [c], 0, true, (p) => p === 1));
+  const nexts = [-1, ...pool.filter((c) => !bodyAll[c] || (bodyFirst[c] && !completes(c))).slice(0, 18)];
   let maybe = false;
   for (const c of runs) {
     for (const f of nexts) {

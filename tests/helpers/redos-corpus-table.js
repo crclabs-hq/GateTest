@@ -33,6 +33,34 @@ module.exports = [
   // the string-literal idiom: `\\.` and `(?!\\1).` both take a backslash. Measured exponential (unterminated quote, backslash pairs).
   { re: "(['\"`])((?:\\\\.|(?!\\1).)*)\\1", verdict: 'exponential', attack: (n) => `'${rep('\\\\', n)}` },
 
+  // ---- round 3: lookaheads that name the repeat's own characters, flags, bounded outer repeats ----
+  // The greedy repeat consumes the whole run, so a lookahead that rejects the run's own characters is tested where it holds.
+  { re: '(a+)+(?!a)', verdict: 'linear', attack: (n) => `${rep('a', n)}b` },
+  { re: '(\\d+)+(?!\\d)', verdict: 'linear', attack: (n) => `${rep('1', n)}x` },
+  { re: '(\\w+)+(?!\\w)', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(\\d+)*(?![\\d])', verdict: 'linear', attack: (n) => `${rep('1', n)}x` },
+  { re: '(\\w+\\s?)*(?!\\w)', verdict: 'linear', attack: (n) => `${rep('a ', n)}!` },
+  { re: '(a+)+(?!b)', verdict: 'linear', attack: (n) => `${rep('a', n)}b` },
+  // ...but a lookahead that rejects a DIFFERENT character the run can be followed by, or anything required after it, still fails
+  { re: '(a+)+(?![a-z])', verdict: 'exponential', attack: (n) => `${rep('a', n)}b` },
+  { re: '(a+)+(?!a)b', verdict: 'exponential', attack: (n) => `${rep('a', n)}c` },
+  { re: '(a+)+(?!a)$', verdict: 'exponential', attack: (n) => `${rep('a', n)}c` },
+  { re: '(a+)+(?!a)(?:b|$)', verdict: 'exponential', attack: (n) => `${rep('a', n)}c` },
+  { re: '(\\w+\\s?)*(?!\\w)$', verdict: 'exponential', attack: (n) => `${rep('a ', n)}!` },
+  // flags
+  { re: '(a+)+A', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+A', flags: 'i', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '([a-z]+)+[A-Z]', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '([a-z]+)+[A-Z]', flags: 'i', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(.+)+\\n', verdict: 'exponential', attack: (n) => rep('a', n) },
+  { re: '(.+)+\\n', flags: 's', verdict: 'exponential', attack: (n) => rep('a', n) }, // no newline in the input: still fails
+  { re: '(a+)+$', flags: 'm', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  // a bounded outer repeat over an ambiguous inner one: polynomial of the outer bound's degree (sizes scaled so the probes finish)
+  { re: '(a+){1,2}b', verdict: 'quadratic', attack: (n) => `${rep('a', n <= 36 ? n : n)}cb` },
+  { re: '(a+){1,3}b', verdict: 'quadratic', attack: (n) => `${rep('a', n <= 36 ? n : Math.round(n / 20))}cb` },
+  { re: '(a+){1,5}b', verdict: 'quadratic', attack: (n) => `${rep('a', n <= 36 ? n : Math.round(n / 60))}cb` },
+  { re: '(a{1,3}){1,3}b', verdict: 'linear', attack: (n) => `${rep('a', n)}cb` },
+
   // ---- quadratic: the overlap cannot multiply across iterations ----
   { re: '\\s*(?:\\)|\\]|\\))*\\s*(?:\\|\\||\\?\\?)', verdict: 'quadratic', attack: (n) => `${rep(' ', n)}x||` }, // the required '||' appears later, so the engine cannot fail fast on its absence
   { re: 'a*a*b', verdict: 'quadratic', attack: (n) => `${rep('a', n)}cb` },

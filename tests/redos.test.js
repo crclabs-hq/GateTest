@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 
 const RedosModule = require('../src/modules/redos');
+const foreignMarkers = require('../src/core/foreign-markers');
 
 function makeResult() {
   return {
@@ -20,6 +21,15 @@ function run(projectRoot) {
   const result = makeResult();
   return mod.run(result, { projectRoot }).then(() => result);
 }
+
+// The runner honours `// redos-ok` through the shared foreign-marker path; apply it the way the runner does.
+async function runMarked(root, trusted = true) {
+  const r = await run(root);
+  r.module = 'redos';
+  foreignMarkers.applyToResult(r, { read: (f) => fs.readFileSync(path.join(root, f), 'utf8'), trusted });
+  return r;
+}
+const live = (r) => r.checks.filter((c) => c.passed === false && c.name && c.name.startsWith('redos:') && !c.suppressed);
 
 function write(root, rel, content) {
   const full = path.join(root, rel);
@@ -179,22 +189,25 @@ describe('RedosModule — suppressions and exemptions', () => {
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rdos-supp-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('respects `// redos-ok` on the same line', async () => {
+  it('respects `// redos-ok` on the same line, and counts it as a suppression', async () => {
     write(tmp, 'src/a.ts', 'const re = /(\\w+)+$/; // redos-ok — checked against bounded input\n');
-    const r = await run(tmp);
-    const hits = r.checks.filter(
-      (c) => c.passed === false && c.name && c.name.startsWith('redos:'),
-    );
-    assert.strictEqual(hits.length, 0);
+    const r = await runMarked(tmp);
+    assert.strictEqual(live(r).length, 0);
+    assert.strictEqual(foreignMarkers.summarize([r]).honoured, 1);
   });
 
-  it('respects `// redos-ok` on the preceding line', async () => {
+  it('respects `// redos-ok` on the preceding comment line', async () => {
     write(tmp, 'src/a.ts', '// redos-ok: the input is fixed-length\nconst re = /(\\w+)+$/;\n');
-    const r = await run(tmp);
-    const hits = r.checks.filter(
-      (c) => c.passed === false && c.name && c.name.startsWith('redos:'),
-    );
-    assert.strictEqual(hits.length, 0);
+    assert.strictEqual(live(await runMarked(tmp)).length, 0);
+  });
+
+  it('does NOT honour the marker two lines above, inside a string, or on an untrusted scan', async () => {
+    write(tmp, 'src/a.ts', '// redos-ok: too far away\nconst x = 1;\nconst re = /(\\w+)+$/;\n');
+    assert.strictEqual(live(await runMarked(tmp)).length, 1);
+    write(tmp, 'src/b.ts', "const re = /(\\w+)+$/; const why = 'redos-ok';\n");
+    assert.strictEqual(live(await runMarked(tmp)).filter((c) => c.file === 'src/b.ts').length, 1);
+    write(tmp, 'src/c.ts', 'const re = /(\\w+)+$/; // redos-ok\n');
+    assert.strictEqual(live(await runMarked(tmp, false)).filter((c) => c.file === 'src/c.ts').length, 1);
   });
 
   it('downgrades error → warning in test files', async () => {
