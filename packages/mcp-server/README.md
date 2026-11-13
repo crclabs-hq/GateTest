@@ -144,5 +144,4 @@ Once installed, ask your agent:
 ## Links
 
 - [gatetest.io](https://gatetest.io) — web scan, pricing, playground
-- [GitHub](https://github.com/crclabs-hq/gatetest) — source
-- [Issues](https://github.com/crclabs-hq/gatetest/issues)
+- [Support](https://gatetest.io/support) — bug reports and questions
