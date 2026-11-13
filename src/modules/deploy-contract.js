@@ -83,7 +83,7 @@ function commandOf(cmd) {
     else break;
   }
   if (i >= w.length) return null;
-  return { name: w[i].split('/').pop(), args: w.slice(i + 1) };
+  return { name: w[i].split('/').pop(), raw: w[i], args: w.slice(i + 1) };
 }
 
 // Flags that take a value, per tool. The value of an output flag is the file

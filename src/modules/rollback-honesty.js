@@ -10,6 +10,8 @@ const BaseModule = require('./base-module');
 const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+// One tokeniser for shell commands (Doctrine 4): defined in deployContract.
+const { splitCommands, commandOf } = require('./deploy-contract');
 
 // Patterns that indicate a rollback branch
 const ROLLBACK_MARKERS  = /rollback|revert|restore|fallback|previous|prev_sha|PREV_SHA|prev_version/i;
@@ -28,6 +30,170 @@ const DIFF_SHA_PATTERN  = /git\s+reset\s+--hard\s+\$(?:PREV|PREVIOUS|OLD|LAST|BE
 // BRANCH to structurally compare against the main deploy branch.
 const DOC_EXT_RE = /\.(md|mdx|rst|txt|adoc)$/i;
 
+// ─── announce-without-act ──────────────────────────────────────────────────
+// A branch that ANNOUNCES a rollback in printed text must, in the same failure
+// branch, perform an action that changes deployed state. Announcing forms are
+// claims (past or progressive); "manual rollback required", "NOT rolled back"
+// and "see the rollback runbook" are not.
+const ANNOUNCE_RE = /\b(?:rolled[\s-]*back|rolling[\s-]*back|reverted|reverting|rollback\s+(?:complete|completed|successful|succeeded|done|finished|ok)|restor(?:ed|ing)\s+(?:the\s+)?(?:to\s+|from\s+)?(?:previous|prior|last|backup|old|snapshot|known|version|release))\b/i;
+const NEGATED_RE = /\b(?:not|no|never|cannot|can't|couldn't|unable|failed\s+to|manual(?:ly)?|skip(?:ped)?|without|please|should|must)\b/i;
+// A database transaction the ENGINE rolled back on error ("the failing migration
+// is named above and its transaction rolled back", scripts/deploy/deploy-on-box.sh)
+// reports why a step failed; it is not a deploy rollback the script owes.
+const DB_TRANSACTION_RE = /\btransactions?\s+(?:was\s+|is\s+|were\s+|has\s+been\s+)?rolled[\s-]*back\b/gi;
+const PRINT_COMMANDS = new Set(['echo', 'printf', 'log', 'info', 'warn', 'say', 'notice', 'logger']);
+const FUNC_DEF_RE = /^\s*(?:function\s+)?([\w-]*(?:rollback|revert)[\w-]*)\s*(?:\(\s*\))?\s*\{/i;
+const BACKUP_ARG_RE = /bak|backup|prev|previous|old|rollback|last[-_]?good|\.orig|releases\//i;
+const SERVICE_VERBS = new Set(['restart', 'start', 'reload', 'stop', 'up', 'rollback', 'run']);
+const SERVICE_TOOLS = new Set(['systemctl', 'service', 'pm2', 'supervisorctl', 'docker', 'docker-compose', 'podman']);
+
+// The action a command performs on deployed state, as a short label, or null.
+function rollbackAction(cmd) {
+  const c = commandOf(cmd);
+  if (!c || PRINT_COMMANDS.has(c.name)) return null;
+  const { name, args } = c;
+  const label = `${name} ${args.slice(0, 3).join(' ')}`.trim();
+  if (name === 'git' && ['checkout', 'reset', 'switch', 'revert', 'restore'].includes(args[0])) return label;
+  if (name === 'ln' && args.some((a) => /^-[a-z]*s[a-z]*$/.test(a))) return label;
+  if (SERVICE_TOOLS.has(name) && (args.some((a) => SERVICE_VERBS.has(a)) || args.includes('--rollback'))) return label;
+  if (name === 'kubectl' && args.some((a) => ['undo', 'apply', 'set'].includes(a))) return label;
+  if (['mv', 'cp', 'rsync', 'tar', 'unzip'].includes(name) && args.some((a) => BACKUP_ARG_RE.test(a))) return label;
+  if (/^(?:pg_restore|mongorestore|mysqlrestore|restic|borg)$/.test(name)) return label;
+  if (['psql', 'mysql', 'sqlite3'].includes(name) && args.some((a) => a.startsWith('<') || a === '-f')) return label;
+  if (args.some((a) => /^(?:rollback|undo|revert)$|:rollback$/.test(a))) return label;
+  const script = ['bash', 'sh', 'zsh', 'source', '.'].includes(name) ? (args[0] || '') : c.raw;
+  if (/(?:rollback|revert|restore)/i.test(script.split('/').pop()) && /(?:^\.{0,2}\/|\.sh$)/.test(script)) return label;
+  return null;
+}
+
+const BLOCK_TOKEN_RE = /(?:^|[\s;&|(])(if|then|elif|else|fi|case|esac|while|until|for|do|done|\{|\})(?=$|[\s;&|)])|;;/g;
+const OPENERS = new Set(['if', 'case', 'while', 'until', 'for', '{']);
+const CLOSERS = new Set(['fi', 'esac', 'done', '}']);
+
+// A line reduced to its shell structure: quoted text, comments and ${...}
+// expansions removed, so a keyword inside an echo never opens a block.
+function blockTokens(line) {
+  const masked = line
+    .replace(/\$\{\{.*?\}\}|\$\{[^}]*\}/g, 'X')
+    .replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""')
+    .replace(/(^|\s)#.*$/, '$1');
+  const out = [];
+  const re = new RegExp(BLOCK_TOKEN_RE.source, 'g');
+  let m;
+  while ((m = re.exec(masked)) !== null) out.push(m[1] || ';;');
+  return out;
+}
+
+// The innermost block open at line `idx`, `{ body }` (`body` = first line of the
+// branch the line sits in), or null at top level.
+function enclosingBlock(lines, idx) {
+  const stack = [];
+  for (let i = 0; i <= idx; i++) {
+    for (const t of blockTokens(lines[i])) {
+      const top = stack[stack.length - 1];
+      if (OPENERS.has(t) && i < idx) stack.push({ body: i });
+      else if (CLOSERS.has(t) && i < idx) stack.pop();
+      else if (top && (t === 'then' || t === 'else' || t === 'elif' || t === ';;')) top.body = i;
+    }
+  }
+  return stack[stack.length - 1] || null;
+}
+
+// Last line of the branch holding line `idx`: the block's closer, or the
+// `else` / `elif` / `;;` that starts the next branch.
+function branchEnd(lines, idx) {
+  let depth = 0;
+  for (let i = idx; i < lines.length; i++) {
+    for (const t of blockTokens(lines[i])) {
+      if (OPENERS.has(t)) depth++;
+      else if (CLOSERS.has(t)) { if (depth === 0) return i; depth--; }
+      else if (depth === 0 && i > idx && (t === 'else' || t === 'elif' || t === ';;')) return i - 1;
+    }
+  }
+  return lines.length - 1;
+}
+
+// End line of a function whose `{` is on line `start`.
+function functionEnd(lines, start) {
+  let depth = 0;
+  for (let i = start; i < lines.length; i++) {
+    for (const t of blockTokens(lines[i])) {
+      if (OPENERS.has(t)) depth++;
+      else if (CLOSERS.has(t) && --depth <= 0) return i;
+    }
+  }
+  return lines.length - 1;
+}
+
+const YAML_BREAK_RE = /^\s*(?:-\s+)?(?:name|uses|if|with|env|id)\s*:/;
+// Top level: the run of lines around `idx` up to a blank line (or YAML key).
+function paragraph(lines, idx, yaml) {
+  const stop = (l) => l.trim() === '' || (yaml && YAML_BREAK_RE.test(l));
+  let a = idx;
+  let b = idx;
+  while (a > 0 && idx - a < 40 && !stop(lines[a - 1])) a--;
+  while (b < lines.length - 1 && b - idx < 40 && !stop(lines[b + 1])) b++;
+  return [a, b];
+}
+
+function branchLines(lines, idx, yaml) {
+  const blk = enclosingBlock(lines, idx);
+  return blk ? [blk.body, branchEnd(lines, idx)] : paragraph(lines, idx, yaml);
+}
+
+// The commands in the SAME branch as the announcement `cmds[i]` when it follows
+// `||`, `&&`, `;` or `then` on one line: that line's chain from the last `||`
+// (or `then`/`else`) boundary. null when it starts its own line (use the block).
+function chainOf(cmds, i) {
+  const joined = (k) => cmds[k].sep !== '\n' && cmds[k].sep !== '';
+  let first = i;
+  while (first > 0 && joined(first)) first--;
+  if (first === i) return null;
+  let end = i;
+  while (end + 1 < cmds.length && joined(end + 1)) end++;
+  let start = i;
+  while (start > first && cmds[start].sep !== '||' && !/^(?:then|else|elif|do)$/.test(cmds[start].words[0])) start--;
+  return cmds.slice(start, end + 1);
+}
+
+function announces(cmd) {
+  const c = commandOf(cmd);
+  if (!c || !PRINT_COMMANDS.has(c.name)) return false;
+  const text = c.args.join(' ').replace(DB_TRANSACTION_RE, 'transaction');
+  return ANNOUNCE_RE.test(text) && !NEGATED_RE.test(text);
+}
+
+// Every rollback "unit" in a script: each rollback()/revert() function, and each
+// announcement outside one, with the commands of its own branch.
+function rollbackUnits(content, yaml) {
+  const lines = content.split(/\r?\n/);
+  const opts = { quotesEndAtEol: yaml };
+  const cmds = splitCommands(content, opts);
+  const funcs = [];
+  lines.forEach((l, i) => {
+    const m = FUNC_DEF_RE.exec(l);
+    if (m) funcs.push({ name: m[1], start: i, end: functionEnd(lines, i), announce: null });
+  });
+  const units = [];
+  const seen = new Set();
+  cmds.forEach((cmd, i) => {
+    if (!announces(cmd)) return;
+    const idx = cmd.line - 1;
+    const fn = funcs.find((f) => idx >= f.start && idx <= f.end);
+    if (fn) { fn.announce = fn.announce || cmd.line; return; }
+    const chain = chainOf(cmds, i);
+    const [a, b] = chain ? [idx, idx] : branchLines(lines, idx, yaml);
+    const key = chain ? `c${i}` : `b${a}-${b}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    units.push({ line: cmd.line, label: 'rollback branch', cmds: chain || splitCommands(lines.slice(a, b + 1).join('\n'), opts) });
+  });
+  for (const f of funcs) {
+    units.push({ line: f.start + 1, label: `${f.name}()`, announced: f.announce, cmds: splitCommands(lines.slice(f.start, f.end + 1).join('\n'), opts) });
+  }
+  return units;
+}
+
 class RollbackHonestyModule extends BaseModule {
   constructor() { super('rollbackHonesty', 'Rollback Honesty Checker'); }
 
@@ -36,7 +202,8 @@ class RollbackHonestyModule extends BaseModule {
     const deployFiles = this._findDeployFiles(root);
 
     if (deployFiles.length === 0) {
-      result.addCheck('rollback-no-deploy-scripts', true, { severity: 'info', fix: 'No deploy scripts found — nothing to validate' });
+      // Nothing to read is "not checked", never a pass (Doctrine 1).
+      this._notChecked(result, 'no deploy script or deploy workflow was found, so no rollback branch could be examined');
       return;
     }
 
@@ -49,14 +216,45 @@ class RollbackHonestyModule extends BaseModule {
     }
 
     if (!foundRollback) {
-      result.addCheck('rollback-none-found', true, { severity: 'info', fix: 'No rollback branches detected in deploy scripts' });
+      result.addCheck('rollback-none-found', true, { severity: 'info', fix: `Read ${deployFiles.length} deploy script(s); none announces or performs a rollback` });
     }
   }
 
   _analyzeScript(file, rel, result) {
     let content;
     try { content = fs.readFileSync(file, 'utf8'); } catch { return false; }
+    const units = this._checkUnits(content, file, rel, result);
+    return this._checkStructure(content, file, rel, result) || units;
+  }
 
+  /**
+   * Announce-without-act: a rollback branch (a rollback()/revert() function, or
+   * any branch that prints "rolled back"/"reverting"/...) must contain an action
+   * that changes deployed state. Both outcomes are explicit checks.
+   */
+  _checkUnits(content, file, rel, result) {
+    const units = rollbackUnits(content, /\.ya?ml$/i.test(rel));
+    for (const u of units) {
+      const actions = [...new Set(u.cmds.map(rollbackAction).filter(Boolean))];
+      if (actions.length > 0) {
+        result.addCheck(`rollback:performed:${rel}:${u.line}`, true, {
+          severity: 'info',
+          file,
+          message: `${rel}:${u.line}: ${u.label} performs a rollback: ${actions.join('; ')}`,
+        });
+      } else if (u.announced !== null) {
+        result.addCheck(`rollback:announces-without-action:${rel}:${u.announced || u.line}`, false, {
+          severity: 'error',
+          file,
+          line: u.announced || u.line,
+          fix: `${rel}:${u.announced || u.line}: announces a rollback (rolled back / reverting / restored) but the same branch performs none: no git checkout/reset to a previous ref, symlink swap, service restart, docker/kubectl/helm rollback, backup restore or database restore.\nA deploy that fails its health check and prints "rolled back" leaves production broken while the log says otherwise.\nFix: perform the rollback in this branch (e.g. git reset --hard "$PREV_SHA" && systemctl restart app), or print what really happened.`,
+        });
+      }
+    }
+    return units.length > 0;
+  }
+
+  _checkStructure(content, file, rel, result) {
     if (!ROLLBACK_MARKERS.test(content)) return false;
 
     // Split into logical sections — look for rollback blocks
@@ -233,6 +431,9 @@ class RollbackHonestyModule extends BaseModule {
     // scripts and CI workflows do.
     return this._collectFiles(root, ['*']).filter((full) => {
       const name = path.basename(full);
+      // A test file's fixture strings are not deploy scripts (self-scan: this
+      // repo's own tests/deploy-rules-*.test.js were read as deploys).
+      if (this._isTestPath(repoRelative(root, full))) return false;
       if (DOC_EXT_RE.test(name)) return false;
       return /\.(sh|bash)$/.test(name) || /deploy/.test(name.toLowerCase());
     });
