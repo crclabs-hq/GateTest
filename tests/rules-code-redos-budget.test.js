@@ -69,11 +69,15 @@ describe('redos analysis budget (counted steps)', () => {
       assert.strictEqual(a.unknown, false, `${n} characters`);
       assert.ok(a.steps >= n && a.steps <= n * 2, `${n} characters cost ${a.steps} steps`);
     }
-    for (const re of [`(a+)+$${lit(3000)}`, `${lit(3000)}(a+)+$`]) {
+    for (const re of [`(a+)+$${lit(3000)}`, `(a+)+$|${lit(3000)}`, `${lit(3000)}(a+)+$`]) {
       const a = analyzeRegex(re, '');
       assert.strictEqual(a.kind, 'exponential');
       assert.strictEqual(a.unknown, false);
       assert.ok(a.steps < 6000, `${a.steps} steps`);
+    }
+    // measured (corpus rows): an anchor then text that cannot match still backtracks exponentially, with or without `m`
+    for (const [re, flags] of [['(a+)+$x', ''], ['(a+)+$|x', ''], ['(a+)+$\\nfoo', ''], ['(a+)+$\\nfoo', 'm']]) {
+      assert.strictEqual(analyzeRegex(re, flags).kind, 'exponential', `${re} /${flags}`);
     }
   });
 

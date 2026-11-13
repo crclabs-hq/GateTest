@@ -122,8 +122,14 @@ module.exports = [
 
   // ---- round 6: a definite finding is kept however much other text there is, and literal text costs nothing ----
   // (long patterns are generated here, not typed; each row is measured with its own attack by the script below)
-  // (a literal tail straight after `$` can never match and V8 then fails at once, measured linear; the 3000-character
-  // `(a+)+$` + literal form is pinned in the budget test as the analysis's answer, and here the text sits beside the finding)
+  // an anchor followed by text that can never match does NOT make the finding go away: measured, the engine still tries every
+  // split of the run (exponential). The one case that looks linear is an input SHORTER than the pattern's minimum length (the
+  // engine rejects it before matching), so the 3000-character tail is attacked with an input longer than the whole pattern.
+  { re: `(a+)+$${LIT(3000)}`, verdict: 'exponential', attack: (n) => `${rep('a', n)}${rep('!', 3010)}` },
+  { re: '(a+)+$x', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+$|x', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+$\\nfoo', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+$\\nfoo', flags: 'm', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
   { re: `(a+)+$|${LIT(3000)}`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
   { re: `${LIT(3000)}(a+)+$`, verdict: 'exponential', attack: (n) => `${LIT(3000)}${rep('a', n)}!` },
   { re: `(a+)+$${rep('(a|a)*', 200)}`, verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
