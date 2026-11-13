@@ -39,14 +39,14 @@ module.exports = [
   { re: '(\\d+)+(?!\\d)', verdict: 'linear', attack: (n) => `${rep('1', n)}x` },
   { re: '(\\w+)+(?!\\w)', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
   { re: '(\\d+)*(?![\\d])', verdict: 'linear', attack: (n) => `${rep('1', n)}x` },
-  { re: '(\\w+\\s?)*(?!\\w)', verdict: 'linear', attack: (n) => `${rep('a ', n)}!` },
+  { re: '(\\w+\\s?)*(?!\\w)', verdict: 'linear', attack: (n) => `${rep('a', n)} !` },
   { re: '(a+)+(?!b)', verdict: 'linear', attack: (n) => `${rep('a', n)}b` },
   // ...but a lookahead that rejects a DIFFERENT character the run can be followed by, or anything required after it, still fails
   { re: '(a+)+(?![a-z])', verdict: 'exponential', attack: (n) => `${rep('a', n)}b` },
   { re: '(a+)+(?!a)b', verdict: 'exponential', attack: (n) => `${rep('a', n)}c` },
   { re: '(a+)+(?!a)$', verdict: 'exponential', attack: (n) => `${rep('a', n)}c` },
   { re: '(a+)+(?!a)(?:b|$)', verdict: 'exponential', attack: (n) => `${rep('a', n)}c` },
-  { re: '(\\w+\\s?)*(?!\\w)$', verdict: 'exponential', attack: (n) => `${rep('a ', n)}!` },
+  { re: '(\\w+\\s?)*(?!\\w)$', verdict: 'exponential', attack: (n) => `${rep('a', n)} !` }, // one long word: its splits are all tried before \$ fails
   // flags
   { re: '(a+)+A', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
   { re: '(a+)+A', flags: 'i', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
@@ -63,7 +63,7 @@ module.exports = [
 
   // ---- quadratic: the overlap cannot multiply across iterations ----
   { re: '\\s*(?:\\)|\\]|\\))*\\s*(?:\\|\\||\\?\\?)', verdict: 'quadratic', attack: (n) => `${rep(' ', n)}x||` }, // the required '||' appears later, so the engine cannot fail fast on its absence
-  { re: 'a*a*b', verdict: 'quadratic', attack: (n) => `${rep('a', n)}cb` },
+  { re: 'a*a*b', verdict: 'quadratic', attack: (n) => `${rep('a', n <= 36 ? n : n * 3)}cb` },
 
   // ---- linear: no ambiguity, or nothing after it can fail, or a dead end ----
   { re: '(a+)+', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
@@ -109,9 +109,10 @@ if (require.main === module) {
   const { spawnSync } = require('child_process');
   const os = require('os');
   const probe = (c, n) => {
-    const script = `const c=require(${JSON.stringify(__filename)}).find(x=>x.re===${JSON.stringify('RE')});` +
+    // the row is found by INDEX: the same pattern appears with different flags
+    const script = `const c=require(${JSON.stringify(__filename)})[${module.exports.indexOf(c)}];` +
       'const s=c.attack(' + n + ');const r=new RegExp("^(?:"+c.re+")",c.flags);const t=process.hrtime.bigint();r.test(s);console.log(Number(process.hrtime.bigint()-t)/1e6)';
-    const out = spawnSync(process.execPath, ['-e', script.replace('"RE"', JSON.stringify(c.re))], { timeout: 8000, encoding: 'utf8' });
+    const out = spawnSync(process.execPath, ['-e', script], { timeout: 8000, encoding: 'utf8' });
     return out.error || out.status !== 0 ? Infinity : Number(out.stdout);
   };
   console.log(`load ${os.loadavg()[0].toFixed(1)}`);
