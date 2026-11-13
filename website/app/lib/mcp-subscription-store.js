@@ -41,8 +41,11 @@ async function ensureSchema() {
  * Create-or-update an MCP subscription record (idempotent on
  * stripe_subscription_id — Stripe retries webhooks).
  *
- * On conflict, the api_key is preserved so the customer's existing key
- * is never rotated by a webhook retry.
+ * On conflict, the api_key AND the status are preserved: the key is never
+ * rotated by a webhook retry, and a replayed or late activation never moves a
+ * subscription backwards (only setMcpSubscriptionStatus, fed by the lifecycle
+ * events, changes status). The RETURNED api_key is the stored one: callers must
+ * deliver that key, never the one they generated.
  */
 async function upsertMcpSubscription(sql, opts) {
   const { stripeSubscriptionId, stripeCustomerId, apiKey, status, customerEmail } = opts || {};
@@ -56,7 +59,7 @@ async function upsertMcpSubscription(sql, opts) {
     VALUES (${stripeSubscriptionId}, ${stripeCustomerId || null}, ${apiKey}, ${safeStatus}, ${customerEmail || null})
     ON CONFLICT (stripe_subscription_id) DO UPDATE SET
       stripe_customer_id = COALESCE(EXCLUDED.stripe_customer_id, mcp_subscriptions.stripe_customer_id),
-      status             = EXCLUDED.status,
+      status             = mcp_subscriptions.status,
       customer_email     = COALESCE(EXCLUDED.customer_email, mcp_subscriptions.customer_email),
       updated_at         = NOW()
     RETURNING id, stripe_subscription_id, api_key, status`;
