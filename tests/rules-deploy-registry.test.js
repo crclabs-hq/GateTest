@@ -123,7 +123,7 @@ describe('a receiver is a router only with evidence', () => {
 
     test(`${name}: routers with evidence register, whatever they are called`, async () => {
       const files = {
-        'src/a.js': "const health = Router();\nhealth.get('/readyz', (req, res) => res.send('ok'));\n",
+        'src/a.js': "const health = Router();\nhealth.get('/readyz', (req, res) => res.send('ok'));\nmodule.exports = health;\n",
         'src/b.js': "const probes = getProbes();\nprobes.get('/livez2', async (request, reply) => reply.send('ok'));\n",
         'src/c.js': "import widgets from './widgets';\napp.use('/w', widgets);\n",
         'src/widgets.js': "const widgets = makeThing();\nwidgets.get('/ping2', handler);\nmodule.exports = widgets;\n",
@@ -141,12 +141,12 @@ describe('a receiver is a router only with evidence', () => {
 describe('name-only, factory-only and mount evidence each register (and override the client-name list)', () => {
   const CASES = {
     'a *Router name with a non-function handler': ["healthRouter.get('/health', ctrl.check);\n", '/health'],
-    'a factory-only router with an arbitrary name': ["const hz = express.Router();\nhz.get('/health', ctrl.check);\n", '/health'],
+    'a factory-only router with an arbitrary name': ["const hz = express.Router();\nhz.get('/health', ctrl.check);\nmodule.exports = hz;\n", '/health'],
     'a Hono app named api': ["const api = new Hono();\napi.get('/health', ctrl.check);\n", '/health'],
     'an express.Router named api, mounted from another file': ["const api = express.Router();\napi.get('/health', ctrl.check);\nmodule.exports = api;\n", '/v1/health', { 'src/app.js': "const api = require('./routes');\napp.use('/v1', api);\napp.get('/seed', h);\n" }],
-    'a local function factory (makeRouter) assigned to h': ["function makeRouter() {\n  return express.Router();\n}\nconst h = makeRouter();\nh.get('/health', ctrl.check);\n", '/health'],
-    'a local arrow factory assigned to h': ["const makeRouter = () => express.Router();\nconst h = makeRouter();\nh.get('/health', ctrl.check);\n", '/health'],
-    'a factory defined in another file': ["const h = makeRouter();\nh.get('/health', ctrl.check);\n", '/health', { 'src/lib.js': "export function makeRouter() { const r = Router(); return new Hono(); }\n" }],
+    'a local function factory (makeRouter) assigned to h': ["function makeRouter() {\n  return express.Router();\n}\nconst h = makeRouter();\nh.get('/health', ctrl.check);\nexport default h;\n", '/health'],
+    'a local arrow factory assigned to h': ["const makeRouter = () => express.Router();\nconst h = makeRouter();\nh.get('/health', ctrl.check);\nexport { h };\n", '/health'],
+    'a factory defined in another file': ["const h = makeRouter();\nh.get('/health', ctrl.check);\nmodule.exports = { h };\n", '/health', { 'src/lib.js': "export function makeRouter() { const r = Router(); return new Hono(); }\n" }],
   };
   for (const [name, Mod] of BOTH) {
     for (const [label, [code, url, extra]] of Object.entries(CASES)) {
@@ -163,6 +163,57 @@ describe('name-only, factory-only and mount evidence each register (and override
     for (const code of ["api.get('/health', (data) => data);\n", "const h = hash();\nh.get('/health', k);\n"]) {
       const r = await scan(DeployContract, { 'src/x.js': code, 'src/seed.js': "app.get('/seed', h);\n", 'scripts/deploy.sh': probe('http://localhost:3000/health') });
       assert.strictEqual(r.errors.length, 1, code);
+    }
+  });
+});
+
+describe('an unmounted router serves nothing; the prefix of a mount applies to any router', () => {
+  const SEED = "app.get('/seed', h);\n";
+  for (const [name, Mod] of BOTH) {
+    test(`${name}: a Router() never mounted and never exported does not satisfy a health URL (error); exported registers; mounted from another file registers`, async () => {
+      const handler = "x.get('/ready-probe', (req, res) => res.send('ok'));\n";
+      const unmounted = await scan(Mod, { 'src/x.js': 'const x = Router();\n' + handler, 'src/seed.js': SEED, 'scripts/deploy.sh': probe('http://localhost:3000/ready-probe') });
+      assert.strictEqual(unmounted.errors.length, 1);
+      for (const tail of ['module.exports = x;\n', 'export default x;\n', 'export { x };\n', 'exports.router = x;\n']) {
+        const r = await scan(Mod, { 'src/x.js': 'const x = Router();\n' + handler + tail, 'src/seed.js': SEED, 'scripts/deploy.sh': probe('http://localhost:3000/ready-probe') });
+        assert.deepStrictEqual(r.errors, [], tail);
+      }
+      const mounted = await scan(Mod, { 'src/x.js': 'const x = Router();\n' + handler, 'src/app.js': "const x = require('./x');\napp.use('/', x);\n", 'src/seed.js': SEED, 'scripts/deploy.sh': probe('http://localhost:3000/ready-probe') });
+      assert.deepStrictEqual(mounted.errors, []);
+    });
+
+    test(`${name}: an app (express(), new Hono()) serves by itself: unmounted and unexported still registers`, async () => {
+      for (const decl of ['const web = express();', 'const web = new Hono();']) {
+        const r = await scan(Mod, { 'src/x.js': `${decl}\nweb.get('/ready-probe', ctrl.check);\n`, 'src/seed.js': SEED, 'scripts/deploy.sh': probe('http://localhost:3000/ready-probe') });
+        assert.deepStrictEqual(r.errors, [], decl);
+      }
+    });
+  }
+
+  test('deployContract: app.use("/api", api) gives an api-named express.Router the prefix: /api/health passes and /health is the basepath error, as for a router named router', async () => {
+    for (const ident of ['api', 'router', 'healthRoutes']) {
+      const files = {
+        'src/routes.js': `const ${ident} = express.Router();\n${ident}.get('/health', ctrl.check);\nmodule.exports = ${ident};\n`,
+        'src/app.js': `const ${ident} = require('./routes');\napp.use('/api', ${ident});\napp.get('/seed', h);\n`,
+      };
+      const ok = await scan(DeployContract, { ...files, 'scripts/deploy.sh': probe('http://localhost:3000/api/health') });
+      assert.deepStrictEqual(ok.errors, [], ident);
+      const bad = await scan(DeployContract, { ...files, 'scripts/deploy.sh': probe('http://localhost:3000/health') });
+      assert.deepStrictEqual(bad.errors, ['deploy-contract:basepath:/health'], ident);
+    }
+  });
+
+  test('a factory exported from another file counts: exports.makeRouter = function, module.exports.makeRouter = arrow, export function', async () => {
+    const LIBS = {
+      'exports.makeRouter = function () { return express.Router(); };\n': 'const { makeRouter } = require("./lib");\n',
+      'module.exports.makeRouter = () => express.Router();\n': 'const { makeRouter } = require("./lib");\n',
+      'export function makeRouter() { return express.Router(); }\n': 'import { makeRouter } from "./lib";\n',
+    };
+    for (const [lib, imp] of Object.entries(LIBS)) {
+      for (const [name, Mod] of BOTH) {
+        const r = await scan(Mod, { 'src/lib.js': lib, 'src/h.js': `${imp}const h = makeRouter();\nh.get('/health', ctrl.check);\nexport default h;\n`, 'src/seed.js': SEED, 'scripts/deploy.sh': probe('http://localhost:3000/health') });
+        assert.deepStrictEqual(r.errors, [], `${name}: ${lib}`);
+      }
     }
   });
 });
