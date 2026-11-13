@@ -9,6 +9,7 @@
 
 const { references } = require('./guard-text');
 const { compileRegex } = require('./safe-regex-match');
+const { declarationCount } = require('./decl-index');
 
 const BUILTIN_CALLS = /^(?:typeof|String|Number|Boolean|parseInt|parseFloat|isNaN|isFinite|Array\.isArray|Number\.isNaN|Number\.isFinite|Number\.isInteger|JSON\.\w+|Object\.\w+|decodeURIComponent|encodeURIComponent|require|console\.\w+|log|Buffer\.\w+|path\.(?:join|resolve|normalize|basename|dirname|extname))$/;
 
@@ -132,25 +133,6 @@ function listAllows(m, r, ctx) {
 
 
 const pathBindCache = new WeakMap();
-
-/** How many lines declare `name` (variable, function, class, parameter, import, destructuring). */
-function declarationCount(masked, name) {
-  const n = name.replace(/\$/g, '\\$');
-  const res = [
-    new RegExp(`\\b(?:const|let|var|function|class)\\s+${n}\\b`),
-    new RegExp(`\\{[^}]*(?<![\\w$.])${n}(?![\\w$])[^}]*\\}\\s*=`),
-    new RegExp(`\\([^)]*(?<![\\w$.])${n}(?![\\w$])[^)]*\\)\\s*(?:=>|\\{)`),
-    new RegExp(`(?<![\\w$.])${n}\\s*=>`),
-    new RegExp(`\\bimport\\s+(?:\\*\\s+as\\s+)?${n}\\b|\\bimport\\s*\\{[^}]*(?<![\\w$.])${n}(?![\\w$])[^}]*\\}`),
-  ];
-  // An assignment after the declaration (`path = { ... }`, `basename += ''`) is a re-binding too.
-  const assign = new RegExp(`(?<![\\w$.])${n}\\s*(?:[-+*/%|&^]|\\?\\?|\\*\\*)?=(?![=>])`);
-  let count = 0;
-  for (const line of masked) {
-    if (line && (res.some((re) => re.test(line)) || assign.test(line))) count++;
-  }
-  return count;
-}
 
 /** Names Node's `path` module is bound to in this file, and names `basename` is bound to; unshadowed only. */
 function nodePathBindings(masked, lines) {
