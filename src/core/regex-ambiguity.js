@@ -102,7 +102,7 @@ function unboundedInside(seq, parentRest, outerFirst, anchoredIn, rootIn) {
  * Two branches of a repeated group match the same prefix AND the longer one's
  * remainder can still continue the loop. A remainder the loop cannot take
  * (`'(?:\\'|[^'])*'`: after a lone backslash the quote ends the loop) leaves a
- * dead end, which is linear.
+ * dead end, which costs O(1) per entry (constant, not growing with the input).
  */
 function branchesOverlap(rawA, rawB, bodyFirst) {
   const a = rawA.filter((n) => n.t !== 'empty' && n.t !== 'look');

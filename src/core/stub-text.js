@@ -32,7 +32,39 @@ const PROMPT_OTHER_RE = /SYSTEM_|systemMessage|\bsystem\s*[:=]|role\s*:\s*['"`](
 // Copy-bearing keys in component files: `label: "Coming soon"`, `description="..."`.
 const COPY_RE = /\b(?:label|title|description|body|text|heading|subtitle|caption|tagline|summary|cta)\s*[:=]/;
 const COPY_EXTS = new Set(['.tsx', '.jsx']);
-const STRING_RE = /(["'`])((?:\\[\s\S]|(?!\1)[^\\])*?)\1/g;
+/**
+ * The string literals on one line, as { index, quote, body }, by ONE left-to-right pass: an escape (`\x`)
+ * consumes two characters; a string ends at the first unescaped matching quote. A quote that never closes is
+ * remembered per quote character (`dead`) and not re-scanned, so every character is looked at a bounded number
+ * of times: at most one failing scan to the end of the line per quote kind, plus one pass over the matched
+ * strings. The regex this replaced (`(["'`])((?:\\[\s\S]|(?!\1)[^\\])*?)\1`) retried every later quote after a
+ * failed one and was quadratic on a line of escaped quotes (40,000 of them took seconds).
+ * `budget.steps` counts characters examined, so a test can assert the bound without a clock.
+ */
+function stringLiterals(line, budget = { steps: 0 }) {
+  const out = [];
+  const dead = new Set();
+  const n = line.length;
+  let i = 0;
+  while (i < n) {
+    const q = line[i];
+    budget.steps += 1;
+    if ((q !== '"' && q !== "'" && q !== '`') || dead.has(q)) { i += 1; continue; }
+    let j = i + 1;
+    let closed = -1;
+    while (j < n) {
+      budget.steps += 1;
+      const c = line[j];
+      if (c === '\\') { j += 2; continue; }
+      if (c === q) { closed = j; break; }
+      j += 1;
+    }
+    if (closed < 0) { dead.add(q); i += 1; continue; }
+    out.push({ index: i, quote: q, body: line.slice(i + 1, closed) });
+    i = closed + 1;
+  }
+  return out;
+}
 
 function phraseIn(text, kind) {
   const m = PHRASE_CI.exec(text) || TODO_CS.exec(text);
@@ -71,8 +103,8 @@ function windowSites(lines, maskedLines, kind, openRe, span, ok) {
     const open = ((lines[i].match(/`/g) || []).length % 2) === 1;
     const reach = open ? span : Math.min(span, 6);
     for (let j = i; j < Math.min(lines.length, i + reach); j += 1) {
-      for (const m of lines[j].matchAll(STRING_RE)) {
-        const phrase = phraseIn(m[2], kind);
+      for (const m of stringLiterals(lines[j])) {
+        const phrase = phraseIn(m.body, kind);
         if (phrase && ok(j, m.index)) out.push({ line: j + 1, kind, phrase });
       }
       if (kind === 'prompt' && j > i && !/["'`]/.test(lines[j])) {
@@ -108,4 +140,4 @@ function findStubText(lines, maskedLines, ext) {
   return all.filter((s) => (seen.has(s.line) ? false : (seen.add(s.line), true))).sort((a, b) => a.line - b.line);
 }
 
-module.exports = { findStubText };
+module.exports = { findStubText, stringLiterals };
