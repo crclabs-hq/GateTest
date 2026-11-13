@@ -258,7 +258,7 @@ const LANGUAGE_SPECS = {
       { name: 'force-try', pattern: /\btry!\s/, severity: 'warning',
         message: 'try! crashes on error — handle with do/catch or try?',
         suggestion: 'Use do { try ... } catch { ... } or try? for optional handling.' },
-      { name: 'force-unwrap', pattern: /!\s*(\.|\)|$|,)/, severity: 'info',
+      { name: 'force-unwrap', pattern: /!\s*(\.|\)|\r?$|,)/, severity: 'info',
         message: 'Force-unwrap — verify the value cannot be nil',
         suggestion: 'Use if-let, guard-let, or the nil-coalescing operator.' },
       { name: 'print-in-lib', pattern: /^\s*print\s*\(/, severity: 'info',
@@ -344,6 +344,7 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
   }
 
   let issuesFound = 0;
+  let infoFound = 0;
   let filesScanned = 0;
   let quieted = 0;
   // One lazily-read view of the whole repo per run, for proofs that must see
@@ -366,12 +367,13 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
     const tally = scanFile(spec, projectRoot, file, content, result, repo);
     issuesFound += tally.issues;
     quieted += tally.quieted;
+    infoFound += tally.infoNotes;
   }
 
   const quietNote = quieted > 0 ? `, ${quieted} matched line(s) judged the documented safe idiom` : '';
   result.addCheck(`${lang}:summary`, true, {
     severity: 'info',
-    message: `${spec.displayName}: scanned ${filesScanned} file(s), ${issuesFound} issue(s) found${quietNote}`,
+    message: `${spec.displayName}: scanned ${filesScanned} file(s), ${issuesFound} issue(s) found${infoFound > 0 ? `, ${infoFound} informational note(s)` : ''}${quietNote}`,
   });
 
   return { filesScanned, issuesFound };
@@ -419,6 +421,7 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
   const rawLines = content.split('\n');
   const maskedLines = maskedLinesFor(spec, content, relPath);
   let issues = 0;
+  let infoNotes = 0;
   let quieted = 0;
   // Rust keeps its unit tests INSIDE the source file, under
   // `#[cfg(test)] mod tests { … }` at the bottom. The path pattern cannot
@@ -464,18 +467,21 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
         if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
       }
 
-      const passed = severity === 'info';
-      result.addCheck(`${spec.name}:${p.name}:${relPath}:${i + 1}`, passed, {
+      // An info rule is a finding that does not block: `passed: false` with
+      // severity 'info' (TestResult.infoFindingChecks, the engine's one
+      // representation). Recording it as PASSED hid every advertised info rule
+      // (Console.WriteLine, println, print, puts, force-unwrap) from reports.
+      result.addCheck(`${spec.name}:${p.name}:${relPath}:${i + 1}`, false, {
         severity,
         file: relPath,
         line: i + 1,
         message: `[${spec.displayName}] ${p.message}${downgradeNote}`,
         suggestion: p.suggestion,
       });
-      if (!passed) issues += 1;
+      if (severity === 'info') infoNotes += 1; else issues += 1;
     }
   }
-  return { issues, quieted };
+  return { issues, quieted, infoNotes };
 }
 
 function collectLanguageFiles(projectRoot, extensions) {
