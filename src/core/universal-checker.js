@@ -43,6 +43,7 @@ const { readProjectTexts } = require('./caller-index');
 const { neutraliseRustLifetimes } = require('./language-rules/shared');
 const { maskLanguage, MASKED_LANGUAGES } = require('./language-rules/literal-mask');
 const { detectUnescapedSuper } = require('./language-rules/php-output');
+const { detectEmptyCatchAll } = require('./language-rules/csharp');
 const { GO_SPEC } = require('./language-rules/go');
 const { PYTHON_SPEC } = require('./language-rules/python');
 const { JAVA_SPEC } = require('./language-rules/java');
@@ -211,7 +212,7 @@ const LANGUAGE_SPECS = {
       { name: 'console-writeline', pattern: /^\s*Console\.WriteLine\s*\(/, severity: 'info',
         message: 'Console.WriteLine in library code — use a logger',
         suggestion: 'Use ILogger / Serilog / NLog for structured logs.' },
-      { name: 'catch-all', pattern: /catch\s*(\(\s*Exception[^)]*\))?\s*\{\s*\}/, severity: 'error',
+      { name: 'catch-all', detect: detectEmptyCatchAll, severity: 'error',
         message: 'Empty catch — silently swallows errors',
         suggestion: 'Log, re-throw, or handle explicitly. Never swallow.' },
       { name: 'catch-exception', pattern: /catch\s*\(\s*Exception\s+\w+\s*\)/, severity: 'warning',
