@@ -37,16 +37,25 @@ function importBindings(lines) {
   return map;
 }
 
-function loadTarget(abs, rel, cache) {
+/**
+ * Read a candidate import target, or null. Containment is judged on the REAL
+ * path: a symlink in the repository that points outside the project root is
+ * not followed, and anything that is not a regular file (FIFO, directory,
+ * device) or is larger than MAX_BYTES is not read.
+ */
+function loadTarget(abs, realRoot, cache) {
   if (cache.has(abs)) return cache.get(abs);
   let target = null;
   try {
-    const st = fs.statSync(abs);
-    if (st.isFile() && st.size <= MAX_BYTES) {
-      const content = fs.readFileSync(abs, 'utf-8');
-      target = { lines: content.split(/\r?\n/), masked: maskSource(content, rel).split(/\r?\n/) };
+    const real = fs.realpathSync(abs);
+    if (real.startsWith(realRoot + path.sep)) {
+      const st = fs.lstatSync(real);
+      if (st.isFile() && st.size <= MAX_BYTES) {
+        const content = fs.readFileSync(real, 'utf-8');
+        target = { lines: content.split(/\r?\n/), masked: maskSource(content, path.relative(realRoot, real)).split(/\r?\n/) };
+      }
     }
-  } catch { /* unreadable: not resolvable */ }
+  } catch { /* unreadable or missing: not resolvable */ }
   cache.set(abs, target);
   return target;
 }
@@ -61,6 +70,7 @@ function loadTarget(abs, rel, cache) {
  */
 function makeImportResolver({ projectRoot, file, lines, cache }) {
   const root = path.resolve(projectRoot);
+  let realRoot = null;
   let bindings = null;
   return (name) => {
     bindings = bindings || importBindings(lines);
@@ -69,7 +79,8 @@ function makeImportResolver({ projectRoot, file, lines, cache }) {
     for (const suffix of SUFFIXES) {
       const abs = path.resolve(path.dirname(file), binding.spec + suffix);
       if (!abs.startsWith(root + path.sep)) return null;
-      const target = loadTarget(abs, path.relative(root, abs), cache);
+      try { realRoot = realRoot || fs.realpathSync(root); } catch { return null; }
+      const target = loadTarget(abs, realRoot, cache);
       if (target) return { lines: target.lines, masked: target.masked, name: binding.exported };
     }
     return null;
