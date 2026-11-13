@@ -99,6 +99,65 @@ describe('registry sees routes on any router-like identifier', () => {
   });
 });
 
+describe('a receiver is a router only with evidence', () => {
+  const REAL = "const app = express();\napp.get('/ready', (req, res) => res.send('ok'));\n";
+  const BOGUS = [
+    "db.get('/health', cb);",
+    "kv.get('/health', 1);",
+    "service.get('/health', 1);",
+    "tmpl.get('/health', 'a');",
+    "x.get('/health', y);",
+    "jQuery.get('/health', cb);",
+    "$.get('/health', function (data) { render(data); });",
+    "fetchMock.get('/health', 200);",
+    "rest.get('/health', (req, res, ctx) => res(ctx.json({ ok: true })));",
+    "nock.get('/health', 200);",
+  ];
+  for (const [name, Mod] of BOTH) {
+    for (const line of BOGUS) {
+      test(`${name}: \`${line}\` registers nothing, so a wrong health URL still fires`, async () => {
+        const r = await scan(Mod, { 'src/server.js': REAL + line + '\n', 'scripts/deploy.sh': probe('http://localhost:3000/health') });
+        assert.strictEqual(r.errors.length, 1, line);
+      });
+    }
+
+    test(`${name}: routers with evidence register, whatever they are called`, async () => {
+      const files = {
+        'src/a.js': "const health = Router();\nhealth.get('/readyz', (req, res) => res.send('ok'));\n",
+        'src/b.js': "const probes = getProbes();\nprobes.get('/livez2', async (request, reply) => reply.send('ok'));\n",
+        'src/c.js': "import widgets from './widgets';\napp.use('/w', widgets);\n",
+        'src/widgets.js': "const widgets = makeThing();\nwidgets.get('/ping2', handler);\nmodule.exports = widgets;\n",
+        'src/d.js': "app.get('/seed', h);\n",
+      };
+      for (const url of ['/readyz', '/livez2', '/w/ping2', '/seed']) {
+        const r = await scan(Mod, { ...files, 'scripts/deploy.sh': probe(`http://localhost:3000${url}`) });
+        assert.deepStrictEqual(r.errors, [], url);
+        assert.deepStrictEqual(r.warnings, [], url);
+      }
+    });
+  }
+});
+
+describe('file-system routes are complete knowledge', () => {
+  const next = () => {
+    const files = {
+      'app/api/health/route.ts': 'export async function GET() { return Response.json({ ok: true }); }',
+      'app/api/users/route.ts': 'export async function GET() { return Response.json([]); }',
+    };
+    for (let i = 0; i < 80; i++) files[`app/components/C${i}.tsx`] = `export const C${i} = () => null;\n`;
+    return files;
+  };
+  for (const [name, Mod] of BOTH) {
+    test(`${name}: a Next app with 2 route files and 80 components: a wrong /api/ready is an ERROR; the real /api/health is fine`, async () => {
+      const wrong = await scan(Mod, { ...next(), 'scripts/deploy.sh': probe('http://localhost:3000/api/ready') });
+      assert.strictEqual(wrong.errors.length, 1);
+      assert.strictEqual(wrong.notChecked, undefined);
+      const right = await scan(Mod, { ...next(), 'scripts/deploy.sh': probe('http://localhost:3000/api/health') });
+      assert.deepStrictEqual(right.errors, []);
+    });
+  }
+});
+
 describe('segment matching: optional params, Express 5 groups, splats', () => {
   const YES = [
     ['/users', '/users/:id?'], ['/users/5', '/users/:id?'],

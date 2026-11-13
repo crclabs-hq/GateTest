@@ -28,6 +28,8 @@ const CLIENTS = new Set([
   'axios', 'api', 'http', 'https', 'request', 'supertest', 'fetch', 'client', '$', 'page', 'cy', 'got', 'ky', 'superagent',
   'agent', 'res', 'req', 'response', 'ctx', 'window', 'document', 'headers', 'params', 'searchParams', 'cache', 'map', 'redis',
   'localStorage', 'sessionStorage', 'cookies', 'session', 'env', 'process', 'config', 'store',
+  // test doubles (they take a path and a canned response, they serve nothing)
+  'rest', 'graphql', 'fetchMock', 'nock', 'mock', 'msw', 'jQuery',
 ]);
 const ID = '[A-Za-z_$][\\w$]*';
 const ROUTE_CALL = new RegExp(`(?<![\\w$.)\\]])(${ID})\\s*\\.\\s*(${VERBS}|use|route)\\s*\\(\\s*(['"\`])(\\/[^'"\`\\n]*)\\3\\s*([,)])`, 'g');
@@ -36,6 +38,15 @@ const ROUTE_OBJECT = /\.route\(\s*\{[^}]*?\burl\s*:\s*(['"`])(\/[^'"`\n]*)\1/g;
 const ROUTER_DECL = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*(?::[^=\\n]+)?=\\s*(?:await\\s+)?(?:new\\s+)?(?:express\\s*\\(|(?:express\\s*\\.\\s*)?Router\\s*\\(|(?:Open[Aa][Pp][Ii])?Hono\\b|[Ff]astify\\s*\\(|Elysia\\b|Koa\\b|KoaRouter\\b|createRouter\\s*\\(|createApp\\s*\\(|polka\\s*\\(|restify\\s*\\.\\s*createServer|connect\\s*\\()`, 'g');
 // A registration whose path is not a literal: `app.get(path, h)`, `` app.get(`/x/${y}`, h) ``.
 const DYNAMIC_CALL = new RegExp(`(?<![\\w$.)\\]])(${ID})\\s*\\.\\s*(?:get|post|put|patch|delete|all)\\s*\\(\\s*(?:\`[^\`\\n]*\\$\\{|${ID}(?:\\.${ID})*\\s*,)`, 'g');
+// A receiver is a ROUTER only with evidence: a conventional router name, assigned
+// from a known factory in the file, mounted somewhere in the repo
+// (`app.use('/x', ident)`, `.route('/x', ident)`, `.register(ident)`), or given a
+// handler that is a function taking a request/response-shaped parameter. A data
+// store or a test double that happens to have a `.get('/health', 1)` is none of
+// these and registers nothing.
+const CONVENTIONAL_ROUTER = /^(?:app|server|router|fastify|hono|routes?|\w+Router|\w+Routes)$/;
+const REQUEST_HANDLER = /^\s*(?:async\s*)?(?:function\s*\w*\s*)?\(\s*(?:\{[^)]*\}|(?:req|request|_req|ctx|c|context|event|ev)\b[^)]*)\)\s*(?:=>|\{)|^\s*(?:async\s*)?(?:req|request|ctx|c)\s*=>/;
+const MOUNTED_IDENT = new RegExp(`\\.\\s*(?:use|route|register)\\s*\\(\\s*(?:(['"\`])[^'"\`\\n]*\\1\\s*,\\s*)?(${ID})\\s*[,)]`, 'g');
 const DECORATOR_ROUTES = /@(?:Controller|Get|Post|Put|Patch|Delete)\s*\(/;
 const AUTOLOAD = /autoload|require-all|requireDirectory|readdirSync\([^)]*(?:route|controller)/i;
 // Base path / prefix detection (strict: used by the basePath-mismatch check)
@@ -72,22 +83,27 @@ function scanFile(content, file, out) {
   let m;
   ROUTER_DECL.lastIndex = 0;
   while ((m = ROUTER_DECL.exec(code)) !== null) routers.add(m[1]);
+  const isRouter = (ident) => CONVENTIONAL_ROUTER.test(ident) || routers.has(ident) || out.mounted.has(ident);
 
   ROUTE_CALL.lastIndex = 0;
   while ((m = ROUTE_CALL.exec(code)) !== null) {
     const [, ident, verb, , route, follow] = m;
     if (CLIENTS.has(ident)) continue;
+    const after = code.slice(m.index + m[0].length, m.index + m[0].length + 200);
     if (verb === 'use' || verb === 'route') {
       if (follow === ',') {
         out.mounts.add(route.replace(/\/$/, '') || '/');
         // `app.use('/health', handler())` is a route; `app.use('/api', router)` only mounts one.
-        const bareIdent = /^\s*[A-Za-z_$][\w$.]*\s*[,)]/.test(code.slice(m.index + m[0].length));
-        if (verb === 'use' && !bareIdent) { record(out.routes, route, file); record(out.routes, route.replace(/\/$/, '') + '/*', file); }
-      } else if (verb === 'route') record(out.routes, route, file); // router.route('/x').get(...)
-    } else if (follow === ',' || routers.has(ident)) record(out.routes, route, file);
+        const bareIdent = /^\s*[A-Za-z_$][\w$.]*\s*[,)]/.test(after);
+        if (verb === 'use' && !bareIdent && isRouter(ident)) { record(out.routes, route, file); record(out.routes, route.replace(/\/$/, '') + '/*', file); }
+      } else if (verb === 'route' && isRouter(ident)) record(out.routes, route, file); // router.route('/x').get(...)
+    } else if (follow === ',' ? (isRouter(ident) || REQUEST_HANDLER.test(after)) : isRouter(ident)) record(out.routes, route, file);
   }
   CHAIN_CALL.lastIndex = 0;
-  while ((m = CHAIN_CALL.exec(code)) !== null) record(out.routes, m[2], file);
+  while ((m = CHAIN_CALL.exec(code)) !== null) {
+    const handler = code.slice(m.index + m[0].length, m.index + m[0].length + 200);
+    if (REQUEST_HANDLER.test(handler) || routers.size > 0 || /\b(?:app|router|express|fastify|Hono)\b/.test(code)) record(out.routes, m[2], file);
+  }
   ROUTE_OBJECT.lastIndex = 0;
   while ((m = ROUTE_OBJECT.exec(code)) !== null) record(out.routes, m[2], file);
 
@@ -120,22 +136,28 @@ function scanBases(code, file, out) {
  */
 function discoverRoutes(mod, root) {
   VARIANTS.clear();
-  const out = { routes: new Map(), bases: new Set(), baseFiles: new Map(), mounts: new Set(), incomplete: new Set(), sourceFiles: 0 };
-  for (const file of mod._collectFiles(root, SOURCE_EXTS)) {
-    const rel = repoRelative(root, file);
-    if (mod._isTestPath(rel)) continue;
+  const out = { routes: new Map(), bases: new Set(), baseFiles: new Map(), mounts: new Set(), incomplete: new Set(), sourceFiles: 0, fsRoutes: 0, mounted: new Set() };
+  const files = mod._collectFiles(root, SOURCE_EXTS).filter((f) => !mod._isTestPath(repoRelative(root, f)));
+  const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; /* error-ok — an unreadable file registers nothing */ } };
+  // Pass 1: which identifiers are mounted as routers anywhere in the repo.
+  for (const file of files) {
+    const code = stripComments(read(file));
+    MOUNTED_IDENT.lastIndex = 0;
+    let m;
+    while ((m = MOUNTED_IDENT.exec(code)) !== null) out.mounted.add(m[2]);
+  }
+  // Pass 2: the routes.
+  for (const file of files) {
     out.sourceFiles++;
-    const fsRoute = fileSystemRoute(rel);
-    if (fsRoute !== null) record(out.routes, fsRoute, file);
-    let content;
-    try { content = fs.readFileSync(file, 'utf8'); } catch { continue; } // error-ok — an unreadable file registers nothing
-    scanFile(content, file, out);
+    const fsRoute = fileSystemRoute(repoRelative(root, file));
+    if (fsRoute !== null) { record(out.routes, fsRoute, file); out.fsRoutes++; }
+    scanFile(read(file), file, out);
   }
   const others = mod._collectFiles(root, OTHER_LANG_EXTS).filter((f) => !mod._isTestPath(repoRelative(root, f)));
   if (others.length >= 5) out.incomplete.add(`${others.length} non-JavaScript source files: routes in other languages are not indexed`);
   return {
     routes: [...out.routes.keys()], routeFiles: out.routes, bases: [...out.bases], baseFiles: out.baseFiles,
-    mounts: [...out.mounts], incomplete: [...out.incomplete], sourceFiles: out.sourceFiles,
+    mounts: [...out.mounts], incomplete: [...out.incomplete], sourceFiles: out.sourceFiles, fsRoutes: out.fsRoutes,
   };
 }
 
@@ -155,7 +177,9 @@ function expandRoutes(routes, mounts) {
 function assessRegistry(d) {
   const n = d.routes.length;
   if (n === 0) return { state: 'unchecked', reason: `no route registrations were found in ${d.sourceFiles} JavaScript/TypeScript source file(s), so the route table cannot be compared` };
-  if (d.sourceFiles >= 25 && n < 10 && n * 20 < d.sourceFiles) {
+  // File-system routes (Next.js `app/**/route.ts`, `pages/api`) are KNOWN in full: every route file was
+  // listed, so a Next app with 80 component files and 2 route files is not "sparse".
+  if (!d.fsRoutes && d.sourceFiles >= 25 && n < 10 && n * 20 < d.sourceFiles) {
     return { state: 'unchecked', reason: `only ${n} route(s) were found in ${d.sourceFiles} source files: the route table is too sparse to compare against` };
   }
   if (d.incomplete.length > 0) {

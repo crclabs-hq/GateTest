@@ -69,6 +69,23 @@ describe('deployContract: route match is per path segment', () => {
   });
 });
 
+describe('tokeniser: quoting', () => {
+  const targets = (text) => DeployContract.requestCalls(text).map(c => c.targets);
+  test('a `;` / `|` / `&&` inside single or double quotes does not end the command', () => {
+    assert.deepStrictEqual(targets("curl -H 'A: b; c' http://x/health"), [['http://x/health']]);
+    assert.deepStrictEqual(targets('curl -H "A: b; c" http://x/health'), [['http://x/health']]);
+    assert.deepStrictEqual(targets("curl -H 'A: b | c && d' http://x/health"), [['http://x/health']]);
+  });
+  test('control: an UNQUOTED `;` does end it - the URL after it belongs to the next command', () => {
+    assert.deepStrictEqual(targets('curl -H A:b ; curl http://x/health'), [[], ['http://x/health']]);
+    assert.deepStrictEqual(targets("echo 'a'; curl http://x/health"), [['http://x/health']]);
+  });
+  test('an apostrophe inside double quotes (and vice versa) does not open a quote', () => {
+    assert.deepStrictEqual(targets(`curl -H "X: it's" http://x/health`), [['http://x/health']]);
+    assert.deepStrictEqual(targets(`curl -H 'X: say "hi"' http://x/health`), [['http://x/health']]);
+  });
+});
+
 describe('deployContract: a variable authority is skipped, not substituted', () => {
   test('quiet then fires: http://${HOST}:${PORT}/api/platform-status resolves to its path', async () => {
     const line = 'PREV="$(curl -s -m 5 "http://${HOST}:${ACTIVE_PORT}/api/platform-status")"\n';
