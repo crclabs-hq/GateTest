@@ -43,15 +43,14 @@ const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { guardCoversSink, taintedExpressions, wrappedBy } = require('../core/guard-coverage');
 const { gitignoreCovers } = require('../core/gitignore-covers');
+// REQUEST_DATA_RE: the one definition of "request data" for the sink rules.
+const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
 const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
-// Request-data expressions that taint a sink (one definition for the
-// path-traversal and prototype-pollution rules).
-const REQUEST_DATA_RE = /\b(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload)(?:\s*\.\s*[\w$]+)*/;
 const http = require('http');
 const https = require('https');
 
@@ -397,6 +396,9 @@ class SecurityModule extends BaseModule {
       ['prototype pollution', () => this._checkPrototypePollution(projectRoot, result)],
       // Path traversal — user-controlled path into a filesystem call
       ['path traversal', () => this._checkPathTraversal(projectRoot, result)],
+      // Request data reflected into an HTML response; a literal JWT secret
+      ['reflected XSS', () => this._checkReflectedXss(projectRoot, result)],
+      ['hardcoded JWT secret', () => this._checkHardcodedJwtSecret(projectRoot, result)],
       // Scan for hardcoded secrets, API keys, tokens, and passwords
       ['secret scan', () => this._scanForSecrets(projectRoot, result)],
       // Session tokens in URLs, configuration facts in responses, keys made
@@ -1374,6 +1376,54 @@ class SecurityModule extends BaseModule {
     }
     const isGuardOp = (cond, raw) => POISON.test(raw) || lists.some((n) => new RegExp(`\\b${n}\\b`).test(cond));
     return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp });
+  }
+
+  /**
+   * Reflected XSS — request data concatenated into an HTML string that
+   * res.send/write/end returns. Clean when each request-derived piece is
+   * wrapped in a recognised escaper (src/core/request-sink-rules.js).
+   */
+  _checkReflectedXss(projectRoot, result) {
+    this._requestSinkRule(projectRoot, result, findReflectedXss, {
+      id: 'reflected-xss',
+      message: (at) => `${at} HIGH: request data is concatenated into an HTML response body — a crafted value runs script in the visitor's browser (reflected XSS)`,
+      suggestion: 'Escape the value with an HTML escaper before it enters the markup (escapeHtml(value)), or send it as JSON / text/plain, or render through a template engine that escapes by default.',
+    });
+  }
+
+  /**
+   * Hard-coded JWT secret — `jwt.sign(payload, 'literal')` /
+   * `jwt.verify(token, 'literal')`. Anyone who can read the source can mint
+   * a valid token. A secret from the environment, a variable or a file is clean.
+   */
+  _checkHardcodedJwtSecret(projectRoot, result) {
+    this._requestSinkRule(projectRoot, result, findHardcodedJwtSecret, {
+      id: 'jwt-hardcoded-secret',
+      message: (at) => `${at} HIGH: the JWT signing/verification secret is a string literal in source — anyone who can read the code can forge tokens`,
+      suggestion: 'Read the secret from the environment or a secrets manager (process.env.JWT_SECRET) and rotate the one that was committed.',
+    });
+  }
+
+  /** Shared walk for the two rules above: one finding per file, test and scanner paths skipped. */
+  _requestSinkRule(projectRoot, result, finder, spec) {
+    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    for (const file of this._collectFiles(projectRoot, JS_SOURCE_EXTS)) {
+      const relPath = repoRelative(projectRoot, file);
+      if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
+      let content;
+      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      const lines = content.split(/\r?\n/);
+      const hit = finder(lines, this._maskedLines(content))[0];
+      if (!hit) continue;
+      result.addCheck(`security:${spec.id}:${relPath}:${hit.line}`, false, {
+        file: relPath,
+        impact: 'high',
+        line: hit.line,
+        severity: 'error',
+        message: spec.message(`${relPath}:${hit.line}`),
+        suggestion: spec.suggestion,
+      });
+    }
   }
 
   _checkFilePermissions(projectRoot, result) {
