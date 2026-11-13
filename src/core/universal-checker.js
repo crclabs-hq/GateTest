@@ -21,9 +21,11 @@
  * (`mask: true`): strings and comments are blanked by
  * src/core/source-strip.js before a rule sees the line, and a rule may be a
  * `detect(ctx)` function or carry a `quietIf(ctx)` that names the safe idiom
- * a matched line turned out to be. Ruby, PHP, C#, Kotlin and Swift still
- * match the raw line and have no measured fixtures yet. Any rule, in either
- * group, may also carry an `exempt(line, lines, i, match, content)` PROOF
+ * a matched line turned out to be. Ruby, PHP, C#, Kotlin and Swift match the
+ * masked line too (src/core/language-rules/literal-mask.js, their own literal
+ * syntax; interpolated code is kept, literal text is blanked); their
+ * detection tests are tests/rules-lang-*.test.js, not the recall corpus.
+ * Any rule, in either group, may also carry an `exempt(line, lines, i, match, content)` PROOF
  * that every match on the line is the legitimate form of the shape
  * (src/core/language-idioms.js, src/core/python-sql-safety.js; see
  * lineIsExempt below).
@@ -39,6 +41,7 @@ const { isTestPath } = require('./test-paths');
 const { maskSource } = require('./source-strip');
 const { readProjectTexts } = require('./caller-index');
 const { neutraliseRustLifetimes } = require('./language-rules/shared');
+const { maskLanguage, MASKED_LANGUAGES } = require('./language-rules/literal-mask');
 const { GO_SPEC } = require('./language-rules/go');
 const { PYTHON_SPEC } = require('./language-rules/python');
 const { JAVA_SPEC } = require('./language-rules/java');
@@ -391,6 +394,10 @@ function isTestFile(spec, relPath) {
  * kept) for a spec that matches on code only; null for the raw-line specs.
  */
 function maskedLinesFor(spec, content, relPath) {
+  // Ruby, PHP, C#, Kotlin and Swift have literal syntax the C-like stripper
+  // does not know (heredocs, %q, verbatim and interpolated strings); their
+  // own masker keeps interpolated code and blanks the rest.
+  if (MASKED_LANGUAGES.has(spec.name)) return maskLanguage(spec.name, content).split('\n');
   if (!spec.mask) return null;
   const src = spec.name === 'rust' ? neutraliseRustLifetimes(content) : content;
   return maskSource(src, relPath).split('\n');
