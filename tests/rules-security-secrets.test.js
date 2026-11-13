@@ -63,9 +63,28 @@ describe('secrets: public-by-design rests on the key own evidence (item 2)', () 
     const src = `module.exports = { algolia: { appId: 'A', apiKey: '${HEX32}' } };\n`;
     assert.strictEqual(blocking(await run({ 'www/d.config.js': src })).length, 0);
   });
-  it('CONTROL: the key own name says it is the search-only key', async () => {
-    const src = `const searchApiKey = '${HEX32}';\nconst ALGOLIA_SEARCH_API_KEY = '${HEX32}';\n`;
+  it('CONTROL: the key own name says it is ALGOLIA\'s search key', async () => {
+    const src = `const ALGOLIA_SEARCH_API_KEY = '${HEX32}';\nconst docsearchApiKey = '${HEX32}';\n`;
     assert.strictEqual(blocking(await run({ 'src/s.js': src })).length, 0);
+  });
+  it('a bare `search` name is NOT evidence: Bing, Azure and Elastic search keys are 32 hex secrets', async () => {
+    for (const name of ['searchApiKey', 'bingSearchApiKey', 'AZURE_SEARCH_API_KEY', 'ELASTIC_SEARCH_API_KEY', 'ALGOLIA_ADMIN_SEARCH_API_KEY']) {
+      assert.strictEqual(blocking(await run({ 'src/s.js': `const ${name} = '${HEX32}';\n` })).length, 1, name);
+    }
+  });
+  it('the key own admin/write name vetoes even inside an algolia block', async () => {
+    for (const name of ['adminApiKey', 'writeApiKey']) {
+      const src = `module.exports = {\n  algolia: {\n    appId: 'X',\n    ${name}: '${HEX32}',\n  },\n};\n`;
+      assert.strictEqual(blocking(await run({ 'src/c.js': src })).length, 1, name);
+    }
+  });
+  it('CONTROL: a YAML algolia block (Hugo / Jekyll) stays quiet; a sibling block fires', async () => {
+    const inside = `algolia:\n  appId: X\n  apiKey: "${HEX32}"\n`;
+    assert.strictEqual(blocking(await run({ 'config.yml': inside })).length, 0);
+    const outside = `algolia:\n  appId: X\nbilling:\n  apiKey: "${HEX32}"\n`;
+    assert.strictEqual(blocking(await run({ 'config.yml': outside })).length, 1);
+    const admin = `algolia:\n  appId: X\n  adminApiKey: "${HEX32}"\n`;
+    assert.strictEqual(blocking(await run({ 'config.yml': admin })).length, 1);
   });
 });
 

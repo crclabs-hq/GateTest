@@ -49,4 +49,11 @@ describe('secrets: vendor-documented example credentials are info (item 3)', () 
     const cs = await run({ 'src/aws.js': `const id = 'AKIAQ7X2P9M4REXAMPLE';\n` });
     assert.strictEqual(blocking(cs).length, 1);
   });
+  it('CONTROL: near-misses of the documented values are NOT reported as documented examples', async () => {
+    // Pins exact-value matching: a prefix / 12-character match would call these documented.
+    for (const v of ['AKIAIOSFODNN7EXAMPLF', 'AKIAIOSFODNN7EXAMPLE1', 'xAKIAIOSFODNN7EXAMPLE', 'AKIAIOSFODNN7EXAMPLD']) {
+      const cs = await run({ 'src/aws.js': `const k = '${v}';\n` });
+      assert.strictEqual(cs.filter((c) => /documented-example/.test(c.id)).length, 0, v);
+    }
+  });
 });

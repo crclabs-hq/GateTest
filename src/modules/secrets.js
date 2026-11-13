@@ -118,6 +118,8 @@ const JSX_FILE_RE = /\.[jt]sx$/i;
 const PUBLISHABLE_KEY_RE = /^pk_(?:live|test)_[A-Za-z0-9]+$/;
 const ALGOLIA_KEY_RE = /^[a-f0-9]{32}$/;
 const SEARCH_CONFIG_WINDOW = 6;
+// Tokens in a key's own name that mean it is NOT the public search key.
+const PRIVILEGED_KEY_TOKENS = new Set(['admin', 'write', 'secret', 'master', 'private']);
 
 /**
  * Files whose whole purpose is to hold key material. The line-pattern loop
@@ -820,20 +822,34 @@ class SecretsModule extends BaseModule {
     // "unlike algolia we use our own billing" hid a real key (2026-11-13).
     const window = lines.slice(Math.max(0, i - SEARCH_CONFIG_WINDOW), i + 1).join('\n');
     if (/\b(?:admin|write|secret)\b/i.test(window)) return false;
-    return this._nameSaysSearchOnly(lines[i], col) || this._inAlgoliaConfig(lines, masked, i, col);
+    // So can the key's OWN name: `adminApiKey`, `searchWriteApiKey`.
+    const name = this._keyNameTokens(lines[i], col);
+    if (name.some((t) => PRIVILEGED_KEY_TOKENS.has(t))) return false;
+    return this._nameSaysAlgoliaSearch(name) || this._inAlgoliaConfig(lines, masked, i, col);
   }
 
-  /** The key's own name carries a `search` token: `searchApiKey`, `ALGOLIA_SEARCH_API_KEY`. */
-  _nameSaysSearchOnly(line, col) {
+  /** Lower-case tokens of the identifier that precedes the `apiKey` keyword (camel, snake and kebab). */
+  _keyNameTokens(line, col) {
     const prefix = ((line || '').slice(0, col).match(/[\w$-]*$/) || [''])[0];
-    const tokens = prefix.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/).map((t) => t.toLowerCase());
-    return tokens.includes('search') && !tokens.some((t) => t === 'admin' || t === 'write');
+    return prefix.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/).filter(Boolean).map((t) => t.toLowerCase());
   }
 
   /**
-   * Is the key INSIDE an object literal that `algolia:` / `docsearch:` opens
-   * and that is still open at the key? Braces are read from the masked text
-   * (no string or comment braces); the opener's name from the raw line.
+   * The key's own name says it is ALGOLIA's public search key: `docsearch`,
+   * or `algolia` together with `search` (`ALGOLIA_SEARCH_API_KEY`). A bare
+   * `search` token is not enough: Bing, Azure and Elastic search keys are
+   * 32 hex too, and they are secrets.
+   */
+  _nameSaysAlgoliaSearch(tokens) {
+    return tokens.includes('docsearch') || (tokens.includes('algolia') && tokens.includes('search'));
+  }
+
+  /**
+   * Is the key INSIDE a config object that `algolia:` / `docsearch:` opens and
+   * that is still open at the key? A `{ ... }` object is read from the masked
+   * text (no string or comment braces), the opener's name from the raw line;
+   * with no enclosing brace at all the file is read as indentation-scoped
+   * YAML (Hugo / Jekyll `algolia:` blocks).
    */
   _inAlgoliaConfig(lines, masked, i, col) {
     const src = masked || lines.map((l) => (/^\s*(?:#|\/\/)/.test(l) ? '' : l));
@@ -846,6 +862,19 @@ class SecretsModule extends BaseModule {
           return /\b(?:algolia|docsearch)['"]?\s*[:=]$/i.test((lines[j] || '').slice(0, k).trimEnd());
         }
       }
+    }
+    return this._inYamlAlgoliaBlock(lines, i);
+  }
+
+  /** The nearest less-indented, non-comment line above is a bare `algolia:` / `docsearch:` key. */
+  _inYamlAlgoliaBlock(lines, i) {
+    const indent = (l) => l.length - l.trimStart().length;
+    const mine = indent(lines[i] || '');
+    if (mine === 0) return false;
+    for (let j = i - 1; j >= Math.max(0, i - SEARCH_CONFIG_WINDOW * 4); j--) {
+      const l = lines[j] || '';
+      if (!l.trim() || /^\s*#/.test(l) || indent(l) >= mine) continue;
+      return /^\s*(?:algolia|docsearch)\s*:\s*(?:#.*)?$/i.test(l);
     }
     return false;
   }
