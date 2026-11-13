@@ -24,7 +24,8 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
 // One tokeniser for shell commands (Doctrine 4): defined in deployContract.
-const { requestCalls, urlTarget, pathMatches } = require('./deploy-contract');
+const { requestCalls, urlTarget, splitUrl } = require('../core/shell-commands');
+const registry = require('../core/route-registry');
 
 // ─── patterns ─────────────────────────────────────────────────────────────
 
@@ -96,18 +97,6 @@ function isNonProbeFetch(matched, urlPath, after) {
 // Spring Boot Actuator, ASP.NET health checks, k8s conventions.
 const FRAMEWORK_BUILTIN_HEALTH = /^\/(?:actuator(?:\/.*)?|livez|readyz|healthz|health\/(?:live|ready)|_health|hc|ping)$/i;
 
-// Next.js App Router route file: app/api/health/route.ts → /api/health
-function nextjsRouteFromPath(rel) {
-  return rel
-    .replace(/\\/g, '/')
-    .replace(/^.*?app\//, '/')
-    .replace(/\/route\.(ts|js|tsx|jsx)$/, '')
-    .replace(/\/\(.*?\)/g, '');
-}
-
-// Express / Fastify route definitions
-const EXPRESS_HEALTH_RE = /(?:app|router|fastify)\s*\.\s*(?:get|all)\s*\(\s*['"`](\/[^'"`]+)['"`]/g;
-
 // ─── file categorisation ──────────────────────────────────────────────────
 
 // Path TOKENS, not substrings: `lower.includes('deploy')` matched
@@ -145,14 +134,11 @@ function isK8sFile(rel) {
 // A URL counts when it names a literal local host, or a path that reads like a
 // probe: `curl -fsSL https://api.github.com/repos/o/r` and
 // `curl "$RAW_BASE/integrations/husky/pre-push"` are downloads (self-scan).
-const LOCAL_HOST_RE = /^(?:localhost(?::\d+)?|127\.[0-9.]+(?::\d+)?|0\.0\.0\.0(?::\d+)?|\[::1\](?::\d+)?)$/;
 const BARE_PATH_RE = /^\/[a-z/_\-0-9]{1,60}$/i;
 function probePathOf(raw) {
-  const rest = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
-  const m = rest.match(/^(\$\{?[A-Za-z_]\w*\}?|[^/?#]*)(\/[^?#]*)?/);
-  const p = m && m[2];
-  if (!p || !BARE_PATH_RE.test(p)) return null;
-  return LOCAL_HOST_RE.test(m[1]) || PROBE_PATH_WORD_RE.test(p) ? p : null;
+  const u = splitUrl(raw);
+  if (u.path === null || !BARE_PATH_RE.test(u.path)) return null;
+  return u.local || PROBE_PATH_WORD_RE.test(u.path) ? u.path : null;
 }
 
 function harvestRequestCalls(content, yaml, add) {
@@ -176,7 +162,6 @@ class DeployScriptValidator extends BaseModule {
     const projectRoot = config.projectRoot;
 
     const deployHealthUrls = new Map(); // url → { file, line }
-    const registeredRoutes = new Set();
 
     const allFiles = this._collectFiles(projectRoot, ['*']);
     let deployFiles = 0;
@@ -232,22 +217,6 @@ class DeployScriptValidator extends BaseModule {
           }
         }
       }
-
-      // Harvest registered routes from app code
-      const ext = path.extname(file).toLowerCase();
-      if (['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs'].includes(ext)) {
-        // Next.js App Router
-        if (rel.match(/app\/.*route\.(ts|js|tsx|jsx)$/)) {
-          registeredRoutes.add(nextjsRouteFromPath(rel));
-        }
-
-        // Express / Fastify
-        EXPRESS_HEALTH_RE.lastIndex = 0;
-        let m2;
-        while ((m2 = EXPRESS_HEALTH_RE.exec(content)) !== null) {
-          registeredRoutes.add(m2[1]);
-        }
-      }
     }
 
     if (deployFiles === 0) {
@@ -264,20 +233,24 @@ class DeployScriptValidator extends BaseModule {
       return;
     }
 
-    // The route registry only understands Next.js / Express / Fastify. On a
-    // Spring / Django / Rails / Go repo it is EMPTY — not "no routes exist",
-    // but "GateTest cannot see them" — so a mismatch there is our blindness,
-    // reported as a warning; framework built-ins (Actuator, /livez) match.
-    const registryIsBlind = registeredRoutes.size === 0;
+    // The route registry (src/core/route-registry.js, shared with deployContract)
+    // reads JavaScript/TypeScript routes. On a Spring / Django / Rails / Go repo
+    // it finds none: "GateTest cannot see them", not "no routes exist", so that
+    // is NOT CHECKED; a registry that may be missing routes (a dynamic
+    // registration, other-language sources) downgrades a mismatch to a warning;
+    // framework built-ins (Actuator, /livez) always match.
+    const disc = registry.discoverRoutes(this, projectRoot);
+    const verdict = registry.assessRegistry(disc);
+    const registeredRoutes = registry.expandRoutes(disc.routes, disc.mounts);
+    const unmatched = [...deployHealthUrls].filter(([url]) => !FRAMEWORK_BUILTIN_HEALTH.test(url)
+      && !registeredRoutes.some(r => registry.pathMatches(url, r)));
+    if (unmatched.length > 0 && verdict.state === 'unchecked') {
+      this._notChecked(result, `${unmatched.length} of ${deployHealthUrls.size} health-check URL(s) could not be compared: ${verdict.reason}`);
+      return;
+    }
     let mismatches = 0;
-    for (const [url, { file, line }] of deployHealthUrls) {
-      // Segment match (deployContract's one definition): `/healthz` is not
-      // route `/health`, and `app.get('/')` serves only `/`.
-      const matched = registeredRoutes.has(url) ||
-        FRAMEWORK_BUILTIN_HEALTH.test(url) ||
-        Array.from(registeredRoutes).some(r => pathMatches(url, r));
-
-      if (!matched) {
+    for (const [url, { file, line }] of unmatched) {
+      {
         mismatches++;
         const candidates = Array.from(registeredRoutes)
           .filter(r => r.includes('health') || r.includes('ping') || r.includes('status'))
@@ -288,8 +261,8 @@ class DeployScriptValidator extends BaseModule {
           : ' No health-like routes found in codebase.';
 
         result.addCheck(`deploy-script-validator:mismatch:${url}`, false, {
-          severity: registryIsBlind ? 'warning' : 'error',
-          message: `Health-check URL \`${url}\` (from ${file}:${line}) has no matching registered route${registryIsBlind ? ' that GateTest can see (only Next.js/Express/Fastify routes are indexed)' : ''}.${candidateHint}`,
+          severity: verdict.state === 'complete' ? 'error' : 'warning',
+          message: `Health-check URL \`${url}\` (from ${file}:${line}) has no matching registered route${verdict.state === 'complete' ? '' : `. Not certain: ${verdict.reason}`}.${candidateHint}`,
           file,
           line,
           fix: `Either register a \`${url}\` route in your app, or update ${file} to use an existing route.`,

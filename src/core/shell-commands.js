@@ -1,0 +1,291 @@
+/**
+ * Shell command tokeniser — the ONE definition (Doctrine 4) of "what commands
+ * does this script text run", used by deployContract, deployScriptValidator and
+ * rollbackHonesty.
+ *
+ * `splitCommands` is one linear pass (a synchronous regex cannot be timed out,
+ * and the variable-length lookbehinds this replaced took 21 s on a 260 KB
+ * line). It tracks quotes, `$( )` nesting, comments, line continuations and the
+ * separators `; && || | & ( )` newline as characters. `quotesEndAtEol` (YAML)
+ * stops an apostrophe in prose swallowing the rest of the file. Each command is
+ * `{ words, line, sep }`, `sep` being the separator before it.
+ *
+ * `unwrap` peels the wrappers a command hides behind (ssh host "cmd", sudo,
+ * bash -c "cmd", docker/kubectl exec, env, timeout, nohup, git -C dir) down to
+ * the leaf commands that actually run. `isInert` says whether a leaf is
+ * read-only/print-only; everything else is treated as able to change state.
+ */
+
+'use strict';
+
+function splitCommands(text, opts = {}) {
+  const commands = [];
+  const modes = ['u'];
+  let words = [];
+  let word = null;
+  let line = 1;
+  let cmdLine = 1;
+  let sep = '';
+  const flushWord = () => { if (word !== null) { words.push(word); word = null; } };
+  const flushCmd = (next) => {
+    flushWord();
+    if (words.length) commands.push({ words, line: cmdLine, sep });
+    words = [];
+    sep = next;
+  };
+  const begin = () => { if (word === null) { word = ''; if (words.length === 0) cmdLine = line; } };
+  const add = (ch) => { begin(); word += ch; };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const mode = modes[modes.length - 1];
+    const next = text[i + 1];
+    if (ch === '\n') {
+      line++;
+      if ((mode === 'sq' || mode === 'dq') && !opts.quotesEndAtEol) { add(ch); continue; }
+      if (mode === 'sq' || mode === 'dq') modes.length = 1;
+      flushCmd('\n');
+    } else if (mode === 'sq') {
+      if (ch === "'") modes.pop(); else add(ch);
+    } else if (ch === '\\') {
+      if (next === '\n') { line++; i++; if (mode !== 'dq') flushWord(); } else if (next !== undefined) { add(next); i++; }
+    } else if (mode === 'dq') {
+      if (ch === '"') modes.pop();
+      else if (ch === '$' && next === '(') { modes.push('sub'); i++; flushCmd(''); } else add(ch);
+    } else if (ch === "'") { begin(); modes.push('sq'); }
+    else if (ch === '"') { begin(); modes.push('dq'); }
+    else if (ch === '#' && word === null) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; }
+    else if (ch === ' ' || ch === '\t' || ch === '\r') flushWord();
+    else if (ch === ';') flushCmd(';');
+    else if (ch === '|') { if (next === '|') { i++; flushCmd('||'); } else flushCmd('|'); }
+    else if (ch === '&') {
+      const prev = text[i - 1];
+      if (next === '&') { i++; flushCmd('&&'); } else if (prev === '>' || prev === '<' || next === '>') add(ch); else flushCmd('&');
+    } else if (ch === '(') { flushCmd('('); modes.push('sub'); }
+    else if (ch === ')') { flushCmd(')'); if (mode === 'sub') modes.pop(); }
+    else if (ch === '`') flushCmd('`');
+    else add(ch);
+  }
+  flushCmd('');
+  return commands;
+}
+
+// Structural words that may sit in front of the real command name.
+const PRE_COMMAND = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', '-']);
+
+// The command a split command runs, `{ name, raw, args }`, or null. Skips
+// structural keywords, `VAR=value` assignments and a YAML `key:` / list dash.
+function commandOf(cmd) {
+  const w = cmd.words;
+  let i = 0;
+  while (i < w.length) {
+    const t = w[i];
+    if (PRE_COMMAND.has(t) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || /^[\w.-]+:$/.test(t)) i++;
+    else break;
+  }
+  if (i >= w.length) return null;
+  return { name: w[i].split('/').pop(), raw: w[i], args: w.slice(i + 1) };
+}
+
+// Leading flags dropped (`valueFlags` take the next word too); a `--` ends them.
+function dropFlags(args, valueFlags) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-') && args[i] !== '--') i += valueFlags.has(args[i]) ? 2 : 1;
+  if (args[i] === '--') i++;
+  return args.slice(i);
+}
+
+const SSH_VALUE = new Set(['-i', '-p', '-o', '-l', '-F', '-J', '-L', '-R', '-D', '-b', '-c', '-e', '-m', '-S', '-w', '-W', '-E', '-B', '-I', '-O', '-Q']);
+const SUDO_VALUE = new Set(['-u', '-g', '-h', '-p', '-C', '-r', '-t', '-U', '-D']);
+const EXEC_VALUE = new Set(['-u', '-w', '-e', '-c', '-n', '--user', '--workdir', '--env', '--container', '--namespace', '--context']);
+const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
+const PLAIN_WRAPPERS = new Set(['nohup', 'time', 'command', 'exec', 'stdbuf', 'setsid', 'xargs', 'watch', 'builtin']);
+const SHELLS = /^(?:ba|z|da|k)?sh$/;
+
+// The words of the remote/inner command after `exec` in `docker exec c cmd`,
+// `docker compose exec svc cmd`, `kubectl exec pod -- cmd`; null when not an exec.
+function execInner(name, args) {
+  const rest = name === 'docker-compose' || (name === 'docker' && args[0] === 'compose') ? args.slice(name === 'docker' ? 1 : 0) : args;
+  if (!['docker', 'podman', 'kubectl', 'oc', 'docker-compose', 'compose'].includes(name) || rest[0] !== 'exec') return null;
+  const tail = rest.slice(1);
+  const dd = tail.indexOf('--');
+  if (dd >= 0) return tail.slice(dd + 1);
+  return dropFlags(tail, EXEC_VALUE).slice(1); // the first positional is the container / pod
+}
+
+// Peel wrappers: the leaf commands `cmd` really runs, as `{ name, raw, args, line, sep }`.
+function unwrap(cmd, depth = 0) {
+  const c = commandOf(cmd);
+  if (!c) return [];
+  const { name, args } = c;
+  const at = { line: cmd.line, sep: cmd.sep };
+  const leaf = [{ name, raw: c.raw, args, ...at }];
+  const again = (words) => (words.length > 0 && depth < 5 ? unwrap({ words, ...at }, depth + 1) : []);
+  const script = (text) => splitCommands(text).flatMap((x) => unwrap({ ...x, ...at }, depth + 1));
+  const innerOr = (words) => (words.length === 1 && /\s/.test(words[0]) ? script(words[0]) : again(words));
+  if (name === 'sudo' || name === 'doas') return again(dropFlags(args, SUDO_VALUE));
+  if (name === 'env') return again(dropFlags(args, new Set(['-u', '-C', '-S'])));
+  if (name === 'nice') return again(dropFlags(args, new Set(['-n'])));
+  if (name === 'timeout') return again(dropFlags(args, new Set(['-s', '-k'])).slice(1));
+  if (PLAIN_WRAPPERS.has(name)) return again(dropFlags(args, new Set()));
+  if (name === 'ssh') {
+    const rest = dropFlags(args, SSH_VALUE);
+    return rest.length > 1 ? innerOr(rest.slice(1)) : leaf;
+  }
+  if (SHELLS.test(name)) {
+    const k = args.findIndex((a) => /^-\w*c$/.test(a));
+    return k >= 0 && args[k + 1] !== undefined ? script(args[k + 1]) : leaf;
+  }
+  const inner = execInner(name, args);
+  if (inner !== null) return inner.length > 0 ? innerOr(inner) : leaf;
+  if (name === 'git') return [{ name, raw: c.raw, args: dropFlags(args, GIT_VALUE), ...at }];
+  return leaf;
+}
+
+// ─── inert = read-only or print-only ─────────────────────────────────────
+// A leaf command that cannot change deployed state. Everything NOT listed here
+// (an unknown script, `fly deploy`, `ansible-playbook`, `rm`, a function call)
+// is treated as able to change state: the rollback rule's job is to catch the
+// print-only lie with high precision, not to certify rollbacks.
+const INERT_NAMES = new Set([
+  'echo', 'printf', 'log', 'info', 'warn', 'say', 'notice', 'logger', 'tee', 'true', 'false', ':', 'sleep', 'exit', 'return',
+  'read', 'test', '[', '[[', ']', ']]', 'cd', 'pwd', 'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'date', 'sort',
+  'uniq', 'cut', 'tr', 'diff', 'stat', 'file', 'du', 'df', 'ps', 'uptime', 'whoami', 'id', 'hostname', 'uname', 'which', 'type',
+  'set', 'unset', 'export', 'local', 'declare', 'readonly', 'shift', 'wait', 'journalctl', 'basename', 'dirname', 'readlink',
+  'realpath', 'seq', 'jq', 'fi', 'done', 'esac', '}', ')', ';;', 'then', 'else', 'elif', 'do', 'if', 'while', 'until', 'for', 'case', 'in',
+]);
+const READONLY_SUB = {
+  git: new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'describe', 'ls-files', 'ls-remote', 'blame', 'shortlog', 'fetch', 'cat-file', 'name-rev', 'remote', 'branch', 'tag', 'config']),
+  docker: new Set(['ps', 'logs', 'inspect', 'images', 'version', 'info', 'stats', 'top', 'port', 'history']),
+  podman: new Set(['ps', 'logs', 'inspect', 'images', 'version', 'info']),
+  kubectl: new Set(['get', 'describe', 'logs', 'top', 'version', 'cluster-info', 'explain']),
+  systemctl: new Set(['status', 'is-active', 'is-enabled', 'is-failed', 'show', 'list-units', 'list-timers', 'cat']),
+  service: new Set(['status']),
+};
+const MUTATING_CURL = /^(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--json)$|^--(?:data|form)/;
+
+function curlIsInert(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (MUTATING_CURL.test(a) || /^-\w*[dFT]$/.test(a)) return false;
+    if ((a === '-X' || a === '--request') && !/^(?:GET|HEAD)$/i.test(args[i + 1] || '')) return false;
+    if (/^-X(?!GET$|HEAD$)/i.test(a) || /^--request=(?!GET$|HEAD$)/i.test(a)) return false;
+  }
+  return true;
+}
+
+function isInert(leaf, functions) {
+  const { name, args } = leaf;
+  if (INERT_NAMES.has(name)) return true;
+  if (name === 'curl') return curlIsInert(args);
+  if (name === 'wget') return args.includes('--spider') || (!args.some((a) => /^--(?:post|method)/.test(a)) && args.some((a) => /^-\w*O-$/.test(a)));
+  if (name === 'service') return args.includes('status');
+  if (name === 'kubectl' && args.includes('rollout')) return /^(?:status|history)$/.test(args[args.indexOf('rollout') + 1] || '');
+  if (READONLY_SUB[name]) {
+    const sub = args.find((a) => !a.startsWith('-'));
+    if (name === 'git' && ['branch', 'tag', 'remote', 'config'].includes(sub)) return args.filter((a) => !a.startsWith('-')).length <= 1 || args.includes('--get');
+    return sub !== undefined && READONLY_SUB[name].has(sub);
+  }
+  if (functions && functions.has(name) && !functions.active.has(name)) {
+    functions.active.add(name);
+    const calls = functions.get(name).flatMap((x) => unwrap(x));
+    const inert = calls.every((l) => isInert(l, { has: () => false, active: new Set() }));
+    functions.active.delete(name);
+    return inert;
+  }
+  return false;
+}
+
+// ─── request tools (curl, wget, httpie) ──────────────────────────────────
+// The value of an output flag is the file the body is written to, not the URL:
+// `curl -fsSL -o $OUT https://host/x.tgz` was once recorded as a health check
+// of "$OUT" (refs #771). `-sSo file`, `-XPOST`, `--max-time 5`, `--output=f`.
+const VALUE_SHORT = {
+  curl: 'AbcCdDeEFHKmoPQrtTuUwxXyYz',
+  wget: 'aABDeIilOoPQRTtUwX',
+  http: 'aAops', https: 'aAops', xh: 'aAops',
+};
+const VALUE_LONG = new Set([
+  'output', 'header', 'request', 'write-out', 'data', 'data-raw', 'data-binary', 'data-urlencode', 'data-ascii',
+  'user', 'user-agent', 'referer', 'max-time', 'connect-timeout', 'retry', 'retry-delay', 'retry-max-time',
+  'cacert', 'cert', 'key', 'resolve', 'proxy', 'proxy-user', 'cookie', 'cookie-jar', 'config', 'form',
+  'upload-file', 'limit-rate', 'range', 'unix-socket', 'dump-header', 'oauth2-bearer',
+  'output-document', 'timeout', 'tries', 'post-data', 'post-file', 'password', 'wait', 'waitretry', 'read-timeout',
+  'dns-timeout', 'bind-address', 'directory-prefix', 'auth', 'method',
+]);
+
+// The positional arguments of one request-tool call: neither a flag nor a flag's value.
+function positionals(tool, args) {
+  const valueShort = VALUE_SHORT[tool] || '';
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') { out.push(...args.slice(i + 1)); break; }
+    if (a === '--url' && args[i + 1] !== undefined) { out.push(args[++i]); continue; }
+    if (a.startsWith('--')) {
+      if (!a.includes('=') && VALUE_LONG.has(a.slice(2))) i++;
+    } else if (a.length > 1 && a[0] === '-') {
+      for (let k = 1; k < a.length; k++) {
+        if (valueShort.includes(a[k])) { if (k === a.length - 1) i++; break; }
+      }
+    } else if (!/^\d*[<>]/.test(a)) out.push(a);
+  }
+  return out;
+}
+
+const REQUEST_TOOLS = new Set(['curl', 'wget', 'http', 'https', 'xh']);
+// Commands that print or search text: `echo curl http://x/health` mentions a
+// tool, it does not run it.
+const TEXT_COMMANDS = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'man', 'which', 'type', 'log', 'warn', 'info', 'say', 'die', 'fail']);
+
+// A word with the JSON-array / Dockerfile / unit-file punctuation removed:
+// `["curl",` -> `curl`, `ExecStartPost=-/usr/bin/curl` -> `curl`.
+function bareWord(w) {
+  return w.replace(/^[[\]",]+|[[\]",]+$/g, '').replace(/^[A-Za-z_]\w*=-?/, '');
+}
+
+// The request-tool calls in one command, however it is wrapped: through
+// `unwrap` (ssh host "curl ...", docker exec c curl, sh -c '...'), else the tool
+// anywhere on a config line (`HEALTHCHECK ... CMD curl ...`, `ExecStartPost=`).
+function callsInCommand(cmd) {
+  const words = cmd.words.map(bareWord);
+  const first = commandOf({ words });
+  if (first && TEXT_COMMANDS.has(first.name)) return [];
+  const calls = unwrap({ ...cmd, words }).filter((l) => REQUEST_TOOLS.has(l.name))
+    .map((l) => ({ tool: l.name, targets: positionals(l.name, l.args), line: cmd.line }));
+  if (calls.length > 0) return calls;
+  const at = words.findIndex((w) => REQUEST_TOOLS.has(w.split('/').pop()));
+  if (at < 0) return [];
+  const tool = words[at].split('/').pop();
+  return [{ tool, targets: positionals(tool, words.slice(at + 1)), line: cmd.line }];
+}
+
+// Every request-tool call in `text`: `{ tool, targets, line }`, `targets` being
+// the positional arguments (the URL), never an output file or a header.
+function requestCalls(text, opts = {}) {
+  return splitCommands(text, opts).flatMap(callsInCommand);
+}
+
+// A positional that is a URL a deploy script can mean: `scheme://host/...`,
+// `localhost...`, `127.x...` or a `$VAR` base. Trailing `)` and `#fragment` end it.
+const URL_SHAPE = /^(?:https?:\/\/[^\s'"]+|localhost[^\s'"]*|127\.[0-9.]+[^\s'"]*|\$\{?[A-Z_]+\}?[^\s'"]*)$/;
+function urlTarget(raw) {
+  const t = String(raw).replace(/#.*$/, '').replace(/[)]+$/, '');
+  return URL_SHAPE.test(t) ? t : null;
+}
+
+// `{ host, path }` of a URL-shaped target. The authority (`http://${HOST}:${PORT}`,
+// `$BASE_URL`, `localhost:3000`) is skipped as text, variables included;
+// `path` is null when it holds a variable or a shell glob (not statically
+// resolvable). `local` is true for a literal loopback/any-address host.
+const LOCAL_HOST_RE = /^(?:localhost(?::\d+)?|127\.[0-9.]+(?::\d+)?|0\.0\.0\.0(?::\d+)?|\[::1\](?::\d+)?)$/;
+function splitUrl(raw) {
+  const rest = String(raw).replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const m = rest.match(/^((?:\$\{[^}]*\}|\$[A-Za-z_]\w*|[^/?#$])*)([^?#]*)/);
+  const host = m ? m[1] : '';
+  const p = m ? m[2] : '';
+  return { host, path: /[$*{}[\]]/.test(p) ? null : (p || '/'), local: LOCAL_HOST_RE.test(host), hostIsVariable: /\$/.test(host) };
+}
+
+module.exports = {
+  splitCommands, commandOf, unwrap, isInert, dropFlags, positionals, requestCalls, urlTarget, splitUrl, LOCAL_HOST_RE,
+};
