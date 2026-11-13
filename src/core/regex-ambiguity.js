@@ -288,12 +288,19 @@ function collect(alts, ctxParent, out) {
  * runs out of its slice is skipped (`found.incomplete`), a definite exponential ends the search, and a finding
  * already made is never thrown away because a later candidate was too costly.
  */
+// How bad a finding is, for choosing among several: exponential first, then the polynomial degree, then a certain
+// finding over an uncertain one, then the shape that is reported over the one that is only classified.
+const SHAPE_RANK = { nested: 3, alternation: 2, adjacent: 0 };
+const severityOf = (f) => (f.kind === 'exponential' ? 1000 : 0) + (f.degree || 2) * 10 + (f.uncertain ? 0 : 5) + (SHAPE_RANK[f.shape] || 1);
+
 function evaluate(candidates, found) {
+  const settled = () => found.hit && found.hit.kind === 'exponential' && !found.hit.uncertain;
   const apply = (cand, slice) => {
-    if (cand.kind !== 'loop' && found.hit) return { ok: true };
+    // adjacent repeats are quadratic at most: not worth looking for once anything was found
+    if (cand.kind === 'adjacent' && found.hit) return { ok: true };
     const r = sliced(slice, () => cand.run(found));
     const f = r.ok ? r.value : null;
-    if (f && (!found.hit || (f.kind === 'exponential' && found.hit.kind !== 'exponential'))) found.hit = f;
+    if (f && (!found.hit || severityOf(f) > severityOf(found.hit))) found.hit = f;
     return r;
   };
   // Round one: the places with the least after them first (the work to check a place grows with what follows it), each
@@ -302,7 +309,7 @@ function evaluate(candidates, found) {
   const started = stepsUsed();
   const left = new Set(candidates);
   for (const cand of ranked) {
-    if (found.hit && found.hit.kind === 'exponential') return;
+    if (settled()) return;
     if (stepsUsed() - started > PATTERN_BUDGET * QUICK_ROUND_SHARE) break;
     const r = apply(cand, QUICK_CANDIDATE_BUDGET);
     if (r.ok) left.delete(cand);
@@ -311,7 +318,7 @@ function evaluate(candidates, found) {
   // Round two: whatever is left, in the order of the pattern, each with the full slice.
   for (const cand of candidates) {
     if (!left.has(cand)) continue;
-    if (found.hit && found.hit.kind === 'exponential') return;
+    if (settled()) return;
     const r = apply(cand, CANDIDATE_BUDGET);
     if (r.ok) continue;
     found.incomplete = true;

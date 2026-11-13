@@ -99,7 +99,7 @@ describe('redos analysis budget (counted steps)', () => {
 
   it('hostile patterns are NOT CHECKED when nothing was proven before the budget ran out', () => {
     assertMeterLive();
-    for (const n of [10, 30, 60]) {
+    for (const n of [40, 60, 90]) {
       const a = analyzeRegex(UNDECIDED(n), '');
       assert.ok(a.steps > PATTERN_BUDGET && a.steps <= PATTERN_BUDGET + 64, `x${n}: ${a.steps} steps`);
       assert.strictEqual(a.unknown, true);

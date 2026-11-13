@@ -152,6 +152,48 @@ module.exports = [
   // ...and the same shape with the dead end removed (the longer branch's remainder CAN be taken by the loop) stays exponential, wrapped or not
   { re: '(?:(?:aa)|a)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
   { re: '(?:(?:a+)|a)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  // ---- round 7: the symbolic input comes from the pattern's own sets, so no letter is special (the reviewer found `(c+)+$` quiet while `(a+)+$` was reported) ----
+  { re: '(d+)+e', verdict: 'exponential', attack: (n) => rep('d', n) },
+  { re: '(c+)+$', verdict: 'exponential', attack: (n) => `${rep('c', n)}!` },
+  { re: '(m+)+n', verdict: 'exponential', attack: (n) => rep('m', n) },
+  { re: '(?:f|f)+g', verdict: 'exponential', attack: (n) => rep('f', n) },
+  { re: '(q|q)*r', verdict: 'exponential', attack: (n) => rep('q', n) },
+  { re: '(c+d?)+$', verdict: 'exponential', attack: (n) => `${rep('c', n)}!` },
+  { re: '([c-d]+)+$', verdict: 'exponential', attack: (n) => `${rep('c', n)}!` },
+  { re: '(\\/+)+$', verdict: 'exponential', attack: (n) => `${rep('/', n)}!` },
+  { re: '(Z+)+$', verdict: 'exponential', attack: (n) => `${rep('Z', n)}!` },
+  { re: '(7+)+$', verdict: 'exponential', attack: (n) => `${rep('7', n)}!` },
+  { re: '(:+)+$', verdict: 'exponential', attack: (n) => `${rep(':', n)}!` },
+  { re: '(=+)+$', verdict: 'exponential', attack: (n) => `${rep('=', n)}!` },
+  { re: '(@+)+$', verdict: 'exponential', attack: (n) => `${rep('@', n)}!` },
+  { re: '(\\.+)+$', verdict: 'exponential', attack: (n) => `${rep('.', n)}!` },
+  { re: '(_+)+$', verdict: 'exponential', attack: (n) => `${rep('_', n)}!` },
+  { re: '([A-Z0-9]+)+$', verdict: 'exponential', attack: (n) => `${rep('Q', n)}!` },
+  { re: '([\\w.-]+)+$', verdict: 'exponential', attack: (n) => `${rep('k', n)}!` },
+  { re: '([^,]+)+,', verdict: 'exponential', attack: (n) => rep('k', n) },
+  { re: '(\\d+\\.?)+$', verdict: 'exponential', attack: (n) => `${rep('7', n)}!` },
+  // ---- round 7: alternatives that OVERLAP (not only identical ones) multiply when the engine does not merge them ----
+  { re: '(?:[ab]|a)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(?:\\w|\\d)+$', verdict: 'exponential', attack: (n) => `${rep('1', n)}!` },
+  { re: '(?:[a-c]|[b-d])+x', verdict: 'exponential', attack: (n) => rep('b', n) },
+  { re: '(?:a|(?:a))*$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(?:(?:a)|(?:a))+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(?:f|f|[fg])+$', verdict: 'exponential', attack: (n) => `${rep('f', n)}!` },
+  { re: '(?:\\w|\\d|-)+$', verdict: 'exponential', attack: (n) => `${rep('1', n)}!` },
+  // ...while the engine rewrites a disjunction of single literal characters into one class: quiet, measured fast
+  { re: '(?:f|g|f)+$', verdict: 'linear', attack: (n) => `${rep('f', n)}!` },
+  { re: '(f|g|f)+$', verdict: 'linear', attack: (n) => `${rep('f', n)}!` },
+  { re: '(?:f|f|[gh])+$', verdict: 'linear', attack: (n) => `${rep('f', n)}!` },
+  { re: '(?:\\)|\\]|\\))*x', verdict: 'linear', attack: (n) => `${rep(')', n)}!` },
+  // the branches the reviewer asked to keep, with their measured verdicts
+  { re: '(?:a|ab)+$', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(?:ab|a)+c', verdict: 'linear', attack: (n) => rep('a', n) },
+  { re: '(?:"(?:[^"\\\\]|\\\\.)*"|[^"])+$', verdict: 'linear', attack: (n) => `${rep('"x', n)}!` },
+  { re: '(?:\\*\\*|\\*|[^*])+$', verdict: 'linear', attack: (n) => `${rep('*', n)}!` },
+  { re: '(?:\\/[^/]+|\\/)+$', verdict: 'linear', attack: (n) => `${rep('/a', n)}!` },
+  // the hono shape (a dead end whose run cannot restart the branch) beside its twin with nothing to stop it
+  { re: '(?:(?:{[\\d,]+})|[^}])+}', verdict: 'linear', attack: (n) => `{${rep('{1,', n)}!` },
+  { re: '(?:(?:{[\\d,]+})|[^}])+}', verdict: 'linear', attack: (n) => `{${rep('{1}', n)}!` },
 ];
 
 if (require.main === module) {
