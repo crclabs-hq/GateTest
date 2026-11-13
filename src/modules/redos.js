@@ -70,7 +70,7 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
-const { nestedQuantifier, overlappingAlternation } = require('../core/regex-ambiguity');
+const { analyzeRegex } = require('../core/regex-ambiguity');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -134,6 +134,7 @@ class RedosModule extends BaseModule {
     });
 
     let issues = 0;
+    this._unknownPatterns = 0;
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
       let text;
@@ -153,6 +154,9 @@ class RedosModule extends BaseModule {
       fileCount: files.length,
       issueCount: issues,
     });
+    if (this._unknownPatterns > 0) {
+      this._notChecked(result, `${this._unknownPatterns} regex pattern(s) were too deep, too long, too wide or not parseable for the ambiguity analysis and were NOT checked`);
+    }
   }
 
   _collect(root) {
@@ -196,24 +200,20 @@ class RedosModule extends BaseModule {
         if (suppressed) continue;
         const sev = isTest ? 'warning' : 'error';
 
-        if (overlappingAlternation(pat)) {
-          result.addCheck(`redos:overlapping-alternation:${rel}:${lineNo}`, false, {
-            severity: sev,
-            message: `Alternation with overlapping branches inside quantifier: /${this._truncate(pat)}/`,
+        const verdict = analyzeRegex(pat);
+        if (verdict.unknown) this._unknownPatterns += 1;
+        if (verdict.kind) {
+          const exponential = verdict.kind === 'exponential' && !verdict.uncertain;
+          const shape = verdict.shape === 'alternation' ? 'overlapping-alternation' : (verdict.shape === 'adjacent' ? 'adjacent-quantifiers' : 'nested-quantifier');
+          result.addCheck(`redos:${shape}:${rel}:${lineNo}`, false, {
+            // exponential stays an error; quadratic or an unmodelled guard is a warning
+            // adjacent overlapping repeats (`a*a*b`, quadratic) are advice: info, never a gate
+            severity: exponential ? sev : (isTest || verdict.shape === 'adjacent' ? 'info' : 'warning'),
+            message: this._verdictMessage(verdict, pat),
             file: rel,
             line: lineNo,
             pattern: this._truncate(pat),
-          });
-          issues += 1;
-          continue;
-        }
-        if (nestedQuantifier(pat)) {
-          result.addCheck(`redos:nested-quantifier:${rel}:${lineNo}`, false, {
-            severity: sev,
-            message: `Nested quantifier in regex — catastrophic backtracking risk: /${this._truncate(pat)}/`,
-            file: rel,
-            line: lineNo,
-            pattern: this._truncate(pat),
+            complexity: verdict.kind === 'exponential' && !verdict.uncertain ? 'exponential' : (verdict.kind === 'polynomial' ? 'quadratic' : 'exponential-unconfirmed'),
           });
           issues += 1;
           continue;
@@ -296,6 +296,14 @@ class RedosModule extends BaseModule {
     }
 
     return out;
+  }
+
+  _verdictMessage(verdict, pat) {
+    const shown = this._truncate(pat);
+    if (verdict.kind === 'polynomial') return `Overlapping repeats in regex — quadratic backtracking on a failing match: /${shown}/`;
+    const lead = verdict.shape === 'alternation' ? 'Alternation with overlapping branches inside quantifier' : 'Nested quantifier in regex';
+    if (verdict.uncertain) return `${lead} — possible exponential backtracking, but a lookaround guards the repeat and was not modelled: /${shown}/`;
+    return `${lead} — catastrophic (exponential) backtracking risk: /${shown}/`;
   }
 
   _truncate(pat) {

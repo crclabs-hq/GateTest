@@ -2,24 +2,39 @@
 /**
  * Regex ambiguity analysis for the redos module.
  *
- * Parses a regex SOURCE into a small AST (escapes, classes, groups,
- * lookarounds, quantifiers) and answers two questions without executing the
- * pattern:
+ * Parses a regex SOURCE into a small AST (escapes, classes, groups, captures,
+ * backreferences, lookarounds, quantifiers) and classifies how a backtracking
+ * engine can blow up on it, without executing the pattern:
  *
- *   nestedQuantifier(src)       an unbounded repeat of a body that itself
- *                               holds an unbounded repeat whose characters
- *                               can be split between iterations two ways
- *                               (`(a+)+`, `(\w+\s?)*`, `(x+x+)+y`).
- *   overlappingAlternation(src) an unbounded repeat of a group whose branches
- *                               can match the same prefix (`(a|a)*`,
- *                               `(a|ab)*`, `(\d|\d+)*`).
+ *   exponential  an unbounded repeat whose iterations (or whose inner repeats)
+ *                can split one run of characters two ways, so every extra
+ *                character doubles the work once the match fails afterwards
+ *                (`(a+)+$`, `(\w+\s?)*$`, `(a|a)*x`, `^(([a-z])+.)+[A-Z]$`);
+ *   polynomial   the ambiguity cannot multiply across iterations (an
+ *                overlap between a delimited iteration and its own tail), so
+ *                the cost is quadratic (`[^']*(?:\\'[^']*)*'`).
+ *
+ * Only an ambiguity that something AFTER it can fail to match is reported: a
+ * repeat with nothing (or only optional items) after it succeeds on its first
+ * greedy pass and never backtracks. An anchor, a lookaround or a backreference
+ * after the repeat counts as failable.
+ *
+ * Models: a negative/positive lookahead over single characters narrows the atom
+ * it guards (`(?!['\\]).` loses the quote and the backslash); a backreference
+ * has the character set of the group it names; a lookaround that cannot be
+ * modelled marks the finding `uncertain` (the caller must not report it as an
+ * error). A pattern that is too deep, too long or too wide is `unknown`: it is
+ * not checked, never passed.
  *
  * Character sets are 128-entry membership masks; two atoms overlap when some
- * ASCII code is in both. Anything unparseable returns false (not claimed).
- * Tokens, not substrings: a quantifier is a parsed node, never a text match.
+ * ASCII code is in both. Unparseable input is `unknown`.
  */
 
 const INF = Infinity;
+const MAX_DEPTH = 120;
+const MAX_LENGTH = 4000;
+const MAX_ALTERNATIVES = 64;
+
 const mask = (fn) => { const m = new Uint8Array(128); for (let c = 0; c < 128; c += 1) m[c] = fn(c) ? 1 : 0; return m; };
 const isDigit = (c) => c >= 48 && c <= 57;
 const isWord = (c) => isDigit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
@@ -29,9 +44,16 @@ const CLASS_ESC = {
   D: (c) => !isDigit(c), W: (c) => !isWord(c), S: (c) => !isSpace(c),
 };
 const CTRL = { n: 10, r: 13, t: 9, f: 12, v: 11, '0': 0 };
+const EMPTY = new Uint8Array(128);
+
+class TooComplex extends Error {}
 
 class Parser {
-  constructor(src) { this.s = src; this.i = 0; }
+  constructor(src) {
+    this.s = src; this.i = 0; this.depth = 0;
+    this.caps = [null]; // capture groups by index (1-based)
+    this.names = new Map();
+  }
 
   parse() {
     const alts = this.alternation();
@@ -48,16 +70,15 @@ class Parser {
   sequence() {
     const seq = [];
     while (this.i < this.s.length && this.s[this.i] !== '|' && this.s[this.i] !== ')') {
-      const atom = this.atom();
-      seq.push(this.quantified(atom));
+      seq.push(this.quantified(this.atom()));
     }
-    return seq;
+    return foldLookaheads(seq);
   }
 
   quantified(atom) {
     const q = this.quantifier();
     if (!q) return atom;
-    if (atom.t === 'empty') return atom;
+    if (atom.t === 'empty' || atom.t === 'look') return atom;
     if (this.s[this.i] === '?') this.i += 1;
     else if (this.s[this.i] === '+') { this.i += 1; q.max = q.min; }
     return { t: 'q', node: atom, min: q.min, max: q.max };
@@ -69,7 +90,7 @@ class Parser {
     if (c === '+') { this.i += 1; return { min: 1, max: INF }; }
     if (c === '?') { this.i += 1; return { min: 0, max: 1 }; }
     if (c !== '{') return null;
-    const m = /^\{(\d+)(,(\d*))?\}/.exec(this.s.slice(this.i));
+    const m = /^\{(\d+)(,(\d*))?\}/.exec(this.s.slice(this.i, this.i + 24));
     if (!m) return null;
     this.i += m[0].length;
     const min = Number(m[1]);
@@ -89,17 +110,47 @@ class Parser {
   }
 
   group() {
-    let assertion = false;
+    let kind = 'cap';
+    let name = null;
     if (this.s[this.i] === '?') {
-      const m = /^\?(?::|=|!|<=|<!|P?<[A-Za-z_]\w*>|P=\w+\))/.exec(this.s.slice(this.i));
+      const m = /^\?(:|=|!|<=|<!|P?<([A-Za-z_]\w*)>)/.exec(this.s.slice(this.i, this.i + 40));
       if (!m) throw new Error('group');
       this.i += m[0].length;
-      assertion = /^\?(=|!|<=|<!)$/.test(m[0]);
+      if (m[1] === ':') kind = 'non';
+      else if (m[1] === '=' || m[1] === '!') kind = m[1] === '!' ? 'neg' : 'pos';
+      else if (m[1] === '<=' || m[1] === '<!') kind = 'behind';
+      else name = m[2];
     }
+    this.depth += 1;
+    if (this.depth > MAX_DEPTH) throw new TooComplex('depth');
+    const index = kind === 'cap' ? this.caps.length : 0;
+    if (index) this.caps.push(null);
     const alts = this.alternation();
+    this.depth -= 1;
     if (this.s[this.i] !== ')') throw new Error('unclosed');
     this.i += 1;
-    return assertion ? { t: 'empty' } : { t: 'group', alts };
+    if (kind === 'pos' || kind === 'neg') return { t: 'look', neg: kind === 'neg', alts };
+    if (kind === 'behind') return { t: 'empty', guard: true };
+    return this.finishGroup(alts, index, name);
+  }
+
+  finishGroup(alts, index, name) {
+    // A NON-capturing group of single characters IS a character set (`(?:a|b)`): the engine merges
+    // such alternatives, so they cannot multiply. A capturing one is not merged (`(a|a)*b` is
+    // exponential); it stays a group, flagged `single` so a repeat of it still counts as a repeat
+    // over characters.
+    const single = alts.every((seq) => seq.length === 1 && seq[0].t === 'set');
+    const capturing = index > 0 || name !== null;
+    const node = single && !capturing
+      ? { t: 'set', m: mask((c) => alts.some((seq) => seq[0].m[c])) }
+      : { t: 'group', alts, single };
+    if (index) this.caps[index] = node;
+    if (name) this.names.set(name, node);
+    return node;
+  }
+
+  backref(ref) {
+    return { t: 'bref', ref, parser: this };
   }
 
   escape(inClass) {
@@ -107,24 +158,31 @@ class Parser {
     this.i += 1;
     if (c === undefined) throw new Error('dangling');
     if (CLASS_ESC[c]) return { t: 'set', m: mask(CLASS_ESC[c]) };
-    if (!inClass && /[bBAZGz1-9k]/.test(c)) {
-      if (c === 'k') { const m = /^<\w+>/.exec(this.s.slice(this.i)); if (m) this.i += m[0].length; }
-      if (/[1-9]/.test(c)) { const m = /^\d*/.exec(this.s.slice(this.i)); this.i += m[0].length; }
-      return { t: 'empty' };
+    if (!inClass && /[bBAZGz]/.test(c)) return { t: 'empty' };
+    if (!inClass && /[1-9]/.test(c)) {
+      const m = /^\d*/.exec(this.s.slice(this.i, this.i + 3));
+      this.i += m[0].length;
+      return this.backref(Number(c + m[0]));
+    }
+    if (!inClass && c === 'k') {
+      const m = /^<(\w+)>/.exec(this.s.slice(this.i, this.i + 40));
+      if (!m) return { t: 'set', m: mask((x) => x === 107) };
+      this.i += m[0].length;
+      return this.backref(m[1]);
     }
     if (c === 'p' || c === 'P') return this.property();
     return { t: 'set', m: mask((x) => x === this.escapeCode(c)) };
   }
 
   property() {
-    const m = /^\{[^}]*\}/.exec(this.s.slice(this.i));
+    const m = /^\{[^}]*\}/.exec(this.s.slice(this.i, this.i + 60));
     if (m) this.i += m[0].length;
     return { t: 'set', m: mask(() => false) }; // unknown set: never claims an overlap
   }
 
   escapeCode(c) {
     if (c in CTRL) return CTRL[c];
-    const rest = this.s.slice(this.i);
+    const rest = this.s.slice(this.i, this.i + 6);
     const hex = c === 'x' ? /^[0-9a-fA-F]{2}/.exec(rest) : c === 'u' ? /^[0-9a-fA-F]{4}/.exec(rest) : null;
     if (hex) { this.i += hex[0].length; return parseInt(hex[0], 16); }
     return c.charCodeAt(0);
@@ -172,19 +230,57 @@ class Parser {
   }
 }
 
-function parseRegex(src) {
-  try { return new Parser(src).parse(); } catch { return null; } // error-ok: unparseable means unclaimed
+/**
+ * A lookahead over single characters, as { neg, m, partial }; null when none of it can be modelled.
+ * A negative lookahead that is only PARTLY modelled (`(?!\\2|\\\\)`: a backreference and a backslash)
+ * still excludes the characters it does name; the rest stays a guard.
+ */
+function lookaheadMask(look) {
+  const single = look.alts.filter((seq) => seq.length === 1 && seq[0].t === 'set');
+  const whole = single.length === look.alts.length;
+  if (!whole && !(look.neg && single.length > 0)) return null;
+  return { neg: look.neg, m: mask((c) => single.some((seq) => seq[0].m[c])), partial: !whole };
+}
+
+/** `(?!['\\]).` narrows the `.` it guards; a lookahead that cannot be fully modelled leaves a guard marker. */
+function foldLookaheads(seq) {
+  for (let j = 0; j < seq.length; j += 1) {
+    const n = seq[j];
+    if (n.t !== 'look') continue;
+    const lm = lookaheadMask(n);
+    const next = seq[j + 1];
+    const target = next && (next.t === 'set' ? next : next.t === 'q' && next.node.t === 'set' ? next.node : null);
+    if (lm && target) {
+      const narrowed = { t: 'set', m: mask((c) => target.m[c] && (lm.neg ? !lm.m[c] : lm.m[c])) };
+      seq[j + 1] = next.t === 'set' ? narrowed : { ...next, node: narrowed };
+      if (lm.partial) seq[j] = { t: 'empty', guard: true };
+      else { seq.splice(j, 1); j -= 1; }
+    } else {
+      seq[j] = { t: 'empty', guard: true };
+    }
+  }
+  return seq;
 }
 
 const overlap = (a, b) => { for (let c = 0; c < 128; c += 1) if (a[c] && b[c]) return true; return false; };
 const union = (a, b) => mask((c) => a[c] || b[c]);
-const EMPTY = new Uint8Array(128);
+
+function refTarget(n) {
+  const p = n.parser;
+  const t = typeof n.ref === 'number' ? p.caps[n.ref] : p.names.get(n.ref);
+  return t && !t._busy ? t : null;
+}
 
 function nullable(n) {
-  if (n.t === 'empty') return true;
-  if (n.t === 'set') return false;
-  if (n.t === 'q') return n.min === 0 || nullable(n.node);
-  return n.alts.some((seq) => seq.every(nullable));
+  if (n._n !== undefined) return n._n;
+  let r;
+  if (n.t === 'empty' || n.t === 'look') r = true;
+  else if (n.t === 'set') r = false;
+  else if (n.t === 'q') r = n.min === 0 || nullable(n.node);
+  else if (n.t === 'bref') { const t = refTarget(n); r = !t || nullable(t); }
+  else r = n.alts.some((seq) => seq.every(nullable));
+  n._n = r;
+  return r;
 }
 
 function firstOfSeq(seq) {
@@ -194,83 +290,193 @@ function firstOfSeq(seq) {
 }
 
 function firstSet(n) {
-  if (n.t === 'empty') return EMPTY;
-  if (n.t === 'set') return n.m;
-  if (n.t === 'q') return firstSet(n.node);
-  return n.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
+  if (n._f) return n._f;
+  let r;
+  if (n.t === 'empty' || n.t === 'look') r = EMPTY;
+  else if (n.t === 'set') r = n.m;
+  else if (n.t === 'q') r = firstSet(n.node);
+  else if (n.t === 'bref') {
+    const t = refTarget(n);
+    if (t) { t._busy = true; r = firstSet(t); t._busy = false; } else r = EMPTY;
+  } else r = n.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
+  n._f = r;
+  return r;
+}
+
+const failableNode = (n) => n.t === 'empty' || n.t === 'bref' || !nullable(n);
+const isVariable = (r) => r.t !== 'set' && (r.t !== 'q' || r.min !== r.max);
+const worse = (a, b) => (a === 'exponential' || b === 'exponential' ? 'exponential' : a || b || null);
+
+/** Does a guard (an unmodelled lookaround) sit inside `node`? */
+function hasGuard(node) {
+  if (node._g !== undefined) return node._g;
+  let r = false;
+  if (node.t === 'empty') r = node.guard === true;
+  else if (node.t === 'q') r = hasGuard(node.node);
+  else if (node.t === 'group') r = node.alts.some((seq) => seq.some(hasGuard));
+  node._g = r;
+  return r;
 }
 
 /**
  * Does repeating X (followed by `rest`, then the outer body again) split a run two ways?
- * A fixed delimiter pins where X ends only when something non-nullable already
- * opened the iteration (`\/\*[\s\S]*?\*\/`); `(.*a)*` has no such opener.
+ * Returns 'exponential', 'polynomial' or null. A fixed delimiter pins where X ends
+ * only when something non-nullable already opened the iteration.
  */
-function splitsTwoWays(x, rest, outerFirst, anchored) {
+function splitsTwoWays(x, rest, outerFirst, anchored, root) {
   const xs = firstSet(x.node);
   let restNullable = true;
   for (const r of rest) {
     const hit = overlap(xs, firstSet(r));
-    const variable = r.t !== 'set' && (r.t !== 'q' || r.min !== r.max);
-    if (hit && variable && restNullable) return true;
+    if (hit && isVariable(r) && restNullable) return 'exponential';
     if (nullable(r)) continue;
-    if (!hit) return false; // a fixed item X cannot absorb pins where X ends
+    if (!hit) return null;
     restNullable = false;
   }
-  return (restNullable || !anchored) && overlap(xs, outerFirst);
+  if (!overlap(xs, outerFirst)) return null;
+  if (!anchored) return 'exponential';
+  // Anchored: the run can cross into the next iteration only if X can absorb the start of that
+  // iteration up to a variable repeat (then every boundary splits n ways and the splits multiply).
+  // A fixed prefix X cannot absorb (`\\'` after `[^']*`) pins the boundary: quadratic at worst.
+  return restNullable && absorbsIterationStart(xs, root) ? 'exponential' : (restNullable ? 'polynomial' : null);
 }
 
-function unboundedInside(seq, parentRest, outerFirst, anchoredIn) {
+function absorbsIterationStart(xs, root) {
+  for (const n of root) {
+    const f = firstSet(n);
+    if (isVariable(n) && overlap(xs, f)) return true;
+    if (nullable(n)) continue;
+    if (!overlap(xs, f)) return false;
+  }
+  return true;
+}
+
+const repeatsCharacters = (node) => node.t === 'set' || (node.t === 'group' && node.single === true);
+
+function unboundedInside(seq, parentRest, outerFirst, anchoredIn, rootIn) {
+  const root = rootIn || seq;
+  let best = null;
   for (let j = 0; j < seq.length; j += 1) {
     const n = seq[j];
     const rest = seq.slice(j + 1).concat(parentRest);
     const anchored = anchoredIn || seq.slice(0, j).some((p) => !nullable(p));
-    if (n.t === 'q' && n.max === INF && n.node.t === 'set' && splitsTwoWays(n, rest, outerFirst, anchored)) return true;
+    if (n.t === 'q' && n.max === INF && repeatsCharacters(n.node)) best = worse(best, splitsTwoWays(n, rest, outerFirst, anchored, root));
     const inner = n.t === 'q' ? n.node : n;
-    if (inner.t === 'group' && inner.alts.some((s) => unboundedInside(s, rest, outerFirst, anchored))) return true;
+    if (inner.t === 'group') for (const s of inner.alts) best = worse(best, unboundedInside(s, rest, outerFirst, anchored, root));
+  }
+  return best;
+}
+
+/**
+ * Two branches of a repeated group match the same prefix AND the longer one's
+ * remainder can still continue the loop. A remainder the loop cannot take
+ * (`'(?:\\'|[^'])*'`: after a lone backslash the quote ends the loop) leaves a
+ * dead end, which is linear.
+ */
+function branchesOverlap(rawA, rawB, bodyFirst) {
+  const a = rawA.filter((n) => n.t !== 'empty');
+  const b = rawB.filter((n) => n.t !== 'empty');
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return false;
+  for (let i = 0; i < len; i += 1) if (!overlap(firstSet(a[i]), firstSet(b[i]))) return false;
+  const longer = a.length >= b.length ? a : b;
+  if (longer.length === len) return true;
+  // every required item of the longer branch's remainder must be something the loop itself can take,
+  // or the two parses never meet again (`\\[(?:...)*\\]` against `.` that excludes `]`): a dead end
+  return longer.slice(len).every((n) => nullable(n) || overlap(firstSet(n), bodyFirst));
+}
+
+function loopFinding(g, found) {
+  const bodyFirst = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
+  let kind = null;
+  let shape = null;
+  for (const seq of g.alts) {
+    const k = unboundedInside(seq, [], bodyFirst, false);
+    if (k) { kind = worse(kind, k); shape = shape || 'nested'; }
+  }
+  if (g.alts.length > MAX_ALTERNATIVES) found.unknown = true;
+  if (g.alts.length > 1 && g.alts.length <= MAX_ALTERNATIVES && alternativesOverlap(g.alts, bodyFirst)) {
+    kind = 'exponential';
+    shape = 'alternation';
+  }
+  return kind ? { kind, shape, uncertain: hasGuard({ t: 'group', alts: g.alts }) } : null;
+}
+
+function alternativesOverlap(alts, bodyFirst) {
+  for (let i = 0; i < alts.length; i += 1) {
+    for (let j = i + 1; j < alts.length; j += 1) if (branchesOverlap(alts[i], alts[j], bodyFirst)) return true;
   }
   return false;
 }
 
-function walkQuantified(alts, visit) {
-  for (const seq of alts) {
-    for (const n of seq) {
-      if (n.t === 'q' && n.max === INF && n.node.t === 'group' && visit(n.node)) return true;
-      const inner = n.t === 'q' ? n.node : n;
-      if (inner.t === 'group' && walkQuantified(inner.alts, visit)) return true;
+/**
+ * Two unbounded repeats over overlapping characters with only optional items
+ * between them (`\\s*(?:\\))*\\s*x`) share one run of characters n ways, so a
+ * failing match costs n^2. Polynomial, never exponential.
+ */
+function adjacentFinding(seq, cont) {
+  for (let i = 0; i < seq.length; i += 1) {
+    const a = seq[i];
+    if (a.t !== 'q' || a.max !== INF || a.node.t !== 'set') continue;
+    for (let j = i + 1; j < seq.length; j += 1) {
+      const b = seq[j];
+      if (b.t === 'q' && b.max === INF && b.node.t === 'set' && overlap(a.node.m, b.node.m)) {
+        if (seq.slice(j + 1).concat(cont).some(failableNode)) return { kind: 'polynomial', shape: 'adjacent', uncertain: false };
+        break;
+      }
+      if (!nullable(b) || b.t === 'empty') break;
     }
   }
-  return false;
+  return null;
+}
+
+/** Visit every unbounded-quantified group that something can still fail after. */
+function walk(alts, contParent, found) {
+  for (const seq of alts) {
+    for (let j = 0; j < seq.length; j += 1) {
+      const n = seq[j];
+      const cont = seq.slice(j + 1).concat(contParent);
+      if (j === 0 && !found.hit) {
+        const adj = adjacentFinding(seq, contParent);
+        if (adj) found.hit = adj;
+      }
+      if (n.t === 'q' && n.max === INF && n.node.t === 'group' && cont.some(failableNode)) {
+        const f = loopFinding(n.node, found);
+        if (f && (!found.hit || (f.kind === 'exponential' && found.hit.kind !== 'exponential'))) found.hit = f;
+      }
+      const inner = n.t === 'q' ? n.node : n;
+      if (inner.t === 'group') walk(inner.alts, cont, found);
+    }
+  }
+}
+
+/**
+ * @returns {{ kind: 'exponential'|'polynomial'|null, shape: 'nested'|'alternation'|null,
+ *             uncertain: boolean, unknown: boolean }}
+ */
+function analyzeRegex(src) {
+  const none = { kind: null, shape: null, uncertain: false, unknown: false };
+  const text = String(src);
+  if (text.length > MAX_LENGTH) return { ...none, unknown: true };
+  let ast;
+  try { ast = new Parser(text).parse(); } catch (e) {
+    // too deep is NOT CHECKED; text that is not a regex at all (a division the extractor took for one) is nothing to check
+    return e instanceof TooComplex ? { ...none, unknown: true } : none;
+  }
+  const found = { hit: null, unknown: false };
+  try { walk(ast, [], found); } catch { return { ...none, unknown: true }; }
+  if (!found.hit) return { ...none, unknown: found.unknown };
+  return { kind: found.hit.kind, shape: found.hit.shape, uncertain: found.hit.uncertain, unknown: found.unknown };
 }
 
 function nestedQuantifier(src) {
-  const ast = parseRegex(src);
-  if (!ast) return false;
-  return walkQuantified(ast, (g) => {
-    const f = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
-    return g.alts.some((seq) => unboundedInside(seq, [], f, false));
-  });
-}
-
-/** Do two branches match the same prefix? Fixed single atoms must agree position by position. */
-function branchesOverlap(a, b) {
-  const len = Math.min(a.length, b.length);
-  for (let i = 0; i < len; i += 1) {
-    if (!overlap(firstSet(a[i]), firstSet(b[i]))) return false;
-  }
-  return len > 0;
+  const a = analyzeRegex(src);
+  return a.kind !== null && a.shape === 'nested';
 }
 
 function overlappingAlternation(src) {
-  const ast = parseRegex(src);
-  if (!ast) return false;
-  return walkQuantified(ast, (g) => {
-    for (let i = 0; i < g.alts.length; i += 1) {
-      for (let j = i + 1; j < g.alts.length; j += 1) {
-        if (branchesOverlap(g.alts[i], g.alts[j])) return true;
-      }
-    }
-    return false;
-  });
+  const a = analyzeRegex(src);
+  return a.kind !== null && a.shape === 'alternation';
 }
 
-module.exports = { nestedQuantifier, overlappingAlternation, parseRegex };
+module.exports = { analyzeRegex, nestedQuantifier, overlappingAlternation };

@@ -1,0 +1,100 @@
+'use strict';
+// Every regex with its MEASURED backtracking verdict and the attack string that measures it.
+// verdict: 'exponential' (time multiplies per added character), 'quadratic', 'linear'.
+// scripts: `node tests/helpers/redos-corpus-table.js` re-measures the table on this machine.
+const rep = (s, n) => s.repeat(n);
+
+module.exports = [
+  // ---- exponential: nested or overlapping unbounded repeats with a failable tail ----
+  { re: '(a+)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '^(a+)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(x+x+)+y', verdict: 'exponential', attack: (n) => rep('x', n) },
+  { re: '^(\\w+\\s?)*$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '^(\\s*\\w+\\s*)*$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(\\d+)*$', verdict: 'exponential', attack: (n) => `${rep('1', n)}!` },
+  { re: '([a-z]+)*\\d', verdict: 'exponential', attack: (n) => rep('a', n) },
+  { re: '(.+)+x', verdict: 'exponential', attack: (n) => rep('a', n) },
+  { re: '(a+){2,}$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(?<n>a+)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(?:(a+)b?)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '([a-zA-Z]+\\s*)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '((a)+)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '((a|b)+c?)*$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '^(([a-z])+.)+[A-Z]([a-z])+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a|a)*b', verdict: 'exponential', attack: (n) => rep('a', n) },
+  { re: '(a|aa)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a|a?)+$', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(\\d|\\d+)*x', verdict: 'exponential', attack: (n) => rep('1', n) },
+  { re: '(.*a)*b', verdict: 'exponential', attack: (n) => rep('a', n) },
+  // the ORM-style comma list: \s* then [^,\n]+ share spaces inside every iteration
+  { re: '^(from\\s+datetime\\s+import\\s+)([^,\\n]+(?:,\\s*[^,\\n]+)*)(\\s*)$', flags: 'm', verdict: 'exponential', attack: (n) => `from datetime import a${rep(',  ', n)},` },
+  // eslint-plugin-import dynamic-import-chunkname: `.+` swallows the following iterations (measured 1.0 s at 16 comments, 71 s at 20)
+  { re: '^( ((webpackChunkName: .+)|((webpackPrefetch|webpackPreload): (true|false|-?[0-9]+))|(webpackIgnore: (true|false))),?)+ $', verdict: 'exponential', attack: (n) => rep(' webpackChunkName: a,', n / 1.5) },
+
+  // ---- quadratic: the overlap cannot multiply across iterations ----
+  { re: '\\s*(?:\\)|\\]|\\))*\\s*(?:\\|\\||\\?\\?)', verdict: 'quadratic', attack: (n) => `${rep(' ', n)}x` },
+  { re: 'a*a*b', verdict: 'quadratic', attack: (n) => rep('a', n) },
+
+  // ---- linear: no ambiguity, or nothing after it can fail, or a dead end ----
+  { re: '(a+)+', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '^(?:\\s+|\\/\\*[\\s\\S]*?\\*\\/|--[^\\n]*(?:\\n|$)|\\/\\/[^\\n]*(?:\\n|$))+', verdict: 'linear', attack: (n) => `${rep(' ', n)}x` },
+  { re: "'(?:\\\\'|[^'])*'", verdict: 'linear', attack: (n) => `'${rep('\\', n)}` },
+  { re: '(?:\\\\.|[^\\\\"])*"', verdict: 'linear', attack: (n) => rep('\\a', n) },
+  { re: '"(?:[^"\\\\]|\\\\.)*"', verdict: 'linear', attack: (n) => `"${rep('\\a', n)}` },
+  { re: '(a|ab)*c', verdict: 'linear', attack: (n) => rep('ab', n) },
+  { re: '^([*\\-_])(?:\\s*\\1){2,}\\s*$', verdict: 'linear', attack: (n) => `*${rep(' *', n)}x` },
+  { re: '^(?<w>\\w+)(?:\\s+\\k<w>)*$', verdict: 'linear', attack: (n) => `a${rep(' a', n)}!` },
+  { re: "((['\"])(?:(?!\\2|\\\\).|\\\\(?:\\r\\n|[\\s\\S]))*(\\2)?|`(?:[^`\\\\$]|\\\\[\\s\\S]|\\$(?!\\{))*(`)?)", verdict: 'linear', attack: (n) => `"${rep('\\a', n)}` },
+  // js-tokens regex-literal pattern: `[` may start a class or be a character, but the class ends at a `]` the character route cannot take
+  { re: "\\/(?!\\*)(?:\\[(?:(?![\\]\\\\]).|\\\\.)*\\]|(?![\\/\\]\\\\]).|\\\\.)+\\/", verdict: 'linear', attack: (n) => `/${rep('[', n)}` },
+  { re: '^\\s+|\\s+$', verdict: 'linear', attack: (n) => `${rep(' ', n)}x` },
+  { re: '(\\r\\n|\\n|\\r)', verdict: 'linear', attack: (n) => rep('\r\n', n) },
+  { re: '^(\\d{3}-){2}\\d{4}$', verdict: 'linear', attack: (n) => rep('123-', n) },
+  { re: '(foo|bar|baz)+$', verdict: 'linear', attack: (n) => `${rep('foo', n)}!` },
+  { re: '([A-Z][a-z]+)+$', verdict: 'linear', attack: (n) => `${rep('Ab', n)}!` },
+  { re: '\\/\\*[\\s\\S]*?\\*\\/', verdict: 'linear', attack: (n) => `/*${rep('*', n)}` },
+  { re: '^(?:[a-z0-9]+(?:-[a-z0-9]+)*)$', verdict: 'linear', attack: (n) => `${rep('a-', n)}!` },
+  { re: '^\\d+\\.\\d+\\.\\d+$', verdict: 'linear', attack: (n) => `${rep('1', n)}.!` },
+  { re: '^[\\w.+-]+@[\\w-]+\\.[\\w.-]+$', verdict: 'linear', attack: (n) => `${rep('a', n)}@` },
+  { re: '(?=(a+))\\1', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '^(a+)$', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(ab)+$', verdict: 'linear', attack: (n) => `${rep('ab', n)}!` },
+  { re: '(\\w+\\s)*$', verdict: 'linear', attack: (n) => `${rep('a ', n)}!` },
+  { re: '(ba+)+$', verdict: 'linear', attack: (n) => `${rep('ba', n)}!` },
+  { re: '(a{1,5}){1,5}$', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(?:[^\\s]+\\s)*$', verdict: 'linear', attack: (n) => `${rep('a ', n)}!` },
+  { re: '([^,]+,)*$', verdict: 'linear', attack: (n) => `${rep('a,', n)}` },
+  { re: '(\\d+\\.)+\\d+$', verdict: 'linear', attack: (n) => `${rep('1.', n)}!` },
+  { re: '(?:\\w+\\.)+\\w+$', verdict: 'linear', attack: (n) => `${rep('a.', n)}!` },
+  { re: '(?:\\s*\\w+=\\w+)*$', verdict: 'exponential', attack: (n) => `${rep('a=bbbb', n)}!` },
+  { re: '(\\s*,\\s*\\w+)*$', verdict: 'linear', attack: (n) => `${rep(' , a', n)}!` },
+  { re: '(?:\\s*=\\s*[^>]+)?', verdict: 'linear', attack: (n) => rep(' = a', n) },
+  { re: '^(\\d{1,3}\\.){3}\\d{1,3}$', verdict: 'linear', attack: (n) => rep('1.', n) },
+];
+
+if (require.main === module) {
+  // Re-measure. Each probe runs in a child with a timeout (a regex cannot be interrupted in-process):
+  // a probe that does not finish is "exponential". Exponential multiplies per added character,
+  // quadratic grows ~4x when n doubles, linear stays tiny.
+  const { spawnSync } = require('child_process');
+  const os = require('os');
+  const probe = (c, n) => {
+    const script = `const c=require(${JSON.stringify(__filename)}).find(x=>x.re===${JSON.stringify('RE')});` +
+      'const s=c.attack(' + n + ');const r=new RegExp("^(?:"+c.re+")",c.flags);const t=process.hrtime.bigint();r.test(s);console.log(Number(process.hrtime.bigint()-t)/1e6)';
+    const out = spawnSync(process.execPath, ['-e', script.replace('"RE"', JSON.stringify(c.re))], { timeout: 8000, encoding: 'utf8' });
+    return out.error || out.status !== 0 ? Infinity : Number(out.stdout);
+  };
+  console.log(`load ${os.loadavg()[0].toFixed(1)}`);
+  for (const c of module.exports) {
+    const e1 = probe(c, 24);
+    const e2 = probe(c, 36);
+    let measured;
+    if (e2 === Infinity || (e2 > 100 && e2 > e1 * 15)) measured = 'exponential';
+    else {
+      const q1 = probe(c, 3000);
+      const q2 = probe(c, 12000);
+      measured = q2 > 60 && q2 > q1 * 8 ? 'quadratic' : 'linear';
+    }
+    console.log(`${measured === c.verdict ? 'ok  ' : 'DIFF'} ${c.verdict.padEnd(11)} measured=${measured.padEnd(11)} e24=${e1.toFixed(1)} e36=${e2.toFixed(1)}  ${c.re.slice(0, 60)}`);
+  }
+}

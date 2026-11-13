@@ -27,6 +27,9 @@ function write(root, rel, content) {
   fs.writeFileSync(full, content);
 }
 
+// 2026-11-13: a repeat is only reported when something AFTER it can fail to match (a bare
+// `/(\\w+)+/` succeeds on its first greedy pass and never backtracks), so every pattern pinned
+// here carries a failable tail (`$`). The bare shapes are asserted quiet in rules-code-redos-corpus.
 describe('RedosModule — discovery', () => {
   let tmp;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rdos-disc-')); });
@@ -51,27 +54,27 @@ describe('RedosModule — nested quantifier', () => {
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
   it('errors on (a+)+ literal', async () => {
-    write(tmp, 'src/a.ts', 'const re = /(\\w+)+/;\n');
+    write(tmp, 'src/a.ts', 'const re = /(\\w+)+$/;\n');
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name && c.name.startsWith('redos:nested-quantifier:'));
     assert.ok(hit);
     assert.strictEqual(hit.severity, 'error');
   });
 
-  it('errors on (.*)* literal', async () => {
-    write(tmp, 'src/a.ts', 'const re = /(.*)*/;\n');
+  it('errors on (.*)*$ literal', async () => {
+    write(tmp, 'src/a.ts', 'const re = /(.*)*$/;\n');
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('redos:nested-quantifier:')));
   });
 
-  it('errors on (?:[abc]+)* non-capturing nested quantifier', async () => {
-    write(tmp, 'src/a.ts', 'const re = /(?:[abc]+)*/;\n');
+  it('errors on (?:[abc]+)*$ non-capturing nested quantifier', async () => {
+    write(tmp, 'src/a.ts', 'const re = /(?:[abc]+)*$/;\n');
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('redos:nested-quantifier:')));
   });
 
-  it('errors on new RegExp("(\\d+)*")', async () => {
-    write(tmp, 'src/a.ts', 'const re = new RegExp("(\\\\d+)*");\n');
+  it('errors on new RegExp("(\\d+)*$")', async () => {
+    write(tmp, 'src/a.ts', 'const re = new RegExp("(\\\\d+)*$");\n');
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('redos:nested-quantifier:')));
   });
@@ -100,14 +103,14 @@ describe('RedosModule — overlapping alternation', () => {
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rdos-alt-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('errors on (a|a)* — same branch repeated', async () => {
-    write(tmp, 'src/a.ts', 'const re = /(a|a)*/;\n');
+  it('errors on (a|a)*$ — same branch repeated', async () => {
+    write(tmp, 'src/a.ts', 'const re = /(a|a)*$/;\n');
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('redos:overlapping-alternation:')));
   });
 
-  it('errors on (\\d|\\d+)* — prefix overlap', async () => {
-    write(tmp, 'src/a.ts', 'const re = /(\\d|\\d+)*/;\n');
+  it('errors on (\\d|\\d+)*$ — prefix overlap', async () => {
+    write(tmp, 'src/a.ts', 'const re = /(\\d|\\d+)*$/;\n');
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('redos:overlapping-alternation:')));
   });
@@ -177,7 +180,7 @@ describe('RedosModule — suppressions and exemptions', () => {
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
   it('respects `// redos-ok` on the same line', async () => {
-    write(tmp, 'src/a.ts', 'const re = /(\\w+)+/; // redos-ok — checked against bounded input\n');
+    write(tmp, 'src/a.ts', 'const re = /(\\w+)+$/; // redos-ok — checked against bounded input\n');
     const r = await run(tmp);
     const hits = r.checks.filter(
       (c) => c.passed === false && c.name && c.name.startsWith('redos:'),
@@ -186,7 +189,7 @@ describe('RedosModule — suppressions and exemptions', () => {
   });
 
   it('respects `// redos-ok` on the preceding line', async () => {
-    write(tmp, 'src/a.ts', '// redos-ok: the input is fixed-length\nconst re = /(\\w+)+/;\n');
+    write(tmp, 'src/a.ts', '// redos-ok: the input is fixed-length\nconst re = /(\\w+)+$/;\n');
     const r = await run(tmp);
     const hits = r.checks.filter(
       (c) => c.passed === false && c.name && c.name.startsWith('redos:'),
@@ -195,7 +198,7 @@ describe('RedosModule — suppressions and exemptions', () => {
   });
 
   it('downgrades error → warning in test files', async () => {
-    write(tmp, 'tests/a.test.ts', 'const re = /(\\w+)+/;\n');
+    write(tmp, 'tests/a.test.ts', 'const re = /(\\w+)+$/;\n');
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name && c.name.startsWith('redos:nested-quantifier:'));
     assert.ok(hit);
@@ -203,7 +206,7 @@ describe('RedosModule — suppressions and exemptions', () => {
   });
 
   it('ignores regexes inside block comments', async () => {
-    write(tmp, 'src/a.ts', '/* example: const re = /(\\w+)+/; */\nconst x = 1;\n');
+    write(tmp, 'src/a.ts', '/* example: const re = /(\\w+)+$/; */\nconst x = 1;\n');
     const r = await run(tmp);
     const hits = r.checks.filter(
       (c) => c.passed === false && c.name && c.name.startsWith('redos:'),
@@ -212,7 +215,7 @@ describe('RedosModule — suppressions and exemptions', () => {
   });
 
   it('ignores regexes inside line comments', async () => {
-    write(tmp, 'src/a.ts', 'const x = 1; // example: /(\\w+)+/\n');
+    write(tmp, 'src/a.ts', 'const x = 1; // example: /(\\w+)+$/\n');
     const r = await run(tmp);
     const hits = r.checks.filter(
       (c) => c.passed === false && c.name && c.name.startsWith('redos:'),
@@ -227,7 +230,7 @@ describe('RedosModule — Python', () => {
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
   it('errors on re.compile with catastrophic pattern', async () => {
-    write(tmp, 'src/a.py', 'import re\nre.compile(r"(\\w+)*")\n');
+    write(tmp, 'src/a.py', 'import re\nre.compile(r"(\\w+)*$")\n');
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('redos:nested-quantifier:')));
   });
@@ -256,7 +259,7 @@ describe('RedosModule — self-scan fixture false positives', () => {
     write(
       tmp,
       'tests/redos.test.js',
-      "write(tmp, 'src/a.ts', 'const re = /(a|a)*/;\\n');\n",
+      "write(tmp, 'src/a.ts', 'const re = /(a|a)*$/;\\n');\n",
     );
     const r = await run(tmp);
     const hits = r.checks.filter((c) => c.passed === false);
@@ -275,7 +278,7 @@ describe('RedosModule — self-scan fixture false positives', () => {
   });
 
   it('still flags the same pattern when it is real (unquoted) source', async () => {
-    write(tmp, 'src/a.ts', 'const re = /(a|a)*/;\n');
+    write(tmp, 'src/a.ts', 'const re = /(a|a)*$/;\n');
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('redos:overlapping-alternation:')));
   });
@@ -293,22 +296,22 @@ describe('RedosModule — strings, templates and comments are not patterns', () 
 
   it('a regex inside a string, a template or a comment is not a finding; the real one beside them is (2026-09-05)', async () => {
     write(tmp, 'src/a.js', [
-      'const doc = "const re = /(\\w+)+/; new RegExp(req.query.q);";',
+      'const doc = "const re = /(\\w+)+$/; new RegExp(req.query.q);";',
       'const tpl = `',
-      '  const re2 = /(\\d+)+/;',
+      '  const re2 = /(\\d+)+$/;',
       '  new RegExp(req.query.q);',
       '`;',
       '/* example:',
-      '   const re3 = /(\\s+)+/;',
+      '   const re3 = /(\\s+)+$/;',
       '   new RegExp(req.query.q);',
       '*/',
-      'const real = /(\\w+)+/;',
+      'const real = /(\\w+)+$/;',
       'const dyn = new RegExp(req.query.q);',
       '',
     ].join('\n'));
     const r = await run(tmp);
     const nested = r.checks.filter((c) => c.name.startsWith('redos:nested-quantifier:'));
-    assert.deepStrictEqual(nested.map((c) => [c.line, c.pattern]), [[10, '(\\w+)+']]);
+    assert.deepStrictEqual(nested.map((c) => [c.line, c.pattern]), [[10, '(\\w+)+$']]);
     const dyn = r.checks.filter((c) => c.name.startsWith('redos:user-controlled-regex:'));
     assert.deepStrictEqual(dyn.map((c) => [c.line, c.source]), [[11, 'req.query.q']]);
   });
@@ -317,12 +320,12 @@ describe('RedosModule — strings, templates and comments are not patterns', () 
     write(tmp, 'src/a.py', [
       'import re',
       "# don't match twice",
-      "PAT = re.compile(r'(\\w+)+')  # quoted example: re.compile(r'(\\d+)+')",
-      "DOC = 're.compile(r\"(\\s+)+\")'",
+      "PAT = re.compile(r'(\\w+)+$')  # quoted example: re.compile(r'(\\d+)+$')",
+      "DOC = 're.compile(r\"(\\s+)+$\")'",
       '',
     ].join('\n'));
     const r = await run(tmp);
     const nested = r.checks.filter((c) => c.name.startsWith('redos:nested-quantifier:'));
-    assert.deepStrictEqual(nested.map((c) => [c.line, c.pattern]), [[3, '(\\w+)+']]);
+    assert.deepStrictEqual(nested.map((c) => [c.line, c.pattern]), [[3, '(\\w+)+$']]);
   });
 });
