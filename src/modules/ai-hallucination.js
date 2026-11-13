@@ -122,7 +122,7 @@ function bindingIsUnambiguous(masked, name) {
  * some Node versions; that is feature detection, not a hallucination.
  */
 function probedMembers(masked, esc) {
-  const probed = new Set();
+  const probed = [];
   const member = String.raw`${esc}\s*\??\.\s*([A-Za-z_$][\w$]*)`;
   const shapes = [
     String.raw`${member}\s*\?\.\s*[(\[]`,             // fs.foo?.()
@@ -131,8 +131,29 @@ function probedMembers(masked, esc) {
     String.raw`${member}\s*(?:&&|\|\||\?\?|\?(?!\.))`, // fs.foo && …, fs.foo ?? …, fs.foo ? a : b
     String.raw`!\s*${member}\b(?!\s*[(.])`,               // !fs.foo
   ];
-  for (const shape of shapes) for (const m of masked.matchAll(new RegExp(shape, 'g'))) probed.add(m[1]);
+  for (const shape of shapes) {
+    for (const m of masked.matchAll(new RegExp(shape, 'g'))) {
+      probed.push({ member: m[1], start: m.index, end: enclosingBlockEnd(masked, m.index) });
+    }
+  }
   return probed;
+}
+
+/** End of the innermost `{ … }` block that contains `index` (the function or branch the probe dominates). */
+function enclosingBlockEnd(masked, index) {
+  let depth = 0;
+  let open = -1;
+  for (let i = index; i >= 0; i -= 1) {
+    if (masked[i] === '}') depth += 1;
+    else if (masked[i] === '{') { if (depth === 0) { open = i; break; } depth -= 1; }
+  }
+  if (open < 0) return masked.length;
+  depth = 0;
+  for (let i = open; i < masked.length; i += 1) {
+    if (masked[i] === '{') depth += 1;
+    else if (masked[i] === '}' && --depth === 0) return i;
+  }
+  return masked.length;
 }
 
 /** Calls and reads of `local.member` where the running Node's `mod` has no such member. */
@@ -141,10 +162,11 @@ function missingNodeMembers(masked, bindings, typesOk) {
   for (const { local, mod } of bindings) {
     const real = require(mod);
     const esc = local.replace(/\$/g, '\\$');
+    const probes = probedMembers(masked, esc);
     const augmented = new Set([...masked.matchAll(new RegExp(String.raw`(?<![\w$.])${esc}\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])`, 'g'))].map((m) => m[1]));
     for (const m of masked.matchAll(new RegExp(String.raw`(?<![\w$.])${esc}\s*\??\.\s*([A-Za-z_$][\w$]*)`, 'g'))) {
       if (m[1] in real || augmented.has(m[1]) || (typesOk && /^[A-Z]/.test(m[1]))) continue; // TS: `https.RequestOptions` is a type
-      if (probedMembers(masked, esc).has(m[1])) continue; // feature detection: the author expects it may be absent
+      if (probes.some((p) => p.member === m[1] && m.index >= p.start && m.index <= p.end)) continue; // feature detection in the same block
       found.push({ index: m.index, local, mod, member: m[1] });
     }
   }

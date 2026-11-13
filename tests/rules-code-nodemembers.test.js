@@ -56,6 +56,13 @@ describe('aiHallucination Node built-in members (item 11)', () => {
     }
   });
 
+  it('a probe in one function does not silence a real call in another', async () => {
+    const src = "const fs = require('fs');\nfunction a() {\n  if (typeof fs.foo === 'function') fs.foo('x');\n}\nfunction b() {\n  fs.foo('y');\n}\n";
+    assert.deepStrictEqual(await methodFindings(src), ['L6']);
+    const inline = "const fs = require('fs');\nfunction a() {\n  fs.foo?.('x');\n  fs.foo('z');\n}\n";
+    assert.deepStrictEqual(await methodFindings(inline), []);
+  });
+
   it('control: the same call without a probe still fires', async () => {
     assert.deepStrictEqual(await methodFindings("const fs = require('fs');\nfs.foo('x');\n"), ['L2']);
   });
