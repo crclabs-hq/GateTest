@@ -1400,7 +1400,7 @@ class SecurityModule extends BaseModule {
     this._requestSinkRule(projectRoot, result, findHardcodedJwtSecret, {
       id: 'jwt-hardcoded-secret',
       message: (at) => `${at} HIGH: the JWT signing/verification secret is a string literal in source — anyone who can read the code can forge tokens`,
-      suggestion: 'Read the secret from the environment or a secrets manager (process.env.JWT_SECRET) and rotate the one that was committed.',
+      suggestion: 'Read the secret from an environment variable or a secrets manager and rotate the one that was committed.',
     });
   }
 
