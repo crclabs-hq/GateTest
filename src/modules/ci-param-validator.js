@@ -86,6 +86,8 @@ function parseWorkflowSteps(content) {
   let currentStep  = null;
   let inWith       = false;
   let withIndent   = null;
+  let inSteps      = false;
+  let stepsIndent  = 0;
 
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -93,6 +95,16 @@ function parseWorkflowSteps(content) {
     const line    = rawLine.replace(/#.*$/, '');
     const trimmed = line.trimStart();
     const indent  = line.length - trimmed.length;
+
+    if (/^steps\s*:/.test(trimmed)) { inSteps = true; stepsIndent = indent; }
+    else if (inSteps && trimmed && !trimmed.startsWith('-') && indent <= stepsIndent) inSteps = false;
+
+    // A job-level `uses:` (a reusable-workflow call) outside any `steps:`
+    if (!inSteps && /^uses\s*:/.test(trimmed)) {
+      currentStep = { uses: null, with: {}, line: i + 1 };
+      steps.push(currentStep);
+      inWith = false; withIndent = null;
+    }
 
     // New step detected
     if (/^-\s+/.test(trimmed)) {
@@ -193,6 +205,14 @@ function resolveLocalAction(projectRoot, uses) {
   return candidates.find(p => fs.existsSync(p)) || null;
 }
 
+// `docker://user:pass@registry/img` -> `docker://registry/img`: a reference can
+// carry credentials, and findings are printed to consoles and PR comments.
+function withoutCredentials(ref) {
+  return ref.replace(/(:\/\/)[^/@\s]*@/, '$1');
+}
+
+const WORKFLOW_DIRS = [['.github', 'workflows'], ['.gluecron', 'workflows']];
+
 // ─── module ────────────────────────────────────────────────────────────────
 
 class CiParamValidator extends BaseModule {
@@ -202,25 +222,23 @@ class CiParamValidator extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const workflowDir = path.join(projectRoot, '.github', 'workflows');
+    // `.github/workflows` and `.gluecron/workflows` share the step syntax.
+    const workflowDirs = WORKFLOW_DIRS.map(d => path.join(projectRoot, ...d)).filter(d => fs.existsSync(d));
 
-    if (!fs.existsSync(workflowDir)) {
+    if (workflowDirs.length === 0) {
       result.addCheck('ci-param-validator:no-workflows', true, {
         severity: 'info',
         notApplicable: true,
-        message: 'No .github/workflows directory — CI param validation skipped',
+        message: 'No .github/workflows or .gluecron/workflows directory — CI param validation skipped',
       });
       return;
     }
 
-    let workflowFiles;
-    try {
-      workflowFiles = fs.readdirSync(workflowDir)
-        .filter(f => f.endsWith('.yml') || f.endsWith('.yaml'))
-        .map(f => path.join(workflowDir, f));
-    } catch {
-      workflowFiles = [];
-    }
+    const workflowFiles = workflowDirs.flatMap((dir) => {
+      try {
+        return fs.readdirSync(dir).filter(f => f.endsWith('.yml') || f.endsWith('.yaml')).map(f => path.join(dir, f));
+      } catch { return []; /* error-ok — an unreadable workflows directory contributes no files */ }
+    });
 
     if (workflowFiles.length === 0) {
       result.addCheck('ci-param-validator:no-workflow-files', true, {
@@ -258,7 +276,7 @@ class CiParamValidator extends BaseModule {
         tally.firstParty++;
       }
     }
-    if (!declared) { tally.notChecked.add(uses); return; }
+    if (!declared) { tally.notChecked.add(withoutCredentials(uses)); return; }
     tally.issues += this._flagInputs(result, projectRoot, wf, { ...step, uses }, declared);
   }
 

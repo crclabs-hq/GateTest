@@ -119,6 +119,33 @@ describe('ciParamValidator: it says what it did not check', () => {
     assert.match(clean.message, /NOT CHECKED/);
   });
 
+  test('fires: a job-level reusable-workflow call is counted and listed NOT CHECKED, not "no uses: steps"', async () => {
+    const { clean, notChecked, r } = await scan({
+      '.github/workflows/ci.yml': 'jobs:\n  call:\n    uses: org/repo/.github/workflows/build.yml@v1\n    with:\n      target: x\n  other:\n    steps:\n      - run: echo hi\n',
+    });
+    assert.strictEqual(clean, undefined);
+    assert(notChecked);
+    assert.match(notChecked.message, /org\/repo\/\.github\/workflows\/build\.yml@v1/);
+    assert(!r.checks.some(c => c.name === 'ci-param-validator:no-uses-steps'));
+  });
+
+  test('quiet: a job-level call beside a validated step lists the call in the clean message; a step `uses:` is not mistaken for a job call', async () => {
+    const { clean } = await scan({
+      '.github/workflows/ci.yml': 'jobs:\n  call:\n    uses: ./.github/workflows/build.yml\n  b:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n',
+    });
+    assert(clean && clean.passed);
+    assert.match(clean.message, /1 action\(s\) validated/);
+    assert.match(clean.message, /\.github\/workflows\/build\.yml/);
+  });
+
+  test('fires: .gluecron/workflows is read too (same step syntax)', async () => {
+    const { unknown } = await scan({
+      '.gluecron/workflows/ci.yml': wf('      - uses: actions/setup-node@v4\n        with:\n          node-versoin: 20\n'),
+    });
+    assert.strictEqual(unknown.length, 1);
+    assert.match(unknown[0].file, /^\.gluecron\/workflows\/ci\.yml$/);
+  });
+
   test('quiet: a workflow with no uses: steps is not applicable, not clean', async () => {
     const { clean, r } = await scan({ '.github/workflows/ci.yml': wf('      - run: echo hi\n') });
     assert.strictEqual(clean, undefined);

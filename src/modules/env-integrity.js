@@ -41,6 +41,16 @@ function closingLine(lines, idx, quote) {
   return -1;
 }
 
+// Does the quoted value that starts `text` close on the same line? Anything after
+// the closing quote (`A="v" # comment`, `B='a=b' # c`) is not part of the value.
+function closesOnLine(text, quote) {
+  for (let i = 1; i < text.length; i++) {
+    if (quote === '"' && text[i] === '\\') { i++; continue; }
+    if (text[i] === quote) return true;
+  }
+  return false;
+}
+
 class EnvIntegrityModule extends BaseModule {
   constructor() { super('envIntegrity', 'Env-File Integrity Linter'); }
 
@@ -95,18 +105,22 @@ class EnvIntegrityModule extends BaseModule {
 
       const eqIdx = line.indexOf('=');
       if (eqIdx === -1) { // not a key=value line
-        this._flag(ctx, 'env-malformed-line', 'warning', `${rel}:${ctx.lineNum} — not a comment, not blank and not KEY=value ("${line.trim().slice(0, 40)}"). dotenv, docker and systemd skip or reject it.\nFix: make it KEY=value, or comment it out with #.`);
+        // The line number only: a line with no key can be a bare secret or the body of a private key.
+        this._flag(ctx, 'env-malformed-line', 'warning', `${rel}:${ctx.lineNum} — not a comment, not blank and not KEY=value. dotenv, docker and systemd skip or reject it.\nFix: make it KEY=value, or comment it out with #.`);
         issues++;
         continue;
       }
 
       const varName = line.slice(0, eqIdx).trim().replace(/^export\s+/, '');
       const value   = line.slice(eqIdx + 1);
+      // Findings name the KEY only when it is a clean identifier; text before an
+      // `=` that is not one (a base64 body line `MIIB...==`) can be secret material.
+      ctx.key = VALID_VAR_NAME.test(varName) ? varName : 'this variable';
       issues += this._lintAssignment(ctx, varName, value, firstSeen);
 
       const close = this._quoteProblem(lines, idx, value);
       if (close === 'unterminated') {
-        this._flag(ctx, 'env-unpaired-quote', 'warning', `${rel}:${ctx.lineNum} — value for ${varName} has an unterminated quote. The parser may read beyond this line or misparse the value.`);
+        this._flag(ctx, 'env-unpaired-quote', 'warning', `${rel}:${ctx.lineNum} — value for ${ctx.key} has an unterminated quote. The parser may read beyond this line or misparse the value.`);
         issues++;
       } else if (typeof close === 'number') idx = close; // a multi-line quoted value: skip its body
     }
@@ -122,7 +136,7 @@ class EnvIntegrityModule extends BaseModule {
   _quoteProblem(lines, idx, value) {
     const trimVal = value.trim();
     const quote = trimVal[0];
-    if ((quote !== '"' && quote !== "'") || (trimVal.length > 1 && trimVal.endsWith(quote))) return null;
+    if ((quote !== '"' && quote !== "'") || closesOnLine(trimVal, quote)) return null;
     const close = closingLine(lines, idx, quote);
     return close === -1 ? 'unterminated' : close;
   }
@@ -135,20 +149,20 @@ class EnvIntegrityModule extends BaseModule {
     // 1. Non-ASCII leading byte on variable name
     if (NON_ASCII_LEAD.test(varName)) {
       const codePoint = varName.codePointAt(0).toString(16).padStart(4, '0').toUpperCase();
-      this._flag(ctx, 'env-non-ascii', 'error', `${rel}:${lineNum} — variable name starts with non-ASCII character U+${codePoint} (looks like "${varName[0]}" but is a Unicode lookalike). systemd/dotenv will silently ignore this line.\nFix: delete and retype the variable name using only ASCII characters.`);
+      this._flag(ctx, 'env-non-ascii', 'error', `${rel}:${lineNum} — variable name starts with non-ASCII character U+${codePoint} (a Unicode lookalike of an ASCII letter). systemd/dotenv will silently ignore this line.\nFix: delete and retype the variable name using only ASCII characters.`);
       issues++;
     }
 
     // 2. Invalid variable name characters
     if (varName && VALID_VAR_NAME.test(varName) === false && !NON_ASCII_LEAD.test(varName)) {
-      this._flag(ctx, 'env-invalid-name', 'warning', `${rel}:${lineNum} — variable name "${varName}" contains invalid characters. Use only [A-Za-z0-9_] starting with a letter or underscore.`);
+      this._flag(ctx, 'env-invalid-name', 'warning', `${rel}:${lineNum} — variable name contains invalid characters. Use only [A-Za-z0-9_] starting with a letter or underscore.`);
       issues++;
     }
 
     // 2b. Duplicate key: the later definition silently wins
     if (VALID_VAR_NAME.test(varName)) {
       if (firstSeen.has(varName)) {
-        this._flag(ctx, 'env-duplicate-key', 'warning', `${rel}:${lineNum} — ${varName} is already defined on line ${firstSeen.get(varName)}; the later value silently wins and the earlier one is dead.\nFix: delete one of the two definitions.`);
+        this._flag(ctx, 'env-duplicate-key', 'warning', `${rel}:${lineNum} — ${ctx.key} is already defined on line ${firstSeen.get(varName)}; the later value silently wins and the earlier one is dead.\nFix: delete one of the two definitions.`);
         issues++;
       } else firstSeen.set(varName, lineNum);
     }
@@ -156,13 +170,13 @@ class EnvIntegrityModule extends BaseModule {
     // 3. Smart / curly quotes in value
     if (SMART_QUOTE_RE.test(value)) {
       const chars = [...value].filter(c => SMART_QUOTE_RE.test(c)).map(c => `U+${c.codePointAt(0).toString(16).padStart(4, '0').toUpperCase()}`).join(', ');
-      this._flag(ctx, 'env-smart-quote', 'error', `${rel}:${lineNum} — value for ${varName} contains smart/curly quotes (${chars}). These look like normal quotes but are different characters — parsers will include them in the value.\nFix: retype the quotes using " or ' (ASCII).`);
+      this._flag(ctx, 'env-smart-quote', 'error', `${rel}:${lineNum} — value for ${ctx.key} contains smart/curly quotes (${chars}). These look like normal quotes but are different characters — parsers will include them in the value.\nFix: retype the quotes using " or ' (ASCII).`);
       issues++;
     }
 
     // 4. Trailing whitespace in value
     if (TRAILING_SPACE.test(value)) {
-      this._flag(ctx, 'env-trailing-space', 'warning', `${rel}:${lineNum} — value for ${varName} has trailing whitespace. Some parsers include it in the value, causing subtle mismatches.\nFix: remove trailing whitespace: sed -i 's/[[:space:]]*$//' ${rel}`);
+      this._flag(ctx, 'env-trailing-space', 'warning', `${rel}:${lineNum} — value for ${ctx.key} has trailing whitespace. Some parsers include it in the value, causing subtle mismatches.\nFix: remove trailing whitespace: sed -i 's/[[:space:]]*$//' ${rel}`);
       issues++;
     }
     return issues;
