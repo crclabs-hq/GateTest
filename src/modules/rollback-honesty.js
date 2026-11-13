@@ -11,7 +11,7 @@ const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 // One tokeniser for shell commands (Doctrine 4): src/core/shell-commands.js.
-const { splitCommands, hereDocLines, commandOf, unwrap, isInert, notifies } = require('../core/shell-commands');
+const { shellView, commandOf, unwrap, isInert, notifies } = require('../core/shell-commands');
 
 // Patterns that indicate a rollback branch
 const ROLLBACK_MARKERS  = /rollback|revert|restore|fallback|previous|prev_sha|PREV_SHA|prev_version/i;
@@ -130,13 +130,12 @@ function blockTokens(line) {
  * top level) and every function's extent (`funcs`, `funcAt[i]`). `tooDeep` is set
  * when blocks nest deeper than MAX_DEPTH (a pathological file).
  */
-function indexLines(lines) {
+function indexLines(lines, inDoc) {
   const segAt = new Array(lines.length).fill(null);
   const funcAt = new Int32Array(lines.length).fill(-1);
   const funcs = [];
   const stack = [];
   const open = [];
-  const inDoc = hereDocLines(lines); // here-document bodies are text, not structure
   const newSeg = (kind, openLine, start, branch, parent) => { const s = { kind, open: openLine, start, end: -1, branch, parent }; open.push(s); return s; };
   for (let i = 0; i < lines.length; i++) {
     const toks = inDoc.has(i) ? [] : blockTokens(lines[i]);
@@ -212,7 +211,12 @@ function chainOf(cmds, i, groups) {
     else if (cmds[k].words[0] === '{') { if (depth === 0) open = k; else depth--; }
   }
   let start = open >= 0 ? open : i;
-  while (open < 0 && start > first && cmds[start].sep !== '||' && cmds[start].sep !== ')' && cmds[start].sep !== ';;' && !/^(?:then|else|elif|do)$/.test(cmds[start].words[0])) start--;
+  // A '||' starts the failure branch, EXCEPT when what follows it only swallows the failure (`|| true`, `|| :`) or the
+  // announcement is its own statement after a ';' (`git checkout prev || true; echo "rolled back"`): then the
+  // command before the '||' is part of the same rollback.
+  const fresh = cmds[i].sep === ';';
+  const boundary = (c) => c.sep === '||' && !fresh && !/^(?:true|:)$/.test((commandOf(c) || {}).name);
+  while (open < 0 && start > first && !boundary(cmds[start]) && cmds[start].sep !== ')' && cmds[start].sep !== ';;' && !/^(?:then|else|elif|do)$/.test(cmds[start].words[0])) start--;
   return cmds.slice(start, end + 1);
 }
 
@@ -317,9 +321,9 @@ function bodyCommands(cmds, f) {
 // announcement outside one, with the commands of its own branch. `notChecked`
 // carries the reason when the file is too deep or too costly to judge.
 function rollbackUnits(content, yaml, budget = WORK_BUDGET) {
-  const lines = content.split(/\r?\n/);
-  const cmds = splitCommands(content, { quotesEndAtEol: yaml });
-  const index = indexLines(lines);
+  // YAML block scalars are dedented and their here-documents found per block (shellView).
+  const { lines, cmds, inDoc } = shellView(content, yaml);
+  const index = indexLines(lines, inDoc); // here-document bodies are text, not structure
   if (index.tooDeep) return { units: [], notChecked: `blocks nest deeper than ${MAX_DEPTH} levels` };
   const vars = variablesOf(cmds);
   const dead = deadCommands(cmds);
@@ -398,8 +402,9 @@ function judgeUnit(u, functions, dead) {
     const next = u.cmds[i + 1];
     if (dead.has(cmd)) return;
     if (cmd.pattern) return; // a `case` pattern (`fail)`, `0)`, `a|b)`), not a command
-    const nc = next && next.sep === '||' ? commandOf(next) : null;
-    const swallows = !!nc && /^(?:true|:)$/.test(nc.name);
+    const nc = next && (next.sep === '||' || next.sep === ';') ? commandOf(next) : null;
+    // `|| true`, `|| :` and `|| echo ...` swallow the failure; `|| exit 1` does not.
+    const swallows = !!nc && (/^(?:true|:)$/.test(nc.name) || (next.sep === '||' && PRINT_COMMANDS.has(nc.name)));
     for (const label of leafLabels(cmd, functions)) (swallows ? swallowed : real).push(label);
   });
   if (u.self) functions.active.delete(u.self);

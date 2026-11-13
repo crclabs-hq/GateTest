@@ -80,6 +80,31 @@ describe('tokeniser: a here-string (<<<) is not a here-document', () => {
   });
 });
 
+describe('YAML block scalars: a here-document ends at its own block', () => {
+  const wf = (steps) => `jobs:\n  deploy:\n    steps:\n${steps}`;
+  const yml = (steps, name = '.github/workflows/deploy.yml') => scan("app.get('/ready', h);\n", wf(steps), name);
+  const CURL = (n) => `          curl -f http://localhost:3000/gone-health-${n}`;
+
+  test('the URL after an indented-terminator here-document is found (main errors; the swallowed file passed)', async () => {
+    assert.deepStrictEqual(await yml(['      - run: |', '          cat <<EOF', '          note', '          EOF', CURL('a'), ''].join('\n')), ['deploy-contract:/gone-health-a']);
+  });
+  test('a here-document in step 1 does not hide step 2; an unterminated one hides only the rest of its own block', async () => {
+    const steps = ['      - run: |', '          cat <<EOF', '          never closed', CURL('hidden'), '      - run: |', CURL('b'), ''].join('\n');
+    assert.deepStrictEqual(await yml(steps), ['deploy-contract:/gone-health-b']);
+  });
+  test('`cat <<EOF >> $GITHUB_ENV` then more lines; a `run: >` folded block; a `script:` list item', async () => {
+    assert.deepStrictEqual(await yml(['      - run: |', '          cat <<EOF >> $GITHUB_ENV', '          A=1', '          EOF', CURL('env'), ''].join('\n')), ['deploy-contract:/gone-health-env']);
+    assert.deepStrictEqual(await yml(['      - run: >', CURL('folded'), ''].join('\n')), ['deploy-contract:/gone-health-folded']);
+    assert.deepStrictEqual(
+      await scan("app.get('/ready', h);\n", 'deploy:\n  script:\n    - curl -f http://localhost:3000/gone-health-list\n    - |\n      cat <<EOF\n      x\n      EOF\n      curl -f http://localhost:3000/gone-health-block\n', '.gitlab-ci.yml'),
+      ['deploy-contract:/gone-health-list', 'deploy-contract:/gone-health-block']);
+  });
+  test('control: a plain .sh with an INDENTED terminator keeps the body going (bash semantics); an exact one ends it', async () => {
+    assert.deepStrictEqual(await scan("app.get('/ready', h);\n", 'cat <<EOF\nbody\n  EOF\ncurl -f http://localhost:3000/gone-health-sh\n'), []);
+    assert.deepStrictEqual(await scan("app.get('/ready', h);\n", 'cat <<EOF\nbody\nEOF\ncurl -f http://localhost:3000/gone-health-sh\n'), ['deploy-contract:/gone-health-sh']);
+  });
+});
+
 describe('tokeniser: quoting', () => {
   const targets = (text) => DeployContract.requestCalls(text).map(c => c.targets);
   test('a `;` / `|` / `&&` inside single or double quotes does not end the command', () => {

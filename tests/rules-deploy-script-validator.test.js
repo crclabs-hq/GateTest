@@ -136,6 +136,28 @@ describe('a here-string (<<<) does not hide the rest of the script', () => {
   });
 });
 
+describe('YAML block scalars: a here-document ends at its own block (deployScriptValidator)', () => {
+  const wf = (steps) => `jobs:\n  deploy:\n    steps:\n${steps}`;
+  const yml = (steps, name = '.github/workflows/deploy.yml') => scan({ [name]: wf(steps), ...ROUTE });
+  const CURL = (p) => `          curl -fsS http://localhost:3000${p}`;
+
+  test('the URL after an indented-terminator here-document is found; step 2 is not hidden; an unterminated one hides only its block', async () => {
+    assert.deepStrictEqual((await yml(['      - run: |', '          cat <<EOF', '          note', '          EOF', CURL('/api/health'), ''].join('\n'))).mismatches, ['deploy-script-validator:mismatch:/api/health']);
+    const two = ['      - run: |', '          cat <<EOF', '          never closed', CURL('/api/hidden'), '      - run: |', CURL('/api/health'), ''].join('\n');
+    assert.deepStrictEqual((await yml(two)).mismatches, ['deploy-script-validator:mismatch:/api/health']);
+  });
+  test('`cat <<EOF >> $GITHUB_ENV` then lines; `run: >`; a `script:` list item', async () => {
+    assert.deepStrictEqual((await yml(['      - run: |', '          cat <<EOF >> $GITHUB_ENV', '          A=1', '          EOF', CURL('/api/health'), ''].join('\n'))).mismatches, ['deploy-script-validator:mismatch:/api/health']);
+    assert.deepStrictEqual((await yml(['      - run: >', CURL('/api/health'), ''].join('\n'))).mismatches, ['deploy-script-validator:mismatch:/api/health']);
+    const list = await scan({ 'scripts/ci-deploy.yml': 'deploy:\n  script:\n    - |\n      cat <<EOF\n      x\n      EOF\n      curl -fsS http://localhost:3000/api/health\n', ...ROUTE });
+    assert.deepStrictEqual(list.mismatches, ['deploy-script-validator:mismatch:/api/health']);
+  });
+  test('control: a plain .sh with an INDENTED terminator keeps the body going; an exact one ends it', async () => {
+    assert.deepStrictEqual((await scan({ 'scripts/deploy.sh': 'cat <<EOF\nbody\n  EOF\ncurl -fsS http://localhost:3000/api/health\n', ...ROUTE })).mismatches, []);
+    assert.deepStrictEqual((await scan({ 'scripts/deploy.sh': 'cat <<EOF\nbody\nEOF\ncurl -fsS http://localhost:3000/api/health\n', ...ROUTE })).mismatches, ['deploy-script-validator:mismatch:/api/health']);
+  });
+});
+
 describe('shared tokeniser (exported by deployContract)', () => {
   test('flag values are skipped, redirections and comments ignored', () => {
     const calls = DeployContract.requestCalls('curl -s -o out.txt http://h/a 2>&1 # curl http://h/ignored\n');

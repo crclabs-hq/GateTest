@@ -116,7 +116,7 @@ function splitCommands(text, opts = {}) {
     } else if (ch === "'") { begin(); modes.push('sq'); }
     else if (ch === '"') { begin(); modes.push('dq'); }
     else if (ch === '#' && word === null) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; }
-    else if (ch === '<' && next === '<' && text[i - 1] !== '<' && text[i + 2] !== '<') {
+    else if (ch === '<' && next === '<' && text[i - 1] !== '<' && text[i + 2] !== '<' && opts.hereDocs !== false) {
       const m = /^<<(-?)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(text.slice(i, i + 200));
       if (m) { pendingDocs.push({ tag: m[2] || m[3] || m[4], strip: m[1] === '-' }); i += m[0].length - 1; flushWord(); } else add(ch);
     }
@@ -374,6 +374,74 @@ function callsInCommand(cmd) {
   return [{ tool, targets: positionals(tool, words.slice(at + 1)), line: cmd.line }];
 }
 
+// ─── shell text inside YAML ─────────────────────────────────────────────────
+// A workflow's shell lives in block scalars (`run: |`, `run: >`, `script: |`, a
+// list item `- |`, GitLab / CircleCI / Bitbucket / Azure `script:`/`command:`).
+// Their text is indented by the block's own indentation, so a here-document
+// terminator inside one never equals its delimiter and the body would run into
+// the next step. ONE definition: each block is cut out and DEDENTED by its own
+// indentation, so the tokeniser sees real shell, a here-document or an
+// unterminated quote ends at THAT block's end, and every finding keeps the
+// file's real line number. Plain shell files are untouched (bash needs an exact
+// terminator line, or leading tabs with `<<-`).
+const BLOCK_HEADER_RE = /^(\s*)(-\s+)?((?:[\w.\-"']+\s*:\s*)?)[|>][+-]?\d?[+-]?\s*(?:#.*)?$/;
+
+function yamlBlocks(content) {
+  const lines = content.split(/\r?\n/);
+  const rest = lines.slice();
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = BLOCK_HEADER_RE.exec(lines[i]);
+    if (!m) continue;
+    const keyIndent = m[1].length + (m[3] ? (m[2] || '').length : 0);
+    let end = i;
+    let blockIndent = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (lines[j].trim() === '') { end = j; continue; }
+      const ind = lines[j].length - lines[j].trimStart().length;
+      if (ind <= keyIndent) break;
+      if (blockIndent < 0) blockIndent = ind;
+      end = j;
+    }
+    if (end === i || blockIndent < 0) continue;
+    const body = lines.slice(i + 1, end + 1).map((l) => (l.trim() === '' ? '' : l.slice(Math.min(blockIndent, l.length - l.trimStart().length))));
+    blocks.push({ start: i + 1, end, lines: body });
+    for (let j = i + 1; j <= end; j++) rest[j] = '';
+    i = end;
+  }
+  return { lines, rest, blocks };
+}
+
+/**
+ * The shell view of a file: `{ lines, cmds, inDoc }`. For a YAML file the lines
+ * of every block scalar are dedented, `cmds` are the commands of the plain YAML
+ * remainder plus those of each block (line numbers are the file's), and `inDoc`
+ * is the set of here-document body lines, found per block so one never reaches
+ * into the next. For anything else it is the text as it stands.
+ */
+function shellView(content, yaml, opts = {}) {
+  if (!yaml) {
+    const lines = content.split(/\r?\n/);
+    return { lines, cmds: splitCommands(content, opts), inDoc: hereDocLines(lines, opts.stats) };
+  }
+  const y = yamlBlocks(content);
+  const lines = y.lines.slice();
+  const inDoc = new Set();
+  const cmds = splitCommands(y.rest.join('\n'), { ...opts, quotesEndAtEol: true, hereDocs: false });
+  for (const b of y.blocks) {
+    b.lines.forEach((l, k) => { lines[b.start + k] = l; });
+    for (const c of splitCommands(b.lines.join('\n'), { ...opts, quotesEndAtEol: false })) cmds.push({ ...c, line: c.line + b.start });
+    for (const k of hereDocLines(b.lines, opts.stats)) inDoc.add(b.start + k);
+  }
+  cmds.sort((x, y2) => x.line - y2.line);
+  return { lines, cmds, inDoc };
+}
+
+// Every request-tool call in a file, YAML blocks dedented (see shellView).
+function requestCallsOfFile(content, yaml, opts = {}) {
+  return shellView(content, yaml, opts).cmds.flatMap(callsInCommand);
+}
+
 // Every request-tool call in `text`: `{ tool, targets, line }`, `targets` being
 // the positional arguments (the URL), never an output file or a header.
 function requestCalls(text, opts = {}) {
@@ -402,5 +470,5 @@ function splitUrl(raw) {
 }
 
 module.exports = {
-  splitCommands, hereDocLines, commandOf, unwrap, isInert, notifies, dropFlags, positionals, requestCalls, urlTarget, splitUrl, LOCAL_HOST_RE,
+  splitCommands, hereDocLines, shellView, requestCallsOfFile, commandOf, unwrap, isInert, notifies, dropFlags, positionals, requestCalls, urlTarget, splitUrl, LOCAL_HOST_RE,
 };

@@ -18,7 +18,7 @@ const { repoRelative } = require('../core/repo-path');
 const shell = require('../core/shell-commands');
 const registry = require('../core/route-registry');
 
-const { requestCalls, urlTarget, splitUrl } = shell;
+const { requestCalls, requestCallsOfFile, urlTarget, splitUrl } = shell;
 const HEALTH_WORDS  = /health|ping|ready|alive|status|liveness|readiness/i;
 
 class DeployContractModule extends BaseModule {
@@ -121,7 +121,7 @@ class DeployContractModule extends BaseModule {
       let content;
       try { content = fs.readFileSync(file, 'utf8'); } catch { continue; }
       const yaml = /\.ya?ml$/i.test(file);
-      for (const call of requestCalls(content, { quotesEndAtEol: yaml })) {
+      for (const call of requestCallsOfFile(content, yaml)) {
         for (const target of call.targets) {
           const raw = urlTarget(target);
           const url = raw && splitUrl(raw);

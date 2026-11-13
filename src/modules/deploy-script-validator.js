@@ -24,7 +24,7 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
 // One tokeniser for shell commands (Doctrine 4): defined in deployContract.
-const { requestCalls, urlTarget, splitUrl } = require('../core/shell-commands');
+const { requestCallsOfFile, urlTarget, splitUrl } = require('../core/shell-commands');
 const registry = require('../core/route-registry');
 
 // ─── patterns ─────────────────────────────────────────────────────────────
@@ -142,7 +142,7 @@ function probePathOf(raw) {
 }
 
 function harvestRequestCalls(content, yaml, add) {
-  for (const call of requestCalls(content, { quotesEndAtEol: yaml })) {
+  for (const call of requestCallsOfFile(content, yaml)) {
     for (const target of call.targets) {
       const raw = urlTarget(target);
       const p = raw && probePathOf(raw);

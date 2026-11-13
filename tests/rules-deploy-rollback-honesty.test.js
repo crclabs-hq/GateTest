@@ -672,6 +672,116 @@ describe('rollbackHonesty: announce-without-action findings are capped per file,
   });
 });
 
+describe('rollbackHonesty: a swallowed state-changing command is an action, one line or many', () => {
+  const FAIL = (inner) => DEPLOY_HEAD + `if ! curl -fsS http://localhost/health; then\n${inner}\nfi\n`;
+  const swallowedChecks = (r) => r.r.checks.filter(c => c.name.startsWith('rollback:swallowed-failure'));
+  const SWALLOW = ['git checkout prev || true', 'git checkout prev || :', 'git checkout prev 2>/dev/null || true', 'git checkout prev || echo "checkout failed"'];
+
+  for (const act of SWALLOW) {
+    test(`one-line and multi-line give the SAME warning and no error: ${act}`, async () => {
+      const one = await scan({ 'deploy.sh': FAIL(`  ${act}; echo "rolled back successfully"`) });
+      const multi = await scan({ 'deploy.sh': FAIL(`  ${act}\n  echo "rolled back successfully"`) });
+      for (const r of [one, multi]) {
+        assert.deepStrictEqual(r.lies, [], act);
+        assert.strictEqual(swallowedChecks(r).length, 1, act);
+        assert.strictEqual(swallowedChecks(r)[0].severity, 'warning');
+      }
+    });
+  }
+
+  test('without a success claim both forms are the same performed pass (a swallowed command is still an action)', async () => {
+    const one = await scan({ 'deploy.sh': FAIL('  git checkout prev || true; echo "rolled back"') });
+    const multi = await scan({ 'deploy.sh': FAIL('  git checkout prev || true\n  echo "rolled back"') });
+    for (const r of [one, multi]) {
+      assert.deepStrictEqual(r.lies, []);
+      assert.strictEqual(r.performed.length, 1);
+      assert.strictEqual(swallowedChecks(r).length, 0);
+    }
+    const semi = await scan({ 'deploy.sh': FAIL('  git checkout prev; true; echo "rolled back successfully"') });
+    assert.strictEqual(swallowedChecks(semi).length, 1);
+  });
+
+  test('error: no action at all - `echo "trying" || true; echo "rolled back"` is still announce-only', async () => {
+    const r = await scan({ 'deploy.sh': FAIL('  echo "trying" || true; echo "rolled back"') });
+    assert.strictEqual(r.lies.length, 1);
+    assert.strictEqual(swallowedChecks(r).length, 0);
+  });
+
+  test('credited with no warning: the failure is NOT swallowed (`|| exit 1`, `&& ... || echo "rollback failed"`)', async () => {
+    for (const line of ['git checkout prev || exit 1; echo "rolled back successfully"', 'git checkout prev && echo "rolled back successfully" || echo "rollback failed"']) {
+      const r = await scan({ 'deploy.sh': FAIL(`  ${line}`) });
+      assert.deepStrictEqual(r.lies, [], line);
+      assert.strictEqual(swallowedChecks(r).length, 0, line);
+      assert.strictEqual(r.performed.length, 1, line);
+    }
+  });
+
+  test('top level (no if): `git checkout prev || true; echo "rolled back successfully"` warns, not errors', async () => {
+    const r = await scan({ 'deploy.sh': DEPLOY_HEAD + 'curl -f http://localhost/health || git checkout prev || true; echo "rolled back successfully"\n' });
+    assert.deepStrictEqual(r.lies, []);
+  });
+});
+
+describe('YAML block scalars: a here-document ends at its own block (shell text is dedented by the block)', () => {
+  const wf = (steps) => `jobs:\n  deploy:\n    steps:\n${steps}`;
+  const yamlScan = (steps) => scan({ '.github/workflows/deploy.yml': wf(steps) });
+
+  test('credited: `ssh h <<EOS` with an indented terminator, then a real rollback in the same block (was none-found)', async () => {
+    const r = await yamlScan([
+      '      - name: Roll back', '        if: failure()', '        run: |',
+      '          ssh h <<EOS', '            echo hi', '          EOS', '          git checkout prev', '          echo "rolled back"', '',
+    ].join('\n'));
+    assert.deepStrictEqual(r.lies, []);
+    assert.strictEqual(r.performed.length, 1);
+  });
+
+  test('error: the announcement after a here-doc in a block with no action is found, with the FILE line number', async () => {
+    const r = await yamlScan(['      - run: |', '          cat <<EOF', '          note', '          EOF', '          echo "rolled back"', ''].join('\n'));
+    assert.strictEqual(r.lies.length, 1);
+    assert.strictEqual(r.lies[0].line, 8);
+  });
+
+  test('a here-doc in step 1 does not hide step 2; an unterminated one hides only the rest of its own block', async () => {
+    const steps = [
+      '      - run: |', '          cat <<EOF', '          never closed', '          echo "rolled back"',
+      '      - name: second', '        if: failure()', '        run: |', '          echo "rolled back"', '',
+    ].join('\n');
+    const r = await yamlScan(steps);
+    assert.strictEqual(r.lies.length, 1, 'step 2 is still read; step 1 body is the here-doc');
+    assert.strictEqual(r.lies[0].line, 11);
+  });
+
+  test('`cat <<EOF >> $GITHUB_ENV` followed by further lines, a `run: >` folded block and a `script:` list item', async () => {
+    const env = await yamlScan(['      - run: |', '          cat <<EOF >> $GITHUB_ENV', '          A=1', '          EOF', '          echo "rolled back"', ''].join('\n'));
+    assert.strictEqual(env.lies.length, 1);
+    const folded = await yamlScan(['      - run: >', '          git checkout prev', ''].join('\n'));
+    assert.deepStrictEqual(folded.lies, []);
+    const list = await scan({ '.gitlab-ci.yml': 'rollback:\n  script:\n    - git checkout prev\n    - echo "rolled back"\n    - |\n      cat <<EOF\n      x\n      EOF\n' });
+    assert.deepStrictEqual(list.lies, []);
+  });
+
+  test('control: a plain .sh file with an INDENTED terminator keeps the body going (bash needs an exact line)', async () => {
+    const body = DEPLOY_HEAD + 'if ! curl -f http://localhost/health; then\n  cat <<EOF\nbody\n  EOF\n  git checkout prev\n  echo "rolled back"\nfi\n';
+    const r = await scan({ 'deploy.sh': body });
+    // Everything after the indented 'EOF' is still the here-document body (bash): neither the echo nor the checkout is a command.
+    assert.deepStrictEqual([r.lies.length, r.performed.length], [0, 0]);
+    const exact = await scan({ 'deploy.sh': body.replace('\n  EOF\n', '\nEOF\n') });
+    assert.deepStrictEqual(exact.lies, [], 'control: with an exact terminator the rollback after it is read and credited');
+    assert.strictEqual(exact.performed.length, 1);
+    const tabbed = DEPLOY_HEAD + 'if ! curl -f http://localhost/health; then\n  cat <<-EOF\n\tbody\n\tEOF\n  git checkout prev\n  echo "rolled back"\nfi\n';
+    assert.deepStrictEqual((await scan({ 'deploy.sh': tabbed })).lies, []);
+  });
+
+  test('step-count bound on a 990 KB workflow of such blocks', () => {
+    const { shellView } = require('../src/core/shell-commands');
+    const block = '      - run: |\n          cat <<EOF\n          never closed\n';
+    const text = 'jobs:\n  a:\n    steps:\n' + block.repeat(Math.floor(990 * 1024 / block.length));
+    const stats = { steps: 0 };
+    shellView(text, true, { stats });
+    assert(stats.steps <= 4 * text.length, `${stats.steps} > ${4 * text.length}`);
+  });
+});
+
 describe('rollbackHonesty: a database restore after a failed deploy announces', () => {
   const INBRANCH = (msg) => DEPLOY_HEAD + `if ! curl -fsS http://localhost/health; then\n  echo "${msg}"\nfi\n`;
   for (const msg of ['restore complete', 'restored the database', 'restoring db from snapshot']) {
