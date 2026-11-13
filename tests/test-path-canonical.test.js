@@ -371,7 +371,7 @@ describe('GT-F.80 — language rules carry no test-path pattern of their own', (
 describe('path filters are segment-anchored, not substring', () => {
   // A path variable — not file CONTENT, which may legitimately be searched
   // for the word "test". Only the identifiers that hold a path are checked.
-  const PATH_VAR = String.raw`(?:rel|relPath|relFwd|filePath|fullPath|filename|fileName|dir|lower|p)`;
+  const PATH_VAR = String.raw`(?:rel|relPath|relFwd|filePath|fullPath|filename|fileName|dir|lower|p|normalisedPath|normalizedPath)`;
   const BAD_WORD = String.raw`(?:test|tests|spec|\.git|\.gatetest|node_modules|dist|build|vendor)`;
   const SUBSTRING_PATH_FILTER = new RegExp(
     String.raw`\b${PATH_VAR}\.includes\((['"])${BAD_WORD}\1\)`,

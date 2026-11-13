@@ -7,6 +7,7 @@
 
 const BaseModule = require('./base-module');
 const { hasMutatingHandler } = require('../core/route-grammar');
+const { findSqlConcatInjection } = require('../core/request-sink-rules');
 const { scanMigrationDirs, listMigrationFiles } = require('../core/migration-dirs');
 const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
 const fs = require('fs');
@@ -548,7 +549,9 @@ class DataIntegrityModule extends BaseModule {
     for (const file of jsFiles) {
       const relPath = repoRelative(projectRoot, file);
       const normalisedPath = relPath.replace(/\\/g, '/');
-      if (normalisedPath.includes('test')) continue;
+      // `normalisedPath.includes('test')` skipped src/latest/, attestation/
+      // and contest/ — real shipped code. The one test-path definition:
+      if (this._isTestPath(relPath)) continue;
       if (SCANNER_PATH_RE.test(normalisedPath)) continue;
 
       const content = fs.readFileSync(file, 'utf-8');
@@ -592,6 +595,7 @@ class DataIntegrityModule extends BaseModule {
       // on the raw content, not the masked one.
       sqlConcatPattern.lastIndex = 0;
       let sqlMatch;
+      let reported = false;
       while ((sqlMatch = sqlConcatPattern.exec(content)) !== null) {
         const before = content.slice(0, sqlMatch.index);
         const lineNo = before.split(/\r?\n/).length;
@@ -612,9 +616,28 @@ class DataIntegrityModule extends BaseModule {
           message: `${relPath}:${lineNo} Possible SQL injection — string interpolation inside a SQL query call`,
           suggestion: 'Use parameterized queries or prepared statements',
         });
+        reported = true;
         break; // one finding per file is enough; the fix is the same everywhere
       }
+      if (!reported) this._reportSqlConcat(result, relPath, content, masked);
     }
+  }
+
+  /**
+   * The `"SELECT … " + req.query.id` form: concatenation with request data
+   * (src/core/request-sink-rules.js). A literal query with a parameter list
+   * stays quiet. One finding per file, like the template-literal form.
+   */
+  _reportSqlConcat(result, relPath, content, masked) {
+    const hit = findSqlConcatInjection(content.split(/\r?\n/), masked)[0];
+    if (!hit) return;
+    result.addCheck(`data:sql-injection:${relPath}:${hit.line}`, false, {
+      file: relPath,
+      line: hit.line,
+      severity: 'error',
+      message: `${relPath}:${hit.line} Possible SQL injection — request data concatenated into a SQL string`,
+      suggestion: 'Use parameterized queries or prepared statements',
+    });
   }
 
   _checkIdempotency(projectRoot, result, migrationDirs) {

@@ -114,4 +114,42 @@ function findHardcodedJwtSecret(lines, masked) {
   return hits;
 }
 
-module.exports = { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE };
+const SQL_START_RE = /^['"`]\s*(?:SELECT|INSERT|UPDATE|DELETE)\b/i;
+const SQL_CALL_RE = /\b(?:query|execute|raw)\s*\(/;
+const SQL_ASSIGN_RE = /\b([A-Za-z_$][\w$]*)\s*=(?!=)\s*(['"`]\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^;]*)/i;
+const SQL_ESCAPED_RE = /\.\s*escape(?:Id)?\s*\(|\bescape(?:Id)?\s*\(/;
+const SQL_FLOW_LINES = 15;
+
+/** `"SELECT … " + <request data> …`: a concatenation, not a parameter list. */
+function sqlConcatIsTainted(expr, aliases) {
+  const operands = splitTopLevel(String(expr).trim(), '+');
+  if (!operands || operands.length < 2 || !SQL_START_RE.test(operands[0])) return false;
+  return operands.slice(1).some((op) => !STRING_LITERAL_RE.test(op) && isTainted(op, aliases)
+    && !NUMERIC_RE.test(op) && !SQL_ESCAPED_RE.test(op));
+}
+
+/**
+ * SQL built by string concatenation with request data, either as the first
+ * argument of query/execute/raw or in a variable that reaches one within a
+ * few lines. A literal first argument with a parameter list stays quiet.
+ *
+ * @returns {{line: number}[]}
+ */
+function findSqlConcatInjection(lines, masked) {
+  const hits = [];
+  for (let i = 0; i < lines.length; i++) {
+    const code = masked[i] || '';
+    const aliases = () => requestAliases(masked, i);
+    const call = SQL_CALL_RE.exec(code);
+    const arg = call && callArguments(lines, masked, i, call.index + call[0].length - 1);
+    const first = arg && splitTopLevel(arg.raw, ',');
+    if (first && first[0] && sqlConcatIsTainted(first[0], aliases())) { hits.push({ line: i + 1 }); continue; }
+    const assign = SQL_ASSIGN_RE.exec(lines[i] || '');
+    if (!assign || /^\s*$/.test(code.slice(assign.index, assign.index + 1))) continue;
+    const flows = new RegExp(`${SQL_CALL_RE.source}\\s*${assign[1].replace(/\$/g, '\\$')}\\b`);
+    if (sqlConcatIsTainted(assign[2], aliases()) && masked.slice(i, i + SQL_FLOW_LINES).some((l) => flows.test(l))) hits.push({ line: i + 1 });
+  }
+  return hits;
+}
+
+module.exports = { findReflectedXss, findHardcodedJwtSecret, findSqlConcatInjection, REQUEST_DATA_RE };
