@@ -164,10 +164,7 @@ class RegressionPredictor extends BaseModule {
     }
 
     if (!changedFiles.length) {
-      result.addCheck('regression-predictor:no-changes', true, {
-        severity: 'info',
-        message: 'No changed files found — regression prediction skipped',
-      });
+      this._notChecked(result, 'Regression prediction did not run: no changed files were found (no git diff for HEAD~1..HEAD or the index)');
       return;
     }
 

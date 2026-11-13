@@ -148,9 +148,11 @@ class ArchitectureDrift extends BaseModule {
     // Load docs
     const docs = loadArchitectureDocs(projectRoot);
     if (docs.length === 0) {
+      // Nothing documents a rule, so there is nothing to enforce: not applicable, not a pass.
       result.addCheck('architecture-drift:no-docs', true, {
         severity: 'info',
-        message: 'No architecture documentation found (CLAUDE.md, ARCHITECTURE.md, ADRs) — drift check skipped',
+        notApplicable: true,
+        message: 'No architecture documentation found (CLAUDE.md, ARCHITECTURE.md, ADRs): there is no documented rule to check the diff against',
       });
       return;
     }
@@ -161,10 +163,7 @@ class ArchitectureDrift extends BaseModule {
     if (!diff) diff = safeGit(['diff', '--staged'], projectRoot, hosted);
 
     if (!diff || diff.trim().length < 30) {
-      result.addCheck('architecture-drift:no-diff', true, {
-        severity: 'info',
-        message: 'No diff to analyse — architecture drift check skipped',
-      });
+      this._notChecked(result, 'Architecture drift check did not run: no git diff was found to review');
       return;
     }
 

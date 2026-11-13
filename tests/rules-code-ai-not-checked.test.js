@@ -116,4 +116,24 @@ describe('AI modules report NOT CHECKED when the review did not run (item 12)', 
       } finally { fs.rmSync(root, { recursive: true, force: true }); }
     });
   }
+
+  it('no diff, no commit message and no docs are not-checked / not-applicable, never a passed info', async () => {
+    process.env.ANTHROPIC_API_KEY = SECRET;
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rcr-ai-empty-'));
+    try {
+      for (const { file } of MODULES) {
+        const checks = await runModule(file, empty);
+        const skipped = checks.filter((c) => /no-diff|no-message|no-changes|no-docs|:running/.test(c.name));
+        if (/architecture-drift/.test(file)) {
+          assert.ok(checks.some((c) => c.name === 'architecture-drift:no-docs' && c.notApplicable === true));
+        } else {
+          assert.strictEqual(checks.filter((c) => c.notChecked).length, 1, `${file}: ${JSON.stringify(checks.map((c) => c.name))}`);
+          assert.ok(!skipped.some((c) => c.passed === true));
+        }
+      }
+      fs.writeFileSync(path.join(empty, 'CLAUDE.md'), '# Rules\nAll database access goes through the service layer.\n');
+      const arch = await runModule('../src/modules/architecture-drift', empty);
+      assert.strictEqual(arch.filter((c) => c.notChecked).length, 1);
+    } finally { fs.rmSync(empty, { recursive: true, force: true }); }
+  });
 });

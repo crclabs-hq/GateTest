@@ -106,20 +106,14 @@ class IntentVerification extends BaseModule {
     if (!diff) diff = safeGit(['diff', 'HEAD'], projectRoot, hosted);
 
     if (!diff || diff.trim().length < 50) {
-      result.addCheck('intent-verification:no-diff', true, {
-        severity: 'info',
-        message: 'No git diff found — intent verification skipped',
-      });
+      this._notChecked(result, 'Intent verification did not run: no git diff was found to compare with the commit message');
       return;
     }
 
     // Get commit message
     let commitMsg = safeGit(['log', '-n', '1', '--format=%B'], projectRoot, hosted).trim();
     if (!commitMsg || commitMsg.length < 5) {
-      result.addCheck('intent-verification:no-message', true, {
-        severity: 'info',
-        message: 'No commit message found — intent verification skipped',
-      });
+      this._notChecked(result, 'Intent verification did not run: no commit message was found to compare the diff with');
       return;
     }
 
