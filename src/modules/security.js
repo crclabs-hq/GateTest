@@ -42,7 +42,7 @@ const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password
 const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
 const {
-  guardCoversSink, taintedExpressions, wrappedBy, unprovenHelpers,
+  guardCoversSink, taintedExpressions, wrappedBy, unprovenHelpers, sanitisedBy,
 } = require('../core/guard-coverage');
 const {
   TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP, hasUnverifiableRegex,
@@ -1355,6 +1355,8 @@ class SecurityModule extends BaseModule {
     const tainted = taintedExpressions(code, REQUEST_DATA_RE);
     // basename() discards directory parts; wrapped around the value it is the fix.
     if (tainted.some((e) => wrappedBy(code, e, /\bbasename/))) return true;
+    // ... and so is a same-file helper that returns basename(its parameter) on every path.
+    if (tainted.some((e) => sanitisedBy(code, e, { lines, masked, resolve }))) return true;
     // The actual defences. path.join is NOT one of them.
     const isGuardOp = (cond, raw) =>
       /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|\.\s*(?:has|includes)\s*\(|\bin\s+[A-Za-z_$]/i.test(raw);
@@ -1371,9 +1373,15 @@ class SecurityModule extends BaseModule {
     const values = taintedExpressions(code, REQUEST_DATA_RE);
     const prefixed = (e) => {
       const x = e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\./g, '\\s*\\.\\s*');
+      const operand = new RegExp(`([\\w$.]+)\\s*\\+\\s*${x}`).exec(rawLine);
       return new RegExp(`(['"\`])[^'"\`]+\\1\\s*\\+\\s*${x}`).test(rawLine)
+        // a constant (not request data) before the value: \`root + v\`, \`UPLOAD_DIR + '/' + v\`
+        || (!!operand && !REQUEST_DATA_RE.test(operand[1]))
+        || new RegExp(`\`[^\`$]*\\$\\{[^}]*\\}[^\`$]*\\$\\{\\s*${x}`).test(rawLine)
         || new RegExp(`\`[^\`$]+\\$\\{\\s*${x}`).test(rawLine)
-        || new RegExp(`\\bpath\\s*\\.\\s*join\\s*\\([^)]*${x}`).test(rawLine);
+        || new RegExp(`\\bpath\\s*\\.\\s*join\\s*\\([^)]*${x}`).test(rawLine)
+        // res.sendFile(v, { root }) confines the value to root
+        || new RegExp(`sendFile\\s*\\(\\s*${x}\\s*,\\s*\\{[^}]*\\broot\\b`).test(rawLine);
     };
     return values.every(prefixed) ? TRAVERSAL_PROBES : [...TRAVERSAL_PROBES, ...ABSOLUTE_PROBES];
   }

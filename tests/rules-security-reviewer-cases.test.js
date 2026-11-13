@@ -22,6 +22,7 @@ const DECIDED = {
   y19: 'no rule matches a bare `masterKey` name; main is quiet too (pre-existing recall gap, not an exemption)',
   y21: 'the apiKey rule needs the name to END at key (`api_key_write` never matches); main is quiet too',
   y22: 'the apiKey rule needs the name to end at key (`apikey_admin` never matches); main is quiet too',
+  k18: 'with && one sufficient conjunct is enough, as inline: `!p.includes("..")` alone guards a literal-prefix sink; the fake `inside()` conjunct is not what decides',
   b02: 'an UNDECLARED list that is merely NAMED like an allow-list proves nothing; only a literal list in this file or one hop through a relative import counts',
   b03: 'as b02 (allowList.has with no visible members)',
   d01: 'as b02 (allowed.includes with no visible members)',
@@ -78,7 +79,7 @@ function expectCases(label, cases, firedMap) {
 const dir = path.join(__dirname, 'helpers', 'rules-security-cases');
 const load = (n) => require(path.join(dir, n));
 
-const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js'), ...load('traversal-r3.js'), ...load('traversal-r3-far.js')];
+const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js'), ...load('traversal-r3.js'), ...load('traversal-r3-far.js'), ...load('traversal-r4.js'), ...load('traversal-abs4.js')];
 expectCases('path traversal (reviewer cases)', traversal, flagged(traversal, (r, s) => new SecurityModule()._checkPathTraversal(r, s)));
 
 const pollution = [...load('pollution.js'), ...load('pollution-regex.js'), ...load('pollution-deep.js'), ...load('pollution-r3.js')];

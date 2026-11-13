@@ -20,4 +20,11 @@ function closeParen(text, open) {
   return -1;
 }
 
-module.exports = { norm, esc, word, references, closeParen };
+/**
+ * Request-data expressions that taint a sink: the ONE definition imported by
+ * security.js's path-traversal, prototype-pollution and XSS rules. Headers,
+ * cookies and the URL are attacker-controlled exactly like the body.
+ */
+const REQUEST_DATA_RE = /\b(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload|headers|cookies|signedCookies|url|originalUrl)(?:\s*\.\s*[\w$]+)*/;
+
+module.exports = { norm, esc, word, references, closeParen, REQUEST_DATA_RE };

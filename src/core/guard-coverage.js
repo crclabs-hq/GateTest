@@ -35,7 +35,7 @@
 const { norm, esc, word, references, closeParen } = require('./guard-text');
 const { functionDefs } = require('./guard-proofs');
 const {
-  rejects, accepts, provenHelperCall, helperCalls, assertingCall,
+  rejects, accepts, provenHelperCall, helperCalls, assertingCall, sanitisedBy,
 } = require('./guard-polarity');
 
 const MAX_BACK = 40;
@@ -366,5 +366,5 @@ function narrowedBySwitch(lines, masked, idx, names) {
 
 module.exports = {
   guardCoversSink, taintedExpressions, wrappedBy, references, carriers, unwrapValue, narrowedBySwitch,
-  functionDefs, unprovenHelpers,
+  functionDefs, unprovenHelpers, sanitisedBy,
 };

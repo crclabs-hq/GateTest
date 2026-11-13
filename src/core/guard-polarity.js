@@ -17,7 +17,7 @@
  * parameter: none of those proves anything.
  */
 
-const { norm, word, references, closeParen } = require('./guard-text');
+const { norm, word, references, closeParen, REQUEST_DATA_RE } = require('./guard-text');
 const { regexGuards, listAllows, functionDefs, callsOn } = require('./guard-proofs');
 
 const WEAK_PREFIXES = new Set(['', '/', '\\', '.', './']);
@@ -118,11 +118,16 @@ function findDefinition(name, ctx) {
  * 'accepting' (true means accepted), 'rejecting' (true means rejected),
  * 'asserting' (throws on a bad value), or null (proves nothing).
  */
-function helperVerdict(name, argIndex, ctx) {
+function helperVerdict(name, argIndex, ctx, call = {}) {
   if ((ctx.depth || 0) > MAX_HELPER_DEPTH) return null;
   const found = findDefinition(name, ctx);
   const param = found && found.def.params[argIndex];
   if (!param) return null;
+  // A Promise is always truthy: an async predicate counts only when awaited.
+  if (found.def.promising && !call.awaited) return null;
+  // The checked parameter must not be overwritten, and no OTHER argument (a root) may come from the request.
+  if (new RegExp(`(?<![\\w$.])${param.replace(/\$/g, '\\$')}\\s*(?:[-+*/%|&^]|\\?\\?|\\*\\*)?=(?!=)|(?:\\+\\+|--)\\s*${param.replace(/\$/g, '\\$')}\\b|${param.replace(/\$/g, '\\$')}\\s*(?:\\+\\+|--)`).test(found.def.code)) return null;
+  if ((call.args || []).some((a, i) => i !== argIndex && REQUEST_DATA_RE.test(a))) return null;
   const hctx = {
     refs: [param], denyNames: [], lines: found.lines, masked: found.masked, probes: ctx.probes,
     resolve: found.external ? null : ctx.resolve, depth: (ctx.depth || 0) + 1,
@@ -134,7 +139,7 @@ function helperVerdict(name, argIndex, ctx) {
   for (const ret of rets) {
     if (/^false$/.test(ret.m.trim())) continue;
     if (hasTopLevelTernary(ret.m)) unknown = true;
-    else if (accepts(ret, hctx)) accepting = true;
+    else if (accepts(ret, hctx) && everyDisjunctSufficient(ret, hctx)) accepting = true;
     else if (rejects(ret, hctx)) rejecting = true;
     else unknown = true;
   }
@@ -142,9 +147,22 @@ function helperVerdict(name, argIndex, ctx) {
   return throwsOnReject(found.def, hctx) ? 'asserting' : null;
 }
 
+/**
+ * With `||`, EVERY disjunct must be sufficient by itself: either disjunct alone
+ * decides the answer. For a path guard "sufficient" means rejecting `..` AND
+ * containing the path (or an examined regex); `!p.includes('..') || p.startsWith(root)`
+ * is satisfied by an absolute path, or by '/data/../..'.
+ */
+function everyDisjunctSufficient(ret, ctx) {
+  const s = strip(ret);
+  const ors = splitTop(s.m, s.r, '||');
+  if (ors.length < 2 || !(ctx.probes && ctx.probes.includes('..'))) return true;
+  return ors.every((d) => (/['"`]\.\.['"`]/.test(d.r) && /\bstartsWith\s*\(/.test(d.m)) || regexGuards(d.r, ctx.probes));
+}
+
 /** Verdicts of the helper calls in a masked condition whose argument is the guarded value. */
 function helperCalls(masked, ctx) {
-  return callsOn(masked, ctx.refs).map((c) => ({ ...c, verdict: helperVerdict(c.name, c.argIndex, ctx) }));
+  return callsOn(masked, ctx.refs).map((c) => ({ ...c, verdict: helperVerdict(c.name, c.argIndex, ctx, c) }));
 }
 
 /** Does a condition call a helper that is a PROVEN accepting or rejecting predicate on the value? */
@@ -157,7 +175,8 @@ function assertingCall(code, refs, ctx) {
   const m = /^\s*(?:await\s+)?([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*;?\s*$/.exec(code);
   if (!m) return false;
   const argIndex = m[2].split(',').findIndex((a) => refs.some((e) => references(a, e)));
-  return argIndex !== -1 && helperVerdict(m[1], argIndex, { ...ctx, refs }) === 'asserting';
+  const args = m[2].split(',');
+  return argIndex !== -1 && helperVerdict(m[1], argIndex, { ...ctx, refs }, { awaited: /^\s*await\b/.test(code), args }) === 'asserting';
 }
 
 // ---- one leaf test -------------------------------------------------------
@@ -189,8 +208,10 @@ function leafKind(p, ctx) {
   if (/(?:!==|!=)\s*['"`](?:__proto__|constructor|prototype)['"`]|['"`](?:__proto__|constructor|prototype)['"`]\s*(?:!==|!=)/.test(r)) neg = !neg;
   const deny = ctx.denyNames.some((n) => word(n).test(m)) || /['"`]\.\.['"`]/.test(r)
     || /['"`](?:__proto__|constructor|prototype)['"`]/.test(r);
-  if (deny) return { kind: 'deny', neg };
+  if (deny) return ctx.refs.some((e) => references(m, e)) ? { kind: 'deny', neg } : { kind: 'none', neg };
   if (/\bstartsWith\s*\(/.test(r) && (weakPrefix(r, ctx) || !receiverIsValue(m, ctx.refs))) return { kind: 'none', neg };
+  // A test that never mentions the guarded value (`other.includes('..')`, `root.startsWith('/')`) proves nothing about it.
+  if (!ctx.refs.some((e) => references(m, e))) return { kind: 'none', neg };
   const calls = helperCalls(m, ctx).filter((c) => c.verdict === 'accepting' || c.verdict === 'rejecting');
   if (calls.length) return { kind: calls[0].verdict === 'accepting' ? 'allow' : 'deny', neg };
   const allow = /\b(?:hasOwnProperty|hasOwn)\b|\.startsWith\s*\(/.test(m)
@@ -232,4 +253,24 @@ function accepts(p, ctx) {
   return (k.kind === 'deny' && k.neg) || (k.kind === 'allow' && !k.neg);
 }
 
-module.exports = { splitTop, strip, rejects, accepts, provenHelperCall, helperCalls, assertingCall };
+/**
+ * Is every occurrence of `expr` on this sink line passed through a same-file
+ * helper that returns `basename(<parameter>)` on every path (a sanitising
+ * wrapper)? \`'/data/' + clean(req.query.name)\` with \`clean = p => path.basename(p)\`.
+ */
+function sanitisedBy(code, expr, ctx) {
+  const re = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(([^()]*)\)/g;
+  let rest = code;
+  let m;
+  while ((m = re.exec(code)) !== null) {
+    const argIndex = m[2].split(',').findIndex((a) => references(a, expr));
+    const found = argIndex === -1 ? null : findDefinition(m[1], ctx);
+    const param = found && found.def.params[argIndex];
+    const rets = param ? returnsOf(found.def) : [];
+    const basename = param && rets.length > 0 && rets.every((r) => new RegExp(`^(?:path\\s*\\.\\s*)?basename\\s*\\(\\s*${param.replace(/\$/g, '\\$')}\\s*\\)$`).test(r.m.trim()));
+    if (basename) rest = rest.replace(m[0], ' ');
+  }
+  return rest !== code && !references(rest, expr);
+}
+
+module.exports = { splitTop, strip, rejects, accepts, provenHelperCall, helperCalls, assertingCall, sanitisedBy };

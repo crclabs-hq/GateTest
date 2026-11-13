@@ -22,12 +22,7 @@ const { splitTopLevel, ESCAPER } = require('./inner-html-safety');
 const { stripStringsAndComments } = require('./source-strip');
 const { unwrapValue, narrowedBySwitch, functionDefs } = require('./guard-coverage');
 
-/**
- * Request-data expressions that taint a sink: the ONE definition imported by
- * security.js's path-traversal, prototype-pollution and XSS rules. Headers,
- * cookies and the URL are attacker-controlled exactly like the body.
- */
-const REQUEST_DATA_RE = /\b(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload|headers|cookies|signedCookies|url|originalUrl)(?:\s*\.\s*[\w$]+)*/;
+const { REQUEST_DATA_RE } = require('./guard-text');
 const REQUEST_ONLY_RE = new RegExp(`^${REQUEST_DATA_RE.source}$`);
 
 const MAX_SPAN = 6;
