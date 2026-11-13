@@ -12,10 +12,11 @@
  * provenance proven.
  *
  * The unit is the STATEMENT, not the physical line: continuation lines
- * (trailing `\`, `,`, `+`, an unclosed bracket or string) are gathered up to
+ * (trailing `\`, `,`, `+`, an unclosed bracket) are gathered up to
  * STATEMENT_CAP lines and every `#{…}` across them is classified. A statement
- * whose end is not visible inside the cap, or that opens a heredoc, never
- * downgrades.
+ * whose end is not visible inside the cap never downgrades, and neither does
+ * one with anything but the call left once its literals are removed (a heredoc
+ * marker, a second argument, appended code).
  *
  * Per interpolated expression:
  *   numeric  `$$`, `Process.pid`, `Integer(..)`, `x.to_i/.size/.length/.count`,
@@ -81,7 +82,11 @@ function splitArgs(src) {
 /** Every assignment to constant `name` in the file as its right-hand side, or null when a mutating call touches it. */
 function constantAssignments(name, content) {
   const last = name.split('::').pop();
-  if (new RegExp(`\\b${last}\\s*(?:<<|\\+=|\\.(?:replace|concat|prepend|insert|clear|push|append|unshift|[a-z_]+!)\\b)`).test(content)) return null;
+  // Any mutating call disqualifies the constant, whatever its arguments: <<, +=,
+  // an index assignment, the named mutators, and every bang method (`gsub!(`,
+  // `gsub! "a"`). Predicates (`empty?`, `frozen?`) and other reads do not.
+  const mutating = `<<|\\+=|\\[[^\\]\\n]*\\]\\s*(?:=(?![=~])|<<|\\+=)|\\.(?:(?:replace|concat|prepend|insert|clear|push|append|unshift)(?![\\w?!])|[a-z_]+!(?!\\w))`;
+  if (new RegExp(`\\b${last}\\s*(?:${mutating})`).test(content)) return null;
   const re = new RegExp(`^\\s*(?:[A-Z]\\w*::)*${last}\\s*(?:\\|\\|)?=(?![=~])\\s*(.*)$`, 'gm');
   return [...content.matchAll(re)].map((m) => m[1]);
 }
@@ -178,7 +183,7 @@ function depthDelta(masked) {
 
 /**
  * The lines of the statement that starts at ctx.index, as [{raw, masked}], or
- * null when its end is not visible within STATEMENT_CAP lines or it opens a heredoc.
+ * null when its end is not visible within STATEMENT_CAP lines.
  */
 function statementLines(ctx) {
   const out = [];
@@ -186,7 +191,6 @@ function statementLines(ctx) {
   for (let i = ctx.index; i < ctx.rawLines.length && out.length < STATEMENT_CAP; i += 1) {
     const raw = ctx.rawLines[i].replace(/\r$/, '');
     const masked = (ctx.maskedLines[i] || raw).replace(/\r$/, '');
-    if (/<<[~-]?["'`A-Za-z_]/.test(masked)) return null;
     out.push({ raw, masked });
     depth += depthDelta(masked);
     if (depth <= 0 && !endsOpen(masked)) return out;
