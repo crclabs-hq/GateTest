@@ -366,7 +366,8 @@ function tryBlock(body) {
 const CONSUMES_INPUT_RE = /\bfor\s+await\b|\.\s*(?:read|next|shift|pop|readLine|readline)\s*\(|\[\s*(?:i|idx|index|n|k)\s*(?:\+\+|--)?\s*\]/;
 // `catch (e) { if (e.code === '23505') continue; return null; }`: continues for ONE named failure and exits on
 // every other, so a failing dependency is not hammered (a slug-collision retry).
-const TARGETED_CONTINUE_RE = /\bif\s*\([^\n]*?(?:\bcode\b|\bstatus\b|\berrno\b|\.name\b|\.message\b|\binstanceof\b|\bis[A-Z]\w*\s*\()[^\n]*?\)\s*\{?\s*continue\b/;
+// Statements may precede the `continue` inside the named-error branch (the fresh value is often assigned right there).
+const TARGETED_CONTINUE_RE = /\bif\s*\([^\n]*?(?:\bcode\b|\bstatus\b|\berrno\b|\.name\b|\.message\b|\binstanceof\b|\bis[A-Z]\w*\s*\()[^\n]*?\)\s*(?:\{\s*(?:(?:[^;{}]|\$\{[^}]*\})*;\s*){0,3})?continue\b/;
 
 // Calls that only transform the value in hand: failing them is a bad ITEM, retrying them changes nothing.
 const PURE_CALL_RE = /\b(?:JSON\.parse|parse[A-Z]\w*|Number|String|Boolean|BigInt|decodeURIComponent|decodeURI|atob|Buffer\.from|new\s+URL|Date\.parse)\s*\(/g;
@@ -412,11 +413,21 @@ function requeuesItem(body, catches) {
   return catches.some((c) => names.some((n) => new RegExp(String.raw`\.\s*(?:push|unshift)\s*\(\s*(?:\.\.\.\s*)?${n.replace(/\$/g, '\\$')}\s*[,)]`).test(c)));
 }
 
+/**
+ * The loop's own counter is an argument of the attempted call (`fetchPage(page)`, `listen(port)`, `op({ attempt })`):
+ * that is an iteration over inputs, not the same call re-attempted. A TRANSIENT class in a catch still makes it a retry.
+ */
+function iteratesOverCounter(head, attempt) {
+  const counter = /\bfor\s*\(\s*(?:let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(head);
+  return Boolean(counter) && new RegExp(String.raw`(?<![\w$.])${counter[1].replace(/\$/g, '\\$')}(?![\w$])`).test(attempt);
+}
+
 /** Does the loop re-attempt the SAME operation after it fails? `rawBody` keeps strings (error codes live there). */
 function hasRetryLoopShape(body, head = '', rawBody = body) {
   const attempt = tryBlock(body);
   if (!attempt || !reattemptsAnOperation(attempt)) return false; // parsing a frame is not a re-attempted call
   const catches = catchBlocks(body);
+  if (iteratesOverCounter(head, attempt) && !TRANSIENT_RE.test(catchBlocks(rawBody).join('\n'))) return false;
   // A catch that puts the item back (`queue.push(job); continue`) re-attempts it: consuming the queue is no excuse.
   const requeues = requeuesItem(body, catches);
   if (!requeues && (CONSUMES_INPUT_RE.test(head) || CONSUMES_INPUT_RE.test(body.replace(attempt, '')))) return false;

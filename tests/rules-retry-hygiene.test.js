@@ -165,3 +165,31 @@ describe('retryHygiene: a named error is no excuse unless the retried input chan
   });
 });
 
+
+describe('retryHygiene: the gluecron shape written the usual way, and loops that iterate over their counter', () => {
+  const loop = (head, call, catchBody) => `async function f(db, op, base, url) {\n  ${head} {\n    try {\n      return await ${call};\n    } catch (e) {\n      ${catchBody}\n    }\n  }\n}\n`;
+  const slug = (assign) => loop('for (let i = 0; i < 20; i++)', 'db.insert({ slug })', `if (e.code === '23505') { ${assign}continue; }\n      throw e;`).replace('async function f(db, op, base, url) {', 'async function f(db, op, base, url) {\n  let slug = base;');
+
+  it('statements before the continue inside the named-error branch: a fresh value assigned there is the legitimate retry', async () => {
+    assert.deepStrictEqual(await rules(slug("slug = base + '-' + rand(); ")), []);
+    assert.deepStrictEqual(await rules(slug('slug = `${base}-${rand()}`;\n        ')), []);
+    // control: the same branch assigning a FIXED value is a blind retry
+    assert.deepStrictEqual(await rules(slug("slug = base + '-x'; ")), ['no-delay-loop']);
+    // control: nothing assigned, nothing changes
+    assert.deepStrictEqual(await rules(slug('')), ['no-delay-loop']);
+  });
+
+  it('the loop counter given to the attempted call is an iteration over inputs: pagination and port probes are quiet', async () => {
+    assert.deepStrictEqual(await rules(loop('for (let page = 1; page <= 50; page++)', 'fetchPage(page)', 'log(e); continue;')), []);
+    assert.deepStrictEqual(await rules(loop('for (let port = 3000; port < 3100; port++)', 'listen(port)', 'continue;')), []);
+    // control: the same loop with a call that does NOT receive the counter is a retry of one operation
+    assert.deepStrictEqual(await rules(loop('for (let page = 1; page <= 50; page++)', 'fetchPage(url)', 'log(e); continue;')), ['no-delay-loop']);
+  });
+
+  it('an attempt number handed to the call is quiet for a non-transient class and still fires for a transient one', async () => {
+    const opt = (cls) => loop('for (let attempt = 0; attempt < 20; attempt++)', 'op({ base, attempt })', `if (e.code === '${cls}') { continue; }\n      throw e;`);
+    assert.deepStrictEqual(await rules(opt('23505')), []);
+    assert.deepStrictEqual(await rules(opt('ECONNRESET')), ['no-delay-loop']);
+    assert.deepStrictEqual(await rules(opt('ETIMEDOUT')), ['no-delay-loop']);
+  });
+});
