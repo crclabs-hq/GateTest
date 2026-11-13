@@ -24,6 +24,16 @@ const EMPTY = new Uint8Array(128);
 
 class TooComplex extends Error {}
 
+// ---- a counted work budget (steps, never a clock: the same pattern costs the same on every machine) ----
+// Every loop that can multiply (the continuation matcher, the probes, the walk over nodes, the pairwise branch
+// comparisons) charges the meter; when the limit is passed the analysis throws BudgetExceeded and the pattern is
+// reported NOT CHECKED. Single-threaded and synchronous, so one module-level meter is enough.
+class BudgetExceeded extends Error {}
+const meter = { steps: 0, limit: Infinity };
+function startMeter(limit) { meter.steps = 0; meter.limit = limit; }
+function charge(n = 1) { meter.steps += n; if (meter.steps > meter.limit) throw new BudgetExceeded('analysis budget'); }
+const stepsUsed = () => meter.steps;
+
 class Parser {
   constructor(src, flags = '') {
     this.fold = flags.includes('i'); // ASCII case folding
@@ -323,6 +333,6 @@ function firstSet(n) {
 
 
 module.exports = {
-  INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, Parser,
+  INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, Parser,
   mask, isWord, overlap, union, refTarget, singleSetOf, nullable, firstSet, firstOfSeq,
 };

@@ -30,7 +30,7 @@
  * ASCII code is in both. Unparseable input is `unknown`.
  */
 const {
-  INF, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, Parser,
+  INF, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, Parser,
   mask, overlap, union, singleSetOf, nullable, firstSet, firstOfSeq,
 } = require('./regex-ast');
 const { continuationFailure, alphabetOf } = require('./regex-continuation');
@@ -58,6 +58,7 @@ function splitsTwoWays(x, rest, outerFirst, anchored, root) {
   const xs = firstSet(x.node);
   let restNullable = true;
   for (const r of rest) {
+    charge();
     const hit = overlap(xs, firstSet(r));
     if (hit && isVariable(r) && restNullable) return 'exponential';
     if (nullable(r)) continue;
@@ -74,6 +75,7 @@ function splitsTwoWays(x, rest, outerFirst, anchored, root) {
 
 function absorbsIterationStart(xs, root) {
   for (const n of root) {
+    charge();
     const f = firstSet(n);
     if (isVariable(n) && overlap(xs, f)) return true;
     if (nullable(n)) continue;
@@ -90,6 +92,7 @@ function unboundedInside(seq, parentRest, outerFirst, anchoredIn, rootIn) {
   for (let j = 0; j < seq.length; j += 1) {
     const n = seq[j];
     const rest = seq.slice(j + 1).concat(parentRest);
+    charge(1 + (rest.length >> 4));
     const anchored = anchoredIn || seq.slice(0, j).some((p) => !nullable(p));
     if (n.t === 'q' && n.max === INF && repeatsCharacters(n.node)) best = worse(best, splitsTwoWays(n, rest, outerFirst, anchored, root));
     const inner = n.t === 'q' ? n.node : n;
@@ -108,6 +111,7 @@ function branchesOverlap(rawA, rawB, bodyFirst) {
   const a = rawA.filter((n) => n.t !== 'empty' && n.t !== 'look');
   const b = rawB.filter((n) => n.t !== 'empty' && n.t !== 'look');
   const len = Math.min(a.length, b.length);
+  charge(1 + len);
   if (len === 0) return null;
   for (let i = 0; i < len; i += 1) if (!overlap(firstSet(a[i]), firstSet(b[i]))) return null;
   const longer = a.length >= b.length ? a : b;
@@ -143,6 +147,13 @@ function excludedByTrailingLookahead(rawShorter, remainder) {
   }));
 }
 
+/** The union of every character any set in `nodes` can take (computed once, not per code point). */
+function alphabetMask(nodes) {
+  const chars = alphabetOf(nodes);
+  charge(1 + (chars.size >> 5));
+  return mask((c) => chars.has(c));
+}
+
 function loopFinding(g, found, cont) {
   const bodyFirst = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
   let kind = null;
@@ -158,7 +169,7 @@ function loopFinding(g, found, cont) {
     shape = alt === 'exponential' || !shape ? 'alternation' : shape;
   }
   if (!kind) return null;
-  const bodyAll = mask((c) => alphabetOf(g.alts.flat()).has(c));
+  const bodyAll = alphabetMask(g.alts.flat());
   const failure = continuationFailure(cont, bodyFirst, bodyAll, g.alts); // can anything after the repeat fail?
   if (!failure) return null;
   return { kind, shape, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
@@ -183,6 +194,7 @@ function adjacentFinding(seq, cont) {
     if (a.t !== 'q' || a.max !== INF || a.node.t !== 'set') continue;
     for (let j = i + 1; j < seq.length; j += 1) {
       const b = seq[j];
+      charge();
       if (b.t === 'q' && b.max === INF && b.node.t === 'set' && overlap(a.node.m, b.node.m)) {
         if (continuationFailure(seq.slice(j + 1).concat(cont), a.node.m, a.node.m, [[a.node]])) return { kind: 'polynomial', shape: 'adjacent', uncertain: false };
         break;
@@ -202,7 +214,7 @@ function boundedFinding(n, cont) {
   const g = n.node;
   const bodyFirst = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
   if (!g.alts.some((seq) => unboundedInside(seq, [], bodyFirst, false))) return null;
-  const bodyAll = mask((c) => alphabetOf(g.alts.flat()).has(c));
+  const bodyAll = alphabetMask(g.alts.flat());
   const failure = continuationFailure(cont, bodyFirst, bodyAll, g.alts);
   if (!failure) return null;
   return { kind: 'polynomial', shape: 'nested', degree: n.max, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
@@ -214,6 +226,7 @@ function walk(alts, contParent, found) {
     for (let j = 0; j < seq.length; j += 1) {
       const n = seq[j];
       const cont = seq.slice(j + 1).concat(contParent);
+      charge(1 + (cont.length >> 4));
       if (j === 0 && !found.hit) {
         const adj = adjacentFinding(seq, contParent);
         if (adj) found.hit = adj;
@@ -236,9 +249,20 @@ function walk(alts, contParent, found) {
  * @returns {{ kind: 'exponential'|'polynomial'|null, shape: 'nested'|'alternation'|null,
  *             uncertain: boolean, unknown: boolean }}
  */
+// Work allowed for ONE pattern, in meter steps (see regex-ast.js). A pattern that needs more is reported NOT CHECKED.
+const PATTERN_BUDGET = 100000;
+// Unknown flags run the analysis under eight flag sets that share one meter.
+const UNKNOWN_FLAGS_BUDGET = PATTERN_BUDGET * 2;
+
 function analyzeRegex(src, flags = '') {
-  if (flags !== null) return analyzeKnown(src, String(flags));
-  return analyzeUnknownFlags(src);
+  const none = { kind: null, shape: null, uncertain: false, unknown: true, reason: 'budget' };
+  try {
+    const out = flags !== null ? analyzeKnown(src, String(flags)) : analyzeUnknownFlags(src);
+    return { ...out, steps: stepsUsed() };
+  } catch (e) {
+    if (e instanceof BudgetExceeded) return { ...none, steps: stepsUsed() };
+    throw e;
+  }
 }
 
 const FLAG_COMBOS = ['', 'i', 's', 'm', 'is', 'im', 'sm', 'ism'];
@@ -249,27 +273,33 @@ const FLAG_COMBOS = ['', 'i', 's', 'm', 'is', 'im', 'sm', 'ism'];
  * flags change it: `conditional: { when: 'unless'|'only', flags: ['i'] }`.
  */
 function analyzeUnknownFlags(src) {
-  const base = analyzeKnown(src, '');
-  const all = FLAG_COMBOS.map((f) => analyzeKnown(src, f));
+  startMeter(UNKNOWN_FLAGS_BUDGET);
+  const base = analyzeKnown(src, '', true);
+  const all = FLAG_COMBOS.map((f) => analyzeKnown(src, f, true));
   if (all.every((a) => a.kind === base.kind)) return base;
-  const relevant = ['i', 's', 'm'].filter((f) => analyzeKnown(src, f).kind !== base.kind);
+  const relevant = ['i', 's', 'm'].filter((f) => analyzeKnown(src, f, true).kind !== base.kind);
   const worst = all.find((a) => a.kind === 'exponential') || all.find((a) => a.kind) || base;
   if (base.kind) return { ...base, uncertain: true, conditional: { when: 'unless', flags: relevant } };
   return { ...worst, uncertain: true, conditional: { when: 'only', flags: relevant } };
 }
 
-function analyzeKnown(src, flags) {
+function analyzeKnown(src, flags, shared = false) {
   const none = { kind: null, shape: null, uncertain: false, unknown: false };
   const text = String(src);
-  if (text.length > MAX_LENGTH) return { ...none, unknown: true };
+  if (text.length > MAX_LENGTH) return { ...none, unknown: true, reason: 'length' };
+  if (!shared) startMeter(PATTERN_BUDGET);
   let ast;
   try { ast = new Parser(text, String(flags)).parse(); } catch (e) {
     // too deep is NOT CHECKED; text that is not a regex at all (a division the extractor took for one) is nothing to check
-    return e instanceof TooComplex ? { ...none, unknown: true } : none;
+    return e instanceof TooComplex ? { ...none, unknown: true, reason: 'depth' } : none;
   }
   const found = { hit: null, unknown: false };
-  try { walk(ast, [], found); } catch { return { ...none, unknown: true }; }
-  if (!found.hit) return { ...none, unknown: found.unknown };
+  try { walk(ast, [], found); } catch (e) {
+    if (e instanceof BudgetExceeded) throw e;
+    // a continuation too long for the matcher's recursion is a pattern too deep to analyse, not a quiet one
+    return { ...none, unknown: true, reason: e instanceof RangeError ? 'depth' : 'error' };
+  }
+  if (!found.hit) return { ...none, unknown: found.unknown, ...(found.unknown ? { reason: 'width' } : {}) };
   return { kind: found.hit.kind, shape: found.hit.shape, uncertain: found.hit.uncertain, unknown: found.unknown, ...(found.hit.degree ? { degree: found.hit.degree } : {}) };
 }
 
@@ -283,4 +313,4 @@ function overlappingAlternation(src) {
   return a.kind !== null && a.shape === 'alternation';
 }
 
-module.exports = { analyzeRegex, nestedQuantifier, overlappingAlternation };
+module.exports = { analyzeRegex, nestedQuantifier, overlappingAlternation, PATTERN_BUDGET };

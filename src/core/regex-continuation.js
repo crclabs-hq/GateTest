@@ -3,7 +3,7 @@
  * "Can the continuation fail?" for the redos analysis: a small backtracking matcher over the regex AST
  * (src/core/regex-ast.js) run on symbolic inputs. See regex-ambiguity.js for how the verdict is used.
  */
-const { isWord, refTarget } = require('./regex-ast');
+const { isWord, refTarget, charge } = require('./regex-ast');
 
 // ---- Can the continuation fail? ----
 //
@@ -17,6 +17,7 @@ const { isWord, refTarget } = require('./regex-ast');
 const PROBE_RUN = 3;
 
 function matchNode(node, input, pos, guardValue, kont) {
+  charge();
   switch (node.t) {
     case 'set': return pos < input.length && node.m[input[pos]] === 1 && kont(pos + 1);
     case 'empty': return assertionHolds(node, input, pos, guardValue) && kont(pos);
@@ -32,6 +33,7 @@ function matchNode(node, input, pos, guardValue, kont) {
 }
 
 function matchRepeat(q, count, input, pos, guardValue, kont) {
+  charge();
   if (count >= q.min && kont(pos)) return true;
   if (count >= Math.min(q.max, input.length + q.min)) return false;
   return matchNode(q.node, input, pos, guardValue, (next) => (next === pos && count >= q.min ? false : matchRepeat(q, count + 1, input, next, guardValue, kont)));
@@ -59,6 +61,7 @@ function assertionHolds(node, input, pos, guardValue) {
 /** Every set mask appearing in the continuation, for choosing probe characters that matter to it. */
 function alphabetOf(nodes, out = new Set()) {
   for (const n of nodes) {
+    charge();
     if (n.t === 'set') { for (let c = 0; c < 128; c += 1) if (n.m[c]) out.add(c); }
     else if (n.t === 'q') alphabetOf([n.node], out);
     else if (n.t === 'group' || n.t === 'look') n.alts.forEach((seq) => alphabetOf(seq, out));
@@ -72,6 +75,7 @@ const PROBE_BASE = [97, 48, 32, 65, 95, 45, 44, 46, 33, 10, 120, 98, 34, 39];
 /** @returns {'definite'|'maybe'|null} whether a failing continuation exists for a repeat over `bodyFirst`. */
 function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []) {
   if (cont.length === 0) return null;
+  charge(1 + (cont.length >> 3));
   const alphabet = alphabetOf(cont);
   const pool = [...new Set([...PROBE_BASE, ...alphabet])].filter((c) => c < 128);
   const runs = pool.filter((c) => bodyFirst[c]).slice(0, 12);
@@ -84,6 +88,7 @@ function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []
   for (const c of runs) {
     for (const f of nexts) {
       const fails = (guardValue) => {
+        charge();
         for (let m = 0; m < PROBE_RUN; m += 1) {
           const input = Array(m + 1).fill(c); // the repeat's last character, then m given-back ones
           if (f >= 0) input.push(f);

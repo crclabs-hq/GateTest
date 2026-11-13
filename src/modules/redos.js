@@ -72,6 +72,19 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const { analyzeRegex } = require('../core/regex-ambiguity');
 
+// Analysis work allowed for ONE FILE, in meter steps (src/core/regex-ast.js): a file full of hostile patterns cannot pin the scanner.
+// The largest real file used 43,742 steps in total (a jarvis-platform test) across this repo, the 330-package sample and three other repos: this is 45x that.
+const FILE_ANALYSIS_BUDGET = 2000000;
+const REASON_TEXT = {
+  length: 'longer than 4000 characters',
+  depth: 'nested too deeply',
+  width: 'with more than 64 alternatives',
+  budget: 'over the per-pattern analysis budget',
+  'file-budget': 'skipped by the per-file analysis budget',
+  error: 'not analysable',
+  unparseable: 'not analysable',
+};
+
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
 // private walk (removed under KI #104) also skipped these.
@@ -134,6 +147,8 @@ class RedosModule extends BaseModule {
 
     let issues = 0;
     this._unknownPatterns = 0;
+    this._unknownReasons = {};
+    this._fileBudgetSkipped = 0;
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
       let text;
@@ -154,7 +169,8 @@ class RedosModule extends BaseModule {
       issueCount: issues,
     });
     if (this._unknownPatterns > 0) {
-      this._notChecked(result, `${this._unknownPatterns} regex pattern(s) were too deep, too long, too wide or not parseable for the ambiguity analysis and were NOT checked`);
+      const why = Object.entries(this._unknownReasons).map(([r, n]) => `${n} ${REASON_TEXT[r] || r}`).join(', ');
+      this._notChecked(result, `${this._unknownPatterns} regex pattern(s) were NOT checked by the ambiguity analysis (${why})`);
     }
   }
 
@@ -174,6 +190,7 @@ class RedosModule extends BaseModule {
     const lines = text.split(/\r?\n/);
     const masked = this._maskedLines(text, rel);
     let issues = 0;
+    let fileSteps = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];        // raw: the pattern text, the RegExp argument, suppressions
@@ -196,8 +213,15 @@ class RedosModule extends BaseModule {
         const lineNo = i + 1;
         const sev = isTest ? 'warning' : 'error';
 
+        if (fileSteps > FILE_ANALYSIS_BUDGET) {
+          // the file's share of analysis work is spent: the remaining patterns are counted, never silently passed
+          this._fileBudgetSkipped += 1;
+          this._countUnknown('file-budget');
+          continue;
+        }
         const verdict = analyzeRegex(pat, flags);
-        if (verdict.unknown) this._unknownPatterns += 1;
+        fileSteps += verdict.steps || 0;
+        if (verdict.unknown) this._countUnknown(verdict.reason || 'unparseable');
         // Adjacent overlapping repeats (`a*a*b`) are quadratic by construction and ubiquitous (297 on this
         // repo alone): the analysis classifies them, the report does not carry them.
         // A bounded outer repeat of degree < 3 over an ambiguous inner repeat is quadratic at worst: also analysed, not reported.
@@ -313,6 +337,11 @@ class RedosModule extends BaseModule {
     if (arg === '') return '';
     const constant = /^(?:(['"`])[a-z]*\1\s*\+\s*)*(['"`])[a-z]*\2$/.test(arg);
     return constant ? [...arg.matchAll(/(['"`])([a-z]*)\1/g)].map((x) => x[2]).join('') : null;
+  }
+
+  _countUnknown(reason) {
+    this._unknownPatterns += 1;
+    this._unknownReasons[reason] = (this._unknownReasons[reason] || 0) + 1;
   }
 
   _verdictMessage(verdict, pat) {

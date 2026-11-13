@@ -36,7 +36,7 @@ describe('redos analysis limits', () => {
   });
 
   it('text that is not a regex is nothing to check, not unknown', () => {
-    for (const s of ['(', '[', 'a{', '(?<', '\\']) assert.deepStrictEqual(analyzeRegex(s), { kind: null, shape: null, uncertain: false, unknown: false });
+    for (const s of ['(', '[', 'a{', '(?<', '\\']) { const { steps, ...rest } = analyzeRegex(s); assert.ok(steps >= 0); assert.deepStrictEqual(rest, { kind: null, shape: null, uncertain: false, unknown: false }); }
   });
 
   it('an unmodelled lookaround guarding the repeat makes the finding uncertain, not an error', () => {
