@@ -21,6 +21,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { probe: { blockedReason, addNotChecked } } = require('./wp-exposed-files');
 
 const VERSION_LEAK_VECTORS = [
   {
@@ -65,10 +66,8 @@ class WpVersionLeakModule extends BaseModule {
       || (config && config.targetUrl)
       || (config && config.wpUrl);
     if (!url) {
-      result.addCheck('wp-version-leak:no-url', true, {
-        severity: 'info',
-        message: 'wpVersionLeak: no URL provided — skipped (WP-URL mode only)',
-      });
+      addNotChecked(result, 'wp-version-leak:no-url',
+        'wpVersionLeak: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');
       return;
     }
 
@@ -94,6 +93,8 @@ class WpVersionLeakModule extends BaseModule {
     let homepageFailed = false;
     try {
       const homepage = await fetchFn(normalised + '/', { timeoutMs });
+      const blocked = blockedReason(homepage, false);
+      if (blocked) throw new Error(blocked);
       if (homepage.status >= 200 && homepage.status < 300 && typeof homepage.body === 'string') {
         const m = homepage.body.match(HOMEPAGE_GENERATOR_REGEX);
         if (m) {
@@ -125,6 +126,8 @@ class WpVersionLeakModule extends BaseModule {
       let res;
       try {
         res = await fetchFn(url, { timeoutMs });
+        const blocked = blockedReason(res, false);
+        if (blocked) throw new Error(blocked);
       } catch (err) {
         probeErrors += 1;
         result.addCheck(`wp-version-leak:probe-error:${vector.path}`, true, {
@@ -173,8 +176,9 @@ class WpVersionLeakModule extends BaseModule {
       summary = `wpVersionLeak: detected WordPress ${detectedVersion} across ${leakCount} leak vector(s). `
         + "Lock these down so a CVE attacker can't match versions to exploits.";
     } else if (probeErrors >= totalVectors) {
-      summary = `wpVersionLeak: NOT CHECKED — all ${totalVectors} probes failed to complete. `
-        + 'This is not a clean result; the site could not be reached.';
+      addNotChecked(result, 'wp-version-leak:summary', `wpVersionLeak: NOT CHECKED — all ${totalVectors} probes failed to complete. `
+        + 'This is not a clean result; the site could not be reached or blocked the scanner.');
+      return;
     } else if (probeErrors > 0) {
       summary = `wpVersionLeak: no leaks found in the ${probed} of ${totalVectors} vectors that could be `
         + `probed. ${probeErrors} probe(s) failed, so this is a partial result.`;

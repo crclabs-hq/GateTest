@@ -38,6 +38,25 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { probe: { blockedReason, addNotChecked } } = require('./wp-exposed-files');
+
+// Cookies that carry authentication or session state. wordpress_test_cookie is
+// set by WordPress core on every login page, without HttpOnly, by design (it
+// only proves the browser accepts cookies), so it says nothing about hardening.
+const AUTH_COOKIE_RE = /^(wordpress_logged_in_|wordpress_sec_|wordpress_[0-9a-f]{20,}|wp-settings-)/i;
+
+/** Split a Set-Cookie header (array, or a joined string) into cookies. */
+function splitCookies(header) {
+  const list = Array.isArray(header) ? header : String(header || '').split(/,(?=\s*[A-Za-z0-9_.%-]+=)/);
+  return list.map((c) => String(c).trim()).filter(Boolean);
+}
+
+/** The authentication / session cookies among them: { name, httpOnly, secure }. */
+function authCookies(header) {
+  return splitCookies(header)
+    .map((c) => ({ name: c.split('=')[0].trim(), httpOnly: /;\s*httponly/i.test(c), secure: /;\s*secure/i.test(c) }))
+    .filter((c) => AUTH_COOKIE_RE.test(c.name));
+}
 
 const TWOFA_MARKERS = [
   'wp-2fa',
@@ -77,10 +96,8 @@ class WpAdminProtectionModule extends BaseModule {
       || (config && config.targetUrl)
       || (config && config.wpUrl);
     if (!url) {
-      result.addCheck('wp-admin-protection:no-url', true, {
-        severity: 'info',
-        message: 'wpAdminProtection: no URL provided — skipped (WP-URL mode only)',
-      });
+      addNotChecked(result, 'wp-admin-protection:no-url',
+        'wpAdminProtection: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');
       return;
     }
     const normalised = this._normaliseBaseUrl(url);
@@ -112,6 +129,8 @@ class WpAdminProtectionModule extends BaseModule {
     let loginCookies = '';
     try {
       const res = await fetchFn(`${normalised}/wp-login.php`, { method: 'GET', timeoutMs });
+      const blocked = blockedReason(res, false);
+      if (blocked) throw new Error(blocked);
       loginStatus = res.status;
       loginBody = res.body || '';
       loginHeaders = res.headers || {};
@@ -128,15 +147,22 @@ class WpAdminProtectionModule extends BaseModule {
       // Reachable — check for hardening signals
       const wafDetected = WAF_HEADERS.some((h) => loginHeaders[h.toLowerCase()]);
       const twofaDetected = TWOFA_MARKERS.some((m) => loginBody.includes(m));
-      const httpOnly = /httponly/i.test(loginCookies);
-      const secure = /\bsecure\b/i.test(loginCookies);
+      // Judge only auth/session cookies. An unauthenticated GET of the login
+      // page sets none of them, so there is then nothing to judge.
+      const cookies = authCookies(loginCookies);
+      const httpOnly = cookies.every((c) => c.httpOnly);
+      const secure = cookies.every((c) => c.secure);
 
       if (!wafDetected && !twofaDetected) {
+        // Absence of an externally visible marker is not evidence of absence:
+        // server-side rate limiting, fail2ban, IP allow-lists and WAFs that add
+        // no header are all invisible from outside. A warning, never an error.
         result.addCheck('wp-admin-protection:login-unhardened', false, {
-          severity: 'error',
+          severity: 'warning',
           message:
-            `/wp-login.php returned 200 with no WAF header (Cloudflare cf-ray / Sucuri / etc.) and no 2FA plugin markers detected in the response. ` +
-            `This means brute-force credential attacks have no protection layer in front of WordPress's own slow auth. ` +
+            `/wp-login.php returned 200 and no WAF header (Cloudflare cf-ray / Sucuri / etc.) or 2FA plugin marker was detected from outside. ` +
+            `Protection that adds no visible marker (server-side rate limiting, fail2ban, an IP allow-list) cannot be seen from outside, so this is not proof that none exists. ` +
+            `If none exists, brute-force credential attacks have no layer in front of WordPress's own slow auth. ` +
             `Fix priorities (any one helps): (1) put Cloudflare in front and enable the WAF, (2) install Wordfence and turn on its login security, (3) install a 2FA plugin (WP 2FA, miniOrange, Duo).`,
         });
       } else if (!twofaDetected) {
@@ -152,7 +178,7 @@ class WpAdminProtectionModule extends BaseModule {
         result.addCheck('wp-admin-protection:cookie-not-httponly', false, {
           severity: 'warning',
           message:
-            `Login cookies missing HttpOnly flag — a stored XSS payload anywhere on the site could read the session cookie. ` +
+            `Auth/session cookies (${cookies.filter((c) => !c.httpOnly).map((c) => c.name).join(', ')}) missing HttpOnly flag — a stored XSS payload anywhere on the site could read the session cookie. ` +
             `Fix: ensure session_cookie_httponly is on, or install a security plugin that enforces HttpOnly.`,
         });
       }
@@ -160,7 +186,7 @@ class WpAdminProtectionModule extends BaseModule {
         result.addCheck('wp-admin-protection:cookie-not-secure', false, {
           severity: 'warning',
           message:
-            `Login cookies missing Secure flag on an HTTPS site — cookies could leak over HTTP if any mixed-content path exists. ` +
+            `Auth/session cookies (${cookies.filter((c) => !c.secure).map((c) => c.name).join(', ')}) missing Secure flag on an HTTPS site — cookies could leak over HTTP if any mixed-content path exists. ` +
             `Fix: install Really Simple SSL or set FORCE_SSL_ADMIN = true in wp-config.php.`,
         });
       }
@@ -178,6 +204,8 @@ class WpAdminProtectionModule extends BaseModule {
     let adminStatus = 0;
     try {
       const res = await fetchFn(`${normalised}/wp-admin/`, { method: 'GET', timeoutMs, redirect: 'manual' });
+      const blocked = blockedReason(res, false);
+      if (blocked) throw new Error(blocked);
       adminStatus = res.status;
     } catch (err) {
       adminProbeFailed = true;
@@ -237,8 +265,9 @@ class WpAdminProtectionModule extends BaseModule {
     ).length;
     let summary;
     if (loginProbeFailed && adminProbeFailed) {
-      summary = 'wpAdminProtection: NOT CHECKED — both the /wp-login.php and /wp-admin/ probes '
-        + 'failed to complete. This is not a clean result; the site could not be reached.';
+      addNotChecked(result, 'wp-admin-protection:summary', 'wpAdminProtection: NOT CHECKED — both the /wp-login.php and /wp-admin/ probes '
+        + 'failed to complete. This is not a clean result; the site could not be reached or blocked the scanner.');
+      return;
     } else if (loginProbeFailed || adminProbeFailed) {
       summary = `wpAdminProtection: login=${loginStatus}, admin=${adminStatus}, ${gaps} hardening `
         + `gap(s) found — partial result, the ${loginProbeFailed ? '/wp-login.php' : '/wp-admin/'} `
@@ -282,6 +311,9 @@ class WpAdminProtectionModule extends BaseModule {
         : (await guardedFetch(url, init, this._egress())).response;
       const headersObj = {};
       res.headers.forEach((v, k) => { headersObj[k.toLowerCase()] = v; });
+      // forEach keeps only the last Set-Cookie; the auth cookie may not be it.
+      const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      if (setCookies.length > 0) headersObj['set-cookie'] = setCookies;
       let body = '';
       try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
       return {

@@ -30,6 +30,7 @@
 
 const { guardedFetch } = require('../core/guarded-fetch');
 const BaseModule = require('./base-module');
+const { probe: { blockedReason, addNotChecked } } = require('./wp-exposed-files');
 
 const GET_FINGERPRINT = /XML-RPC server accepts POST requests only/i;
 const POST_FINGERPRINT = /<methodResponse>|<methodCall>|<param>/i;
@@ -49,10 +50,8 @@ class WpXmlrpcExposedModule extends BaseModule {
       || (config && config.targetUrl)
       || (config && config.wpUrl);
     if (!url) {
-      result.addCheck('wp-xmlrpc:no-url', true, {
-        severity: 'info',
-        message: 'wpXmlrpcExposed: no URL provided — skipped (WP-URL mode only)',
-      });
+      addNotChecked(result, 'wp-xmlrpc:no-url',
+        'wpXmlrpcExposed: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');
       return;
     }
 
@@ -84,6 +83,8 @@ class WpXmlrpcExposedModule extends BaseModule {
     let getStatus = 0;
     try {
       const res = await fetchFn(xmlrpcUrl, { method: 'GET', timeoutMs });
+      const blocked = blockedReason(res, false);
+      if (blocked) throw new Error(blocked);
       getStatus = res.status;
       if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
         getSignal = GET_FINGERPRINT.test(res.body);
@@ -108,6 +109,8 @@ class WpXmlrpcExposedModule extends BaseModule {
         body,
         timeoutMs,
       });
+      const blocked = blockedReason(res, false);
+      if (blocked) throw new Error(blocked);
       postStatus = res.status;
       if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
         postSignal = POST_FINGERPRINT.test(res.body);
@@ -133,6 +136,7 @@ class WpXmlrpcExposedModule extends BaseModule {
       if (getFailed && postFailed) {
         result.addCheck('wp-xmlrpc:not-checked', true, {
           severity: 'info',
+          notChecked: true,
           message:
             'wpXmlrpcExposed: NOT CHECKED — both the GET and POST probes failed to complete '
             + `(${xmlrpcUrl} could not be reached). This is not a clean result; xmlrpc.php may `
