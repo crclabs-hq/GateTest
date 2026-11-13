@@ -11,8 +11,8 @@
  *
  * Bounds: pattern <= 200 characters, <= 2,000 NFA states (counted quantifiers
  * are expanded), input <= 1,000 characters.
- * `i` folds ASCII case (and any character that lower/upper-cases to one
- * character); the differential test in tests/rules-security-safe-regex.test.js
+ * `i` folds ASCII case only. Patterns are ASCII-only (the parser refuses
+ * anything else, and `iu`); the differential test in tests/rules-security-safe-regex.test.js
  * compares this matcher with the real engine on thousands of generated cases.
  */
 
@@ -42,7 +42,8 @@ function charTest(node, flags) {
   const cls = node.cls;
   const raw = (c) => classHas(cls, c);
   const folded = (c) => {
-    if (raw(c)) return true;
+    // Only ASCII characters fold (plain `i` never maps a non-ASCII character onto an ASCII one).
+    if (raw(c) || c >= 128) return raw(c);
     const ch = String.fromCodePoint(c);
     const variants = [ch.toLowerCase(), ch.toUpperCase()].filter((v) => v !== ch && [...v].length === 1);
     return variants.some((v) => raw(v.codePointAt(0)));
@@ -129,10 +130,12 @@ function simulate(nfa, codes) {
   return false;
 }
 
-/** Every top-level alternative begins with ^ and ends with $ (the pattern cannot match a substring). */
+/** Every alternative begins with ^ and ends with $ (the pattern cannot match a substring); a lone group is looked through. */
 function fullyAnchored(ast) {
-  const branches = ast.t === 'alt' ? ast.alts : [ast];
-  return branches.every((b) => b.t === 'seq' && b.items.length > 0 && b.items[0].t === 'start' && b.items[b.items.length - 1].t === 'end');
+  if (ast.t === 'alt') return ast.alts.every(fullyAnchored);
+  if (ast.t !== 'seq' || ast.items.length === 0) return false;
+  if (ast.items.length === 1 && (ast.items[0].t === 'seq' || ast.items[0].t === 'alt')) return fullyAnchored(ast.items[0]);
+  return ast.items[0].t === 'start' && ast.items[ast.items.length - 1].t === 'end';
 }
 
 /**

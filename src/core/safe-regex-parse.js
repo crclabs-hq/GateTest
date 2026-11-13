@@ -14,7 +14,11 @@
  * class), ? * + {n} {n,} {n,m} with an optional lazy `?`, and groups
  * ( ), (?: ) with alternation, nested and quantified. Anything else (back-
  * references, lookaround, named groups, \b, \p, class ranges over escapes,
- * `{`/`}`/`]` as literals, a trailing character the parser does not consume)
+ * `{`/`}`/`]` as literals, a trailing character the parser does not consume,
+ * ANY code point >= 0x80 written as a character or as \xHH / \uHHHH / \u{...}, and the
+ * `i` + `u` flags together). ASCII-only patterns are the supported language: under
+ * `iu` JavaScript folds U+017F and U+212A to `s` and `k`, which this matcher does
+ * not model, so it refuses rather than disagree with the real engine.
  * throws Unsupported: the pattern is "not verifiable". The parser never guesses.
  *
  * NOTE (later unification): origin/fix/rules-code-recall carries
@@ -45,8 +49,8 @@ function readEscape(src, i, inClass) {
   if (c in SIMPLE_ESCAPES) return { code: SIMPLE_ESCAPES[c], next: i + 2 };
   if (c === '0') { if (/[0-9]/.test(src[i + 2] || '')) no('octal'); return { code: 0, next: i + 2 }; }
   if (c === 'b' && inClass) return { code: 8, next: i + 2 };
-  if (c === 'x') { const v = hex(src.slice(i + 2, i + 4)); if (src.slice(i + 2, i + 4).length < 2 || Number.isNaN(v)) no('\\x'); return { code: v, next: i + 4 }; }
-  if (c === 'u') { const v = hex(src.slice(i + 2, i + 6)); if (src.slice(i + 2, i + 6).length < 4 || Number.isNaN(v)) no('\\u'); return { code: v, next: i + 6 }; }
+  if (c === 'x') { const v = hex(src.slice(i + 2, i + 4)); if (src.slice(i + 2, i + 4).length < 2 || Number.isNaN(v) || v >= 0x80) no('\\x'); return { code: v, next: i + 4 }; }
+  if (c === 'u') { const v = hex(src.slice(i + 2, i + 6)); if (src.slice(i + 2, i + 6).length < 4 || Number.isNaN(v) || v >= 0x80) no('\\u'); return { code: v, next: i + 6 }; }
   if (SYNTAX.includes(c)) return { code: c.charCodeAt(0), next: i + 2 };
   return no(`escape \\${c}`);
 }
@@ -159,6 +163,8 @@ function parseRegex(source, flagText = '') {
     if (f === 'i' || f === 's' || f === 'u') flags[f] = true;
     else no(`flag ${f}`);
   }
+  for (let k = 0; k < source.length; k++) if (source.charCodeAt(k) >= 0x80) no('non-ASCII pattern');
+  if (flags.i && flags.u) no('flags i+u');
   const out = parseAlt(source, 0, 0);
   if (out.next !== source.length) no('unconsumed input');
   return { ast: out.node, flags };

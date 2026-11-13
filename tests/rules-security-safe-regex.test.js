@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { compileRegex } = require('../src/core/safe-regex-match');
-const { regexGuards, hasUnverifiableRegex, TRAVERSAL_PROBES, KEY_PROBES_DEEP, ABSOLUTE_PROBES } = require('../src/core/guard-proofs');
+const { regexGuards, hasUnverifiableRegex, TRAVERSAL_PROBES, KEY_PROBES, KEY_PROBES_DEEP, ABSOLUTE_PROBES } = require('../src/core/guard-proofs');
 const SecurityModule = require('../src/modules/security');
 const hostile = require('./helpers/rules-security-cases/hostile-regexes');
 
@@ -21,22 +21,34 @@ const same = (source, flags, inputs) => {
   for (const s of inputs) assert.strictEqual(ours.test(s), real.test(s), `/${source}/${flags} on ${JSON.stringify(s)}`);
 };
 
+/** Run `fn` with a RegExp that THROWS if any of `sources` is constructed: a mutation that hands a repo pattern to the engine fails here, at once. */
+function withEngineGuard(sources, fn) {
+  const Original = RegExp;
+  const banned = new Set(sources);
+  const spy = new Proxy(Original, {
+    construct(target, args, newTarget) {
+      if (banned.has(String(args[0]))) throw new Error(`the repo pattern reached the regex engine: ${String(args[0]).slice(0, 40)}`);
+      return Reflect.construct(target, args, newTarget);
+    },
+    apply(target, thisArg, args) {
+      if (banned.has(String(args[0]))) throw new Error(`the repo pattern reached the regex engine: ${String(args[0]).slice(0, 40)}`);
+      return target(...args);
+    },
+  });
+  try {
+    globalThis.RegExp = spy;
+    return fn();
+  } finally {
+    globalThis.RegExp = Original;
+  }
+}
+
 describe('the real regex engine never sees a repository pattern (sentinel, runs first and fast)', () => {
   it('judging a guard constructs no RegExp from the literal', () => {
-    const Original = RegExp;
-    const constructed = [];
-    const spy = new Proxy(Original, {
-      construct(target, args, newTarget) { constructed.push(String(args[0])); return Reflect.construct(target, args, newTarget); },
-      apply(target, thisArg, args) { constructed.push(String(args[0])); return target(...args); },
-    });
-    try {
-      globalThis.RegExp = spy;
+    withEngineGuard(['^[\\w-]+$', '^(a+)+$', ...hostile], () => {
       assert.strictEqual(regexGuards('!/^[\\w-]+$/.test(x)', TRAVERSAL_PROBES), true);
       assert.strictEqual(regexGuards('!/^(a+)+$/.test(x)', TRAVERSAL_PROBES), true);
-    } finally {
-      globalThis.RegExp = Original;
-    }
-    assert.ok(!constructed.includes('^[\\w-]+$') && !constructed.includes('^(a+)+$'), `constructed: ${constructed.join(' | ')}`);
+    });
   });
 });
 
@@ -149,7 +161,8 @@ describe('differential: 6,000 generated patterns, our matcher vs the real engine
     const alt = rnd(6) === 0 ? `|${seq(0, false, 1 + rnd(2))}` : '';
     return `${rnd(3) ? '^' : ''}${body}${alt}${rnd(3) ? '$' : ''}`;
   };
-  const ALPHABET = ['a', 'b', 'c', 'x', 'A', 'B', '0', '1', '_', '-', '.', '/', ' ', '\n', '\t', 'z', '9', ']', '\\'];
+  // Strings reach beyond ASCII (long s, Kelvin sign, e-acute, an astral character, NBSP); PATTERNS stay ASCII.
+  const ALPHABET = ['a', 'b', 'c', 'x', 'A', 'B', '0', '1', '_', '-', '.', '/', ' ', '\n', '\t', 'z', '9', ']', '\\', 's', 'S', 'k', 'K', '\u017f', '\u212a', '\u00e9', '\u{1F600}', '\u00a0'];
   const str = () => Array.from({ length: rnd(15) }, () => pick(ALPHABET)).join('');
 
   it('agrees on every generated pattern x 20 random strings + the module probes', () => {
@@ -158,7 +171,7 @@ describe('differential: 6,000 generated patterns, our matcher vs the real engine
     let compared = 0;
     for (let tries = 0; patterns < 6000 && tries < 20000; tries++) {
       const source = pattern();
-      const flags = pick(['', '', 'i', 's', 'is']);
+      const flags = pick(['', '', 'i', 's', 'is', 'u', 'su']);
       let real;
       try { real = new RegExp(source, flags); } catch { continue; } // the generator made something JS rejects: skip
       const ours = compileRegex(source, flags);
@@ -176,7 +189,7 @@ describe('differential: 6,000 generated patterns, our matcher vs the real engine
 
 describe('hostile patterns: simulated or not verifiable, never executed, always fast', () => {
   const literal = (source) => `if (!/${source}/.test(req.body.key)) { return; }`;
-  it('every one compiles or is refused at once, and judging it on every probe set takes milliseconds', () => {
+  it('every one compiles or is refused at once, and judging it on every probe set takes milliseconds', () => withEngineGuard(hostile, () => {
     for (const source of hostile) {
       const t = process.cpuUsage();
       compileRegex(source);
@@ -184,17 +197,11 @@ describe('hostile patterns: simulated or not verifiable, never executed, always 
       const used = process.cpuUsage(t);
       assert.ok((used.user + used.system) / 1000 < 250, `${source.slice(0, 40)} took ${(used.user + used.system) / 1000} ms`);
     }
-  });
+  }));
   it('the MODULE run on each (a path guard and a key guard) uses under 1 CPU second, fires or judges correctly, and never constructs the repo pattern', () => {
-    const Original = RegExp;
-    const constructed = [];
-    const spy = new Proxy(Original, {
-      construct(target, args, newTarget) { constructed.push(String(args[0])); return Reflect.construct(target, args, newTarget); },
-      apply(target, thisArg, args) { constructed.push(String(args[0])); return target(...args); },
-    });
     const root = makeTempDir('gt-hostile-');
     try {
-      globalThis.RegExp = spy;
+      withEngineGuard(hostile, () => {
       for (const source of hostile) {
         const body = `app.get('/f', (req, res) => {\n  if (!/${source}/.test(req.query.name)) { return; }\n  fs.readFile('/d/' + req.query.name, cb);\n});\n`;
         fs.writeFileSync(path.join(root, 'a.js'), body);
@@ -202,7 +209,6 @@ describe('hostile patterns: simulated or not verifiable, never executed, always 
         const sink = { addCheck(n, p, m) { checks.push({ n, p, ...m }); } };
         const t = process.cpuUsage();
         new SecurityModule()._checkPathTraversal(root, sink);
-        assert.ok(!constructed.includes(source), `the repo pattern reached the regex engine: ${source.slice(0, 40)}`);
         const used = process.cpuUsage(t);
         assert.ok((used.user + used.system) / 1e6 < 1, `${source.slice(0, 40)} used ${(used.user + used.system) / 1000} ms CPU`);
         const fired = checks.filter((c) => !c.p).length === 1;
@@ -215,11 +221,10 @@ describe('hostile patterns: simulated or not verifiable, never executed, always 
           assert.strictEqual(!fired, guard, `judged on the probes like any guard: ${source.slice(0, 40)}`);
         }
       }
+      });
     } finally {
-      globalThis.RegExp = Original;
       fs.rmSync(root, { recursive: true, force: true });
     }
-    for (const source of hostile) assert.ok(!constructed.includes(source), `the repo pattern reached the regex engine: ${source.slice(0, 40)}`);
   });
 });
 
