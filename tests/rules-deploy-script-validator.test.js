@@ -39,6 +39,7 @@ async function scan(files) {
   return {
     mismatches: r.checks.filter(c => !c.passed && c.name.includes(':mismatch:')).map(c => c.name),
     notChecked: r.checks.some(c => c.notChecked === true),
+    r,
     names: r.checks.map(c => c.name),
   };
 }
@@ -109,17 +110,20 @@ describe('deployScriptValidator: deploy files are matched by path token', () => 
   });
 });
 
-describe('deployScriptValidator: nothing to read is NOT CHECKED', () => {
-  test('fires: no deploy script at all reports not checked, not an info pass', async () => {
+describe('deployScriptValidator: nothing of this kind is NOT APPLICABLE (not "not checked")', () => {
+  const noHealth = (r) => r.r.checks.find(c => c.name === 'deploy-script-validator:no-health-checks');
+  test('no deploy script at all: one passing info check marked notApplicable (same shape as origin/fix/not-checked-one-definition)', async () => {
     const r = await scan({ 'src/index.js': 'module.exports = {};' });
-    assert.strictEqual(r.notChecked, true);
-    assert(!r.names.includes('deploy-script-validator:no-health-checks'));
+    const c = noHealth(r);
+    assert(c && c.passed && c.notApplicable === true && c.severity === 'info');
+    assert.strictEqual(c.message, 'No health-check URLs found in deploy/CI scripts');
+    assert.strictEqual(r.notChecked, false);
   });
 
-  test('quiet: deploy files read with no health URL is a (counted) pass, not "not checked"', async () => {
+  test('deploy files with no health URL: the same check', async () => {
     const r = await scan({ 'scripts/deploy.sh': '#!/bin/bash\nnpm run build\n' });
+    assert(noHealth(r) && noHealth(r).notApplicable === true);
     assert.strictEqual(r.notChecked, false);
-    assert(r.names.includes('deploy-script-validator:no-health-checks'));
   });
 });
 

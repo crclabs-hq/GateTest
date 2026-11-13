@@ -164,7 +164,6 @@ class DeployScriptValidator extends BaseModule {
     const deployHealthUrls = new Map(); // url → { file, line }
 
     const allFiles = this._collectFiles(projectRoot, ['*']);
-    let deployFiles = 0;
 
     for (const file of allFiles) {
       // Forward slashes always — the Next.js route regex below matched
@@ -190,7 +189,6 @@ class DeployScriptValidator extends BaseModule {
 
       // Harvest health-check URLs from deploy/CI files
       if (isDeployFile(rel) || isK8sFile(rel)) {
-        deployFiles++;
         let m;
         HEALTH_URL_RE_QUOTED.lastIndex = 0;
         while ((m = HEALTH_URL_RE_QUOTED.exec(content)) !== null) {
@@ -219,16 +217,14 @@ class DeployScriptValidator extends BaseModule {
       }
     }
 
-    if (deployFiles === 0) {
-      // No deploy script, workflow, Dockerfile, unit or manifest to read: that
-      // is "not checked", never a pass (Doctrine 1).
-      this._notChecked(result, 'no deploy script, CI workflow, Dockerfile, systemd unit or Kubernetes manifest was found, so no health-check URL could be compared with the app routes');
-      return;
-    }
     if (deployHealthUrls.size === 0) {
+      // Nothing of this kind here (no deploy/CI file, or none calls a health URL): NOT
+      // APPLICABLE, same shape as origin/fix/not-checked-one-definition. "Not checked"
+      // is reserved for something there was to look at and we could not.
       result.addCheck('deploy-script-validator:no-health-checks', true, {
         severity: 'info',
-        message: `Read ${deployFiles} deploy/CI file(s); none calls a health-check URL`,
+        notApplicable: true,
+        message: 'No health-check URLs found in deploy/CI scripts',
       });
       return;
     }
