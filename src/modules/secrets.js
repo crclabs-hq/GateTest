@@ -866,11 +866,22 @@ class SecretsModule extends BaseModule {
     return this._inYamlAlgoliaBlock(lines, i);
   }
 
+  /** TOML (Hugo): the nearest `[table]` header above is `[algolia]` / `[docsearch]` (or `[params.algolia]`). */
+  _inTomlAlgoliaTable(lines, i) {
+    for (let j = i - 1; j >= Math.max(0, i - SEARCH_CONFIG_WINDOW * 4); j--) {
+      const h = /^\s*\[{1,2}\s*([\w.-]+)\s*\]{1,2}\s*(?:#.*)?$/.exec(lines[j] || '');
+      if (h) return /(?:^|\.)(?:algolia|docsearch)$/i.test(h[1]);
+    }
+    return false;
+  }
+
   /** The nearest less-indented, non-comment line above is a bare `algolia:` / `docsearch:` key. */
   _inYamlAlgoliaBlock(lines, i) {
     const indent = (l) => l.length - l.trimStart().length;
+    // YAML forbids tabs for indentation: a tab-indented line is not a block member.
+    if (/^\s*\t/.test(lines[i] || '')) return false;
     const mine = indent(lines[i] || '');
-    if (mine === 0) return false;
+    if (mine === 0) return this._inTomlAlgoliaTable(lines, i);
     for (let j = i - 1; j >= Math.max(0, i - SEARCH_CONFIG_WINDOW * 4); j--) {
       const l = lines[j] || '';
       if (!l.trim() || /^\s*#/.test(l) || indent(l) >= mine) continue;
