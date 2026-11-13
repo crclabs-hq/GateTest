@@ -29,6 +29,11 @@
  *     - `urllib3.disable_warnings(InsecureRequestWarning)` — the
  *       tell-tale pairing with `verify=False`
  *
+ * Also in shell scripts, .env files, Dockerfiles, CI/compose YAML and systemd units
+ * (`tls-security:config-bypass`): `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`,
+ * `GIT_SSL_NO_VERIFY`, `curl -k/--insecure`, `wget --no-check-certificate`,
+ * `git -c http.sslVerify=false`. Comments and test paths stay quiet.
+ *
  * Rules:
  *
  *   error:   JS `rejectUnauthorized: false`
@@ -85,6 +90,8 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { isShellScript } = require('../core/shell-files');
+const { stripLineLiterals } = require('../core/source-strip');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -187,6 +194,63 @@ const PY_CERT_NONE_RE = /\bssl\.CERT_NONE\b|cert_reqs\s*=\s*['"]CERT_NONE['"]/;
 const PY_DISABLE_WARNINGS_RE =
   /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
 
+// ---- Configuration and shell files (rule `tls-security:config-bypass`) ----
+//
+// The same bypass written outside source code: `export NODE_TLS_REJECT_UNAUTHORIZED=0`
+// in a script, `NODE_TLS_REJECT_UNAUTHORIZED=0` in a .env, `ENV` in a Dockerfile,
+// a CI `env:` block, a systemd `Environment=` line, `curl -k`, `wget
+// --no-check-certificate`, `git -c http.sslVerify=false`. A comment and a test
+// path (src/core/test-paths.js, via `_isTestPath`) stay quiet.
+const CONFIG_ENV_RULES = [
+  { name: 'NODE_TLS_REJECT_UNAUTHORIZED', bad: /^0$/ },
+  { name: 'PYTHONHTTPSVERIFY', bad: /^0$/ },
+  { name: 'GIT_SSL_NO_VERIFY', bad: /^(?!$)/ }, // git: set to any value disables verification
+];
+const CONFIG_CLI_RULES = [
+  { re: /\bcurl\b[^|;&\n]*?\s(?:--insecure\b|-[A-Za-z]*k[A-Za-z]*(?=\s|$))/, what: '`curl -k` / `--insecure`' },
+  { re: /\bwget\b[^|;&\n]*?\s--no-check-certificate\b/, what: '`wget --no-check-certificate`' },
+  { re: /\bgit\b[^|;&\n]*?\bhttp\.sslVerify(?:\s*=\s*|\s+)["']?(?:false|0|no|off)\b/i, what: '`git ... http.sslVerify=false`' },
+];
+
+/** Which kind of configuration file is this, or null? Shell is decided by the engine's one shell predicate. */
+function configKind(abs, rel) {
+  const base = path.basename(rel).toLowerCase();
+  const ext = path.extname(base);
+  if (base === '.env' || base.startsWith('.env.') || ext === '.env') return 'env';
+  if (/^(?:docker|container)file(?:[-_.].*)?$/.test(base) || ext === '.dockerfile') return 'dockerfile';
+  if (ext === '.yml' || ext === '.yaml') return 'yaml';
+  if (ext === '.service') return 'systemd';
+  return isShellScript(abs, rel) ? 'shell' : null;
+}
+
+/** The value assigned to `name` on a configuration line (shell/env `NAME=v`, yaml `NAME: v`, Dockerfile `ENV NAME v`), or null. */
+function assignedValue(code, name, kind) {
+  const sep = kind === 'dockerfile' ? '(?:\\s*=\\s*|\\s+)' : '(?:\\s*=\\s*|\\s*:\\s*)';
+  const m = new RegExp(`(?:^|[\\s"'\\-,;=])${name}["']?${sep}(["']?)([^\\s"';,]*)\\1`).exec(code);
+  return m ? m[2] : null;
+}
+
+/** Findings on one configuration line: [{ id, message }]. `code` has its comment removed. */
+function configLineHits(code, kind) {
+  const hits = [];
+  const command = kind === 'shell' || kind === 'yaml' || (kind === 'dockerfile' && /^\s*(?:RUN|CMD|ENTRYPOINT)\b/i.test(code));
+  // Quoted prose (`echo "export X=0"`, `description: "avoid curl -k"`) is not a command.
+  const live = command ? stripLineLiterals(code) : code;
+  const assignmentsLive = kind === 'shell' || (kind === 'dockerfile' && command) ? live : code;
+  for (const { name, bad } of CONFIG_ENV_RULES) {
+    if (!assignmentsLive.includes(name)) continue;
+    const value = assignedValue(code, name, kind);
+    if (value !== null && bad.test(value)) {
+      hits.push({ id: 'config-bypass', message: `\`${name}=${value}\` in a ${kind} file disables TLS certificate validation for every process that inherits it. MITM risk.` });
+    }
+  }
+  if (!command) return hits;
+  for (const { re, what } of CONFIG_CLI_RULES) {
+    if (re.test(live)) hits.push({ id: 'config-bypass', message: `${what} turns TLS certificate validation off for that command. MITM risk.` });
+  }
+  return hits;
+}
+
 class TlsSecurityModule extends BaseModule {
   constructor() {
     super(
@@ -211,9 +275,11 @@ class TlsSecurityModule extends BaseModule {
     }
 
     const projectRoot = config.projectRoot;
-    const files = this._collect(projectRoot);
+    const all = this._collectFiles(projectRoot, ['*'], ['.terraform']);
+    const files = this._collect(projectRoot, all);
+    const configs = this._collectConfigs(projectRoot, all);
 
-    if (files.length === 0) {
+    if (files.length === 0 && configs.length === 0) {
       result.addCheck('tls-security:no-files', true, {
         severity: 'info',
         message: 'No source files to scan',
@@ -223,11 +289,12 @@ class TlsSecurityModule extends BaseModule {
 
     result.addCheck('tls-security:scanning', true, {
       severity: 'info',
-      message: `Scanning ${files.length} file(s)`,
-      fileCount: files.length,
+      message: `Scanning ${files.length + configs.length} file(s)`,
+      fileCount: files.length + configs.length,
     });
 
     let issues = 0;
+    for (const { abs, kind } of configs) issues += this._scanConfig(repoRelative(projectRoot, abs), abs, kind, result);
 
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
@@ -249,8 +316,8 @@ class TlsSecurityModule extends BaseModule {
 
     result.addCheck('tls-security:summary', true, {
       severity: 'info',
-      message: `${files.length} file(s) scanned, ${issues} issue(s)`,
-      fileCount: files.length,
+      message: `${files.length + configs.length} file(s) scanned, ${issues} issue(s)`,
+      fileCount: files.length + configs.length,
       issueCount: issues,
     });
   }
@@ -259,9 +326,43 @@ class TlsSecurityModule extends BaseModule {
   // `--pr` scans only touch changed files. The old walk also skipped every
   // dot-name (`.storybook/`, `.eslintrc.js`) — kept as a filter so the file
   // set is unchanged; `.terraform` is the one exclude not in the defaults.
-  _collect(root) {
-    return this._collectFiles(root, [...JS_EXTS, ...PY_EXTS], ['.terraform'])
+  _collect(root, all) {
+    return all
+      .filter((abs) => JS_EXTS.has(path.extname(abs).toLowerCase()) || PY_EXTS.has(path.extname(abs).toLowerCase()))
       .filter((abs) => !repoRelative(root, abs).split('/').some((s) => s.startsWith('.')));
+  }
+
+  // Configuration and shell files from the same walk. Test paths stay quiet.
+  _collectConfigs(root, all) {
+    const out = [];
+    for (const abs of all) {
+      const rel = repoRelative(root, abs);
+      const ext = path.extname(abs).toLowerCase();
+      if (JS_EXTS.has(ext) || PY_EXTS.has(ext) || this._isTestPath(rel)) continue;
+      const kind = configKind(abs, rel);
+      if (kind) out.push({ abs, kind });
+    }
+    return out;
+  }
+
+  _scanConfig(rel, abs, kind, result) {
+    let text;
+    try { text = fs.readFileSync(abs, 'utf-8'); } catch { return 0; }
+    if (text.length > 5 * 1024 * 1024) return 0;
+    const lines = text.split(/\r?\n/);
+    let issues = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (this._suppressed(lines, i)) continue;
+      const hash = this._findUnquotedHash(lines[i]);
+      const code = hash === -1 ? lines[i] : lines[i].slice(0, hash);
+      for (const hit of configLineHits(code, kind)) {
+        result.addCheck(`tls-security:${hit.id}:${rel}:${i + 1}`, false, {
+          severity: 'error', message: hit.message, file: rel, line: i + 1,
+        });
+        issues += 1;
+      }
+    }
+    return issues;
   }
 
   _scanJs(rel, text, result) {
