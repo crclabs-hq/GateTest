@@ -1846,18 +1846,23 @@ function initProject(projectRoot) {
     }
   }
 
-  // Create default config
-  const configPath = path.join(configDir, 'config.json');
-  if (!fs.existsSync(configPath)) {
+  // Create default config at the loader's canonical location: the root
+  // `.gatetest.json` (src/core/config.js `_loadConfig` reads it first;
+  // `.gatetest/config.json` is the legacy path and is left alone if present).
+  const legacyPath = path.join(configDir, 'config.json');
+  let configPath = path.join(projectRoot, '.gatetest.json');
+  if (fs.existsSync(legacyPath) && !fs.existsSync(configPath)) {
+    configPath = legacyPath;
+  } else if (!fs.existsSync(configPath)) {
     fs.writeFileSync(configPath, JSON.stringify({
       thresholds: {},
       modules: {},
       reporting: { formats: ['json', 'html', 'console'] },
-    }, null, 2));
+    }, null, 2) + '\n');
   }
 
   console.log('\nGateTest initialized successfully!');
-  console.log(`  Config: ${configDir}/config.json`);
+  console.log(`  Config: ${configPath}`);
   console.log(`  Reports: ${configDir}/reports/`);
   console.log('\nRun "gatetest --suite quick" to test your setup.\n');
 }
