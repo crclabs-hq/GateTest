@@ -14,12 +14,18 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { readJsonObject } from "@/app/lib/json-body";
+// Connect-time guard: the address node dials is checked again at connect, so a name that passed
+// resolveAndValidateUrl and then rebinds to a private address is refused (src/core/ssrf-guard.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { guardedLookup } = require("@/app/lib/ssrf-guard") as { guardedLookup: net.LookupFunction };
 const _hostScanLimiter = dbLimiter({ namespace: "scan-server", preset: "webScan", failMode: "open" });
 
 import https from "https";
 import http from "http";
 import dns from "dns";
 import tls from "tls";
+import net from "net";
 
 export const maxDuration = 30;
 
@@ -35,7 +41,7 @@ interface ModResult {
 async function fetchHeaders(url: string): Promise<Record<string, string> | null> {
   return new Promise((resolve) => {
     const client = url.startsWith("https") ? https : http;
-    const req = client.request(url, { method: "HEAD", timeout: 10000 }, (res) => {
+    const req = client.request(url, { method: "HEAD", timeout: 10000, lookup: guardedLookup }, (res) => {
       resolve(res.headers as Record<string, string>);
     });
     req.on("error", () => resolve(null));
@@ -51,6 +57,7 @@ async function timedGet(url: string): Promise<{ status: number; headers: Record<
     const req = client.request(url, {
       method: "GET",
       timeout: 15000,
+      lookup: guardedLookup,
       headers: { "User-Agent": "GateTest/1.0 ServerScanner" },
     }, (res) => {
       const ttfb = Date.now() - start;
@@ -71,7 +78,7 @@ async function checkSSL(hostname: string, port: number): Promise<ModResult> {
   const mod: ModResult = { name: "ssl", label: "SSL / TLS", status: "passed", checks: 0, issues: 0, details: [] };
 
   return new Promise((resolve) => {
-    const socket = tls.connect({ host: hostname, port, servername: hostname, timeout: 10000 }, () => {
+    const socket = tls.connect({ host: hostname, port, servername: hostname, timeout: 10000, lookup: guardedLookup }, () => {
       const cert = socket.getPeerCertificate();
 
       mod.checks++;
@@ -201,34 +208,35 @@ async function checkPerformance(url: string): Promise<ModResult> {
 // web ports, rate limited (_hostScanLimiter, PRESETS.webScan). Audited
 // 2026-09-29: cheap and intentionally public.
 export async function POST(req: NextRequest) {
-  let body: { url?: string };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
-  }
+  const body = await readJsonObject(req);
+  if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  if (typeof body.url !== "string") return NextResponse.json({ error: "URL required" }, { status: 400 });
 
-  let url = (body.url || "").trim();
-  if (!url) return NextResponse.json({ error: "URL required" }, { status: 400 });
+  let url = body.url.trim();
+  if (!url || url.length > 2048) return NextResponse.json({ error: "URL required" }, { status: 400 });
   if (!url.startsWith("http")) url = `https://${url}`;
 
   let parsed: URL;
   try { parsed = new URL(url); } catch {
     return NextResponse.json({ error: "Invalid URL" }, { status: 400 });
   }
-  // SSRF: the hostname must resolve to a PUBLIC address before we open a
-  // socket to it — this route accepted any host:port and used tls.connect /
-  // http.request against it, an unauthenticated internal port scanner
-  // (2026-08-18 audit). Web ports only.
-  const validated = await resolveAndValidateUrl(url);
-  if (!validated.ok) {
-    return NextResponse.json({ error: "That host cannot be scanned: it does not resolve to a public internet address" }, { status: 400 });
-  }
   const explicitPort = parsed.port ? Number(parsed.port) : 0;
   if (explicitPort && ![80, 443, 8080, 8443].includes(explicitPort)) {
     return NextResponse.json({ error: "Only web ports (80, 443, 8080, 8443) can be scanned" }, { status: 400 });
   }
+  // Rate limit before any DNS or network work: the resolution below is itself outbound traffic.
   const rl = await _hostScanLimiter.guard(req);
   if (!rl.allowed) {
     return NextResponse.json(rl.body || { error: "Too many scans — try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
+  }
+  // SSRF: the hostname must resolve to a PUBLIC address before we open a
+  // socket to it — this route accepted any host:port and used tls.connect /
+  // http.request against it, an unauthenticated internal port scanner
+  // (2026-08-18 audit). Web ports only. The connections below pass guardedLookup, so a second
+  // resolution that returns a private address is never dialled (DNS rebinding).
+  const validated = await resolveAndValidateUrl(url);
+  if (!validated.ok) {
+    return NextResponse.json({ error: "That host cannot be scanned: it does not resolve to a public internet address" }, { status: 400 });
   }
 
   const start = Date.now();
@@ -250,7 +258,8 @@ export async function POST(req: NextRequest) {
   const totalChecks = modules.reduce((s, m) => s + m.checks, 0);
 
   return NextResponse.json({
-    status: totalIssues === 0 ? "complete" : "complete",
+    // "complete" means the scan finished; whether it found anything is totalIssues (the one consumer, the admin tab, reads modules and totals).
+    status: "complete",
     url,
     hostname: parsed.hostname,
     modules,

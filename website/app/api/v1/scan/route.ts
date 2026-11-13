@@ -14,6 +14,7 @@
  *   Returns:  { status, modules[], totalIssues, totalModules, duration, ... }
  */
 
+import { isPlainObject } from "@/app/lib/json-body";
 import { NextRequest, NextResponse } from "next/server";
 import {
   authenticateApiKey,
@@ -62,6 +63,11 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
+    await recordApiCall({ apiKeyId: key.id, statusCode: 400, durationMs: Date.now() - started });
+    return problem(400, "Invalid JSON body");
+  }
+  // `null`, an array or a primitive parses fine and then `body.repo_url` throws: refuse it as a 400.
+  if (!isPlainObject(body)) {
     await recordApiCall({ apiKeyId: key.id, statusCode: 400, durationMs: Date.now() - started });
     return problem(400, "Invalid JSON body");
   }
