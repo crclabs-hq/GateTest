@@ -35,6 +35,18 @@ const HOME_BIN_PATTERNS = [
   { pattern: /\/home\/[^/]+\/go\/bin/, tool: 'Go' },
 ];
 
+// ExecStart binaries that talk TO a port rather than listen on one.
+const CLIENT_BINARIES = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'netcat', 'ssh', 'psql', 'redis-cli', 'mysql', 'pg_isready', 'telnet']);
+
+// The lines of `<unit>.d/*.conf` beside a unit, in file-name order.
+function readDropins(unitFile) {
+  const dir = `${unitFile}.d`;
+  try {
+    return fs.readdirSync(dir).filter((f) => f.endsWith('.conf')).sort()
+      .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/));
+  } catch { return []; /* error-ok — no drop-in directory */ }
+}
+
 class SystemdModule extends BaseModule {
   constructor() { super('systemd', 'Systemd Unit File Validator'); }
 
@@ -71,6 +83,16 @@ class SystemdModule extends BaseModule {
     const get = (key) => {
       const all = getAll(key);
       return all.length > 0 ? all[0] : null;
+    };
+
+    // A drop-in directory beside the unit (`<unit>.d/*.conf`, read in name order)
+    // may set or override User= / DynamicUser=; the last assignment wins.
+    const dropinLines = readDropins(file);
+    const lastOf = (key, fallback) => {
+      const re = new RegExp(`^${key}\\s*=\\s*(.*)$`);
+      let value = fallback;
+      for (const line of dropinLines) { const m = line.match(re); if (m) value = m[1].trim() === '' ? null : m[1].trim(); }
+      return value;
     };
 
     const execStart    = get('ExecStart');
@@ -122,7 +144,7 @@ class SystemdModule extends BaseModule {
     }
 
     // 3b. Runs as root
-    this._checkRunAs({ rel, file, user, execStart, content, get }, result);
+    this._checkRunAs({ rel, file, user: lastOf('User', user), execStart, content, get, dynamic: lastOf('DynamicUser', get('DynamicUser')) }, result);
 
     // 4. Missing Restart directive
     if (!restart) {
@@ -200,15 +222,17 @@ class SystemdModule extends BaseModule {
    * `DynamicUser=yes` are quiet. Warning, not error: some services do need root
    * (Forbidden #25).
    */
-  _checkRunAs({ rel, file, user, execStart, content, get }, result) {
-    const dynamic = /^(?:yes|true|1|on)$/i.test(get('DynamicUser') || '');
+  _checkRunAs({ rel, file, user, execStart, content, get, dynamic: dynamicValue }, result) {
+    const dynamic = /^(?:yes|true|1|on)$/i.test(dynamicValue || '');
     const isOneshot = (get('Type') || '').toLowerCase() === 'oneshot';
     if (dynamic || isOneshot) return;
     const explicitRoot = user !== null && /^(?:root|0)$/.test(user);
     if (user !== null && !explicitRoot) return;
     if (!explicitRoot) {
       const userUnit = /^WantedBy\s*=\s*default\.target\s*$/m.test(content) && !/^WantedBy\s*=.*multi-user\.target/m.test(content);
-      const listens = /(?:--?(?:port|listen|bind|host)\b|\s-p\s|:\d{2,5}\b|0\.0\.0\.0)/.test(execStart || '')
+      // A client (curl, wget, nc ...) naming a port is not a listener.
+      const client = CLIENT_BINARIES.has(((execStart || '').split(/\s+/)[0] || '').split('/').pop());
+      const listens = !client && /(?:--?(?:port|listen|bind|host)\b|\s-p\s|:\d{2,5}\b|0\.0\.0\.0)/.test(execStart || '')
         || /^Environment\s*=.*\b\w*PORT\s*=/mi.test(content);
       if (userUnit || !listens) return;
     }

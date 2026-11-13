@@ -78,6 +78,35 @@ describe('systemd: a service that runs as root is a warning', () => {
   });
 });
 
+describe('systemd: drop-ins beside the unit, and clients', () => {
+  const LISTENER = unit('ExecStart=/usr/bin/node /opt/app/server.js --port 3000');
+  test('quiet: a drop-in <unit>.d/*.conf supplies a non-root User= (no User= in the unit, and User=root in the unit)', async () => {
+    const dropin = '[Service]\nUser=gatetest\n';
+    assert.deepStrictEqual(rootFindings(await scanWith(Systemd, { 'infra/app.service': LISTENER, 'infra/app.service.d/10-user.conf': dropin })), []);
+    const rootUnit = unit('User=root\nExecStart=/usr/bin/node /opt/app/server.js --port 3000');
+    assert.deepStrictEqual(rootFindings(await scanWith(Systemd, { 'infra/app.service': rootUnit, 'infra/app.service.d/10-user.conf': dropin })), []);
+  });
+
+  test('fires: a drop-in with no User=, or one that sets User=root, leaves the finding', async () => {
+    assert.strictEqual(rootFindings(await scanWith(Systemd, { 'infra/app.service': LISTENER, 'infra/app.service.d/10-mem.conf': '[Service]\nMemoryMax=1G\n' })).length, 1);
+    const asUser = unit('User=gatetest\nExecStart=/usr/bin/node /opt/app/server.js --port 3000');
+    assert.strictEqual(rootFindings(await scanWith(Systemd, { 'infra/app.service': asUser, 'infra/app.service.d/10-root.conf': '[Service]\nUser=root\n' })).length, 1);
+  });
+
+  test('quiet: a client naming a port (ExecStart=/usr/bin/curl http://127.0.0.1:3000/health) is not a listener; a server still fires', async () => {
+    assert.deepStrictEqual(rootFindings(await scanWith(Systemd, { 'infra/probe.service': unit('ExecStart=/usr/bin/curl -fsS http://127.0.0.1:3000/health') })), []);
+    assert.strictEqual(rootFindings(await scanWith(Systemd, { 'infra/app.service': LISTENER })).length, 1);
+  });
+});
+
+describe('envIntegrity: a trailing comment after a closed quote is not an unterminated quote', () => {
+  test('quiet: A="v" # comment, B=\'a=b\' # c, an escaped quote; fires: A="v # not closed', async () => {
+    assert.deepStrictEqual(await scanWith(EnvIntegrity, { '.env.example': 'A="v" # comment\nB=\'a=b\' # c\nC="a \\" b" # esc\n' }), []);
+    const f = await scanWith(EnvIntegrity, { '.env.example': 'A="v # not closed\nB=1\n' });
+    assert.deepStrictEqual(f.map(c => c.name), ['env-unpaired-quote:.env.example:1']);
+  });
+});
+
 describe('envIntegrity: each problem is its own finding with its line', () => {
   const FILE = 'A=1\nA=2\nthis line is not an assignment\nB="never closed\n';
 
