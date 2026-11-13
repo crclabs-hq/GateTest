@@ -442,6 +442,21 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     assert.equal(sql.usageInserts().length, 0);
   });
 
+  const WORKER_PAID_ORDER = /withPaidRun\(paidRun, \(\) => scanForAudience\(\s*job,\s*\(\) => runScan\(repoUrl, scanTier,[^\n]*\n\s*\(\) => runScan\(repoUrl, 'deterministic',/;
+
+  it('negative control: the pin fails when the paid-tier call sits outside withPaidRun, or the second thunk is not deterministic', () => {
+    const real = fs.readFileSync(path.join(ROOT, 'website/app/lib/scan-worker.js'), 'utf8');
+    assert.match(real, WORKER_PAID_ORDER, 'control: the real source satisfies the pin');
+    // Mutation 1: the paid-tier runScan is hoisted out; withPaidRun wraps only the deterministic re-run.
+    const outside = real.replace(/run: \(\) => withPaidRun\(paidRun, \(\) => scanForAudience\(/, 'run: () => scanForAudience(');
+    assert.notEqual(outside, real, 'the mutation applied');
+    assert.doesNotMatch(outside, WORKER_PAID_ORDER);
+    // Mutation 2: the public-view re-run is the paid tier (an unmetered second AI call).
+    const paidTwice = real.replace("() => runScan(repoUrl, 'deterministic',", '() => runScan(repoUrl, scanTier,');
+    assert.notEqual(paidTwice, real, 'the mutation applied');
+    assert.doesNotMatch(paidTwice, WORKER_PAID_ORDER);
+  });
+
   it('the paid callers wrap on verified payment only (route pins)', () => {
     const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
     const run = read('website/app/api/scan/run/route.ts');
@@ -452,8 +467,8 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     const worker = read('website/app/lib/scan-worker.js');
     assert.match(worker, /paidRun = Boolean\(allowance\.allowed\)/);
     // Order, not just presence: withPaidRun opens first, then scanForAudience, whose FIRST thunk is the paid-tier
-  // runScan; the SECOND thunk (the public-view re-run) must be the deterministic tier, which makes no AI call.
-  assert.match(worker, /withPaidRun\(paidRun, \(\) => scanForAudience\(\s*job,\s*\(\) => runScan\(repoUrl, scanTier,[^\n]*\n\s*\(\) => runScan\(repoUrl, 'deterministic',/);
+    // runScan; the SECOND thunk (the public-view re-run) must be the deterministic tier, which makes no AI call.
+    assert.match(worker, WORKER_PAID_ORDER);
     assert.equal((worker.match(/withPaidRun\(/g) || []).length, 1, 'the api-host and other worker paths stay unpaid');
   });
 });
