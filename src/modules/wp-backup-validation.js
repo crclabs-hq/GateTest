@@ -36,7 +36,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
-const { learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix } = require('./wp-probe-judge');
+const { redirectReason, learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix } = require('./wp-probe-judge');
 
 const BACKUP_PLUGIN_SLUGS = [
   'updraftplus',
@@ -188,7 +188,7 @@ class WpBackupValidationModule extends BaseModule {
   async _probeExposure(result, probeFn, base, timeoutMs) {
     const baseline = await learnBaseline(probeFn, base, timeoutMs);
     if (baseline.notChecked) return { notChecked: baseline.notChecked, total: EXPOSED_BACKUP_PATHS.length };
-    const t = { total: EXPOSED_BACKUP_PATHS.length, found: 0, unverified: 0, errors: 0, redirects: 0, redirectAll: false };
+    const t = { total: EXPOSED_BACKUP_PATHS.length, found: 0, unverified: 0, errors: 0, redirects: 0, redirectAll: false, baseline };
     for (const entry of EXPOSED_BACKUP_PATHS) {
       const probeUrl = `${base}/${entry.path}`;
       let res;
@@ -230,7 +230,7 @@ class WpBackupValidationModule extends BaseModule {
 
   _summarise(result, home, t) {
     if (t.redirectAll) {
-      t.notChecked = 'every path answers with a redirect and redirects are not followed, so no backup path could be inspected';
+      t.notChecked = redirectReason(t.baseline);
     }
     if (t.notChecked || t.errors >= t.total) {
       addNotChecked(result, 'wp-backup:summary',

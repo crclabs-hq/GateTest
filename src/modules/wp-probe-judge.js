@@ -20,8 +20,10 @@ const PREFIX_BYTES = 2048;
 
 // A challenge answered with an error status: the block page may say any of these.
 const BLOCK_PAGE_RE = /just a moment|cf[-_]chl|cdn-cgi\/challenge|challenge-platform|attention required|checking your browser|enable javascript and cookies|request blocked|incapsula|_Incapsula_Resource|sucuri website firewall|access denied|you have been blocked|captcha|are you (a )?(human|robot)|akamai|reference #[0-9a-f]+\./i;
-// A challenge answered 200 (an interstitial): only a specific title or a
-// challenge-only marker, in a SHORT page. Never a mere mention in a full page.
+// A challenge answered 200 (an interstitial): BOTH a specific title AND a
+// challenge-only marker (or Cloudflare's cf-mitigated: challenge header), in a
+// SHORT page. A small page titled "Are you human?" or an article that quotes
+// cf_chl_opt is a page, not a challenge.
 const INTERSTITIAL_TITLE_RE = /<title[^>]*>\s*(just a moment|attention required|checking your browser|please wait[^<]*|one more step|security check|are you (a )?human\??|verify you are human|access denied|request blocked|you have been blocked)[^<]*<\/title>/i;
 const INTERSTITIAL_MARKER_RE = /cf[-_]chl[-_]|__cf_chl|cf_chl_opt|_Incapsula_Resource|Checking your browser before accessing|Pardon Our Interruption/i;
 const INTERSTITIAL_MAX_BYTES = 16 * 1024;
@@ -52,6 +54,15 @@ const SIGNATURES = {
   listing: (f) => /<title>Index of|Parent Directory|<h1>Index of/i.test(f.text),
 };
 
+const isChallengeHeader = (res) => String(res.mitigated || (res.headers && res.headers['cf-mitigated']) || '').toLowerCase() === 'challenge';
+
+/** First <title> and the first tag names: a cheap structural signature for "is this the same page template". */
+function templateOf(text) {
+  const t = text.match(/<title[^>]*>([^<]*)</i);
+  const tags = (text.match(/<[a-zA-Z][a-zA-Z0-9-]*/g) || []).slice(0, 40).join('').toLowerCase();
+  return { title: t ? t[1].trim() : '', shape: crypto.createHash('sha1').update(tags).digest('hex') };
+}
+
 /** Normalise a probe response (real or injected) into the fields judged. */
 function viewOf(res) {
   const buf = res.head instanceof Buffer ? res.head : Buffer.from(typeof res.body === 'string' ? res.body : '', 'latin1');
@@ -61,6 +72,7 @@ function viewOf(res) {
     status: res.status, buf, text, type, isHtml: /html/.test(type) || HTML_RE.test(text),
     hash: crypto.createHash('sha1').update(buf.subarray(0, 1024)).digest('hex'),
     length: Number(res.length) || buf.length,
+    ...templateOf(text),
   };
 }
 
@@ -79,7 +91,7 @@ function blockedReason(res, strict) {
   const head = v.text.slice(0, 4096);
   if (status >= 400 && BLOCK_PAGE_RE.test(head)) return `a bot-protection block page answered (HTTP ${status})`;
   if (status >= 200 && status < 300 && v.isHtml && v.buf.length < INTERSTITIAL_MAX_BYTES
-    && (INTERSTITIAL_TITLE_RE.test(head) || INTERSTITIAL_MARKER_RE.test(head))) {
+    && ((INTERSTITIAL_TITLE_RE.test(head) && INTERSTITIAL_MARKER_RE.test(head)) || isChallengeHeader(res))) {
     return `a bot-protection interstitial page answered (HTTP ${status})`;
   }
   if (strict && (status === 401 || status === 403 || status === 503 || status >= 500)) {
@@ -109,20 +121,50 @@ async function learnBaseline(probe, base, timeoutMs) {
   }
   const soft = tries.filter((t) => t.res.status >= 200 && t.res.status < 300);
   const redirect = tries.every((t) => t.res.status >= 300 && t.res.status < 400);
-  return { soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), redirect };
+  return { soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), redirect, target: redirect ? redirectTarget(tries[0].res, base) : '' };
+}
+
+/** origin + path of a redirect's Location (no query string, no fragment), or ''. */
+function redirectTarget(res, base) {
+  try {
+    const u = new URL(String(res.location || (res.headers && res.headers.location) || ''), base);
+    return `${u.origin}${u.pathname}`;
+  } catch { return ''; }
+}
+
+/** The NOT CHECKED reason for a site that redirects every path (redirects are never followed: SSRF guard). */
+function redirectReason(baseline) {
+  const to = baseline.target ? ` (to ${baseline.target})` : '';
+  return `every path answers with a redirect${to} and redirects are not followed, so nothing was inspected`
+    + (baseline.target ? `; scan ${baseline.target} instead` : '');
 }
 
 const sameAsBaseline = (f, baseline) => !!(baseline && baseline.soft
   && baseline.fps.some((fp) => fp.hash === f.hash || (fp.type === f.type && (f.type !== '' || fp.isHtml === f.isHtml))));
 
-/** 'absent' | 'exposed' | 'quiet' (catch-all look-alike) | 'unclassified' (2xx we cannot verify). */
+// Kinds whose silence on a catch-all site would hide a likely-sensitive file.
+const HIGH_VALUE = new Set(['config', 'log', 'env', 'git-head', 'git-config', 'sql', 'archive', 'listing']);
+
+/** Different length AND title AND template from EVERY baseline sample: not just another page of the catch-all. */
+const differsMaterially = (f, fps) => fps.every((fp) => Math.abs(fp.length - f.length) > Math.max(64, fp.length * 0.25)
+  && fp.title !== f.title && fp.shape !== f.shape);
+
+/**
+ * 'absent' | 'exposed' | 'quiet' (catch-all look-alike) | 'unclassified' (2xx we cannot verify).
+ * ORDER IS LOAD-BEARING: a content signature is judged BEFORE "same type as the
+ * catch-all", or a real file served with the catch-all's content type goes quiet.
+ */
 function classifyProbe(kind, res, baseline) {
   if (res.status < 200 || res.status >= 300) return 'absent';
   const f = viewOf(res);
+  const soft = !!(baseline && baseline.soft);
   const sig = SIGNATURES[kind];
-  if (sig && sig(f)) return baseline && baseline.soft && baseline.fps.some((fp) => fp.hash === f.hash) ? 'quiet' : 'exposed';
+  // A signature the catch-all page itself satisfies (it echoes define( or SET NAMES) proves nothing here.
+  const sigUsable = sig && !(soft && baseline.fps.some((fp) => sig(fp)));
+  if (sigUsable && sig(f)) return soft && baseline.fps.some((fp) => fp.hash === f.hash) ? 'quiet' : 'exposed';
+  if (soft && HIGH_VALUE.has(kind) && f.isHtml && differsMaterially(f, baseline.fps)) return 'unclassified';
   if (sameAsBaseline(f, baseline)) return 'quiet';
-  if (baseline && baseline.soft && f.isHtml) return 'quiet';
+  if (soft && f.isHtml) return 'quiet';
   return 'unclassified';
 }
 
@@ -153,6 +195,7 @@ async function fetchPrefix(url, { timeoutMs }, egress) {
     const head = Buffer.concat(chunks).subarray(0, PREFIX_BYTES);
     return {
       status: res.status, contentType: res.headers.get('content-type') || '', location: res.headers.get('location') || '',
+      mitigated: res.headers.get('cf-mitigated') || '',
       length: Number(res.headers.get('content-length')) || head.length, head,
     };
   } finally {
@@ -166,4 +209,4 @@ function isWebRoot(dir) {
   return has('wp-load.php') && has('wp-includes');
 }
 
-module.exports = { learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };
+module.exports = { redirectReason, learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };

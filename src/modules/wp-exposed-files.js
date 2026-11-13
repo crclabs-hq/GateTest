@@ -33,7 +33,7 @@
 const fs = require('fs');
 const path = require('path');
 const BaseModule = require('./base-module');
-const { learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix, isWebRoot } = require('./wp-probe-judge');
+const { redirectReason, learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix, isWebRoot } = require('./wp-probe-judge');
 
 const KNOWN_BAD_PATHS = [
   // Editor / system backup files (highest impact — database credentials)
@@ -191,8 +191,8 @@ class WpExposedFilesModule extends BaseModule {
     const catchAll = baseline.soft ? ' The site answers 200 to unknown paths (catch-all); matches were judged by content.' : '';
     if (baseline.redirect && tally.probed > 0 && tally.redirects === tally.probed) {
       // Redirects are deliberately not followed (SSRF guard), so nothing was inspected.
-      addNotChecked(result, 'wp-exposed-files:summary', `wpExposedFiles: NOT CHECKED — every path on ${base} answers with a `
-        + 'redirect and redirects are not followed, so no known-bad path could be inspected. This is not a clean result.');
+      addNotChecked(result, 'wp-exposed-files:summary', `wpExposedFiles: NOT CHECKED — on ${base}, ${redirectReason(baseline)}. `
+        + 'This is not a clean result.');
       return;
     }
     if (tally.probed === 0) {
@@ -218,7 +218,7 @@ class WpExposedFilesModule extends BaseModule {
     // deployable WordPress web root (wp-load.php beside wp-includes/). The root
     // and its subfolders down to FS_MAX_DEPTH are searched (a site often lives
     // in wp/ or public_html/), each judged as its own directory.
-    const dirs = this._collectDirs(projectRoot);
+    const { dirs, cut } = this._collectDirs(projectRoot);
     let foundCount = 0;
     let checked = 0;
     for (const dir of dirs) {
@@ -236,26 +236,34 @@ class WpExposedFilesModule extends BaseModule {
       }
     }
     result.addCheck('wp-exposed-files:fs-summary', true, {
-      severity: 'info',
+      severity: 'info', evidence: true,
       message: `wpExposedFiles (filesystem mode): checked ${checked} known-bad path(s) across ${dirs.length} director${dirs.length === 1 ? 'y' : 'ies'} (depth <= ${FS_MAX_DEPTH}); ${foundCount} found in checkout`,
     });
+    if (cut.capped || cut.deeper > 0) {
+      const why = [cut.capped ? `the ${FS_MAX_DIRS}-directory cap stopped the walk (more directories exist)` : '',
+        cut.deeper > 0 ? `${cut.deeper} deeper director${cut.deeper === 1 ? 'y was' : 'ies were'} beyond the depth bound of ${FS_MAX_DEPTH}` : ''].filter(Boolean).join('; ');
+      addNotChecked(result, 'wp-exposed-files:fs-not-checked',
+        `wpExposedFiles (filesystem mode): NOT CHECKED for part of the tree — ${why}. A "0 found" above covers only the ${dirs.length} director${dirs.length === 1 ? 'y' : 'ies'} searched.`);
+    }
   }
 
   /** projectRoot plus its subfolders to FS_MAX_DEPTH (segments, bounded count, no dot-dirs / dependency dirs). */
   _collectDirs(projectRoot) {
     const out = [projectRoot];
+    const cut = { capped: false, deeper: 0 };
     const walk = (dir, depth) => {
-      if (depth >= FS_MAX_DEPTH || out.length >= FS_MAX_DIRS) return;
       let names;
       try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; } // error-ok — unreadable directory: skipped
-      for (const d of names) {
-        if (!d.isDirectory() || d.name.startsWith('.') || FS_SKIP_DIRS.has(d.name) || out.length >= FS_MAX_DIRS) continue;
+      const subs = names.filter((d) => d.isDirectory() && !d.name.startsWith('.') && !FS_SKIP_DIRS.has(d.name));
+      if (depth >= FS_MAX_DEPTH) { cut.deeper += subs.length; return; }
+      for (const d of subs) {
+        if (out.length >= FS_MAX_DIRS) { cut.capped = true; return; }
         out.push(path.join(dir, d.name));
         walk(path.join(dir, d.name), depth + 1);
       }
     };
     walk(projectRoot, 0);
-    return out;
+    return { dirs: out, cut };
   }
 
   _safeExists(p) {
