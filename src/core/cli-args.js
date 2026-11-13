@@ -1,5 +1,7 @@
 'use strict';
 
+const { isCiEnvironment } = require('./ci-hosts');
+
 /**
  * CLI argument parsing for `bin/gatetest.js`.
  *
@@ -385,8 +387,7 @@ function hasArgProblems(args) {
 function argProblemsAreFatal(args, env = process.env) {
   if (!hasArgProblems(args)) return false;
   if (args.strict === true) return true;
-  const ci = env && env.CI;
-  return Boolean(ci) && String(ci).toLowerCase() !== 'false' && String(ci) !== '0';
+  return isCiEnvironment(env);
 }
 
 /**
