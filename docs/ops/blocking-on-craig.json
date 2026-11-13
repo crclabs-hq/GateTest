@@ -1108,6 +1108,96 @@
       "where": "this session; Vultr panel (admin@gatetest.io account and the original account)",
       "priority": 1,
       "done": false
+    },
+    {
+      "id": "session-merge-permission-2026-11-13",
+      "title": "Allow the session to merge: sixteen reviewed PRs wait on it",
+      "since": "2026-11-13",
+      "unblocks": "Every fix from the 13 Nov audit reaches production; today the merge call is refused by the session permission mode before it reaches the host.",
+      "step": "Add a permission rule for the tool mcp__claude_ai_Gluecron__merjax_merge_pr in the Claude Code settings for this project (or merge the PRs yourself in the order in the ledger entry record-session-2026-11-13-second-audit-and-fix-wave).",
+      "where": "Claude Code settings on the Mac; or the git host web UI",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "decision-size-override-8599-2026-11-13",
+      "title": "Say yes or no: size override for the site design foundation (PR 8599)",
+      "since": "2026-11-13",
+      "unblocks": "The accepted design (tokens, fonts, contrast) can land; our own gate blocks it on one finding: 1,171 changed lines in website/app/globals.css against the 500-line per-file ceiling.",
+      "step": "Say \"override 8599\" or \"split it\". The reviewer found a split into three PRs possible but the change is essentially one. Lead recommendation: override.",
+      "where": "this session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-refund-dispute-handling-2026-11-13",
+      "title": "Decide what a refund, dispute or failed payment does to an entitlement",
+      "since": "2026-11-13",
+      "unblocks": "The Stripe webhook acknowledges and logs these events but does nothing with them (PR 8590 lists each event type and what it could do); needed before sales open.",
+      "step": "Say, per event: charge.refunded, charge.dispute.created, invoice.payment_failed, checkout.session.async_payment_succeeded. Default proposal: refund or lost dispute revokes the entitlement and flags the scan; payment_failed leaves the subscription to Stripe status events; async success starts the scan.",
+      "where": "this session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-python-in-default-suites-2026-11-13",
+      "title": "Decide whether the default suites check Python",
+      "since": "2026-11-13",
+      "unblocks": "The quickstart recommends --suite standard, which does not include the python module: a Python project with eval(input()) passes the gate (measured with the published CLI 1.63.0).",
+      "step": "Say yes to language-aware suites (a suite adds the language modules for the languages it finds) or name the suites that should include python. It changes what a tier includes.",
+      "where": "this session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-public-repo-links-2026-11-13",
+      "title": "Decide whether the GitHub repository becomes public, and the npm repository field",
+      "since": "2026-11-13",
+      "unblocks": "README (PR 8594) now leads with npm and --ci-init because the repository, the Action, the installer and the badges answer 404; the package.json repository field still points at the 404 repository.",
+      "step": "Say public or private. If private: say whether to remove the repository field from both package.json files.",
+      "where": "this session; GitHub",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-refused-scanner-exit-code-2026-11-13",
+      "title": "Decide whether a scan refused by bot protection fails the gate",
+      "since": "2026-11-13",
+      "unblocks": "PR 8607 makes the live modules say not checked and exit 0 when the site answers 429 or a signalled challenge; on main that blocked the gate.",
+      "step": "Say \"not checked is right\" or \"keep it blocking\".",
+      "where": "this session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-paused-price-prose-and-labels-2026-11-13",
+      "title": "Approve two wording choices on the public site (PR 8598)",
+      "since": "2026-11-13",
+      "unblocks": "While sales are paused the pricing table and price prose such as \"Scan + Fix ($199)\" stay visible beside the paused line, with no buy button; the module shown as claudeCompliance is labelled \"AI Output Compliance\".",
+      "step": "Say whether price prose should also hide while paused, and approve or replace the label.",
+      "where": "this session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-empty-tree-verdict-2026-11-13",
+      "title": "Decide what the gate says for a repository with nothing it can check",
+      "since": "2026-11-13",
+      "unblocks": "Today an empty or uncovered-language repository reads PASSED with a warning; nine tests pin that. Branch fix/not-checked-one-definition keeps it and makes a single-module run with nothing to look at exit 3.",
+      "step": "Say PASSED with a warning, or NOT CHECKED (exit 3).",
+      "where": "this session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-enterprise-agency-features-2026-11-13",
+      "title": "Choose which missing buyer features to build before sale",
+      "since": "2026-11-13",
+      "unblocks": "The 13 Nov audit found none of these exist: SSO or SAML, organisations with roles and invites, a customer API-key page (the API docs send people to one), self-serve data export and deletion, agency workspaces and white-label reports, dashboard exports and trends.",
+      "step": "Rank them or say which are in scope for the launch; each is a design (ADR) first.",
+      "where": "this session",
+      "priority": 2,
+      "done": false
     }
   ]
 }
