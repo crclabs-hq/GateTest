@@ -7,7 +7,7 @@ const path = require('path');
 const os = require('os');
 const TlsSecurity = require('../src/modules/tls-security');
 
-async function configHits(relPath, text) {
+async function configHits(relPath, text, severities) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rcr-tls-'));
   try {
     const abs = path.join(root, relPath);
@@ -16,7 +16,7 @@ async function configHits(relPath, text) {
     const failing = [];
     const passing = [];
     await new TlsSecurity().run({
-      addCheck: (n, p) => { (p === false ? failing : passing).push(n); },
+      addCheck: (n, p, d = {}) => { (p === false ? failing : passing).push(n); if (severities && p === false && n.startsWith('tls-security:config-bypass:')) severities.push(d.severity); },
     }, { projectRoot: root });
     return { failing: failing.filter((n) => n.startsWith('tls-security:config-bypass:')).length, passing };
   } finally {
@@ -71,4 +71,13 @@ describe('tlsSecurity configuration and shell files (item 9)', () => {
       assert.strictEqual(r.failing, 0);
     });
   }
+
+  it('a template file (.env.example) is a warning, the live .env is an error', async () => {
+    const template = [];
+    await configHits('.env.example', 'NODE_TLS_REJECT_UNAUTHORIZED=0\n', template);
+    assert.deepStrictEqual(template, ['warning']);
+    const live = [];
+    await configHits('.env', 'NODE_TLS_REJECT_UNAUTHORIZED=0\n', live);
+    assert.deepStrictEqual(live, ['error']);
+  });
 });

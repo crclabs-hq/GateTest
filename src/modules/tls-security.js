@@ -350,6 +350,8 @@ class TlsSecurityModule extends BaseModule {
     try { text = fs.readFileSync(abs, 'utf-8'); } catch { return 0; }
     if (text.length > 5 * 1024 * 1024) return 0;
     const lines = text.split(/\r?\n/);
+    // A template a person copies (`.env.example`) documents a setting; the live file is what ships.
+    const template = /\.(?:example|sample|template|tmpl|dist)$/i.test(path.basename(rel));
     let issues = 0;
     for (let i = 0; i < lines.length; i += 1) {
       if (this._suppressed(lines, i)) continue;
@@ -357,7 +359,7 @@ class TlsSecurityModule extends BaseModule {
       const code = hash === -1 ? lines[i] : lines[i].slice(0, hash);
       for (const hit of configLineHits(code, kind)) {
         result.addCheck(`tls-security:${hit.id}:${rel}:${i + 1}`, false, {
-          severity: 'error', message: hit.message, file: rel, line: i + 1,
+          severity: template ? 'warning' : 'error', message: hit.message, file: rel, line: i + 1,
         });
         issues += 1;
       }
