@@ -36,6 +36,11 @@ const { ROUTE_OBJECTS, hasMutatingHandler } = require('../core/route-grammar');
 const { maskSource } = require('../core/source-strip');
 const { signatureHeaderRead, verifiesBeforeUse, authGateBeforeUse } = require('../core/webhook-verification');
 
+// Route-level verification evidence: `router.use(verifyWebhook)` registered earlier in the file, and a Nest `@UseGuards(...Signature...Guard)`.
+const SIGNATURE_MW_RE = /signature|hmac|webhook|verif/i;
+const USE_MW_RE = /\b[\w$]+\s*\.\s*use\s*\(([^)]{0,200})\)/g;
+const GUARD_RE = /@UseGuards\s*\(([^)]{0,200})\)/g;
+
 // ─── patterns ─────────────────────────────────────────────────────────────
 
 // A webhook route is a POST whose PATH says so. The registering object
@@ -151,6 +156,8 @@ class WebhookPayloadValidator extends BaseModule {
 
     let webhookHandlers = 0;
     let unvalidated     = 0;
+    let notChecked      = 0;
+    const opts = { limit: config.webhookStepBudget };
 
     for (const file of files) {
       const rel = repoRelative(projectRoot, file);
@@ -178,8 +185,10 @@ class WebhookPayloadValidator extends BaseModule {
       const handlerBodies = isWebhookFile
         ? [{ body: content, route: rel, line: 1, start: 0, middleware: '' }]
         : this._extractWebhookHandlers(content, masked);
+      const uses = [...masked.matchAll(USE_MW_RE)].filter((m) => SIGNATURE_MW_RE.test(m[1])).map((m) => m.index);
 
-      for (const { body, route, line, start, middleware } of handlerBodies) {
+      for (const { body, route, line, start, middleware: routeMw } of handlerBodies) {
+        const middleware = `${routeMw} ${uses.some((u) => u < start) ? 'verifyWebhookSignature' : ''} ${this._guardsBefore(masked, start)}`;
         webhookHandlers++;
         const code = masked.slice(start, start + body.length);
 
@@ -187,11 +196,22 @@ class WebhookPayloadValidator extends BaseModule {
         if (!BODY_ACCESS_RE.test(code) && !aliasBodyAccessed(code)) continue;
 
         // Shape validation, or a verification that gates the body use
-        const validated = VALIDATION_SIGNALS.some(re => re.test(code)) || aliasValidated(code) || verifiesBeforeUse(code, body, { masked, raw: content });
-        if (validated) continue;
+        const shape = VALIDATION_SIGNALS.some(re => re.test(code)) || aliasValidated(code);
+        const verified = shape ? true : verifiesBeforeUse(code, body, { masked, raw: content }, opts);
+        const gated = verified === false ? authGateBeforeUse(code, middleware, opts) : false;
+        if (verified === null || gated === null) {
+          // the analysis hit its counted step budget: say so, never a verdict (Doctrine 1 and 6)
+          notChecked++;
+          result.addCheck(`webhook-payload:not-checked:${rel}:${route || 'handler'}`, true, {
+            severity: 'info', notChecked: true, file: rel, line,
+            message: `Webhook handler at \`${rel}:${line}\` not checked: it is too large or too deeply nested for the verification analysis (counted step budget reached), so no verdict is given`,
+          });
+          continue;
+        }
+        if (verified) continue;
 
         unvalidated++;
-        const authenticated = authGateBeforeUse(code, middleware);
+        const authenticated = gated;
         const signatureOnly = signatureHeaderRead(code, body);
         const what = signatureOnly ? 'a signature header is read but never verified (nothing compares it before the body is used)' : 'accesses `req.body.*` without schema validation';
         result.addCheck(`webhook-payload:unvalidated:${rel}:${route || 'handler'}`, false, {
@@ -221,7 +241,7 @@ class WebhookPayloadValidator extends BaseModule {
       return;
     }
 
-    if (unvalidated === 0) {
+    if (unvalidated === 0 && notChecked === 0) {
       result.addCheck('webhook-payload:all-validated', true, {
         severity: 'info',
         message: `All ${webhookHandlers} webhook handler(s) validate their payload`,
@@ -265,6 +285,12 @@ class WebhookPayloadValidator extends BaseModule {
       if (signatureHeaderRead(masked.slice(start, start + body.length), body)) take(any.index, any[1], body, this._middlewareBetween(masked, any.index + any[0].length, start));
     }
     return handlers;
+  }
+
+  /** Nest guards on the method or its class that name a signature check: returns text AUTH_MIDDLEWARE_RE reads. */
+  _guardsBefore(masked, start) {
+    const scope = masked.slice(Math.max(0, start - 1500), start + 1);
+    return [...scope.matchAll(GUARD_RE)].filter((m) => SIGNATURE_MW_RE.test(m[1])).map(() => 'verifyWebhookSignature').join(' ');
   }
 
   /** The route's middleware arguments: the text between the path and the handler (`, requireAuth, async (req, res) =>`). */
