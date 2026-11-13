@@ -12,6 +12,7 @@ import { cookies } from "next/headers";
 import { getDb } from "./db";
 import { githubApi } from "./github-app";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "./customer-session";
+import { accountOfSession } from "./verified-account-core.js";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { customerOwnsRepo } = require("./repo-ownership") as {
@@ -29,12 +30,13 @@ export async function requireRepoTenant(repoUrl: string): Promise<RepoTenant> {
   const secret = process.env.SESSION_SECRET || "";
   const store = await cookies();
   const session = secret ? verifyCustomerSession(store.get(CUSTOMER_COOKIE_NAME)?.value, secret) : null;
-  if (!session || typeof session.e !== "string" || !session.e.includes("@")) return refuse(401, "sign in required");
-  if (session.ev !== true) return refuse(403, "verified e-mail required");
-  const email = session.e.trim().toLowerCase();
+  const account = accountOfSession(session);
+  if (account.state === "signed_out") return refuse(401, "sign in required");
+  if (account.state !== "verified") return refuse(403, "verified e-mail required");
+  const email = account.email;
   let owned: { state: string };
   try {
-    owned = await customerOwnsRepo({ sql: getDb(), email, repoUrl, userToken: typeof session.a === "string" && session.a ? session.a : null, githubApi });
+    owned = await customerOwnsRepo({ sql: getDb(), email, repoUrl, userToken: account.accessToken, githubApi });
   } catch {
     return refuse(503, "ownership could not be checked"); // error-ok: not_checked authorises nothing
   }
