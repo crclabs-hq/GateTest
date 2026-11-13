@@ -74,7 +74,7 @@
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-const { literalKindAt } = require('../core/source-strip');
+const { literalKindAt, maskSource } = require('../core/source-strip');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
@@ -184,19 +184,12 @@ function insideTransaction(masked, i, col) {
 
 /** The string/template literal of `text` that contains offset `idx`, or '' when idx sits in code. */
 function literalAround(text, idx) {
-  let quote = null;
-  let start = 0;
-  for (let k = 0; k < text.length; k += 1) {
-    const ch = text[k];
-    if (quote) {
-      if (ch === '\\') { k += 1; continue; }
-      if (ch === quote) {
-        if (idx > start && idx < k) return text.slice(start, k);
-        quote = null;
-      }
-    } else if (ch === "'" || ch === '"' || ch === '`') { quote = ch; start = k; }
+  // In the canonical mask a string keeps its delimiters and loses its interior, so a literal is a delimiter, blanks, the same delimiter.
+  const blanked = maskSource(text);
+  for (const m of blanked.matchAll(/(["'`])([ \r\n]*)\1/g)) {
+    if (idx > m.index && idx < m.index + m[0].length - 1) return text.slice(m.index, m.index + m[0].length);
   }
-  return quote && idx > start ? text.slice(start) : '';
+  return '';
 }
 
 /** Window lines with comments blanked and string contents kept (SQL text is string content). */
