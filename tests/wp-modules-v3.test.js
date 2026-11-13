@@ -162,7 +162,7 @@ describe('WpPhpVersionEol', () => {
     });
     const mod = new WpPhpVersionEol();
     const r = new Result();
-    await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn } });
+    await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn, now: '2025-06-01' } });
     const hit = findByName(r, 'wp-php-eol:security-only:8.1');
     assert.ok(hit);
     assert.equal(hit.severity, 'warning');
@@ -176,7 +176,7 @@ describe('WpPhpVersionEol', () => {
     });
     const mod = new WpPhpVersionEol();
     const r = new Result();
-    await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn } });
+    await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn, now: '2025-06-01' } });
     const hit = findByName(r, 'wp-php-eol:active:8.3');
     assert.ok(hit);
     assert.equal(hit.severity, 'info');
@@ -187,7 +187,10 @@ describe('WpPhpVersionEol', () => {
     const mod = new WpPhpVersionEol();
     const r = new Result();
     await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn } });
-    assert.ok(findByName(r, 'wp-php-eol:not-detected'));
+    const nd = findByName(r, 'wp-php-eol:not-detected');
+    assert.ok(nd);
+    assert.equal(nd.notChecked, true);
+    assert.match(nd.message, /NOT CHECKED/);
   });
 });
 
@@ -212,28 +215,31 @@ describe('WpThemeAbandonment', () => {
     const hit = findByName(r, 'wp-theme:detected:blocksy');
     assert.ok(hit);
     assert.match(hit.message, /blocksy/);
+    assert.equal(hit.notChecked, true);
+    assert.match(hit.message, /NOT CHECKED/);
   });
 
-  it('flags as ERROR for theme with known CVE (avada in our list)', async () => {
-    const html = `<link rel="stylesheet" href="/wp-content/themes/avada/style.css?ver=7.10.0">`;
+  it('ships no unverified theme advisories; formerly listed themes are NOT CHECKED', async () => {
+    assert.deepEqual(WpThemeAbandonment.KNOWN_BAD_THEMES, []);
+    for (const slug of ['avada', 'divi', 'enfold', 'storefront', 'twentyfifteen']) {
+      const html = `<link rel="stylesheet" href="/wp-content/themes/${slug}/style.css?ver=1.0.0">`;
+      const fetchFn = async () => ({ status: 200, body: html });
+      const r = new Result();
+      await new WpThemeAbandonment().run(r, { wpThemeAbandonment: { url: 'https://x.com', fetchFn } });
+      assert.equal((r.checks || []).filter((c) => c.passed === false).length, 0, slug);
+      assert.equal(findByName(r, `wp-theme:detected:${slug}`).notChecked, true, slug);
+    }
+  });
+
+  it('a supplied verified entry still fires (control for the lookup path)', async () => {
+    const html = `<link rel="stylesheet" href="/wp-content/themes/acme/style.css?ver=1.0.0">`;
     const fetchFn = async () => ({ status: 200, body: html });
-    const mod = new WpThemeAbandonment();
+    const knownBadThemes = [{ slug: 'acme', status: 'cve', reason: 'CVE-0000-0000 affects acme up to 1.2.0.' }];
     const r = new Result();
-    await mod.run(r, { wpThemeAbandonment: { url: 'https://x.com', fetchFn } });
-    const hit = findByName(r, 'wp-theme:cve:avada');
+    await new WpThemeAbandonment().run(r, { wpThemeAbandonment: { url: 'https://x.com', fetchFn, knownBadThemes } });
+    const hit = findByName(r, 'wp-theme:cve:acme');
     assert.ok(hit);
     assert.equal(hit.severity, 'error');
-  });
-
-  it('flags as WARNING for deprecated default theme (twentyfifteen)', async () => {
-    const html = `<link rel="stylesheet" href="/wp-content/themes/twentyfifteen/style.css">`;
-    const fetchFn = async () => ({ status: 200, body: html });
-    const mod = new WpThemeAbandonment();
-    const r = new Result();
-    await mod.run(r, { wpThemeAbandonment: { url: 'https://x.com', fetchFn } });
-    const hit = findByName(r, 'wp-theme:deprecated:twentyfifteen');
-    assert.ok(hit);
-    assert.equal(hit.severity, 'warning');
   });
 
   it('reports not-detected when no theme URL in HTML', async () => {
