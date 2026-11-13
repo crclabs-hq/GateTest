@@ -79,9 +79,12 @@ test('--module chaos: without GATETEST_CHAOS_URL → returns the "no URL configu
 
   assert.equal(result.calls.length, 1, 'expected exactly one check on no-URL early exit');
   const c = result.calls[0];
-  assert.equal(c.name, 'chaos:config');
-  assert.equal(c.passed, true, 'no-URL is informational, not a failure');
-  assert.match(c.meta.message, /No URL configured/i);
+  assert.equal(c.name, 'chaos:not-checked');
+  assert.equal(c.passed, false, 'no URL is never a pass');
+  assert.equal(c.meta.notChecked, true);
+  assert.equal(c.meta.severity, 'info', 'and not a finding about the target either');
+  assert.match(c.meta.message, /No URL configured \(no URL was given\)/i);
+  assert.match(c.meta.message, /GATETEST_CHAOS_URL or modules\.chaos\.url/);
 });
 
 test('--module chaos: GATETEST_CHAOS_URL env var overrides config URL (Action wires it this way)', async () => {
@@ -118,10 +121,15 @@ test('--module chaos: GATETEST_CHAOS_URL env var overrides config URL (Action wi
   // If GATETEST_CHAOS_URL were ignored, we'd see the chaos:config "no URL"
   // info finding instead. Getting past it to the playwright-missing
   // branch proves the env var was read.
-  const pwCheck = result.calls.find((c) => c.name === 'chaos:playwright-unavailable');
+  const pwCheck = result.calls.find((c) => c.name === 'chaos:not-checked');
   assert.ok(pwCheck, 'expected to advance past URL resolution into the playwright check');
-  // Passing, not failing: an absent browser is our environment, not their bug.
-  assert.equal(pwCheck.passed, true);
+  assert.doesNotMatch(pwCheck.meta.message, /No URL configured/i, 'the URL was read; the reason is the browser');
+  assert.match(pwCheck.meta.message, /no browser installed/);
+  assert.match(pwCheck.meta.message, /says nothing about the target site/);
+  // Not a pass and not a finding: an absent browser is our environment, not their bug.
+  assert.equal(pwCheck.passed, false);
+  assert.equal(pwCheck.meta.notChecked, true);
+  assert.equal(pwCheck.meta.severity, 'info');
 });
 
 // ── --module mutation contract ─────────────────────────────────────────────
