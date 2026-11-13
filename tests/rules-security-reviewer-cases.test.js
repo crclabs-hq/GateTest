@@ -22,6 +22,9 @@ const DECIDED = {
   y19: 'no rule matches a bare `masterKey` name; main is quiet too (pre-existing recall gap, not an exemption)',
   y21: 'the apiKey rule needs the name to END at key (`api_key_write` never matches); main is quiet too',
   y22: 'the apiKey rule needs the name to end at key (`apikey_admin` never matches); main is quiet too',
+  c07: 'UPLOAD_DIR is a free identifier here: a prefix is credited only when PROVEN constant (a literal, __dirname, or a const declared once in this file or one relative import away)',
+  al08: 'as c07: a free identifier before the literal is unproven, so the absolute-path probes apply',
+  al13: 'the sink pattern cannot see past the `)` of getDir(req): main is quiet too (pre-existing recall gap, not an exemption)',
   k18: 'with && one sufficient conjunct is enough, as inline: `!p.includes("..")` alone guards a literal-prefix sink; the fake `inside()` conjunct is not what decides',
   b02: 'an UNDECLARED list that is merely NAMED like an allow-list proves nothing; only a literal list in this file or one hop through a relative import counts',
   b03: 'as b02 (allowList.has with no visible members)',
@@ -79,7 +82,7 @@ function expectCases(label, cases, firedMap) {
 const dir = path.join(__dirname, 'helpers', 'rules-security-cases');
 const load = (n) => require(path.join(dir, n));
 
-const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js'), ...load('traversal-r3.js'), ...load('traversal-r3-far.js'), ...load('traversal-r4.js'), ...load('traversal-abs4.js'), ...load('traversal-anchors5.js'), ...load('traversal-basename5.js'), ...load('traversal-join5.js')];
+const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js'), ...load('traversal-r3.js'), ...load('traversal-r3-far.js'), ...load('traversal-r4.js'), ...load('traversal-abs4.js'), ...load('traversal-anchors5.js'), ...load('traversal-basename5.js'), ...load('traversal-join5.js'), ...load('traversal-prefix6.js'), ...load('traversal-sendfile6.js')];
 expectCases('path traversal (reviewer cases)', traversal, flagged(traversal, (r, s) => new SecurityModule()._checkPathTraversal(r, s)));
 
 const pollution = [...load('pollution.js'), ...load('pollution-regex.js'), ...load('pollution-deep.js'), ...load('pollution-r3.js')];

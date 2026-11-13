@@ -48,7 +48,7 @@ const {
   TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP, hasUnverifiableRegex, nodeBasenameCallee,
 } = require('../core/guard-proofs');
 const { makeImportResolver } = require('../core/import-resolve');
-const { valueIsPrefixed } = require('../core/sink-prefix');
+const { valueIsPrefixed, sendFileRootIsConstant } = require('../core/sink-prefix');
 const { gitignoreCovers } = require('../core/gitignore-covers');
 // REQUEST_DATA_RE: the one definition of "request data" for the sink rules.
 const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
@@ -1339,7 +1339,7 @@ class SecurityModule extends BaseModule {
           line: i + 1,
           column: m.index,
           severity: 'error',
-          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)${this._guardNotes(lines, masked, i, taintedExpressions(code, REQUEST_DATA_RE), this._traversalProbes(lines[i], code), resolve)}`,
+          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)${this._guardNotes(lines, masked, i, taintedExpressions(code, REQUEST_DATA_RE), this._traversalProbes(lines[i], code, { lines, masked, resolve }), resolve)}`,
           suggestion: 'Take path.basename() of the user value, or resolve() it and verify the result startsWith the intended root before touching the filesystem. path.join alone is not a defence.',
         });
         break; // one finding per file; the remedy is the same throughout
@@ -1358,15 +1358,14 @@ class SecurityModule extends BaseModule {
     // Only Node's path.basename counts: a local identity function named basename is not a sanitiser.
     const basenameCallee = nodeBasenameCallee(masked, lines);
     if (basenameCallee && tainted.some((e) => wrappedBy(code, e, new RegExp(basenameCallee)))) return true;
-    // res.sendFile(v, { root: <constant> }): Express rejects a path that climbs out of root.
-    if (tainted.some((e) => new RegExp(`sendFile\\s*\\(\\s*${e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\\\./g, '\\s*\\.\\s*')}\\s*,\\s*\\{\\s*root\\s*(?::\\s*([^,}]+))?[,}]`).test(code)
-      && !REQUEST_DATA_RE.test((code.match(/sendFile[^;]*?\{\s*root\s*(?::\s*([^,}]+))?/) || [])[1] || ''))) return true;
+    // res.sendFile(v, { root: <PROVEN constant> }): Express confines the value to root.
+    if (tainted.some((e) => sendFileRootIsConstant(lines[i], e, { lines, masked, resolve }))) return true;
     // ... and so is a same-file helper that returns basename(its parameter) on every path.
     if (tainted.some((e) => sanitisedBy(code, e, { lines, masked, resolve }))) return true;
     // The actual defences. path.join is NOT one of them.
     const isGuardOp = (cond, raw) =>
       /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|\.\s*(?:has|includes)\s*\(|\bin\s+[A-Za-z_$]/i.test(raw);
-    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, probes: this._traversalProbes(lines[i], code), resolve });
+    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, probes: this._traversalProbes(lines[i], code, { lines, masked, resolve }), resolve });
   }
 
   /**
@@ -1375,11 +1374,11 @@ class SecurityModule extends BaseModule {
    * prefix (`'/data/' + v`) or `path.join(root, v)` keeps it inside, but
    * `fs.readFile(v)`, `res.sendFile(v)` and `path.resolve(root, v)` do not.
    */
-  _traversalProbes(rawLine, code) {
+  _traversalProbes(rawLine, code, ctx) {
     const values = taintedExpressions(code, REQUEST_DATA_RE);
     const prefixed = (e) => {
       // A constant before the value (src/core/sink-prefix.js).
-      return valueIsPrefixed(code, rawLine, e);
+      return valueIsPrefixed(code, rawLine, e, ctx);
     };
     return values.every(prefixed) ? TRAVERSAL_PROBES : [...TRAVERSAL_PROBES, ...ABSOLUTE_PROBES];
   }

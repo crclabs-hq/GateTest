@@ -100,7 +100,7 @@ function readQuantifier(src, i) {
   }
   if (!q) return null;
   if (src[q.next] === '?') q.next++; // lazy: the same result for a yes/no test
-  if (/[*+?{]/.test(src[q.next] || '')) no('stacked quantifier');
+  // A stacked quantifier (a**, a+*, a{2}{3}, a?*) is refused by parseAtom, which rejects a bare * + ? {.
   return q;
 }
 

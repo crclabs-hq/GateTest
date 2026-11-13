@@ -92,7 +92,8 @@ describe('a helper is a guard from its RETURN, not from words in its body', () =
 });
 
 describe('probes: trailing .., backslashes and absolute paths', () => {
-  const rx = (re, sink) => `app.get('/f', (req, res) => {\n  if (!${re}.test(req.query.name)) { return; }\n${sink}\n});\n`;
+  // `root` is a proven constant (declared once as a literal): a prefix counts only when proven.
+  const rx = (re, sink) => `const root = '/data';\nconst path = require('path');\napp.get('/f', (req, res) => {\n  if (!${re}.test(req.query.name)) { return; }\n${sink}\n});\n`;
   it('FIRES: a regex that admits a trailing `a/..` or a backslash step', () => {
     assert.strictEqual(fired('_checkPathTraversal', { 'a.js': rx('/^[\\w-]+\\/\\.\\.$/', SINK) }).length, 1);
     assert.strictEqual(fired('_checkPathTraversal', { 'a.js': rx('/^[\\w.\\\\-]+$/', SINK) }).length, 1);

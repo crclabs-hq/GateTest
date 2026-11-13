@@ -143,9 +143,11 @@ function declarationCount(masked, name) {
     new RegExp(`(?<![\\w$.])${n}\\s*=>`),
     new RegExp(`\\bimport\\s+(?:\\*\\s+as\\s+)?${n}\\b|\\bimport\\s*\\{[^}]*(?<![\\w$.])${n}(?![\\w$])[^}]*\\}`),
   ];
+  // An assignment after the declaration (`path = { ... }`, `basename += ''`) is a re-binding too.
+  const assign = new RegExp(`(?<![\\w$.])${n}\\s*(?:[-+*/%|&^]|\\?\\?|\\*\\*)?=(?![=>])`);
   let count = 0;
   for (const line of masked) {
-    if (line && res.some((re) => re.test(line))) count++;
+    if (line && (res.some((re) => re.test(line)) || assign.test(line))) count++;
   }
   return count;
 }
@@ -256,6 +258,6 @@ const KEY_PROBES = ['__proto__'];
 const KEY_PROBES_DEEP = ['__proto__', 'constructor', 'prototype'];
 
 module.exports = {
-  regexGuards, hasUnverifiableRegex, listAllows, functionDefs, callsOn, nodeBasenameCallee,
+  regexGuards, hasUnverifiableRegex, listAllows, functionDefs, callsOn, nodeBasenameCallee, nodePathBindings, declarationCount,
   TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP,
 };
