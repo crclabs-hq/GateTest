@@ -288,6 +288,11 @@ function maskLanguage(lang, src) {
     if (h) { pending.push(h); i = h.end; prevSig = ')'; continue; }
     const pct = lang === 'ruby' ? rubyPercentLiteral(src, i, prevSig) : null;
     if (pct) { i = scanPercent(src, i, pct, out); prevSig = ')'; continue; }
+    // Ruby's special globals `$"`, `$'` and `` $` `` (pre/post-match, loaded
+    // features) are variables, not string openers: rails
+    // railties/test/isolation/abstract_unit.rb `$` + $1 + "\n#{str}\n" + $'`
+    // opened a string at the `'` and blanked 200 lines of code after it.
+    if (lang === 'ruby' && c === '$' && /["'`]/.test(src[i + 1] || '')) { i += 2; prevSig = ')'; continue; }
     const d = (lang === 'ruby' && c === '/' && /[=(,[{|&!~?:;\n]/.test(prevSig))
       ? { len: 1, close: '/', esc: '\\', hole: 'ruby' } : opener(src, i);
     if (d) {
