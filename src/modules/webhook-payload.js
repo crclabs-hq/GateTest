@@ -21,6 +21,7 @@
  *   - Joi: schema.validate(req.body) / Joi.object().validate(req.body)
  *   - Yup: schema.validate(req.body) / schema.validateSync(req.body)
  *   - ajv: ajv.validate(schema, req.body) / validate(req.body)
+ *   - A schema parse/validate given an alias of the body: `const e = req.body; schema.safeParse(e)`
  *   - Manual: typeof req.body.X === / req.body.X !== undefined
  *   - Stripe/GitHub sig: stripe.webhooks.constructEvent / crypto.createHmac
  */
@@ -82,6 +83,49 @@ const VALIDATION_SIGNALS = [
   /svix|wh\.verify|webhook\.verify/i,
 ];
 
+// The body held in a name: `const event = req.body`, `const { data } = await req.json()`.
+// Aliases are tracked inside one handler; an alias is "used" when the name
+// appears anywhere beyond its own declaration.
+const BODY_SOURCE = String.raw`(?:await\s+)?\(?\s*(?:(?:req|request)\s*\.\s*body|ctx\s*\.\s*request\s*\.\s*body|(?:req|request|c\s*\.\s*req)\s*\.\s*json\s*\(\s*\))(?!\s*\.\s*[A-Za-z_$])`;
+const BODY_ALIAS_RE = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*${BODY_SOURCE}`, 'g');
+const BODY_DESTRUCT_RE = new RegExp(String.raw`\b(?:const|let|var)\s*\{([^}]*)\}\s*(?::[^=;]+)?=\s*${BODY_SOURCE}`, 'g');
+const SCHEMA_CALL = String.raw`\.\s*(?:parse|safeParse|parseAsync|safeParseAsync|validate|validateSync|validateAsync|Check|Decode)\s*\(\s*(?:[\w$.]+\s*,\s*)?(?:await\s+)?`;
+
+/** Names that hold the request body (aliases) and names destructured out of it, in one handler. */
+function bodyAliases(body) {
+  const aliases = new Set();
+  const destructured = new Set();
+  for (const m of body.matchAll(BODY_ALIAS_RE)) aliases.add(m[1]);
+  for (const m of body.matchAll(BODY_DESTRUCT_RE)) {
+    for (const part of m[1].split(',')) {
+      const name = part.trim().split(':').pop().split('=')[0].replace(/^\.\.\./, '').trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(name)) destructured.add(name);
+    }
+  }
+  return { aliases, destructured, any: aliases.size + destructured.size > 0 };
+}
+
+/** The payload is read through an alias or a destructure (the name is used past its declaration). */
+function aliasBodyAccessed(body) {
+  const { aliases, destructured, any } = bodyAliases(body);
+  if (!any) return false;
+  if (destructured.size > 0) return true; // pulling fields out of the raw body is the access
+  return [...aliases].some((name) => {
+    const tokens = body.match(new RegExp(String.raw`(?<![\w$.])${name.replace(/\$/g, '\\$')}(?![\w$])`, 'g')) || [];
+    return tokens.length > 1; // the declaration is one of them
+  });
+}
+
+/** A schema parse / validate call is given the alias: `schema.safeParse(event)`. */
+function aliasValidated(body) {
+  const { aliases } = bodyAliases(body);
+  return [...aliases].some((name) => {
+    const n = name.replace(/\$/g, '\\$');
+    return new RegExp(`${SCHEMA_CALL}${n}\\b`).test(body)
+      || new RegExp(String.raw`\bvalidate\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*${n}\b`).test(body);
+  });
+}
+
 // ─── module ────────────────────────────────────────────────────────────────
 
 
@@ -135,10 +179,10 @@ class WebhookPayloadValidator extends BaseModule {
         webhookHandlers++;
 
         // Check if body is accessed
-        if (!BODY_ACCESS_RE.test(body)) continue;
+        if (!BODY_ACCESS_RE.test(body) && !aliasBodyAccessed(body)) continue;
 
         // Check for validation signal
-        const validated = VALIDATION_SIGNALS.some(re => re.test(body));
+        const validated = VALIDATION_SIGNALS.some(re => re.test(body)) || aliasValidated(body);
         if (validated) continue;
 
         unvalidated++;
