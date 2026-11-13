@@ -28,6 +28,7 @@ class Parser {
   constructor(src, flags = '') {
     this.fold = flags.includes('i'); // ASCII case folding
     this.dotAll = flags.includes('s');
+    this.unicode = flags.includes('u') || flags.includes('v');
     this.multiline = flags.includes('m');
     this.s = src; this.i = 0; this.depth = 0;
     this.caps = [null]; // capture groups by index (1-based)
@@ -159,7 +160,8 @@ class Parser {
       return this.backref(m[1]);
     }
     if (c === 'p' || c === 'P') return this.property();
-    return { t: 'set', m: this.folded(mask((x) => x === this.escapeCode(c))) };
+    const code = this.escapeCode(c); // once: it consumes the digits of \xHH / \uHHHH / \u{...} / \cX
+    return { t: 'set', m: this.folded(mask((x) => x === code)) };
   }
 
   property() {
@@ -170,7 +172,15 @@ class Parser {
 
   escapeCode(c) {
     if (c in CTRL) return CTRL[c];
-    const rest = this.s.slice(this.i, this.i + 6);
+    const rest = this.s.slice(this.i, this.i + 12);
+    if (c === 'u' && this.unicode) {
+      const braced = /^\{([0-9a-fA-F]{1,6})\}/.exec(rest);
+      if (braced) { this.i += braced[0].length; return parseInt(braced[1], 16); }
+    }
+    if (c === 'c') {
+      const ctl = /^[A-Za-z]/.exec(rest);
+      if (ctl) { this.i += 1; return ctl[0].charCodeAt(0) % 32; }
+    }
     const hex = c === 'x' ? /^[0-9a-fA-F]{2}/.exec(rest) : c === 'u' ? /^[0-9a-fA-F]{4}/.exec(rest) : null;
     if (hex) { this.i += hex[0].length; return parseInt(hex[0], 16); }
     return c.charCodeAt(0);

@@ -55,6 +55,15 @@ module.exports = [
   { re: '(.+)+\\n', verdict: 'exponential', attack: (n) => rep('a', n) },
   { re: '(.+)+\\n', flags: 's', verdict: 'exponential', attack: (n) => rep('a', n) }, // no newline in the input: still fails
   { re: '(a+)+$', flags: 'm', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  // round 4: the same character written as an escape, under i / iu
+  { re: '(a+)+\\x41', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\x41', flags: 'i', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\u0041', flags: 'i', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\u{41}', flags: 'u', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\u{41}', flags: 'iu', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+A', flags: 'iu', verdict: 'linear', attack: (n) => `${rep('a', n)}!` },
+  { re: '(a+)+\\cA', flags: 'i', verdict: 'exponential', attack: (n) => `${rep('a', n)}!` }, // \cA is U+0001, no letter to fold
+
   // a bounded outer repeat over an ambiguous inner one: polynomial of the outer bound's degree (sizes scaled so the probes finish)
   { re: '(a+){1,2}b', verdict: 'quadratic', attack: (n) => `${rep('a', n <= 36 ? n : n)}cb` },
   { re: '(a+){1,3}b', verdict: 'quadratic', attack: (n) => `${rep('a', n <= 36 ? n : Math.round(n / 20))}cb` },

@@ -274,10 +274,10 @@ class RedosModule extends BaseModule {
     // Inside a string literal, regex metacharacters are double-escaped
     // (e.g. `"\\d+"` represents the regex `\d+`). Collapse one level of
     // backslash escaping before pattern-matching.
-    const ctorRe = /\b(?:new\s+)?RegExp\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1(?:\s*,\s*(['"`])([ ]*)\3)?/gd;
+    const ctorRe = /\b(?:new\s+)?RegExp\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = ctorRe.exec(code)) !== null) {
-      // flags only when the second argument is a string literal; a variable means "flags unknown", analysed without them
-      const flags = m.indices[4] ? line.slice(m.indices[4][0], m.indices[4][1]) : '';
+      // '' (no second argument), the letters of a constant string (`'g' + 'i'` folds), or null: flags not statically known
+      const flags = this._flagsArgument(code, line, m.indices[0][1]);
       out.push({ pattern: this._unescapeStringLiteral(raw(m)), flags, index: m.index });
     }
 
@@ -298,8 +298,30 @@ class RedosModule extends BaseModule {
     return out;
   }
 
+  /** The flags of `new RegExp(pattern, <here>)`: '' when absent, constant letters when knowable, else null. */
+  _flagsArgument(code, line, from) {
+    if (!/^\s*,/.test(code.slice(from))) return '';
+    const start = code.indexOf(',', from) + 1;
+    let depth = 0;
+    let end = code.length;
+    for (let k = start; k < code.length; k += 1) {
+      const ch = code[k];
+      if ('([{'.includes(ch)) depth += 1;
+      else if (')]}'.includes(ch)) { if (depth === 0) { end = k; break; } depth -= 1; } else if (ch === ',' && depth === 0) { end = k; break; }
+    }
+    const arg = line.slice(start, end).trim();
+    if (arg === '') return '';
+    const constant = /^(?:(['"`])[a-z]*\1\s*\+\s*)*(['"`])[a-z]*\2$/.test(arg);
+    return constant ? [...arg.matchAll(/(['"`])([a-z]*)\1/g)].map((x) => x[2]).join('') : null;
+  }
+
   _verdictMessage(verdict, pat) {
     const shown = this._truncate(pat);
+    if (verdict.conditional) {
+      const flags = verdict.conditional.flags.join('/');
+      const how = verdict.conditional.when === 'unless' ? `exponential unless the runtime flags include ${flags}` : `exponential only when the runtime flags include ${flags}`;
+      return `Regex flags are not statically known: ${how} (${verdict.kind === 'polynomial' ? 'polynomial' : 'catastrophic backtracking'}): /${shown}/`;
+    }
     if (verdict.kind === 'polynomial') {
       const degree = verdict.degree ? `degree ${verdict.degree} (the outer repeat's bound)` : 'at least quadratic';
       return `Overlapping repeats in regex — polynomial backtracking, ${degree}, on a failing match: /${shown}/`;

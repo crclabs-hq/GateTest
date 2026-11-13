@@ -237,6 +237,28 @@ function walk(alts, contParent, found) {
  *             uncertain: boolean, unknown: boolean }}
  */
 function analyzeRegex(src, flags = '') {
+  if (flags !== null) return analyzeKnown(src, String(flags));
+  return analyzeUnknownFlags(src);
+}
+
+const FLAG_COMBOS = ['', 'i', 's', 'm', 'is', 'im', 'sm', 'ism'];
+
+/**
+ * The flags are not statically known (`new RegExp(src, flags)` with a variable). When the verdict is the same under
+ * every i/s/m combination it is reported as is; when it DEPENDS on a flag the result is uncertain and says which
+ * flags change it: `conditional: { when: 'unless'|'only', flags: ['i'] }`.
+ */
+function analyzeUnknownFlags(src) {
+  const base = analyzeKnown(src, '');
+  const all = FLAG_COMBOS.map((f) => analyzeKnown(src, f));
+  if (all.every((a) => a.kind === base.kind)) return base;
+  const relevant = ['i', 's', 'm'].filter((f) => analyzeKnown(src, f).kind !== base.kind);
+  const worst = all.find((a) => a.kind === 'exponential') || all.find((a) => a.kind) || base;
+  if (base.kind) return { ...base, uncertain: true, conditional: { when: 'unless', flags: relevant } };
+  return { ...worst, uncertain: true, conditional: { when: 'only', flags: relevant } };
+}
+
+function analyzeKnown(src, flags) {
   const none = { kind: null, shape: null, uncertain: false, unknown: false };
   const text = String(src);
   if (text.length > MAX_LENGTH) return { ...none, unknown: true };
