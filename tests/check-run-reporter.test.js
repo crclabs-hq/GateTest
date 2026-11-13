@@ -175,9 +175,8 @@ describe('wiring', () => {
     assert.match(yml, /inputs\.sarif-upload == 'true'/);
     assert.match(yml, /uses: github\/codeql-action\/upload-sarif@[0-9a-f]{40}\s/);
   });
-  it('the README snippet is three lines and names the permissions', () => {
-    const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-    assert.match(readme, /- uses: actions\/checkout@v4\n- uses: crclabs-hq\/GateTest@v1\n {2}with: \{ suite: quick \}\n/);
-    assert.match(readme, /checks: write[\s\S]{0,200}security-events: write/);
-  });
+  // The root README no longer carries the Action snippet (2026-11-13): the repository the
+  // `uses:` line names answers 404 to the public, so documenting it was a dead instruction
+  // (tests/readme-facts-links.test.js pins that README links hold). Restore the snippet
+  // and this assertion together if the repository is made public.
 });

@@ -126,18 +126,22 @@ function collectClaims() {
 
     let src;
     try { src = fs.readFileSync(full, 'utf8'); } catch { continue; } // error-ok
-    // The prefilter must be at least as loose as CLAIM_RE. It used to be a
-    // case-sensitive, no-intervening-word regex, so a file whose only stale
-    // claim was "See All 120 Modules" (for/nodejs) was skipped whole-file
-    // while this suite reported green (2026-09-02 audit).
-    if (!/\d{3}[\s-](?:[A-Za-z][A-Za-z+-]*[\s-]){0,3}modules?/i.test(src) && !BADGE_RE.test(src)) continue;
-    BADGE_RE.lastIndex = 0;
-
+    // Badge claims (`modules-<N>-<colour>`) are read BEFORE the prose prefilter below, which
+    // tests/website-claims-sync.test.js pins to its shared shape and which cannot match them.
     src.split(/\r?\n/).forEach((line, i) => {
       if (LOOSE_RE.test(line)) return;
       for (const m of line.matchAll(BADGE_RE)) {
         claims.push({ rel, line: i + 1, claimed: Number(m[1]), text: line.trim().slice(0, 120) });
       }
+    });
+    // The prefilter must be at least as loose as CLAIM_RE. It used to be a
+    // case-sensitive, no-intervening-word regex, so a file whose only stale
+    // claim was "See All 120 Modules" (for/nodejs) was skipped whole-file
+    // while this suite reported green (2026-09-02 audit).
+    if (!/\d{3}[\s-](?:[A-Za-z][A-Za-z+-]*[\s-]){0,3}modules?/i.test(src)) continue;
+
+    src.split(/\r?\n/).forEach((line, i) => {
+      if (LOOSE_RE.test(line)) return;
       for (const m of line.matchAll(CLAIM_RE)) {
         claims.push({ rel, line: i + 1, claimed: Number(m[1]), text: line.trim().slice(0, 120) });
       }
