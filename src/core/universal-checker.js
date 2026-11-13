@@ -41,7 +41,7 @@ const { isTestPath } = require('./test-paths');
 const { maskSource } = require('./source-strip');
 const { readProjectTexts } = require('./caller-index');
 const { neutraliseRustLifetimes } = require('./language-rules/shared');
-const { maskLanguage, MASKED_LANGUAGES } = require('./language-rules/literal-mask');
+const { MASKED_LANGUAGES } = require('./language-rules/literal-mask');
 const { detectUnescapedSuper } = require('./language-rules/php-output');
 const { detectEmptyCatchAll } = require('./language-rules/csharp');
 const { GO_SPEC } = require('./language-rules/go');
@@ -404,7 +404,7 @@ function maskedLinesFor(spec, content, relPath) {
   // Ruby, PHP, C#, Kotlin and Swift have literal syntax the C-like stripper
   // does not know (heredocs, %q, verbatim and interpolated strings); their
   // own masker keeps interpolated code and blanks the rest.
-  if (MASKED_LANGUAGES.has(spec.name)) return maskLanguage(spec.name, content).split('\n');
+  if (MASKED_LANGUAGES.has(spec.name)) return maskSource(content, relPath).split('\n');
   if (!spec.mask) return null;
   const src = spec.name === 'rust' ? neutraliseRustLifetimes(content) : content;
   return maskSource(src, relPath).split('\n');

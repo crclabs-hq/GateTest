@@ -270,8 +270,9 @@ function maskLanguage(lang, src) {
   const opener = OPENERS[lang];
   const pending = [];
   let prevSig = '\n';
-  // A PHP file with no open tag at all is code (a snippet), not HTML.
-  let i = lang === 'php' && src.includes('<?') ? phpHtmlSpan(src, 0, out) : 0;
+  // A PHP file starts as HTML: text before the first open tag (or a file with
+  // no tag at all) is output, not code.
+  let i = lang === 'php' ? phpHtmlSpan(src, 0, out) : 0;
   while (i < src.length) {
     const c = src[i];
     if (c === '\n' && pending.length) {
