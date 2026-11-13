@@ -145,10 +145,10 @@ const LANGUAGE_SPECS = {
         // A shape match is a finding; EVIDENCE that no request or user input
         // reaches the shell keeps it visible but below the block threshold.
         // `system "kill -9 #{pid}"` (a provable integer), a Shellwords-escaped
-        // value, a constant / Rails.root / `executable(:diff)` helper whose
-        // arguments are all literals. `params[:x]`, a bare local or a method
-        // parameter has no such proof and keeps the error. The classifier and
-        // its fixtures: language-rules/ruby-shell.js.
+        // value, a constant / Rails.root / allow-listed `executable(:diff)`.
+        // `params[:x]`, a bare local, a method parameter or an unproven helper
+        // keeps the error, and so does any statement whose continuation lines
+        // are not all proven. The classifier: language-rules/ruby-shell.js.
         downgrade: shellInterpDowngrade },
       { name: 'rescue-all', pattern: /^\s*rescue\s*(=>|\n|$)/, severity: 'warning',
         message: 'rescue without a class catches StandardError silently',
@@ -454,7 +454,7 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
       // but drops below the block threshold instead of gating the build.
       let downgradeNote = '';
       if (severity === 'error' && typeof p.downgrade === 'function') {
-        const reason = p.downgrade(line, content);
+        const reason = p.downgrade(line, content, ctx);
         if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
       }
 
