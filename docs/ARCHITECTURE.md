@@ -240,8 +240,8 @@ GateTest/
 | `SLACK_WEBHOOK_URL` | Default Slack Incoming Webhook URL — scan results posted here when no per-request webhook provided |
 | `SLACK_SIGNING_SECRET` | Slack App Basic Information → Signing Secret — verifies `/gatetest` slash command requests |
 | `GATETEST_INTERNAL_API_KEY` | Optional Bearer token for the Slack slash-command route when calling `/api/v1/scan` internally |
-| `RESEND_API_KEY` | Resend.com API key — weekly digest emails to Continuous subscribers (`watchdog@gatetest.ai` sender). Optional: if not set, email delivery is silently skipped; Slack digests still fire via `SLACK_WEBHOOK_URL`. |
-| `RESEND_FROM` | Override the From address for digest emails (default: `GateTest <watchdog@gatetest.ai>`) |
+| `RESEND_API_KEY` | Resend.com API key — weekly digest emails to Continuous subscribers (sender is `DEFAULT_FROM` in `website/app/lib/digest-mailer.js`). Optional: if not set, email delivery is silently skipped; Slack digests still fire via `SLACK_WEBHOOK_URL`. |
+| `RESEND_FROM` | Override the From address for digest emails (default: `DEFAULT_FROM` in `website/app/lib/digest-mailer.js`) |
 | `GATETEST_API_KEY` | *(MCP server env, not Vercel)* Premium MCP subscription key (`gtmcp_<64hex>`, 70 chars). Set in the MCP server's environment. Unlocks premium tools in `bin/gatetest-mcp.mjs`. Free tools work without it. |
 | `CRON_SECRET` | Cron-endpoint auth — the box's systemd timers send `Authorization: Bearer <value>` to `/api/scan/worker/tick` (~2 min) and `/api/watches/tick` (~5 min). **Both endpoints fail closed without it (KI #57e), and the only drivers are the box's systemd timers and queue-drain service (`scripts/deploy/systemd/`, KI #41).** |
 | `GLUECRON_API_TOKEN` (estate sweep) | The nightly estate sweep (ADR-012) reads each registry repo's head with this token and POSTs `/api/estate/sweep` (`CRON_SECRET`-authed) from `gatetest-estate-sweep.timer`, 03:30 UTC. The repo list is `website/app/data/estate-repos.json`; estate scans feed the flywheel with `source=estate` (customer scans do not). |

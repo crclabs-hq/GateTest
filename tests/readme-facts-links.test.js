@@ -73,6 +73,25 @@ describe('README links hold for a reader with only the npm package', () => {
   });
 });
 
+describe('README Docker image tag', () => {
+  const pins = [...README.matchAll(/ghcr\.io\/crclabs-hq\/gatetest:(\S+)/g)].map((m) => m[1]);
+  const cmp = (a, b) => { for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] - b[i]; } return 0; };
+
+  it('pins at least one tag and each is major.minor.patch', () => {
+    assert.ok(pins.length > 0);
+    for (const p of pins) assert.match(p, /^\d+\.\d+\.\d+$/);
+  });
+
+  it('no pinned tag is newer than the CLI version (an image cannot lead the CLI)', () => {
+    const cli = require('../package.json').version.split('.').map(Number);
+    for (const p of pins) assert.ok(cmp(p.split('.').map(Number), cli) <= 0, `${p} is newer than ${cli.join('.')}`);
+  });
+
+  it('the comparison fires on a newer tag (negative control)', () => {
+    assert.ok(cmp([1, 64, 0], [1, 63, 0]) > 0);
+  });
+});
+
 describe('README tier numbers are imported, not typed', () => {
   const stats = require('../website/app/data/site-stats.json');
   const row = README.split('\n').find((l) => l.startsWith('| **Full Scan**'));

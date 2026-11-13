@@ -71,7 +71,7 @@ The flags used most often; `gatetest --help` is the complete, authoritative list
 | Flag | What it does |
 |---|---|
 | `--suite <name>` | Run a suite: `quick`, `standard` (default), `full` |
-| `--module <name>` | Run one module (a licensed module such as `noSlop` needs `GATETEST_API_KEY`) |
+| `--module <name>` | Run the named module (a licensed module such as `noSlop` needs `GATETEST_API_KEY`) |
 | `--skip-module <name>` | Skip a module inside the chosen suite; repeatable |
 | `--parallel` | Run modules in parallel |
 | `--diff` / `--since <ref>` / `--pr` | Scan only changed files: the working tree, since a ref, or against the pull request base |
@@ -505,7 +505,7 @@ paths were skipped either way.
 
 The release workflow builds an image to GitHub Container Registry,
 `ghcr.io/crclabs-hq/gatetest`, but the image trails the CLI: as of 2026-11-13 the
-newest release tag published is `1.61.1`, and no `1.63` tag exists, while the CLI on npm
+newest release tag published is `1.62.0` (checked against the registry's tag list), and no `1.63` tag exists, while the CLI on npm
 is newer. The npm package is the current path (`npx -p @gatetest/cli gatetest --suite quick`);
 use the image only if you need that older engine in a container. It is primarily the
 gatetest.io website plus the sandbox worker, but the scan engine ships in the same image
@@ -514,7 +514,7 @@ instead. With no arguments it serves the site on port 3000:
 
 ```bash
 # Run the bundled (older) CLI against a repo on the host, no npm install:
-docker run --rm -v "$PWD:/repo" ghcr.io/crclabs-hq/gatetest:1.61.1 --project /repo --suite quick
+docker run --rm -v "$PWD:/repo" ghcr.io/crclabs-hq/gatetest:1.62.0 --project /repo --suite quick
 
 # Self-host the site + API instead (needs the environment the site reads; /api/health answers without it):
 docker run --rm -p 3000:3000 --env-file .env.local ghcr.io/crclabs-hq/gatetest
