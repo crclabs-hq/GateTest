@@ -25,14 +25,13 @@
  *      promptly gets treated as local by any library that checks
  *      `tzinfo is None`. PEP 673 says "use datetime.now(timezone.utc)".
  *
- *   3. JavaScript `new Date(year, monthLiteral, day)` where the month
- *      literal is in 1..12. JS months are 0-indexed (January is 0).
- *      This call shape is nearly always wrong — either it's the bug
- *      ("Feb 14" becomes "Mar 14") or it's correct by accident and
- *      the reader can't tell. Either way it deserves a flag.
+ *   3. JavaScript `new Date(year, monthLiteral, day)` written as if
+ *      months counted from 1 (January is 0). Only on evidence: the
+ *      literal 12, or a month NAMED beside the call (target variable,
+ *      object key, trailing comment) that the literal is one past.
+ *      A bare 0..11 literal is valid and is never flagged.
  *
- *   4. `Date.UTC(year, monthLiteral, day)` with month literal 1..12.
- *      Same 0-based trap as above — same fix.
+ *   4. `Date.UTC(year, monthLiteral, day)`: same 0-based trap, same evidence.
  *
  *   5. `moment()` / `moment(x)` used as a timezone-free constructor.
  *      Moment.js has been in legacy mode since 2020 and its own docs
@@ -75,10 +74,11 @@
  *              - the project ships its own `timezone.py` / `tz.py` —
  *                the advice is not news to the library that wrote it.
  *
- *   warning: JS `new Date(year, monthLiteral, day)` with month 1..12.
+ *   warning: JS `new Date(year, monthLiteral, day)` with month 12, or a
+ *            named month the literal contradicts (1-based counting).
  *            (rule: `datetime-bug:one-based-month:<rel>:<line>`)
  *
- *   warning: JS `Date.UTC(year, monthLiteral, day)` with month 1..12.
+ *   warning: JS `Date.UTC(year, monthLiteral, day)`, same evidence rule.
  *            (rule: `datetime-bug:utc-one-based-month:<rel>:<line>`)
  *
  *   warning: `moment()` constructor with no explicit timezone call.
@@ -141,6 +141,53 @@ const JS_UTC_ONE_BASED_RE = /\bDate\.UTC\s*\(\s*(\d{4})\s*,\s*(\d{1,2})\s*(?:,|\
 // line and no `moment.tz(` form (which is explicit).
 const MOMENT_CALL_RE = /\bmoment\s*\(/;
 const MOMENT_TZ_RE = /\bmoment\.tz\s*\(|\.tz\s*\(/;
+
+// ---- Evidence of a 1-based month mistake (JS) ----
+//
+// A literal in 0..11 is valid JavaScript; `Date.UTC(2024, 11, 1)` is December
+// and correct. The rule fires only on evidence the author counted from 1:
+//   - the literal 12 (no month 12 exists; it rolls into January next year), or
+//   - a month NAMED beside the call that the literal contradicts by exactly
+//     one (`const march = new Date(2024, 3, 1)`, `new Date(2024, 3, 1) // March`):
+//     the named month's 0-based index is literal - 1.
+const MONTH_NAMES = [
+  ['jan', 'january'], ['feb', 'february'], ['mar', 'march'], ['apr', 'april'],
+  ['may', 'may'], ['jun', 'june'], ['jul', 'july'], ['aug', 'august'],
+  ['sep', 'september'], ['oct', 'october'], ['nov', 'november'], ['dec', 'december'],
+];
+const TARGET_BEFORE_CALL_RE = /(['"`]?)([\w$.-]+)\1\s*(?::|=|=>)\s*\(*\s*$/;
+
+/** 0-based indexes of the months a name or phrase mentions, by whole word (camelCase and snake_case split). */
+function monthsNamedIn(text) {
+  const words = String(text)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z]+/);
+  const found = new Set();
+  MONTH_NAMES.forEach((names, idx) => { if (words.some((w) => names.includes(w))) found.add(idx); });
+  return found;
+}
+
+/** Where a match found in the comment-stripped line starts in the raw line (comments shift offsets). */
+function callStart(raw, m) {
+  const at = raw.indexOf(m[0]);
+  return at === -1 ? m.index : at;
+}
+
+/** Reason the literal looks 1-based, or null. `raw` keeps comments; `at` is where the call starts. */
+function oneBasedEvidence(raw, at, month) {
+  if (month === 12) return 'month 12 does not exist (0-11) and rolls into January of the next year';
+  const target = TARGET_BEFORE_CALL_RE.exec(raw.slice(0, at));
+  const comment = raw.indexOf('//', at);
+  const named = new Set([
+    ...monthsNamedIn(target ? target[2] : ''),
+    ...monthsNamedIn(comment === -1 ? '' : raw.slice(comment)),
+  ]);
+  if (named.size > 0 && !named.has(month) && named.has(month - 1)) {
+    return `it is written beside "${MONTH_NAMES[month - 1][1]}", which is month ${month - 1} in a 0-based call`;
+  }
+  return null;
+}
 
 class DatetimeBugModule extends BaseModule {
   constructor() {
@@ -244,10 +291,11 @@ class DatetimeBugModule extends BaseModule {
       if (m1) {
         const year = parseInt(m1[1], 10);
         const month = parseInt(m1[2], 10);
-        if (year >= 1900 && year <= 2100 && month >= 1 && month <= 12) {
+        const why = year >= 1900 && year <= 2100 && month >= 1 && month <= 12 ? oneBasedEvidence(lines[i], callStart(lines[i], m1), month) : null;
+        if (why) {
           result.addCheck(`datetime-bug:one-based-month:${rel}:${i + 1}`, false, {
             severity: errSev,
-            message: `new Date(${year}, ${month}, ...) — JS months are 0-indexed. Month ${month} means ${this._monthName(month)}, did you mean ${this._monthName(month - 1)}?`,
+            message: `new Date(${year}, ${month}, ...) — JS months are 0-indexed; ${why}. Month ${month} means ${this._monthName(month)}, did you mean ${this._monthName(month - 1)}?`,
             file: rel,
             line: i + 1,
             year,
@@ -262,10 +310,11 @@ class DatetimeBugModule extends BaseModule {
       if (m2) {
         const year = parseInt(m2[1], 10);
         const month = parseInt(m2[2], 10);
-        if (year >= 1900 && year <= 2100 && month >= 1 && month <= 12) {
+        const why = year >= 1900 && year <= 2100 && month >= 1 && month <= 12 ? oneBasedEvidence(lines[i], callStart(lines[i], m2), month) : null;
+        if (why) {
           result.addCheck(`datetime-bug:utc-one-based-month:${rel}:${i + 1}`, false, {
             severity: errSev,
-            message: `Date.UTC(${year}, ${month}, ...) — Date.UTC months are 0-indexed. Month ${month} means ${this._monthName(month)}, did you mean ${this._monthName(month - 1)}?`,
+            message: `Date.UTC(${year}, ${month}, ...) — Date.UTC months are 0-indexed; ${why}. Month ${month} means ${this._monthName(month)}, did you mean ${this._monthName(month - 1)}?`,
             file: rel,
             line: i + 1,
             year,
