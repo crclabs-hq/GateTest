@@ -325,6 +325,28 @@ function retryBound(head, fileText) {
   return { bound: Number(limit) + (cmp[2] === '<=' ? 1 : 0) };
 }
 
+/**
+ * What bounds a loop whose head has no bound: a counter compared and advanced in the body
+ * (`catch { if (n < 10) { n++; continue } throw e }`, graceful-fs), or a wall-clock deadline.
+ * Returns { attempts: N } | { deadline: true } | null.
+ */
+function bodyBound(body, fileText) {
+  const cmp = /\b([A-Za-z_$][\w$]*)\s*(<=|<)\s*([A-Za-z_$][\w$]*|\d[\d_]*)\b/g;
+  let m;
+  while ((m = cmp.exec(body)) !== null) {
+    const name = m[1].replace(/\$/g, '\\$');
+    if (!new RegExp(String.raw`\b${name}\s*(?:\+\+|\+=|=\s*${name}\s*\+)|(?:\+\+)\s*${name}\b`).test(body)) continue;
+    let limit = m[3].replace(/_/g, '');
+    if (!/^\d+$/.test(limit)) {
+      const decl = new RegExp(String.raw`\b(?:const|let|var)\s+${limit.replace(/\$/g, '\\$')}\s*=\s*(\d[\d_]*)\b`).exec(fileText);
+      if (!decl) continue;
+      limit = decl[1].replace(/_/g, '');
+    }
+    return { attempts: Number(limit) + (m[2] === '<=' ? 1 : 0) };
+  }
+  return /\bDate\.now\s*\(\s*\)\s*[<>]=?/.test(body) || /[<>]=?\s*Date\.now\s*\(\s*\)/.test(body) ? { deadline: true } : null;
+}
+
 /** Does the loop body re-run an operation after a caught failure? */
 function hasRetryLoopShape(body) {
   const tryAt = body.search(/\btry\b/);
@@ -498,7 +520,11 @@ class RetryHygieneModule extends BaseModule {
       const bound = retryBound(head, fileText);
       if (!bound || (!bound.unbounded && bound.bound <= SMALL_RETRY_BOUND)) continue;
       if (DELAY_TOKEN_RE.test(body) || !hasRetryLoopShape(body)) continue;
-      const why = bound.unbounded ? 'has no attempt bound' : `allows ${bound.bound} attempts`;
+      const inner = bound.unbounded ? bodyBound(body, fileText) : null;
+      if (inner && inner.attempts !== undefined && inner.attempts <= SMALL_RETRY_BOUND) continue;
+      let why = bound.unbounded ? 'has no attempt bound' : `allows ${bound.bound} attempts`;
+      if (inner && inner.attempts !== undefined) why = `is bounded by ${inner.attempts} attempts`;
+      else if (inner && inner.deadline) why = 'is bounded only by a deadline, not by attempts';
       issues += this._flag(result, `retry-hygiene:no-delay-loop:${rel}:${i + 1}`, {
         severity: 'warning',
         file: rel,

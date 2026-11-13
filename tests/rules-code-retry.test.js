@@ -20,6 +20,19 @@ async function rules(code) {
   }
 }
 
+async function message(code) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rcr-retry-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src/a.js'), code);
+    let text = '';
+    await new RetryHygiene().run({ addCheck: (n, p, d = {}) => { if (p === false && n.includes('no-delay-loop')) text = d.message; } }, { projectRoot: root });
+    return text;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 const loop = (head, inner = '') => `async function f() {
   ${head} {
     try {
@@ -49,5 +62,36 @@ describe('retryHygiene no-delay-loop (item 5)', () => {
     // an ancestor-directory walk: a swallowed stat failure that moves on is not a retry
     assert.deepStrictEqual(await rules('function up(d) {\n  for (;;) {\n    try { if (fs.statSync(d).isFile()) return d; } catch { /* not here */ }\n    d = path.dirname(d);\n  }\n}\n'), []);
     assert.deepStrictEqual(await rules('async function f(xs) {\n  for (let i = 0; i < 100000; i++) {\n    total += xs[i];\n  }\n}\n'), []);
+  });
+});
+
+describe('retryHygiene loops bounded inside the catch or by a deadline (review of 78a35cd5)', () => {
+  const graceful = (limit) => `function enqueue(f) {
+  let n = 0;
+  while (true) {
+    try {
+      return f();
+    } catch (e) {
+      if (n < ${limit}) {
+        n++;
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+`;
+  it('a counter bounded in the catch by a small constant is quiet (graceful-fs shape)', async () => {
+    assert.deepStrictEqual(await rules(graceful(5)), []);
+    assert.deepStrictEqual(await rules(graceful(3)), []);
+  });
+  it('a larger counter bound says "bounded by N" and still lacks a delay', async () => {
+    assert.deepStrictEqual(await rules(graceful(50)), ['no-delay-loop']);
+    assert.match(await message(graceful(50)), /is bounded by 50 attempts/);
+  });
+  it('a deadline-bounded spin says so instead of "no attempt bound"', async () => {
+    const spin = 'function lock(dir) {\n  const deadline = Date.now() + 5000;\n  for (;;) {\n    try { fs.mkdirSync(dir); break; } catch (e) {\n      if (Date.now() > deadline) throw e;\n    }\n  }\n}\n';
+    assert.match(await message(spin), /bounded only by a deadline, not by attempts/);
+    assert.ok(!/no attempt bound/.test(await message(spin)));
   });
 });
