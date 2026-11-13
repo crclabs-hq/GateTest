@@ -187,7 +187,7 @@ class WebhookPayloadValidator extends BaseModule {
         if (!BODY_ACCESS_RE.test(code) && !aliasBodyAccessed(code)) continue;
 
         // Shape validation, or a verification that gates the body use
-        const validated = VALIDATION_SIGNALS.some(re => re.test(code)) || aliasValidated(code) || verifiesBeforeUse(code);
+        const validated = VALIDATION_SIGNALS.some(re => re.test(code)) || aliasValidated(code) || verifiesBeforeUse(code, body, { masked, raw: content });
         if (validated) continue;
 
         unvalidated++;
