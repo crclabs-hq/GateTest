@@ -264,6 +264,24 @@ function phpHtmlSpan(src, i, out) {
   return m ? to + m[0].length : src.length;
 }
 
+const CHAR_LITERAL = /^\?(?:\\(?:[CM]-(?:\\.|[^\\\s])|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|u\{[^}\n]*\}|[0-7]{1,3}|.)|[^\s\\])(?![A-Za-z0-9_])/;
+
+/**
+ * Length of a Ruby character literal (`?'`, `?"`, `?\'`, `?\n`, `?a`) at `i`, or 0.
+ * Ruby reads `?x` as a character where an expression can start (after `=`, `(`,
+ * `,`, an operator, a line start) and x is a single character or escape not
+ * followed by an identifier character. After a value (`cond ?'a':'b'`,
+ * `x ? y : z`, `empty?`) it is the ternary, and so it is here: the shape
+ * `ident ?'` is ambiguous in Ruby itself (a local variable makes it a ternary,
+ * a method a character), and we take the ternary, which keeps the strings
+ * masked as before.
+ */
+function rubyCharLiteral(src, i, prevSig) {
+  if (!/[=(,[{|&!~?:;+\-*/%<>^\n]/.test(prevSig) || /[\w)\]}?!]/.test(src[i - 1] || ' ')) return 0;
+  const m = CHAR_LITERAL.exec(src.slice(i, i + 16));
+  return m ? m[0].length : 0;
+}
+
 function maskLanguage(lang, src) {
   if (!NAMES.has(lang)) return src;
   const out = src.split('');
@@ -293,6 +311,8 @@ function maskLanguage(lang, src) {
     // railties/test/isolation/abstract_unit.rb `$` + $1 + "\n#{str}\n" + $'`
     // opened a string at the `'` and blanked 200 lines of code after it.
     if (lang === 'ruby' && c === '$' && /["'`]/.test(src[i + 1] || '')) { i += 2; prevSig = ')'; continue; }
+    const chr = lang === 'ruby' && c === '?' ? rubyCharLiteral(src, i, prevSig) : 0;
+    if (chr) { i += chr; prevSig = ')'; continue; }
     const d = (lang === 'ruby' && c === '/' && /[=(,[{|&!~?:;\n]/.test(prevSig))
       ? { len: 1, close: '/', esc: '\\', hole: 'ruby' } : opener(src, i);
     if (d) {
