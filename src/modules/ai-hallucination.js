@@ -77,7 +77,7 @@ const HALLUCINATED_METHODS = [
 // `Object.assign(fs, …)`). The verdict is about the Node that runs the scan.
 const NODE_NAMESPACES = ['fs', 'path', 'crypto', 'os', 'url', 'util', 'child_process', 'http', 'https', 'stream', 'events', 'buffer'];
 const NODE_BINDING_RES = [
-  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*(['"`])( *)\2\s*\)(?!\s*[.(\[])/dg,
+  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*(['"`])( *)\2\s*\)(?!\s*[.([])/dg,
   /\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*(['"`])( *)\2/dg,
 ];
 
