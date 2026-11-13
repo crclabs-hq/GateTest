@@ -388,13 +388,29 @@ function inputChangesEachAttempt(rawBody, head) {
   return Boolean(counter) && new RegExp(String.raw`=[^=;\n]*\b${counter[1].replace(/\$/g, '\\$')}\b[^;\n]*[?+\`]`).test(rawBody);
 }
 
+/** Names taken off a queue in the loop (`const job = queue.shift()`, `const { dir, depth } = queue.shift()`). */
+function shiftedNames(body) {
+  const names = [];
+  for (const m of body.matchAll(/\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]*)\})\s*=\s*(?:await\s+)?[\w$.]+\s*\.\s*(?:shift|pop)\s*\(/g)) {
+    if (m[1]) names.push(m[1]);
+    else for (const part of m[2].split(',')) { const n = part.trim().split(':').pop().trim(); if (/^[A-Za-z_$][\w$]*$/.test(n)) names.push(n); }
+  }
+  return names;
+}
+
+/** Does a catch put the item it took off the queue back (push/unshift of that very item)? Pushing something else (an error list) is not a re-attempt. */
+function requeuesItem(body, catches) {
+  const names = shiftedNames(body);
+  return catches.some((c) => names.some((n) => new RegExp(String.raw`\.\s*(?:push|unshift)\s*\(\s*(?:\.\.\.\s*)?${n.replace(/\$/g, '\\$')}\s*[,)]`).test(c)));
+}
+
 /** Does the loop re-attempt the SAME operation after it fails? `rawBody` keeps strings (error codes live there). */
 function hasRetryLoopShape(body, head = '', rawBody = body) {
   const attempt = tryBlock(body);
   if (!attempt || !reattemptsAnOperation(attempt)) return false; // parsing a frame is not a re-attempted call
   const catches = catchBlocks(body);
   // A catch that puts the item back (`queue.push(job); continue`) re-attempts it: consuming the queue is no excuse.
-  const requeues = catches.some((c) => /\.\s*(?:push|unshift)\s*\(/.test(c));
+  const requeues = requeuesItem(body, catches);
   if (!requeues && (CONSUMES_INPUT_RE.test(head) || CONSUMES_INPUT_RE.test(body.replace(attempt, '')))) return false;
   if (catches.some((c) => /\bcontinue\b/.test(c))) {
     const rawCatches = catchBlocks(rawBody);
@@ -568,7 +584,7 @@ class RetryHygieneModule extends BaseModule {
       const body = masked.slice(braceLine, end + 1).join('\n');
       const rawBody = lines.slice(braceLine, end + 1).join('\n');
       // a queue drain that puts a failed item back (`while (queue.length) { ... catch { queue.push(job); continue } }`) has no bound either
-      const requeue = /\bwhile\s*\(/.test(head) && catchBlocks(body).some((c) => /\.\s*(?:push|unshift)\s*\(/.test(c) && /\bcontinue\b/.test(c));
+      const requeue = /\bwhile\s*\(/.test(head) && requeuesItem(body, catchBlocks(body).filter((c) => /\bcontinue\b/.test(c)));
       const bound = retryBound(head, fileText) || (requeue ? { unbounded: true } : null);
       if (!bound || (!bound.unbounded && bound.bound <= SMALL_RETRY_BOUND)) continue;
       if (DELAY_TOKEN_RE.test(body) || !hasRetryLoopShape(body, head, rawBody)) continue;

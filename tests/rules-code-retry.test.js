@@ -142,5 +142,12 @@ describe('retryHygiene: a named error is no excuse unless the retried input chan
     // control: dropping the failed item is not a retry
     assert.deepStrictEqual(await rules(queueLoop.replace('queue.push(job);\n      continue;', 'log(job);\n      continue;')), []);
   });
+
+  it('a BFS crawler that records a failed page and moves on is not a retry (safe-fs.js, interactive-elements.js)', async () => {
+    const crawl = 'async function crawl(page, base) {\n  const queue = [base];\n  const errors = [];\n  while (queue.length > 0) {\n    const url = queue.shift();\n    try {\n      await page.goto(url);\n    } catch (err) {\n      errors.push({ url, message: String(err) });\n      continue;\n    }\n  }\n}\n';
+    assert.deepStrictEqual(await rules(crawl), []);
+    // control: pushing the SAME url back is a retry
+    assert.deepStrictEqual(await rules(crawl.replace('errors.push({ url, message: String(err) });', 'queue.push(url);')), ['no-delay-loop']);
+  });
 });
 
