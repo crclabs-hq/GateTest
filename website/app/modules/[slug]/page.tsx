@@ -14,6 +14,7 @@ import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { readSalesState } from "@/app/lib/sales-state";
 import { moduleLabel } from "@/app/lib/module-label";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -32,7 +33,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
   const title = `${prettify(mod.name)} — GateTest module that catches it before you ship`;
   const description = `${mod.description} Runs as part of the GateTest scan suite — one config, ${getTotalModuleCount()} modules, AI auto-fix PR on the fix tiers.`;
   const canonical = `/modules/${mod.slug}`;
-  return {
+  return withDefaultOgImage({
     title,
     description,
     keywords: buildKeywords(mod),
@@ -49,7 +50,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
       title,
       description,
     },
-  };
+  });
 }
 
 const prettify = moduleLabel;

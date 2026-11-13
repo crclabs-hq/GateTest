@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "Free website security scan — GateTest",
   description:
     "Scan any public URL for missing security headers, TLS misconfig, exposed files, accessibility and SEO problems. Free preview.",
@@ -13,7 +14,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 export default function ScanUrlLayout({
   children,

@@ -5,8 +5,9 @@ import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "GateTest vs ESLint — what a syntax-tree linter does not check",
   description:
     `ESLint is one tool. GateTest is ${TOTAL_MODULES}. Security, performance, accessibility, visual regression, mutation testing, AI code review — all in one gate. AI auto-fix at the Scan + Fix tier and above.`,
@@ -30,7 +31,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const faqItems = [
   {

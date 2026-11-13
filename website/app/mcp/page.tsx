@@ -9,13 +9,14 @@ import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { PaidOnly } from "@/app/components/ScanCta";
 import { readSalesState } from "@/app/lib/sales-state";
 import { tierPrice } from "@/app/lib/format-price";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 /** The hosted-endpoint button label: the price appears only while sales are open. */
 function mcpButtonLabel(): string {
   return readSalesState() === "open" ? `Get the hosted endpoint — ${tierPrice("mcp")} →` : "Get the hosted endpoint";
 }
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   alternates: { canonical: siteUrl("/mcp") },
   title: "GateTest MCP — Free Local Server, $29/mo Hosted Endpoint",
   description:
@@ -26,7 +27,7 @@ export const metadata: Metadata = {
       `Give your AI agent eyes, ears & hands: all ${TOOL_COUNT} tools — live-page screenshots (eyes), Sentry/Datadog/Rollbar errors (ears), pass/fail fix verification (hands) — free on your machine. $29/mo for the hosted endpoint (web/mobile AI clients) + hosted history.`,
     url: "/mcp",
   },
-};
+});
 
 // The local install is the standard MCP `mcpServers` config block — every
 // stdio-capable client (CLI agents, Cursor, Windsurf, Cline, Zed, desktop

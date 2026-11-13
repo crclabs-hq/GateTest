@@ -7,8 +7,9 @@ import { PaidOnly } from "@/app/components/ScanCta";
 import { tierPrice } from "@/app/lib/format-price";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { moduleLabel } from "@/app/lib/module-label";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: `${getTotalModuleCount()} GateTest modules — one config, every QA check in 2026`,
   description: `Browse all ${getTotalModuleCount()} modules in the GateTest scan suite — security, IaC, accessibility, performance, AI-app safety, code quality, and more. One config, AI auto-fix PR included.`,
   alternates: { canonical: "/modules" },
@@ -19,7 +20,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const prettify = moduleLabel;
 

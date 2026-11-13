@@ -5,11 +5,12 @@ import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 const DESCRIPTION =
   "Security headers, SQL injection detection, N+1 queries, resource leaks, SSRF vulnerabilities, ReDoS patterns, race conditions — GateTest covers the Node.js failure modes linters miss.";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "Node.js Security & Quality Scanning — GateTest",
   description: DESCRIPTION,
   keywords: [
@@ -32,7 +33,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const faqItems = [
   {

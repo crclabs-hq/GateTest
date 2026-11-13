@@ -5,6 +5,7 @@ import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 // Total live module count — single source of truth, see module-count.ts.
 const MODULE_COUNT = TOTAL_MODULES;
@@ -15,7 +16,7 @@ const FRAMEWORK_PAGES = [
   { slug: "nodejs", name: "Node.js", note: "Express, Fastify, NestJS, runtime patterns" },
 ];
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "GateTest by country and stack — compliance scanning for your market",
   description: `GateTest's ${MODULE_COUNT} modules tuned for your region's compliance regime — HIPAA / GDPR / Privacy Act / PDPA / PIPEDA — and your stack — Next.js, TypeScript, Node.js.`,
   alternates: {
@@ -28,7 +29,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 export default function ForIndex() {
   return (

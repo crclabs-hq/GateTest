@@ -5,8 +5,9 @@ import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import PageHero from "../../components/site/PageHero";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: `GateTest vs Semgrep — ${TOTAL_MODULES} modules vs pattern matching in 2026`,
   description:
     `Semgrep matches known patterns. GateTest reasons about your code — ${TOTAL_MODULES} modules covering security, quality, accessibility, AI safety, and infra in a single scan. Auto-fix PRs included.`,
@@ -30,7 +31,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const faqItems = [
   {

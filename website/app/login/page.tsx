@@ -15,6 +15,7 @@ import { signInProviders, ERROR_COPY, GENERIC_ERROR } from "@/app/lib/sign-in-pr
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { CLAIM_COOKIE, pendingClaim } from "@/app/lib/scan-claim-server";
 import { SignInSentence, UnavailableRow } from "@/app/components/SignInParts";
+import { siteUrl } from "@/app/lib/site-url";
 
 /**
  * /login — the only sign-in screen (#810; providers per owner directive
@@ -35,6 +36,7 @@ import { SignInSentence, UnavailableRow } from "@/app/components/SignInParts";
  */
 
 export const metadata: Metadata = {
+  alternates: { canonical: siteUrl("/login") },
   title: "Sign in — GateTest",
   description: "Sign in to GateTest to see your scan history and usage.",
   robots: { index: false, follow: true },

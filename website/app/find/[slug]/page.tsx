@@ -12,6 +12,7 @@ import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -30,7 +31,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
   const title = `${cwe.name} (CWE-${cwe.id}) — how to detect + fix | GateTest`;
   const description = `${cwe.shortDesc} ${cwe.modules.length > 0 ? `Caught by GateTest's ${cwe.modules.join(", ")} module${cwe.modules.length === 1 ? "" : "s"}.` : "Not currently covered by GateTest."}`;
   const canonical = `/find/${cwe.slug}`;
-  return {
+  return withDefaultOgImage({
     title,
     description,
     keywords: [
@@ -55,7 +56,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
       title,
       description,
     },
-  };
+  });
 }
 
 export default async function CwePage({ params }: PageParams) {

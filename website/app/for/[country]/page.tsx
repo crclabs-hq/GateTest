@@ -15,6 +15,7 @@ import { ScanCta, PaidOnly, SalesLine } from "@/app/components/ScanCta";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { tierPrice } from "@/app/lib/format-price";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 interface PageParams {
   params: Promise<{ country: string }>;
@@ -42,7 +43,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
     160,
   );
   const canonical = `/for/${data.slug}`;
-  return {
+  return withDefaultOgImage({
     title,
     description,
     keywords: [
@@ -66,7 +67,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
       title,
       description,
     },
-  };
+  });
 }
 
 function truncate(s: string, max: number): string {

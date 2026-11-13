@@ -5,8 +5,9 @@ import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "GateTest vs DeepSource — per-run pricing and a fix PR instead of a report",
   description:
     `DeepSource finds issues. GateTest finds them and — at the Scan + Fix tier ($199) and above — fixes them. ${TOTAL_MODULES} modules, per-scan pricing, no per-seat licensing, AI auto-fix PRs opened in minutes.`,
@@ -30,7 +31,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const faqItems = [
   {
