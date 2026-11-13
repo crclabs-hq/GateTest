@@ -73,26 +73,97 @@ function occurrenceEnd(masked, from) {
   }
 }
 
-/** Is the value only the CONDITION of a ternary that follows it (`cond ? a : b`)? */
-function isTernaryCondition(masked, from, end) {
-  let depth = 0;
-  for (let k = from; k < end; k += 1) {
+// ── Ternary structure ────────────────────────────────────────────────────
+// The output expression is parsed, not scanned: brackets are matched, each
+// bracket level is split at its top-level commas, and in each part the first
+// top-level `?` and its matching `:` are found (nested ternaries included). The
+// CONDITION of a ternary yields a boolean whatever functions or punctuation
+// surround the superglobal in it, so those ranges never carry a value. The
+// short ternary `?:` and `??` output their left operand and are not ternaries here.
+
+/** Opener index → closer index for every bracket pair in masked[start, end). */
+function matchBrackets(masked, start, end) {
+  const close = new Map();
+  const stack = [];
+  for (let k = start; k < end; k += 1) {
     const c = masked[k];
-    if (c === '(' || c === '[' || c === '{') depth += 1;
-    else if (c === ')' || c === ']' || c === '}') depth -= 1;
-    else if (c === ',' || c === '.' || c === ';' || c === ':') return false;
-    else if (c === '?' && depth <= 0) return masked[k + 1] !== '?' && masked[k + 1] !== ':' && masked[k - 1] !== '?';
+    if (c === '(' || c === '[' || c === '{') stack.push(k);
+    else if ((c === ')' || c === ']' || c === '}') && stack.length) close.set(stack.pop(), k);
   }
-  return false;
+  return close;
+}
+
+/** What starts at `k`: a ternary '?' or ':' at this level, or null. Advances over `??`, `?:`, `?->`, `::`. */
+function operatorAt(masked, k) {
+  const c = masked[k];
+  const next = masked[k + 1];
+  if (c === '?') {
+    if (next === '?' || next === ':') return { skip: 2 };
+    if (next === '-' && masked[k + 2] === '>') return { skip: 3 };
+    return { op: '?', skip: 1 };
+  }
+  if (c === ':') return next === ':' ? { skip: 2 } : { op: ':', skip: 1 };
+  return null;
+}
+
+/** Index of the next top-level ternary operator `want` at or after `from` (nested ternaries counted), or -1. */
+function nextOperator(t, from, b, want) {
+  let nest = 0;
+  for (let k = from; k < b;) {
+    const closer = t.close.get(k);
+    if (closer !== undefined) { k = closer + 1; continue; }
+    const o = operatorAt(t.masked, k);
+    if (!o) { k += 1; continue; }
+    if (o.op === '?' && want === ':') nest += 1;
+    else if (o.op === want && nest === 0) return k;
+    else if (o.op === ':' && want === ':') nest -= 1;
+    k += o.skip;
+  }
+  return -1;
+}
+
+/** Walk one expression part: record ternary conditions, then descend into its bracket groups. */
+function walkPart(t, a, b) {
+  const q = nextOperator(t, a, b, '?');
+  if (q !== -1) {
+    t.conds.push([a, q]);
+    const m = nextOperator(t, q + 1, b, ':');
+    if (m === -1) { walkPart(t, q + 1, b); return; }
+    walkPart(t, q + 1, m);
+    walkPart(t, m + 1, b);
+    return;
+  }
+  for (let k = a; k < b; k += 1) {
+    const closer = t.close.get(k);
+    if (closer !== undefined && closer < b) { walkRange(t, k + 1, closer); k = closer; }
+  }
+}
+
+/** Split [a, b) at its top-level commas and walk each part. */
+function walkRange(t, a, b) {
+  let from = a;
+  for (let k = a; k < b; k += 1) {
+    const closer = t.close.get(k);
+    if (closer !== undefined) { k = closer; continue; }
+    if (t.masked[k] === ',') { walkPart(t, from, k); from = k + 1; }
+  }
+  walkPart(t, from, b);
+}
+
+/** The [from, to) ranges of masked[start, end) that are ternary conditions. */
+function conditionRanges(masked, start, end) {
+  const t = { masked, close: matchBrackets(masked, start, end), conds: [] };
+  walkRange(t, start, end);
+  return t.conds;
 }
 
 /** Can the value at `at` (a superglobal ending at `to`) reach the output? */
-function valueFlows(masked, stmtStart, at, to, end) {
+function valueFlows(masked, stmtStart, at, to, conds) {
+  if (conds.some(([a, b]) => at >= a && at < b)) return false;
   const before = masked.slice(stmtStart, at);
   if (SAFE_CAST_RE.test(before) || BOOL_BEFORE_RE.test(before)) return false;
   if (BOOL_AFTER_RE.test(masked.slice(to, to + 12))) return false;
-  if (isInsideSafeCall(masked, stmtStart, at)) return false;
-  return !isTernaryCondition(masked, to, end);
+  return !isInsideSafeCall(masked, stmtStart, at);
 }
 
 /** Where the output statement that starts at `from` ends: `;`, `?>`, the line end or the cap. */
@@ -105,10 +176,11 @@ function statementEnd(masked, from) {
 
 /** Does any superglobal in masked[start, end) reach the output? `raw` shares the offsets. */
 function regionFlows(masked, raw, start, end) {
+  const conds = conditionRanges(masked, start, end);
   SUPER_RE.lastIndex = start;
   for (let s = SUPER_RE.exec(masked); s && s.index < end; s = SUPER_RE.exec(masked)) {
     if (s[1] === 'SERVER' && !SERVER_TAINTED_RE.test(raw.slice(s.index, s.index + 120))) continue;
-    if (valueFlows(masked, start, s.index, occurrenceEnd(masked, s.index + s[0].length), end)) return true;
+    if (valueFlows(masked, start, s.index, occurrenceEnd(masked, s.index + s[0].length), conds)) return true;
   }
   return false;
 }

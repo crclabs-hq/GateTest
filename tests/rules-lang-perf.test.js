@@ -49,6 +49,15 @@ describe('literal masking and rules stay linear on hostile input', () => {
       assert.ok(full < LIMIT_MS * 3, `${lang} rule pass took ${full.toFixed(0)} ms`);
     });
   }
+  it('php: a 900 KB file of repeated ternary echoes, one line and many lines, stays linear', () => {
+    const unit = "echo strpos($_GET['q'], ':') !== false ? 'y' : ($b ? $_GET['q'] : 'n'); ";
+    const oneLine = `<?php ${unit.repeat(Math.ceil(900000 / unit.length))}\n`;
+    const manyLines = `<?php\n${`${unit}\n`.repeat(Math.ceil(900000 / unit.length))}`;
+    const open = `<?php echo ${"$a ? ".repeat(30000)}1\n`;
+    assert.ok(timed(() => run('php', oneLine)) < LIMIT_MS * 3, 'one 900 KB line');
+    assert.ok(timed(() => run('php', manyLines)) < LIMIT_MS * 5, '900 KB in many lines');
+    assert.ok(timed(() => run('php', open)) < LIMIT_MS * 3, '30,000 unclosed ternaries');
+  });
   it('php: 50,000 unclosed subscripts and 50,000 line comments without a close tag', () => {
     const subs = `<?php echo ${'$a['.repeat(50000)}\n`;
     const comments = `<?php\n${'// c\n'.repeat(50000)}`;

@@ -30,6 +30,23 @@ const PAIRS = [
   [php("echo mb_strlen($_POST['t']) > 3 ? 'long' : 'short';"), php("echo sanitize_text_field($_POST['t']);")],
   [php("echo (bool) $_GET['a'] ? 'on' : 'off';"), php("echo (string) $_GET['a'];")],
   [php("echo !$_GET['a'] ? 'off' : 'on';"), php('echo "Hi $_GET[a]";')],
+  // The condition of a ternary is a boolean whatever punctuation surrounds the value in it
+  // (commas, colons, dots inside a call's arguments); the twin puts the value in an output branch.
+  [php("echo strpos($_GET['q'], ':') !== false ? 'y' : 'n';"), php("echo strpos($_GET['q'], ':') !== false ? $_GET['q'] : 'n';")],
+  [php("echo strpos($_GET['q'], 'x') !== false ? 'y' : 'n';"), php("echo strpos($_GET['q'], 'x') !== false ? 'y' : $_GET['q'];")],
+  [php("echo strpos($_GET['q'], ':') ? 'y' : 'n';"), php("echo strpos($_GET['q'], ':') ? $_GET['q'] : 'n';")],
+  [php("echo str_contains($_GET['q'], 'a.b') ? 'y' : 'n';"), php("echo str_contains($_GET['q'], 'a.b') ? 'y' . $_GET['q'] : 'n';")],
+  [php("echo str_starts_with($_GET['q'], 'a') ? 'y' : 'n';"), php("echo str_starts_with($_GET['q'], 'a') ? 'y' : ucfirst($_GET['q']);")],
+  [php("echo substr_count($_GET['q'], ',') > 1 ? 'y' : 'n';"), php("echo substr_count($_GET['q'], ',') > 1 ? trim($_GET['q']) : 'n';")],
+  [php("echo strcmp($_GET['q'], 'a') === 0 ? 'y' : 'n';"), php("echo strcmp($_GET['q'], 'a') === 0 ? $_GET['q'] : 'n';")],
+  // nested ternary: the value only in an inner condition vs in an inner output branch
+  [php("echo $a ? ($_GET['q'] == 'x' ? 'p' : 'q') : 'z';"), php("echo $a ? ($b ? $_GET['q'] : 'q') : 'z';")],
+  [php("echo $a ? 'p' : (isset($_GET['q']) ? 'q' : 'z');"), php("echo $a ? 'p' : (isset($_GET['q']) ? 'q' : $_GET['q']);")],
+  // an arbitrary function: in a condition it is a boolean; outside one it may return the value
+  [php("echo f($_GET['a'], 'x') ? 'y' : 'n';"), php("echo f($_GET['a'], 'x');")],
+  [php("echo $a ? 'y' : '';"), php("echo $a ? g($_GET['q'], 1) : '';")],
+  // several echo arguments: a comma matters only at the top level of the argument list
+  [php("echo 'a', $c ? 1 : 2, strlen($_GET['q']);"), php("echo 'a', $c ? 1 : 2, $_GET['q'];")],
 ];
 
 describe('php:unescaped-super — value flow', () => {
