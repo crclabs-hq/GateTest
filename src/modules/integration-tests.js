@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { planTestRun } = require('../core/test-impact');
+const { customerSuiteEnv } = require('../core/suite-env');
 
 // The three script names this module runs, each with its fixed command. A literal
 // per name (not `npm run ${name}`): nothing is interpolated into the shell string.
@@ -200,6 +201,7 @@ class IntegrationTestsModule extends BaseModule {
         const { exitCode, stdout, stderr, timedOut } = this._exec(command, {
           cwd: projectRoot,
           timeout: this._testTimeoutMs,
+          env: customerSuiteEnv(),
         });
         const out = `${stdout || ''}${stderr || ''}`;
 
