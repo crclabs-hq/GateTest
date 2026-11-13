@@ -20,8 +20,12 @@ describe('ruby:system-interp judges the whole statement, not the first line', ()
   });
   it('the same three with only proven values on every line are warnings', () => {
     assert.deepEqual(stmt('system "ls #{Rails.root} " \\', '  "#{BIN}"'), ['warning']);
-    assert.deepEqual(stmt('system("ls #{Rails.root}",', '       "#{BIN}")'), ['warning']);
+    assert.deepEqual(stmt('system("ls #{Rails.root} " +', '       "#{BIN}")'), ['warning']);
     assert.deepEqual(stmt('system "ls #{Rails.root} " +', '  "#{BIN}"'), ['warning']);
+  });
+  it('a second argument is code the interpolation check never saw: the error stays (main is an error too)', () => {
+    assert.deepEqual(stmt('system("ls #{Rails.root}",', '       "#{BIN}")'), ['error']);
+    assert.deepEqual(sev('system "ls #{Rails.root}", chdir: dir'), ['error']);
   });
   it('the numeric downgrade had the same blind spot', () => {
     assert.deepEqual(stmt('system "kill #{params[:n].to_i} " \\', '  "#{params[:x]}"'), ['error']);

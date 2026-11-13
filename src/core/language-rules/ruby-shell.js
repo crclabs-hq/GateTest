@@ -78,44 +78,73 @@ function splitArgs(src) {
   return parts;
 }
 
-function constantInitialiser(name, content) {
+/** Every assignment to constant `name` in the file as its right-hand side, or null when a mutating call touches it. */
+function constantAssignments(name, content) {
   const last = name.split('::').pop();
-  const m = new RegExp(`^\\s*${last}\\s*=\\s*(.*)$`, 'm').exec(content);
-  return m ? m[1] : null;
+  if (new RegExp(`\\b${last}\\s*(?:<<|\\+=|\\.(?:replace|concat|prepend|insert|clear|push|append|unshift|[a-z_]+!)\\b)`).test(content)) return null;
+  const re = new RegExp(`^\\s*(?:[A-Z]\\w*::)*${last}\\s*(?:\\|\\|)?=(?![=~])\\s*(.*)$`, 'gm');
+  return [...content.matchAll(re)].map((m) => m[1]);
 }
 
-/** `def name … end` defined in this file whose entire body is one proven atom (no parameter used). */
-function definedHelperIsAtom(name, content, depth) {
+/** Every `def`, `def self.`, endless def, define_method or alias of `name` in the file: { at, endless } or 'dynamic'. */
+function definitionsOf(name, content) {
   const lines = content.split('\n');
-  const at = lines.findIndex((l) => new RegExp(`^\\s*def\\s+(?:self\\.)?${name}\\b`).test(l));
-  if (at < 0) return false;
-  const def = /^(\s*)def\s+\S+?\s*(?:\(([^)]*)\))?\s*(.*)$/.exec(lines[at]);
-  const params = (def[2] || '').split(',').map((p) => p.trim().replace(/[=*&:].*$/, '')).filter(Boolean);
+  const defs = [];
+  const def = new RegExp(`^(\\s*)def\\s+(?:self\\.)?${name}\\b\\s*(?:\\(([^)]*)\\))?\\s*(.*)$`);
+  const dynamic = new RegExp(`define_method\\s*\\(?\\s*[:"']${name}\\b|alias_method\\s+[:"']${name}\\b|\\balias\\s+:?${name}\\b|(?:attr_\\w+|delegate)\\b[^\\n]*:${name}\\b`);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (dynamic.test(lines[i])) return 'dynamic';
+    const m = def.exec(lines[i]);
+    if (m) defs.push({ at: i, indent: m[1].length, rest: m[3].trim() });
+  }
+  return defs;
+}
+
+/** The single expression a definition returns, or null (several statements, a block, no body). */
+function definitionBody(d, lines) {
+  if (d.rest.startsWith('=')) return d.rest.slice(1).trim();
+  if (d.rest && !d.rest.startsWith('#') && !d.rest.startsWith(';')) return null;
   const body = [];
-  for (let i = at + 1; i < lines.length && body.length <= 3; i += 1) {
+  for (let i = d.at + 1; i < lines.length && body.length <= 3; i += 1) {
     const t = lines[i].trim();
-    if (/^end\b/.test(t) && lines[i].search(/\S/) <= def[1].length) break;
+    if (/^end\b/.test(t) && lines[i].search(/\S/) <= d.indent) return body.length === 1 ? body[0].replace(/^return\s+/, '') : null;
     if (t && !t.startsWith('#')) body.push(t);
   }
-  if (body.length !== 1 || params.some((p) => new RegExp(`\\b${p}\\b`).test(body[0]))) return false;
-  return isAtom(body[0].replace(/^return\s+/, ''), content, depth + 1);
+  return null;
+}
+
+/** The file defines `name`; EVERY definition must return one proven atom (the helper body is judged, the allow-list never applies). */
+function definedHelperIsAtom(name, content, depth) {
+  const defs = definitionsOf(name, content);
+  if (defs === 'dynamic' || defs.length === 0) return false;
+  const lines = content.split('\n');
+  return defs.every((d) => {
+    const body = definitionBody(d, lines);
+    return body !== null && isAtom(body, content, depth + 1);
+  });
+}
+
+function constantIsAtom(e, content) {
+  const rhs = constantAssignments(e, content);
+  return rhs === null ? false : rhs.every((r) => !isTainted(r) && !/\b(?:ENV|ARGV)\b/.test(r));
 }
 
 function isAtom(expr, content, depth = 0) {
   const e = expr.trim();
   if (depth > 3 || !e || isTainted(e)) return false;
   if (FIXED_ATOMS.has(e) || LITERAL_RE.test(e)) return true;
-  if (CONST_RE.test(e)) {
-    const init = constantInitialiser(e, content);
-    return init === null || (!isTainted(init) && !/\b(?:ENV|ARGV)\b/.test(init));
-  }
+  if (CONST_RE.test(e)) return constantIsAtom(e, content);
   const call = /^([\w:.]+[?!]?)\((.*)\)$/.exec(e);
   if (!call) return false;
   const args = splitArgs(call[2]);
   if (BUILDERS.test(call[1])) return args.length > 0 && args.every((a) => isAtom(a, content, depth + 1));
+  if (!/^[a-z_]\w*[?!]?$/.test(call[1])) return false;
   const literalArgs = args.every((a) => LITERAL_RE.test(a));
-  if (ALLOWED_HELPERS.has(call[1])) return literalArgs;
-  return /^[a-z_]\w*[?!]?$/.test(call[1]) && literalArgs && definedHelperIsAtom(call[1], content, depth);
+  // An in-file definition always wins over the allow-list.
+  if (definitionsOf(call[1], content) !== 'dynamic' && definitionsOf(call[1], content).length === 0) {
+    return ALLOWED_HELPERS.has(call[1]) && literalArgs;
+  }
+  return literalArgs && definedHelperIsAtom(call[1], content, depth);
 }
 
 function isEscaped(e, content, before) {
@@ -154,23 +183,38 @@ function depthDelta(masked) {
 function statementLines(ctx) {
   const out = [];
   let depth = 0;
-  let quotes = 0;
   for (let i = ctx.index; i < ctx.rawLines.length && out.length < STATEMENT_CAP; i += 1) {
     const raw = ctx.rawLines[i].replace(/\r$/, '');
     const masked = (ctx.maskedLines[i] || raw).replace(/\r$/, '');
     if (/<<[~-]?["'`A-Za-z_]/.test(masked)) return null;
     out.push({ raw, masked });
     depth += depthDelta(masked);
-    quotes += (masked.match(/["`]/g) || []).length;
-    if (depth <= 0 && quotes % 2 === 0 && !endsOpen(masked)) return out;
+    if (depth <= 0 && !endsOpen(masked)) return out;
   }
   return null;
+}
+
+/**
+ * What is left of the statement once its string literals and `#{…}` bodies are
+ * removed must be the call itself and nothing else: an optional `lhs =` or
+ * `return`, `system` / `exec` / `Kernel.exec`, parentheses, `+` joins between
+ * literals and line-continuation backslashes. Any other token (`params[:x]` after
+ * a `+`, `.concat(..)`, `% x`, `<< x`, a second argument, an options hash, a
+ * trailing `if`) is code whose value the interpolation check never saw.
+ */
+function onlyTheCallRemains(statement) {
+  const rest = statement
+    .replace(/#\{[^}]*\}/g, '')
+    .replace(/"[^"]*"|'[^']*'|`[^`]*`/g, '')
+    .replace(/^\s*(?:[A-Za-z_@$][\w.@$]*\s*=\s*|return\b)?/, '')
+    .replace(/(?:Kernel\.)?(?:system|exec)\b/, '');
+  return /^[\s()+\\]*$/.test(rest);
 }
 
 /** The downgrade reason for a rule match, or null (keep the error). `ctx` is the scan context of the matched line. */
 function shellInterpDowngrade(line, content, ctx) {
   const stmt = ctx && ctx.rawLines ? statementLines(ctx) : [{ raw: line, masked: line }];
-  if (!stmt) return null;
+  if (!stmt || !onlyTheCallRemains(stmt.map((l) => l.masked).join('\n'))) return null;
   const kinds = [];
   for (const { raw, masked } of stmt) {
     for (const m of masked.matchAll(/#\{([^}]*)\}/g)) {
