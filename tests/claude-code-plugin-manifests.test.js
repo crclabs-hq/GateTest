@@ -118,8 +118,8 @@ describe('.claude-plugin/marketplace.json', () => {
     const readme = fs.readFileSync(path.join(h.PLUGIN, 'README.md'), 'utf8');
     assert.match(readme, new RegExp(`/plugin install ${pluginJson.name}@${market.name}`));
     assert.match(readme, /\/plugin marketplace add /);
-    const root = fs.readFileSync(path.join(h.ROOT, 'README.md'), 'utf8');
-    assert.match(root, new RegExp(`/plugin install ${pluginJson.name}@${market.name}`));
+    // The root README stopped documenting the marketplace install on 2026-11-13: it needs a public
+    // source repository (it named a 404 one). The plugin's own README keeps the documented install.
   });
 });
 
