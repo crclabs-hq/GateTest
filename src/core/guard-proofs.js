@@ -8,7 +8,7 @@
  */
 
 const { references } = require('./guard-text');
-const { regexAdmissible } = require('./regex-admission');
+const { compileRegex } = require('./safe-regex-match');
 
 const BUILTIN_CALLS = /^(?:typeof|String|Number|Boolean|parseInt|parseFloat|isNaN|isFinite|Array\.isArray|Number\.isNaN|Number\.isFinite|Number\.isInteger|JSON\.\w+|Object\.\w+|decodeURIComponent|encodeURIComponent|require|console\.\w+|log|Buffer\.\w+|path\.(?:join|resolve|normalize|basename|dirname|extname))$/;
 
@@ -17,8 +17,12 @@ const BUILTIN_CALLS = /^(?:typeof|String|Number|Boolean|parseInt|parseFloat|isNa
 const POISON_WORD_RE = /__proto__|\bconstructor\b|\bprototype\b/;
 const REGEX_LITERAL_RE = /\/(?![*/])((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\n\\[])+)\/([a-z]*)(?=\s*\.\s*test\s*\()/g;
 
+const MAX_CONDITION_TEXT = 4000;
+
 /** Every regex literal that is the receiver of a `.test(`, with its source and flags. */
 function regexLiterals(raw) {
+  // A pathological line is "not verifiable" rather than scanned for literals.
+  if (raw.length > MAX_CONDITION_TEXT) return [{ source: '', flags: '' }];
   const re = new RegExp(REGEX_LITERAL_RE.source, 'g');
   const out = [];
   let m;
@@ -26,38 +30,31 @@ function regexLiterals(raw) {
   return out;
 }
 
-const defaultExecute = (rx, probe) => rx.test(probe);
-
 /**
- * Examine the regex literal a `/…/.test(x)` guard uses by EXECUTING it on the
- * strings it must keep out. It is a guard only if it is fully anchored (^…$,
- * no `m` flag), ADMITTED by the static check in regex-admission.js, and
- * matches none of `probes`. Nothing from a scanned repository is executed
- * until it is shown cheap: V8 cannot time out a synchronous regex, so an
- * unadmitted pattern is "not verifiable" and does not count. `/^[\w./-]+$/`
- * lets `../..` through, `/\.txt$/` is not anchored, `/^\w+$/` matches
- * `__proto__`: none of those is a guard. A computed regex is never executed.
+ * Examine the regex literal a `/…/.test(x)` guard uses on the strings it must
+ * keep out. The pattern is NEVER handed to the JavaScript regex engine (V8
+ * cannot time out a synchronous regex): src/core/safe-regex-match.js parses it
+ * strictly and simulates it as an NFA, linear in the input. It is a guard only
+ * if it is verifiable, fully anchored (every alternative `^…$`, no `m` flag)
+ * and matches none of `probes`. `/^[\w./-]+$/` lets `../..` through, `/\.txt$/`
+ * is not anchored, `/^\w+$/` matches `__proto__`: none of those is a guard. A
+ * computed regex, back-references, lookaround and the rest are "not verifiable".
  *
  * @param {string} raw condition text
  * @param {string[]} probes strings the guard must reject
- * @param {(rx: RegExp, probe: string) => boolean} [execute] injected for tests
  */
-function regexGuards(raw, probes, execute = defaultExecute) {
+function regexGuards(raw, probes) {
   if (!probes || probes.length === 0) return false;
   for (const { source, flags } of regexLiterals(raw)) {
-    if (flags.includes('m') || !source.startsWith('^') || !/(?<!\\)\$$/.test(source)) continue;
-    if (!regexAdmissible(source)) continue;
-    try {
-      const rx = new RegExp(source, flags.replace(/[gy]/g, ''));
-      if (!probes.some((probe) => execute(rx, probe))) return true;
-    } catch { /* an unparseable regex proves nothing */ }
+    const matcher = flags.includes('m') ? null : compileRegex(source, flags);
+    if (matcher && matcher.anchored && !probes.some((probe) => matcher.test(probe) !== false)) return true;
   }
   return false;
 }
 
-/** Does a `/…/.test(` guard in `raw` use a regex too complex to verify (so it cannot count)? */
+/** Does a `/…/.test(` guard in `raw` use a regex that cannot be verified (so it cannot count)? */
 function hasUnverifiableRegex(raw) {
-  return regexLiterals(raw).some(({ source, flags }) => flags.includes('m') || !regexAdmissible(source));
+  return regexLiterals(raw).some(({ source, flags }) => flags.includes('m') || compileRegex(source, flags) === null);
 }
 
 const declCache = new WeakMap();
@@ -92,7 +89,35 @@ function isVisibleAllowList(name, ctx) {
   const text = [first.slice(first.indexOf('=')), ...ctx.lines.slice(at + 1, at + 20)].join('\n');
   // Anchored at the declaration's own `=`: `new Set()` (filled at runtime) is not a literal.
   const body = /^=\s*(?:Object\.freeze\(\s*)?(?:new\s+(?:Set|Map)\(\s*)?(\[[\s\S]*?\]|\{[\s\S]*?\})/.exec(text);
-  return !!body && !POISON_WORD_RE.test(body[1]) && !/\.\./.test(body[1]);
+  return !!body && !POISON_WORD_RE.test(body[1]) && !/\.\./.test(body[1]) && listIsClosed(name, at, ctx.masked);
+}
+
+const closedCache = new WeakMap();
+
+/**
+ * A literal list is a CLOSED allow-list only if nothing in the file grows it:
+ * no `.add(` / `.push(` / `.unshift(` / `.splice(` / `.set(` ..., no index
+ * assignment, no `Object.assign(NAME`, no reassignment, and it is not handed
+ * whole to a function (which may mutate it). `NAME.has(x)` and
+ * `Object.freeze(NAME)` are reads.
+ */
+function listIsClosed(name, declLine, masked) {
+  let byName = closedCache.get(masked);
+  if (!byName) { byName = new Map(); closedCache.set(masked, byName); }
+  if (byName.has(name)) return byName.get(name);
+  const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mutates = new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*(?:add|push|unshift|splice|set|delete|clear|pop|shift|fill|sort|reverse|copyWithin)\\s*\\(|(?<![\\w$.])${n}\\s*\\[[^\\]]*\\]\\s*=(?!=)|Object\\s*\\.\\s*assign\\s*\\(\\s*${n}\\b`);
+  const reassigned = new RegExp(`(?<![\\w$.])${n}\\s*=(?![=>])`);
+  const passed = new RegExp(`\\(\\s*${n}\\s*[,)]|,\\s*${n}\\s*[,)]`, 'g');
+  let closed = true;
+  for (let j = 0; j < masked.length && closed; j++) {
+    const line = masked[j] || '';
+    if (!line.includes(name)) continue;
+    if (mutates.test(line) || (j !== declLine && reassigned.test(line))) closed = false;
+    else if (j !== declLine) for (const m of line.matchAll(passed)) if (!/\bfreeze\s*$/.test(line.slice(0, m.index))) closed = false;
+  }
+  byName.set(name, closed);
+  return closed;
 }
 
 /** `NAME.has(x)` / `NAME.includes(x)` / `x in NAME` / `['a','b'].includes(x)` that is a real allow-list. */
@@ -108,6 +133,11 @@ function listAllows(m, r, ctx) {
 const defCache = new WeakMap();
 
 /** Functions defined in this file: name -> {params, body (raw text)}. */
+/** An async function, or one that returns a Promise, answers a Promise: always truthy unless awaited. */
+function withPromise(def, isAsync) {
+  return { ...def, promising: isAsync || /\bnew\s+Promise\b|\.\s*then\s*\(|\bPromise\s*\./.test(def.code) };
+}
+
 function functionDefs(masked, lines) {
   let defs = defCache.get(masked);
   if (defs) return defs;
@@ -117,6 +147,7 @@ function functionDefs(masked, lines) {
     const m = sigRe.exec(masked[j] || '');
     if (!m) continue;
     const name = m[1] || m[3];
+    const isAsync = /\basync\s+$/.test((masked[j] || '').slice(0, m.index)) || /=\s*async\b/.test(m[0]);
     const params = (m[2] ?? m[4] ?? m[5] ?? m[6] ?? '').split(',').map((p) => (p.trim().match(/^[A-Za-z_$][\w$]*/) || [''])[0]);
     const text = masked.slice(j, j + 60).join('\n');
     const rawText = lines.slice(j, j + 60).join('\n');
@@ -131,11 +162,11 @@ function functionDefs(masked, lines) {
         if (text[k] === '{') depth++;
         else if (text[k] === '}' && --depth === 0) { end = k; break; }
       }
-      if (!defs.has(name)) defs.set(name, { params, body: rawText.slice(open, end), code: text.slice(open, end) });
+      if (!defs.has(name)) defs.set(name, withPromise({ params, body: rawText.slice(open, end), code: text.slice(open, end) }, isAsync));
     } else if (!defs.has(name)) {
       const stop = text.slice(from).search(/;|\n/);
       const to = from + (stop === -1 ? text.length : stop);
-      defs.set(name, { params, body: rawText.slice(from, to), code: text.slice(from, to), expr: true });
+      defs.set(name, withPromise({ params, body: rawText.slice(from, to), code: text.slice(from, to), expr: true }, isAsync));
     }
   }
   defCache.set(masked, defs);
@@ -151,7 +182,7 @@ function callsOn(masked, refs) {
     if (BUILTIN_CALLS.test(m[1])) continue;
     const args = m[2].split(',');
     const at = args.findIndex((a) => refs.some((e) => references(a, e)));
-    if (at !== -1) out.push({ name: m[1], argIndex: at });
+    if (at !== -1) out.push({ name: m[1], argIndex: at, args, awaited: /\bawait\s+$/.test(masked.slice(0, m.index).replace(/[(\s]+$/, ' ')) });
   }
   return out;
 }
