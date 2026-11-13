@@ -21,6 +21,25 @@ const same = (source, flags, inputs) => {
   for (const s of inputs) assert.strictEqual(ours.test(s), real.test(s), `/${source}/${flags} on ${JSON.stringify(s)}`);
 };
 
+describe('the real regex engine never sees a repository pattern (sentinel, runs first and fast)', () => {
+  it('judging a guard constructs no RegExp from the literal', () => {
+    const Original = RegExp;
+    const constructed = [];
+    const spy = new Proxy(Original, {
+      construct(target, args, newTarget) { constructed.push(String(args[0])); return Reflect.construct(target, args, newTarget); },
+      apply(target, thisArg, args) { constructed.push(String(args[0])); return target(...args); },
+    });
+    try {
+      globalThis.RegExp = spy;
+      assert.strictEqual(regexGuards('!/^[\\w-]+$/.test(x)', TRAVERSAL_PROBES), true);
+      assert.strictEqual(regexGuards('!/^(a+)+$/.test(x)', TRAVERSAL_PROBES), true);
+    } finally {
+      globalThis.RegExp = Original;
+    }
+    assert.ok(!constructed.includes('^[\\w-]+$') && !constructed.includes('^(a+)+$'), `constructed: ${constructed.join(' | ')}`);
+  });
+});
+
 describe('fixed vectors: every class and flag edge case agrees with the real engine', () => {
   it('classes', () => {
     same('^[]$', '', ['', 'a']);
@@ -183,6 +202,7 @@ describe('hostile patterns: simulated or not verifiable, never executed, always 
         const sink = { addCheck(n, p, m) { checks.push({ n, p, ...m }); } };
         const t = process.cpuUsage();
         new SecurityModule()._checkPathTraversal(root, sink);
+        assert.ok(!constructed.includes(source), `the repo pattern reached the regex engine: ${source.slice(0, 40)}`);
         const used = process.cpuUsage(t);
         assert.ok((used.user + used.system) / 1e6 < 1, `${source.slice(0, 40)} used ${(used.user + used.system) / 1000} ms CPU`);
         const fired = checks.filter((c) => !c.p).length === 1;
