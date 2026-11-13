@@ -40,14 +40,21 @@ const { CI_HOST_IDS } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/registry');
 
+/** Run the --module selection: one name keeps runModule, several run as one summary. */
+function runNamedModules(gatetest, names) {
+  if (names.length === 1) return gatetest.runModule(names[0]);
+  return gatetest.runModules(names, { module: names.join(',') });
+}
+
 /** The usage error for a --module / --suite name that does not exist, or null. */
 function unknownRunName(gatetest, args) {
   try {
-    if (args.module) {
-      if (!gatetest.registry.get(args.module)) {
-        const reason = gatetest.registry.loadFailure(args.module);
-        if (reason) throw moduleLoadFailureError(args.module, reason);
-        throw unknownNameError('module', args.module, gatetest.registry.list());
+    if (args.modules && args.modules.length) {
+      for (const name of args.modules) {
+        if (gatetest.registry.get(name)) continue;
+        const reason = gatetest.registry.loadFailure(name);
+        if (reason) throw moduleLoadFailureError(name, reason);
+        throw unknownNameError('module', name, gatetest.registry.list());
       }
     } else if (args.suite) {
       gatetest.config.getSuite(args.suite);
@@ -1282,7 +1289,7 @@ async function main() {
 
   let summary;
   if (args.module) {
-    summary = await gatetest.runModule(args.module);
+    summary = await runNamedModules(gatetest, args.modules);
   } else {
     summary = await gatetest.runSuite(args.suite || 'standard', { skipModules: args.skipModules });
   }
@@ -2073,7 +2080,7 @@ function crawlSelectionFromArgs(args, gatetest) {
   const requestedBy = args.module ? `--module ${args.module}` : (args.suite ? `--suite ${args.suite}` : null);
   if (!requestedBy) return { requestedBy: null, modules: [], skipped: [] };
   const { CRAWL_CAPABLE_MODULES, partitionCrawlSelection } = require('../src/core/config');
-  const requested = args.module ? [args.module] : gatetest.config.getSuite(args.suite);
+  const requested = args.module ? args.modules : gatetest.config.getSuite(args.suite);
   const { capable, skipped } = partitionCrawlSelection(requested);
   if (capable.length === 0) {
     const why = `${requestedBy} is ignored with --crawl: ${skipped.join(', ')} cannot run against a crawled site ` +
@@ -2295,7 +2302,7 @@ async function runWatchMode(gatetest, args) {
 
     try {
       if (args.module) {
-        await gatetest.runModule(args.module);
+        await runNamedModules(gatetest, args.modules);
       } else {
         await gatetest.runSuite(args.suite || 'quick');
       }

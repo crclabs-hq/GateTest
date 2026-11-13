@@ -135,7 +135,9 @@ const FLAG_SPEC = [
   { flags: ['--since'], key: 'since', type: 'value' },
   { flags: ['--ci-init'], key: 'ciInit', type: 'value' },
   { flags: ['--suite'], key: 'suite', type: 'value' },
-  { flags: ['--module'], key: 'module', type: 'value' },
+  // Repeatable AND comma-separated, like --skip-module / --file: `--module a --module b`
+  // == `--module a,b`. `args.module` is derived below (the joined display string).
+  { flags: ['--module'], key: 'modules', type: 'append', split: ',' },
   { flags: ['--project'], key: 'project', type: 'value' },
   // Complaint C22: redirect every reporter + the two memory stores away from
   // the scanned checkout. Absolute or relative to --project (see
@@ -340,6 +342,7 @@ function parseArgs(argv) {
     }
   }
 
+  if (args.modules) args.module = args.modules.join(',');
   if (unknownArgs.length) args.unknownArgs = unknownArgs;
   if (missingValues.length) args.missingValues = missingValues;
   if (invalidValues.length) args.invalidValues = invalidValues;
