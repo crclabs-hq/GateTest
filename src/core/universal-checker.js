@@ -195,7 +195,7 @@ const LANGUAGE_SPECS = {
       // (`echo '<p>' . $_GET['name']` too), unless a safe call or numeric cast
       // wraps THAT value. See language-rules/php-output.js.
       { name: 'unescaped-super', detect: detectUnescapedSuper, severity: 'error',
-        message: 'Unescaped request value ($_GET/$_POST/$_REQUEST/$_COOKIE/$_SERVER) in output — XSS risk',
+        message: 'Unescaped request value ($_GET/$_POST/$_REQUEST/$_COOKIE/$_SERVER) reaches output — XSS risk (json_encode, trim, strip_tags and sanitize_text_field do not HTML-escape)',
         suggestion: 'Wrap the value: htmlspecialchars($v, ENT_QUOTES, "UTF-8") (WordPress: esc_html() / esc_attr(); a number: (int) or intval()).' },
       { name: 'var-dump', pattern: /^\s*(var_dump|print_r)\s*\(/, severity: 'warning',
         message: 'var_dump / print_r left in code',
