@@ -13,7 +13,7 @@ describe('redos rule agrees with the measured corpus', () => {
     it(`${c.verdict.padEnd(11)} ${c.re.slice(0, 70)}`, () => {
       const a = analyzeRegex(c.re);
       assert.strictEqual(a.kind, EXPECT[c.verdict], JSON.stringify(a));
-      assert.strictEqual(a.uncertain, false);
+      assert.strictEqual(a.uncertain, c.uncertain === true, JSON.stringify(a));
     });
   }
 });

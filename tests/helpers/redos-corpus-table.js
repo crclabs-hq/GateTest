@@ -30,6 +30,9 @@ module.exports = [
   { re: '^(from\\s+datetime\\s+import\\s+)([^,\\n]+(?:,\\s*[^,\\n]+)*)(\\s*)$', flags: 'm', verdict: 'exponential', attack: (n) => `from datetime import a${rep(',  ', n)},` },
   // eslint-plugin-import dynamic-import-chunkname: `.+` swallows the following iterations (measured 1.0 s at 16 comments, 71 s at 20)
   { re: '^( ((webpackChunkName: .+)|((webpackPrefetch|webpackPreload): (true|false|-?[0-9]+))|(webpackIgnore: (true|false))),?)+ $', verdict: 'exponential', attack: (n) => rep(' webpackChunkName: a,', n / 1.5) },
+  // the string-literal idiom: `\\.` and `(?!\\1).` both take a backslash, and the lookahead names a backreference the model cannot
+  // narrow, so the rule says exponential but UNCERTAIN (a warning). Measured: hangs at 28 backslash pairs.
+  { re: "(['\"`])((?:\\\\.|(?!\\1).)*)\\1", verdict: 'exponential', uncertain: true, attack: (n) => `'${rep('\\\\', n)}` },
 
   // ---- quadratic: the overlap cannot multiply across iterations ----
   { re: '\\s*(?:\\)|\\]|\\))*\\s*(?:\\|\\||\\?\\?)', verdict: 'quadratic', attack: (n) => `${rep(' ', n)}x` },

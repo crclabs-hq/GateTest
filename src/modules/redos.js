@@ -202,18 +202,19 @@ class RedosModule extends BaseModule {
 
         const verdict = analyzeRegex(pat);
         if (verdict.unknown) this._unknownPatterns += 1;
-        if (verdict.kind) {
+        // Adjacent overlapping repeats (`a*a*b`) are quadratic by construction and ubiquitous (297 on this
+        // repo alone): the analysis classifies them, the report does not carry them.
+        if (verdict.kind && verdict.shape !== 'adjacent') {
           const exponential = verdict.kind === 'exponential' && !verdict.uncertain;
-          const shape = verdict.shape === 'alternation' ? 'overlapping-alternation' : (verdict.shape === 'adjacent' ? 'adjacent-quantifiers' : 'nested-quantifier');
+          const shape = verdict.shape === 'alternation' ? 'overlapping-alternation' : 'nested-quantifier';
           result.addCheck(`redos:${shape}:${rel}:${lineNo}`, false, {
             // exponential stays an error; quadratic or an unmodelled guard is a warning
-            // adjacent overlapping repeats (`a*a*b`, quadratic) are advice: info, never a gate
-            severity: exponential ? sev : (isTest || verdict.shape === 'adjacent' ? 'info' : 'warning'),
+            severity: exponential ? sev : (isTest ? 'info' : 'warning'),
             message: this._verdictMessage(verdict, pat),
             file: rel,
             line: lineNo,
             pattern: this._truncate(pat),
-            complexity: verdict.kind === 'exponential' && !verdict.uncertain ? 'exponential' : (verdict.kind === 'polynomial' ? 'quadratic' : 'exponential-unconfirmed'),
+            complexity: verdict.kind === 'exponential' && !verdict.uncertain ? 'exponential' : (verdict.kind === 'polynomial' ? 'polynomial' : 'exponential-unconfirmed'),
           });
           issues += 1;
           continue;
@@ -300,7 +301,7 @@ class RedosModule extends BaseModule {
 
   _verdictMessage(verdict, pat) {
     const shown = this._truncate(pat);
-    if (verdict.kind === 'polynomial') return `Overlapping repeats in regex — quadratic backtracking on a failing match: /${shown}/`;
+    if (verdict.kind === 'polynomial') return `Overlapping repeats in regex — polynomial (quadratic or worse) backtracking on a failing match: /${shown}/`;
     const lead = verdict.shape === 'alternation' ? 'Alternation with overlapping branches inside quantifier' : 'Nested quantifier in regex';
     if (verdict.uncertain) return `${lead} — possible exponential backtracking, but a lookaround guards the repeat and was not modelled: /${shown}/`;
     return `${lead} — catastrophic (exponential) backtracking risk: /${shown}/`;
