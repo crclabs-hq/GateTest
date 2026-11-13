@@ -120,20 +120,30 @@ describe('retryHygiene loops bounded inside the catch or by a deadline (review o
 });
 
 describe('retryHygiene: a named error is no excuse unless the retried input changes (round 4)', () => {
-  const catchLoop = (cond, setup = '') => `async function f(db, op, base) {\n  for (let attempt = 0; attempt < 30; attempt++) {\n    ${setup}\n    try {\n      return await op(base);\n    } catch (e) {\n      if (${cond}) continue;\n      throw e;\n    }\n  }\n}\n`;
+  const catchLoop = (cond, setup = '', arg = 'base') => `async function f(db, op, base) {\n  for (let attempt = 0; attempt < 30; attempt++) {\n    ${setup}\n    try {\n      return await op(${arg});\n    } catch (e) {\n      if (${cond}) continue;\n      throw e;\n    }\n  }\n}\n`;
 
   it('named TRANSIENT errors with no delay are exactly the finding', async () => {
     for (const cond of ["e.code === 'ECONNRESET'", "e.code === 'ETIMEDOUT' || e.status === 503", 'e.status === 429', 'e instanceof NetworkError', 'isTransient(e)']) {
       assert.deepStrictEqual(await rules(catchLoop(cond)), ['no-delay-loop'], cond);
       // even with a fresh value per attempt: the dependency is down, not colliding
-      assert.deepStrictEqual(await rules(catchLoop(cond, 'const v = Math.random();')), ['no-delay-loop'], `${cond} + fresh value`);
+      assert.deepStrictEqual(await rules(catchLoop(cond, 'const v = Math.random();', 'v')), ['no-delay-loop'], `${cond} + fresh value handed to the call`);
     }
   });
 
   it('a collision class on a FIXED value is a finding; with a fresh value per attempt it is not', async () => {
     assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'")), ['no-delay-loop']);
-    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = base + "-" + Math.floor(Math.random() * 65535);')), []);
-    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = attempt === 0 ? base : `${base}-${attempt}`;')), []);
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = base + "-" + Math.floor(Math.random() * 65535);', 'v')), []);
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = attempt === 0 ? base : `${base}-${attempt}`;', 'v')), []);
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", '', 'base + "-" + Math.random()')), []);
+  });
+
+  it('a value reassigned in the loop but NOT given to the retried call is not "the input changes"', async () => {
+    // the fresh value exists, but op(base) is the same call every attempt: still a blind retry
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = base + "-" + Math.floor(Math.random() * 65535);')), ['no-delay-loop']);
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = attempt === 0 ? base : `${base}-${attempt}`;')), ['no-delay-loop']);
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'let v = 0; v = Date.now();')), ['no-delay-loop']);
+    // control: the same setup, handed to the call, is the legitimate collision retry
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'let v = 0; v = Date.now();', 'v')), []);
   });
 
   it('a catch that puts the item back is a retry loop even though the loop consumes a queue', async () => {

@@ -383,9 +383,17 @@ const TRANSIENT_RE = /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|EPIPE|ENOTFOUN
 const FRESH_INPUT_RE = /\b(?:Math\.random|randomBytes|randomUUID|randomInt|nanoid|uuid\w*|crypto\.\w+|Date\.now|rand\w*)\s*\(/;
 
 function inputChangesEachAttempt(rawBody, head) {
-  if (FRESH_INPUT_RE.test(rawBody)) return true;
+  const attempt = tryBlock(rawBody);
+  if (!attempt) return false;
   const counter = /\bfor\s*\(\s*(?:let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(head);
-  return Boolean(counter) && new RegExp(String.raw`=[^=;\n]*\b${counter[1].replace(/\$/g, '\\$')}\b[^;\n]*[?+\`]`).test(rawBody);
+  const counterRe = counter ? new RegExp(String.raw`\b${counter[1].replace(/\$/g, '\\$')}\b`) : null;
+  // a fresh value counts only where the retried call receives it: directly in the try block, or through a name assigned from it
+  const fresh = (text) => FRESH_INPUT_RE.test(text) || Boolean(counterRe && counterRe.test(text) && /[?+`]/.test(text));
+  if (fresh(attempt)) return true;
+  for (const m of rawBody.matchAll(/\b(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?!=)([^;\n]*)/g)) {
+    if (fresh(m[2]) && new RegExp(String.raw`(?<![\w$.])${m[1].replace(/\$/g, '\\$')}(?![\w$])`).test(attempt)) return true;
+  }
+  return false;
 }
 
 /** Names taken off a queue in the loop (`const job = queue.shift()`, `const { dir, depth } = queue.shift()`). */
