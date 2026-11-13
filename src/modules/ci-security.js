@@ -73,6 +73,56 @@ const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
 // over branch names, but still warn (SHA is the gold standard).
 const TAG_LOOKS_SEMVER = /^v?\d+(\.\d+)*([.-][A-Za-z0-9_.-]+)?$/;
 // Pull-request-target + untrusted checkout is the classic pwn-request.
+const TRIGGER_KEY_RE = /^["']?on["']?\s*:\s*(.*)$/;
+const EVENT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const unquote = (t) => t.trim().replace(/^["']|["']$/g, '');
+
+/** Top-level entries of a flow value (`[a, b]` or `{ a: {}, b: }`); each entry's name is the text before any colon. */
+function flowEvents(value) {
+  const inner = value.replace(/^[[{]/, '').replace(/[\]}]\s*$/, '');
+  const names = [];
+  let depth = 0;
+  let item = '';
+  for (const ch of inner + ',') {
+    if (ch === '[' || ch === '{') depth += 1;
+    if (ch === ']' || ch === '}') depth -= 1;
+    if (ch === ',' && depth === 0) { names.push(unquote(item.split(':')[0])); item = ''; } else item += ch;
+  }
+  return names.filter((n) => EVENT_NAME_RE.test(n));
+}
+
+/**
+ * The event names a workflow's top-level `on:` declares, in all three YAML
+ * forms: scalar (`on: push`), list (flow `[a, b]` or block `- a`) and mapping
+ * (block `a:` keys or flow `{ a: {} }`). One parser, comments stripped; only
+ * the first indent level under `on:` names events, so a nested key never does.
+ */
+function workflowTriggers(lines) {
+  const events = new Set();
+  let inOn = false;
+  let childIndent = -1;
+  for (const raw of lines) {
+    const line = raw.replace(/(^|\s)#.*$/, '').replace(/\s+$/, '');
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      const m = TRIGGER_KEY_RE.exec(line);
+      inOn = Boolean(m);
+      childIndent = -1;
+      const value = m ? m[1].trim() : '';
+      if (/^[[{]/.test(value)) flowEvents(value).forEach((e) => events.add(e));
+      else if (value) events.add(unquote(value));
+      continue;
+    }
+    if (!inOn) continue;
+    if (childIndent < 0) childIndent = indent;
+    if (indent !== childIndent) continue;
+    const entry = /^-\s*(.*)$/.exec(line.trim()) || /^([^:\s]+)\s*:/.exec(line.trim());
+    if (entry && EVENT_NAME_RE.test(unquote(entry[1]))) events.add(unquote(entry[1]));
+  }
+  return events;
+}
+
 const DANGEROUS_PR_REF = /github\.event\.pull_request\.head\.(sha|ref)|github\.head_ref/;
 
 // Per host: where shell text lives (`keys`), the expansions the host
@@ -196,10 +246,10 @@ class CiSecurityModule extends BaseModule {
     let issues = 0;
 
     let hasPermissionsBlock = false;
-    let hasPullRequestTarget = false;
     let hasCheckoutPrHead = false;
     const host = HOSTS[CiSecurityModule.hostOf(rel)];
     const isGitHubActions = host === HOSTS.github;
+    const hasPullRequestTarget = isGitHubActions && workflowTriggers(lines).has('pull_request_target');
     // GITHUB_TOKEN scopes (`permissions:`, actions: read) exist only on GitHub: a Gluecron
     // workflow shares the syntax and every shell rule, but has no such token to narrow.
     const hasGithubToken = isGitHubActions && !/(?:^|\/)\.gluecron\/workflows\//.test(rel);
@@ -248,9 +298,6 @@ class CiSecurityModule extends BaseModule {
       }
 
       // Event triggers
-      if (isGitHubActions && /^\s*pull_request_target\s*:/.test(line)) {
-        hasPullRequestTarget = true;
-      }
       // Downstream workflow trigger — silent-403 footgun if no actions: read.
       if (hasGithubToken && /^\s*workflow_run\s*:/.test(line)) {
         hasWorkflowRunTrigger = true;
