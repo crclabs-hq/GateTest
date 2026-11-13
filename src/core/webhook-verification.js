@@ -179,7 +179,7 @@ function exitsStrict(c, r) {
 
 function notBefore(s, idx) {
   const w = s.slice(Math.max(0, idx - 80), idx).replace(/(?:[\w$]+\s*\.\s*)+$/, '');
-  return /!\s*(?:\(\s*)*(?:await\s+)?$/.test(w);
+  return w.replace(/\s+$/, '').replace(/\bawait$/, '').replace(/[\s(]+$/, '').endsWith('!');
 }
 
 /** The first comparison in `s` that is not against null/undefined/a literal: { index, op } or null. */
