@@ -111,6 +111,9 @@ export default function Dashboard() {
   }, [customer, loadScans]);
 
   async function logout() {
+    // Clear the local support copy FIRST, before any request: a failed
+    // sign-out must not leave it behind (the server keeps the conversation).
+    clearSupportCopy(window, (type) => new Event(type));
     setLogoutError(null);
     try {
       const res = await fetch("/api/auth/logout", { method: "POST" });
@@ -120,9 +123,6 @@ export default function Dashboard() {
       setLogoutError("Sign out failed. You are still signed in; try again.");
       return;
     }
-    // The support conversation's browser copy belongs to the account that
-    // just signed out (components/support/useSupportChat.ts).
-    clearSupportCopy(window, (type) => new Event(type));
     setCustomer(null);
     setData(null);
   }
@@ -195,7 +195,7 @@ export default function Dashboard() {
           </div>
         </div>
         {logoutError && (
-          <p role="alert" className="text-sm text-red-600 mb-4">
+          <p role="alert" className="card p-4 mb-4 border-l-4 border-l-border text-sm text-foreground font-medium">
             {logoutError}
           </p>
         )}
