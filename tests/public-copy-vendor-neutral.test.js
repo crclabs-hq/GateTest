@@ -488,7 +488,9 @@ describe('rendered CLI output is vendor-neutral', () => {
   it('--doctor hints name no vendor beyond the key variable and its acquisition URL', () => {
     const out = run('--doctor', '--doctor-quick');
     assert.ok(out.includes('GATETEST DOCTOR'), 'anti-vacuity: the doctor rendered');
-    assert.deepStrictEqual(offenders('src/core/doctor.js', out), []);
+    // The echoed project root depends on where the checkout lives: hint lines only.
+    const hints = out.split('\n').filter((l) => !/Project root:/.test(l)).join('\n');
+    assert.deepStrictEqual(offenders('src/core/doctor.js', hints), []);
   });
 
   it('POSITIVE CONTROL: the rendered-output check flags a leaked model id', () => {
