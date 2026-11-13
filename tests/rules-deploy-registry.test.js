@@ -215,6 +215,15 @@ describe('an unmounted router serves nothing; the prefix of a mount applies to a
     assert.strictEqual((await scan(DeployContract, { ...lone, 'scripts/deploy.sh': probe('http://localhost:3000/health') })).errors.length, 1);
   });
 
+  test('a middleware ARRAY before the router: app.use("/a", [m1, m2], x) mounts x at /a (and the unprefixed route gets the basepath error)', async () => {
+    const files = {
+      'src/routes.js': "const x = express.Router();\nx.get('/health', ctrl.check);\nmodule.exports = x;\n",
+      'src/app.js': "const x = require('./routes');\napp.use('/a', [m1, m2], x);\napp.get('/seed', h);\n",
+    };
+    assert.deepStrictEqual((await scan(DeployContract, { ...files, 'scripts/deploy.sh': probe('http://localhost:3000/a/health') })).errors, []);
+    assert.deepStrictEqual((await scan(DeployContract, { ...files, 'scripts/deploy.sh': probe('http://localhost:3000/health') })).errors, ['deploy-contract:basepath:/health']);
+  });
+
   test('a factory exported from another file counts: exports.makeRouter = function, module.exports.makeRouter = arrow, export function', async () => {
     const LIBS = {
       'exports.makeRouter = function () { return express.Router(); };\n': 'const { makeRouter } = require("./lib");\n',

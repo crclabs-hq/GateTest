@@ -59,7 +59,7 @@ const DYNAMIC_CALL = new RegExp(`(?<![\\w$.)\\]])(${ID})\\s*\\.\\s*(?:get|post|p
 // these and registers nothing.
 const CONVENTIONAL_ROUTER = /^(?:app|server|router|fastify|hono|routes?|\w+Router|\w+Routes)$/;
 const REQUEST_HANDLER = /^\s*(?:async\s*)?(?:function\s*\w*\s*)?\(\s*(?:\{[^)]*\}|(?:req|request|_req|ctx|c|context|event|ev)\b[^)]*)\)\s*(?:=>|\{)|^\s*(?:async\s*)?(?:req|request|ctx|c)\s*=>/;
-const MOUNTED_IDENT = new RegExp(`\\.\\s*(?:use|route|register)\\s*\\(\\s*(?:(['"\`])[^'"\`\\n]*\\1\\s*,\\s*)?((?:${ID}\\s*,\\s*)*${ID})\\s*[,)]`, 'g');
+const MOUNTED_IDENT = new RegExp(`\\.\\s*(?:use|route|register)\\s*\\(\\s*(?:(['"\`])[^'"\`\\n]*\\1\\s*,\\s*)?((?:(?:${ID}|\\[[^\\]]*\\])\\s*,\\s*)*${ID})\\s*[,)]`, 'g');
 // Names a file exports: an exported router is mounted somewhere we may not resolve.
 function exportedNames(code) {
   const out = new Set();
@@ -80,7 +80,7 @@ const DECORATOR_ROUTES = /@(?:Controller|Get|Post|Put|Patch|Delete)\s*\(/;
 const AUTOLOAD = /autoload|require-all|requireDirectory|readdirSync\([^)]*(?:route|controller)/i;
 // Base path / prefix detection (strict: used by the basePath-mismatch check)
 const HONO_BASE   = /\.basePath\s*\(\s*['"`]([^'"`]+)/g;
-const EXPRESS_USE = new RegExp(`(?:app|server)\\.use\\s*\\(\\s*['"\`]([^'"\`]+)['"\`]\\s*,\\s*((?:${ID}\\s*,\\s*)*${ID})\\s*[,)]`, 'g');
+const EXPRESS_USE = new RegExp(`(?:app|server)\\.use\\s*\\(\\s*['"\`]([^'"\`]+)['"\`]\\s*,\\s*((?:(?:${ID}|\\[[^\\]]*\\])\\s*,\\s*)*${ID})\\s*[,)]`, 'g');
 const FASTIFY_PRE = /fastify\.register\s*\([^,]+,\s*\{[^}]*prefix\s*:\s*['"`]([^'"`]+)/g;
 
 const SOURCE_EXTS = ['.js', '.ts', '.mjs', '.cjs', '.jsx', '.tsx'];
@@ -163,7 +163,7 @@ function scanBases(code, file, out) {
     while ((m = pattern.exec(code)) !== null) {
       if (!m[1] || m[1] === '/') continue;
       // `app.use('/api', x)`: x is a router when it is named like one or was assigned from a router factory.
-      if (pattern === EXPRESS_USE && !m[2].split(',').some((id) => CONVENTIONAL_ROUTER.test(id.trim()) || out.routerIdents.has(id.trim()))) continue;
+      if (pattern === EXPRESS_USE && !m[2].split(/[\s,[\]]+/).filter(Boolean).some((id) => CONVENTIONAL_ROUTER.test(id) || out.routerIdents.has(id))) continue;
       out.bases.add(m[1]);
       if (!out.baseFiles.has(m[1])) out.baseFiles.set(m[1], []);
       out.baseFiles.get(m[1]).push({ file, text: code, viaUse: pattern !== HONO_BASE });
@@ -187,7 +187,7 @@ function discoverRoutes(mod, root) {
     MOUNTED_IDENT.lastIndex = 0;
     let m;
     // `app.use('/v1', auth, x)` mounts x (and auth); `app.use(auth, x)` mounts x at '/'
-    while ((m = MOUNTED_IDENT.exec(code)) !== null) for (const id of m[2].split(',')) out.mounted.add(id.trim());
+    while ((m = MOUNTED_IDENT.exec(code)) !== null) for (const id of m[2].split(/[\s,[\]]+/).filter(Boolean)) out.mounted.add(id);
     for (const re of [LOCAL_FACTORY_FN, LOCAL_FACTORY_ARROW, LOCAL_FACTORY_EXPORT]) {
       re.lastIndex = 0;
       while ((m = re.exec(code)) !== null) out.factories.add(m[1]);
