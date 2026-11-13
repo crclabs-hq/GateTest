@@ -156,7 +156,7 @@ describe('foldValue — the constant a key spells, or null', () => {
 });
 
 describe('computedHiddenCall — judged on the per-file state', () => {
-  const st = (src) => ({ code: src.replace(/(['"`])((?:\\.|(?!\1).)*)\1/g, (m, q, body) => q + ' '.repeat(body.length) + q), raw: src });
+  const st = (src) => ({ code: src.replace(/(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g, (m, q, body) => q + ' '.repeat(body.length) + q), raw: src });
 
   it('fires on the computed forms and not on a plain lookup', () => {
     assert.strictEqual(computedHiddenCall(st(`globalThis['${EV}'](x)`)), true);
