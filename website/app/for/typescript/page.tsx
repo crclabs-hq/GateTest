@@ -4,6 +4,7 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 
 export const metadata: Metadata = {
   title: "TypeScript Code Quality & Strict Mode Enforcement — GateTest",
@@ -164,9 +165,7 @@ export default function TypeScriptPage() {
         }
         actions={
           <>
-            <Link href="/" className="btn-cta px-6 py-3 text-sm">
-              Scan My TypeScript Repo — From $29
-            </Link>
+            <ScanCta href="/" className="btn-cta px-6 py-3 text-sm" label="Scan My TypeScript Repo" />
             <Link href="/" className="btn-secondary px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -246,12 +245,10 @@ export default function TypeScriptPage() {
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
             Gate every PR against strictness regressions, circular imports, async anti-patterns, and 60+ more failure modes. One price per scan, no seats.
           </p>
-          <Link href="/" className="btn-cta px-8 py-4">
-            Scan My TypeScript Repo — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/" className="btn-cta px-8 py-4" label="Scan My TypeScript Repo" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time charge at checkout for per-scan tiers — no per-seat licensing. Continuous ($49/mo) is optional if you want every push scanned.
-          </p>
+          </p></PaidOnly>
         </div>
         <p className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-muted">
           <span>Also for:</span>

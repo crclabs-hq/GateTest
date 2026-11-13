@@ -4,6 +4,7 @@ import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 
 export const metadata: Metadata = {
   title: "GateTest vs GitHub Code Scanning — security plus the rest of the gate",
@@ -113,9 +114,7 @@ export default function GitHubCodeScanningPage() {
         }
         actions={
           <>
-            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
-              Scan My Repo — From $29
-            </Link>
+            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
             <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -247,15 +246,10 @@ export default function GitHubCodeScanningPage() {
             Get {TOTAL_MODULES} quality dimensions in one scan — security, performance, accessibility, AI safety,
             visual regression, and more. Same PR workflow as GitHub Code Scanning.
           </p>
-          <Link
-            href="/playground"
-            className="btn-cta inline-flex items-center justify-center px-8 py-4"
-          >
-            Scan My Repo — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time charge at checkout for scan tiers — no per-seat licensing. Continuous ($49/mo, org-flat) is the optional every-push plan.
-          </p>
+          </p></PaidOnly>
         </section>
         <ComparisonReviewed slug="github-code-scanning" />
       </div>

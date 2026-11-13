@@ -6,6 +6,14 @@ import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { PaidOnly } from "@/app/components/ScanCta";
+import { readSalesState } from "@/app/lib/sales-state";
+import { tierPrice } from "@/app/lib/format-price";
+
+/** The hosted-endpoint button label: the price appears only while sales are open. */
+function mcpButtonLabel(): string {
+  return readSalesState() === "open" ? `Get the hosted endpoint — ${tierPrice("mcp")} →` : "Get the hosted endpoint";
+}
 
 export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/mcp") },
@@ -137,7 +145,7 @@ export default function McpPage() {
         </>}
         actions={
           <>
-            <McpCheckoutButton label="Get the hosted endpoint — $29/mo →" />
+            <McpCheckoutButton label={mcpButtonLabel()} />
             <a href="#install" className="btn-secondary px-6 py-3 text-sm font-semibold rounded-xl">Install free locally</a>
           </>
         }
@@ -161,11 +169,13 @@ ${LOCAL_SERVER_CONFIG}`}
             Can&apos;t run npm — or want GateTest inside <span className="text-foreground font-semibold">your AI client on web and mobile</span>?
             The hosted endpoint runs the scans on our infrastructure and keeps your scan history.
           </p>
-          <div className="flex items-baseline gap-2 mt-4">
-            <span className="font-display text-4xl font-bold text-accent">$29</span>
-            <span className="text-muted text-sm">/ month — hosted endpoint</span>
-          </div>
-          <p className="text-muted text-xs mt-2">Cancel anytime · API key emailed when checkout completes · The local server stays free forever</p>
+          <PaidOnly>
+            <div className="flex items-baseline gap-2 mt-4">
+              <span className="font-display text-4xl font-bold text-accent">{tierPrice("mcp").replace("/mo", "")}</span>
+              <span className="text-muted text-sm">/ month — hosted endpoint</span>
+            </div>
+            <p className="text-muted text-xs mt-2">Cancel anytime · API key emailed when checkout completes · The local server stays free forever</p>
+          </PaidOnly>
         </div>
       </PageHero>
 
@@ -220,7 +230,7 @@ ${LOCAL_SERVER_CONFIG}`}
           The table shows the local server (<span className="font-mono">npx @gatetest/mcp-server</span>).
           On the <span className={EYES}>hosted endpoint</span>, five tools work with no key
           (check_health, list_modules, get_badge, scan_url, scan_repo); hosted scans, AI fix/diagnose,
-          and scan history need the $29/mo key.
+          and scan history need the key from the paid hosted endpoint.
         </>}
       >
         <div className="overflow-x-auto">
@@ -295,7 +305,7 @@ ${LOCAL_SERVER_CONFIG}`}
             Free on your machine: <span className="font-mono text-accent text-sm">npx -y @gatetest/mcp-server</span>.
             Want it in your AI client on web/mobile? Subscribe and your key arrives in seconds.
           </p>
-          <McpCheckoutButton label="Get the hosted endpoint — $29/mo →" />
+          <McpCheckoutButton label={mcpButtonLabel()} />
           <p className="text-muted text-xs mt-3">Cancel anytime · API key emailed when checkout completes · Local server free forever</p>
         </div>
       </Section>

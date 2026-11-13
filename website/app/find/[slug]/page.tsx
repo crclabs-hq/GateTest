@@ -11,6 +11,7 @@ import {
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -180,11 +181,9 @@ export default async function CwePage({ params }: PageParams) {
         {covered && (
           <div className="rounded-2xl border border-accent/20 bg-accent/5 p-8 text-center">
             <h2 className="font-display text-2xl font-bold text-foreground mb-3">Scan your repo for CWE-{cwe.id}</h2>
-            <p className="text-foreground-secondary mb-6">Free preview of findings. Pay per scan — no subscription required. AI auto-fix PR included on the Scan + Fix tier.</p>
+            <p className="text-foreground-secondary mb-6">Free preview of findings.<PaidOnly> Pay per scan — per-scan tiers need no subscription. AI auto-fix PR included on the Scan + Fix tier.</PaidOnly></p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <Link href="/#pricing" className="btn-cta px-6 py-3 text-sm">
-                Run a scan &mdash; from $29
-              </Link>
+              <ScanCta href="/#pricing" className="btn-cta px-6 py-3 text-sm" label="Run a scan" />
               <Link href="/find" className="btn-secondary px-6 py-3 text-sm">
                 Browse CWE Top 25
               </Link>

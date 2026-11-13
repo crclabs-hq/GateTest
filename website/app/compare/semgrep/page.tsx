@@ -4,6 +4,7 @@ import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import PageHero from "../../components/site/PageHero";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 
 export const metadata: Metadata = {
   title: `GateTest vs Semgrep — ${TOTAL_MODULES} modules vs pattern matching in 2026`,
@@ -115,9 +116,7 @@ export default function SemgrepPage() {
         }
         actions={
           <>
-            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
-              Scan My Repo — From $29
-            </Link>
+            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
             <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
               See All {TOTAL_MODULES} modules
             </Link>
@@ -250,15 +249,10 @@ export default function SemgrepPage() {
             Security, quality, accessibility, performance, IaC, AI safety — in one scan. AI review
             finds what no pattern covers. One-time payment per scan.
           </p>
-          <Link
-            href="/playground"
-            className="btn-cta inline-flex items-center justify-center px-8 py-4"
-          >
-            Scan My Repo — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
-          </p>
+          </p></PaidOnly>
         </section>
         <ComparisonReviewed slug="semgrep" />
       </div>

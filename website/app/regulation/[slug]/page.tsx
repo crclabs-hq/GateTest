@@ -12,6 +12,9 @@ import { SITE_URL } from "../../lib/site-url";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly, SalesLine } from "@/app/components/ScanCta";
+import { tierPrice } from "@/app/lib/format-price";
+import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -212,12 +215,13 @@ export default async function RegulationPage({ params }: PageParams) {
       </Section>
 
       <Section alt narrow title="Pricing">
+        <SalesLine className="mb-4" />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
-            { name: "Quick", price: "$29", blurb: "4 essential modules" },
-            { name: "Full", price: "$99", blurb: "All modules — scan only" },
-            { name: "Scan + Fix", price: "$199", blurb: "Full scan + AI auto-fix PR" },
-            { name: "Forensic", price: "$399", blurb: "Everything + correlation + report" },
+            { name: "Quick", price: tierPrice("quick"), blurb: "4 essential modules" },
+            { name: "Full", price: tierPrice("full"), blurb: `${FULL_SCAN_MODULES} of ${TOTAL_MODULES} modules — scan only` },
+            { name: "Scan + Fix", price: tierPrice("scan_fix"), blurb: "Full scan + AI auto-fix PR" },
+            { name: "Forensic", price: tierPrice("nuclear"), blurb: "Everything + correlation + report" },
           ].map((tier) => (
             <div key={tier.name} className="card p-5">
               <div className="text-xs uppercase tracking-wider text-muted mb-2">{tier.name}</div>
@@ -250,13 +254,11 @@ export default async function RegulationPage({ params }: PageParams) {
       <Section narrow>
         {/* CTA footer */}
         <div className="mb-12 rounded-2xl border border-accent/20 bg-accent/5 p-8 sm:p-10 text-center">
-          <h2 className="font-display text-3xl font-bold text-foreground mb-3">Try a $29 Quick scan on your repo</h2>
+          <h2 className="font-display text-3xl font-bold text-foreground mb-3"><PaidOnly closed="Try the free scan on your repo">{`Try a ${tierPrice("quick")} Quick scan on your repo`}</PaidOnly></h2>
           <p className="text-foreground-secondary mb-6 max-w-xl mx-auto">
-            See the {reg.name}-relevant findings on your own code in minutes. Free preview. Pay only if you ship the report.
+            See the {reg.name}-relevant findings on your own code in minutes. Free preview.<PaidOnly> Pay only if you ship the report.</PaidOnly>
           </p>
-          <Link href="/scan" className="btn-cta px-6 py-3 text-sm">
-            Start a scan &rarr;
-          </Link>
+          <ScanCta href="/scan" className="btn-cta px-6 py-3 text-sm" label="Start a scan" />
         </div>
 
         {/* Related regulations */}

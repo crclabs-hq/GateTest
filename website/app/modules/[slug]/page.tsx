@@ -11,6 +11,7 @@ import {
 import PageHero from "../../components/site/PageHero";
 import { availabilityFor } from "./availability";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -267,11 +268,9 @@ export default async function ModulePage({ params }: PageParams) {
         ) : (
           <section className="mb-12 v2-callout text-center py-8">
             <h2 className={`${h2} mb-3`}>Scan your repo for {pretty.toLowerCase()}</h2>
-            <p className="text-[var(--v2-muted)] mb-6">Free preview of the headline findings. Pay per scan, not per seat — one-time scans never auto-renew.</p>
+            <p className="text-[var(--v2-muted)] mb-6">Free preview of the headline findings.<PaidOnly> Pay per scan, not per seat — one-time scans never auto-renew.</PaidOnly></p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <Link href="/#pricing" className="v2-btn v2-btn-primary">
-                Run a scan &mdash; from $29
-              </Link>
+              <ScanCta href="/#pricing" className="v2-btn v2-btn-primary" label="Run a scan" />
               <Link href="/modules" className="v2-btn">
                 See all {totalModules} modules
               </Link>

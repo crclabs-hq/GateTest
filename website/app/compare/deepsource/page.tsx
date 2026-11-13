@@ -4,6 +4,7 @@ import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 
 export const metadata: Metadata = {
   title: "GateTest vs DeepSource — per-run pricing and a fix PR instead of a report",
@@ -112,9 +113,7 @@ export default function DeepSourcePage() {
         }
         actions={
           <>
-            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
-              Scan My Repo — From $29
-            </Link>
+            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
             <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -237,15 +236,10 @@ export default function DeepSourcePage() {
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
             {TOTAL_MODULES} modules and AI-powered review on Full ($99) and above. AI auto-fix PRs at Scan + Fix ($199) and Forensic Scan ($399). One-time payment per scan.
           </p>
-          <Link
-            href="/playground"
-            className="btn-cta inline-flex items-center justify-center px-8 py-4"
-          >
-            Scan My Repo — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
-          </p>
+          </p></PaidOnly>
         </section>
         <ComparisonReviewed slug="deepsource" />
       </div>

@@ -4,6 +4,7 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 
 const DESCRIPTION =
   "Security headers, SQL injection detection, N+1 queries, resource leaks, SSRF vulnerabilities, ReDoS patterns, race conditions — GateTest covers the Node.js failure modes linters miss.";
@@ -191,9 +192,7 @@ export default function NodeJsPage() {
         }
         actions={
           <>
-            <Link href="/" className="btn-cta px-6 py-3 text-sm">
-              Scan My Node.js App — From $29
-            </Link>
+            <ScanCta href="/" className="btn-cta px-6 py-3 text-sm" label="Scan My Node.js App" />
             <Link href="/" className="btn-secondary px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -255,12 +254,10 @@ export default function NodeJsPage() {
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
             SSRF, N+1, race conditions, resource leaks, ReDoS — GateTest catches the Node.js failure modes that survive code review. One-time payment per scan.
           </p>
-          <Link href="/" className="btn-cta px-8 py-4">
-            Scan My Node.js App — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/" className="btn-cta px-8 py-4" label="Scan My Node.js App" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time payment per scan via Stripe — no auto-renew on per-scan tiers. Continuous ($49/mo) is the optional subscription for every-push scanning.
-          </p>
+          </p></PaidOnly>
         </div>
         <p className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-muted">
           <span>Also for:</span>

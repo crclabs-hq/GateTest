@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "Free website security scan — GateTest",
   description:
-    "Scan any public URL for missing security headers, TLS misconfig, exposed files, accessibility and SEO problems. Free preview, full report from $29.",
+    "Scan any public URL for missing security headers, TLS misconfig, exposed files, accessibility and SEO problems. Free preview.",
   alternates: { canonical: "/scan/url" },
   openGraph: {
     title: "Free website security scan — GateTest",
