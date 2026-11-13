@@ -191,6 +191,18 @@ describe('scan/recommend: limiter first, typed url, null body, price from its on
     }
     assert.strictEqual(calls.resolve, 0);
   });
+  it('the limiter is the publicApi preset (30/min), not webScan: UrlScanFlow calls this on a debounce', () => {
+    const seen = [];
+    loadTsRoute('app/api/scan/recommend/route.ts', {
+      'next/server': NEXT,
+      '@/app/lib/db-rate-limit': { dbLimiter: (o) => { seen.push(o); return { guard: async () => ({ allowed: true }) }; } },
+      '@/app/lib/ssrf-guard': {}, '@/app/lib/url-stack-detector': {},
+    });
+    assert.deepStrictEqual(seen.map((o) => [o.namespace, o.preset]), [['scan-recommend', 'publicApi']]);
+    const { PRESETS } = require('../lib/rate-limit');
+    assert.ok(PRESETS.publicApi.maxRequests >= 30 && PRESETS.publicApi.windowMs === 60_000);
+    assert.ok(PRESETS.publicApi.maxRequests > PRESETS.webScan.maxRequests, 'control: webScan is the stricter preset');
+  });
   it('control: a valid url passes and the fallback price is the recommender table, not a typed number', async () => {
     const { route, calls } = load(allowed);
     const r = await route.POST(jsonReq({ url: 'https://example.com' }));
@@ -216,12 +228,12 @@ function socketDoubles(lookupImpl) {
       if (typeof opts.lookup !== 'function') { dials.push({ pinned: false, err: null, address: 'unpinned' }); s.emit('error', new Error('x')); return; }
       opts.lookup('rebind.example.com', {}, (err, address) => {
         dials.push({ pinned: true, err: err ? err.message : null, address });
-        s.emit('error', err || new Error('stop'));
+        setImmediate(() => s.emit('error', err || new Error('stop')));
       });
     };
     return s;
   };
-  const tls = { connect(opts, cb) { const s = sock(); if (typeof opts.lookup !== 'function') { dials.push({ pinned: false, err: null, address: 'unpinned' }); } else { opts.lookup(opts.host, {}, (err, address) => { dials.push({ pinned: true, err: err ? err.message : null, address }); if (err) s.emit('error', err); else setImmediate(cb); }); } return s; } };
+  const tls = { connect(opts, cb) { const s = sock(); if (typeof opts.lookup !== 'function') { dials.push({ pinned: false, err: null, address: 'unpinned' }); } else { opts.lookup(opts.host, {}, (err, address) => { dials.push({ pinned: true, err: err ? err.message : null, address }); setImmediate(() => { if (err) s.emit('error', err); else cb(); }); }); } return s; } };
   const dnsErr = (...a) => a[a.length - 1](new Error('ENOTFOUND'));
   const dns = { resolve4: dnsErr, resolve6: dnsErr, resolveMx: dnsErr, resolveTxt: dnsErr, lookup: dnsErr };
   return { dials, mods: { https: { request }, http: { request }, tls, dns } };
@@ -306,6 +318,28 @@ describe('scan/server and scan/nuclear: limiter before DNS, typed url, rebinding
     const r = await route.POST(jsonReq({ url: 'https://rebind.example.com' }));
     assert.deepStrictEqual(probes, [], 'no TCP probe to the private address');
     assert.ok(r.body.findings.some((f) => f.title === 'Host resolves to a non-public address'));
+  });
+  it('nuclear: every HTTP request (timedHttp) and the TLS inspection carry the guarded lookup', async () => {
+    const { route, dials } = loadNuclear({ resolveTo: '93.184.216.34', order: [] });
+    await route.POST(jsonReq({ url: 'https://example.com' }));
+    assert.ok(dials.length >= 2, `expected http and tls dials, saw ${dials.length}`);
+    assert.deepStrictEqual(dials.filter((d) => !d.pinned), [], 'a socket was opened without lookup: guardedLookup');
+  });
+  it('nuclear: a rebinding name is refused at connect on the HTTP path too', async () => {
+    const { dials, mods } = socketDoubles(rebindLookup);
+    const order = [];
+    const guard = okGuard(order);
+    guard.guardedLookup = makeGuardedLookup({ lookup: rebindLookup });
+    const route = loadTsRoute('app/api/scan/nuclear/route.ts', {
+      'next/server': NEXT, '@/app/lib/ssrf-guard': guard,
+      '@/app/lib/trace-redirects': { traceRedirects: async () => ({ chain: [], blocked: null }) },
+      '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+      https: mods.https, http: mods.http, tls: mods.tls, dns: { ...mods.dns, resolve4: (h, cb) => cb(null, ['93.184.216.34']) },
+      net: { Socket: class extends EventEmitter { setTimeout() {} destroy() {} connect() { setImmediate(() => this.emit('connect')); } } },
+    });
+    await route.POST(jsonReq({ url: 'https://rebind.example.com' }));
+    assert.ok(dials.length >= 2);
+    for (const d of dials) { assert.strictEqual(d.pinned, true); assert.strictEqual(d.err, 'resolves-to-private-address'); }
   });
   it('nuclear control: a public second resolution is probed', async () => {
     const { route, probes } = loadNuclear({ resolveTo: '93.184.216.34', order: [] });
