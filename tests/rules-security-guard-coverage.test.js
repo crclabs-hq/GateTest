@@ -78,6 +78,7 @@ describe('path traversal: the guard must cover the sink variable', () => {
   });
   it('CONTROL: positive guard enclosing the sink stays quiet', () => {
     const f = traversal([
+      "const allowedFiles = ['a.txt', 'b.txt'];",
       'function h(req, res) {',
       '  if (allowedFiles.includes(req.query.name)) {',
       '    fs.readFile(base + req.query.name, cb);',

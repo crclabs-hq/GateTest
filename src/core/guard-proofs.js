@@ -3,44 +3,61 @@
  * What a guard is WORTH (split from guard-coverage.js): executing a regex
  * guard on the strings it must keep out, deciding whether a `.has()` / `in`
  * list is visible and clean, finding the same-file helpers a guard calls and
- * judging whether their bodies really check their parameter, and the probes
- * and helper proofs for each rule (traversal, prototype pollution).
+ * (the helpers' MEANING is judged from what they return, in guard-coverage.js),
+ * and the probes for each rule (traversal, prototype pollution).
  */
 
-const { esc, references } = require('./guard-text');
+const { references } = require('./guard-text');
+const { regexAdmissible } = require('./regex-admission');
 
 const BUILTIN_CALLS = /^(?:typeof|String|Number|Boolean|parseInt|parseFloat|isNaN|isFinite|Array\.isArray|Number\.isNaN|Number\.isFinite|Number\.isInteger|JSON\.\w+|Object\.\w+|decodeURIComponent|encodeURIComponent|require|console\.\w+|log|Buffer\.\w+|path\.(?:join|resolve|normalize|basename|dirname|extname))$/;
 
 // ---- what a test is worth: regexes, lists, helpers ---------------------
 
 const POISON_WORD_RE = /__proto__|\bconstructor\b|\bprototype\b/;
-const ALLOW_NAME_RE = /allow|safe|white|valid|known|permit/i;
 const REGEX_LITERAL_RE = /\/(?![*/])((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\n\\[])+)\/([a-z]*)(?=\s*\.\s*test\s*\()/g;
-const MAX_REGEX_LEN = 120;
+
+/** Every regex literal that is the receiver of a `.test(`, with its source and flags. */
+function regexLiterals(raw) {
+  const re = new RegExp(REGEX_LITERAL_RE.source, 'g');
+  const out = [];
+  let m;
+  while ((m = re.exec(raw)) !== null) out.push({ source: m[1], flags: m[2] });
+  return out;
+}
+
+const defaultExecute = (rx, probe) => rx.test(probe);
 
 /**
  * Examine the regex literal a `/…/.test(x)` guard uses by EXECUTING it on the
  * strings it must keep out. It is a guard only if it is fully anchored (^…$,
- * no `m` flag) and matches none of `probes`: for a path, `..` steps; for a
- * key, `__proto__` (and `constructor`/`prototype` two levels deep).
- * `/^[\w./-]+$/` lets `../..` through, `/\.txt$/` is not anchored, `/^\w+$/`
- * matches `__proto__`: none of those is a guard. A computed or non-literal
- * regex cannot be examined and does not count.
+ * no `m` flag), ADMITTED by the static check in regex-admission.js, and
+ * matches none of `probes`. Nothing from a scanned repository is executed
+ * until it is shown cheap: V8 cannot time out a synchronous regex, so an
+ * unadmitted pattern is "not verifiable" and does not count. `/^[\w./-]+$/`
+ * lets `../..` through, `/\.txt$/` is not anchored, `/^\w+$/` matches
+ * `__proto__`: none of those is a guard. A computed regex is never executed.
+ *
+ * @param {string} raw condition text
+ * @param {string[]} probes strings the guard must reject
+ * @param {(rx: RegExp, probe: string) => boolean} [execute] injected for tests
  */
-function regexGuards(raw, probes) {
+function regexGuards(raw, probes, execute = defaultExecute) {
   if (!probes || probes.length === 0) return false;
-  const re = new RegExp(REGEX_LITERAL_RE.source, 'g');
-  let m;
-  while ((m = re.exec(raw)) !== null) {
-    const [, source, flags] = m;
-    if (source.length > MAX_REGEX_LEN || flags.includes('m')) continue;
-    if (!source.startsWith('^') || !/(?<!\\)\$$/.test(source)) continue;
+  for (const { source, flags } of regexLiterals(raw)) {
+    if (flags.includes('m') || !source.startsWith('^') || !/(?<!\\)\$$/.test(source)) continue;
+    if (!regexAdmissible(source)) continue;
     try {
       const rx = new RegExp(source, flags.replace(/[gy]/g, ''));
-      if (!probes.some((p) => rx.test(p))) return true;
+      if (!probes.some((probe) => execute(rx, probe))) return true;
     } catch { /* an unparseable regex proves nothing */ }
   }
   return false;
+}
+
+/** Does a `/…/.test(` guard in `raw` use a regex too complex to verify (so it cannot count)? */
+function hasUnverifiableRegex(raw) {
+  return regexLiterals(raw).some(({ source, flags }) => flags.includes('m') || !regexAdmissible(source));
 }
 
 const declCache = new WeakMap();
@@ -59,18 +76,23 @@ function declarations(masked) {
 }
 
 /**
- * Is `name` a list whose members are VISIBLE in this file and hold no poison
- * word and no `..`? An undeclared name counts only when it names an allow-list
- * (it is then imported or injected, and its contents are unknowable); a name
- * declared as anything but a literal collection does not.
+ * Is `name` a list whose members are VISIBLE and hold no poison word and no
+ * `..`? A name counts only when it is declared in this file as a literal
+ * collection, or is imported from a relative file (ONE hop, `ctx.resolve`)
+ * where it is declared as one. An undeclared, unresolvable, non-literal or
+ * runtime-filled list does not count, whatever it is called.
  */
 function isVisibleAllowList(name, ctx) {
-  const last = name.split('.').pop();
   const at = name.includes('.') ? undefined : declarations(ctx.masked).get(name);
-  if (at === undefined) return ALLOW_NAME_RE.test(last);
-  const text = ctx.lines.slice(at, at + 20).join('\n');
-  const body = /=\s*(?:Object\.freeze\(\s*)?(?:new\s+(?:Set|Map)\(\s*)?(\[[\s\S]*?\]|\{[\s\S]*?\})/.exec(text);
-  return !!body && !POISON_WORD_RE.test(body[1]) && !/['"`]\.\.['"`]/.test(body[1]);
+  if (at === undefined) {
+    const t = !name.includes('.') && ctx.resolve ? ctx.resolve(name) : null;
+    return !!t && isVisibleAllowList(t.name, { lines: t.lines, masked: t.masked, resolve: null });
+  }
+  const first = ctx.lines[at] || '';
+  const text = [first.slice(first.indexOf('=')), ...ctx.lines.slice(at + 1, at + 20)].join('\n');
+  // Anchored at the declaration's own `=`: `new Set()` (filled at runtime) is not a literal.
+  const body = /^=\s*(?:Object\.freeze\(\s*)?(?:new\s+(?:Set|Map)\(\s*)?(\[[\s\S]*?\]|\{[\s\S]*?\})/.exec(text);
+  return !!body && !POISON_WORD_RE.test(body[1]) && !/\.\./.test(body[1]);
 }
 
 /** `NAME.has(x)` / `NAME.includes(x)` / `x in NAME` / `['a','b'].includes(x)` that is a real allow-list. */
@@ -113,7 +135,7 @@ function functionDefs(masked, lines) {
     } else if (!defs.has(name)) {
       const stop = text.slice(from).search(/;|\n/);
       const to = from + (stop === -1 ? text.length : stop);
-      defs.set(name, { params, body: rawText.slice(from, to), code: text.slice(from, to) });
+      defs.set(name, { params, body: rawText.slice(from, to), code: text.slice(from, to), expr: true });
     }
   }
   defCache.set(masked, defs);
@@ -134,55 +156,16 @@ function callsOn(masked, refs) {
   return out;
 }
 
-/**
- * A call of a helper counts only when it is PROVABLY a check: the helper is
- * defined in this file and `proveHelper(body, parameterName)` finds a real
- * check of its own parameter in the body. A helper that returns its input,
- * always returns true, or cannot be found (imported, a method) proves nothing.
- */
-function provenHelperCall(masked, refs, ctx) {
-  if (!ctx.proveHelper) return false;
-  const defs = functionDefs(ctx.masked, ctx.lines);
-  return callsOn(masked, refs).some((c) => {
-    const def = defs.get(c.name);
-    const param = def && def.params[c.argIndex];
-    return !!param && ctx.proveHelper(def.body, param);
-  });
-}
-
 // ---- presets: what proves a helper / regex for each rule ---------------
 
-const TRAVERSAL_PROBES = ['..', '../x', 'a/../b', '../..', '..\\x'];
+// A path guard must keep out every way of stepping up: leading, trailing, repeated, dotted and backslash forms.
+const TRAVERSAL_PROBES = ['..', '../x', 'a/../b', '../..', 'a/..', 'a/../..', 'x/../y/..', 'a/./../b', '..\\x', 'a\\..', 'a\\..\\b'];
+// Absolute paths: only a threat when the sink uses the value as the WHOLE path.
+const ABSOLUTE_PROBES = ['/etc/passwd', 'C:\\x', '\\\\srv\\x'];
 const KEY_PROBES = ['__proto__'];
 const KEY_PROBES_DEEP = ['__proto__', 'constructor', 'prototype'];
 
-const paramRef = (param) => new RegExp(`(?<![\\w$.])${esc(param)}(?![\\w$])`);
-
-/** A same-file helper's body really checks its own parameter as a path. */
-function traversalHelperProves(body, param) {
-  if (!param || !paramRef(param).test(body)) return false;
-  const p = esc(param);
-  const prefixed = new RegExp(`${p}\\s*\\.\\s*startsWith\\s*\\(\\s*(?:[A-Za-z_$][\\w$.]*|['"\`][^'"\`]{2,}['"\`])`).test(body)
-    && !new RegExp(`${p}\\s*\\.\\s*startsWith\\s*\\(\\s*${p}\\b`).test(body);
-  const dotdot = new RegExp(`${p}\\s*\\.\\s*(?:includes|indexOf)\\s*\\(\\s*['"\`]\\.\\.['"\`]`).test(body);
-  const contained = /\bstartsWith\s*\(/.test(body) && /\b(?:resolve|normalize|join|relative|realpath\w*)\s*\([^)]*/.test(body);
-  return prefixed || dotdot || contained
-    || new RegExp(`\\bbasename\\s*\\(\\s*${p}\\b`).test(body)
-    || new RegExp(`\\.\\s*(?:has|includes)\\s*\\(\\s*${p}\\b`).test(body)
-    || (new RegExp(`\\.test\\s*\\(\\s*${p}\\b`).test(body) && regexGuards(body, TRAVERSAL_PROBES));
-}
-
-/** A same-file helper's body really checks its own parameter as an object key. */
-function pollutionHelperProves(body, param) {
-  if (!param || !paramRef(param).test(body)) return false;
-  const p = esc(param);
-  return /['"`](?:__proto__|constructor|prototype)['"`]/.test(body)
-    || new RegExp(`hasOwn(?:Property)?\\b[^;]*\\b${p}\\b`).test(body)
-    || (new RegExp(`\\.test\\s*\\(\\s*${p}\\b`).test(body) && regexGuards(body, KEY_PROBES));
-}
-
-
 module.exports = {
-  regexGuards, listAllows, functionDefs, callsOn, provenHelperCall,
-  TRAVERSAL_PROBES, KEY_PROBES, KEY_PROBES_DEEP, traversalHelperProves, pollutionHelperProves,
+  regexGuards, hasUnverifiableRegex, listAllows, functionDefs, callsOn,
+  TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP,
 };

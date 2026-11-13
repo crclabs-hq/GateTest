@@ -33,10 +33,10 @@
  */
 
 const { norm, esc, word, references, closeParen } = require('./guard-text');
+const { functionDefs } = require('./guard-proofs');
 const {
-  regexGuards, listAllows, functionDefs, callsOn, provenHelperCall,
-  TRAVERSAL_PROBES, KEY_PROBES, KEY_PROBES_DEEP, traversalHelperProves, pollutionHelperProves,
-} = require('./guard-proofs');
+  rejects, accepts, provenHelperCall, helperCalls, assertingCall,
+} = require('./guard-polarity');
 
 const MAX_BACK = 40;
 const MAX_SPAN = 12;
@@ -48,7 +48,6 @@ const DECODE_RE = /\bdecodeURI(?:Component)?\b|\bunescape\b|\batob\b|\bBuffer\s*
 const REPLACE_CALL_RE = /\.\s*replace(?:All)?\s*\(/;
 const ASSIGN_RE = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.*)$/;
 const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([^;]*?)\s*;?\s*$/;
-const WEAK_PREFIXES = new Set(['', '/', '\\', '.', './']);
 
 /** Normalised request-data expressions found on a masked line. */
 function taintedExpressions(maskedLine, rootRe) {
@@ -138,111 +137,18 @@ function carriers(masked, lines, sinkIdx, exprs, isGuardOp) {
   return { recs, assigns };
 }
 
-// ---- condition polarity -------------------------------------------------
-
-/** Split `{m, r}` (masked, raw; same offsets) at top-level `op`. */
-function splitTop(m, r, op) {
-  const parts = [];
-  let depth = 0;
-  let from = 0;
-  for (let k = 0; k < m.length; k++) {
-    const ch = m[k];
-    if (ch === '(' || ch === '[' || ch === '{') depth++;
-    else if (ch === ')' || ch === ']' || ch === '}') depth--;
-    else if (depth === 0 && m.startsWith(op, k)) {
-      parts.push({ m: m.slice(from, k), r: r.slice(from, k) });
-      from = k + op.length;
-      k += op.length - 1;
-    }
-  }
-  parts.push({ m: m.slice(from), r: r.slice(from) });
-  return parts;
-}
-
-/** Trim whitespace and strip balanced outer parentheses (keeping offsets in step). */
-function strip(p) {
-  let { m, r } = p;
-  for (;;) {
-    const lead = m.length - m.trimStart().length;
-    m = m.trim(); r = r.slice(lead, lead + m.length);
-    if (m.startsWith('(') && closeParen(m, 0) === m.length - 1) { m = m.slice(1, -1); r = r.slice(1, -1); } else return { m, r };
-  }
-}
-
 /** Names of helpers called on the guarded value that could NOT be shown to validate it. */
-function unprovenHelpers(lines, masked, sinkIdx, tainted, proveHelper) {
-  const ctx = { lines, masked, proveHelper, refs: tainted };
+function unprovenHelpers({ lines, masked, sinkIdx, tainted, probes = null, resolve = null }) {
+  const ctx = { lines, masked, probes, resolve, refs: tainted, denyNames: [] };
   const names = [];
   for (let g = sinkIdx - 1; g >= Math.max(0, sinkIdx - MAX_BACK); g--) {
-    const stmt = /\bif\s*\(/.test(masked[g] || '') ? ifAt(masked, lines, g) : null;
-    if (!stmt) continue;
-    for (const c of callsOn(stmt.m, tainted)) {
-      if (!provenHelperCall(stmt.m, tainted, ctx) && !names.includes(c.name)) names.push(c.name);
+    const stmt = /\bif\s*\(|\w\s*\(/.test(masked[g] || '') ? ifAt(masked, lines, g) : null;
+    const code = stmt ? stmt.m : masked[g] || '';
+    for (const c of helperCalls(code, ctx)) {
+      if (c.verdict === null && !names.includes(c.name)) names.push(c.name);
     }
   }
   return names;
-}
-
-/** Kind and polarity of one leaf test: deny-list style or allow-list style. */
-function leafKind(p, ctx) {
-  let { m, r } = strip(p);
-  let neg = false;
-  while (m.startsWith('!') && m[1] !== '=') { neg = !neg; ({ m, r } = strip({ m: m.slice(1), r: r.slice(1) })); }
-  if (/\)\s*===?\s*false\s*$/.test(r)) { neg = !neg; r = r.replace(/\s*===?\s*false\s*$/, ''); m = m.replace(/\s*===?\s*false\s*$/, ''); }
-  else if (/\)\s*===?\s*true\s*$/.test(r)) { r = r.replace(/\s*===?\s*true\s*$/, ''); m = m.replace(/\s*===?\s*true\s*$/, ''); }
-  if (/indexOf\s*\([^)]*\)\s*(?:===?|<)\s*(?:-1|0)\b/.test(r) && !/indexOf\s*\([^)]*\)\s*===?\s*0\b/.test(r)) neg = !neg;
-  if (/(?:!==|!=)\s*['"`](?:__proto__|constructor|prototype)['"`]|['"`](?:__proto__|constructor|prototype)['"`]\s*(?:!==|!=)/.test(r)) neg = !neg;
-  const deny = ctx.denyNames.some((n) => word(n).test(m)) || /['"`]\.\.['"`]/.test(r)
-    || /['"`](?:__proto__|constructor|prototype)['"`]/.test(r);
-  if (deny) return { kind: 'deny', neg };
-  if (/\bstartsWith\s*\(/.test(r) && weakPrefix(r, ctx)) return { kind: 'none', neg };
-  const allow = /\b(?:hasOwnProperty|hasOwn)\b|\.startsWith\s*\(/.test(m)
-    || (/\.test\s*\(/.test(m) && regexGuards(r, ctx.probes))
-    || listAllows(m, r, ctx)
-    || provenHelperCall(m, ctx.refs, ctx);
-  return allow ? { kind: 'allow', neg } : { kind: 'none', neg };
-}
-
-/** `x.startsWith('/')`, `startsWith('')`, `startsWith(<attacker value>)` prove nothing. */
-function weakPrefix(raw, ctx) {
-  const arg = (raw.match(/\bstartsWith\s*\(\s*([^,)]*)/) || [])[1];
-  if (arg === undefined) return false;
-  const lit = arg.trim().match(/^(['"`])(.*)\1$/);
-  if (lit) return WEAK_PREFIXES.has(lit[2]);
-  return ctx.refs.some((e) => references(arg, e));
-}
-
-/** `!( … )` around a group: its polarity is the group's, inverted. */
-function negatedGroup(p) {
-  const s = strip(p);
-  if (!s.m.startsWith('!') || s.m[1] === '=') return null;
-  const inner = { m: s.m.slice(1).trim(), r: s.r.slice(1).trim() };
-  return inner.m.startsWith('(') && closeParen(inner.m, 0) === inner.m.length - 1 ? inner : null;
-}
-
-/** True when the condition, being TRUE, means the value was rejected. */
-function rejects(p, ctx) {
-  const group = negatedGroup(p);
-  if (group) return accepts(group, ctx);
-  const s = strip(p);
-  const ors = splitTop(s.m, s.r, '||');
-  if (ors.length > 1) return ors.some((o) => rejects(o, ctx));
-  if (splitTop(s.m, s.r, '&&').length > 1) return false;
-  const k = leafKind(p, ctx);
-  return (k.kind === 'deny' && !k.neg) || (k.kind === 'allow' && k.neg);
-}
-
-/** True when the condition, being TRUE, means the value was accepted. */
-function accepts(p, ctx) {
-  const group = negatedGroup(p);
-  if (group) return rejects(group, ctx);
-  const s = strip(p);
-  const ors = splitTop(s.m, s.r, '||');
-  if (ors.length > 1) return ors.every((o) => accepts(o, ctx));
-  const ands = splitTop(s.m, s.r, '&&');
-  if (ands.length > 1) return ands.some((o) => accepts(o, ctx));
-  const k = leafKind(p, ctx);
-  return (k.kind === 'deny' && k.neg) || (k.kind === 'allow' && !k.neg);
 }
 
 // ---- statements ---------------------------------------------------------
@@ -340,7 +246,7 @@ function expandChecks(cond, checks) {
 
 /** The context leafKind judges a test in. */
 function kindContext(ctx, refs) {
-  return { refs, denyNames: ctx.denyNames, lines: ctx.lines, masked: ctx.masked, probes: ctx.probes, proveHelper: ctx.proveHelper };
+  return { refs, denyNames: ctx.denyNames, lines: ctx.lines, masked: ctx.masked, probes: ctx.probes, resolve: ctx.resolve };
 }
 
 function ifCovers(ctx, g, stmt) {
@@ -390,6 +296,12 @@ function assertCovers(ctx, g) {
     && accepts(inner, kindContext(ctx, refs)) && scopeStaysOpen(ctx.masked, g, ctx.sinkIdx, am.index);
 }
 
+/** `assertSafePath(value);` — a helper that throws on a bad value, called as a bare statement that dominates the sink. */
+function helperAssertCovers(ctx, g) {
+  const { refs } = refsAt(ctx, g);
+  return assertingCall(ctx.masked[g] || '', refs, kindContext(ctx, refs)) && scopeStaysOpen(ctx.masked, g, ctx.sinkIdx, 0);
+}
+
 /** `A || abort(res);` — continues only when A holds, if `abort` is a function in this file that throws or exits. */
 function orExitCovers(ctx, g) {
   const code = ctx.masked[g] || '';
@@ -415,12 +327,11 @@ function orExitCovers(ctx, g) {
  *        means REJECT), e.g. a `BLOCKED` array of `__proto__`/`constructor`
  * @param {string[]} [a.probes] strings a `/^…$/.test(x)` guard must reject
  *        (path steps, poison keys); with none, no regex counts as a guard
- * @param {(body: string, param: string) => boolean} [a.proveHelper] does a
- *        same-file helper's body really check its parameter? Without it, no
- *        helper call counts as a guard
+ * @param {(name: string) => ({lines, masked, name}|null)} [a.resolve] one-hop
+ *        lookup of a name imported from a relative file (lists, helpers)
  * @returns {boolean} true when a guard on the SAME value dominates the sink
  */
-function guardCoversSink({ lines, masked, sinkIdx, tainted, isGuardOp, denyNames = [], probes = null, proveHelper = null }) {
+function guardCoversSink({ lines, masked, sinkIdx, tainted, isGuardOp, denyNames = [], probes = null, resolve = null }) {
   if (!tainted || tainted.length === 0) return false;
   const sinkCode = masked[sinkIdx] || '';
   const sameLine = isGuardOp(sinkCode, lines[sinkIdx] || '') && /&&|\?|\|\|/.test(sinkCode)
@@ -434,11 +345,11 @@ function guardCoversSink({ lines, masked, sinkIdx, tainted, isGuardOp, denyNames
     if (!ctx) {
       const { recs, assigns } = carriers(masked, lines, sinkIdx, tainted, isGuardOp);
       const decodes = tainted.some((e) => wrappedBy(sinkCode, e, DECODE_RE) || new RegExp(`(?<![\\w$.])${esc(e)}\\s*${REPLACE_CALL_RE.source}`).test(norm(sinkCode)));
-      ctx = { lines, masked, sinkIdx, tainted, isGuardOp, denyNames, probes, proveHelper, recs, assigns, decodes };
+      ctx = { lines, masked, sinkIdx, tainted, isGuardOp, denyNames, probes, resolve, recs, assigns, decodes };
     }
     const stmt = ifAt(masked, lines, g);
     const covered = stmt ? ifCovers(ctx, g, stmt)
-      : /\bswitch\s*\(/.test(code) ? switchCovers(ctx, g, refsAt(ctx, g).refs) : (assertCovers(ctx, g) || orExitCovers(ctx, g));
+      : /\bswitch\s*\(/.test(code) ? switchCovers(ctx, g, refsAt(ctx, g).refs) : (assertCovers(ctx, g) || orExitCovers(ctx, g) || helperAssertCovers(ctx, g));
     if (covered) return true;
   }
   return false;
@@ -455,6 +366,5 @@ function narrowedBySwitch(lines, masked, idx, names) {
 
 module.exports = {
   guardCoversSink, taintedExpressions, wrappedBy, references, carriers, unwrapValue, narrowedBySwitch,
-  functionDefs, unprovenHelpers, regexGuards,
-  TRAVERSAL_PROBES, KEY_PROBES, KEY_PROBES_DEEP, traversalHelperProves, pollutionHelperProves,
+  functionDefs, unprovenHelpers,
 };

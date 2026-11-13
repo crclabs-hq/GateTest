@@ -22,6 +22,14 @@ const DECIDED = {
   y19: 'no rule matches a bare `masterKey` name; main is quiet too (pre-existing recall gap, not an exemption)',
   y21: 'the apiKey rule needs the name to END at key (`api_key_write` never matches); main is quiet too',
   y22: 'the apiKey rule needs the name to end at key (`apikey_admin` never matches); main is quiet too',
+  b02: 'an UNDECLARED list that is merely NAMED like an allow-list proves nothing; only a literal list in this file or one hop through a relative import counts',
+  b03: 'as b02 (allowList.has with no visible members)',
+  d01: 'as b02 (allowed.includes with no visible members)',
+  t05: 'as b02 (validated.has: a name is not a proof)',
+  u09: 'as b02 (ALLOWED.includes with no visible members)',
+  re02: 'a quantified group is not admitted for execution (ReDoS safety): the pattern is "not verifiable" and fires',
+  re11: 'a lookahead is not admitted for execution (ReDoS safety): fires',
+  re12: 'a quantified group is not admitted for execution (ReDoS safety): fires',
   b01: 'a bare helper STATEMENT (assertSafePath(x);) is not provably a guard: it may not throw',
   b22: 'a schema.parse(x) STATEMENT is not provably a guard of the raw value used at the sink',
   x07: 'Koa `ctx.body = ...` is not a res.send/write/end sink; not claimed',
@@ -70,10 +78,10 @@ function expectCases(label, cases, firedMap) {
 const dir = path.join(__dirname, 'helpers', 'rules-security-cases');
 const load = (n) => require(path.join(dir, n));
 
-const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js')];
+const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js'), ...load('traversal-r3.js'), ...load('traversal-r3-far.js')];
 expectCases('path traversal (reviewer cases)', traversal, flagged(traversal, (r, s) => new SecurityModule()._checkPathTraversal(r, s)));
 
-const pollution = [...load('pollution.js'), ...load('pollution-regex.js'), ...load('pollution-deep.js')];
+const pollution = [...load('pollution.js'), ...load('pollution-regex.js'), ...load('pollution-deep.js'), ...load('pollution-r3.js')];
 expectCases('prototype pollution (reviewer cases)', pollution, flagged(pollution, (r, s) => new SecurityModule()._checkPrototypePollution(r, s)));
 
 const xss = [...load('xss.js'), ...load('xss-escaper-argument.js'), ...load('xss-context.js')];

@@ -43,8 +43,11 @@ const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
 const {
   guardCoversSink, taintedExpressions, wrappedBy, unprovenHelpers,
-  TRAVERSAL_PROBES, KEY_PROBES, KEY_PROBES_DEEP, traversalHelperProves, pollutionHelperProves,
 } = require('../core/guard-coverage');
+const {
+  TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP, hasUnverifiableRegex,
+} = require('../core/guard-proofs');
+const { makeImportResolver } = require('../core/import-resolve');
 const { gitignoreCovers } = require('../core/gitignore-covers');
 // REQUEST_DATA_RE: the one definition of "request data" for the sink rules.
 const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
@@ -1233,6 +1236,7 @@ class SecurityModule extends BaseModule {
    */
   _checkPrototypePollution(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
+    const importCache = new Map(); // one-hop imports, per run
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
 
     // `something[req.body…] = ` / `[req.query…]` / `[req.params…]`, also
@@ -1258,7 +1262,8 @@ class SecurityModule extends BaseModule {
         const m = (masked[i] || '').match(SINK_RE);
         if (!m) continue;
 
-        if (this._pollutionGuarded(lines, masked, i, m[0])) continue;
+        const resolve = makeImportResolver({ projectRoot, file, lines, cache: importCache });
+        if (this._pollutionGuarded(lines, masked, i, m[0], resolve)) continue;
 
         result.addCheck(`security:prototype-pollution:${relPath}:${i + 1}`, false, {
           file: relPath,
@@ -1266,7 +1271,7 @@ class SecurityModule extends BaseModule {
           line: i + 1,
           column: m.index,
           severity: 'error',
-          message: `${relPath}:${i + 1} CRITICAL: user-controlled key written straight into an object — a request supplying "__proto__" poisons Object for the whole process`,
+          message: `${relPath}:${i + 1} CRITICAL: user-controlled key written straight into an object — a request supplying "__proto__" poisons Object for the whole process${this._guardNotes(lines, masked, i, taintedExpressions(m[0], REQUEST_DATA_RE), KEY_PROBES, resolve)}`,
           suggestion: 'Reject __proto__/constructor/prototype keys, or store user-keyed data in a `new Map()` / `Object.create(null)` instead of a plain object.',
         });
         break; // one finding per file; the remedy is the same throughout
@@ -1298,6 +1303,7 @@ class SecurityModule extends BaseModule {
    */
   _checkPathTraversal(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
+    const importCache = new Map(); // one-hop imports, per run
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
 
     const FS_SINK_RE = new RegExp(String.raw`\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\([^)]*${REQUEST_DATA_RE.source}`);
@@ -1323,7 +1329,8 @@ class SecurityModule extends BaseModule {
         const m = code.match(FS_SINK_RE) || code.match(RES_SINK_RE);
         if (!m) continue;
 
-        if (this._traversalGuarded(lines, masked, i, code)) continue;
+        const resolve = makeImportResolver({ projectRoot, file, lines, cache: importCache });
+        if (this._traversalGuarded(lines, masked, i, code, resolve)) continue;
 
         result.addCheck(`security:path-traversal:${relPath}:${i + 1}`, false, {
           file: relPath,
@@ -1331,7 +1338,7 @@ class SecurityModule extends BaseModule {
           line: i + 1,
           column: m.index,
           severity: 'error',
-          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)${this._helperNote(lines, masked, i, code)}`,
+          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)${this._guardNotes(lines, masked, i, taintedExpressions(code, REQUEST_DATA_RE), this._traversalProbes(lines[i], code), resolve)}`,
           suggestion: 'Take path.basename() of the user value, or resolve() it and verify the result startsWith the intended root before touching the filesystem. path.join alone is not a defence.',
         });
         break; // one finding per file; the remedy is the same throughout
@@ -1344,20 +1351,41 @@ class SecurityModule extends BaseModule {
    * dominate it (src/core/guard-coverage.js). A `startsWith` or `basename`
    * on some other input within a few lines used to clear the finding.
    */
-  _traversalGuarded(lines, masked, i, code) {
+  _traversalGuarded(lines, masked, i, code, resolve) {
     const tainted = taintedExpressions(code, REQUEST_DATA_RE);
     // basename() discards directory parts; wrapped around the value it is the fix.
     if (tainted.some((e) => wrappedBy(code, e, /\bbasename/))) return true;
     // The actual defences. path.join is NOT one of them.
     const isGuardOp = (cond, raw) =>
       /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|\.\s*(?:has|includes)\s*\(|\bin\s+[A-Za-z_$]/i.test(raw);
-    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, probes: TRAVERSAL_PROBES, proveHelper: traversalHelperProves });
+    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, probes: this._traversalProbes(lines[i], code), resolve });
   }
 
-  /** " — the helper X could not be shown to validate the path" when a guard-shaped call on the value was not provable. */
-  _helperNote(lines, masked, i, code) {
-    const names = unprovenHelpers(lines, masked, i, taintedExpressions(code, REQUEST_DATA_RE), traversalHelperProves);
-    return names.length ? ` — the helper ${names.join(', ')} could not be shown to validate the path` : '';
+  /**
+   * What a path guard must keep out. An absolute path (`/etc/passwd`, `C:\x`)
+   * is a threat only when the sink uses the value as the WHOLE path: a literal
+   * prefix (`'/data/' + v`) or `path.join(root, v)` keeps it inside, but
+   * `fs.readFile(v)`, `res.sendFile(v)` and `path.resolve(root, v)` do not.
+   */
+  _traversalProbes(rawLine, code) {
+    const values = taintedExpressions(code, REQUEST_DATA_RE);
+    const prefixed = (e) => {
+      const x = e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\./g, '\\s*\\.\\s*');
+      return new RegExp(`(['"\`])[^'"\`]+\\1\\s*\\+\\s*${x}`).test(rawLine)
+        || new RegExp(`\`[^\`$]+\\$\\{\\s*${x}`).test(rawLine)
+        || new RegExp(`\\bpath\\s*\\.\\s*join\\s*\\([^)]*${x}`).test(rawLine);
+    };
+    return values.every(prefixed) ? TRAVERSAL_PROBES : [...TRAVERSAL_PROBES, ...ABSOLUTE_PROBES];
+  }
+
+  /** Why a guard-shaped check beside the sink did not count: an unprovable helper, or a pattern too complex to verify. */
+  _guardNotes(lines, masked, i, tainted, probes, resolve) {
+    const helpers = unprovenHelpers({ lines, masked, sinkIdx: i, tainted, probes, resolve });
+    let note = helpers.length ? ` — the helper ${helpers.join(', ')} could not be shown to validate the path` : '';
+    for (let g = i - 1; g >= Math.max(0, i - 40); g--) {
+      if (/\.test\s*\(/.test(lines[g] || '') && hasUnverifiableRegex(lines[g])) { note += ' — a guard pattern was too complex to verify (not executed)'; break; }
+    }
+    return note;
   }
 
   /**
@@ -1365,7 +1393,7 @@ class SecurityModule extends BaseModule {
    * a prototype-less object or Map, clears the finding; a `constructor` word
    * elsewhere in the window does not.
    */
-  _pollutionGuarded(lines, masked, i, sinkText) {
+  _pollutionGuarded(lines, masked, i, sinkText, resolve) {
     // Every request-derived key in the chain must be covered: `target[req.body.a][req.body.b]`
     // is two levels deep, where `constructor.prototype` is open as well as `__proto__`.
     const keys = taintedExpressions(masked[i] || '', new RegExp(String.raw`\[\s*(${REQUEST_DATA_RE.source})\s*\]`)).map((k) => k.replace(/^\[|\]$/g, ''));
@@ -1391,7 +1419,7 @@ class SecurityModule extends BaseModule {
       || lists.some((n) => new RegExp(`\\b${n}\\b`).test(cond));
     return tainted.every((k) => guardCoversSink({
       lines, masked, sinkIdx: i, tainted: [k], isGuardOp, denyNames: lists,
-      probes: deep ? KEY_PROBES_DEEP : KEY_PROBES, proveHelper: pollutionHelperProves,
+      probes: deep ? KEY_PROBES_DEEP : KEY_PROBES, resolve,
     }));
   }
 
