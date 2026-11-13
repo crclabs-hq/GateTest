@@ -5,6 +5,7 @@
 
 const BaseModule = require('./base-module');
 const { findRepoRoot } = require('../core/repo-root');
+const { gitignoreCovers } = require('../core/gitignore-covers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -1588,8 +1589,12 @@ class SecretsModule extends BaseModule {
     const content = fs.readFileSync(gitignorePath, 'utf-8');
     const requiredPatterns = ['.env', '*.pem', '*.key'];
 
+    // The pattern is judged by what the .gitignore IGNORES (a probe path of
+    // that shape), not by whether its text appears anywhere in the file:
+    // `!.env.example`, `.envrc` and `# .env` all contain `.env`.
+    const PROBE = { '.env': '.env', '*.pem': 'key.pem', '*.key': 'key.key' };
     for (const pat of requiredPatterns) {
-      if (!content.includes(pat)) {
+      if (!gitignoreCovers(content, PROBE[pat])) {
         const gitignore = gitignorePath;
         const patToAdd = pat;
         // Only an ERROR when the risk is live — i.e. a file this pattern

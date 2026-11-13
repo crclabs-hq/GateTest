@@ -42,6 +42,7 @@ const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password
 const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { guardCoversSink, taintedExpressions, wrappedBy } = require('../core/guard-coverage');
+const { gitignoreCovers } = require('../core/gitignore-covers');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
@@ -1845,12 +1846,15 @@ class SecurityModule extends BaseModule {
       return;
     }
 
-    const content = fs.readFileSync(gitignorePath, 'utf-8').toLowerCase();
+    const content = fs.readFileSync(gitignorePath, 'utf-8');
 
+    // Judged by what the .gitignore IGNORES (gitignoreCovers parses the
+    // lines), not by whether `.env` appears as text: `!.env.example`,
+    // `.envrc`, `.environment` and a `# .env` comment all contain it.
     const mustIgnore = [
-      { pattern: '.env', check: content.includes('.env'), label: '.env files' },
-      { pattern: 'node_modules', check: content.includes('node_modules'), label: 'node_modules' },
-      { pattern: '.pem', check: content.includes('.pem') || content.includes('*.pem'), label: 'PEM keys' },
+      { pattern: '.env', check: gitignoreCovers(content, '.env'), label: '.env files' },
+      { pattern: 'node_modules', check: gitignoreCovers(content, 'node_modules', true), label: 'node_modules' },
+      { pattern: '.pem', check: gitignoreCovers(content, 'key.pem'), label: 'PEM keys' },
     ];
 
     for (const item of mustIgnore) {
