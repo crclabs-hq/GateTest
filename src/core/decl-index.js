@@ -11,7 +11,11 @@
  * `function`, `class`, destructuring (object and array, declaration or
  * assignment), function / arrow / method parameters, imports, plain and compound
  * assignment (`=`, `+=`, `||=`, `&&=`, `??=`, ...), and a member patch of the
- * Node module surface (`path.basename = fake`, `os.tmpdir = fake`).
+ * Node module surface (`path.basename = fake`, `os.tmpdir = fake`), a `for (x of ...)` /
+ * `for (x in ...)` head that re-binds an existing variable, `Object.assign(x, ...)` /
+ * `Object.defineProperty(x, ...)` / `defineProperties` / `setPrototypeOf` with x as the TARGET
+ * (first argument), and `++x` / `x++` / `--x` / `x--`. Keyword declarations count once per
+ * OCCURRENCE (`let p = a; for (let p of b)` on one line is two); the rest once per line.
  */
 
 const stats = { builds: 0, lineVisits: 0 };
@@ -20,6 +24,9 @@ const cache = new WeakMap();
 const DECL_KEYWORD_RE = /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g;
 const DESTRUCTURE_RE = /[{[]([^}\]]*)[}\]]\s*=(?![=>])/g;
 const ASSIGN_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\|\||&&|\?\?|\*\*|[-+*/%|&^])?=(?![=>])/g;
+const FOR_HEAD_RE = /\bfor\s*(?:await\s*)?\(\s*([A-Za-z_$][\w$]*)\s+(?:of|in)\b/g;
+const OBJECT_PATCH_RE = /\bObject\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)\s*\(\s*([A-Za-z_$][\w$]*)\s*[,)]/g;
+const UPDATE_RE = /(?:\+\+|--)\s*([A-Za-z_$][\w$]*)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\+\+|--)/g;
 const MEMBER_PATCH_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*(?:basename|join|resolve|posix|win32|tmpdir|cwd|dirname)\s*=(?![=>])/g;
 const FUNCTION_PARAMS_RE = /\bfunction\b[^(]*\(([^)]*)\)/g;
 const ARROW_PARAMS_RE = /\(([^()]*)\)\s*=>/g;
@@ -58,10 +65,24 @@ function build(masked) {
     stats.lineVisits++;
     if (!line) continue;
     const names = new Set();
-    addAll(DECL_KEYWORD_RE, line, names);
+    // Keyword declarations count once per occurrence; an assignment that IS a declaration's own `=` is not a second one.
+    const declared = new Set();
+    DECL_KEYWORD_RE.lastIndex = 0;
+    let d;
+    while ((d = DECL_KEYWORD_RE.exec(line)) !== null) {
+      count.set(d[1], (count.get(d[1]) || 0) + 1);
+      declared.add(d.index + d[0].length - d[1].length);
+    }
+    ASSIGN_RE.lastIndex = 0;
+    let a;
+    while ((a = ASSIGN_RE.exec(line)) !== null) if (!declared.has(a.index)) names.add(a[1]);
     addAll(DESTRUCTURE_RE, line, names, 1, true);
-    addAll(ASSIGN_RE, line, names);
     addAll(MEMBER_PATCH_RE, line, names);
+    addAll(FOR_HEAD_RE, line, names);
+    addAll(OBJECT_PATCH_RE, line, names);
+    UPDATE_RE.lastIndex = 0;
+    let u;
+    while ((u = UPDATE_RE.exec(line)) !== null) names.add(u[1] || u[2]);
     addAll(FUNCTION_PARAMS_RE, line, names, 1, true);
     addAll(ARROW_PARAMS_RE, line, names, 1, true);
     addAll(ARROW_SINGLE_RE, line, names);
