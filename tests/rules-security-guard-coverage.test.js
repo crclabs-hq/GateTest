@@ -55,7 +55,7 @@ describe('path traversal: the guard must cover the sink variable', () => {
     assert.strictEqual(f.length, 1);
   });
   it('CONTROL: inline basename of the same value stays quiet', () => {
-    assert.strictEqual(traversal("fs.readFile(path.join('/d', path.basename(req.query.name)), cb);").length, 0);
+    assert.strictEqual(traversal("const path = require('path');\nfs.readFile(path.join('/d', path.basename(req.query.name)), cb);").length, 0);
   });
   it('CONTROL: resolved path checked with startsWith(root) on the same value, early exit', () => {
     const f = traversal([

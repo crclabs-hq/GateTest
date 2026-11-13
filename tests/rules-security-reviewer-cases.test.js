@@ -79,7 +79,7 @@ function expectCases(label, cases, firedMap) {
 const dir = path.join(__dirname, 'helpers', 'rules-security-cases');
 const load = (n) => require(path.join(dir, n));
 
-const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js'), ...load('traversal-r3.js'), ...load('traversal-r3-far.js'), ...load('traversal-r4.js'), ...load('traversal-abs4.js')];
+const traversal = [...load('traversal.js'), ...load('traversal-helpers.js'), ...load('traversal-regex.js'), ...load('traversal-r3.js'), ...load('traversal-r3-far.js'), ...load('traversal-r4.js'), ...load('traversal-abs4.js'), ...load('traversal-anchors5.js'), ...load('traversal-basename5.js'), ...load('traversal-join5.js')];
 expectCases('path traversal (reviewer cases)', traversal, flagged(traversal, (r, s) => new SecurityModule()._checkPathTraversal(r, s)));
 
 const pollution = [...load('pollution.js'), ...load('pollution-regex.js'), ...load('pollution-deep.js'), ...load('pollution-r3.js')];

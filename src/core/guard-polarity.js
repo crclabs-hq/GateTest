@@ -18,7 +18,7 @@
  */
 
 const { norm, word, references, closeParen, REQUEST_DATA_RE } = require('./guard-text');
-const { regexGuards, listAllows, functionDefs, callsOn } = require('./guard-proofs');
+const { regexGuards, listAllows, functionDefs, callsOn, nodeBasenameCallee } = require('./guard-proofs');
 
 const WEAK_PREFIXES = new Set(['', '/', '\\', '.', './']);
 const MAX_HELPER_DEPTH = 1;
@@ -113,6 +113,12 @@ function findDefinition(name, ctx) {
   return def ? { def, lines: t.lines, masked: t.masked, external: true } : null;
 }
 
+/** Does the helper assign to (or increment) the parameter it is supposed to be checking? */
+function parameterIsOverwritten(def, param) {
+  const n = param.replace(/\$/g, '\\$');
+  return new RegExp(`(?<![\\w$.])${n}\\s*(?:[-+*/%|&^]|\\?\\?|\\*\\*)?=(?!=)|(?:\\+\\+|--)\\s*${n}\\b|${n}\\s*(?:\\+\\+|--)`).test(def.code);
+}
+
 /**
  * What the call `name(args)` is worth as a guard of the argument at `argIndex`:
  * 'accepting' (true means accepted), 'rejecting' (true means rejected),
@@ -126,7 +132,7 @@ function helperVerdict(name, argIndex, ctx, call = {}) {
   // A Promise is always truthy: an async predicate counts only when awaited.
   if (found.def.promising && !call.awaited) return null;
   // The checked parameter must not be overwritten, and no OTHER argument (a root) may come from the request.
-  if (new RegExp(`(?<![\\w$.])${param.replace(/\$/g, '\\$')}\\s*(?:[-+*/%|&^]|\\?\\?|\\*\\*)?=(?!=)|(?:\\+\\+|--)\\s*${param.replace(/\$/g, '\\$')}\\b|${param.replace(/\$/g, '\\$')}\\s*(?:\\+\\+|--)`).test(found.def.code)) return null;
+  if (parameterIsOverwritten(found.def, param)) return null;
   if ((call.args || []).some((a, i) => i !== argIndex && REQUEST_DATA_RE.test(a))) return null;
   const hctx = {
     refs: [param], denyNames: [], lines: found.lines, masked: found.masked, probes: ctx.probes,
@@ -266,11 +272,16 @@ function sanitisedBy(code, expr, ctx) {
     const argIndex = m[2].split(',').findIndex((a) => references(a, expr));
     const found = argIndex === -1 ? null : findDefinition(m[1], ctx);
     const param = found && found.def.params[argIndex];
-    const rets = param ? returnsOf(found.def) : [];
-    const basename = param && rets.length > 0 && rets.every((r) => new RegExp(`^(?:path\\s*\\.\\s*)?basename\\s*\\(\\s*${param.replace(/\$/g, '\\$')}\\s*\\)$`).test(r.m.trim()));
-    if (basename) rest = rest.replace(m[0], ' ');
+    // An async helper answers a Promise; one that overwrites its parameter sanitises something else.
+    const usable = param && !found.def.promising && !parameterIsOverwritten(found.def, param);
+    const rets = usable ? returnsOf(found.def) : [];
+    // basename counts only when it is Node's path.basename in the HELPER's own file.
+    const callee = found && nodeBasenameCallee(found.masked, found.lines);
+    const basename = param && callee && rets.length > 0 && rets.every((r) => new RegExp(`^(?:${callee})\\s*\\(\\s*${param.replace(/\$/g, '\\$')}\\s*\\)$`).test(r.m.trim()));
+    const at = rest.indexOf(m[0]);
+    if (basename && at !== -1) rest = `${rest.slice(0, at)} ${rest.slice(at + m[0].length)}`;
   }
   return rest !== code && !references(rest, expr);
 }
 
-module.exports = { splitTop, strip, rejects, accepts, provenHelperCall, helperCalls, assertingCall, sanitisedBy };
+module.exports = { splitTop, strip, rejects, accepts, provenHelperCall, helperCalls, assertingCall, sanitisedBy, everyDisjunctSufficient };

@@ -238,8 +238,8 @@ function expandChecks(cond, checks) {
   let r = cond.r;
   for (const c of checks) {
     if (!word(c.name).test(m)) continue;
-    m = m.replace(new RegExp(`(?<![\\w$.])${esc(c.name)}(?![\\w$])`, 'g'), `(${c.rhs})`);
-    r = r.replace(new RegExp(`(?<![\\w$.])${esc(c.name)}(?![\\w$])`, 'g'), `(${c.raw})`);
+    m = m.replace(new RegExp(`(?<![\\w$.])${esc(c.name)}(?![\\w$])`, 'g'), () => `(${c.rhs})`);
+    r = r.replace(new RegExp(`(?<![\\w$.])${esc(c.name)}(?![\\w$])`, 'g'), () => `(${c.raw})`);
   }
   return { m, r };
 }
@@ -366,5 +366,5 @@ function narrowedBySwitch(lines, masked, idx, names) {
 
 module.exports = {
   guardCoversSink, taintedExpressions, wrappedBy, references, carriers, unwrapValue, narrowedBySwitch,
-  functionDefs, unprovenHelpers, sanitisedBy,
+  functionDefs, unprovenHelpers, sanitisedBy, expandChecks,
 };

@@ -45,9 +45,10 @@ const {
   guardCoversSink, taintedExpressions, wrappedBy, unprovenHelpers, sanitisedBy,
 } = require('../core/guard-coverage');
 const {
-  TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP, hasUnverifiableRegex,
+  TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP, hasUnverifiableRegex, nodeBasenameCallee,
 } = require('../core/guard-proofs');
 const { makeImportResolver } = require('../core/import-resolve');
+const { valueIsPrefixed } = require('../core/sink-prefix');
 const { gitignoreCovers } = require('../core/gitignore-covers');
 // REQUEST_DATA_RE: the one definition of "request data" for the sink rules.
 const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
@@ -1354,7 +1355,12 @@ class SecurityModule extends BaseModule {
   _traversalGuarded(lines, masked, i, code, resolve) {
     const tainted = taintedExpressions(code, REQUEST_DATA_RE);
     // basename() discards directory parts; wrapped around the value it is the fix.
-    if (tainted.some((e) => wrappedBy(code, e, /\bbasename/))) return true;
+    // Only Node's path.basename counts: a local identity function named basename is not a sanitiser.
+    const basenameCallee = nodeBasenameCallee(masked, lines);
+    if (basenameCallee && tainted.some((e) => wrappedBy(code, e, new RegExp(basenameCallee)))) return true;
+    // res.sendFile(v, { root: <constant> }): Express rejects a path that climbs out of root.
+    if (tainted.some((e) => new RegExp(`sendFile\\s*\\(\\s*${e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\\\./g, '\\s*\\.\\s*')}\\s*,\\s*\\{\\s*root\\s*(?::\\s*([^,}]+))?[,}]`).test(code)
+      && !REQUEST_DATA_RE.test((code.match(/sendFile[^;]*?\{\s*root\s*(?::\s*([^,}]+))?/) || [])[1] || ''))) return true;
     // ... and so is a same-file helper that returns basename(its parameter) on every path.
     if (tainted.some((e) => sanitisedBy(code, e, { lines, masked, resolve }))) return true;
     // The actual defences. path.join is NOT one of them.
@@ -1372,16 +1378,8 @@ class SecurityModule extends BaseModule {
   _traversalProbes(rawLine, code) {
     const values = taintedExpressions(code, REQUEST_DATA_RE);
     const prefixed = (e) => {
-      const x = e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\./g, '\\s*\\.\\s*');
-      const operand = new RegExp(`([\\w$.]+)\\s*\\+\\s*${x}`).exec(rawLine);
-      return new RegExp(`(['"\`])[^'"\`]+\\1\\s*\\+\\s*${x}`).test(rawLine)
-        // a constant (not request data) before the value: \`root + v\`, \`UPLOAD_DIR + '/' + v\`
-        || (!!operand && !REQUEST_DATA_RE.test(operand[1]))
-        || new RegExp(`\`[^\`$]*\\$\\{[^}]*\\}[^\`$]*\\$\\{\\s*${x}`).test(rawLine)
-        || new RegExp(`\`[^\`$]+\\$\\{\\s*${x}`).test(rawLine)
-        || new RegExp(`\\bpath\\s*\\.\\s*join\\s*\\([^)]*${x}`).test(rawLine)
-        // res.sendFile(v, { root }) confines the value to root
-        || new RegExp(`sendFile\\s*\\(\\s*${x}\\s*,\\s*\\{[^}]*\\broot\\b`).test(rawLine);
+      // A constant before the value (src/core/sink-prefix.js).
+      return valueIsPrefixed(code, rawLine, e);
     };
     return values.every(prefixed) ? TRAVERSAL_PROBES : [...TRAVERSAL_PROBES, ...ABSOLUTE_PROBES];
   }

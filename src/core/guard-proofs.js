@@ -130,6 +130,65 @@ function listAllows(m, r, ctx) {
   return false;
 }
 
+
+const pathBindCache = new WeakMap();
+
+/** How many lines declare `name` (variable, function, class, parameter, import, destructuring). */
+function declarationCount(masked, name) {
+  const n = name.replace(/\$/g, '\\$');
+  const res = [
+    new RegExp(`\\b(?:const|let|var|function|class)\\s+${n}\\b`),
+    new RegExp(`\\{[^}]*(?<![\\w$.])${n}(?![\\w$])[^}]*\\}\\s*=`),
+    new RegExp(`\\([^)]*(?<![\\w$.])${n}(?![\\w$])[^)]*\\)\\s*(?:=>|\\{)`),
+    new RegExp(`(?<![\\w$.])${n}\\s*=>`),
+    new RegExp(`\\bimport\\s+(?:\\*\\s+as\\s+)?${n}\\b|\\bimport\\s*\\{[^}]*(?<![\\w$.])${n}(?![\\w$])[^}]*\\}`),
+  ];
+  let count = 0;
+  for (const line of masked) {
+    if (line && res.some((re) => re.test(line))) count++;
+  }
+  return count;
+}
+
+/** Names Node's `path` module is bound to in this file, and names `basename` is bound to; unshadowed only. */
+function nodePathBindings(masked, lines) {
+  let cached = pathBindCache.get(masked);
+  if (cached) return cached;
+  const text = lines.join('\n');
+  const pathNames = new Set();
+  const basenameNames = new Set();
+  const MOD = "['\"](?:node:)?path(?:\\/posix|\\/win32)?['\"]";
+  for (const m of text.matchAll(new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*require\\(\\s*${MOD}\\s*\\)`, 'g'))) pathNames.add(m[1]);
+  for (const m of text.matchAll(new RegExp(`\\bimport\\s+(?:\\*\\s+as\\s+)?([A-Za-z_$][\\w$]*)\\s+from\\s+${MOD}`, 'g'))) pathNames.add(m[1]);
+  const bindList = (list) => {
+    for (const [exported, local] of list.split(',').map((x) => x.trim().split(/\s*:\s*|\s+as\s+/)).filter((x) => x[0])) {
+      if (exported === 'basename') basenameNames.add(local || exported);
+      else if (exported === 'posix' || exported === 'win32') pathNames.add(local || exported);
+    }
+  };
+  for (const m of text.matchAll(new RegExp(`\\b(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${MOD}\\s*\\)`, 'g'))) bindList(m[1]);
+  for (const m of text.matchAll(new RegExp(`\\bimport\\s*\\{([^}]*)\\}\\s*from\\s*${MOD}`, 'g'))) bindList(m[1]);
+  const unshadowed = (set) => new Set([...set].filter((name) => declarationCount(masked, name) === 1));
+  cached = { pathNames: unshadowed(pathNames), basenameNames: unshadowed(basenameNames) };
+  pathBindCache.set(masked, cached);
+  return cached;
+}
+
+/**
+ * Source of a regex matching a call target that is Node's path.basename in THIS file:
+ * `path.basename` / `path.posix.basename` / `path.win32.basename` with `path` imported or
+ * required from `path` / `node:path` and not redeclared, or a `basename` destructured or
+ * imported from there and not redeclared. null when the file binds neither: a local
+ * `const basename = (s) => s` or `{ basename: (s) => s }` is not a sanitiser.
+ */
+function nodeBasenameCallee(masked, lines) {
+  const { pathNames, basenameNames } = nodePathBindings(masked, lines);
+  const parts = [];
+  if (pathNames.size) parts.push(`(?<![\\w$.])(?:${[...pathNames].join('|').replace(/\$/g, '\\$')})\\s*\\.\\s*(?:(?:posix|win32)\\s*\\.\\s*)?basename`);
+  if (basenameNames.size) parts.push(`(?<![\\w$.])(?:${[...basenameNames].join('|').replace(/\$/g, '\\$')})`);
+  return parts.length ? parts.join('|') : null;
+}
+
 const defCache = new WeakMap();
 
 /** Functions defined in this file: name -> {params, body (raw text)}. */
@@ -197,6 +256,6 @@ const KEY_PROBES = ['__proto__'];
 const KEY_PROBES_DEEP = ['__proto__', 'constructor', 'prototype'];
 
 module.exports = {
-  regexGuards, hasUnverifiableRegex, listAllows, functionDefs, callsOn,
+  regexGuards, hasUnverifiableRegex, listAllows, functionDefs, callsOn, nodeBasenameCallee,
   TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP,
 };

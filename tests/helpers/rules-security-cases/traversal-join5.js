@@ -1,0 +1,14 @@
+const H=(sink)=>`const fs = require('fs');\nconst path = require('path');\nconst root = '/data';\napp.get('/f', (req, res) => {\n  if (!/^[\\w\\/-]+$/.test(req.query.name)) { return res.sendStatus(400); }\n${sink}\n});\n`;
+const C=[]; const add=(id,exp,sink,note)=>C.push({id,exp,src:H(sink),note});
+add('q01','F',"  fs.readFile(path.join(req.query.name, 'x.txt'), cb);",'value is the FIRST join segment (absolute wins)');
+add('q02','F',"  fs.readFile(path.join(req.query.dir, req.query.name), cb);",'request dir first');
+add('q03','Q',"  fs.readFile(path.join(root, req.query.name), cb);",'root first');
+add('q04','F',"  fs.readFile(path.resolve(root, req.query.name), cb);",'resolve(root, abs) escapes');
+add('q05','F',"  fs.readFile(req.query.name + '/x.txt', cb);",'value first then suffix');
+add('q06','F',"  fs.readFile(`${req.query.name}/x.txt`, cb);",'template value first');
+add('q07','F',"  fs.readFile(`/${req.query.name}`, cb);",'template: ok? leading slash literal then value (// is fine)');
+C[C.length-1].exp='Q';
+add('q08','F',"  fs.readFile(path.join(req.query.name, root), cb);",'value first, root after');
+add('q09','F',"  fs.readFile(path.normalize(req.query.name), cb);",'normalize of abs');
+add('q10','Q',"  fs.readFile(path.join('/data', req.query.name), cb);",'literal first');
+module.exports=C;
