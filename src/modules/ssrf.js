@@ -80,6 +80,7 @@
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { splitLines } = require('../core/text-lines');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
@@ -549,7 +550,7 @@ class SSRFModule extends BaseModule {
     const built = new Set(); // allow-lists assembled from the tainted value itself
     const mention = () => new RegExp(`(?<![\\w$.])(?:${[...names].map(escapeRe).join('|')})(?![\\w$])`);
     for (const m of W.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]*)/g)) {
-      const rhs = m[2].split('\n').slice(0, 3).join(' ');
+      const rhs = splitLines(m[2]).slice(0, 3).join(' ');
       if (!mention().test(rhs)) continue;
       if (!PARSE_RE.test(rhs)) { built.add(m[1]); continue; }
       names.add(m[1]);

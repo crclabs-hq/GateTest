@@ -231,3 +231,10 @@ describe('ssrf — "this block exits" means the sink\'s own function, wherever a
   it('QUIET: catch that returns in its own scope', () => quiet(t('try { if (host !== "a") throw 1; } catch (e) { list.forEach(() => { log(e); }); return; }')));
   it('QUIET: exit block with a callback and then its own return', () => quiet(t('if (!isValidUrl(url)) { cb(() => { log(1); }); return; }')));
 });
+
+describe('ssrf — CRLF source (declaration split across lines) behaves as LF', () => {
+  const crlf = (src) => src.replace(/\n/g, '\r\n');
+  const d = (g) => `function h(req) {\n  const url = req.query.url;\n  const host = new URL(\n    url).hostname;\n  ${g}\n  await fetch(url);\n}\n`;
+  it('FIRES: derived host, no validation, CRLF', () => fires(crlf(d('log(1);'))));
+  it('QUIET: derived host validated by polarity throw, CRLF', () => quiet(crlf(d('if (host !== "a") throw 1;'))));
+});
