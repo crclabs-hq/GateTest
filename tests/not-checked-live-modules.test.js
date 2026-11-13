@@ -36,13 +36,18 @@ test('accessBlock: refused, rate limited, challenged and challenge-titled pages 
   assert.match(accessBlock({ status: 429 }), /rate-limited/);
   assert.match(accessBlock({ status: 403, headers: { 'cf-mitigated': 'challenge' } }), /bot challenge/);
   assert.match(accessBlock({ status: 503, headers: { 'cf-mitigated': 'challenge' } }), /bot challenge/);
-  assert.match(accessBlock({ status: 403, headers: { server: 'cloudflare' } }), /bot challenge/);
+  assert.match(accessBlock({ status: 403, headers: { 'x-amzn-waf-action': 'challenge' } }), /bot challenge/);
+  assert.match(accessBlock({ status: 403, headers: { 'set-cookie': '__cf_chl_tk=abc; path=/' } }), /bot challenge/);
+  assert.match(accessBlock({ status: 403, headers: { server: 'cloudflare' }, title: 'Just a moment…' }), /challenge page/);
   assert.match(accessBlock({ status: 403, title: 'Just a moment...' }), /challenge page/);
 });
 
 test('accessBlock control: a served page, and an ordinary 404 / 500, are not "blocked"', () => {
   assert.equal(accessBlock({ status: 200, headers: {}, title: 'Home - Acme' }), null);
   assert.equal(accessBlock({ status: 403, headers: { server: 'nginx' }, title: 'Forbidden' }), null, 'a plain 403 is a finding');
+  assert.equal(accessBlock({ status: 403, headers: { server: 'cloudflare' }, title: 'Dashboard' }), null, 'a CDN server header alone is not a challenge');
+  assert.equal(accessBlock({ status: 403, headers: { server: 'AkamaiGHost' } }), null);
+  assert.equal(accessBlock({ status: 503, headers: { server: 'cloudflare' }, title: 'Down for maintenance' }), null, 'a CDN maintenance 503 is a finding');
   assert.equal(accessBlock({ status: 200, headers: {}, title: 'Access Denied Policy - Our Docs' }), null, 'a 2xx title never blocks');
   assert.equal(accessBlock({ status: 404 }), null);
   assert.equal(accessBlock({ status: 500, headers: {} }), null);
@@ -112,13 +117,27 @@ test('runtimeErrors control: a real 500 is still a finding, not "not checked"', 
 test('consoleErrors: no page loaded is NOT CHECKED and names why; one loaded page is a clean summary', () => {
   const m = new ConsoleErrorsModule();
   const none = recorder();
-  m._report(none, { findings: new Map(), pagesVisited: 0, noisySuppressed: 0, startIssue: 'the site refused the scan (HTTP 403)' }, 'https://x.test/');
+  m._report(none, { findings: new Map(), pagesVisited: 0, noisySuppressed: 0, start: { refused: 'the site rate-limited the scan (HTTP 429)' } }, 'https://x.test/');
   assert.equal(notChecked(none).length, 1);
-  assert.match(notChecked(none)[0].message, /HTTP 403/);
+  assert.match(notChecked(none)[0].message, /the start page did not load \(the site rate-limited the scan \(HTTP 429\)\)/);
   assert.ok(!none.checks.some((c) => c.name === 'console-errors:summary'));
 
+  // Down, with nothing recorded: NOT CHECKED with the status or error class, never a pass.
+  const down = recorder();
+  m._report(down, { findings: new Map(), pagesVisited: 0, noisySuppressed: 0, start: { status: 500 } }, 'https://x.test/');
+  assert.match(notChecked(down)[0].message, /the start page did not load \(HTTP 500\)/);
+  const refused = recorder();
+  m._report(refused, { findings: new Map(), pagesVisited: 0, noisySuppressed: 0, start: { error: 'net::ERR_CONNECTION_REFUSED\n at x' } }, 'https://x.test/');
+  assert.match(notChecked(refused)[0].message, /the start page did not load \(net::ERR_CONNECTION_REFUSED\)/);
+
+  // Down, WITH console errors recorded from the error page: the finding main reported stands.
+  const erroring = recorder();
+  m._report(erroring, { findings: new Map([['f', { text: 'Failed to load resource: 500', severity: 'error', pages: new Set(['https://x.test/']) }]]), pagesVisited: 0, noisySuppressed: 0, start: { status: 500 } }, 'https://x.test/');
+  assert.equal(notChecked(erroring).length, 0);
+  assert.ok(erroring.checks.some((c) => c.name === 'console-errors:errors' && c.passed === false && c.severity === 'error'));
+
   const some = recorder();
-  m._report(some, { findings: new Map(), pagesVisited: 1, noisySuppressed: 0, startIssue: null }, 'https://x.test/');
+  m._report(some, { findings: new Map(), pagesVisited: 1, noisySuppressed: 0, start: null }, 'https://x.test/');
   assert.equal(notChecked(some).length, 0);
   assert.ok(some.checks.some((c) => c.name === 'console-errors:summary' && c.passed === true));
 });
@@ -136,14 +155,14 @@ test('consoleErrors._crawl: a 4xx/5xx start page is not counted as visited', asy
   for (const [status, title] of [[403, 'Forbidden'], [429, 'Too Many Requests'], [500, 'Error']]) {
     const stats = await new ConsoleErrorsModule()._crawl(fakeBrowser(status, title), 'https://x.test/', { maxPages: 1 });
     assert.equal(stats.pagesVisited, 0, `${status} ${title}`);
-    assert.ok(stats.startIssue, 'the reason is carried to the report');
+    assert.ok(stats.start, 'how the start page ended is carried to the report');
   }
 });
 
 test('consoleErrors._crawl control: a normal 200 page is visited with no start issue', async () => {
   const stats = await new ConsoleErrorsModule()._crawl(fakeBrowser(200, 'Home'), 'https://x.test/', { maxPages: 1 });
   assert.equal(stats.pagesVisited, 1);
-  assert.equal(stats.startIssue, null);
+  assert.equal(stats.start, null);
 });
 
 // ── formTesting and mobileRendering ──────────────────────────────────────
@@ -152,11 +171,11 @@ test('formTesting: zero pages loaded is NOT CHECKED; a loaded page keeps its sum
   const m = new FormTestingModule();
   const base = { formsChecked: 0, silentFailures: [], submitErrors: [], possibleErrors: [], successes: [], skippedPayment: [], skippedAuth: [], skippedCaptcha: [], skippedDestructive: [] };
   const none = recorder();
-  m._report(none, { ...base, pagesLoaded: 0, startIssue: 'HTTP 500' }, 'https://x.test/');
+  m._report(none, { ...base, pagesLoaded: 0, start: { status: 500 } }, 'https://x.test/');
   assert.equal(notChecked(none).length, 1);
-  assert.match(notChecked(none)[0].message, /HTTP 500/);
+  assert.match(notChecked(none)[0].message, /the start page did not load \(HTTP 500\)/);
   const some = recorder();
-  m._report(some, { ...base, pagesLoaded: 1, startIssue: null }, 'https://x.test/');
+  m._report(some, { ...base, pagesLoaded: 1, start: null }, 'https://x.test/');
   assert.equal(notChecked(some).length, 0);
   assert.ok(some.checks.some((c) => c.name === 'form-testing:summary'));
 });

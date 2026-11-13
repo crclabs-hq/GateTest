@@ -43,7 +43,7 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent, FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { accessBlock, unreachableReason, pageTitle } = require('./live-access');
+const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 
 const PAYMENT_FIELD_PATTERNS = [
   /card.?number/i, /cc.?number/i, /cardnum/i, /\bcvv\b/i, /\bcvc\b/i,
@@ -179,7 +179,7 @@ class FormTestingModule extends BaseModule {
       skippedCaptcha: [],
       skippedDestructive: [],
       pagesLoaded: 0,
-      startIssue: null,
+      start: null,
     };
 
     const context = await browser.newContext({
@@ -215,7 +215,7 @@ class FormTestingModule extends BaseModule {
         }) : null;
         if (!response || blocked || response.status() >= 400) {
           if (url === baseUrl) {
-            stats.startIssue = blocked || (response ? `HTTP ${response.status()}` : unreachableReason(url, navError));
+            stats.start = blocked ? { refused: blocked } : (response ? { status: response.status() } : { error: navError });
           }
           continue;
         }
@@ -428,7 +428,7 @@ class FormTestingModule extends BaseModule {
 
   _report(result, stats, baseUrl) {
     if (stats.pagesLoaded === 0) {
-      this._notChecked(result, `No page at ${baseUrl} was loaded and inspected (${stats.startIssue || 'no page was loaded'}) — forms were not tested`);
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — forms were not tested`);
       return;
     }
     if (stats.silentFailures.length > 0) {

@@ -43,7 +43,7 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { accessBlock, unreachableReason, pageTitle } = require('./live-access');
+const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 
 // Matched against the error/warning TEXT. Deliberately narrow (specific
 // script names / vendor phrasing) rather than broad keyword matches, so
@@ -185,7 +185,7 @@ class ConsoleErrorsModule extends BaseModule {
     const findings = new Map();
     let noisySuppressed = 0;
     let pagesVisited = 0;
-    let startIssue = null;
+    let start = null; // how the start page ended: { refused } | { status } | { error }
 
     const onConsole = (msg, pageUrl) => {
       const type = msg.type();
@@ -253,7 +253,7 @@ class ConsoleErrorsModule extends BaseModule {
           title: await pageTitle(page),
         }) : null;
         if (url === baseUrl && (!response || blocked || response.status() >= 400)) {
-          startIssue = blocked || (response ? `HTTP ${response.status()}` : unreachableReason(url, navError));
+          start = blocked ? { refused: blocked } : (response ? { status: response.status() } : { error: navError });
         }
 
         if (response && !blocked && response.status() < 400) {
@@ -275,13 +275,14 @@ class ConsoleErrorsModule extends BaseModule {
       await context.close().catch(() => {}); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
     }
 
-    return { findings, pagesVisited, noisySuppressed, startIssue };
+    return { findings, pagesVisited, noisySuppressed, start };
   }
 
   _report(result, stats, baseUrl) {
-    const { findings, pagesVisited, noisySuppressed, startIssue } = stats;
-    if (pagesVisited === 0) {
-      this._notChecked(result, `No page at ${baseUrl} was loaded and inspected (${startIssue || 'no page was loaded'}) — console output was not checked`);
+    const { findings, pagesVisited, noisySuppressed, start } = stats;
+    // Refused by bot protection: whatever the challenge page logged is not the site's.
+    if (start && start.refused) {
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(start)} — console output was not checked`);
       return;
     }
     const entries = Array.from(findings.values()).map((f) => ({
@@ -303,6 +304,13 @@ class ConsoleErrorsModule extends BaseModule {
 
     const errors = entries.filter((e) => e.severity === 'error');
     const warnings = entries.filter((e) => e.severity === 'warning');
+
+    // A start page that is down or erroring keeps the console findings recorded from it (as before).
+    // With none, nothing was inspected: NOT CHECKED, never a pass.
+    if (pagesVisited === 0 && errors.length === 0 && warnings.length === 0) {
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(start)} — console output was not checked`);
+      return;
+    }
 
     if (errors.length > 0) {
       result.addCheck('console-errors:errors', false, {

@@ -30,7 +30,7 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
-const { accessBlock, unreachableReason, pageTitle } = require('./live-access');
+const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 
 const DEFAULT_MAX_PAGES = 5;
 const DEFAULT_MAX_ELEMENTS_PER_PAGE = 1500;
@@ -166,7 +166,7 @@ class DesignSystemComplianceModule extends BaseModule {
     const radii = new Map();
     const spacingValues = new Map();
     let pagesVisited = 0;
-    let startIssue = null;
+    let start = null;
 
     try {
       while (queue.length > 0 && visited.size < maxPages) {
@@ -192,7 +192,7 @@ class DesignSystemComplianceModule extends BaseModule {
           title: await pageTitle(page),
         }) : null;
         if (!response || blocked || response.status() >= 400) {
-          if (url === baseUrl) startIssue = blocked || (response ? `HTTP ${response.status()}` : unreachableReason(url, navError));
+          if (url === baseUrl) start = blocked ? { refused: blocked } : (response ? { status: response.status() } : { error: navError });
           continue;
         }
         pagesVisited++;
@@ -215,7 +215,7 @@ class DesignSystemComplianceModule extends BaseModule {
       await context.close().catch(() => {}); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
     }
 
-    return { colors, fontSizes, fontFamilies, radii, spacingValues, pagesVisited, startIssue };
+    return { colors, fontSizes, fontFamilies, radii, spacingValues, pagesVisited, start };
   }
 
   _merge(target, source) {
@@ -312,7 +312,7 @@ class DesignSystemComplianceModule extends BaseModule {
     const maxRadii = moduleCfg.maxRecommendedRadii || DEFAULT_MAX_RECOMMENDED_RADII;
 
     if (stats.pagesVisited === 0) {
-      this._notChecked(result, `No page at ${baseUrl} was loaded and inspected (${stats.startIssue || 'no page was loaded'}) — the design system was not checked`);
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — the design system was not checked`);
       return;
     }
 
