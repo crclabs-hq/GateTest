@@ -348,12 +348,43 @@ function bodyBound(body, fileText) {
 }
 
 /** Does the loop body re-run an operation after a caught failure? */
-function hasRetryLoopShape(body) {
-  const tryAt = body.search(/\btry\b/);
-  if (tryAt === -1) return false;
+/** Inner text of the first `try { ... }` block in `body`. */
+function tryBlock(body) {
+  const at = body.search(/\btry\b/);
+  const open = at === -1 ? -1 : body.indexOf('{', at);
+  if (open === -1) return '';
+  let depth = 0;
+  for (let k = open; k < body.length; k += 1) {
+    if (body[k] === '{') depth += 1;
+    else if (body[k] === '}' && --depth === 0) return body.slice(open + 1, k);
+  }
+  return '';
+}
+
+// A loop that advances a reader, iterator, stream or queue each pass consumes its input; the failure
+// it skips is a bad ITEM, not a failing dependency being re-attempted.
+const CONSUMES_INPUT_RE = /\bfor\s+await\b|\.\s*(?:read|next|shift|pop|readLine|readline)\s*\(|\[\s*(?:i|idx|index|n|k)\s*(?:\+\+|--)?\s*\]/;
+// `catch (e) { if (e.code === '23505') continue; return null; }`: continues for ONE named failure and exits on
+// every other, so a failing dependency is not hammered (a slug-collision retry).
+const TARGETED_CONTINUE_RE = /\bif\s*\([^)]*(?:\bcode\b|\bstatus\b|\berrno\b|\.name\b|\.message\b|\binstanceof\b|\bis[A-Z]\w*\s*\()[^)]*\)\s*\{?\s*continue\b/;
+
+// Calls that only transform the value in hand: failing them is a bad ITEM, retrying them changes nothing.
+const PURE_CALL_RE = /\b(?:JSON\.parse|parse[A-Z]\w*|Number|String|Boolean|BigInt|decodeURIComponent|decodeURI|atob|Buffer\.from|new\s+URL|Date\.parse)\s*\(/g;
+function reattemptsAnOperation(attempt) {
+  return /\bawait\b/.test(attempt) || /\b[A-Za-z_$][\w$.]*\s*\(/.test(attempt.replace(PURE_CALL_RE, ' '));
+}
+
+/** Does the loop re-attempt the SAME operation after it fails? */
+function hasRetryLoopShape(body, head = '') {
+  const attempt = tryBlock(body);
+  if (!attempt || !reattemptsAnOperation(attempt)) return false; // parsing a frame is not a re-attempted call
+  if (CONSUMES_INPUT_RE.test(head) || CONSUMES_INPUT_RE.test(body.replace(attempt, ''))) return false;
   const catches = catchBlocks(body);
-  if (catches.some((c) => /\bcontinue\b/.test(c))) return true;
+  if (catches.some((c) => /\bcontinue\b/.test(c))) {
+    return !catches.some((c) => TARGETED_CONTINUE_RE.test(c) && /\b(?:return|throw|break)\b/.test(c));
+  }
   const catchAt = body.search(/\bcatch\b/);
+  const tryAt = body.search(/\btry\b/);
   return catches.length > 0 && catchAt > tryAt && /\bbreak\b/.test(body.slice(tryAt, catchAt));
 }
 
@@ -519,7 +550,7 @@ class RetryHygieneModule extends BaseModule {
       const body = masked.slice(braceLine, end + 1).join('\n');
       const bound = retryBound(head, fileText);
       if (!bound || (!bound.unbounded && bound.bound <= SMALL_RETRY_BOUND)) continue;
-      if (DELAY_TOKEN_RE.test(body) || !hasRetryLoopShape(body)) continue;
+      if (DELAY_TOKEN_RE.test(body) || !hasRetryLoopShape(body, head)) continue;
       const inner = bound.unbounded ? bodyBound(body, fileText) : null;
       if (inner && inner.attempts !== undefined && inner.attempts <= SMALL_RETRY_BOUND) continue;
       let why = bound.unbounded ? 'has no attempt bound' : `allows ${bound.bound} attempts`;

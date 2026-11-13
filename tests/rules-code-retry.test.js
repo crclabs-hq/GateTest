@@ -94,4 +94,24 @@ describe('retryHygiene loops bounded inside the catch or by a deadline (review o
     assert.match(await message(spin), /bounded only by a deadline, not by attempts/);
     assert.ok(!/no attempt bound/.test(await message(spin)));
   });
+
+  it('stream-read loops that skip a bad frame are not retry loops (gluecron ai-provider, jarvis agent.js)', async () => {
+    for (const src of [
+      'async function f(res) {\n  const reader = res.body.getReader();\n  for (;;) {\n    const { value, done } = await reader.read();\n    if (done) break;\n    for (const line of lines) {\n      let chunk;\n      try {\n        chunk = JSON.parse(line);\n      } catch {\n        continue;\n      }\n    }\n  }\n}\n',
+      'async function g(reader) {\n  for (;;) {\n    const { done, value } = await reader.read();\n    if (done) break;\n    let ev; try { ev = JSON.parse(value); } catch { continue; }\n  }\n}\n',
+      'function h(items) {\n  while (true) {\n    const item = items.shift();\n    try { use(item); } catch { continue; }\n  }\n}\n',
+    ]) assert.deepStrictEqual(await rules(src), [], src);
+  });
+
+  it('a true retry still fires', async () => {
+    assert.deepStrictEqual(await rules('async function f(u) {\n  for (;;) {\n    try { return await call(u); } catch { continue; }\n  }\n}\n'), ['no-delay-loop']);
+    assert.deepStrictEqual(await rules('async function f() {\n  let attempt = 0;\n  while (true) {\n    try { await op(); break; } catch (e) { attempt++; }\n  }\n}\n'), ['no-delay-loop']);
+  });
+
+  it('a slug-collision loop that continues only for one named error and exits on the rest is not a blind retry', async () => {
+    const slug = 'async function create(db, base) {\n  for (let attempt = 0; attempt < 6; attempt++) {\n    const slug = attempt === 0 ? base : base + "-" + rand();\n    try {\n      const [row] = await db.insert(t).values({ slug }).returning();\n      return row;\n    } catch (err) {\n      const code = err && err.code;\n      if (code === "23505") continue;\n      console.error(err);\n      return null;\n    }\n  }\n  return null;\n}\n';
+    assert.deepStrictEqual(await rules(slug), []);
+    // control: the same loop that continues on EVERY error is a blind retry
+    assert.deepStrictEqual(await rules(slug.replace('if (code === "23505") continue;', 'continue;')), ['no-delay-loop']);
+  });
 });
