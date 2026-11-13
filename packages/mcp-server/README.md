@@ -1,10 +1,10 @@
 # @gatetest/mcp-server
 
-**Give your AI agent eyes, ears, and hands** — the three capabilities missing from every AI coding agent.
+**GateTest MCP server** for coding agents: scan the code, look at the live page, read production errors, verify the fix.
 
-- **Eyes** — `capture_screenshot` returns a real image of the rendered page. The agent sees nav, layout, broken CTAs, tiny fonts. Works with `localhost`.
-- **Ears** — `get_production_errors` pulls file:line from Sentry/Datadog/Rollbar. `run_live_checks` hears JS errors, CSP violations, API timeouts on any live URL.
-- **Hands** — `verify_fix` re-runs the gate on exactly the files you edited and returns a hard ✅/❌. No more "I think that fixed it."
+- **See the live page** — `capture_screenshot` returns an image of the rendered page: nav, layout, CTAs, font sizes. Works with `localhost`.
+- **Read production errors** — `get_production_errors` pulls file:line from Sentry/Datadog/Rollbar. `run_live_checks` reports JS errors, CSP violations, API timeouts on any live URL.
+- **Verify the fix** — `verify_fix` re-runs the gate on exactly the files you edited and returns a pass/fail result.
 - **Root Cause** — `resolve_stack_trace` turns a minified bundle location into the original file:line via source maps. `blame_regression` finds which git commit introduced a specific line — read-only, never checks out or mutates the working tree.
 
 24 tools. 124-module engine. Stdio transport — no account, no webhook, no infra.
@@ -60,21 +60,21 @@ Works with Claude Code, Cursor, Windsurf, Continue, Cline, and any MCP-compatibl
 | `get_badge` | Embeddable quality badge for a README |
 | `get_report` | Full result of the last scan this session |
 
-### 👁 EYES — see the rendered page
+### See the live page
 
 | Tool | When to use |
 |------|-------------|
-| `capture_screenshot` | After every UI change — returns a real JPEG/PNG image the agent can see |
+| `capture_screenshot` | After every UI change — returns a JPEG/PNG image of the rendered page |
 | `get_visual_diff` | After a visual regression scan — baseline vs current vs diff composite |
 
-### 👂 EARS — hear what's breaking
+### Read production errors
 
 | Tool | When to use |
 |------|-------------|
 | `run_live_checks` | After deploying locally — JS errors, console warnings, API health on any URL |
 | `get_production_errors` | **Call first** — top Sentry/Datadog/Rollbar errors with file:line |
 
-### 🤝 HANDS — prove the fix worked
+### Verify the fix
 
 | Tool | When to use |
 |------|-------------|
