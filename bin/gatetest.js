@@ -769,7 +769,12 @@ async function main() {
   }
 
   if (args.init) {
-    initProject(projectRoot);
+    try {
+      initProject(projectRoot);
+    } catch (err) { // error-ok — reported below with a non-zero exit
+      console.error(`[GateTest] Error: --init could not write to ${projectRoot}: ${err.code || err.message}. Nothing was created.`);
+      process.exit(1);
+    }
     return;
   }
 
