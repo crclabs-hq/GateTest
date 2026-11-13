@@ -18,6 +18,15 @@ describe('ruby masker: character literals', () => {
       assert.equal(found('ruby', `${lit}\n${pad}${tail}`, 'system-interp').length, 1);
     });
   }
+  for (const lit of ["puts ?'", 'print ?"', "p ?'", "puts ?' + 'x'", "return ?'", "when ?'"]) {
+    it(`control (fires): the command-word form ${lit} then a real finding`, () => {
+      assert.equal(found('ruby', `${lit}\n${pad}${tail}`, 'system-interp').length, 1);
+    });
+  }
+  it('control (quiet): a command word before a ternary keeps masking: p ?\'a\':\'b\'', () => {
+    assert.equal(maskLanguage('ruby', "p ?'a':'b'"), "p ?' ':' '");
+    assert.equal(maskLanguage('ruby', "x = cond ?'a':'b'"), "x = cond ?' ':' '");
+  });
   it('control (quiet): a ternary keeps masking its quoted strings; a char literal is consumed whole', () => {
     const m = maskLanguage('ruby', 'x = cond ? \'a\' : "b #{y}"\nz = ?\'\n').split('\n');
     assert.equal(m[0], 'x = cond ? \' \' : "  #{y}"');

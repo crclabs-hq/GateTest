@@ -266,6 +266,10 @@ function phpHtmlSpan(src, i, out) {
 
 const CHAR_LITERAL = /^\?(?:\\(?:[CM]-(?:\\.|[^\\\s])|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|u\{[^}\n]*\}|[0-7]{1,3}|.)|[^\s\\])(?![A-Za-z0-9_])/;
 
+// A command word and its space right before the `?`: `puts ?'` passes a
+// character to a method (a command word cannot be a local variable there).
+const COMMAND_BEFORE = /(?:^|[^\w.@$])(?:puts|print|p|pp|return|yield|when|and|or|not|raise)[ \t]+$/;
+
 /**
  * Length of a Ruby character literal (`?'`, `?"`, `?\'`, `?\n`, `?a`) at `i`, or 0.
  * Ruby reads `?x` as a character where an expression can start (after `=`, `(`,
@@ -277,7 +281,8 @@ const CHAR_LITERAL = /^\?(?:\\(?:[CM]-(?:\\.|[^\\\s])|x[0-9A-Fa-f]{1,2}|u[0-9A-F
  * masked as before.
  */
 function rubyCharLiteral(src, i, prevSig) {
-  if (!/[=(,[{|&!~?:;+\-*/%<>^\n]/.test(prevSig) || /[\w)\]}?!]/.test(src[i - 1] || ' ')) return 0;
+  const afterCommand = COMMAND_BEFORE.test(src.slice(Math.max(0, i - 12), i));
+  if (!afterCommand && (!/[=(,[{|&!~?:;+\-*/%<>^\n]/.test(prevSig) || /[\w)\]}?!]/.test(src[i - 1] || ' '))) return 0;
   const m = CHAR_LITERAL.exec(src.slice(i, i + 16));
   return m ? m[0].length : 0;
 }
