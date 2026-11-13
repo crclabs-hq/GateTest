@@ -142,6 +142,10 @@ describe('retryHygiene: a named error is no excuse unless the retried input chan
     assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = base + "-" + Math.floor(Math.random() * 65535);')), ['no-delay-loop']);
     assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'const v = attempt === 0 ? base : `${base}-${attempt}`;')), ['no-delay-loop']);
     assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'let v = 0; v = Date.now();')), ['no-delay-loop']);
+    // the fresh value built over several lines (gluecron agent-marketplace.ts:362) and handed to the call is still the legitimate retry
+    const multi = 'const v =\n      attempt === 0\n        ? base\n        : `${base}-${Math.floor(Math.random() * 0xffff)\n            .toString(16)}`;';
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", multi, 'v')), []);
+    assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", multi)), ['no-delay-loop']);
     // control: the same setup, handed to the call, is the legitimate collision retry
     assert.deepStrictEqual(await rules(catchLoop("e.code === '23505'", 'let v = 0; v = Date.now();', 'v')), []);
   });

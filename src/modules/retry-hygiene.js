@@ -390,7 +390,7 @@ function inputChangesEachAttempt(rawBody, head) {
   // a fresh value counts only where the retried call receives it: directly in the try block, or through a name assigned from it
   const fresh = (text) => FRESH_INPUT_RE.test(text) || Boolean(counterRe && counterRe.test(text) && /[?+`]/.test(text));
   if (fresh(attempt)) return true;
-  for (const m of rawBody.matchAll(/\b(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?!=)([^;\n]*)/g)) {
+  for (const m of rawBody.matchAll(/\b(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?!=)([^;]{0,400})/g)) {
     if (fresh(m[2]) && new RegExp(String.raw`(?<![\w$.])${m[1].replace(/\$/g, '\\$')}(?![\w$])`).test(attempt)) return true;
   }
   return false;
