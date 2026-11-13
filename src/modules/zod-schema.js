@@ -72,6 +72,17 @@ function exportedComponentNames(content) {
   return [...names];
 }
 
+/** A component returns JSX or is typed as one; `export function Helper(x: number) { return x + 1 }` is not. */
+function rendersJsx(content, name) {
+  const decl = new RegExp(String.raw`\b(?:function\s*\*?\s+|(?:const|let)\s+|class\s+)${name}\b`).exec(content);
+  if (!decl) return false;
+  const rest = content.slice(decl.index);
+  const next = rest.slice(1).search(/\n(?:export\s|function\s|const\s|class\s)/);
+  const region = next === -1 ? rest.slice(0, 8000) : rest.slice(0, Math.min(next + 1, 8000));
+  return /(?:\breturn|=>|[(?:&|])\s*\(?\s*<\s*(?:[A-Za-z][\w.:-]*|>)/.test(region)
+    || /\b(?:JSX\.Element|ReactElement|ReactNode|FC|FunctionComponent)\b/.test(region.slice(0, 300));
+}
+
 /** Does the component `name` declared in `content` accept props? Function, arrow, FC-typed or class form. */
 function acceptsProps(content, name) {
   const fn = new RegExp(String.raw`\bfunction\s*\*?\s+${name}\s*(?:<[^>(]*>)?\s*\(([^)]*)\)`).exec(content);
@@ -157,7 +168,7 @@ class ZodSchemaPresence extends BaseModule {
       if (content.includes('// zod-ok')) continue;
 
       // Must export a component that accepts props (not a no-arg component)
-      if (!exportedComponentNames(content).some((name) => acceptsProps(content, name))) continue;
+      if (!exportedComponentNames(content).some((name) => acceptsProps(content, name) && rendersJsx(content, name))) continue;
 
       checked++;
 

@@ -55,4 +55,17 @@ describe('zodSchemaPresence named exports and not-checked (item 10)', () => {
     assert.strictEqual(r.notChecked, 1);
     assert.ok(!r.passed.includes('zod-schema:no-components'));
   });
+
+  it('a plain helper in a .tsx is not a component, a typed or JSX-returning one is', async () => {
+    const helper = await scan({
+      'util.tsx': 'export function Helper(x: number) {\n  return x + 1;\n}\nexport function pick<T>(items: T[]) {\n  return items[0];\n}\n',
+    });
+    assert.deepStrictEqual(helper.missing, []);
+    assert.strictEqual(helper.notChecked, 1);
+    const typed = await scan({
+      'Tag.tsx': 'export const Tag = (props: TagProps): JSX.Element => null as never;\n',
+      'Item.tsx': 'export function Item({ id }: { id: string }) {\n  return (\n    <li>{id}</li>\n  );\n}\n',
+    });
+    assert.deepStrictEqual(typed.missing.map((n) => n.split(':').pop()).sort(), ['src/Item.tsx', 'src/Tag.tsx']);
+  });
 });
