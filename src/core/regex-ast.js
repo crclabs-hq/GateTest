@@ -127,7 +127,7 @@ class Parser {
     if (c === '.') return { t: 'set', m: mask((x) => this.dotAll || (x !== 10 && x !== 13)) };
     if (c === '^') return { t: 'empty', k: this.multiline ? 'mstart' : 'start' };
     if (c === '$') return { t: 'empty', k: this.multiline ? 'mend' : 'end' };
-    return { t: 'set', m: this.folded(mask((x) => x === c.charCodeAt(0))) };
+    return { t: 'set', lit: true, m: this.folded(mask((x) => x === c.charCodeAt(0))) };
   }
 
   group() {
@@ -156,15 +156,31 @@ class Parser {
   }
 
   finishGroup(alts, index, name) {
-    // A NON-capturing group of single characters IS a character set (`(?:a|b)`): the engine merges
-    // such alternatives, so they cannot multiply. A capturing one is not merged (`(a|a)*b` is
-    // exponential); it stays a group, flagged `single` so a repeat of it still counts as a repeat
-    // over characters.
-    const single = alts.every((seq) => seq.length === 1 && seq[0].t === 'set');
+    // The engine rewrites a disjunction of single LITERAL characters (`f|g|f`, `a|a|b|b`) into one character class, so
+    // such a group is a set and cannot multiply (measured: fast). It does NOT merge identical alternatives that stand
+    // alone (`f|f`, `f|f|f`: exponential), classes (`[ab]|a`, `\w|\d`: exponential), nor a class that overlaps a
+    // literal. Model (measured, see tests/helpers/redos-corpus-table.js): when at least two DISTINCT literals are
+    // present, repeated literals are one alternative; a group whose remaining alternatives share no character is a
+    // set; otherwise it stays a group (flagged `single`) and the alternatives are compared by overlap.
+    let list = alts;
+    const single = list.every((seq) => seq.length === 1 && seq[0].t === 'set');
+    if (single) {
+      const keys = new Set(list.filter((seq) => seq[0].lit).map((seq) => seq[0].m.join('')));
+      if (keys.size >= 2 || (keys.size === 1 && list.length > 1 && list.some((seq) => !seq[0].lit))) {
+        const seen = new Set();
+        list = list.filter((seq) => !seq[0].lit || (!seen.has(seq[0].m.join('')) && seen.add(seq[0].m.join(''))));
+      }
+    }
     const capturing = index > 0 || name !== null;
-    const node = single && !capturing
-      ? { t: 'set', m: mask((c) => alts.some((seq) => seq[0].m[c])) }
-      : { t: 'group', alts, single };
+    const disjoint = single && list.length > 0 && (() => {
+      const seen = new Uint8Array(128);
+      for (const seq of list) for (let c = 0; c < 128; c += 1) if (seq[0].m[c]) { if (seen[c]) return false; seen[c] = 1; }
+      return true;
+    })();
+    const literalOnly = single && list.every((seq) => seq[0].lit);
+    const node = disjoint && !capturing
+      ? { t: 'set', ...(literalOnly && list.length === 1 ? { lit: true } : {}), m: mask((c) => list.some((seq) => seq[0].m[c])) }
+      : { t: 'group', alts: list, single };
     if (index) this.caps[index] = node;
     if (name) this.names.set(name, node);
     return node;
@@ -196,7 +212,7 @@ class Parser {
       // in u/v mode it is a syntax error (the pattern cannot be analysed: NOT CHECKED).
       if (this.unicode) throw new TooComplex('syntax');
       const code = this.legacyOctal(c);
-      return { t: 'set', m: this.folded(mask((x) => x === code)) };
+      return { t: 'set', lit: true, m: this.folded(mask((x) => x === code)) };
     }
     if (!inClass && c === 'k') {
       const m = /^<(\w+)>/.exec(this.s.slice(this.i, this.i + 40));
@@ -206,7 +222,7 @@ class Parser {
     }
     if (c === 'p' || c === 'P') return this.property();
     const code = this.escapeCode(c); // once: it consumes the digits of \xHH / \uHHHH / \u{...} / \cX
-    return { t: 'set', m: this.folded(mask((x) => x === code)) };
+    return { t: 'set', lit: true, m: this.folded(mask((x) => x === code)) };
   }
 
   property() {
