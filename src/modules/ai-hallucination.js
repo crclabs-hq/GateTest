@@ -17,6 +17,9 @@
  *     workspace resolution that importCycle and deadCode read — this module
  *     no longer keeps its own harvester or its own tsconfig `paths` reader.
  *   - Scan for known-hallucinated method shapes on popular library objects.
+ *   - Members that a Node built-in (fs, path, crypto, os, url, util, child_process,
+ *     http, https, stream, events, buffer) does not have, checked against the
+ *     real exports of the Node running the scan: `fs.readFileAsync('x')`.
  *   - AI engine (Claude) analyses the diff for invented API calls when
  *     ANTHROPIC_API_KEY is set.
  *
@@ -62,6 +65,71 @@ const HALLUCINATED_METHODS = [
   // Next.js invented exports
   { re: /export\s+(?:const|function)\s+getInitialProps\b/, msg: '`getInitialProps` must be a static method on the component class, not a named export' },
 ];
+
+// ─── members that do not exist on a Node built-in ─────────────────────────
+//
+// `fs.readFileAsync('x')` is a call to a member `fs` does not have. The oracle
+// is the RUNNING Node itself: the module's real exports at scan time
+// (`name in require(mod)`), never a typed list. Bindings come from
+// `const fs = require('fs')` / `import fs from 'node:fs'` / `import * as fs`.
+// A name is only judged when the binding is unambiguous: declared once, never
+// reassigned, never a parameter, never augmented (`fs.readFileAsync = …`,
+// `Object.assign(fs, …)`). The verdict is about the Node that runs the scan.
+const NODE_NAMESPACES = ['fs', 'path', 'crypto', 'os', 'url', 'util', 'child_process', 'http', 'https', 'stream', 'events', 'buffer'];
+const NODE_BINDING_RES = [
+  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*(['"`])( *)\2\s*\)(?!\s*[.(\[])/dg,
+  /\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*(['"`])( *)\2/dg,
+];
+
+function nodeNamespace(spec) {
+  const bare = String(spec).replace(/^node:/, '');
+  return NODE_NAMESPACES.includes(bare) ? bare : null;
+}
+
+/** [{ local, mod }] for every unambiguous Node built-in binding in the file. */
+function nodeBindings(masked, raw) {
+  const out = [];
+  for (const re of NODE_BINDING_RES) {
+    for (const m of masked.matchAll(re)) {
+      const mod = nodeNamespace(raw.slice(m.indices[3][0], m.indices[3][1]));
+      if (mod) out.push({ local: m[1], mod });
+    }
+  }
+  return out.filter((b, i, all) => all.findIndex((o) => o.local === b.local) === i && bindingIsUnambiguous(masked, b.local));
+}
+
+function paramNames(masked) {
+  const names = new Set();
+  const lists = [...masked.matchAll(/\bfunction\b[^(]*\(([^)]*)\)/g), ...masked.matchAll(/\(([^()]*)\)\s*=>/g), ...masked.matchAll(/\bcatch\s*\(\s*([A-Za-z_$][\w$]*)/g)];
+  for (const m of lists) for (const part of m[1].split(',')) names.add(part.trim().split(/[=:\s]/)[0].replace(/^\.\.\./, ''));
+  for (const m of masked.matchAll(/(?<![\w$.)\]])([A-Za-z_$][\w$]*)\s*=>/g)) names.add(m[1]);
+  for (const m of masked.matchAll(/\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g)) names.add(m[1]);
+  return names;
+}
+
+function bindingIsUnambiguous(masked, name) {
+  const esc = name.replace(/\$/g, '\\$');
+  const declarations = masked.match(new RegExp(String.raw`\b(?:const|let|var|import)\s+(?:\*\s+as\s+)?${esc}\b|\b(?:const|let|var)\s*\{[^}]*\b${esc}\b[^}]*\}\s*=`, 'g')) || [];
+  if (declarations.length !== 1) return false;
+  if (paramNames(masked).has(name)) return false;
+  if (new RegExp(String.raw`(?<![\w$.])${esc}\s*=(?![=>])`).test(masked.replace(new RegExp(String.raw`\b(?:const|let|var)\s+${esc}\s*=`), ''))) return false;
+  return !new RegExp(String.raw`\bObject\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)\s*\(\s*${esc}\b`).test(masked);
+}
+
+/** Calls and reads of `local.member` where the running Node's `mod` has no such member. */
+function missingNodeMembers(masked, bindings, typesOk) {
+  const found = [];
+  for (const { local, mod } of bindings) {
+    const real = require(mod);
+    const esc = local.replace(/\$/g, '\\$');
+    const augmented = new Set([...masked.matchAll(new RegExp(String.raw`(?<![\w$.])${esc}\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])`, 'g'))].map((m) => m[1]));
+    for (const m of masked.matchAll(new RegExp(String.raw`(?<![\w$.])${esc}\s*\??\.\s*([A-Za-z_$][\w$]*)`, 'g'))) {
+      if (m[1] in real || augmented.has(m[1]) || (typesOk && /^[A-Z]/.test(m[1]))) continue; // TS: `https.RequestOptions` is a type
+      found.push({ index: m.index, local, mod, member: m[1] });
+    }
+  }
+  return found;
+}
 
 // ─── package-shaped prefixes that are conventionally local ───────────────────
 // A tsconfig / jsconfig `paths` alias that RESOLVES is already excluded by the
@@ -382,6 +450,7 @@ class AiHallucinationDetector extends BaseModule {
       const lines = content.split(/\r?\n/);
       const masked = this._maskedLines(content, rel).join('\n');
 
+      const flaggedLines = new Set();
       for (const { re, msg } of HALLUCINATED_METHODS) {
         re.lastIndex = 0;
         let m;
@@ -392,6 +461,7 @@ class AiHallucinationDetector extends BaseModule {
           if (lineText.includes('// hallucination-ok')) continue;
 
           issueCount++;
+          flaggedLines.add(lineNo);
           result.addCheck(`ai-hallucination:method:${rel}:L${lineNo}`, false, {
             severity: 'warning',
             message: `${msg} (${rel}:${lineNo})`,
@@ -401,6 +471,23 @@ class AiHallucinationDetector extends BaseModule {
             autoFix: makeAutoFix(file, 'ai-hallucination:method', msg, lineNo, msg),
           });
         }
+      }
+
+      // Members a Node built-in does not have, judged against the running Node.
+      for (const miss of missingNodeMembers(masked, nodeBindings(masked, lines.join('\n')), /\.[cm]?tsx?$/.test(rel))) {
+        const lineNo = masked.slice(0, miss.index).split(/\r?\n/).length;
+        if (flaggedLines.has(lineNo) || (lines[lineNo - 1] || '').includes('// hallucination-ok')) continue;
+        flaggedLines.add(lineNo);
+        issueCount++;
+        const msg = `\`${miss.local}.${miss.member}\` does not exist — the \`${miss.mod}\` module has no member \`${miss.member}\` (Node ${process.version})`;
+        result.addCheck(`ai-hallucination:method:${rel}:L${lineNo}`, false, {
+          severity: 'warning',
+          message: `${msg} (${rel}:${lineNo})`,
+          file: rel,
+          line: lineNo,
+          fix: msg,
+          autoFix: makeAutoFix(file, 'ai-hallucination:method', msg, lineNo, msg),
+        });
       }
     }
 
