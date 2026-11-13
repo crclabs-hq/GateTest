@@ -300,11 +300,16 @@ const PY_ENV_REF_RE = /\bos\.(?:environ\[|environ\.get\(|getenv\()\s*['"]([A-Z][
 // Go: os.Getenv("FOO") / os.LookupEnv("FOO")
 const GO_ENV_REF_RE = /\bos\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"/g;
 
+// After the key: any closers (`)` of a wrapping call, `]` of a subscript), then a
+// fallback operator. ONE character class: the old `(?:\)|\]|\))*` listed `\)` twice,
+// so every run of `)` split two ways per character (exponential on a failing tail).
+const GUARD_OPERATOR_AFTER_CLOSERS_RE = /^\s*(?:[)\]]+\s*)?(?:\|\||\?\?|\?\.|\?\s|\|\|=)/;
+
 // Raw line on purpose: Python and Go lines are never masked, and the
 // `.get(K, d)` shape reads the quoted key itself.
 function isGuardedRead(raw, end) {
   const tail = raw.slice(end, end + 60);
-  return /^\s*(?:\)|\]|\))*\s*(?:\|\||\?\?|\?\.|\?\s|\|\|=)/.test(tail)
+  return GUARD_OPERATOR_AFTER_CLOSERS_RE.test(tail)
     || /^\s*,\s*[^)]+\)/.test(tail) && /(?:\.get|getenv)\s*\(\s*['"]?[A-Z_]+['"]?\s*$/.test(raw.slice(0, end))
     || /\b(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"][A-Z0-9_]+['"]\s*,/.test(raw);
 }
@@ -842,3 +847,4 @@ class EnvVarsModule extends BaseModule {
 module.exports = EnvVarsModule;
 module.exports.harvestManifestKeys = harvestManifestKeys;
 module.exports.isManifestPath = isManifestPath;
+module.exports.GUARD_OPERATOR_AFTER_CLOSERS_RE = GUARD_OPERATOR_AFTER_CLOSERS_RE;

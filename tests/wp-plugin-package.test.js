@@ -85,7 +85,7 @@ describe('wp-plugin copy describes the offer that exists', () => {
 
   it('every translation call uses the literal text domain, and no internal note is in the public header', () => {
     assert.ok(!all.includes('GATETEST_HC_TEXT_DOMAIN'), 'Plugin Check fails NonSingularStringLiteralDomain on a constant text domain');
-    const i18nCalls = all.match(/\b(?:__|_e|esc_html__|esc_html_e|esc_attr__|esc_attr_e)\(\s*'[^']*(?:\\'[^']*)*'\s*,\s*([^)]+?)\)/g) || [];
+    const i18nCalls = all.match(/\b(?:__|_e|esc_html__|esc_html_e|esc_attr__|esc_attr_e)\(\s*'(?:[^'\\]|\\[\s\S])*'\s*,\s*([^)]+?)\)/g) || [];
     assert.ok(i18nCalls.length > 20, `expected the plugin's i18n calls to be found (${i18nCalls.length})`);
     for (const call of i18nCalls) {
       assert.match(call, /,\s*'gatetest-health-check'\s*\)$/, `text domain must be the literal slug: ${call}`);
