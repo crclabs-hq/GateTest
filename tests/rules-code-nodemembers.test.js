@@ -43,12 +43,21 @@ describe('aiHallucination Node built-in members (item 11)', () => {
       "const fs = require('fs');\nitems.forEach((fs) => fs.whatever());\n",
       "const fs = require('fs');\n// fs.readFileAsync('x') in a comment\nconst s = 'fs.readFileAsync';\n",
       "const fs = require('fs'); // hallucination-ok\nfs.readFileAsync('x'); // hallucination-ok\n",
+      // feature detection: the author expects the member may be absent
+      "const fs = require('fs');\nfs.foo?.('x');\n",
+      "const fs = require('fs');\nif (typeof fs.foo === 'function') fs.foo('x');\n",
+      "const fs = require('fs');\nconst f = fs.foo || fallback;\nf('x');\nfs.foo('y');\n",
+      "const util = require('util');\nif (util.styleTextX) util.styleTextX('a');\n",
       // the binding is the RESULT of a call on the module, not the module
       "const child = require('child_process').spawn('ls');\nchild.stdout.once('data', f);\nchild.kill();\n",
       "const src = require('fs').readFileSync('x', 'utf8');\nsrc.match(/a/);\n",
     ]) {
       assert.deepStrictEqual(await methodFindings(src), [], src);
     }
+  });
+
+  it('control: the same call without a probe still fires', async () => {
+    assert.deepStrictEqual(await methodFindings("const fs = require('fs');\nfs.foo('x');\n"), ['L2']);
   });
 
   it('does not double-report a name the invented-method table already catches', async () => {

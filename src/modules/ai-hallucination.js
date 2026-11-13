@@ -116,6 +116,25 @@ function bindingIsUnambiguous(masked, name) {
   return !new RegExp(String.raw`\bObject\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)\s*\(\s*${esc}\b`).test(masked);
 }
 
+/**
+ * Members the file PROBES for before using: `fs.foo?.()`, `typeof fs.foo === 'function'`, `if (fs.foo)`,
+ * `fs.foo && fs.foo()`, `fs.foo ?? x`, `!fs.foo`. Code that tests for a member expects it to be absent on
+ * some Node versions; that is feature detection, not a hallucination.
+ */
+function probedMembers(masked, esc) {
+  const probed = new Set();
+  const member = String.raw`${esc}\s*\??\.\s*([A-Za-z_$][\w$]*)`;
+  const shapes = [
+    String.raw`${member}\s*\?\.\s*[(\[]`,             // fs.foo?.()
+    String.raw`\btypeof\s+${member}`,                      // typeof fs.foo
+    String.raw`\bif\s*\(\s*!?\s*${member}\s*[)&|]`,    // if (fs.foo) / if (!fs.foo) / if (fs.foo && …)
+    String.raw`${member}\s*(?:&&|\|\||\?\?|\?(?!\.))`, // fs.foo && …, fs.foo ?? …, fs.foo ? a : b
+    String.raw`!\s*${member}\b(?!\s*[(.])`,               // !fs.foo
+  ];
+  for (const shape of shapes) for (const m of masked.matchAll(new RegExp(shape, 'g'))) probed.add(m[1]);
+  return probed;
+}
+
 /** Calls and reads of `local.member` where the running Node's `mod` has no such member. */
 function missingNodeMembers(masked, bindings, typesOk) {
   const found = [];
@@ -125,6 +144,7 @@ function missingNodeMembers(masked, bindings, typesOk) {
     const augmented = new Set([...masked.matchAll(new RegExp(String.raw`(?<![\w$.])${esc}\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])`, 'g'))].map((m) => m[1]));
     for (const m of masked.matchAll(new RegExp(String.raw`(?<![\w$.])${esc}\s*\??\.\s*([A-Za-z_$][\w$]*)`, 'g'))) {
       if (m[1] in real || augmented.has(m[1]) || (typesOk && /^[A-Z]/.test(m[1]))) continue; // TS: `https.RequestOptions` is a type
+      if (probedMembers(masked, esc).has(m[1])) continue; // feature detection: the author expects it may be absent
       found.push({ index: m.index, local, mod, member: m[1] });
     }
   }
