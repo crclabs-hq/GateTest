@@ -78,3 +78,43 @@ describe('kubernetes container discovery: indentless and indented sequences', ()
     assert.deepStrictEqual(names(r, 'k8s:no-limits:'), []);
   });
 });
+
+describe('kubernetes container discovery: block scalars are data', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ri-k8s-b-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const put = (content) => fs.writeFileSync(path.join(tmp, 'd.yaml'), content + '\n');
+  const cm = (scalar, body) => [
+    'apiVersion: v1', 'kind: ConfigMap', 'metadata:', '  name: tpl', 'data:', `  pod.yaml: ${scalar}`,
+    ...body.map((l) => '    ' + l),
+  ];
+
+  for (const scalar of ['|', '>-', '|2']) {
+    it(`indentless containers inside a "${scalar}" literal are not findings`, async () => {
+      put(cm(scalar, ['spec:', '  containers:', '  - name: embedded', `    image: ${IMG}`]).join('\n'));
+      const r = await scan(tmp);
+      assert.deepStrictEqual(names(r, 'k8s:no-limits:'), []);
+      assert.deepStrictEqual(names(r, 'k8s:no-probes:'), []);
+    });
+    it(`indented containers inside a "${scalar}" literal are not findings`, async () => {
+      put(cm(scalar, ['spec:', '  containers:', '    - name: embedded', `      image: ${IMG}`]).join('\n'));
+      const r = await scan(tmp);
+      assert.deepStrictEqual(names(r, 'k8s:no-limits:'), []);
+    });
+  }
+
+  it('control: a real bare container after the literal is still found, in both styles', async () => {
+    put([...cm('|', ['containers:', '- name: embedded']), '---', deployment('real-a', true, { hardened: false }),
+      '---', deployment('real-b', false, { hardened: false })].join('\n'));
+    const r = await scan(tmp);
+    assert.deepStrictEqual(names(r, 'k8s:no-limits:').sort(), ['real-a', 'real-b']);
+  });
+
+  it('control: a sibling key after the literal ends the scalar (container beside it still found)', async () => {
+    put([
+      'apiVersion: v1', 'kind: Pod', 'metadata:', '  name: p', 'spec:', '  containers:',
+      '  - name: c', '    command: ["sh"]', '    args:', '    - |', '      echo hi', `    image: ${IMG}`,
+    ].join('\n'));
+    assert.deepStrictEqual(names(await scan(tmp), 'k8s:no-limits:'), ['c']);
+  });
+});
