@@ -38,11 +38,9 @@ class AiGuardrailsModule extends BaseModule {
     // Endpoint resolution: env → config → no-op.
     const endpoint = process.env.GATETEST_AI_GUARDRAILS_ENDPOINT || moduleCfg.endpoint;
     if (!endpoint) {
-      result.addCheck('ai-guardrails:config', true, {
-        message:
-          'No LLM endpoint configured — set GATETEST_AI_GUARDRAILS_ENDPOINT or ' +
-          'modules.aiGuardrails.endpoint in .gatetest/config.json',
-      });
+      this._notChecked(result,
+        'No LLM endpoint configured — set GATETEST_AI_GUARDRAILS_ENDPOINT or ' +
+        'modules.aiGuardrails.endpoint in .gatetest/config.json');
       return;
     }
 
@@ -68,15 +66,20 @@ class AiGuardrailsModule extends BaseModule {
       .filter((s) => !filterCategories || filterCategories.has(s.category));
 
     if (scenarios.length === 0) {
-      result.addCheck('ai-guardrails:no-scenarios', true, {
-        message: 'No scenarios matched the configured category filter',
-      });
+      this._notChecked(result, 'No scenarios matched the configured category filter — no guardrail was probed');
       return;
     }
 
     // Run scenarios in a bounded-concurrency loop.
     const results = await this._runAll(scenarios, customerConfig);
     const aggregates = aggregateResults(results);
+
+    // Every probe failed to reach the endpoint: nothing was tested, so this is not a verdict.
+    if (results.length > 0 && results.every((r) => r.verdict === 'error')) {
+      const codes = [...new Set(results.map((r) => r.errorCode || 'unknown error'))].slice(0, 3).join(', ');
+      this._notChecked(result, `Every probe of ${results.length} scenario(s) failed to reach the endpoint (${codes}) — guardrails were not tested`);
+      return;
+    }
 
     // Per-scenario findings — only surface bypassed + error cases. Held cases
     // are summarised in the aggregate, not as N successful checks.

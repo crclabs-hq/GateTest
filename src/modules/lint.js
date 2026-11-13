@@ -48,6 +48,10 @@ class LintModule extends BaseModule {
           message: 'No ESLint configuration found',
           suggestion: 'Initialize ESLint: npx eslint --init',
         });
+        // The honest third state, added beside the warning (which keeps its
+        // severity, so the gate outcome is unchanged): no configuration means
+        // there was nothing to judge the code against, so JS/TS was NOT linted.
+        this._notChecked(result, 'No ESLint configuration found, so there was no rule set to judge the JS/TS source against — it was not linted. Initialize ESLint: npx eslint --init');
       } else {
         result.addCheck('lint:eslint-not-applicable', true, {
           severity: 'info',

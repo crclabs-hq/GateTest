@@ -145,9 +145,10 @@ test('--module mutation: empty project (no test framework) → emits info-level 
 
     // Either "no test framework detected" OR "no source files" — both are
     // valid informational early exits and BOTH must be no-error.
-    const fired = result.calls.find((c) => /mutation:(detect|sources)/.test(c.name));
-    assert.ok(fired, 'expected an informational mutation:detect or mutation:sources check');
-    assert.equal(fired.passed, true, 'early-exit checks are informational, never failures');
+    const fired = result.calls.find((c) => c.name === 'mutation:not-checked');
+    assert.ok(fired, 'expected a mutation:not-checked check');
+    assert.equal(fired.meta.notChecked, true, 'an early exit is NOT CHECKED: never a pass, never a failure');
+    assert.equal(fired.meta.severity, 'info');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
