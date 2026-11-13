@@ -645,7 +645,7 @@ const TOOLS = [
   {
     name: 'capture_screenshot',
     description:
-      'Your eyes on the rendered page — screenshot a live URL and return it as an actual image you can SEE. ' +
+      'Screenshot a live URL and return the rendered page as an image. ' +
       'Use after editing UI code ("what did I build?"), before editing ("what does it look like now?"), ' +
       'or to verify a visual fix worked. Works with localhost (e.g. http://localhost:3000). ' + // hardcoded-url-ok: doc example, not an endpoint
       'Defaults to a 1280×900 viewport JPEG (payload-safe); pass fullPage:true for the full scroll height. ' +
@@ -789,7 +789,7 @@ const TOOLS = [
   {
     name: 'run_tests',
     description:
-      '🤝 Hands — auto-detect and run the project\'s test suite (Jest / Vitest / Mocha / node --test / pytest / ' +
+      'Auto-detect and run the project\'s test suite (Jest / Vitest / Mocha / node --test / pytest / ' +
       'cargo / go test / rspec / npm test). Returns structured pass/fail per test with failing-test output. ' +
       'Call this after EVERY edit — never assume a fix worked without running the tests.',
     inputSchema: {
@@ -805,7 +805,7 @@ const TOOLS = [
   {
     name: 'stream_logs',
     description:
-      '🤝 Hands — tail a running process or log file in real time for N seconds (max 60). Three modes: ' +
+      'Tail a running process or log file in real time for N seconds (max 60). Three modes: ' +
       '`command` (spawn it and capture stdout/stderr), `logFile` (follow appended lines), `pid` (attach to a ' +
       'running process — Linux only). Use it to HEAR what the app says while you reproduce a bug.',
     inputSchema: {
@@ -822,7 +822,7 @@ const TOOLS = [
   {
     name: 'query_db',
     description:
-      '🤝 Hands — run a READ-ONLY query against the project\'s database (Postgres / MySQL / SQLite / MongoDB / ' +
+      'Run a READ-ONLY query against the project\'s database (Postgres / MySQL / SQLite / MongoDB / ' +
       'Redis). Mutations are hard-blocked (INSERT/UPDATE/DELETE/DROP/ALTER/…). Connection resolves from the ' +
       'explicit arg, env vars (DATABASE_URL etc.), or .gatetest.json. SELECTs get an automatic LIMIT. ' +
       'Use it to check what the data ACTUALLY looks like instead of guessing from the schema.',
@@ -840,7 +840,7 @@ const TOOLS = [
   {
     name: 'http_request',
     description:
-      '🤝 Hands — call any HTTP API (localhost or external) with auth headers, follow redirects (max 5), and ' +
+      'Call any HTTP API (localhost or external) with auth headers, follow redirects (max 5), and ' +
       'inspect status/headers/body (1MB cap). Auth shortcuts: {type:"bearer",token}, {type:"basic",username,password}, ' +
       '{type:"header",name,value}. Use it to probe the API a bug report mentions before touching the code.',
     inputSchema: {

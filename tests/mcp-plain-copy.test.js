@@ -22,21 +22,9 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 // "Eyes —" / "Hands —" tool-table labels.
 const RETIRED = /eyes[^.\n]{0,60}\bears\b|eyes-ears-hands|EyesEarsHands|\b(?:Eyes|Ears|Hands) —|your eyes on/i;
 
-// Files that still carry the phrase and are outside this change's file set;
-// each is a follow-up, listed so the debt is explicit and cannot grow.
-const PENDING = new Set([
-  'packages/mcp-server/server.json',
-  'packages/mcp-server/server.stdio.json',
-  'packages/mcp-server/package.json',
-  'bin/gatetest-mcp.mjs',
-]);
-// Code comments about the history of a helper, not customer-readable copy.
-const COMMENT_ONLY = new Set([
-  'website/app/lib/checkout-tiers.ts',
-  'website/app/lib/sentry-client.js',
-  'website/app/lib/datadog-client.js',
-]);
-
+// Nothing in the walked scope may carry the phrase any more. Dated evidence
+// (docs/HISTORY.md, docs/ROADMAP.md, docs/drafts, docs/marketing, the inert
+// path string in tests/ignore-file.test.js) lives outside the walked scope.
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git']);
 const EXT = /\.(js|cjs|mjs|ts|tsx|json|md|txt)$/;
 
@@ -62,8 +50,7 @@ describe('MCP copy is plain', () => {
   const files = scopeFiles();
 
   it('the scope is populated (anti-vacuity)', () => {
-    for (const must of ['website/app/mcp/page.tsx', 'website/app/components/HomeAgentTools.tsx',
-      'website/app/lib/mcp-remote-core.cjs', 'README.md', 'packages/mcp-server/README.md',
+    for (const must of ['website/app/mcp/page.tsx', 'website/app/lib/mcp-remote-core.cjs', 'README.md', 'packages/mcp-server/README.md',
       'packages/mcp-server/manifest.json']) {
       assert.ok(files.includes(must), `${must} must be in scope`);
     }
@@ -81,19 +68,23 @@ describe('MCP copy is plain', () => {
   });
 
   it('no shipped copy file uses the retired phrase', () => {
-    const bad = files.filter((f) => !PENDING.has(f) && !COMMENT_ONLY.has(f) && RETIRED.test(read(f)));
+    const bad = files.filter((f) => RETIRED.test(read(f)));
     assert.deepStrictEqual(bad, []);
   });
 
-  it('the allow-lists do not go stale: every listed file still has a hit', () => {
-    for (const f of [...PENDING, ...COMMENT_ONLY]) {
-      assert.match(read(f), RETIRED, `${f} no longer carries the phrase: remove it from the allow-list`);
+  it('the orphan home component is gone and nothing imports either name', () => {
+    for (const n of ['HomeAgentTools', 'HomeEyesEarsHands']) {
+      assert.ok(!fs.existsSync(path.join(ROOT, `website/app/components/${n}.tsx`)), n);
     }
   });
 
-  it('the home section component is HomeAgentTools and the old file is gone', () => {
-    assert.ok(fs.existsSync(path.join(ROOT, 'website/app/components/HomeAgentTools.tsx')));
-    assert.ok(!fs.existsSync(path.join(ROOT, 'website/app/components/HomeEyesEarsHands.tsx')));
+  it('the README tool count equals the generated tool count and names the four groups', () => {
+    const stats = JSON.parse(read('website/app/data/site-stats.json'));
+    assert.match(read('README.md'), new RegExp(`${stats.mcpTools.count} tools in four groups`));
+    const page = read('website/app/mcp/page.tsx');
+    for (const g of ['Scan the code', 'See the live page', 'Read production errors', 'Verify the fix']) {
+      assert.ok(page.includes(g) && read('README.md').includes(g), g);
+    }
   });
 
   it('the manifest display name is plain and names no AI vendor', () => {

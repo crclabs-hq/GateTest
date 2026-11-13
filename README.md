@@ -312,15 +312,14 @@ Connect GateTest directly to Claude Code (or any MCP-compatible AI) in one comma
 claude mcp add gatetest -- npx -y @gatetest/mcp-server
 ```
 
-24 tools across five families:
+24 tools in four groups:
 
-| Family | Tools | What it gives the agent |
-|--------|-------|----------------------|
-| **Engine** | `scan_local`, `run_module`, `fix_issue`, `verify_fix`, … | Scan + fix local code |
-| **See the live page** | `capture_screenshot`, `get_visual_diff` | Capture the rendered page as an image |
-| **Read production errors** | `get_production_errors`, `run_live_checks` | Sentry/Datadog/Rollbar errors + localhost runtime failures |
-| **Verify the fix** | `verify_fix` | Pass/fail re-check scoped to the files you edited |
-| **🔬 Root Cause** | `resolve_stack_trace`, `blame_regression` | Resolve a minified stack trace to original file:line via source maps; find the git commit that introduced a specific line. Same engines are also CLI subcommands (`gatetest trace`, `gatetest blame`) — one implementation, both entry points |
+| Group | Tools | What it does |
+|-------|-------|--------------|
+| **Scan the code** | `scan_local`, `run_module`, `fix_issue`, `scan_url`, `scan_repo`, … | Scan and fix local code, a live URL or a public repository |
+| **See the live page** | `capture_screenshot`, `get_visual_diff`, `run_live_checks` | Capture the rendered page as an image; report runtime and console errors on a live URL |
+| **Read production errors** | `get_production_errors`, `resolve_stack_trace`, `blame_regression` | Sentry/Datadog/Rollbar errors with file:line; resolve a minified stack trace via source maps; find the git commit that introduced a line. The last two are also CLI subcommands (`gatetest trace`, `gatetest blame`), one implementation for both entry points |
+| **Verify the fix** | `verify_fix`, `run_tests`, `stream_logs`, `query_db`, `http_request` | Pass/fail re-check scoped to the files you edited; run the project's tests; tail logs; read-only queries; call an API |
 
 Works with Claude Code, Cursor, Windsurf, Continue, and Cline. See [`@gatetest/mcp-server` on npm](https://www.npmjs.com/package/@gatetest/mcp-server) for the full tool reference and example prompts.
 

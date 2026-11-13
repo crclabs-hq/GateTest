@@ -248,7 +248,7 @@ describe('public copy is vendor-neutral', () => {
       'src/reporters/console-reporter.js', 'bin/gatetest.js',
       // the website's pricing / checkout copy — where "claude.ai" leaked (2026-09-15)
       'website/app/components/Pricing.tsx', 'website/app/pricing/page.tsx', 'website/app/lib/checkout-tiers.ts',
-      'website/app/checkout/success/page.tsx', 'website/app/components/HomeAgentTools.tsx',
+      'website/app/checkout/success/page.tsx',
       'website/app/components/site-nav.ts', 'website/app/lib/mcp-remote-core.cjs', 'website/public/manifest.json',
       // engine output
       'src/modules/fake-fix-detector.js', 'lib/ai-ci-fixer-core.js', 'lib/nuclear-diagnoser.js', 'lib/pr-composer.js',
