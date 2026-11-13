@@ -28,7 +28,7 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 };
 
 // The same per-IP limiter the sibling probe routes use (scan/url, scan/server, scan/nuclear).
-const _recommendLimiter = dbLimiter({ namespace: "scan-recommend", preset: "webScan", failMode: "open" });
+const _recommendLimiter = dbLimiter({ namespace: "scan-recommend", preset: "publicApi", failMode: "open" });
 
 // The one home of the tier price and description (the recommender's own table).
 const { TIER_DESCRIPTIONS } = require("@/app/lib/suite-recommender") as {
