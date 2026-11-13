@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-12",
+  "updated": "2026-11-13",
   "items": [
     {
       "id": "gluecron-gatetest-shared-secret-mismatch",
@@ -1098,6 +1098,16 @@
       "since": "2026-11-11",
       "unblocks": "They belong to another session, hold the load average at 100 to 175 and make every local test timing unreliable. A session may not stop another session's processes.",
       "step": "Run: pkill -f 'claude-subscription.test.ts -t N3'"
+    },
+    {
+      "id": "own-account-db-switch-2026-11-13",
+      "title": "Say go for the database switch on the new gatetest-1, then destroy the old servers",
+      "since": "2026-11-13",
+      "unblocks": "The app leaves the hosted database for the box's own PostgreSQL, the first off-box backup can verify, and the original-account servers can go.",
+      "step": "Tell the session 'go' (about 3 minutes, rolls itself back on failure). After it reports the switch and one verified off-box backup: destroy the old servers in the original account; add the HP laptop SSH key and, optionally, a reserved IP in the new account.",
+      "where": "this session; Vultr panel (admin@gatetest.io account and the original account)",
+      "priority": 1,
+      "done": false
     }
   ]
 }
