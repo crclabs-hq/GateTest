@@ -1,0 +1,92 @@
+// =============================================================================
+// rules-deploy-contract.test.js — deployContract depth audit (RULES-DEPLOY 1, 2)
+//
+// 1. A health URL matched ANY route once the app declared `app.get('/')`
+//    (string-prefix match: the stripped prefix of "/" is ""), and `/healthz`
+//    matched route `/health`. Paths are matched on SEGMENTS.
+// 2. CURL_OUTPUT_FLAG was a variable-length lookbehind: quadratic on one long
+//    line (6.8 s at 130 KB, 21 s at 260 KB). The command is now tokenised in
+//    one linear pass; a synchronous regex cannot be timed out.
+//
+// Control pair (Doctrine 3): the line that fires beside the look-alike that
+// stays quiet.
+// =============================================================================
+
+const { test, describe } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+
+const DeployContract = require('../src/modules/deploy-contract');
+
+function makeResult() {
+  const checks = [];
+  return { checks, addCheck(n, passed, d = {}) { checks.push({ name: n, passed, ...d }); } };
+}
+
+function write(root, rel, content) {
+  const abs = path.join(root, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, content);
+}
+
+async function scan(server, script, name = 'scripts/deploy-health.sh') {
+  const tmp = makeTempDir('gt-rules-deploy-contract-');
+  write(tmp, 'src/server.js', server);
+  write(tmp, name, script);
+  const r = makeResult();
+  await new DeployContract().run(r, { projectRoot: tmp });
+  return r.checks.filter(c => !c.passed).map(c => c.name);
+}
+
+describe('deployContract: route match is per path segment', () => {
+  const ROOT_AND_HEALTH = "app.get('/', h);\napp.get('/health', h);\n";
+
+  test('fires: /nope-health is not served by app.get("/")', async () => {
+    const errors = await scan(ROOT_AND_HEALTH, 'curl -fsS http://localhost:3000/nope-health\n');
+    assert.deepStrictEqual(errors, ['deploy-contract:/nope-health']);
+  });
+
+  test('fires: /healthz is not route /health', async () => {
+    const errors = await scan("app.get('/health', h);\n", 'curl -fsS http://localhost:3000/healthz\n');
+    assert.deepStrictEqual(errors, ['deploy-contract:/healthz']);
+  });
+
+  test('quiet: exact route, trailing slash, and a parameterised route segment', async () => {
+    assert.deepStrictEqual(await scan(ROOT_AND_HEALTH, 'curl -fsS http://localhost:3000/health\n'), []);
+    assert.deepStrictEqual(await scan(ROOT_AND_HEALTH, 'curl -fsS http://localhost:3000/health/\n'), []);
+    assert.deepStrictEqual(
+      await scan("app.get('/status/:id', h);\n", 'curl -fsS http://localhost:3000/status/42\n'), []);
+  });
+
+  test('quiet: a wildcard route serves its descendants; a longer URL than a plain route is not served', async () => {
+    assert.deepStrictEqual(
+      await scan("app.get('/api/*', h);\n", 'curl -fsS http://localhost:3000/api/health\n'), []);
+    assert.deepStrictEqual(
+      await scan("app.get('/health', h);\n", 'curl -fsS http://localhost:3000/health/deep\n'),
+      ['deploy-contract:/health/deep']);
+  });
+});
+
+describe('deployContract: tokenised curl parse is linear', () => {
+  test('perf: a 1 MB one-line adversarial `curl -s -s ...` input finishes under 1 s', async () => {
+    // Just under the 1 MiB scan size ceiling, so the file really is read.
+    const line = 'curl ' + '-s '.repeat(330000) + 'http://localhost:3000/gone-health\n';
+    assert(line.length > 900000 && line.length < 1048576);
+    const t0 = Date.now();
+    const errors = await scan("app.get('/health', h);\n", line);
+    const ms = Date.now() - t0;
+    // Positive control: the file was read and the URL at its end was checked.
+    assert.deepStrictEqual(errors, ['deploy-contract:/gone-health']);
+    assert(ms < 1000, `took ${ms} ms`);
+  });
+
+  test('fires and stays quiet: the output-flag value is a file, the URL after it is still checked', async () => {
+    assert.deepStrictEqual(
+      await scan("app.get('/health', h);\n", 'curl -fsSL -o /tmp/x.tgz http://localhost:3000/gone-health\n'),
+      ['deploy-contract:/gone-health']);
+    assert.deepStrictEqual(
+      await scan("app.get('/health', h);\n", 'curl -fsSL -o $OUT http://localhost:3000/health\n'), []);
+  });
+});

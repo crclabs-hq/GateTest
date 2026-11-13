@@ -9,19 +9,144 @@ const BaseModule = require('./base-module');
 const fs   = require('fs');
 const { repoRelative } = require('../core/repo-path');
 
-// `;` `)` `|` `&` end the URL: `if curl -fsS http://host/api/health; then` is a
-// health check of /api/health, not of "/api/health;" (self-scan 2026-09-16).
-const CURL_PATTERN  = /curl\s+(?:-[a-zA-Z0-9]+\s+)*['"]?(https?:\/\/[^\s'";)|&]+|localhost[^\s'"#;)|&]*|127\.[0-9.]+[^\s'"#;)|&]*|\$\{?[A-Z_]+\}?[^\s'"#;)|&]*)['"]?/g;
-const WGET_PATTERN  = /wget\s+(?:-[a-zA-Z0-9]+\s+)*['"]?(https?:\/\/[^\s'";)|&]+|localhost[^\s'"#;)|&]*|\$\{?[A-Z_]+\}?[^\s'"#;)|&]*)['"]?/g;
-// The value of an output flag is the file the body is written to, not the
-// URL: `curl -fsSL -o $OUT https://host/tool.tgz` in a workflow named
-// status.yml was recorded as a health check of "$OUT" -> "/", and
-// `-o /tmp/tool.tgz` hid the real URL on the same line (refs #771). Flag and
-// value are blanked before the URL patterns run. curl: `-o <file>`,
-// `-o<file>`, `-sSo <file>`, `--output <file>`, `--output=<file>`; wget:
-// `-O <file>`, `-O<file>`, `--output-document[=]<file>`.
-const CURL_OUTPUT_FLAG = /(?<=\bcurl\s[^|;&]*)(?<=\s)(?:-[a-zA-Z0-9]*o|--output)(?:=|\s*)(?:'[^']*'|"[^"]*"|[^\s'";)|&]+)/g;
-const WGET_OUTPUT_FLAG = /(?<=\bwget\s[^|;&]*)(?<=\s)(?:-[a-zA-Z0-9]*O|--output-document)(?:=|\s*)(?:'[^']*'|"[^"]*"|[^\s'";)|&]+)/g;
+// ─── shell command tokeniser (ONE definition, Doctrine 4) ─────────────────
+// Imported by deployScriptValidator and rollbackHonesty. The variable-length
+// lookbehind regexes this replaced were quadratic (21 s on a 260 KB line) and
+// a synchronous regex cannot be timed out, so commands are split in ONE
+// linear pass that tracks quotes, `$( )` nesting, comments, line
+// continuations and the separators `; && || | & ( )` newline as characters.
+// `quotesEndAtEol` (YAML) stops an apostrophe in prose swallowing the file.
+// Each command is `{ words, line, sep }`, `sep` being the separator before it.
+function splitCommands(text, opts = {}) {
+  const commands = [];
+  const modes = ['u'];
+  let words = [];
+  let word = null;
+  let line = 1;
+  let cmdLine = 1;
+  let sep = '';
+  const flushWord = () => { if (word !== null) { words.push(word); word = null; } };
+  const flushCmd = (next) => {
+    flushWord();
+    if (words.length) commands.push({ words, line: cmdLine, sep });
+    words = [];
+    sep = next;
+  };
+  const begin = () => { if (word === null) { word = ''; if (words.length === 0) cmdLine = line; } };
+  const add = (ch) => { begin(); word += ch; };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const mode = modes[modes.length - 1];
+    const next = text[i + 1];
+    if (ch === '\n') {
+      line++;
+      if ((mode === 'sq' || mode === 'dq') && !opts.quotesEndAtEol) { add(ch); continue; }
+      if (mode === 'sq' || mode === 'dq') modes.length = 1;
+      flushCmd('\n');
+    } else if (mode === 'sq') {
+      if (ch === "'") modes.pop(); else add(ch);
+    } else if (ch === '\\') {
+      if (next === '\n') { line++; i++; if (mode !== 'dq') flushWord(); } else if (next !== undefined) { add(next); i++; }
+    } else if (mode === 'dq') {
+      if (ch === '"') modes.pop();
+      else if (ch === '$' && next === '(') { modes.push('sub'); i++; flushCmd(''); } else add(ch);
+    } else if (ch === "'") { begin(); modes.push('sq'); }
+    else if (ch === '"') { begin(); modes.push('dq'); }
+    else if (ch === '#' && word === null) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; }
+    else if (ch === ' ' || ch === '\t' || ch === '\r') flushWord();
+    else if (ch === ';') flushCmd(';');
+    else if (ch === '|') { if (next === '|') { i++; flushCmd('||'); } else flushCmd('|'); }
+    else if (ch === '&') {
+      const prev = text[i - 1];
+      if (next === '&') { i++; flushCmd('&&'); } else if (prev === '>' || prev === '<' || next === '>') add(ch); else flushCmd('&');
+    } else if (ch === '(') { flushCmd('('); modes.push('sub'); }
+    else if (ch === ')') { flushCmd(')'); if (mode === 'sub') modes.pop(); }
+    else if (ch === '`') flushCmd('`');
+    else add(ch);
+  }
+  flushCmd('');
+  return commands;
+}
+
+// Words that may sit in front of the real command name.
+const PRE_COMMAND = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', 'time', 'sudo', 'exec', 'command', 'nohup', 'env', '-']);
+
+// The command a split command runs, `{ name, args }`, or null. Skips keywords,
+// `VAR=value` assignments, a YAML `key:` / list dash and `timeout N`.
+function commandOf(cmd) {
+  const w = cmd.words;
+  let i = 0;
+  while (i < w.length) {
+    const t = w[i];
+    if (PRE_COMMAND.has(t) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || /^[\w.-]+:$/.test(t)) i++;
+    else if (t === 'timeout' && w[i + 1] !== undefined) i += 2;
+    else break;
+  }
+  if (i >= w.length) return null;
+  return { name: w[i].split('/').pop(), args: w.slice(i + 1) };
+}
+
+// Flags that take a value, per tool. The value of an output flag is the file
+// the body is written to, not the URL: `curl -fsSL -o $OUT https://host/x.tgz`
+// was once recorded as a health check of "$OUT" (refs #771). `-sSo file`,
+// `-XPOST`, `--max-time 5` and `--output=f` are all understood.
+const VALUE_SHORT = {
+  curl: 'AbcCdDeEFHKmoPQrtTuUwxXyYz',
+  wget: 'aABDeIilOoPQRTtUwX',
+  http: 'aAops', https: 'aAops', xh: 'aAops',
+};
+const VALUE_LONG = new Set([
+  'output', 'header', 'request', 'write-out', 'data', 'data-raw', 'data-binary', 'data-urlencode', 'data-ascii',
+  'user', 'user-agent', 'referer', 'max-time', 'connect-timeout', 'retry', 'retry-delay', 'retry-max-time',
+  'cacert', 'cert', 'key', 'resolve', 'proxy', 'proxy-user', 'cookie', 'cookie-jar', 'config', 'form',
+  'upload-file', 'limit-rate', 'range', 'unix-socket', 'dump-header', 'oauth2-bearer',
+  'output-document', 'timeout', 'tries', 'post-data', 'post-file', 'password', 'wait', 'waitretry', 'read-timeout',
+  'dns-timeout', 'bind-address', 'directory-prefix', 'auth', 'method',
+]);
+
+// The positional arguments of one request-tool call: everything that is
+// neither a flag nor a flag's value.
+function positionals(tool, args) {
+  const valueShort = VALUE_SHORT[tool] || '';
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') { out.push(...args.slice(i + 1)); break; }
+    if (a === '--url' && args[i + 1] !== undefined) { out.push(args[++i]); continue; }
+    if (a.startsWith('--')) {
+      if (!a.includes('=') && VALUE_LONG.has(a.slice(2))) i++;
+    } else if (a.length > 1 && a[0] === '-') {
+      for (let k = 1; k < a.length; k++) {
+        if (valueShort.includes(a[k])) { if (k === a.length - 1) i++; break; }
+      }
+    } else if (!/^\d*[<>]/.test(a)) out.push(a);
+  }
+  return out;
+}
+
+const REQUEST_TOOLS = new Set(['curl', 'wget', 'http', 'https', 'xh']);
+
+// Every request-tool call in `text`: `{ tool, targets, line }`, `targets`
+// being the positional arguments (the URL), never an output file or a header.
+function requestCalls(text, opts = {}) {
+  const calls = [];
+  for (const cmd of splitCommands(text, opts)) {
+    const c = commandOf(cmd);
+    if (!c || !REQUEST_TOOLS.has(c.name)) continue;
+    calls.push({ tool: c.name, targets: positionals(c.name, c.args), line: cmd.line });
+  }
+  return calls;
+}
+
+// A positional that is a URL a deploy script can mean: `scheme://host/...`,
+// `localhost...`, `127.x...` or a `$VAR` base. Trailing `)` and `#fragment`
+// end it (`if curl -fsS http://host/api/health; then`, self-scan 2026-09-16).
+const URL_SHAPE = /^(?:https?:\/\/[^\s'"]+|localhost[^\s'"]*|127\.[0-9.]+[^\s'"]*|\$\{?[A-Z_]+\}?[^\s'"]*)$/;
+function urlTarget(raw) {
+  const t = String(raw).replace(/#.*$/, '').replace(/[)]+$/, '');
+  return URL_SHAPE.test(t) ? t : null;
+}
+
 const HEALTH_WORDS  = /health|ping|ready|alive|status|liveness|readiness/i;
 
 // Route detection
@@ -124,34 +249,25 @@ class DeployContractModule extends BaseModule {
     for (const file of files) {
       let content;
       try { content = fs.readFileSync(file, 'utf8'); } catch { continue; }
-      const lines = content.split(/\r?\n/);
-
-      lines.forEach((rawLine, idx) => {
-        // Strip YAML 'run: |' prefix noise
-        const line = rawLine.replace(/^\s*-?\s*run:\s*\|?\s*/, '').trim()
-          .replace(CURL_OUTPUT_FLAG, ' ').replace(WGET_OUTPUT_FLAG, ' ');
-
-        for (const pattern of [CURL_PATTERN, WGET_PATTERN]) {
-          pattern.lastIndex = 0;
-          let m;
-          while ((m = pattern.exec(line)) !== null) {
-            const raw = m[1] || '';
-            // Only flag URLs that look like health-check paths
-            if (!HEALTH_WORDS.test(raw) && !HEALTH_WORDS.test(file)) continue;
-
-            let urlPath = null;
-            try {
-              const placeholder = 'http://localhost'; // hardcoded-url-ok — URL parsing placeholder, never used in network calls
-              const full = raw.replace(/\$\{?[A-Z_]+\}?/g, placeholder);
-              urlPath = new URL(full.startsWith('http') ? full : `${placeholder}${full}`).pathname;
-            } catch { /* error-ok — a URL built from a variable cannot be parsed — the path stays null, the raw string is still recorded */ }
-
-            found.push({ file, url: raw, path: urlPath, line: idx + 1 });
-          }
+      const yaml = /\.ya?ml$/i.test(file);
+      for (const call of requestCalls(content, { quotesEndAtEol: yaml })) {
+        for (const target of call.targets) {
+          const raw = urlTarget(target);
+          // Only flag URLs that look like health-check paths
+          if (!raw || (!HEALTH_WORDS.test(raw) && !HEALTH_WORDS.test(file))) continue;
+          found.push({ file, url: raw, path: this._urlPath(raw), line: call.line });
         }
-      });
+      }
     }
     return found;
+  }
+
+  _urlPath(raw) {
+    try {
+      const placeholder = 'http://localhost'; // hardcoded-url-ok — URL parsing placeholder, never used in network calls
+      const full = raw.replace(/\$\{?[A-Z_]+\}?/g, placeholder);
+      return new URL(full.startsWith('http') ? full : `${placeholder}${full}`).pathname;
+    } catch { return null; /* error-ok — a URL built from a variable cannot be parsed — the path stays null, the raw string is still recorded */ }
   }
 
   /**
@@ -247,13 +363,29 @@ class DeployContractModule extends BaseModule {
     return [...expanded];
   }
 
+  /**
+   * Does `route` serve `urlPath`? Compared SEGMENT by segment: equal, or the
+   * route segment is a parameter (`:id`, `{id}`, `*`, `[id]`) that stands for
+   * exactly one URL segment, or a catch-all (`*` last, `:rest*`, `[...slug]`)
+   * that stands for the rest. A string prefix matched `/healthz` to route
+   * `/health` and EVERY path to `app.get('/')` (stripped prefix "").
+   */
   _pathMatches(urlPath, route) {
-    if (urlPath === route) return true;
-    const rNorm = route.replace(/:([^/]+)/g, '*').replace(/\{([^}]+)\}/g, '*');
-    if (rNorm === urlPath) return true;
-    if (urlPath.startsWith(rNorm.replace(/\*$/, '').replace(/\/$/, ''))) return true;
-    return false;
+    const u = urlPath.split('/').filter(Boolean);
+    const r = route.split('/').filter(Boolean);
+    for (let i = 0; i < r.length; i++) {
+      const seg = r[i];
+      if (/^\*$|\*$|\.\.\./.test(seg) && i === r.length - 1) return u.length >= i;
+      if (i >= u.length) return false;
+      if (seg !== u[i] && !/^(?::[^/]+|\{[^}]+\}|\*|\[[^\]]+\])$/.test(seg)) return false;
+    }
+    return u.length === r.length;
   }
 }
+
+DeployContractModule.splitCommands = splitCommands;
+DeployContractModule.commandOf = commandOf;
+DeployContractModule.requestCalls = requestCalls;
+DeployContractModule.urlTarget = urlTarget;
 
 module.exports = DeployContractModule;
