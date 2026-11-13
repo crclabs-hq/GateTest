@@ -286,7 +286,7 @@ describe('SecretsModule — GT-05 false positives (issue #771)', () => {
       assert.deepStrictEqual(found, []);
     });
     it('FIRES: whsec_ followed by 32 real base64 chars', async () => {
-      const found = await scan('src/webhooks.ts', 'export const cfg = {\n  secret: "whsec_aGVsbG93b3JsZGJhc2U2NHNlY3JldHZhbHVlMTIzNA==",\n};\n');
+      const found = await scan('src/webhooks.ts', 'export const cfg = {\n  secret: "whsec_aGVsbG93b3JsZGJhc2U2NHNlY3JldHZhbHVlMTIzNA==",\n};\n'); // gluecron:allow-secret — deliberate fixture value, a base64 webhook-signing-secret shape
       assert.strictEqual(found.length, 1);
     });
   });
