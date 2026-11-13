@@ -42,6 +42,7 @@ const { maskSource } = require('./source-strip');
 const { readProjectTexts } = require('./caller-index');
 const { neutraliseRustLifetimes } = require('./language-rules/shared');
 const { maskLanguage, MASKED_LANGUAGES } = require('./language-rules/literal-mask');
+const { detectUnescapedSuper } = require('./language-rules/php-output');
 const { GO_SPEC } = require('./language-rules/go');
 const { PYTHON_SPEC } = require('./language-rules/python');
 const { JAVA_SPEC } = require('./language-rules/java');
@@ -189,9 +190,12 @@ const LANGUAGE_SPECS = {
       { name: 'mysql-legacy', pattern: /\bmysql_(query|connect|fetch_)/, severity: 'error',
         message: 'mysql_* functions removed in PHP 7',
         suggestion: 'Migrate to mysqli or PDO with prepared statements.' },
-      { name: 'unescaped-super', pattern: /(echo|print)\s+\$(_GET|_POST|_REQUEST|_COOKIE)\[/, severity: 'error',
-        message: 'Unescaped superglobal output — XSS risk',
-        suggestion: 'htmlspecialchars($var, ENT_QUOTES, "UTF-8") before echoing.' },
+      // A request value anywhere in an echo / print / printf / `<?=` expression
+      // (`echo '<p>' . $_GET['name']` too), unless a safe call or numeric cast
+      // wraps THAT value. See language-rules/php-output.js.
+      { name: 'unescaped-super', detect: detectUnescapedSuper, severity: 'error',
+        message: 'Unescaped request value ($_GET/$_POST/$_REQUEST/$_COOKIE/$_SERVER) in output — XSS risk',
+        suggestion: 'Wrap the value: htmlspecialchars($v, ENT_QUOTES, "UTF-8") (WordPress: esc_html() / esc_attr(); a number: (int) or intval()).' },
       { name: 'var-dump', pattern: /^\s*(var_dump|print_r)\s*\(/, severity: 'warning',
         message: 'var_dump / print_r left in code',
         suggestion: 'Remove before shipping, or use a proper logger.' },
