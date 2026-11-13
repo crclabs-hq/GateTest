@@ -12,7 +12,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
-import { readJsonObject } from "@/app/lib/json-body";
+import { readJsonBody } from "@/app/lib/json-body";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -50,8 +50,9 @@ export async function POST(req: NextRequest) {
   if (!rl.allowed) {
     return NextResponse.json(rl.body || { error: "Too many requests, try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
   }
-  const body = await readJsonObject(req);
-  if (!body) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req);
+  if (!read.ok) return NextResponse.json({ error: read.error }, { status: read.status });
+  const body = read.body;
   const rawUrl = body.url;
   const parsed = typeof rawUrl === "string" && rawUrl.length <= MAX_URL_LENGTH ? await parseUrl(rawUrl) : null;
   if (!parsed) {

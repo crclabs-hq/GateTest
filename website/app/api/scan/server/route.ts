@@ -14,7 +14,7 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
-import { readJsonObject } from "@/app/lib/json-body";
+import { readJsonBody } from "@/app/lib/json-body";
 // Connect-time guard: the address node dials is checked again at connect, so a name that passed
 // resolveAndValidateUrl and then rebinds to a private address is refused (src/core/ssrf-guard.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -208,8 +208,9 @@ async function checkPerformance(url: string): Promise<ModResult> {
 // web ports, rate limited (_hostScanLimiter, PRESETS.webScan). Audited
 // 2026-09-29: cheap and intentionally public.
 export async function POST(req: NextRequest) {
-  const body = await readJsonObject(req);
-  if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const read = await readJsonBody(req);
+  if (!read.ok) return NextResponse.json({ error: read.error }, { status: read.status });
+  const body = read.body;
   if (typeof body.url !== "string") return NextResponse.json({ error: "URL required" }, { status: 400 });
 
   let url = body.url.trim();

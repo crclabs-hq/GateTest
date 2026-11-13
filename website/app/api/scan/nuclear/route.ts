@@ -31,7 +31,7 @@ const { traceRedirects } = require("@/app/lib/trace-redirects") as {
   traceRedirects: (url: string) => Promise<{ chain: string[]; blocked: { reason: string } | null }>;
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
-import { readJsonObject } from "@/app/lib/json-body";
+import { readJsonBody } from "@/app/lib/json-body";
 // Connect-time guard (src/core/ssrf-guard.js): the address node dials is checked at connect, so a
 // name that passed resolveAndValidateUrl and then rebinds to a private address is refused.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -151,8 +151,9 @@ function timedHttp(url: string): Promise<{ status: number; headers: Record<strin
 // resolveAndValidateUrl (public addresses, web ports) and the _hostScanLimiter rate limit
 // (PRESETS.webScan, 3/min per IP). Audited 2026-09-29.
 export async function POST(req: NextRequest) {
-  const body = await readJsonObject(req);
-  if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const read = await readJsonBody(req);
+  if (!read.ok) return NextResponse.json({ error: read.error }, { status: read.status });
+  const body = read.body;
   if (typeof body.url !== "string") return NextResponse.json({ error: "URL required" }, { status: 400 });
 
   let url = body.url.trim();

@@ -15,7 +15,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { readJsonObject } from "@/app/lib/json-body";
+import { readJsonBody } from "@/app/lib/json-body";
 import { authenticateApiKey, checkRateLimit, recordApiCall } from "@/app/lib/api-key";
 import {
   ensureMemoryTable,
@@ -121,8 +121,9 @@ export async function POST(req: NextRequest) {
   const a = await authorise(req);
   if ("fail" in a) return a.fail;
   const keyId = a.auth.key.id;
-  const body = await readJsonObject(req);
-  if (!body) return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
+  const read = await readJsonBody(req);
+  if (!read.ok) return NextResponse.json({ error: read.error }, { status: read.status });
+  const body = read.body;
   const scope = validateScope(body.scope);
   if (!scope.ok) return NextResponse.json({ error: scope.error }, { status: scope.status });
   const key = validateKey(body.key);

@@ -198,8 +198,8 @@ describe('class 1: no route returns an error\'s own text', () => {
     'admin/learning', 'admin/learning/trend', 'admin/metrics/fp-rate', 'admin/metrics/launch',
     'admin/platforms', 'admin/seo/submit', 'admin/stats', 'admin/triage/pipeline',
     'admin/triage', 'checkout', 'db/init', 'dissent', 'estate/sweep', 'heal/sentry-webhook',
-    'integrations/ai-generators', 'scan/server-fix', 'scan/worker/tick', 'status', 'watches',
-    'watches/tick', 'web/scan',
+    'integrations/ai-generators', 'medic/status', 'scan/server-fix', 'scan/worker/tick',
+    'status', 'watches', 'watches/tick', 'web/scan',
   ].map((d) => `${d}/route.ts`);
   const ALLOW = new Set([...Object.keys(OWNED), ...FOLLOW_UP]);
 
