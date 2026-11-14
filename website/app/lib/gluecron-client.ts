@@ -37,7 +37,6 @@
  */
 
 import https from "https";
-import { createHash } from "crypto";
 import http from "http";
 import { URL } from "url";
 
@@ -63,6 +62,9 @@ const hostRead = require("./host-read") as {
     doRequest: () => Promise<{ status: number; headers?: unknown }>,
     deps?: Record<string, unknown>,
   ) => Promise<{ kind: "ok" | "absent" | "unreadable"; status: number | string | null; attempts: number; response: any; error?: string }>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  usableContent: (payload: unknown, integrity?: boolean) => string | null;
+  treeResultOf: (owner: string, repo: string, ref: string, payload: GluecronTreeResponse & { truncated?: boolean }) => FetchTreeResult;
+  makeReadDeps: (given: ReadDeps | undefined, host: "gluecron" | "github" | undefined, deadlineMs: number | undefined) => ReadDeps;
   makePacer: (o?: Record<string, unknown>) => { acquire: () => Promise<void>; holdFor: (ms: number) => void };
   makeCoverage: () => {
     attempt: () => void;
@@ -383,7 +385,6 @@ interface FetchTreeResult {
 }
 
 const TREE_SIZE_WARN_THRESHOLD = 50_000;
-const GLUECRON_TREE_CAP = 50_000;
 
 // ── Credential-free public snapshot (KI #100/#101 root-cause fix) ─────────
 // When every git-host credential fails (or none is configured), a PUBLIC repo
@@ -557,26 +558,6 @@ async function readGluecronTree(
   }
 }
 
-/** The listing as a FetchTreeResult: blobs only, the 50,000-entry cap and size warnings applied. */
-function treeResultOf(owner: string, repo: string, ref: string, payload: GluecronTreeResponse & { truncated?: boolean }): FetchTreeResult {
-  const paths = (payload.tree || []).filter((f) => f.type === "blob").map((f) => f.path);
-  // The host lists at most 50,000 entries and its behaviour past that is unknown:
-  // no flag and exactly 50,000 entries is treated as truncated, never as complete.
-  const atListingCap = (payload.tree || []).length === GLUECRON_TREE_CAP;
-  const truncated = payload.truncated === true || atListingCap;
-  let warning: string | null = null;
-  if (truncated) {
-    warning = atListingCap && payload.truncated !== true
-      ? `Gluecron tree response holds exactly ${GLUECRON_TREE_CAP} entries, the listing cap — treated as truncated, more may exist.`
-      : `Gluecron tree response truncated — ${paths.length} paths visible, more exist.`;
-    // eslint-disable-next-line no-console
-    console.warn(`[fetchTree] ${owner}/${repo}@${ref}: ${warning}`);
-  } else if (paths.length > TREE_SIZE_WARN_THRESHOLD) {
-    warning = `Repository has ${paths.length} files — consider scoping via .gatetestignore.`;
-  }
-  return { paths, truncated, warning };
-}
-
 /**
  * Detailed tree fetch — returns paths PLUS truncation metadata so
  * callers can surface a "we may have missed files" warning to the
@@ -718,7 +699,7 @@ async function fetchTreeWithMetadata(
       }
     }
   }
-  return treeResultOf(owner, repo, ref, payload);
+  return hostRead.treeResultOf(owner, repo, ref, payload);
 }
 
 export async function fetchTree(
@@ -737,38 +718,6 @@ interface GluecronContentsResponse {
   sha?: string;
   size?: number;
   path?: string;
-}
-
-/**
- * The text of a contents response, or null when the body is not usable content.
- * `content: ""` with base64 is a legitimate 0-byte file (returns ""), distinct
- * from a missing `content`, a non-string, or any other encoding (null).
- */
-function usableContent(payload: unknown, integrity = false): string | null {
-  if (!payload || typeof payload !== "object") return null;
-  const p = payload as { content?: unknown; encoding?: unknown; size?: unknown; sha?: unknown };
-  if (typeof p.content !== "string" || p.encoding !== "base64") return null;
-  // Strict standard base64: Buffer.from is lenient ("!!@@##" decodes to ""), so a
-  // garbled body would read as an empty file. The Gluecron host's lead confirmed
-  // (2026-11-14, from the code production runs and live responses): `content` is
-  // Node Buffer.toString("base64"), standard alphabet, `=` padded, no line breaks,
-  // and binary files have the same shape. GitHub documents the same alphabet with
-  // a newline every 60 characters (whitespace is stripped). Padding is therefore
-  // required; unpadded input and base64url (- _) are rejected.
-  const compact = p.content.replace(/\s+/g, "");
-  if (compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) return null;
-  const bytes = Buffer.from(compact, "base64");
-  if (integrity) {
-    // Gluecron sends the blob's `size` (bytes) and its git blob `sha`: when
-    // present, the decoded bytes must match both (the tree listing's per-entry
-    // sha is not threaded to this read, so the response's own sha is the check).
-    if (typeof p.size === "number" && bytes.length !== p.size) return null;
-    if (typeof p.sha === "string" && p.sha !== "") {
-      const blobSha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-      if (blobSha !== p.sha.toLowerCase()) return null;
-    }
-  }
-  return bytes.toString("utf-8");
 }
 
 /** The three answers a single file read can have (host-read.js): never two. */
@@ -799,7 +748,7 @@ async function readBlobFromGitHub(owner: string, repo: string, filePath: string,
   if (gh.kind === "ok") {
     let ghData: { content?: unknown; encoding?: unknown } | null = null;
     try { ghData = await (gh.response as Response).json() as { content?: unknown; encoding?: unknown }; } catch { ghData = null; }
-    const usable = usableContent(ghData);
+    const usable = hostRead.usableContent(ghData);
     if (usable !== null) return { content: usable };
     // A 200 that is not usable content (HTML from a proxy, truncated JSON, no
     // `content`, an encoding other than base64 - GitHub sends "none" for big
@@ -823,7 +772,7 @@ async function readBlobFromGluecron(owner: string, repo: string, filePath: strin
     retryDeps(deps),
   );
   if (res.kind === "ok") {
-    const usable = usableContent((res.response as GluecronApiResponse).data, true);
+    const usable = hostRead.usableContent((res.response as GluecronApiResponse).data, true);
     return usable !== null ? { content: usable } : { failure: { status: "200-invalid" } };
   }
   // Gluecron answers 404 alike for a missing path, a directory and an unknown
@@ -987,21 +936,6 @@ function orderForLoad(paths: string[], filter: (p: string) => boolean, prioritiz
   return [...first, ...rest];
 }
 
-/** The deps one load's reads share: the job's host, the scan deadline and one pacer. */
-function makeReadDeps(given: ReadDeps | undefined, host: "gluecron" | "github" | undefined, deadlineMs: number | undefined): ReadDeps {
-  const readDeps: ReadDeps = { ...(given || {}) };
-  if (host && !readDeps.host) readDeps.host = host;
-  if (deadlineMs && readDeps.deadlineMs === undefined) readDeps.deadlineMs = deadlineMs;
-  if (!readDeps.pacer) {
-    readDeps.pacer = hostRead.makePacer({
-      minIntervalMs: readDeps.policy?.minIntervalMs ?? hostRead.READ_POLICY.minIntervalMs,
-      sleep: readDeps.sleep,
-      now: readDeps.now,
-    });
-  }
-  return readDeps;
-}
-
 /**
  * The per-file read pass: bounded concurrency, paced, under the scan deadline.
  * Returns the files read and the tally of those that were not (unread, never absent).
@@ -1133,7 +1067,7 @@ export async function loadRepoFiles(
   // 3: tree + capped blob reads (the historical path).
   let tree: FetchTreeResult;
   const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
-  const readDeps = makeReadDeps(opts.readDeps, opts.host, deadlineMs);
+  const readDeps = hostRead.makeReadDeps(opts.readDeps, opts.host, deadlineMs);
   try {
     tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken, readDeps);
   } catch (err) {
