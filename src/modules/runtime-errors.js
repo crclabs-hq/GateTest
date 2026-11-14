@@ -32,6 +32,7 @@
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
 
 const HYDRATION_HINTS = [
@@ -101,7 +102,7 @@ class RuntimeErrorsModule extends BaseModule {
 
     let browser;
     try {
-      browser = guardBrowser(await playwright.chromium.launch({
+      browser = guardBrowser(await launchBrowser(playwright.chromium, {
         headless: true,
         timeout: 15000,
       }), this._isHosted(config));

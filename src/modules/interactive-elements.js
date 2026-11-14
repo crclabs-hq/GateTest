@@ -40,6 +40,7 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { checkUrl, fetchPage } = require('./live-crawler-http-helpers');
 const { NODE_EGRESS_GUARD, guardBrowserContext } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 const { botUserAgent } = require('../core/site-url');
 const { accessBlock, pageTitle } = require('./live-access');
 
@@ -170,7 +171,7 @@ class InteractiveElementsModule extends BaseModule {
 
     let browser;
     try {
-      browser = await playwright.chromium.launch({ headless: true, timeout: 15000 });
+      browser = await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 });
     } catch (err) {
       this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
