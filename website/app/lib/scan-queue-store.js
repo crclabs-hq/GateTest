@@ -500,6 +500,34 @@ async function getScanByEventId(eventId, sql) {
 }
 
 /**
+ * Record whether the verdict callback reached the git host, in the row's
+ * metadata (`metadata.callback`): no new column, no migration. The duplicate
+ * push path reads it to re-send a verdict the host never received.
+ *
+ * @param {number} id
+ * @param {{state:'delivered'|'undelivered', status?:number, resends?:number}} delivery
+ * @param {Function} sql
+ */
+async function recordCallbackDelivery(id, delivery, sql) {
+  if (!sql || typeof sql !== 'function') {
+    throw new Error('recordCallbackDelivery: sql tagged-template is required');
+  }
+  if (id === null || id === undefined) throw new Error('recordCallbackDelivery: id is required');
+  const state = delivery && delivery.state === 'delivered' ? 'delivered' : 'undelivered';
+  const json = JSON.stringify({
+    state,
+    status: Number(delivery && delivery.status) || 0,
+    resends: Number(delivery && delivery.resends) || 0,
+    at: new Date().toISOString(),
+  });
+  await sql`
+    UPDATE scan_queue
+    SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('callback', ${json}::jsonb)
+    WHERE id = ${id}
+  `;
+}
+
+/**
  * Map an internal scan_queue `status` to the four-state public API status
  * that GET /api/v1/scans/:id returns. ONE definition (Doctrine #4) so the
  * route never grows a second copy of this table that can drift from the
@@ -1180,6 +1208,7 @@ module.exports = {
   claimOf,
   heartbeatSlot,
   getScanByEventId,
+  recordCallbackDelivery,
   markDone,
   markFailed,
   markNotChecked,
