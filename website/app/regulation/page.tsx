@@ -5,8 +5,9 @@ import { SITE_URL } from "@/app/lib/site-url";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "Compliance regulations — what GateTest catches for GDPR, HIPAA, CCPA, PCI DSS, ISO 27001",
   description:
     "Browse the technical findings GateTest catches under the world's major compliance regimes. One scan covers code-level evidence auditors sample.",
@@ -19,7 +20,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 export default function RegulationIndexPage() {
   const collectionJsonLd = {

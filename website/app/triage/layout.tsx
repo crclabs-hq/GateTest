@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title:
     "Triage — find where the bug actually lives between source, server, and browser · GateTest",
   description:
@@ -33,7 +34,7 @@ export const metadata: Metadata = {
     description:
       "A heuristic 9-rule cascade tells you whether the bug is in source, server, or browser.",
   },
-};
+});
 
 export default function TriageLayout({
   children,

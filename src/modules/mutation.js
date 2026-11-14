@@ -94,20 +94,14 @@ class MutationModule extends BaseModule {
     // Detect test command
     const testCmd = this._detectTestCommand(projectRoot);
     if (!testCmd) {
-      result.addCheck('mutation:detect', true, {
-        message: 'No test framework detected — skipping mutation testing',
-        severity: 'info',
-      });
+      this._notChecked(result, 'No test framework detected — mutation testing was not run');
       return;
     }
 
     // Find source files (non-test files)
     const sourceFiles = this._findSourceFiles(projectRoot);
     if (sourceFiles.length === 0) {
-      result.addCheck('mutation:sources', true, {
-        message: 'No source files found for mutation testing',
-        severity: 'info',
-      });
+      this._notChecked(result, 'No source files found for mutation testing — nothing was mutated');
       return;
     }
 
@@ -119,18 +113,11 @@ class MutationModule extends BaseModule {
     // this repo, and on a Python repo it mutated docs JS with `node --test`.)
     const pkgPath = path.join(projectRoot, 'package.json');
     if (fs.existsSync(pkgPath) && !fs.existsSync(path.join(projectRoot, 'node_modules'))) {
-      result.addCheck('mutation:baseline', true, {
-        severity: 'info',
-        message: 'Skipped — dependencies are not installed, so the suite cannot run as a mutation baseline',
-        suggestion: 'Run "npm ci" before scanning, or run mutation testing in CI',
-      });
+      this._notChecked(result, 'Skipped — dependencies are not installed, so the suite cannot run as a mutation baseline. Run "npm ci" before scanning, or run mutation testing in CI');
       return;
     }
     if (!fs.existsSync(pkgPath)) {
-      result.addCheck('mutation:baseline', true, {
-        severity: 'info',
-        message: 'Skipped — mutation testing supports Node.js projects (package.json) only',
-      });
+      this._notChecked(result, 'Skipped — mutation testing supports Node.js projects (package.json) only');
       return;
     }
 
@@ -150,11 +137,7 @@ class MutationModule extends BaseModule {
     // reported as NOT RUN — never a silent fall back to mutating in place.
     const sandbox = copyTreeForSandbox(projectRoot, { prefix: 'gt-mutate-' });
     if (sandbox.error) {
-      result.addCheck('mutation:sandbox', true, {
-        severity: 'info',
-        message: `Not run — could not copy the tree into a sandbox (${sandbox.error}). Your working tree was not touched.`,
-        suggestion: 'Exclude build output from the tree, or run mutation testing in CI where the checkout is smaller',
-      });
+      this._notChecked(result, `Not run — could not copy the tree into a sandbox (${sandbox.error}). Your working tree was not touched. Exclude build output from the tree, or run mutation testing in CI where the checkout is smaller`);
       return;
     }
     installSandboxCleanup();
@@ -194,11 +177,7 @@ class MutationModule extends BaseModule {
       const why = baseline.timedOut
         ? `the suite did not finish within ${Math.round(baselineTimeoutMs / 1000)}s (raise modules.mutation.baselineTimeoutMs)`
         : `the suite exited ${baseline.exitCode}; ${failedLines(baseline)}`;
-      result.addCheck('mutation:baseline', true, {
-        message: `Skipped — the suite does not pass in the sandbox copy, so mutants cannot be measured (${why})`,
-        severity: 'info',
-        suggestion: 'Fix failing tests first, then re-run mutation testing',
-      });
+      this._notChecked(result, `Skipped — the suite does not pass in the sandbox copy, so mutants cannot be measured (${why}). Fix failing tests first, then re-run mutation testing`);
       return;
     }
 
@@ -302,10 +281,7 @@ class MutationModule extends BaseModule {
     }
 
     if (totalMutants === 0) {
-      result.addCheck('mutation:none', true, {
-        message: 'No applicable mutations found in source files',
-        severity: 'info',
-      });
+      this._notChecked(result, 'No applicable mutations found in source files — nothing was mutated');
       return;
     }
 
@@ -315,14 +291,11 @@ class MutationModule extends BaseModule {
     const conclusive = killed + survived;
 
     if (conclusive === 0) {
-      result.addCheck('mutation:score', true, {
-        message:
-          `Mutation score: not measured — all ${totalMutants} mutant run(s) exceeded ` +
-          `${Math.round(mutantTimeout / 1000)}s and were inconclusive. The suite takes ` +
-          `~${Math.round(baselineMs / 1000)}s clean; raise modules.mutation.timeBudgetMs ` +
-          'or speed the suite up.',
-        severity: 'info',
-      });
+      this._notChecked(result,
+        `Mutation score: not measured — all ${totalMutants} mutant run(s) exceeded ` +
+        `${Math.round(mutantTimeout / 1000)}s and were inconclusive. The suite takes ` +
+        `~${Math.round(baselineMs / 1000)}s clean; raise modules.mutation.timeBudgetMs ` +
+        'or speed the suite up.');
       return;
     }
 

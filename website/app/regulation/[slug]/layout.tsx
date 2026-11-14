@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { getRegulationBySlug } from "../catalog";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 interface LayoutParams {
   params: Promise<{ slug: string }>;
@@ -18,7 +19,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const baseDesc = `${reg.name} (${reg.longName}) — ${reg.jurisdiction.split("—")[0].trim()}. GateTest catches the technical findings ${reg.topThreeModules.join(", ")} for ${reg.name}.`;
   const description = baseDesc.length > 160 ? baseDesc.slice(0, 157) + "..." : baseDesc;
   const canonical = `/regulation/${reg.slug}`;
-  return {
+  return withDefaultOgImage({
     title,
     description,
     alternates: { canonical },
@@ -34,7 +35,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
       title,
       description,
     },
-  };
+  });
 }
 
 export default function RegulationLayout({ children }: LayoutParams) {

@@ -7,6 +7,7 @@ import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { safeNext } from "@/app/lib/session-gate";
 import { PASSWORD_MIN_LENGTH } from "@/app/lib/password-auth-core";
 import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/components/PasswordAuthShell";
+import { siteUrl } from "@/app/lib/site-url";
 
 /**
  * /login/password — sign in with an email address and a password.
@@ -18,6 +19,7 @@ import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/co
  */
 
 export const metadata: Metadata = {
+  alternates: { canonical: siteUrl("/login/password") },
   title: "Sign in with email — GateTest",
   description: "Sign in to GateTest with your email address and password.",
   robots: { index: false, follow: true },

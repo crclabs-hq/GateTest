@@ -22,9 +22,11 @@
  * — or the shape Gluecron's src/lib/gate.ts notifyGateTestOfPush has emitted
  *   since before the Signal Bus existed (verified by vapron-4f 2026-09-02 on
  *   gluecron.com main @167ecb8 and the old platform box's Gluecron @07773a0):
- *   { repository, ref, sha, baseSha?, source:'gluecron', mode:'async'|... }
- *   It is normalised into the Signal Bus shape (see normaliseLegacyPayload)
- *   with a DETERMINISTIC eventId, so a retry still hits the duplicate path.
+ *   { eventId?, repository, ref, sha, baseSha?, source:'gluecron', mode:'async'|... }
+ *   It is normalised into the Signal Bus shape (see normaliseLegacyPayload).
+ *   The sender's own eventId (the merge gate sends one, with no eventType) is
+ *   kept as the idempotency key; with none, a DETERMINISTIC eventId is derived,
+ *   so a retry still hits the duplicate path.
  *   Both shapes land on one intake so Craig mints one secret and no Gluecron
  *   deploy is needed for the first push to queue.
  *
@@ -105,18 +107,25 @@ function deriveEventId({ repository, ref, sha, baseSha, mode }) {
 
 /**
  * Gluecron's gate.ts emitter sends { repository, ref, sha, baseSha?, source,
- * mode } — no eventId, eventType or emittedAt. Rebuild the Signal Bus shape
- * from it. Anything already carrying eventId + eventType is returned as-is,
+ * mode, eventId? } — no eventType or emittedAt, and eventId only from the
+ * merge gate. Rebuild the Signal Bus shape from it, keeping the sender's
+ * eventId when it sent one. Anything carrying an eventType is returned as-is,
  * so an emitter that has moved to the Signal Bus shape is never touched.
  */
 function normaliseLegacyPayload(parsed) {
   if (!parsed || typeof parsed !== 'object') return parsed;
-  if (parsed.eventId || parsed.eventType) return parsed;
+  // Already Signal Bus shaped only when it carries an eventType; a body with
+  // eventType but no eventId stays untouched so the validator still rejects it.
+  if (parsed.eventType) return parsed;
+  // A legacy body may carry its own eventId (the git host's merge gate does):
+  // keep it as the idempotency key. A non-string or empty one is not a usable
+  // key, so a non-string stays untouched (validator rejects) and empty derives.
+  if (parsed.eventId && typeof parsed.eventId !== 'string') return parsed;
   if (typeof parsed.sha !== 'string' || typeof parsed.repository !== 'string') return parsed;
   const sha = parsed.sha.toLowerCase();
   const baseSha = typeof parsed.baseSha === 'string' ? parsed.baseSha.toLowerCase() : parsed.baseSha;
   return {
-    eventId: deriveEventId({ repository: parsed.repository, ref: parsed.ref, sha, baseSha, mode: parsed.mode }),
+    eventId: parsed.eventId || deriveEventId({ repository: parsed.repository, ref: parsed.ref, sha, baseSha, mode: parsed.mode }),
     eventType: 'push.received',
     repository: parsed.repository,
     sha,
