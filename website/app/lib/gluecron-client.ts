@@ -784,8 +784,7 @@ async function fetchTreeWithMetadata(
     }
   }
 
-  // A GitHub-hosted repository consults no second host: gluecronFailure stays null and
-  // the messages below name only GitHub, the host that refused.
+  // A GitHub-hosted repository consults no second host (the messages name only GitHub).
   const gl = onlyGitHub(deps) ? { payload: null, failure: null, outcome: null } : await readGluecronTree(owner, repo, ref, deps);
   const payload = gl.payload;
   const gluecronFailure = gl.failure;
@@ -1255,9 +1254,7 @@ export async function loadRepoFiles(
   const anonAttempt = { tok: "", source: "archive-anonymous" as RepoFilesResult["source"] };
   const authAttempt = { tok: archiveToken, source: "archive" as RepoFilesResult["source"] };
   const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
-  // A Gluecron-hosted repo (explicit host, a Gluecron credential, or the no-server-credential
-  // scope for a Gluecron repository) makes no GitHub request at all: no archive attempt, no
-  // snapshot rung, no raw fetch.
+  // A Gluecron-hosted repo (explicit host, credential or scope) makes no GitHub request at all.
   const gluecronHosted = onGluecron({ host: opts.host }, token);
   const attempts = gluecronHosted ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
@@ -1304,8 +1301,7 @@ export async function loadRepoFiles(
   try {
     tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken, readDeps);
   } catch (err) {
-    // A typed host failure (credential rejected, host error incl. 429/5xx after the
-    // retries, unreachable, ...) is never "repository not found".
+    // A typed host failure (incl. 429/5xx after the retries) is never "repository not found".
     if (isGitHostReadError(err)) {
       logHostRead(owner, repo, ref, { tree: err.httpStatus, kind: err.kind });
       throw err;
