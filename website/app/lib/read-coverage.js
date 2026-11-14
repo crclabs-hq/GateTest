@@ -22,7 +22,7 @@ function withReadCoverage(scanResult, readCoverage) {
 
 /**
  * The free preview and the playground read anonymously and never with the
- * server's own git token, so a repository on Gluecron (whose API reads nothing
+ * server's own git token, so a repository on that git host (whose API reads nothing
  * without a credential) cannot be read there. Say that, and how to scan it,
  * instead of a generic failure.
  * @param {string} owner
@@ -31,7 +31,7 @@ function withReadCoverage(scanResult, readCoverage) {
  */
 function needsSignInNotice(owner, repo) {
   return {
-    error: `${owner}/${repo} is on Gluecron, a git host that needs sign-in to read: the free scan reads anonymously and cannot see it`,
+    error: `${owner}/${repo} is on a git host that needs sign-in to read: the free scan reads anonymously and cannot see it`,
     hint: 'Scan it through the GateTest integration installed on that repository, or run it locally: npx -p @gatetest/cli gatetest --suite quick',
   };
 }

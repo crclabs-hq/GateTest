@@ -43,7 +43,7 @@ describe('POST /api/scan/preview: the host is the pasted URL\'s parsed host, and
       assert.equal(log.github.length, 0, `GitHub contacted: ${log.github}`);
       assert.equal(log.gluecron.length, 0, `the server's Gluecron token was used: ${log.gluecron}`);
       assert.equal(body.ok, false, 'an unreadable repository is an error, never a scan of other content');
-      assert.match(body.error, /is on Gluecron, a git host that needs sign-in to read: the free scan reads anonymously and cannot see it/);
+      assert.match(body.error, /is on a git host that needs sign-in to read: the free scan reads anonymously and cannot see it/);
       assert.match(body.hint, /GateTest integration installed on that repository/);
     });
   }
