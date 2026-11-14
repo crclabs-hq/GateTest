@@ -115,8 +115,13 @@ function crawlDelaySeconds(parsed, userAgent) {
 /**
  * May `userAgent` (a product token such as "GateTest") fetch `pathAndQuery`?
  * `pathAndQuery` is `/path?query`; a full URL is accepted and reduced to it.
- * Optional `budget` ({steps, capped}): `capped` turns true when a rule or the path exceeded the
- * matcher's input bounds, so a caller can report "not checked" for that rule.
+ *
+ * Fail closed on what could not be evaluated (doctrine #1, #6): a wildcard Disallow
+ * rule longer than 1,024 characters, or a path over 8,192 characters tested against a
+ * wildcard Disallow rule, means "not allowed", and `budget.reason` says which
+ * ('rule-too-long' | 'path-too-long'). An unevaluable Allow rule is ignored (the
+ * restrictive direction). Optional `budget` is `{steps, capped, reason}`; `reason` stays
+ * null when the answer is an ordinary match or no match.
  */
 function isAllowed(parsed, userAgent, pathAndQuery, budget) {
   let target = String(pathAndQuery || '/');
@@ -125,12 +130,19 @@ function isAllowed(parsed, userAgent, pathAndQuery, budget) {
   }
   if (!target.startsWith('/')) target = `/${target}`;
   let winner = null;
+  let unevaluated = null;
   for (const rule of rulesFor(parsed, userAgent)) {
     if (rule.pattern === '') continue; // empty Disallow / Allow: no restriction, matches nothing
-    if (!patternMatches(rule.pattern, target, budget)) continue;
+    const own = { steps: 0, capped: false, reason: null };
+    const hit = patternMatches(rule.pattern, target, own);
+    if (budget) budget.steps = (budget.steps || 0) + own.steps;
+    if (own.capped && !rule.allow && !unevaluated) unevaluated = own.reason;
+    if (!hit) continue;
     if (!winner || rule.pattern.length > winner.pattern.length
       || (rule.pattern.length === winner.pattern.length && rule.allow && !winner.allow)) winner = rule;
   }
+  if (budget && unevaluated) { budget.capped = true; budget.reason = budget.reason || unevaluated; }
+  if (unevaluated) return false;
   return !winner || winner.allow;
 }
 

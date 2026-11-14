@@ -27,7 +27,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { runScan } from "@/app/lib/scan-executor";
-import { sendGluecronCallback } from "@/app/lib/gluecron-callback";
+import { sendGluecronCallback, retryTransient } from "@/app/lib/gluecron-callback";
 import { sendGithubCallback, buildMarkdownComment } from "@/app/lib/github-callback";
 import { getAdminOrgs } from "@/app/lib/admin-platforms";
 import {
@@ -67,7 +67,13 @@ interface CallbackArgs {
 
 }
 
-async function dispatchCallback(args: CallbackArgs): Promise<void> {
+/** Three-state delivery the worker records: delivered / undelivered (with the host's status) / not_configured. */
+interface Delivery {
+  delivery: "delivered" | "undelivered" | "not_configured";
+  status: number;
+}
+
+async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
   if (args.host === "github") {
     // Pre-fetch admin orgs from the platform registry (fail-open).
     const dbAdminOrgs = await getAdminOrgs().catch(() => [] as string[]);
@@ -106,12 +112,16 @@ async function dispatchCallback(args: CallbackArgs): Promise<void> {
     // JSDoc types the .js helpers' scanResult as `object`; a null result is
     // handled inside (it becomes status 'error'), so hand it an empty object.
     const scanResult = (args.scanResult ?? {}) as object;
-    await sendGluecronCallback({
+    const hook = await sendGluecronCallback({
       repository: args.repository,
       sha: args.sha,
       ref: args.ref ?? undefined,
       scanResult,
     });
+    let delivery: Delivery["delivery"] = hook.sent
+      ? "delivered"
+      : hook.reason === "missing-config" ? "not_configured" : "undelivered";
+    let failedStatus = hook.status ?? 0;
     // Host parity (vapron-4f, 2026-09-02): GitHub jobs got a commit status
     // AND a PR comment; Gluecron jobs got only the gate_runs hook. Post the
     // same verdict as a commit status so the commit itself shows it. Best
@@ -121,14 +131,17 @@ async function dispatchCallback(args: CallbackArgs): Promise<void> {
     if (parts.length === 2) {
       try {
         const verdict = computeGateVerdict(scanResult, "strict");
-        const res = await postGluecronStatus(
+        const res = await retryTransient(() => postGluecronStatus(
           parts[0], parts[1], args.sha, verdict.state, "gatetest / scan",
           String(verdict.reason || "").slice(0, 140), "", `${siteUrl()}/scan/status`,
-        );
+        ));
         if (res.status < 200 || res.status >= 300) {
+          if (delivery === "delivered") delivery = "undelivered";
+          failedStatus = failedStatus || res.status;
           console.warn(`[worker-tick] Gluecron commit status for ${args.repository}@${args.sha.slice(0, 7)} → ${res.status}`);
         }
       } catch (err) { // error-ok — the gate_runs hook already carried the verdict
+        if (delivery === "delivered") delivery = "undelivered";
         console.warn("[worker-tick] Gluecron commit status failed:", err instanceof Error ? err.message : String(err));
       }
       // Host parity (move 7, 2026-10-15): a GitHub PR got the ranked,
@@ -138,6 +151,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<void> {
         await postGluecronPrComment(parts[0], parts[1], args.pullRequestNumber, args.repository, args.sha, scanResult);
       }
     }
+    return { delivery, status: failedStatus };
   }
 }
 

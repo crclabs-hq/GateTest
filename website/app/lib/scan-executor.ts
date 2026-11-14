@@ -550,14 +550,16 @@ export async function runScanJob(params: {
   scanId?: string;
   customerEmail?: string;
   tierPriceUsd?: number;
+  /** What Stripe's session says (payment_status === "paid"). Required: no caller may assume it. */
+  paid: boolean;
 }): Promise<{ skipped: boolean; reason?: string; result?: ScanResult }> {
-  const { jobId, sessionId, paymentIntentId, repoUrl, tier, scanId, customerEmail, tierPriceUsd } = params;
+  const { jobId, sessionId, paymentIntentId, repoUrl, tier, scanId, customerEmail, tierPriceUsd, paid } = params;
 
   if (!STRIPE_SECRET_KEY) {
     return { skipped: true, reason: "stripe_not_configured" };
   }
 
-  const decision = decidePaidSession({ capability: "scan", session: { paid: true, tier, repoUrl }, target: { repoUrl } });
+  const decision = decidePaidSession({ capability: "scan", session: { paid: paid === true, tier, repoUrl }, target: { repoUrl } });
   if (!decision.ok) return { skipped: true, reason: `not_entitled:${decision.reason}` };
   let claimed: { state: string; reason?: string };
   try {
