@@ -284,14 +284,16 @@ async function postGluecronPayload(payload, opts = {}) {
  * Re-send the stored verdict of a completed scan whose callback was recorded
  * as undelivered. Called for a duplicate push event. Never throws; reports
  * { resent:false } when there is nothing to do (delivered, unknown, capped).
- * @param {{ eventId:string, sql:Function, queueStore:object, env?:object, fetchImpl?:Function, sleepImpl?:Function }} a
+ * @param {{ eventId:string, repository?:string, sha?:string, sql:Function, queueStore:object, env?:object, fetchImpl?:Function, sleepImpl?:Function }} a
  */
-async function resendUndeliveredVerdict({ eventId, sql, queueStore, env, fetchImpl, sleepImpl }) {
+async function resendUndeliveredVerdict({ eventId, repository, sha, sql, queueStore, env, fetchImpl, sleepImpl }) {
   try {
     if (!queueStore || typeof queueStore.getScanByEventId !== "function" || typeof queueStore.recordCallbackDelivery !== "function") {
       return { resent: false, reason: "not-checked" };
     }
     const row = await queueStore.getScanByEventId(eventId, sql);
+    // The event id alone is not proof of identity: the incoming event must name the same repository and sha.
+    if (!row || row.repository !== repository || row.sha !== sha) return { resent: false, reason: "identity-mismatch" };
     const cb = row && row.metadata && typeof row.metadata === "object" ? row.metadata.callback : null;
     if (!row || row.status !== "done" || !row.result_json || !cb || cb.state !== "undelivered") {
       return { resent: false, reason: "nothing-to-resend" };
