@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
+const { compileGlob, matchSegment, normalizeGlob } = require('./glob-match');
 
 const CONVENTIONAL_DIRS = ['apps', 'packages', 'libs', 'services'];
 const { WALK_EXCLUDE_SET: SKIP_DIRS } = require('./walk-excludes');
@@ -54,24 +55,14 @@ function readWorkspacePatterns(projectRoot) {
   return patterns;
 }
 
-/** Turn one workspace glob into a matcher over `/`-joined relative dir paths. */
+/**
+ * A workspace glob as a matcher over `/`-joined relative dir paths, with the
+ * `.test(path)` the old RegExp had. Built by glob-match.js, never by a RegExp
+ * (attacker-supplied glob text; DOS-GLOB). Kept under this name for
+ * scan-paths.js and the links module.
+ */
 function globToRegExp(glob) {
-  const src = glob
-    .replace(/\\/g, '/')
-    .replace(/^\.\//, '')
-    .replace(/\/+$/, '')
-    .split('/')
-    .map((seg) => {
-      if (seg === '**') return '(?:[^/]+/)*[^/]+';
-      return seg
-        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*/g, '[^/]*');
-    })
-    .join('/')
-    // `a/**` also matches `a` itself's children at any depth; `(?:…/)*[^/]+` above
-    // already needs at least one segment, which is the intent (members live below).
-    ;
-  return new RegExp(`^${src}$`);
+  return compileGlob(glob);
 }
 
 /**
@@ -81,16 +72,15 @@ function globToRegExp(glob) {
  * pattern segment asks for them (`.*`), the way pnpm behaves.
  */
 function expandGlob(projectRoot, glob) {
-  const segs = glob.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '').split('/').filter(Boolean);
+  const segs = normalizeGlob(glob).split('/').filter(Boolean);
   const out = [];
   const walk = (dir, i) => {
     if (i === segs.length) { out.push(dir); return; }
     const seg = segs[i];
-    if (!seg.includes('*')) { walk(path.join(dir, seg), i + 1); return; }
+    if (!/[*?]/.test(seg)) { walk(path.join(dir, seg), i + 1); return; }
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; } // error-ok — a glob over a dir that is not there names nothing
     const wantDot = seg.startsWith('.');
-    const segRe = globToRegExp(seg);
     for (const e of entries) {
       if (!e.isDirectory() || SKIP_DIRS.has(e.name)) continue;
       if (e.name.startsWith('.') && !wantDot) continue;
@@ -101,7 +91,7 @@ function expandGlob(projectRoot, glob) {
         walk(full, i + 1);
         const depth = full.slice(projectRoot.length).split(path.sep).filter(Boolean).length;
         if (depth < 4) walk(full, i);
-      } else if (segRe.test(e.name)) {
+      } else if (matchSegment(seg, e.name)) {
         walk(full, i + 1);
       }
     }

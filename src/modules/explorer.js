@@ -28,6 +28,8 @@ const path = require('path');
 const { FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
+const { accessBlock, pageTitle } = require('./live-access');
 
 class ExplorerModule extends BaseModule {
   constructor() {
@@ -45,9 +47,7 @@ class ExplorerModule extends BaseModule {
       config.get('wpUrl');
 
     if (!baseUrl) {
-      result.addCheck('explorer:config', true, {
-        message: 'No URL configured — set modules.explorer.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No URL configured (no URL was given) — set modules.explorer.url in .gatetest/config.json');
       return;
     }
 
@@ -69,12 +69,10 @@ class ExplorerModule extends BaseModule {
     try {
       playwright = require('playwright');
     } catch {
-      result.addCheck('explorer:playwright-unavailable', true, {
-        message:
-          'Skipped autonomous exploration — this scanner has no browser installed. ' +
-          'Nothing was checked, and this says nothing about the target site.',
-        suggestion: 'To enable it locally: npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result,
+        'Skipped autonomous exploration — this scanner has no browser installed. ' +
+        'Nothing was checked, and this says nothing about the target site. ' +
+        'To enable it locally: npm install playwright && npx playwright install chromium');
       return;
     }
 
@@ -85,7 +83,7 @@ class ExplorerModule extends BaseModule {
       { width: 375, height: 812, name: 'mobile' },
     ];
 
-    const browser = guardBrowser(await playwright.chromium.launch({ headless: true }), this._isHosted(config));
+    const browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true }), this._isHosted(config));
 
     try {
       for (const viewport of viewports) {
@@ -112,6 +110,7 @@ class ExplorerModule extends BaseModule {
         const queue = [baseUrl];
         const interactions = [];
         const errors = [];
+        let refusedStart = null;
 
         while (queue.length > 0 && visited.size < maxPages) {
           const url = queue.shift();
@@ -123,6 +122,17 @@ class ExplorerModule extends BaseModule {
               timeout,
               waitUntil: 'networkidle',
             });
+
+            const blocked = response ? accessBlock({
+              status: response.status(),
+              headers: typeof response.headers === 'function' ? response.headers() : {},
+              title: await pageTitle(page),
+            }) : null;
+            if (blocked) {
+              // Refused by bot protection: nothing on this page was inspected, and it says nothing about the site.
+              if (url === baseUrl) refusedStart = blocked;
+              continue;
+            }
 
             if (!response || response.status() >= 400) {
               errors.push({
@@ -206,6 +216,14 @@ class ExplorerModule extends BaseModule {
               viewport: viewport.name,
             });
           }
+        }
+
+        // Refused by bot protection (429, or a challenge): nothing was explored, NOT CHECKED.
+        // A dead or erroring site is NOT this case: its http-error / page-error findings stand.
+        if (refusedStart) {
+          this._notChecked(result, `${viewport.name}: ${baseUrl} refused the scan — ${refusedStart} — nothing was inspected`);
+          await context.close();
+          continue;
         }
 
         // Record console errors

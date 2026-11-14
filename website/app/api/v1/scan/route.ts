@@ -14,6 +14,7 @@
  *   Returns:  { status, modules[], totalIssues, totalModules, duration, ... }
  */
 
+import { isPlainObject } from "@/app/lib/json-body";
 import { NextRequest, NextResponse } from "next/server";
 import {
   authenticateApiKey,
@@ -62,6 +63,11 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
+    await recordApiCall({ apiKeyId: key.id, statusCode: 400, durationMs: Date.now() - started });
+    return problem(400, "Invalid JSON body");
+  }
+  // `null`, an array or a primitive parses fine and then `body.repo_url` throws: refuse it as a 400.
+  if (!isPlainObject(body)) {
     await recordApiCall({ apiKeyId: key.id, statusCode: 400, durationMs: Date.now() - started });
     return problem(400, "Invalid JSON body");
   }
@@ -171,9 +177,9 @@ export async function POST(req: NextRequest) {
       }
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "unknown error";
+    console.error("[api/v1/scan] V1_SCAN_FAILED:", err instanceof Error ? err.message : String(err));
     await recordApiCall({ apiKeyId: key.id, repoUrl: scanLabel, tier, statusCode: 500, durationMs: Date.now() - started, idempotencyKey });
-    return problem(500, `Scan crashed: ${msg}`);
+    return problem(500, "The scan did not complete. Try again; if it keeps failing, contact support.");
   }
 
   const statusCode = result.error ? 502 : 200;

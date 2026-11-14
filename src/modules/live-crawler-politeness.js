@@ -88,6 +88,8 @@ function crawlDelayFor(robots) {
 /**
  * One crawl's request policy. `check(url)` is asked before every request: null means go ahead,
  * otherwise `{ reason: 'robots' | 'sensitive', id? }` and the skip is already recorded.
+ * A robots skip entry's `reason` is 'robots-disallow', or 'rule-too-long' / 'path-too-long' when a
+ * wildcard rule could not be evaluated (fail closed).
  */
 function createPolicy({ baseUrl, robots = null, allowSensitiveAuth = false }) {
   let origin = '';
@@ -119,9 +121,14 @@ function createPolicy({ baseUrl, robots = null, allowSensitiveAuth = false }) {
         if (!seen.has(`opt-in|${url}`)) { seen.add(`opt-in|${url}`); sensitiveFetchedByOptIn += 1; }
       }
       // robots.txt speaks for its own origin only; a link to another site is judged by that site.
-      if (robots && origin && url.startsWith(origin) && !isAllowed(robots, UA_PRODUCT, url)) {
-        record(robotsSkipped, { url, kind, reason: 'robots-disallow' });
-        return { reason: 'robots' };
+      if (robots && origin && url.startsWith(origin)) {
+        // `budget.reason` is set when a rule could not be evaluated ('rule-too-long' | 'path-too-long'):
+        // the URL is not fetched and the report says why, never a silent fetch.
+        const budget = { steps: 0, capped: false, reason: null };
+        if (!isAllowed(robots, UA_PRODUCT, url, budget)) {
+          record(robotsSkipped, { url, kind, reason: budget.reason || 'robots-disallow' });
+          return { reason: 'robots' };
+        }
       }
       return null;
     },
