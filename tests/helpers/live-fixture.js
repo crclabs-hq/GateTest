@@ -6,6 +6,7 @@
 
 const http = require('node:http');
 const path = require('node:path');
+const { launchBrowser: launchOwnedBrowser } = require('../../src/core/browser-launcher');
 
 const page = (title, extra = '') => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1><p>hello world, this is a page.</p>${extra}</body></html>`;
 const html = { 'content-type': 'text/html' };
@@ -46,7 +47,7 @@ async function refusedUrl() {
 async function launchBrowser() {
   try {
     const playwright = require(require.resolve('playwright', { paths: [path.join(__dirname, '..', '..', 'website'), __dirname] }));
-    const browser = await playwright.chromium.launch({ headless: true, timeout: 15000 });
+    const browser = await launchOwnedBrowser(playwright.chromium, { headless: true, timeout: 15000 });
     return { playwright, browser };
   } catch (err) {
     return { skipReason: `no browser can launch here (${String(err.message).split('\n')[0]}); NOT CHECKED` };
