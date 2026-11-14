@@ -160,10 +160,17 @@ describe('a customer\'s paid run reads with no server credential from every entr
     noLeak('fix route');
   });
 
-  it('CONTROL: the admin scan route is unscoped by design and DOES read with the server token (the harness can see a leak)', async () => {
+  it('CONTROL: the admin scan route is unscoped by design and, for a Gluecron-hosted repository, DOES read with the server token (the harness can see a leak)', async () => {
+    state.admin = true;
+    const POST = loadRoute('website/app/api/scan/run/route.ts', {}).POST;
+    await POST(req({ repoUrl: 'https://gluecron.com/acme/widgets', tier: 'quick' }));
+    assert.ok(hostSeen.length > 0 && hostSeen.some((h) => h.auth === `Bearer ${SERVER_TOKEN}`), JSON.stringify(hostSeen));
+  });
+
+  it('the admin scan of a GITHUB-hosted repository never reaches the git host with the server token (the host is stated, not guessed from the token)', async () => {
     state.admin = true;
     const POST = loadRoute('website/app/api/scan/run/route.ts', {}).POST;
     await POST(req({ repoUrl: REPO, tier: 'quick' }));
-    assert.ok(hostSeen.length > 0 && hostSeen.some((h) => h.auth === `Bearer ${SERVER_TOKEN}`), JSON.stringify(hostSeen));
+    assert.deepEqual(hostSeen, [], JSON.stringify(hostSeen));
   });
 });

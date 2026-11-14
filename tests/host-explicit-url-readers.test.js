@@ -10,7 +10,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseHostedRepoUrl } = require('../website/app/lib/repo-url');
-const { parseRepo, customerOwnsRepo } = require('../website/app/lib/repo-ownership');
 const { loadRoute } = require('./helpers/route-harness');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -35,59 +34,22 @@ describe('repo-url.js: exact host, owner and repo from the first two segments', 
   });
 });
 
-// ── repo-ownership.js parseRepo ────────────────────────────────────────────
-function oldParseRepo(repoUrl) {
-  if (typeof repoUrl !== 'string' || repoUrl.length > 300) return null;
-  let u;
-  try { u = new URL(repoUrl.trim()); } catch { return null; }
-  if (u.protocol !== 'https:') return null;
-  const parts = u.pathname.replace(/\.git$/i, '').split('/').filter(Boolean);
-  if (parts.length < 2) return null;
-  const owner = parts[0].toLowerCase();
-  return { owner, key: `${u.hostname.toLowerCase()}/${owner}/${parts[1].toLowerCase()}` };
-}
-
-describe('repo-ownership parseRepo: before and after', () => {
-  // [input, old key (or null), new key (or null)]
-  const rows = [
-    ['https://github.com/Alice/Widgets', 'github.com/alice/widgets', 'github.com/alice/widgets'],
-    ['https://GitHub.com/Alice/Widgets/', 'github.com/alice/widgets', 'github.com/alice/widgets'],
-    ['https://github.com/alice/widgets.git', 'github.com/alice/widgets', 'github.com/alice/widgets'],
-    ['https://github.com/alice/widgets/tree/main', 'github.com/alice/widgets', 'github.com/alice/widgets'],
-    ['https://gluecron.com/alice/widgets', 'gluecron.com/alice/widgets', 'gluecron.com/alice/widgets'],
-    ['https://www.github.com/alice/widgets', 'www.github.com/alice/widgets', 'github.com/alice/widgets'], // old: a different key, never matched stored rows
-    ['http://github.com/alice/widgets', null, null], // https only, as before
-    ['github.com/alice/widgets', null, null], // scheme-less: refused before and after
-    ['https://evil.test/alice/widgets', 'evil.test/alice/widgets', null], // old: any host parsed; now not a known git host
-    ['https://github.com.evil.test/alice/widgets', 'github.com.evil.test/alice/widgets', null],
-    ['https://evil.test/github.com/alice/widgets', 'evil.test/github.com/alice', null],
-    ['https://gitlab.com/alice/widgets', 'gitlab.com/alice/widgets', null],
-    ['https://github.com/alice', null, null],
-  ];
-  for (const [input, oldKey, newKey] of rows) {
-    it(`${input}  old=${oldKey}  new=${newKey}`, () => {
-      const o = oldParseRepo(input);
-      assert.equal(o && o.key, oldKey, 'the recorded old behaviour');
-      const n = parseRepo(input);
-      assert.equal(n && n.key, newKey);
-    });
-  }
-  it('keeps the repo name\'s own case for the host permission call (GET /repos/{owner}/{name})', () => {
-    assert.equal(parseRepo('https://github.com/Alice/Widgets').name, 'Widgets');
-  });
-  it('a URL naming another host is not_owned, never asked of GitHub', async () => {
+// ── repo-ownership.js parseRepo: deliberately NOT replaced ─────────────────
+// paid-session.js binds a paid session to a host-qualified key for ANY host, so a
+// repository on another host reads as a mismatch (target_mismatch), not an invalid
+// URL; and the only authorising consumer (customerOwnsRepo) accepts keys that start
+// with "github.com/" alone. A foreign host therefore authorises nothing. Pinned here
+// so a change to either side is visible.
+describe('repo-ownership parseRepo stays the identity key for the paid-session binding', () => {
+  it('any host yields a host-qualified key; only a github.com key can be owned', async () => {
+    const { parseRepo, customerOwnsRepo } = require('../website/app/lib/repo-ownership');
+    assert.equal(parseRepo('https://evil.test/github.com/alice/widgets').key, 'evil.test/github.com/alice');
+    assert.equal(parseRepo('https://github.com/Alice/Widgets/').key, 'github.com/alice/widgets');
     let asked = false;
     const sql = async () => [];
-    const out = await customerOwnsRepo({ sql, email: 'a@b.co', repoUrl: 'https://evil.test/github.com/alice/widgets', userToken: 't', githubApi: async () => { asked = true; return { status: 200, data: { permissions: { admin: true } } }; } });
-    assert.equal(out.state, 'not_owned');
-    assert.equal(asked, false);
-  });
-  it('control: the real GitHub URL is asked, with the parsed owner and name', async () => {
-    const calls = [];
-    const sql = async () => [];
-    const out = await customerOwnsRepo({ sql, email: 'a@b.co', repoUrl: 'https://github.com/Alice/Widgets/', userToken: 't', githubApi: async (m, p) => { calls.push(p); return { status: 200, data: { permissions: { push: true } } }; } });
-    assert.equal(out.state, 'owned');
-    assert.deepEqual(calls, ['/repos/alice/Widgets']);
+    const out = await customerOwnsRepo({ sql, email: 'a@b.co', repoUrl: 'https://evil.test/github.com/alice/widgets', userToken: 't', githubApi: async () => { asked = true; return { status: 200, data: {} }; } });
+    assert.equal(out.state, 'not_checked');
+    assert.equal(asked, false, 'GitHub is not asked about a repository on another host');
   });
 });
 

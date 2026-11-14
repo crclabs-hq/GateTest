@@ -28,13 +28,14 @@ function defaultGlcBody(p) {
 }
 
 function loadRecordingClient({ glcAnswer = () => 200, glcBody = defaultGlcBody } = {}) {
-  const log = { gluecron: [], github: [] };
+  const log = { gluecron: [], github: [], gluecronAuth: [] };
   const transport = {
     request(opts, cb) {
       const req = new EventEmitter();
       req.write = () => {}; req.setTimeout = () => {}; req.destroy = () => {};
       req.end = () => setImmediate(() => {
         log.gluecron.push(opts.hostname + opts.path);
+        log.gluecronAuth.push({ path: opts.path, auth: (opts.headers && (opts.headers.Authorization || opts.headers.authorization)) || null });
         const status = glcAnswer(opts.path);
         const res = new EventEmitter();
         res.statusCode = status; res.headers = {};

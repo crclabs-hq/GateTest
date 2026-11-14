@@ -1,7 +1,4 @@
 'use strict';
-
-const { parseHostedRepoUrl } = require('./repo-url');
-const { hostDomainOf } = require('./scan-history-store');
 /**
  * Does this signed-in customer own this repository? (tenant scoping)
  *
@@ -21,21 +18,16 @@ const { hostDomainOf } = require('./scan-history-store');
  * 'not_checked'. Only 'owned' authorises; 'not_checked' maps to 503.
  */
 
-/**
- * "https://github.com/Owner/Repo.git/" -> { owner: 'owner', name: 'Repo', key: 'github.com/owner/repo' } or null.
- * The host is the PARSED hostname (repo-url.js, the one definition), so
- * `https://evil.test/github.com/o/r` and `https://github.com.evil.test/o/r`
- * are not GitHub. https only, as before; a deep link (`/o/r/tree/main`) still
- * names its first two segments.
- */
+/** "https://github.com/Owner/Repo.git/" -> { owner: 'owner', key: 'github.com/owner/repo' } or null */
 function parseRepo(repoUrl) {
   if (typeof repoUrl !== 'string' || repoUrl.length > 300) return null;
-  if (!/^https:\/\//i.test(repoUrl.trim())) return null;
-  const parsed = parseHostedRepoUrl(repoUrl);
-  if (!parsed) return null;
-  const domain = parsed.host === 'github' ? 'github.com' : hostDomainOf('gluecron');
-  const owner = parsed.owner.toLowerCase();
-  return { owner, name: parsed.repo, key: `${domain}/${owner}/${parsed.repo.toLowerCase()}` };
+  let u;
+  try { u = new URL(repoUrl.trim()); } catch { return null; }
+  if (u.protocol !== 'https:') return null;
+  const parts = u.pathname.replace(/\.git$/i, '').split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  const owner = parts[0].toLowerCase();
+  return { owner, key: `${u.hostname.toLowerCase()}/${owner}/${parts[1].toLowerCase()}` };
 }
 
 async function paidScanOn(sql, who, repo) {
@@ -54,10 +46,13 @@ async function linkedInstallation(sql, who, repo) {
 }
 
 /** Ask GitHub, with the customer's own token, what they may do on the repo. */
-async function hostPermission({ userToken, githubApi, repo }) {
+async function hostPermission({ userToken, githubApi, repoUrl }) {
   if (typeof userToken !== 'string' || !userToken || typeof githubApi !== 'function') return 'not_checked';
+  const u = new URL(repoUrl.trim());
+  const [owner, name] = u.pathname.replace(/\.git$/i, '').split('/').filter(Boolean);
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(name)) return 'not_owned';
   try {
-    const res = await githubApi('GET', `/repos/${repo.owner}/${repo.name}`, userToken);
+    const res = await githubApi('GET', `/repos/${owner}/${name}`, userToken);
     if (res && res.status === 200 && res.data && typeof res.data === 'object') {
       const p = res.data.permissions;
       return p && (p.admin === true || p.push === true) ? 'owned' : 'not_owned';
@@ -81,7 +76,7 @@ async function customerOwnsRepo({ sql, email, repoUrl, userToken = null, githubA
   } catch {
     return { state: 'not_checked' }; // error-ok: unreadable store authorises nothing, and the caller says so
   }
-  const host = await hostPermission({ userToken, githubApi, repo });
+  const host = await hostPermission({ userToken, githubApi, repoUrl });
   return host === 'owned' ? { state: 'owned', via: 'host-permission', paidScan } : { state: host, paidScan };
 }
 

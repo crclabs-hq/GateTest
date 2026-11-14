@@ -412,7 +412,7 @@ describe('a Gluecron-hosted repo makes no request to any GitHub host', () => {
     global.fetch = async () => { throw new Error('no GitHub request is allowed'); };
     try {
       const client = loadClient(makeTransport((p) => (p === TREE_PATH ? { status: 404 } : { status: 200, body: {} })));
-      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { readDeps: { sleep: async () => {} } }), (e) => client.isGitHostReadError(e) && e.kind === 'tree_refused');
+      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { host: 'gluecron', readDeps: { sleep: async () => {} } }), (e) => client.isGitHostReadError(e) && e.kind === 'tree_refused');
     } finally { global.fetch = savedFetch; }
   });
 
