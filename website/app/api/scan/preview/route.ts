@@ -52,8 +52,9 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { withReadCoverage } = require("@/app/lib/read-coverage") as {
+const { withReadCoverage, needsSignInNotice } = require("@/app/lib/read-coverage") as {
   withReadCoverage: <T>(result: T, readCoverage: ReadCoverage | null) => T;
+  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
 };
 
 // GT-3.12 — the engine stops at HARD_DEADLINE_MS and says so: a preview it cut
@@ -137,6 +138,10 @@ export async function POST(req: NextRequest) {
     );
   }
   const { host, owner, repo } = parsed;
+  if (host === "gluecron") {
+    // Anonymous reads never use the server token, and Gluecron reads nothing without a credential.
+    return NextResponse.json({ ok: false, ...needsSignInNotice(owner, repo) }, { status: 403 });
+  }
 
   const startTime = Date.now();
   const deadline = startTime + HARD_DEADLINE_MS;

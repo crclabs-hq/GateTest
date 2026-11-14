@@ -78,8 +78,9 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { withReadCoverage } = require("@/app/lib/read-coverage") as {
+const { withReadCoverage, needsSignInNotice } = require("@/app/lib/read-coverage") as {
   withReadCoverage: <T>(result: T, readCoverage: ReadCoverage | null) => T;
+  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareToken = require("@/app/lib/share-token") as { signShare: (r: unknown) => string | null };
@@ -193,6 +194,9 @@ export async function POST(req: NextRequest) {
   // The parsed hostname decides the platform (repo-url.js); this surface reads
   // public GitHub repositories only, so any other host is refused here.
   const parsed = parseHostedRepoUrl(repoUrl);
+  if (parsed && parsed.host === "gluecron") {
+    return new Response(JSON.stringify(needsSignInNotice(parsed.owner, parsed.repo)), { status: 403, headers: { "Content-Type": "application/json" } });
+  }
   if (!parsed || parsed.host !== "github") {
     return new Response(
       JSON.stringify({ error: "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo" }),

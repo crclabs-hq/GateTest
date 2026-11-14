@@ -38,10 +38,13 @@ function streamPost(glcAnswer) {
 }
 
 describe('POST /api/playground/scan/stream: the host is the URL\'s parsed host', () => {
-  it('a Gluecron URL is refused (400) before any request to either host', async () => {
+  it('a Gluecron URL is refused (403) before any request to either host, saying it needs sign-in and how to scan it', async () => {
     const { post, log } = streamPost();
     const res = await post('https://gluecron.com/o/r');
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 403);
+    const body = JSON.parse(await res.text());
+    assert.match(body.error, /needs sign-in to read/);
+    assert.match(body.hint, /integration installed on that repository/);
     assert.deepEqual([log.gluecron, log.github], [[], []]);
   });
 
@@ -102,10 +105,11 @@ describe('POST /api/playground/scan (non-stream): the sha lookup uses the URL\'s
     assert.ok(log.github.length >= 1, 'positive control: GitHub was asked');
   });
 
-  it('a Gluecron URL is refused (400) before any request', async () => {
+  it('a Gluecron URL is refused (403) before any request, saying it needs sign-in', async () => {
     const { post, log } = plainPost();
     const res = await post('https://gluecron.com/o/r');
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 403);
+    assert.match((await res.json()).error, /needs sign-in to read/);
     assert.deepEqual([log.gluecron, log.github], [[], []]);
   });
 });

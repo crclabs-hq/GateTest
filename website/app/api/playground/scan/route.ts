@@ -38,6 +38,11 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { needsSignInNotice } = require("@/app/lib/read-coverage") as {
+  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
+};
+
 // GT-3.12 — a free scan the time budget cut short has no grade and says so
 // (`partial`, `checked`); the one definition and sentence are gate-verdict.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -127,6 +132,10 @@ export async function POST(req: NextRequest) {
   // The parsed hostname decides the platform (repo-url.js); this surface reads
   // public GitHub repositories only. runScan parses the same URL strictly.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
+  if (parsedRepo && parsedRepo.host === "gluecron") {
+    const notice = needsSignInNotice(parsedRepo.owner, parsedRepo.repo);
+    return NextResponse.json({ error: notice.error, hint: notice.hint }, { status: 403 });
+  }
   if (!parsedRepo || parsedRepo.host !== "github") {
     return problem(400, "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo");
   }
