@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-04",
+  "generatedAt": "2026-11-13",
   "source": "scripts/generate-mcp-remote-modules.js — generated from src/core/registry.js, do not hand-edit",
   "count": 124,
   "modules": [
@@ -317,11 +317,11 @@
     },
     {
       "name": "wpPluginCveCheck",
-      "description": "WordPress — detects installed plugins via fingerprinting and flags any with known CVEs"
+      "description": "WordPress — fingerprints installed plugins and checks them against a small hand-verified advisory snapshot (dated 2026-11-13); plugins outside it are reported not checked"
     },
     {
       "name": "wpMalwarePatterns",
-      "description": "WordPress — scans rendered homepage HTML/JS for known malware signatures (eval(atob), hidden iframes, off-domain redirects, base64 payloads)"
+      "description": "WordPress — scans the public homepage HTML for known malware signatures (eval(atob), hidden iframes, off-domain redirects, base64 payloads); it cannot see server-side files"
     },
     {
       "name": "wpUserEnumerate",
@@ -337,7 +337,7 @@
     },
     {
       "name": "wpThemeAbandonment",
-      "description": "WordPress — detects the active theme and flags it if abandoned, deprecated, or carrying known CVEs"
+      "description": "WordPress — detects the active theme; reports it as not checked unless a verified advisory list is supplied"
     },
     {
       "name": "wpBackupValidation",
