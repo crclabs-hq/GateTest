@@ -187,8 +187,6 @@ describe('static invariant: no file passes scanned text as a PATTERN to the rege
   // Reviewed: each builds from ESCAPED or identifier-shaped text, outside the guard code paths.
   const REVIEWED = {
     'core/wall-clock-ceiling.js': 'patterns built from the module\'s own constants',
-    'core/workspaces.js': 'workspace glob segments are regex-escaped, `*` mapped to [^/]*',
-    'core/robots-txt.js': 'robots patterns are regex-escaped before `*` becomes .*',
     'core/universal-checker.js': 'p.pattern is the checker\'s own rule table; `flags` is the rule\'s flag string',
     'modules/bash-safety.js': 'm[1] is an identifier-shaped capture of CAPTURE_SWALLOW_RE',
   };
