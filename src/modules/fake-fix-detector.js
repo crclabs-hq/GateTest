@@ -21,6 +21,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const { resolveDiffBase, unsafeRevisions } = require('../core/diff-base');
 const { maskSource } = require('../core/source-strip');
 const { judgeTestIntegrity } = require('../core/test-integrity-rules');
@@ -327,7 +328,9 @@ const PATTERN_RULES = [
     direction: 'added',
     // Exclude lines that carry a `// error-ok` suppressor documenting why
     // the empty catch is intentional (e.g. cleanup in finally, fallback value).
-    pattern: /^\+.*\bcatch\s*(\([^)]*\))?\s*\{\s*\}(?!.*\berror-ok\b)/,
+    pattern: /^\+.*\bcatch\s*(\([^)]*\))?\s*\{\s*\}/,
+    // The suppressor is read through the one marker predicate (an untrusted scan does not honour it).
+    exemptMarker: marker('error-ok', /\berror-ok\b/),
     // The empty block must be CODE. A string that shows one is display text:
     // website/app/components/howitworks/modules-data.ts carries
     // `example: "catch (Exception e) {} at OrderService.java:301"`, and the
@@ -836,7 +839,7 @@ class FakeFixDetectorModule extends BaseModule {
 
           if (rule.outsideLiterals && !rule.outsideLiterals.test(maskSource(line.slice(1), hunk.file))) continue;
 
-          if (rule.pattern.test(line)) {
+          if (rule.pattern.test(line) && !(rule.exemptMarker && rule.exemptMarker.test(line))) {
             if (rule.unlessReplacedBy && rule.unlessReplacedBy(hunk.lines, idx)) continue;
             let severity = rule.severity;
             // #673: inside a test file, `@ts-expect-error` is a compile-time
@@ -870,7 +873,7 @@ class FakeFixDetectorModule extends BaseModule {
       // added line matching `replacement` at a similar position.
       for (const rule of PATTERN_RULES.filter(r => r.direction === 'changed')) {
         if (isDemo && rule.severity === 'error') continue; // same fixture exemption
-        const removed = hunk.lines.filter(l => l.startsWith('-') && rule.pattern.test(l));
+        const removed = hunk.lines.filter(l => l.startsWith('-') && rule.pattern.test(l) && !(rule.exemptMarker && rule.exemptMarker.test(l)));
         const addedIdx = hunk.lines.findIndex(l => l.startsWith('+') && rule.replacement.test(l));
         const added = hunk.lines.filter(l => l.startsWith('+') && rule.replacement.test(l));
         let dropped = true;

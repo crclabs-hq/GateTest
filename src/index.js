@@ -5,7 +5,7 @@
  * This is the main entry point for the GateTest library.
  */
 
-const { GateTestConfig, unknownNameError } = require('./core/config');
+const { GateTestConfig, unknownNameError, DEFAULT_CONFIG } = require('./core/config');
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
 const { ModuleRegistry, moduleLoadFailureError } = require('./core/registry');
 const { isHosted } = require('./core/hosted-mode');
@@ -37,10 +37,15 @@ const {
 const { GitHubBridge } = require('./core/github-bridge');
 const { GluecronBridge } = require('./core/gluecron-bridge');
 
+const { resolveTrust, applyToConfig: applyTrustToConfig } = require('./core/trust-context');
+
 class GateTest {
   constructor(projectRoot, options = {}) {
     this.projectRoot = projectRoot || process.cwd();
     this.config = new GateTestConfig(this.projectRoot);
+    // AUDIT-1 A: suites and `enabled` are read here, before any runner exists,
+    // so an untrusted scan withholds committed softening config at the facade too.
+    applyTrustToConfig(this.config, resolveTrust(options), DEFAULT_CONFIG);
     this.registry = new ModuleRegistry();
     this.options = options;
   }
@@ -55,8 +60,12 @@ class GateTest {
     // require()s the repository's own JavaScript on our box (GT-3.7). What was
     // left unloaded is recorded and reaches the report as `deferred`.
     const customDir = `${this.projectRoot}/.gatetest/modules`;
+    // An UNTRUSTED scan (AUDIT-1) never loads them either: repository code would run, or replace a built-in of the same name.
+    this.untrustedCustomModules = resolveTrust(this.options).untrusted ? this.registry.listCustom(customDir) : [];
     if (isHosted(this.options)) {
       this.skippedCustomModules = this.registry.listCustom(customDir);
+    } else if (this.untrustedCustomModules.length > 0) {
+      // not loaded; counted and named in summary.trust by the runner
     } else {
       this.registry.loadCustom(customDir);
     }
@@ -102,8 +111,10 @@ class GateTest {
       modules = this.config.getSuite(suiteName);
     }
 
+    let skippedByFlag = [];
     if (opts.skipModules && opts.skipModules.length > 0) {
       const skip = new Set(opts.skipModules);
+      skippedByFlag = modules.filter((m) => skip.has(m));
       modules = modules.filter((m) => !skip.has(m));
     }
     // What this suite deliberately does NOT run travels with the result, so
@@ -118,6 +129,8 @@ class GateTest {
     if (disabled.length > 0) modules = modules.filter((m) => !disabled.includes(m));
     const deferred = [
       ...this.config.getSuiteDeferrals(suiteName),
+      // A module the operator excluded on the command line was not expected to run: listed, never a licence cut.
+      ...skippedByFlag.map((m) => ({ module: m, reason: 'excluded with --skip-module', runsIn: 'a run without --skip-module' })),
       ...disabled.map((m) => ({ module: m, reason: `disabled in .gatetest.json (modules.${m}.enabled: false)`, runsIn: 'nowhere until re-enabled' })),
     ];
     return this._run(modules, { deferred, suite: suiteName });
@@ -187,6 +200,7 @@ class GateTest {
     const runner = new GateTestRunner(this.config, {
       ...this.options,
       deferredModules: [...(runOpts.deferred || []), ...this._hostedCustomDeferrals()],
+      customModulesNotLoaded: this.untrustedCustomModules || [],
       // Carried through to the root-cause block's local replay command
       // (move 12) — never re-derived, since this is the exact invocation
       // that actually ran.

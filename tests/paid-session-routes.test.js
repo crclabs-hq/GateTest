@@ -283,7 +283,7 @@ describe('scan route: one scan per purchase, a failure is retryable, a race star
 });
 
 describe('webhook-started paid scan (item 5) and its race with the browser', () => {
-  const jobParams = (over = {}) => ({ jobId: 'job_1', sessionId: 'cs_1', paymentIntentId: 'pi_1', repoUrl: A, tier: 'scan_fix', scanId: undefined, ...over });
+  const jobParams = (over = {}) => ({ jobId: 'job_1', sessionId: 'cs_1', paymentIntentId: 'pi_1', repoUrl: A, tier: 'scan_fix', scanId: undefined, paid: true, ...over });
   const loadExecutor = () => require(path.join(ROOT, 'website', 'app', 'lib', 'scan-executor.ts'));
 
   it('runs even though the payment is already succeeded (charge-upfront), and never touches the server token', async () => {
