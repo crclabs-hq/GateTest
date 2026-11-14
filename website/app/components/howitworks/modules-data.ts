@@ -64,7 +64,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
       { name: "logPii", description: "Credentials, tokens, and request objects logged in plaintext.", example: "console.log(user) at auth/login.ts:88 — leaks bcrypt hash" },
       { name: "wpExposedFiles", description: "WordPress: sensitive files exposed via public webroot (wp-config.php.bak, debug.log, .git, .env, SQL backups).", example: "wp-config.php.bak reachable at /wp-config.php.bak (HTTP 200)" },
       { name: "wpXmlrpcExposed", description: "WordPress: /xmlrpc.php exposed (brute-force amplification + DDoS reflector + auth-bypass surface).", example: "/xmlrpc.php returns 200 — disable or block at WAF" },
-      { name: "wpMalwarePatterns", description: "WordPress: public homepage HTML scanned for malware signatures (eval(atob), hidden iframes, base64 payloads).", example: "eval(atob(...)) found in footer script — likely compromised" },
+      { name: "wpMalwarePatterns", description: "WordPress: public homepage HTML scanned for malware signatures (eval(atob), hidden iframes, base64 payloads).", example: "eval(atob(...)) found in footer script — likely compromised" }, // gluecron:allow-static-scan — module description text: names what a module detects, never executed
       { name: "wpAdminProtection", description: "WordPress: /wp-admin and /wp-login.php checked for rate limit / WAF / 2FA / cookie hardening.", example: "/wp-login.php has no rate limiting — brute-force open" },
     ],
   },
