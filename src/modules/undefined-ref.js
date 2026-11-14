@@ -24,20 +24,25 @@
  *   1. Per file: harvest the in-scope set (imports + same-file
  *      declarations of every kind — function, const, let, var, class,
  *      enum, interface, type, plus destructure-binding patterns).
- *   2. Find every bare-identifier use in a clear VALUE position
- *      (function call, object-property value, argument).
- *   3. Filter: not in in-scope set, not in globals/built-ins allowlist,
- *      not a keyword or literal, length >= 4 chars.
- *   4. Flag each remaining use as error-severity.
+ *   2. Find ONE use shape: a bare identifier as an OBJECT-PROPERTY VALUE,
+ *      `{ key: name }` (see _findUndefinedRefs). Function calls
+ *      (`buildTrackingApp(3)`) and call arguments (`app.use(name)`) are
+ *      NOT checked: an attempt to read them (2026-11-13) added 223 findings
+ *      over 681 third-party packages, mostly scope the flat harvest below
+ *      does not model (comma declarations with regex literals, bundled
+ *      output, environment globals), so it did not ship.
+ *   3. Filter: not in the in-scope set, not in the globals/built-ins
+ *      allowlist, not a keyword. ONLY names of 8+ characters that start
+ *      lowercase and carry a camelCase boundary are judged (`buildTrackingApp`);
+ *      shorter, Pascal-case and all-lowercase names are never flagged.
+ *   4. Flag each remaining use as error-severity (warning in test code).
  *
  * Suppress with `// undefined-ref-ok` on the same or preceding line.
  *
- * Scope: top-level value uses (module-load-time references — the
- * shape that crashes on module import). Function bodies are
- * intentionally NOT scanned in V1 because parameter / closure /
- * hoisted-function scope tracking is brittle without a real parser
- * and the false-positive cost dominates the catch rate. The Tallrig
- * bug class is module-load-time use, which V1 covers cleanly.
+ * Scope: the whole file, function bodies included; scope is one flat set
+ * per file (a name declared anywhere in the file counts everywhere in it,
+ * the false-negative direction). Not read: other files' exports, `*.d.ts`
+ * ambient declarations, node_modules/@types globals.
  */
 
 const fs = require('fs');
@@ -171,7 +176,7 @@ class UndefinedRefModule extends BaseModule {
   constructor() {
     super(
       'undefinedRef',
-      'Undefined-reference detector — catches TS2304-shape bugs (name used but not imported / declared) that crash modules at load time',
+      'Undefined-reference detector — flags an object-property value ({ key: name }) that names an identifier never imported or declared in the file, which crashes the module at load time',
     );
   }
 
@@ -329,7 +334,7 @@ class UndefinedRefModule extends BaseModule {
     for (const m of src.matchAll(/^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(/gm)) {
       scope.add(m[1]);
     }
-    for (const m of src.matchAll(/^\s*(?:const|let|var)\s+\{([^}]+)\}\s*=\s*require\(/gm)) {
+    for (const m of src.matchAll(/^\s*(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\(/gm)) {
       this._parseDestructureNames(m[1]).forEach((n) => scope.add(n));
     }
 
@@ -338,6 +343,13 @@ class UndefinedRefModule extends BaseModule {
     // local declarations only inflate the scope set, which biases toward
     // false-NEGATIVE (preferred). False-positives are the cost we minimise.
     for (const m of src.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g)) {
+      scope.add(m[1]);
+    }
+    // Every `function name(` wherever it sits: `export default async function
+    // name`, a member of `declare global { function name(): void }`, a named
+    // function expression. A name in scope that is only visible to part of the
+    // file inflates the set, which is the safe direction (see above).
+    for (const m of src.matchAll(/\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*[(<]/g)) {
       scope.add(m[1]);
     }
     // Match `const X` / `let X` / `var X` with or without an immediate
@@ -400,7 +412,7 @@ class UndefinedRefModule extends BaseModule {
     // `const {` / `const [`, so the pattern is read with a balanced bracket
     // walk and whatever follows it (`=`, `: Type =`, ` of`) is irrelevant —
     // the old regexes required `}\s*=` and so lost every annotated binding.
-    for (const m of src.matchAll(/\b(?:const|let|var)\s+(?=[{[])/g)) {
+    for (const m of src.matchAll(/\b(?:const|let|var)\s*(?=[{[])/g)) {
       const inner = UndefinedRefModule._readBalanced(src, m.index + m[0].length);
       if (inner !== null) this._parseDestructureNames(inner).forEach((n) => scope.add(n));
     }
@@ -462,7 +474,10 @@ class UndefinedRefModule extends BaseModule {
     //   route-params.decorator.ts:53), `middleware = [budgets({ ... })]`
     //   (prisma runtime.ts:9), `refineFn?: (collection: X) => R` (prisma
     //   collection.ts:532). All three blocked on 2026-09-05.
-    UndefinedRefModule._forEachParamList(src, (params) => this._harvestParamList(params, scope));
+    // Walked on the MASKED text (src/core/source-strip.js, JSX-aware): the raw
+    // walk lost every parameter after JSX text with an apostrophe
+    // (davenroe JournalEntries.jsx: `async (postAfterSave = false) =>`).
+    UndefinedRefModule._forEachParamList(maskOf(src), (params) => this._harvestParamList(params, scope));
 
     // Unparenthesised arrow parameter: `list.forEach(aliasName => { ... })`
     // (nest repl-context.ts:130, route-conflict-detector.ts:41). No `(`
@@ -565,7 +580,10 @@ class UndefinedRefModule extends BaseModule {
       } else {
         // Object destructure rename: `x: y` → y is the binding; the value
         // may itself be a pattern: `x: { y, z }` / `x: [y]`.
-        const colon = s.indexOf(':');
+        // A `:` after the `=` belongs to the DEFAULT value (`a = { x: 1 }`), not a rename.
+        const firstColon = s.indexOf(':');
+        const eq = s.indexOf('=');
+        const colon = eq !== -1 && firstColon > eq ? -1 : firstColon;
         if (colon !== -1) {
           s = s.slice(colon + 1).trim();
           if (s[0] === '{' || s[0] === '[') { nested(s); continue; }
