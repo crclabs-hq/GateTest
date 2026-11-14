@@ -6,6 +6,7 @@
  *   200 { ok: true,  code: "changed" }
  *   400 { ok: false, code: current_wrong | no_password | password_short | password_long | password_common | password_mismatch }
  *   401 { ok: false, code: "not_signed_in" }
+ *   429 { ok: false, code: "throttled" }  — 5 wrong current passwords per account per 15 min; Retry-After set
  *   403 { ok: false, code: "csrf" }
  *   404 { ok: false, code: "unavailable" }
  *   503 { ok: false, code: "db_unavailable" }
@@ -19,6 +20,7 @@ import { change } from "@/app/lib/password-auth-core";
 import {
   answer, csrfOk, passwordAuthEnabled, readFields, store, CSRF_FAIL, UNAVAILABLE,
 } from "@/app/lib/password-auth-http";
+import { withRetryAfter } from "@/app/lib/password-auth-limits";
 import { EMAIL_NOT_VERIFIED, sessionAccount } from "@/app/lib/verified-account";
 
 export const dynamic = "force-dynamic";
@@ -43,7 +45,7 @@ export async function POST(req: NextRequest) {
     const result = await change({
       store: store(), email, currentPassword: fields.current_password, newPassword: fields.new_password,
     });
-    return answer(form, result, pages);
+    return withRetryAfter(answer(form, result, pages), result, form);
   } catch (err) {
     console.error("[password-auth] change failed:", err instanceof Error ? err.message : "error");
     return answer(form, { ok: false, status: 503, code: "db_unavailable" }, pages);

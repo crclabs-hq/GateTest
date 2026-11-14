@@ -7,6 +7,7 @@
  *   4. Missing Restart= directive (no restart policy = single crash = downtime)
  *   5. Missing StandardOutput/StandardError logging config
  *   6. EnvironmentFile=- on a scheduled job — a green signal that cannot turn red
+ *   7. User=root (or no User= on a service that listens): runs as root
  */
 
 const BaseModule = require('./base-module');
@@ -33,6 +34,18 @@ const HOME_BIN_PATTERNS = [
   { pattern: /\/root\/go\/bin/, tool: 'Go' },
   { pattern: /\/home\/[^/]+\/go\/bin/, tool: 'Go' },
 ];
+
+// ExecStart binaries that talk TO a port rather than listen on one.
+const CLIENT_BINARIES = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'netcat', 'ssh', 'psql', 'redis-cli', 'mysql', 'pg_isready', 'telnet']);
+
+// The lines of `<unit>.d/*.conf` beside a unit, in file-name order.
+function readDropins(unitFile) {
+  const dir = `${unitFile}.d`;
+  try {
+    return fs.readdirSync(dir).filter((f) => f.endsWith('.conf')).sort()
+      .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/));
+  } catch { return []; /* error-ok — no drop-in directory */ }
+}
 
 class SystemdModule extends BaseModule {
   constructor() { super('systemd', 'Systemd Unit File Validator'); }
@@ -70,6 +83,16 @@ class SystemdModule extends BaseModule {
     const get = (key) => {
       const all = getAll(key);
       return all.length > 0 ? all[0] : null;
+    };
+
+    // A drop-in directory beside the unit (`<unit>.d/*.conf`, read in name order)
+    // may set or override User= / DynamicUser=; the last assignment wins.
+    const dropinLines = readDropins(file);
+    const lastOf = (key, fallback) => {
+      const re = new RegExp(`^${key}\\s*=\\s*(.*)$`);
+      let value = fallback;
+      for (const line of dropinLines) { const m = line.match(re); if (m) value = m[1].trim() === '' ? null : m[1].trim(); }
+      return value;
     };
 
     const execStart    = get('ExecStart');
@@ -119,6 +142,9 @@ class SystemdModule extends BaseModule {
         }
       }
     }
+
+    // 3b. Runs as root
+    this._checkRunAs({ rel, file, user: lastOf('User', user), execStart, content, get, dynamic: lastOf('DynamicUser', get('DynamicUser')) }, result);
 
     // 4. Missing Restart directive
     if (!restart) {
@@ -183,6 +209,38 @@ class SystemdModule extends BaseModule {
     if (!hasErrors) {
       result.addCheck(`systemd:valid:${rel}`, true, { severity: 'info', fix: `${rel}: Unit file passes all validation checks` });
     }
+  }
+
+  /**
+   * A service that runs as root hands an attacker who finds one bug in it the
+   * whole machine. `User=root` / `User=0` is a declared choice and is flagged on
+   * any long-running service; a MISSING `User=` means root only for a system
+   * unit, and is flagged when the service listens (a port in ExecStart /
+   * Environment=). A `Type=oneshot` job is quiet either way: root batch jobs that
+   * restart units or write /etc are the norm (self-scan: gatetest-pull-deploy,
+   * -secrets-apply, -scan-prepare). `User=<name>`, a `%i`/`$VAR` template and
+   * `DynamicUser=yes` are quiet. Warning, not error: some services do need root
+   * (Forbidden #25).
+   */
+  _checkRunAs({ rel, file, user, execStart, content, get, dynamic: dynamicValue }, result) {
+    const dynamic = /^(?:yes|true|1|on)$/i.test(dynamicValue || '');
+    const isOneshot = (get('Type') || '').toLowerCase() === 'oneshot';
+    if (dynamic || isOneshot) return;
+    const explicitRoot = user !== null && /^(?:root|0)$/.test(user);
+    if (user !== null && !explicitRoot) return;
+    if (!explicitRoot) {
+      const userUnit = /^WantedBy\s*=\s*default\.target\s*$/m.test(content) && !/^WantedBy\s*=.*multi-user\.target/m.test(content);
+      // A client (curl, wget, nc ...) naming a port is not a listener.
+      const client = CLIENT_BINARIES.has(((execStart || '').split(/\s+/)[0] || '').split('/').pop());
+      const listens = !client && /(?:--?(?:port|listen|bind|host)\b|\s-p\s|:\d{2,5}\b|0\.0\.0\.0)/.test(execStart || '')
+        || /^Environment\s*=.*\b\w*PORT\s*=/mi.test(content);
+      if (userUnit || !listens) return;
+    }
+    result.addCheck(`systemd:runs-as-root:${rel}`, false, {
+      severity: 'warning',
+      file,
+      fix: `${rel}: ${explicitRoot ? `User=${user}` : 'no User= (a system unit then runs as root)'} on a service${explicitRoot ? '' : ' that listens on the network'}.\nA single bug in it is then a whole-machine compromise.\nFix: run it as an unprivileged account (User=<service user>) or DynamicUser=yes, with ProtectSystem=strict / NoNewPrivileges=true.`,
+    });
   }
 
   _checkBinary(binary, rel, file, root, workingDir, result) {

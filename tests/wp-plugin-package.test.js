@@ -68,19 +68,27 @@ describe('wp-plugin copy describes the offer that exists', () => {
     for (const stale of ['$29', 'Starter', 'auto-fix', 'Continuous tier', '/account', 'gatetest.io/pricing']) {
       assert.ok(!all.includes(stale), `"${stale}" is back in the plugin — nothing like that is for sale to WordPress users (see website/app/lib/checkout-tiers.ts wp_health)`);
     }
-    assert.ok(/\$19/.test(all), 'the plugin must quote the real full-report price ($19, one-time)');
-    assert.ok(all.includes('/checkout?tier=wp_health'), 'the paywall link must be the wp_health checkout');
+    // The price and the checkout path are the server's to state (sales can be
+    // paused): the plugin renders paywall.ctaUrl / fullReportPriceUsd from the
+    // scan response and hardcodes neither.
+    assert.ok(!/\$\d/.test(all), 'the plugin must not hardcode a price; the scan response carries it');
+    assert.ok(!all.includes('/checkout?tier='), 'the plugin must not hardcode a checkout path; the scan response carries ctaUrl only while sales are open');
   });
 
-  it("the module count the admin page quotes is the engine's wp suite (minus the internal memory module)", () => {
-    // src/core/config.js suites.wp is what /api/wp/scan runs (runSuite("wp")).
-    // `memory` is the internal always-on module every suite carries and no
-    // public count includes (Quick is sold as "4 modules" with it present).
+  it("every module count the plugin states equals the engine's wp suite", () => {
+    // src/core/config.js suites.wp is what /api/wp/scan runs (runSuite("wp")) and
+    // what website/app/data/site-stats.json suites.wp reports; the plugin cannot
+    // import it at runtime, so this test is where the two are tied.
     const { suites } = require('../src/core/config').DEFAULT_CONFIG;
-    const publicCount = suites.wp.filter((m) => m !== 'memory').length;
+    const count = suites.wp.length;
+    assert.equal(require('../website/app/data/site-stats.json').suites.wp, count, 'site-stats.json suites.wp is stale; run scripts/generate-site-stats.js');
     const quoted = /(\d+) modules, plain-language report/.exec(read('includes/admin-page.php'));
     assert.ok(quoted, 'admin-page.php must quote the module count');
-    assert.equal(Number(quoted[1]), publicCount, `admin-page.php says ${quoted[1]} modules; the wp suite has ${publicCount} (said 18 while the suite had 29, 2026-09-15)`);
+    assert.equal(Number(quoted[1]), count, `admin-page.php says ${quoted[1]} modules; the wp suite has ${count}`);
+    const described = /with (\d+) security, performance/.exec(read(`${PLUGIN_SLUG}.php`));
+    assert.ok(described, 'the plugin header Description must state the check count');
+    assert.equal(Number(described[1]), count, `the plugin header says ${described[1]}; the wp suite has ${count} (said 18+ while it had 29-31)`);
+    assert.ok(!/\b(?:18|30)\+/.test(all), 'a stale "18+" / "30+" count is back in the plugin');
   });
 
   it('every translation call uses the literal text domain, and no internal note is in the public header', () => {

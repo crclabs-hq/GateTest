@@ -32,7 +32,7 @@
     "url": "git+https://github.com/crclabs-hq/gatetest.git"
   },
   "bugs": {
-    "url": "https://github.com/crclabs-hq/gatetest/issues"
+    "url": "https://gatetest.io/support"
   },
   "scripts": {
     "lint": "eslint src bin lib integrations",

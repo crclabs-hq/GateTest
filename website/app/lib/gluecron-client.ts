@@ -36,6 +36,7 @@
  * This file is deliberately self-contained — no import of `github-app.ts`.
  */
 
+import crypto from "crypto";
 import https from "https";
 import http from "http";
 import { AsyncLocalStorage } from "async_hooks";
@@ -1070,19 +1071,60 @@ function defaultRepoFileFilter(p: string): boolean {
   return true;
 }
 
-const archiveMemo = new Map<string, { expires: number; promise: Promise<Snapshot> }>();
+// Cross-request archive cache. Decision (SEC-CACHE): kept, because it is a pure
+// performance cache of host data (a miss only costs a repeat download; no answer
+// depends on it), and made safe:
+//   - a result read WITH a credential is only ever served to that exact credential:
+//     the key carries an HMAC of the token under a per-process random key, so the
+//     token itself is never stored, logged or recoverable from a key, and the box's
+//     server token, a customer's one-shot token and anonymous reads never share a slot;
+//   - bounded in entries (SNAPSHOT_MEMO_MAX) AND in resolved bytes (ARCHIVE_MEMO_MAX_BYTES),
+//     oldest evicted first; expiry is enforced on read and expired entries are purged on write;
+//   - failures are never cached.
+const ARCHIVE_MEMO_MAX_BYTES = 32 * 1024 * 1024;
+const archiveKeyHmacKey = crypto.randomBytes(32);
+const archiveMemo = new Map<string, { expires: number; bytes: number; promise: Promise<Snapshot> }>();
+
+function credentialSlot(token: string): string {
+  return token ? `cred:${crypto.createHmac("sha256", archiveKeyHmacKey).update(token).digest("hex")}` : "anon";
+}
+
+function snapshotBytes(snap: Snapshot): number {
+  let n = 0;
+  for (const p of snap.paths) n += p.length;
+  for (const [k, v] of snap.contents) n += k.length + v.length;
+  return n;
+}
+
+function pruneArchiveMemo(now: number, incomingEntries: number): void {
+  for (const [k, v] of archiveMemo) if (v.expires <= now) archiveMemo.delete(k);
+  const byAge = () => [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
+  const bytes = () => [...archiveMemo.values()].reduce((a, v) => a + v.bytes, 0);
+  while (archiveMemo.size > 0 && (archiveMemo.size + incomingEntries > SNAPSHOT_MEMO_MAX || bytes() > ARCHIVE_MEMO_MAX_BYTES)) {
+    const oldest = byAge();
+    if (!oldest) break;
+    archiveMemo.delete(oldest[0]);
+  }
+}
+
 function archiveSnapshot(owner: string, repo: string, ref: string, token: string, maxFiles: number): Promise<Snapshot> {
-  const key = `${owner}/${repo}@${ref}#${token ? "auth" : "anon"}#${maxFiles}`;
+  const key = `${owner}/${repo}@${ref}#${credentialSlot(token)}#${maxFiles}`;
   const now = Date.now();
   const hit = archiveMemo.get(key);
   if (hit && hit.expires > now) return hit.promise;
-  if (archiveMemo.size >= SNAPSHOT_MEMO_MAX) {
-    const oldest = [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
-    if (oldest) archiveMemo.delete(oldest[0]);
-  }
+  if (hit) archiveMemo.delete(key);
+  pruneArchiveMemo(now, 1);
   const promise = repoSnapshot.fetchPublicRepoSnapshot(owner, repo, ref, { token, maxFiles });
-  archiveMemo.set(key, { expires: now + SNAPSHOT_TTL_MS, promise });
-  promise.catch(() => archiveMemo.delete(key));
+  const entry = { expires: now + SNAPSHOT_TTL_MS, bytes: 0, promise };
+  archiveMemo.set(key, entry);
+  promise.then(
+    (snap) => {
+      if (archiveMemo.get(key) !== entry) return;
+      entry.bytes = snapshotBytes(snap);
+      pruneArchiveMemo(Date.now(), 0);
+    },
+    () => { if (archiveMemo.get(key) === entry) archiveMemo.delete(key); },
+  );
   return promise;
 }
 
