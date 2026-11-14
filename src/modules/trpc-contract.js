@@ -349,6 +349,7 @@ class TRPCContractDrift extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const members = listWorkspacePackages(projectRoot);
     const hasTRPC = manifestDeclares(projectRoot, TRPC_PKG_RE) || members.some((m) => manifestDeclares(m.dir, TRPC_PKG_RE));
@@ -439,7 +440,8 @@ class TRPCContractDrift extends BaseModule {
         .slice(0, 3);
 
       issueCount++;
-      result.addCheck(`trpc-contract:undefined-call:${procPath}`, false, {
+      // 'no matching router procedure' is an ABSENCE: the router may sit in a file this run never read.
+      this._absence(result, this._cfg, `trpc-contract:undefined-call:${procPath}`, {
         severity: 'error',
         message: `tRPC call to \`${procPath}\` has no matching router procedure. Called from: ${callSites.map(c => `${c.file}:${c.line}`).join(', ')}${candidates.length ? `. Similar procedures: ${candidates.join(', ')}` : ''}`,
         file: primary.file,
@@ -454,7 +456,7 @@ class TRPCContractDrift extends BaseModule {
             ? `Rename this call to use an existing procedure: ${candidates.join(', ')}`
             : `Add a "${topLevel}" procedure to your tRPC router, or remove this call`
         ),
-      });
+      }, 'undefined-call');
     }
 
     if (calledProcedures.size === 0) {

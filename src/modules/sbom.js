@@ -42,11 +42,11 @@ class SbomModule extends BaseModule {
 
     if (fs.existsSync(pkgJsonPath)) {
       if (!foundLock) {
-        result.addCheck('sbom:npm-lockfile', false, {
+        this._absence(result, config, 'sbom:npm-lockfile', {
           severity: 'warning',
           message: 'package.json found but no lockfile (package-lock.json / yarn.lock / pnpm-lock.yaml)',
           suggestion: 'Commit a lockfile for reproducible SBOMs and supply-chain security',
-        });
+        }, 'lockfile');
         warnings.push('npm lockfile missing');
       } else {
         const npmComponents = this._parseNpm(root, pkgJsonPath, foundLock ? path.join(root, foundLock) : null);

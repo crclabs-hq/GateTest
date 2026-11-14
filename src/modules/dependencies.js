@@ -69,6 +69,7 @@ class DependenciesModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const manifests = this._discoverManifests(projectRoot);
     this._checkPolicy(manifests, projectRoot, config, result);
@@ -712,12 +713,12 @@ class DependenciesModule extends BaseModule {
     if (!manifest.lockfiles || manifest.lockfiles.length === 0) return;
     const found = manifest.lockfiles.some((lf) => fs.existsSync(path.join(projectRoot, lf)));
     if (!found) {
-      result.addCheck(`dependencies:no-lockfile:${manifest.kind}:${manifest.rel}`, false, {
+      this._absence(result, this._cfg, `dependencies:no-lockfile:${manifest.kind}:${manifest.rel}`, {
         severity: 'warning',
         file: manifest.rel,
         message: `${manifest.rel} has no matching lockfile (${manifest.lockfiles.join(' / ')}) — builds are non-reproducible`,
         suggestion: `Generate and commit a lockfile so every CI run uses the same versions.`,
-      });
+      }, 'lockfile');
     }
   }
 }

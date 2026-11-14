@@ -9,6 +9,11 @@ const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 // Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
 const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
+// Tree coverage: the one definition of "this run was given a partial tree" (src/core/tree-coverage.js).
+const { isPartialTree, partialTreeCounts } = require('../core/tree-coverage');
+
+// Per result: which absence checks were already reported as not checked (one note per `what`).
+const ABSENCE_NOTED = new WeakMap();
 
 // Shared by `_exec` and `_execFile` so the two return exactly the same shape.
 function execOptions(options) {
@@ -117,6 +122,41 @@ class BaseModule {
       notChecked: true,
       message: reason,
     });
+  }
+
+  /**
+   * Assert that something is ABSENT ("no .gitignore", "not in .env.example",
+   * "no route handler", "no sitemap", "link target does not exist").
+   *
+   * On a complete tree this is exactly `result.addCheck(name, false, details)`.
+   * On a tree declared incomplete (hosted scan over a capped file read,
+   * src/core/tree-coverage.js) absence cannot be concluded: the thing may be in
+   * a file that was never fetched. The finding is NOT filed; instead ONE
+   * "not checked" note per `what` names the count ("200 of 6101 files read").
+   * Never a pass, never an error.
+   *
+   * @param {TestResult} result
+   * @param {object} config the module config (`run(result, config)`)
+   * @param {string} name the check name used on a complete tree
+   * @param {object} details the check details used on a complete tree
+   * @param {string} what short label of the absence kind, e.g. "missing-from-example"
+   * @returns {boolean} true when the absence finding was filed (complete tree)
+   */
+  _absence(result, config, name, details, what) {
+    if (!isPartialTree(config)) {
+      result.addCheck(name, false, details);
+      return true;
+    }
+    const noted = ABSENCE_NOTED.get(result) || new Set();
+    ABSENCE_NOTED.set(result, noted);
+    if (noted.has(what)) return false;
+    noted.add(what);
+    result.addCheck(`${this.name}:not-checked:${what}`, false, {
+      severity: 'info',
+      notChecked: true,
+      message: `${what} NOT checked: ${partialTreeCounts(config)}, so a missing file, entry or route cannot be concluded from this tree`,
+    });
+    return false;
   }
 
   /**

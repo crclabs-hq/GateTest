@@ -89,6 +89,7 @@ class LinksModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
 
     if (config && config.livePage) {
@@ -269,12 +270,12 @@ class LinksModule extends BaseModule {
     // cannot fail a build the way a missing auth check or a leaked secret
     // does (Forbidden #25). Reported, never blocking.
     if (brokenInternal.length > 0) {
-      result.addCheck('links:internal', false, {
+      this._absence(result, this._cfg, 'links:internal', {
         severity: 'warning',
         message: `${brokenInternal.length} broken internal link(s)`,
         details: brokenInternal.slice(0, 20),
         suggestion: 'Fix or remove broken internal links',
-      });
+      }, 'link-targets');
     } else {
       result.addCheck('links:internal', true, {
         message: `${uniqueInternal.size} internal links verified across ${allFiles.length} files`,

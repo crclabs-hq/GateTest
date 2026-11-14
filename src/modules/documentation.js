@@ -18,6 +18,7 @@ class DocumentationModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
 
     this._checkReadme(projectRoot, result);
@@ -46,11 +47,11 @@ class DocumentationModule extends BaseModule {
       // build is broken by it, and a gate that blocks on documentation is the
       // bottleneck (Forbidden #25; lodash blocked on a README section in
       // #418's corpus run, 2026-09-02). Same for the section checks below.
-      result.addCheck('docs:readme', false, {
+      this._absence(result, this._cfg, 'docs:readme', {
         severity: 'warning',
         message: 'No README found',
         suggestion: 'Create a README.md with project description, setup, and usage instructions',
-      });
+      }, 'readme-file');
       return;
     }
 
@@ -117,12 +118,12 @@ class DocumentationModule extends BaseModule {
       if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
       const target = path.resolve(projectRoot, href);
       if (!fs.existsSync(target)) {
-        result.addCheck(`docs:readme-link:${href}`, false, {
+        this._absence(result, this._cfg, `docs:readme-link:${href}`, {
           file: 'README.md',
           severity: 'warning',
           message: `Broken link in README: [${match[1]}](${href})`,
           suggestion: `File not found: ${href}`,
-        });
+        }, 'link-targets');
       }
     }
   }
@@ -132,11 +133,11 @@ class DocumentationModule extends BaseModule {
     const found = changelogFiles.find(f => fs.existsSync(path.join(projectRoot, f)));
 
     if (!found) {
-      result.addCheck('docs:changelog', false, {
+      this._absence(result, this._cfg, 'docs:changelog', {
         severity: 'warning',
         message: 'No CHANGELOG.md found',
         suggestion: 'Create a CHANGELOG.md to track user-facing changes',
-      });
+      }, 'changelog');
     } else {
       const content = fs.readFileSync(path.join(projectRoot, found), 'utf-8');
       // Check it has actual version entries
@@ -162,11 +163,11 @@ class DocumentationModule extends BaseModule {
     const hasExample = roots.some(r => envExample.some(f => fs.existsSync(path.join(r, f))));
 
     if (hasEnv && !hasExample) {
-      result.addCheck('docs:env-example', false, {
+      this._absence(result, this._cfg, 'docs:env-example', {
         severity: 'error',
         message: '.env file exists but no .env.example for documentation',
         suggestion: 'Create .env.example with all required variables (without values)',
-      });
+      }, 'example-env-file');
     }
 
     // Check for env vars referenced in code but not documented
@@ -183,11 +184,11 @@ class DocumentationModule extends BaseModule {
     }
 
     if (envVarsUsed.size > 0 && !hasExample) {
-      result.addCheck('docs:env-vars-undocumented', false, {
+      this._absence(result, this._cfg, 'docs:env-vars-undocumented', {
         severity: 'warning',
         message: `${envVarsUsed.size} env vars used in code but no .env.example: ${Array.from(envVarsUsed).slice(0, 5).join(', ')}`,
         suggestion: 'Create .env.example documenting all required environment variables',
-      });
+      }, 'example-env-file');
     }
   }
 
@@ -203,11 +204,11 @@ class DocumentationModule extends BaseModule {
         try {
           const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
           if (!pkg.license) {
-            result.addCheck('docs:license', false, {
+            this._absence(result, this._cfg, 'docs:license', {
               severity: 'warning',
               message: 'No LICENSE file and no license field in package.json',
               suggestion: 'Add a LICENSE file or license field to package.json',
-            });
+            }, 'license');
             return;
           }
         } catch { /* error-ok — unreadable package.json — the syntax module reports it; the LICENSE file check stands */ }
@@ -222,11 +223,11 @@ class DocumentationModule extends BaseModule {
     const found = contributingFiles.some(f => fs.existsSync(path.join(projectRoot, f)));
 
     if (!found) {
-      result.addCheck('docs:contributing', false, {
+      this._absence(result, this._cfg, 'docs:contributing', {
         severity: 'info',
         message: 'No CONTRIBUTING.md found',
         suggestion: 'Consider adding contribution guidelines for open-source projects',
-      });
+      }, 'contributing');
     } else {
       result.addCheck('docs:contributing', true);
     }
@@ -245,11 +246,11 @@ class DocumentationModule extends BaseModule {
     const hasApiRoutes = this._hasApiRoutes(projectRoot);
 
     if (hasApiRoutes && !found) {
-      result.addCheck('docs:api', false, {
+      this._absence(result, this._cfg, 'docs:api', {
         severity: 'warning',
         message: 'API routes found but no API documentation',
         suggestion: 'Add OpenAPI/Swagger spec or API.md documenting endpoints',
-      });
+      }, 'api-docs');
     }
   }
 
@@ -321,12 +322,12 @@ class DocumentationModule extends BaseModule {
         if (!fs.existsSync(target)) {
           brokenCount++;
           if (brokenCount <= 5) {
-            result.addCheck(`docs:dead-link:${relPath}:${match[1]}`, false, {
+            this._absence(result, this._cfg, `docs:dead-link:${relPath}:${match[1]}`, {
               file: relPath,
               severity: 'warning',
               message: `Broken link: [${match[1]}](${href})`,
               suggestion: `Target not found: ${href}`,
-            });
+            }, 'link-targets');
           }
         }
       }
