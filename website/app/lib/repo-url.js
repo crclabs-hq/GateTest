@@ -35,11 +35,7 @@ function segmentOk(s) {
   return SEGMENT.test(s) && s !== '.' && s !== '..' && s.toLowerCase() !== '.git';
 }
 
-/**
- * @param {unknown} raw
- * @returns {{host:'github'|'gluecron', owner:string, repo:string}|null}
- */
-function parseHostedRepoUrl(raw) {
+function parse(raw, exact) {
   if (typeof raw !== 'string') return null;
   const text = raw.trim();
   if (!text || text.length > 300) return null;
@@ -49,9 +45,34 @@ function parseHostedRepoUrl(raw) {
   if (u.username || u.password || u.port) return null;
   const host = hostKindOf(u.hostname);
   if (!host) return null;
-  const m = u.pathname.match(/^\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/);
+  const m = exact
+    ? u.pathname.match(/^\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/)
+    : u.pathname.match(/^\/([^/]+)\/([^/]+?)(?:\.git)?(?:\/.*)?$/);
   if (!m || !segmentOk(m[1]) || !segmentOk(m[2])) return null;
   return { host, owner: m[1], repo: m[2] };
 }
 
-module.exports = { parseHostedRepoUrl };
+/**
+ * The strict form: path exactly /owner/repo.
+ * @param {unknown} raw
+ * @returns {{host:'github'|'gluecron', owner:string, repo:string}|null}
+ */
+function parseHostedRepoUrl(raw) {
+  return parse(raw, true);
+}
+
+/**
+ * The link form, for a page the visitor copied from the browser
+ * (`/owner/repo/tree/main`, `/owner/repo/issues/3`): the same hostname and
+ * segment rules, but the path may continue after owner/repo. The host is still
+ * the parsed hostname, never a substring, and owner/repo are the first two
+ * segments. Not for stored URLs or anything the worker re-parses: those use the
+ * strict form.
+ * @param {unknown} raw
+ * @returns {{host:'github'|'gluecron', owner:string, repo:string}|null}
+ */
+function parseHostedRepoLink(raw) {
+  return parse(raw, false);
+}
+
+module.exports = { parseHostedRepoUrl, parseHostedRepoLink };
