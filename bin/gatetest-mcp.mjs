@@ -102,6 +102,17 @@ const ARTIFACT_POLICY = applyEmbedderArtifactPolicy(process.env);
 // site-stats generation in the website: wire the claim to the source of truth
 // rather than remembering to update it.
 const PKG_VERSION = require('../package.json').version;
+// The MCP package (@gatetest/mcp-server) versions on its own (1.3.0 while the
+// engine was 1.63.0), and a client shows serverInfo.version as the server's
+// version. Source: GATETEST_MCP_PACKAGE_VERSION, set by the package's launcher
+// (packages/ is not published, so nothing else can supply it). Absent, the
+// server reports the engine version and check_health says so.
+function mcpPackageVersion() {
+  const fromEnv = (process.env.GATETEST_MCP_PACKAGE_VERSION || '').trim();
+  return /^\d+\.\d+\.\d+/.test(fromEnv) ? fromEnv : null;
+}
+const MCP_VERSION = mcpPackageVersion();
+const SERVER_VERSION = MCP_VERSION || PKG_VERSION;
 // The module count every tool description quotes, read from the registry —
 // a typed number went stale here when module 122 landed (2026-09-29).
 const MODULE_COUNT = Object.keys(require('../src/core/registry.js').BUILT_IN_MODULES).length;
@@ -1099,6 +1110,14 @@ async function handleListModules() {
   }
 }
 
+/**
+ * Did this check skip because no browser was available? Keys on the explicit
+ * `notChecked: true` marker, or the legacy check names it replaces.
+ */
+function isBrowserSkipCheck(c) {
+  return Boolean(c) && (c.notChecked === true || /playwright-missing|browser-launch/.test(c.name || ''));
+}
+
 async function handleCheckHealth() {
   try {
     const gt = new GateTest(process.cwd()).init();
@@ -1108,11 +1127,12 @@ async function handleCheckHealth() {
       content: [{
         type: 'text',
         text:
-          `## GateTest MCP — v${PKG_VERSION} ✅ Operational\n\n` +
+          `## GateTest MCP — v${SERVER_VERSION} ✅ Operational\n\n` +
+          `- Engine version: ${PKG_VERSION}${MCP_VERSION ? '' : ' (MCP package version not reported by this launcher)'}\n` +
           `- Modules loaded: ${moduleNames.length}\n` +
           `- Transport: stdio\n` +
           `- AI provider key (ANTHROPIC_API_KEY): ${hasAnthropic ? '✅ present (fix_issue, explain_finding available — BYOK, your key funds the calls)' : '⚠️ missing (fix_issue, explain_finding will return an error)'}\n` +
-          `- Default AI model: ${resolveRequestedModel(null).errorResult ? `⚠️ invalid GATETEST_FIX_MODEL (${process.env.GATETEST_FIX_MODEL})` : resolveRequestedModel(null).model} (override per-call via the \`model\` arg: sonnet | opus | fable)\n\n` +
+          `- Fix engine model: ${resolveRequestedModel(null).errorResult ? `⚠️ invalid GATETEST_FIX_MODEL (${process.env.GATETEST_FIX_MODEL})` : 'default tier'} (override per-call via the \`model\` arg: sonnet | opus | fable)\n\n` +
           `## Agent Workflow\n\n` +
           `**Before fixing anything — hear what prod says is broken:**\n` +
           `→ \`get_production_errors\` — real users, real file:line, occurrence count\n\n` +
@@ -2011,7 +2031,7 @@ async function handleRunLiveChecks(args) {
       }
     }
     const skippedEars = allChecks
-      .filter((c) => /playwright-missing|browser-launch/.test(c.name || ''))
+      .filter(isBrowserSkipCheck)
       .map((c) => c.module);
     const liveEars = requested.filter((m) => !skippedEars.includes(m));
 
@@ -2515,7 +2535,7 @@ async function handleHttpRequest(args) {
 // ---------------------------------------------------------------------------
 
 const server = new Server(
-  { name: 'gatetest', version: PKG_VERSION },
+  { name: 'gatetest', version: SERVER_VERSION },
   { capabilities: { tools: {}, prompts: {} } }
 );
 
@@ -2704,6 +2724,7 @@ function describeArtifactPolicy(policy) {
 // tests/mcp-eyes-tools.test.js and tests/report-dir-everywhere.test.js.
 export {
   TOOLS,
+  isBrowserSkipCheck,
   ARTIFACT_POLICY,
   handleScanLocal,
   handleRunModule,

@@ -86,6 +86,7 @@ const SCOPE_FILES = [
   'vscode-extension/package.json',
   'bin/gatetest.js',
   'bin/gatetest-mcp.mjs',
+  'src/core/doctor.js',                     // `gatetest --doctor` output: every hint a customer reads
   'website/app/lib/support/copy.js',       // the support agent's fixed replies reach the customer
   'website/app/lib/support/ticket.js',     // the hand-off ticket a person reads
   'website/app/lib/checkout-tiers.ts',     // tier descriptions render on /checkout and on the Stripe receipt
@@ -171,6 +172,8 @@ const FILE_ALLOW = {
   // telemetry JSON, never rendered as prose.
   'src/core/cli-fix-orchestrator.js': ["'claude'"],
   'src/core/direct-repair.js': ["'claude'"],
+  // The doctor's live key probe sends a request value; it is never printed.
+  'src/core/doctor.js': ["'claude-sonnet-5'"],
 };
 
 function allowFor(rel) {
@@ -457,5 +460,40 @@ describe('registry and package descriptions are vendor-neutral', () => {
     for (const c of ['Give Claude eyes (screenshot live pages)', 'Iterative Claude fix loop', 'Claude API key — enables fix_issue']) {
       assert.match(neutralise('packages/mcp-server/server.json', c), FORBIDDEN, c);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// What the CLI PRINTS (adoption audit 2026-11): the source scan above sees the
+// template, not the output. `--help` and `--doctor` are rendered text a
+// customer reads, so check the rendered text under the same rule.
+// ---------------------------------------------------------------------------
+describe('rendered CLI output is vendor-neutral', () => {
+  const { spawnSync } = require('node:child_process');
+  const bin = path.join(ROOT, 'bin', 'gatetest.js');
+  const run = (...args) => spawnSync(process.execPath, [bin, ...args], {
+    env: { PATH: process.env.PATH, GATETEST_NO_TELEMETRY: '1', TMPDIR: process.env.TMPDIR },
+    encoding: 'utf8',
+    cwd: ROOT,
+  }).stdout;
+  const offenders = (rel, text) => text.split('\n')
+    .filter((l) => FORBIDDEN.test(neutralise(rel, l)));
+
+  it('--help names no vendor or model beyond the allowlisted --model values and env vars', () => {
+    const help = run('--help');
+    assert.ok(help.includes('--model <name>'), 'anti-vacuity: the help rendered');
+    assert.deepStrictEqual(offenders('bin/gatetest.js', help), []);
+  });
+
+  it('--doctor hints name no vendor beyond the key variable and its acquisition URL', () => {
+    const out = run('--doctor', '--doctor-quick');
+    assert.ok(out.includes('GATETEST DOCTOR'), 'anti-vacuity: the doctor rendered');
+    // The echoed project root depends on where the checkout lives: hint lines only.
+    const hints = out.split('\n').filter((l) => !/Project root:/.test(l)).join('\n');
+    assert.deepStrictEqual(offenders('src/core/doctor.js', hints), []);
+  });
+
+  it('POSITIVE CONTROL: the rendered-output check flags a leaked model id', () => {
+    assert.strictEqual(offenders('bin/gatetest.js', 'Default AI model: claude-sonnet-5').length, 1);
   });
 });
