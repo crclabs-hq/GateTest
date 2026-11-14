@@ -11,18 +11,28 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { readJsonBody } from "@/app/lib/json-body";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 15;
 
-interface RecommendRequest { url?: string }
+const MAX_URL_LENGTH = 2048;
 
 // One definition of "public" (Doctrine 4): the shared SSRF guard resolves the name and refuses
 // loopback, private, link-local, metadata, mesh and IPv6 equivalents. This route used to carry its own
 // string-prefix blocklist that missed IPv6 and every non-dotted spelling of an address.
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
+};
+
+// The same per-IP limiter the sibling probe routes use (scan/url, scan/server, scan/nuclear).
+const _recommendLimiter = dbLimiter({ namespace: "scan-recommend", preset: "publicApi", failMode: "open" });
+
+// The one home of the tier price and description (the recommender's own table).
+const { TIER_DESCRIPTIONS } = require("@/app/lib/suite-recommender") as {
+  TIER_DESCRIPTIONS: Record<"quick", { priceUsd: number; description: string }>;
 };
 
 async function parseUrl(input: string): Promise<URL | null> {
@@ -34,11 +44,17 @@ async function parseUrl(input: string): Promise<URL | null> {
 // auth-public — pre-scan stack detection behind the homepage Hero and /web, /wp.
 // It runs before the visitor has any account or payment, which is the point.
 export async function POST(req: NextRequest) {
-  let body: RecommendRequest;
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  // The limiter runs before any DNS or network work: this route makes an outbound request to a
+  // caller-supplied URL, and was the only public probe without one.
+  const rl = await _recommendLimiter.guard(req);
+  if (!rl.allowed) {
+    return NextResponse.json(rl.body || { error: "Too many requests, try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
   }
-  const parsed = await parseUrl(body.url || "");
+  const read = await readJsonBody(req);
+  if (!read.ok) return NextResponse.json({ error: read.error }, { status: read.status });
+  const body = read.body;
+  const rawUrl = body.url;
+  const parsed = typeof rawUrl === "string" && rawUrl.length <= MAX_URL_LENGTH ? await parseUrl(rawUrl) : null;
   if (!parsed) {
     return NextResponse.json({
       error: "Please paste a valid public URL. Localhost and internal addresses are blocked.",
@@ -80,8 +96,8 @@ export async function POST(req: NextRequest) {
         reasoning: ["Couldn't probe the URL — recommending the generic web Quick scan as a safe starting point."],
         ctaUrl: "/api/checkout?tier=quick",
         suiteDescription: "Generic web suite",
-        tierDescription: "Top issues from a 4-module scan (scan-only, no auto-fix)",
-        priceUsd: 29,
+        tierDescription: TIER_DESCRIPTIONS.quick.description,
+        priceUsd: TIER_DESCRIPTIONS.quick.priceUsd,
       },
       error: detection.error,
     }, { status: 200 });
