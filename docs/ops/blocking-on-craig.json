@@ -921,10 +921,10 @@
       "title": "Create the GateTest backup encryption key on your Mac and store the private key + passphrase in your password manager",
       "since": "2026-11-03",
       "unblocks": "gatetest-backup-1 bootstrap and the off-box backup push (backups.status reads ok only with a verified off-box copy).",
-      "step": "Done 2026-11-12: the key exists on the owner Mac (fingerprint 97AE64398C102303AD627707410DC3A2A41ADE1D) and its public half is on both servers. Run in the GateTest session: ! gpg --quick-gen-key \"GateTest backups <admin@gatetest.io>\" cv25519 encr never (set a passphrase when prompted). Then export/back up the private key to the password manager. Only the public half ever goes to the boxes.",
+      "step": "2026-11-14: replaced. The first key's passphrase is not known, so a second key (fingerprint 80AA64D6A9C07859ED39913B7612FFC97C469747, no passphrase) was made on the owner Mac, both servers switched to it, and the owner reported the restore drill passed. REMAINING: copy the private key into your password manager (gpg --armor --export-secret-keys 80AA64D6A9C07859ED39913B7612FFC97C469747 | pbcopy, paste, then copy something else), then set a passphrase with gpg --passwd and store it too. Until then the only copy of the private key is this Mac. History: 2026-11-12 the first key existed on the owner Mac (fingerprint 97AE64398C102303AD627707410DC3A2A41ADE1D) and its public half was on both servers. Run in the GateTest session: ! gpg --quick-gen-key \"GateTest backups <admin@gatetest.io>\" cv25519 encr never (set a passphrase when prompted). Then export/back up the private key to the password manager. Only the public half ever goes to the boxes.",
       "where": "Your Mac",
       "priority": 1,
-      "done": true
+      "done": false
     },
     {
       "id": "adr-010-decisions",
