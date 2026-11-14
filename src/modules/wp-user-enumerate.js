@@ -29,6 +29,16 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const crypto = require('crypto');
+const { blockedReason, addNotChecked } = require('./wp-probe-judge');
+
+/** Is `body` (for /author/<slug>/) the same page as the control, once each page's own slug is removed? */
+function sameModuloSlug(body, slug, baseline) {
+  const strip = (t, sl) => t.toLowerCase().split(sl.toLowerCase()).join('');
+  const x = strip(body, slug);
+  const y = strip(baseline.body, baseline.slug);
+  return x === y || Math.abs(x.length - y.length) <= Math.max(32, y.length * 0.05);
+}
 
 class WpUserEnumerateModule extends BaseModule {
   constructor() {
@@ -44,10 +54,8 @@ class WpUserEnumerateModule extends BaseModule {
       || (config && config.targetUrl)
       || (config && config.wpUrl);
     if (!url) {
-      result.addCheck('wp-user-enum:no-url', true, {
-        severity: 'info',
-        message: 'wpUserEnumerate: no URL provided — skipped (WP-URL mode only)',
-      });
+      addNotChecked(result, 'wp-user-enum:no-url',
+        'wpUserEnumerate: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');
       return;
     }
     const normalised = this._normaliseBaseUrl(url);
@@ -59,142 +67,150 @@ class WpUserEnumerateModule extends BaseModule {
       return;
     }
 
-    // Bound. Extracting the method bare loses `this`, so any `this._x()` inside
-    // it throws — and every probe's catch turns that into a passed check, so
-    // the module reports a clean site having never completed a request.
-    // wpVersionLeak shipped exactly that (2026-09-02). The other WP modules
-    // survived only because their _defaultFetch happened not to call `this`.
+    // Bound (not extracted bare): a bare method reference loses `this`, every
+    // probe then throws and each catch emits a passed check (wpVersionLeak,
+    // 2026-09-02).
     const fetchFn = moduleConfig.fetchFn || this._defaultFetch.bind(this);
     const timeoutMs = Math.max(1000, Math.min(moduleConfig.timeoutMs || 8000, 30000));
+    // "We looked and found nothing" and "we could not look" are different
+    // answers; `st` counts the probes that could not complete (error, timeout,
+    // 429, bot-protection challenge) so the summary can tell them apart.
+    const st = { total: 0, errors: 0, fetchFn, timeoutMs, base: normalised, result };
 
-    // Probes that could not complete. "We looked and found nothing" and "we
-    // could not look" are different answers and only one is reassuring — see
-    // the summary. (Same defect as wpVersionLeak 2026-09-02; the binding half
-    // of that fix landed on nine modules, the REPORTING half only on one.)
-    let probeErrors = 0;
-    let totalProbes = 0;
+    // A catch-all site answers 200 to /author/<anything>/: learn that first.
+    const slug0 = `gt-${crypto.randomBytes(5).toString('hex')}`;
+    const baseRes = await this._try(st, `/author/${slug0}/`, {}, 'baseline-probe-error');
+    const baseline = baseRes && baseRes.status >= 200 && baseRes.status < 300
+      ? { body: String(baseRes.body || ''), slug: slug0 } : null;
 
-    // ── Vector 1: /?author=1 redirect ─────────────────────────────────────
-    let authorRedirectUsername = null;
-    totalProbes += 1;
+    const author = await this._authorRedirect(st);
+    await this._restApi(st);
+    const found = await this._commonUsernames(st, baseline, moduleConfig);
+    this._summarise(st, author, found);
+  }
+
+  /** One probe: the response, or null when it could not complete (counted in st). */
+  async _try(st, pathAndQuery, opts, errName) {
+    st.total += 1;
+    let res;
     try {
-      const res = await fetchFn(`${normalised}/?author=1`, { timeoutMs, redirect: 'manual' });
-      if (res.status >= 300 && res.status < 400 && res.location) {
-        // Look for /author/<slug>/ in the Location header
-        const m = res.location.match(/\/author\/([^/?#]+)/i);
-        if (m) authorRedirectUsername = decodeURIComponent(m[1]);
-      } else if (res.status === 200 && typeof res.body === 'string') {
-        // Some setups don't redirect but include the author slug in the body
-        const m = res.body.match(/\/author\/([a-z0-9._-]+)\/?/i);
-        if (m) authorRedirectUsername = m[1];
-      }
+      res = await st.fetchFn(`${st.base}${pathAndQuery}`, { timeoutMs: st.timeoutMs, ...opts });
     } catch (err) {
-      probeErrors += 1;
-      result.addCheck('wp-user-enum:author-probe-error', true, {
-        severity: 'info',
-        message: `Could not probe /?author=1: ${err.message || err}`,
+      st.errors += 1;
+      st.result.addCheck(`wp-user-enum:${errName}`, true, {
+        severity: 'info', message: `Could not probe ${pathAndQuery}: ${err.message || err}`,
       });
+      return null;
     }
-    if (authorRedirectUsername) {
-      result.addCheck('wp-user-enum:author-redirect', false, {
+    const blocked = blockedReason(res, false);
+    if (blocked) {
+      st.errors += 1;
+      st.result.addCheck(`wp-user-enum:${errName}`, true, {
+        severity: 'info', message: `Could not judge ${pathAndQuery}: ${blocked}`,
+      });
+      return null;
+    }
+    return res;
+  }
+
+  /** Vector 1: /?author=1 redirect (or an author slug in the body that a control request does not share). */
+  async _authorRedirect(st) {
+    const res = await this._try(st, '/?author=1', { redirect: 'manual' }, 'author-probe-error');
+    if (!res) return null;
+    let username = null;
+    if (res.status >= 300 && res.status < 400 && res.location) {
+      const m = res.location.match(/\/author\/([^/?#]+)/i);
+      if (m) username = decodeURIComponent(m[1]);
+    } else if (res.status === 200 && typeof res.body === 'string') {
+      // Some setups don't redirect but include the author slug in the body. A
+      // homepage byline link is not a leak: the same slug must be absent from
+      // a control request for an author id that cannot exist.
+      const m = res.body.match(/\/author\/([a-z0-9._-]+)\/?/i);
+      if (m && !(await this._bodyHasSlug(st, m[1]))) username = m[1];
+    }
+    if (username) {
+      st.result.addCheck('wp-user-enum:author-redirect', false, {
         severity: 'error',
         message:
-          `/?author=1 leaks the admin username "${authorRedirectUsername}". ` +
+          `/?author=1 leaks the admin username "${username}". ` +
           `Attackers now know half of your admin credential. ` +
           `Fix: install a security plugin (Wordfence, iThemes Security) that blocks ` +
           `author archives, OR add this to functions.php: ` +
           `add_action('template_redirect', function() { if (isset($_GET['author'])) wp_redirect(home_url(), 301); });`,
       });
     }
+    return username;
+  }
 
-    // ── Vector 2: /wp-json/wp/v2/users REST API ───────────────────────────
-    totalProbes += 1;
-    try {
-      const res = await fetchFn(`${normalised}/wp-json/wp/v2/users`, { timeoutMs });
-      if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
-        // Try to parse as JSON
-        let users = null;
-        try { users = JSON.parse(res.body); } catch { /* error-ok — not JSON */ }
-        if (Array.isArray(users) && users.length > 0) {
-          const slugs = users
-            .map((u) => (u && (u.slug || u.name)))
-            .filter((s) => typeof s === 'string')
-            .slice(0, 10);
-          result.addCheck('wp-user-enum:rest-api', false, {
-            severity: 'error',
-            message:
-              `/wp-json/wp/v2/users is publicly readable. ` +
-              `${users.length} username(s) exposed: ${slugs.join(', ')}${users.length > slugs.length ? ', ...' : ''}. ` +
-              `Fix: install a security plugin that blocks unauthenticated REST API access, ` +
-              `OR add to functions.php: ` +
-              `add_filter('rest_endpoints', function($endpoints) { unset($endpoints['/wp/v2/users']); unset($endpoints['/wp/v2/users/(?P<id>[\\\\d]+)']); return $endpoints; });`,
-          });
-        }
-      }
-    } catch (err) {
-      probeErrors += 1;
-      result.addCheck('wp-user-enum:rest-probe-error', true, {
-        severity: 'info',
-        message: `Could not probe /wp-json/wp/v2/users: ${err.message || err}`,
-      });
-    }
+  async _bodyHasSlug(st, slug) {
+    let control;
+    try { control = await st.fetchFn(`${st.base}/?author=99999991`, { timeoutMs: st.timeoutMs }); } catch { return false; }
+    return typeof control.body === 'string' && control.body.toLowerCase().includes(`/author/${slug.toLowerCase()}`);
+  }
 
-    // ── Vector 3: /author/admin/ existence check ──────────────────────────
-    const commonUsernames = Array.isArray(moduleConfig.commonUsernames)
-      ? moduleConfig.commonUsernames
-      : ['admin', 'administrator', 'webmaster'];
-    const foundUsers = [];
-    for (const name of commonUsernames) {
-      totalProbes += 1;
-      try {
-        const res = await fetchFn(`${normalised}/author/${encodeURIComponent(name)}/`, { timeoutMs });
-        if (res.status >= 200 && res.status < 300) {
-          foundUsers.push(name);
-        }
-      } catch {
-        // Not "this username does not exist" — we never got an answer.
-        probeErrors += 1;
-      }
+  /** Vector 2: /wp-json/wp/v2/users REST API. */
+  async _restApi(st) {
+    const res = await this._try(st, '/wp-json/wp/v2/users', {}, 'rest-probe-error');
+    if (!res || res.status < 200 || res.status >= 300 || typeof res.body !== 'string') return;
+    let users = null;
+    try { users = JSON.parse(res.body); } catch { /* error-ok — not JSON (a catch-all HTML page lands here) */ }
+    if (!Array.isArray(users) || users.length === 0) return;
+    const slugs = users.map((u) => (u && (u.slug || u.name))).filter((s) => typeof s === 'string').slice(0, 10);
+    st.result.addCheck('wp-user-enum:rest-api', false, {
+      severity: 'error',
+      message:
+        `/wp-json/wp/v2/users is publicly readable. ` +
+        `${users.length} username(s) exposed: ${slugs.join(', ')}${users.length > slugs.length ? ', ...' : ''}. ` +
+        `Fix: install a security plugin that blocks unauthenticated REST API access, ` +
+        `OR add to functions.php: ` +
+        `add_filter('rest_endpoints', function($endpoints) { unset($endpoints['/wp/v2/users']); unset($endpoints['/wp/v2/users/(?P<id>[\\\\d]+)']); return $endpoints; });`,
+    });
+  }
+
+  /** Vector 3: /author/<common>/ exists. On a catch-all site a 200 confirms nothing unless it differs from the control. */
+  async _commonUsernames(st, baseline, moduleConfig) {
+    const names = Array.isArray(moduleConfig.commonUsernames)
+      ? moduleConfig.commonUsernames : ['admin', 'administrator', 'webmaster'];
+    const found = [];
+    for (const name of names) {
+      const res = await this._try(st, `/author/${encodeURIComponent(name)}/`, {}, 'author-name-probe-error');
+      if (!res || res.status < 200 || res.status >= 300) continue;
+      if (baseline && sameModuloSlug(String(res.body || ''), name, baseline)) continue;
+      found.push(name);
     }
-    if (foundUsers.length > 0) {
-      result.addCheck('wp-user-enum:common-usernames', false, {
+    if (found.length > 0) {
+      st.result.addCheck('wp-user-enum:common-usernames', false, {
         severity: 'warning',
         message:
-          `Common username(s) confirmed via /author/<slug>/ probes: ${foundUsers.join(', ')}. ` +
+          `Common username(s) confirmed via /author/<slug>/ probes: ${found.join(', ')}. ` +
           `Attackers can target these accounts directly. ` +
           `Fix: rename these users in WordPress admin → Users (delete and recreate, or use a username-change plugin), ` +
           `OR block author archives entirely.`,
       });
     }
+    return found;
+  }
 
-    // ── Summary ───────────────────────────────────────────────────────────
-    const totalLeaks =
-      (authorRedirectUsername ? 1 : 0) +
-      (foundUsers.length > 0 ? 1 : 0);
-    const restLeak = result.checks.some((c) => c.name === 'wp-user-enum:rest-api');
-    const allLeaks = totalLeaks + (restLeak ? 1 : 0);
-
-    // A CLEAN BILL OF HEALTH REQUIRES HAVING LOOKED.
-    //
-    // Measured 2026-09-04 against an unreachable host: every probe threw, each
-    // catch emitted a passed check, and this module told the site owner
-    // "no username leaks detected via the 3 known vectors. Good."
-    // Any DNS failure, timeout, TLS error or WAF block produced that sentence.
-    let summary;
+  _summarise(st, author, found) {
+    const restLeak = st.result.checks.some((c) => c.name === 'wp-user-enum:rest-api');
+    const allLeaks = (author ? 1 : 0) + (found.length > 0 ? 1 : 0) + (restLeak ? 1 : 0);
+    // A CLEAN BILL OF HEALTH REQUIRES HAVING LOOKED (measured 2026-09-04: an
+    // unreachable host got "no username leaks detected ... Good.").
     if (allLeaks > 0) {
-      summary = `wpUserEnumerate: ${allLeaks} username-leak vector(s) active. `
-        + 'Lock these down to make brute-force attacks materially harder.';
-    } else if (probeErrors >= totalProbes) {
-      summary = `wpUserEnumerate: NOT CHECKED — all ${totalProbes} probes failed to complete. `
-        + 'This is not a clean result; the site could not be reached.';
-    } else if (probeErrors > 0) {
-      summary = `wpUserEnumerate: no username leaks found in the ${totalProbes - probeErrors} of `
-        + `${totalProbes} probes that completed. ${probeErrors} probe(s) failed, so this is a partial result.`;
+      st.result.addCheck('wp-user-enum:summary', true, { severity: 'info', evidence: true,
+        message: `wpUserEnumerate: ${allLeaks} username-leak vector(s) active. `
+          + 'Lock these down to make brute-force attacks materially harder.' });
+    } else if (st.errors >= st.total) {
+      addNotChecked(st.result, 'wp-user-enum:summary', `wpUserEnumerate: NOT CHECKED — all ${st.total} probes failed to complete. `
+        + 'This is not a clean result; the site could not be reached or blocked the scanner.');
+    } else if (st.errors > 0) {
+      st.result.addCheck('wp-user-enum:summary', true, { severity: 'info', evidence: true,
+        message: `wpUserEnumerate: no username leaks found in the ${st.total - st.errors} of `
+          + `${st.total} probes that completed. ${st.errors} probe(s) failed, so this is a partial result.` });
     } else {
-      summary = 'wpUserEnumerate: no username leaks detected via the 3 known vectors. Good.';
+      st.result.addCheck('wp-user-enum:summary', true, { severity: 'info', evidence: true,
+        message: 'wpUserEnumerate: no username leaks detected via the 3 known vectors. Good.' });
     }
-
-    result.addCheck('wp-user-enum:summary', true, { severity: 'info', message: summary });
   }
 
   _normaliseBaseUrl(input) {

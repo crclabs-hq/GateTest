@@ -4,6 +4,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { honoured } = require('../core/inline-markers');
 const { findRepoRoot } = require('../core/repo-root');
 const { gitignoreCovers } = require('../core/gitignore-covers');
 const fs = require('fs');
@@ -1156,8 +1157,8 @@ class SecretsModule extends BaseModule {
         // the same marker gitleaks itself honours inline. One line owns both
         // spellings rather than teaching the PEM rule its own private one.
         const prevLine = i > 0 ? lines[i - 1] : '';
-        if (/\bsecrets-ok\b/.test(line) || /\bsecrets-ok\b/.test(prevLine)
-          || /\bgitleaks:allow\b/i.test(line) || /\bgitleaks:allow\b/i.test(prevLine)) continue;
+        if (honoured('secrets-ok', /\bsecrets-ok\b/.test(line) || /\bsecrets-ok\b/.test(prevLine))
+          || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(line) || /\bgitleaks:allow\b/i.test(prevLine))) continue;
 
         // A full-line comment can never assign a live credential — the code
         // beside it does not run. Judged here, BEFORE the env-fallback check

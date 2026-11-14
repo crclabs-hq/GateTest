@@ -35,6 +35,9 @@ class CacheHeadersModule extends BaseModule {
     this._checkNginxConf(root, result);
     this._checkExpressSource(root, result);
     this._checkApiRoutes(root, result);
+    if (Array.isArray(result.checks) && result.checks.length === 0) {
+      result.addCheck('cache-headers-scan', true, { severity: 'info', notApplicable: true, message: 'No cache configuration to inspect (no Next, Vercel, Netlify or nginx config, no Express or API route source)' });
+    }
   }
 
   _checkNextConfig(root, result) {
