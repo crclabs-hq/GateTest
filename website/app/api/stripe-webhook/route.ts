@@ -413,6 +413,7 @@ export async function POST(req: NextRequest) {
     try {
       const outcome = await withPaidRun(sessionPaid, () => runScanJob({
         jobId,
+        sessionId,
         paymentIntentId,
         repoUrl,
         tier,

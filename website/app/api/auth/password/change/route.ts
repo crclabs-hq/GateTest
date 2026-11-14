@@ -17,8 +17,9 @@
 import { NextRequest } from "next/server";
 import { change } from "@/app/lib/password-auth-core";
 import {
-  answer, csrfOk, currentSessionEmail, passwordAuthEnabled, readFields, store, CSRF_FAIL, UNAVAILABLE,
+  answer, csrfOk, passwordAuthEnabled, readFields, store, CSRF_FAIL, UNAVAILABLE,
 } from "@/app/lib/password-auth-http";
+import { EMAIL_NOT_VERIFIED, sessionAccount } from "@/app/lib/verified-account";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -30,8 +31,11 @@ export async function POST(req: NextRequest) {
   const pages = { ok: PAGE, error: PAGE };
   if (!passwordAuthEnabled()) return answer(form, UNAVAILABLE, pages);
   if (!csrfOk(req)) return answer(form, CSRF_FAIL, pages);
-  const email = await currentSessionEmail();
-  if (!email) return answer(form, { ok: false, status: 401, code: "not_signed_in" }, { ok: "/login", error: "/login", next: PAGE });
+  const account = await sessionAccount();
+  if (account.state === "signed_out") return answer(form, { ok: false, status: 401, code: "not_signed_in" }, { ok: "/login", error: "/login", next: PAGE });
+  // The password row is keyed by the address: an unverified one is not its holder.
+  if (account.state === "unverified") return answer(form, { ok: false, status: 403, code: EMAIL_NOT_VERIFIED }, pages);
+  const email = account.email;
   if (typeof fields.new_password_confirm === "string" && fields.new_password_confirm !== fields.new_password) {
     return answer(form, { ok: false, status: 400, code: "password_mismatch" }, pages);
   }

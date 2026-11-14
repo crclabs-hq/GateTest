@@ -13,11 +13,18 @@
 
 import type { NextRequest } from "next/server";
 import { adminCredentialKindAsync } from "./admin-auth";
+import { getAdminLoginFromCookiesAsync } from "./admin-session";
 import { csrfOk } from "./password-auth-http";
 
 export async function isAdminRequestSameOriginAsync(req: NextRequest): Promise<boolean> {
   const kind = await adminCredentialKindAsync(req);
   if (kind === "token") return true;
   if (kind === "cookie") return csrfOk(req);
+  // The second answer to "who is the admin": a customer sign-in whose
+  // provider-verified e-mail is on the allowlist. The /admin pages and
+  // requireAdminRouteAsync already honour it (getAdminLoginFromCookiesAsync is
+  // the one definition), so an admin the page lets in is no longer charged by
+  // the very route its tab calls (AUDIT-4). A cookie, so the same-origin check.
+  if (await getAdminLoginFromCookiesAsync(req.cookies)) return csrfOk(req);
   return false;
 }

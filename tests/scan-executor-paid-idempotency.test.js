@@ -42,12 +42,19 @@ function fakeHttps(pi, calls) {
   };
 }
 
-function load(pi, calls) {
+function load(pi, calls, claimState) {
   process.env.STRIPE_SECRET_KEY = 'sk_test_x';
   const stub = {};
   return loadTsRoute('app/lib/scan-executor.ts', {
     https: { default: fakeHttps(pi, calls), ...fakeHttps(pi, calls) },
-    './db': { getDb: () => { throw new Error('no db'); } },
+    './db': { getDb: () => ({}) },
+    // PR 8543: the idempotency decision is the claim on the checkout session, not the intent's status.
+    './paid-session': { decidePaidSession: () => ({ ok: true, targetKey: 'github.com/acme/x' }) },
+    './paid-session-claims': {
+      claim: async () => (claimState === 'won' ? { state: 'won', attempts: 1 } : { state: 'refused', reason: 'already_used' }),
+      complete: async () => true,
+      release: async () => true,
+    },
     './gluecron-client': {},
     './scan-modules': { TIERS: { quick: {} } },
     './scan-engine-dispatch': { CLI_ENGINE_TIERS: new Set() },
@@ -56,10 +63,10 @@ function load(pi, calls) {
   });
 }
 
-async function run(pi) {
+async function run(pi, claimState = 'won') {
   const calls = [];
-  const { runScanJob } = load(pi, calls);
-  const out = await runScanJob({ jobId: JOB, paymentIntentId: PI, repoUrl: 'not-a-repo-url', tier: 'quick' });
+  const { runScanJob } = load(pi, calls, claimState);
+  const out = await runScanJob({ jobId: JOB, sessionId: 'cs_test_1', paymentIntentId: PI, repoUrl: 'not-a-repo-url', tier: 'quick' });
   const stamped = calls.some((c) => c.method === 'POST' && c.body.includes(`metadata%5Bscan_job_id%5D=${JOB}`));
   return { out, stamped };
 }
@@ -75,21 +82,17 @@ describe('runScanJob idempotency (charge-upfront)', () => {
     assert.ok(stamped, 'the job id was stamped before the scan ran');
   });
 
-  it('a payment intent already stamped with this job id is skipped, nothing re-stamped', async () => {
-    const { out, stamped } = await run({ status: 'succeeded', metadata: { scan_job_id: JOB } });
+  it('control: a session whose claim is already spent is skipped, nothing stamped', async () => {
+    const { out, stamped } = await run({ status: 'succeeded', metadata: {} }, 'refused');
     assert.equal(out.skipped, true);
-    assert.equal(out.reason, 'already_processed');
+    assert.equal(out.reason, 'already_claimed:already_used');
     assert.equal(stamped, false);
   });
 
-  it('control: a canceled payment intent is still skipped', async () => {
-    const { out } = await run({ status: 'canceled', metadata: {} });
-    assert.equal(out.skipped, true);
-    assert.equal(out.reason, 'already_processed');
-  });
-
-  it('control: another job id on the intent does not block this job', async () => {
+  it('control: the intent status and another job id\'s stamp do not decide it, the claim does', async () => {
     const { out } = await run({ status: 'succeeded', metadata: { scan_job_id: 'other' } });
     assert.equal(out.skipped, false);
+    const spent = await run({ status: 'succeeded', metadata: { scan_job_id: JOB } }, 'refused');
+    assert.equal(spent.out.skipped, true);
   });
 });

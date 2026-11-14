@@ -397,19 +397,19 @@ class GluecronBridge extends HostBridge {
     }
     const defaultBranch = res.data.defaultBranch || res.data.default_branch;
     // Gluecron returns the repo shape with defaultBranch + owner.login.
-    // Fetch the tip SHA by reading the tree (first-class GET is sufficient
-    // because the tree response includes a `sha` per the wire contract).
-    const treeRes = await this._api(
+    // The tip COMMIT comes from the commits listing (a JSON array, head first).
+    // The tree response has no top-level `sha`: reading one from it yields a
+    // blob/tree entry's sha, which is no commit and no valid branch base.
+    const commitsRes = await this._api(
       'GET',
-      `/api/v2/repos/${owner}/${repo}/tree/${encodeURIComponent(defaultBranch)}?recursive=1`
+      `/api/v2/repos/${owner}/${repo}/commits?ref=${encodeURIComponent(defaultBranch)}&limit=1`
     );
-    if (treeRes.statusCode !== 200) {
-      throw this._apiError('getDefaultBranch (tree)', treeRes);
+    if (commitsRes.statusCode !== 200) {
+      throw this._apiError('getDefaultBranch (commits)', commitsRes);
     }
-    return {
-      name: defaultBranch,
-      sha: treeRes.data.sha || (treeRes.data.tree && treeRes.data.tree[0] && treeRes.data.tree[0].sha) || null,
-    };
+    const head = Array.isArray(commitsRes.data) ? commitsRes.data[0] : null;
+    const sha = head && typeof head.sha === 'string' && /^[0-9a-f]{40}$/i.test(head.sha) ? head.sha.toLowerCase() : null;
+    return { name: defaultBranch, sha };
   }
 
   /**

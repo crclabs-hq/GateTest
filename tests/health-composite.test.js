@@ -281,14 +281,16 @@ describe('health-composite: runCheck / runChecks never hang, never throw', () =>
 });
 
 describe('health-composite: wiring', () => {
-  const route = read('website/app/api/health/deep/route.ts');
+  // The probes moved to lib/health-deep.ts (AUDIT-4: platform-status reads the same required checks); the route keeps the handler.
+  const route = read('website/app/lib/health-deep.ts') + '\n' + read('website/app/api/health/deep/route.ts');
   const lib = read('website/app/lib/health-composite.js');
 
   it('GET /api/health/deep composes through the one definition and answers its HTTP status', () => {
     assert.match(route, /require\("@\/app\/lib\/health-composite"\)/);
     assert.match(route, /export async function GET\(/);
-    assert.match(route, /composite\.composeHealth\(results\)/);
-    assert.match(route, /status: composite\.httpStatusOf\(verdict\)/);
+    assert.match(route, /composeHealth\(results\)/);
+    assert.match(route, /export const composeHealth[^\n]*= composite\.composeHealth/, 'the lib re-exports the ONE composer, not a copy');
+    assert.match(route, /status: httpStatusOf\(verdict\)/);
     assert.match(route, /auth-public/, 'a customer monitor polls it credential-free, on purpose');
   });
 
