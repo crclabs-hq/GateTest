@@ -24,7 +24,7 @@ export const metadata: Metadata = withDefaultOgImage({
   openGraph: {
     title: `GateTest MCP — The ${TOTAL_MODULES}-Module Engine in Your Editor`,
     description:
-      `Give your AI agent eyes, ears & hands: all ${TOOL_COUNT} tools — live-page screenshots (eyes), Sentry/Datadog/Rollbar errors (ears), pass/fail fix verification (hands) — free on your machine. $29/mo for the hosted endpoint (web/mobile AI clients) + hosted history.`,
+      `GateTest for coding agents: scan the code, look at the live page, read production errors, verify the fix. All ${TOOL_COUNT} tools are free on your machine. $29/mo for the hosted endpoint (web/mobile AI clients) + hosted history.`,
     url: "/mcp",
   },
 });
@@ -62,10 +62,8 @@ const FAQ = [
   },
 ];
 
-// Eyes / ears / hands keep their three voices; shades chosen for a light page.
-const EYES = "text-sky-600";
-const EARS = "text-emerald-600";
-const HANDS = "text-violet-600";
+// One neutral card style for every group; a single brand-colour emphasis (tokens only).
+const TAG = "text-accent";
 
 const CODE = "rounded-lg bg-panel text-emerald-300 border border-panel-border p-3 text-xs font-mono overflow-x-auto whitespace-pre-wrap break-all";
 
@@ -73,14 +71,14 @@ const INSTALL_PATHS = [
   {
     title: "Web & mobile AI clients",
     tag: "zero install",
-    tagClass: EARS,
+    tagClass: TAG,
     hint: "Your AI client's settings → connectors / remote MCP servers → add this URL",
     code: `URL: ${SITE_URL}/api/mcp`,
   },
   {
     title: "Local install (CLI agents & editors)",
     tag: `full ${TOOL_COUNT} tools`,
-    tagClass: EYES,
+    tagClass: TAG,
     hint: "Add to your MCP client's config — unlocks scan_local, run_tests, query_db, stream_logs",
     code: LOCAL_SERVER_CONFIG,
   },
@@ -95,21 +93,31 @@ const INSTALL_PATHS = [
 
 const VALUE_PROPS = [
   {
-    label: "Eyes", cls: EYES, title: "See the rendered page",
+    label: "Scan", title: "Scan the code",
     items: [
-      ["capture_screenshot", "see what the rendered page actually looks like. Works on localhost, staging, and production."],
-      ["get_visual_diff", "baseline vs current comparison so your agent spots regressions before you do."],
+      ["scan_local", "run the quick, standard, full, or diff-aware suite against a local path."],
+      ["scan_url / scan_repo", "scan a live URL or a public repository through the hosted API."],
+      ["fix_issue", "propose a fix for a specific finding, then compose the pull request body."],
     ],
   },
   {
-    label: "Ears", cls: EARS, title: "Hear what's breaking",
+    label: "Live page", title: "See the live page",
     items: [
-      ["get_production_errors", "pull your top Sentry, Datadog, or Rollbar errors with file:line attribution so your agent fixes what prod says is broken, first."],
+      ["capture_screenshot", "capture the rendered page as an image. Works on localhost, staging, and production."],
+      ["get_visual_diff", "baseline vs current comparison to catch visual regressions."],
       ["run_live_checks", "runtime error sweep, console warnings, and API health against any URL."],
     ],
   },
   {
-    label: "Hands", cls: HANDS, title: "Prove the fix worked",
+    label: "Errors", title: "Read production errors",
+    items: [
+      ["get_production_errors", "pull your top Sentry, Datadog, or Rollbar errors with file:line attribution so the agent fixes what production reports first."],
+      ["resolve_stack_trace", "map a minified stack trace back to the original file and line via source maps."],
+      ["blame_regression", "find the git commit that introduced a line. Read-only."],
+    ],
+  },
+  {
+    label: "Verify", title: "Verify the fix",
     items: [
       ["verify_fix", "re-run the relevant modules on changed files. Pass/fail verdict so your agent knows the fix actually worked."],
       ["run_tests", "auto-detect and run Jest, Vitest, pytest, cargo test, or go test. Structured pass/fail per test."],
@@ -134,13 +142,11 @@ export default function McpPage() {
     <main>
       <PageHero
         eyebrow="MCP Integration"
-        title={<>Give your agent <span className={EYES}>eyes</span>, <span className={EARS}>ears</span> &amp; <span className={HANDS}>hands</span></>}
+        title="GateTest MCP server"
         lede={<>
-          The full <span className="text-foreground font-semibold">{TOTAL_MODULES}-module scanner</span> inside your AI
-          assistant — plus {TOOL_COUNT} tools that let it{" "}
-          <span className={EYES}>see</span> the rendered page,{" "}
-          <span className={EARS}>hear</span> what&apos;s breaking in production, and{" "}
-          <span className={HANDS}>prove</span> each fix worked.{" "}
+          GateTest for coding agents: scan the code, look at the live page, read production errors,
+          verify the fix. The full <span className="text-foreground font-semibold">{TOTAL_MODULES}-module scanner</span> inside your AI
+          assistant, plus {TOOL_COUNT} tools in all.{" "}
           <span className="text-foreground font-semibold">100% free on your own machine</span> — Cursor,
           Windsurf, any MCP agent.
         </>}
@@ -188,12 +194,12 @@ ${LOCAL_SERVER_CONFIG}`}
       >
         <div className="grid md:grid-cols-2 gap-4">
           <div className="card p-5">
-            <h3 className="font-semibold text-foreground mb-1">{INSTALL_PATHS[0].title} <span className={`${EARS} text-xs font-normal ml-1`}>{INSTALL_PATHS[0].tag}</span></h3>
+            <h3 className="font-semibold text-foreground mb-1">{INSTALL_PATHS[0].title} <span className={`${TAG} text-xs font-normal ml-1`}>{INSTALL_PATHS[0].tag}</span></h3>
             <p className="text-muted text-xs mb-3">{INSTALL_PATHS[0].hint}</p>
             <pre className={CODE}>{INSTALL_PATHS[0].code}</pre>
           </div>
           <div className="card p-5">
-            <h3 className="font-semibold text-foreground mb-1">Desktop AI apps {distribution.actionPublic && <span className={`${EARS} text-xs font-normal ml-1`}>one-click</span>}</h3>
+            <h3 className="font-semibold text-foreground mb-1">Desktop AI apps {distribution.actionPublic && <span className={`${TAG} text-xs font-normal ml-1`}>one-click</span>}</h3>
             {/* The bundle is a release asset of the Action's repository: offered only once it is public. */}
             {distribution.actionPublic && (<>
             <p className="text-muted text-xs mb-3">Desktop apps that take .mcpb bundles: download it, double-click it — done</p>
@@ -229,7 +235,7 @@ ${LOCAL_SERVER_CONFIG}`}
         title={`${TOOL_COUNT} tools — every one free on the local server`}
         lede={<>
           The table shows the local server (<span className="font-mono">npx @gatetest/mcp-server</span>).
-          On the <span className={EYES}>hosted endpoint</span>, five tools work with no key
+          On the hosted endpoint, five tools work with no key
           (check_health, list_modules, get_badge, scan_url, scan_repo); hosted scans, AI fix/diagnose,
           and scan history need the key from the paid hosted endpoint.
         </>}
@@ -250,11 +256,11 @@ ${LOCAL_SERVER_CONFIG}`}
                   <td>{tool.desc}</td>
                   <td className="text-center">
                     {tool.paid ? (
-                      <span className={`inline-flex items-center gap-1 bg-sky-500/10 ${EYES} border border-sky-500/30 rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
+                      <span className={`inline-flex items-center gap-1 ${TAG} border border-accent/30 rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
                         <LockIcon /> $29/mo
                       </span>
                     ) : (
-                      <span className={`inline-flex items-center gap-1 bg-emerald-500/10 ${EARS} border border-emerald-500/30 rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
+                      <span className={`inline-flex items-center gap-1 text-muted border border-border rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
                         FREE
                       </span>
                     )}
@@ -268,10 +274,10 @@ ${LOCAL_SERVER_CONFIG}`}
 
       {/* Value props */}
       <Section>
-        <div className="grid md:grid-cols-3 gap-6">
+        <div className="grid md:grid-cols-2 gap-6">
           {VALUE_PROPS.map((v) => (
             <div key={v.label} className="card p-6">
-              <div className={`text-2xs font-bold uppercase tracking-widest ${v.cls} mb-1`}>{v.label}</div>
+              <div className={`text-2xs font-bold uppercase tracking-widest text-muted mb-1`}>{v.label}</div>
               <h3 className="font-display font-bold text-lg mb-2 text-foreground">{v.title}</h3>
               <p className="text-muted text-sm">
                 {v.items.map(([name, desc], i) => (

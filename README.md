@@ -304,7 +304,7 @@ The plugin ships inside the npm package, in `plugins/claude-code/`. Load that di
 
 A Stop hook blocks the agent while its diff still adds a stub, a TODO, a skipped or removed test, a secret or a blocking finding; hooks on `git commit` and `git push` deny them on a blocking finding; and the MCP server below is registered for you. A package-install check (on by default; it queries the public npm, PyPI and crates.io registries, and `GATETEST_INSTALL_CHECK=0` turns it off) catches hallucinated dependency names. Anything it could not check is said, never passed. Details: [`plugins/claude-code/`](plugins/claude-code/README.md). Without the plugin, `gatetest --init-claude-md` writes the same hooks into `.claude/settings.json`.
 
-### Claude Code / MCP — give your agent eyes, ears & hands
+### Claude Code / MCP — scan, look at the live page, read production errors, verify the fix
 
 Connect GateTest directly to Claude Code (or any MCP-compatible AI) in one command:
 
@@ -312,15 +312,14 @@ Connect GateTest directly to Claude Code (or any MCP-compatible AI) in one comma
 claude mcp add gatetest -- npx -y @gatetest/mcp-server
 ```
 
-24 tools across five families:
+24 tools in four groups:
 
-| Family | Tools | What it gives the agent |
-|--------|-------|----------------------|
-| **Engine** | `scan_local`, `run_module`, `fix_issue`, `verify_fix`, … | Scan + fix local code |
-| **👁 Eyes** | `capture_screenshot`, `get_visual_diff` | See the rendered page as a real image |
-| **👂 Ears** | `get_production_errors`, `run_live_checks` | Hear Sentry/Datadog/Rollbar errors + localhost runtime failures |
-| **🤝 Hands** | `verify_fix` | Hard ✅/❌ — prove the fix actually worked |
-| **🔬 Root Cause** | `resolve_stack_trace`, `blame_regression` | Resolve a minified stack trace to original file:line via source maps; find the git commit that introduced a specific line. Same engines are also CLI subcommands (`gatetest trace`, `gatetest blame`) — one implementation, both entry points |
+| Group | Tools | What it does |
+|-------|-------|--------------|
+| **Scan the code** | `scan_local`, `run_module`, `list_modules`, `check_health`, `fix_issue`, `explain_finding`, `compose_pr`, `scan_url`, `scan_repo`, `get_badge`, `get_report`, `audit_log`, `compare_repos` | Scan and fix local code, a live URL or a public repository |
+| **See the live page** | `capture_screenshot`, `get_visual_diff`, `run_live_checks` | Capture the rendered page as an image; report runtime and console errors on a live URL |
+| **Read production errors** | `get_production_errors`, `resolve_stack_trace`, `blame_regression` | Sentry/Datadog/Rollbar errors with file:line; resolve a minified stack trace via source maps; find the git commit that introduced a line. The last two are also CLI subcommands (`gatetest trace`, `gatetest blame`), one implementation for both entry points |
+| **Verify the fix** | `verify_fix`, `run_tests`, `stream_logs`, `query_db`, `http_request` | Pass/fail re-check scoped to the files you edited; run the project's tests; tail logs; read-only queries; call an API |
 
 Works with Claude Code, Cursor, Windsurf, Continue, and Cline. See [`@gatetest/mcp-server` on npm](https://www.npmjs.com/package/@gatetest/mcp-server) for the full tool reference and example prompts.
 
