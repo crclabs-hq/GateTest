@@ -11,6 +11,7 @@
 'use strict';
 
 const https = require('https');
+const { decidePaidSession } = require('./paid-session');
 
 /**
  * Decide whether a scan request may receive the full (unpaywalled) report.
@@ -23,10 +24,12 @@ const https = require('https');
  * @param {boolean} opts.isAdmin
  * @param {string|undefined} opts.sessionId
  * @param {string} opts.stripeSecretKey
- * @param {(sessionId: string, stripeSecretKey: string) => Promise<{payment_status?: string}>} opts.fetchStripeSession
+ * @param {(sessionId: string, stripeSecretKey: string) => Promise<{payment_status?: string, metadata?: Record<string,string>}>} opts.fetchStripeSession
+ * @param {'full_report_web'|'full_report_wp'|undefined} opts.capability  which report the request is for
+ * @param {string|undefined} opts.url  the site the request scans
  * @returns {Promise<boolean>}
  */
-async function resolveFullReportAccess({ isAdmin, sessionId, stripeSecretKey, fetchStripeSession }) {
+async function resolveFullReportAccess({ isAdmin, sessionId, stripeSecretKey, fetchStripeSession, capability, url }) {
   if (isAdmin) return true;
 
   if (!sessionId || typeof sessionId !== 'string' || !stripeSecretKey) {
@@ -35,7 +38,15 @@ async function resolveFullReportAccess({ isAdmin, sessionId, stripeSecretKey, fe
 
   try {
     const session = await fetchStripeSession(sessionId, stripeSecretKey);
-    return !!session && session.payment_status === 'paid';
+    if (!session) return false;
+    // Paid is not enough: the session must be for THIS report (the website tier for the
+    // web scanner, the WordPress tier for the wp scanner) and for THIS site (paid-session.js).
+    const meta = session.metadata && typeof session.metadata === 'object' ? session.metadata : {};
+    return decidePaidSession({
+      capability,
+      session: { paid: session.payment_status === 'paid', tier: meta.tier, targetUrl: meta.target_url },
+      target: { url },
+    }).ok;
   } catch (err) {
     // Fail closed — an unverifiable payment claim is treated as no payment.
     console.error('[GateTest] full-report-auth: Stripe session lookup failed:', err);

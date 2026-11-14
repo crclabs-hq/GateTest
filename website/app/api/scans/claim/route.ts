@@ -7,13 +7,15 @@
  *   503 { state: "unavailable" } sign-in is not set up here (no SESSION_SECRET)
  *   403 { state: "forbidden" } cross-site request
  *   Signed in:  200 { state: "saved", scanId } or 503 { state: "cannot_tell", scanId }
+ *               (403 { state: "email_not_verified" } when the session's address is not verified: nothing is written)
  *   Anonymous:  200 { state: "pending", scanId, login } and the claim cookie;
  *               `login` is /login?next=/playground?saved=<scanId>, so the
  *               sign-in lands back on this result.
  *
  * GET /api/scans/claim?id=<scanId>
  *   200 { state: "saved" | "not_saved" | "cannot_tell", pending }
- *   401 { state: "signed_out", pending } when nobody is signed in.
+ *   401 { state: "signed_out", pending } when nobody is signed in;
+ *   403 { state: "email_not_verified", pending } when the session's address is not verified.
  *   `pending` says a claim for this scan is waiting in this browser.
  *
  * The share token is verified here and nowhere else; what travels on is the
@@ -23,7 +25,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { trackFunnel } from "@/app/lib/adoption-track";
-import { csrfOk, currentSessionEmail, sessionSecret } from "@/app/lib/password-auth-http";
+import { csrfOk, sessionSecret } from "@/app/lib/password-auth-http";
+import { emailNotVerified, sessionAccount } from "@/app/lib/verified-account";
 import { CLAIM_COOKIE, claimCookieHeader, claimStore, pendingClaim, saveClaim, type Claim } from "@/app/lib/scan-claim-server";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -60,8 +63,11 @@ export async function POST(req: NextRequest) {
   const claim = verdict.result ? claimLib.claimFromResult(verdict.result) : null;
   if (!claim) return answer(400, { state: "invalid" });
 
-  const email = await currentSessionEmail();
-  if (email) {
+  const account = await sessionAccount();
+  // A signed-in session whose address is not verified writes nothing into that address's dashboard.
+  if (account.state === "unverified") return emailNotVerified({ state: "email_not_verified" });
+  if (account.state === "verified") {
+    const email = account.email;
     if (!(await saveClaim(claim, email))) return answer(503, { state: "cannot_tell", scanId: claim.scanId });
     // GT-D.1: playground -> claim. Booked once per scan, whichever door it came through.
     await trackFunnel(req, "claim", { kind: "scan", id: claim.scanId });
@@ -81,9 +87,10 @@ export async function GET(req: NextRequest) {
   if (!claimLib.SCAN_ID_RE.test(id)) return answer(400, { state: "invalid" });
   const cookieStore = await cookies();
   const pending = pendingClaim(cookieStore.get(CLAIM_COOKIE)?.value, sessionSecret())?.scanId === id;
-  const email = await currentSessionEmail();
-  if (!email) return answer(401, { state: "signed_out", pending });
+  const account = await sessionAccount();
+  if (account.state === "signed_out") return answer(401, { state: "signed_out", pending });
+  if (account.state === "unverified") return emailNotVerified({ state: "email_not_verified", pending });
   const store = claimStore();
-  const state = store ? await store.state(id, email) : "cannot_tell";
+  const state = store ? await store.state(id, account.email) : "cannot_tell";
   return answer(200, { state, pending });
 }

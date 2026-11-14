@@ -124,11 +124,12 @@ export async function GET(req: NextRequest) {
   // account. The landing page asks /api/scans/claim whether it landed, so a
   // failed write is shown there as "not saved", never as saved.
   const claimCookie = cookieStore.get(CLAIM_COOKIE)?.value;
-  await saveClaimOnSignIn(claimCookie, email, sessionSecret);
+  const claimResult = await saveClaimOnSignIn(claimCookie, email, emailVerified, sessionSecret);
   // Through cookieStore, like the OAuth cookies above: a Max-Age=0 header
   // appended to the response is re-serialised by Next without its Max-Age,
   // which leaves an empty cookie behind instead of removing it.
-  if (claimCookie) cookieStore.delete(CLAIM_COOKIE);
+  // An unverified address saved nothing: the claim stays pending for a verified sign-in.
+  if (claimCookie && claimResult !== "unverified") cookieStore.delete(CLAIM_COOKIE);
 
   const response = NextResponse.redirect(`${baseUrl}${landing}`);
   response.headers.set(

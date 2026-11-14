@@ -56,6 +56,7 @@ async function claimState(id: string): Promise<"saved" | "not_saved" | "cannot_t
     const body = (await r.json().catch(() => ({}))) as { state?: string };
     if (r.ok && (body.state === "saved" || body.state === "not_saved" || body.state === "cannot_tell")) return body.state;
     if (r.status === 401) return "idle"; // signed out: offer Save, which signs in
+    if (r.status === 403 && body.state === "email_not_verified") return "not_saved"; // unverified address: nothing was written
     return "cannot_tell";
   } catch {
     return "cannot_tell";

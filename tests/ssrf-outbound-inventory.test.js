@@ -159,7 +159,7 @@ const EXEMPT_SITES = [
   ["website/app/api/checkout/route.ts", "https.request(", "options", VENDOR, 1],
   ["website/app/api/events/push/route.ts", "fetch(", "url", OWN, 1],
   ["website/app/api/github/admin-callback/route.ts", "https.request(", "options", VENDOR, 1],
-  ["website/app/api/health/deep/route.ts", "fetch(", "url", OPERATOR, 1],
+  ["website/app/lib/health-deep.ts", "fetch(", "url", OPERATOR, 1],
   ["website/app/api/scan/ci-fix/route.ts", "fetch(", "`${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE", VENDOR, 1],
   ["website/app/api/scan/fix/route.ts", "https.request(", "options", VENDOR, 1],
   ["website/app/api/scan/fix/route.ts", "fetch(", "anthropicApiUrl()", VENDOR, 1],
