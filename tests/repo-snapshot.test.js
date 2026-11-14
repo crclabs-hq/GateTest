@@ -242,7 +242,8 @@ describe('repo-snapshot — wiring contract (KI #100/#101 must not regress)', ()
     // tree: snapshot tried after github + gluecron, before throwing
     assert.match(src, /const snap = await publicSnapshot\(owner, repo, ref\);[\s\S]*?return \{ paths: snap\.paths/);
     // blob: snapshot lookup is the terminal fallback, not `return ""`
-    assert.match(src, /return snap\.contents\.get\(filePath\) \|\| ""/);
+    // (readBlob: a snapshot hit is "ok"; a miss is absent or unreadable, never a bare "")
+    assert.match(src, /const hit = snap\.contents\.get\(filePath\);\s*return hit \? \{ state: "ok", content: hit, status: 200 \} : unresolved\(\)/);
     // a failed download is memoised only briefly (2026-09-25: the blob rung
     // after it would otherwise re-download an over-cap archive once per blob),
     // and for strictly less time than a successful one

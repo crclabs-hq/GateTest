@@ -88,6 +88,8 @@ export interface ScanResult {
   filesAnalysed?: number;
   filesInRepo?: number;
   coverageTruncated?: boolean;
+  /** files the host refused or failed to serve (429 / 5xx / network): unread, not absent. gate-verdict.js reads it so the scan is partial / not checked, never passed. */
+  readCoverage?: { intended: number; unread: number; statuses: Record<string, number>; unreadPaths: string[] } | null;
   engine?: "cli" | "runTier";
   /** ranked + cross-module-deduped findings (CLI engine tiers) */
   findings?: Array<RankedFinding & { inDiff?: boolean; inChangedFile?: boolean }>;
@@ -418,6 +420,11 @@ export async function runScan(
         prioritize: prioritizeManifest,
         deadlineMs,
       });
+      // A base tree that could not be read in full would make every unread file
+      // look "new in this change"; unattributed is the honest answer.
+      if (baseLoaded.readCoverage && baseLoaded.readCoverage.unread > 0) {
+        throw new Error(`${baseLoaded.readCoverage.unread} base files could not be read from the git host`);
+      }
       const baseByPath = new Map(baseLoaded.fileContents.map((f) => [f.path, f.content]));
       changedFiles = new Map();
       for (const f of fileContents) {
@@ -467,6 +474,7 @@ export async function runScan(
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
     coverageTruncated: loaded.truncated,
+    readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     engine: engineUsed,
     findings: findings ? findings.map(attribute) : findings,
     findingSummary,

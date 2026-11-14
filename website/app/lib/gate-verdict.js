@@ -146,6 +146,43 @@ function crashStatusOf(scanResult) {
 }
 
 /**
+ * The files the git host refused or failed to serve (429, 5xx, timeout,
+ * network), after the loader's bounded retries: `scanResult.readCoverage`,
+ * written by scan-executor from gluecron-client.ts `loadRepoFiles`. A refused
+ * read is unread, never "absent": the verdict built on the rest is partial
+ * (or not checked when nothing was read), not a pass. Null when every file
+ * the scan asked for was read.
+ *
+ * @param {object} scanResult
+ * @returns {{unread:number, intended:number, statuses:object}|null}
+ */
+function readCoverageOf(scanResult) {
+  const rc = scanResult && scanResult.readCoverage;
+  if (!rc || typeof rc !== 'object' || !(rc.unread > 0)) return null;
+  const intended = Math.max(Number(rc.intended) || 0, Number(rc.unread));
+  return { unread: Number(rc.unread), intended, statuses: rc.statuses && typeof rc.statuses === 'object' ? rc.statuses : {} };
+}
+
+/** `'PARTIAL'` when some files were read, `'NOT_CHECKED'` when none was, null when all were. */
+function readStatusOf(scanResult) {
+  const rc = readCoverageOf(scanResult);
+  if (!rc) return null;
+  return rc.unread >= rc.intended ? 'NOT_CHECKED' : 'PARTIAL';
+}
+
+/** The one sentence for a scan whose file reads were refused. Says partial / not checked, never passed. */
+function readVerdictSentence(scanResult) {
+  const rc = readCoverageOf(scanResult);
+  if (!rc) return null;
+  const codes = Object.entries(rc.statuses).map(([k, n]) => `${/^\d+$/.test(k) ? 'HTTP ' : ''}${k} x${n}`).join(', ');
+  const why = codes ? ` (${codes})` : '';
+  if (readStatusOf(scanResult) === 'NOT_CHECKED') {
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: none of ${rc.intended} files could be read from the git host${why} — nothing was inspected, this is not a pass.`;
+  }
+  return `${GATE_SHAPES.PARTIAL} Partial: ${rc.unread} of ${rc.intended} files could not be read from the git host${why} — findings cover only the files that were read, this is not a pass.`;
+}
+
+/**
  * Was this scan's coverage cut — by the time budget, or by a module that did
  * not complete? The budget's own verdict outranks a crash (it names the larger
  * gap). `'PARTIAL'`, `'NOT_CHECKED'` or null.
@@ -154,7 +191,7 @@ function crashStatusOf(scanResult) {
  * @returns {'PARTIAL'|'NOT_CHECKED'|null}
  */
 function partialStatusOf(scanResult) {
-  return budgetStatusOf(scanResult) || crashStatusOf(scanResult);
+  return budgetStatusOf(scanResult) || crashStatusOf(scanResult) || readStatusOf(scanResult);
 }
 
 /**
@@ -200,6 +237,11 @@ function budgetCutOf(scanResult) {
   const crashed = crashedModulesOf(scanResult).map((c) => c.name);
   const counts = crashCountsOf(scanResult);
   const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
+  if (!budgetStatusOf(scanResult) && !crashStatusOf(scanResult)) {
+    // Only unread files cut this run (no module crashed): the modules all ran,
+    // over fewer files than the repo has.
+    return { status, ran: modules.length, intended: modules.length, deferred: 0, seconds: null, crashed: [], crashedCount: 0, byBudget: false, byRead: true, unread: readCoverageOf(scanResult).unread };
+  }
   if (!budgetStatusOf(scanResult)) {
     return { status, ran: counts.total - counts.crashed, intended: counts.total, deferred: 0, seconds: null, crashed, crashedCount: counts.crashed, byBudget: false };
   }
@@ -234,11 +276,16 @@ function crashVerdictSentence(cut) {
 function partialSentence(scanResult) {
   const cut = budgetCutOf(scanResult);
   if (!cut) return null;
-  if (!cut.byBudget) return crashVerdictSentence(cut);
-  return budgetVerdictSentence({
-    gateStatus: cut.status,
-    budget: { seconds: cut.seconds === null ? undefined : cut.seconds, intended: cut.intended, ran: cut.ran, deferredCount: cut.deferred },
-  });
+  if (cut.byRead) return readVerdictSentence(scanResult);
+  const base = cut.byBudget
+    ? budgetVerdictSentence({
+      gateStatus: cut.status,
+      budget: { seconds: cut.seconds === null ? undefined : cut.seconds, intended: cut.intended, ran: cut.ran, deferredCount: cut.deferred },
+    })
+    : crashVerdictSentence(cut);
+  // A budget or crash cut that ALSO lost file reads says both.
+  const unread = readVerdictSentence(scanResult);
+  return unread ? `${base} ${unread}` : base;
 }
 
 /**
@@ -279,6 +326,9 @@ function gradeWithheldOf(scanResult) {
   // coverage the engine did not vouch for (GT-F.94); it outranks report-only.
   const crash = crashStatusOf(scanResult);
   if (crash) return crash;
+  // Files the host refused: a grade over the rest would score a subset.
+  const unread = readStatusOf(scanResult);
+  if (unread) return unread;
   if (fromMeta) return fromMeta;
   const p = scanResult.partial;
   return p && (p.status === 'PARTIAL' || p.status === 'NOT_CHECKED') ? p.status : null;
@@ -733,6 +783,13 @@ function computeGateVerdict(scanResult, mode = 'advisory') {
     return { ...base, state: 'error', reason: `scan status ${scanResult.status}` };
   }
 
+  // The host refused every file read: nothing was inspected. That is a GateTest
+  // problem, never a green tick (rule 4) — and a transient one, so the next push
+  // or a re-run reads it again. Some files read is PARTIAL (below), like a cut.
+  if (readStatusOf(scanResult) === 'NOT_CHECKED') {
+    return { ...base, state: 'error', reason: readVerdictSentence(scanResult), partial: 'NOT_CHECKED', cut: budgetCutOf(scanResult) };
+  }
+
   const counts = countBlocking(scanResult);
   const wouldFail = counts.attributed ? counts.blockingInChange > 0 : counts.blocking > 0;
   const state = enforced && wouldFail ? 'failure' : 'success';
@@ -815,4 +872,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

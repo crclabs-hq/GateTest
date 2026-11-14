@@ -311,7 +311,7 @@ function notCheckedLines(scanResult, modules) {
   }
   // The budget's sentence; a crash is said once, in the "Did not complete" line below.
   const cut = budgetCutOf(scanResult);
-  const budgetLine = cut && cut.byBudget ? partialSentence(scanResult) : null;
+  const budgetLine = cut && (cut.byBudget || cut.byRead) ? partialSentence(scanResult) : null;
   if (budgetLine) out.push(`> ${budgetLine}`);
   const deferred = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
   // A module that threw or timed out did not complete: said in its own words

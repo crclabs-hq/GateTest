@@ -53,6 +53,45 @@ const hostCredential = require("./host-credential") as {
   bearerHeaderFor: (url: string, token: string) => Record<string, string>;
 };
 
+// Bounded retries, pacing and the read tally (host-read.js, the one definition
+// of "a read that did not work is not a missing file").
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const hostRead = require("./host-read") as {
+  READ_POLICY: { maxAttempts: number; baseDelayMs: number; maxWaitMs: number; concurrency: number; minIntervalMs: number };
+  readWithRetry: (
+    doRequest: () => Promise<{ status: number; headers?: unknown }>,
+    deps?: Record<string, unknown>,
+  ) => Promise<{ kind: "ok" | "absent" | "unreadable"; status: number | null; attempts: number; response: any; error?: string }>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  makePacer: (o?: Record<string, unknown>) => { acquire: () => Promise<void>; holdFor: (ms: number) => void };
+  makeCoverage: () => {
+    attempt: () => void;
+    fail: (path: string, status: number | null) => void;
+    skipped: (n: number) => void;
+    result: () => ReadCoverage;
+  };
+};
+
+/** What a per-file read pass could not read: never folded into "empty". */
+export interface ReadCoverage {
+  intended: number;
+  unread: number;
+  /** status code (or "network" / "deadline") -> number of files */
+  statuses: Record<string, number>;
+  unreadPaths: string[];
+}
+
+/** Test seam: inject sleep/now/policy so no test waits on a wall clock. */
+export interface ReadDeps {
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  policy?: Partial<{ maxAttempts: number; baseDelayMs: number; maxWaitMs: number; concurrency: number; minIntervalMs: number }>;
+  pacer?: { acquire: () => Promise<void>; holdFor: (ms: number) => void };
+}
+
+function retryDeps(deps: ReadDeps): Record<string, unknown> {
+  return { policy: deps.policy, sleep: deps.sleep, now: deps.now, onThrottle: (ms: number) => deps.pacer?.holdFor(ms) };
+}
+
 const DEFAULT_BASE_URL = "https://gluecron.com";
 const GITHUB_API_TIMEOUT_MS = 60000;
 
@@ -137,6 +176,8 @@ function githubAuth(token: string): Record<string, string> {
 interface GluecronApiResponse {
   status: number;
   data: Record<string, unknown>;
+  /** response headers (Retry-After is read from here by host-read.js) */
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 export function httpsJsonRequest(
@@ -159,9 +200,9 @@ export function httpsJsonRequest(
       res.on("end", () => {
         const raw = Buffer.concat(chunks).toString();
         try {
-          resolve({ status: res.statusCode || 0, data: JSON.parse(raw) });
+          resolve({ status: res.statusCode || 0, data: JSON.parse(raw), headers: res.headers });
         } catch {
-          resolve({ status: res.statusCode || 0, data: { raw } });
+          resolve({ status: res.statusCode || 0, data: { raw }, headers: res.headers });
         }
       });
     });
@@ -451,6 +492,7 @@ async function fetchTreeWithMetadata(
   repo: string,
   ref: string,
   token: string,
+  deps: ReadDeps = {},
 ): Promise<FetchTreeResult> {
   const isGitHub = readsFromGitHub(token);
 
@@ -463,16 +505,26 @@ async function fetchTreeWithMetadata(
 
   if (isGitHub && token) {
     try {
-      const ghRes = await fetchWithTimeout(
-        `https://api.github.com/repos/${owner}/${repo}/git/trees/${ref}?recursive=1`,
-        {
-          headers: {
-            ...githubAuth(token),
-            "User-Agent": "GateTest",
-            Accept: "application/vnd.github.v3+json",
+      // 429 / 5xx / network error are retried with bounded backoff
+      // (host-read.js); a tree that stays unreadable is a failure below, never
+      // an empty repository.
+      const ghRead = await hostRead.readWithRetry(
+        () => fetchWithTimeout(
+          `https://api.github.com/repos/${owner}/${repo}/git/trees/${ref}?recursive=1`,
+          {
+            headers: {
+              ...githubAuth(token),
+              "User-Agent": "GateTest",
+              Accept: "application/vnd.github.v3+json",
+            },
           },
-        },
+        ),
+        retryDeps(deps),
       );
+      if (ghRead.kind === "unreadable" && ghRead.response === null) {
+        throw new Error(ghRead.error || "network error");
+      }
+      const ghRes = ghRead.response as Response;
       if (!ghRes.ok) {
         githubFailure = describeGithubTreeFailure(ghRes.status);
         // eslint-disable-next-line no-console
@@ -519,13 +571,21 @@ async function fetchTreeWithMetadata(
   let payload: (GluecronTreeResponse & { truncated?: boolean }) | null = null;
   if (!getToken()) gluecronFailure = "no Gluecron token configured";
   else try {
-    const res = await gluecronApi(
-      "GET",
-      `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(ref)}?recursive=1`,
+    // 429 / 5xx / network error are retried (Retry-After honoured, capped); a
+    // tree still unreadable after that is a failure, never an empty repo.
+    const read = await hostRead.readWithRetry(
+      () => gluecronApi(
+        "GET",
+        `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(ref)}?recursive=1`,
+      ),
+      retryDeps(deps),
     );
-    if (res.status !== 200) gluecronFailure = `git host returned ${res.status}`;
-    else {
-      payload = res.data as unknown as GluecronTreeResponse & { truncated?: boolean };
+    if (read.kind !== "ok") {
+      gluecronFailure = read.status
+        ? `git host returned HTTP ${read.status}${read.attempts > 1 ? ` after ${read.attempts} attempts` : ""}`
+        : `git host unreachable (${read.error || "network error"}) after ${read.attempts} attempts`;
+    } else {
+      payload = (read.response as GluecronApiResponse).data as unknown as GluecronTreeResponse & { truncated?: boolean };
       if (!payload.tree) { gluecronFailure = "git host returned no tree"; payload = null; }
     }
   } catch (err) {
@@ -594,9 +654,116 @@ interface GluecronContentsResponse {
   path?: string;
 }
 
+/** The three answers a single file read can have (host-read.js): never two. */
+export interface BlobRead {
+  state: "ok" | "absent" | "unreadable";
+  content: string;
+  /** HTTP status of the refusal when unreadable; null for a network error / timeout */
+  status: number | null;
+}
+
+/**
+ * Read a single blob with the three-state answer. "absent" is only ever a real
+ * 404 (or a host that answered fine but has no such content); a refused or
+ * failed read (429, 5xx, timeout, network error) is "unreadable" after bounded
+ * retries, so a caller can count it instead of treating it as an empty file.
+ */
+export async function readBlob(
+  owner: string,
+  repo: string,
+  filePath: string,
+  ref: string,
+  token: string,
+  deps: ReadDeps = {},
+): Promise<BlobRead> {
+  // The first refusal we could not get past; set only by an unreadable answer.
+  let failure: { status: number | null } | null = null;
+  const paced = async <T,>(go: () => Promise<T>): Promise<T> => {
+    if (deps.pacer) await deps.pacer.acquire();
+    return go();
+  };
+
+  // GitHub fallback
+  const isGitHub = readsFromGitHub(token);
+  if (isGitHub && token) {
+    const gh = await hostRead.readWithRetry(
+      () => paced(() => fetchWithTimeout(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
+        { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } },
+      )),
+      retryDeps(deps),
+    );
+    if (gh.kind === "ok") {
+      try {
+        const ghData = await (gh.response as Response).json() as { content?: string; encoding?: string };
+        if (ghData.content && ghData.encoding === "base64") {
+          return { state: "ok", content: Buffer.from(ghData.content, "base64").toString("utf-8"), status: 200 };
+        }
+      } catch { /* error-ok — an unparseable 200 is not content; the paths below decide */ }
+    } else if (gh.kind === "unreadable") {
+      failure = { status: gh.status };
+    }
+  }
+
+  // Gluecron is PAT-only (resolveRepoAuth never selects it without a token),
+  // so an unauthenticated round-trip per blob would be 60 wasted requests per
+  // scan — skip straight to the public snapshot when there is no token.
+  if (getToken()) {
+    const qs = ref ? `?ref=${encodeURIComponent(ref)}&encoding=base64` : `?encoding=base64`;
+    const res = await hostRead.readWithRetry(
+      () => paced(() => gluecronApi(
+        "GET",
+        `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${filePath
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}${qs}`,
+      )),
+      retryDeps(deps),
+    );
+    if (res.kind === "ok") {
+      const payload = (res.response as GluecronApiResponse).data as unknown as GluecronContentsResponse;
+      if (payload.content && payload.encoding === "base64") {
+        return { state: "ok", content: Buffer.from(payload.content, "base64").toString("utf-8"), status: 200 };
+      }
+    } else if (res.kind === "unreadable") {
+      failure = failure || { status: res.status };
+    }
+  }
+  const unresolved = (): BlobRead => (failure
+    ? { state: "unreadable", content: "", status: failure.status }
+    : { state: "absent", content: "", status: 404 });
+  // Every credentialed path failed — serve the blob from the anonymous public
+  // archive (memoised per repo, so this is a Map lookup after the first call).
+  try {
+    const snap = await publicSnapshot(owner, repo, ref || "HEAD");
+    const hit = snap.contents.get(filePath);
+    return hit ? { state: "ok", content: hit, status: 200 } : unresolved();
+  } catch {
+    // Archive over the cap (or unreachable): raw.githubusercontent.com serves
+    // a public repo's files one at a time, anonymously and outside the REST
+    // rate limit — the blob-side twin of anonymousGithubTree(). A private repo
+    // or an unreadable file is never reported as a clean one: it is "absent"
+    // only when no host refused us, else "unreadable".
+    if (!isGitHub) return unresolved();
+    try {
+      const raw = await fetchWithTimeout(
+        `https://raw.githubusercontent.com/${owner}/${repo}/${ref || "HEAD"}/${filePath.split("/").map(encodeURIComponent).join("/")}`,
+        { headers: { "User-Agent": "GateTest" } },
+      );
+      if (raw.ok) return { state: "ok", content: await raw.text(), status: 200 };
+      if (raw.status === 404) return unresolved();
+      return { state: "unreadable", content: "", status: raw.status };
+    } catch {
+      return { state: "unreadable", content: "", status: null };
+    }
+  }
+}
+
 /**
  * Fetch a single blob, returning utf-8 decoded content.
- * Returns "" if the file can't be read (path not found, binary, etc.).
+ * Returns "" if the file can't be read (path not found, binary, etc.). Callers
+ * that must tell "not there" from "could not read" use `readBlob`; the scan's
+ * per-file loader (`loadRepoFiles`) does.
  */
 export async function fetchBlob(
   owner: string,
@@ -605,69 +772,7 @@ export async function fetchBlob(
   ref: string,
   token: string
 ): Promise<string> {
-  // GitHub fallback
-  const isGitHub = readsFromGitHub(token);
-  if (isGitHub && token) {
-    try {
-      const ghRes = await fetchWithTimeout(
-        `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
-        { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
-      );
-      if (ghRes.ok) {
-        const ghData = await ghRes.json() as { content?: string; encoding?: string };
-        if (ghData.content && ghData.encoding === "base64") {
-          return Buffer.from(ghData.content, "base64").toString("utf-8");
-        }
-      }
-    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
-  }
-
-  // Gluecron is PAT-only (resolveRepoAuth never selects it without a token),
-  // so an unauthenticated round-trip per blob would be 60 wasted requests per
-  // scan — skip straight to the public snapshot when there is no token.
-  if (getToken()) {
-    try {
-      const qs = ref ? `?ref=${encodeURIComponent(ref)}&encoding=base64` : `?encoding=base64`;
-      const res = await gluecronApi(
-        "GET",
-        `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${filePath
-          .split("/")
-          .map(encodeURIComponent)
-          .join("/")}${qs}`
-      );
-      if (res.status === 200) {
-        const payload = res.data as unknown as GluecronContentsResponse;
-        if (payload.content && payload.encoding === "base64") {
-          return Buffer.from(payload.content, "base64").toString("utf-8");
-        }
-      }
-    } catch {
-      /* error-ok — fall through to the public snapshot */
-    }
-  }
-  // Every credentialed path failed — serve the blob from the anonymous public
-  // archive (memoised per repo, so this is a Map lookup after the first call).
-  try {
-    const snap = await publicSnapshot(owner, repo, ref || "HEAD");
-    return snap.contents.get(filePath) || "";
-  } catch {
-    // Archive over the cap (or unreachable): raw.githubusercontent.com serves
-    // a public repo's files one at a time, anonymously and outside the REST
-    // rate limit — the blob-side twin of anonymousGithubTree(). "" stays the
-    // answer for a private repo or an unreadable file: the loader's warning
-    // already says per-file reads were capped, and a missing file is never
-    // reported as a clean one.
-    if (!isGitHub) return "";
-    try {
-      const raw = await fetchWithTimeout(
-        `https://raw.githubusercontent.com/${owner}/${repo}/${ref || "HEAD"}/${filePath.split("/").map(encodeURIComponent).join("/")}`,
-        { headers: { "User-Agent": "GateTest" } },
-      );
-      return raw.ok ? await raw.text() : "";
-    } catch {
-      return "";
-    }
-  }
+  return (await readBlob(owner, repo, filePath, ref, token)).content;
 }
 
 // ── Whole-repo loader ─────────────────────────────────────────────────────
@@ -686,6 +791,8 @@ interface RepoFilesResult {
   source: "archive" | "archive-anonymous" | "api" | "gitlab-archive";
   truncated: boolean;
   warning: string | null;
+  /** per-file read tally on the "api" source; null when an archive supplied every file at once */
+  readCoverage?: ReadCoverage | null;
 }
 
 interface LoadRepoFilesOptions {
@@ -699,6 +806,8 @@ interface LoadRepoFilesOptions {
   prioritize?: (path: string) => boolean;
   /** wall-clock deadline (Date.now()-relative) — API blob reads stop when reached */
   deadlineMs?: number;
+  /** test seam: injected sleep / clock / policy for the retry and pacing (host-read.js) */
+  readDeps?: ReadDeps;
 }
 
 const DEFAULT_EXCLUDED_SEGMENTS = ["node_modules/", ".next/", "dist/", "vendor/", ".git/"];
@@ -821,37 +930,63 @@ export async function loadRepoFiles(
   // 3: tree + capped blob reads (the historical path).
   let tree: FetchTreeResult;
   const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
+  const readDeps: ReadDeps = { ...(opts.readDeps || {}) };
+  if (!readDeps.pacer) {
+    readDeps.pacer = hostRead.makePacer({
+      minIntervalMs: readDeps.policy?.minIntervalMs ?? hostRead.READ_POLICY.minIntervalMs,
+      sleep: readDeps.sleep,
+      now: readDeps.now,
+    });
+  }
   try {
-    tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken);
+    tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken, readDeps);
   } catch (err) {
-    if (publicNotFound) throw new RepoNotFoundError(owner, repo, ref);
+    // "The archive said 404" is a statement about GitHub; a Gluecron tree the
+    // host refused (429 / 5xx / unreachable) is NOT "repository not found".
+    // The marker is the sentence fetchTreeWithMetadata composes when the git
+    // host answered 429 / 5xx after its retries.
+    const refused = err instanceof Error && /git host returned HTTP (429|5\d\d)/.test(err.message);
+    if (publicNotFound && !refused) throw new RepoNotFoundError(owner, repo, ref);
     throw err;
   }
   const ordered = orderForLoad(tree.paths, filter, prioritize);
   const toRead = ordered.slice(0, Math.min(maxBlobReads, maxFiles));
   const fileContents: Array<{ path: string; content: string }> = [];
-  const CONCURRENCY = 8;
+  const coverage = hostRead.makeCoverage();
+  const concurrency = readDeps.policy?.concurrency ?? hostRead.READ_POLICY.concurrency;
   let cursor = 0;
-  const workers = Array.from({ length: CONCURRENCY }, async () => {
+  let started = 0;
+  const workers = Array.from({ length: concurrency }, async () => {
     for (;;) {
       if (deadlineMs && Date.now() > deadlineMs) return;
       const i = cursor++;
       if (i >= toRead.length) return;
       const p = toRead[i];
+      started++;
+      coverage.attempt();
       try {
-        const content = await fetchBlob(owner, repo, p, ref || "HEAD", readToken);
-        if (content) fileContents.push({ path: p, content });
+        const read = await readBlob(owner, repo, p, ref || "HEAD", readToken, readDeps);
+        if (read.state === "ok" && read.content) fileContents.push({ path: p, content: read.content });
+        else if (read.state === "unreadable") coverage.fail(p, read.status);
       } catch {
-        /* error-ok — a single unreadable blob is not fatal */
+        coverage.fail(p, null); // error-ok — counted as unread, never as a missing file
       }
     }
   });
   await Promise.all(workers);
+  // Files the wall-clock deadline stopped us before we asked for: unread too.
+  coverage.skipped(toRead.length - started);
+  const readCoverage = coverage.result();
   const truncated = tree.truncated || ordered.length > toRead.length;
-  const warning = truncated
+  let warning = truncated
     ? `Archive read unavailable (${failures.join("; ") || "no archive attempt"}) — fell back to per-file reads capped at ${toRead.length} of ${ordered.length} files; findings in the remainder are not reported.`
     : tree.warning;
-  return { paths: tree.paths, fileContents, source: "api", truncated, warning };
+  if (readCoverage.unread > 0) {
+    const codes = Object.entries(readCoverage.statuses).map(([k, n]) => `${k} x${n}`).join(", ");
+    const unreadNote = `${readCoverage.unread} of ${readCoverage.intended} files could not be read from the git host (${codes}) — not checked, this is not a full scan.`;
+    warning = warning ? `${warning} ${unreadNote}` : unreadNote;
+  }
+  return { paths: tree.paths, fileContents, source: "api", truncated, warning, readCoverage };
 }
 
 // ── gitlab.com support (board item, PR #599 follow-up) ────────────────────
