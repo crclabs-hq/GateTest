@@ -16,6 +16,7 @@
 
 const BaseModule = require('./base-module');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
 
 class ChaosModule extends BaseModule {
@@ -56,7 +57,7 @@ class ChaosModule extends BaseModule {
       return;
     }
 
-    const browser = guardBrowser(await playwright.chromium.launch({ headless: true }), this._isHosted(config));
+    const browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true }), this._isHosted(config));
 
     try {
       // A site that refuses the scan (429, bot challenge) cannot be judged: NOT CHECKED. A site that
