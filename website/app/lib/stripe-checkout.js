@@ -74,7 +74,6 @@ function buildStripeCheckoutParams({ tier, tierKey, repoUrl, baseUrl }) {
   // payment captures at checkout. Scan-failure handling is a support
   // touchpoint, not an automatic refund trigger.
   return new URLSearchParams({
-    'payment_method_types[0]': 'card',
     mode: 'payment',
     'payment_intent_data[metadata][tier]': tierKey,
     'payment_intent_data[metadata][repo_url]': repoUrl,

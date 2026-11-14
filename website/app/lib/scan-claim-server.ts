@@ -3,10 +3,13 @@
  *
  * Every sign-in that finishes (the GitHub, Google and Gluecron callbacks and
  * the email + password login) calls saveClaimOnSignIn() with the email it
- * just signed in. A pending claim cookie becomes a scans row for that email
- * and the caller clears the cookie (cookieStore.delete), whether or not the
- * write landed: the landing page asks GET /api/scans/claim for the truth and
- * offers "Save again" when the row is not there.
+ * just signed in and whether the provider verified it. A pending claim cookie
+ * becomes a scans row for a VERIFIED email and the caller clears the cookie
+ * (cookieStore.delete), whether or not the write landed: the landing page asks
+ * GET /api/scans/claim for the truth and offers "Save again" when the row is
+ * not there. For an unverified email nothing is written and the answer is
+ * "unverified": the caller keeps the cookie, so the claim stays pending until
+ * a sign-in whose address is verified.
  */
 
 import { getDb } from "./db";
@@ -76,16 +79,21 @@ export function pendingClaim(cookieValue: string | undefined, secret: string): C
 }
 
 /**
- * Save the pending claim (if any) for `email`. Answers what happened so a
- * caller can log it; the response to the visitor never depends on it.
+ * Save the pending claim (if any) for `email`, which must be provider-verified
+ * (`emailVerified === true`). Answers what happened so a caller can log it;
+ * the response to the visitor never depends on it.
  * `none`: no claim cookie, or one this server did not sign or that expired.
+ * `unverified`: a claim is pending but the address is not verified; nothing
+ * was written and the cookie must stay.
  */
 export async function saveClaimOnSignIn(
   cookieValue: string | undefined,
   email: string,
+  emailVerified: boolean,
   secret: string,
-): Promise<"none" | "saved" | "failed"> {
+): Promise<"none" | "saved" | "failed" | "unverified"> {
   const claim = pendingClaim(cookieValue, secret);
   if (!claim) return "none";
+  if (emailVerified !== true) return "unverified";
   return (await saveClaim(claim, email)) ? "saved" : "failed";
 }

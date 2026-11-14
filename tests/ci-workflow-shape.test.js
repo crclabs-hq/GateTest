@@ -75,3 +75,14 @@ test('npm test (fast suite) only runs tests/*.test.js, not tests/heavy/', () => 
   // Must use single-level glob tests/*.test.js
   assert.match(testScript, /tests\/\*\.test\.js/, 'npm test must use tests/*.test.js glob');
 });
+
+test('the Gluecron gate\'s "All tests pass" step merges stderr into its pipe, so the runner\'s heartbeat reaches the idle watcher, and still exits with the runner\'s status', () => {
+  const src = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', 'ci.yml'), 'utf8');
+  const step = src.slice(src.indexOf('- name: All tests pass'));
+  const block = step.slice(0, step.indexOf('\n      - name:', 10));
+  assert.match(block, /node scripts\/run-tests\.js [^\n]*tests\/\*\.test\.js 2>&1 \| tee \/tmp\/test-suite\.tap/, 'stderr (the heartbeat) must be in the piped stream');
+  assert.match(block, /set -o pipefail/);
+  assert.match(block, /STATUS=\$\{PIPESTATUS\[0\]\}/, 'the step must fail with the runner\'s own exit status');
+  // CONTROL: the check is not vacuous. The old line (stdout only) must not satisfy it.
+  assert.doesNotMatch(block.replace('2>&1 | tee', '| tee'), /2>&1 \| tee/);
+});

@@ -131,6 +131,9 @@ function loadNeedsAccountScanBadge() {
 
   const routeJs = toJs(read(BADGE_ROUTE));
   const helperSrc = extractFunction(routeJs, 'function needsAccountScanBadge');
+  const greySrc = extractFunction(routeJs, 'function greyBadge');
+  // needsAccountScanBadge calls greyBadge, which is a second route function: without it the describe
+  // below threw `greyBadge is not defined` while collecting (found 2026-11-14 by the stricter runner verdict).
   // The helper reads the route's own colour constant (GREY). Until 2026-10-15
   // it was missing here, the describe below threw while collecting, and its
   // four checks never ran while the file still reported 0 failures.
@@ -145,6 +148,7 @@ function loadNeedsAccountScanBadge() {
     ${greyDecl[0]}
     ${escapeXmlSrc}
     ${renderBadgeSrc}
+    ${greySrc}
     const badge_svg_1 = { renderBadge: renderBadge };
     const site_url_1 = { siteUrl: function (p) { return 'https://gatetest.io' + (p || ''); } };
   `;

@@ -7,25 +7,22 @@
  * door differs: /api/v1/usage takes a gt_live_ REST key, this route takes the
  * `gatetest_customer` OAuth session cookie the dashboard already relies on.
  *
- * Identity comes from the VERIFIED session payload (`session.e`) — never
+ * Identity comes from the VERIFIED session payload (the verified e-mail, lib/verified-account-core.js) — never
  * from the query string or a body — and the ledger is queried under exactly
- * one key: accountKeyForEmail(session.e). That is the key every surface
+ * one key: accountKeyForEmail(the verified e-mail). That is the key every surface
  * writes under when it knows the customer's e-mail, so the web page and the
  * CLI show the same numbers for the same customer.
  *
  * Failure is loud, not zero: no session → 401, no database → 503 with
- * code DB_UNAVAILABLE. The page renders those as "not checked"; it never
+ * code DB_UNAVAILABLE; an unverified e-mail → 403 email_not_verified. The page renders those as "not checked"; it never
  * shows $0.00 for a ledger it could not read (Doctrine #1).
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDb } from "@/app/lib/db";
-import {
-  getOAuthConfig,
-  verifyCustomerSession,
-  CUSTOMER_COOKIE_NAME,
-} from "@/app/lib/customer-session";
+import { getOAuthConfig, CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
+import { accountFromToken, EMAIL_NOT_VERIFIED } from "@/app/lib/verified-account";
 
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
@@ -64,11 +61,18 @@ export async function GET(req: NextRequest) {
   }
   const cookieStore = await cookies();
   const token = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value;
-  const session = verifyCustomerSession(token, oauth.config.sessionSecret);
-  if (!session || typeof session.e !== "string" || !session.e.includes("@")) {
+  const account = accountFromToken(token, oauth.config.sessionSecret);
+  if (account.state === "signed_out") {
     return NextResponse.json(
       { error: "Sign in to view your usage", code: "AUTH_REQUIRED" },
       { status: 401, headers: NO_STORE }
+    );
+  }
+  // The meter is keyed by e-mail: an address the provider did not verify is not this account's.
+  if (account.state === "unverified") {
+    return NextResponse.json(
+      { error: EMAIL_NOT_VERIFIED, code: EMAIL_NOT_VERIFIED },
+      { status: 403, headers: NO_STORE }
     );
   }
 
@@ -76,13 +80,13 @@ export async function GET(req: NextRequest) {
   //    identity as a key with no id: accountKeysForApiKey then resolves to
   //    exactly [accountKeyForEmail(e)], the customer's cross-surface key.
   const out = await handleUsageRequest({
-    auth: { ok: true, key: { id: "", customer_email: session.e } },
+    auth: { ok: true, key: { id: "", customer_email: account.email } },
     searchParams: req.nextUrl.searchParams,
     getSql: () => getDb(),
   });
 
   return NextResponse.json(
-    out.status === 200 ? { ...out.body, account: { login: session.u, email: session.e } } : out.body,
+    out.status === 200 ? { ...out.body, account: { login: account.login, email: account.email } } : out.body,
     { status: out.status, headers: NO_STORE }
   );
 }

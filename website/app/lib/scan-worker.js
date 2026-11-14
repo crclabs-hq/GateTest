@@ -29,7 +29,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -369,7 +369,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   }
 
   const rawErrMsg = (scanResult && scanResult.error) || `scan returned status=${scanResult && scanResult.status}`;
-  const terminal = isTerminalScanError(rawErrMsg);
+  const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
   try {
@@ -755,7 +755,7 @@ async function claimAndRunNextJob({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(
         job,
-        () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, licensedModules }),
+        () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules }),
         () => runScan(repoUrl, 'deterministic', { ref: job.sha || undefined, baseRef: job.base_sha || undefined, licensedModules }),
       )),
     });
@@ -912,7 +912,7 @@ async function claimAndRunNextJob({
   const rawErrMsg =
     (scanResult && scanResult.error) ||
     `scan returned status=${scanResult && scanResult.status}`;
-  const terminal = isTerminalScanError(rawErrMsg);
+  const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
 

@@ -40,14 +40,21 @@ const { CI_HOST_IDS } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/registry');
 
+/** Run the --module selection: one name keeps runModule, several run as one summary. */
+function runNamedModules(gatetest, names) {
+  if (names.length === 1) return gatetest.runModule(names[0]);
+  return gatetest.runModules(names, { module: names.join(',') });
+}
+
 /** The usage error for a --module / --suite name that does not exist, or null. */
 function unknownRunName(gatetest, args) {
   try {
-    if (args.module) {
-      if (!gatetest.registry.get(args.module)) {
-        const reason = gatetest.registry.loadFailure(args.module);
-        if (reason) throw moduleLoadFailureError(args.module, reason);
-        throw unknownNameError('module', args.module, gatetest.registry.list());
+    if (args.modules && args.modules.length) {
+      for (const name of args.modules) {
+        if (gatetest.registry.get(name)) continue;
+        const reason = gatetest.registry.loadFailure(name);
+        if (reason) throw moduleLoadFailureError(name, reason);
+        throw unknownNameError('module', name, gatetest.registry.list());
       }
     } else if (args.suite) {
       gatetest.config.getSuite(args.suite);
@@ -546,34 +553,19 @@ const HELP = `
     gatetest --module security        Security scan only
     gatetest --module visual          Visual regression only
     gatetest --suite quick            Fast pre-commit checks
-    gatetest --server https://gatetest.io    Scan server SSL, headers, DNS
-    gatetest --crawl https://zoobicon.com   Crawl and test live site
+    gatetest --server https://example.com    Scan server SSL, headers, DNS
+    gatetest --crawl https://example.com   Crawl and test live site
     gatetest --crawl https://app.example.com --crawl-cookie "session=\${SESSION}"
                                       Authenticated crawl (reaches /dashboard/*)
-    gatetest --diagnose https://mysite.com  Full real-time diagnosis + action plan
-    gatetest --monitor https://mysite.com   Start continuous monitoring (60s poll)
-    gatetest --monitor https://mysite.com --monitor-interval 30 --monitor-heal
-    gatetest --flush https://mysite.com     Flush CDN cache (Vercel/Cloudflare/webhook)
-    gatetest --crawl-loop https://zoobicon.com  Continuous test-fix loop
+    gatetest --diagnose https://example.com  Full real-time diagnosis + action plan
+    gatetest --monitor https://example.com   Start continuous monitoring (60s poll)
+    gatetest --monitor https://example.com --monitor-interval 30 --monitor-heal
+    gatetest --flush https://example.com     Flush CDN cache
+    gatetest --crawl-loop https://example.com  Continuous test-fix loop
 
   MODULES
-    syntax         Syntax & compilation validation
-    lint           ESLint, Stylelint, Markdownlint
-    secrets        Secret & credential detection
-    codeQuality    Code quality analysis
-    unitTests      Unit test execution
-    integrationTests  Integration test execution
-    e2e            End-to-end test execution
-    visual         Visual regression testing
-    accessibility  WCAG 2.2 automated audit (AA + AAA-aligned)
-    performance    Performance & Web Vitals
-    security       Security analysis
-    seo            SEO & metadata validation
-    links          Broken link detection
-    compatibility  Browser compatibility
-    dataIntegrity  Data integrity validation
-    documentation  Documentation completeness
-    liveCrawler    Live site crawl & verification
+    Run "gatetest --list" for every module with its description
+    (the list is generated from the registry, so it is always current).
 `;
 
 async function main() {
@@ -605,14 +597,17 @@ async function main() {
     // gatetest verify-report <report.json> [--key <key>]
     // Checks the HMAC signature over the provenance block and that the
     // findings still match the digest the provenance recorded (move 21).
-    const { verifyReport } = require('../src/core/report-provenance');
+    const { verifyReport, signingKeyProblem } = require('../src/core/report-provenance');
     const file = rawArgs.slice(1).find((a) => !a.startsWith('--'));
     const kidx = rawArgs.indexOf('--key');
     const key = kidx >= 0 ? rawArgs[kidx + 1] : process.env.GATETEST_REPORT_SIGNING_KEY;
     if (!file) { console.error('usage: gatetest verify-report <report.json> [--key <key>]  (or GATETEST_REPORT_SIGNING_KEY)'); process.exit(2); }
-    if (!key) { console.error('verify-report: no key — pass --key or set GATETEST_REPORT_SIGNING_KEY'); process.exit(2); }
+    // The file is checked first: "file not found" is the real problem when both are wrong.
     let report;
-    try { report = JSON.parse(require('fs').readFileSync(file, 'utf8')); } catch (err) { console.error(`verify-report: cannot read ${file}: ${err.message}`); process.exit(2); }
+    try { report = JSON.parse(require('fs').readFileSync(file, 'utf8')); } catch (err) { console.error(`verify-report: cannot read ${file}: ${err.code === 'ENOENT' ? 'file not found' : err.message}`); process.exit(2); }
+    if (!key) { console.error('verify-report: no key — pass --key or set GATETEST_REPORT_SIGNING_KEY'); process.exit(2); }
+    const keyProblem = signingKeyProblem(key);
+    if (keyProblem) { console.error(`verify-report: ${keyProblem}`); process.exit(2); }
     const v = verifyReport(report, key);
     const p = report.provenance || {};
     console.log(`${v.ok ? 'VERIFIED' : 'NOT VERIFIED'}: ${v.reason}`);
@@ -706,6 +701,11 @@ async function main() {
   // argProblemsAreFatal in src/core/cli-args.js.
   // (`--help` / `--version` still answer: the operator is asking what the
   // flags are, which is the one time a wrong one should not end the run.)
+  for (const e of (args.emptyLists || [])) {
+    if (args.help || args.version) break;
+    console.error(`[GateTest] Error: ${e.arg} ${e.reason} (got "${e.value}"). Nothing was scanned.`);
+    process.exit(USAGE_EXIT_CODE);
+  }
   const fatalArgs = argProblemsAreFatal(args) && !args.help && !args.version;
   for (const line of describeArgProblems(args, { fatal: fatalArgs })) console.error(line);
   if (fatalArgs) process.exit(USAGE_EXIT_CODE);
@@ -777,7 +777,12 @@ async function main() {
   }
 
   if (args.init) {
-    initProject(projectRoot);
+    try {
+      initProject(projectRoot);
+    } catch (err) { // error-ok — reported below with a non-zero exit
+      console.error(`[GateTest] Error: --init could not write to ${projectRoot}: ${err.code || err.message}. Nothing was created.`);
+      process.exit(1);
+    }
     return;
   }
 
@@ -1290,7 +1295,7 @@ async function main() {
 
   let summary;
   if (args.module) {
-    summary = await gatetest.runModule(args.module);
+    summary = await runNamedModules(gatetest, args.modules);
   } else {
     summary = await gatetest.runSuite(args.suite || 'standard', { skipModules: args.skipModules });
   }
@@ -1853,18 +1858,23 @@ function initProject(projectRoot) {
     }
   }
 
-  // Create default config
-  const configPath = path.join(configDir, 'config.json');
-  if (!fs.existsSync(configPath)) {
+  // Create default config at the loader's canonical location: the root
+  // `.gatetest.json` (src/core/config.js `_loadConfig` reads it first;
+  // `.gatetest/config.json` is the legacy path and is left alone if present).
+  const legacyPath = path.join(configDir, 'config.json');
+  let configPath = path.join(projectRoot, '.gatetest.json');
+  if (fs.existsSync(legacyPath) && !fs.existsSync(configPath)) {
+    configPath = legacyPath;
+  } else if (!fs.existsSync(configPath)) {
     fs.writeFileSync(configPath, JSON.stringify({
       thresholds: {},
       modules: {},
       reporting: { formats: ['json', 'html', 'console'] },
-    }, null, 2));
+    }, null, 2) + '\n');
   }
 
   console.log('\nGateTest initialized successfully!');
-  console.log(`  Config: ${configDir}/config.json`);
+  console.log(`  Config: ${configPath}`);
   console.log(`  Reports: ${configDir}/reports/`);
   console.log('\nRun "gatetest --suite quick" to test your setup.\n');
 }
@@ -2087,7 +2097,7 @@ function crawlSelectionFromArgs(args, gatetest) {
   const requestedBy = args.module ? `--module ${args.module}` : (args.suite ? `--suite ${args.suite}` : null);
   if (!requestedBy) return { requestedBy: null, modules: [], skipped: [] };
   const { CRAWL_CAPABLE_MODULES, partitionCrawlSelection } = require('../src/core/config');
-  const requested = args.module ? [args.module] : gatetest.config.getSuite(args.suite);
+  const requested = args.module ? args.modules : gatetest.config.getSuite(args.suite);
   const { capable, skipped } = partitionCrawlSelection(requested);
   if (capable.length === 0) {
     const why = `${requestedBy} is ignored with --crawl: ${skipped.join(', ')} cannot run against a crawled site ` +
@@ -2309,7 +2319,7 @@ async function runWatchMode(gatetest, args) {
 
     try {
       if (args.module) {
-        await gatetest.runModule(args.module);
+        await runNamedModules(gatetest, args.modules);
       } else {
         await gatetest.runSuite(args.suite || 'quick');
       }

@@ -137,11 +137,13 @@ export async function POST(req: NextRequest) {
   try {
     auth = await resolveRepoAuth(owner, repo);
   } catch (err) {
+    console.error("[api/scan/preview] PREVIEW_AUTH_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
         error: "could not authenticate repo access",
-        hint: err instanceof Error ? err.message : "auth provider unreachable",
+        hint: "The git host did not answer. Try again in a minute.",
+        code: "PREVIEW_AUTH_UNAVAILABLE",
       },
       { status: 503 }
     );
@@ -166,11 +168,13 @@ export async function POST(req: NextRequest) {
     files = loaded.paths;
     fileContents = loaded.fileContents;
   } catch (err) {
+    console.error("[api/scan/preview] PREVIEW_TREE_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
         error: "could not read repo file tree",
-        hint: err instanceof Error ? err.message : "tree fetch failed",
+        hint: "The repository could not be read. Confirm the URL is correct and the repo is public.",
+        code: "PREVIEW_TREE_UNAVAILABLE",
       },
       { status: 502 }
     );
@@ -210,11 +214,13 @@ export async function POST(req: NextRequest) {
       deadlineMs: deadline,
     });
   } catch (err) {
+    console.error("[api/scan/preview] PREVIEW_ENGINE_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
         error: "scan engine error",
-        hint: err instanceof Error ? err.message : "unknown",
+        hint: "The scan engine could not finish. Try again, or run it locally.",
+        code: "PREVIEW_ENGINE_FAILED",
       },
       { status: 500 }
     );

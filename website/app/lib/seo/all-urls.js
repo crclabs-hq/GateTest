@@ -13,6 +13,7 @@ const fs = require("fs");
 const path = require("path");
 
 const { SITE_URL: BASE } = require("../site-url");
+const { sitemapStaticRoutes } = require("./static-routes");
 
 const COMPARISON_SLUGS = [
   "sonarqube",
@@ -149,40 +150,23 @@ function readModuleNamesFromSource(modulesDataPath) {
  *
  * @param {object} [args]
  * @param {string} [args.modulesDataPath]
+ * @param {string} [args.appDir] override for tests
  * @returns {string[]}
  */
-function buildAllUrls({ modulesDataPath } = {}) {
+function buildAllUrls({ modulesDataPath, appDir } = {}) {
   const moduleNames = readModuleNamesFromSource(modulesDataPath);
   const moduleSlugs = Array.from(new Set(moduleNames.map(moduleNameToSlug)));
 
-  return [
-    BASE,
-    `${BASE}/modules`,
-    // Kept in lockstep with the `core` block in sitemap.ts.
-    `${BASE}/pricing`,
-    `${BASE}/enterprise`,
-    `${BASE}/precision`,
-    `${BASE}/find`,
-    `${BASE}/how-it-works`,
-    `${BASE}/trust`,
-    `${BASE}/quickstart`,
-    `${BASE}/github/setup`,
-    `${BASE}/dashboard`,
-    `${BASE}/compare`,
-    ...COMPARISON_SLUGS.map((s) => `${BASE}/compare/${s}`),
-    `${BASE}/glossary`,
+  return Array.from(new Set([
+    // Every fixed-path page, from the same discovery sitemap.ts uses.
+    ...sitemapStaticRoutes(appDir).map((r) => (r === "/" ? BASE : `${BASE}${r}`)),
     ...GLOSSARY_SLUGS.map((s) => `${BASE}/glossary/${s}`),
-    `${BASE}/use-cases`,
     ...USE_CASE_SLUGS.map((s) => `${BASE}/use-cases/${s}`),
-    `${BASE}/blog`,
     ...BLOG_SLUGS.map((s) => `${BASE}/blog/${s}`),
-    ...FOR_SLUGS.map((s) => `${BASE}/for/${s}`),
-    `${BASE}/for`,
     ...COUNTRY_SLUGS.map((s) => `${BASE}/for/${s}`),
     ...moduleSlugs.map((s) => `${BASE}/modules/${s}`),
     ...CWE_SLUGS.map((s) => `${BASE}/find/${s}`),
-    ...LEGAL_SLUGS.map((s) => `${BASE}/legal/${s}`),
-  ];
+  ]));
 }
 
 module.exports = {

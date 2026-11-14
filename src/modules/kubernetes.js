@@ -46,6 +46,28 @@ const SKIPPED_DIRS = ['.github/workflows'];
 
 const DANGEROUS_CAPS = new Set(['SYS_ADMIN', 'NET_ADMIN', 'NET_RAW', 'ALL', 'SYS_PTRACE']);
 
+const BLOCK_SCALAR_RE = /(?::|^\s*-)\s+[|>][-+0-9]*\s*(?:#.*)?$/;
+
+/**
+ * Indices of lines that are the body of a YAML block scalar (`key: |`, `- >-`):
+ * text there is data (a ConfigMap script, an embedded manifest), never structure.
+ * The body is every following line indented deeper than the key (blank lines included).
+ */
+function blockScalarBodies(lines) {
+  const body = new Set();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (body.has(i) || !BLOCK_SCALAR_RE.test(lines[i])) continue;
+    const dash = /^(\s*)-(\s+)(?![|>])/.exec(lines[i]); // `- key: |`; a bare `- |` is keyed by the dash itself
+    const keyIndent = dash ? dash[1].length + 1 + dash[2].length : lines[i].length - lines[i].trimStart().length;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const indent = lines[j].length - lines[j].trimStart().length;
+      if (lines[j].trim() && indent <= keyIndent) break;
+      body.add(j);
+    }
+  }
+  return body;
+}
+
 class KubernetesModule extends BaseModule {
   constructor() {
     super('kubernetes', 'Kubernetes Manifest Security — privileged pods, host namespaces, :latest images, missing limits/probes, dangerous caps');
@@ -310,21 +332,25 @@ class KubernetesModule extends BaseModule {
    */
   _analyseContainers(content, lines) {
     const results = [];
+    const data = blockScalarBodies(lines);
     // Find `containers:` anchors and capture subsequent `- name:` children.
     for (let i = 0; i < lines.length; i += 1) {
-      const m = lines[i].match(/^(\s*)containers\s*:\s*$/);
+      const m = data.has(i) ? null : lines[i].match(/^(\s*)containers\s*:\s*$/);
       if (!m) continue;
       const baseIndent = m[1].length;
       // Walk forward collecting items until indent drops back to <= baseIndent
       let j = i + 1;
       while (j < lines.length) {
         const l = lines[j];
-        if (!l.trim()) { j += 1; continue; }
+        if (!l.trim() || data.has(j)) { j += 1; continue; }
         const ind = (l.match(/^(\s*)/) || [''])[0].length;
-        if (ind <= baseIndent) break;
+        // Items sit deeper than `containers:` (indented) or level with it
+        // (indentless, valid YAML many generators emit): a `- ` line at the
+        // same indent is still this sequence; any other line at that indent ends it.
+        if (ind < baseIndent || (ind === baseIndent && !/^\s*-(\s|$)/.test(l))) break;
 
         const itemMatch = l.match(/^(\s*)-\s+name\s*:\s*["']?([^"'\s]+)["']?/);
-        if (itemMatch && itemMatch[1].length > baseIndent) {
+        if (itemMatch && itemMatch[1].length >= baseIndent) {
           const itemIndent = itemMatch[1].length;
           const c = {
             name: itemMatch[2],
@@ -337,7 +363,7 @@ class KubernetesModule extends BaseModule {
           let k = j + 1;
           while (k < lines.length) {
             const ll = lines[k];
-            if (!ll.trim()) { k += 1; continue; }
+            if (!ll.trim() || data.has(k)) { k += 1; continue; }
             const lind = (ll.match(/^(\s*)/) || [''])[0].length;
             if (lind <= itemIndent) break;
             if (/^\s*limits\s*:/.test(ll)) c.hasLimits = true;

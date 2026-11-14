@@ -168,7 +168,7 @@ const VIEWS: View[] = [
       const customer = { login: "fixture-user", email: "fixture@example.com" };
       const base = test.info().project.use.baseURL || "http://localhost:3000";
       await page.context().addCookies([
-        { name: CUSTOMER_COOKIE_NAME, value: signCustomerSession(customer.login, customer.email, SESSION_SECRET), url: base },
+        { name: CUSTOMER_COOKIE_NAME, value: signCustomerSession(customer.login, customer.email, SESSION_SECRET, undefined, true), url: base },
       ]);
       await page.route("**/api/auth/me", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(customer) }));
       await page.route("**/api/dashboard", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ scans: [], customer }) }));
