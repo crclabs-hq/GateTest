@@ -32,6 +32,7 @@
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { accessBlock, pageTitle } = require('./live-access');
 
 const HYDRATION_HINTS = [
   /hydration mismatch/i,
@@ -64,10 +65,7 @@ class RuntimeErrorsModule extends BaseModule {
       config.get('liveCrawler.url');
 
     if (!baseUrl) {
-      result.addCheck('runtime-errors:config', true, {
-        severity: 'info',
-        message: 'No target URL configured — set targetUrl or modules.runtimeErrors.url',
-      });
+      this._notChecked(result, 'No target URL configured (no URL was given) — set targetUrl or modules.runtimeErrors.url');
       return;
     }
 
@@ -94,13 +92,9 @@ class RuntimeErrorsModule extends BaseModule {
         } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
       }
       if (!playwright) {
-        result.addCheck('runtime-errors:playwright-missing', true, {
-          severity: 'info',
-          message:
-            'Playwright not available in this environment — runtime checks skipped. ' +
-            'Install playwright + chromium to enable live error capture.',
-          suggestion: 'npm install playwright && npx playwright install chromium',
-        });
+        this._notChecked(result,
+          'Playwright not available in this environment — runtime checks skipped. ' +
+          'Install playwright + chromium to enable live error capture: npm install playwright && npx playwright install chromium');
         return;
       }
     }
@@ -112,10 +106,7 @@ class RuntimeErrorsModule extends BaseModule {
         timeout: 15000,
       }), this._isHosted(config));
     } catch (err) {
-      result.addCheck('runtime-errors:browser-launch', true, {
-        severity: 'info',
-        message: `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`,
-      });
+      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
     }
 
@@ -203,6 +194,8 @@ class RuntimeErrorsModule extends BaseModule {
       const resp = await page.goto(url, { timeout: timeoutMs, waitUntil: 'networkidle' });
       captured.finalUrl = page.url();
       captured.status = resp ? resp.status() : null;
+      captured.headers = resp && typeof resp.headers === 'function' ? resp.headers() : {};
+      captured.title = await pageTitle(page);
 
       if (!captured.navigationFailure) {
         captured.memoryLeak = await this._checkIdleMemoryGrowth(page, cfg);
@@ -255,11 +248,18 @@ class RuntimeErrorsModule extends BaseModule {
 
   _reportCaptured(result, captured, baseUrl) {
     if (captured.navigationFailure) {
+      // Down (refused, DNS, TLS, timeout) is a finding about the site the customer asked us to check.
       result.addCheck('runtime-errors:navigation', false, {
         severity: 'error',
         message: `Page failed to load: ${captured.navigationFailure}`,
         suggestion: 'Verify the URL is reachable from the public internet and returns a 2xx status quickly.',
       });
+      return;
+    }
+
+    const blocked = accessBlock(captured);
+    if (blocked) {
+      this._notChecked(result, `${baseUrl}: ${blocked} — nothing was inspected`);
       return;
     }
 

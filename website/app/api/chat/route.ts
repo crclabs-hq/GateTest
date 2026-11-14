@@ -32,7 +32,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
-import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
+import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
+import { accountFromToken } from "@/app/lib/verified-account";
 import { clientKey } from "@lib/client-ip";
 
 const { handleChat, supportAgentEnabled } = require("@/app/lib/support/chat-handler") as {
@@ -61,8 +62,10 @@ function sessionOf(req: NextRequest): { email: string } | null {
   const secret = process.env.SESSION_SECRET || "";
   // The cookie names the customer only on a same-origin request; a cross-site one is anonymous.
   if (!secret || !csrfOk(req)) return null;
-  const payload = verifyCustomerSession(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, secret);
-  return payload && typeof payload.e === "string" && payload.e.includes("@") ? { email: payload.e } : null;
+  // An address the provider did not verify is anonymous here: no conversation
+  // or account fact is keyed by it, and no ticket replies to it.
+  const account = accountFromToken(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, secret);
+  return account.state === "verified" ? { email: account.email } : null;
 }
 
 function sseHeaders() {
