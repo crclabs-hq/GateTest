@@ -347,7 +347,7 @@ export async function runScan(
   }
 
   // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
-  // links work in either form during the migration window.
+  // links work in either form; the URL's host decides which host is read.
   const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
   const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
   const repoMatch = gluecronMatch || githubMatch;
@@ -360,9 +360,9 @@ export async function runScan(
 
   // The host is a fact of the job: the URL carries it (scan-worker builds it from
   // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
-  // never touches a GitHub host, whatever the ping answers or the env holds.
+  // never touches a GitHub host, and a GitHub-hosted one never touches Gluecron.
   const host: "gluecron" | "github" = gluecronMatch ? "gluecron" : "github";
-  const auth = await resolveRepoAuth(owner, repo, host === "gluecron" ? { host } : {});
+  const auth = await resolveRepoAuth(owner, repo, { host });
   if (host === "gluecron" && !auth.token) {
     return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);
   }

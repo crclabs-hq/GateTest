@@ -101,6 +101,11 @@ function onGluecron(deps: ReadDeps, token: string): boolean {
   return hostCredential.isGluecronToken(token);
 }
 
+/** Is this read on a GitHub-hosted job? Then the Gluecron host is never consulted (no ping, tree or contents). */
+function onlyGitHub(deps: ReadDeps): boolean {
+  return deps.host === "github";
+}
+
 function retryDeps(deps: ReadDeps): Record<string, unknown> {
   return { deadlineMs: deps.deadlineMs, policy: deps.policy, sleep: deps.sleep, now: deps.now, onThrottle: (ms: number) => deps.pacer?.holdFor(ms) };
 }
@@ -289,6 +294,13 @@ export async function resolveRepoAuth(
   opts: { host?: "gluecron" | "github"; readDeps?: ReadDeps } = {},
 ): Promise<GluecronTokenResolution> {
   if (opts.host === "gluecron") return resolveGluecronJobAuth(owner, repo, opts.readDeps || {});
+  if (opts.host === "github") {
+    // A GitHub-hosted job: the Gluecron host is never pinged (the customer's
+    // owner/repo must not be sent to another platform, nor a same-named Gluecron
+    // repo supply the content). The GitHub credential, or anonymous for a public repo.
+    const pat = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
+    return pat ? { token: pat, source: "github-pat" } : { token: null, source: "none", error: "No GitHub token configured (GITHUB_TOKEN); only a public repository can be read." };
+  }
   // Try Gluecron first
   const glcToken = getToken();
   if (glcToken) {
@@ -541,7 +553,7 @@ async function fetchTreeWithMetadata(
   // host (a same-named public repo could supply the content, and the owner/repo
   // names would leak to a third party).
   const gluecronHosted = onGluecron(deps, token);
-  const isGitHub = !gluecronHosted && readsFromGitHub(token);
+  const isGitHub = onlyGitHub(deps) || (!gluecronHosted && readsFromGitHub(token));
 
   // Why the tree fetch failed, if it did. An unreadable tree and a genuinely
   // empty repo are DIFFERENT states, and conflating them told customers
@@ -616,7 +628,8 @@ async function fetchTreeWithMetadata(
 
   let gluecronFailure: string | null = null;
   let payload: (GluecronTreeResponse & { truncated?: boolean }) | null = null;
-  if (!getToken()) gluecronFailure = "no Gluecron token configured";
+  if (onlyGitHub(deps)) gluecronFailure = "no second host consulted (GitHub-hosted repository)";
+  else if (!getToken()) gluecronFailure = "no Gluecron token configured";
   else try {
     // 429 / 5xx / network error are retried (Retry-After honoured, capped); a
     // tree still unreadable after that is a failure, never an empty repo.
@@ -772,7 +785,7 @@ export async function readBlob(
 
   // GitHub fallback
   const gluecronHosted = onGluecron(deps, token);
-  const isGitHub = !gluecronHosted && readsFromGitHub(token);
+  const isGitHub = onlyGitHub(deps) || (!gluecronHosted && readsFromGitHub(token));
   if (isGitHub && token) {
     const gh = await hostRead.readWithRetry(
       () => paced(() => fetchWithTimeout(
@@ -798,7 +811,7 @@ export async function readBlob(
   // Gluecron is PAT-only (resolveRepoAuth never selects it without a token),
   // so an unauthenticated round-trip per blob would be 60 wasted requests per
   // scan — skip straight to the public snapshot when there is no token.
-  if (getToken()) {
+  if (!onlyGitHub(deps) && getToken()) {
     const qs = ref ? `?ref=${encodeURIComponent(ref)}&encoding=base64` : `?encoding=base64`;
     const res = await hostRead.readWithRetry(
       () => paced(() => gluecronApi(
@@ -1026,7 +1039,7 @@ export async function loadRepoFiles(
   // not: if it is configured, ask it (with no GitHub credential). Otherwise,
   // or if it cannot see the repo either, the answer is "not found".
   const publicNotFound = publicArchive404 && !credentialRefused;
-  if (publicNotFound && !getToken()) throw new RepoNotFoundError(owner, repo, ref);
+  if (publicNotFound && (opts.host === "github" || !getToken())) throw new RepoNotFoundError(owner, repo, ref);
 
   // 3: tree + capped blob reads (the historical path).
   let tree: FetchTreeResult;

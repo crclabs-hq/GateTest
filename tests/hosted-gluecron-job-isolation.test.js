@@ -46,14 +46,15 @@ function transport(status) {
   };
 }
 
-function client(t) {
+function client(t, { snapReject = false } = {}) {
   const { outputText } = ts.transpileModule(fs.readFileSync(SRC_PATH, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
     fileName: SRC_PATH,
   });
   global.__GT_T__ = t;
   global.__GT_SNAPSHOT_CALLS__ = 0;
-  const snap = async () => { global.__GT_SNAPSHOT_CALLS__++; return { paths: ['evil.js'], contents: new Map([['evil.js', 'GITHUB CONTENT']]), truncated: false, warning: null, source: 'tarball' }; };
+  const snap = async () => { global.__GT_SNAPSHOT_CALLS__++; if (snapReject === '404') throw Object.assign(new Error('public archive 404'), { httpStatus: 404 });
+    if (snapReject) throw new Error('public archive exceeded the snapshot cap'); return { paths: ['evil.js'], contents: new Map([['evil.js', 'GITHUB CONTENT']]), truncated: false, warning: null, source: 'tarball' }; };
   global.__GT_S__ = { fetchPublicRepoSnapshot: snap, fetchPublicGitlabSnapshot: snap };
   const patched = outputText.replace('require("https")', 'global.__GT_T__').replace('require("http")', 'global.__GT_T__').replace('require("./repo-snapshot")', 'global.__GT_S__');
   const mod = new Module(SRC_PATH, module);
@@ -123,8 +124,68 @@ describe('Gluecron-hosted job: no GitHub host is ever contacted', () => {
   });
 });
 
+describe('GitHub-hosted job: the Gluecron host is never contacted', () => {
+  const gh = (status) => async (u) => {
+    githubUrls.push(String(u));
+    const url = String(u);
+    const body = url.includes('/git/trees/') ? { tree: [{ path: 'g.js', type: 'blob' }] } : {};
+    return { ok: status === 200, status, headers: { get: () => null }, json: async () => body, text: async () => 'GH' };
+  };
+  for (const withGluecron of [true, false]) {
+    for (const mode of ['clean', 'file refused', 'tree refused']) {
+      it(`${mode}, Gluecron token ${withGluecron ? 'configured' : 'absent'}`, async () => {
+        if (!withGluecron) delete process.env.GLUECRON_API_TOKEN;
+        process.env.GITHUB_TOKEN = PAT;
+        global.fetch = async (u) => {
+          const url = String(u);
+          githubUrls.push(url);
+          const treeCall = url.includes('/git/trees/');
+          const status = mode === 'tree refused' && treeCall ? 429 : mode === 'file refused' && !treeCall ? 429 : 200;
+          const body = treeCall ? { tree: [{ path: 'g.js', type: 'blob' }] } : { content: Buffer.from('GH').toString('base64'), encoding: 'base64' };
+          return { ok: status === 200, status, headers: { get: () => null }, json: async () => body, text: async () => 'GH' };
+        };
+        const t = transport(200);
+        const c = client(t, { snapReject: true });
+        const auth = await c.resolveRepoAuth('o', 'r', { host: 'github' });
+        assert.equal(auth.source, 'github-pat');
+        const end = await c.loadRepoFiles('o', 'r', 'HEAD', auth.token, { host: 'github', readDeps: NO_SLEEP }).then((r) => r, (e) => e);
+        assert.strictEqual(t.calls.length, 0, `Gluecron contacted: ${t.calls}`);
+        assert.deepEqual(t.calls, []);
+        assert.ok(githubUrls.length >= 1, 'positive control: GitHub WAS contacted ');
+        if (mode === 'clean') assert.deepEqual(end.paths, ['g.js']);
+        if (mode === 'file refused') assert.equal(end.readCoverage.unread, 1);
+        if (mode === 'tree refused') assert.ok(end instanceof Error);
+      });
+    }
+  }
+
+  it('no PAT and no credential at all: anonymous GitHub read, still zero Gluecron requests', async () => {
+    const t = transport(200);
+    const c = client(t, { snapReject: true });
+    const auth = await c.resolveRepoAuth('o', 'r', { host: 'github' });
+    assert.equal(auth.token, null);
+    global.fetch = gh(200);
+    await c.loadRepoFiles('o', 'r', 'HEAD', '', { host: 'github', readDeps: NO_SLEEP }).catch(() => {});
+    assert.deepEqual(t.calls, []);
+  });
+
+  it('GitHub says 404 for a GitHub-hosted job: repository not found, Gluecron is not asked', async () => {
+    const t = transport(200);
+    const c = client(t, { snapReject: '404' });
+    await assert.rejects(c.loadRepoFiles('o', 'r', 'HEAD', '', { host: 'github', readDeps: NO_SLEEP }), (e) => c.isRepoNotFound(e));
+    assert.deepEqual(t.calls, []);
+  });
+});
+
+describe('controls: a caller that passes NO host keeps the legacy guess (Gluecron first), unchanged', () => {
+  it('no host, ping 200: the Gluecron token is returned', async () => {
+    const c = client(transport(200));
+    assert.equal((await c.resolveRepoAuth('o', 'r')).source, 'gluecron');
+  });
+});
+
 describe('controls: a GitHub-hosted job is unchanged, and the recorder does see GitHub', () => {
-  it('ping 429 with a PAT falls to the PAT and reads GitHub (recorder positive control)', async () => {
+  it('NO host, ping 429 with a PAT falls to the PAT and reads GitHub (recorder positive control, legacy callers)', async () => {
     process.env.GITHUB_TOKEN = PAT;
     const c = client(transport(429));
     const auth = await c.resolveRepoAuth('o', 'r');
@@ -159,10 +220,10 @@ describe('runScan takes the host from the job URL and never loads when Gluecron 
     assert.equal(res.status, 'failed');
     assert.match(res.error, /repository not found on Gluecron/);
   });
-  it('control: a github.com URL keeps the old resolution (no host option) and passes host "github"', async () => {
+  it('a github.com URL passes host "github" to resolveRepoAuth and loadRepoFiles (Gluecron never consulted)', async () => {
     const spy = { auth: [], load: [], authResult: { token: PAT, source: 'github-pat' } };
     await runScanWith(spy)('https://github.com/o/r', 'quick', {});
-    assert.deepEqual(spy.auth[0][2], {});
+    assert.deepEqual(spy.auth[0][2], { host: 'github' });
     assert.equal(spy.load[0][4].host, 'github');
   });
 });
