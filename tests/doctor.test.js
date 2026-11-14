@@ -97,14 +97,15 @@ describe('runDoctor — full sweep', () => {
     assert.equal(nodeLine.kind, 'ok'); // We run on ≥20 in this test
   });
 
-  it('reports an explicit error when ANTHROPIC_API_KEY is missing', async () => {
+  it('reports ANTHROPIC_API_KEY missing as optional (never an error: scanning needs no key)', async () => {
     const originalKey = process.env.ANTHROPIC_API_KEY;
     delete process.env.ANTHROPIC_API_KEY;
     try {
       const result = await runDoctor({ projectRoot: process.cwd(), probeAnthropic: false });
       const apiLine = result.lines.find((l) => l.line.includes('ANTHROPIC_API_KEY'));
       assert.ok(apiLine);
-      assert.equal(apiLine.kind, 'bad');
+      assert.equal(apiLine.kind, 'optional');
+      assert.ok(!/vercel/i.test(apiLine.fix), 'no retired host in the hint');
       assert.match(apiLine.fix, /export ANTHROPIC_API_KEY/);
       assert.match(apiLine.fix, /console\.anthropic\.com/);
     } finally {
@@ -166,17 +167,11 @@ describe('renderDoctor', () => {
     assert.match(out, /GATETEST DOCTOR/);
   });
 
-  it('shows the action-needed banner when errors exist', async () => {
-    const originalKey = process.env.ANTHROPIC_API_KEY;
-    delete process.env.ANTHROPIC_API_KEY;
-    try {
-      const result = await runDoctor({ projectRoot: process.cwd(), probeAnthropic: false });
-      const out = renderDoctor(result);
-      // Strip ANSI codes for the assertion
-      const plain = out.replace(/\x1b\[\d+m/g, '');
-      assert.match(plain, /error\(s\)/);
-    } finally {
-      if (originalKey !== undefined) process.env.ANTHROPIC_API_KEY = originalKey;
-    }
+  it('shows the action-needed banner when a required check fails, not for an optional one', () => {
+    const base = { projectRoot: '/x' };
+    const bad = renderDoctor({ ...base, lines: [{ kind: 'bad', line: 'Node too old', fix: 'upgrade' }], summary: { ok: 0, warn: 0, bad: 1, info: 0, optional: 0 } });
+    assert.match(bad.replace(/\x1b\[\d+m/g, ''), /error\(s\)/);
+    const optional = renderDoctor({ ...base, lines: [{ kind: 'optional', line: 'AI key not set', fix: 'set it' }], summary: { ok: 1, warn: 0, bad: 0, info: 0, optional: 1 } });
+    assert.doesNotMatch(optional.replace(/\x1b\[\d+m/g, ''), /error\(s\)/);
   });
 });

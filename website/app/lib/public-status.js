@@ -1,4 +1,5 @@
 'use strict';
+const { judgeRecentQueue } = require('./queue-recency');
 /**
  * Public status summary — the PURE mapper behind /status and
  * GET /api/status/public (Fifty move 22, Craig 2026-09-16: "best customer
@@ -195,15 +196,14 @@ function mapHostedScans(rawQueue) {
   if (!queue) return { state: 'unknown', detail: UNKNOWN_DETAIL };
   const queued = asCount(queue.queued);
   const running = asCount(queue.running);
-  const dead = asCount(queue.dead);
   const oldest = Number(queue.oldest_queued_age_s);
   const oldestOk = Number.isFinite(oldest) && oldest >= 0;
 
-  if (dead > 0) {
-    return {
-      state: 'degraded',
-      detail: `${dead} scan${dead === 1 ? '' : 's'} could not complete after retries; ${queued} queued, ${running} running.`,
-    };
+  // The all-time `dead` count never recovers from a past outage, so it is not the
+  // verdict: the recent window and the order of events are (queue-recency.js).
+  const recency = judgeRecentQueue(queue.recent);
+  if (recency.state === 'degraded') {
+    return { state: 'degraded', detail: `${recency.detail} ${queued} queued, ${running} running.` };
   }
   if (oldestOk && oldest > QUEUE_STALE_SECONDS) {
     return {
@@ -211,9 +211,12 @@ function mapHostedScans(rawQueue) {
       detail: `Scans are queuing longer than usual — the oldest has waited ${Math.floor(oldest / 60)} min; ${queued} queued, ${running} running.`,
     };
   }
+  if (recency.state === 'unknown') {
+    return { state: 'unknown', detail: `${recency.detail} ${queued} queued, ${running} running.` };
+  }
   return {
     state: 'operational',
-    detail: `${queued} queued, ${running} running, none stuck.`,
+    detail: `${queued} queued, ${running} running, none stuck; ${recency.detail}`,
   };
 }
 
