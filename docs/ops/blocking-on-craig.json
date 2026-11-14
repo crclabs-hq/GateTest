@@ -6,10 +6,10 @@
       "title": "Put the Stripe sandbox secret key and webhook signing secret into the secrets panel",
       "since": "2026-11-14",
       "unblocks": "A real test purchase on gatetest.io against the sandbox (payment, webhook 200, scan start). The sandbox side is set up: webhook endpoint, customer portal, Managed Payments default off.",
-      "step": "Stripe dashboard, Gatetest sandbox: Developers, API keys, copy the secret key into /admin/secrets as STRIPE_SECRET_KEY; Developers, Webhooks, the gatetest.io endpoint, Reveal the signing secret into STRIPE_WEBHOOK_SECRET. Never paste either into chat. Before go-live, check the Managed Payments default on the live account too.",
+      "step": "Stripe dashboard, Gatetest sandbox: Developers, API keys, copy the secret key into /admin/secrets as STRIPE_SECRET_KEY; Developers, Webhooks, the gatetest.io endpoint, Reveal the signing secret into STRIPE_WEBHOOK_SECRET. Never paste either into chat. Before go-live, check the Managed Payments default on the live account too. Done 2026-11-14: both values are in the panel and proved from the sandbox request log. Keep sales paused: the local paid-path test found checkout refused by Stripe (PR 8636) and the paid scan never starting (fix in progress).",
       "where": "dashboard.stripe.com (Gatetest sandbox); gatetest.io/admin/secrets",
       "priority": 2,
-      "done": false
+      "done": true
     },
     {
       "id": "weekly-usage-limit-2026-11-13",
