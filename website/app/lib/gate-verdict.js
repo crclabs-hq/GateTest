@@ -783,11 +783,15 @@ function computeGateVerdict(scanResult, mode = 'advisory') {
     return { ...base, state: 'error', reason: `scan status ${scanResult.status}` };
   }
 
-  // The host refused every file read: nothing was inspected. That is a GateTest
-  // problem, never a green tick (rule 4) — and a transient one, so the next push
-  // or a re-run reads it again. Some files read is PARTIAL (below), like a cut.
-  if (readStatusOf(scanResult) === 'NOT_CHECKED') {
-    return { ...base, state: 'error', reason: readVerdictSentence(scanResult), partial: 'NOT_CHECKED', cut: budgetCutOf(scanResult) };
+  // The git host refused ANY file read the scan intended: the verdict covers only
+  // the files that were read. The receiver's contract is passed / failed / error
+  // and the host merges on "passed", so success-with-words would be a false pass
+  // at the one place the verdict is enforced. It is `error` (a GateTest problem,
+  // never a block on the customer's code, Forbidden #25), and transient: the next
+  // push or a re-run reads again. Files beyond the maxBlobReads cap are NOT here:
+  // they were never intended reads (`coverageTruncated`, declared separately).
+  if (readStatusOf(scanResult)) {
+    return { ...base, state: 'error', reason: readVerdictSentence(scanResult), partial: readStatusOf(scanResult), cut: budgetCutOf(scanResult) };
   }
 
   const counts = countBlocking(scanResult);

@@ -238,31 +238,61 @@ describe('host-read primitives', () => {
   });
 });
 
-describe('verdict', () => {
+describe('verdict: any intended file unread is `error`, never a pass', () => {
   const base = { status: 'complete', modules: [{ name: 'm', status: 'passed' }], totalIssues: 0, engineMeta: { gateStatus: 'PASSED' } };
+  const gh = require(path.join(ROOT, 'website/app/lib/github-callback.js'));
+  const gl = require(path.join(ROOT, 'website/app/lib/gluecron-callback.js'));
+  const some = { ...base, readCoverage: { intended: 200, unread: 71, statuses: { 429: 71 }, unreadPaths: [] } };
+  const none = { ...base, readCoverage: { intended: 5, unread: 5, statuses: { 429: 5 }, unreadPaths: [] } };
 
-  it('some files unread: partial, named, never a pass, no grade', () => {
-    const r = { ...base, readCoverage: { intended: 200, unread: 71, statuses: { 429: 71 }, unreadPaths: [] } };
-    const v = verdict.computeGateVerdict(r, 'strict');
-    assert.strictEqual(v.partial, 'PARTIAL');
-    assert.match(v.reason, /71 of 200 files could not be read from the git host \(HTTP 429 x71\).*not a pass/);
-    assert.strictEqual(verdict.scoreForStorage(r), null);
-    assert.strictEqual(verdict.partialSummaryOf(r).status, 'PARTIAL');
-  });
-
-  it('no file read: error state, not success', () => {
-    const r = { ...base, readCoverage: { intended: 5, unread: 5, statuses: { 429: 5 }, unreadPaths: [] } };
-    const v = verdict.computeGateVerdict(r, 'strict');
-    assert.strictEqual(v.state, 'error');
-    assert.match(v.reason, /none of 5 files could be read/);
-  });
-
-  it('control: nothing unread is exactly the old verdict', () => {
-    for (const rc of [undefined, null, { intended: 200, unread: 0, statuses: {}, unreadPaths: [] }]) {
-      const v = verdict.computeGateVerdict({ ...base, readCoverage: rc }, 'strict');
-      assert.strictEqual(v.state, 'success');
-      assert.strictEqual(v.partial, null);
-      assert.strictEqual(verdict.scoreForStorage({ ...base, readCoverage: rc }), 100);
+  it('some files unread: state error in every mode, sentence names count and status, no grade', () => {
+    for (const mode of ['strict', 'advisory', 'admin']) {
+      const v = verdict.computeGateVerdict(some, mode);
+      assert.strictEqual(v.state, 'error', mode);
+      assert.strictEqual(v.partial, 'PARTIAL');
+      assert.match(v.reason, /71 of 200 files could not be read from the git host \(HTTP 429 x71\).*not a pass/);
     }
+    assert.strictEqual(verdict.scoreForStorage(some), null);
+    assert.strictEqual(verdict.partialSummaryOf(some).status, 'PARTIAL');
+  });
+
+  it('both hosts post error: the Gluecron payload status and the GitHub commit state', () => {
+    const p = gl.buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: some });
+    assert.strictEqual(p.status, 'error');
+    assert.match(p.summary, /71 of 200 files could not be read/);
+    assert.strictEqual(gh.toCommitState(some, 'strict'), 'error');
+    assert.match(gh.buildDescription(some, 'strict'), /71 of 200 files could not be read/);
+    assert.strictEqual(gl.buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: none }).status, 'error');
+    assert.strictEqual(verdict.computeGateVerdict(none, 'strict').state, 'error');
+    assert.match(verdict.computeGateVerdict(none, 'strict').reason, /none of 5 files could be read/);
+  });
+
+  it('control: nothing unread is exactly the old verdict (passed)', () => {
+    for (const rc of [undefined, null, { intended: 200, unread: 0, statuses: {}, unreadPaths: [] }]) {
+      const r = { ...base, readCoverage: rc };
+      assert.strictEqual(verdict.computeGateVerdict(r, 'strict').state, 'success');
+      assert.strictEqual(verdict.computeGateVerdict(r, 'strict').partial, null);
+      assert.strictEqual(verdict.scoreForStorage(r), 100);
+      assert.strictEqual(gl.buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: r }).status, 'passed');
+    }
+  });
+
+  it('control: truncated by the maxBlobReads cap only (declared, not a read failure) is unchanged', () => {
+    const r = { ...base, coverageTruncated: true, filesAnalysed: 200, filesInRepo: 5000, readCoverage: null };
+    assert.strictEqual(verdict.computeGateVerdict(r, 'strict').state, 'success');
+    assert.strictEqual(gl.buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: r }).status, 'passed');
+  });
+
+  it('the PR comment says unread files even when a crash line is present (both)', () => {
+    const r = { ...some, modules: [{ name: 'a', status: 'passed' }, { name: 'b', status: 'failed', crashed: 'boom' }] };
+    const lines = gh.notCheckedLines(r, r.modules).join('\n');
+    assert.match(lines, /71 of 200 files could not be read/);
+    assert.match(lines, /Did not complete/);
+  });
+
+  it('a result carrying readCoverage passes the isolated-worker schema', () => {
+    const { validateScanResult } = require(path.join(ROOT, 'website/app/lib/scan-result-schema.js'));
+    const out = validateScanResult({ ...some, totalModules: 1, completedModules: 1, totalFixed: 0, duration: 1 });
+    assert.strictEqual(out.ok, true, JSON.stringify(out));
   });
 });

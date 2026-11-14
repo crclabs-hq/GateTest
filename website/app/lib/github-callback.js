@@ -26,7 +26,7 @@ const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entit
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
-const { computeGateVerdict, partialSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence } = require('./gate-verdict');
+const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -177,6 +177,8 @@ function buildDescription(scanResult, mode = 'advisory') {
   // the words say it was not a full pass. A red check still names what
   // made it red, so a failure never takes this branch.
   const verdict = computeGateVerdict(scanResult, mode);
+  // Files the git host refused: the state is `error`, the words say why.
+  if (verdict.state === 'error' && readVerdictSentence(scanResult)) return readVerdictSentence(scanResult).slice(0, 140);
   if (verdict.cut && verdict.state !== 'failure') return partialDescription(verdict.cut, totalIssues, mode).slice(0, 140);
   // The in-memory fallback ran a subset: never "All N modules passed".
   if (isEngineFallback(scanResult) && verdict.state !== 'failure') {
@@ -313,6 +315,8 @@ function notCheckedLines(scanResult, modules) {
   const cut = budgetCutOf(scanResult);
   const budgetLine = cut && (cut.byBudget || cut.byRead) ? partialSentence(scanResult) : null;
   if (budgetLine) out.push(`> ${budgetLine}`);
+  // Unread files are said even when a crash line follows (the crash is said once, below).
+  else if (cut && readVerdictSentence(scanResult)) out.push(`> ${readVerdictSentence(scanResult)}`);
   const deferred = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
   // A module that threw or timed out did not complete: said in its own words
   // first, never folded into "not checked" and never counted as passed.
