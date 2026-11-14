@@ -46,7 +46,7 @@ function makeTransport(handler) {
           res.statusCode = r.status;
           res.headers = r.headers || {};
           cb(res);
-          res.emit('data', Buffer.from(JSON.stringify(r.body || {})));
+          res.emit('data', Buffer.from(r.raw !== undefined ? r.raw : JSON.stringify(r.body || {})));
           stats.inFlight--;
           res.emit('end');
         });
@@ -184,6 +184,66 @@ describe('file reads', () => {
     assert.strictEqual(r.fileContents.length, 30);
     assert.ok(transport.stats.maxInFlight <= 3, `in flight ${transport.stats.maxInFlight}`);
     assert.ok(transport.stats.maxInFlight >= 2, 'the cap is a ceiling, reads still overlap');
+  });
+});
+
+describe('a 200 that is not usable content is unreadable, never absent (reviewer case 1)', () => {
+  const cases = [
+    ['non-JSON body (proxy HTML)', { status: 200, raw: '<html>gateway</html>' }],
+    ['truncated JSON', { status: 200, raw: '{"content":"QQ==","enc' }],
+    ['JSON lacking content', { status: 200, body: { path: 'b.js' } }],
+    ['encoding other than base64', { status: 200, body: { content: 'plain', encoding: 'none' } }],
+  ];
+  for (const [name, reply] of cases) {
+    it(name, async () => {
+      const { run, transport } = await load((p) => {
+        if (p === TREE_PATH) return { status: 200, body: TREE };
+        if (p === file('b.js')) return reply;
+        return ok(p.split('/contents/')[1]);
+      });
+      const r = await run();
+      assert.deepStrictEqual(r.fileContents.map((f) => f.path).sort(), ['a.js', 'c.js']);
+      assert.strictEqual(r.readCoverage.unread, 1);
+      assert.deepStrictEqual(r.readCoverage.statuses, { '200-invalid': 1 });
+      assert.strictEqual(transport.stats.calls[file('b.js')], 1, 'a 200 is not retried');
+      const v = verdict.computeGateVerdict({ status: 'complete', modules: [{ name: 'm' }], totalIssues: 0, engineMeta: { gateStatus: 'PASSED' }, readCoverage: r.readCoverage }, 'strict');
+      assert.strictEqual(v.state, 'error');
+    });
+  }
+
+  it('control: a 0-byte file (content "" + base64) is a READ, not unread, and not malformed', async () => {
+    const { run } = await load((p) => {
+      if (p === TREE_PATH) return { status: 200, body: TREE };
+      if (p === file('b.js')) return { status: 200, body: { content: '', encoding: 'base64' } };
+      return ok(p.split('/contents/')[1]);
+    });
+    const r = await run();
+    assert.strictEqual(r.readCoverage.unread, 0);
+    assert.strictEqual(r.readCoverage.intended, 3);
+    assert.deepStrictEqual(r.fileContents.map((f) => f.path).sort(), ['a.js', 'c.js'], 'an empty file has nothing to analyse and is not handed to the engine');
+  });
+});
+
+describe('the deadline bounds the load (reviewer case 3)', () => {
+  it('past the deadline nothing is requested (the tree is not even read)', async () => {
+    const { run, transport } = await load((p) => (p === TREE_PATH ? { status: 200, body: TREE } : ok(p)), { deadlineMs: 1 });
+    // fake now() is far past deadlineMs 1: the tree itself is not read
+    await assert.rejects(run());
+    assert.strictEqual(Object.keys(transport.stats.calls).length, 0);
+  });
+
+  it('a request that hangs is abandoned at the deadline, and is not retried past it', async () => {
+    let calls = 0;
+    const t0 = 5000;
+    const r = await hostRead.readWithRetry(() => { calls++; return new Promise(() => {}); }, { deadlineMs: t0 + 20, now: () => (calls === 0 ? t0 : t0 + 100), sleep: async () => {} });
+    assert.strictEqual(r.kind, 'unreadable');
+    assert.strictEqual(r.status, 'deadline');
+    assert.strictEqual(calls, 1);
+  });
+
+  it('the base-commit load is skipped when the head load lost files or the deadline passed (source contract)', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/scan-executor.ts'), 'utf8');
+    assert.match(src, /headUnread === 0 && Date\.now\(\) < deadlineMs/);
   });
 });
 

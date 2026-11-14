@@ -61,11 +61,11 @@ const hostRead = require("./host-read") as {
   readWithRetry: (
     doRequest: () => Promise<{ status: number; headers?: unknown }>,
     deps?: Record<string, unknown>,
-  ) => Promise<{ kind: "ok" | "absent" | "unreadable"; status: number | null; attempts: number; response: any; error?: string }>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  ) => Promise<{ kind: "ok" | "absent" | "unreadable"; status: number | string | null; attempts: number; response: any; error?: string }>; // eslint-disable-line @typescript-eslint/no-explicit-any
   makePacer: (o?: Record<string, unknown>) => { acquire: () => Promise<void>; holdFor: (ms: number) => void };
   makeCoverage: () => {
     attempt: () => void;
-    fail: (path: string, status: number | null) => void;
+    fail: (path: string, status: number | string | null) => void;
     skipped: (n: number) => void;
     result: () => ReadCoverage;
   };
@@ -82,6 +82,8 @@ export interface ReadCoverage {
 
 /** Test seam: inject sleep/now/policy so no test waits on a wall clock. */
 export interface ReadDeps {
+  /** Date.now()-relative wall-clock deadline: no attempt starts after it, one in flight is abandoned at it */
+  deadlineMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   policy?: Partial<{ maxAttempts: number; baseDelayMs: number; maxWaitMs: number; concurrency: number; minIntervalMs: number }>;
@@ -89,7 +91,7 @@ export interface ReadDeps {
 }
 
 function retryDeps(deps: ReadDeps): Record<string, unknown> {
-  return { policy: deps.policy, sleep: deps.sleep, now: deps.now, onThrottle: (ms: number) => deps.pacer?.holdFor(ms) };
+  return { deadlineMs: deps.deadlineMs, policy: deps.policy, sleep: deps.sleep, now: deps.now, onThrottle: (ms: number) => deps.pacer?.holdFor(ms) };
 }
 
 const DEFAULT_BASE_URL = "https://gluecron.com";
@@ -654,12 +656,24 @@ interface GluecronContentsResponse {
   path?: string;
 }
 
+/**
+ * The text of a contents response, or null when the body is not usable content.
+ * `content: ""` with base64 is a legitimate 0-byte file (returns ""), distinct
+ * from a missing `content`, a non-string, or any other encoding (null).
+ */
+function usableContent(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const p = payload as { content?: unknown; encoding?: unknown };
+  if (typeof p.content !== "string" || p.encoding !== "base64") return null;
+  return Buffer.from(p.content, "base64").toString("utf-8");
+}
+
 /** The three answers a single file read can have (host-read.js): never two. */
 export interface BlobRead {
   state: "ok" | "absent" | "unreadable";
   content: string;
-  /** HTTP status of the refusal when unreadable; null for a network error / timeout */
-  status: number | null;
+  /** HTTP status of the refusal when unreadable; null for a network error / timeout; "200-invalid" for a 200 whose body is not usable content; "deadline" */
+  status: number | string | null;
 }
 
 /**
@@ -677,7 +691,7 @@ export async function readBlob(
   deps: ReadDeps = {},
 ): Promise<BlobRead> {
   // The first refusal we could not get past; set only by an unreadable answer.
-  let failure: { status: number | null } | null = null;
+  let failure: { status: number | string | null } | null = null;
   const paced = async <T,>(go: () => Promise<T>): Promise<T> => {
     if (deps.pacer) await deps.pacer.acquire();
     return go();
@@ -694,12 +708,14 @@ export async function readBlob(
       retryDeps(deps),
     );
     if (gh.kind === "ok") {
-      try {
-        const ghData = await (gh.response as Response).json() as { content?: string; encoding?: string };
-        if (ghData.content && ghData.encoding === "base64") {
-          return { state: "ok", content: Buffer.from(ghData.content, "base64").toString("utf-8"), status: 200 };
-        }
-      } catch { /* error-ok — an unparseable 200 is not content; the paths below decide */ }
+      let ghData: { content?: unknown; encoding?: unknown } | null = null;
+      try { ghData = await (gh.response as Response).json() as { content?: unknown; encoding?: unknown }; } catch { ghData = null; }
+      const usable = usableContent(ghData);
+      if (usable !== null) return { state: "ok", content: usable, status: 200 };
+      // A 200 that is not usable content (HTML from a proxy, truncated JSON, no
+      // `content`, an encoding other than base64 - GitHub sends "none" for big
+      // files, which the raw rung below can still serve) is NOT a missing file.
+      failure = { status: "200-invalid" };
     } else if (gh.kind === "unreadable") {
       failure = { status: gh.status };
     }
@@ -721,10 +737,9 @@ export async function readBlob(
       retryDeps(deps),
     );
     if (res.kind === "ok") {
-      const payload = (res.response as GluecronApiResponse).data as unknown as GluecronContentsResponse;
-      if (payload.content && payload.encoding === "base64") {
-        return { state: "ok", content: Buffer.from(payload.content, "base64").toString("utf-8"), status: 200 };
-      }
+      const usable = usableContent((res.response as GluecronApiResponse).data);
+      if (usable !== null) return { state: "ok", content: usable, status: 200 };
+      failure = failure || { status: "200-invalid" };
     } else if (res.kind === "unreadable") {
       failure = failure || { status: res.status };
     }
@@ -931,6 +946,7 @@ export async function loadRepoFiles(
   let tree: FetchTreeResult;
   const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
   const readDeps: ReadDeps = { ...(opts.readDeps || {}) };
+  if (deadlineMs && readDeps.deadlineMs === undefined) readDeps.deadlineMs = deadlineMs;
   if (!readDeps.pacer) {
     readDeps.pacer = hostRead.makePacer({
       minIntervalMs: readDeps.policy?.minIntervalMs ?? hostRead.READ_POLICY.minIntervalMs,

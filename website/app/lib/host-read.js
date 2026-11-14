@@ -72,12 +72,20 @@ function parseRetryAfter(value, nowMs) {
   return Number.isNaN(when) ? null : Math.max(0, when - nowMs);
 }
 
+/** Reject after `ms` (real timer) unless `promise` settles first; Infinity = no race. */
+function withTimeout(promise, ms) {
+  if (!Number.isFinite(ms)) return promise;
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('scan deadline reached')), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Read once with bounded retries.
  *
  * @param {() => Promise<{status:number, headers?:object}>} doRequest
- * @param {{policy?:object, sleep?:(ms:number)=>Promise<void>, now?:()=>number, onThrottle?:(ms:number)=>void}} [deps]
- * @returns {Promise<{kind:'ok'|'absent'|'unreadable', status:number|null, attempts:number, response:object|null, error?:string}>}
+ * @param {{deadlineMs?:number, policy?:object, sleep?:(ms:number)=>Promise<void>, now?:()=>number, onThrottle?:(ms:number)=>void}} [deps]
+ * @returns {Promise<{kind:'ok'|'absent'|'unreadable', status:number|string|null, attempts:number, response:object|null, error?:string}>}
  */
 async function readWithRetry(doRequest, deps = {}) {
   const policy = { ...READ_POLICY, ...(deps.policy || {}) };
@@ -88,8 +96,15 @@ async function readWithRetry(doRequest, deps = {}) {
   let attempts = 0;
   for (let attempt = 1; attempt <= policy.maxAttempts; attempt++) {
     let res = null;
+    // The scan's wall-clock deadline bounds every attempt: past it nothing more
+    // is asked, and a request in flight is abandoned at it (a host that hangs
+    // would otherwise cost the per-request timeout on every attempt).
+    const remaining = deps.deadlineMs ? deps.deadlineMs - now() : Infinity;
+    if (remaining <= 0) {
+      return { kind: 'unreadable', status: 'deadline', attempts, response: null, error: 'scan deadline reached' };
+    }
     try {
-      res = await doRequest();
+      res = await withTimeout(doRequest(), remaining);
     } catch (err) {
       last = { status: null, error: err && err.message ? String(err.message) : 'network error' };
     }

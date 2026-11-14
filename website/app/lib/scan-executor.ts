@@ -413,7 +413,12 @@ export async function runScan(
   // With no base (first push, force-push, unreadable base) the whole repo
   // is enforced and the verdict says so.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
-  if (baseRef && engineTier) {
+  // The base load is a refinement: skipped when the head load already lost
+  // files to the host (the host is struggling) or the deadline has passed, so
+  // a hanging host cannot cost the head load AND a second one (a double run
+  // past the stuck-row threshold).
+  const headUnread = loaded.readCoverage ? loaded.readCoverage.unread : 0;
+  if (baseRef && engineTier && headUnread === 0 && Date.now() < deadlineMs) {
     try {
       const baseLoaded = await loadRepoFiles(owner, repo, baseRef, token, {
         maxFiles: ENGINE_MAX_FILES,
