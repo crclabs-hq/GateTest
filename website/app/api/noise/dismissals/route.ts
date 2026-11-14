@@ -24,7 +24,19 @@ const _limiter = dbLimiter({ namespace: "noise-dismissals", preset: "telemetry",
 
 export async function GET(req: NextRequest) {
   // finding_dismissals is created on the first dismissal; a reader that arrives first needs it too.
-  await ensureDismissalsSchema();
+  // The contract promises 503 not_checked when the store cannot be read: a schema that is behind
+  // (ok:false) or a database that is down (throw) both answer it, with fixed text.
+  const notChecked = () => NextResponse.json(
+    { status: "not_checked", reason: "dismissals store not checked" },
+    { status: 503 },
+  );
+  try {
+    const schema = await ensureDismissalsSchema();
+    if (!schema.ok) return notChecked();
+  } catch (err) {
+    console.error("[api/noise/dismissals] DISMISSALS_SCHEMA_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
+    return notChecked();
+  }
   const r = await handleDismissals({
     req,
     authenticate: authenticateTelemetryKey,

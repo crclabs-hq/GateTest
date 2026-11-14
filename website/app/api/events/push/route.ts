@@ -73,23 +73,32 @@ export async function POST(req: NextRequest) {
   try {
     sql = getDb();
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "database not configured";
-    return NextResponse.json({ error: msg }, { status: 503 });
+    // The database error text can carry a connection string; the sender gets a fixed code.
+    console.error("[api/events/push] EVENTS_PUSH_DB_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "database_unavailable", code: "EVENTS_PUSH_DB_UNAVAILABLE" }, { status: 503 });
   }
 
   // The platform's own origin from the one definition (site-url.js), never the request's Host header.
   const baseUrl = siteUrl();
 
-  const result = await eventsPush.processPushEvent({
-    rawBody,
-    signatureHeader,
-    authorizationHeader,
-    env: process.env,
-    sql,
-    queueStore,
-    fetchImpl: (url: string, init: RequestInit) => fetch(url, init),
-    baseUrl,
-  });
+  // processPushEvent verifies the signature first, then touches the queue. A store or queue throw
+  // used to leave the framework's bare 500 and no log line on the route every push scan enters by.
+  let result;
+  try {
+    result = await eventsPush.processPushEvent({
+      rawBody,
+      signatureHeader,
+      authorizationHeader,
+      env: process.env,
+      sql,
+      queueStore,
+      fetchImpl: (url: string, init: RequestInit) => fetch(url, init),
+      baseUrl,
+    });
+  } catch (err) {
+    console.error("[api/events/push] EVENTS_PUSH_PROCESSING_FAILED:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "processing_failed", code: "EVENTS_PUSH_PROCESSING_FAILED" }, { status: 500 });
+  }
 
   const res = NextResponse.json(result.body, { status: result.status });
   if (result.headers) {

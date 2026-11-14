@@ -30,6 +30,8 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
+const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 
 const DEFAULT_MAX_PAGES = 5;
 const DEFAULT_MAX_ELEMENTS_PER_PAGE = 1500;
@@ -116,31 +118,21 @@ class DesignSystemComplianceModule extends BaseModule {
       config.get('targetUrl');
 
     if (!baseUrl) {
-      result.addCheck('design-system-compliance:config', true, {
-        severity: 'info',
-        message: 'No target URL configured — set GATETEST_DESIGN_COMPLIANCE_URL or modules.designSystemCompliance.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_DESIGN_COMPLIANCE_URL or modules.designSystemCompliance.url in .gatetest/config.json');
       return;
     }
 
     const playwright = resolvePlaywright();
     if (!playwright) {
-      result.addCheck('design-system-compliance:playwright-missing', true, {
-        severity: 'info',
-        message: 'Playwright not available in this environment — design-system-compliance checks skipped.',
-        suggestion: 'npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result, 'Playwright not available in this environment — design-system-compliance checks skipped. npm install playwright && npx playwright install chromium');
       return;
     }
 
     let browser;
     try {
-      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
+      browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      result.addCheck('design-system-compliance:browser-launch', true, {
-        severity: 'info',
-        message: `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`,
-      });
+      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
     }
 
@@ -175,6 +167,7 @@ class DesignSystemComplianceModule extends BaseModule {
     const radii = new Map();
     const spacingValues = new Map();
     let pagesVisited = 0;
+    let start = null;
 
     try {
       while (queue.length > 0 && visited.size < maxPages) {
@@ -183,16 +176,26 @@ class DesignSystemComplianceModule extends BaseModule {
         visited.add(url);
 
         let response;
+        let navError = null;
         try {
           response = await page.goto(url, { timeout, waitUntil: 'networkidle' });
         } catch {
           try {
             response = await page.goto(url, { timeout, waitUntil: 'load' });
-          } catch {
-            continue;
+          } catch (err) {
+            response = null;
+            navError = err && err.message ? err.message : String(err);
           }
         }
-        if (!response || response.status() >= 400) continue;
+        const blocked = response ? accessBlock({
+          status: response.status(),
+          headers: typeof response.headers === 'function' ? response.headers() : {},
+          title: await pageTitle(page),
+        }) : null;
+        if (!response || blocked || response.status() >= 400) {
+          if (url === baseUrl) start = blocked ? { refused: blocked } : (response ? { status: response.status() } : { error: navError });
+          continue;
+        }
         pagesVisited++;
 
         const links = await page.$$eval('a[href]', (anchors, base) =>
@@ -213,7 +216,7 @@ class DesignSystemComplianceModule extends BaseModule {
       await context.close().catch(() => {}); // error-ok: best-effort browser probe; absent target is a valid outcome, finding still recorded
     }
 
-    return { colors, fontSizes, fontFamilies, radii, spacingValues, pagesVisited };
+    return { colors, fontSizes, fontFamilies, radii, spacingValues, pagesVisited, start };
   }
 
   _merge(target, source) {
@@ -310,10 +313,7 @@ class DesignSystemComplianceModule extends BaseModule {
     const maxRadii = moduleCfg.maxRecommendedRadii || DEFAULT_MAX_RECOMMENDED_RADII;
 
     if (stats.pagesVisited === 0) {
-      result.addCheck('design-system-compliance:no-pages', true, {
-        severity: 'info',
-        message: `No pages could be crawled at ${baseUrl}`,
-      });
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — the design system was not checked`);
       return;
     }
 

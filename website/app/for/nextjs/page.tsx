@@ -4,10 +4,12 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 const DESCRIPTION = `Next.js-aware checks from GateTest's ${TOTAL_MODULES}-module engine: App Router conventions, import cycles, TypeScript strict mode, performance budgets, security headers, NEXT_PUBLIC_* exposure, accessibility. AI-powered fixes at the Scan + Fix tier and above.`;
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "Code Quality for Next.js Apps — GateTest",
   description: DESCRIPTION,
   keywords: [
@@ -30,7 +32,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const nextjsModules = [
   {
@@ -206,9 +208,7 @@ export default function NextJsPage() {
         }
         actions={
           <>
-            <Link href="/" className="btn-cta px-6 py-3 text-sm">
-              Scan My Next.js App — From $29
-            </Link>
+            <ScanCta href="/" className="btn-cta px-6 py-3 text-sm" label="Scan My Next.js App" />
             <Link href="/" className="btn-secondary px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -278,12 +278,10 @@ export default function NextJsPage() {
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
             {TOTAL_MODULES} modules, App Router awareness, AI-powered review from the Full tier ($99) up, and AI auto-fix PRs at the Scan + Fix tier ($199) and Forensic Scan ($399). One price per scan, no seats.
           </p>
-          <Link href="/" className="btn-cta px-8 py-4">
-            Scan My Next.js App — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/" className="btn-cta px-8 py-4" label="Scan My Next.js App" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time charge at checkout for per-scan tiers — no per-seat licensing. Continuous ($49/mo) is optional if you want every push scanned.
-          </p>
+          </p></PaidOnly>
         </div>
         <p className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-muted">
           <span>Also for:</span>
