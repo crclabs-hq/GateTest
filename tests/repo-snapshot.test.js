@@ -292,8 +292,8 @@ describe('gitlab.com fetch-layer wiring', () => {
     // gitlab is matched before the gluecron/github owner/repo parse (repo-url.js), which
     // only ever accepts two path segments and would truncate a subgroup path.
     assert.ok(
-      runScanBody.indexOf('GITLAB_URL_RE') < runScanBody.indexOf('parseHostedRepoUrl('),
-      'gitlab.com must be checked before the two-segment owner/repo regexes'
+      runScanBody.indexOf('GITLAB_URL_RE') < runScanBody.indexOf('parseHostedRepoUrl(repoUrl)'),
+      'gitlab.com must be checked before the owner/repo parser'
     );
   });
 

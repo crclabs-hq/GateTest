@@ -35,26 +35,16 @@ function previewPost({ glcAnswer, pat = true } = {}) {
   return { post, log };
 }
 
-describe('POST /api/scan/preview: the host is the pasted URL\'s parsed host', () => {
-  for (const ping of [429, 503, 404, 401]) {
-    it(`Gluecron URL, every Gluecron read answers ${ping}, GitHub PAT configured: zero GitHub requests, no clean result`, async () => {
+describe('POST /api/scan/preview: the host is the pasted URL\'s parsed host, and the read is anonymous', () => {
+  for (const ping of [200, 429, 503, 404, 401]) {
+    it(`Gluecron URL, Gluecron answering ${ping}, server credentials configured: no request to either host (an anonymous reader holds no Gluecron credential), an error and no clean result`, async () => {
       const { post, log } = previewPost({ glcAnswer: () => ping });
       const { body } = await post('https://gluecron.com/o/r');
       assert.equal(log.github.length, 0, `GitHub contacted: ${log.github}`);
-      assert.ok(log.gluecron.length >= 1, 'positive control: the Gluecron recorder saw the request');
-      assert.equal(body.ok, false, 'a refused host is an error, never a scan of other content');
+      assert.equal(log.gluecron.length, 0, `the server's Gluecron token was used: ${log.gluecron}`);
+      assert.equal(body.ok, false, 'an unreadable repository is an error, never a scan of other content');
     });
   }
-
-  it('Gluecron URL, healthy: reads Gluecron only and is a full, clean result', async () => {
-    const { post, log } = previewPost({});
-    const { body } = await post('https://gluecron.com/o/r');
-    assert.deepEqual(log.github, []);
-    assert.ok(log.gluecron.some((u) => u.includes('/contents/')));
-    assert.equal(body.ok, true);
-    assert.equal(body.checked, 'full');
-    assert.equal(body.partial, null);
-  });
 
   it('GitHub URL: reads GitHub only (zero Gluecron requests even with a Gluecron token configured)', async () => {
     const { post, log } = previewPost({});
@@ -77,30 +67,31 @@ describe('POST /api/scan/preview: the host is the pasted URL\'s parsed host', ()
 
   it('a pasted deep link (/o/r/tree/main) still previews, on its own host', async () => {
     const { post, log } = previewPost({});
-    const { body } = await post('https://gluecron.com/o/r/tree/main');
+    const { body } = await post('https://github.com/o/r/tree/main');
     assert.equal(body.ok, true);
-    assert.deepEqual(log.github, []);
+    assert.deepEqual(log.gluecron, []);
   });
 });
 
 describe('POST /api/scan/preview: a file the host refused is not clean', () => {
-  const refuseContents = (p) => (p.includes('/contents/') ? 429 : 200);
-
-  it('Gluecron file read refused: not_checked, the sentence says so, nothing graded as clean', async () => {
-    const { post, log } = previewPost({ glcAnswer: refuseContents });
-    const { body } = await post('https://gluecron.com/o/r');
-    assert.deepEqual(log.github, []);
+  it('GitHub file read refused: not_checked, the sentence says so, nothing graded as clean', async () => {
+    const { post, log } = previewPost({});
+    const ok = global.fetch;
+    global.fetch = async (u) => (/\/contents\/|raw\.githubusercontent/.test(String(u)) ? { ok: false, status: 429, headers: { get: () => null }, json: async () => ({}), text: async () => '' } : ok(u));
+    const { body } = await post('https://github.com/o/r');
+    assert.deepEqual(log.gluecron, []);
     assert.equal(body.ok, true);
     assert.equal(body.checked, 'not_checked');
     assert.equal(body.total, 0);
-    assert.match(body.partial.sentence, /1 files could not be read from the git host \(HTTP 429 x1\)|none of 1 files could be read/);
+    assert.match(body.partial.sentence, /none of 1 files could be read/);
     assert.match(body.partial.sentence, /not a pass/);
-    assert.match(body.nextStep.message, /could be read|could not be read/);
+    assert.match(body.nextStep.message, /could be read/);
   });
 
   it('control: the same repository with a readable file is checked: full', async () => {
     const { post } = previewPost({});
-    const { body } = await post('https://gluecron.com/o/r');
+    const { body } = await post('https://github.com/o/r');
     assert.equal(body.checked, 'full');
+    assert.equal(body.partial, null);
   });
 });

@@ -445,7 +445,7 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
   it('the paid callers wrap on verified payment only (route pins)', () => {
     const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
     const run = read('website/app/api/scan/run/route.ts');
-    assert.match(run, /result = await scanRepo\(host, owner, repo, tier \|\| "quick", !isAdmin\)/);
+    assert.match(run, /result = await scanRepo\(parsedRepo\.host, owner, repo, tier \|\| "quick", !isAdmin, credential\)/);
     assert.match(run, /await withPaidRun\(paid, \(\) => runEngineForTier\(/);
     assert.equal((run.match(/scanRepo\(/g) || []).length, 2, 'one definition, one call');
     assert.match(read('website/app/api/scan/fix/route.ts'), /withPaidRun<NextResponse>\(!isAdmin, \(\) => \(runWithTracker\(/);

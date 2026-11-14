@@ -204,13 +204,13 @@ describe('GT-F.67: a typo\'d repository is "not found", never "our credential wa
     await assert.rejects(loadRepoFiles('acme', 'app', 'no-such-branch', BOX_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), /repository or ref not found \(check the owner, name and ref\)/);
   });
 
-  it('Gluecron configured: it is asked (no GitHub credential), and when it cannot see the repo either the answer is still not found', async () => {
+  it('Gluecron configured: it is asked (no GitHub credential); an UNREACHABLE host is reported as unreachable, never as "not found" (AUDIT-4; a host that answers 404 stays not-found: tests/git-host-read-honesty.test.js)', async () => {
     boxEnv();
     process.env.GLUECRON_API_TOKEN = 'glc_token';
     const stub = makeGithub(deadBoxWorld(() => archiveResponse(404)));
     global.fetch = stub;
     const { loadRepoFiles, isRepoNotFound } = loadGluecronClient();
-    await assert.rejects(loadRepoFiles('acme', 'typo-repo', 'HEAD', BOX_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => isRepoNotFound(err));
+    await assert.rejects(loadRepoFiles('acme', 'typo-repo', 'HEAD', BOX_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => err.code === 'git-host-read-failed' && err.kind === 'unreachable' && !isRepoNotFound(err));
     assert.deepStrictEqual(stub.requests.filter((r) => r.auth), [], 'GitHub never sees a credential after its own 404');
   });
 });

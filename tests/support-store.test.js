@@ -146,7 +146,8 @@ describe('own account only — an identifier in the input never reads', () => {
   it('the chat route passes the session, never a body field, as identity', () => {
     const route = fs.readFileSync(path.join(ROOT, 'website/app/api/chat/route.ts'), 'utf8');
     assert.match(route, /session: sessionOf\(req\)/);
-    assert.match(route, /verifyCustomerSession\(req\.cookies\.get\(CUSTOMER_COOKIE_NAME\)\?\.value, secret\)/);
+    assert.match(route, /accountFromToken\(req\.cookies\.get\(CUSTOMER_COOKIE_NAME\)\?\.value, secret\)/);
+    assert.match(route, /account\.state === "verified" \? \{ email: account\.email \} : null/, 'only a verified address is the owner');
     const handler = fs.readFileSync(path.join(ROOT, 'website/app/lib/support/chat-handler.js'), 'utf8');
     assert.match(handler, /ownAccountFacts\(sql, sessionEmail\)/);
     assert.doesNotMatch(handler, /ownAccountFacts\(sql, (?:body|contact)/);

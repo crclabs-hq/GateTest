@@ -226,15 +226,22 @@ describe('/api/dashboard returns no score and says why for a stored cut scan', (
 
   async function dashboard(scanRows) {
     let call = 0;
+    const customerSession = {
+      getOAuthConfig: () => ({ ok: true, config: { sessionSecret: 's' } }),
+      verifyCustomerSession: () => ({ e: 'a@b.co', ev: true }), // a verified session: the dashboard only reads a verified address's scans
+      CUSTOMER_COOKIE_NAME: 'c',
+    };
+    const verifiedAccount = loadTsRoute('app/lib/verified-account.ts', {
+      'next/headers': { cookies: async () => ({ get: () => ({ value: 'tok' }) }) },
+      'next/server': nextServer,
+      './customer-session': customerSession,
+    });
     const route = loadTsRoute('app/api/dashboard/route.ts', {
       'next/server': nextServer,
       'next/headers': { cookies: async () => ({ get: () => ({ value: 'tok' }) }) },
       '../../lib/db': { getDb: () => async () => (call++ === 0 ? scanRows : []) },
-      '../../lib/customer-session': {
-        getOAuthConfig: () => ({ ok: true, config: { sessionSecret: 's' } }),
-        verifyCustomerSession: () => ({ e: 'a@b.co' }),
-        CUSTOMER_COOKIE_NAME: 'c',
-      },
+      '../../lib/customer-session': customerSession,
+      '../../lib/verified-account': verifiedAccount,
       '@/app/lib/password-auth-http': { csrfOk: () => true },
       '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
     });

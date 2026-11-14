@@ -1,78 +1,62 @@
 'use strict';
 
 /**
- * URL -> { host, owner, repo }: the ONE place a repository URL becomes a host
- * decision for a scan (Doctrine 4, 5). The host decides which platform is read
- * and which credential is sent, so the match is on the parsed hostname, never on
- * a substring of the text: `https://github.com/gluecron.com/x/y` is GitHub, and
- * `https://evil.test/gluecron.com/o/r` is nothing.
+ * A repository URL a person typed or a client posted, understood by exact host
+ * (AUDIT-4): ONE definition for the admin Repo Scan tab and the scan route, so
+ * the tab can never reject an address the route accepts, and neither can match
+ * a host name as a substring of a path or a longer label.
  *
- * Accepted: http(s) (the queue's own recogniser, scan-worker.js isGitRepoUrl,
- * accepts both; reads go over our own HTTPS API calls whatever the scheme says)
- * or a scheme-less `host/owner/repo` (the checkout accepts any text containing
- * the host name, so paid scans can arrive that way). The hostname must equal,
- * after lower-casing and one trailing dot, a domain from scan-history-store's
- * SCAN_HOSTS (`www.` is allowed for GitHub only, as isGitRepoUrl allows it).
- * The path must be exactly /owner/repo, optional `.git`, optional trailing slash.
- * Rejected: ssh / git / scp-style forms, userinfo, any port, extra path segments,
- * encoded or `..` segments. A rejected URL is invalid, never guessed at.
+ * Both git hosts are first-class (CLAUDE.md: a host-specific feature ships with
+ * its twin). Pure CommonJS: the client tab and the server route import it.
  */
 
-const { hostDomainOf } = require('./scan-history-store');
+const HOSTS = Object.freeze({
+  'github.com': 'github',
+  'www.github.com': 'github',
+  'gluecron.com': 'gluecron',
+  'www.gluecron.com': 'gluecron',
+});
+const SEGMENT = /^[A-Za-z0-9._-]{1,100}$/;
 
-const DOMAINS = { github: hostDomainOf('github'), gluecron: hostDomainOf('gluecron') };
-const SEGMENT = /^[A-Za-z0-9._-]+$/;
-const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
-
-function hostKindOf(hostname) {
-  const h = hostname.toLowerCase().replace(/\.$/, '');
-  if (h === DOMAINS.gluecron) return 'gluecron';
-  if (h === DOMAINS.github || h === `www.${DOMAINS.github}`) return 'github';
-  return null;
-}
-
-function segmentOk(s) {
-  return SEGMENT.test(s) && s !== '.' && s !== '..' && s.toLowerCase() !== '.git';
-}
-
-function parse(raw, exact) {
+/**
+ * The ONE rule for an address typed without a scheme (checkout accepts and stores
+ * "github.com/acme/widgets" as typed): prefix https://. paid-session.js binds with the
+ * same helper, so the binding and the scan can never read one string two ways.
+ * A schemeless address must start with a bare host token (letters, digits, dots,
+ * hyphens, optional :port) followed by / ? # or the end: userinfo ("a@github.com/..."),
+ * the scp form ("git@github.com:a/b"), a leading "//" and backslashes are not addresses.
+ * @param {unknown} raw
+ * @returns {string | null} an absolute URL string, or null when it is not an address
+ */
+function withScheme(raw) {
   if (typeof raw !== 'string') return null;
-  const text = raw.trim();
-  if (!text || text.length > 300) return null;
-  let u;
-  try { u = new URL(SCHEME.test(text) ? text : `https://${text}`); } catch { return null; }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  if (u.username || u.password || u.port) return null;
-  const host = hostKindOf(u.hostname);
-  if (!host) return null;
-  const m = exact
-    ? u.pathname.match(/^\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/)
-    : u.pathname.match(/^\/([^/]+)\/([^/]+?)(?:\.git)?(?:\/.*)?$/);
-  if (!m || !segmentOk(m[1]) || !segmentOk(m[2])) return null;
-  return { host, owner: m[1], repo: m[2] };
+  const s = raw.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s;
+  return /^[A-Za-z0-9.-]+(:\d+)?([/?#]|$)/.test(s) ? `https://${s}` : null;
 }
 
 /**
- * The strict form: path exactly /owner/repo.
  * @param {unknown} raw
- * @returns {{host:'github'|'gluecron', owner:string, repo:string}|null}
+ * @returns {{ host: 'github' | 'gluecron', owner: string, repo: string } | null}
  */
 function parseHostedRepoUrl(raw) {
-  return parse(raw, true);
+  if (typeof raw !== 'string' || raw.length > 300) return null;
+  const full = withScheme(raw);
+  if (full === null) return null;
+  let url;
+  try { url = new URL(full); } catch { return null; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  // The host decides which platform is read and which credential is sent: no
+  // userinfo (`https://gluecron.com@github.com/o/r`) and no explicit port.
+  if (url.username || url.password || url.port) return null;
+  const host = HOSTS[url.hostname.toLowerCase()];
+  if (!host) return null;
+  const segments = url.pathname.split('/').filter(Boolean);
+  if (segments.length < 2) return null;
+  const owner = segments[0];
+  const repo = segments[1].replace(/\.git$/i, '');
+  if (!SEGMENT.test(owner) || !SEGMENT.test(repo) || owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  return { host, owner, repo };
 }
 
-/**
- * The link form, for a page the visitor copied from the browser
- * (`/owner/repo/tree/main`, `/owner/repo/issues/3`): the same hostname and
- * segment rules, but the path may continue after owner/repo. The host is still
- * the parsed hostname, never a substring, and owner/repo are the first two
- * segments. Not for stored URLs or anything the worker re-parses: those use the
- * strict form.
- * @param {unknown} raw
- * @returns {{host:'github'|'gluecron', owner:string, repo:string}|null}
- */
-function parseHostedRepoLink(raw) {
-  return parse(raw, false);
-}
-
-module.exports = { parseHostedRepoUrl, parseHostedRepoLink };
+module.exports = { parseHostedRepoUrl, withScheme };

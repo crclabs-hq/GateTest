@@ -9,35 +9,29 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseHostedRepoUrl, parseHostedRepoLink } = require('../website/app/lib/repo-url');
+const { parseHostedRepoUrl } = require('../website/app/lib/repo-url');
 const { parseRepo, customerOwnsRepo } = require('../website/app/lib/repo-ownership');
 const { loadRoute } = require('./helpers/route-harness');
 
 const ROOT = path.resolve(__dirname, '..');
 
-// ── repo-url.js: strict vs link ────────────────────────────────────────────
-describe('repo-url.js: the link form keeps a pasted deep link, with the same host rules', () => {
+// ── repo-url.js: the one reader ────────────────────────────────────────────
+describe('repo-url.js: exact host, owner and repo from the first two segments', () => {
   const rows = [
-    ['https://github.com/o/r', 'github', 'o', 'r', true],
-    ['https://gluecron.com/o/r.git', 'gluecron', 'o', 'r', true],
-    ['github.com/o/r', 'github', 'o', 'r', true],
-    ['https://github.com/o/r/tree/main/src', 'github', 'o', 'r', false],
-    ['https://gluecron.com/o/r/issues/3?x=1#y', 'gluecron', 'o', 'r', false],
+    ['https://github.com/o/r', 'github', 'o', 'r'],
+    ['https://gluecron.com/o/r.git', 'gluecron', 'o', 'r'],
+    ['github.com/o/r', 'github', 'o', 'r'],
+    ['https://github.com/o/r/tree/main/src', 'github', 'o', 'r'],
+    ['https://gluecron.com/o/r/issues/3?x=1#y', 'gluecron', 'o', 'r'],
   ];
-  for (const [url, host, owner, repo, strictOk] of rows) {
-    it(`${url}`, () => {
-      assert.deepEqual(parseHostedRepoLink(url), { host, owner, repo });
-      assert.deepEqual(parseHostedRepoUrl(url), strictOk ? { host, owner, repo } : null);
-    });
+  for (const [url, host, owner, repo] of rows) {
+    it(`${url}`, () => assert.deepEqual(parseHostedRepoUrl(url), { host, owner, repo }));
   }
   for (const bad of ['https://evil.test/github.com/o/r', 'https://github.com.evil.test/o/r', 'https://gluecron.com@github.com/o/r', 'https://github.com:8443/o/r', 'git@github.com:o/r.git', 'ssh://git@github.com/o/r', 'https://github.com/o', 'https://github.com/', 'https://github.com/o/%2e%2e', '']) {
-    it(`both refuse ${JSON.stringify(bad)}`, () => {
-      assert.equal(parseHostedRepoLink(bad), null);
-      assert.equal(parseHostedRepoUrl(bad), null);
-    });
+    it(`refuses ${JSON.stringify(bad)}`, () => assert.equal(parseHostedRepoUrl(bad), null));
   }
   it('control: a host name inside the path is the path of the real host, not the host', () => {
-    assert.deepEqual(parseHostedRepoLink('https://github.com/gluecron.com/y'), { host: 'github', owner: 'gluecron.com', repo: 'y' });
+    assert.deepEqual(parseHostedRepoUrl('https://github.com/gluecron.com/y'), { host: 'github', owner: 'gluecron.com', repo: 'y' });
   });
 });
 
@@ -110,7 +104,7 @@ describe('checkout repoUrl check: before and after', () => {
     ['https://www.github.com/o/r', true, true],
     ['https://github.com/o/r.git', true, true],
     ['https://github.com/o/r/', true, true],
-    ['https://github.com/o/r/tree/main', true, false], // the worker's strict reader refuses it after payment
+    ['https://github.com/o/r/tree/main', true, true], // the paid scan's reader reads o/r from a deep link
     ['https://github.com/o', true, false],
     ['https://evil.test/github.com/o/r', true, false],
     ['https://github.com.evil.test/o/r', true, false],

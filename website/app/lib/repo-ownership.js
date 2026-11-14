@@ -1,6 +1,6 @@
 'use strict';
 
-const { parseHostedRepoLink } = require('./repo-url');
+const { parseHostedRepoUrl } = require('./repo-url');
 const { hostDomainOf } = require('./scan-history-store');
 /**
  * Does this signed-in customer own this repository? (tenant scoping)
@@ -31,7 +31,7 @@ const { hostDomainOf } = require('./scan-history-store');
 function parseRepo(repoUrl) {
   if (typeof repoUrl !== 'string' || repoUrl.length > 300) return null;
   if (!/^https:\/\//i.test(repoUrl.trim())) return null;
-  const parsed = parseHostedRepoLink(repoUrl);
+  const parsed = parseHostedRepoUrl(repoUrl);
   if (!parsed) return null;
   const domain = parsed.host === 'github' ? 'github.com' : hostDomainOf('gluecron');
   const owner = parsed.owner.toLowerCase();

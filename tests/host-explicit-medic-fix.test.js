@@ -112,7 +112,7 @@ describe('fix route: an unreadable file stops the fix with a clear error', () =>
       assert.doesNotMatch(src, /\bfetchBlob\b/);
     });
     it('the host is the URL\'s parsed host and reaches auth, both file reads, the tree and the hydrator', () => {
-      assert.match(src, /const parsedRepo = parseHostedRepoLink\(repoUrl\);/);
+      assert.match(src, /const parsedRepo = parseHostedRepoUrl\(repoUrl\);/);
       assert.match(src, /const \{ host, owner, repo \} = parsedRepo;/);
       assert.match(src, /resolveRepoAuth\(owner, repo, \{ host \}\)/);
       assert.equal((src.match(/readBlob\(owner, repo, filePath, "", token, \{ host \}\)/g) || []).length, 2);

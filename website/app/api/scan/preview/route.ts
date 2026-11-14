@@ -29,7 +29,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { type RepoFile } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
-import { loadRepoFiles, resolveRepoAuth, type ReadCoverage } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, withoutServerCredential, type ReadCoverage } from "@/app/lib/gluecron-client";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { createFreeSuiteGuard, freeSuiteLimitWords, FREE_SUITE_RATE_LIMIT_MS } from "@/app/lib/free-suite-limit";
@@ -48,8 +48,8 @@ const freeSuite = require("@/app/lib/free-suite") as {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { parseHostedRepoLink } = require("@/app/lib/repo-url") as {
-  parseHostedRepoLink: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withReadCoverage } = require("@/app/lib/read-coverage") as {
@@ -129,7 +129,7 @@ export async function POST(req: NextRequest) {
 
   // The URL's PARSED host decides which platform is read and which credential is
   // sent (repo-url.js, the one definition), never a substring of the text.
-  const parsed = parseHostedRepoLink(repoUrl);
+  const parsed = parseHostedRepoUrl(repoUrl);
   if (!parsed) {
     return NextResponse.json(
       { ok: false, error: "expected a github.com or gluecron.com URL", hint: "e.g. https://github.com/vercel/next.js" },
@@ -141,23 +141,11 @@ export async function POST(req: NextRequest) {
   const startTime = Date.now();
   const deadline = startTime + HARD_DEADLINE_MS;
 
-  let auth;
-  try {
-    auth = await resolveRepoAuth(owner, repo, { host });
-  } catch (err) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "could not authenticate repo access",
-        hint: err instanceof Error ? err.message : "auth provider unreachable",
-      },
-      { status: 503 }
-    );
-  }
-  // No git-host token is NOT a dead end for a public repo: fetchTree/fetchBlob
-  // fall back to the anonymous public archive (repo-snapshot.js), so the free
-  // funnel no longer depends on any credential being alive (KI #100/#101).
-  const token = auth.token || "";
+  // A visitor on the free funnel is anonymous: the read never uses the server's own
+  // git token, on any rung (gluecron-client.ts withoutServerCredential), so it reaches
+  // exactly what an anonymous reader of the URL's own host can. Public repos need no
+  // credential (the anonymous public archive, repo-snapshot.js).
+  const token = "";
 
   // One archive read for tree + contents (credentialed → anonymous → per-blob
   // API), capped to the free suite's file budget. The selection — sources plus
@@ -167,12 +155,12 @@ export async function POST(req: NextRequest) {
   let fileContents: RepoFile[] = [];
   let readCoverage: ReadCoverage | null = null;
   try {
-    const loaded = await loadRepoFiles(owner, repo, "HEAD", token, {
+    const loaded = await withoutServerCredential(host, token, () => loadRepoFiles(owner, repo, "HEAD", token, {
       maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
       filter: freeSuite.isFreeSuiteSource,
       deadlineMs: deadline,
       host,
-    });
+    }));
     files = loaded.paths;
     fileContents = loaded.fileContents;
     readCoverage = loaded.readCoverage ?? null;

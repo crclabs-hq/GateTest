@@ -28,7 +28,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runScan } from "@/app/lib/scan-executor";
 import { trackFunnel } from "@/app/lib/adoption-track";
-import { resolveBaseBranchSha, resolveRepoAuth } from "@/app/lib/gluecron-client";
+import { resolveBaseBranchSha, withoutServerCredential } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
@@ -135,7 +135,9 @@ export async function POST(req: NextRequest) {
   // GT-D.1: the first step of playground -> claim -> checkout, booked with the
   // channel the visitor arrived by. Best effort; never fails the scan.
   await trackFunnel(req, "playground", { kind: "scan", id: scanId });
-  const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER);
+  // An anonymous visitor: the read never uses the server's own git token (runScan
+  // enters withoutServerCredential for a supplied credential, even an anonymous one).
+  const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER, { credential: { token: "", source: "anonymous" } });
 
   // Every finding banded by the severity map, most severe first; the grade
   // and the counts read all of them, the response lists the first eight.
@@ -160,8 +162,7 @@ export async function POST(req: NextRequest) {
   // could explain).
   const { host, owner, repo: repoName } = parsedRepo;
   const head = owner && repoName
-    ? await resolveRepoAuth(owner, repoName, { host })
-        .then((auth) => resolveBaseBranchSha(owner, repoName, "", auth.token || ""))
+    ? await withoutServerCredential(host, "", () => resolveBaseBranchSha(owner, repoName, "", ""))
         .catch((err) => ({
           sha: null as string | null,
           defaultBranch: "",

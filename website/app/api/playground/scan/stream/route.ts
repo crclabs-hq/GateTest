@@ -68,14 +68,14 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
-import { resolveRepoAuth, loadRepoFiles, resolveBaseBranchSha, type ReadCoverage } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, resolveBaseBranchSha, withoutServerCredential, type ReadCoverage } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { parseHostedRepoLink } = require("@/app/lib/repo-url") as {
-  parseHostedRepoLink: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withReadCoverage } = require("@/app/lib/read-coverage") as {
@@ -192,7 +192,7 @@ export async function POST(req: NextRequest) {
   const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
   // The parsed hostname decides the platform (repo-url.js); this surface reads
   // public GitHub repositories only, so any other host is refused here.
-  const parsed = parseHostedRepoLink(repoUrl);
+  const parsed = parseHostedRepoUrl(repoUrl);
   if (!parsed || parsed.host !== "github") {
     return new Response(
       JSON.stringify({ error: "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo" }),
@@ -250,17 +250,18 @@ export async function POST(req: NextRequest) {
       });
 
       try {
-        const auth = await resolveRepoAuth(owner, repo, { host });
-        // No token is fine for a public repo — fetchTree/fetchBlob fall back to
-        // the anonymous public archive (repo-snapshot.js, KI #100/#101).
-        const token = auth.token || "";
+        // A visitor on the free funnel is anonymous: every read below runs with NO
+        // server credential (gluecron-client.ts withoutServerCredential), so it reaches
+        // exactly what an anonymous reader of the URL's own host can. No token is fine
+        // for a public repo: the anonymous public archive serves it (repo-snapshot.js).
+        const token = "";
 
         // F2 — the commit this scan actually read. resolveBaseBranchSha is the
         // one definition of "default branch + its head sha" and works
         // unauthenticated for public repos. It runs alongside the file read so
         // it costs no extra wall-clock; a failure leaves the sha null and the
         // header says "commit not resolved" rather than inventing one.
-        const headPromise = resolveBaseBranchSha(owner, repo, "", token).catch(
+        const headPromise = withoutServerCredential(host, token, () => resolveBaseBranchSha(owner, repo, "", token)).catch(
           (err) => ({
             sha: null as string | null,
             defaultBranch: "",
@@ -279,11 +280,11 @@ export async function POST(req: NextRequest) {
         let fetchMs = 0;
         try {
           const fetchStart = Date.now();
-          const loaded = await loadRepoFiles(owner, repo, "HEAD", token, {
+          const loaded = await withoutServerCredential(host, token, () => loadRepoFiles(owner, repo, "HEAD", token, {
             maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
             filter: freeSuite.isFreeSuiteSource,
             host,
-          });
+          }));
           readCoverage = loaded.readCoverage ?? null;
           fetchMs = Date.now() - fetchStart;
           files = loaded.paths;

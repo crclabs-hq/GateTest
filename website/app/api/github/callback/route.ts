@@ -23,11 +23,8 @@ import { trackInstallation, installationIdOf } from "../../../lib/adoption-track
 // endpoint answered every install with a 307 to a private 10.x address —
 // a dead page for the one customer who just clicked Install.
 import { siteUrl } from "../../../lib/site-url";
-import {
-  getOAuthConfig,
-  verifyCustomerSession,
-  CUSTOMER_COOKIE_NAME,
-} from "../../../lib/customer-session";
+import { getOAuthConfig, CUSTOMER_COOKIE_NAME } from "../../../lib/customer-session";
+import { accountFromToken } from "../../../lib/verified-account";
 // CommonJS helper — imported the same way as gluecron-callback.js
 import {
   ensureInstallationsTable,
@@ -46,10 +43,12 @@ async function getActiveCustomer(): Promise<{ email: string | null; login: strin
 
   const cookieStore = await cookies();
   const token = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value;
-  const session = verifyCustomerSession(token, status.config.sessionSecret);
-  if (!session) return { email: null, login: null, token: null };
+  const account = accountFromToken(token, status.config.sessionSecret);
+  if (account.state === "signed_out") return { email: null, login: null, token: null };
 
-  return { email: session.e || null, login: session.u || null, token: typeof session.a === "string" && session.a ? session.a : null };
+  // The e-mail is linked only when the provider verified it; the login and the
+  // repository token are the GitHub identity and need no e-mail.
+  return { email: account.state === "verified" ? account.email : null, login: account.login, token: account.accessToken };
 }
 
 async function storeInstallation(
