@@ -63,9 +63,15 @@ function createKeyValidator({ apiBase, fetchImpl, now = Date.now }) {
     const hit = cache.get(key);
     if (hit && now() - hit.ts < KEY_CACHE_TTL_MS) return hit.valid;
     try {
-      const res = await fetchImpl(`${apiBase}/api/mcp/validate?key=${encodeURIComponent(key)}`, {
+      // POST with the key in the body: a key in a URL lands in access logs.
+      const res = await fetchImpl(`${apiBase}/api/mcp/validate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key }),
         signal: AbortSignal.timeout(5000),
       });
+      // 429 or any non-ok answer is "could not check", not "invalid".
+      if (res.ok === false) throw new Error(`validate answered ${res.status}`);
       const { valid } = await res.json();
       cache.set(key, { valid: !!valid, ts: now() });
       return !!valid;

@@ -19,13 +19,33 @@
  *   machine call from a CLI, so there is no session for CSRF to protect (the
  *   Origin check in this app guards cookie-authenticated writes, e.g. the
  *   admin guard's `mutating: true`).
- * - Always returns 200 with { valid: boolean } — never 4xx/5xx for bad keys
- *   or a bad body so network errors are distinguishable from "invalid key".
+ * - Returns 200 with { valid: boolean } for every key or body, good or bad,
+ *   so network errors are distinguishable from "invalid key". The one
+ *   exception is the rate limiter: 429 (or 503 never, the limiter fails open)
+ *   with Retry-After and no `valid` field.
  * - Single indexed DB query (<5ms on Neon). MCP server caches result for
  *   1 hour so this is called at most once per hour per running process.
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+
+// Unauthenticated endpoint that answers valid/invalid for a secret, so it is
+// rate limited per client address on BOTH methods, in the shared database
+// (never per process). publicApi is 30/min: an honest MCP server validates once
+// per start and caches the answer for an hour, so it never gets near it.
+// failMode "open": a limiter-store outage falls back to per-instance counts and
+// is logged, so paying MCP users are not locked out by a database blip, and
+// guessing stays bounded (per instance) and impractical anyway (64 hex chars
+// of key). Over the limit the answer is 429 + Retry-After with NO valid field:
+// clients treat a non-ok response as "could not check", not as "invalid".
+const _limiter = dbLimiter({ namespace: "mcp-validate", preset: "publicApi", failMode: "open" });
+
+async function limited(req: NextRequest): Promise<NextResponse | null> {
+  const rl = await _limiter.guard(req);
+  if (rl.allowed) return null;
+  return NextResponse.json(rl.body, { status: rl.status ?? 429, headers: rl.headers as Record<string, string> });
+}
 
 // A real key is 70 chars; anything near this size is not a key. Bounds what a
 // body can make us read.
@@ -54,6 +74,8 @@ async function checkKey(key: string): Promise<boolean> {
 }
 
 export async function POST(req: NextRequest) {
+  const refused = await limited(req);
+  if (refused) return refused;
   let key = "";
   try {
     const declared = Number(req.headers.get("content-length") || 0);
@@ -73,6 +95,8 @@ export async function POST(req: NextRequest) {
 
 /** @deprecated The key travels in the URL. Use POST with a JSON body. */
 export async function GET(req: NextRequest) {
+  const refused = await limited(req);
+  if (refused) return refused;
   const key = new URL(req.url).searchParams.get("key") ?? "";
   return NextResponse.json({ valid: await checkKey(key) }, { headers: { Deprecation: "true" } });
 }

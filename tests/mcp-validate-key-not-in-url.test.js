@@ -10,17 +10,21 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('node:vm');
 const { loadTsRoute, ROOT } = require('./helpers/load-ts-route');
+const realLimiter = require(path.join(ROOT, 'website/app/lib/db-rate-limit.js'));
 
 const GOOD = 'gtmcp_' + 'a'.repeat(64);
 const INACTIVE = 'gtmcp_' + 'b'.repeat(64);
 
-function route({ dbThrows = false } = {}) {
+function route({ dbThrows = false, limiter } = {}) {
   const lookups = [];
+  const limiterOpts = [];
   return {
+    limiterOpts,
     lookups,
     mod: loadTsRoute('app/api/mcp/validate/route.ts', {
       'next/server': { NextResponse: { json: (body, init = {}) => ({ body, status: init.status || 200, headers: init.headers || {} }) } },
       '@/app/lib/db': { getDb: () => ({}) },
+      '@/app/lib/db-rate-limit': { dbLimiter: (opts) => { limiterOpts.push(opts); return limiter || { guard: async () => ({ allowed: true }) }; } },
       '@/app/lib/mcp-subscription-store': {
         findByApiKey: async (_db, key) => {
           lookups.push(key);
@@ -112,7 +116,7 @@ function loadClient(fetchImpl) {
 
 test('client: validates with POST, key only in the JSON body, never in the URL', async () => {
   let seen;
-  const ctx = loadClient(async (url, init) => { seen = { url, init }; return { json: async () => ({ valid: true }) }; });
+  const ctx = loadClient(async (url, init) => { seen = { url, init }; return { ok: true, status: 200, json: async () => ({ valid: true }) }; });
   assert.equal(await ctx.isKeyValid(), true);
   assert.equal(seen.url, 'https://api.example/api/mcp/validate');
   assert.ok(!seen.url.includes(GOOD) && !seen.url.includes('key='), 'no key in URL');
@@ -130,8 +134,80 @@ test('client: network failure falls back to the stale cache; no cache means fals
 
 test('client: a short or wrong-prefix key never reaches the network (control)', async () => {
   let calls = 0;
-  const ctx = loadClient(async () => { calls++; return { json: async () => ({ valid: true }) }; });
+  const ctx = loadClient(async () => { calls++; return { ok: true, status: 200, json: async () => ({ valid: true }) }; });
   ctx.process.env.GATETEST_API_KEY = 'gtmcp_short';
   assert.equal(await ctx.isKeyValid(), false);
   assert.equal(calls, 0);
+});
+
+// -- rate limit --------------------------------------------------------------
+const denyingLimiter = {
+  guard: async () => ({ allowed: false, status: 429, body: { error: 'Too many requests', retryAfter: 7 }, headers: { 'Retry-After': '7' } }),
+};
+
+test('limiter: database-backed, own namespace, publicApi preset, fail open', () => {
+  const r = route();
+  assert.deepEqual(r.limiterOpts, [{ namespace: 'mcp-validate', preset: 'publicApi', failMode: 'open' }]);
+});
+
+test('limiter: over the limit, GET and POST answer 429 + Retry-After, no valid field, no lookup', async () => {
+  const { mod, lookups } = route({ limiter: denyingLimiter });
+  for (const r of [await mod.POST(postReq(JSON.stringify({ key: GOOD }))), await mod.GET(getReq(GOOD))]) {
+    assert.equal(r.status, 429);
+    assert.equal(r.headers['Retry-After'], '7');
+    assert.ok(!('valid' in r.body), 'no valid/invalid answer once limited');
+  }
+  assert.deepEqual(lookups, []);
+});
+
+test('control: under the limit the answers are unchanged', async () => {
+  const { mod } = route({ limiter: { guard: async () => ({ allowed: true }) } });
+  assert.deepEqual((await mod.POST(postReq(JSON.stringify({ key: GOOD })))).body, { valid: true });
+  assert.deepEqual((await mod.GET(getReq(GOOD))).body, { valid: true });
+});
+
+test('limiter store error with failMode open: still counts per instance (allows, then limits), never locks out', async () => {
+  const warn = console.warn; console.warn = () => {};
+  try {
+    const l = realLimiter.dbLimiter({
+      namespace: 'mcp-validate-test', preset: { windowMs: 60_000, maxRequests: 2 }, failMode: 'open',
+      getSql: () => { throw new Error('store down'); },
+    });
+    const req = { headers: { get: (k) => (k.toLowerCase() === 'x-forwarded-for' ? '203.0.113.9' : null) } };
+    const a = await l.guard(req);
+    assert.equal(a.allowed, true, 'a store outage does not lock out an honest client');
+    assert.equal((await l.guard(req)).allowed, true);
+    const c = await l.guard(req);
+    assert.equal(c.allowed, false, 'guessing is still bounded per instance');
+    assert.equal(c.status, 429);
+  } finally { console.warn = warn; }
+});
+
+// -- the remote core (server side) uses the same POST form -------------------
+test('mcp-remote-core: POST with the key in the body, no key in the URL; a 429 is not cached as invalid', async () => {
+  const { createKeyValidator } = require(path.join(ROOT, 'website/app/lib/mcp-remote-core.cjs'));
+  const seen = [];
+  let status = 200;
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, init });
+    return { ok: status < 400, status, json: async () => (status === 200 ? { valid: true } : { error: 'limited' }) };
+  };
+  let t = 0;
+  const validate = createKeyValidator({ apiBase: 'https://api.example', fetchImpl, now: () => t });
+  assert.equal(await validate(GOOD), true);
+  assert.equal(seen[0].url, 'https://api.example/api/mcp/validate');
+  assert.ok(!seen[0].url.includes('key='));
+  assert.equal(seen[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(seen[0].init.body), { key: GOOD });
+  t += 61 * 60 * 1000; status = 429; // expired cache, now limited
+  assert.equal(await validate(GOOD), true, 'stale cache served, 429 not read as invalid');
+});
+
+test('client (bin): a 429 is could-not-check: stale cache kept, not cached as invalid', async () => {
+  let status = 200;
+  const ctx = loadClient(async () => ({ ok: status < 400, status, json: async () => (status === 200 ? { valid: true } : { error: 'limited' }) }));
+  assert.equal(await ctx.isKeyValid(), true);
+  ctx._keyCache.ts = 0; status = 429;
+  assert.equal(await ctx.isKeyValid(), true);
+  assert.equal(ctx._keyCache.valid, true);
 });

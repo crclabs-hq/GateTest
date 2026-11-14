@@ -181,6 +181,8 @@ async function isKeyValid() {
         signal: AbortSignal.timeout(5000),
       }
     );
+    // 429 or any non-ok answer is "could not check": throw to the stale-cache path.
+    if (!r.ok) throw new Error(`validate answered ${r.status}`);
     const { valid } = await r.json();
     _keyCache = { valid: !!valid, ts: now };
     return _keyCache.valid;
