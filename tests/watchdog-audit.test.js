@@ -59,7 +59,10 @@ describe('admin-auth — X-Admin-Token header bypass', () => {
 describe('watches/tick — scan tier and admin token', () => {
   const TICK_PATH = path.resolve(__dirname, '../website/app/api/watches/tick/route.ts');
   const fs = require('fs');
-  const src = fs.readFileSync(TICK_PATH, 'utf-8');
+  // The outbound scan calls live in the bounded-call lib (2026-11-14); the
+  // route keeps deriveAdminToken and hands it to them. Pin both files.
+  const CALLS_PATH = path.resolve(__dirname, '../website/app/lib/watch-tick-calls.js');
+  const src = fs.readFileSync(TICK_PATH, 'utf-8') + '\n' + fs.readFileSync(CALLS_PATH, 'utf-8');
 
   it('uses tier:"quick" in the scan/run call body (not "full")', () => {
     // The tick route must send tier:"quick" in the health-check scan body.
@@ -67,13 +70,13 @@ describe('watches/tick — scan tier and admin token', () => {
     // Note: the auto-fix call to /api/scan/fix may still use "full" — only
     // the health-check SCAN call must be quick.
     assert.ok(
-      src.includes('"quick"'),
+      /["']quick["']/.test(src),
       'tick route must use quick tier for scheduled scans — "full" exceeds 60s maxDuration'
     );
     // Verify the scan/run call body specifically says quick
     const scanRunIdx = src.indexOf('/api/scan/run');
     assert.ok(scanRunIdx !== -1, 'tick must call /api/scan/run');
-    const scanCallSection = src.slice(scanRunIdx, scanRunIdx + 300);
+    const scanCallSection = src.slice(scanRunIdx, scanRunIdx + 700);
     assert.ok(
       scanCallSection.includes('quick'),
       'the /api/scan/run call body must include tier:"quick"'
