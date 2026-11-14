@@ -27,18 +27,64 @@ function freePort() {
   });
 }
 
-async function startServer(env) {
-  const port = await freePort();
+// The server binds process.env.PORT as given and prints that number, so it
+// cannot report an OS-chosen port: a closed-then-reused "free port" can be
+// taken by another test file before the child binds it (time-of-check /
+// time-of-use). A start that loses the race (EADDRINUSE on stderr, or the
+// child exits early) is retried whole with a new port, up to 5 attempts. Readiness
+// is the server's own "Running" banner, with a start timeout sized for a
+// heavily loaded machine.
+const START_TIMEOUT_MS = 30000;
+const START_ATTEMPTS = 5;
+
+function stopChild(child) {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    child.once('exit', () => resolve());
+    child.kill();
+  });
+}
+
+function tryStart(env, port) {
   const child = spawn(process.execPath, [SERVER], {
     env: { ...process.env, GATETEST_APP_ID: '1', ...env, PORT: String(port) }, // a dummy App id: the server refuses to start without one
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  await new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('app-server did not start')), 10000);
-    child.stdout.on('data', (d) => { if (/Running/.test(String(d))) { clearTimeout(t); resolve(); } });
-    child.on('exit', (code) => { clearTimeout(t); reject(new Error(`app-server exited ${code}`)); });
+  let stderr = '';
+  return new Promise((resolve) => {
+    let done = false;
+    let t = null;
+    // The server logs and STAYS UP on a bind error (its uncaughtException
+    // handler), so a lost race shows as EADDRINUSE on stderr, not as an exit.
+    child.stderr.on('data', (d) => {
+      stderr += String(d);
+      if (/EADDRINUSE/.test(stderr)) finish(new Error(`port ${port} already in use`));
+    });
+    const finish = (err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      if (!err) return resolve({ child });
+      err.stderr = stderr;
+      stopChild(child).then(() => resolve({ err }));
+    };
+    t = setTimeout(() => finish(Object.assign(new Error(`app-server did not start within ${START_TIMEOUT_MS} ms on port ${port}`), { timeout: true })), START_TIMEOUT_MS);
+    child.stdout.on('data', (d) => { if (/Running/.test(String(d))) finish(); });
+    child.on('error', (e) => finish(e));
+    child.on('exit', (code) => finish(new Error(`app-server exited ${code} on port ${port}`)));
   });
-  return { port, stop: () => new Promise((r) => { child.once('exit', r); child.kill(); }) };
+}
+
+async function startServer(env) {
+  let last;
+  for (let attempt = 1; attempt <= START_ATTEMPTS; attempt++) {
+    const port = await freePort();
+    const r = await tryStart(env, port);
+    if (r.child) return { port, stop: () => stopChild(r.child) };
+    last = r.err;
+    if (last.timeout) break; // a slow start is not a collision: do not stack 30 s waits
+  }
+  throw new Error(`${last.message}; stderr: ${last.stderr || '(empty)'}`);
 }
 
 async function post(port, body, headers = {}) {

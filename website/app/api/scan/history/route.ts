@@ -46,6 +46,7 @@ export async function GET(req: NextRequest) {
     ) {
       return NextResponse.json({ history: [] });
     }
-    return NextResponse.json({ error: msg }, { status: 500 });
+    console.error("[api/scan/history] HISTORY_READ_FAILED:", msg);
+    return NextResponse.json({ error: "scan history is unavailable", code: "HISTORY_READ_FAILED" }, { status: 500 });
   }
 }

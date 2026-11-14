@@ -36,8 +36,10 @@
  * This file is deliberately self-contained — no import of `github-app.ts`.
  */
 
+import crypto from "crypto";
 import https from "https";
 import http from "http";
+import { AsyncLocalStorage } from "async_hooks";
 import { URL } from "url";
 
 // A credential is bound to its host (host-credential.js, the one definition):
@@ -72,7 +74,30 @@ function fetchWithTimeout(url: string, options?: RequestInit): Promise<Response>
   );
 }
 
+/**
+ * "No server credential" mode: the ONE definition of the rule that a read on behalf of a
+ * customer never uses the operator's own git-host token.
+ *
+ * `withoutServerCredential(host, supplied, fn)` runs `fn` (and everything it awaits) with:
+ *   - host "github": the other host's API is never reached at all (gluecronApi refuses before
+ *     any request), so a repository that exists only on the other host is not read and no
+ *     Authorization header of ours leaves the box;
+ *   - host "gluecron": the git-host API is called with `supplied` when it is a Gluecron
+ *     credential, otherwise it is not called (that API is PAT-only), and no GitHub read is
+ *     attempted for a repository that lives on the other host;
+ *   - never process.env.GLUECRON_API_TOKEN, whatever the caller passed.
+ * The admin/operator path does not enter this scope and keeps today's behaviour. Scoped by
+ * async context, not module state (Forbidden #2: nothing is shared between requests).
+ */
+const readScope = new AsyncLocalStorage<{ host: "github" | "gluecron"; supplied: string }>();
+
+export function withoutServerCredential<T>(host: "github" | "gluecron", supplied: string, fn: () => Promise<T>): Promise<T> {
+  return readScope.run({ host, supplied }, fn);
+}
+
 function getToken(): string {
+  const scope = readScope.getStore();
+  if (scope) return scope.host === "gluecron" && hostCredential.isGluecronToken(scope.supplied) ? scope.supplied : "";
   return process.env.GLUECRON_API_TOKEN || "";
 }
 
@@ -104,6 +129,70 @@ export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
   return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "repo-not-found";
 }
 
+/**
+ * Why a read of the git host failed, as a typed outcome (AUDIT-4). loadRepoFiles
+ * used to turn EVERY failure of the host read into RepoNotFoundError, so a
+ * rejected credential, a host outage and a timeout all dead-lettered as
+ * "repository or ref not found" (58 of 58 hosted scans, 2026-11-11).
+ *   credential_rejected  the host answered 401/403: our configuration, not the repo
+ *   no_credential        we hold no git-host credential
+ *   host_error           5xx, or 200 with no tree: the host, not the repo
+ *   unreachable          network error or timeout
+ *   tree_refused         the repo metadata reads (200) but the tree at the ref does not (404)
+ *   ref_moved            the commit is no longer the head of the branch it was queued from
+ * A plain "not found" with no readable metadata stays RepoNotFoundError.
+ */
+export type GitHostReadKind =
+  | "credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved";
+
+export type RefKind = "commit_sha" | "branch" | "head";
+
+export function refKindOf(ref: string): RefKind {
+  if (!ref || ref === "HEAD") return "head";
+  return /^[0-9a-f]{40}$/i.test(ref) ? "commit_sha" : "branch";
+}
+
+function refLabel(ref: string): string {
+  const kind = refKindOf(ref);
+  if (kind === "head") return "the default branch head";
+  return `${kind === "commit_sha" ? "commit sha" : "branch name"} ${ref}`;
+}
+
+export class GitHostReadError extends Error {
+  readonly code = "git-host-read-failed";
+  readonly kind: GitHostReadKind;
+  readonly httpStatus: number;
+  readonly refKind: RefKind;
+  readonly target: string;
+  /** the repository was not read: report "not checked", never a finding or a pass */
+  readonly notChecked = true;
+  constructor(kind: GitHostReadKind, owner: string, repo: string, ref: string, httpStatus: number, detail = "") {
+    const t = `${owner}/${repo}`;
+    let msg: string;
+    if (kind === "credential_rejected") msg = `The git host rejected our credential for ${t} (HTTP ${httpStatus}): this is our configuration, not your repository`;
+    else if (kind === "no_credential") {
+      // Under "no server credential" the missing credential is the CUSTOMER's, not ours: say the access this scan has cannot read it.
+      msg = readScope.getStore()
+        ? `${t} is not readable with the access this scan has: it is private or access was not granted. Sign in as the repository's owner, or install the GateTest App on it`
+        : `GateTest has no git-host credential configured, so it could not read ${t}: this is our configuration, not your repository`;
+    }
+    else if (kind === "host_error") msg = `The git host answered ${httpStatus ? `HTTP ${httpStatus}` : "an unusable response"}${detail ? ` (${detail})` : ""} while reading ${t}: a problem on the host, not a problem with your repository`;
+    else if (kind === "unreachable") msg = `The git host could not be reached while reading ${t} (${detail || "network error"}): not a problem with your repository`;
+    else if (kind === "tree_refused") msg = `The repository ${t} is readable but the tree at ${refLabel(ref)} was refused or not found (HTTP ${httpStatus})`;
+    else msg = `commit ${ref} is no longer the head of ${detail}: it was not scanned (GateTest never scans a different commit than the one queued)`;
+    super(msg);
+    this.name = "GitHostReadError";
+    this.kind = kind;
+    this.httpStatus = httpStatus;
+    this.refKind = refKindOf(ref);
+    this.target = t;
+  }
+}
+
+export function isGitHostReadError(err: unknown): err is GitHostReadError {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "git-host-read-failed";
+}
+
 /** The HTTP status a failed archive read carried (repo-snapshot.js `httpError`), or 0. */
 function archiveStatus(err: unknown): number {
   const status = typeof err === "object" && err !== null ? (err as { httpStatus?: unknown }).httpStatus : 0;
@@ -125,6 +214,7 @@ function isGitHubToken(token: string): boolean {
  * then anonymous, and the anonymous GitHub rungs below are the only ones left.
  */
 function readsFromGitHub(token: string): boolean {
+  if (readScope.getStore()?.host === "gluecron") return false; // a repository on the other host is never read from this one
   if (hostCredential.isGluecronToken(token)) return false;
   return !getToken() || hostCredential.isGithubToken(token);
 }
@@ -188,6 +278,8 @@ export async function gluecronApi(
   path: string,
   body?: Record<string, unknown>
 ): Promise<GluecronApiResponse> {
+  const scope = readScope.getStore();
+  if (scope?.host === "github") throw new Error("the git host was not consulted: a github repository is read without the server credential");
   const token = getToken();
   const baseUrl = getBaseUrl();
   const payload = body ? JSON.stringify(body) : undefined;
@@ -320,6 +412,8 @@ const SNAPSHOT_MEMO_MAX = 16;
 const snapshotMemo = new Map<string, { expires: number; promise: Promise<Snapshot> }>();
 
 function publicSnapshot(owner: string, repo: string, ref: string): Promise<Snapshot> {
+  // The anonymous archive is GitHub's: a repository on the other host is never read from it.
+  if (readScope.getStore()?.host === "gluecron") return Promise.reject(new Error("no anonymous archive for a repository on this git host"));
   const key = `${owner}/${repo}@${ref || "HEAD"}`;
   const now = Date.now();
   const hit = snapshotMemo.get(key);
@@ -365,6 +459,34 @@ function treeUnreadable(
 ): string {
   const cause = githubFailure ? `${githubFailure}; fallback ${fallbackFailure}` : fallbackFailure;
   return `Could not read the file tree for ${owner}/${repo}: ${cause}`;
+}
+
+/** What a git-host HTTP status means for a read, before any second probe. */
+function outcomeOfStatus(status: number): { kind: GitHostReadKind | "not_found"; status: number; detail: string } {
+  if (status === 401 || status === 403) return { kind: "credential_rejected", status, detail: "" };
+  if (status === 404) return { kind: "not_found", status, detail: "" };
+  return { kind: "host_error", status, detail: "" };
+}
+
+/**
+ * The error a failed git-host tree read throws: typed for every cause except a
+ * 404, which stays a plain Error carrying the composed text until
+ * loadRepoFiles has had the chance to tell "not found" from "readable but the
+ * tree was refused" (one metadata probe, failure path only).
+ */
+function hostReadError(
+  owner: string,
+  repo: string,
+  ref: string,
+  outcome: { kind: GitHostReadKind | "not_found"; status: number; detail: string } | null,
+  composed: string,
+): Error {
+  if (outcome && outcome.kind !== "not_found") {
+    return new GitHostReadError(outcome.kind, owner, repo, ref, outcome.status, outcome.detail);
+  }
+  const err = new Error(composed) as Error & { hostNotFound?: boolean };
+  err.hostNotFound = outcome !== null;
+  return err;
 }
 
 /** GitHub REST headers — anonymous when `token` is empty. */
@@ -516,20 +638,23 @@ async function fetchTreeWithMetadata(
   }
 
   let gluecronFailure: string | null = null;
+  let hostOutcome: { kind: GitHostReadKind | "not_found"; status: number; detail: string } | null = null;
   let payload: (GluecronTreeResponse & { truncated?: boolean }) | null = null;
-  if (!getToken()) gluecronFailure = "no Gluecron token configured";
+  if (!getToken()) { gluecronFailure = "no Gluecron token configured"; hostOutcome = { kind: "no_credential", status: 0, detail: "" }; }
   else try {
     const res = await gluecronApi(
       "GET",
       `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(ref)}?recursive=1`,
     );
-    if (res.status !== 200) gluecronFailure = `git host returned ${res.status}`;
+    if (res.status !== 200) { gluecronFailure = `git host returned ${res.status}`; hostOutcome = outcomeOfStatus(res.status); }
     else {
       payload = res.data as unknown as GluecronTreeResponse & { truncated?: boolean };
-      if (!payload.tree) { gluecronFailure = "git host returned no tree"; payload = null; }
+      if (!payload.tree) { gluecronFailure = "git host returned no tree"; payload = null; hostOutcome = { kind: "host_error", status: 200, detail: "no tree in the response" }; }
     }
   } catch (err) {
-    gluecronFailure = `git host unreachable (${err instanceof Error ? err.message : "network error"})`;
+    const why = err instanceof Error ? err.message : "network error";
+    gluecronFailure = `git host unreachable (${why})`;
+    hostOutcome = { kind: "unreachable", status: 0, detail: /timeout|timed out|abort/i.test(why) ? "timed out" : why };
   }
   if (!payload) {
     // Both credentialed hosts failed. A PUBLIC repo is still readable
@@ -547,7 +672,7 @@ async function fetchTreeWithMetadata(
       return { paths: snap.paths, truncated: snap.truncated, warning: snap.warning };
     } catch (snapErr) {
       const snapMsg = snapErr instanceof Error ? snapErr.message : "public archive unavailable";
-      if (!isGitHub) throw new Error(treeUnreadable(owner, repo, githubFailure, `${gluecronFailure}; ${snapMsg}`));
+      if (!isGitHub) throw hostReadError(owner, repo, ref, hostOutcome, treeUnreadable(owner, repo, githubFailure, `${gluecronFailure}; ${snapMsg}`));
       // The archive is the wrong tool for a public repo over the snapshot cap;
       // the tree API has no such cap and answers anonymously — see
       // anonymousGithubTree() for why this is the last rung, not the first.
@@ -563,6 +688,16 @@ async function fetchTreeWithMetadata(
       }
     }
   }
+  return treeFromHostPayload(owner, repo, ref, payload);
+}
+
+/** One reading of a git-host tree response (fetchTreeWithMetadata and the branch fallback share it). */
+function treeFromHostPayload(
+  owner: string,
+  repo: string,
+  ref: string,
+  payload: GluecronTreeResponse & { truncated?: boolean },
+): FetchTreeResult {
   const paths = (payload.tree || []).filter((f) => f.type === "blob").map((f) => f.path);
   const truncated = payload.truncated === true;
   let warning: string | null = null;
@@ -574,6 +709,37 @@ async function fetchTreeWithMetadata(
     warning = `Repository has ${paths.length} files — consider scoping via .gatetestignore.`;
   }
   return { paths, truncated, warning };
+}
+
+/**
+ * The head COMMIT sha of a branch on the git host, from the commits listing
+ * (GET /api/v2/repos/:o/:r/commits?ref=<branch>&limit=1 answers a JSON array of
+ * { sha, message, author, authorEmail, date, parentShas, attribution }; the first
+ * item is the head). Never from a tree response: the host's tree has no top-level
+ * `sha`, so a "sha" read from it is a blob or tree entry's, which the host refuses
+ * as a revision (404 by design) and which is no base for a branch either.
+ */
+async function readBranchHeadCommit(
+  owner: string,
+  repo: string,
+  branch: string,
+): Promise<{ sha: string } | { reason: string; status: number }> {
+  const res = await gluecronApi(
+    "GET",
+    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(branch)}&limit=1`,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    return { status: res.status, reason: `Gluecron commits listing returned HTTP ${res.status}` };
+  }
+  const list = res.data as unknown;
+  const first = Array.isArray(list) ? (list[0] as { sha?: unknown } | undefined) : undefined;
+  if (!first || typeof first.sha !== "string") {
+    return { status: res.status, reason: `Gluecron commits listing returned no commit (HTTP ${res.status})` };
+  }
+  if (!/^[0-9a-f]{40}$/i.test(first.sha)) {
+    return { status: res.status, reason: `Gluecron commits listing returned a value that is not a commit sha (HTTP ${res.status})` };
+  }
+  return { sha: first.sha.toLowerCase() };
 }
 
 export async function fetchTree(
@@ -699,6 +865,8 @@ interface LoadRepoFilesOptions {
   prioritize?: (path: string) => boolean;
   /** wall-clock deadline (Date.now()-relative) — API blob reads stop when reached */
   deadlineMs?: number;
+  /** the branch the queued commit came from (`refs/heads/<name>`): read when the sha itself is refused, only if it still is that head */
+  branchRef?: string;
 }
 
 const DEFAULT_EXCLUDED_SEGMENTS = ["node_modules/", ".next/", "dist/", "vendor/", ".git/"];
@@ -710,19 +878,60 @@ function defaultRepoFileFilter(p: string): boolean {
   return true;
 }
 
-const archiveMemo = new Map<string, { expires: number; promise: Promise<Snapshot> }>();
+// Cross-request archive cache. Decision (SEC-CACHE): kept, because it is a pure
+// performance cache of host data (a miss only costs a repeat download; no answer
+// depends on it), and made safe:
+//   - a result read WITH a credential is only ever served to that exact credential:
+//     the key carries an HMAC of the token under a per-process random key, so the
+//     token itself is never stored, logged or recoverable from a key, and the box's
+//     server token, a customer's one-shot token and anonymous reads never share a slot;
+//   - bounded in entries (SNAPSHOT_MEMO_MAX) AND in resolved bytes (ARCHIVE_MEMO_MAX_BYTES),
+//     oldest evicted first; expiry is enforced on read and expired entries are purged on write;
+//   - failures are never cached.
+const ARCHIVE_MEMO_MAX_BYTES = 32 * 1024 * 1024;
+const archiveKeyHmacKey = crypto.randomBytes(32);
+const archiveMemo = new Map<string, { expires: number; bytes: number; promise: Promise<Snapshot> }>();
+
+function credentialSlot(token: string): string {
+  return token ? `cred:${crypto.createHmac("sha256", archiveKeyHmacKey).update(token).digest("hex")}` : "anon";
+}
+
+function snapshotBytes(snap: Snapshot): number {
+  let n = 0;
+  for (const p of snap.paths) n += p.length;
+  for (const [k, v] of snap.contents) n += k.length + v.length;
+  return n;
+}
+
+function pruneArchiveMemo(now: number, incomingEntries: number): void {
+  for (const [k, v] of archiveMemo) if (v.expires <= now) archiveMemo.delete(k);
+  const byAge = () => [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
+  const bytes = () => [...archiveMemo.values()].reduce((a, v) => a + v.bytes, 0);
+  while (archiveMemo.size > 0 && (archiveMemo.size + incomingEntries > SNAPSHOT_MEMO_MAX || bytes() > ARCHIVE_MEMO_MAX_BYTES)) {
+    const oldest = byAge();
+    if (!oldest) break;
+    archiveMemo.delete(oldest[0]);
+  }
+}
+
 function archiveSnapshot(owner: string, repo: string, ref: string, token: string, maxFiles: number): Promise<Snapshot> {
-  const key = `${owner}/${repo}@${ref}#${token ? "auth" : "anon"}#${maxFiles}`;
+  const key = `${owner}/${repo}@${ref}#${credentialSlot(token)}#${maxFiles}`;
   const now = Date.now();
   const hit = archiveMemo.get(key);
   if (hit && hit.expires > now) return hit.promise;
-  if (archiveMemo.size >= SNAPSHOT_MEMO_MAX) {
-    const oldest = [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
-    if (oldest) archiveMemo.delete(oldest[0]);
-  }
+  if (hit) archiveMemo.delete(key);
+  pruneArchiveMemo(now, 1);
   const promise = repoSnapshot.fetchPublicRepoSnapshot(owner, repo, ref, { token, maxFiles });
-  archiveMemo.set(key, { expires: now + SNAPSHOT_TTL_MS, promise });
-  promise.catch(() => archiveMemo.delete(key));
+  const entry = { expires: now + SNAPSHOT_TTL_MS, bytes: 0, promise };
+  archiveMemo.set(key, entry);
+  promise.then(
+    (snap) => {
+      if (archiveMemo.get(key) !== entry) return;
+      entry.bytes = snapshotBytes(snap);
+      pruneArchiveMemo(Date.now(), 0);
+    },
+    () => { if (archiveMemo.get(key) === entry) archiveMemo.delete(key); },
+  );
   return promise;
 }
 
@@ -733,6 +942,78 @@ function orderForLoad(paths: string[], filter: (p: string) => boolean, prioritiz
   const rest: string[] = [];
   for (const p of kept) (prioritize(p) ? first : rest).push(p);
   return [...first, ...rest];
+}
+
+/** One structured line per failed host read: owner/repo, ref kind and each step's status. Never a credential. */
+function logHostRead(owner: string, repo: string, ref: string, f: { tree: number; metadata?: number; branch?: number; kind: string }): void {
+  // eslint-disable-next-line no-console
+  console.error(
+    `[git-host-read] ${owner}/${repo} refKind=${refKindOf(ref)} tree=${f.tree} metadata=${f.metadata ?? "not-probed"} branch=${f.branch ?? "not-tried"} kind=${f.kind}`,
+  );
+}
+
+/**
+ * `refs/heads/<name>` to `<name>` when it is a plain branch name, else "" (it is sent to the host).
+ * Refused: a leading `-` in any segment (a name that reads as an option), `.`/`..`/empty segments,
+ * and anything over 255 characters.
+ */
+function branchNameOf(branchRef: string | undefined): string {
+  const m = /^refs\/heads\/([A-Za-z0-9._\/-]+)$/.exec(branchRef || "");
+  if (!m || m[1].length > 255) return "";
+  return m[1].split("/").some((seg) => seg === ".." || seg === "." || seg === "" || seg.startsWith("-")) ? "" : m[1];
+}
+
+/**
+ * The git host answered 404 for the tree at `ref`. It answers 404 for a private
+ * repository the credential cannot see too, so 404 alone proves nothing. Failure
+ * path only: (1) a queued commit sha refused while its branch still points at
+ * that very commit is read through the branch name; a branch that has moved is
+ * refused, never scanned as a different commit; (2) otherwise one metadata
+ * probe: readable metadata means the repository is there and the tree at the
+ * ref is what was refused.
+ */
+async function recoverHostNotFound(owner: string, repo: string, ref: string, branchRef: string | undefined): Promise<FetchTreeResult> {
+  const base = `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const branch = refKindOf(ref) === "commit_sha" ? branchNameOf(branchRef) : "";
+  let branchStatus: number | undefined;
+  if (branch) {
+    try {
+      const head = await readBranchHeadCommit(owner, repo, branch);
+      if ("sha" in head) {
+        if (head.sha !== ref.toLowerCase()) {
+          logHostRead(owner, repo, ref, { tree: 404, branch: 200, kind: "ref_moved" });
+          throw new GitHostReadError("ref_moved", owner, repo, ref, 404, branch);
+        }
+        const res = await gluecronApi("GET", `${base}/tree/${encodeURIComponent(branch)}?recursive=1`);
+        branchStatus = res.status;
+        if (res.status === 200 && (res.data as GluecronTreeResponse).tree) {
+          logHostRead(owner, repo, ref, { tree: 404, branch: 200, kind: "recovered_by_branch" });
+          return treeFromHostPayload(owner, repo, ref, res.data as GluecronTreeResponse & { truncated?: boolean });
+        }
+      } else {
+        branchStatus = head.status;
+      }
+    } catch (err) {
+      if (isGitHostReadError(err)) throw err;
+      branchStatus = 0; // the fallback itself failed: report the original refusal below
+    }
+  }
+  let metaStatus = 0;
+  try {
+    metaStatus = (await gluecronApi("GET", base)).status;
+  } catch (err) {
+    const why = err instanceof Error ? err.message : "network error";
+    logHostRead(owner, repo, ref, { tree: 404, metadata: 0, branch: branchStatus, kind: "unreachable" });
+    throw new GitHostReadError("unreachable", owner, repo, ref, 0, /timeout|timed out|abort/i.test(why) ? "timed out" : why);
+  }
+  if (metaStatus >= 200 && metaStatus < 300) {
+    logHostRead(owner, repo, ref, { tree: 404, metadata: metaStatus, branch: branchStatus, kind: "tree_refused" });
+    throw new GitHostReadError("tree_refused", owner, repo, ref, 404);
+  }
+  const o = outcomeOfStatus(metaStatus);
+  logHostRead(owner, repo, ref, { tree: 404, metadata: metaStatus, branch: branchStatus, kind: o.kind });
+  if (o.kind === "not_found") throw new RepoNotFoundError(owner, repo, ref);
+  throw new GitHostReadError(o.kind as GitHostReadKind, owner, repo, ref, metaStatus);
 }
 
 /**
@@ -780,7 +1061,7 @@ export async function loadRepoFiles(
   const anonAttempt = { tok: "", source: "archive-anonymous" as RepoFilesResult["source"] };
   const authAttempt = { tok: archiveToken, source: "archive" as RepoFilesResult["source"] };
   const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
-  const attempts = boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
+  const attempts = readScope.getStore()?.host === "gluecron" ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
   for (const attempt of attempts) {
@@ -824,8 +1105,14 @@ export async function loadRepoFiles(
   try {
     tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken);
   } catch (err) {
-    if (publicNotFound) throw new RepoNotFoundError(owner, repo, ref);
-    throw err;
+    if (isGitHostReadError(err)) {
+      logHostRead(owner, repo, ref, { tree: err.httpStatus, kind: err.kind });
+      throw err;
+    }
+    const hostNotFound = (err as { hostNotFound?: boolean } | null)?.hostNotFound === true;
+    if (hostNotFound) tree = await recoverHostNotFound(owner, repo, ref, opts.branchRef);
+    else if (publicNotFound) throw new RepoNotFoundError(owner, repo, ref);
+    else throw err;
   }
   const ordered = orderForLoad(tree.paths, filter, prioritize);
   const toRead = ordered.slice(0, Math.min(maxBlobReads, maxFiles));
@@ -1092,21 +1379,9 @@ export async function resolveBaseBranchSha(
           (repoRes.data.default_branch as string) ||
           "main");
 
-      const treeMeta = await gluecronApi(
-        "GET",
-        `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(defaultBranch)}?recursive=1`
-      );
-      const sha =
-        (treeMeta.data.sha as string | undefined) ||
-        ((treeMeta.data as { tree?: Array<{ sha?: string }> }).tree?.[0]?.sha) ||
-        null;
-
-      if (sha) return { sha, defaultBranch, source: "gluecron" };
-      attempts.push(
-        treeMeta.status >= 200 && treeMeta.status < 300
-          ? "Gluecron has no sha for this repository"
-          : describeHttpFailure("Gluecron", treeMeta.status)
-      );
+      const head = await readBranchHeadCommit(owner, repo, defaultBranch);
+      if ("sha" in head) return { sha: head.sha, defaultBranch, source: "gluecron" };
+      attempts.push(head.reason);
     }
   } catch (err) {
     attempts.push(describeThrown("Gluecron", err));
@@ -1127,11 +1402,16 @@ export async function resolveBaseBranchSha(
 
   if (!token && attempts.length === 0) attempts.push("no git host token configured");
 
+  // A Gluecron-credentialed call is about a repository on that host: its own
+  // failed step (with the status) is the reason, not the anonymous GitHub
+  // last-ditch 404 that follows it.
+  const hostReason = !isGitHubToken(token) ? attempts.find((a) => a.startsWith("Gluecron")) : undefined;
+
   return {
     sha: null,
     defaultBranch: branch || "main",
     source: "none",
-    reason: attempts[attempts.length - 1] || "sha resolution failed for an unknown reason",
+    reason: hostReason || attempts[attempts.length - 1] || "sha resolution failed for an unknown reason",
   };
 }
 

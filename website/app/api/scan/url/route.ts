@@ -71,9 +71,9 @@ export async function POST(req: NextRequest) {
     const result = await scanWebsite(validated.url.toString());
     return NextResponse.json(result);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Scan failed";
+    console.error("[api/scan/url] URL_SCAN_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
-      { error: `Could not scan ${url}: ${msg}` },
+      { error: "We could not scan that URL right now. Check the address is reachable and try again.", code: "URL_SCAN_FAILED" },
       { status: 500 }
     );
   }
