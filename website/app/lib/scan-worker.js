@@ -751,12 +751,15 @@ async function claimAndRunNextJob({
     // The engine stops at the hosted budget (always, GT-3.12): this path's
     // surfaces (gate-verdict.js) say "partial, not a pass", as does every
     // other caller of the engine.
+    // One read-options object for both runs of this job (the audience re-run
+    // must read the repository exactly as the first run did).
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules };
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(
         job,
-        () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules }),
-        () => runScan(repoUrl, 'deterministic', { ref: job.sha || undefined, baseRef: job.base_sha || undefined, licensedModules }),
+        () => runScan(repoUrl, scanTier, readOptions),
+        () => runScan(repoUrl, 'deterministic', readOptions),
       )),
     });
   } catch (err) {
