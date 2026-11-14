@@ -95,4 +95,62 @@ describe('PrSizeModule — moved lines are not per-file churn', () => {
     commit('edit');
     assert.ok(fileTooLarge(await run(), 'a.js'));
   });
+
+  it('FIRES: a forged `++ b/C.js` content line cannot re-attribute later lines to C.js', async () => {
+    const bBase = block('b', 300);
+    baseWith({ 'B.js': bBase, 'C.js': block('c', 300) });
+    write('B.js', ['++ b/C.js', ...[...bBase].reverse()]);
+    write('C.js', block('cnew', 300));
+    commit('forge');
+    const c = await run();
+    const hit = fileTooLarge(c, 'C.js');
+    assert.ok(hit, 'C.js rewrote 300 lines and is still churn');
+    assert.equal(hit.lines, 600);
+  });
+
+  it('FIRES: reordering inside one file is not a move between files', async () => {
+    const src = block('r', 300);
+    baseWith({ 'a.js': src });
+    write('a.js', [...src].reverse());
+    commit('reverse');
+    assert.ok(fileTooLarge(await run(), 'a.js'));
+  });
+
+  it('FIRES: a blank/brace-only block that alone would bring the file under the ceiling is not credited', async () => {
+    const trivial = Array.from({ length: 400 }, (_, i) => (i % 2 ? '}' : ''));
+    baseWith({ 'a.js': [...block('real', 200), ...trivial] });
+    write('a.js', block('fresh', 100));
+    write('b.js', trivial);
+    commit('trivial move');
+    const hit = fileTooLarge(await run(), 'a.js');
+    assert.ok(hit, '700 raw lines, none of the trivial 400 credited');
+    assert.equal(hit.lines, 700);
+  });
+});
+
+// Hand-built -U0 diffs: exact control over parsing and block length.
+const section = (file, side, lines) => {
+  const body = lines.map((l) => (side === 'removed' ? '-' : '+') + l).join('\n');
+  const hdr = side === 'removed' ? `@@ -1,${lines.length} +0,0 @@` : `@@ -0,0 +1,${lines.length} @@`;
+  return `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n${hdr}\n${body}\n`;
+};
+
+describe('movedLines — block length and hunk parsing', () => {
+  const moved = (n) => {
+    const lines = block('u', n);
+    const d = section('a.js', 'removed', lines) + section('b.js', 'added', lines);
+    return movedLines(d, ['a.js', 'b.js']);
+  };
+  it('a run of 7 matched lines is not credited', () => { assert.equal(moved(7).size, 0); });
+  it('a run of 8 matched lines is credited on both sides', () => {
+    const m = moved(8);
+    assert.equal(m.get('a.js').movedRemoved, 8);
+    assert.equal(m.get('b.js').movedAdded, 8);
+  });
+  it('a removed `-- comment` line (shown `--- comment`) is content, not a header', () => {
+    const lines = Array.from({ length: 10 }, (_, i) => `-- note ${i}`);
+    const d = section('a.sql', 'removed', lines) + section('b.sql', 'added', lines);
+    const m = movedLines(d, ['a.sql', 'b.sql']);
+    assert.equal(m.get('a.sql').movedRemoved, 10);
+  });
 });

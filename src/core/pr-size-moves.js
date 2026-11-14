@@ -26,54 +26,65 @@
 const MIN_RUN = 8;
 const SUBSTANCE = /[A-Za-z0-9]/;
 
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const count = (g) => (g === undefined ? 1 : parseInt(g, 10));
+
+// Headers are read only OUTSIDE a hunk. Inside one, the @@ counts say exactly
+// how many '-' and '+' lines remain, so a content line such as `++ b/C.js`
+// (shown as `+++ b/C.js`) or a removed `-- sql comment` (shown `--- sql ...`)
+// is content, never a file header.
 function parseHunks(diffText, wanted) {
-  // -> [{ file, side: 'removed'|'added', lines: [...] }] one entry per run
   const runs = [];
   let oldFile = null;
   let file = null;
   let cur = null;
+  let left = { old: 0, nw: 0 };
   const flush = () => { if (cur && cur.lines.length) runs.push(cur); cur = null; };
   for (const raw of diffText.split('\n')) {
-    if (raw.startsWith('diff --git ')) { flush(); file = null; oldFile = null; continue; }
+    if (left.old > 0 || left.nw > 0) {
+      const c = raw[0];
+      if (c === '\\') continue;
+      if (c === '-' && left.old > 0) left.old -= 1;
+      else if (c === '+' && left.nw > 0) left.nw -= 1;
+      else { left = { old: 0, nw: 0 }; flush(); }
+      if (c === '-' || c === '+') {
+        if (file !== null && wanted.has(file)) {
+          const side = c === '-' ? 'removed' : 'added';
+          if (!cur || cur.side !== side) { flush(); cur = { file, side, lines: [] }; }
+          cur.lines.push(raw.slice(1).replace(/\s+$/, ''));
+        }
+        continue;
+      }
+    }
+    flush();
+    if (raw.startsWith('diff --git ')) { file = null; oldFile = null; continue; }
     if (raw.startsWith('--- ')) { oldFile = raw.slice(4).replace(/^a\//, ''); continue; }
     if (raw.startsWith('+++ ')) {
       const n = raw.slice(4);
       file = n === '/dev/null' ? oldFile : n.replace(/^b\//, '');
       continue;
     }
-    if (raw.startsWith('@@')) { flush(); continue; }
-    if (file === null || !wanted.has(file)) { flush(); continue; }
-    const c = raw[0];
-    if (c !== '-' && c !== '+') { flush(); continue; }
-    const side = c === '-' ? 'removed' : 'added';
-    if (!cur || cur.side !== side) { flush(); cur = { file, side, lines: [] }; }
-    cur.lines.push(raw.slice(1).replace(/\s+$/, ''));
+    const h = HUNK.exec(raw);
+    if (h) left = { old: count(h[1]), nw: count(h[2]) };
   }
   flush();
   return runs;
 }
 
-/**
- * @param {string} diffText  output of `git diff -U0 --no-color -C <range>`
- * @param {Iterable<string>} paths  counted (non-excluded) paths only
- * @returns {Map<string,{movedAdded:number,movedRemoved:number}>}
- */
-function movedLines(diffText, paths) {
-  const runs = parseHunks(diffText || '', new Set(paths));
-  const count = (side) => {
-    const m = new Map();
-    for (const r of runs) if (r.side === side) for (const l of r.lines) m.set(l, (m.get(l) || 0) + 1);
-    return m;
-  };
-  const inRemoved = count('removed');
-  const inAdded = count('added');
-  // qualified[key] -> Map(file -> n) per side
+function tally(runs, side) {
+  const m = new Map();
+  for (const r of runs) if (r.side === side) for (const l of r.lines) m.set(l, (m.get(l) || 0) + 1);
+  return m;
+}
+
+// Lines of qualifying blocks, as q[side] = Map(content -> Map(file -> n)).
+function qualify(runs) {
+  const other = { removed: tally(runs, 'added'), added: tally(runs, 'removed') };
   const q = { removed: new Map(), added: new Map() };
   for (const r of runs) {
-    const other = r.side === 'removed' ? inAdded : inRemoved;
     let start = 0;
     for (let i = 0; i <= r.lines.length; i += 1) {
-      if (i < r.lines.length && other.has(r.lines[i])) continue;
+      if (i < r.lines.length && other[r.side].has(r.lines[i])) continue;
       const block = r.lines.slice(start, i);
       const substance = block.filter((l) => SUBSTANCE.test(l)).length;
       if (block.length >= MIN_RUN && substance * 2 >= block.length) {
@@ -86,22 +97,29 @@ function movedLines(diffText, paths) {
       start = i + 1;
     }
   }
+  return q;
+}
+
+/**
+ * @param {string} diffText  output of `git diff -U0 --no-color -C <range>`
+ * @param {Iterable<string>} paths  counted (non-excluded) paths only
+ * @returns {Map<string,{movedAdded:number,movedRemoved:number}>}
+ */
+function movedLines(diffText, paths) {
+  const q = qualify(parseHunks(diffText || '', new Set(paths)));
   const out = new Map();
   const credit = (file, field, n) => {
     const e = out.get(file) || { movedAdded: 0, movedRemoved: 0 };
     e[field] += n; out.set(file, e);
   };
   for (const [key, rem] of q.removed) {
-    const add = q.added.get(key);
-    if (!add) continue;
-    const addLeft = new Map(add);
+    const addLeft = new Map(q.added.get(key) || []);
     for (const rf of [...rem.keys()].sort()) {
       let need = rem.get(rf);
       for (const af of [...addLeft.keys()].sort()) {
         if (need === 0) break;
         if (af === rf) continue;
         const take = Math.min(need, addLeft.get(af));
-        if (take === 0) continue;
         addLeft.set(af, addLeft.get(af) - take);
         need -= take;
         credit(rf, 'movedRemoved', take);

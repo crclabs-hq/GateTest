@@ -268,8 +268,9 @@ class PrSizeModule extends BaseModule {
     const moved = this._movedLines(projectRoot, counted, thresholds);
     let movedLinesTotal = 0;
     for (const [p, m] of moved) {
-      const skipRemoved = deletedFiles.has(p) || relocationSources.has(p);
-      movedLinesTotal += m.movedAdded + (skipRemoved ? 0 : m.movedRemoved);
+      // Single credit: a relocation source is already subtracted whole above.
+      if (relocationSources.has(p)) continue;
+      movedLinesTotal += m.movedAdded + (deletedFiles.has(p) ? 0 : m.movedRemoved);
     }
     const reviewLines = Math.max(0, totalLines - relocatedLines - deletedLines - movedLinesTotal);
     const excludedNotes = [];
