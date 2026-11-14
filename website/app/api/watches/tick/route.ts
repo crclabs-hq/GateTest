@@ -32,17 +32,27 @@ import {
 // 25 s caps inside one 50 s deadline; see the lib for the reasoning).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const tickCalls = require("@/app/lib/watch-tick-calls") as {
-  createDeadline: () => { remaining: () => number };
+  createDeadline: (opts?: { totalMs?: number }) => { remaining: () => number };
+  TICK_TOTAL_MS: number;
+  MEDIC_CAP_MS: number;
+  RETENTION_CAP_MS: number;
+  DIAGNOSIS_MIN_MS: number;
+  FIX_ROUTE_BUDGET_S: number;
+  fixRequestInFlight: (sql: unknown, watchId: number) => Promise<boolean>;
+  runWithBudget: <T>(
+    fn: (signal: AbortSignal) => Promise<T>,
+    opts: { label: string; capMs: number; deadline: { remaining: () => number } },
+  ) => Promise<{ value: T } | { notChecked: string; notAttempted?: boolean }>;
   scanServer: (target: string, baseUrl: string, deps: TickCallDeps) => Promise<ScanOutcome>;
   scanRepo: (target: string, baseUrl: string, deps: TickCallDeps) => Promise<ScanOutcome>;
   requestAutoFix: (
     args: { target: string; issues: unknown[]; baseUrl: string; automaticHeader: [string, string] },
     deps: TickCallDeps,
-  ) => Promise<{ status: number; data: { prUrl?: string; issuesFixed?: number; error?: string } } | { notChecked: string }>;
+  ) => Promise<{ status: number; data: { prUrl?: string; issuesFixed?: number; error?: string } } | { notChecked: string; notAttempted?: boolean }>;
 };
 interface TickCallDeps { deriveAdminToken: () => string | null | undefined; deadline: { remaining: () => number } }
 // null = the call failed; { notChecked } = it hit its time budget.
-type ScanOutcome = ScanResult | null | { notChecked: string };
+type ScanOutcome = ScanResult | null | { notChecked: string; notAttempted?: boolean };
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
@@ -306,8 +316,19 @@ export async function GET(req: NextRequest) {
   let diagnosesUsed = 0;
   // One deadline for every internal call in this tick (maxDuration is 60 s).
   const callDeps: TickCallDeps = { deriveAdminToken, deadline: tickCalls.createDeadline() };
+  // The whole-tick deadline: the medic sweep and the retention job draw on it.
+  const tickDeadline = tickCalls.createDeadline({ totalMs: tickCalls.TICK_TOTAL_MS });
+  // Watches reached after the watch deadline: nothing is written for them, so
+  // their last_status / last_checked_at stay and the next tick takes them first.
+  let unattempted = 0;
+  let diagnosesSkippedForTime = 0;
 
   for (const watch of due) {
+    if (callDeps.deadline.remaining() <= 0) {
+      unattempted++;
+      results.push({ id: watch.id, target: watch.target, outcome: "not-attempted" });
+      continue;
+    }
     const scanFn = watch.target_type === "server" ? tickCalls.scanServer : tickCalls.scanRepo;
 
     // Pull the watch's own scan history BEFORE recording the current scan,
@@ -337,6 +358,13 @@ export async function GET(req: NextRequest) {
     const scanStart = Date.now();
     const outcome = await scanFn(watch.target, baseUrl, callDeps);
 
+    if (outcome && "notChecked" in outcome && outcome.notAttempted) {
+      // The deadline ran out between the check above and the call: same rule,
+      // write nothing.
+      unattempted++;
+      results.push({ id: watch.id, target: watch.target, outcome: "not-attempted" });
+      continue;
+    }
     if (outcome && "notChecked" in outcome) {
       // The scan hit its time budget: nothing was measured, so the watch is
       // "unknown" with the reason written down, never healthy, never skipped
@@ -396,7 +424,17 @@ export async function GET(req: NextRequest) {
       }
 
       const critical = anomalies.some((a) => a.severity === "critical");
-      if (critical && diagnosesUsed < MAX_DIAGNOSES_PER_TICK && process.env.ANTHROPIC_API_KEY) {
+      const diagnosisHasTime = callDeps.deadline.remaining() >= tickCalls.DIAGNOSIS_MIN_MS;
+      if (critical && !diagnosisHasTime && diagnosesUsed < MAX_DIAGNOSES_PER_TICK && process.env.ANTHROPIC_API_KEY) {
+        // Not enough of the tick left for a 15 s diagnosis: skipped, and said so.
+        diagnosesSkippedForTime++;
+        await sql`
+          INSERT INTO heal_history (watch_id, action, status, details, completed_at)
+          VALUES (${watch.id}, 'diagnosis', 'skipped',
+                  ${JSON.stringify({ target: watch.target, reason: "tick time budget: less than a diagnosis budget left" })}, NOW())
+        `;
+      }
+      if (critical && diagnosisHasTime && diagnosesUsed < MAX_DIAGNOSES_PER_TICK && process.env.ANTHROPIC_API_KEY) {
         const spendCheck = await checkServerSpend({ sql });
         if (!spendCheck.allowed) {
           console.warn(`[watches/tick] diagnosis skipped — server spend guard: ${spendCheck.reason}`);
@@ -476,6 +514,9 @@ export async function GET(req: NextRequest) {
         const fixSpend = fixableIssues.length > 0 && process.env.ANTHROPIC_API_KEY
           ? await checkServerSpend({ sql })
           : null;
+        const fixInFlight = fixableIssues.length > 0
+          ? await tickCalls.fixRequestInFlight(sql, watch.id).catch(() => false)
+          : false;
         if (fixableIssues.length === 0) {
           // The scan found issues but the extractor couldn't turn any of
           // them into {file, issue} triples. Log so we can see WHICH
@@ -488,6 +529,15 @@ export async function GET(req: NextRequest) {
             INSERT INTO heal_history (watch_id, action, status, details, completed_at)
             VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
                     ${JSON.stringify({ reason: "no fixable issues extracted from scan", issuesFound: result.totalIssues, moduleSamples })}, NOW())
+          `;
+        } else if (fixInFlight) {
+          // An earlier request for this watch was sent and its outcome never
+          // came back to a tick; /api/scan/fix may still be running it (300 s
+          // budget). A second one would double the AI spend and the PRs.
+          await sql`
+            INSERT INTO heal_history (watch_id, action, status, details, completed_at)
+            VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
+                    ${JSON.stringify({ reason: "an earlier fix request for this watch may still be running", issuesFound: fixableIssues.length, fixRouteBudgetSeconds: tickCalls.FIX_ROUTE_BUDGET_S })}, NOW())
           `;
         } else if (fixSpend && !fixSpend.allowed) {
           // Daily server-key ceiling (Usage Doctrine Meter 3): the scan above
@@ -509,13 +559,24 @@ export async function GET(req: NextRequest) {
             { target: watch.target, issues: fixableIssues, baseUrl, automaticHeader: [AUTOMATIC_CALLER_HEADER, WATCH_AUTO_FIX_CALLER] },
             callDeps,
           );
-          if ("notChecked" in fix) {
-            // Outcome unknown: the fix may still finish on the server. Written
-            // down as not checked, never as success or as a quiet skip.
+          if ("notChecked" in fix && fix.notAttempted) {
+            // The watch deadline was spent before the request could be sent:
+            // nothing was requested, and that is written down.
             await sql`
               INSERT INTO heal_history (watch_id, action, status, details, completed_at)
-              VALUES (${watch.id}, 'auto_fix_pr', 'not_checked',
+              VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
                       ${JSON.stringify({ reason: fix.notChecked, issuesFound: fixableIssues.length })}, NOW())
+            `;
+          } else if ("notChecked" in fix) {
+            // No answer within the tick's cap. /api/scan/fix has a 300 s budget
+            // (240 s of work), so the tick cannot wait it out and the fix keeps
+            // running on the server: the request was sent, its outcome is
+            // unknown to this tick. Recorded as 'requested' (in progress), not
+            // as a failure and not as a pass; no pr_url is claimed.
+            await sql`
+              INSERT INTO heal_history (watch_id, action, status, details, completed_at)
+              VALUES (${watch.id}, 'auto_fix_pr', 'requested',
+                      ${JSON.stringify({ reason: fix.notChecked, outcome: "unknown to this tick", issuesFound: fixableIssues.length, fixRouteBudgetSeconds: tickCalls.FIX_ROUTE_BUDGET_S })}, NOW())
             `;
           } else {
             const prUrl = fix.data.prUrl || null;
@@ -571,7 +632,7 @@ export async function GET(req: NextRequest) {
     const mailTransport = require("@/app/lib/mail-transport") as Record<string, unknown> & {
       deliver: unknown;
     };
-    medic = await runMedicSweep({
+    const medicRun = await tickCalls.runWithBudget(() => runMedicSweep({
       sql,
       env: process.env,
       now: new Date(),
@@ -594,7 +655,10 @@ export async function GET(req: NextRequest) {
         const res = await fetch(`${baseUrl}${path}`, { cache: "no-store" });
         return res.json();
       },
-    });
+    }), { label: "medic sweep", capMs: tickCalls.MEDIC_CAP_MS, deadline: tickDeadline });
+    // Out of tick time: the sweep is reported not run (it self-gates to ~30 min,
+    // so the next tick takes it), never as a clean sweep.
+    medic = "value" in medicRun ? medicRun.value : { ran: false, state: "not_checked", reason: medicRun.notChecked };
   } catch (err) {
     medic = { ran: false, reason: "sweep errored", error: err instanceof Error ? err.message : String(err) };
   }
@@ -608,13 +672,16 @@ export async function GET(req: NextRequest) {
     const { runAdoptionRetention } = require("@/app/lib/adoption-retention-job") as {
       runAdoptionRetention: (opts: { sql: unknown; now?: Date }) => Promise<unknown>;
     };
-    adoptionRetention = await runAdoptionRetention({ sql, now: new Date() });
+    const retention = await tickCalls.runWithBudget(() => runAdoptionRetention({ sql, now: new Date() }), {
+      label: "adoption retention", capMs: tickCalls.RETENTION_CAP_MS, deadline: tickDeadline,
+    });
+    adoptionRetention = "value" in retention ? retention.value : { ran: false, state: "not_checked", reason: retention.notChecked };
   } catch (err) {
     adoptionRetention = { ran: false, state: "not_checked", reason: `errored: ${err instanceof Error ? err.message : String(err)}` };
   }
 
   // Mission Control S0 heartbeats. Failures are reported, never thrown.
-  const watchesBeat = await beat(sql, "watches_tick", "ok", { checked: due.length });
+  const watchesBeat = await beat(sql, "watches_tick", "ok", { checked: due.length - unattempted });
   const medicRan = (medic as { ran?: boolean; reason?: string } | null)?.ran === true;
   const medicErrored = (medic as { reason?: string } | null)?.reason === "sweep errored";
   // A "swept recently" skip is not a new sweep, so it is not a beat.
@@ -623,7 +690,13 @@ export async function GET(req: NextRequest) {
     : { state: "ok" as const, skipped: "no new sweep this tick" };
 
   return NextResponse.json({
-    checked: due.length,
+    checked: due.length - unattempted,
+    due: due.length,
+    // Watches the watch deadline did not reach: nothing was written for them,
+    // so the next tick takes them first. diagnosesSkippedForTime: critical
+    // anomalies whose AI diagnosis was skipped for lack of tick time.
+    unattempted,
+    diagnosesSkippedForTime,
     results,
     medic,
     persistence: watchesBeat.state === "ok" && medicBeat.state === "ok" ? { state: "ok" } : { watches_tick: watchesBeat, medic: medicBeat },

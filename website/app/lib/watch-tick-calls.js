@@ -23,6 +23,19 @@ const SCAN_SERVER_CAP_MS = 30_000;
 const SCAN_RUN_CAP_MS = 30_000;
 const SCAN_FIX_CAP_MS = 25_000;
 const TICK_DEADLINE_MS = 50_000;
+// The whole tick (maxDuration 60 s): the watch loop ends by TICK_DEADLINE_MS,
+// the medic sweep and the retention job share what is left of TICK_TOTAL_MS
+// under their own caps. Worst case = TICK_TOTAL_MS plus two small heartbeat
+// writes, about 56 s, never the sum of the caps.
+const TICK_TOTAL_MS = 56_000;
+const MEDIC_CAP_MS = 6_000;
+const RETENTION_CAP_MS = 3_000;
+// An AI diagnosis is bounded at 15 s (askClaudeBounded); with less than that
+// left on the watch deadline it is skipped, not started.
+const DIAGNOSIS_MIN_MS = 15_000;
+// /api/scan/fix has maxDuration 300 and a 240 s work budget. A fix request a
+// tick has not heard back from may still be running for that long.
+const FIX_ROUTE_BUDGET_S = 300;
 
 function createDeadline({ totalMs = TICK_DEADLINE_MS, now = Date.now } = {}) {
   const end = now() + totalMs;
@@ -37,7 +50,7 @@ function createDeadline({ totalMs = TICK_DEADLINE_MS, now = Date.now } = {}) {
 async function runWithBudget(fn, { label, capMs, deadline, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const remaining = deadline ? deadline.remaining() : capMs;
   const budget = Math.min(capMs, remaining);
-  if (budget <= 0) return { notChecked: `${label}: tick time budget already spent, not attempted` };
+  if (budget <= 0) return { notChecked: `${label}: tick time budget already spent, not attempted`, notAttempted: true };
   const controller = new AbortController();
   let timer;
   const timedOut = new Promise((resolve) => {
@@ -78,7 +91,7 @@ async function scanServer(target, baseUrl, deps) {
       if (!res.ok) return null;
       return await res.json();
     }, { label: 'scan/server', capMs: SCAN_SERVER_CAP_MS, deadline, ...timers });
-    if (out.notChecked) return { notChecked: out.notChecked };
+    if (out.notChecked) return { notChecked: out.notChecked, notAttempted: out.notAttempted === true };
     const data = out.value;
     if (!data) return null;
     const issueCount = Number(data.totalIssues || 0);
@@ -108,7 +121,7 @@ async function scanRepo(target, baseUrl, deps) {
       if (!res.ok) return null;
       return await res.json();
     }, { label: 'scan/run', capMs: SCAN_RUN_CAP_MS, deadline, ...timers });
-    if (out.notChecked) return { notChecked: out.notChecked };
+    if (out.notChecked) return { notChecked: out.notChecked, notAttempted: out.notAttempted === true };
     const data = out.value;
     if (!data) return null;
     // GT-3.12: a scan the time budget cut short that found nothing in the
@@ -150,11 +163,29 @@ async function requestAutoFix({ target, issues, baseUrl, automaticHeader }, deps
     }
     return { status: res.status, data };
   }, { label: 'scan/fix', capMs: SCAN_FIX_CAP_MS, deadline, ...timers });
-  if (out.notChecked) return { notChecked: out.notChecked };
+  if (out.notChecked) return { notChecked: out.notChecked, notAttempted: out.notAttempted === true };
   return out.value;
 }
 
+/**
+ * True when this watch already has an auto-fix request whose outcome no tick
+ * saw and that is younger than the fix route's own budget: it may still be
+ * running, so a second request would double the AI spend and the PRs.
+ * `sql` is the Neon tagged template. A failing query answers false (the fix is
+ * still gated by the spend guard) and the caller records nothing different.
+ */
+async function fixRequestInFlight(sql, watchId) {
+  const rows = await sql`
+    SELECT 1 FROM heal_history
+    WHERE watch_id = ${watchId} AND action = 'auto_fix_pr' AND status = 'requested'
+      AND completed_at > NOW() - make_interval(secs => ${FIX_ROUTE_BUDGET_S})
+    LIMIT 1
+  `;
+  return Array.isArray(rows) && rows.length > 0;
+}
+
 module.exports = {
+  TICK_TOTAL_MS, MEDIC_CAP_MS, RETENTION_CAP_MS, DIAGNOSIS_MIN_MS, FIX_ROUTE_BUDGET_S, fixRequestInFlight,
   SCAN_SERVER_CAP_MS, SCAN_RUN_CAP_MS, SCAN_FIX_CAP_MS, TICK_DEADLINE_MS,
   createDeadline, runWithBudget, scanServer, scanRepo, requestAutoFix,
 };

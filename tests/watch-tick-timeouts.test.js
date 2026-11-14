@@ -110,11 +110,11 @@ test('one hung watch does not stop the next: each call is bounded independently'
   assert.equal((await calls.scanServer('b', 'http://b', d)).status, 'healthy');
 });
 
-test('route wiring: timeouts record not_checked + unknown, header constant still passed, 15 s AI abort kept', () => {
+test('route wiring: timeouts record not_checked + unknown (scan) and requested (fix), header constant still passed, 15 s AI abort kept', () => {
   const src = fs.readFileSync(path.join(ROOT, 'website/app/api/watches/tick/route.ts'), 'utf8');
   assert.match(src, /'scan', 'not_checked'/);
   assert.match(src, /last_status = 'unknown'/);
-  assert.match(src, /'auto_fix_pr', 'not_checked'/);
+  assert.match(src, /'auto_fix_pr', 'requested'/);
   assert.match(src, /automaticHeader: \[AUTOMATIC_CALLER_HEADER, WATCH_AUTO_FIX_CALLER\]/);
   assert.match(src, /setTimeout\(\(\) => controller\.abort\(\), 15_000\)/);
   assert.doesNotMatch(src, /await fetch\(`\$\{baseUrl\}\/api\/scan\/(server|run|fix)`/);
