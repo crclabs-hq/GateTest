@@ -71,7 +71,9 @@ function loadClient(transport) {
   global.__GT_MOCK_HTTPS__ = transport;
   global.__GT_MOCK_HTTP__ = transport;
   const notFound = async () => { global.__GT_SNAPSHOT_CALLS__++; throw Object.assign(new Error('public archive for o/r not found (404)'), { httpStatus: 404 }); };
-  global.__GT_MOCK_REPO_SNAPSHOT__ = { fetchPublicRepoSnapshot: notFound, fetchPublicGitlabSnapshot: notFound };
+  // The host's own archive is the first rung of a Gluecron-hosted load; here it is unavailable, so the per-file path under test runs.
+  const archiveGone = async () => { throw Object.assign(new Error('git-host archive 404'), { httpStatus: 404 }); };
+  global.__GT_MOCK_REPO_SNAPSHOT__ = { fetchPublicRepoSnapshot: notFound, fetchPublicGitlabSnapshot: notFound, fetchGluecronArchiveSnapshot: archiveGone };
   const mod = new Module(SRC_PATH, module);
   mod.filename = SRC_PATH;
   mod.paths = Module._nodeModulePaths(path.dirname(SRC_PATH));
