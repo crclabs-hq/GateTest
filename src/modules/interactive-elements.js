@@ -41,6 +41,7 @@ const BaseModule = require('./base-module');
 const { checkUrl, fetchPage } = require('./live-crawler-http-helpers');
 const { NODE_EGRESS_GUARD, guardBrowserContext } = require('../core/ssrf-guard');
 const { botUserAgent } = require('../core/site-url');
+const { accessBlock, pageTitle } = require('./live-access');
 
 const DESTRUCTIVE_PATTERNS = [
   /\bdelete\b/i,
@@ -157,21 +158,13 @@ class InteractiveElementsModule extends BaseModule {
       config.get('targetUrl');
 
     if (!baseUrl) {
-      result.addCheck('interactive-elements:config', true, {
-        severity: 'info',
-        message:
-          'No target URL configured — set GATETEST_INTERACTIVE_URL or modules.interactiveElements.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_INTERACTIVE_URL or modules.interactiveElements.url in .gatetest/config.json');
       return;
     }
 
     const playwright = resolvePlaywright();
     if (!playwright) {
-      result.addCheck('interactive-elements:playwright-missing', true, {
-        severity: 'info',
-        message: 'Playwright not available in this environment — interactive element checks skipped.',
-        suggestion: 'npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result, 'Playwright not available in this environment — interactive element checks skipped. npm install playwright && npx playwright install chromium');
       return;
     }
 
@@ -179,10 +172,7 @@ class InteractiveElementsModule extends BaseModule {
     try {
       browser = await playwright.chromium.launch({ headless: true, timeout: 15000 });
     } catch (err) {
-      result.addCheck('interactive-elements:browser-launch', true, {
-        severity: 'info',
-        message: `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`,
-      });
+      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
     }
 
@@ -258,11 +248,16 @@ class InteractiveElementsModule extends BaseModule {
           }
         }
 
-        if (!response || response.status() >= 400) {
+        const blocked = response ? accessBlock({
+          status: response.status(),
+          headers: typeof response.headers === 'function' ? response.headers() : {},
+          title: await pageTitle(page),
+        }) : null;
+        if (!response || blocked || response.status() >= 400) {
           // A page the crawler could not NAVIGATE to is not "a broken link
           // we checked" — it never reached `_checkLinks`, so it must never
           // count toward `linksChecked`/`brokenLinks` (#768 item 4).
-          stats.unreachablePages.push({ url, status: response ? response.status() : 0 });
+          stats.unreachablePages.push({ url, status: response ? response.status() : 0, ...(blocked ? { blocked } : {}) });
           continue;
         }
         stats.pagesVisited++;
@@ -607,7 +602,7 @@ class InteractiveElementsModule extends BaseModule {
       this._notChecked(
         result,
         `Interactive-element crawl of ${baseUrl} did not load any page — links and buttons were NOT checked` +
-          (startStatus ? ` (the start URL returned HTTP ${startStatus})` : stats.pageErrors.length > 0 ? ` (${stats.pageErrors[0].message})` : '')
+          (stats.unreachablePages[0] && stats.unreachablePages[0].blocked ? ` (${stats.unreachablePages[0].blocked})` : startStatus ? ` (the start URL returned HTTP ${startStatus})` : stats.pageErrors.length > 0 ? ` (${stats.pageErrors[0].message})` : '')
       );
     } else if (stats.brokenLinks.length > 0) {
       result.addCheck('interactive-elements:broken-links', false, {

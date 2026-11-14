@@ -16,6 +16,7 @@ import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
+import { decideScanLink, paramsFromSearch } from "./scan-link";
 
 interface ModuleResult {
   name: string;
@@ -174,13 +175,13 @@ export default function ScanStatus() {
 
   const [params, setParams] = useState<{ id: string; repo: string; tier: string }>({ id: "", repo: "", tier: "quick" });
 
+  // False until the URL has been read: the empty initial params above are
+  // "unknown", not "no scan" (a paid redirect used to land on "No scan found").
+  const [paramsRead, setParamsRead] = useState(false);
+
   useEffect(() => {
-    const sp = new URLSearchParams(window.location.search);
-    setParams({
-      id: sp.get("session_id") || sp.get("id") || "",
-      repo: sp.get("repo") || decodeURIComponent(sp.get("repo_url") || ""),
-      tier: sp.get("tier") || "quick",
-    });
+    setParams(paramsFromSearch(window.location.search));
+    setParamsRead(true);
   }, []);
 
   // Timer
@@ -228,7 +229,10 @@ export default function ScanStatus() {
   useEffect(() => {
     if (scanTriggered.current) return;
 
-    if (!params.repo && params.id) {
+    const decision = decideScanLink(params, paramsRead);
+    if (decision === "waiting") return;
+
+    if (decision === "lookup") {
       fetch(`/api/scan/status?id=${params.id}`)
         .then((res) => res.json())
         .then((data) => {
@@ -251,7 +255,7 @@ export default function ScanStatus() {
       return;
     }
 
-    if (!params.repo) {
+    if (decision === "none") {
       // No session id and no repo: nothing can ever start, so never show a
       // progress bar (Bible Forbidden #4 — the page must not sit at 5%).
       setNoScan(true);
@@ -263,7 +267,7 @@ export default function ScanStatus() {
     // fire its own POST as well, so two paid runs raced each other and the
     // second could re-charge on a session the first had not yet completed.
     scanTriggered.current = true;
-  }, [params]);
+  }, [params, paramsRead]);
 
   const formatTime = (s: number) => s >= 60 ? `${Math.floor(s / 60)}m ${(s % 60).toString().padStart(2, "0")}s` : `${s}s`;
 

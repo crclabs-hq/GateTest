@@ -10,12 +10,17 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { siteUrl } from "@/app/lib/site-url";
+import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
+import siteStats from "../data/site-stats.json";
+
+// The wp suite size comes from the generated stats, never typed (Sync Rule).
+const WP_CHECKS = siteStats.suites.wp;
 
 export const metadata = {
   alternates: { canonical: siteUrl("/wp") },
   title: "GateTest for WordPress — Health Check, Security Audit, Auto-Fix",
   description:
-    "Scan your WordPress site in 60 seconds. Find malware exposure, leaked credentials, security misconfigurations, and slow pages. Plain-language report. $19 one-shot, no subscription.",
+    "Scan your WordPress site in 60 seconds. Find signs of malware in your public page HTML, leaked credentials, security misconfigurations, and slow pages. Plain-language report.",
 };
 
 const DONTS = [
@@ -41,7 +46,7 @@ export default function WordPressLanding() {
         eyebrow="For WordPress sites"
         title={<>Find out what&apos;s wrong with your WordPress site.<br /><span className="text-accent">In 60 seconds.</span></>}
         lede={<>
-          Paste your URL. We&apos;ll check 30+ things attackers look for first —
+          Paste your URL. We&apos;ll run {WP_CHECKS} checks on things attackers look for first —
           leaked database backups, exposed config files, brute-force-friendly
           login pages, slow pages, accessibility complaints waiting to happen.
           Plain-English report you can act on yourself or hand to your developer.
@@ -75,6 +80,18 @@ export default function WordPressLanding() {
         </div>
       </Section>
 
+      {/* Prices are a paid prompt: shown only while sales are open. Paused, the
+          free preview stays described and nothing is offered for sale. */}
+      <SalesGate
+        closed={
+          <Section alt title="What the free scan gives you">
+            <p className="text-base text-muted mb-4 max-w-2xl">
+              The top three most urgent issues and a plain-language summary. No signup.
+            </p>
+            <SalesClosedNote />
+          </Section>
+        }
+      >
       <Section
         alt
         title="Honest pricing"
@@ -101,6 +118,7 @@ export default function WordPressLanding() {
           Per-scan payment via Stripe. One-time payment, no subscription.
         </p>
       </Section>
+      </SalesGate>
 
       <Section
         narrow
@@ -200,7 +218,7 @@ const TIERS = [
     cadence: "one-shot",
     highlighted: true,
     includes: [
-      "Full scan — all 30+ checks",
+      `Full scan — all ${WP_CHECKS} checks`,
       "Plain-language report you can share",
       "Step-by-step fix instructions",
       "Best for: post-plugin-update, quarterly checkups",

@@ -34,6 +34,8 @@ import type {
 } from "./url-scan-flow-types";
 import { SiteGradeCard } from "./SiteGradeCard";
 import { HealthScoreCard, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
+import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
+import { resultCardPlan } from "@/app/wp/result-card-plan";
 import { explainScoreChange } from "@/app/lib/health-score";
 import { encodeShareData, decodeShareData } from "@/app/lib/web-scan-share";
 import { LiveModuleTicker, ProgressTicker, RuntimePending, RuntimeUnavailable } from "./url-scan-flow-progress";
@@ -398,6 +400,8 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
   const showRuntime = result?.runtime?.status === "queued" || result?.runtime?.status === "completed";
   // What the feedback row records as the tier: the free preview or the paid full report.
   const feedbackTier = result?.preview ? "preview" : "full-report";
+  // What the shared result card may show: score/grade by verdict, paywall by the server state (result-card-plan.js).
+  const cardPlan = resultCardPlan(result as unknown as Parameters<typeof resultCardPlan>[0]);
 
   return (
     <div className="w-full">
@@ -496,13 +500,34 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             />
           )}
 
-          <HealthScoreCard
-            {...result.healthScore}
-            notCheckedModules={result.notCheckedModules}
-            notCheckedReasons={result.notCheckedReasons}
-            totalModules={result.totalModules}
-            scoreChangeNote={scoreChangeNote}
-          />
+          {cardPlan.score === "hidden" ? (
+            // Nothing could be checked: no number and no grade (a 100 / A here is a false pass).
+            <section aria-label="Scan coverage" role="status" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
+              <p className="text-base font-semibold text-foreground">{result.healthScore?.summary}</p>
+              <p className="text-xs text-muted mt-2">
+                {result.notCheckedModules?.length ?? 0} of {result.totalModules ?? result.notCheckedModules?.length ?? 0} modules not checked:{" "}
+                {(result.notCheckedReasons ?? []).map((n, i) => (
+                  <span key={n.module}>
+                    {i > 0 && ", "}
+                    <span className="font-medium text-foreground">{n.module}</span> ({n.reason})
+                  </span>
+                ))}
+              </p>
+            </section>
+          ) : (
+            <>
+              {cardPlan.score === "covered_only" && (
+                <p className="text-xs font-medium text-foreground">This score covers only the modules that could be checked.</p>
+              )}
+              <HealthScoreCard
+                {...result.healthScore}
+                notCheckedModules={result.notCheckedModules}
+                notCheckedReasons={result.notCheckedReasons}
+                totalModules={result.totalModules}
+                scoreChangeNote={scoreChangeNote}
+              />
+            </>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <StatCard label="Errors" value={result.errorCount} accent="rose" />
@@ -566,8 +591,17 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               before a review site does. */}
           <ScanFeedback surface={suite} scanId={result.scanId} tier={feedbackTier} contextKey={result.targetUrl} />
 
-          {result.paywall && result.paywall.remainingCount > 0 && (
+          {cardPlan.paywall === "offer" && result.paywall && (
             <PaywallCard paywall={result.paywall} targetUrl={result.targetUrl} />
+          )}
+          {cardPlan.paywall === "closed" && result.paywall && (
+            // The server said paused (or sent no checkout URL): the paused line, never a buy link.
+            <section aria-label="Free preview ends here" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8">
+              <h3 className="text-xl font-semibold text-foreground mb-3">
+                {result.paywall.remainingCount} more issue{result.paywall.remainingCount === 1 ? "" : "s"} not shown in the free preview
+              </h3>
+              <p role="status" className="text-sm leading-relaxed text-foreground">{SALES_PAUSED_LINE}</p>
+            </section>
           )}
 
           <div className="text-center pt-4">

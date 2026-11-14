@@ -16,6 +16,7 @@
 
 const BaseModule = require('./base-module');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { accessBlock, pageTitle } = require('./live-access');
 
 class ChaosModule extends BaseModule {
   constructor() {
@@ -35,9 +36,7 @@ class ChaosModule extends BaseModule {
                     config.get('liveCrawler.url');
 
     if (!baseUrl) {
-      result.addCheck('chaos:config', true, {
-        message: 'No URL configured — set GATETEST_CHAOS_URL or modules.chaos.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No URL configured (no URL was given) — set GATETEST_CHAOS_URL or modules.chaos.url in .gatetest/config.json');
       return;
     }
 
@@ -50,18 +49,24 @@ class ChaosModule extends BaseModule {
     try {
       playwright = require('playwright');
     } catch {
-      result.addCheck('chaos:playwright-unavailable', true, {
-        message:
-          'Skipped chaos testing — this scanner has no browser installed. ' +
-          'Nothing was checked, and this says nothing about the target site.',
-        suggestion: 'To enable it locally: npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result,
+        'Skipped chaos testing — this scanner has no browser installed. ' +
+        'Nothing was checked, and this says nothing about the target site. ' +
+        'To enable it locally: npm install playwright && npx playwright install chromium');
       return;
     }
 
     const browser = guardBrowser(await playwright.chromium.launch({ headless: true }), this._isHosted(config));
 
     try {
+      // A site that refuses the scan (429, bot challenge) cannot be judged: NOT CHECKED. A site that
+      // is down or erroring is judged by the tests below, as before.
+      const unloaded = await this._preflight(browser, baseUrl);
+      if (unloaded) {
+        this._notChecked(result, unloaded);
+        return;
+      }
+
       // Test 1: Slow network (3G simulation)
       await this._testSlowNetwork(browser, baseUrl, result);
 
@@ -79,6 +84,29 @@ class ChaosModule extends BaseModule {
 
     } finally {
       await browser.close();
+    }
+  }
+
+  /** Load the page once, undisturbed. Returns why bot protection refused it, or null (down and erroring pages are the tests' findings). */
+  async _preflight(browser, baseUrl) {
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      let response;
+      try {
+        response = await page.goto(baseUrl, { timeout: 30000, waitUntil: 'domcontentloaded' });
+      } catch {
+        return null; // down / timed out: the chaos tests report it as before
+      }
+      const blocked = response ? accessBlock({
+        status: response.status(),
+        headers: typeof response.headers === 'function' ? response.headers() : {},
+        title: await pageTitle(page),
+      }) : null;
+      if (blocked) return `${baseUrl}: ${blocked} — nothing was inspected`;
+      return null;
+    } finally {
+      await context.close().catch(() => {}); // error-ok: teardown of a context we are discarding
     }
   }
 

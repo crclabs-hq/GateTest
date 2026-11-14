@@ -58,6 +58,7 @@ const { botUserAgent } = require('../core/site-url');
 const { resolveVisualStorage, artifactsDisabled } = require('../core/report-paths');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { accessBlock, pageTitle } = require('./live-access');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 900 },
@@ -198,21 +199,13 @@ class VisualRegressionModule extends BaseModule {
       config.get('targetUrl');
 
     if (!baseUrl) {
-      result.addCheck('visual-regression:config', true, {
-        severity: 'info',
-        message:
-          'No target URL configured — set GATETEST_VISUAL_URL or modules.visualRegression.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_VISUAL_URL or modules.visualRegression.url in .gatetest/config.json');
       return;
     }
 
     const playwright = resolvePlaywright();
     if (!playwright) {
-      result.addCheck('visual-regression:playwright-missing', true, {
-        severity: 'info',
-        message: 'Playwright not available in this environment — visual regression checks skipped.',
-        suggestion: 'npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result, 'Playwright not available in this environment — visual regression checks skipped. npm install playwright && npx playwright install chromium');
       return;
     }
 
@@ -230,10 +223,7 @@ class VisualRegressionModule extends BaseModule {
     try {
       browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      result.addCheck('visual-regression:browser-launch', true, {
-        severity: 'info',
-        message: `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`,
-      });
+      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
     }
 
@@ -293,10 +283,21 @@ class VisualRegressionModule extends BaseModule {
     const page = await context.newPage();
     try {
       const url = new URL(route, baseUrl).toString();
+      let response;
       try {
-        await page.goto(url, { waitUntil: 'networkidle', timeout: 20000 });
+        response = await page.goto(url, { waitUntil: 'networkidle', timeout: 20000 });
       } catch {
-        await page.goto(url, { waitUntil: 'load', timeout: 20000 });
+        response = await page.goto(url, { waitUntil: 'load', timeout: 20000 });
+      }
+      const blocked = response ? accessBlock({
+        status: response.status(),
+        headers: typeof response.headers === 'function' ? response.headers() : {},
+        title: await pageTitle(page),
+      }) : null;
+      if (blocked) {
+        const refused = new Error(blocked);
+        refused.refused = true;
+        throw refused;
       }
       if (maskSelectors.length) {
         const css = maskSelectors.map((sel) => `${sel}{visibility:hidden !important;}`).join('\n');
@@ -352,6 +353,11 @@ class VisualRegressionModule extends BaseModule {
         browser, baseUrl, route, viewport, waitMs, maskSelectors, moduleCfg.autoMaskDynamicContent !== false
       );
     } catch (err) {
+      if (err && err.refused) {
+        // Refused by bot protection: nothing was compared, and it says nothing about the page.
+        this._notChecked(result, `Could not capture screenshot for ${route} (${viewport.name}): ${err.message}`);
+        return;
+      }
       result.addCheck(checkName, false, {
         severity: 'warning',
         message: `Could not capture screenshot for ${route} (${viewport.name}): ${err.message || err}`,
