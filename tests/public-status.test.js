@@ -17,6 +17,7 @@
 // against the schema the page renders.
 // =============================================================================
 
+const { listedRoutes, routeRe } = require('./helpers/sitemap-routes');
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -451,7 +452,7 @@ describe('wiring', () => {
   it('/status is in the footer, the Product nav (with the agreed desc) and the sitemap; metadata is "GateTest Status" on /status', () => {
     assert.match(read('website/app/components/Footer.tsx'), /href="\/status"/);
     assert.match(read('website/app/components/site-nav.ts'), /label:\s*"Status",\s*href:\s*"\/status",\s*desc:\s*"Live health of every surface\."/);
-    assert.match(read('website/app/sitemap.ts'), /\/status`/);
+    assert.match(listedRoutes(), routeRe('/status'));
     const page = read('website/app/status/page.tsx');
     assert.match(page, /title:\s*"GateTest Status"/);
     assert.match(page, /path:\s*"\/status"/);

@@ -10,6 +10,7 @@
  * the sitemap stops including the new URLs, the test fails.
  */
 
+const { listedRoutes, routeRe } = require('./helpers/sitemap-routes');
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -271,10 +272,11 @@ describe("/for/[country]/page.tsx factory", () => {
       __dirname, "..", "website", "app", "data", "site-stats.json",
     ));
     const liveCount = siteStats.modules.total;
+    // Either the measured literal or (preferred) the one import of the count.
     assert.match(
       src,
-      new RegExp(`MODULE_COUNT\\s*=\\s*${liveCount}\\b`),
-      `MODULE_COUNT must equal the measured count (${liveCount})`,
+      new RegExp(`MODULE_COUNT\\s*=\\s*(${liveCount}\\b|TOTAL_MODULES\\b)`),
+      `MODULE_COUNT must equal the measured count (${liveCount}) or import TOTAL_MODULES`,
     );
     assert.ok(!/\b(91|102|104|110) modules\b/.test(src), "stale module count reference");
   });
@@ -319,7 +321,7 @@ describe("Sitemap includes the 7 country URLs", () => {
   });
 
   it("includes /for index in the sitemap", () => {
-    assert.match(src, /\/for`/, "sitemap missing /for index");
+    assert.match(listedRoutes(), routeRe("/for"), "sitemap missing /for index");
   });
 
   it("emits per-country sitemap entries with monthly + 0.7 priority", () => {

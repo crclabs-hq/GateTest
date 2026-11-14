@@ -13,7 +13,8 @@ export function defaultStats(): Stat[] {
   return [
     { value: String(m.total), label: "modules in one gate" },
     { value: t.displayPassing, label: "tests passing on main" },
-    { value: m.displayGreen, label: "modules green on our own repo", note: `measured ${m.greenMeasuredAt.slice(0, 10)}` },
+    // A dated measurement, labelled as one: it is not the current state of all modules.
+    { value: m.displayGreen, label: "modules green on our own repo, last measured", note: `${m.scanned} of ${m.total} modules scanned · measured ${m.greenMeasuredAt.slice(0, 10)}` },
     { value: "<30s", label: "quick scan" },
   ];
 }

@@ -7,6 +7,36 @@ import { getAllGlossarySlugs } from "./glossary/glossary-catalog";
 import { getAllUseCaseSlugs } from "./use-cases/use-cases-catalog";
 import { getAllBlogSlugs } from "./blog/blog-catalog";
 import { SITE_URL } from "./lib/site-url";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { sitemapStaticRoutes } = require("./lib/seo/static-routes.js") as { sitemapStaticRoutes: () => string[] };
+
+type RouteMeta = { changeFrequency: "always" | "weekly" | "monthly" | "yearly"; priority: number };
+
+/** Crawl hints for the fixed pages; anything not named gets the default. */
+function routeMeta(route: string): RouteMeta {
+  if (route === "/") return { changeFrequency: "weekly", priority: 1 };
+  if (route.startsWith("/legal/")) return { changeFrequency: route === "/legal/sub-processors" ? "monthly" : "yearly", priority: 0.3 };
+  if (route.startsWith("/compare/")) return { changeFrequency: "monthly", priority: 0.9 };
+  if (route.startsWith("/for/")) return { changeFrequency: "monthly", priority: 0.85 };
+  const named: Record<string, RouteMeta> = {
+    "/modules": { changeFrequency: "weekly", priority: 0.95 },
+    "/pricing": { changeFrequency: "monthly", priority: 0.95 },
+    "/find": { changeFrequency: "monthly", priority: 0.9 },
+    "/compare": { changeFrequency: "monthly", priority: 0.85 },
+    "/regulation": { changeFrequency: "monthly", priority: 0.85 },
+    "/use-cases": { changeFrequency: "monthly", priority: 0.85 },
+    "/precision": { changeFrequency: "weekly", priority: 0.85 },
+    "/enterprise": { changeFrequency: "monthly", priority: 0.8 },
+    "/github/setup": { changeFrequency: "monthly", priority: 0.8 },
+    "/how-it-works": { changeFrequency: "monthly", priority: 0.8 },
+    "/glossary": { changeFrequency: "monthly", priority: 0.8 },
+    "/for": { changeFrequency: "monthly", priority: 0.8 },
+    "/blog": { changeFrequency: "weekly", priority: 0.8 },
+    "/changelog": { changeFrequency: "weekly", priority: 0.7 },
+    "/status": { changeFrequency: "always", priority: 0.5 },
+  };
+  return named[route] ?? { changeFrequency: "monthly", priority: 0.7 };
+}
 
 export default function sitemap(): MetadataRoute.Sitemap {
   // Must come from the resolver, not a literal: a sitemap that advertises a
@@ -15,43 +45,15 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const base = SITE_URL;
   const now = new Date();
 
-  const core: MetadataRoute.Sitemap = [
-    { url: base, lastModified: now, changeFrequency: "weekly", priority: 1 },
-    { url: `${base}/github/setup`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
-    { url: `${base}/dashboard`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
-    { url: `${base}/modules`, lastModified: now, changeFrequency: "weekly", priority: 0.95 },
-    // /pricing and /enterprise were components only — pricing rendered as the
-    // homepage `#pricing` section, Enterprise sat unshipped under preview/.
-    // An anchor cannot be canonicalised or indexed on its own.
-    { url: `${base}/pricing`, lastModified: now, changeFrequency: "monthly", priority: 0.95 },
-    { url: `${base}/enterprise`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
-    // /precision renders website/app/data/precision.json, which the corpus
-    // runner writes from its own measurement — the same contract as
-    // site-stats.json. Refreshed on the nightly, so "weekly" is honest.
-    { url: `${base}/precision`, lastModified: now, changeFrequency: "weekly", priority: 0.85 },
-    // /changelog renders website/app/data/changelog.json, generated from the
-    // main branch history at build time and on the nightly.
-    { url: `${base}/changelog`, lastModified: now, changeFrequency: "weekly", priority: 0.7 },
-    // /status is derived from live probes every 30s — "always" is the honest
-    // change frequency, and a low priority keeps it out of the way of the
-    // pages that sell.
-    { url: `${base}/status`, lastModified: now, changeFrequency: "always", priority: 0.5 },
-    { url: `${base}/how-it-works`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
-    { url: `${base}/trust`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
-    { url: `${base}/support`, lastModified: now, changeFrequency: "monthly", priority: 0.6 },
-    { url: `${base}/quickstart`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
-    { url: `${base}/docs/configuration`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
-  ];
+  // Every fixed-path public page, discovered from the page files (the one
+  // definition, lib/seo/static-routes.js): a new page is listed the day it is
+  // created, and the pages left out are named there with a reason.
+  const staticPages: MetadataRoute.Sitemap = sitemapStaticRoutes().map((route) => ({
+    url: route === "/" ? base : `${base}${route}`,
+    lastModified: now,
+    ...routeMeta(route),
+  }));
 
-  // Comparison hub index — links every "X alternative" page.
-  const compareIndex: MetadataRoute.Sitemap = [
-    { url: `${base}/compare`, lastModified: now, changeFrequency: "monthly", priority: 0.85 },
-  ];
-
-  // Glossary — definitional pages (DefinedTerm schema) targeting "what is X".
-  const glossaryIndex: MetadataRoute.Sitemap = [
-    { url: `${base}/glossary`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
-  ];
   const glossaryPages: MetadataRoute.Sitemap = getAllGlossarySlugs().map((slug) => ({
     url: `${base}/glossary/${slug}`,
     lastModified: now,
@@ -59,10 +61,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: 0.7,
   }));
 
-  // Use-case pages — high-intent "how do I X" queries.
-  const useCaseIndex: MetadataRoute.Sitemap = [
-    { url: `${base}/use-cases`, lastModified: now, changeFrequency: "monthly", priority: 0.85 },
-  ];
   const useCasePages: MetadataRoute.Sitemap = getAllUseCaseSlugs().map((slug) => ({
     url: `${base}/use-cases/${slug}`,
     lastModified: now,
@@ -70,10 +68,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: 0.75,
   }));
 
-  // Blog — deep technical posts (BlogPosting schema).
-  const blogIndex: MetadataRoute.Sitemap = [
-    { url: `${base}/blog`, lastModified: now, changeFrequency: "weekly", priority: 0.8 },
-  ];
   const blogPages: MetadataRoute.Sitemap = getAllBlogSlugs().map((slug) => ({
     url: `${base}/blog/${slug}`,
     lastModified: now,
@@ -81,39 +75,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: 0.7,
   }));
 
-  // Comparison pages — high-intent "X alternative" searches
-  const comparisonSlugs = [
-    "sonarqube",
-    "snyk",
-    "eslint",
-    "github-code-scanning",
-    "deepsource",
-    "semgrep",
-    "codeql",
-  ];
-  const compares: MetadataRoute.Sitemap = comparisonSlugs.map((slug) => ({
-    url: `${base}/compare/${slug}`,
-    lastModified: now,
-    changeFrequency: "monthly" as const,
-    priority: 0.9,
-  }));
-
-  // Use-case pages — framework/language targeting
-  const forSlugs = ["nextjs", "typescript", "nodejs"];
-  const forPages: MetadataRoute.Sitemap = forSlugs.map((slug) => ({
-    url: `${base}/for/${slug}`,
-    lastModified: now,
-    changeFrequency: "monthly" as const,
-    priority: 0.85,
-  }));
-
   // Country-specific landing pages — compliance + stack framed by market.
-  // Each is a real piece of indexable content tied to a country in
-  // for/countries.ts.
   const countrySlugs = getAllCountrySlugs();
-  const forIndex: MetadataRoute.Sitemap = [
-    { url: `${base}/for`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
-  ];
   const countryPages: MetadataRoute.Sitemap = countrySlugs.map((slug) => ({
     url: `${base}/for/${slug}`,
     lastModified: now,
@@ -135,9 +98,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   // CWE Top 25 pages — 25 entries sourced from MITRE's annual list.
   // Content is original (our descriptions + GateTest module mappings).
   const cweSlugs = getAllCweSlugs();
-  const cweIndex: MetadataRoute.Sitemap = [
-    { url: `${base}/find`, lastModified: now, changeFrequency: "monthly", priority: 0.9 },
-  ];
   const cwePages: MetadataRoute.Sitemap = cweSlugs.map((slug) => ({
     url: `${base}/find/${slug}`,
     lastModified: now,
@@ -149,9 +109,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   // Each is a real piece of indexable content tied to a regulation
   // in regulation/catalog.ts.
   const regulationSlugs = getAllRegulationSlugs();
-  const regulationIndex: MetadataRoute.Sitemap = [
-    { url: `${base}/regulation`, lastModified: now, changeFrequency: "monthly", priority: 0.85 },
-  ];
   const regulationPages: MetadataRoute.Sitemap = regulationSlugs.map((slug) => ({
     url: `${base}/regulation/${slug}`,
     lastModified: now,
@@ -159,35 +116,14 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: 0.7,
   }));
 
-  // Legal
-  const legal: MetadataRoute.Sitemap = [
-    { url: `${base}/legal/terms`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
-    { url: `${base}/legal/privacy`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
-    { url: `${base}/legal/dpa`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
-    { url: `${base}/legal/sub-processors`, lastModified: now, changeFrequency: "monthly", priority: 0.3 },
-    { url: `${base}/legal/cookies`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
-    { url: `${base}/legal/refunds`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
-    { url: `${base}/legal/acceptable-use`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
-  ];
-
   return [
-    ...core,
-    ...compareIndex,
-    ...compares,
-    ...glossaryIndex,
+    ...staticPages,
     ...glossaryPages,
-    ...useCaseIndex,
     ...useCasePages,
-    ...blogIndex,
     ...blogPages,
-    ...forPages,
-    ...forIndex,
     ...countryPages,
     ...modulePages,
-    ...cweIndex,
     ...cwePages,
-    ...regulationIndex,
     ...regulationPages,
-    ...legal,
   ];
 }
