@@ -170,9 +170,16 @@ async function isKeyValid() {
   const now = Date.now();
   if (_keyCache.valid !== null && now - _keyCache.ts < KEY_TTL_MS) return _keyCache.valid;
   try {
+    // POST with the key in the body: a key in a URL lands in access and proxy
+    // logs. (The old GET ?key= form is deprecated server-side.)
     const r = await fetch(
-      `${GATETEST_MCP_BASE}/api/mcp/validate?key=${encodeURIComponent(key)}`,
-      { signal: AbortSignal.timeout(5000) }
+      `${GATETEST_MCP_BASE}/api/mcp/validate`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key }),
+        signal: AbortSignal.timeout(5000),
+      }
     );
     const { valid } = await r.json();
     _keyCache = { valid: !!valid, ts: now };

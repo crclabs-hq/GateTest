@@ -148,7 +148,7 @@ const EXEMPT_SITES = [
   ["src/modules/regression-predictor.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
   ["src/modules/visual-regression.js", "https.request(", "{ hostname: 'slack.com', path: '/api/files.upload', method: ", VENDOR, 1],
   ["src/runtime/cache-manager.js", "https.request(", "{ hostname, path, method: opts.method || 'POST', port: opts.", VENDOR, 1],
-  ["bin/gatetest-mcp.mjs", "fetch(", "`${GATETEST_MCP_BASE}/api/mcp/validate?key=${encodeURICompon", OPERATOR, 1],
+  ["bin/gatetest-mcp.mjs", "fetch(", "`${GATETEST_MCP_BASE}/api/mcp/validate`", OPERATOR, 1],
   ["bin/gatetest-mcp.mjs", "fetch(", "anthropicApiUrl()", OPERATOR, 1],
   ["bin/gatetest-mcp.mjs", "fetch(", "`${API_BASE_URL}${path}`", OPERATOR, 1],
   ["website/app/admin/(console)/_ui/stepup-client.ts", "fetch(", "url", CLIENT, 1],
