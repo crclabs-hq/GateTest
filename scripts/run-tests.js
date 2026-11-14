@@ -59,9 +59,17 @@
  * shards will be cut. A timings file that could not be written is reported on
  * stderr as NOT CHECKED, never as a file that was written.
  *
+ * Progress heartbeat. The suite prints nothing while files run, and the
+ * merge gate's runner kills a step that is silent for 10 minutes (PR 8591:
+ * "Hung: no output for 10 min", exit 143, no verdict). While files run, a line
+ * goes to STDERR every `--heartbeat` ms (default 30000, 0 turns it off):
+ *   # runner: heartbeat 412/1093 files done, 4 running, slowest running: tests/x.test.js 41 s
+ * stderr, so stdout (the TAP, the `# files …` totals, the SUITE line, and
+ * anything teeing or parsing them) is byte-for-byte what it was.
+ *
  * Usage: node scripts/run-tests.js [--timeout ms] [--file-timeout ms]
  *          [--concurrency n] [--out path] [--shared-tmp] [--timings path]
- *          [--slowest n] <files or globs…>
+ *          [--slowest n] [--heartbeat ms] <files or globs…>
  * Globs are expanded here: cmd.exe hands `tests/*.test.js` to node as a
  * literal, and Node's own `--test` then ran all 486 files as ONE file of
  * this runner (`# files 1`) — every per-file verdict gone on Windows.
@@ -74,9 +82,12 @@ const path = require('path');
 const SUMMARY_RE = /^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/;
 const END_RE = /^# duration_ms /;
 const RESULT_RE = /^\s*(not )?ok \d+ - (.*)$/;
+const ERROR_RE = /^\s+error: (.*)$/;
+const DIRECTIVE_RE = /(?<!\\) # (?:SKIP|TODO)\b/i;
 const GLOB_RE = /[*?]/;
 const WIN = process.platform === 'win32';
 const SUMMARY_GRACE_MS = 5000;
+const HEARTBEAT_MS = 30000;
 
 /**
  * Names a test file may leave in its temp dir without failing. Each entry is
@@ -113,7 +124,7 @@ function expandGlob(arg) {
 }
 
 function parseArgs(argv) {
-  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, slowest: 0, files: [] };
+  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, slowest: 0, heartbeat: HEARTBEAT_MS, files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--timings') {
@@ -122,6 +133,9 @@ function parseArgs(argv) {
     } else if (a === '--slowest') {
       opts.slowest = Number(argv[++i]);
       if (!Number.isInteger(opts.slowest) || opts.slowest < 1) throw new Error('--slowest needs a whole number of files, 1 or more');
+    } else if (a === '--heartbeat') {
+      opts.heartbeat = Number(argv[++i]);
+      if (!Number.isInteger(opts.heartbeat) || opts.heartbeat < 0) throw new Error('--heartbeat needs a whole number of milliseconds, 0 or more (0 = off)');
     } else if (a === '--timeout') opts.timeout = Number(argv[++i]);
     else if (a === '--file-timeout') opts.fileTimeout = Number(argv[++i]);
     else if (a === '--concurrency') opts.concurrency = Number(argv[++i]);
@@ -150,7 +164,16 @@ function absorbLine(res, line, child) {
   // when its event loop never drained) — a file with nothing in it says
   // `# tests 1 / # pass 1`. Count results that are not the file itself.
   const r = RESULT_RE.exec(line);
-  if (r && pathKey(tapUnescape(r[2].trim())) !== res.selfKey) res.named += 1;
+  if (r && pathKey(tapUnescape(r[2].trim())) !== res.selfKey) {
+    res.named += 1;
+    // A `not ok` that is not a TODO/SKIP is a failure whatever the summary counts say: a describe that
+    // THROWS prints `not ok N - <suite>` (type: 'suite') yet Node's `# fail` stays 0 and its exit code 0
+    // (measured 2026-11-14: one throwing describe beside a passing one was reported SUITE: PASSED).
+    res.pendingNotOk = r[1] && !DIRECTIVE_RE.test(line) ? { name: tapUnescape(r[2].trim()), error: null } : null;
+    if (res.pendingNotOk) res.notOk.push(res.pendingNotOk);
+  } else if (r) res.pendingNotOk = null;
+  const e = ERROR_RE.exec(line);
+  if (e && res.pendingNotOk && res.pendingNotOk.error === null) res.pendingNotOk.error = e[1];
   if (END_RE.test(line)) {
     // Every result is in. A leaked timer / socket / child in the test
     // process is the runner's problem no longer — end it now.
@@ -213,6 +236,8 @@ function spawnTestFile(file, opts, tmpDir, telemetryDir) {
 // Children in flight — an interrupted runner takes them down with it, since
 // a detached process group would otherwise outlive it.
 const live = new Set();
+// file -> start time of every file running now, for the heartbeat.
+const running = new Map();
 // The runner-owned root every file's temp dir lives under (null with
 // --shared-tmp). Removed when the runner ends, however it ends.
 let tmpRoot = null;
@@ -244,12 +269,13 @@ function tmpLeftovers(dir) {
 /** Run one file; resolve with its parsed result. Never rejects. */
 function runFile(file, opts) {
   return new Promise((resolve) => {
-    const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
+    const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, notOk: [], pendingNotOk: null, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
     const tmpDir = tmpRoot ? makeTmp(tmpRoot, 'f') : null;
     const telemetryDir = tmpRoot ? makeTmp(tmpRoot, 't') : null;
     const startedAt = Date.now();
     const child = spawnTestFile(file, opts, tmpDir, telemetryDir);
     live.add(child);
+    running.set(file, startedAt);
     let buf = '';
     let done = false;
     let grace = null;
@@ -257,6 +283,7 @@ function runFile(file, opts) {
       if (done) return;
       done = true;
       live.delete(child);
+      running.delete(file);
       clearTimeout(timer);
       clearTimeout(grace);
       res.why = why;
@@ -349,6 +376,10 @@ function testVerdict(r) {
   if (!r.finished) return r.timedOut ? `did not finish within the file timeout` : `ended before its summary (exit ${r.exitCode}${r.signal ? `, ${r.signal}` : ''}) — its tests are NOT counted`;
   if (r.timedOut) return `${r.fail} failing, ${r.cancelled} cancelled — still running at the file timeout, so its test process was ended and the results it had are counted (${LEAK}, or a test never ended — run it alone to tell which)`;
   if (r.fail > 0 || r.cancelled > 0) return `${r.fail} failing, ${r.cancelled} cancelled${r.cancelled ? ` (Node cancels a file when --test-timeout elapses for the file itself: ${LEAK}, or its tests took longer than the timeout — run it alone to tell which)` : ''}`;
+  if (r.notOk && r.notOk.length) {
+    const shown = r.notOk.slice(0, 5).map((n) => `${n.name}${n.error ? ` (${n.error})` : ''}`).join('; ');
+    return `${r.notOk.length} suite${r.notOk.length === 1 ? '' : 's'} failed to load, or reported \`not ok\`, while the summary counted 0 failing: ${shown}`;
+  }
   if (r.tests === 0 || r.named === 0) return 'reported zero tests';
   return null;
 }
@@ -386,6 +417,14 @@ function printFailure(r, reason) {
   if (!r.finished) for (const l of out.slice(-12)) process.stdout.write(`    ${l}\n`);
 }
 
+/** The heartbeat line: how far along, and which running file has been going longest. Pure. */
+function heartbeatLine(done, total, runningMap, now) {
+  let slowest = null;
+  for (const [f, t] of runningMap) if (!slowest || t < slowest[1]) slowest = [f, t];
+  const tail = slowest ? `, slowest running: ${slowest[0]} ${Math.round((now - slowest[1]) / 1000)} s` : '';
+  return `# runner: heartbeat ${done}/${total} files done, ${runningMap.size} running${tail}`;
+}
+
 async function pool(items, n, fn) {
   const results = new Array(items.length);
   let next = 0;
@@ -400,7 +439,14 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
   if (!opts.sharedTmp) tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-');
-  const results = await pool(opts.files, opts.concurrency, (f) => runFile(f, opts));
+  let doneCount = 0;
+  const beat = opts.heartbeat > 0 ? setInterval(() => {
+    process.stderr.write(`${heartbeatLine(doneCount, opts.files.length, running, Date.now())}\n`);
+  }, opts.heartbeat) : null;
+  let results;
+  try {
+    results = await pool(opts.files, opts.concurrency, async (f) => { const r = await runFile(f, opts); doneCount += 1; return r; });
+  } finally { clearInterval(beat); }
   const totals = { files: results.length, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, unfinished: 0, failedFiles: 0, tmpLeaking: 0 };
   let bad = 0;
   for (const r of results) {
@@ -436,4 +482,4 @@ if (require.main === module) {
   main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { skipsFromTap, renderSkips, timingsRecords, renderSlowest };
+module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest };

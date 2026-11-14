@@ -240,3 +240,26 @@ export function contentMetadata(opts: {
 export function jsonLd(obj: unknown): string {
   return JSON.stringify(obj).replace(/</g, "\\u003c");
 }
+
+/** Canonical URL for a site path, on the configured origin. */
+export function canonicalUrl(path: string): string {
+  return absUrl(path);
+}
+
+/**
+ * Give a hand-written Metadata object the site's default share image.
+ * A page that sets its own `openGraph` / `twitter` replaces the parent's
+ * wholesale, which silently drops the card image; this puts the one default
+ * back (SITE.ogImage) unless the page chose an image of its own.
+ */
+export function withDefaultOgImage(meta: Metadata): Metadata {
+  const og = meta.openGraph ?? {};
+  const hasOgImage = Array.isArray(og.images) ? og.images.length > 0 : Boolean(og.images);
+  const tw = meta.twitter;
+  const hasTwImage = tw ? (Array.isArray(tw.images) ? tw.images.length > 0 : Boolean(tw.images)) : true;
+  return {
+    ...meta,
+    openGraph: hasOgImage ? meta.openGraph : { ...og, images: [{ url: SITE.ogImage }] },
+    ...(tw && !hasTwImage ? { twitter: { ...tw, images: [SITE.ogImage] } } : {}),
+  };
+}
