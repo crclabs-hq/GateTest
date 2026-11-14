@@ -296,9 +296,15 @@ const HELP = `
                        The exit code is unchanged: 0 gate passed (or
                        --report-only: gateStatus REPORT_ONLY, gate not
                        applied; or PARTIAL, a --budget cut where nothing
-                       that ran blocked), 1 gate blocked, 2 usage error,
+                       that ran blocked), 1 gate blocked, 2 usage error
+                       (also --strict on a PARTIAL / NOT_CHECKED run),
                        3 NOT_CHECKED (a --budget cut before any module
-                       ran). Shape:
+                       ran, or a licensed module you asked for by name
+                       that has no entitlement). A licensed module in the
+                       suite you did not ask for by name (noSlop in
+                       the full suite) and that has no entitlement is listed as
+                       not checked (summary.licensedNotRun) and changes
+                       neither the verdict nor the exit code. Shape:
                          { version, generatedAt, suite, module, project,
                            files, passed, gateStatus, exitCode, summary,
                            counts: { errors, warnings, notes, blocking,
@@ -434,7 +440,9 @@ const HELP = `
                        a cut run is gateStatus PARTIAL (some modules ran,
                        none blocked; exit 0) or NOT_CHECKED (none ran;
                        exit 3), never PASSED; a blocking finding in a
-                       module that ran is still BLOCKED (exit 1). Under
+                       module that ran is still BLOCKED (exit 1). A licensed
+                       module without its entitlement is not a budget cut: it
+                       is listed as not checked and changes neither. Under
                        --strict, an exceeded budget is itself a usage
                        failure (exit 2). JSON: summary.budget lists the
                        modules it never started. Also settable via
@@ -1376,9 +1384,15 @@ async function main() {
   // One exit-code definition: src/core/json-output.js `scanExitCode`.
   const exitCode = scanExitCode(summary, { strict: args.strict === true });
   if (exitCode === USAGE_EXIT_CODE) {
+    // Say the actual cause: a budget cut, or a licensed module the caller asked for that could not run.
+    const unlicensed = Array.isArray(summary.licenseNotChecked) ? summary.licenseNotChecked : [];
+    const cause = summary.budgetDeferredCount > 0
+      ? `--budget ${budgetS}s was exhausted after ${summary.budgetDeferredCount} module(s) were deferred`
+      : (unlicensed.length > 0
+        ? `${unlicensed.map((l) => l.module).join(', ')} was asked for but could not run (${unlicensed.map((l) => l.reason).join('; ')})`
+        : `the run finished ${summary.gateStatus}, not checked in full`);
     console.error(
-      `[GateTest] Usage error: --budget ${budgetS}s was exhausted after ${summary.budgetDeferredCount} ` +
-      `module(s) were deferred, and --strict treats an incomplete budgeted run as a usage failure ` +
+      `[GateTest] Usage error: ${cause}, and --strict treats an incomplete run as a usage failure ` +
       `(exit ${USAGE_EXIT_CODE}).`
     );
   }

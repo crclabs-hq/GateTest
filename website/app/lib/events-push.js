@@ -41,6 +41,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
+const { resendUndeliveredVerdict } = require('./gluecron-callback');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
@@ -329,10 +330,12 @@ async function processPushEvent({
   }
 
   if (enq.duplicate) {
-    return {
-      status: 200,
-      body: { duplicate: true, eventId: payload.eventId },
-    };
+    // A completed scan whose verdict never reached the host is re-sent once
+    // here (capped), so a transient refusal cannot block a merge for good.
+    const resend = await resendUndeliveredVerdict({ eventId: payload.eventId, repository: payload.repository, sha: payload.sha, sql, queueStore, env, fetchImpl });
+    const body = { duplicate: true, eventId: payload.eventId };
+    if (resend.resent || resend.reason === 'resend-cap' || resend.status) body.callback = resend.resent ? 'delivered' : 'undelivered';
+    return { status: 200, body };
   }
   return {
     status: 202,

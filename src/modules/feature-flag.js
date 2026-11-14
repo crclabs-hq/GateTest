@@ -62,6 +62,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -81,7 +82,7 @@ const HIDDEN_SEGMENT_RE = /(?:^|\/)\.[^/]/;
 const MINIFIED_RE = /\.(?:min|bundle|prod)\.[a-z]+$/i;
 
 
-const SUPPRESS_RE = /\bflag-ok\b/;
+const SUPPRESS_RE = marker('flag-ok', /\bflag-ok\b/);
 
 // JS/TS: `if (true)` / `if (1)` / `if (!false)` / `if (!0)` possibly
 // with extra whitespace. We match the opening paren and require the
