@@ -37,6 +37,7 @@
  */
 
 import https from "https";
+import { createHash } from "crypto";
 import http from "http";
 import { URL } from "url";
 
@@ -82,12 +83,22 @@ export interface ReadCoverage {
 
 /** Test seam: inject sleep/now/policy so no test waits on a wall clock. */
 export interface ReadDeps {
+  /** the path came from the tree listing at this ref: a 404 on it is unreadable, not absent */
+  listed?: boolean;
+  /** The host the JOB is on (a fact of the job, never discovered): "gluecron" means no request to any GitHub host. */
+  host?: "gluecron" | "github";
   /** Date.now()-relative wall-clock deadline: no attempt starts after it, one in flight is abandoned at it */
   deadlineMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   policy?: Partial<{ maxAttempts: number; baseDelayMs: number; maxWaitMs: number; concurrency: number; minIntervalMs: number }>;
   pacer?: { acquire: () => Promise<void>; holdFor: (ms: number) => void };
+}
+
+/** Is this read on a Gluecron-hosted job? An explicit host wins; with none, a Gluecron credential implies it. */
+function onGluecron(deps: ReadDeps, token: string): boolean {
+  if (deps.host) return deps.host === "gluecron";
+  return hostCredential.isGluecronToken(token);
 }
 
 function retryDeps(deps: ReadDeps): Record<string, unknown> {
@@ -274,8 +285,10 @@ interface GluecronTokenResolution {
  */
 export async function resolveRepoAuth(
   owner: string,
-  repo: string
+  repo: string,
+  opts: { host?: "gluecron" | "github"; readDeps?: ReadDeps } = {},
 ): Promise<GluecronTokenResolution> {
+  if (opts.host === "gluecron") return resolveGluecronJobAuth(owner, repo, opts.readDeps || {});
   // Try Gluecron first
   const glcToken = getToken();
   if (glcToken) {
@@ -308,6 +321,33 @@ export async function resolveRepoAuth(
   };
 }
 
+/**
+ * Auth for a job that is ON Gluecron: the host is a fact of the job, so this
+ * never falls back to a GitHub credential and never lets a refused ping turn
+ * the scan into a GitHub scan of a same-named repository.
+ *   200                    -> the token
+ *   429 / 5xx / network    -> retried (host-read policy); still refused -> the token
+ *                             is returned anyway and the tree read, which retries
+ *                             under the same policy, fails honestly (unreadable)
+ *   404                    -> not found, said by Gluecron
+ *   401 / 403              -> an auth error naming the host
+ *   no token configured    -> an error naming the host
+ */
+async function resolveGluecronJobAuth(owner: string, repo: string, deps: ReadDeps): Promise<GluecronTokenResolution> {
+  const glcToken = getToken();
+  if (!glcToken) return { token: null, source: "none", error: "No Gluecron token configured (GLUECRON_API_TOKEN); this repository is hosted on Gluecron and is never read from another host." };
+  const ping = await hostRead.readWithRetry(
+    () => gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`),
+    retryDeps(deps),
+  );
+  if (ping.kind === "ok") return { token: glcToken, source: "gluecron" };
+  if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Gluecron (check the owner and name): ${owner}/${repo}` };
+  if (ping.status === 401 || ping.status === 403) {
+    return { token: null, source: "none", error: `Gluecron rejected GateTest's credential (HTTP ${ping.status}) for ${owner}/${repo}` };
+  }
+  return { token: glcToken, source: "gluecron" };
+}
+
 // ── High-level helpers ─────────────────────────────────
 // These wrap the raw endpoints so callers in scan/run, scan/fix, and
 // scan-executor don't have to remember the exact path shapes.
@@ -331,6 +371,7 @@ interface FetchTreeResult {
 }
 
 const TREE_SIZE_WARN_THRESHOLD = 50_000;
+const GLUECRON_TREE_CAP = 50_000;
 
 // ── Credential-free public snapshot (KI #100/#101 root-cause fix) ─────────
 // When every git-host credential fails (or none is configured), a PUBLIC repo
@@ -496,11 +537,11 @@ async function fetchTreeWithMetadata(
   token: string,
   deps: ReadDeps = {},
 ): Promise<FetchTreeResult> {
-  const isGitHub = readsFromGitHub(token);
   // A Gluecron-hosted repo is read from Gluecron alone: no request to any GitHub
   // host (a same-named public repo could supply the content, and the owner/repo
   // names would leak to a third party).
-  const gluecronHosted = hostCredential.isGluecronToken(token);
+  const gluecronHosted = onGluecron(deps, token);
+  const isGitHub = !gluecronHosted && readsFromGitHub(token);
 
   // Why the tree fetch failed, if it did. An unreadable tree and a genuinely
   // empty repo are DIFFERENT states, and conflating them told customers
@@ -633,10 +674,15 @@ async function fetchTreeWithMetadata(
     }
   }
   const paths = (payload.tree || []).filter((f) => f.type === "blob").map((f) => f.path);
-  const truncated = payload.truncated === true;
+  // The host lists at most 50,000 entries and its behaviour past that is unknown:
+  // no flag and exactly 50,000 entries is treated as truncated, never as complete.
+  const atListingCap = (payload.tree || []).length === GLUECRON_TREE_CAP;
+  const truncated = payload.truncated === true || atListingCap;
   let warning: string | null = null;
   if (truncated) {
-    warning = `Gluecron tree response truncated — ${paths.length} paths visible, more exist.`;
+    warning = atListingCap && payload.truncated !== true
+      ? `Gluecron tree response holds exactly ${GLUECRON_TREE_CAP} entries, the listing cap — treated as truncated, more may exist.`
+      : `Gluecron tree response truncated — ${paths.length} paths visible, more exist.`;
     // eslint-disable-next-line no-console
     console.warn(`[fetchTree] ${owner}/${repo}@${ref}: ${warning}`);
   } else if (paths.length > TREE_SIZE_WARN_THRESHOLD) {
@@ -668,18 +714,31 @@ interface GluecronContentsResponse {
  * `content: ""` with base64 is a legitimate 0-byte file (returns ""), distinct
  * from a missing `content`, a non-string, or any other encoding (null).
  */
-function usableContent(payload: unknown): string | null {
+function usableContent(payload: unknown, integrity = false): string | null {
   if (!payload || typeof payload !== "object") return null;
-  const p = payload as { content?: unknown; encoding?: unknown };
+  const p = payload as { content?: unknown; encoding?: unknown; size?: unknown; sha?: unknown };
   if (typeof p.content !== "string" || p.encoding !== "base64") return null;
   // Strict standard base64: Buffer.from is lenient ("!!@@##" decodes to ""), so a
-  // garbled body would read as an empty file. Both hosts send RFC 4648 standard
-  // base64, padded, GitHub with a newline every 60 characters (whitespace is
-  // stripped); unpadded input and base64url (- _) are rejected, as neither host
-  // sends them.
+  // garbled body would read as an empty file. The Gluecron host's lead confirmed
+  // (2026-11-14, from the code production runs and live responses): `content` is
+  // Node Buffer.toString("base64"), standard alphabet, `=` padded, no line breaks,
+  // and binary files have the same shape. GitHub documents the same alphabet with
+  // a newline every 60 characters (whitespace is stripped). Padding is therefore
+  // required; unpadded input and base64url (- _) are rejected.
   const compact = p.content.replace(/\s+/g, "");
   if (compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) return null;
-  return Buffer.from(compact, "base64").toString("utf-8");
+  const bytes = Buffer.from(compact, "base64");
+  if (integrity) {
+    // Gluecron sends the blob's `size` (bytes) and its git blob `sha`: when
+    // present, the decoded bytes must match both (the tree listing's per-entry
+    // sha is not threaded to this read, so the response's own sha is the check).
+    if (typeof p.size === "number" && bytes.length !== p.size) return null;
+    if (typeof p.sha === "string" && p.sha !== "") {
+      const blobSha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      if (blobSha !== p.sha.toLowerCase()) return null;
+    }
+  }
+  return bytes.toString("utf-8");
 }
 
 /** The three answers a single file read can have (host-read.js): never two. */
@@ -712,7 +771,8 @@ export async function readBlob(
   };
 
   // GitHub fallback
-  const isGitHub = readsFromGitHub(token);
+  const gluecronHosted = onGluecron(deps, token);
+  const isGitHub = !gluecronHosted && readsFromGitHub(token);
   if (isGitHub && token) {
     const gh = await hostRead.readWithRetry(
       () => paced(() => fetchWithTimeout(
@@ -751,9 +811,13 @@ export async function readBlob(
       retryDeps(deps),
     );
     if (res.kind === "ok") {
-      const usable = usableContent((res.response as GluecronApiResponse).data);
+      const usable = usableContent((res.response as GluecronApiResponse).data, true);
       if (usable !== null) return { state: "ok", content: usable, status: 200 };
       failure = failure || { status: "200-invalid" };
+    } else if (res.kind === "absent" && deps.listed) {
+      // Gluecron answers 404 alike for a missing path, a directory and an unknown
+      // ref, so a 404 on a path its own tree listing named is NOT proof of absence.
+      failure = failure || { status: "404-listed" };
     } else if (res.kind === "unreadable") {
       failure = failure || { status: res.status };
     }
@@ -762,7 +826,7 @@ export async function readBlob(
     ? { state: "unreadable", content: "", status: failure.status }
     : { state: "absent", content: "", status: 404 });
   // A Gluecron-hosted repo never asks a GitHub host (see fetchTreeWithMetadata).
-  if (hostCredential.isGluecronToken(token)) return unresolved();
+  if (gluecronHosted) return unresolved();
   // Every credentialed path failed — serve the blob from the anonymous public
   // archive (memoised per repo, so this is a Map lookup after the first call).
   try {
@@ -801,9 +865,10 @@ export async function fetchBlob(
   repo: string,
   filePath: string,
   ref: string,
-  token: string
+  token: string,
+  host?: "gluecron" | "github",
 ): Promise<string> {
-  return (await readBlob(owner, repo, filePath, ref, token)).content;
+  return (await readBlob(owner, repo, filePath, ref, token, host ? { host } : {})).content;
 }
 
 // ── Whole-repo loader ─────────────────────────────────────────────────────
@@ -837,6 +902,8 @@ interface LoadRepoFilesOptions {
   prioritize?: (path: string) => boolean;
   /** wall-clock deadline (Date.now()-relative) — API blob reads stop when reached */
   deadlineMs?: number;
+  /** the job's host; "gluecron" = never any GitHub host, whatever credentials the environment holds */
+  host?: "gluecron" | "github";
   /** test seam: injected sleep / clock / policy for the retry and pacing (host-read.js) */
   readDeps?: ReadDeps;
 }
@@ -922,7 +989,7 @@ export async function loadRepoFiles(
   const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
   // A Gluecron-hosted repo (a Gluecron credential) makes no GitHub request at
   // all: no archive attempt, no snapshot rung, no raw fetch.
-  const gluecronHosted = hostCredential.isGluecronToken(token);
+  const gluecronHosted = onGluecron({ host: opts.host }, token);
   const attempts = gluecronHosted ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
@@ -965,6 +1032,7 @@ export async function loadRepoFiles(
   let tree: FetchTreeResult;
   const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
   const readDeps: ReadDeps = { ...(opts.readDeps || {}) };
+  if (opts.host && !readDeps.host) readDeps.host = opts.host;
   if (deadlineMs && readDeps.deadlineMs === undefined) readDeps.deadlineMs = deadlineMs;
   if (!readDeps.pacer) {
     readDeps.pacer = hostRead.makePacer({
@@ -1002,7 +1070,7 @@ export async function loadRepoFiles(
       started++;
       coverage.attempt();
       try {
-        const read = await readBlob(owner, repo, p, ref || "HEAD", readToken, readDeps);
+        const read = await readBlob(owner, repo, p, ref || "HEAD", readToken, { ...readDeps, listed: true });
         if (read.state === "ok" && read.content) fileContents.push({ path: p, content: read.content });
         else if (read.state === "unreadable") coverage.fail(p, read.status);
       } catch {
@@ -1016,7 +1084,7 @@ export async function loadRepoFiles(
   const readCoverage = coverage.result();
   const truncated = tree.truncated || ordered.length > toRead.length;
   let warning = truncated
-    ? `Archive read unavailable (${failures.join("; ") || "no archive attempt"}) — fell back to per-file reads capped at ${toRead.length} of ${ordered.length} files; findings in the remainder are not reported.`
+    ? `Archive read unavailable (${failures.join("; ") || "no archive attempt"}) — fell back to per-file reads capped at ${toRead.length} of ${ordered.length} files; findings in the remainder are not reported.${tree.truncated && tree.warning ? ` ${tree.warning}` : ""}`
     : tree.warning;
   if (readCoverage.unread > 0) {
     const codes = Object.entries(readCoverage.statuses).map(([k, n]) => `${k} x${n}`).join(", ");

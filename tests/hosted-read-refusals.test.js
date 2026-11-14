@@ -27,7 +27,7 @@ const verdict = require(path.join(ROOT, 'website/app/lib/gate-verdict.js'));
 
 /** Scripted Gluecron: handler(urlPath, callIndexForThatPath) -> {status, headers?, body?} */
 function makeTransport(handler) {
-  const stats = { calls: {}, inFlight: 0, maxInFlight: 0 };
+  const stats = { calls: {}, fullPaths: [], inFlight: 0, maxInFlight: 0 };
   return {
     stats,
     request(opts, cb) {
@@ -36,6 +36,7 @@ function makeTransport(handler) {
       req.setTimeout = () => {};
       req.destroy = () => {};
       req.end = () => {
+        stats.fullPaths.push(opts.path);
         const key = opts.path.split('?')[0];
         const n = (stats.calls[key] = (stats.calls[key] || 0) + 1);
         stats.inFlight++;
@@ -78,6 +79,12 @@ function loadClient(transport) {
   return mod.exports;
 }
 
+const crypto = require('node:crypto');
+/** A contents body built from real bytes: size and the git blob sha are computed, not typed. */
+function gitBlob(text) {
+  const bytes = Buffer.from(text);
+  return { size: bytes.length, sha: crypto.createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex'), encoding: 'base64', content: bytes.toString('base64') };
+}
 const b64 = (t) => Buffer.from(t).toString('base64');
 const TREE = { tree: [{ path: 'a.js', type: 'blob' }, { path: 'b.js', type: 'blob' }, { path: 'c.js', type: 'blob' }] };
 const TREE_PATH = '/api/v2/repos/o/r/tree/HEAD';
@@ -154,16 +161,72 @@ describe('file reads', () => {
     assert.deepStrictEqual(cov.result().statuses, { network: 1 });
   });
 
-  it('control: a real 404 is an absent file, not an unread one', async () => {
+  it('404 on a path the tree listed is NOT proof of absence: unread "404-listed", not retried', async () => {
     const { run, transport } = await load((p) => {
       if (p === TREE_PATH) return { status: 200, body: TREE };
-      if (p === file('b.js')) return { status: 404 };
+      if (p === file('b.js')) return { status: 404, body: { error: 'File not found' } };
       return ok(p.split('/contents/')[1]);
     });
     const r = await run();
     assert.deepStrictEqual(r.fileContents.map((f) => f.path).sort(), ['a.js', 'c.js']);
-    assert.strictEqual(r.readCoverage.unread, 0);
+    assert.deepStrictEqual(r.readCoverage.statuses, { '404-listed': 1 });
     assert.strictEqual(transport.stats.calls[file('b.js')], 1, 'a 404 is final, never retried');
+  });
+
+  it('control: a path that did NOT come from the tree listing may be absent on a 404', async () => {
+    const transport = makeTransport(() => ({ status: 404, body: { error: 'File not found' } }));
+    const client = loadClient(transport);
+    const read = await client.readBlob('o', 'r', 'nope.js', 'HEAD', 'glc_' + 'a'.repeat(64), { sleep: async () => {} });
+    assert.strictEqual(read.state, 'absent');
+  });
+
+  it('413 (over 10 MiB): unread with its own status, not retried', async () => {
+    const { run, transport } = await load((p) => {
+      if (p === TREE_PATH) return { status: 200, body: TREE };
+      if (p === file('b.js')) return { status: 413, body: { error: 'File too large' } };
+      return ok(p.split('/contents/')[1]);
+    });
+    const r = await run();
+    assert.deepStrictEqual(r.readCoverage.statuses, { 413: 1 });
+    assert.strictEqual(transport.stats.calls[file('b.js')], 1);
+  });
+
+  it('the reader always sends encoding=base64 and a ref, on every contents request', async () => {
+    const { run, transport } = await load((p) => (p === TREE_PATH ? { status: 200, body: TREE } : ok(p.split('/contents/')[1])));
+    await run();
+    const reads = transport.stats.fullPaths.filter((x) => x.includes('/contents/'));
+    assert.strictEqual(reads.length, 3);
+    for (const x of reads) assert.match(x, /[?&]encoding=base64(&|$)/, x);
+  });
+
+  it('integrity: decoded size or git blob sha not matching the response is 200-invalid (real bytes, computed sha)', async () => {
+    const good = gitBlob('console.log("hello");\n');
+    for (const [name, body] of [
+      ['size mismatch', { ...good, size: good.size + 1 }],
+      ['sha mismatch', { ...good, sha: 'f'.repeat(40) }],
+      ['content swapped for other valid base64', { ...good, content: Buffer.from('console.log("other");\n').toString('base64') }],
+    ]) {
+      const { run } = await load((p) => {
+        if (p === TREE_PATH) return { status: 200, body: TREE };
+        if (p === file('b.js')) return { status: 200, body };
+        return ok(p.split('/contents/')[1]);
+      });
+      assert.deepStrictEqual((await run()).readCoverage.statuses, { '200-invalid': 1 }, name);
+    }
+  });
+
+  it('control: matching size and sha is read, and a 0-byte file with size 0 is read-empty', async () => {
+    const good = gitBlob('console.log("hello");\n');
+    const empty = gitBlob('');
+    const { run } = await load((p) => {
+      if (p === TREE_PATH) return { status: 200, body: TREE };
+      if (p === file('b.js')) return { status: 200, body: good };
+      if (p === file('a.js')) return { status: 200, body: empty };
+      return ok(p.split('/contents/')[1]);
+    });
+    const r = await run();
+    assert.strictEqual(r.readCoverage.unread, 0);
+    assert.strictEqual(r.fileContents.find((f) => f.path === 'b.js').content, 'console.log("hello");\n');
   });
 
   it('a Retry-After far past the cap is capped', async () => {
@@ -259,6 +322,15 @@ describe('strict base64 (reviewer: Buffer.from is lenient)', () => {
     });
   }
 
+  it('valid base64 text with an encoding other than "base64" is unusable, not decoded', async () => {
+    const { run } = await load((p) => {
+      if (p === TREE_PATH) return { status: 200, body: TREE };
+      if (p === file('b.js')) return { status: 200, body: { content: b64('real text'), encoding: 'utf-8' } };
+      return ok(p.split('/contents/')[1]);
+    });
+    assert.deepStrictEqual((await run()).readCoverage.statuses, { '200-invalid': 1 });
+  });
+
   it('control: padded standard base64 with newlines every 60 chars (GitHub style) decodes', async () => {
     const text = 'x'.repeat(200);
     const wrapped = b64(text).replace(/(.{60})/g, '$1\n');
@@ -346,6 +418,18 @@ describe('a Gluecron-hosted repo makes no request to any GitHub host', () => {
 });
 
 describe('tree listing', () => {
+  const entries = (n) => ({ tree: Array.from({ length: n }, (_, i) => ({ path: `f${i}.js`, type: 'blob' })) });
+  it('exactly 50,000 entries and no truncation flag is treated as truncated; 49,999 is not', async () => {
+    const transport = makeTransport(() => ({ status: 200, body: entries(50000) }));
+    const client = loadClient(transport);
+    const full = await client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { maxFiles: 5, filter: () => false, readDeps: { sleep: async () => {} } });
+    assert.strictEqual(full.truncated, true);
+    assert.match(full.warning, /exactly 50000 entries, the listing cap/);
+    const t2 = makeTransport(() => ({ status: 200, body: entries(49999) }));
+    const under = await loadClient(t2).loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { maxFiles: 5, filter: () => false, readDeps: { sleep: async () => {} } });
+    assert.strictEqual(under.truncated, false);
+  });
+
   it('429 on every attempt: the load fails (never an empty repo) and reads as a rate limit', async () => {
     const { run } = await load((p) => (p === TREE_PATH ? { status: 429 } : ok(p)));
     await assert.rejects(run(), (err) => {

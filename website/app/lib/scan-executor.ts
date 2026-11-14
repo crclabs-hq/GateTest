@@ -358,7 +358,14 @@ export async function runScan(
   const owner = repoMatch[1];
   const repo = repoMatch[2].replace(/\.git$/, "");
 
-  const auth = await resolveRepoAuth(owner, repo);
+  // The host is a fact of the job: the URL carries it (scan-worker builds it from
+  // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
+  // never touches a GitHub host, whatever the ping answers or the env holds.
+  const host: "gluecron" | "github" = gluecronMatch ? "gluecron" : "github";
+  const auth = await resolveRepoAuth(owner, repo, host === "gluecron" ? { host } : {});
+  if (host === "gluecron" && !auth.token) {
+    return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);
+  }
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
   const token = auth.token || "";
@@ -375,6 +382,7 @@ export async function runScan(
       maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs,
+      host,
     });
   } catch (err) {
     // A missing repository reads "not found", never a credential problem (GT-F.67).
@@ -424,6 +432,7 @@ export async function runScan(
         maxFiles: ENGINE_MAX_FILES,
         prioritize: prioritizeManifest,
         deadlineMs,
+        host,
       });
       // A base tree that could not be read in full would make every unread file
       // look "new in this change"; unattributed is the honest answer.

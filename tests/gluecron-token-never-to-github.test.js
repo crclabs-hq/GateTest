@@ -214,7 +214,8 @@ describe('the Gluecron token never reaches a github.com host', () => {
       // any GitHub host at all (a same-named public repo could supply the
       // content, and owner/repo would leak). The positive control for "Gluecron
       // still gets the credential" is the block below.
-      assert.deepStrictEqual(gh.requests, [], `GitHub must not be asked: ${JSON.stringify(gh.requests)}`);
+      assert.strictEqual(gh.requests.length, 0, `GitHub must not be asked: ${JSON.stringify(gh.requests)}`);
+      assert.deepStrictEqual(gh.requests.map((r) => r.url), []);
 
       // The Gluecron host still gets it, on the ping, the tree and the blob.
       const glcReads = gluecron.requests.filter((r) => /\/(tree|contents)\//.test(r.path));
@@ -231,14 +232,29 @@ describe('the Gluecron token never reaches a github.com host', () => {
     });
   }
 
-  it('a repository that exists on BOTH hosts loads from Gluecron, and GitHub is never asked', async () => {
+  it('a repository that exists on BOTH hosts loads from the anonymous archive, and GitHub still never sees the Gluecron token', async () => {
     env({ GLUECRON_API_TOKEN: GLC_SECRET });
     const gh = makeGithubFetch({ archive: () => archiveResponse(200, GOOD_TARBALL) });
     global.fetch = gh;
     const client = loadGluecronClient(makeGluecronTransport());
-    const result = await client.loadRepoFiles('acme', 'hosted', 'HEAD', GLC_SECRET, { maxFiles: 10 });
-    assert.strictEqual(result.source, 'api', 'the Gluecron copy is what the scan is judged on, not a same-named GitHub archive');
-    assert.deepStrictEqual(gh.requests, [], 'no GitHub request at all');
+    // A GitHub-hosted job (the URL says github.com): unchanged, GitHub first.
+    const result = await client.loadRepoFiles('acme', 'both', 'HEAD', GLC_SECRET, { maxFiles: 10, host: 'github' });
+    assert.strictEqual(result.source, 'archive-anonymous');
+    assert.strictEqual(result.fileContents.length, 2);
+    assert.strictEqual(gh.requests.length, 1, 'one anonymous archive download, not an authenticated one and a repeat');
+    assert.ok(gh.requests[0].url.startsWith('https://codeload.github.com/'));
+    assert.deepStrictEqual(githubRequestsWithAuth(gh), []);
+  });
+
+  it('the same repository on a Gluecron-hosted job loads from Gluecron and GitHub is never asked', async () => {
+    env({ GLUECRON_API_TOKEN: GLC_SECRET });
+    const gh = makeGithubFetch({ archive: () => archiveResponse(200, GOOD_TARBALL) });
+    global.fetch = gh;
+    const client = loadGluecronClient(makeGluecronTransport());
+    const result = await client.loadRepoFiles('acme', 'hosted', 'HEAD', GLC_SECRET, { maxFiles: 10, host: 'gluecron' });
+    assert.strictEqual(result.source, 'api');
+    assert.strictEqual(gh.requests.length, 0);
+    assert.deepStrictEqual(gh.requests.map((r) => r.url), []);
   });
 
   it('fetchTree / fetchBlob with a Gluecron token and no Gluecron env token send nothing to GitHub with it', async () => {
