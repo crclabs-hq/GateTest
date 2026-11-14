@@ -8,8 +8,7 @@
  *
  * Idempotency: the caller passes a jobId (derived from the Stripe session id)
  * and we check whether the payment intent metadata already records this job
- * before capturing/cancelling. This guarantees a Stripe webhook retry cannot
- * double-capture a customer.
+ * before running the scan, so a Stripe webhook retry sees the stamp and skips.
  */
 
 import https from "https";
@@ -479,7 +478,7 @@ export async function runScan(
 
 /**
  * Run a scan job and update Stripe, idempotently. Safe to call multiple times
- * with the same jobId — the second call is a no-op because metadata.scan_job_id
+ * with the same jobId — a later call is a no-op because metadata.scan_job_id
  * is already recorded on the payment intent.
  */
 export async function runScanJob(params: {
@@ -497,18 +496,19 @@ export async function runScanJob(params: {
     return { skipped: true, reason: "stripe_not_configured" };
   }
 
-  // Idempotency check — has this exact job already been processed?
+  // Idempotency check — has this exact job already been taken? The job-id
+  // stamp (metadata.scan_job_id, written below BEFORE the scan starts) is the
+  // one record that it has. Under the charge-upfront model (2026-05-18) the
+  // payment intent is ALWAYS `succeeded` when the webhook fires, so `succeeded`
+  // is the normal starting state and says nothing about whether the job ran.
+  // Only `canceled` (the charge was voided; nothing was paid for) still skips.
   try {
     const pi = (await stripeApi(
       "GET",
       `/v1/payment_intents/${paymentIntentId}`
     )) as { metadata?: Record<string, string>; status?: string };
     const existingJob = pi.metadata?.scan_job_id;
-    const terminalStatuses = ["succeeded", "canceled"];
-    if (
-      existingJob === jobId ||
-      (pi.status && terminalStatuses.includes(pi.status))
-    ) {
+    if (existingJob === jobId || pi.status === "canceled") {
       return { skipped: true, reason: "already_processed" };
     }
   } catch (err) { // error-ok — idempotency check failure must not block the scan
