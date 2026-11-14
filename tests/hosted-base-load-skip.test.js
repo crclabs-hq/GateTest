@@ -26,7 +26,9 @@ before(() => {
   ({ runScan } = loadTsTree('app/lib/scan-executor.ts', {
     './db': { getDb: () => { throw new Error('no database in this test'); } },
     './gluecron-client': {
-      loadRepoFiles: async (_o, _r, ref) => {
+      withoutServerCredential: async (_h, _t, fn) => fn(),
+        isGitHostReadError: () => false,
+        loadRepoFiles: async (_o, _r, ref) => {
         state.calls.push(ref);
         if (ref !== BASE_SHA && state.onHead) state.onHead();
         return { paths: FILES.map((f) => f.path), fileContents: FILES, truncated: false, ...(ref !== BASE_SHA ? state.headExtra : {}) };

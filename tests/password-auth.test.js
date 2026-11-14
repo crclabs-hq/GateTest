@@ -421,7 +421,8 @@ describe('wiring — routes, pages, schema, gate', () => {
   it('/api/auth/password/change is NOT auth-public and takes identity from the session cookie', () => {
     const src = read('website/app/api/auth/password/change/route.ts');
     assert.doesNotMatch(src, /auth-public/);
-    assert.match(src, /currentSessionEmail\(\)/);
+    assert.match(src, /sessionAccount\(\)/);
+    assert.match(src, /account\.state === "unverified"/, 'an unverified session is refused, not looked up by its address');
   });
   it('every POST route runs the same-origin check before any work, and the JSON/form parser', () => {
     for (const name of ['register', 'login', 'forgot', 'reset', 'change']) {

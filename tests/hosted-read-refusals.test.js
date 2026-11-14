@@ -393,16 +393,26 @@ describe('a Gluecron-hosted repo makes no request to any GitHub host', () => {
     const t = await githubTraffic((p) => (p === TREE_PATH ? { status: 429 } : ok(p)));
     assert.deepStrictEqual(t.urls, []);
     assert.strictEqual(t.snapshotCalls, 0);
-    assert.match(t.outcome.err.message, /git host returned HTTP 429/);
+    assert.strictEqual(t.outcome.err.kind, 'host_error');
+    assert.strictEqual(t.outcome.err.httpStatus, 429);
+    assert.match(t.outcome.err.message, /HTTP 429/);
   });
 
-  it('Gluecron answers 404 for the tree: repository not found, said by Gluecron', async () => {
+  it('Gluecron answers 404 for tree AND repo metadata: repository not found, said by Gluecron (main\'s recovery probe), no GitHub request', async () => {
     const savedFetch = global.fetch;
     global.fetch = async () => { throw new Error('no GitHub request is allowed'); };
     try {
-      const transport = makeTransport((p) => (p === TREE_PATH ? { status: 404 } : ok(p)));
-      const client = loadClient(transport);
+      const client = loadClient(makeTransport(() => ({ status: 404, body: { error: 'Not found' } })));
       await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { readDeps: { sleep: async () => {} } }), (e) => client.isRepoNotFound(e));
+    } finally { global.fetch = savedFetch; }
+  });
+
+  it('Gluecron answers 404 for the tree but the repo metadata reads: tree refused (typed), not "not found"', async () => {
+    const savedFetch = global.fetch;
+    global.fetch = async () => { throw new Error('no GitHub request is allowed'); };
+    try {
+      const client = loadClient(makeTransport((p) => (p === TREE_PATH ? { status: 404 } : { status: 200, body: {} })));
+      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { readDeps: { sleep: async () => {} } }), (e) => client.isGitHostReadError(e) && e.kind === 'tree_refused');
     } finally { global.fetch = savedFetch; }
   });
 
@@ -433,7 +443,9 @@ describe('tree listing', () => {
   it('429 on every attempt: the load fails (never an empty repo) and reads as a rate limit', async () => {
     const { run } = await load((p) => (p === TREE_PATH ? { status: 429 } : ok(p)));
     await assert.rejects(run(), (err) => {
-      assert.match(err.message, /HTTP 429 after 4 attempts/);
+      assert.strictEqual(err.kind, 'host_error');
+      assert.strictEqual(err.httpStatus, 429);
+      assert.match(err.message, /HTTP 429 \(after 4 attempts\)/);
       assert.strictEqual(require(path.join(ROOT, 'website/app/lib/scan-error.js')).classifyRepoReadFailure(err.message), 'rate-limit');
       return true;
     });

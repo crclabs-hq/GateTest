@@ -109,7 +109,7 @@ describe('Gluecron-hosted job: no GitHub host is ever contacted', () => {
         if (ping === 404) assert.match(end, /repository not found on Gluecron/);
         else if (ping === 401) assert.match(end, /Gluecron rejected GateTest's credential \(HTTP 401\)/);
         else assert.notEqual(end, 'LOADED', 'a refused host ends unreadable, never a scan of other content');
-        if (ping === 429) assert.match(end, /git host returned HTTP 429/);
+        if (ping === 429) assert.match(end, /HTTP 429/);
       });
     }
   }
@@ -200,6 +200,8 @@ describe('runScan takes the host from the job URL and never loads when Gluecron 
     return loadTsTree('app/lib/scan-executor.ts', {
       './db': { getDb: () => { throw new Error('no database'); } },
       './gluecron-client': {
+        withoutServerCredential: async (_h, _t, fn) => fn(),
+        isGitHostReadError: () => false,
         resolveRepoAuth: async (...a) => { spy.auth.push(a); return spy.authResult; },
         loadRepoFiles: async (...a) => { spy.load.push(a); throw new Error('stop'); },
         loadGitlabRepoFiles: async () => { throw new Error('unused'); },
