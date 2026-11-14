@@ -1,0 +1,98 @@
+'use strict';
+
+// prSize — a large file split into several new files by a pure move is not
+// churn. Lines removed from a file that reappear byte for byte as added lines
+// in OTHER files of the same diff (multiset, in blocks of 8+ lines that are
+// mostly substance) are not counted against the per-file ceiling.
+
+const { describe, it, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { makeTempDir } = require('./helpers/tmp-dir');
+const PrSizeModule = require('../src/modules/pr-size');
+const { movedLines } = require('../src/core/pr-size-moves');
+
+const lineOf = (tag, i) => `.${tag}-${i} { margin: ${i}px; padding: ${i + 1}px; }`;
+const block = (tag, n, from = 0) => Array.from({ length: n }, (_, i) => lineOf(tag, from + i));
+
+describe('PrSizeModule — moved lines are not per-file churn', () => {
+  let tmp;
+  const git = (...a) => execFileSync('git', a, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const write = (f, lines) => { fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true }); fs.writeFileSync(path.join(tmp, f), lines.join('\n') + '\n'); };
+  const commit = (msg) => { git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', msg); };
+  const run = async () => {
+    const checks = [];
+    await new PrSizeModule().run({ addCheck(name, passed, d) { checks.push({ name, passed, ...(d || {}) }); } },
+      { projectRoot: tmp, getModuleConfig() { return {}; }, get() { return null; } });
+    return checks;
+  };
+  const fileTooLarge = (c, f) => c.find((x) => !x.passed && x.name === `pr-size:file-too-large:${f}`);
+  const anyBlock = (c) => c.filter((x) => !x.passed && x.severity === 'error').map((x) => x.name);
+
+  beforeEach(() => { tmp = makeTempDir('gt-prsize-move-'); git('init', '-q', '-b', 'main'); });
+  const baseWith = (files) => { for (const [f, l] of Object.entries(files)) write(f, l); commit('base'); git('update-ref', 'refs/remotes/origin/main', 'HEAD'); git('checkout', '-q', '-b', 'work'); };
+
+  it('FIRES: 600 lines replaced by 600 different lines in one file', async () => {
+    baseWith({ 'a.css': block('old', 600) });
+    write('a.css', block('new', 600));
+    commit('rewrite');
+    const hit = fileTooLarge(await run(), 'a.css');
+    assert.ok(hit, 'a rewrite is churn');
+    assert.equal(hit.lines, 1200);
+  });
+
+  it('QUIET: a 1000-line file split by pure move into four files plus a short entry', async () => {
+    const src = block('s', 1000);
+    baseWith({ 'app.css': src });
+    write('app.css', ['@import "styles/a.css";', '@import "styles/b.css";']);
+    ['a', 'b', 'c', 'd'].forEach((n, i) => write(`styles/${n}.css`, src.slice(i * 250, i * 250 + 250)));
+    commit('split');
+    const c = await run();
+    assert.deepEqual(anyBlock(c), [], 'nothing blocks');
+    assert.equal(c.some((x) => x.name.startsWith('pr-size:file-too-large')), false);
+  });
+
+  it('FIRES: a split plus 600 genuinely new lines in one destination', async () => {
+    const src = block('s', 1000);
+    baseWith({ 'app.css': src });
+    write('app.css', ['@import "styles/a.css";']);
+    write('styles/a.css', [...src.slice(0, 500), ...block('fresh', 600)]);
+    write('styles/b.css', src.slice(500));
+    commit('split and add');
+    const hit = fileTooLarge(await run(), 'styles/a.css');
+    assert.ok(hit, 'the 600 new lines count');
+    assert.equal(hit.lines, 600);
+    assert.match(hit.message, /500 line\(s\) moved/);
+  });
+
+  it('FIRES: blank and brace-only lines cannot launder 600 lines of real churn', async () => {
+    const pad = Array.from({ length: 600 }, (_, i) => (i % 2 ? '}' : ''));
+    baseWith({ 'a.js': [...block('real', 600), ...pad] });
+    write('a.js', block('other', 600));
+    write('b.js', pad);
+    commit('launder');
+    const c = await run();
+    assert.ok(fileTooLarge(c, 'a.js'), 'the real deletions plus 600 new lines still block');
+  });
+
+  it('FIRES: one removed line offsets one added copy, not many', async () => {
+    const src = block('m', 20);
+    baseWith({ 'a.js': [...src, ...block('keep', 520)] });
+    write('a.js', block('keep', 520));
+    for (const n of ['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k']) write(`${n}.js`, src);
+    commit('copy 10x');
+    const m = movedLines(execFileSync('git', ['diff', '-U0', '--no-color', 'origin/main..HEAD'], { cwd: tmp, encoding: 'utf8' }), ['a.js', 'b.js', 'c.js', 'd.js', 'e.js', 'f.js', 'g.js', 'h.js', 'i.js', 'j.js', 'k.js']);
+    const credited = [...m.values()].reduce((s, e) => s + e.movedAdded, 0);
+    assert.equal(credited, 20, 'only the 20 removed lines are offset');
+  });
+
+  it('FIRES: delete-and-paste in the same file with real edits counts the edited lines', async () => {
+    const src = block('p', 600);
+    baseWith({ 'a.js': src });
+    write('a.js', src.map((l, i) => (i % 2 ? l : `${l} // edited`)));
+    commit('edit');
+    assert.ok(fileTooLarge(await run(), 'a.js'));
+  });
+});
