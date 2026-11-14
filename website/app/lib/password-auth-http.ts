@@ -7,12 +7,10 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import {
   CUSTOMER_COOKIE_NAME,
   CUSTOMER_MAX_AGE_SECONDS,
   signCustomerSession,
-  verifyCustomerSession,
 } from "./customer-session";
 import { PASSWORD_AUTH_ENABLED } from "./auth-features";
 import { checkSameOrigin, sessionLogin } from "./password-auth-core";
@@ -41,16 +39,6 @@ export function passwordAuthEnabled(): boolean {
 
 export function sessionSecret(): string {
   return process.env.SESSION_SECRET || "";
-}
-
-/** The signed-in customer's email from the session cookie, or null. */
-export async function currentSessionEmail(): Promise<string | null> {
-  const secret = sessionSecret();
-  if (!secret) return null;
-  const cookieStore = await cookies();
-  const session = verifyCustomerSession(cookieStore.get(CUSTOMER_COOKIE_NAME)?.value, secret);
-  if (!session || typeof session.e !== "string" || !session.e.includes("@")) return null;
-  return session.e.trim().toLowerCase();
 }
 
 /**

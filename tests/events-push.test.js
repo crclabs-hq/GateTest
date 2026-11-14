@@ -354,3 +354,61 @@ describe('processPushEvent', () => {
     );
   });
 });
+
+describe('processPushEvent: merge-gate body (eventId, no eventType)', () => {
+  const host = () => ({
+    eventId: 'gate-9f3c1c1e-0001',
+    repository: 'ccantynz/gatetest',
+    ref: 'refs/heads/fix/x',
+    sha: 'b'.repeat(40),
+    baseSha: 'c'.repeat(40),
+    source: 'gluecron',
+    mode: 'blocking',
+  });
+  const run = (obj, queueStore = makeQueueStore()) => {
+    const body = JSON.stringify(obj);
+    return processPushEvent({
+      rawBody: body,
+      signatureHeader: hmacHeader(body),
+      env: { GLUECRON_EMITTER_SECRET: SECRET },
+      sql: () => [],
+      queueStore,
+    }).then((r) => ({ r, queueStore }));
+  };
+
+  it('queues it with the sender eventId (202)', async () => {
+    const { r, queueStore } = await run(host());
+    assert.strictEqual(r.status, 202);
+    assert.strictEqual(r.body.eventId, 'gate-9f3c1c1e-0001');
+    assert.strictEqual(queueStore.calls.enqueueScan[0].eventId, 'gate-9f3c1c1e-0001');
+  });
+
+  it('a repeat is a 200 duplicate with the same id', async () => {
+    const { r } = await run(host(), makeQueueStore({ enqueueResult: { duplicate: true, id: 42 } }));
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.duplicate, true);
+    assert.strictEqual(r.body.eventId, 'gate-9f3c1c1e-0001');
+  });
+
+  it('control: a wrong eventType is still 400', async () => {
+    const { r } = await run({ ...host(), eventType: 'push.other' });
+    assert.strictEqual(r.status, 400);
+    assert.match(r.body.error, /eventType must be 'push.received'/);
+  });
+
+  it('control: eventType without eventId is still 400 eventId required', async () => {
+    const { eventId, ...rest } = host();
+    const { r } = await run({ ...rest, eventType: 'push.received', emittedAt: '2026-04-15T12:00:00Z' });
+    assert.strictEqual(r.status, 400);
+    assert.match(r.body.error, /eventId is required/);
+  });
+
+  it('control: neither field still derives a deterministic id', async () => {
+    const { eventId, ...rest } = host();
+    const a = await run(rest);
+    const b = await run(rest);
+    assert.strictEqual(a.r.status, 202);
+    assert.notStrictEqual(a.r.body.eventId, 'gate-9f3c1c1e-0001');
+    assert.strictEqual(a.r.body.eventId, b.r.body.eventId);
+  });
+});

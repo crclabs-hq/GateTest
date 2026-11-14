@@ -137,7 +137,6 @@ export default async function Image() {
           }}
         >
           <span>gatetest.io/how-it-works</span>
-          <span>From $29 · One-time per scan</span>
         </div>
       </div>
     ),

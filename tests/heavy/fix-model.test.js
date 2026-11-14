@@ -115,14 +115,20 @@ describe('MCP model arg wiring', () => {
     }
   });
 
-  it('check_health reports the GATETEST_FIX_MODEL-resolved default model', async () => {
+  it('check_health reports the fix model without printing a vendor id; the default resolves through engine-models', async () => {
     const res = await callMcp(
       'tools/call',
       { name: 'check_health', arguments: {} },
       cleanEnv({ GATETEST_FIX_MODEL: 'fable' }),
     );
     const text = res.result.content[0].text;
-    assert.match(text, /Default AI model: claude-fable-5/);
+    assert.match(text, /Fix engine model: default tier/);
+    assert.doesNotMatch(text, /claude|sonnet-|opus-|fable-/i, 'customer-readable output names no model id');
+    // What the line protects: GATETEST_FIX_MODEL resolves through the one
+    // engine-models definition, and the unset default is the tier default.
+    const em = require('../../src/core/engine-models');
+    assert.strictEqual(em.resolveModelChoice('fable').model, em.modelForTier('scan_fix'));
+    assert.strictEqual(em.CHEAP_MODEL, em.modelForTier('quick'));
   });
 
   it('check_health flags an invalid GATETEST_FIX_MODEL instead of crashing', async () => {

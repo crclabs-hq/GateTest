@@ -4,6 +4,8 @@ import Section from "../components/site/Section";
 import { SITE_URL, SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { distribution, GITHUB_ACTION_MARKETPLACE_URL, NPM_CLI_URL, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 
 /**
  * Public marketing page for the Pipeline Trace workflow.
@@ -218,14 +220,14 @@ export default function PipelineTracePage() {
     operatingSystem: "Web, Linux, macOS",
     description:
       "GateTest Pipeline Trace checks source HEAD, latest CI, latest deploy, and the live URL — then localises divergence to one stage via a 10-rule cascade.",
-    offers: {
+    offers: offersWhenOpen({
       "@type": "Offer",
       name: "Quick Scan",
-      description: "Pipeline Trace itself runs from the operator console; the $29 Quick scan is the self-serve entry point.",
-      price: "29",
+      description: "Pipeline Trace itself runs from the operator console; the Quick scan is the self-serve entry point.",
+      price: schemaPrice("quick"),
       priceCurrency: "USD",
       url: `${SITE_URL}/scan`,
-    },
+    }),
     url: `${SITE_URL}/pipeline-trace`,
     publisher: {
       "@type": "Organization",
@@ -257,12 +259,7 @@ export default function PipelineTracePage() {
           lede="Source HEAD, latest CI, latest deploy, live URL — four probes, one verdict. A 10-rule cascade names the stage holding your update."
           actions={
             <>
-              <Link
-                href="/scan"
-                className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm"
-              >
-                Run a scan — from $29
-              </Link>
+              <ScanCta href="/scan" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Run a scan" />
               <a
                 href="#how-it-works"
                 className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
@@ -510,8 +507,8 @@ export default function PipelineTracePage() {
                 Try it on your own repo.
               </h2>
               <p className="text-panel-muted mb-7 leading-relaxed">
-                $29 Quick scan. No signup needed before checkout. No card
-                stored after the scan completes.
+                <PaidOnly>$29 Quick scan. No signup needed before checkout. No card
+                stored after the scan completes.</PaidOnly>
               </p>
               <Link
                 href="/scan"
