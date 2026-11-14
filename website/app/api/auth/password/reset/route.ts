@@ -16,6 +16,8 @@
  */
 
 import { NextRequest } from "next/server";
+import { clientKey } from "@lib/client-ip";
+import { getLimits, withRetryAfter } from "@/app/lib/password-auth-limits";
 import { reset } from "@/app/lib/password-auth-core";
 import {
   answer, csrfOk, passwordAuthEnabled, readFields, store, CSRF_FAIL, UNAVAILABLE,
@@ -36,8 +38,8 @@ export async function POST(req: NextRequest) {
     return answer(form, { ok: false, status: 400, code: "password_mismatch" }, pages);
   }
   try {
-    const result = await reset({ store: store(), token, password: fields.password });
-    return answer(form, result, result.ok ? { ok: "/login/password", error: "/login/password" } : pages);
+    const result = await reset({ store: store(), token, password: fields.password, ip: clientKey(req), limits: getLimits() });
+    return withRetryAfter(answer(form, result, result.ok ? { ok: "/login/password", error: "/login/password" } : pages), result, form);
   } catch (err) {
     console.error("[password-auth] reset failed:", err instanceof Error ? err.message : "error");
     return answer(form, { ok: false, status: 503, code: "db_unavailable" }, pages);

@@ -283,9 +283,13 @@ describe('deployContract module', () => {
 
   test('flags curl URL that has no matching route', async () => {
     const tmp = makeTmp();
-    // Deploy script curls /health but no route exists
+    // Deploy script curls /health but the app registers only /ready. (With NO
+    // route found at all the answer is "not checked", never an error: see
+    // tests/rules-deploy-registry.test.js.)
     fs.writeFileSync(path.join(tmp, 'deploy.sh'),
       '#!/bin/bash\ncurl -f http://localhost:3000/health || exit 1');
+    fs.mkdirSync(path.join(tmp, 'src'));
+    fs.writeFileSync(path.join(tmp, 'src', 'server.js'), "app.get('/ready', (req, res) => res.json({ ok: true }));");
     const m = new DeployContractModule();
     const result = makeResult();
     await m.run(result, { projectRoot: tmp });

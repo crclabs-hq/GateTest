@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       GateTest Health Check
  * Plugin URI:        https://gatetest.io
- * Description:       Audit your WordPress site for 18+ security, performance, and quality issues. Plain-language report. Powered by the GateTest engine.
+ * Description:       Audit your WordPress site with 31 security, performance, and quality checks. Plain-language report. Powered by the GateTest engine.
  * Version:           0.1.0
  * Requires at least: 6.0
  * Tested up to:      7.1
@@ -25,9 +25,9 @@
  * infrastructure — same way a customer running a manual scan on the website
  * would experience it. Plugin acts as the convenient launcher + result viewer.
  *
- * The health check is free and needs no account. The paid full report
- * ($19, one-time) is bought and delivered on gatetest.io/wp; the plugin
- * only links to it.
+ * The health check is free and needs no account. A paid full report, when
+ * gatetest.io is selling it, is bought and delivered on gatetest.io/wp; the
+ * plugin only links to it, and only when the scan response says it is on sale.
  *
  * Privacy: site URL, WP version and plugin version are sent. No content, no credentials, no
  * database data. See https://gatetest.io/legal/privacy for the full data

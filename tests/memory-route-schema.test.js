@@ -32,6 +32,7 @@ function load(calls, ensure) {
   const ok = (v) => ({ ok: true, value: v });
   return loadTs(FILE, {
     'next/server': { NextResponse: { json: (body, init) => ({ body, status: (init && init.status) || 200 }) } },
+    '@/app/lib/json-body': require('../website/app/lib/json-body'),
     '@/app/lib/api-key': {
       authenticateApiKey: async () => ({ ok: true, key: { id: 'k1', tier_allowed: 'scan_fix', customer_email: 'a@b.c' } }),
       checkRateLimit: async () => null,
@@ -65,9 +66,11 @@ describe('/api/memory vs the migration ledger', () => {
       assert.equal((await r.DELETE(del())).status, 200);
       assert.equal(c.filter((x) => x === 'query').length, 3);
     });
-    it('a non-schema error is not swallowed', async () => {
+    it('a non-schema error is not swallowed: it is a fixed 500 (API-HARDEN), never the error text', async () => {
       const r = load([], async () => { throw new Error('boom'); });
-      await assert.rejects(() => r.GET(get('scope=s')), /boom/);
+      const res = await r.GET(get('scope=s'));
+      assert.equal(res.status, 500);
+      assert.deepEqual(res.body, { error: 'memory_store_failed', code: 'MEMORY_STORE_FAILED' });
     });
   });
 

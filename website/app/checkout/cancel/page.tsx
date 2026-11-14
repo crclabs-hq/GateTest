@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { siteUrl } from "@/app/lib/site-url";
 
 export const metadata: Metadata = {
+  alternates: { canonical: siteUrl("/checkout/cancel") },
   title: "Checkout Cancelled — GateTest",
   description: "Your scan request was cancelled. No charge was made.",
 };
