@@ -1,6 +1,66 @@
 {
-  "updated": "2026-11-14",
+  "updated": "2026-11-15",
   "items": [
+    {
+      "id": "rotate-credentials-exposed-on-box-161",
+      "title": "Rotate every credential that was stored on the old 161 server",
+      "since": "2026-11-15",
+      "unblocks": "The old server is treated as compromised and held copies of the live site's keys; until they are replaced, anyone who read that server holds working keys.",
+      "step": "First: an SSH password was stored in /opt/gatetest/website/.env.vercel on that server (GATETEST_SSH_PASSWORD, with GATETEST_SSH_HOST and GATETEST_SSH_USER beside it): find which host it opens and change it. Revoke outright (not used by the live site): COOLIFY_API_TOKEN, SENTRY_AUTH_TOKEN, SLACK_WEBHOOK_URL, VAPRON_API_KEY, VERCEL_OIDC_TOKEN. Replace as a pair, new value into gatetest-1 first and restart, then revoke the old, in this order: the GitHub App private key, GITHUB_TOKEN, the Stripe secret key and webhook secret, the AI key, GLUECRON_API_TOKEN, RESEND_API_KEY, the GitHub and Google sign-in secrets, the webhook secrets, the Tallrig tokens (with Tallrig's lead), GateTest's own internal secrets and the admin password, and last GLUECRON_EMITTER_SECRET together with the Merjax lead (it is the merge gate's key). A session can write a script per step that asks for the new value hidden; values never go through chat.",
+      "where": "Each provider's dashboard and gatetest-1",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "close-superseded-pr-8626",
+      "title": "Close pull request 8626 (superseded)",
+      "since": "2026-11-15",
+      "unblocks": "One fewer open pull request; it conflicts with main and its change is already live through PR 8634.",
+      "step": "Close PR 8626 on the git host (the session's permission check refused the close because another author opened it). A comment on the PR explains why it is superseded.",
+      "where": "gluecron.com ccantynz/gatetest pull request 8626",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "ci-runner-capacity-third-runner",
+      "title": "Decide on a third CI runner (the Hetzner account is at its 20-core limit)",
+      "since": "2026-11-15",
+      "unblocks": "Merges on every platform wait on six shared runner slots; on 14 Nov waits were 30 to 70 minutes per run with 26 to 35 runs queued.",
+      "step": "Raise the Hetzner core limit and add a third runner, or decide otherwise. The Merjax lead measured the limit and has the runner design (ADR-013 covers GateTest's own runner).",
+      "where": "Hetzner account; Merjax runner settings",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "merjax-rename-three-prs",
+      "title": "Decide how the Merjax rename lands (PRs 8428, 8424, 8423)",
+      "since": "2026-11-15",
+      "unblocks": "The rename you ordered on 10 Nov, in three parts, is stalled.",
+      "step": "PR 8428 (host config) conflicts with main and needs rework; PR 8424 changes customer copy and the legal sub-processor name; PR 8423 edits the PROTECTED PLATFORMS section of CLAUDE.md, which needs your explicit authorization. Say go for all three as one unit, or change the plan.",
+      "where": "gluecron.com ccantynz/gatetest",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "owner-decision-prs-2026-11-15",
+      "title": "Read and rule on the pull requests that wait for you",
+      "since": "2026-11-15",
+      "unblocks": "Seven open pull requests cannot be merged or closed by a session.",
+      "step": "6663 (Learning Engine design), 7612 (public grade pages, for your review), 8426 (ADR-015 design: about twenty admin and onboarding PRs are stacked on it), 8464 (deploy applies console migrations: do not merge without your go), 8576 (design round 3 record), 8599 (site foundation: needs a size override or a split), and 8423 (see the rename item).",
+      "where": "gluecron.com ccantynz/gatetest",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "paid-scan-with-unread-files-policy",
+      "title": "Decide what a customer gets when a paid scan could not read every file",
+      "since": "2026-11-15",
+      "unblocks": "After PR 8642 a scan with unread files reports an error and gives no score, but the scan is still recorded as completed and counted in the customer's totals; payment is taken up front.",
+      "step": "Choose: re-run free automatically, refund, or leave as is. Also decide whether a hosted scan that read only part of a large repository (200-file cap today) may ever tell a merge gate 'passed'.",
+      "where": "A reply to any GateTest session",
+      "priority": 2,
+      "done": false
+    },
     {
       "id": "stripe-sandbox-keys-into-secrets-panel",
       "title": "Put the Stripe sandbox secret key and webhook signing secret into the secrets panel",
