@@ -68,11 +68,19 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
-import { resolveRepoAuth, loadRepoFiles, resolveBaseBranchSha } from "@/app/lib/gluecron-client";
+import { resolveRepoAuth, loadRepoFiles, resolveBaseBranchSha, type ReadCoverage } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoLink } = require("@/app/lib/repo-url") as {
+  parseHostedRepoLink: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withReadCoverage } = require("@/app/lib/read-coverage") as {
+  withReadCoverage: <T>(result: T, readCoverage: ReadCoverage | null) => T;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareToken = require("@/app/lib/share-token") as { signShare: (r: unknown) => string | null };
 // The error vocabulary the page renders (onboarding PR 3): the stream sends a
@@ -182,16 +190,17 @@ export async function POST(req: NextRequest) {
   }
 
   const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
-  if (!repoUrl || !/^https?:\/\/github\.com\/[^/]+\/[^/?#\s]+/.test(repoUrl)) {
+  // The parsed hostname decides the platform (repo-url.js); this surface reads
+  // public GitHub repositories only, so any other host is refused here.
+  const parsed = parseHostedRepoLink(repoUrl);
+  if (!parsed || parsed.host !== "github") {
     return new Response(
       JSON.stringify({ error: "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo" }),
       { status: 400, headers: { "Content-Type": "application/json" } }
     );
   }
 
-  const match = /github\.com\/([^/]+)\/([^/?#\s]+)/.exec(repoUrl);
-  const owner = match?.[1] || "";
-  const repo = match?.[2] || "";
+  const { host, owner, repo } = parsed;
 
   // F2 — every completed free scan gets an id at the moment it starts, so the
   // permalink, the share link and the report header all name the same run.
@@ -241,7 +250,7 @@ export async function POST(req: NextRequest) {
       });
 
       try {
-        const auth = await resolveRepoAuth(owner, repo);
+        const auth = await resolveRepoAuth(owner, repo, { host });
         // No token is fine for a public repo — fetchTree/fetchBlob fall back to
         // the anonymous public archive (repo-snapshot.js, KI #100/#101).
         const token = auth.token || "";
@@ -266,13 +275,16 @@ export async function POST(req: NextRequest) {
         let fileContents: Array<{ path: string; content: string }>;
         let readSource = "";
         let readTruncated = false;
+        let readCoverage: ReadCoverage | null = null;
         let fetchMs = 0;
         try {
           const fetchStart = Date.now();
           const loaded = await loadRepoFiles(owner, repo, "HEAD", token, {
             maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
             filter: freeSuite.isFreeSuiteSource,
+            host,
           });
+          readCoverage = loaded.readCoverage ?? null;
           fetchMs = Date.now() - fetchStart;
           files = loaded.paths;
           fileContents = loaded.fileContents;
@@ -326,6 +338,8 @@ export async function POST(req: NextRequest) {
             });
           },
         });
+        // A file the host refused is unread, never clean (read-coverage.js).
+        const judged = withReadCoverage(engine, readCoverage);
         const { modules, totalIssues } = engine;
 
         // What ran is read from the run: the locked list, the counts and the
@@ -340,7 +354,7 @@ export async function POST(req: NextRequest) {
         const counts = freeSuite.tallyBands(findings);
         // A run the budget cut gets no grade (scan-grade.js `cut`): the engine's
         // sentence is the summary, and `partial` / `checked` ride the payload.
-        const partial = gateVerdict.partialSummaryOf(engine);
+        const partial = gateVerdict.partialSummaryOf(judged);
         const verdict = scanGrade.computeScanGrade({ modules, counts, engineUsed: engine.engineUsed, cut: partial });
         const topFindings = findings.slice(0, TOP_FINDINGS);
 
@@ -363,7 +377,7 @@ export async function POST(req: NextRequest) {
           // Why a run has no grade when the engine did not judge it; null on the engine.
           engineNote: ran.engineNote,
           partial,
-          checked: gateVerdict.checkedOf(engine),
+          checked: gateVerdict.checkedOf(judged),
           modules,
           totalModules,
           freeModules: ran.freeModules,

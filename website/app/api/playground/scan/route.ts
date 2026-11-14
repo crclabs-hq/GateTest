@@ -33,6 +33,11 @@ import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+};
+
 // GT-3.12 — a free scan the time budget cut short has no grade and says so
 // (`partial`, `checked`); the one definition and sentence are gate-verdict.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -119,7 +124,10 @@ export async function POST(req: NextRequest) {
   if (!repoUrl) {
     return problem(400, "repo_url is required");
   }
-  if (!/^https?:\/\/github\.com\/[^/]+\/[^/?#\s]+/.test(repoUrl)) {
+  // The parsed hostname decides the platform (repo-url.js); this surface reads
+  // public GitHub repositories only. runScan parses the same URL strictly.
+  const parsedRepo = parseHostedRepoUrl(repoUrl);
+  if (!parsedRepo || parsedRepo.host !== "github") {
     return problem(400, "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo");
   }
 
@@ -150,11 +158,9 @@ export async function POST(req: NextRequest) {
   // resolveBaseBranchSha now always returns a `reason` alongside a null sha
   // — rate-limited, 404, no token, timeout — instead of a bare null nobody
   // could explain).
-  const slugMatch = /github\.com\/([^/]+)\/([^/?#\s]+)/.exec(repoUrl);
-  const owner = slugMatch?.[1] || "";
-  const repoName = slugMatch?.[2] || "";
+  const { host, owner, repo: repoName } = parsedRepo;
   const head = owner && repoName
-    ? await resolveRepoAuth(owner, repoName)
+    ? await resolveRepoAuth(owner, repoName, { host })
         .then((auth) => resolveBaseBranchSha(owner, repoName, "", auth.token || ""))
         .catch((err) => ({
           sha: null as string | null,

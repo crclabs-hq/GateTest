@@ -20,7 +20,7 @@ import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
-import { loadRepoFiles, resolveRepoAuth, isRepoNotFound } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, resolveRepoAuth, isRepoNotFound, type ReadCoverage } from "@/app/lib/gluecron-client";
 import { runEngineForTier, CLI_ENGINE_TIERS } from "@/app/lib/scan-engine-dispatch";
 import { TIERS } from "@/app/lib/scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -32,6 +32,11 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 import { sendGluecronCallback } from "@/app/lib/gluecron-callback";
 import { extractIssuesFromModules } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoLink } = require("@/app/lib/repo-url") as {
+  parseHostedRepoLink: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+};
 
 // GT-3.12 — a scan cut short by its time budget is partial or not checked,
 // never a pass. The one definition of that (and of the one sentence that
@@ -156,6 +161,7 @@ interface ScanRepoResult {
   filesAnalysed?: number;
   filesInRepo?: number;
   coverageTruncated?: boolean;
+  readCoverage?: ReadCoverage | null;
   engine?: "cli" | "runTier";
   /** the engine's verdict, what it held back and the budget cut (GT-3.12) */
   engineMeta?: Record<string, unknown>;
@@ -163,7 +169,7 @@ interface ScanRepoResult {
 
 // `paid` is true only for a request whose payment this route verified; it is
 // what keeps a paid scan's AI review outside the daily server-key ceiling.
-async function scanRepo(owner: string, repo: string, tier: string, paid: boolean): Promise<ScanRepoResult> {
+async function scanRepo(host: "gluecron" | "github", owner: string, repo: string, tier: string, paid: boolean): Promise<ScanRepoResult> {
   const startTime = Date.now();
   const deadline = startTime + SCAN_TIME_BUDGET_MS;
   // Normalise tier — unknown strings fall back to "quick" explicitly rather
@@ -179,7 +185,7 @@ async function scanRepo(owner: string, repo: string, tier: string, paid: boolean
   // Resolve Gluecron auth. Gluecron is PAT-only; resolveRepoAuth pings
   // the repo endpoint to confirm the token has access before we attempt
   // the tree fetch.
-  const auth = await resolveRepoAuth(owner, repo);
+  const auth = await resolveRepoAuth(owner, repo, { host });
   // A missing token is not fatal for a PUBLIC repo — fetchTree/fetchBlob fall
   // back to the anonymous public archive (repo-snapshot.js). Private repos
   // still surface the tree-read failure below with the real cause.
@@ -198,6 +204,7 @@ async function scanRepo(owner: string, repo: string, tier: string, paid: boolean
       maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs: deadline,
+      host,
     });
   } catch (err) {
     // A missing repository reads "not found", never a credential problem (GT-F.67).
@@ -259,6 +266,8 @@ async function scanRepo(owner: string, repo: string, tier: string, paid: boolean
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
     coverageTruncated: loaded.truncated,
+    // Files the host refused: the verdict reads partial / not checked, never clean.
+    readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     engine: engineUsed,
     engineMeta,
   };
@@ -309,17 +318,14 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     return NextResponse.json({ error: "Missing repo URL" }, { status: 400 });
   }
 
-  // Accept gluecron.com URLs first; fall back to github.com for URLs
-  // still in customer bookmarks during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
+  // The URL's PARSED host decides the platform and the credential
+  // (repo-url.js, the one definition); a substring of the text never does.
+  const parsedRepo = parseHostedRepoLink(repoUrl);
+  if (!parsedRepo) {
     return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)" }, { status: 400 });
   }
 
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
+  const { host, owner, repo } = parsedRepo;
 
   // Admin bypass: if the request carries a valid admin cookie, we skip all
   // Stripe interaction entirely. Admin scans never create or capture charges.
@@ -447,7 +453,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     // showed `succeeded` (every failure above returned 402/503), so it is a
     // verified PAID run: its AI review is not gated by, or booked on, our daily
     // ceiling. An admin run is OUR spend and stays under it (GT-3.3).
-    result = await scanRepo(owner, repo, tier || "quick", !isAdmin);
+    result = await scanRepo(host, owner, repo, tier || "quick", !isAdmin);
   } catch (err) { // error-ok — top-level scan crash guard; preserves Stripe hold for customer retry
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[GateTest] scanRepo crashed unexpectedly:", msg);

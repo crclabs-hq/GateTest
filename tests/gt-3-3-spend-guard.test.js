@@ -422,7 +422,7 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     const { runTier } = loadRoute('website/app/lib/scan-modules/index.ts', {});
     const hydrate = () => hydrateFixWorkspace({
       owner: 'o', repo: 'r', tier: 'full', existingFileContents: ctx.fileContents, existingFindings: null,
-      fetchTree: async () => [], fetchBlob: async () => null, runTier,
+      fetchTree: async () => [], readBlob: async () => ({ state: 'absent', content: '', status: 404 }), runTier,
     });
     process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
     // automatic / admin fix (unpaid): gated at the ceiling ...
@@ -445,7 +445,7 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
   it('the paid callers wrap on verified payment only (route pins)', () => {
     const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
     const run = read('website/app/api/scan/run/route.ts');
-    assert.match(run, /result = await scanRepo\(owner, repo, tier \|\| "quick", !isAdmin\)/);
+    assert.match(run, /result = await scanRepo\(host, owner, repo, tier \|\| "quick", !isAdmin\)/);
     assert.match(run, /await withPaidRun\(paid, \(\) => runEngineForTier\(/);
     assert.equal((run.match(/scanRepo\(/g) || []).length, 2, 'one definition, one call');
     assert.match(read('website/app/api/scan/fix/route.ts'), /withPaidRun<NextResponse>\(!isAdmin, \(\) => \(runWithTracker\(/);
