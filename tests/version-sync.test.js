@@ -152,7 +152,12 @@ test('the derived version is actually what the server would report', () => {
   // altogether. Assert the wiring exists and resolves to the real version.
   const src = fs.readFileSync(path.join(REPO_ROOT, 'bin/gatetest-mcp.mjs'), 'utf8');
   assert.match(src, /const PKG_VERSION = require\('\.\.\/package\.json'\)\.version;/);
-  assert.match(src, /version: PKG_VERSION/);
-  assert.match(src, /GateTest MCP — v\$\{PKG_VERSION\}/);
+  // serverInfo.version is the MCP package's own version when the launcher
+  // supplies it, else the engine version; the engine version stays pinned to
+  // PKG_VERSION and is shown separately by check_health.
+  assert.match(src, /const SERVER_VERSION = MCP_VERSION \|\| PKG_VERSION;/);
+  assert.match(src, /version: SERVER_VERSION/);
+  assert.match(src, /Engine version: \$\{PKG_VERSION\}/);
+  assert.match(src, /GateTest MCP — v\${SERVER_VERSION}/);
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
 });

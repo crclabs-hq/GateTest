@@ -145,7 +145,7 @@ describe('buildStripeCheckoutParams', () => {
       baseUrl: 'https://gatetest.io',
     });
 
-    assert.strictEqual(params.get('payment_method_types[0]'), 'card');
+    assert.strictEqual(params.has('payment_method_types[0]'), false, 'the removed parameter is never sent: Stripe refuses it and takes payment methods from the dashboard');
     assert.strictEqual(params.get('mode'), 'payment');
     // Per Craig 2026-05-18 we moved off capture_method:manual to per-scan
     // upfront charge — the hold-then-capture flow invited chargeback abuse.

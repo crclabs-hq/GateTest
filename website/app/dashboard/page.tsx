@@ -99,6 +99,12 @@ export default function Dashboard() {
       if (res.ok) {
         const json = await res.json();
         setData(json);
+      } else if (res.status === 403) {
+        // email_not_verified: this session's address is not verified, so it is not
+        // an account with scans. Show the sign-in card (existing copy), never an
+        // empty "No scans yet".
+        setCustomer(null);
+        setData(null);
       }
     } catch {
       // error-ok — a failed refresh keeps the previous data on screen; this page has no error surface

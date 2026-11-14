@@ -4,6 +4,8 @@ import Section from "../components/site/Section";
 import { SITE_URL, SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { distribution, GITHUB_ACTION_MARKETPLACE_URL, NPM_CLI_URL, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 
 /**
  * Public marketing page for the Triage workflow.
@@ -213,14 +215,14 @@ export default function TriagePage() {
     operatingSystem: "Web, Linux, macOS",
     description:
       "GateTest Triage runs source, server, and browser scans in parallel and applies a 9-rule cascade to localise the bug to one layer.",
-    offers: {
+    offers: offersWhenOpen({
       "@type": "Offer",
       name: "Quick Scan",
-      description: "Triage itself runs from the operator console; the $29 Quick scan is the self-serve entry point.",
-      price: "29",
+      description: "Triage itself runs from the operator console; the Quick scan is the self-serve entry point.",
+      price: schemaPrice("quick"),
       priceCurrency: "USD",
       url: `${SITE_URL}/scan`,
-    },
+    }),
     url: `${SITE_URL}/triage`,
     publisher: {
       "@type": "Organization",
@@ -252,12 +254,7 @@ export default function TriagePage() {
           lede="Three scans in parallel — source, server, browser — fed to a 9-rule cascade that localises the failure to ONE layer. Built for the moments when nobody knows whose problem it is."
           actions={
             <>
-              <Link
-                href="/scan"
-                className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm"
-              >
-                Run a scan — from $29
-              </Link>
+              <ScanCta href="/scan" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Run a scan" />
               <a
                 href="#how-it-works"
                 className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
@@ -501,8 +498,8 @@ export default function TriagePage() {
                 Try it on your own repo.
               </h2>
               <p className="text-panel-muted mb-7 leading-relaxed">
-                $29 Quick scan. No signup needed before checkout. No card
-                stored after the scan completes.
+                <PaidOnly>$29 Quick scan. No signup needed before checkout. No card
+                stored after the scan completes.</PaidOnly>
               </p>
               <Link
                 href="/scan"

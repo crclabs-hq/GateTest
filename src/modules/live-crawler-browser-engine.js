@@ -8,6 +8,7 @@ const { createMeter } = require('./live-crawler-timing');
 const { createPolicy } = require('./live-crawler-politeness');
 const { sameOrigin, parseCookiesForBrowser } = require('./live-crawler-auth');
 const { guardBrowserContext } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 
 
 
@@ -52,42 +53,42 @@ async function crawlWithBrowser(playwright, ctx) {
 
   let budgetExhausted = false;
 
-  const browser = await playwright.chromium.launch({ headless: true });
-  const contextOptions = {
-    userAgent: 'GateTest/1.0 (Quality Assurance Browser Crawler)',
-  };
-  if (auth && auth.enabled && auth.storageState) {
-    contextOptions.storageState = auth.storageState;
-  }
-  const context = await browser.newContext(contextOptions);
-
-  if (auth && auth.enabled) {
-    if (auth.cookie) {
-      await context.addCookies(parseCookiesForBrowser(auth.cookie, baseUrl));
-    }
-    if (Object.keys(auth.headers).length > 0) {
-      // Route interception instead of setExtraHTTPHeaders: auth headers must
-      // ONLY reach the crawl target's origin, never third-party requests the
-      // page happens to make (analytics, CDNs, external links).
-      await context.route('**/*', (route) => {
-        const request = route.request();
-        if (sameOrigin(request.url(), auth.origin)) {
-          route.continue({ headers: { ...request.headers(), ...auth.headers } });
-        } else {
-          route.continue();
-        }
-      });
-    }
-  }
-
-  // Hosted scan: every request Chromium makes, redirect hops included, is checked (guard is set
-  // by the runner's hosted flag alone). Registered after the auth route so it runs first.
-  if (guard) await guardBrowserContext(context);
-
-  const consoleErrors = [];
-  const jsErrors = [];
-
+  const browser = await launchBrowser(playwright.chromium, { headless: true });
   try {
+    const contextOptions = {
+      userAgent: 'GateTest/1.0 (Quality Assurance Browser Crawler)',
+    };
+    if (auth && auth.enabled && auth.storageState) {
+      contextOptions.storageState = auth.storageState;
+    }
+    const context = await browser.newContext(contextOptions);
+
+    if (auth && auth.enabled) {
+      if (auth.cookie) {
+        await context.addCookies(parseCookiesForBrowser(auth.cookie, baseUrl));
+      }
+      if (Object.keys(auth.headers).length > 0) {
+        // Route interception instead of setExtraHTTPHeaders: auth headers must
+        // ONLY reach the crawl target's origin, never third-party requests the
+        // page happens to make (analytics, CDNs, external links).
+        await context.route('**/*', (route) => {
+          const request = route.request();
+          if (sameOrigin(request.url(), auth.origin)) {
+            route.continue({ headers: { ...request.headers(), ...auth.headers } });
+          } else {
+            route.continue();
+          }
+        });
+      }
+    }
+
+    // Hosted scan: every request Chromium makes, redirect hops included, is checked (guard is set
+    // by the runner's hosted flag alone). Registered after the auth route so it runs first.
+    if (guard) await guardBrowserContext(context);
+
+    const consoleErrors = [];
+    const jsErrors = [];
+
     const page = await context.newPage();
 
     page.on('console', msg => {

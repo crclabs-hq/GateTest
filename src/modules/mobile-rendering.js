@@ -28,6 +28,8 @@ const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { findClippedText } = require('../core/clipped-text');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
+const { accessBlock, pageTitle } = require('./live-access');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'iphone', width: 390, height: 844 },
@@ -84,20 +86,13 @@ class MobileRenderingModule extends BaseModule {
       config.get('targetUrl');
 
     if (!baseUrl) {
-      result.addCheck('mobile-rendering:config', true, {
-        severity: 'info',
-        message: 'No target URL configured — set GATETEST_MOBILE_URL or modules.mobileRendering.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_MOBILE_URL or modules.mobileRendering.url in .gatetest/config.json');
       return;
     }
 
     const playwright = resolvePlaywright();
     if (!playwright) {
-      result.addCheck('mobile-rendering:playwright-missing', true, {
-        severity: 'info',
-        message: 'Playwright not available in this environment — mobile rendering checks skipped.',
-        suggestion: 'npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result, 'Playwright not available in this environment — mobile rendering checks skipped. npm install playwright && npx playwright install chromium');
       return;
     }
 
@@ -110,16 +105,13 @@ class MobileRenderingModule extends BaseModule {
 
     let browser;
     try {
-      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
+      browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      result.addCheck('mobile-rendering:browser-launch', true, {
-        severity: 'info',
-        message: `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`,
-      });
+      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
     }
 
-    const stats = { overflow: [], clipped: [], tinyText: [], exempted: [], pageErrors: [], pagesChecked: 0 };
+    const stats = { overflow: [], clipped: [], tinyText: [], exempted: [], pageErrors: [], refused: [], pagesChecked: 0 };
 
     try {
       for (const route of routes) {
@@ -151,10 +143,20 @@ class MobileRenderingModule extends BaseModule {
 
     try {
       const url = new URL(route, baseUrl).toString();
+      let response;
       try {
-        await page.goto(url, { waitUntil: 'networkidle', timeout });
+        response = await page.goto(url, { waitUntil: 'networkidle', timeout });
       } catch {
-        await page.goto(url, { waitUntil: 'load', timeout });
+        response = await page.goto(url, { waitUntil: 'load', timeout });
+      }
+      const blocked = response ? accessBlock({
+        status: response.status(),
+        headers: typeof response.headers === 'function' ? response.headers() : {},
+        title: await pageTitle(page),
+      }) : null;
+      if (blocked) {
+        stats.refused.push({ route, viewport: viewport.name, reason: blocked });
+        return;
       }
       await page.waitForTimeout(waitMs);
       stats.pagesChecked++;
@@ -209,6 +211,10 @@ class MobileRenderingModule extends BaseModule {
   }
 
   _report(result, stats, baseUrl) {
+    if (stats.pagesChecked === 0 && stats.refused.length > 0 && stats.pageErrors.length === 0) {
+      this._notChecked(result, `${baseUrl} refused the scan (${stats.refused[0].reason}) — mobile rendering was not checked`);
+      return;
+    }
     const narrowOverflow = stats.overflow.filter((o) => NARROW_VIEWPORT_NAMES.has(o.viewport));
 
     if (stats.overflow.length > 0) {

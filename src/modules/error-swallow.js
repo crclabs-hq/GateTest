@@ -121,6 +121,7 @@
  */
 
 const fs = require('fs');
+const { marker } = require('../core/inline-markers');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
@@ -329,7 +330,7 @@ class ErrorSwallowModule extends BaseModule {
   _isSuppressed(lines, lineIdx) {
     const line = lines[lineIdx] || '';
     const prev = lineIdx > 0 ? lines[lineIdx - 1] : '';
-    const re = /\b(?:error-ok|gatetest-fire-and-forget)\b/;
+    const re = marker('error-ok', /\b(?:error-ok|gatetest-fire-and-forget)\b/);
     if (re.test(line) || re.test(prev)) return true;
     // A multi-line `catch {` whose FIRST body line is the marker comment:
     //

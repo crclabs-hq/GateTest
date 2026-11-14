@@ -14,11 +14,28 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound } from "./gluecron-client";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("./repo-url") as {
+  parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
+};
+
+// A paid scan is claimed once per checkout session (paid-session-claims.js), and its
+// repository is read with the App installation or anonymously, never the server's own token.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const paidClaims = require("./paid-session-claims") as {
+  claim: (sql: unknown, p: { sessionId: string; kind: "scan"; targetKey: string; tier: string }) => Promise<{ state: string; reason?: string }>;
+  complete: (sql: unknown, p: { sessionId: string; kind: "scan" }) => Promise<boolean>;
+  release: (sql: unknown, p: { sessionId: string; kind: "scan"; countAttempt?: boolean }) => Promise<boolean>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { decidePaidSession } = require("./paid-session") as {
+  decidePaidSession: (p: { capability: string; session: { paid: boolean; tier: string; repoUrl: string }; target: { repoUrl: string } }) => { ok: true; targetKey: string } | { ok: false; reason: string };
+};
 
 // The verdict and budget numbers a paid scan stores as payment-intent metadata
 // (GT-3.12), from the one definition in gate-verdict.js.
@@ -323,7 +340,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; baseRef?: string; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[] } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -346,17 +363,19 @@ export async function runScan(
 
   // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
   // links work in either form during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
+  // Exact-host parser (repo-url.js, the one the scan route uses): the old unanchored regexes
+  // read "github.com/a/b#gluecron.com/x/y" as the OTHER host's x/y.
+  const parsedRepo = parseHostedRepoUrl(repoUrl);
+  if (!parsedRepo) {
     return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)");
   }
 
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
+  const owner = parsedRepo.owner;
+  const repo = parsedRepo.repo;
 
-  const auth = await resolveRepoAuth(owner, repo);
+  // A caller that supplies a credential (the paid-scan job: App installation or anonymous) never
+  // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
+  const auth = opts.credential ?? await resolveRepoAuth(owner, repo);
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
   const token = auth.token || "";
@@ -369,12 +388,28 @@ export async function runScan(
   // 2,000-file repo analysed ~2.5% of it; the engine now sees the repo.
   let loaded;
   try {
-    loaded = await loadRepoFiles(owner, repo, ref, token, {
+    const load = () => loadRepoFiles(owner, repo, ref, token, {
       maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs,
+      branchRef: opts.branchRef,
     });
+    // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
+    // on any rung (gluecron-client.ts withoutServerCredential).
+    loaded = await (opts.credential ? withoutServerCredential(parsedRepo.host, token, load) : load());
   } catch (err) {
+    // A host read that failed keeps its real reason (AUDIT-4): the repository was
+    // NOT checked: not a finding about it and not a clean result. Credential and
+    // host faults are not retried as "notChecked" (the worker retries 5xx and
+    // timeouts itself), so only the ones that cannot fix themselves carry the flag.
+    if (isGitHostReadError(err)) {
+      const result = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message} (not checked: no findings were produced about this repository)`, auth.source);
+      if (err.kind !== "host_error" && err.kind !== "unreachable") {
+        result.notChecked = true;
+        result.notCheckedReason = `git-host:${err.kind}`;
+      }
+      return result;
+    }
     // A missing repository reads "not found", never a credential problem (GT-F.67).
     if (isRepoNotFound(err)) {
       return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message}`, auth.source);
@@ -478,46 +513,45 @@ export async function runScan(
 }
 
 /**
- * Run a scan job and update Stripe, idempotently. Safe to call multiple times
- * with the same jobId — the second call is a no-op because metadata.scan_job_id
- * is already recorded on the payment intent.
+ * Run a PAID scan job (the Stripe webhook's) and update Stripe, idempotently. The
+ * idempotency decision is "has THIS checkout session's scan already been claimed"
+ * (paid_session_claims), not "is the payment succeeded": under charge-upfront the
+ * payment is always succeeded by the time the webhook arrives, so the old check
+ * skipped every webhook-started scan. A retry of the webhook, or the buyer's browser
+ * reaching /api/scan/run first, loses the claim and starts nothing; a failed run
+ * releases the claim so a retry can run.
  */
 export async function runScanJob(params: {
   jobId: string;
+  sessionId: string;
   paymentIntentId: string;
   repoUrl: string;
   tier: string;
   scanId?: string;
   customerEmail?: string;
   tierPriceUsd?: number;
+  /** What Stripe's session says (payment_status === "paid"). Required: no caller may assume it. */
+  paid: boolean;
 }): Promise<{ skipped: boolean; reason?: string; result?: ScanResult }> {
-  const { jobId, paymentIntentId, repoUrl, tier, scanId, customerEmail, tierPriceUsd } = params;
+  const { jobId, sessionId, paymentIntentId, repoUrl, tier, scanId, customerEmail, tierPriceUsd, paid } = params;
 
   if (!STRIPE_SECRET_KEY) {
     return { skipped: true, reason: "stripe_not_configured" };
   }
 
-  // Idempotency check — has this exact job already been processed?
+  const decision = decidePaidSession({ capability: "scan", session: { paid: paid === true, tier, repoUrl }, target: { repoUrl } });
+  if (!decision.ok) return { skipped: true, reason: `not_entitled:${decision.reason}` };
+  let claimed: { state: string; reason?: string };
   try {
-    const pi = (await stripeApi(
-      "GET",
-      `/v1/payment_intents/${paymentIntentId}`
-    )) as { metadata?: Record<string, string>; status?: string };
-    const existingJob = pi.metadata?.scan_job_id;
-    const terminalStatuses = ["succeeded", "canceled"];
-    if (
-      existingJob === jobId ||
-      (pi.status && terminalStatuses.includes(pi.status))
-    ) {
-      return { skipped: true, reason: "already_processed" };
-    }
-  } catch (err) { // error-ok — idempotency check failure must not block the scan
-    console.error("[GateTest] Idempotency check failed:", err);
-    // Proceed — we'd rather run the scan than double-cancel a live hold.
+    claimed = await paidClaims.claim(getDb(), { sessionId, kind: "scan", targetKey: decision.targetKey, tier });
+  } catch { // error-ok: no database is "not checked", which authorises nothing
+    claimed = { state: "not_checked", reason: "claim store unreadable" };
+  }
+  if (claimed.state !== "won") {
+    return { skipped: true, reason: `${claimed.state === "refused" ? "already_claimed" : "claim_not_checked"}:${claimed.reason ?? ""}` };
   }
 
-  // Stamp the job id FIRST. If anything below fails, a retry will still see
-  // this stamp and skip. We re-stamp the final status at the end.
+  // Stamp the job id (support / dispute defence); the claim above is the lock.
   try {
     await stripeApi(
       "POST",
@@ -533,7 +567,11 @@ export async function runScanJob(params: {
 
   let result: ScanResult;
   try {
-    result = await runScan(repoUrl, tier);
+    // No customer is proven on this path (the buyer only NAMED the repository at checkout, and a
+    // checkout e-mail is not a verified identity), so it reads ANONYMOUSLY, always: never the App
+    // installation (that would read a private repository for whoever named it, and say whether
+    // the App is installed there) and never the server token.
+    result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" } });
   } catch (err) {
     result = {
       status: "failed",
@@ -545,6 +583,19 @@ export async function runScanJob(params: {
       duration: 0,
       error: `Scan crashed: ${(err as Error).message}`,
     };
+  }
+
+  // A repository that cannot be read anonymously is NOT CHECKED here, not failed: the buyer has to
+  // prove ownership (sign in as the owner) and start the scan from the result page, which takes
+  // this same claim. It frees the claim without counting an attempt.
+  // Only the not-found / no-access kinds say "not public"; a host outage keeps its own typed reason
+  // (and counts as the failure it is).
+  const notReadable = Boolean(result.error) && (
+    result.notCheckedReason === "git-host:credential_rejected" || result.notCheckedReason === "git-host:no_credential"
+    || /^Cannot access repository [^:]+: repository (or ref )?not found/.test(result.error as string)
+  );
+  if (notReadable) {
+    result = { ...result, error: "Not checked: this repository is not public. Sign in as the repository's owner, or install the App and sign in, then start the scan from the result page." };
   }
 
   // Write results to Stripe metadata.
@@ -641,6 +692,16 @@ export async function runScanJob(params: {
     } catch (dbErr) { // error-ok — DB update is best-effort; Stripe metadata is the source of truth
       console.error("[GateTest] DB update failed (scan-executor):", dbErr);
     }
+  }
+
+  // Settle the claim: a delivered scan spends the purchase, a recorded failure frees it for a retry.
+  const delivered = result.status === "complete" && !result.error;
+  try {
+    const sql = getDb();
+    if (delivered) await paidClaims.complete(sql, { sessionId, kind: "scan" });
+    else await paidClaims.release(sql, { sessionId, kind: "scan", countAttempt: !notReadable });
+  } catch (claimErr) { // error-ok — an unsettled claim lapses on its own; the result is already final
+    console.error("[GateTest] paid scan claim settle failed:", claimErr instanceof Error ? claimErr.message : String(claimErr));
   }
 
   // No capture/cancel call — payment captures at checkout under the

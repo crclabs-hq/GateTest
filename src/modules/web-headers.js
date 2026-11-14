@@ -57,6 +57,7 @@
  */
 
 const fs = require('fs');
+const { honoured } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -422,7 +423,7 @@ class WebHeadersModule extends BaseModule {
 
       // Suppressor: `// web-headers-ok` on same line or previous line
       const prevLine = i > 0 ? lines[i - 1] : '';
-      if (/\bweb-headers-ok\b/.test(line) || /\bweb-headers-ok\b/.test(prevLine)) continue;
+      if (honoured('web-headers-ok', /\bweb-headers-ok\b/.test(line) || /\bweb-headers-ok\b/.test(prevLine))) continue;
 
       // A comment line ("// NO 'unsafe-eval'") mentions the directive
       // without setting it — do not let it fire the CSP token checks below.

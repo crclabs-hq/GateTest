@@ -34,7 +34,9 @@ export const revalidate = 3600;
 // auth-public — aggregate counts over anonymized telemetry; nothing per-user.
 export async function GET(req: NextRequest) {
   const days = Number(req.nextUrl.searchParams.get("days") || 90);
-  const windowDays = Number.isFinite(days) ? days : 90;
+  // A finite number is not a sane window: 1e308 or -5 reach the SQL interval. The store clamps too;
+  // the route clamps first so what it echoes and caches is the window it served.
+  const windowDays = Number.isFinite(days) ? Math.max(1, Math.min(365, Math.round(days))) : 90;
   const read = await readRuleNoiseRows({ days: windowDays });
   if (!read.ok) {
     return NextResponse.json(

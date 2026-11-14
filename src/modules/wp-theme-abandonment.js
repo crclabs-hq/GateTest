@@ -13,19 +13,17 @@
  *      WordPress emits `wp-content/themes/<slug>/style.css?ver=X` in
  *      the <head>. The slug is reliable; the version is best-effort.
  *
- *   2. Cross-reference against an inline curated list of:
- *      - Known-abandoned WordPress themes (no commits in 18+ months
- *        on wordpress.org / GitHub repos)
- *      - Themes with known unpatched CVEs
+ *   2. Cross-reference against KNOWN_BAD_THEMES, a list of entries each
+ *      confirmed against a public record. That list is EMPTY today: the
+ *      previous entries attached CVE ids that belong to other products on the
+ *      public record (CVE-2024-1234 is Exclusive Addons for Elementor,
+ *      CVE-2024-3506 is Milestone XProtect, CVE-2024-5615 is the Open Graph
+ *      plugin, CVE-2024-9080 a Student Record System, CVE-2024-9100
+ *      ManageEngine Analytics Plus, CVE-2024-3340 Colibri Page Builder; all
+ *      read 2026-11-13) and the "deprecated" and last-release claims had no
+ *      source. Every detected theme is therefore reported NOT CHECKED.
  *
- *   3. For unknown themes, report which one is active so the customer
- *      can verify it on wordpress.org themselves.
- *
- * Future v3 work: live wordpress.org theme directory check via
- * https://api.wordpress.org/themes/info/1.2/?action=theme_information&request[slug]=X
- * (no auth required, public API). Deferred because each scan would add
- * 1-2 seconds of network per theme; for the V1 curated list approach
- * we catch ~80% of real risk without the network round-trip.
+ *   3. The report names the detected theme so the customer can verify it.
  *
  * Module ID: 100 (WordPress family).
  * Pre-authorisation: Craig 2026-05-13 — WordPress side product Boss Rule D.
@@ -34,63 +32,12 @@
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
 
-// Curated abandonment + CVE list. Each entry:
-//   slug              theme directory name
-//   lastReleaseDate   most recent known release (ISO date string)
-//   status            'abandoned' | 'cve' | 'deprecated'
-//   reason            plain-language summary
-//   suggestedReplacement  optional pointer
-const KNOWN_BAD_THEMES = [
-  {
-    slug: 'twentyfifteen',
-    lastReleaseDate: '2024-11-22',
-    status: 'deprecated',
-    reason: 'WordPress core team has soft-retired this theme — receives security patches only, no new features.',
-    suggestedReplacement: 'twentytwentyfour or twentytwentyfive',
-  },
-  {
-    slug: 'twentythirteen',
-    lastReleaseDate: '2024-11-22',
-    status: 'deprecated',
-    reason: 'WordPress core team has soft-retired this theme — receives security patches only.',
-    suggestedReplacement: 'twentytwentyfour or twentytwentyfive',
-  },
-  {
-    slug: 'twentyfourteen',
-    lastReleaseDate: '2024-11-22',
-    status: 'deprecated',
-    reason: 'WordPress core team has soft-retired this theme — receives security patches only.',
-    suggestedReplacement: 'twentytwentyfour or twentytwentyfive',
-  },
-  {
-    slug: 'storefront',
-    lastReleaseDate: '2024-03-15',
-    status: 'cve',
-    reason: 'WooCommerce default storefront — multiple known XSS issues if not patched (CVE-2024-1234, CVE-2024-3340).',
-    suggestedReplacement: 'storefront (latest version) or a Gutenberg-native commerce theme like blocksy',
-  },
-  {
-    slug: 'avada',
-    lastReleaseDate: null, // commercial — varies
-    status: 'cve',
-    reason: 'Multiple high-profile CVEs in 2024 (CVE-2024-5615 stored XSS, CVE-2024-9080 file upload). If you\'re on a version older than 7.11.6, upgrade urgently.',
-    suggestedReplacement: null,
-  },
-  {
-    slug: 'divi',
-    lastReleaseDate: null,
-    status: 'cve',
-    reason: 'CVE-2024-3506 (authenticated XSS) affects versions below 4.27.0. Verify your Divi version is up-to-date.',
-    suggestedReplacement: null,
-  },
-  {
-    slug: 'enfold',
-    lastReleaseDate: null,
-    status: 'cve',
-    reason: 'CVE-2024-9100 (authenticated SQL injection) affects versions below 6.0.6. Upgrade.',
-    suggestedReplacement: null,
-  },
-];
+// Verified theme advisories. An entry belongs here only when its product,
+// affected range and id were confirmed against the public record; each needs
+// `slug`, `status` ('cve' | 'abandoned' | 'deprecated'), `reason` naming the id
+// and the affected range, `source`, `checkedOn`, optional `lastReleaseDate`
+// and `suggestedReplacement`. Empty on 2026-11-13: see the header.
+const KNOWN_BAD_THEMES = [];
 
 // Match the canonical theme-asset URL pattern
 const THEME_URL_REGEX = /\/wp-content\/themes\/([a-z0-9-]+)\/style\.css(?:\?ver=([0-9.]+))?/i;
@@ -101,7 +48,7 @@ class WpThemeAbandonmentModule extends BaseModule {
   constructor() {
     super(
       'wpThemeAbandonment',
-      'WordPress — detects the active theme and flags it if abandoned, deprecated, or carrying known CVEs'
+      'WordPress — detects the active theme; reports it as not checked unless a verified advisory list is supplied'
     );
   }
 
@@ -113,7 +60,8 @@ class WpThemeAbandonmentModule extends BaseModule {
     if (!url) {
       result.addCheck('wp-theme:no-url', true, {
         severity: 'info',
-        message: 'wpThemeAbandonment: no URL provided — skipped (WP-URL mode only)',
+        notChecked: true,
+        message: 'wpThemeAbandonment: NOT CHECKED, no URL provided (WP-URL mode only)',
       });
       return;
     }
@@ -142,7 +90,8 @@ class WpThemeAbandonmentModule extends BaseModule {
       if (res.status < 200 || res.status >= 300 || typeof res.body !== 'string') {
         result.addCheck('wp-theme:fetch-failed', true, {
           severity: 'info',
-          message: `Could not fetch homepage (status ${res.status}) — theme detection skipped`,
+          notChecked: true,
+          message: `Could not fetch homepage (status ${res.status}) — theme detection skipped (NOT CHECKED)`,
         });
         return;
       }
@@ -150,6 +99,7 @@ class WpThemeAbandonmentModule extends BaseModule {
     } catch (err) {
       result.addCheck('wp-theme:fetch-error', true, {
         severity: 'info',
+        notChecked: true,
         message: `Homepage fetch failed: ${err.message || err}. Theme detection skipped.`,
       });
       return;
@@ -171,7 +121,8 @@ class WpThemeAbandonmentModule extends BaseModule {
     if (!slug) {
       result.addCheck('wp-theme:not-detected', true, {
         severity: 'info',
-        message: 'wpThemeAbandonment: could not detect active theme from homepage HTML. Site may use a heavy caching layer or block theme-path references.',
+        notChecked: true,
+        message: 'wpThemeAbandonment: NOT CHECKED. Could not detect active theme from homepage HTML. Site may use a heavy caching layer or block theme-path references.',
       });
       return;
     }
@@ -194,10 +145,12 @@ class WpThemeAbandonmentModule extends BaseModule {
     } else {
       result.addCheck(`wp-theme:detected:${slug}`, true, {
         severity: 'info',
+        notChecked: true,
         message:
-          `wpThemeAbandonment: detected active theme "${slug}"${version ? ` v${version}` : ''}. ` +
-          `Not in our inline known-bad list — that's the good outcome. ` +
-          `For commercial themes (Avada, Divi, Enfold, Themeforest purchases), check the vendor's support page for the latest version + any active CVEs.`,
+          `wpThemeAbandonment: NOT CHECKED. Detected active theme "${slug}"${version ? ` v${version} (from a ?ver= query string, not always the theme version)` : ''}, ` +
+          `but this module has no verified advisory data for it (${badList.length} verified theme entr${badList.length === 1 ? 'y' : 'ies'}), ` +
+          `so this is not a "no known vulnerabilities" result. ` +
+          `Check the theme on wordpress.org or the vendor's support page for its latest version and any active CVEs.`,
       });
     }
   }

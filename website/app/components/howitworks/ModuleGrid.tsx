@@ -11,7 +11,7 @@ export default function ModuleGrid() {
   return (
     <div className="space-y-14">
       <p className="text-sm text-muted mt-2">
-        {total} modules total. Every Full scan ($99) runs the developer suite. URL scans run the
+        {total} modules total. Every Full scan runs the developer suite. URL scans run the
         live-site subset. Quick scan runs the highest-signal four.
       </p>
 

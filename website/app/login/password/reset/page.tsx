@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { PASSWORD_MIN_LENGTH, isTokenShape } from "@/app/lib/password-auth-core";
 import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/components/PasswordAuthShell";
+import { siteUrl } from "@/app/lib/site-url";
 
 /**
  * /login/password/reset?token=… — the page the reset e-mail links to.
@@ -15,6 +16,7 @@ import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/co
  */
 
 export const metadata: Metadata = {
+  alternates: { canonical: siteUrl("/login/password/reset") },
   title: "Choose a new password — GateTest",
   description: "Choose a new GateTest password.",
   robots: { index: false, follow: false },
