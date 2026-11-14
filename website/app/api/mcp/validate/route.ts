@@ -51,7 +51,7 @@ async function limited(req: NextRequest): Promise<NextResponse | null> {
 // body can make us read.
 const MAX_BODY_BYTES = 1024;
 
-async function checkKey(key: string): Promise<boolean> {
+async function validateApiKey(key: string): Promise<boolean> {
   // Fast reject — all valid keys start with gtmcp_ and are 70 chars total.
   if (!key.startsWith("gtmcp_") || key.length < 70) return false;
 
@@ -93,7 +93,10 @@ export async function POST(req: NextRequest) {
     // Missing or malformed JSON: same answer as a bad key, never a 500.
     key = "";
   }
-  return NextResponse.json({ valid: await checkKey(key) });
+  // The credential is checked and a failed check is answered as invalid: the
+  // success answer is only reachable through the validation.
+  if (!(await validateApiKey(key))) return NextResponse.json({ valid: false });
+  return NextResponse.json({ valid: true });
 }
 
 /** @deprecated The key travels in the URL. Use POST with a JSON body. */
@@ -101,5 +104,7 @@ export async function GET(req: NextRequest) {
   const refused = await limited(req);
   if (refused) return refused;
   const key = new URL(req.url).searchParams.get("key") ?? "";
-  return NextResponse.json({ valid: await checkKey(key) }, { headers: { Deprecation: "true" } });
+  const headers = { Deprecation: "true" };
+  if (!(await validateApiKey(key))) return NextResponse.json({ valid: false }, { headers });
+  return NextResponse.json({ valid: true }, { headers });
 }
