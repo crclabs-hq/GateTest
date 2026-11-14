@@ -7,7 +7,7 @@
  * every paid redirect (?session_id=...&repo_url=...) landed on the not-found
  * state. The decision now waits for `paramsRead`.
  *
- * The decision is a zero-import .ts loaded through Node's type stripping; the
+ * The decision is a zero-import .ts loaded through tests/helpers/load-ts-route.js (no Node-version skip); the
  * wiring is pinned on source text (this repo has no React renderer).
  */
 
@@ -17,14 +17,13 @@ const fs = require('fs');
 const path = require('path');
 
 const DIR = path.join(__dirname, '..', 'website', 'app', 'scan', 'status');
-const canStripTypes = !!process.features.typescript;
-const ts = canStripTypes ? {} : { skip: 'runtime cannot require .ts (needs Node >= 22.18 type-stripping)' };
-const link = canStripTypes ? require('../website/app/scan/status/scan-link.ts') : {};
+const { loadTsRoute } = require('./helpers/load-ts-route');
+const link = loadTsRoute('app/scan/status/scan-link.ts');
 
 const EMPTY = { id: '', repo: '', tier: 'quick' };
 const paid = '?session_id=cs_test_abc&repo_url=https%3A%2F%2Fgithub.com%2Facme%2Fapp&tier=quick';
 
-describe('scan status link decision', ts, () => {
+describe('scan status link decision', () => {
   it('waits while the URL has not been read (empty params are unknown, not "no scan")', () => {
     assert.equal(link.decideScanLink(EMPTY, false), 'waiting');
   });
@@ -43,6 +42,18 @@ describe('scan status link decision', ts, () => {
 
   it('CONTROL: a link with no id and no repo, once read, is "none" (not found)', () => {
     assert.equal(link.decideScanLink(link.paramsFromSearch(''), true), 'none');
+  });
+
+  it('a malformed percent sequence in repo_url does not throw and still yields a decision', () => {
+    let params;
+    assert.doesNotThrow(() => { params = link.paramsFromSearch('?session_id=cs_test_abc&repo_url=https%3A%2F%2Fgithub.com%2Facme%2F%25zz'); });
+    assert.equal(params.repo, 'https://github.com/acme/%zz');
+    assert.equal(link.decideScanLink(params, true), 'start');
+  });
+
+  it('CONTROL: a normally encoded and a double-encoded repo_url still decode as before', () => {
+    assert.equal(link.paramsFromSearch('?repo_url=https%3A%2F%2Fgithub.com%2Facme%2Fapp').repo, 'https://github.com/acme/app');
+    assert.equal(link.paramsFromSearch('?repo_url=https%253A%252F%252Fgithub.com%252Facme%252Fapp').repo, 'https://github.com/acme/app');
   });
 });
 

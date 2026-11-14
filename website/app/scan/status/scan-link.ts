@@ -5,11 +5,22 @@ export interface ScanLinkParams { id: string; repo: string; tier: string }
 
 export type ScanLinkDecision = "waiting" | "start" | "lookup" | "none";
 
+// URLSearchParams has already decoded once; the second decode handles a
+// double-encoded repo_url. A value that cannot be decoded is used as it is, so
+// a bad percent sequence never throws inside the page's params effect.
+function decodeRepoUrl(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export function paramsFromSearch(search: string): ScanLinkParams {
   const sp = new URLSearchParams(search);
   return {
     id: sp.get("session_id") || sp.get("id") || "",
-    repo: sp.get("repo") || decodeURIComponent(sp.get("repo_url") || ""),
+    repo: sp.get("repo") || decodeRepoUrl(sp.get("repo_url") || ""),
     tier: sp.get("tier") || "quick",
   };
 }
