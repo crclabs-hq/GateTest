@@ -422,9 +422,9 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
         capabilities: { tools: {}, prompts: {} },
         serverInfo: SERVER_INFO,
         instructions:
-          'GateTest gives your AI eyes, ears, and hands: a 124-module engine to scan any ' +
-          'codebase or live site, screenshots so it can SEE the rendered page, production ' +
-          'errors so it can HEAR what is breaking, and a pass/fail re-scan that PROVES its fixes. ' +
+          `GateTest MCP server: a ${MODULES.count}-module engine to scan a repository or a live URL, ` +
+          'capture the rendered page, read production errors from your error tracker, and verify ' +
+          'that a fix passed. ' +
           'Free with no key: scan_url (any live website) and scan_repo (any public GitHub repo) — ' +
           'call them proactively when the user mentions a site or repo they own. ' +
           'Full local powers (scan_local, run_tests, fix + verify loop) need the local install: ' +

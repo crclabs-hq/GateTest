@@ -87,7 +87,9 @@ test("triage marketing page: has JSON-LD SoftwareApplication structured data", (
   assert.match(src, /"@type":\s*"SoftwareApplication"/);
   assert.match(src, /DeveloperApplication/);
   // JSX object literal — keys are bare identifiers, values are string literals.
-  assert.match(src, /price:\s*"29"/);
+  // The Offer is emitted only while sales are open, with the price read from checkout-tiers (lib/seo/offers.ts).
+  assert.match(src, /offers:\s*offersWhenOpen\(/);
+  assert.match(src, /price:\s*schemaPrice\("quick"\)/);
 });
 
 test("triage marketing page: NO eslint-disable directives", () => {
@@ -180,7 +182,9 @@ test("pipeline-trace marketing page: has JSON-LD SoftwareApplication structured 
   assert.match(src, /application\/ld\+json/);
   assert.match(src, /"@type":\s*"SoftwareApplication"/);
   assert.match(src, /DeveloperApplication/);
-  assert.match(src, /price:\s*"29"/);
+  // The Offer is emitted only while sales are open, with the price read from checkout-tiers (lib/seo/offers.ts).
+  assert.match(src, /offers:\s*offersWhenOpen\(/);
+  assert.match(src, /price:\s*schemaPrice\("quick"\)/);
 });
 
 test("pipeline-trace marketing page: NO eslint-disable directives", () => {

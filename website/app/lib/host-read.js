@@ -212,7 +212,7 @@ function usableContent(payload, integrity = false) {
     // response's own sha is the check.
     if (typeof p.size === 'number' && bytes.length !== p.size) return null;
     if (typeof p.sha === 'string' && p.sha !== '') {
-      const blobSha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+      const blobSha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex'); // gluecron:allow-static-scan — git's own blob object id (sha1 by protocol), compared for integrity, never a security hash
       if (blobSha !== p.sha.toLowerCase()) return null;
     }
   }
