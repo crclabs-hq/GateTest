@@ -497,6 +497,10 @@ async function fetchTreeWithMetadata(
   deps: ReadDeps = {},
 ): Promise<FetchTreeResult> {
   const isGitHub = readsFromGitHub(token);
+  // A Gluecron-hosted repo is read from Gluecron alone: no request to any GitHub
+  // host (a same-named public repo could supply the content, and the owner/repo
+  // names would leak to a third party).
+  const gluecronHosted = hostCredential.isGluecronToken(token);
 
   // Why the tree fetch failed, if it did. An unreadable tree and a genuinely
   // empty repo are DIFFERENT states, and conflating them told customers
@@ -593,6 +597,9 @@ async function fetchTreeWithMetadata(
   } catch (err) {
     gluecronFailure = `git host unreachable (${err instanceof Error ? err.message : "network error"})`;
   }
+  if (!payload && gluecronHosted) {
+    throw new Error(treeUnreadable(owner, repo, githubFailure, gluecronFailure || "git host returned no tree"));
+  }
   if (!payload) {
     // Both credentialed hosts failed. A PUBLIC repo is still readable
     // anonymously — try the archive before giving up. Throwing is the honest
@@ -665,7 +672,14 @@ function usableContent(payload: unknown): string | null {
   if (!payload || typeof payload !== "object") return null;
   const p = payload as { content?: unknown; encoding?: unknown };
   if (typeof p.content !== "string" || p.encoding !== "base64") return null;
-  return Buffer.from(p.content, "base64").toString("utf-8");
+  // Strict standard base64: Buffer.from is lenient ("!!@@##" decodes to ""), so a
+  // garbled body would read as an empty file. Both hosts send RFC 4648 standard
+  // base64, padded, GitHub with a newline every 60 characters (whitespace is
+  // stripped); unpadded input and base64url (- _) are rejected, as neither host
+  // sends them.
+  const compact = p.content.replace(/\s+/g, "");
+  if (compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) return null;
+  return Buffer.from(compact, "base64").toString("utf-8");
 }
 
 /** The three answers a single file read can have (host-read.js): never two. */
@@ -747,6 +761,8 @@ export async function readBlob(
   const unresolved = (): BlobRead => (failure
     ? { state: "unreadable", content: "", status: failure.status }
     : { state: "absent", content: "", status: 404 });
+  // A Gluecron-hosted repo never asks a GitHub host (see fetchTreeWithMetadata).
+  if (hostCredential.isGluecronToken(token)) return unresolved();
   // Every credentialed path failed — serve the blob from the anonymous public
   // archive (memoised per repo, so this is a Map lookup after the first call).
   try {
@@ -904,7 +920,10 @@ export async function loadRepoFiles(
   const anonAttempt = { tok: "", source: "archive-anonymous" as RepoFilesResult["source"] };
   const authAttempt = { tok: archiveToken, source: "archive" as RepoFilesResult["source"] };
   const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
-  const attempts = boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
+  // A Gluecron-hosted repo (a Gluecron credential) makes no GitHub request at
+  // all: no archive attempt, no snapshot rung, no raw fetch.
+  const gluecronHosted = hostCredential.isGluecronToken(token);
+  const attempts = gluecronHosted ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
   for (const attempt of attempts) {
@@ -962,6 +981,8 @@ export async function loadRepoFiles(
     // The marker is the sentence fetchTreeWithMetadata composes when the git
     // host answered 429 / 5xx after its retries.
     const refused = err instanceof Error && /git host returned HTTP (429|5\d\d)/.test(err.message);
+    // Gluecron itself answered 404 for the tree: not found, said by the host that holds it.
+    if (gluecronHosted && err instanceof Error && /git host returned HTTP 404/.test(err.message)) throw new RepoNotFoundError(owner, repo, ref);
     if (publicNotFound && !refused) throw new RepoNotFoundError(owner, repo, ref);
     throw err;
   }

@@ -57,6 +57,7 @@ function makeTransport(handler) {
 }
 
 function loadClient(transport) {
+  global.__GT_SNAPSHOT_CALLS__ = 0;
   const source = fs.readFileSync(SRC_PATH, 'utf8');
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
@@ -68,7 +69,7 @@ function loadClient(transport) {
     .replace('require("./repo-snapshot")', 'global.__GT_MOCK_REPO_SNAPSHOT__');
   global.__GT_MOCK_HTTPS__ = transport;
   global.__GT_MOCK_HTTP__ = transport;
-  const notFound = async () => { throw Object.assign(new Error('public archive for o/r not found (404)'), { httpStatus: 404 }); };
+  const notFound = async () => { global.__GT_SNAPSHOT_CALLS__++; throw Object.assign(new Error('public archive for o/r not found (404)'), { httpStatus: 404 }); };
   global.__GT_MOCK_REPO_SNAPSHOT__ = { fetchPublicRepoSnapshot: notFound, fetchPublicGitlabSnapshot: notFound };
   const mod = new Module(SRC_PATH, module);
   mod.filename = SRC_PATH;
@@ -241,9 +242,106 @@ describe('the deadline bounds the load (reviewer case 3)', () => {
     assert.strictEqual(calls, 1);
   });
 
-  it('the base-commit load is skipped when the head load lost files or the deadline passed (source contract)', () => {
-    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/scan-executor.ts'), 'utf8');
-    assert.match(src, /headUnread === 0 && Date\.now\(\) < deadlineMs/);
+  // The base-commit load skip is behavioural: tests/hosted-base-load-skip.test.js.
+});
+
+describe('strict base64 (reviewer: Buffer.from is lenient)', () => {
+  const garbled = ['!!@@##', 'QQ=', 'QUJD_w==', 'QUJD-w==', 'QU JD', 'QQ==QQ==', 'abc'];
+  for (const bad of garbled.filter((g) => g !== 'QU JD')) {
+    it(`Gluecron branch: content ${JSON.stringify(bad)} is 200-invalid, not an empty file`, async () => {
+      const { run } = await load((p) => {
+        if (p === TREE_PATH) return { status: 200, body: TREE };
+        if (p === file('b.js')) return { status: 200, body: { content: bad, encoding: 'base64' } };
+        return ok(p.split('/contents/')[1]);
+      });
+      const r = await run();
+      assert.deepStrictEqual(r.readCoverage.statuses, { '200-invalid': 1 });
+    });
+  }
+
+  it('control: padded standard base64 with newlines every 60 chars (GitHub style) decodes', async () => {
+    const text = 'x'.repeat(200);
+    const wrapped = b64(text).replace(/(.{60})/g, '$1\n');
+    const { run } = await load((p) => {
+      if (p === TREE_PATH) return { status: 200, body: TREE };
+      if (p === file('b.js')) return { status: 200, body: { content: wrapped, encoding: 'base64' } };
+      return ok(p.split('/contents/')[1]);
+    });
+    const r = await run();
+    assert.strictEqual(r.readCoverage.unread, 0);
+    assert.strictEqual(r.fileContents.find((f) => f.path === 'b.js').content, text);
+  });
+
+  it('GitHub branch: the same garbled body is 200-invalid', async () => {
+    const savedFetch = global.fetch;
+    global.fetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://raw.githubusercontent.com/')) return { ok: false, status: 404, headers: { get: () => null }, text: async () => '' };
+      const body = u.includes('/contents/') ? { content: '!!@@##', encoding: 'base64' } : {};
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => '' };
+    };
+    try {
+      const client = loadClient(makeTransport(() => ({ status: 404 })));
+      // the GitHub rungs are exercised through the exported blob reader
+      const read = await client.readBlob('o', 'r', 'b.js', 'HEAD', 'ghp_' + 'b'.repeat(36), { sleep: async () => {} });
+      assert.strictEqual(read.state, 'unreadable');
+      assert.strictEqual(read.status, '200-invalid');
+    } finally { global.fetch = savedFetch; }
+  });
+});
+
+describe('a Gluecron-hosted repo makes no request to any GitHub host', () => {
+  async function githubTraffic(handler) {
+    const savedFetch = global.fetch;
+    const urls = [];
+    global.fetch = async (url) => { urls.push(String(url)); throw new Error('no GitHub request is allowed'); };
+    try {
+      const { run } = await load(handler);
+      let outcome;
+      try { outcome = { ok: await run() }; } catch (err) { outcome = { err }; }
+      return { urls, snapshotCalls: global.__GT_SNAPSHOT_CALLS__, outcome };
+    } finally { global.fetch = savedFetch; }
+  }
+
+  it('clean load: zero GitHub fetches, zero snapshot (archive) attempts', async () => {
+    const t = await githubTraffic((p) => (p === TREE_PATH ? { status: 200, body: TREE } : ok(p.split('/contents/')[1])));
+    assert.deepStrictEqual(t.urls, []);
+    assert.strictEqual(t.snapshotCalls, 0);
+    assert.strictEqual(t.outcome.ok.fileContents.length, 3);
+  });
+
+  it('file refused on every attempt: zero GitHub traffic, the file is unread', async () => {
+    const t = await githubTraffic((p) => (p === TREE_PATH ? { status: 200, body: TREE } : p === file('b.js') ? { status: 429 } : ok(p.split('/contents/')[1])));
+    assert.deepStrictEqual(t.urls, []);
+    assert.strictEqual(t.snapshotCalls, 0);
+    assert.deepStrictEqual(t.outcome.ok.readCoverage.statuses, { 429: 1 });
+  });
+
+  it('tree refused: zero GitHub traffic, the load fails as a rate limit, not "not found"', async () => {
+    const t = await githubTraffic((p) => (p === TREE_PATH ? { status: 429 } : ok(p)));
+    assert.deepStrictEqual(t.urls, []);
+    assert.strictEqual(t.snapshotCalls, 0);
+    assert.match(t.outcome.err.message, /git host returned HTTP 429/);
+  });
+
+  it('Gluecron answers 404 for the tree: repository not found, said by Gluecron', async () => {
+    const savedFetch = global.fetch;
+    global.fetch = async () => { throw new Error('no GitHub request is allowed'); };
+    try {
+      const transport = makeTransport((p) => (p === TREE_PATH ? { status: 404 } : ok(p)));
+      const client = loadClient(transport);
+      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { readDeps: { sleep: async () => {} } }), (e) => client.isRepoNotFound(e));
+    } finally { global.fetch = savedFetch; }
+  });
+
+  it('control: a GitHub-hosted load still tries the GitHub archive first (unchanged)', async () => {
+    const savedFetch = global.fetch;
+    global.fetch = async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}), text: async () => '' });
+    try {
+      const client = loadClient(makeTransport(() => ({ status: 404 })));
+      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'ghp_' + 'b'.repeat(36), { readDeps: { sleep: async () => {} } }));
+      assert.ok(global.__GT_SNAPSHOT_CALLS__ >= 1, 'archive attempted for a GitHub-hosted repo');
+    } finally { global.fetch = savedFetch; }
   });
 });
 
