@@ -101,7 +101,7 @@ describe('platform-siblings — the dead URLs cannot return', () => {
     // turned a degraded platform into a green pill once already.
     const src = fs.readFileSync(path.join(REPO, 'website/app/api/admin/platform-siblings/route.ts'), 'utf8');
     assert.match(src, /typeof body\.healthy === "boolean"[\s\S]{0,80}body\.healthy[\s\S]{0,80}typeof body\.overall === "string"/);
-    const deep = fs.readFileSync(path.join(REPO, 'website/app/api/health/deep/route.ts'), 'utf8');
+    const deep = fs.readFileSync(path.join(REPO, 'website/app/lib/health-deep.ts'), 'utf8');
     assert.match(deep, /typeof r\.json\?\.healthy === "boolean"/, 'health/deep must read the contract\'s `healthy` boolean');
     assert.match(deep, /r\.json\?\.overall/, 'health/deep must still read `overall` for an /api/health/status override');
   });

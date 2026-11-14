@@ -87,8 +87,9 @@ export async function GET(req: NextRequest) {
       code, clientId, clientSecret, redirectUri,
     });
   } catch (err) {
+    console.error("[api/integrations/sentry/callback] SENTRY_TOKEN_EXCHANGE_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
-      { ok: false, error: `Sentry token exchange failed: ${err instanceof Error ? err.message : "unknown"}` },
+      { ok: false, error: "Sentry token exchange failed. Start the connection again.", code: "SENTRY_TOKEN_EXCHANGE_FAILED" },
       { status: 502 }
     );
   }
@@ -123,8 +124,9 @@ export async function GET(req: NextRequest) {
       scope: tokens.scope,
     });
   } catch (err) {
+    console.error("[api/integrations/sentry/callback] SENTRY_CREDENTIAL_STORE_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
-      { ok: false, error: `failed to store credentials: ${err instanceof Error ? err.message : "unknown"}` },
+      { ok: false, error: "We could not store the Sentry credentials. Try again.", code: "SENTRY_CREDENTIAL_STORE_FAILED" },
       { status: 500 }
     );
   }

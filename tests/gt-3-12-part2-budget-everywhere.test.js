@@ -98,7 +98,8 @@ describe('GT-3.12 part 2 — the flag is gone: the budget is always on, and boun
     // The api-host job and the repo-host job call the same runScan with no flag.
     const worker = read('website/app/lib/scan-worker.js');
     assert.match(worker, /runScan\(targetUrl, tier\)/);
-    assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules \}\)/);
+    assert.match(worker, /const readOptions = \{ ref: job\.sha \|\| undefined, branchRef: job\.ref \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules \};/);
+    assert.match(worker, /runScan\(repoUrl, scanTier, readOptions\)/);
   });
 });
 

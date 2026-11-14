@@ -50,7 +50,7 @@ async function fetchUsage(days: WindowDays): Promise<LoadState | "signed-out"> {
     });
     // A non-JSON body is a real failure mode (proxy error page, HTML 502). Keep the
     // reason instead of dropping the rejection, so the "unavailable" state can show it.
-    let body: { summary?: unknown; error?: unknown } | null = null;
+    let body: { summary?: unknown; error?: unknown; code?: unknown } | null = null;
     let parseError: string | null = null;
     try {
       body = await res.json();
@@ -58,7 +58,8 @@ async function fetchUsage(days: WindowDays): Promise<LoadState | "signed-out"> {
       parseError = err instanceof Error ? err.message : String(err);
     }
     if (res.ok && body && body.summary) return { kind: "report", report: body as UsageReport };
-    if (res.status === 401) return "signed-out";
+    // 403 is email_not_verified: the same sign-in prompt as a lapsed session, never a $0 meter.
+    if (res.status === 401 || (res.status === 403 && body?.code === "email_not_verified")) return "signed-out";
     return {
       kind: "unavailable",
       status: res.status,

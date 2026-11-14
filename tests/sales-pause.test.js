@@ -114,8 +114,8 @@ describe('pages say "not on sale" instead of selling', () => {
   });
 
   it('the price table (home + /pricing) carries the paused notice', () => {
-    assert.match(read('components/v2/Pricing.tsx'), /<SalesPausedNotice \/>/);
-    assert.match(read('components/v2/SalesPausedNotice.tsx'), /useSalesStatus\(/);
+    assert.match(read('components/v2/Pricing.tsx'), /<SalesLine /);
+    assert.match(read('components/ScanCta.tsx'), /readSalesState\(/);
   });
 
   it('the switch is listed in the secrets catalogue and .env.example (closed)', () => {
@@ -171,7 +171,7 @@ describe('one sales gate for every paid prompt', () => {
       'pricing/page.tsx',                    // the "charged upfront" lede
     ];
     for (const rel of surfaces) {
-      assert.match(read(rel), /<SalesGate\b|useSalesGate\(/, `${rel} must read the one sales gate`);
+      assert.match(read(rel), /<SalesGate\b|useSalesGate\(|<PaidOnly\b/, `${rel} must read the one sales gate`);
     }
   });
 

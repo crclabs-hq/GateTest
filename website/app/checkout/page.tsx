@@ -39,6 +39,7 @@ export default function CheckoutPage() {
   return (
     <div className="flex-1 flex items-center justify-center bg-[var(--v2-bg)] px-6 py-16 sm:py-24">
       <div className="v2-wrap-narrow max-w-md w-full text-center">
+        <h1 className="sr-only">Checkout</h1>
         <SalesGate loading={<CheckingSales />} closed={<CheckoutClosed />}>
           <CheckoutOpen />
         </SalesGate>
@@ -66,7 +67,7 @@ function CheckoutClosed() {
   const tierInfo = tier ? TIERS[tier] : undefined;
   return (
     <>
-      {tierInfo && <h1 className="v2-h1 !text-2xl sm:!text-3xl mb-4">{tierInfo.name}</h1>}
+      {tierInfo && <h2 className="v2-h1 !text-2xl sm:!text-3xl mb-4">{tierInfo.name}</h2>}
       <SalesClosedNote className="justify-center text-left mb-6" />
       <Link href="/playground" className="v2-btn v2-btn-primary w-full justify-center">
         Run the free scan
@@ -146,7 +147,7 @@ function CheckoutOpen() {
         {/* No price once the server has refused: it is not on sale. */}
         {tierInfo && phase !== "paused" && (
           <>
-            <h1 className="v2-h1 !text-2xl sm:!text-3xl mb-1">{tierInfo.name}</h1>
+            <h2 className="v2-h1 !text-2xl sm:!text-3xl mb-1">{tierInfo.name}</h2>
             <p className="text-lg font-semibold mb-2 v2-mono">
               {formatPrice(tierInfo.priceInCents, tierInfo.recurring)}
             </p>

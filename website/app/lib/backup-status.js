@@ -12,7 +12,8 @@
  *
  * Public-safe by construction (it feeds /api/platform-status): only a status
  * word, timestamps and a fixed off-box word. The free-text reason in
- * OFFBOX_STATE and the body of LAST_ERROR are never returned.
+ * OFFBOX_STATE and the body of LAST_ERROR are never returned;
+ * a failed status carries only `backup_failed:<category>` from a closed set.
  *
  * Same DI shape as pull-deploy-status.js: an injectable `_fs` and `now`.
  */
@@ -55,6 +56,28 @@ function offboxWord(_fs, dir) {
   return word === 'ok' || word === 'failed' ? word : 'not_checked';
 }
 
+// Closed set of failure categories; mirrors fail() in gatetest-db-backup.sh.
+const FAIL_CATEGORIES = ['snapshot', 'fingerprint', 'dump', 'restore_list', 'restore_check', 'verify', 'config'];
+
+// Only the first token of LAST_ERROR is read (first 64 bytes), and only a
+// member of the closed set is returned; anything else is `unknown`.
+function failReason(_fs, dir) {
+  let token = '';
+  try {
+    const fd = _fs.openSync(path.join(dir, 'LAST_ERROR'), 'r');
+    try {
+      const buf = Buffer.alloc(64);
+      const n = _fs.readSync(fd, buf, 0, 64, 0);
+      token = buf.toString('utf8', 0, n).trim().split(/\s+/)[0] || '';
+    } finally {
+      _fs.closeSync(fd);
+    }
+  } catch {
+    token = '';
+  }
+  return `backup_failed:${FAIL_CATEGORIES.includes(token) ? token : 'unknown'}`;
+}
+
 /**
  * @param {object} [opts]
  * @param {object} [opts._fs] injectable fs for tests
@@ -76,7 +99,7 @@ function readBackupStatus(opts = {}) {
   else status = 'ok';
 
   const offbox = offboxWord(_fs, dir);
-  let reason = null;
+  let reason = status === 'failed' ? failReason(_fs, dir) : null;
   if (status === 'ok' && offbox !== 'ok') {
     status = 'degraded';
     reason = offbox === 'failed' ? 'offbox_failed' : 'offbox_not_configured';
@@ -95,4 +118,4 @@ function readBackupStatus(opts = {}) {
   };
 }
 
-module.exports = { readBackupStatus, backupDir, STALE_BACKUP_MS, STALE_VERIFY_MS };
+module.exports = { readBackupStatus, FAIL_CATEGORIES, backupDir, STALE_BACKUP_MS, STALE_VERIFY_MS };

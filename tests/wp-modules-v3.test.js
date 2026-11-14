@@ -43,7 +43,9 @@ describe('WpAdminProtection', () => {
     await mod.run(r, { wpAdminProtection: { url: 'https://x.com', fetchFn } });
     const hit = findByName(r, 'wp-admin-protection:login-unhardened');
     assert.ok(hit, `expected unhardened finding, got: ${ruleNames(r).join(', ')}`);
-    assert.equal(hit.severity, 'error');
+    // Absence of a visible marker is not evidence of absence: warning, worded "from outside".
+    assert.equal(hit.severity, 'warning');
+    assert.match(hit.message, /from outside/);
   });
 
   it('does NOT flag login-unhardened when Cloudflare WAF is detected', async () => {
@@ -103,7 +105,7 @@ describe('WpAdminProtection', () => {
       if (url.endsWith('/wp-login.php')) {
         return {
           status: 200,
-          headers: { 'cf-ray': 'abc', 'set-cookie': 'wordpress_test_cookie=x; path=/' },
+          headers: { 'cf-ray': 'abc', 'set-cookie': 'wordpress_logged_in_abc=x; path=/' },
           body: '<html><div class="wp-2fa">2FA</div></html>',
         };
       }
@@ -162,7 +164,7 @@ describe('WpPhpVersionEol', () => {
     });
     const mod = new WpPhpVersionEol();
     const r = new Result();
-    await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn } });
+    await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn, now: '2025-06-01' } });
     const hit = findByName(r, 'wp-php-eol:security-only:8.1');
     assert.ok(hit);
     assert.equal(hit.severity, 'warning');
@@ -176,7 +178,7 @@ describe('WpPhpVersionEol', () => {
     });
     const mod = new WpPhpVersionEol();
     const r = new Result();
-    await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn } });
+    await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn, now: '2025-06-01' } });
     const hit = findByName(r, 'wp-php-eol:active:8.3');
     assert.ok(hit);
     assert.equal(hit.severity, 'info');
@@ -187,7 +189,10 @@ describe('WpPhpVersionEol', () => {
     const mod = new WpPhpVersionEol();
     const r = new Result();
     await mod.run(r, { wpPhpVersionEol: { url: 'https://x.com', fetchFn } });
-    assert.ok(findByName(r, 'wp-php-eol:not-detected'));
+    const nd = findByName(r, 'wp-php-eol:not-detected');
+    assert.ok(nd);
+    assert.equal(nd.notChecked, true);
+    assert.match(nd.message, /NOT CHECKED/);
   });
 });
 
@@ -212,28 +217,31 @@ describe('WpThemeAbandonment', () => {
     const hit = findByName(r, 'wp-theme:detected:blocksy');
     assert.ok(hit);
     assert.match(hit.message, /blocksy/);
+    assert.equal(hit.notChecked, true);
+    assert.match(hit.message, /NOT CHECKED/);
   });
 
-  it('flags as ERROR for theme with known CVE (avada in our list)', async () => {
-    const html = `<link rel="stylesheet" href="/wp-content/themes/avada/style.css?ver=7.10.0">`;
+  it('ships no unverified theme advisories; formerly listed themes are NOT CHECKED', async () => {
+    assert.deepEqual(WpThemeAbandonment.KNOWN_BAD_THEMES, []);
+    for (const slug of ['avada', 'divi', 'enfold', 'storefront', 'twentyfifteen']) {
+      const html = `<link rel="stylesheet" href="/wp-content/themes/${slug}/style.css?ver=1.0.0">`;
+      const fetchFn = async () => ({ status: 200, body: html });
+      const r = new Result();
+      await new WpThemeAbandonment().run(r, { wpThemeAbandonment: { url: 'https://x.com', fetchFn } });
+      assert.equal((r.checks || []).filter((c) => c.passed === false).length, 0, slug);
+      assert.equal(findByName(r, `wp-theme:detected:${slug}`).notChecked, true, slug);
+    }
+  });
+
+  it('a supplied verified entry still fires (control for the lookup path)', async () => {
+    const html = `<link rel="stylesheet" href="/wp-content/themes/acme/style.css?ver=1.0.0">`;
     const fetchFn = async () => ({ status: 200, body: html });
-    const mod = new WpThemeAbandonment();
+    const knownBadThemes = [{ slug: 'acme', status: 'cve', reason: 'CVE-0000-0000 affects acme up to 1.2.0.' }];
     const r = new Result();
-    await mod.run(r, { wpThemeAbandonment: { url: 'https://x.com', fetchFn } });
-    const hit = findByName(r, 'wp-theme:cve:avada');
+    await new WpThemeAbandonment().run(r, { wpThemeAbandonment: { url: 'https://x.com', fetchFn, knownBadThemes } });
+    const hit = findByName(r, 'wp-theme:cve:acme');
     assert.ok(hit);
     assert.equal(hit.severity, 'error');
-  });
-
-  it('flags as WARNING for deprecated default theme (twentyfifteen)', async () => {
-    const html = `<link rel="stylesheet" href="/wp-content/themes/twentyfifteen/style.css">`;
-    const fetchFn = async () => ({ status: 200, body: html });
-    const mod = new WpThemeAbandonment();
-    const r = new Result();
-    await mod.run(r, { wpThemeAbandonment: { url: 'https://x.com', fetchFn } });
-    const hit = findByName(r, 'wp-theme:deprecated:twentyfifteen');
-    assert.ok(hit);
-    assert.equal(hit.severity, 'warning');
   });
 
   it('reports not-detected when no theme URL in HTML', async () => {
@@ -269,31 +277,35 @@ describe('WpBackupValidation', () => {
     assert.match(hit.message, /updraftplus/);
   });
 
-  it('flags no-plugin-detected as warning when no backup plugin found on non-managed host', async () => {
+  it('says a missing plugin is not detectable from outside (info, never a warning)', async () => {
     const fetchFn = async () => ({ status: 200, body: '<html>plain site</html>' });
     const probeFn = async () => ({ status: 404 });
     const mod = new WpBackupValidation();
     const r = new Result();
     await mod.run(r, { wpBackupValidation: { url: 'https://small-business.example', fetchFn, probeFn } });
-    const hit = findByName(r, 'wp-backup:no-plugin-detected');
+    const hit = findByName(r, 'wp-backup:plugin-not-visible');
     assert.ok(hit);
-    assert.equal(hit.severity, 'warning');
+    assert.equal(hit.severity, 'info');
+    assert.equal(hit.passed, true);
+    assert.match(hit.message, /cannot be detected from outside/);
   });
 
-  it('downgrades to info on managed hosts (wpengine, kinsta, etc.)', async () => {
+  it('does not key anything off the hostname suffix (custom domains look the same)', async () => {
     const fetchFn = async () => ({ status: 200, body: '<html></html>' });
     const probeFn = async () => ({ status: 404 });
     const mod = new WpBackupValidation();
     const r = new Result();
     await mod.run(r, { wpBackupValidation: { url: 'https://mysite.wpengine.com', fetchFn, probeFn } });
-    assert.ok(findByName(r, 'wp-backup:managed-host'));
+    assert.ok(findByName(r, 'wp-backup:plugin-not-visible'));
     assert.equal(findByName(r, 'wp-backup:no-plugin-detected'), undefined);
+    assert.equal(findByName(r, 'wp-backup:managed-host'), undefined);
+    assert.equal(r.checks.filter((c) => c.passed === false).length, 0);
   });
 
   it('flags EXPOSED backup as ERROR when backup file is publicly accessible', async () => {
     const fetchFn = async () => ({ status: 200, body: '<html></html>' });
     const probeFn = async (url) => {
-      if (url.endsWith('/wp-content/updraft/')) return { status: 200 };
+      if (url.endsWith('/wp-content/updraft/')) return { status: 200, contentType: 'text/html', body: '<html><head><title>Index of /wp-content/updraft</title></head>' };
       return { status: 404 };
     };
     const mod = new WpBackupValidation();
@@ -308,7 +320,7 @@ describe('WpBackupValidation', () => {
   it('flags exposed manual backup.zip in webroot', async () => {
     const fetchFn = async () => ({ status: 200, body: '<html></html>' });
     const probeFn = async (url) => {
-      if (url.endsWith('/backup.zip')) return { status: 200 };
+      if (url.endsWith('/backup.zip')) return { status: 200, contentType: 'application/zip', body: 'PK\x03\x04\x14\x00' };
       return { status: 404 };
     };
     const mod = new WpBackupValidation();
