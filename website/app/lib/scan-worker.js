@@ -63,6 +63,26 @@ async function callWithRetry(fn, { attempts = 3, delayMs = 400 } = {}) {
   throw lastErr;
 }
 
+/**
+ * Three-state callback delivery for the tick result: 'delivered',
+ * 'undelivered' (host refused or unreachable after the in-call retries; the
+ * row is marked so a later duplicate event re-sends the stored verdict) or
+ * 'not_configured'. Undefined when the sender reports nothing (GitHub hosts,
+ * test doubles). Never throws.
+ */
+async function recordDelivery({ queueStore, sql, job, callback }) {
+  const d = callback && typeof callback === 'object' ? callback.delivery : undefined;
+  if (d !== 'delivered' && d !== 'undelivered' && d !== 'not_configured') return undefined;
+  if (d === 'undelivered' && queueStore && typeof queueStore.recordCallbackDelivery === 'function') {
+    try {
+      await queueStore.recordCallbackDelivery(job.id, { state: 'undelivered', status: callback.status }, sql);
+    } catch (err) { // error-ok: the tick still reports undelivered; the row just cannot be re-sent
+      console.error('[scan-worker] could not record undelivered callback:', err && err.message ? err.message : err);
+    }
+  }
+  return d;
+}
+
 function safeEqual(a, b) {
   if (!a || !b) return false;
   const bufA = Buffer.from(a);
@@ -871,9 +891,10 @@ async function claimAndRunNextJob({
     // Fire callback with the real result, retried through transient
     // failures — a lost callback makes a perfect scan look like it never
     // ran. Still never throws to the tick.
+    let callback;
     try {
       if (sendCallback) {
-        await callWithRetry(() => sendCallback({
+        callback = await callWithRetry(() => sendCallback({
           repository,
           sha: job.sha,
           ref: job.ref,
@@ -888,11 +909,14 @@ async function claimAndRunNextJob({
         '[scan-worker] sendCallback failed after retries:',
         err && err.message ? err.message : err
       );
+      callback = { delivery: 'undelivered', status: 0 };
     }
+    const delivery = await recordDelivery({ queueStore, sql, job, callback });
 
-    return persistence
-      ? { ok: true, ran: job.id, reclaimed, persistence }
-      : { ok: true, ran: job.id, reclaimed };
+    const done = { ok: true, ran: job.id, reclaimed };
+    if (persistence) done.persistence = persistence;
+    if (delivery) done.callback = delivery;
+    return done;
   }
 
   // Scan failed. Decide whether to retry or dead-letter.

@@ -128,7 +128,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult }) {
  * @param {object} opts.scanResult
  * @param {typeof fetch} [opts.fetchImpl]  override for testing
  * @param {{ GLUECRON_CALLBACK_URL?: string, GLUECRON_CALLBACK_SECRET?: string }} [opts.env]
- * @returns {Promise<{ sent: boolean, reason?: string, status?: number }>}
+ * @returns {Promise<{ sent: boolean, reason?: string, status?: number, attempts?: number }>}
  */
 async function sendGluecronCallback(opts) {
   const env = opts.env || process.env;
@@ -145,7 +145,7 @@ async function sendGluecronCallback(opts) {
     return { sent: false, reason: "payload-error" };
   }
 
-  return postGluecronPayload(payload, { target, fetchImpl: opts.fetchImpl });
+  return postGluecronPayload(payload, { target, fetchImpl: opts.fetchImpl, sleepImpl: opts.sleepImpl });
 }
 
 /**
@@ -170,15 +170,76 @@ function resolveCallbackTarget(env) {
   return { url, bearer, hmacKey };
 }
 
+// Bounded in-call retry (2026-11-14). A merge-gate verdict refused once with
+// 429 was never re-sent, and event ids are deterministic per head, so a repeat
+// push is a "duplicate": one transient refusal blocked the merge for good.
+// Time added by retrying: at most (MAX_ATTEMPTS - 1) waits of RETRY_WAIT_CAP_MS
+// = 6 s, on top of up to MAX_ATTEMPTS fetches of FETCH_TIMEOUT_MS each.
+const MAX_ATTEMPTS = 3;
+const RETRY_WAIT_CAP_MS = 3000;
+const BACKOFF_MS = 500;
+const FETCH_TIMEOUT_MS = 6000;
+/** Re-sends of a stored verdict from the duplicate path, per queue row. */
+const MAX_RESENDS = 5;
+
+/** 429, 5xx and network errors are transient; every other status is final. */
+function isTransientStatus(status) {
+  return status === 429 || (typeof status === "number" && status >= 500);
+}
+
+/** Retry-After as milliseconds (delta-seconds or HTTP date), capped; null when absent/unusable. */
+function retryAfterMs(value, now = Date.now()) {
+  if (value === null || value === undefined || value === "") return null;
+  const text = String(value).trim();
+  let ms;
+  if (/^\d+(\.\d+)?$/.test(text)) ms = Number(text) * 1000;
+  else {
+    const at = Date.parse(text);
+    if (Number.isNaN(at)) return null;
+    ms = at - now;
+  }
+  return Math.min(Math.max(ms, 0), RETRY_WAIT_CAP_MS);
+}
+
+const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
- * POST an already-built payload. Never throws.
+ * Retry a status-returning call (`{status}` or a thrown error) while it is
+ * transient. Returns the last result; rethrows the last error if every attempt threw.
+ * @template {{status:number, retryAfter?:string|null}} T
+ * @param {() => Promise<T>} fn
+ * @param {{ sleepImpl?: (ms:number)=>Promise<void> }} [opts]
+ * @returns {Promise<T>}
+ */
+async function retryTransient(fn, opts = {}) {
+  const sleep = opts.sleepImpl || realSleep;
+  /** @type {{res: any, err: any}} */
+  let last = { res: null, err: null };
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      last = { res: await fn(), err: null };
+    } catch (err) {
+      last = { res: null, err };
+    }
+    const transient = last.err || !last.res || isTransientStatus(last.res.status);
+    if (!transient || attempt === MAX_ATTEMPTS) break;
+    const wait = last.res ? retryAfterMs(last.res.retryAfter) : null;
+    await sleep(wait === null ? Math.min(BACKOFF_MS * attempt, RETRY_WAIT_CAP_MS) : wait);
+  }
+  if (last.err && !last.res) throw last.err;
+  return last.res;
+}
+
+/**
+ * POST an already-built payload, retrying transient refusals. Never throws.
+ * `sent` is true only when the host answered 2xx.
  * @param {object} payload
- * @param {{ target?: object, env?: object, fetchImpl?: typeof fetch }} [opts]
- * @returns {Promise<{ sent: boolean, reason?: string, status?: number }>}
+ * @param {{ target?: object, env?: object, fetchImpl?: typeof fetch, sleepImpl?: (ms:number)=>Promise<void> }} [opts]
+ * @returns {Promise<{ sent: boolean, reason?: string, status?: number, attempts: number }>}
  */
 async function postGluecronPayload(payload, opts = {}) {
   const target = opts.target || resolveCallbackTarget(opts.env || process.env);
-  if (!target) return { sent: false, reason: "missing-config" };
+  if (!target) return { sent: false, reason: "missing-config", attempts: 0 };
 
   const body = JSON.stringify(payload);
   const doFetch = opts.fetchImpl || fetch;
@@ -190,26 +251,64 @@ async function postGluecronPayload(payload, opts = {}) {
     headers["X-GateTest-Signature"] = `sha256=${sig}`;
   }
 
+  let attempts = 0;
   try {
-    const res = await doFetch(target.url, {
-      method: "POST",
-      // Per-fetch timeout (advancement #11): a hung callback must not hold
-      // the worker tick hostage. Guarded for test fetch doubles.
-      signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout)
-        ? AbortSignal.timeout(10_000)
-        : undefined,
-      headers,
-      body,
-    });
-    if (!res || !res.ok) {
-      const status = res && typeof res.status === "number" ? res.status : 0;
-      console.error(`[gluecron-callback] non-OK response: ${status}`);
-      return { sent: false, reason: "non-ok", status };
+    const res = await retryTransient(async () => {
+      attempts += 1;
+      const r = await doFetch(target.url, {
+        method: "POST",
+        // Per-fetch timeout (advancement #11): a hung callback must not hold
+        // the worker tick hostage. Guarded for test fetch doubles.
+        signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout)
+          ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
+          : undefined,
+        headers,
+        body,
+      });
+      const status = r && typeof r.status === "number" ? r.status : 0;
+      const ra = r && r.headers && typeof r.headers.get === "function" ? r.headers.get("retry-after") : null;
+      return { status: r && r.ok ? status || 200 : status || 599, retryAfter: ra };
+    }, { sleepImpl: opts.sleepImpl });
+    if (res.status < 200 || res.status >= 300) {
+      console.error(`[gluecron-callback] non-OK response: ${res.status} after ${attempts} attempt(s)`);
+      return { sent: false, reason: "non-ok", status: res.status === 599 ? 0 : res.status, attempts };
     }
-    return { sent: true, status: res.status };
+    return { sent: true, status: res.status, attempts };
   } catch (err) {
     console.error("[gluecron-callback] POST failed:", err && err.message ? err.message : err);
-    return { sent: false, reason: "fetch-error" };
+    return { sent: false, reason: "fetch-error", attempts };
+  }
+}
+
+/**
+ * Re-send the stored verdict of a completed scan whose callback was recorded
+ * as undelivered. Called for a duplicate push event. Never throws; reports
+ * { resent:false } when there is nothing to do (delivered, unknown, capped).
+ * @param {{ eventId:string, sql:Function, queueStore:object, env?:object, fetchImpl?:Function, sleepImpl?:Function }} a
+ */
+async function resendUndeliveredVerdict({ eventId, sql, queueStore, env, fetchImpl, sleepImpl }) {
+  try {
+    if (!queueStore || typeof queueStore.getScanByEventId !== "function" || typeof queueStore.recordCallbackDelivery !== "function") {
+      return { resent: false, reason: "not-checked" };
+    }
+    const row = await queueStore.getScanByEventId(eventId, sql);
+    const cb = row && row.metadata && typeof row.metadata === "object" ? row.metadata.callback : null;
+    if (!row || row.status !== "done" || !row.result_json || !cb || cb.state !== "undelivered") {
+      return { resent: false, reason: "nothing-to-resend" };
+    }
+    const resends = Number(cb.resends) || 0;
+    if (resends >= MAX_RESENDS) return { resent: false, reason: "resend-cap" };
+    const out = await sendGluecronCallback({
+      repository: row.repository, sha: row.sha, ref: row.ref || undefined,
+      scanResult: row.result_json, env: env || process.env, fetchImpl, sleepImpl,
+    });
+    await queueStore.recordCallbackDelivery(row.id, {
+      state: out.sent ? "delivered" : "undelivered", status: out.status || 0, resends: resends + 1,
+    }, sql);
+    return { resent: out.sent, reason: out.sent ? "delivered" : out.reason, status: out.status };
+  } catch (err) { // error-ok: the duplicate response must not depend on the re-send
+    console.error("[gluecron-callback] re-send failed:", err && err.message ? err.message : err);
+    return { resent: false, reason: "resend-error" };
   }
 }
 
@@ -218,4 +317,9 @@ module.exports = {
   sendGluecronCallback,
   postGluecronPayload,
   resolveCallbackTarget,
+  retryTransient,
+  retryAfterMs,
+  resendUndeliveredVerdict,
+  MAX_ATTEMPTS,
+  MAX_RESENDS,
 };
