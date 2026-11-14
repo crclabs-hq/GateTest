@@ -43,6 +43,8 @@
  */
 
 const fs = require('fs');
+const _markers = require('./inline-markers');
+const { marker } = _markers;
 const path = require('path');
 const { repoRelative } = require('./repo-path');
 const { workspacePackageMap } = require('./workspaces');
@@ -63,7 +65,7 @@ const JS_EXT_SET = new Set(JS_EXTS);
 /** Per-file byte ceiling. A 2 MB "source" file is generated or vendored. */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
-const SUPPRESS_RE = /\bimport-cycle-ok\b/;
+const SUPPRESS_RE = marker('import-cycle-ok', /\bimport-cycle-ok\b/);
 
 // Line-level and deliberately conservative: a missed edge understates coupling,
 // a wrong edge invents a dependency that does not exist. Understating is the
@@ -352,7 +354,7 @@ function edgesForFile(absPath, fileSet, ctx = {}, full = true) {
   let cacheKey = null;
   try {
     const st = fs.statSync(absPath);
-    cacheKey = `${absPath}|${st.size}|${st.mtimeMs}|${ctx.projectRoot || ''}|${fileSet.size}|${full ? 'full' : 'cheap'}`;
+    cacheKey = `${absPath}|${st.size}|${st.mtimeMs}|${ctx.projectRoot || ''}|${fileSet.size}|${full ? 'full' : 'cheap'}|${_markers.honoursMarkers() ? 'markers' : 'no-markers'}`;
     const hit = fileEdgeCache.get(cacheKey);
     if (hit) { const copy = hit.edges.map((e) => ({ ...e })); if (hit.unchecked) copy.unchecked = hit.unchecked; if (hit.pending) copy.pending = true; if (hit.skipped) copy.skipped = hit.skipped; if (hit.dynamic) copy.dynamic = hit.dynamic; copy.externals = new Map(hit.externals || []); return copy; }
   } catch {

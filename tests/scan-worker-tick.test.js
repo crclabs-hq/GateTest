@@ -1313,3 +1313,31 @@ describe('runWorkerTick — reclaim dead-letters (worker lost MAX_ATTEMPTS times
     assert.strictEqual(calls.length, 0);
   });
 });
+
+describe('both runs of one repo-host job read the repository with the same options', () => {
+  // The public-view re-run only happens when the first run reports a committed config
+  // (engineMeta.trust.configPresent), so the first double returns one.
+  const trustMeta = (mode) => ({ trust: { mode, configPresent: ['.gatetest.json'], inlineMarkers: { honoured: [] } } });
+  async function runOne(jobOverrides) {
+    const recorded = [];
+    const qs = makeQueueStore({ nextJob: makeJob({ host: 'github', base_sha: 'b'.repeat(40), metadata: { repoVisibility: 'public' }, ...jobOverrides }) });
+    const sendCallback = async () => {};
+    await runWorkerTick({
+      sql: SQL, queueStore: qs, sendCallback,
+      runScan: async (url, tier, opts) => {
+        recorded.push({ tier, opts });
+        return makeScanResult({ findings: [], engineMeta: trustMeta(recorded.length === 1 ? 'trusted' : 'untrusted') });
+      },
+    });
+    return recorded;
+  }
+
+  it('the audience re-run gets the same ref, branchRef, baseRef and licensedModules as the first run', async () => {
+    const recorded = await runOne({});
+    assert.strictEqual(recorded.length, 2, 'control: the config-softened run is re-run once');
+    assert.strictEqual(recorded[1].tier, 'deterministic');
+    assert.strictEqual(recorded[0].opts.branchRef, 'refs/heads/main', 'branchRef is present when the job has a ref');
+    assert.strictEqual(recorded[0].opts.baseRef, 'b'.repeat(40));
+    assert.deepStrictEqual(recorded[1].opts, recorded[0].opts);
+  });
+});

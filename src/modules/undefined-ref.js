@@ -46,6 +46,7 @@
  */
 
 const fs = require('fs');
+const { honoured } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -680,9 +681,9 @@ class UndefinedRefModule extends BaseModule {
 
   _isSuppressed(rawLines, lineIdx) {
     const sameLine = rawLines[lineIdx] || '';
-    if (/\/\/\s*undefined-ref-ok\b/.test(sameLine)) return true;
+    if (honoured('undefined-ref-ok', /\/\/\s*undefined-ref-ok\b/.test(sameLine))) return true;
     const prev = rawLines[lineIdx - 1] || '';
-    if (/\/\/\s*undefined-ref-ok\b/.test(prev)) return true;
+    if (honoured('undefined-ref-ok', /\/\/\s*undefined-ref-ok\b/.test(prev))) return true;
     return false;
   }
 }

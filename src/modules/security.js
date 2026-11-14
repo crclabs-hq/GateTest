@@ -19,6 +19,7 @@
 const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 
 const BaseModule = require('./base-module');
+const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
@@ -761,7 +762,7 @@ class SecurityModule extends BaseModule {
           // and nothing else would notice.
           // suppression-control: tests/security-inert-patterns.test.js
           const line = lines[i];
-          if (/gatetest-self-pattern|gatetest-pattern-ok/.test(line)) continue;
+          if (honoured('gatetest-pattern-ok', /gatetest-self-pattern|gatetest-pattern-ok/.test(line))) continue;
           // Prose about eval() is not a call to eval(). Without these two
           // guards this loop reported 13 BLOCKING errors on a file whose
           // every dangerous token sat inside a doc string or a comment —
@@ -1153,7 +1154,7 @@ class SecurityModule extends BaseModule {
       const lines = content.split(/\r?\n/);
       for (const f of findPasswordDefects(content, { repoHashes })) {
         const at = f.line - 1;
-        if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
+        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
           file: relPath,
           line: f.line,
@@ -1185,7 +1186,7 @@ class SecurityModule extends BaseModule {
       const lines = content.split(/\r?\n/);
       for (const f of findMarkedSanitize(content)) {
         const at = f.line - 1;
-        if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
+        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
         result.addCheck(`security:marked-sanitize-option:${relPath}:${f.line}`, false, {
           file: relPath,
           line: f.line,

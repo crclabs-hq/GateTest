@@ -68,6 +68,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 
@@ -82,7 +83,7 @@ const SOURCE_EXTS = new Set([
   '.py',
 ]);
 
-const SUPPRESS_RE = /\bredos-ok\b/;
+const SUPPRESS_RE = marker('redos-ok', /\bredos-ok\b/);
 
 // Request-taint sources. Narrow on purpose — we only want to flag the
 // classic injection shapes.
