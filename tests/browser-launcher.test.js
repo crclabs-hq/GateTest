@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { launchBrowser, DIR_PREFIX } = require('../src/core/browser-launcher');
+const { launchBrowser, sweepPending, pendingDirs, DIR_PREFIX } = require('../src/core/browser-launcher');
 
 /** An engine whose browser drops a Chromium-style scratch dir into the TMPDIR it was launched with. */
 function fakeEngine({ launchDelayMs = 0, closeError = null, launchError = null } = {}) {
@@ -108,6 +108,88 @@ describe('launchBrowser', () => {
     const b = await launchBrowser(eng, {}, { tmpParent: parent });
     await b.close();
     assert.deepEqual(fs.readdirSync(parent), []);
+  });
+});
+
+describe('removal that fails, and the exit sweep', () => {
+  const failingFsp = (failures) => {
+    let calls = 0;
+    return { calls: () => calls, mkdtemp: fs.promises.mkdtemp, rm: async (d, o) => { calls += 1; if (calls <= failures) throw new Error('EBUSY'); return fs.promises.rm(d, o); } };
+  };
+
+  test('an rm that always fails leaves the dir pending; the synchronous exit sweep removes it', async () => {
+    const parent = parentOf(); const eng = fakeEngine(); const fsp = failingFsp(Infinity);
+    const b = await launchBrowser(eng, {}, { tmpParent: parent, fsp });
+    await b.close();
+    const dir = eng.dirs[0];
+    assert.ok(fs.existsSync(dir), 'positive control: the failed removal left it');
+    assert.ok(pendingDirs().includes(dir), 'and it is still pending');
+    const ret = sweepPending();
+    assert.equal(ret, undefined, 'synchronous: nothing to await');
+    assert.ok(!fs.existsSync(dir), 'removed by the sweep');
+    assert.ok(!pendingDirs().includes(dir));
+  });
+
+  test('rm is asked to retry (fs.rm backs off linearly: 6 retries x 100 ms is up to 2.1 s); a removal that lands after its retries is not pending', async () => {
+    const parent = parentOf(); const eng = fakeEngine(); const seen = [];
+    const fsp = { mkdtemp: fs.promises.mkdtemp, rm: async (d, o) => { seen.push(o); return fs.promises.rm(d, o); } };
+    const b = await launchBrowser(eng, {}, { tmpParent: parent, fsp });
+    await b.close();
+    assert.equal(seen[0].maxRetries, 6);
+    assert.equal(seen[0].retryDelay, 100);
+    assert.ok(!pendingDirs().includes(eng.dirs[0]));
+    assert.deepEqual(fs.readdirSync(parent), []);
+  });
+
+  test('an rm that succeeds first time is removed and not pending', async () => {
+    const parent = parentOf(); const eng = fakeEngine();
+    const b = await launchBrowser(eng, {}, { tmpParent: parent });
+    await b.close();
+    assert.ok(!pendingDirs().includes(eng.dirs[0]));
+    assert.deepEqual(fs.readdirSync(parent), []);
+  });
+});
+
+describe('the bounded wait for disconnection', () => {
+  function timerStub() {
+    const t = { set: [], cleared: [], fire: null };
+    t.setTimeout = (fn, ms) => { t.set.push(ms); t.fire = fn; return 1; };
+    t.clearTimeout = (h) => { t.cleared.push(h); };
+    return t;
+  }
+  const engineWith = (browser) => ({ async launch(o) { fs.writeFileSync(path.join(o.env.TMPDIR, 'x'), '1'); return browser; } });
+
+  test('a browser still connected after close(): waits up to the bound, then removes anyway on timeout', async () => {
+    const parent = parentOf(); const timers = timerStub();
+    const browser = { isConnected: () => true, once() {}, async close() {} };
+    const b = await launchBrowser(engineWith(browser), {}, { tmpParent: parent, timers, disconnectMs: 1234 });
+    const closing = b.close();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(timers.set, [1234], 'bounded by the stated number');
+    assert.equal(fs.readdirSync(parent).length, 1, 'not removed while waiting');
+    timers.fire();
+    await closing;
+    assert.deepEqual(fs.readdirSync(parent), [], 'removed after the bound');
+  });
+
+  test('control: the disconnected event ends the wait early and clears the timer', async () => {
+    const parent = parentOf(); const timers = timerStub(); let onDisc;
+    const browser = { isConnected: () => true, once: (_e, fn) => { onDisc = fn; }, async close() {} };
+    const b = await launchBrowser(engineWith(browser), {}, { tmpParent: parent, timers });
+    const closing = b.close();
+    await new Promise((r) => setImmediate(r));
+    onDisc();
+    await closing;
+    assert.equal(timers.cleared.length, 1);
+    assert.deepEqual(fs.readdirSync(parent), []);
+  });
+
+  test('control: a browser already disconnected sets no timer', async () => {
+    const parent = parentOf(); const timers = timerStub();
+    const browser = { isConnected: () => false, once() {}, async close() {} };
+    const b = await launchBrowser(engineWith(browser), {}, { tmpParent: parent, timers });
+    await b.close();
+    assert.deepEqual(timers.set, []);
   });
 });
 
