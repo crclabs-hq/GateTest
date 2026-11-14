@@ -289,10 +289,10 @@ describe('gitlab.com fetch-layer wiring', () => {
     // `runScan(` with the literal paren excludes runScanDirect(/runScanJob(,
     // which both also start with the substring "runScan".
     const runScanBody = src.slice(src.indexOf('export async function runScan('));
-    // gitlab is matched before the gluecron/github owner/repo regexes, which
-    // only ever capture two path segments and would truncate a subgroup path.
+    // gitlab is matched before the gluecron/github owner/repo parse (repo-url.js), which
+    // only ever accepts two path segments and would truncate a subgroup path.
     assert.ok(
-      runScanBody.indexOf('GITLAB_URL_RE') < runScanBody.indexOf('gluecronMatch'),
+      runScanBody.indexOf('GITLAB_URL_RE') < runScanBody.indexOf('parseHostedRepoUrl('),
       'gitlab.com must be checked before the two-segment owner/repo regexes'
     );
   });

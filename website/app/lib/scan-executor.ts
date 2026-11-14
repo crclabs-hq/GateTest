@@ -18,6 +18,8 @@ import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound } f
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("./repo-url") as { parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null };
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 
 // The verdict and budget numbers a paid scan stores as payment-intent metadata
@@ -346,22 +348,17 @@ export async function runScan(
     return runGitlabScan(projectPath, ref, tier, startTime, opts.modules);
   }
 
-  // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
-  // links work in either form; the URL's host decides which host is read.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
+  // The URL's PARSED host decides which platform is read (repo-url.js, the one
+  // definition); anything it does not recognise is invalid, never a guess.
+  const parsed = parseHostedRepoUrl(repoUrl);
+  if (!parsed) {
     return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)");
   }
-
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
+  const { owner, repo, host } = parsed;
 
   // The host is a fact of the job: the URL carries it (scan-worker builds it from
   // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
   // never touches a GitHub host, and a GitHub-hosted one never touches Gluecron.
-  const host: "gluecron" | "github" = gluecronMatch ? "gluecron" : "github";
   const auth = await resolveRepoAuth(owner, repo, { host });
   if (host === "gluecron" && !auth.token) {
     return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);

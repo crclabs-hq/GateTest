@@ -227,3 +227,17 @@ describe('runScan takes the host from the job URL and never loads when Gluecron 
     assert.equal(spy.load[0][4].host, 'github');
   });
 });
+
+describe('a refused GitHub-hosted tree names the host that refused', () => {
+  it('GitHub job, no PAT, tree refused (429): the message names GitHub and carries no "second host" text', async () => {
+    delete process.env.GITHUB_TOKEN;
+    global.fetch = async () => ({ ok: false, status: 429, headers: { get: () => null }, json: async () => ({}), text: async () => '' });
+    const t = transport(200);
+    const c = client(t, { snapReject: true });
+    const err = await c.loadRepoFiles('o', 'r', 'HEAD', '', { host: 'github', readDeps: NO_SLEEP }).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.match(err.message, /GitHub returned 429/);
+    assert.doesNotMatch(err.message, /second host|null/);
+    assert.deepEqual(t.calls, []);
+  });
+});
