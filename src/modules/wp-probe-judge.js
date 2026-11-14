@@ -60,7 +60,7 @@ const isChallengeHeader = (res) => String(res.mitigated || (res.headers && res.h
 function templateOf(text) {
   const t = text.match(/<title[^>]*>([^<]*)</i);
   const tags = (text.match(/<[a-zA-Z][a-zA-Z0-9-]*/g) || []).slice(0, 40).join('').toLowerCase();
-  return { title: t ? t[1].trim() : '', shape: crypto.createHash('sha1').update(tags).digest('hex') };
+  return { title: t ? t[1].trim() : '', shape: crypto.createHash('sha256').update(tags).digest('hex') };
 }
 
 /** Normalise a probe response (real or injected) into the fields judged. */
@@ -70,7 +70,7 @@ function viewOf(res) {
   const type = mediaType(res.contentType || (res.headers && res.headers['content-type']));
   return {
     status: res.status, buf, text, type, isHtml: /html/.test(type) || HTML_RE.test(text),
-    hash: crypto.createHash('sha1').update(buf.subarray(0, 1024)).digest('hex'),
+    hash: crypto.createHash('sha256').update(buf.subarray(0, 1024)).digest('hex'),
     length: Number(res.length) || buf.length,
     ...templateOf(text),
   };
