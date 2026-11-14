@@ -61,6 +61,7 @@ const BaseModule = require('./base-module');
 const { compareScreenshots } = require('../core/visual-diff-engine');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 
 const ENGINES = ['chromium', 'firefox', 'webkit'];
 const REFERENCE_ENGINE = 'chromium';
@@ -134,7 +135,7 @@ class CrossBrowserModule extends BaseModule {
     const timeout = moduleCfg.timeout || 20000;
     let browser;
     try {
-      browser = guardBrowser(await playwright[engine].launch({ headless: true, timeout: 15000 }), hosted);
+      browser = guardBrowser(await launchBrowser(playwright[engine], { headless: true, timeout: 15000 }), hosted);
     } catch (err) {
       return { launched: false, skipReason: err && err.message ? err.message.split(/\r?\n/)[0] : String(err) };
     }
