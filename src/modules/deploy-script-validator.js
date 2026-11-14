@@ -23,14 +23,16 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
+// One tokeniser for shell commands (Doctrine 4): defined in deployContract.
+const { requestCallsOfFile, urlTarget, splitUrl } = require('../core/shell-commands');
+const registry = require('../core/route-registry');
 
 // ─── patterns ─────────────────────────────────────────────────────────────
 
 // Health-check URL in CI/shell/docker — two forms:
 //   quoted: curl "$BASE_URL/api/health"  →  captures the /path after "
-//   unquoted from full URL: curl http://host:3000/api/health → captures /path
+//   unquoted: found by tokenising each request-tool command (harvestRequestCalls)
 const HEALTH_URL_RE_QUOTED = /(?:curl|wget|fetch|healthcheck|health.?check|ready.?check|liveness|readiness|probe)[^\n'"]{0,80}(['"`])(\/[a-z/_\-0-9]{1,60})\1/gi;
-const HEALTH_URL_RE_BARE   = /(?:curl|wget)\s+https?:\/\/[^\s/'"]{1,80}(\/[a-z/_\-0-9]{1,60})(?:\s|$|['"?])/gi;
 
 // k8s probe path — `path:` ONLY (never `mountPath:` / `subPath:` — a secret
 // volume mount is not a health URL; 2026-08-18 audit on spring-petclinic).
@@ -95,39 +97,58 @@ function isNonProbeFetch(matched, urlPath, after) {
 // Spring Boot Actuator, ASP.NET health checks, k8s conventions.
 const FRAMEWORK_BUILTIN_HEALTH = /^\/(?:actuator(?:\/.*)?|livez|readyz|healthz|health\/(?:live|ready)|_health|hc|ping)$/i;
 
-// Next.js App Router route file: app/api/health/route.ts → /api/health
-function nextjsRouteFromPath(rel) {
-  return rel
-    .replace(/\\/g, '/')
-    .replace(/^.*?app\//, '/')
-    .replace(/\/route\.(ts|js|tsx|jsx)$/, '')
-    .replace(/\/\(.*?\)/g, '');
-}
-
-// Express / Fastify route definitions
-const EXPRESS_HEALTH_RE = /(?:app|router|fastify)\s*\.\s*(?:get|all)\s*\(\s*['"`](\/[^'"`]+)['"`]/g;
-
 // ─── file categorisation ──────────────────────────────────────────────────
+
+// Path TOKENS, not substrings: `lower.includes('deploy')` matched
+// `deployable-things.yml`, `undeploy-map.js` and `docs/deployment-notes.md`
+// alike. A token is a path segment, or a piece of one split on `. _ -`.
+const DEPLOY_TOKENS = new Set(['deploy', 'deploys', 'deployment', 'deployments', 'deployer']);
+const K8S_TOKENS = new Set(['k8s', 'kubernetes', 'manifest', 'manifests', ...DEPLOY_TOKENS]);
+
+function pathTokens(rel) {
+  return rel.toLowerCase().split('/').flatMap((seg) => [seg, ...seg.split(/[._-]+/)]).filter(Boolean);
+}
 
 function isDeployFile(rel) {
   const lower = rel.toLowerCase();
+  const base = lower.split('/').pop();
+  const segments = lower.split('/');
+  const yaml = /\.ya?ml$/.test(lower);
   return (
-    lower.endsWith('.sh') ||
-    lower.includes('deploy') ||
-    lower.includes('dockerfile') ||
-    lower.endsWith('docker-compose.yml') ||
-    lower.endsWith('docker-compose.yaml') ||
-    lower.endsWith('.service') ||
-    (lower.includes('.github/workflows') && (lower.endsWith('.yml') || lower.endsWith('.yaml')))
+    base.endsWith('.sh') ||
+    pathTokens(rel).some((t) => DEPLOY_TOKENS.has(t)) ||
+    base === 'dockerfile' || base.startsWith('dockerfile.') || base.endsWith('.dockerfile') ||
+    base === 'docker-compose.yml' || base === 'docker-compose.yaml' ||
+    base.endsWith('.service') ||
+    (yaml && segments.some((s, i) => s === '.github' && segments[i + 1] === 'workflows'))
   );
 }
 
 function isK8sFile(rel) {
-  const lower = rel.toLowerCase();
-  return (
-    (lower.endsWith('.yml') || lower.endsWith('.yaml')) &&
-    (lower.includes('k8s') || lower.includes('kubernetes') || lower.includes('deploy') || lower.includes('manifest'))
-  );
+  return /\.ya?ml$/i.test(rel) && pathTokens(rel).some((t) => K8S_TOKENS.has(t));
+}
+
+// Health URLs from request-tool calls, found by TOKENISING each command
+// (flags and their values skipped), so `curl -fsS http://localhost:3000/api/health`
+// is harvested, not only `curl http://...` with the URL right after the tool.
+// A URL counts when it names a literal local host, or a path that reads like a
+// probe: `curl -fsSL https://api.github.com/repos/o/r` and
+// `curl "$RAW_BASE/integrations/husky/pre-push"` are downloads (self-scan).
+const BARE_PATH_RE = /^\/[a-z/_\-0-9]{1,60}$/i;
+function probePathOf(raw) {
+  const u = splitUrl(raw);
+  if (u.path === null || !BARE_PATH_RE.test(u.path)) return null;
+  return u.local || PROBE_PATH_WORD_RE.test(u.path) ? u.path : null;
+}
+
+function harvestRequestCalls(content, yaml, add) {
+  for (const call of requestCallsOfFile(content, yaml)) {
+    for (const target of call.targets) {
+      const raw = urlTarget(target);
+      const p = raw && probePathOf(raw);
+      if (p) add(p, call.line);
+    }
+  }
 }
 
 // ─── module ────────────────────────────────────────────────────────────────
@@ -141,7 +162,6 @@ class DeployScriptValidator extends BaseModule {
     const projectRoot = config.projectRoot;
 
     const deployHealthUrls = new Map(); // url → { file, line }
-    const registeredRoutes = new Set();
 
     const allFiles = this._collectFiles(projectRoot, ['*']);
 
@@ -180,14 +200,9 @@ class DeployScriptValidator extends BaseModule {
             deployHealthUrls.set(url, { file: rel, line: lineNo });
           }
         }
-        HEALTH_URL_RE_BARE.lastIndex = 0;
-        while ((m = HEALTH_URL_RE_BARE.exec(content)) !== null) {
-          const url    = m[1].split('?')[0];
-          const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
-          if (!deployHealthUrls.has(url)) {
-            deployHealthUrls.set(url, { file: rel, line: lineNo });
-          }
-        }
+        harvestRequestCalls(content, /\.ya?ml$/i.test(rel), (url, lineNo) => {
+          if (!deployHealthUrls.has(url)) deployHealthUrls.set(url, { file: rel, line: lineNo });
+        });
 
         K8S_PROBE_RE.lastIndex = 0;
         while ((m = K8S_PROBE_RE.exec(content)) !== null) {
@@ -200,45 +215,38 @@ class DeployScriptValidator extends BaseModule {
           }
         }
       }
-
-      // Harvest registered routes from app code
-      const ext = path.extname(file).toLowerCase();
-      if (['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs'].includes(ext)) {
-        // Next.js App Router
-        if (rel.match(/app\/.*route\.(ts|js|tsx|jsx)$/)) {
-          registeredRoutes.add(nextjsRouteFromPath(rel));
-        }
-
-        // Express / Fastify
-        EXPRESS_HEALTH_RE.lastIndex = 0;
-        let m2;
-        while ((m2 = EXPRESS_HEALTH_RE.exec(content)) !== null) {
-          registeredRoutes.add(m2[1]);
-        }
-      }
     }
 
     if (deployHealthUrls.size === 0) {
+      // Nothing of this kind here (no deploy/CI file, or none calls a health URL): NOT
+      // APPLICABLE, same shape as origin/fix/not-checked-one-definition. "Not checked"
+      // is reserved for something there was to look at and we could not.
       result.addCheck('deploy-script-validator:no-health-checks', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No health-check URLs found in deploy/CI scripts',
       });
       return;
     }
 
-    // The route registry only understands Next.js / Express / Fastify. On a
-    // Spring / Django / Rails / Go repo it is EMPTY — not "no routes exist",
-    // but "GateTest cannot see them" — so a mismatch there is our blindness,
-    // reported as a warning; framework built-ins (Actuator, /livez) match.
-    const registryIsBlind = registeredRoutes.size === 0;
+    // The route registry (src/core/route-registry.js, shared with deployContract)
+    // reads JavaScript/TypeScript routes. On a Spring / Django / Rails / Go repo
+    // it finds none: "GateTest cannot see them", not "no routes exist", so that
+    // is NOT CHECKED; a registry that may be missing routes (a dynamic
+    // registration, other-language sources) downgrades a mismatch to a warning;
+    // framework built-ins (Actuator, /livez) always match.
+    const disc = registry.discoverRoutes(this, projectRoot);
+    const verdict = registry.assessRegistry(disc);
+    const registeredRoutes = registry.expandRoutes(disc.routes, disc.mounts);
+    const unmatched = [...deployHealthUrls].filter(([url]) => !FRAMEWORK_BUILTIN_HEALTH.test(url)
+      && !registeredRoutes.some(r => registry.pathMatches(url, r)));
+    if (unmatched.length > 0 && verdict.state === 'unchecked') {
+      this._notChecked(result, `${unmatched.length} of ${deployHealthUrls.size} health-check URL(s) could not be compared: ${verdict.reason}`);
+      return;
+    }
     let mismatches = 0;
-    for (const [url, { file, line }] of deployHealthUrls) {
-      // Check exact match or prefix match (e.g. /health matches /health or /healthz)
-      const matched = registeredRoutes.has(url) ||
-        FRAMEWORK_BUILTIN_HEALTH.test(url) ||
-        Array.from(registeredRoutes).some(r => r === url || url.startsWith(r) || r.startsWith(url));
-
-      if (!matched) {
+    for (const [url, { file, line }] of unmatched) {
+      {
         mismatches++;
         const candidates = Array.from(registeredRoutes)
           .filter(r => r.includes('health') || r.includes('ping') || r.includes('status'))
@@ -249,8 +257,8 @@ class DeployScriptValidator extends BaseModule {
           : ' No health-like routes found in codebase.';
 
         result.addCheck(`deploy-script-validator:mismatch:${url}`, false, {
-          severity: registryIsBlind ? 'warning' : 'error',
-          message: `Health-check URL \`${url}\` (from ${file}:${line}) has no matching registered route${registryIsBlind ? ' that GateTest can see (only Next.js/Express/Fastify routes are indexed)' : ''}.${candidateHint}`,
+          severity: verdict.state === 'complete' ? 'error' : 'warning',
+          message: `Health-check URL \`${url}\` (from ${file}:${line}) has no matching registered route${verdict.state === 'complete' ? '' : `. Not certain: ${verdict.reason}`}.${candidateHint}`,
           file,
           line,
           fix: `Either register a \`${url}\` route in your app, or update ${file} to use an existing route.`,
