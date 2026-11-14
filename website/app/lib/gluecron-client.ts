@@ -97,15 +97,27 @@ export interface ReadDeps {
   pacer?: { acquire: () => Promise<void>; holdFor: (ms: number) => void };
 }
 
-/** Is this read on a Gluecron-hosted job? An explicit host wins; with none, a Gluecron credential implies it. */
-function onGluecron(deps: ReadDeps, token: string): boolean {
-  if (deps.host) return deps.host === "gluecron";
-  return hostCredential.isGluecronToken(token);
+/**
+ * The host of a repository read is a fact the caller states ('github' or
+ * 'gluecron'), derived from the repository URL, the stored row or the record it
+ * works from. It is never discovered from a credential or a refused ping: a
+ * guess let a Gluecron-hosted repo be answered by a same-named GitHub one.
+ */
+function requireHost(host: unknown, fn: string): "gluecron" | "github" {
+  if (host !== "gluecron" && host !== "github") {
+    throw new TypeError(`${fn}: a repository read needs an explicit host ("github" or "gluecron")`);
+  }
+  return host;
+}
+
+/** Is this read on a Gluecron-hosted job? Then no request goes to any GitHub host. */
+function onGluecron(deps: ReadDeps): boolean {
+  return requireHost(deps.host, "read") === "gluecron";
 }
 
 /** Is this read on a GitHub-hosted job? Then the Gluecron host is never consulted (no ping, tree or contents). */
 function onlyGitHub(deps: ReadDeps): boolean {
-  return deps.host === "github";
+  return requireHost(deps.host, "read") === "github";
 }
 
 function retryDeps(deps: ReadDeps): Record<string, unknown> {
@@ -281,58 +293,25 @@ interface GluecronTokenResolution {
 }
 
 /**
- * Resolve a Gluecron token for a specific repo.
- *
- * 1. If GLUECRON_API_TOKEN is unset, return { token: null, error }.
- * 2. Otherwise ping GET /api/v2/repos/{owner}/{repo} to confirm access.
- *    On 200, return the token.
- *    On 401/403, return { token: null, error: "token lacks access..." }.
- *    On 404,     return { token: null, error: "repo not found / private..." }.
- *    On other,   return { token: null, error: "probe failed HTTP N" }.
+ * Resolve the credential for a specific repo ON ITS OWN HOST. `opts.host` is
+ * required ('github' | 'gluecron'): the caller states it from the repository URL
+ * (repo-url.js), a stored row or the record it works from, and a missing one
+ * throws. 'gluecron' pings GET /api/v2/repos/{owner}/{repo} with the Gluecron
+ * token and never falls back to GitHub (resolveGluecronJobAuth); 'github' never
+ * contacts Gluecron and returns the GitHub credential, or none for a public repo.
  */
 export async function resolveRepoAuth(
   owner: string,
   repo: string,
-  opts: { host?: "gluecron" | "github"; readDeps?: ReadDeps } = {},
+  opts: { host: "gluecron" | "github"; readDeps?: ReadDeps },
 ): Promise<GluecronTokenResolution> {
-  if (opts.host === "gluecron") return resolveGluecronJobAuth(owner, repo, opts.readDeps || {});
-  if (opts.host === "github") {
-    // A GitHub-hosted job: the Gluecron host is never pinged (the customer's
-    // owner/repo must not be sent to another platform, nor a same-named Gluecron
-    // repo supply the content). The GitHub credential, or anonymous for a public repo.
-    const pat = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
-    return pat ? { token: pat, source: "github-pat" } : { token: null, source: "none", error: "No GitHub token configured (GITHUB_TOKEN); only a public repository can be read." };
-  }
-  // Try Gluecron first
-  const glcToken = getToken();
-  if (glcToken) {
-    try {
-      const res = await gluecronApi(
-        "GET",
-        `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
-      );
-      if (res.status === 200) {
-        return { token: glcToken, source: "gluecron" };
-      }
-    } catch {
-      // error-ok — Gluecron unreachable — fall through to GitHub
-    }
-  }
-
-  // Fallback to GitHub PAT (works while Gluecron is offline or during migration)
-  const githubToken = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
-  if (githubToken) {
-    return { token: githubToken, source: "github-pat" };
-  }
-
-  // No auth available
-  return {
-    token: null,
-    source: "none",
-    error: glcToken
-      ? `Gluecron could not access ${owner}/${repo}. Set GITHUB_TOKEN as fallback.`
-      : "No git host token configured. Set GLUECRON_API_TOKEN or GITHUB_TOKEN.",
-  };
+  const host = requireHost(opts && opts.host, "resolveRepoAuth");
+  if (host === "gluecron") return resolveGluecronJobAuth(owner, repo, opts.readDeps || {});
+  // A GitHub-hosted job: the Gluecron host is never pinged (the customer's
+  // owner/repo must not be sent to another platform, nor a same-named Gluecron
+  // repo supply the content). The GitHub credential, or anonymous for a public repo.
+  const pat = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
+  return pat ? { token: pat, source: "github-pat" } : { token: null, source: "none", error: "No GitHub token configured (GITHUB_TOKEN); only a public repository can be read." };
 }
 
 /**
@@ -584,8 +563,8 @@ async function fetchTreeWithMetadata(
   // A Gluecron-hosted repo is read from Gluecron alone: no request to any GitHub
   // host (a same-named public repo could supply the content, and the owner/repo
   // names would leak to a third party).
-  const gluecronHosted = onGluecron(deps, token);
-  const isGitHub = onlyGitHub(deps) || (!gluecronHosted && readsFromGitHub(token));
+  const gluecronHosted = onGluecron(deps);
+  const isGitHub = onlyGitHub(deps);
 
   // Why the tree fetch failed, if it did. An unreadable tree and a genuinely
   // empty repo are DIFFERENT states, and conflating them told customers
@@ -706,9 +685,10 @@ export async function fetchTree(
   owner: string,
   repo: string,
   ref: string,
-  token: string
+  token: string,
+  opts: { host: "gluecron" | "github" },
 ): Promise<string[]> {
-  const result = await fetchTreeWithMetadata(owner, repo, ref, token);
+  const result = await fetchTreeWithMetadata(owner, repo, ref, token, { host: requireHost(opts && opts.host, "fetchTree") });
   return result.paths;
 }
 
@@ -825,8 +805,8 @@ export async function readBlob(
 ): Promise<BlobRead> {
   // The first refusal we could not get past; set only by an unreadable answer.
   let failure: { status: number | string | null } | null = null;
-  const gluecronHosted = onGluecron(deps, token);
-  const isGitHub = onlyGitHub(deps) || (!gluecronHosted && readsFromGitHub(token));
+  const gluecronHosted = onGluecron(deps);
+  const isGitHub = onlyGitHub(deps);
   if (isGitHub && token) {
     const a = await readBlobFromGitHub(owner, repo, filePath, ref, token, deps);
     if ("content" in a) return { state: "ok", content: a.content, status: 200 };
@@ -849,10 +829,11 @@ export async function readBlob(
 }
 
 /**
- * Fetch a single blob, returning utf-8 decoded content.
- * Returns "" if the file can't be read (path not found, binary, etc.). Callers
+ * Fetch a single blob, returning utf-8 decoded content, from the repository's
+ * own host (`host` is required and throws without it).
+ * Returns "" if the file can't be read (path not found, binary, refused). Callers
  * that must tell "not there" from "could not read" use `readBlob`; the scan's
- * per-file loader (`loadRepoFiles`) does.
+ * per-file loader (`loadRepoFiles`), the fix route and the workspace hydrator do.
  */
 export async function fetchBlob(
   owner: string,
@@ -860,9 +841,9 @@ export async function fetchBlob(
   filePath: string,
   ref: string,
   token: string,
-  host?: "gluecron" | "github",
+  host: "gluecron" | "github",
 ): Promise<string> {
-  return (await readBlob(owner, repo, filePath, ref, token, host ? { host } : {})).content;
+  return (await readBlob(owner, repo, filePath, ref, token, { host: requireHost(host, "fetchBlob") })).content;
 }
 
 // ── Whole-repo loader ─────────────────────────────────────────────────────
@@ -896,8 +877,8 @@ interface LoadRepoFilesOptions {
   prioritize?: (path: string) => boolean;
   /** wall-clock deadline (Date.now()-relative) — API blob reads stop when reached */
   deadlineMs?: number;
-  /** the job's host; "gluecron" = never any GitHub host, whatever credentials the environment holds */
-  host?: "gluecron" | "github";
+  /** the repository's host, stated by the caller (required): "gluecron" = never any GitHub host, "github" = never the Gluecron host */
+  host: "gluecron" | "github";
   /** test seam: injected sleep / clock / policy for the retry and pacing (host-read.js) */
   readDeps?: ReadDeps;
 }
@@ -989,8 +970,9 @@ export async function loadRepoFiles(
   repo: string,
   ref: string,
   token: string,
-  opts: LoadRepoFilesOptions = {},
+  opts: LoadRepoFilesOptions,
 ): Promise<RepoFilesResult> {
+  const host = requireHost(opts && opts.host, "loadRepoFiles");
   const {
     maxFiles = 4000,
     maxBlobReads = 200,
@@ -1025,7 +1007,7 @@ export async function loadRepoFiles(
   const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
   // A Gluecron-hosted repo (a Gluecron credential) makes no GitHub request at
   // all: no archive attempt, no snapshot rung, no raw fetch.
-  const gluecronHosted = onGluecron({ host: opts.host }, token);
+  const gluecronHosted = host === "gluecron";
   const attempts = gluecronHosted ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
@@ -1062,12 +1044,12 @@ export async function loadRepoFiles(
   // not: if it is configured, ask it (with no GitHub credential). Otherwise,
   // or if it cannot see the repo either, the answer is "not found".
   const publicNotFound = publicArchive404 && !credentialRefused;
-  if (publicNotFound && (opts.host === "github" || !getToken())) throw new RepoNotFoundError(owner, repo, ref);
+  if (publicNotFound) throw new RepoNotFoundError(owner, repo, ref);
 
   // 3: tree + capped blob reads (the historical path).
   let tree: FetchTreeResult;
   const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
-  const readDeps = hostRead.makeReadDeps(opts.readDeps, opts.host, deadlineMs);
+  const readDeps = { ...hostRead.makeReadDeps(opts.readDeps, host, deadlineMs), host };
   try {
     tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken, readDeps);
   } catch (err) {
@@ -1154,7 +1136,7 @@ async function resolveGitlabDefaultBranch(projectPath: string): Promise<string> 
 export async function loadGitlabRepoFiles(
   projectPath: string,
   ref: string,
-  opts: LoadRepoFilesOptions = {},
+  opts: Omit<LoadRepoFilesOptions, "host"> = {},
 ): Promise<RepoFilesResult> {
   const { maxFiles = 4000, filter = defaultRepoFileFilter, prioritize } = opts;
 

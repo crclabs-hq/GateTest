@@ -204,11 +204,11 @@ describe('the Gluecron token never reaches a github.com host', () => {
       global.fetch = gh;
       const client = loadGluecronClient(gluecron);
 
-      const auth = await client.resolveRepoAuth('acme', 'hosted');
+      const auth = await client.resolveRepoAuth('acme', 'hosted', { host: 'gluecron' });
       assert.strictEqual(auth.source, 'gluecron', 'the precondition of the leak: resolveRepoAuth hands back the Gluecron token');
       assert.strictEqual(auth.token, secret);
 
-      const result = await client.loadRepoFiles('acme', 'hosted', 'HEAD', auth.token, { maxFiles: 10 });
+      const result = await client.loadRepoFiles('acme', 'hosted', 'HEAD', auth.token, { maxFiles: 10, host: 'gluecron' });
 
       // A Gluecron-hosted repository is read from Gluecron alone: no request to
       // any GitHub host at all (a same-named public repo could supply the
@@ -262,8 +262,8 @@ describe('the Gluecron token never reaches a github.com host', () => {
     const gh = makeGithubFetch();
     global.fetch = gh;
     const client = loadGluecronClient(makeGluecronTransport());
-    await client.fetchTree('acme', 'x', 'main', GLC_SECRET).catch(() => {});
-    await client.fetchBlob('acme', 'x', 'a.js', 'main', GLC_SECRET).catch(() => {});
+    await client.fetchTree('acme', 'x', 'main', GLC_SECRET, { host: 'gluecron' }).catch(() => {});
+    await client.fetchBlob('acme', 'x', 'a.js', 'main', GLC_SECRET, 'gluecron').catch(() => {});
     assert.deepStrictEqual(leaksSecret(gh.requests, GLC_SECRET), []);
     assert.deepStrictEqual(githubRequestsWithAuth(gh), []);
   });
@@ -292,7 +292,7 @@ describe('control pair: a GitHub credential still reaches GitHub', () => {
     });
     global.fetch = gh;
     const client = loadGluecronClient(makeGluecronTransport());
-    const result = await client.loadRepoFiles('acme', 'private', 'HEAD', GH_INSTALL, { maxFiles: 10 });
+    const result = await client.loadRepoFiles('acme', 'private', 'HEAD', GH_INSTALL, { maxFiles: 10, host: 'github' });
     assert.strictEqual(result.source, 'archive');
     assert.deepStrictEqual(gh.requests.map((r) => [new URL(r.url).hostname, r.auth]), [['api.github.com', `Bearer ${GH_INSTALL}`]]);
   });

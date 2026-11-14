@@ -184,7 +184,7 @@ describe('GT-F.67: a typo\'d repository is "not found", never "our credential wa
       const stub = makeGithub(deadBoxWorld(() => archiveResponse(404)));
       global.fetch = stub;
       const { loadRepoFiles, isRepoNotFound } = loadGluecronClient();
-      await assert.rejects(loadRepoFiles('acme', 'typo-repo', 'HEAD', token, { maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
+      await assert.rejects(loadRepoFiles('acme', 'typo-repo', 'HEAD', token, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
         assert.ok(isRepoNotFound(err), `expected the typed not-found, got: ${err && err.message}`);
         assert.strictEqual(err.httpStatus, 404);
         assert.strictEqual(err.message, 'repository not found (check the owner and name)');
@@ -201,7 +201,7 @@ describe('GT-F.67: a typo\'d repository is "not found", never "our credential wa
     boxEnv();
     global.fetch = makeGithub(deadBoxWorld(() => archiveResponse(404)));
     const { loadRepoFiles } = loadGluecronClient();
-    await assert.rejects(loadRepoFiles('acme', 'app', 'no-such-branch', BOX_TOKEN, { maxFiles: 10, readDeps: NO_SLEEP }), /repository or ref not found \(check the owner, name and ref\)/);
+    await assert.rejects(loadRepoFiles('acme', 'app', 'no-such-branch', BOX_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), /repository or ref not found \(check the owner, name and ref\)/);
   });
 
   it('Gluecron configured: it is asked (no GitHub credential), and when it cannot see the repo either the answer is still not found', async () => {
@@ -210,7 +210,7 @@ describe('GT-F.67: a typo\'d repository is "not found", never "our credential wa
     const stub = makeGithub(deadBoxWorld(() => archiveResponse(404)));
     global.fetch = stub;
     const { loadRepoFiles, isRepoNotFound } = loadGluecronClient();
-    await assert.rejects(loadRepoFiles('acme', 'typo-repo', 'HEAD', BOX_TOKEN, { maxFiles: 10, readDeps: NO_SLEEP }), (err) => isRepoNotFound(err));
+    await assert.rejects(loadRepoFiles('acme', 'typo-repo', 'HEAD', BOX_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => isRepoNotFound(err));
     assert.deepStrictEqual(stub.requests.filter((r) => r.auth), [], 'GitHub never sees a credential after its own 404');
   });
 });
@@ -221,7 +221,7 @@ describe('control pair: the same load of an EXISTING public repository is unchan
     const stub = makeGithub(deadBoxWorld(() => archiveResponse(200, GOOD_TARBALL)));
     global.fetch = stub;
     const { loadRepoFiles } = loadGluecronClient();
-    const result = await loadRepoFiles('acme', 'real-repo', 'HEAD', BOX_TOKEN, { maxFiles: 10, readDeps: NO_SLEEP });
+    const result = await loadRepoFiles('acme', 'real-repo', 'HEAD', BOX_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP });
     assert.strictEqual(result.source, 'archive-anonymous');
     assert.deepStrictEqual(result.paths.sort(), ['package.json', 'src/index.js']);
     assert.deepStrictEqual(result.fileContents.map((f) => f.path).sort(), ['package.json', 'src/index.js']);
@@ -232,7 +232,7 @@ describe('control pair: the same load of an EXISTING public repository is unchan
     noEnv();
     global.fetch = makeGithub(deadBoxWorld(() => archiveResponse(200, GOOD_TARBALL)));
     const { loadRepoFiles } = loadGluecronClient();
-    const result = await loadRepoFiles('acme', 'real-repo', 'HEAD', '', { maxFiles: 10, readDeps: NO_SLEEP });
+    const result = await loadRepoFiles('acme', 'real-repo', 'HEAD', '', { host: 'github', maxFiles: 10, readDeps: NO_SLEEP });
     assert.strictEqual(result.source, 'archive-anonymous');
     assert.strictEqual(result.fileContents.length, 2);
   });
@@ -247,7 +247,7 @@ describe('control pair: the same load of an EXISTING public repository is unchan
     });
     global.fetch = stub;
     const { loadRepoFiles } = loadGluecronClient();
-    const result = await loadRepoFiles('acme', 'private-repo', 'HEAD', INSTALL_TOKEN, { maxFiles: 10, readDeps: NO_SLEEP });
+    const result = await loadRepoFiles('acme', 'private-repo', 'HEAD', INSTALL_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP });
     assert.strictEqual(result.source, 'archive');
     assert.strictEqual(result.fileContents.length, 2);
   });
@@ -263,7 +263,7 @@ describe('control pair: only a 404 short-circuits; every other failure keeps its
       anonTree: () => jsonResponse(404, { message: 'Not Found' }),
     });
     const { loadRepoFiles, isRepoNotFound } = loadGluecronClient();
-    await assert.rejects(loadRepoFiles('acme', 'private-repo', 'HEAD', INSTALL_TOKEN, { maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
+    await assert.rejects(loadRepoFiles('acme', 'private-repo', 'HEAD', INSTALL_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
       assert.ok(!isRepoNotFound(err), 'a refused credential must not be relabelled "not found"');
       assert.match(err.message, /credential was rejected/);
       assert.match(err.message, /401/);
@@ -280,7 +280,7 @@ describe('control pair: only a 404 short-circuits; every other failure keeps its
       anonTree: () => jsonResponse(404, {}),
     });
     const { loadRepoFiles, isRepoNotFound } = loadGluecronClient();
-    await assert.rejects(loadRepoFiles('acme', 'private-repo', 'HEAD', INSTALL_TOKEN, { maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
+    await assert.rejects(loadRepoFiles('acme', 'private-repo', 'HEAD', INSTALL_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
       assert.ok(!isRepoNotFound(err));
       assert.match(err.message, /403/);
       return true;
@@ -296,7 +296,7 @@ describe('control pair: only a 404 short-circuits; every other failure keeps its
       anonTree: () => jsonResponse(404, {}),
     });
     const { loadRepoFiles, isRepoNotFound } = loadGluecronClient();
-    await assert.rejects(loadRepoFiles('acme', 'nope', 'HEAD', INSTALL_TOKEN, { maxFiles: 10, readDeps: NO_SLEEP }), (err) => isRepoNotFound(err));
+    await assert.rejects(loadRepoFiles('acme', 'nope', 'HEAD', INSTALL_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => isRepoNotFound(err));
   });
 
   it('an upstream outage on the anonymous archive (502) is NOT "not found": the box-wide token is still tried, its 401 still named', async () => {
@@ -304,7 +304,7 @@ describe('control pair: only a 404 short-circuits; every other failure keeps its
     const stub = makeGithub(deadBoxWorld(() => archiveResponse(502)));
     global.fetch = stub;
     const { loadRepoFiles, isRepoNotFound } = loadGluecronClient();
-    await assert.rejects(loadRepoFiles('acme', 'real-repo', 'HEAD', BOX_TOKEN, { maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
+    await assert.rejects(loadRepoFiles('acme', 'real-repo', 'HEAD', BOX_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
       assert.ok(!isRepoNotFound(err), 'a 502 must not be reported as "repository not found"');
       assert.match(err.message, /credential was rejected/);
       return true;

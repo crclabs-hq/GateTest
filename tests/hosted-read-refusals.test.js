@@ -118,7 +118,7 @@ async function load(handler, extra = {}) {
   const transport = makeTransport(handler);
   const client = loadClient(transport);
   const clock = fakeClock();
-  const run = () => client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { readDeps: { sleep: clock.sleep, now: clock.now, ...extra } });
+  const run = () => client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { host: 'gluecron', readDeps: { sleep: clock.sleep, now: clock.now, ...extra } });
   return { transport, clock, run };
 }
 
@@ -176,7 +176,7 @@ describe('file reads', () => {
   it('control: a path that did NOT come from the tree listing may be absent on a 404', async () => {
     const transport = makeTransport(() => ({ status: 404, body: { error: 'File not found' } }));
     const client = loadClient(transport);
-    const read = await client.readBlob('o', 'r', 'nope.js', 'HEAD', 'glc_' + 'a'.repeat(64), { sleep: async () => {} });
+    const read = await client.readBlob('o', 'r', 'nope.js', 'HEAD', 'glc_' + 'a'.repeat(64), { host: 'gluecron', sleep: async () => {} });
     assert.strictEqual(read.state, 'absent');
   });
 
@@ -355,7 +355,7 @@ describe('strict base64 (reviewer: Buffer.from is lenient)', () => {
     try {
       const client = loadClient(makeTransport(() => ({ status: 404 })));
       // the GitHub rungs are exercised through the exported blob reader
-      const read = await client.readBlob('o', 'r', 'b.js', 'HEAD', 'ghp_' + 'b'.repeat(36), { sleep: async () => {} });
+      const read = await client.readBlob('o', 'r', 'b.js', 'HEAD', 'ghp_' + 'b'.repeat(36), { host: 'github', sleep: async () => {} });
       assert.strictEqual(read.state, 'unreadable');
       assert.strictEqual(read.status, '200-invalid');
     } finally { global.fetch = savedFetch; }
@@ -402,7 +402,7 @@ describe('a Gluecron-hosted repo makes no request to any GitHub host', () => {
     try {
       const transport = makeTransport((p) => (p === TREE_PATH ? { status: 404 } : ok(p)));
       const client = loadClient(transport);
-      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { readDeps: { sleep: async () => {} } }), (e) => client.isRepoNotFound(e));
+      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { host: 'gluecron', readDeps: { sleep: async () => {} } }), (e) => client.isRepoNotFound(e));
     } finally { global.fetch = savedFetch; }
   });
 
@@ -411,7 +411,7 @@ describe('a Gluecron-hosted repo makes no request to any GitHub host', () => {
     global.fetch = async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}), text: async () => '' });
     try {
       const client = loadClient(makeTransport(() => ({ status: 404 })));
-      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'ghp_' + 'b'.repeat(36), { readDeps: { sleep: async () => {} } }));
+      await assert.rejects(client.loadRepoFiles('o', 'r', 'HEAD', 'ghp_' + 'b'.repeat(36), { host: 'github', readDeps: { sleep: async () => {} } }));
       assert.ok(global.__GT_SNAPSHOT_CALLS__ >= 1, 'archive attempted for a GitHub-hosted repo');
     } finally { global.fetch = savedFetch; }
   });
@@ -422,11 +422,11 @@ describe('tree listing', () => {
   it('exactly 50,000 entries and no truncation flag is treated as truncated; 49,999 is not', async () => {
     const transport = makeTransport(() => ({ status: 200, body: entries(50000) }));
     const client = loadClient(transport);
-    const full = await client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { maxFiles: 5, filter: () => false, readDeps: { sleep: async () => {} } });
+    const full = await client.loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { host: 'gluecron', maxFiles: 5, filter: () => false, readDeps: { sleep: async () => {} } });
     assert.strictEqual(full.truncated, true);
     assert.match(full.warning, /exactly 50000 entries, the listing cap/);
     const t2 = makeTransport(() => ({ status: 200, body: entries(49999) }));
-    const under = await loadClient(t2).loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { maxFiles: 5, filter: () => false, readDeps: { sleep: async () => {} } });
+    const under = await loadClient(t2).loadRepoFiles('o', 'r', 'HEAD', 'glc_' + 'a'.repeat(64), { host: 'gluecron', maxFiles: 5, filter: () => false, readDeps: { sleep: async () => {} } });
     assert.strictEqual(under.truncated, false);
   });
 
