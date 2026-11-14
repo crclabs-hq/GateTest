@@ -202,15 +202,15 @@ describe('sign-in callbacks keep next on failure and save the pending scan', () 
       assert.match(cb, /const fail = \(code: string\) => NextResponse\.redirect\(`\$\{baseUrl\}\$\{loginErrorPath\(code, next\)\}`\);/);
       assert.doesNotMatch(cb, /redirect\(`\$\{baseUrl\}\/login\?error=/, 'a bare /login?error= redirect drops next');
       assert.ok((cb.match(/return fail\("\w+"\);/g) || []).length >= 4, 'failures use fail()');
-      assert.match(cb, /await saveClaimOnSignIn\(claimCookie, email, sessionSecret\);[\s\S]{0,400}?\n\s*const response = NextResponse\.redirect\(`\$\{baseUrl\}\$\{landing\}`\);/, 'the claim is saved before the landing redirect');
-      assert.match(cb, /if \(claimCookie\) cookieStore\.delete\(CLAIM_COOKIE\);/);
+      assert.match(cb, /await saveClaimOnSignIn\(claimCookie, email, (?:emailVerified|true), sessionSecret\);[\s\S]{0,400}?\n\s*const response = NextResponse\.redirect\(`\$\{baseUrl\}\$\{landing\}`\);/, 'the claim is saved before the landing redirect');
+      assert.match(cb, /if \(claimCookie && claimResult !== "unverified"\) cookieStore\.delete\(CLAIM_COOKIE\);/, 'an unverified address keeps the claim pending');
     });
   }
 
   it('the email + password login saves the pending scan too', () => {
     const src = read('app/api/auth/password/login/route.ts');
-    assert.match(src, /await saveClaimOnSignIn\(claimCookie, result\.customer\.email, sessionSecret\(\)\);/);
-    assert.match(src, /if \(claimCookie\) \(await cookies\(\)\)\.delete\(CLAIM_COOKIE\);/);
+    assert.match(src, /await saveClaimOnSignIn\(claimCookie, result\.customer\.email, true, sessionSecret\(\)\);/);
+    assert.match(src, /if \(claimCookie && claimResult !== "unverified"\) \(await cookies\(\)\)\.delete\(CLAIM_COOKIE\);/);
   });
 });
 

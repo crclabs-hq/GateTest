@@ -30,6 +30,7 @@
 
 'use strict';
 
+const { judgeRecentQueue } = require('./queue-recency');
 const STATE_RANK = { ok: 0, not_checked: 1, warn: 2, fail: 3 };
 
 // Thresholds. The queue worker ticks every 2 minutes and the pull-deploy
@@ -113,13 +114,15 @@ async function readQueue({ sql, sqlReason, getQueueStats }) {
   } else if (oldest != null && oldest > QUEUE_OLDEST_WARN_S) {
     findings.push({ state: 'warn', reason: `oldest queued job has waited ${ageText(oldest)}` });
   }
-  if (queue.dead > 0) {
-    findings.push({ state: 'warn', reason: `${queue.dead} dead letter(s) on record` });
-  }
+  // The all-time dead count stays visible here as a number (queue.dead) but is not the
+  // verdict: it never clears. The verdict is the recent window (queue-recency.js).
+  const recency = judgeRecentQueue(s.recent);
+  if (recency.state === 'degraded') findings.push({ state: 'warn', reason: recency.detail });
+  else if (recency.state === 'unknown') findings.push({ state: 'not_checked', reason: recency.detail });
   const okReason = queue.queued > 0
-    ? `${queue.queued} queued, ${queue.running} running; oldest waiting ${ageText(oldest)}`
-    : `nothing waiting; ${queue.running} running, ${queue.done} done all time`;
-  return { ...queue, ...worst(findings, okReason) };
+    ? `${queue.queued} queued, ${queue.running} running; oldest waiting ${ageText(oldest)}; ${recency.detail}`
+    : `nothing waiting; ${queue.running} running, ${queue.done} done and ${queue.dead} dead-lettered all time; ${recency.detail}`;
+  return { ...queue, recent: recency, ...worst(findings, okReason) };
 }
 
 // ── latency (last 24h) ──────────────────────────────────────────────────────

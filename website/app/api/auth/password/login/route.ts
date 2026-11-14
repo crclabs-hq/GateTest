@@ -53,8 +53,9 @@ export async function POST(req: NextRequest) {
     // "Save this scan" (lib/scan-claim.js): a pending claim becomes a row for
     // this account, exactly as in the OAuth callbacks.
     const claimCookie = req.cookies.get(CLAIM_COOKIE)?.value;
-    await saveClaimOnSignIn(claimCookie, result.customer.email, sessionSecret());
-    if (claimCookie) (await cookies()).delete(CLAIM_COOKIE);
+    // login() answers a customer only once the address is verified (signInCookie says so too).
+    const claimResult = await saveClaimOnSignIn(claimCookie, result.customer.email, true, sessionSecret());
+    if (claimCookie && claimResult !== "unverified") (await cookies()).delete(CLAIM_COOKIE);
     const res = form
       ? redirectTo(next ?? "/dashboard")
       : answer(false, result, { ok: PAGE, error: PAGE, next: next ?? "/dashboard" }, cookie);

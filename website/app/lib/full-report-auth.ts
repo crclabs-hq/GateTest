@@ -40,6 +40,16 @@ interface FullReportRequestBody {
   fullReport?: boolean;
   /** Stripe Checkout Session ID returned to the client after a successful checkout. */
   sessionId?: string;
+  /** The site being scanned: the paid session must have been bought for it. */
+  url?: string;
+}
+
+/** Which report this request is for, from its route segment (/api/web/... or /api/wp/...); anything else is none. */
+function reportCapability(req: NextRequest): "full_report_web" | "full_report_wp" | undefined {
+  let segs: string[] = [];
+  try { segs = new URL(req.url).pathname.split("/").filter(Boolean); } catch { return undefined; } // error-ok: an unreadable URL unlocks nothing
+  if (segs[0] !== "api") return undefined;
+  return segs[1] === "web" ? "full_report_web" : segs[1] === "wp" ? "full_report_wp" : undefined;
 }
 
 /**
@@ -55,5 +65,7 @@ export async function resolveFullReportAccess(
     sessionId: body.sessionId,
     stripeSecretKey: STRIPE_SECRET_KEY,
     fetchStripeSession: defaultFetchStripeSession,
+    capability: reportCapability(req),
+    url: body.url,
   });
 }
