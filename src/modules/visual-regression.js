@@ -57,6 +57,7 @@ const { extractDiffRegions, collectVisualFacts, renderFactsDigest } = require('.
 const { botUserAgent } = require('../core/site-url');
 const { resolveVisualStorage, artifactsDisabled } = require('../core/report-paths');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { accessBlock, pageTitle } = require('./live-access');
 
@@ -221,7 +222,7 @@ class VisualRegressionModule extends BaseModule {
 
     let browser;
     try {
-      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
+      browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
       this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
