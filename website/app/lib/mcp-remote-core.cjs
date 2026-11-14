@@ -21,6 +21,7 @@ const SERVER_INFO = { name: 'gatetest', version: '1.1.3' };
 const KEY_PREFIX = 'gtmcp_';
 const KEY_MIN_LENGTH = 70;
 const KEY_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour — same TTL the stdio server uses
+const KEY_STALE_MAX_MS = 24 * 60 * 60 * 1000; // stale positive result bound, see validateKey
 
 // Tools any caller can use with no subscription key.
 const FREE_TOOLS = new Set(['check_health', 'list_modules', 'get_badge', 'scan_url', 'scan_repo']);
@@ -71,13 +72,16 @@ function createKeyValidator({ apiBase, fetchImpl, now = Date.now }) {
         signal: AbortSignal.timeout(5000),
       });
       // 429 or any non-ok answer is "could not check", not "invalid".
-      if (res.ok === false) throw new Error(`validate answered ${res.status}`);
+      if (!res.ok) throw new Error(`validate answered ${res.status}`);
       const { valid } = await res.json();
       cache.set(key, { valid: !!valid, ts: now() });
       return !!valid;
     } catch {
-      // Network error: fall back to stale cache, never hard-lock a paying user.
-      return hit ? hit.valid : false;
+      // Could not check (network error, 429, 5xx): the last successful answer
+      // may stand in, but only inside KEY_STALE_MAX_MS of it (24 h: rides out an
+      // overnight outage, yet a revoked key stops working within a day). No
+      // answer, or an older one, denies: a failed check is never a pass.
+      return hit && now() - hit.ts < KEY_STALE_MAX_MS ? hit.valid : false;
     }
   };
 }
@@ -510,6 +514,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
 }
 
 module.exports = {
+  KEY_STALE_MAX_MS,
   createMcpCore,
   extractKey,
   KEY_HEADERS,

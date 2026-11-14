@@ -162,6 +162,12 @@ const GATED_TOOLS = new Set([]);
 // module-level state persists. Re-validates once per hour.
 let _keyCache = { valid: null, ts: 0 };
 const KEY_TTL_MS = 60 * 60 * 1000;
+// How long a past successful check may stand in when a re-check cannot be made
+// (offline, 429, 5xx). 24 h: long enough to ride out an overnight outage
+// without locking a paying user out, short enough that a revoked key stops
+// working within a day even if the server keeps failing. After it, a failed
+// check denies.
+const KEY_STALE_MAX_MS = 24 * 60 * 60 * 1000;
 const GATETEST_MCP_BASE = apiBaseUrl();
 
 async function isKeyValid() {
@@ -187,8 +193,10 @@ async function isKeyValid() {
     _keyCache = { valid: !!valid, ts: now };
     return _keyCache.valid;
   } catch {
-    // Network error — fall back to stale cache (never gate-out an offline user)
-    if (_keyCache.valid !== null) return _keyCache.valid;
+    // Could not check (network error, 429, 5xx): fall back to the last
+    // successful answer, but only inside KEY_STALE_MAX_MS of it. No answer, or
+    // an older one, denies: a failed check is never a pass.
+    if (_keyCache.valid !== null && now - _keyCache.ts < KEY_STALE_MAX_MS) return _keyCache.valid;
     return false;
   }
 }

@@ -78,8 +78,11 @@ export async function POST(req: NextRequest) {
   if (refused) return refused;
   let key = "";
   try {
-    const declared = Number(req.headers.get("content-length") || 0);
-    if (declared <= MAX_BODY_BYTES) {
+    // A CLI client (fetch with a string body) always sends Content-Length. A
+    // missing or over-cap length is refused without reading a byte, so a
+    // chunked body cannot make us buffer more than the cap.
+    const declared = Number(req.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > 0 && declared <= MAX_BODY_BYTES) {
       const text = await req.text();
       if (text.length <= MAX_BODY_BYTES) {
         const body = JSON.parse(text) as { key?: unknown };
