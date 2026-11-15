@@ -68,29 +68,12 @@ if ! node scripts/run-tests.js --timeout 60000 tests/*.test.js >/tmp/gatetest-sw
   findings+=$'\n- Tests failing:\n'"$failed"
 fi
 
-# 2. Website build — serialise with flock so two overlapping sweeps don't
-# collide on .next/ build locks (self-induced "Another next build process is
-# already running" false-positive). If another sweep is mid-build, skip.
+# 2. Website build — one build at a time across overlapping sweeps, with a
+# lock that works without flock (macOS); a build already running elsewhere
+# is a skip, not a failure. Details in sweep-build.sh.
 if [ -d website/node_modules ]; then
-  BUILD_LOCK="/tmp/gatetest-sweep-build.lock"
-  if command -v flock >/dev/null 2>&1; then
-    flock -n "$BUILD_LOCK" -c "cd website && npx --no-install next build" \
-      >/tmp/gatetest-sweep-build.log 2>&1
-    rc=$?
-    # rc=1 means another sweep holds the lock — not a real failure.
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
-      errs=$(grep -E "(error|Error|⨯)" /tmp/gatetest-sweep-build.log \
-        | grep -v "Another next build process" \
-        | head -3 | sed 's/^/    /')
-      [ -z "$errs" ] && errs=$(tail -5 /tmp/gatetest-sweep-build.log | sed 's/^/    /')
-      findings+=$'\n- Website build failing:\n'"$errs"
-    fi
-  elif ! (cd website && npx --no-install next build) \
-         >/tmp/gatetest-sweep-build.log 2>&1; then
-    errs=$(grep -E "(error|Error|⨯)" /tmp/gatetest-sweep-build.log \
-      | grep -v "Another next build process" \
-      | head -3 | sed 's/^/    /')
-    [ -z "$errs" ] && errs=$(tail -5 /tmp/gatetest-sweep-build.log | sed 's/^/    /')
+  errs=$(bash "$REPO/.claude/scripts/sweep-build.sh" "$REPO" /tmp/gatetest-sweep-build.log)
+  if [ "$?" -eq 1 ]; then
     findings+=$'\n- Website build failing:\n'"$errs"
   fi
 fi

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Website build step of the Stop-hook sweep (.claude/scripts/sweep.sh).
+#
+# Usage: sweep-build.sh <repo-root> <log-file>
+# Exit:  0  the build passed
+#        10 skipped: another build of this checkout was already running
+#           (it is judged by its own sweep, not this one)
+#        1  the build failed; the reason is printed on stdout
+#
+# Why a script of its own (2026-11-15): sweep.sh serialised builds with
+# flock, which macOS does not ship, so on the Mac every overlapping sweep
+# ran `next build` at once. The second one refused to start ("Another next
+# build process is already running"), the error grep filtered that line out,
+# and the fallback `tail -5` reported the FIRST build's progress lines as
+# "Website build failing" while that build in fact completed. The lock is
+# now a directory (mkdir is atomic everywhere), and Next's own refusal is a
+# skip, never a failure.
+
+repo="$1"
+log="$2"
+lock="${SWEEP_BUILD_LOCK:-/tmp/gatetest-sweep-build.lock.d}"
+stale_after="${SWEEP_BUILD_LOCK_STALE_S:-1800}"
+
+# A lock left by a sweep that was killed mid-build is reclaimed after
+# $stale_after seconds, so one crash cannot disable the build step for good.
+if [ -d "$lock" ]; then
+  now=$(date +%s)
+  mtime=$(stat -f %m "$lock" 2>/dev/null || stat -c %Y "$lock" 2>/dev/null || echo "$now")
+  if [ $((now - mtime)) -gt "$stale_after" ]; then
+    rmdir "$lock" 2>/dev/null
+  fi
+fi
+
+if ! mkdir "$lock" 2>/dev/null; then
+  exit 10
+fi
+trap 'rmdir "$lock" 2>/dev/null' EXIT
+
+(cd "$repo/website" && npx --no-install next build) >"$log" 2>&1
+rc=$?
+
+if [ "$rc" -eq 0 ]; then
+  exit 0
+fi
+
+# A build started outside the sweep (a session, an agent) holds Next's own
+# lock: not this checkout's failure to report.
+if grep -q "Another next build process is already running" "$log"; then
+  exit 10
+fi
+
+errs=$(grep -E "(error|Error|⨯)" "$log" | head -3 | sed 's/^/    /')
+[ -z "$errs" ] && errs=$(tail -5 "$log" | sed 's/^/    /')
+printf '%s\n' "$errs"
+exit 1
