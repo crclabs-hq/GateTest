@@ -11,11 +11,31 @@ const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extens
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { presentButUnread } = require('../core/tree-coverage');
+const { presentButUnread, coverageOf } = require('../core/tree-coverage');
 
 class DocumentationModule extends BaseModule {
   constructor() {
     super('documentation', 'Documentation Validation');
+  }
+
+  /**
+   * The tree paths (src/core/tree-coverage.js `treePaths`) a check's local-file rule would have
+   * accepted: direct children of each root the check looks in (`dirs`, absolute) whose name
+   * satisfies `isName`. These are the check's `expects`: a file the tree lists but the loader did
+   * not hand over makes the absence NOT CHECKED. Empty without a tree list (CLI, local, CI), so a
+   * run with no coverage is exactly as before.
+   */
+  _listed(projectRoot, dirs, isName) {
+    const cov = coverageOf(this._cfg);
+    if (!cov || !cov.treePaths) return [];
+    const prefixes = new Set(dirs.map((d) => repoRelative(projectRoot, d)).filter((r) => r !== '..' && !r.startsWith('../')));
+    const out = [];
+    for (const t of cov.treePaths) {
+      const i = t.lastIndexOf('/');
+      const dir = i === -1 ? '' : t.slice(0, i);
+      if (prefixes.has(dir) && isName(i === -1 ? t : t.slice(i + 1))) out.push(t);
+    }
+    return out;
   }
 
   async run(result, config) {
@@ -52,7 +72,7 @@ class DocumentationModule extends BaseModule {
         severity: 'warning',
         message: 'No README found',
         suggestion: 'Create a README.md with project description, setup, and usage instructions',
-      }, 'readme-file');
+      }, 'readme-file', this._listed(projectRoot, [projectRoot], (n) => README_RE.test(n)));
       return;
     }
 
@@ -138,7 +158,7 @@ class DocumentationModule extends BaseModule {
         severity: 'warning',
         message: 'No CHANGELOG.md found',
         suggestion: 'Create a CHANGELOG.md to track user-facing changes',
-      }, 'changelog');
+      }, 'changelog', this._listed(projectRoot, [projectRoot], (n) => changelogFiles.includes(n)));
     } else {
       const content = fs.readFileSync(path.join(projectRoot, found), 'utf-8');
       // Check it has actual version entries
@@ -168,7 +188,7 @@ class DocumentationModule extends BaseModule {
         severity: 'error',
         message: '.env file exists but no .env.example for documentation',
         suggestion: 'Create .env.example with all required variables (without values)',
-      }, 'example-env-file');
+      }, 'example-env-file', this._listed(projectRoot, roots, (n) => envExample.includes(n)));
     }
 
     // Check for env vars referenced in code but not documented
@@ -189,7 +209,7 @@ class DocumentationModule extends BaseModule {
         severity: 'warning',
         message: `${envVarsUsed.size} env vars used in code but no .env.example: ${Array.from(envVarsUsed).slice(0, 5).join(', ')}`,
         suggestion: 'Create .env.example documenting all required environment variables',
-      }, 'example-env-file');
+      }, 'example-env-file', this._listed(projectRoot, roots, (n) => envExample.includes(n)));
     }
   }
 
@@ -209,7 +229,7 @@ class DocumentationModule extends BaseModule {
               severity: 'warning',
               message: 'No LICENSE file and no license field in package.json',
               suggestion: 'Add a LICENSE file or license field to package.json',
-            }, 'license');
+            }, 'license', this._listed(projectRoot, roots, (n) => licenseFiles.includes(n)));
             return;
           }
         } catch { /* error-ok — unreadable package.json — the syntax module reports it; the LICENSE file check stands */ }
@@ -228,7 +248,7 @@ class DocumentationModule extends BaseModule {
         severity: 'info',
         message: 'No CONTRIBUTING.md found',
         suggestion: 'Consider adding contribution guidelines for open-source projects',
-      }, 'contributing');
+      }, 'contributing', presentButUnread(this._cfg, contributingFiles));
     } else {
       result.addCheck('docs:contributing', true);
     }
@@ -251,7 +271,7 @@ class DocumentationModule extends BaseModule {
         severity: 'warning',
         message: 'API routes found but no API documentation',
         suggestion: 'Add OpenAPI/Swagger spec or API.md documenting endpoints',
-      }, 'api-docs');
+      }, 'api-docs', presentButUnread(this._cfg, apiDocPaths));
     }
   }
 
