@@ -100,6 +100,14 @@ describe('ciSecurity — poisoning, OIDC, compromised actions', () => {
     assert.strictEqual(hit(r, 'artifact-poisoning').length, 0);
   });
 
+  it('compromised-actions.json: every entry carries a source URL and an asOf date', () => {
+    const { entries } = require('../src/core/data/compromised-actions.json');
+    assert.ok(entries.length > 0);
+    for (const e of entries) {
+      assert.match(e.source, /^https:\/\//, e.action);
+      assert.match(e.asOf, /^\d{4}-\d{2}-\d{2}$/, e.action);
+    }
+  });
   it('compromised: tj-actions tags up to 45.x and the malicious SHA FIRE', async () => {
     for (const ref of ['tj-actions/changed-files@v45', 'tj-actions/changed-files@v44.5.1', 'tj-actions/changed-files@v35.7.7-sec', 'tj-actions/changed-files@0e58ed8671d6b60d0890c21b07f8835ace038e67', 'tj-actions/changed-files@0e58ed8']) {
       assert.ok(compromisedAction(ref), ref);

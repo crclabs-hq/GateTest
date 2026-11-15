@@ -1,9 +1,10 @@
 {
-  "_comment": "Curated CI action supply-chain incidents. One entry per action; every entry carries its advisory URL. A reference fires when its tag is in the affected range or its commit is a listed malicious commit; a SHA pin that is not listed stays quiet. Add an entry only with the advisory's own affected range.",
+  "_comment": "Curated CI action supply-chain incidents. One entry per action; every entry carries its advisory URL. A reference fires when its tag is in the affected range or its commit is a listed malicious commit; a SHA pin that is not listed stays quiet. Every entry carries source (the advisory URL) and asOf (the date the entry was last checked against it). Add an entry only with the advisory's own affected range.",
   "entries": [
     {
       "action": "tj-actions/changed-files",
       "cve": "CVE-2025-30066",
+      "asOf": "2026-11-15",
       "source": "https://cisa.gov/news-events/alerts/2025/03/18/supply-chain-compromise-third-party-github-action-cve-2025-30066",
       "advisory": "https://github.com/advisories/GHSA-mrrh-fwg8-r2c3",
       "affectedTagsBefore": "46.0.1",
@@ -13,6 +14,7 @@
     {
       "action": "reviewdog/action-setup",
       "cve": "CVE-2025-30154",
+      "asOf": "2026-11-15",
       "source": "https://github.com/advisories/GHSA-qmg3-hpqr-gqvc",
       "advisory": "https://github.com/advisories/GHSA-qmg3-hpqr-gqvc",
       "affectedTags": ["v1"],
