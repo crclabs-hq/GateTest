@@ -107,8 +107,10 @@ describe('documentation: README links', () => {
   it('a relative link to a missing file still fires', async () => {
     assert.strictEqual(links(await run('[a](./gone.md)', {})).length >= 1, true);
   });
-  it('a root-absolute link is a site route: never fires, even with docs/x.md absent or present', async () => {
-    assert.strictEqual(links(await run('[a](/docs/x.md)', {})).length, 0);
+  // A git host renders a leading `/` in repository Markdown against the repo root (never the filesystem
+  // root): fires when docs/x.md is absent, quiet when present (tests/doc-links-root-absolute.test.js).
+  it('a root-absolute link resolves against the repo root: fires when absent, quiet when present', async () => {
+    assert.strictEqual(links(await run('[a](/docs/x.md)', {})).length >= 1, true);
     put(tmp, 'docs/x.md', '# x\n');
     assert.strictEqual(links(await run('[a](/docs/x.md)', {})).length, 0);
   });
