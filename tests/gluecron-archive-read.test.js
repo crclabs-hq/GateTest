@@ -172,7 +172,7 @@ describe('Gluecron-hosted load reads the host archive', () => {
   });
 
   it('archive over the size cap: falls back and says so', async () => {
-    script = [reply(200, { gz: archive({ 'a.js': 'A' }), headers: { 'Content-Length': String(600 * 1024 * 1024) } })];
+    script = [reply(200, { gz: archive({ 'a.js': 'A' }), headers: { 'Content-Length': String(50 * 1024 * 1024) } })];
     const r = await load(client(nodeCalls));
     assert.equal(r.source, 'api');
     assert.match(r.warning, /Archive read unavailable \(.*over the \d+-byte snapshot cap/);
