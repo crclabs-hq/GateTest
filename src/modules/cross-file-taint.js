@@ -89,6 +89,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -279,7 +280,7 @@ const GUARD_WALK_LIMIT = 80;
 const SQL_REASSIGN_RE = (v) => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`);
 const SQL_DECL_RE = (v) => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`);
 
-const SUPPRESS_TAINT_OK_RE = /\/\/\s*taint-ok\b/;
+const SUPPRESS_TAINT_OK_RE = marker('taint-ok', /\/\/\s*taint-ok\b/);
 
 // Parameterised-ORM imports — when one of these is imported in the file,
 // the `.query/.raw/.execute/.run/.all` sink is downgraded from error to

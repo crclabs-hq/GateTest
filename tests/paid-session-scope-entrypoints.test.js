@@ -128,7 +128,7 @@ const noLeak = (what) => {
 describe('a customer\'s paid run reads with no server credential from every entry point', () => {
   it('(a) the webhook scan job (runScanJob / runScan)', async () => {
     const { runScanJob } = require(path.join(ROOT, 'website', 'app', 'lib', 'scan-executor.ts'));
-    const out = await runScanJob({ jobId: 'job_1', sessionId: 'cs_1', paymentIntentId: 'pi_1', repoUrl: REPO, tier: 'scan_fix' });
+    const out = await runScanJob({ jobId: 'job_1', sessionId: 'cs_1', paymentIntentId: 'pi_1', repoUrl: REPO, tier: 'scan_fix', paid: true });
     assert.equal(out.skipped, false);
     assert.ok(out.result.error, 'the private repository is not checked, not read');
     noLeak('webhook job');
@@ -136,7 +136,7 @@ describe('a customer\'s paid run reads with no server credential from every entr
 
   it('(a2) a schemeless repository (as checkout stores it) is bound, parsed and scoped the same way: not "Invalid repository URL", still no host read', async () => {
     const { runScanJob } = require(path.join(ROOT, 'website', 'app', 'lib', 'scan-executor.ts'));
-    const out = await runScanJob({ jobId: 'job_2', sessionId: 'cs_1', paymentIntentId: 'pi_1', repoUrl: 'github.com/acme/widgets', tier: 'scan_fix' });
+    const out = await runScanJob({ jobId: 'job_2', sessionId: 'cs_1', paymentIntentId: 'pi_1', repoUrl: 'github.com/acme/widgets', tier: 'scan_fix', paid: true });
     assert.equal(out.skipped, false);
     assert.doesNotMatch(out.result.error || '', /Invalid repository URL/);
     noLeak('schemeless webhook job');

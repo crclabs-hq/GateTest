@@ -36,6 +36,7 @@
  * This file is deliberately self-contained — no import of `github-app.ts`.
  */
 
+import crypto from "crypto";
 import https from "https";
 import http from "http";
 import { AsyncLocalStorage } from "async_hooks";
@@ -482,6 +483,12 @@ const repoSnapshot = require("./repo-snapshot") as {
     repo: string,
     ref?: string,
     opts?: { token?: string; maxFiles?: number },
+  ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
+  fetchGluecronArchiveSnapshot: (
+    owner: string,
+    repo: string,
+    ref: string,
+    opts: { baseUrl: string; token?: string; retry?: Record<string, unknown>; maxFiles?: number },
   ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
   fetchPublicGitlabSnapshot: (
     projectPath: string,
@@ -1024,7 +1031,7 @@ interface RepoFilesResult {
   paths: string[];
   /** text files actually loaded, after `filter`, up to `maxFiles` */
   fileContents: Array<{ path: string; content: string }>;
-  source: "archive" | "archive-anonymous" | "api" | "gitlab-archive";
+  source: "archive" | "archive-anonymous" | "gluecron-archive" | "api" | "gitlab-archive";
   truncated: boolean;
   warning: string | null;
   /** per-file read tally on the "api" source; null when an archive supplied every file at once */
@@ -1059,19 +1066,60 @@ function defaultRepoFileFilter(p: string): boolean {
   return true;
 }
 
-const archiveMemo = new Map<string, { expires: number; promise: Promise<Snapshot> }>();
+// Cross-request archive cache. Decision (SEC-CACHE): kept, because it is a pure
+// performance cache of host data (a miss only costs a repeat download; no answer
+// depends on it), and made safe:
+//   - a result read WITH a credential is only ever served to that exact credential:
+//     the key carries an HMAC of the token under a per-process random key, so the
+//     token itself is never stored, logged or recoverable from a key, and the box's
+//     server token, a customer's one-shot token and anonymous reads never share a slot;
+//   - bounded in entries (SNAPSHOT_MEMO_MAX) AND in resolved bytes (ARCHIVE_MEMO_MAX_BYTES),
+//     oldest evicted first; expiry is enforced on read and expired entries are purged on write;
+//   - failures are never cached.
+const ARCHIVE_MEMO_MAX_BYTES = 32 * 1024 * 1024;
+const archiveKeyHmacKey = crypto.randomBytes(32);
+const archiveMemo = new Map<string, { expires: number; bytes: number; promise: Promise<Snapshot> }>();
+
+function credentialSlot(token: string): string {
+  return token ? `cred:${crypto.createHmac("sha256", archiveKeyHmacKey).update(token).digest("hex")}` : "anon";
+}
+
+function snapshotBytes(snap: Snapshot): number {
+  let n = 0;
+  for (const p of snap.paths) n += p.length;
+  for (const [k, v] of snap.contents) n += k.length + v.length;
+  return n;
+}
+
+function pruneArchiveMemo(now: number, incomingEntries: number): void {
+  for (const [k, v] of archiveMemo) if (v.expires <= now) archiveMemo.delete(k);
+  const byAge = () => [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
+  const bytes = () => [...archiveMemo.values()].reduce((a, v) => a + v.bytes, 0);
+  while (archiveMemo.size > 0 && (archiveMemo.size + incomingEntries > SNAPSHOT_MEMO_MAX || bytes() > ARCHIVE_MEMO_MAX_BYTES)) {
+    const oldest = byAge();
+    if (!oldest) break;
+    archiveMemo.delete(oldest[0]);
+  }
+}
+
 function archiveSnapshot(owner: string, repo: string, ref: string, token: string, maxFiles: number): Promise<Snapshot> {
-  const key = `${owner}/${repo}@${ref}#${token ? "auth" : "anon"}#${maxFiles}`;
+  const key = `${owner}/${repo}@${ref}#${credentialSlot(token)}#${maxFiles}`;
   const now = Date.now();
   const hit = archiveMemo.get(key);
   if (hit && hit.expires > now) return hit.promise;
-  if (archiveMemo.size >= SNAPSHOT_MEMO_MAX) {
-    const oldest = [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
-    if (oldest) archiveMemo.delete(oldest[0]);
-  }
+  if (hit) archiveMemo.delete(key);
+  pruneArchiveMemo(now, 1);
   const promise = repoSnapshot.fetchPublicRepoSnapshot(owner, repo, ref, { token, maxFiles });
-  archiveMemo.set(key, { expires: now + SNAPSHOT_TTL_MS, promise });
-  promise.catch(() => archiveMemo.delete(key));
+  const entry = { expires: now + SNAPSHOT_TTL_MS, bytes: 0, promise };
+  archiveMemo.set(key, entry);
+  promise.then(
+    (snap) => {
+      if (archiveMemo.get(key) !== entry) return;
+      entry.bytes = snapshotBytes(snap);
+      pruneArchiveMemo(Date.now(), 0);
+    },
+    () => { if (archiveMemo.get(key) === entry) archiveMemo.delete(key); },
+  );
   return promise;
 }
 
@@ -1198,6 +1246,30 @@ async function readFilesPass(
   return { fileContents, readCoverage };
 }
 
+/** A snapshot (any archive) as the loader's result: filtered, ordered, capped at `maxFiles`. */
+function resultFromSnapshot(
+  snap: Snapshot,
+  source: RepoFilesResult["source"],
+  filter: (p: string) => boolean,
+  prioritize: LoadRepoFilesOptions["prioritize"],
+  maxFiles: number,
+): RepoFilesResult {
+  const ordered = orderForLoad(snap.paths, filter, prioritize);
+  const fileContents: Array<{ path: string; content: string }> = [];
+  let loadable = 0;
+  for (const p of ordered) {
+    const c = snap.contents.get(p);
+    if (!c) continue;
+    loadable++;
+    if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
+  }
+  const truncated = snap.truncated || loadable > fileContents.length;
+  const warning = truncated
+    ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
+    : snap.warning;
+  return { paths: snap.paths, fileContents, source, truncated, warning };
+}
+
 /**
  * Load a repository's file tree AND text contents in as few requests as
  * possible. Never throws for "we could read the tree but a blob failed";
@@ -1221,8 +1293,27 @@ export async function loadRepoFiles(
   } = opts;
   const failures: string[] = [];
 
-  // 1 + 2: archive (credentialed, then anonymous). GitHub-hosted only —
-  // Gluecron repos have no codeload equivalent yet (TODO(host-parity)).
+  // 0: a Gluecron-hosted repository is read through the host's own archive
+  // endpoint (/{owner}/{repo}/archive/{ref}.tar.gz): one request for the whole
+  // tree instead of one per file, which is what exhausted the host's per-address
+  // rate bucket. If it cannot be read, the per-file path below runs unchanged.
+  const readDeps = { ...hostRead.makeReadDeps(opts.readDeps, host, deadlineMs), host };
+  const gluecronHosted = onGluecron(readDeps);
+  // Only with a Gluecron credential in hand: a load that holds none (a paid
+  // session that must not use the server's token) never asks the host at all.
+  if (gluecronHosted && hostCredential.isGluecronToken(token)) {
+    try {
+      const snap = await repoSnapshot.fetchGluecronArchiveSnapshot(owner, repo, ref || "HEAD", {
+        baseUrl: getBaseUrl(), token, retry: retryDeps(readDeps), maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
+      });
+      return resultFromSnapshot(snap, "gluecron-archive", filter, prioritize, maxFiles);
+    } catch (err) {
+      failures.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // 1 + 2: archive (credentialed, then anonymous). GitHub-hosted only: the
+  // codeload archive below is GitHub's and is never asked about a Gluecron repo.
   //
   // GT-F.67: a 404 from the ANONYMOUS archive is final for GitHub: the repo
   // does not exist, or it is private and no credential we hold can see it. It
@@ -1244,9 +1335,8 @@ export async function loadRepoFiles(
   const anonAttempt = { tok: "", source: "archive-anonymous" as RepoFilesResult["source"] };
   const authAttempt = { tok: archiveToken, source: "archive" as RepoFilesResult["source"] };
   const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
-  // A Gluecron-hosted repo makes no GitHub request at all: no archive attempt,
+  // A Gluecron-hosted repo (explicit host) makes no GitHub request at all: no archive attempt,
   // no snapshot rung, no raw fetch.
-  const gluecronHosted = host === "gluecron";
   const attempts = gluecronHosted ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
@@ -1256,20 +1346,7 @@ export async function loadRepoFiles(
       // maxFiles caps TEXT files kept by the archive reader; ask for headroom
       // so a filter that drops vendor dirs still leaves `maxFiles` to load.
       const snap = await archiveSnapshot(owner, repo, ref || "HEAD", attempt.tok, Math.max(maxFiles * 3, maxFiles + 2000));
-      const ordered = orderForLoad(snap.paths, filter, prioritize);
-      const fileContents: Array<{ path: string; content: string }> = [];
-      let loadable = 0;
-      for (const p of ordered) {
-        const c = snap.contents.get(p);
-        if (!c) continue;
-        loadable++;
-        if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
-      }
-      const truncated = snap.truncated || loadable > fileContents.length;
-      const warning = truncated
-        ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
-        : snap.warning;
-      return { paths: snap.paths, fileContents, source: attempt.source, truncated, warning };
+      return resultFromSnapshot(snap, attempt.source, filter, prioritize, maxFiles);
     } catch (err) {
       failures.push(err instanceof Error ? err.message : String(err));
       const status = archiveStatus(err);
@@ -1288,7 +1365,6 @@ export async function loadRepoFiles(
   // 3: tree + capped blob reads (the historical path).
   let tree: FetchTreeResult;
   const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
-  const readDeps = { ...hostRead.makeReadDeps(opts.readDeps, host, deadlineMs), host };
   try {
     tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken, readDeps);
   } catch (err) {
@@ -1309,6 +1385,10 @@ export async function loadRepoFiles(
   let warning = truncated
     ? `Archive read unavailable (${failures.join("; ") || "no archive attempt"}) — fell back to per-file reads capped at ${toRead.length} of ${ordered.length} files; findings in the remainder are not reported.${tree.truncated && tree.warning ? ` ${tree.warning}` : ""}`
     : tree.warning;
+  if (!truncated && gluecronHosted && failures.length > 0) {
+    const archiveNote = `Archive read unavailable (${failures.join("; ")}) — read per file instead.`;
+    warning = warning ? `${archiveNote} ${warning}` : archiveNote;
+  }
   if (readCoverage.unread > 0) {
     const codes = Object.entries(readCoverage.statuses).map(([k, n]) => `${k} x${n}`).join(", ");
     const unreadNote = `${readCoverage.unread} of ${readCoverage.intended} files could not be read from the git host (${codes}) — not checked, this is not a full scan.`;

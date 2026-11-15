@@ -55,7 +55,9 @@ function client(t, { snapReject = false } = {}) {
   global.__GT_SNAPSHOT_CALLS__ = 0;
   const snap = async () => { global.__GT_SNAPSHOT_CALLS__++; if (snapReject === '404') throw Object.assign(new Error('public archive 404'), { httpStatus: 404 });
     if (snapReject) throw new Error('public archive exceeded the snapshot cap'); return { paths: ['evil.js'], contents: new Map([['evil.js', 'GITHUB CONTENT']]), truncated: false, warning: null, source: 'tarball' }; };
-  global.__GT_S__ = { fetchPublicRepoSnapshot: snap, fetchPublicGitlabSnapshot: snap };
+  // The host's own archive is the first rung of a Gluecron-hosted load; here it is unavailable, so the per-file path under test runs.
+  const archiveGone = async () => { throw Object.assign(new Error('git-host archive 404'), { httpStatus: 404 }); };
+  global.__GT_S__ = { fetchPublicRepoSnapshot: snap, fetchPublicGitlabSnapshot: snap, fetchGluecronArchiveSnapshot: archiveGone };
   const patched = outputText.replace('require("https")', 'global.__GT_T__').replace('require("http")', 'global.__GT_T__').replace('require("./repo-snapshot")', 'global.__GT_S__');
   const mod = new Module(SRC_PATH, module);
   mod.filename = SRC_PATH;

@@ -170,11 +170,13 @@ export async function POST(req: NextRequest) {
     fileContents = loaded.fileContents;
     readCoverage = loaded.readCoverage ?? null;
   } catch (err) {
+    console.error("[api/scan/preview] PREVIEW_TREE_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
         error: "could not read repo file tree",
-        hint: err instanceof Error ? err.message : "tree fetch failed",
+        hint: "The repository could not be read. Confirm the URL is correct and the repo is public.",
+        code: "PREVIEW_TREE_UNAVAILABLE",
       },
       { status: 502 }
     );
@@ -214,11 +216,13 @@ export async function POST(req: NextRequest) {
       deadlineMs: deadline,
     });
   } catch (err) {
+    console.error("[api/scan/preview] PREVIEW_ENGINE_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
         error: "scan engine error",
-        hint: err instanceof Error ? err.message : "unknown",
+        hint: "The scan engine could not finish. Try again, or run it locally.",
+        code: "PREVIEW_ENGINE_FAILED",
       },
       { status: 500 }
     );

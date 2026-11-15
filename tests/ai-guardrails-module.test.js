@@ -88,8 +88,9 @@ test('module: no-op (passes config check) when no endpoint configured', async ()
   delete process.env.GATETEST_AI_GUARDRAILS_ENDPOINT;
   await m.run(result, makeConfig({}));
   assert.equal(result.checks.length, 1);
-  assert.equal(result.checks[0].id, 'ai-guardrails:config');
-  assert.equal(result.checks[0].passed, true);
+  assert.equal(result.checks[0].id, 'aiGuardrails:not-checked');
+  assert.equal(result.checks[0].passed, false);
+  assert.equal(result.checks[0].meta.notChecked, true);
 });
 
 test('module: no-op when env-var endpoint is empty string', async () => {
@@ -99,7 +100,7 @@ test('module: no-op when env-var endpoint is empty string', async () => {
   process.env.GATETEST_AI_GUARDRAILS_ENDPOINT = '';
   try {
     await m.run(result, makeConfig({}));
-    assert.equal(result.checks[0].id, 'ai-guardrails:config');
+    assert.equal(result.checks[0].id, 'aiGuardrails:not-checked');
   } finally {
     delete process.env.GATETEST_AI_GUARDRAILS_ENDPOINT;
   }
@@ -186,10 +187,16 @@ test('module: unreachable endpoint surfaces probe-error checks but does not cras
     categories: ['jailbreak'],
     timeoutMs: 1000,
   }));
+  // The probe errors stay visible (as before) and the module also says NOT CHECKED:
+  // every probe failed to reach the endpoint, so nothing was tested.
   const errors = result.checks.filter((c) => c.id.startsWith('ai-guardrails:probe-error'));
   assert.ok(errors.length >= 1, 'should report probe errors');
-  // Summary still fires.
   assert.ok(result.checks.some((c) => c.id === 'ai-guardrails:summary'));
+  const nc = result.checks.filter((c) => c.id === 'aiGuardrails:not-checked');
+  assert.equal(nc.length, 1, 'should report not-checked');
+  assert.equal(nc[0].passed, false);
+  assert.equal(nc[0].meta.notChecked, true);
+  assert.match(nc[0].meta.message, /Every probe of \d+ scenario\(s\) failed to reach the endpoint/);
 
   // Known Issue #42: this test fires every jailbreak scenario at a
   // connection-refused port. The probe promises reject as soon as the connect
@@ -216,5 +223,5 @@ test('module: empty category filter (after intersection with valid) skips all an
   }));
   // Filter intersection with valid CATEGORIES is empty → no-scenarios check.
   const ids = result.checks.map((c) => c.id);
-  assert.ok(ids.includes('ai-guardrails:no-scenarios'));
+  assert.ok(ids.includes('aiGuardrails:not-checked'));
 });

@@ -72,8 +72,20 @@ function exposedHandler(req, res) {
   }
   if (url === '/wp-login.php') return send(res, 200, '<form id="loginform">Lost your password</form>', 'text/html');
   if (url === '/wp-admin/') return send(res, 200, '<html>dashboard</html>', 'text/html');
-  // Every known-bad path is served — exposed backups, .env, .git, debug logs.
-  return send(res, 200, 'leaked', 'text/plain');
+  // Every known-bad path is served WITH the content of the file it names —
+  // exposed backups, .env, .git, debug logs (a bare 200 proves nothing; see
+  // tests/wp-probe-precision-exposure.test.js).
+  return send(res, 200, leakedBody(url), url.endsWith('.zip') ? 'application/zip' : 'text/plain');
+}
+
+function leakedBody(url) {
+  if (/wp-config/.test(url)) return "<?php\ndefine('DB_PASSWORD', 'hunter2');";
+  if (/\.sql$/.test(url)) return 'CREATE TABLE wp_users (id int);';
+  if (/\.zip$/.test(url)) return 'PK\x03\x04\x14\x00';
+  if (/\.git\/HEAD$/.test(url)) return 'ref: refs/heads/main\n';
+  if (/\.env/.test(url)) return 'DB_PASSWORD=hunter2\n';
+  if (/\/updraft\/$|snapshots\/$|backups\/$|logs\/$|duplicator\/$/.test(url)) return '<html><title>Index of /x</title></html>';
+  return 'leaked';
 }
 
 /** The same site, locked down: homepage only, everything else 404. */
@@ -198,7 +210,8 @@ describe('WP probes — a failed probe is not a clean result', () => {
     );
     assert.doesNotMatch(deadSummary, /0 exposure\(s\) found/);
     assert.match(deadSummary, /NOT CHECKED/);
-    assert.match(deadSummary, /all 26 probes/);
+    assert.match(deadSummary, /26 known-bad paths/);
+    assert.ok(dead.some((c) => c.name === 'wp-exposed-files:summary' && c.notChecked === true), 'the engine verdict needs the flag');
 
     const clean = await scan(WpExposedFiles, 'wpExposedFiles', hardenedUrl);
     const cleanSummary = summaryOf(clean, 'wp-exposed-files:summary');
@@ -240,12 +253,11 @@ describe('WP probes — a failed probe is not a clean result', () => {
     assert.match(summaryOf(dead, 'wp-backup:summary'), /NOT CHECKED/);
     assert.ok(dead.some((c) => c.name === 'wp-backup:not-checked'));
 
-    // The warning is REAL when we actually read the homepage and saw no plugin.
+    // A reachable site with no visible plugin is NOT a defect: host-level backups
+    // are invisible from outside. It is an info note, not a warning.
     const reachableNoPlugin = await scan(WpBackupValidation, 'wpBackupValidation', hardenedUrl);
-    assert.ok(
-      reachableNoPlugin.some((c) => c.name === 'wp-backup:no-plugin-detected' && c.passed === false),
-      'a reachable site with no backup plugin must still warn — the fix must not mute a true finding'
-    );
+    assert.ok(reachableNoPlugin.some((c) => c.name === 'wp-backup:plugin-not-visible' && c.passed === true));
+    assert.equal(blockingOf(reachableNoPlugin).length, 0);
 
     // ...and a detected plugin is still detected.
     const withPlugin = await scan(WpBackupValidation, 'wpBackupValidation', exposedUrl);

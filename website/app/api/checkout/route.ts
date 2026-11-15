@@ -177,7 +177,6 @@ export async function POST(req: NextRequest) {
     //     the stripe-webhook lifecycle handlers read).
     const params = tier.recurring
       ? new URLSearchParams({
-          "payment_method_types[0]": "card",
           mode: "subscription",
           "metadata[tier]": input.tier || "",
           "metadata[repo_url]": input.repoUrl || "",
@@ -197,7 +196,6 @@ export async function POST(req: NextRequest) {
           cancel_url: `${BASE_URL}/checkout/cancel`,
         })
       : new URLSearchParams({
-          "payment_method_types[0]": "card",
           mode: "payment",
           "payment_intent_data[metadata][tier]": input.tier || "",
           "payment_intent_data[metadata][repo_url]": input.repoUrl || "",

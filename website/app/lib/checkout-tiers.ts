@@ -91,7 +91,7 @@ export const TIERS: Record<string, ScanTier> = {
     recurring: true,
   },
   // MCP subscription — $29/mo. Key-based (no repo URL). Unlocks premium
-  // Eyes/Ears/Hands tools in the hosted MCP integration. Key delivered by
+  // the hosted MCP integration's premium tools. Key delivered by
   // email immediately after checkout. Craig-authorized 2026-07-04.
   mcp: {
     name: "GateTest MCP",

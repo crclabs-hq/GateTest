@@ -93,9 +93,17 @@ function jsonResponse(status, body) {
 /** Records every fetch (GitHub side). `world.archive(url, auth)` answers the archive requests. */
 function makeGithubFetch(world = {}) {
   const requests = [];
+  const gluecronRequests = [];
   const stub = async function fetchStub(url, options = {}) {
     const u = String(url);
     const auth = (options.headers || {}).Authorization || '';
+    // A Gluecron-hosted load first asks the host's own archive endpoint through
+    // fetch. That is a Gluecron request (it may carry the Gluecron credential),
+    // not a GitHub one: it is recorded apart so `requests` stays GitHub-only.
+    if (new URL(u).hostname === 'gluecron.com') {
+      gluecronRequests.push({ url: u, auth });
+      return archiveResponse(404);
+    }
     requests.push({ url: u, auth, method: options.method || 'GET' });
     if (u.startsWith('https://codeload.github.com/') || u.includes('/tarball/')) {
       return (world.archive || (() => archiveResponse(404)))(u, auth);
@@ -104,6 +112,7 @@ function makeGithubFetch(world = {}) {
     return jsonResponse(404, { message: 'Not Found' });
   };
   stub.requests = requests;
+  stub.gluecronRequests = gluecronRequests;
   return stub;
 }
 
@@ -216,6 +225,8 @@ describe('the Gluecron token never reaches a github.com host', () => {
       // still gets the credential" is the block below.
       assert.strictEqual(gh.requests.length, 0, `GitHub must not be asked: ${JSON.stringify(gh.requests)}`);
       assert.deepStrictEqual(gh.requests.map((r) => r.url), []);
+      const archiveAsked = gh.gluecronRequests.map((r) => `${r.url} ${r.auth}`);
+      assert.deepStrictEqual(archiveAsked, [`https://gluecron.com/acme/hosted/archive/HEAD.tar.gz Bearer ${secret}`], 'the host archive is asked first, with the Gluecron credential');
 
       // The Gluecron host still gets it, on the ping, the tree and the blob.
       const glcReads = gluecron.requests.filter((r) => /\/(tree|contents)\//.test(r.path));

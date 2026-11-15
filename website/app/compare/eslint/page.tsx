@@ -4,8 +4,10 @@ import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "GateTest vs ESLint — what a syntax-tree linter does not check",
   description:
     `ESLint is one tool. GateTest is ${TOTAL_MODULES}. Security, performance, accessibility, visual regression, mutation testing, AI code review — all in one gate. AI auto-fix at the Scan + Fix tier and above.`,
@@ -29,7 +31,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const faqItems = [
   {
@@ -112,9 +114,7 @@ export default function EsLintPage() {
         }
         actions={
           <>
-            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
-              Scan My Repo — From $29
-            </Link>
+            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
             <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -254,15 +254,10 @@ export default function EsLintPage() {
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
             Keep ESLint in your editor. Add GateTest to your CI gate for everything ESLint can&rsquo;t see.
           </p>
-          <Link
-            href="/playground"
-            className="btn-cta inline-flex items-center justify-center px-8 py-4"
-          >
-            Scan My Repo — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
-          </p>
+          </p></PaidOnly>
         </section>
         <ComparisonReviewed slug="eslint" />
       </div>

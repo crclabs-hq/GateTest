@@ -3,8 +3,10 @@ import Link from "next/link";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { SalesGate } from "@/app/components/SalesGate";
+import { siteUrl } from "@/app/lib/site-url";
 
 export const metadata: Metadata = {
+  alternates: { canonical: siteUrl("/github/installed") },
   title: "GateTest Installed — You're All Set",
   description: "GateTest is now running the free deterministic gate on your repos on every push and PR.",
 };

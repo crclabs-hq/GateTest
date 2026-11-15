@@ -13,6 +13,8 @@ import StatTiles from '../components/site/StatTiles';
 import { siteUrl } from "@/app/lib/site-url";
 
 export const metadata: Metadata = {
+  // Not a working feature yet: reachable, not indexed (reversible).
+  robots: { index: false, follow: true },
   alternates: { canonical: siteUrl("/fixes") },
   title: 'Fixed by GateTest — Public Fix Registry',
   description: 'Every bug, vulnerability, and code issue fixed by GateTest — public proof from real repos.',

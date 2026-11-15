@@ -62,6 +62,7 @@
  */
 
 import crypto from "crypto";
+import { isPlainObject } from "@/app/lib/json-body";
 import { NextRequest } from "next/server";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { trackFunnel } from "@/app/lib/adoption-track";
@@ -189,6 +190,7 @@ export async function POST(req: NextRequest) {
   } catch {
     return new Response(JSON.stringify({ error: "Invalid JSON body" }), { status: 400 });
   }
+  if (!isPlainObject(body)) return new Response(JSON.stringify({ error: "Invalid JSON body" }), { status: 400 });
 
   const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
   // The parsed hostname decides the platform (repo-url.js); this surface reads

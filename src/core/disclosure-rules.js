@@ -1,4 +1,5 @@
 'use strict';
+const { marker } = require('./inline-markers');
 
 /**
  * Credential-exposure and disclosure rules — built against Tallrig's bug
@@ -278,7 +279,7 @@ function isDecisionUse(line, start, end) {
 
 // An explicit suppression on the line or the line above, for a surface the
 // rule cannot see is internal (a loopback-only service).
-const LEAK_OK_RE = /\berror-detail-ok\b/;
+const LEAK_OK_RE = marker('error-detail-ok', /\berror-detail-ok\b/);
 
 // A response body, not a redirect or a TRPCError (upstream-error-leak owns
 // those), and not `r.json()` — a client parsing a reply.

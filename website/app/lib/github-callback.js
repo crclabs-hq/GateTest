@@ -732,6 +732,13 @@ function publicCommentBasis(scanResult, mode) {
  *   null when this scan is not one the free comment may speak for
  */
 function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'advisory', opts = {}) {
+  // Config softening: when committed config softened the owner's run, the worker re-ran the scan untrusted for
+  // this view (engineMeta.trust.publicView). The comment, including whether it may speak at all, is that run's.
+  const pv = scanResult && scanResult.engineMeta && scanResult.engineMeta.trust && scanResult.engineMeta.trust.publicView;
+  if (pv && Array.isArray(pv.findings) && pv.engineMeta && typeof pv.engineMeta === 'object') {
+    const cut = pv.truncated === true ? { ...pv.engineMeta, trust: { ...pv.engineMeta.trust, suppressed: [], suppressedTruncated: false, publicViewTruncated: { carried: pv.findings.length, total: pv.total } } } : pv.engineMeta;
+    scanResult = { ...scanResult, findings: pv.findings, findingSummary: pv.findingSummary || scanResult.findingSummary, engineMeta: cut };
+  }
   const basis = publicCommentBasis(scanResult, mode);
   if (!basis) return null;
   const [owner = '', repoName = ''] = String(repository || '').split('/');
@@ -747,7 +754,9 @@ function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'adv
     && Boolean(trustRecord) && Array.isArray(trustRecord.suppressed)
     && trustRecord.suppressed.some((f) => f && typeof f.inDiff === 'boolean'));
   const view = publicView(scanResult.findings, trustRecord, { placement: attributed ? 'diff' : 'none' });
-  const note = view.note;
+  const note = trustRecord && trustRecord.publicViewTruncated
+    ? { line: `${view.note.line ? `${view.note.line} ` : ''}Not checked: only the first ${trustRecord.publicViewTruncated.carried} of ${trustRecord.publicViewTruncated.total} findings are considered here.`, loud: true }
+    : view.note;
   // ADR-011: the free comment never lists a licensed module's findings; it
   // counts the ones it would have listed and says so once, in the footer.
   const scoped = attributed ? newFindings : (x) => x;

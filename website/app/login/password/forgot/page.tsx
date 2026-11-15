@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { safeNext } from "@/app/lib/session-gate";
 import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/components/PasswordAuthShell";
+import { siteUrl } from "@/app/lib/site-url";
 
 /**
  * /login/password/forgot — ask for a reset link.
@@ -14,6 +15,7 @@ import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/co
  */
 
 export const metadata: Metadata = {
+  alternates: { canonical: siteUrl("/login/password/forgot") },
   title: "Forgot password — GateTest",
   description: "Get a link to reset your GateTest password.",
   robots: { index: false, follow: true },

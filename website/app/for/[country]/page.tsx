@@ -11,6 +11,11 @@ import {
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly, SalesLine } from "@/app/components/ScanCta";
+import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { tierPrice } from "@/app/lib/format-price";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 interface PageParams {
   params: Promise<{ country: string }>;
@@ -19,7 +24,7 @@ interface PageParams {
 // Total live module count — keep in sync with CLAUDE.md VERSION section.
 // tests/marketing-country-pages.test.js asserts this equals the measured
 // `gatetest --list` count, so it cannot quietly go stale.
-const MODULE_COUNT = 124;
+const MODULE_COUNT = TOTAL_MODULES;
 
 export async function generateStaticParams(): Promise<{ country: string }[]> {
   return getAllCountrySlugs().map((country) => ({ country }));
@@ -38,7 +43,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
     160,
   );
   const canonical = `/for/${data.slug}`;
-  return {
+  return withDefaultOgImage({
     title,
     description,
     keywords: [
@@ -62,7 +67,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
       title,
       description,
     },
-  };
+  });
 }
 
 function truncate(s: string, max: number): string {
@@ -139,12 +144,12 @@ export default async function CountryPage({ params }: PageParams) {
     applicationCategory: "DeveloperApplication",
     operatingSystem: "Cross-platform",
     description: `${MODULE_COUNT} GateTest modules tuned for ${data.name} compliance with ${data.primaryRegulation}.`,
-    offers: {
+    offers: offersWhenOpen({
       "@type": "Offer",
-      price: "29",
+      price: schemaPrice("quick"),
       priceCurrency: "USD",
       url: `${SITE_URL}/scan`,
-    },
+    }),
     publisher: {
       "@type": "Organization",
       name: "GateTest",
@@ -208,9 +213,7 @@ export default async function CountryPage({ params }: PageParams) {
         lede={data.whyGateTestFits}
         actions={
           <>
-            <Link href="/scan" className="btn-cta px-6 py-3 text-sm">
-              Run a scan — from $29
-            </Link>
+            <ScanCta href="/scan" className="btn-cta px-6 py-3 text-sm" label="Run a scan" />
             <Link href="/modules" className="btn-secondary px-6 py-3 text-sm">
               See compliance modules
             </Link>
@@ -338,13 +341,14 @@ export default async function CountryPage({ params }: PageParams) {
       </Section>
 
       {/* Pricing strip */}
-      <Section title="Pricing" lede="Starting at $29 USD — one-time, charged via Stripe at checkout.">
+      <Section title="Pricing" lede={<PaidOnly>{`Starting at ${tierPrice("quick")} USD — one-time, charged via Stripe at checkout.`}</PaidOnly>}>
+        <SalesLine className="mb-4" />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
-            { tier: "Quick", price: "$29", modules: "4 modules" },
-            { tier: "Full", price: "$99", modules: `All ${MODULE_COUNT} modules — scan only` },
-            { tier: "Scan + Fix", price: "$199", modules: "+ AI auto-fix PR + pair review" },
-            { tier: "Forensic", price: "$399", modules: "+ per-finding diagnosis + CISO report" },
+            { tier: "Quick", price: tierPrice("quick"), modules: "4 modules" },
+            { tier: "Full", price: tierPrice("full"), modules: `${FULL_SCAN_MODULES} of ${MODULE_COUNT} modules — scan only` },
+            { tier: "Scan + Fix", price: tierPrice("scan_fix"), modules: "+ AI auto-fix PR + pair review" },
+            { tier: "Forensic", price: tierPrice("nuclear"), modules: "+ per-finding diagnosis + CISO report" },
           ].map((p) => (
             <div key={p.tier} className="card p-5">
               <div className="text-xs uppercase tracking-wider text-muted mb-2">{p.tier}</div>
@@ -375,11 +379,9 @@ export default async function CountryPage({ params }: PageParams) {
             Try it on your own repo
           </h2>
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            $29 Quick scan, no signup. One-time charge per scan — no subscription required (Continuous, $49/mo, is optional if you want every push scanned).
+            <PaidOnly closed={<>Free preview scan, no signup.</>}>$29 Quick scan, no signup. One-time charge per scan — per-scan tiers need no subscription (Continuous, $49/mo, is optional if you want every push scanned).</PaidOnly>
           </p>
-          <Link href="/scan" className="btn-cta px-8 py-4">
-            Run a {data.name} scan — $29
-          </Link>
+          <ScanCta href="/scan" className="btn-cta px-8 py-4" label={`Run a ${data.name} scan`} from={false} />
         </div>
 
         <p className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-muted">

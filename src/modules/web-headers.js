@@ -57,6 +57,7 @@
  */
 
 const fs = require('fs');
+const { honoured } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -64,6 +65,7 @@ const { CSP_UNSAFE_EVAL_TOKEN } = require('../core/reliability/url-prober');
 // One definition of directive-aware `unsafe-inline` classification (issue
 // #681 item 3), shared with src/scanners/server-scanner.js.
 const { classifyUnsafeInline } = require('../core/csp-analyzer');
+const { duplicateHeaderChecks } = require('./web-headers-duplicates');
 
 // A line whose first non-whitespace characters are a comment marker. Used
 // to skip lines like `// NO 'unsafe-eval'` before the CSP token check runs
@@ -229,6 +231,8 @@ function liveHeaderChecks(headers) {
       suggestion: 'Echo the request\'s Origin back only for a maintained allow-list, or drop Allow-Credentials.',
     });
   }
+
+  findings.push(...duplicateHeaderChecks(headers));
 
   return findings;
 }
@@ -419,7 +423,7 @@ class WebHeadersModule extends BaseModule {
 
       // Suppressor: `// web-headers-ok` on same line or previous line
       const prevLine = i > 0 ? lines[i - 1] : '';
-      if (/\bweb-headers-ok\b/.test(line) || /\bweb-headers-ok\b/.test(prevLine)) continue;
+      if (honoured('web-headers-ok', /\bweb-headers-ok\b/.test(line) || /\bweb-headers-ok\b/.test(prevLine))) continue;
 
       // A comment line ("// NO 'unsafe-eval'") mentions the directive
       // without setting it — do not let it fire the CSP token checks below.

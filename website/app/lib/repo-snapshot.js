@@ -31,6 +31,7 @@
 
 const zlib = require("node:zlib");
 const { githubCredential, bearerHeaderFor } = require("./host-credential");
+const { readWithRetry } = require("./host-read");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
@@ -351,10 +352,110 @@ async function fetchPublicGitlabSnapshot(projectPath, ref, opts = {}) {
   }
 }
 
+// ── Merjax / Gluecron archive (host-parity with the GitHub tarball above) ───
+// One request for the whole tree instead of one read per file: all of
+// GateTest's requests leave one address and share one rate bucket on the host,
+// and a per-file scan exhausted it (measured 2026-11-14: 429 on tree, base and
+// commit status). The host allows one archive in flight per client address and
+// answers 429/503 + Retry-After when busy; that is retried, not a failure.
+// Entries are wrapped in one "{repo}-{short}/" directory, which parseTar strips.
+
+const ARCHIVE_TIMEOUT_MS = 120_000;
+const MAX_REDIRECTS = 3;
+const ARCHIVE_RETRY_POLICY = Object.freeze({ maxAttempts: 6, maxTotalWaitMs: 60_000 });
+
+function gluecronArchiveUrl(baseUrl, owner, repo, ref) {
+  const refPath = String(ref || "HEAD").split("/").map(encodeURIComponent).join("/");
+  return `${String(baseUrl).replace(/\/+$/, "")}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/archive/${refPath}.tar.gz`;
+}
+
+/** One request, following redirects by hand: the credential is re-decided for
+ *  every hop (bearerHeaderFor), so it never reaches another origin. */
+async function archiveRequest(startUrl, token, fetchImpl, signal) {
+  let url = startUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...bearerHeaderFor(url, token) };
+    const res = await fetchImpl(url, { headers, redirect: "manual", signal });
+    const location = res.status >= 300 && res.status < 400 ? res.headers && res.headers.get && res.headers.get("location") : null;
+    if (!location) return res;
+    url = new URL(location, url).toString();
+  }
+  return { status: 508, headers: { get: () => null } };
+}
+
+/** Read a response body to a Buffer, stopping at `maxBytes`. */
+async function readCapped(res, maxBytes, label, ac) {
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > maxBytes) throw new Error(`${label} is ${declared} bytes compressed — over the ${maxBytes}-byte snapshot cap`);
+  const chunks = [];
+  let total = 0;
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) { ac.abort(); throw new Error(`${label} exceeded the ${maxBytes}-byte snapshot cap`); }
+      chunks.push(Buffer.from(value));
+    }
+  } else {
+    const ab = await res.arrayBuffer();
+    total = ab.byteLength;
+    if (total > maxBytes) throw new Error(`${label} exceeded the ${maxBytes}-byte snapshot cap`);
+    chunks.push(Buffer.from(ab));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+/**
+ * Download + parse a repository from a Merjax/Gluecron archive.
+ *
+ * @param {string} owner @param {string} repo @param {string} ref commit sha or branch
+ * @param {{baseUrl:string, token?:string, fetchImpl?:Function, retry?:object, maxBytes?:number, maxFileBytes?:number, maxFiles?:number}} opts
+ *   `retry` is host-read's readWithRetry deps (deadlineMs absolute, sleep, now, onThrottle, policy).
+ * @returns {Promise<{ paths: string[], contents: Map<string,string>, truncated: boolean, warning: string|null, source: 'gluecron-archive' }>}
+ * @throws Error with `.httpStatus` when the host refused (404, or 429/503 after the retries).
+ */
+async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
+  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes = DEFAULT_MAX_BYTES, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES } = opts;
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid repository name ${owner}/${repo}`);
+  if (!baseUrl) throw new Error("fetchGluecronArchiveSnapshot: a base URL is required");
+  const label = `git-host archive for ${owner}/${repo}@${ref}`;
+  const url = gluecronArchiveUrl(baseUrl, owner, repo, ref);
+  const now = retry.now || Date.now;
+  const budget = retry.deadlineMs ? Math.max(1, retry.deadlineMs - now()) : ARCHIVE_TIMEOUT_MS;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), Math.min(budget, ARCHIVE_TIMEOUT_MS));
+  try {
+    const policy = { ...ARCHIVE_RETRY_POLICY, ...(retry.policy || {}) };
+    const got = await readWithRetry(() => archiveRequest(url, token, fetchImpl, ac.signal), { ...retry, policy });
+    if (got.kind !== "ok") {
+      const status = typeof got.status === "number" ? got.status : undefined;
+      throw httpError(`${label} ${got.kind === "absent" ? "not found (404) — the host has no such repository or ref, or no archive route" : `unavailable (${got.error || "no answer"}) after ${got.attempts} attempt(s)`}`, status);
+    }
+    const gz = await readCapped(got.response, maxBytes, label, ac);
+    let tar;
+    try {
+      tar = zlib.gunzipSync(gz, { maxOutputLength: maxBytes * 8 });
+    } catch (err) {
+      throw new Error(`${label} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`);
+    }
+    const { entries, allPaths, truncated } = parseTar(tar, { maxFileBytes, maxFiles });
+    const contents = new Map();
+    for (const [p, b] of entries) contents.set(p, b.toString("utf8"));
+    const warning = truncated ? `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.` : null;
+    return { paths: allPaths, contents, truncated, warning, source: "gluecron-archive" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
   fetchPublicRepoSnapshot,
   parseTar,
   tarballUrl,
+  fetchGluecronArchiveSnapshot,
+  gluecronArchiveUrl,
   fetchPublicGitlabSnapshot,
   gitlabTarballUrl,
   isValidGitlabProjectPath,
