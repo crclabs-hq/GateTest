@@ -177,12 +177,17 @@ describe('fix route: the session is bound to its repository and consumed', () =>
     assert.equal((await j(await POST(req(fixBody())))).body.reason, 'attempts_exhausted');
   });
 
-  it('the URL parser and the route regex must agree on the HOST: a github URL that merely mentions the other host is refused', async () => {
+  it('the route reads the host from the same exact-host parser the binding uses: a github URL whose fragment merely mentions the other host is that github repository, and a different repository is refused', async () => {
     const trick = `${A}#gluecron.com/acme/widgets`;
-    assert.deepEqual(await j(await loadFix()(req(fixBody({ repoUrl: trick })))).then((r) => [r.status, r.body.reason]), [400, 'target_mismatch']);
+    // the fragment is not the host: this IS github acme/widgets, so it passes the binding and stops at the credential check
+    const same = await j(await loadFix()(req(fixBody({ repoUrl: trick }))));
+    assert.deepEqual([same.status, same.body.reason], [403, 'no_proving_credential']);
+    claimTable.clear();
+    // a different repository carrying the bound one in its fragment is refused before any work
+    const other = await j(await loadFix()(req(fixBody({ repoUrl: 'https://github.com/acme/widgets-evil#github.com/acme/widgets' }))));
+    assert.deepEqual([other.status, other.body.reason], [403, 'target_mismatch']);
     assert.equal(calls.resolveRepoAuth.length, 0);
-    const row = claimTable.get('cs_1|fix');
-    assert.deepEqual(row && [row.status, row.attempts], ['failed', 0], 'refused before any work: claim freed, no try used');
+    assert.equal(claimTable.get('cs_1|fix'), undefined, 'refused at the binding, before any claim');
   });
 
   it('a run in progress is not started a second time', async () => {

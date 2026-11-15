@@ -51,7 +51,7 @@ afterEach(async () => {
   delete process.env.GLUECRON_BASE_URL; delete process.env.GLUECRON_API_TOKEN;
 });
 
-const load = (token) => g.loadRepoFiles('ccantynz', 'private-op-repo', 'HEAD', token, { maxFiles: 10 });
+const load = (token, host = 'github') => g.loadRepoFiles('ccantynz', 'private-op-repo', 'HEAD', token, { maxFiles: 10, host });
 
 describe('a github target read with no server credential', () => {
   it('anonymous: a repository that exists only on the git host is not read, and no request reaches that host', async () => {
@@ -85,14 +85,14 @@ describe('a github target read with no server credential', () => {
 
 describe('a gluecron target read with no server credential', () => {
   it('uses the supplied Gluecron credential, never the env token', async () => {
-    const r = await g.withoutServerCredential('gluecron', CUSTOMER_GLC, () => load(CUSTOMER_GLC));
+    const r = await g.withoutServerCredential('gluecron', CUSTOMER_GLC, () => load(CUSTOMER_GLC, 'gluecron'));
     assert.equal(r.fileContents[0].content, 'operator-only file');
     assert.ok(hostSeen.length > 0);
     assert.ok(hostSeen.every((h) => h.auth === `Bearer ${CUSTOMER_GLC}`), JSON.stringify(hostSeen));
   });
 
   it('with no Gluecron credential the host is not asked and nothing falls back to GitHub', async () => {
-    await assert.rejects(() => g.withoutServerCredential('gluecron', '', () => load('')));
+    await assert.rejects(() => g.withoutServerCredential('gluecron', '', () => load('', 'gluecron')));
     assert.deepEqual(hostSeen, []);
     assert.deepEqual(ghSeen, [], 'a repository on the other host is never read from GitHub');
   });
@@ -100,7 +100,7 @@ describe('a gluecron target read with no server credential', () => {
 
 describe('CONTROL: the operator path keeps today\'s behaviour', () => {
   it('no scope: the server token reads the repository from the git host', async () => {
-    const r = await load('');
+    const r = await load('', 'gluecron');
     assert.equal(r.fileContents[0].content, 'operator-only file');
     assert.ok(hostSeen.length > 0 && hostSeen.every((h) => h.auth === `Bearer ${SERVER_TOKEN}`), JSON.stringify(hostSeen));
   });
@@ -112,6 +112,6 @@ describe('the no-credential message blames the right party', () => {
   });
   it('CONTROL: unscoped, with no credential configured, keeps today\'s text', async () => {
     delete process.env.GLUECRON_API_TOKEN;
-    await assert.rejects(() => g.fetchTree('o', 'r', 'HEAD', CUSTOMER_GLC), (e) => /no git-host credential configured/.test(e.message) && /our configuration/.test(e.message));
+    await assert.rejects(() => g.fetchTree('o', 'r', 'HEAD', CUSTOMER_GLC, { host: 'gluecron' }), (e) => /no git-host credential configured/.test(e.message) && /our configuration/.test(e.message));
   });
 });
