@@ -104,11 +104,13 @@ describe('robots: bounded by construction', () => {
     const b2 = gm.newBudget();
     assert.equal(patternMatches(longPrefix, `${longPrefix}/deeper`, b2), true);
     assert.equal(b2.capped, false);
-    // a too-long path: an unanchored wildcard rule is judged on the first 8,192 chars, an anchored one fails; both flagged
+    // a too-long path: DOS-GLOB-2 made this uniform. Neither an unanchored nor an anchored wildcard rule is
+    // evaluated (no truncation); the budget says capped + 'path-too-long' and isAllowed fails closed on a Disallow.
     const huge = `/a/${'b'.repeat(9000)}`;
     const b3 = gm.newBudget();
-    assert.equal(patternMatches('/a/*', huge, b3), true);
+    assert.equal(patternMatches('/a/*', huge, b3), false);
     assert.equal(b3.capped, true);
+    assert.equal(b3.reason, 'path-too-long');
     const b4 = gm.newBudget();
     assert.equal(patternMatches('/a/*$', huge, b4), false);
     assert.equal(b4.capped, true);

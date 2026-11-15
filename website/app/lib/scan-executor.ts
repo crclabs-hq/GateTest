@@ -105,6 +105,8 @@ export interface ScanResult {
   filesAnalysed?: number;
   filesInRepo?: number;
   coverageTruncated?: boolean;
+  /** files the host refused or failed to serve (429 / 5xx / network): unread, not absent. gate-verdict.js reads it so the scan is partial / not checked, never passed. */
+  readCoverage?: { intended: number; unread: number; statuses: Record<string, number>; unreadPaths: string[] } | null;
   engine?: "cli" | "runTier";
   /** ranked + cross-module-deduped findings (CLI engine tiers) */
   findings?: Array<RankedFinding & { inDiff?: boolean; inChangedFile?: boolean }>;
@@ -361,21 +363,23 @@ export async function runScan(
     return runGitlabScan(projectPath, ref, tier, startTime, opts.modules);
   }
 
-  // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
-  // links work in either form during the migration window.
-  // Exact-host parser (repo-url.js, the one the scan route uses): the old unanchored regexes
-  // read "github.com/a/b#gluecron.com/x/y" as the OTHER host's x/y.
+  // The URL's PARSED host decides which platform is read (repo-url.js, the one
+  // definition); anything it does not recognise is invalid, never a guess.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
     return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)");
   }
+  const { owner, repo, host } = parsedRepo;
 
-  const owner = parsedRepo.owner;
-  const repo = parsedRepo.repo;
-
+  // The host is a fact of the job: the URL carries it (scan-worker builds it from
+  // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
+  // never touches a GitHub host, and a GitHub-hosted one never touches Gluecron.
   // A caller that supplies a credential (the paid-scan job: App installation or anonymous) never
   // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
-  const auth = opts.credential ?? await resolveRepoAuth(owner, repo);
+  const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
+  if (!opts.credential && host === "gluecron" && !auth.token) {
+    return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);
+  }
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
   const token = auth.token || "";
@@ -392,11 +396,12 @@ export async function runScan(
       maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs,
+      host,
       branchRef: opts.branchRef,
     });
     // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
     // on any rung (gluecron-client.ts withoutServerCredential).
-    loaded = await (opts.credential ? withoutServerCredential(parsedRepo.host, token, load) : load());
+    loaded = await (opts.credential ? withoutServerCredential(host, token, load) : load());
   } catch (err) {
     // A host read that failed keeps its real reason (AUDIT-4): the repository was
     // NOT checked: not a finding about it and not a clean result. Credential and
@@ -446,13 +451,27 @@ export async function runScan(
   // With no base (first push, force-push, unreadable base) the whole repo
   // is enforced and the verdict says so.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
-  if (baseRef && engineTier) {
+  // The base load is a refinement: skipped when the head load already lost
+  // files to the host (the host is struggling) or the deadline has passed, so
+  // a hanging host cannot cost the head load AND a second one (a double run
+  // past the stuck-row threshold).
+  const headUnread = loaded.readCoverage ? loaded.readCoverage.unread : 0;
+  if (baseRef && engineTier && headUnread === 0 && Date.now() < deadlineMs) {
     try {
-      const baseLoaded = await loadRepoFiles(owner, repo, baseRef, token, {
+      const loadBase = () => loadRepoFiles(owner, repo, baseRef, token, {
         maxFiles: ENGINE_MAX_FILES,
         prioritize: prioritizeManifest,
         deadlineMs,
+        host,
       });
+      // The base commit is read under the same rule as the head: a caller-supplied
+      // credential means NO server credential on any rung.
+      const baseLoaded = await (opts.credential ? withoutServerCredential(host, token, loadBase) : loadBase());
+      // A base tree that could not be read in full would make every unread file
+      // look "new in this change"; unattributed is the honest answer.
+      if (baseLoaded.readCoverage && baseLoaded.readCoverage.unread > 0) {
+        throw new Error(`${baseLoaded.readCoverage.unread} base files could not be read from the git host`);
+      }
       const baseByPath = new Map(baseLoaded.fileContents.map((f) => [f.path, f.content]));
       changedFiles = new Map();
       for (const f of fileContents) {
@@ -502,6 +521,7 @@ export async function runScan(
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
     coverageTruncated: loaded.truncated,
+    readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     engine: engineUsed,
     findings: findings ? findings.map(attribute) : findings,
     findingSummary,
@@ -530,14 +550,16 @@ export async function runScanJob(params: {
   scanId?: string;
   customerEmail?: string;
   tierPriceUsd?: number;
+  /** What Stripe's session says (payment_status === "paid"). Required: no caller may assume it. */
+  paid: boolean;
 }): Promise<{ skipped: boolean; reason?: string; result?: ScanResult }> {
-  const { jobId, sessionId, paymentIntentId, repoUrl, tier, scanId, customerEmail, tierPriceUsd } = params;
+  const { jobId, sessionId, paymentIntentId, repoUrl, tier, scanId, customerEmail, tierPriceUsd, paid } = params;
 
   if (!STRIPE_SECRET_KEY) {
     return { skipped: true, reason: "stripe_not_configured" };
   }
 
-  const decision = decidePaidSession({ capability: "scan", session: { paid: true, tier, repoUrl }, target: { repoUrl } });
+  const decision = decidePaidSession({ capability: "scan", session: { paid: paid === true, tier, repoUrl }, target: { repoUrl } });
   if (!decision.ok) return { skipped: true, reason: `not_entitled:${decision.reason}` };
   let claimed: { state: string; reason?: string };
   try {

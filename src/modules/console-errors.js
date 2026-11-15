@@ -43,6 +43,7 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 
 // Matched against the error/warning TEXT. Deliberately narrow (specific
@@ -152,7 +153,7 @@ class ConsoleErrorsModule extends BaseModule {
 
     let browser;
     try {
-      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
+      browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
       this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;

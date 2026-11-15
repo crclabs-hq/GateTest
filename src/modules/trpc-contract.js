@@ -61,6 +61,7 @@
 'use strict';
 
 const fs   = require('fs');
+const { honoured } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
@@ -394,7 +395,7 @@ class TRPCContractDrift extends BaseModule {
         if (!bindingIsTrpcClient(content, obj)) continue;
         const lineNo   = content.slice(0, cm.index).split(/\r?\n/).length;
         const lineText = lines[lineNo - 1] || '';
-        if (lineText.includes('// trpc-ok')) continue;
+        if (honoured('trpc-ok', lineText.includes('// trpc-ok'))) continue;
         // A usage example in a JSDoc block is prose about a call, not a call
         // (`@trpc/react-query`'s rsc.tsx documents `trpc.post.get.useQuery`).
         if (this._isCommentLine(lineText)) continue;

@@ -4,7 +4,9 @@
  */
 
 const BaseModule = require('./base-module');
+const { honoured } = require('../core/inline-markers');
 const { findRepoRoot } = require('../core/repo-root');
+const { gitignoreCovers } = require('../core/gitignore-covers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -117,6 +119,8 @@ const JSX_FILE_RE = /\.[jt]sx$/i;
 const PUBLISHABLE_KEY_RE = /^pk_(?:live|test)_[A-Za-z0-9]+$/;
 const ALGOLIA_KEY_RE = /^[a-f0-9]{32}$/;
 const SEARCH_CONFIG_WINDOW = 6;
+// Tokens in a key's own name that mean it is NOT the public search key.
+const PRIVILEGED_KEY_TOKENS = new Set(['admin', 'write', 'secret', 'master', 'private']);
 
 /**
  * Files whose whole purpose is to hold key material. The line-pattern loop
@@ -196,9 +200,41 @@ const VENDOR_SHAPED_TYPES = new Set([
  * placeholder someone will replace in place, and stays an error.
  */
 const PUBLISHED_EXAMPLE_CREDENTIALS = new Set([
+  // Exact strings only (never a pattern, never the word EXAMPLE alone): a key
+  // one character different is a real-shaped key and still fires.
+  // AWS IAM user guide, "Access keys": https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html
   'AKIAIOSFODNN7EXAMPLE',
   'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+  // AWS CLI v1 guide, "Configuration and credential file settings" (the [user1] profile example):
+  // https://docs.aws.amazon.com/cli/v1/userguide/cli-configure-files.html
+  'AKIAI44QH8DHBEXAMPLE',
+  'je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY',
 ]);
+
+/**
+ * Documented example values on a line: every published example that appears
+ * in `text` as a whole token. They are reported at info, "documented example
+ * value", wherever they sit; they authenticate nothing anywhere.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+function documentedExamplesIn(text) {
+  return [...PUBLISHED_EXAMPLE_CREDENTIALS].filter((e) => {
+    const at = text.indexOf(e);
+    return at !== -1 && !/[A-Za-z0-9/+]/.test(text[at - 1] || '') && !/[A-Za-z0-9/+=]/.test(text[at + e.length] || '');
+  });
+}
+
+/** `text` with each documented example (and the quotes around it) replaced by `0`. */
+function withoutDocumentedExamples(text, examples) {
+  let out = text;
+  for (const e of examples) {
+    const bare = e.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    out = out.replace(new RegExp(`(['"\`])${bare}\\1|${bare}`, 'g'), '0');
+  }
+  return out;
+}
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -781,14 +817,82 @@ class SecretsModule extends BaseModule {
    * @param {string} match - the full regex match
    * @returns {boolean}
    */
-  _isPublicByDesign(lines, i, match) {
+  _isPublicByDesign(lines, i, match, masked = null, col = 0) {
     const q = match.match(/['"]([^'"]*)$/);
     if (!q) return false;
     const value = q[1];
     if (PUBLISHABLE_KEY_RE.test(value)) return true;
     if (!ALGOLIA_KEY_RE.test(value) || !/^api[_-]?key\s*[:=]/i.test(match)) return false;
+    // A nearby comment can VETO the exemption ("admin key"), never grant it:
+    // "unlike algolia we use our own billing" hid a real key (2026-11-13).
     const window = lines.slice(Math.max(0, i - SEARCH_CONFIG_WINDOW), i + 1).join('\n');
-    return /\b(?:algolia|docsearch)\b/i.test(window) && !/\b(?:admin|write|secret)\b/i.test(window);
+    if (/\b(?:admin|write|secret)\b/i.test(window)) return false;
+    // So can the key's OWN name: `adminApiKey`, `searchWriteApiKey`.
+    const name = this._keyNameTokens(lines[i], col);
+    if (name.some((t) => PRIVILEGED_KEY_TOKENS.has(t))) return false;
+    return this._nameSaysAlgoliaSearch(name) || this._inAlgoliaConfig(lines, masked, i, col);
+  }
+
+  /** Lower-case tokens of the identifier that precedes the `apiKey` keyword (camel, snake and kebab). */
+  _keyNameTokens(line, col) {
+    const prefix = ((line || '').slice(0, col).match(/[\w$-]*$/) || [''])[0];
+    return prefix.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/).filter(Boolean).map((t) => t.toLowerCase());
+  }
+
+  /**
+   * The key's own name says it is ALGOLIA's public search key: `docsearch`,
+   * or `algolia` together with `search` (`ALGOLIA_SEARCH_API_KEY`). A bare
+   * `search` token is not enough: Bing, Azure and Elastic search keys are
+   * 32 hex too, and they are secrets.
+   */
+  _nameSaysAlgoliaSearch(tokens) {
+    return tokens.includes('docsearch') || (tokens.includes('algolia') && tokens.includes('search'));
+  }
+
+  /**
+   * Is the key INSIDE a config object that `algolia:` / `docsearch:` opens and
+   * that is still open at the key? A `{ ... }` object is read from the masked
+   * text (no string or comment braces), the opener's name from the raw line;
+   * with no enclosing brace at all the file is read as indentation-scoped
+   * YAML (Hugo / Jekyll `algolia:` blocks).
+   */
+  _inAlgoliaConfig(lines, masked, i, col) {
+    const src = masked || lines.map((l) => (/^\s*(?:#|\/\/)/.test(l) ? '' : l));
+    let depth = 0;
+    for (let j = i; j >= Math.max(0, i - SEARCH_CONFIG_WINDOW * 2); j--) {
+      const text = j === i ? (src[j] || '').slice(0, col) : (src[j] || '');
+      for (let k = text.length - 1; k >= 0; k--) {
+        if (text[k] === '}') depth++;
+        else if (text[k] === '{' && depth-- === 0) {
+          return /\b(?:algolia|docsearch)['"]?\s*[:=]$/i.test((lines[j] || '').slice(0, k).trimEnd());
+        }
+      }
+    }
+    return this._inYamlAlgoliaBlock(lines, i);
+  }
+
+  /** TOML (Hugo): the nearest `[table]` header above is `[algolia]` / `[docsearch]` (or `[params.algolia]`). */
+  _inTomlAlgoliaTable(lines, i) {
+    for (let j = i - 1; j >= Math.max(0, i - SEARCH_CONFIG_WINDOW * 4); j--) {
+      const h = /^\s*\[{1,2}\s*([\w.-]+)\s*\]{1,2}\s*(?:#.*)?$/.exec(lines[j] || '');
+      if (h) return /(?:^|\.)(?:algolia|docsearch)$/i.test(h[1]);
+    }
+    return false;
+  }
+
+  /** The nearest less-indented, non-comment line above is a bare `algolia:` / `docsearch:` key. */
+  _inYamlAlgoliaBlock(lines, i) {
+    const indent = (l) => l.length - l.trimStart().length;
+    // YAML forbids tabs for indentation: a tab-indented line is not a block member.
+    if (/^\s*\t/.test(lines[i] || '')) return false;
+    const mine = indent(lines[i] || '');
+    if (mine === 0) return this._inTomlAlgoliaTable(lines, i);
+    for (let j = i - 1; j >= Math.max(0, i - SEARCH_CONFIG_WINDOW * 4); j--) {
+      const l = lines[j] || '';
+      if (!l.trim() || /^\s*#/.test(l) || indent(l) >= mine) continue;
+      return /^\s*(?:algolia|docsearch)\s*:\s*(?:#.*)?$/i.test(l);
+    }
+    return false;
   }
 
   /**
@@ -1037,6 +1141,7 @@ class SecretsModule extends BaseModule {
       const content = fs.readFileSync(file, 'utf-8');
       const lines = content.split(/\r?\n/);
       const found = [];
+      const documentedLines = [];
       this._readNames = envNamesReadIn(content);
       // Block-comment / docstring / regex-literal context, from the shared
       // stripper — only for the languages it parses (DOC_CONTEXT_EXTENSIONS).
@@ -1053,8 +1158,8 @@ class SecretsModule extends BaseModule {
         // the same marker gitleaks itself honours inline. One line owns both
         // spellings rather than teaching the PEM rule its own private one.
         const prevLine = i > 0 ? lines[i - 1] : '';
-        if (/\bsecrets-ok\b/.test(line) || /\bsecrets-ok\b/.test(prevLine)
-          || /\bgitleaks:allow\b/i.test(line) || /\bgitleaks:allow\b/i.test(prevLine)) continue;
+        if (honoured('secrets-ok', /\bsecrets-ok\b/.test(line) || /\bsecrets-ok\b/.test(prevLine))
+          || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(line) || /\bgitleaks:allow\b/i.test(prevLine))) continue;
 
         // A full-line comment can never assign a live credential — the code
         // beside it does not run. Judged here, BEFORE the env-fallback check
@@ -1076,6 +1181,15 @@ class SecretsModule extends BaseModule {
         // which is a live key the module has an explicit pattern for.
         // Strip the operands; whatever literal is left is still a literal.
         let scanLine = this._stripComparisonLiterals(line);
+
+        // A vendor-DOCUMENTED example credential (exact value, see
+        // PUBLISHED_EXAMPLE_CREDENTIALS) authenticates nothing anywhere: it is
+        // recorded at info and taken off the line before the patterns run.
+        const documented = isFullLineComment ? [] : documentedExamplesIn(line);
+        if (documented.length) {
+          documentedLines.push(i + 1);
+          scanLine = withoutDocumentedExamples(scanLine, documented);
+        }
 
         // Env-var lines are handled on their own terms and never reach the
         // generic patterns below. A bare read (`password = process.env.PW`)
@@ -1194,7 +1308,7 @@ class SecretsModule extends BaseModule {
               // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
               if (this._isSelfReferentialValue(scanLine, m)) continue;
               // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
-              if (this._isPublicByDesign(lines, i, m[0])) continue;
+              if (this._isPublicByDesign(lines, i, m[0], masked, Math.max(0, line.indexOf(m[0])))) continue;
               if (IDENTIFIER_KEYED_TYPES.has(pattern.type)) {
                 // A name-keyed match is only as good as its value and its
                 // context. `token = "make.bat"`, `reset_url_token =
@@ -1233,6 +1347,16 @@ class SecretsModule extends BaseModule {
       const ownedHere = securityOwns.get(relUnix);
       if (ownedHere) {
         for (let k = found.length - 1; k >= 0; k--) if (ownedHere.has(found[k].line)) found.splice(k, 1);
+      }
+
+      if (documentedLines.length > 0) {
+        result.addCheck(`secrets:documented-example:${relPath}`, false, {
+          severity: 'info',
+          file: relPath,
+          line: documentedLines[0],
+          message: `${documentedLines.length} documented example value(s) — credentials a vendor publishes for its docs; they authenticate nothing`,
+          details: documentedLines.map((line) => ({ type: 'Documented Example Value', line })),
+        });
       }
 
       if (found.length > 0) {
@@ -1511,8 +1635,12 @@ class SecretsModule extends BaseModule {
     const content = fs.readFileSync(gitignorePath, 'utf-8');
     const requiredPatterns = ['.env', '*.pem', '*.key'];
 
+    // The pattern is judged by what the .gitignore IGNORES (a probe path of
+    // that shape), not by whether its text appears anywhere in the file:
+    // `!.env.example`, `.envrc` and `# .env` all contain `.env`.
+    const PROBE = { '.env': '.env', '*.pem': 'key.pem', '*.key': 'key.key' };
     for (const pat of requiredPatterns) {
-      if (!content.includes(pat)) {
+      if (!gitignoreCovers(content, PROBE[pat])) {
         const gitignore = gitignorePath;
         const patToAdd = pat;
         // Only an ERROR when the risk is live — i.e. a file this pattern

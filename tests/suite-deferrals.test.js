@@ -144,9 +144,12 @@ test('a full-suite run carries the deferrals on its summary', async () => {
     skipModules: config.getSuite('full').filter((m) => m !== 'openapiDrift'),
   });
   assert.ok(Array.isArray(summary.deferred), 'summary.deferred must always be an array');
+  // Modules the operator excluded with --skip-module are listed too (AUDIT-1: never silently missing); the suite's own
+  // deferrals are what remains.
   assert.deepEqual(
-    summary.deferred.map((d) => d.module),
+    summary.deferred.filter((d) => d.reason !== 'excluded with --skip-module').map((d) => d.module),
     ['mutation'],
     'a full-suite summary must name what it did not run',
   );
+  assert.ok(summary.deferred.some((d) => d.module === 'syntax' && d.reason === 'excluded with --skip-module'));
 });

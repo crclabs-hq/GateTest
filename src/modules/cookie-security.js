@@ -109,6 +109,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const fs = require('fs');
 const path = require('path');
@@ -133,7 +134,7 @@ const JS_EXTS = new Set([
 const PY_EXTS = new Set(['.py']);
 
 
-const SUPPRESS_RE = /\bcookie-ok\b/;
+const SUPPRESS_RE = marker('cookie-ok', /\bcookie-ok\b/);
 
 // JS/TS patterns — every one is matched on the MASKED line
 // (BaseModule._maskedLines): string, template, regex and comment bodies are

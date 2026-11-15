@@ -93,9 +93,17 @@ function jsonResponse(status, body) {
 /** Records every fetch (GitHub side). `world.archive(url, auth)` answers the archive requests. */
 function makeGithubFetch(world = {}) {
   const requests = [];
+  const gluecronRequests = [];
   const stub = async function fetchStub(url, options = {}) {
     const u = String(url);
     const auth = (options.headers || {}).Authorization || '';
+    // A Gluecron-hosted load first asks the host's own archive endpoint through
+    // fetch. That is a Gluecron request (it may carry the Gluecron credential),
+    // not a GitHub one: it is recorded apart so `requests` stays GitHub-only.
+    if (new URL(u).hostname === 'gluecron.com') {
+      gluecronRequests.push({ url: u, auth });
+      return archiveResponse(404);
+    }
     requests.push({ url: u, auth, method: options.method || 'GET' });
     if (u.startsWith('https://codeload.github.com/') || u.includes('/tarball/')) {
       return (world.archive || (() => archiveResponse(404)))(u, auth);
@@ -104,6 +112,7 @@ function makeGithubFetch(world = {}) {
     return jsonResponse(404, { message: 'Not Found' });
   };
   stub.requests = requests;
+  stub.gluecronRequests = gluecronRequests;
   return stub;
 }
 
@@ -210,12 +219,14 @@ describe('the Gluecron token never reaches a github.com host', () => {
 
       const result = await client.loadRepoFiles('acme', 'hosted', 'HEAD', auth.token, { maxFiles: 10 });
 
-      // Positive control: the GitHub side WAS asked, so "no Authorization" below is a real measurement.
-      assert.ok(gh.requests.length >= 1, 'GitHub must have been probed');
-      assert.ok(gh.requests.every((r) => /^https:\/\/(codeload|api)\.github\.com\//.test(r.url)), gh.requests.map((r) => r.url).join(' '));
-      assert.deepStrictEqual(githubRequestsWithAuth(gh), [], `a GitHub request carried Authorization: ${JSON.stringify(gh.requests)}`);
-      assert.deepStrictEqual(leaksSecret(gh.requests, secret), [], 'the secret appears nowhere in a GitHub request');
-      assert.ok(gh.requests.every((r) => !r.url.includes('/tarball/')), 'the credentialed API archive endpoint is not even chosen for a Gluecron token');
+      // A Gluecron-hosted repository is read from Gluecron alone: no request to
+      // any GitHub host at all (a same-named public repo could supply the
+      // content, and owner/repo would leak). The positive control for "Gluecron
+      // still gets the credential" is the block below.
+      assert.strictEqual(gh.requests.length, 0, `GitHub must not be asked: ${JSON.stringify(gh.requests)}`);
+      assert.deepStrictEqual(gh.requests.map((r) => r.url), []);
+      const archiveAsked = gh.gluecronRequests.map((r) => `${r.url} ${r.auth}`);
+      assert.deepStrictEqual(archiveAsked, [`https://gluecron.com/acme/hosted/archive/HEAD.tar.gz Bearer ${secret}`], 'the host archive is asked first, with the Gluecron credential');
 
       // The Gluecron host still gets it, on the ping, the tree and the blob.
       const glcReads = gluecron.requests.filter((r) => /\/(tree|contents)\//.test(r.path));
@@ -237,12 +248,24 @@ describe('the Gluecron token never reaches a github.com host', () => {
     const gh = makeGithubFetch({ archive: () => archiveResponse(200, GOOD_TARBALL) });
     global.fetch = gh;
     const client = loadGluecronClient(makeGluecronTransport());
-    const result = await client.loadRepoFiles('acme', 'both', 'HEAD', GLC_SECRET, { maxFiles: 10 });
+    // A GitHub-hosted job (the URL says github.com): unchanged, GitHub first.
+    const result = await client.loadRepoFiles('acme', 'both', 'HEAD', GLC_SECRET, { maxFiles: 10, host: 'github' });
     assert.strictEqual(result.source, 'archive-anonymous');
     assert.strictEqual(result.fileContents.length, 2);
     assert.strictEqual(gh.requests.length, 1, 'one anonymous archive download, not an authenticated one and a repeat');
     assert.ok(gh.requests[0].url.startsWith('https://codeload.github.com/'));
     assert.deepStrictEqual(githubRequestsWithAuth(gh), []);
+  });
+
+  it('the same repository on a Gluecron-hosted job loads from Gluecron and GitHub is never asked', async () => {
+    env({ GLUECRON_API_TOKEN: GLC_SECRET });
+    const gh = makeGithubFetch({ archive: () => archiveResponse(200, GOOD_TARBALL) });
+    global.fetch = gh;
+    const client = loadGluecronClient(makeGluecronTransport());
+    const result = await client.loadRepoFiles('acme', 'hosted', 'HEAD', GLC_SECRET, { maxFiles: 10, host: 'gluecron' });
+    assert.strictEqual(result.source, 'api');
+    assert.strictEqual(gh.requests.length, 0);
+    assert.deepStrictEqual(gh.requests.map((r) => r.url), []);
   });
 
   it('fetchTree / fetchBlob with a Gluecron token and no Gluecron env token send nothing to GitHub with it', async () => {

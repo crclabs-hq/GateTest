@@ -6,7 +6,9 @@
  */
 
 const BaseModule = require('./base-module');
+const { honoured, marker } = require('../core/inline-markers');
 const { hasMutatingHandler } = require('../core/route-grammar');
+const { findSqlConcatInjection } = require('../core/request-sink-rules');
 const { scanMigrationDirs, listMigrationFiles } = require('../core/migration-dirs');
 const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
 const fs = require('fs');
@@ -342,7 +344,7 @@ class DataIntegrityModule extends BaseModule {
     ];
 
     // Suppression: a line containing `// pii-ok` or `// data-ok` is excluded.
-    const PII_OK = /\/\/\s*(pii-ok|data-ok)\b/;
+    const PII_OK = marker('pii-ok', /\/\/\s*(pii-ok|data-ok)\b/);
 
     let piiCount = 0;
     const webStorageNotChecked = [];
@@ -460,7 +462,7 @@ class DataIntegrityModule extends BaseModule {
   _webStorageHit(content, lines, relPath) {
     if (!/[sS]torage\b|localforage|idb-keyval/i.test(content)) return { hit: null, notChecked: [] };
     const { writes, notChecked } = findWebStorageSecretWrites(content, relPath);
-    const hit = writes.find((w) => !/\/\/\s*(pii-ok|data-ok)\b/.test(`${lines[w.line - 2] || ''}\n${lines[w.line - 1] || ''}`));
+    const hit = writes.find((w) => !honoured('pii-ok', /\/\/\s*(pii-ok|data-ok)\b/.test(`${lines[w.line - 2] || ''}\n${lines[w.line - 1] || ''}`)));
     return { hit: hit || null, notChecked };
   }
 
@@ -482,7 +484,7 @@ class DataIntegrityModule extends BaseModule {
       const { claims, notChecked } = findRelayAcceptAsDelivered(content, relPath);
       if (notChecked) unlinked.push(relPath);
       for (const c of claims) {
-        if (/\bdelivery-ok\b/.test(`${lines[c.line - 2] || ''}\n${lines[c.line - 1] || ''}`)) continue;
+        if (honoured('delivery-ok', /\bdelivery-ok\b/.test(`${lines[c.line - 2] || ''}\n${lines[c.line - 1] || ''}`))) continue;
         fired++;
         result.addCheck(`data:relay-accept-as-delivered:${relPath}:${c.line}`, false, {
           file: relPath,
@@ -549,7 +551,9 @@ class DataIntegrityModule extends BaseModule {
     for (const file of jsFiles) {
       const relPath = repoRelative(projectRoot, file);
       const normalisedPath = relPath.replace(/\\/g, '/');
-      if (normalisedPath.includes('test')) continue;
+      // `normalisedPath.includes('test')` skipped src/latest/, attestation/
+      // and contest/ — real shipped code. The one test-path definition:
+      if (this._isTestPath(relPath)) continue;
       if (SCANNER_PATH_RE.test(normalisedPath)) continue;
 
       const content = fs.readFileSync(file, 'utf-8');
@@ -593,6 +597,7 @@ class DataIntegrityModule extends BaseModule {
       // on the raw content, not the masked one.
       sqlConcatPattern.lastIndex = 0;
       let sqlMatch;
+      let reported = false;
       while ((sqlMatch = sqlConcatPattern.exec(content)) !== null) {
         const before = content.slice(0, sqlMatch.index);
         const lineNo = before.split(/\r?\n/).length;
@@ -613,9 +618,28 @@ class DataIntegrityModule extends BaseModule {
           message: `${relPath}:${lineNo} Possible SQL injection — string interpolation inside a SQL query call`,
           suggestion: 'Use parameterized queries or prepared statements',
         });
+        reported = true;
         break; // one finding per file is enough; the fix is the same everywhere
       }
+      if (!reported) this._reportSqlConcat(result, relPath, content, masked);
     }
+  }
+
+  /**
+   * The `"SELECT … " + req.query.id` form: concatenation with request data
+   * (src/core/request-sink-rules.js). A literal query with a parameter list
+   * stays quiet. One finding per file, like the template-literal form.
+   */
+  _reportSqlConcat(result, relPath, content, masked) {
+    const hit = findSqlConcatInjection(content.split(/\r?\n/), masked)[0];
+    if (!hit) return;
+    result.addCheck(`data:sql-injection:${relPath}:${hit.line}`, false, {
+      file: relPath,
+      line: hit.line,
+      severity: 'error',
+      message: `${relPath}:${hit.line} Possible SQL injection — request data concatenated into a SQL string`,
+      suggestion: 'Use parameterized queries or prepared statements',
+    });
   }
 
   _checkIdempotency(projectRoot, result, migrationDirs) {
