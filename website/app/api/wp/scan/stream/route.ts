@@ -163,14 +163,17 @@ export async function POST(req: NextRequest) {
         // reported not-checked here where the equivalent web scan of the
         // same URL had them checked.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { fetchLivePage, applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
-          fetchLivePage: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+        const { applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
           applyLiveScanConfig: (
             gt: { config: ({ set?: (k: string, v: unknown) => void; data?: Record<string, unknown> } & Record<string, unknown>) | undefined | null },
             args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
           ) => void;
         };
-        const livePage = await fetchLivePage(targetUrl);
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { fetchLivePageUnderDeadline } = require("@/app/lib/live-scan-deadline") as {
+          fetchLivePageUnderDeadline: (targetUrl: string, opts?: { deadline?: unknown; budgetMs?: number; timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+        };
+        const livePage = await fetchLivePageUnderDeadline(targetUrl);
         // Module-level event forwarding via the new onProgress hook
         const gt = new GateTest(workspace, {
           silent: true,
