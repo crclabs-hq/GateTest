@@ -1,0 +1,167 @@
+"use strict";
+
+/**
+ * Incremental tar reader for the Merjax/Gluecron archive path.
+ *
+ * `parseTar` (repo-snapshot.js) needs the whole uncompressed archive in one
+ * Buffer. A large repository (measured 2026-11-15: 109.8 MiB uncompressed,
+ * mostly PNG screenshots) cannot be held that way, so this parser takes the
+ * decompressed bytes in chunks of any size, splits 512-byte blocks across chunk
+ * boundaries, and never buffers a file it will not keep: a file over
+ * `maxFileBytes` is skipped as it streams past.
+ *
+ * Same semantics as parseTar: GNU `L` long names, PAX `x` path (`g` ignored),
+ * ustar prefix, regular files only, the top-level directory dropped, every
+ * regular file listed in `paths`, contents kept for non-binary files within the
+ * size bounds. Plus path safety: an entry whose path is absolute, holds a `..`
+ * segment or a NUL is neither listed nor kept.
+ */
+
+const BLOCK = 512;
+const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record larger than this is ignored
+
+/** Read a NUL-terminated ASCII field from a tar header. */
+function field(buf, off, len) {
+  const end = buf.indexOf(0, off);
+  const stop = end === -1 || end > off + len ? off + len : end;
+  return buf.toString("utf8", off, stop);
+}
+
+function octal(buf, off, len) {
+  const raw = field(buf, off, len).trim();
+  if (!raw) return 0;
+  const n = parseInt(raw, 8);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function looksBinary(buf) {
+  const probe = buf.subarray(0, Math.min(buf.length, 8192));
+  return probe.indexOf(0) !== -1;
+}
+
+/** A relative archive path that may be listed: not absolute, no `..`, no NUL. */
+function isSafeRelativePath(rel) {
+  if (rel.includes("\0") || rel.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rel)) return false;
+  return !rel.split(/[\\/]/).includes("..");
+}
+
+class TarStreamParser {
+  constructor({ maxFileBytes, maxFiles, maxRetainedBytes }) {
+    this.maxFileBytes = maxFileBytes;
+    this.maxFiles = maxFiles;
+    this.maxRetainedBytes = maxRetainedBytes;
+    this.contents = new Map();
+    this.paths = [];
+    this.truncated = false;
+    this.truncatedBy = null; // "files" | "bytes"
+    this.retainedBytes = 0;
+    this.longName = null;
+    this.paxPath = null;
+    this.head = Buffer.alloc(0); // partial header block
+    this.cur = null; // entry whose data is streaming: { remaining, pad, kind, name, chunks }
+    this.ended = false;
+  }
+
+  push(chunk) {
+    let buf = chunk;
+    while (buf.length > 0 && !this.ended) {
+      buf = this.cur ? this.consumeData(buf) : this.consumeHeader(buf);
+    }
+  }
+
+  /** Throws when the stream stopped inside a header or a file. */
+  finish() {
+    if (this.ended) return;
+    if (this.cur || this.head.length > 0) throw new Error("tar stream ended early (cut off inside an entry)");
+  }
+
+  consumeHeader(buf) {
+    const need = BLOCK - this.head.length;
+    const take = buf.subarray(0, need);
+    this.head = this.head.length ? Buffer.concat([this.head, take]) : Buffer.from(take);
+    if (this.head.length < BLOCK) return buf.subarray(take.length);
+    const header = this.head;
+    this.head = Buffer.alloc(0);
+    this.startEntry(header);
+    return buf.subarray(take.length);
+  }
+
+  startEntry(header) {
+    if (header.every((b) => b === 0)) { this.ended = true; return; }
+    const size = octal(header, 124, 12);
+    const type = String.fromCharCode(header[156] || 48);
+    let name = field(header, 0, 100);
+    if (field(header, 257, 6).startsWith("ustar")) {
+      const prefix = field(header, 345, 155);
+      if (prefix) name = `${prefix}/${name}`;
+    }
+    const pad = (BLOCK - (size % BLOCK)) % BLOCK;
+    if (type === "L" || type === "x" || type === "g") {
+      const keep = size <= MAX_META_BYTES && type !== "g";
+      this.cur = { remaining: size, pad, kind: keep ? "meta" : "skip", type, chunks: [] };
+    } else {
+      this.cur = this.regularEntry(type, name, size, pad);
+    }
+    if (size === 0 && pad === 0) this.finishEntry();
+  }
+
+  regularEntry(type, name, size, pad) {
+    if (this.longName) { name = this.longName; this.longName = null; }
+    if (this.paxPath) { name = this.paxPath; this.paxPath = null; }
+    const skip = { remaining: size, pad, kind: "skip", chunks: [] };
+    if (type !== "0" && type !== "\0" && type !== "7") return skip;
+    const slash = name.indexOf("/");
+    const rel = slash === -1 ? name : name.slice(slash + 1);
+    if (!rel || !isSafeRelativePath(rel)) return skip;
+    this.paths.push(rel);
+    if (size > this.maxFileBytes || !this.mayKeep(size)) return skip;
+    return { ...skip, kind: "file", name: rel };
+  }
+
+  /** Whether another text file of up to `size` bytes may be retained. */
+  mayKeep(size) {
+    if (this.contents.size >= this.maxFiles) { this.markTruncated("files"); return false; }
+    if (this.retainedBytes + size > this.maxRetainedBytes) { this.markTruncated("bytes"); return false; }
+    return true;
+  }
+
+  markTruncated(by) {
+    this.truncated = true;
+    if (!this.truncatedBy) this.truncatedBy = by;
+  }
+
+  consumeData(buf) {
+    const cur = this.cur;
+    const n = Math.min(cur.remaining, buf.length);
+    if (n > 0) {
+      if (cur.kind !== "skip") cur.chunks.push(Buffer.from(buf.subarray(0, n)));
+      cur.remaining -= n;
+      buf = buf.subarray(n);
+    }
+    if (cur.remaining === 0 && buf.length > 0 && cur.pad > 0) {
+      const p = Math.min(cur.pad, buf.length);
+      cur.pad -= p;
+      buf = buf.subarray(p);
+    }
+    if (cur.remaining === 0 && cur.pad === 0) this.finishEntry();
+    return buf;
+  }
+
+  finishEntry() {
+    const cur = this.cur;
+    this.cur = null;
+    if (cur.kind === "skip") return;
+    const data = Buffer.concat(cur.chunks);
+    if (cur.kind === "file") {
+      if (looksBinary(data)) return;
+      this.contents.set(cur.name, data.toString("utf8"));
+      this.retainedBytes += data.length;
+      return;
+    }
+    if (cur.type === "L") { this.longName = data.toString("utf8").replace(/\0+$/, ""); return; }
+    const m = /(?:^|\n)\d+ path=([^\n]*)/.exec(data.toString("utf8"));
+    if (m) this.paxPath = m[1];
+  }
+}
+
+module.exports = { TarStreamParser, field, octal, looksBinary, isSafeRelativePath, BLOCK };
