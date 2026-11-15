@@ -21,7 +21,10 @@ const MARKER_FILES = [
   /^hugo\.(toml|ya?ml|json)$/,
   /^(docs|mint)\.json$/, // Mintlify
   /^\.gitbook\.ya?ml$/,
+  /^theme\.config\.[cm]?[jt]sx?$/, // Nextra
 ];
+// Docsify has no config file: its page is index.html beside the sidebar Markdown.
+const DOCSIFY_SIDEBAR = '_sidebar.md';
 const MARKER_DIRS = ['.vitepress'];
 const ASTRO_CONFIG = /^astro\.config\.[cm]?[jt]s$/;
 const HUGO_LEGACY_CONFIG = /^config\.(toml|ya?ml|json)$/;
@@ -39,6 +42,7 @@ function dirHoldsDocsSite(dir) {
     if (e.isDirectory() && MARKER_DIRS.includes(e.name)) return true;
     if (e.isFile() && ASTRO_CONFIG.test(e.name) && (has('content', true) || has('src', true))) return true;
     if (e.isFile() && HUGO_LEGACY_CONFIG.test(e.name) && has('content', true)) return true;
+    if (e.isFile() && e.name === DOCSIFY_SIDEBAR && has('index.html', false)) return true;
   }
   return false;
 }

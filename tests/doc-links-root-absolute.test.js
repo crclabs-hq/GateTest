@@ -98,7 +98,18 @@ describe('isDocsSiteMarkdown', () => {
   const cases = [
     ['docusaurus.config.ts', ''], ['mkdocs.yml', ''], ['book.toml', ''], ['_config.yml', ''],
     ['.vitepress/config.js', ''], ['mint.json', '{}'], ['docs.json', '{}'], ['.gitbook.yaml', ''], ['hugo.toml', ''],
+    ['theme.config.jsx', ''], ['theme.config.tsx', ''], // Nextra
   ];
+  it('Docsify: _sidebar.md beside index.html marks the docs (monorepo apps/docs); either alone does not', () => {
+    put(tmp, 'apps/docs/intro.md', '#');
+    put(tmp, 'apps/docs/_sidebar.md', '- [x](/guide/foo)');
+    assert.strictEqual(isDocsSiteMarkdown(tmp, path.join(tmp, 'apps/docs/intro.md')), false);
+    put(tmp, 'apps/docs/index.html', '<div id="app"></div>');
+    assert.strictEqual(isDocsSiteMarkdown(tmp, path.join(tmp, 'apps/docs/intro.md')), true);
+    put(tmp, 'web/index.html', '<div></div>');
+    put(tmp, 'web/a.md', '#');
+    assert.strictEqual(isDocsSiteMarkdown(tmp, path.join(tmp, 'web/a.md')), false);
+  });
   for (const [marker, body] of cases) {
     it(`${marker} at the root marks nested docs`, () => {
       put(tmp, marker, body);
