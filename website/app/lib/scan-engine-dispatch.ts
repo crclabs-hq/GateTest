@@ -83,6 +83,12 @@ interface EngineDispatchInput {
    *  Quick and the free public-repo comment no. A licensed module not listed
    *  is reported NOT CHECKED by the runner, never passed. */
   licensedModules?: string[];
+  /** What the file loader knows about this tree: `truncated` when a cap stopped the read. The
+   *  dispatcher completes the fact from `files` (the whole tree the loader listed) and
+   *  `fileContents` (what it handed over) and gives it to the engine (src/core/tree-coverage.js):
+   *  an "X is absent" check is NOT CHECKED on a truncated tree, and for a file the tree lists but
+   *  the loader dropped (lockfiles, bundles, source maps). Absent = the caller makes no claim. */
+  coverage?: { truncated: boolean };
 }
 
 export interface RankedFinding {
@@ -142,6 +148,7 @@ interface CliEngineRunner {
     trust?: "trusted" | "untrusted";
     modules?: string[];
     licensedModules?: string[];
+    coverage?: { truncated: boolean; filesAnalysed: number; filesInRepo: number; treePaths: string[] };
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -255,6 +262,9 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         onModuleEnd: notify,
         trust,
         licensedModules,
+        ...(input.coverage
+          ? { coverage: { truncated: input.coverage.truncated === true, filesAnalysed: fileContents.length, filesInRepo: files.length, treePaths: files } }
+          : {}),
         ...(modules ? { modules } : {}),
       });
       // A run the time budget stopped before ANY module started is not a crash:

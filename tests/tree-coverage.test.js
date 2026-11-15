@@ -52,7 +52,7 @@ describe('tree-coverage: the one definition', () => {
     assert.strictEqual(partialTreeCounts({}), '');
   });
   it('a truncated tree is read from engine options and from a module config', () => {
-    assert.deepStrictEqual(coverageOf({ coverage: PARTIAL }), { truncated: true, filesAnalysed: 3, filesInRepo: 6101 });
+    assert.deepStrictEqual(coverageOf({ coverage: PARTIAL }), { truncated: true, filesAnalysed: 3, filesInRepo: 6101, treePaths: null });
     assert.strictEqual(isPartialTree({ _runnerOptions: { coverage: PARTIAL } }), true);
     assert.strictEqual(partialTreeCounts({ coverage: PARTIAL }), '3 of 6101 files read');
   });

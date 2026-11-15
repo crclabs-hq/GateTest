@@ -355,12 +355,14 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  * @param {string[]} [opts.licensedModules]        licensed module ids this run is entitled to
  *   (ADR-011, one option name end to end). Absent = the engine decides (not entitled);
  *   a licensed module not listed reports NOT CHECKED, never a pass.
- * @param {{ truncated?: boolean, filesAnalysed?: number, filesInRepo?: number }} [opts.coverage]
+ * @param {{ truncated?: boolean, filesAnalysed?: number, filesInRepo?: number, treePaths?: string[] }} [opts.coverage]
  *   the loader's coverage fact (`loadRepoFiles` `truncated`, `fileContents.length`, `paths.length`).
  *   When `truncated: true` the engine is told the tree is partial (src/core/tree-coverage.js): a
  *   check that would conclude something is ABSENT ("not in .env.example", "no route handler",
  *   "no .gitignore") reports NOT CHECKED with "N of M files read" instead of an error. Absent
- *   or not truncated = a complete tree, findings unchanged.
+ *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
+ *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
+ *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it

@@ -309,6 +309,7 @@ async function runGitlabScan(
     files,
     fileContents,
     deadlineMs,
+    coverage: { truncated: loaded.truncated },
     ...(scopedModules ? { modules: scopedModules } : {}),
   });
   const scopedFailure = scopedEngineFailure(scopedModules, engineMeta);
@@ -498,6 +499,7 @@ export async function runScan(
     fileContents,
     token,
     deadlineMs,
+    coverage: { truncated: loaded.truncated },
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),

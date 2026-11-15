@@ -11,6 +11,7 @@ const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extens
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { presentButUnread } = require('../core/tree-coverage');
 
 class DocumentationModule extends BaseModule {
   constructor() {
@@ -319,7 +320,8 @@ class DocumentationModule extends BaseModule {
         // Only check relative links
         if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
         const target = path.resolve(path.dirname(file), href.split('#')[0]);
-        if (!fs.existsSync(target)) {
+        // A target the loader's tree lists exists in the repository, it was only not handed over.
+        if (!fs.existsSync(target) && presentButUnread(this._cfg, [repoRelative(projectRoot, target)]).length === 0) {
           brokenCount++;
           if (brokenCount <= 5) {
             this._absence(result, this._cfg, `docs:dead-link:${relPath}:${match[1]}`, {

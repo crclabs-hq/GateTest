@@ -10,7 +10,7 @@ const { repoRelative } = require('../core/repo-path');
 // Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
 const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
 // Tree coverage: the one definition of "this run was given a partial tree" (src/core/tree-coverage.js).
-const { isPartialTree, partialTreeCounts } = require('../core/tree-coverage');
+const { isPartialTree, partialTreeCounts, presentButUnread } = require('../core/tree-coverage');
 
 // Per result: which absence checks were already reported as not checked (one note per `what`).
 const ABSENCE_NOTED = new WeakMap();
@@ -140,10 +140,16 @@ class BaseModule {
    * @param {string} name the check name used on a complete tree
    * @param {object} details the check details used on a complete tree
    * @param {string} what short label of the absence kind, e.g. "missing-from-example"
+   * @param {string[]} [expects] repo-relative paths whose absence from the workspace is the finding.
+   *   When the loader's tree lists one of them it exists in the repository and was only not read
+   *   (a hosted loader drops lockfiles, bundles and source maps even on a complete read): the
+   *   finding is NOT CHECKED, never filed.
    * @returns {boolean} true when the absence finding was filed (complete tree)
    */
-  _absence(result, config, name, details, what) {
-    if (!isPartialTree(config)) {
+  _absence(result, config, name, details, what, expects) {
+    const unread = presentButUnread(config, expects);
+    const partial = isPartialTree(config);
+    if (!partial && unread.length === 0) {
       result.addCheck(name, false, details);
       return true;
     }
@@ -151,10 +157,13 @@ class BaseModule {
     ABSENCE_NOTED.set(result, noted);
     if (noted.has(what)) return false;
     noted.add(what);
+    const why = partial
+      ? `${partialTreeCounts(config)}, so a missing file, entry or route cannot be concluded from this tree`
+      : `${unread.join(', ')} is in the repository but was not read by this scan, so it cannot be called missing`;
     result.addCheck(`${this.name}:not-checked:${what}`, false, {
       severity: 'info',
       notChecked: true,
-      message: `${what} NOT checked: ${partialTreeCounts(config)}, so a missing file, entry or route cannot be concluded from this tree`,
+      message: `${what} NOT checked: ${why}`,
     });
     return false;
   }
