@@ -1,12 +1,171 @@
 {
-  "generatedAt": "2026-10-25T03:03:42.308Z",
-  "repoRoot": "/ci-work/gluecron-run-vRTP3i/checkout",
+  "generatedAt": "2026-10-25T13:09:53.091Z",
+  "repoRoot": "/work/gluecron-job-hrzEPA/checkout",
   "suite": "quick",
-  "files": 10,
-  "mutationsTried": 0,
-  "mutationsCaught": 0,
-  "coverageHoles": [],
-  "errors": [
-    "baseline gate run produced no parseable output — aborting"
-  ]
+  "files": 6,
+  "notChecked": [],
+  "gateRuns": 24,
+  "mutationsTried": 18,
+  "mutationsCaught": 1,
+  "invalidMutants": 1,
+  "mutationsErrored": 0,
+  "caught": [
+    {
+      "file": "src/modules/cache-headers.js",
+      "line": 18,
+      "operator": "math-add",
+      "before": "const APP_ROUTE_RE = /(?:^|\\/)(?:app\\/api\\/.+\\/route\\.[jt]sx?|(?:src\\/)?pages\\/api\\/.+\\.[jt]sx?|(?:src\\/)?routes\\/.+\\/\\+server\\.[jt]s|api\\/.+\\.[jt]s)$/;",
+      "after": "const APP_ROUTE_RE = /(?:^|\\/)(?:app\\/api\\/.-\\/route\\.[jt]sx?|(?:src\\/)?pages\\/api\\/.-\\.[jt]sx?|(?:src\\/)?routes\\/.-\\/\\-server\\.[jt]s|api\\/.-\\.[jt]s)$/;",
+      "newErrors": [
+        "lint:lint:eslint"
+      ]
+    }
+  ],
+  "coverageHoles": [
+    {
+      "file": "src/ai-loop.js",
+      "line": 46,
+      "operator": "math-add",
+      "before": "console.log('  Scanning: ' + url);",
+      "after": "console.log('  Scanning: ' - url);",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 68,
+      "operator": "boundary-lt",
+      "before": "while (queue.length > 0 && visited.size < MAX_PAGES) {",
+      "after": "while (queue.length > 0 && visited.size <= MAX_PAGES) {",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 70,
+      "operator": "or-to-and",
+      "before": "if (!pageUrl || visited.has(pageUrl)) continue;",
+      "after": "if (!pageUrl && visited.has(pageUrl)) continue;",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/core/memory.js",
+      "line": 57,
+      "operator": "remove-return",
+      "before": "if (!fs.existsSync(file)) return fallback;",
+      "after": "if (!fs.existsSync(file)) return void fallback;",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/core/memory.js",
+      "line": 58,
+      "operator": "remove-return",
+      "before": "return JSON.parse(fs.readFileSync(file, 'utf-8'));",
+      "after": "return void JSON.parse(fs.readFileSync(file, 'utf-8'));",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/core/memory.js",
+      "line": 60,
+      "operator": "remove-return",
+      "before": "return fallback;",
+      "after": "return void fallback;",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/modules/cache-headers.js",
+      "line": 57,
+      "operator": "math-sub",
+      "before": "if (!content.match(/cache-control/i) && !content.match(/max-age/i)) {",
+      "after": "if (!content.match(/cache+control/i) && !content.match(/max+age/i)) {",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/modules/wp-exposed-files.js",
+      "line": 87,
+      "operator": "and-to-or",
+      "before": "const moduleConfig = (config && config.wpExposedFiles) || {};",
+      "after": "const moduleConfig = (config || config.wpExposedFiles) || {};",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/modules/wp-exposed-files.js",
+      "line": 89,
+      "operator": "and-to-or",
+      "before": "|| (config && config.targetUrl)",
+      "after": "|| (config || config.targetUrl)",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "src/modules/wp-exposed-files.js",
+      "line": 90,
+      "operator": "and-to-or",
+      "before": "|| (config && config.wpUrl);",
+      "after": "|| (config || config.wpUrl);",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "website/app/lib/flake-badge.js",
+      "line": 23,
+      "operator": "negate-conditional",
+      "before": "return Boolean(v) && typeof v === 'object' && v.measured === true",
+      "after": "return Boolean(v) && typeof v !== 'object' && v.measured !== true",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "website/app/lib/flake-badge.js",
+      "line": 24,
+      "operator": "negate-conditional",
+      "before": "&& typeof v.rate === 'number' && Number.isFinite(v.rate) && v.rate >= 0 && v.rate <= 100;",
+      "after": "&& typeof v.rate !== 'number' && Number.isFinite(v.rate) && v.rate >= 0 && v.rate <= 100;",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "website/app/lib/flake-badge.js",
+      "line": 34,
+      "operator": "remove-return",
+      "before": "if (!Array.isArray(results)) return null;",
+      "after": "if (!Array.isArray(results)) return void null;",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "website/app/lib/scan-claim-server.ts",
+      "line": 18,
+      "operator": "boundary-gt",
+      "before": "readClaim: (token: string | undefined, secret: string) => { claim?: Claim; error?: string };",
+      "after": "readClaim: (token: string | undefined, secret: string) =>= { claim?: Claim; error?: string };",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "website/app/lib/scan-claim-server.ts",
+      "line": 19,
+      "operator": "boundary-gt",
+      "before": "createClaimStore: (sql: unknown) => {",
+      "after": "createClaimStore: (sql: unknown) =>= {",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    },
+    {
+      "file": "website/app/lib/scan-claim-server.ts",
+      "line": 20,
+      "operator": "boundary-gt",
+      "before": "save: (claim: Claim, email: string) => Promise<{ ok: boolean; id?: string; reason?: string }>;",
+      "after": "save: (claim: Claim, email: string) =>= Promise<{ ok: boolean; id?: string; reason?: string }>;",
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new error for this file vs its baseline"
+    }
+  ],
+  "errors": []
 }

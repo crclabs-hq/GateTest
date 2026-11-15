@@ -1,0 +1,123 @@
+{
+  "generatedAt": "2026-10-31T03:02:17.155Z",
+  "inputs": {
+    "sessionFixCount": 217,
+    "fixAttemptCount": 0,
+    "mcpEventCount": 0
+  },
+  "notChecked": [
+    {
+      "input": "fix-attempts",
+      "reason": "/home/bun/.gatetest/telemetry/fix-attempts.jsonl does not exist, so nothing was read from it"
+    },
+    {
+      "input": "mcp-telemetry",
+      "reason": "/home/bun/.gatetest/mcp-telemetry.jsonl does not exist, so nothing was read from it"
+    }
+  ],
+  "fixtureRecordsExcluded": {
+    "count": 0,
+    "keys": {}
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "support",
+      "count": 47
+    },
+    {
+      "module": "perf:event-cleanup",
+      "count": 13
+    },
+    {
+      "module": "quality:console",
+      "count": 7
+    },
+    {
+      "module": "deploy",
+      "count": 6
+    },
+    {
+      "module": "security",
+      "count": 6
+    },
+    {
+      "module": "trainer",
+      "count": 6
+    },
+    {
+      "module": "ssrf",
+      "count": 5
+    },
+    {
+      "module": "precision",
+      "count": 5
+    },
+    {
+      "module": "php:eval",
+      "count": 5
+    },
+    {
+      "module": "secrets",
+      "count": 4
+    }
+  ],
+  "topRuleKeysByAttempts": [],
+  "recurringSubjects": [],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "null": {
+        "attempts": 0,
+        "successes": 0
+      }
+    },
+    "total": 0,
+    "claudeShare": 0,
+    "deterministicShare": 0
+  },
+  "mcpUsage": {
+    "totalCalls": 0,
+    "tools": [],
+    "neverCalled": [
+      "scan_local",
+      "scan_url",
+      "check_health",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": [
+    {
+      "kind": "investigate-module",
+      "module": "support",
+      "reason": "47 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "perf:event-cleanup",
+      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "quality:console",
+      "reason": "7 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    }
+  ]
+}
