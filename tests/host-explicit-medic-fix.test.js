@@ -128,11 +128,12 @@ describe('fix route: an unreadable file stops the fix with a clear error', () =>
 });
 
 describe('watches tick: a cut or unread scan is recorded as unknown, never healthy', () => {
-  const src = read('website/app/api/watches/tick/route.ts');
+  // main moved the tick scan and fix calls into watch-tick-calls.js.
+  const src = read('website/app/lib/watch-tick-calls.js');
   it('the watch scans an explicit GitHub URL through /api/scan/run and maps checked partial / not_checked to "unknown"', () => {
-    assert.match(src, /const repoUrl = `https:\/\/github\.com\/\$\{target\}`;/);
-    assert.match(src, /data\.checked === "partial" \|\| data\.checked === "not_checked"/);
-    assert.match(src, /cutRun \? "unknown" : "healthy"/);
+    assert.match(src, /repoUrl: `https:\/\/github\.com\/\$\{target\}`, tier: 'quick'/);
+    assert.match(src, /data\.checked === 'partial' \|\| data\.checked === 'not_checked'/);
+    assert.match(src, /cutRun \? 'unknown' : 'healthy'/);
   });
   it('/api/scan/run feeds the loader\'s unread tally into checked', () => {
     const run = read('website/app/api/scan/run/route.ts');
