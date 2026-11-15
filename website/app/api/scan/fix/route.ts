@@ -47,9 +47,9 @@ import { CUSTOMER_COOKIE_NAME, getOAuthConfig } from "@/app/lib/customer-session
 import { accountFromToken, ledgerEmailFromAccount } from "@/app/lib/verified-account";
 import {
   createBranch,
-  fetchBlob,
   fetchFileSha,
   fetchTree,
+  readBlob,
   openPullRequest,
   resolveBaseBranchSha,
   resolveRepoAuth,
@@ -59,6 +59,14 @@ import {
   describeCommentUpsert,
   FIX_REPORT_MARKER,
 } from "../../../lib/gluecron-client";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { sourceReadProblem } = require("@/app/lib/fix-source-read") as {
+  sourceReadProblem: (filePath: string, read: { state: "ok" | "absent" | "unreadable"; content: string; status: number | string | null }) => string | null;
+};
 // The one fix-report comment (move 7): every section collected, written once.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { renderFixReport, verificationSection } = require("@/app/lib/fix-report-comment") as {
@@ -283,7 +291,7 @@ const { hydrateFixWorkspace } = require("@/app/lib/fix-workspace-hydrator") as {
     existingFileContents?: Array<{ path: string; content: string }>;
     existingFindings?: Record<string, string[]> | null;
     fetchTree: (owner: string, repo: string, ref: string, token: string) => Promise<string[]>;
-    fetchBlob: (owner: string, repo: string, path: string, ref: string, token: string) => Promise<string | null>;
+    readBlob: (owner: string, repo: string, path: string, ref: string, token: string) => Promise<{ state: "ok" | "absent" | "unreadable"; content: string; status: number | string | null }>;
     runTier?: (tier: string, ctx: { owner: string; repo: string; files: string[]; fileContents: Array<{ path: string; content: string }> }) => Promise<{ modules: Array<{ name: string; details?: string[] }>; totalIssues: number }>;
     maxFiles?: number;
   }) => Promise<{
@@ -1538,24 +1546,21 @@ export async function POST(req: NextRequest) {
   // A customer fix reads and writes with NO server credential on any rung (workspace hydration,
   // base-branch resolution, tree and blob reads): gluecron-client.ts withoutServerCredential. The
   // operator path (admin session) is not scoped and keeps the server token.
-  const scoped = <T,>(fn: () => Promise<T>): Promise<T> => (isAdmin ? fn() : withoutServerCredential(/^https?:\/\/(www\.)?gluecron\.com\//i.test(repoUrl) ? "gluecron" : "github", "", fn));
+  const scoped = <T,>(fn: () => Promise<T>): Promise<T> => (isAdmin ? fn() : withoutServerCredential(parseHostedRepoUrl(repoUrl)?.host ?? "github", "", fn));
   paidResponse = await scoped(() => withPaidRun<NextResponse>(!isAdmin, () => (runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
 
-  // Accept gluecron.com URLs first; fall back to github.com for links
-  // still in customer bookmarks during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
+  // The URL's PARSED host decides the platform and the credential
+  // (repo-url.js, the one definition); a substring of the text never does.
+  const parsedRepo = parseHostedRepoUrl(repoUrl);
+  if (!parsedRepo) {
     return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)" }, { status: 400 });
   }
 
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
+  const { host, owner, repo } = parsedRepo;
 
-  // The regexes above search anywhere in the URL; the session was bound to what the
-  // URL PARSER says (host/owner/name). A URL where the two disagree is refused.
-  if (paidBinding?.target && ((gluecronMatch ? "gluecron.com" : "github.com") !== paidBinding.target.host || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
+  // The session was bound to what the URL PARSER says (host/owner/name), the same
+  // parse used here. A URL where the two disagree is refused.
+  if (paidBinding?.target && ((host === "gluecron" ? "gluecron.com" : "github.com") !== paidBinding.target.host || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
     return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
   }
 
@@ -1694,7 +1699,7 @@ export async function POST(req: NextRequest) {
       token = cred.token;
       authSource = cred.source;
     } else {
-    const auth = await resolveRepoAuth(owner, repo);
+    const auth = await resolveRepoAuth(owner, repo, { host });
     if (!auth.token) {
       return NextResponse.json(
         {
@@ -1724,8 +1729,8 @@ export async function POST(req: NextRequest) {
     issueFiles: [...new Set(issues.map((i) => i.file).filter((f): f is string => Boolean(f)))],
     existingFileContents: input.originalFileContents || [],
     existingFindings: input.originalFindingsByModule || null,
-    fetchTree,
-    fetchBlob,
+    fetchTree: (o, r, ref, t) => fetchTree(o, r, ref, t, { host }),
+    readBlob: (o, r, p, ref, t) => readBlob(o, r, p, ref, t, { host }),
     runTier,
   });
   input.originalFileContents = hydration.fileContents;
@@ -1887,8 +1892,16 @@ export async function POST(req: NextRequest) {
     const cveIssues = fileIssueTexts.filter((t) => CVE_ID_PATTERN.test(t));
     if (cveIssues.length > 0) {
       try {
-        const originalContent = await fetchBlob(owner, repo, filePath, "", token);
-        if (originalContent && originalContent.length <= MAX_FILE_BYTES) {
+        const cveRead = await readBlob(owner, repo, filePath, "", token, { host });
+        const cveProblem = sourceReadProblem(filePath, cveRead);
+        if (cveProblem) {
+          // A refused read is not the file: stop here, never fall through to a
+          // model call over content we do not have.
+          errors.push(cveProblem);
+          return;
+        }
+        const originalContent = cveRead.content;
+        if (originalContent.length <= MAX_FILE_BYTES) {
           let workingContent = originalContent;
           const appliedPatches: CvePatch[] = [];
           const unappliedCveIssues: string[] = [];
@@ -1986,14 +1999,15 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      // fetchBlob already routes through Gluecron-first / GitHub-fallback so
-      // a GitHub PAT can read files when Gluecron is unavailable.
-      const originalContent = await fetchBlob(owner, repo, filePath, "", token);
-
-      if (!originalContent) {
-        errors.push(`Could not read ${filePath}`);
+      // Read from the repository's own host only (the URL's parsed host). A
+      // refused read stops this file with a clear error; "" is never its content.
+      const sourceRead = await readBlob(owner, repo, filePath, "", token, { host });
+      const sourceProblem = sourceReadProblem(filePath, sourceRead);
+      if (sourceProblem) {
+        errors.push(sourceProblem);
         return;
       }
+      const originalContent = sourceRead.content;
 
       if (originalContent.length > MAX_FILE_BYTES) {
         errors.push(`Skipped ${filePath}: file too large (${originalContent.length} bytes, limit ${MAX_FILE_BYTES})`);
