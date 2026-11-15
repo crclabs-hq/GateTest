@@ -13,6 +13,7 @@
  *   error:   Security group ingress from 0.0.0.0/0 on port 22 / 3389 / 3306 / 5432 / 6379 / 27017
  *   error:   RDS / EBS / S3 with `encrypted = false` or unset where Terraform default is unsafe
  *   error:   Resource `*_policy` with `"Principal": "*"` and `"Effect": "Allow"` (IAM wildcard)
+ *   error:   IAM role / policy document trusting GitHub's OIDC provider for any repository (`:sub` missing, `*`, `repo:*`)
  *   error:   Hardcoded AWS access-key / private-key / long-bearer in `.tf` or `.tfvars`
  *   warning: Cloud-init / user_data containing `curl | sh` or inline credentials
  *   warning: Resource missing explicit tags block (compliance / cost-allocation)
@@ -31,6 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { oidcTrustIssues, GH_OIDC } = require('../core/oidc-trust');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
 const EXTRA_EXCLUDES = ['.terraform'];
@@ -154,6 +156,7 @@ function matchBrace(code, open) {
 }
 
 const RESOURCE_RE = /resource\s+"([^"]+)"\s+"([^"]+)"\s*\{/y;
+const DATA_RE = /data\s+"([^"]+)"\s+"([^"]+)"\s*\{/y;
 
 /** 1-based line number of a text index, by binary search over precomputed line starts. */
 function lineIndex(text) {
@@ -176,15 +179,15 @@ function lineIndex(text) {
  * after it. An opener that never closes ends the scan (everything after it is
  * inside it), so unterminated input costs one pass, not one pass per opener.
  */
-function findResources(code, docs) {
+function findResources(code, docs, blockRe = RESOURCE_RE, lead = 'r') {
   const out = [];
   const lineAt = lineIndex(code);
   let i = 0;
   while (i < code.length) {
     if (code[i] === '"') { i = skipString(code, i); continue; }
-    if (code[i] === 'r' && !/[\w-]/.test(code[i - 1] || ' ')) {
-      RESOURCE_RE.lastIndex = i;
-      const m = RESOURCE_RE.exec(code);
+    if (code[i] === lead && !/[\w-]/.test(code[i - 1] || ' ')) {
+      blockRe.lastIndex = i;
+      const m = blockRe.exec(code);
       if (m) {
         const open = i + m[0].length - 1;
         const close = matchBrace(code, open);
@@ -298,6 +301,7 @@ class TerraformModule extends BaseModule {
     for (const res of resources) {
       issues += this._scanResource(res, rel, result);
     }
+    issues += this._scanOidcTrust(content, masked, resources, rel, result);
 
     return issues;
   }
@@ -458,6 +462,40 @@ class TerraformModule extends BaseModule {
       }
     }
 
+    return issues;
+  }
+
+  /**
+   * AWS roles / policy documents that trust GitHub's OIDC provider for any
+   * repository. A `.tf.json` file is judged as one block; HCL per role resource
+   * and per aws_iam_policy_document data source.
+   */
+  _scanOidcTrust(content, masked, resources, rel, result) {
+    const providerRefs = resources
+      .filter((r) => r.type === 'aws_iam_openid_connect_provider' && r.docBody.includes(GH_OIDC))
+      .map((r) => `aws_iam_openid_connect_provider.${r.name}`);
+    const blocks = /\.tf\.json$/.test(rel)
+      ? [{ type: 'aws_iam_role', name: '(json)', startLine: 1, docBody: content }]
+      : [
+        ...resources.filter((r) => r.type === 'aws_iam_role'),
+        ...findResources(masked.code, masked.docs, DATA_RE, 'd').filter((r) => r.type === 'aws_iam_policy_document'),
+      ];
+    let issues = 0;
+    for (const b of blocks) {
+      for (const f of oidcTrustIssues(b.docBody, providerRefs)) {
+        const wild = f.kind === 'wildcard-sub';
+        issues += this._flag(result, `terraform:oidc-trust-any-repo:${rel}:${b.startLine}`, {
+          severity: 'error',
+          file: rel,
+          line: b.startLine,
+          resource: `${b.type}.${b.name}`,
+          message: wild
+            ? `GitHub OIDC trust \`:sub\` is \`${f.value}\` — any repository (or any owner's repository) can assume this role`
+            : 'GitHub OIDC trust has no `:sub` condition (an `aud` check alone) — any GitHub Actions workflow in any repository can assume this role',
+          suggestion: 'Pin `token.actions.githubusercontent.com:sub` under `StringEquals` to `repo:<owner>/<repo>:ref:refs/heads/<branch>` (or `:environment:<name>`).',
+        });
+      }
+    }
     return issues;
   }
 
