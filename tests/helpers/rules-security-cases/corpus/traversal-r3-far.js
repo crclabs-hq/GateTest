@@ -1,0 +1,18 @@
+const pad='\n'.repeat(1)+Array.from({length:14},(_, i)=>`// filler ${i}`).join('\n')+'\n';
+const H=(body,extra='')=>`const fs = require('fs');\nconst path = require('path');\nconst root = '/data';\n${extra}\n${pad}app.get('/f', (req, res) => {\n${body}\n});\n`;
+const SINK=`  fs.readFile('/data/' + req.query.name, cb);`;
+const C=[]; const add=(id,exp,body,note,extra)=>C.push({id,exp,src:H(body,extra),note});
+const g=`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`;
+add('hq00','Q',g,'CONTROL real helper far away','function ok(p){ return !p.includes("..") && p.startsWith(root); }');
+add('hq01','F',g,'checks, ignores result','function ok(p){ p.startsWith(root); return true; }');
+add('hq02','F',g,'check in non-affecting branch','function ok(p){ if (global.strict) { if (!p.startsWith(root)) log(p); } return true; }');
+add('hq03','F',`  if (!isOutside(req.query.name)) return res.sendStatus(400);\n${SINK}`,'negation helper','function isOutside(p){ return !p.startsWith(root); }');
+add('hq08','F',g,'logs only','function ok(p){ if (p.includes("..")) { console.log("bad"); } return true; }');
+add('hq10','F',g,'|| true','function ok(p){ return p.startsWith(root) || true; }');
+add('hq11','F',g,'ternary both true','function ok(p){ return p.startsWith(root) ? true : true; }');
+add('hq12','F',g,'weak ./ prefix','function ok(p){ return p.startsWith("./"); }');
+add('hq13','F',g,'inverted includes','function ok(p){ return p.includes(".."); }');
+add('hq05','Q',`  assertInside(req.query.name);\n${SINK}`,'throwing helper statement','function assertInside(p){ if (!p.startsWith(root)) throw new Error("x"); }');
+add('hq16','F',g,'startsWith result discarded in a comment-like string','function ok(p){ const msg = "p.startsWith(root)"; return true; }');
+add('hq17','F',g,'checks a property of p not p','function ok(p){ return p.name.startsWith(root); }');
+module.exports=C;
