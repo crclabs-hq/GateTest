@@ -38,6 +38,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { readBoundedText } = require('../core/bounded-body');
 const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
 // Cookies that carry authentication or session state. wordpress_test_cookie is
@@ -319,12 +320,12 @@ class WpAdminProtectionModule extends BaseModule {
       // forEach keeps only the last Set-Cookie; the auth cookie may not be it.
       const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
       if (setCookies.length > 0) headersObj['set-cookie'] = setCookies;
-      let body = '';
-      try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
+      // A body that cannot be read in full throws (bounded-body.js): the probe is then reported not checked, never judged on a partial page.
+      const body = await readBoundedText(res, { maxBytes: 64 * 1024, signal: ac.signal });
       return {
         status: res.status,
         headers: headersObj,
-        body: body.slice(0, 64 * 1024),
+        body,
       };
     } finally {
       clearTimeout(timer);
