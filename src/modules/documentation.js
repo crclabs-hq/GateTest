@@ -136,7 +136,9 @@ class DocumentationModule extends BaseModule {
     let match;
     while ((match = linkRegex.exec(content)) !== null) {
       const href = match[2];
-      if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
+      // A root-absolute href is a site route, not a file path: skipped exactly as links.js skips it
+      // (it would otherwise resolve against the filesystem root and always read as broken).
+      if (href.startsWith('/') || href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
       const target = path.resolve(projectRoot, href);
       if (!fs.existsSync(target)) {
         this._absence(result, this._cfg, `docs:readme-link:${href}`, {
@@ -144,7 +146,7 @@ class DocumentationModule extends BaseModule {
           severity: 'warning',
           message: `Broken link in README: [${match[1]}](${href})`,
           suggestion: `File not found: ${href}`,
-        }, 'link-targets');
+        }, 'link-targets', presentButUnread(this._cfg, [repoRelative(projectRoot, target)]));
       }
     }
   }
@@ -338,7 +340,7 @@ class DocumentationModule extends BaseModule {
       while ((match = linkRegex.exec(content)) !== null) {
         const href = match[2];
         // Only check relative links
-        if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
+        if (href.startsWith('/') || href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
         const target = path.resolve(path.dirname(file), href.split('#')[0]);
         // A target the loader's tree lists exists in the repository, it was only not handed over.
         if (!fs.existsSync(target) && presentButUnread(this._cfg, [repoRelative(projectRoot, target)]).length === 0) {

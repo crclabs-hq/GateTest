@@ -91,6 +91,34 @@ describe('documentation: absence is NOT CHECKED when the tree lists the file', (
   });
 });
 
+describe('documentation: README links', () => {
+  let tmp;
+  beforeEach(() => { tmp = makeTempDir('gt-docs-link-'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const body = 'x'.repeat(10) + '\n## Installation\n## Usage\n';
+  async function run(readme, config) {
+    put(tmp, 'README.md', `# x\n${body}${readme}\n`);
+    const r = makeResult();
+    await new DocumentationModule().run(r, { projectRoot: tmp, ...config });
+    return r;
+  }
+  const links = (r) => r.checks.filter((c) => /^docs:(readme-link|dead-link)/.test(c.name) && c.passed === false);
+
+  it('a relative link to a missing file still fires', async () => {
+    assert.strictEqual(links(await run('[a](./gone.md)', {})).length >= 1, true);
+  });
+  it('a root-absolute link is a site route: never fires, even with docs/x.md absent or present', async () => {
+    assert.strictEqual(links(await run('[a](/docs/x.md)', {})).length, 0);
+    put(tmp, 'docs/x.md', '# x\n');
+    assert.strictEqual(links(await run('[a](/docs/x.md)', {})).length, 0);
+  });
+  it('a relative target the tree lists but the loader did not hand over is NOT CHECKED', async () => {
+    const r = await run('[a](./gone.md)', cov(['README.md', 'gone.md']));
+    assert.strictEqual(links(r).length, 0);
+    assert.ok(r.checks.some((c) => c.notChecked === true && /link-targets/.test(c.name)));
+  });
+});
+
 describe('links: a root-absolute href is a route, never resolved against the source directory', () => {
   let tmp;
   beforeEach(() => { tmp = makeTempDir('gt-links-abs-'); });
