@@ -106,4 +106,35 @@ describe('sweep build step — a concurrent build is a skip, a real failure is r
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     assert.ok(!fs.existsSync(t.lock));
   });
+
+  // CI run 1787 (Linux, 2026-11-15): GNU `stat -f` is the filesystem-status
+  // mode, exits 0 and prints a text block, which broke the age arithmetic.
+  // A stub `stat` reproduces GNU behaviour on any host.
+  it('POSITIVE: with GNU stat (where -f prints filesystem text) a stale lock is still reclaimed', () => {
+    const t = setup('exit 0');
+    fs.writeFileSync(path.join(t.dir, 'bin', 'stat'), [
+      '#!/usr/bin/env bash',
+      'if [ "$1" = "-f" ]; then echo "  File: \\"$3\\""; echo "    ID: 55cc Namelen: 255 Type: overlayfs"; exit 0; fi',
+      'if [ "$1" = "-c" ]; then echo 1000; exit 0; fi',
+      'exit 1',
+    ].join('\n') + '\n');
+    fs.chmodSync(path.join(t.dir, 'bin', 'stat'), 0o755);
+    fs.mkdirSync(t.lock);
+    const r = run(t, { SWEEP_BUILD_LOCK_STALE_S: '60' });
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stderr, /syntax error/);
+    assert.ok(!fs.existsSync(t.lock));
+  });
+
+  it('NEGATIVE: a stat that gives no usable age leaves another sweep\'s lock alone (skip)', () => {
+    const t = setup('echo started > "$(dirname "$0")/../started"; exit 0');
+    fs.writeFileSync(path.join(t.dir, 'bin', 'stat'), '#!/usr/bin/env bash\necho "not a number"\nexit 0\n');
+    fs.chmodSync(path.join(t.dir, 'bin', 'stat'), 0o755);
+    fs.mkdirSync(t.lock);
+    const r = run(t, { SWEEP_BUILD_LOCK_STALE_S: '60' });
+    assert.strictEqual(r.status, 10, r.stdout + r.stderr);
+    assert.ok(!fs.existsSync(path.join(t.dir, 'started')));
+    assert.ok(fs.existsSync(t.lock));
+    fs.rmdirSync(t.lock);
+  });
 });

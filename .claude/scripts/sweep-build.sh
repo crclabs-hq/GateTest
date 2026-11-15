@@ -25,7 +25,13 @@ stale_after="${SWEEP_BUILD_LOCK_STALE_S:-1800}"
 # $stale_after seconds, so one crash cannot disable the build step for good.
 if [ -d "$lock" ]; then
   now=$(date +%s)
-  mtime=$(stat -f %m "$lock" 2>/dev/null || stat -c %Y "$lock" 2>/dev/null || echo "$now")
+  # GNU stat first: on Linux `stat -f` is the filesystem-status mode, which
+  # exits 0 and prints a block of text (CI run 1787, 2026-11-15). BSD/macOS
+  # stat rejects `-c`, so the second form runs there. Anything that is not
+  # an integer counts as "age unknown" and the lock is left alone.
+  mtime=$(stat -c %Y "$lock" 2>/dev/null)
+  case "$mtime" in ''|*[!0-9]*) mtime=$(stat -f %m "$lock" 2>/dev/null) ;; esac
+  case "$mtime" in ''|*[!0-9]*) mtime="$now" ;; esac
   if [ $((now - mtime)) -gt "$stale_after" ]; then
     rmdir "$lock" 2>/dev/null
   fi
