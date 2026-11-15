@@ -18,7 +18,7 @@
  */
 
 const BLOCK = 512;
-const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record larger than this is ignored
+const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record over this is ignored (its path is lost; the entry keeps its header name)
 
 /** Read a NUL-terminated ASCII field from a tar header. */
 function field(buf, off, len) {
@@ -65,7 +65,10 @@ class TarStreamParser {
   push(chunk) {
     let buf = chunk;
     while (buf.length > 0 && !this.ended) {
+      const before = buf.length;
       buf = this.cur ? this.consumeData(buf) : this.consumeHeader(buf);
+      // A pass that eats nothing would spin forever (and starve the abort timer).
+      if (buf.length === before && !this.ended) throw new Error("tar stream ended early or is malformed");
     }
   }
 
@@ -88,7 +91,8 @@ class TarStreamParser {
 
   startEntry(header) {
     if (header.every((b) => b === 0)) { this.ended = true; return; }
-    const size = octal(header, 124, 12);
+    let size = octal(header, 124, 12);
+    if (!Number.isFinite(size) || size < 0) size = 0; // as parseTar effectively does; never stall the parser
     const type = String.fromCharCode(header[156] || 48);
     let name = field(header, 0, 100);
     if (field(header, 257, 6).startsWith("ustar")) {

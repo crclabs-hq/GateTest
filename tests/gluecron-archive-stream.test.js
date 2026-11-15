@@ -14,6 +14,7 @@ const zlib = require('node:zlib');
 
 const lib = path.resolve(__dirname, '../website/app/lib');
 const { fetchGluecronArchiveSnapshot, parseTar } = require(path.join(lib, 'repo-snapshot.js'));
+const { TarStreamParser } = require(path.join(lib, 'tar-stream-parse.js'));
 
 const SIZES = [1, 7, 511, 513, 4096];
 
@@ -154,5 +155,91 @@ describe('streamed archive read', () => {
     const res = { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => gz.buffer.slice(gz.byteOffset, gz.byteOffset + gz.length) };
     const r = await fetchGluecronArchiveSnapshot('o', 'r', 'abc', { baseUrl: 'https://h.test', fetchImpl: async () => res });
     assert.equal(r.contents.get('a.js'), 'A');
+  });
+});
+
+const OPTS = { maxFileBytes: 1e6, maxFiles: 99, maxRetainedBytes: 1e9 };
+function streamParse(tar, step) {
+  const p = new TarStreamParser(OPTS);
+  for (let o = 0; o < tar.length; o += step) p.push(tar.subarray(o, o + step));
+  p.finish();
+  return p;
+}
+const sameAsParseTar = (p, tar) => {
+  const want = parseTar(tar, { maxFileBytes: OPTS.maxFileBytes, maxFiles: OPTS.maxFiles });
+  assert.deepEqual(p.paths, want.allPaths);
+  assert.deepEqual([...p.contents.entries()], [...want.entries].map(([k, b]) => [k, b.toString('utf8')]));
+};
+
+describe('incremental parser, directly', () => {
+  const longName = W + 'deep/' + 'd'.repeat(120) + '/long.js';
+  const rec = `path=${W}pax/${'p'.repeat(110)}/pax.js\n`;
+  const pax = `${rec.length + String(rec.length).length + 1} ${rec}`;
+  const tar = tarOf([
+    meta('L', T(longName + '\0')), entry('trunc', T('L')),
+    meta('x', T(pax)), entry('trunc2', T('P')),
+    entry('name.js', T('U'), { prefix: 'r-3750914/pre/fix' }),
+    entry(W + 'empty.txt', T('')), entry(W + 'tail.js', T('T'.repeat(700))),
+  ]);
+  for (const step of [1, 300, 511, 513, tar.length]) {
+    it(`chunks of ${step} bytes give parseTar's answer (headers and data split across chunks)`, () => {
+      const p = streamParse(tar, step);
+      assert.equal(p.paths.length, 5);
+      sameAsParseTar(p, tar);
+    });
+  }
+
+  it('B1: a negative size field cannot stall the parser and matches parseTar', { timeout: 5000 }, () => {
+    const h = header('top/neg', 0);
+    h.write('-0000000005\0', 124, 12);
+    const tar2 = Buffer.concat([h, T('x'.repeat(2048)), END]);
+    sameAsParseTar(streamParse(tar2, 100), tar2);
+    assert.deepEqual(streamParse(tar2, tar2.length).paths, ['neg']);
+  });
+});
+
+describe('error exits release the connection', () => {
+  function cancellable(gz, step = 100) {
+    const seen = { cancelled: false };
+    let off = 0;
+    const stream = new ReadableStream({
+      async pull(ctrl) {
+        await new Promise((r) => setImmediate(r));
+        if (off >= gz.length) return ctrl.close();
+        ctrl.enqueue(new Uint8Array(gz.subarray(off, off + step)));
+        off += step;
+      },
+      cancel() { seen.cancelled = true; },
+    });
+    return { seen, res: { ok: true, status: 200, headers: new Headers(), body: stream } };
+  }
+  const run = (res) => fetchGluecronArchiveSnapshot('o', 'r', 'abc', { baseUrl: 'https://h.test', fetchImpl: async () => res });
+
+  it('corrupt gzip: the body is cancelled', async () => {
+    const { seen, res } = cancellable(Buffer.concat([Buffer.from([0x1f, 0x8b, 8, 0]), crypto.randomBytes(200_000)]));
+    await assert.rejects(run(res), /could not be decompressed/);
+    assert.equal(seen.cancelled, true);
+  });
+
+  it('a parser throw: the body is cancelled', async () => {
+    const orig = TarStreamParser.prototype.push;
+    TarStreamParser.prototype.push = () => { throw new Error('boom'); };
+    try {
+      const { seen, res } = cancellable(zlib.gzipSync(tarOf([entry(W + 'a.js', T('A'.repeat(300_000)))])), 50);
+      await assert.rejects(run(res), /boom/);
+      assert.equal(seen.cancelled, true);
+    } finally { TarStreamParser.prototype.push = orig; }
+  });
+
+  it('the download bound: the body is cancelled', async () => {
+    const { seen, res } = cancellable(zlib.gzipSync(crypto.randomBytes(50_000)), 100);
+    await assert.rejects(fetchGluecronArchiveSnapshot('o', 'r', 'abc', { baseUrl: 'https://h.test', fetchImpl: async () => res, maxDownloadBytes: 1000 }), /1000-byte/);
+    assert.equal(seen.cancelled, true);
+  });
+
+  it('control: a clean read does not cancel the body', async () => {
+    const { seen, res } = cancellable(zlib.gzipSync(tarOf([entry(W + 'a.js', T('A'))])));
+    assert.equal((await run(res)).contents.get('a.js'), 'A');
+    assert.equal(seen.cancelled, false);
   });
 });

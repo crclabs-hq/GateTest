@@ -371,30 +371,39 @@ async function archiveRequest(startUrl, token, fetchImpl, signal) {
 const DEFAULT_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024; // compressed transfer bound
 const DEFAULT_MAX_RETAINED_BYTES = 96 * 1024 * 1024; // kept text bound (memory)
 
-/** Yield the response body as Buffers, enforcing the transfer bound. */
+/** Yield the response body as Buffers, enforcing the transfer bound. An early
+ *  exit (throw, or the consumer stopping) cancels the body so the socket closes. */
 async function* bodyChunks(res, maxDownloadBytes, label, ac) {
   const declared = Number(res.headers.get("content-length") || 0);
   const over = () => new Error(`${label} exceeded the ${maxDownloadBytes}-byte snapshot cap`);
   if (declared > maxDownloadBytes) throw new Error(`${label} is ${declared} bytes compressed — over the ${maxDownloadBytes}-byte snapshot cap`);
+  if (!(res.body && typeof res.body.getReader === "function")) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > maxDownloadBytes) throw over();
+    yield Buffer.from(ab);
+    return;
+  }
+  const reader = res.body.getReader();
   let total = 0;
-  if (res.body && typeof res.body.getReader === "function") {
-    const reader = res.body.getReader();
+  let finished = false;
+  try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) { finished = true; return; }
       total += value.byteLength;
       if (total > maxDownloadBytes) { ac.abort(); throw over(); }
       yield Buffer.from(value);
     }
+  } finally {
+    if (!finished) await Promise.resolve(reader.cancel()).catch(() => {});
   }
-  const ab = await res.arrayBuffer();
-  if (ab.byteLength > maxDownloadBytes) throw over();
-  yield Buffer.from(ab);
 }
 
-/** Pipe the body through gunzip into the incremental tar parser. */
+/** Pipe the body through gunzip into the incremental tar parser. Any failure
+ *  aborts the request, cancels the body (bodyChunks) and destroys gunzip. */
 async function streamArchive(res, parser, maxDownloadBytes, label, ac) {
   const gunzip = zlib.createGunzip();
+  let failed = null;
   const done = new Promise((resolve, reject) => {
     gunzip.on("data", (c) => {
       try { parser.push(c); } catch (err) { gunzip.destroy(); reject(err); }
@@ -402,18 +411,20 @@ async function streamArchive(res, parser, maxDownloadBytes, label, ac) {
     gunzip.on("end", resolve);
     gunzip.on("error", (err) => reject(new Error(`${label} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`)));
   });
-  done.catch(() => {});
+  done.catch((err) => { failed = err; });
   try {
     for await (const chunk of bodyChunks(res, maxDownloadBytes, label, ac)) {
+      if (failed) throw failed;
       if (!gunzip.write(chunk)) await Promise.race([new Promise((r) => gunzip.once("drain", r)), done]);
     }
     gunzip.end();
     await done;
+    try { parser.finish(); } catch (err) { throw new Error(`${label}: ${err.message}`); }
   } catch (err) {
+    ac.abort();
     gunzip.destroy();
     throw err;
   }
-  try { parser.finish(); } catch (err) { throw new Error(`${label}: ${err.message}`); }
 }
 
 function archiveWarning(p, maxFiles, maxRetainedBytes) {
