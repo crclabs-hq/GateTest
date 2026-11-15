@@ -374,7 +374,8 @@ describe('path filters are segment-anchored, not substring', () => {
   const PATH_VAR = String.raw`(?:rel|relPath|relFwd|filePath|fullPath|filename|fileName|dir|lower|p)`;
   const BAD_WORD = String.raw`(?:test|tests|spec|\.git|\.gatetest|node_modules|dist|build|vendor|deploy|deployment)`;
   const SUBSTRING_PATH_FILTER = new RegExp(
-    String.raw`\b${PATH_VAR}\.includes\((['"])${BAD_WORD}\1\)`,
+    // normalisedPath / normalizedPath: data-integrity's SQL rule carried the shape under this name.
+    String.raw`\b(?:${PATH_VAR}|normalisedPath|normalizedPath)\.includes\((['"])${BAD_WORD}\1\)`,
   );
 
   // Extended past src/modules on 2026-09-05 (the Fifty, move 10): the same

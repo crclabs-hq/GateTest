@@ -245,7 +245,7 @@ describe('SecretsModule — test-tree detection is the canonical predicate', () 
   async function severityOf(rel) {
     const f = path.join(tmp, rel);
     fs.mkdirSync(path.dirname(f), { recursive: true });
-    fs.writeFileSync(f, 'const aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";\nconst k = "AKIAIOSFODNN7EXAMPLE";\n');
+    fs.writeFileSync(f, 'const k = "' + 'AKIA' + 'AAAAAAAAAAAAAAAA' + '";\n'); // typed run: a fixture shape, not a documented example
     const result = makeResult();
     await new SecretsModule().run(result, { projectRoot: tmp });
     const check = result.checks.find((c) => c.name === `secrets:${rel}`);
@@ -286,7 +286,7 @@ describe('SecretsModule — GT-05 false positives (issue #771)', () => {
       assert.deepStrictEqual(found, []);
     });
     it('FIRES: whsec_ followed by 32 real base64 chars', async () => {
-      const found = await scan('src/webhooks.ts', 'export const cfg = {\n  secret: "whsec_aGVsbG93b3JsZGJhc2U2NHNlY3JldHZhbHVlMTIzNA==",\n};\n');
+      const found = await scan('src/webhooks.ts', 'export const cfg = {\n  secret: "whsec_aGVsbG93b3JsZGJhc2U2NHNlY3JldHZhbHVlMTIzNA==",\n};\n'); // gluecron:allow-secret — deliberate fixture value, a base64 webhook-signing-secret shape
       assert.strictEqual(found.length, 1);
     });
   });
