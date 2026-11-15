@@ -617,6 +617,55 @@ function adoptThreadResult(result, carry) {
   return result;
 }
 
+// How long past the scan's deadline a worker may still be running before it is killed. The
+// engine stops STARTING modules at the deadline but never interrupts one in flight (the runner's
+// per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS), so a healthy scan can
+// legitimately finish up to ~120 s late; 150 s adds the result hand-over. deadline + 150 s is also
+// inside the queue's stuck threshold (scan-queue-store.js STUCK_RUNNING_MINUTES = budget + 6 min), so
+// a wedged worker is ended and answered before its row is handed to a second worker.
+const ENGINE_WORKER_KILL_GRACE_MS = 150_000;
+
+// Old-generation heap limit for the worker. The web unit (infra/systemd/gatetest-web.service) has
+// MemoryHigh=1536M (throttled past it) and MemoryMax=2G (the kernel kills the WHOLE web unit past
+// it), and the queue drain runs two lanes. A 4,000-file scan measured 428 MB peak RSS for the whole
+// process (2026-11-15), so a legitimate scan needs well under half of this limit. At 768 MB two
+// runaway workers plus the web process (~300 MB) stay near 1.8 GB, under MemoryMax: V8 ends the
+// worker with ERR_WORKER_OUT_OF_MEMORY instead of the cgroup killing the site.
+const ENGINE_WORKER_HEAP_MB_DEFAULT = 768;
+
+/**
+ * A heap limit in MB: a positive integer (a number or its decimal string), else the default.
+ * An environment override (GATETEST_ENGINE_WORKER_HEAP_MB) is wired in once it is catalogued in
+ * website/app/lib/env-catalogue.js (tests/admin-secrets-wiring.test.js fails an uncatalogued read);
+ * until then the limit is this constant, or `threadHeapMb` on the call (tests).
+ * @param {unknown} value
+ * @returns {number}
+ */
+function engineWorkerHeapMb(value) {
+  const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
+  return /^[1-9][0-9]*$/.test(text) ? Number(text) : ENGINE_WORKER_HEAP_MB_DEFAULT;
+}
+
+/**
+ * Milliseconds from now until a worker is killed: the scan's own deadline plus the grace, or, with
+ * no deadline, the hosted scan budget (the one definition, scan-queue-store.js) plus the grace.
+ */
+function engineWorkerKillAfterMs(deadlineMs, graceMs) {
+  // eslint-disable-next-line global-require
+  const { HOSTED_SCAN_BUDGET_MS } = require('./scan-queue-store.js');
+  const untilDeadline = Number.isFinite(deadlineMs) && deadlineMs > 0 ? deadlineMs - Date.now() : HOSTED_SCAN_BUDGET_MS;
+  return Math.max(0, untilDeadline) + graceMs;
+}
+
+// Where engine runs went in THIS process since it started (per process, not shared across the
+// box's processes; it resets on restart). For an operator surface such as /api/platform-status.
+const threadCounts = { worker: 0, fallbackInline: 0, killedDeadline: 0, killedOutOfMemory: 0, workerCrashed: 0 };
+
+/** @returns {{worker: number, fallbackInline: number, killedDeadline: number, killedOutOfMemory: number, workerCrashed: number}} per-process counters */
+function engineThreadCountsPerProcess() {
+  return { ...threadCounts };
+}
+
 /**
  * runFullEngine on a worker thread. Same options, same return, same rejections:
  * the engine's synchronous work (38 s for 4,000 files) no longer holds the web
@@ -630,21 +679,24 @@ function adoptThreadResult(result, carry) {
  *     before this change, with a console.error naming the reason and the flag
  *     above. Rejecting here would turn a bundling defect into a degraded
  *     runTier scan for every paying customer (the 2026-07-01 shape).
- *   - the worker died after it started (crash, out of memory, process.exit):
- *     reject. Running the same input again on the web process's own thread
- *     could kill the web server; scan-engine-dispatch handles a rejection
- *     exactly like a runFullEngine throw (named in the log, runTier fallback,
- *     `engineUsed` says so), and module callbacks have already fired once.
+ *   - the worker died after it started (crash, heap limit, process.exit) or
+ *     outlived its deadline plus ENGINE_WORKER_KILL_GRACE_MS (it is terminated):
+ *     reject, with `err.threadKilled` naming the reason. Running the same input
+ *     again on the web process's own thread could kill the web server;
+ *     scan-engine-dispatch handles a rejection exactly like a runFullEngine
+ *     throw (named in the log, runTier fallback, `engineUsed` says so, and it
+ *     stores `engineMeta.threadKilled`), and module callbacks have already fired.
  *
  * `onModuleEnd` stays in this thread, called once per finished module in the
  * caller's async scope. Trust and the carry-suppressed scope are read HERE
  * (AsyncLocalStorage does not cross threads) and handed over explicitly.
+ * `threadKillGraceMs` and `threadHeapMb` (internal, tests) replace ENGINE_WORKER_KILL_GRACE_MS and the heap limit.
  *
- * @param {Parameters<typeof runFullEngine>[0]} opts
+ * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number }} opts
  * @returns {ReturnType<typeof runFullEngine>}
  */
 function runFullEngineOffThread(opts) {
-  const { onModuleEnd, trust, ...rest } = opts || {};
+  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, ...rest } = opts || {};
   if (!Array.isArray(rest.fileContents)) {
     return Promise.reject(new TypeError('fileContents must be an array of { path, content }'));
   }
@@ -654,40 +706,66 @@ function runFullEngineOffThread(opts) {
   const notify = typeof onModuleEnd === 'function' ? AsyncResource.bind(onModuleEnd) : null;
   // Runs in the caller's async scope (bound now), so the in-process engine sees the same trust and carry scope.
   const inline = AsyncResource.bind((reason) => {
+    threadCounts.fallbackInline += 1;
     // eslint-disable-next-line no-console
     console.error(`[engine-thread] cannot run the engine on a worker thread (${reason}); running it in-process`);
-    return runFullEngine(opts).then((result) => {
+    return runFullEngine({ ...rest, onModuleEnd, trust }).then((result) => {
       result.engineMeta = { ...(result.engineMeta || {}), thread: 'fallback-inline', threadFallbackReason: reason };
       return result;
     });
   });
+  const killAfterMs = engineWorkerKillAfterMs(
+    rest.deadlineMs,
+    Number.isFinite(threadKillGraceMs) && threadKillGraceMs >= 0 ? threadKillGraceMs : ENGINE_WORKER_KILL_GRACE_MS,
+  );
 
   return new Promise((resolve, reject) => {
     let worker;
     let ready = false;
     let settled = false;
+    let killTimer = null;
     const settle = (fn) => {
       if (settled) return;
       settled = true;
+      if (killTimer) clearTimeout(killTimer);
       // Always end the thread (an engine that left a timer open must not keep it alive), then answer.
       Promise.resolve(worker && worker.terminate())
         .catch((err) => { console.warn(`[engine-thread] terminate failed: ${err && err.message ? err.message : err}`); })
         .then(fn);
     };
-    const lost = (why) => settle(() => (ready
-      ? reject(new Error(`engine worker thread ended before finishing: ${why}`))
-      : inline(why).then(resolve, reject)));
+    const killed = (counter, why) => {
+      threadCounts[counter] += 1;
+      const err = new Error(`engine worker thread ended before finishing: ${why}`);
+      err.threadKilled = why;
+      return err;
+    };
+    const lost = (why, oom) => settle(() => {
+      if (!ready) { inline(why).then(resolve, reject); return; }
+      reject(killed(oom ? 'killedOutOfMemory' : 'workerCrashed', why));
+    });
 
     try {
       // turbopackIgnore: the bundler would treat this as a bundled worker entry and fail on every
       // module the guessed path could be; the file is loaded by Node at runtime, from disk.
-      worker = new Worker(/* turbopackIgnore: true */ resolveEngineThreadScript(), { workerData: data });
+      worker = new Worker(/* turbopackIgnore: true */ resolveEngineThreadScript(), {
+        workerData: data,
+        resourceLimits: { maxOldGenerationSizeMb: engineWorkerHeapMb(threadHeapMb) },
+      });
     } catch (err) {
       settled = true;
       worker = undefined;
       inline(err && err.message ? err.message : String(err)).then(resolve, reject);
       return;
     }
+    killTimer = setTimeout(() => {
+      settle(() => {
+        threadCounts.killedDeadline += 1;
+        const err = new Error('engine worker exceeded its deadline: not checked');
+        err.threadKilled = `no result ${Math.round(killAfterMs / 1000)} s after the scan started (deadline plus grace)`;
+        reject(err);
+      });
+    }, killAfterMs);
+    killTimer.unref();
     worker.on('message', (msg) => {
       if (!msg || settled) return;
       if (msg.type === 'ready') { ready = true; return; }
@@ -697,13 +775,13 @@ function runFullEngineOffThread(opts) {
         }
         return;
       }
-      if (msg.type === 'done') { settle(() => resolve(adoptThreadResult(msg.result, carry))); return; }
+      if (msg.type === 'done') { settle(() => { threadCounts.worker += 1; resolve(adoptThreadResult(msg.result, carry)); }); return; }
       if (msg.type === 'error') {
         const Ctor = msg.name === 'TypeError' ? TypeError : Error;
         settle(() => reject(new Ctor(msg.message)));
       }
     });
-    worker.on('error', (err) => lost(err && err.message ? err.message : String(err)));
+    worker.on('error', (err) => lost(err && err.message ? err.message : String(err), Boolean(err) && err.code === 'ERR_WORKER_OUT_OF_MEMORY'));
     worker.on('messageerror', (err) => lost(`unreadable message: ${err && err.message ? err.message : err}`));
     worker.on('exit', (code) => lost(`exited with code ${code}`));
   });
@@ -713,6 +791,11 @@ module.exports = {
   runFullEngine,
   runFullEngineOffThread,
   resolveEngineThreadScript,
+  engineThreadCountsPerProcess,
+  engineWorkerHeapMb,
+  engineWorkerKillAfterMs,
+  ENGINE_WORKER_KILL_GRACE_MS,
+  ENGINE_WORKER_HEAP_MB_DEFAULT,
   validateModuleList,
   scopedModulesMeta,
   translateResult,

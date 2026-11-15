@@ -30,8 +30,9 @@ const lib = (f) => path.resolve(__dirname, '..', 'website', 'app', 'lib', f);
 const runner = require(lib('cli-engine-runner.js'));
 const { runWithTrust, runWithSuppressedCarried } = require('../src/core/trust-context.js');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { loadTsTree } = require('./helpers/load-ts-tree');
 
-const { runFullEngine, runFullEngineOffThread, resolveEngineThreadScript } = runner;
+const { runFullEngine, runFullEngineOffThread, resolveEngineThreadScript, engineThreadCountsPerProcess } = runner;
 
 const SMALL = [
   { path: 'package.json', content: '{"name":"x","version":"1.0.0"}\n' },
@@ -95,6 +96,27 @@ async function lagDuring(work) {
     clearInterval(timer);
   }
   return max;
+}
+
+/**
+ * Run `fn` with the engine worker script replaced by `source` (a stand-in that wedges, dies or hogs
+ * memory): the real script is hidden from the resolver and the stand-in found through the cwd candidate.
+ */
+async function withFakeWorker(source, fn) {
+  const dir = makeTempDir('gt-offthread-fake-');
+  fs.mkdirSync(path.join(dir, 'app', 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'app', 'lib', 'engine-thread.js'), source);
+  const real = fs.existsSync;
+  const script = resolveEngineThreadScript();
+  const cwd = process.cwd();
+  fs.existsSync = (p) => (p === script ? false : real(p));
+  process.chdir(dir);
+  try {
+    return await fn();
+  } finally {
+    process.chdir(cwd);
+    fs.existsSync = real;
+  }
 }
 
 describe('runFullEngineOffThread: same answer as runFullEngine', () => {
@@ -196,25 +218,133 @@ describe('failure is loud, never a silent pass', () => {
     assert.strictEqual(ok.engineMeta.thread, 'worker', 'control: with the script present it runs on the worker');
   });
 
-  it('a worker that dies after it started rejects instead of passing', async () => {
-    // Stand in a worker script that announces itself, then dies the way an out-of-memory worker does.
-    const dir = makeTempDir('gt-offthread-die-');
-    const fake = path.join(dir, 'engine-thread.js');
-    fs.writeFileSync(fake, "const { parentPort } = require('worker_threads'); parentPort.postMessage({ type: 'ready' }); process.exit(7);\n");
+  it('a worker that dies after it started rejects instead of passing, and names why', async () => {
+    await withFakeWorker("const { parentPort } = require('worker_threads'); parentPort.postMessage({ type: 'ready' }); process.exit(7);\n", async () => {
+      const before = engineThreadCountsPerProcess().workerCrashed;
+      await assert.rejects(runFullEngineOffThread(base()), (e) => {
+        assert.match(e.message, /engine worker thread ended before finishing: exited with code 7/);
+        assert.match(e.threadKilled, /exited with code 7/);
+        return true;
+      });
+      assert.strictEqual(engineThreadCountsPerProcess().workerCrashed, before + 1, 'the per-process counter moved');
+    });
+  });
+});
+
+describe('a wedged worker is killed at deadline + grace', () => {
+  const WEDGED = "const { parentPort } = require('worker_threads'); parentPort.postMessage({ type: 'ready' }); setInterval(() => {}, 1000);\n";
+
+  it('rejects "not checked" once deadline + grace passes, and ends the thread', async () => {
+    await withFakeWorker(WEDGED, async () => {
+      const before = engineThreadCountsPerProcess().killedDeadline;
+      const started = Date.now();
+      await assert.rejects(
+        runFullEngineOffThread({ ...base(), deadlineMs: Date.now() + 100, threadKillGraceMs: 300 }),
+        (e) => /^engine worker exceeded its deadline: not checked/.test(e.message) && /deadline plus grace/.test(e.threadKilled),
+      );
+      assert.ok(Date.now() - started < 10000, 'answered at deadline + grace, not at some far ceiling');
+      assert.strictEqual(engineThreadCountsPerProcess().killedDeadline, before + 1);
+    });
+  });
+
+  it('control: a normal run with the same deadline-and-grace shape is not killed', async () => {
+    const res = await runFullEngineOffThread({ ...base(), deadlineMs: Date.now() + 120000, threadKillGraceMs: 30000 });
+    assert.strictEqual(res.engineMeta.thread, 'worker');
+    assert.ok(res.modules.length > 5);
+  });
+
+  it('with no deadline the ceiling is the hosted scan budget plus grace (the one definition, imported)', () => {
+    const { HOSTED_SCAN_BUDGET_MS } = require(lib('scan-queue-store.js'));
+    assert.strictEqual(runner.engineWorkerKillAfterMs(undefined, 1000), HOSTED_SCAN_BUDGET_MS + 1000);
+    const viaDeadline = runner.engineWorkerKillAfterMs(Date.now() + 5000, 1000);
+    assert.ok(viaDeadline > 5500 && viaDeadline <= 6000, 'a deadline replaces the budget');
+    assert.strictEqual(runner.engineWorkerKillAfterMs(Date.now() - 60000, 1000), 1000, 'a deadline already past leaves only the grace');
+  });
+
+  it('the grace sits inside the queue stuck threshold, so a killed scan is answered before its row is reclaimed', () => {
+    const { HOSTED_SCAN_BUDGET_MS, STUCK_RUNNING_MINUTES } = require(lib('scan-queue-store.js'));
+    assert.ok(HOSTED_SCAN_BUDGET_MS + runner.ENGINE_WORKER_KILL_GRACE_MS < STUCK_RUNNING_MINUTES * 60000);
+    assert.ok(runner.ENGINE_WORKER_KILL_GRACE_MS >= 120000, 'longer than the per-module timeout, so a healthy late module is not killed');
+  });
+});
+
+describe('the worker heap is limited', () => {
+  const ALLOCATE = (mb) => `const { parentPort } = require('worker_threads');
+parentPort.postMessage({ type: 'ready' });
+const keep = [];
+for (let i = 0; i < ${mb}; i += 1) keep.push(Buffer.alloc(0).toString() + 'x'.repeat(1024 * 1024).split('').join(''));
+parentPort.postMessage({ type: 'done', result: { modules: [], totalIssues: 0, duration: 1, engine: 'cli', engineMeta: { held: keep.length } } });
+`;
+
+  it('a worker that allocates past the limit rejects with the out-of-memory reason', async () => {
+    await withFakeWorker(ALLOCATE(2000), async () => {
+      const before = engineThreadCountsPerProcess().killedOutOfMemory;
+      await assert.rejects(runFullEngineOffThread({ ...base(), threadHeapMb: 48 }), (e) => /engine worker thread ended before finishing/.test(e.message) && /memory/i.test(e.threadKilled));
+      assert.strictEqual(engineThreadCountsPerProcess().killedOutOfMemory, before + 1);
+    });
+  });
+
+  it('control: a worker that allocates well under the same limit succeeds', async () => {
+    await withFakeWorker(ALLOCATE(2), async () => {
+      const res = await runFullEngineOffThread({ ...base(), threadHeapMb: 48 });
+      assert.strictEqual(res.engineMeta.held, 2);
+      assert.strictEqual(res.engineMeta.thread, 'worker');
+    });
+  });
+
+  it('control: the real engine runs under a generous limit', async () => {
+    const res = await runFullEngineOffThread({ ...base(), threadHeapMb: 512 });
+    assert.strictEqual(res.engineMeta.thread, 'worker');
+    assert.ok(res.modules.length > 5);
+  });
+
+  it('the limit is a positive integer, else the default', () => {
+    const { engineWorkerHeapMb, ENGINE_WORKER_HEAP_MB_DEFAULT } = runner;
+    assert.strictEqual(engineWorkerHeapMb(undefined), ENGINE_WORKER_HEAP_MB_DEFAULT);
+    assert.strictEqual(engineWorkerHeapMb(256), 256);
+    assert.strictEqual(engineWorkerHeapMb('256'), 256);
+    for (const bad of [0, -5, 1.5, 'lots', '', '12MB', null, NaN]) {
+      assert.strictEqual(engineWorkerHeapMb(bad), ENGINE_WORKER_HEAP_MB_DEFAULT, `${JSON.stringify(bad)} is not accepted`);
+    }
+  });
+});
+
+describe('what the dispatcher stores when the engine did not finish', () => {
+  const dispatch = loadTsTree('app/lib/scan-engine-dispatch.ts');
+  const input = { tier: 'quick', owner: 'o', repo: 'r', files: SMALL.map((f) => f.path), fileContents: SMALL };
+
+  it('a killed worker lands in engineMeta.threadKilled, and the run says it was the lighter engine', async () => {
+    await withFakeWorker("const { parentPort } = require('worker_threads'); parentPort.postMessage({ type: 'ready' }); process.exit(9);\n", async () => {
+      const errors = [];
+      const originalError = console.error;
+      console.error = (...args) => { errors.push(args.join(' ')); };
+      let res;
+      try { res = await dispatch.runEngineForTier(input); } finally { console.error = originalError; }
+      assert.strictEqual(res.engineUsed, 'runTier');
+      assert.strictEqual(res.engineMeta.thread, 'killed');
+      assert.match(res.engineMeta.threadKilled, /exited with code 9/);
+      assert.ok(errors.some((e) => /CLI engine crashed/.test(e)), 'and it is logged');
+    });
+  });
+
+  it('control: a healthy run stores the worker, and no kill reason', async () => {
+    const res = await dispatch.runEngineForTier(input);
+    assert.strictEqual(res.engineUsed, 'cli');
+    assert.strictEqual(res.engineMeta.thread, 'worker');
+    assert.strictEqual('threadKilled' in res.engineMeta, false);
+  });
+
+  it('a worker that could not start stores fallback-inline and its reason', async () => {
     const real = fs.existsSync;
     const script = resolveEngineThreadScript();
     fs.existsSync = (p) => (p === script ? false : real(p));
-    // Point the resolver at the fake through the cwd candidate.
-    const cwd = process.cwd();
-    fs.mkdirSync(path.join(dir, 'app', 'lib'), { recursive: true });
-    fs.renameSync(fake, path.join(dir, 'app', 'lib', 'engine-thread.js'));
-    process.chdir(dir);
-    try {
-      await assert.rejects(runFullEngineOffThread(base()), /engine worker thread ended before finishing: exited with code 7/);
-    } finally {
-      process.chdir(cwd);
-      fs.existsSync = real;
-    }
+    const originalError = console.error;
+    console.error = () => {};
+    let res;
+    try { res = await dispatch.runEngineForTier(input); } finally { fs.existsSync = real; console.error = originalError; }
+    assert.strictEqual(res.engineUsed, 'cli');
+    assert.strictEqual(res.engineMeta.thread, 'fallback-inline');
+    assert.match(res.engineMeta.threadFallbackReason, /engine worker script not found/);
   });
 });
 
