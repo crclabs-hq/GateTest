@@ -497,6 +497,12 @@ const repoSnapshot = require("./repo-snapshot") as {
     ref?: string,
     opts?: { token?: string; maxFiles?: number },
   ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
+  fetchGluecronArchiveSnapshot: (
+    owner: string,
+    repo: string,
+    ref: string,
+    opts: { baseUrl: string; token?: string; retry?: Record<string, unknown>; maxFiles?: number },
+  ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
   fetchPublicGitlabSnapshot: (
     projectPath: string,
     ref: string,
@@ -1036,7 +1042,7 @@ interface RepoFilesResult {
   paths: string[];
   /** text files actually loaded, after `filter`, up to `maxFiles` */
   fileContents: Array<{ path: string; content: string }>;
-  source: "archive" | "archive-anonymous" | "api" | "gitlab-archive";
+  source: "archive" | "archive-anonymous" | "gluecron-archive" | "api" | "gitlab-archive";
   truncated: boolean;
   warning: string | null;
   /** per-file read tally on the "api" source; null when an archive supplied every file at once */
@@ -1251,6 +1257,30 @@ async function readFilesPass(
   return { fileContents, readCoverage };
 }
 
+/** A snapshot (any archive) as the loader's result: filtered, ordered, capped at `maxFiles`. */
+function resultFromSnapshot(
+  snap: Snapshot,
+  source: RepoFilesResult["source"],
+  filter: (p: string) => boolean,
+  prioritize: LoadRepoFilesOptions["prioritize"],
+  maxFiles: number,
+): RepoFilesResult {
+  const ordered = orderForLoad(snap.paths, filter, prioritize);
+  const fileContents: Array<{ path: string; content: string }> = [];
+  let loadable = 0;
+  for (const p of ordered) {
+    const c = snap.contents.get(p);
+    if (!c) continue;
+    loadable++;
+    if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
+  }
+  const truncated = snap.truncated || loadable > fileContents.length;
+  const warning = truncated
+    ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
+    : snap.warning;
+  return { paths: snap.paths, fileContents, source, truncated, warning };
+}
+
 /**
  * Load a repository's file tree AND text contents in as few requests as
  * possible. Never throws for "we could read the tree but a blob failed";
@@ -1273,8 +1303,27 @@ export async function loadRepoFiles(
   } = opts;
   const failures: string[] = [];
 
-  // 1 + 2: archive (credentialed, then anonymous). GitHub-hosted only —
-  // Gluecron repos have no codeload equivalent yet (TODO(host-parity)).
+  // 0: a Gluecron-hosted repository is read through the host's own archive
+  // endpoint (/{owner}/{repo}/archive/{ref}.tar.gz): one request for the whole
+  // tree instead of one per file, which is what exhausted the host's per-address
+  // rate bucket. If it cannot be read, the per-file path below runs unchanged.
+  const gluecronHosted = onGluecron({ host: opts.host }, token);
+  const readDeps = hostRead.makeReadDeps(opts.readDeps, opts.host, deadlineMs);
+  // Only with a Gluecron credential in hand: a load that holds none (a paid
+  // session that must not use the server's token) never asks the host at all.
+  if (gluecronHosted && hostCredential.isGluecronToken(token)) {
+    try {
+      const snap = await repoSnapshot.fetchGluecronArchiveSnapshot(owner, repo, ref || "HEAD", {
+        baseUrl: getBaseUrl(), token, retry: retryDeps(readDeps), maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
+      });
+      return resultFromSnapshot(snap, "gluecron-archive", filter, prioritize, maxFiles);
+    } catch (err) {
+      failures.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // 1 + 2: archive (credentialed, then anonymous). GitHub-hosted only: the
+  // codeload archive below is GitHub's and is never asked about a Gluecron repo.
   //
   // GT-F.67: a 404 from the ANONYMOUS archive is final for GitHub: the repo
   // does not exist, or it is private and no credential we hold can see it. It
@@ -1297,7 +1346,6 @@ export async function loadRepoFiles(
   const authAttempt = { tok: archiveToken, source: "archive" as RepoFilesResult["source"] };
   const boxWide = archiveToken !== "" && archiveToken === getGithubToken();
   // A Gluecron-hosted repo (explicit host, credential or scope) makes no GitHub request at all.
-  const gluecronHosted = onGluecron({ host: opts.host }, token);
   const attempts = gluecronHosted ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
@@ -1307,20 +1355,7 @@ export async function loadRepoFiles(
       // maxFiles caps TEXT files kept by the archive reader; ask for headroom
       // so a filter that drops vendor dirs still leaves `maxFiles` to load.
       const snap = await archiveSnapshot(owner, repo, ref || "HEAD", attempt.tok, Math.max(maxFiles * 3, maxFiles + 2000));
-      const ordered = orderForLoad(snap.paths, filter, prioritize);
-      const fileContents: Array<{ path: string; content: string }> = [];
-      let loadable = 0;
-      for (const p of ordered) {
-        const c = snap.contents.get(p);
-        if (!c) continue;
-        loadable++;
-        if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
-      }
-      const truncated = snap.truncated || loadable > fileContents.length;
-      const warning = truncated
-        ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
-        : snap.warning;
-      return { paths: snap.paths, fileContents, source: attempt.source, truncated, warning };
+      return resultFromSnapshot(snap, attempt.source, filter, prioritize, maxFiles);
     } catch (err) {
       failures.push(err instanceof Error ? err.message : String(err));
       const status = archiveStatus(err);
@@ -1339,7 +1374,6 @@ export async function loadRepoFiles(
   // 3: tree + capped blob reads (the historical path).
   let tree: FetchTreeResult;
   const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
-  const readDeps = hostRead.makeReadDeps(opts.readDeps, opts.host, deadlineMs);
   try {
     tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken, readDeps);
   } catch (err) {
@@ -1360,6 +1394,10 @@ export async function loadRepoFiles(
   let warning = truncated
     ? `Archive read unavailable (${failures.join("; ") || "no archive attempt"}) — fell back to per-file reads capped at ${toRead.length} of ${ordered.length} files; findings in the remainder are not reported.${tree.truncated && tree.warning ? ` ${tree.warning}` : ""}`
     : tree.warning;
+  if (!truncated && gluecronHosted && failures.length > 0) {
+    const archiveNote = `Archive read unavailable (${failures.join("; ")}) — read per file instead.`;
+    warning = warning ? `${archiveNote} ${warning}` : archiveNote;
+  }
   if (readCoverage.unread > 0) {
     const codes = Object.entries(readCoverage.statuses).map(([k, n]) => `${k} x${n}`).join(", ");
     const unreadNote = `${readCoverage.unread} of ${readCoverage.intended} files could not be read from the git host (${codes}) — not checked, this is not a full scan.`;
