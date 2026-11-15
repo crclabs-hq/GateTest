@@ -49,7 +49,7 @@ function textOf(response) {
 // A file the syntax/secrets modules will flag: hardcoded AWS-shaped key.
 const BUGGY_JS = [
   '// payment config',
-  'const AWS_SECRET_ACCESS_KEY = "AKIAIOSFODNN7EXAMPLE";',
+  'const AWS_SECRET_ACCESS_KEY = "' + 'AKIA' + 'Q7X2P9M4K8R3T6V1' + '";',
   'module.exports = { AWS_SECRET_ACCESS_KEY };',
   '',
 ].join('\n');
