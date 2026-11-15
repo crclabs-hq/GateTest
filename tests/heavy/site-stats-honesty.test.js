@@ -96,7 +96,8 @@ describe('site-stats honesty lock', () => {
     }
     const tests = values.find((v) => /tests passing/.test(v.label));
     assert.ok(tests, 'the band shows the tests-passing stat');
-    assert.match(tests.value, /^siteStats\.tests\.(passing|displayPassing)$/, `tests passing must render tests.passing or tests.displayPassing from the JSON, not ${tests.value}`);
+    assert.match(tests.value, /^(siteStats\.tests\.(passing|displayPassing)|testsPassing)$/, `tests passing must render tests.passing or tests.displayPassing from the JSON, not ${tests.value}`);
+    if (tests.value === 'testsPassing') assert.match(home, /const testsPassing = Number\(siteStats\.tests\.displayPassing\.replace/, 'testsPassing is parsed from the generated displayPassing');
     const mods = values.find((v) => /modules/.test(v.label));
     assert.ok(mods && mods.value === 'modules', 'the band\'s module count is the modules.total read above');
     assert.doesNotMatch(typedText(home), TYPED_COUNT, 'page.tsx must not type a test or module count — read it from site-stats.json');

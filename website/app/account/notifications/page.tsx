@@ -149,6 +149,7 @@ export default function NotificationSettings() {
         <div className="max-w-sm w-full text-center">
           <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Sign in to GateTest</h1>
           <p className="text-muted text-sm mb-8">Sign in to manage your notification settings.</p>
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- API route, needs a full navigation (OAuth redirect) */}
           <a
             href="/api/auth/github"
             className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold"

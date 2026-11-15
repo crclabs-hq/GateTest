@@ -69,7 +69,13 @@ At version 1, `deprecated` is empty.
   `PARTIAL` means a whole-run `--budget` stopped some modules from starting
   and none of the modules that ran blocked: not a pass, exit code 0 (2 under
   `--strict`). `NOT_CHECKED` means the budget ran out before any module
-  started: nothing was inspected, exit code 3 (2 under `--strict`). A
+  started (nothing was inspected), or a licensed module the caller asked for
+  by name (or by its own suite, `--suite no-slop`) had no entitlement: exit
+  code 3 (2 under `--strict`). The same exit code holds with `--format json`.
+  A licensed module that sits in the chosen suite but was not asked for by
+  name (`noSlop` in `full`) and has no entitlement is listed in
+  `licensedNotRun` (`{module, reason}`) and printed as not checked; it
+  changes neither `gateStatus` nor the exit code, with or without `--strict`. A
   blocking finding in a module that ran is still `BLOCKED` (exit 1). A
   budget-limited run is never `PASSED`. All three were added at version 1 as
   additive enum members (see below).

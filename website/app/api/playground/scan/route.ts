@@ -24,6 +24,7 @@
  * free-suite guard (app/lib/free-suite-limit.ts).
  */
 
+import { isPlainObject } from "@/app/lib/json-body";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runScan } from "@/app/lib/scan-executor";
@@ -113,6 +114,7 @@ export async function POST(req: NextRequest) {
   } catch {
     return problem(400, "Invalid JSON body");
   }
+  if (!isPlainObject(body)) return problem(400, "Invalid JSON body");
 
   const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
 

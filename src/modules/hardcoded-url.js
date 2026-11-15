@@ -65,6 +65,7 @@
  */
 
 const fs = require('fs');
+const { honoured } = require('../core/inline-markers');
 const { literalKindAt } = require('../core/source-strip');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -538,7 +539,7 @@ class HardcodedUrlModule extends BaseModule {
 
       // Suppressor comment on same or previous line — a comment, so raw.
       const prevLine = i > 0 ? lines[i - 1] : '';
-      if (/\bhardcoded-url-ok\b/.test(line) || /\bhardcoded-url-ok\b/.test(prevLine)) continue;
+      if (honoured('hardcoded-url-ok', /\bhardcoded-url-ok\b/.test(line) || /\bhardcoded-url-ok\b/.test(prevLine))) continue;
 
       // Skip lines whose identifier context says "dev URL". Raw on purpose:
       // measured behaviour also honours a `// DEV only` annotation and a

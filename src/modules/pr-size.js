@@ -92,9 +92,11 @@
  */
 
 const BaseModule = require('./base-module');
+const { honoured } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { resolveDiffBase, isSafeRevision, unsafeRevisions, isRemoteBase } = require('../core/diff-base');
+const { movedLines } = require('../core/pr-size-moves');
 
 // Default excludes: auto-generated / locked / vendored content that
 // inflates diffs without reflecting human-review effort.
@@ -261,9 +263,20 @@ class PrSizeModule extends BaseModule {
     const deletedLines = counted
       .filter((f) => deletedFiles.has(f.path))
       .reduce((s, f) => s + f.removed, 0);
-    const reviewLines = Math.max(0, totalLines - relocatedLines - deletedLines);
+    // Lines that left one file and arrived byte for byte in another file of this
+    // diff (a split by pure move): not review work, not per-file churn. A removed
+    // line of a deleted file or relocation source is already out of the totals.
+    const moved = this._movedLines(projectRoot, counted, thresholds);
+    let movedLinesTotal = 0;
+    for (const [p, m] of moved) {
+      // Single credit: a relocation source is already subtracted whole above.
+      if (relocationSources.has(p)) continue;
+      movedLinesTotal += m.movedAdded + (deletedFiles.has(p) ? 0 : m.movedRemoved);
+    }
+    const reviewLines = Math.max(0, totalLines - relocatedLines - deletedLines - movedLinesTotal);
     const excludedNotes = [];
     if (relocatedLines > 0) excludedNotes.push(`${relocatedLines} relocated line(s)`);
+    if (movedLinesTotal > 0) excludedNotes.push(`${movedLinesTotal} line(s) moved between files`);
     if (deletedLines > 0) excludedNotes.push(`${deletedLines} line(s) in ${deletedFiles.size} deleted file(s)`);
     const relocNote = excludedNotes.length > 0
       ? ` (${reviewLines} excluding ${excludedNotes.join(' and ')})`
@@ -330,9 +343,15 @@ class PrSizeModule extends BaseModule {
     // qualify — a genuine 600-line deletion with no copy still errors.
     // (`relocationSources` is computed with the totals above.)
     for (const f of counted) {
-      const fileLines = f.added + f.removed;
+      const mv = moved.get(f.path) || { movedAdded: 0, movedRemoved: 0 };
+      const movedIn = Math.min(f.added, mv.movedAdded);
+      const movedOut = Math.min(f.removed, mv.movedRemoved);
+      const fileLines = f.added + f.removed - movedIn - movedOut;
+      const movedNote = movedIn + movedOut > 0
+        ? ` (+${f.added} / -${f.removed} raw; ${movedIn + movedOut} line(s) moved to or from other files in this diff not counted)`
+        : ` (+${f.added} / -${f.removed})`;
       if (deletedFiles.has(f.path)) {
-        if (fileLines > thresholds.maxLinesPerFileWarning) {
+        if (f.added + f.removed > thresholds.maxLinesPerFileWarning) {
           result.addCheck(`pr-size:deleted-file:${f.path}`, true, {
             severity: 'warning',
             message: `${f.path} deleted (-${f.removed} lines) — a whole-file deletion is not counted against the per-file ceiling; check nothing needed it.`,
@@ -342,7 +361,7 @@ class PrSizeModule extends BaseModule {
         }
         continue;
       }
-      if (relocationSources.has(f.path) && fileLines > thresholds.maxLinesPerFileWarning) {
+      if (relocationSources.has(f.path) && f.added + f.removed > thresholds.maxLinesPerFileWarning) {
         result.addCheck(`pr-size:relocated-source:${f.path}`, true, {
           severity: 'warning',
           message: `${f.path} lost ${f.removed} line(s) to a relocation (+${f.added} / -${f.removed}) — `
@@ -355,15 +374,16 @@ class PrSizeModule extends BaseModule {
       if (fileLines > thresholds.maxLinesPerFileError) {
         result.addCheck(`pr-size:file-too-large:${f.path}`, false, {
           severity: 'error',
-          message: `${f.path} changed ${fileLines} lines (+${f.added} / -${f.removed}) — exceeds per-file ceiling of ${thresholds.maxLinesPerFileError}.`,
+          message: `${f.path} changed ${fileLines} lines${movedNote} — exceeds per-file ceiling of ${thresholds.maxLinesPerFileError}.`,
           file: f.path,
           lines: fileLines,
+          movedLines: movedIn + movedOut,
           threshold: thresholds.maxLinesPerFileError,
         });
       } else if (fileLines > thresholds.maxLinesPerFileWarning) {
         result.addCheck(`pr-size:large-file:${f.path}`, false, {
           severity: 'warning',
-          message: `${f.path} changed ${fileLines} lines (+${f.added} / -${f.removed}).`,
+          message: `${f.path} changed ${fileLines} lines${movedNote}.`,
           file: f.path,
           lines: fileLines,
           threshold: thresholds.maxLinesPerFileWarning,
@@ -443,7 +463,7 @@ class PrSizeModule extends BaseModule {
         ['log', `${base}..HEAD`, '--fixed-strings', '--grep=[pr-size-ok]', '--format=%H', '-n', '1'],
         { cwd: projectRoot, timeout: 5000 },
       );
-      return hit.exitCode === 0 && /^[0-9a-f]{7,}/m.test(hit.stdout || '');
+      return honoured('pr-size-ok', hit.exitCode === 0 && /^[0-9a-f]{7,}/m.test(hit.stdout || ''));
     } catch { return false; }
   }
 
@@ -474,6 +494,7 @@ class PrSizeModule extends BaseModule {
    * the worst kind).
    */
   _getDiff(projectRoot, runnerOptions, moduleConfig) {
+    this._contentDiffArgs = null;
     // 1. Explicit diff provided (tests / CI).
     if (moduleConfig.diff != null) return moduleConfig.diff;
     if (runnerOptions.diff != null) return runnerOptions.diff;
@@ -510,7 +531,10 @@ class PrSizeModule extends BaseModule {
         if (headRes.exitCode === 0 && (headRes.stdout || '').trim() === base.mergeBase) return '';
       }
       const diffRes = this._execFile('git', ['diff', '--numstat', '-C', `${base.mergeBase}..HEAD`], { cwd: projectRoot });
-      if (diffRes.exitCode === 0 && diffRes.stdout && diffRes.stdout.trim()) return diffRes.stdout;
+      if (diffRes.exitCode === 0 && diffRes.stdout && diffRes.stdout.trim()) {
+        this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', '-C', `${base.mergeBase}..HEAD`];
+        return diffRes.stdout;
+      }
     }
     // 3. Legacy `against` ref (three-dot range, equivalent to
     //    merge-base..HEAD).
@@ -520,7 +544,10 @@ class PrSizeModule extends BaseModule {
         'git', ['diff', '--numstat', '-C', `${against}...HEAD`],
         { cwd: projectRoot },
       );
-      if (exitCode === 0 && stdout && stdout.trim()) return stdout;
+      if (exitCode === 0 && stdout && stdout.trim()) {
+        this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', '-C', `${against}...HEAD`];
+        return stdout;
+      }
       // fall through to auto-detect on failure
     }
 
@@ -532,10 +559,28 @@ class PrSizeModule extends BaseModule {
     for (const args of fallbackCommands) {
       const { stdout, exitCode } = this._execFile('git', args, { cwd: projectRoot });
       if (exitCode === 0 && stdout && stdout.trim()) {
+        this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', ...args.slice(2)];
         return stdout;
       }
     }
     return '';
+  }
+
+  /**
+   * Moved-line credit per path (see core/pr-size-moves.js). Read only when a
+   * ceiling could depend on it, and only when the diff came from git here: an
+   * injected diff has no content to match, so nothing is credited (not checked,
+   * never a silent pass).
+   */
+  _movedLines(projectRoot, counted, thresholds) {
+    const none = new Map();
+    if (!this._contentDiffArgs) return none;
+    const total = counted.reduce((s, f) => s + f.added + f.removed, 0);
+    const big = counted.some((f) => f.added + f.removed > thresholds.maxLinesPerFileWarning);
+    if (!big && total <= thresholds.maxLinesChangedWarning) return none;
+    const res = this._execFile('git', this._contentDiffArgs, { cwd: projectRoot, maxBuffer: 256 * 1024 * 1024 });
+    if (res.exitCode !== 0 || !res.stdout) return none;
+    return movedLines(res.stdout, counted.map((f) => f.path));
   }
 
   /**

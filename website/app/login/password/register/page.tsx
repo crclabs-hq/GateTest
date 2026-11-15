@@ -11,6 +11,7 @@ import { CLAIM_COOKIE, pendingClaim } from "@/app/lib/scan-claim-server";
 import { sessionSecret } from "@/app/lib/password-auth-http";
 import { getOAuthConfig, getGoogleOAuthConfig, getGitLabOAuthConfig, getGluecronOAuthConfig } from "@/app/lib/customer-session";
 import { signInProviders } from "@/app/lib/sign-in-providers";
+import { siteUrl } from "@/app/lib/site-url";
 
 /**
  * /login/password/register — create an email + password account.
@@ -27,6 +28,7 @@ import { signInProviders } from "@/app/lib/sign-in-providers";
  */
 
 export const metadata: Metadata = {
+  alternates: { canonical: siteUrl("/login/password/register") },
   title: "Create an account — GateTest",
   description: "Create a GateTest account with your email address and a password.",
   robots: { index: false, follow: true },

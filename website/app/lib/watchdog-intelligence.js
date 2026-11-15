@@ -234,6 +234,9 @@ function composeBriefing({ watches = [], events = [], diagnoses = [], now = new 
   const prsOpened = fixes.filter((f) => f.status === 'success');
   const fixesFailed = fixes.filter((f) => f.status === 'failed');
   const fixesSkipped = fixes.filter((f) => f.status === 'skipped');
+  // 'requested': the tick sent the fix request and never saw the answer (the fix
+  // route outlives the tick). In progress: neither a pass nor a failure.
+  const fixesRequested = fixes.filter((f) => f.status === 'requested');
 
   const stats = {
     watchesEnabled: enabled.length,
@@ -246,6 +249,7 @@ function composeBriefing({ watches = [], events = [], diagnoses = [], now = new 
     prsOpened24h: prsOpened.length,
     fixesFailed24h: fixesFailed.length,
     fixesSkipped24h: fixesSkipped.length,
+    fixesRequested24h: fixesRequested.length,
     diagnoses24h: diagnoses.length,
   };
 
@@ -259,6 +263,9 @@ function composeBriefing({ watches = [], events = [], diagnoses = [], now = new 
   if (byStatus.unknown) fleetBits.push(`${byStatus.unknown} never checked`);
   lines.push(`**Fleet:** ${enabled.length} watch(es) — ${fleetBits.join(', ')}.`);
   lines.push(`**Last 24h:** ${scans.length} scan(s), ${anomalyEvents.length} anomaly event(s), ${prsOpened.length} auto-fix PR(s) opened, ${fixesFailed.length} fix attempt(s) failed.`);
+  if (fixesRequested.length > 0) {
+    lines.push(`**Auto-fix in progress:** ${fixesRequested.length} fix request(s) were sent and their outcome was not seen by the tick (a fix can run for minutes); check the repo for the PR. Not counted as opened or failed.`);
+  }
   lines.push('');
 
   const attention = enabled.filter((w) => w.last_status === 'down' || w.last_status === 'degraded');

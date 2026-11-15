@@ -40,8 +40,10 @@ test('run() returns gracefully when no URL is configured', async () => {
   const config = { getModuleConfig: () => ({}), get: () => undefined };
   await m.run(result, config);
   assert.equal(checks.length, 1);
-  assert.equal(checks[0].name, 'interactive-elements:config');
-  assert.equal(checks[0].passed, true);
+  assert.equal(checks[0].name, 'interactiveElements:not-checked');
+  assert.match(checks[0].details.message, /No target URL configured \(no URL was given\)/);
+  assert.equal(checks[0].passed, false);
+  assert.equal(checks[0].details.notChecked, true);
   assert.equal(checks[0].details.severity, 'info');
 });
 
@@ -63,7 +65,8 @@ test('run() falls back gracefully when playwright is not installed', async () =>
     const config = { getModuleConfig: () => ({ url: 'https://example.com' }), get: () => undefined };
     await m.run(result, config);
     assert.equal(checks.length, 1);
-    assert.equal(checks[0].name, 'interactive-elements:playwright-missing');
+    assert.equal(checks[0].name, 'interactiveElements:not-checked');
+    assert.match(checks[0].details.message, /Playwright not available in this environment/);
     assert.equal(checks[0].details.severity, 'info');
   } finally {
     Module._resolveFilename = originalResolve;

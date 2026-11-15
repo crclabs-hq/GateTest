@@ -55,10 +55,10 @@ const FORBIDDEN = /\b(claude|anthropic|fable|sonnet|opus|haiku|openai|gpt-?\d)\b
 
 describe('/api/dashboard/usage — identity is the verified session, the logic is the ledger\'s', () => {
   it('reads the customer session cookie the dashboard uses and fails closed with 401 before any query', () => {
-    assert.match(route, /import \{\s*getOAuthConfig,\s*verifyCustomerSession,\s*CUSTOMER_COOKIE_NAME,?\s*\} from "@\/app\/lib\/customer-session"/);
-    assert.ok(route.includes('verifyCustomerSession(token, oauth.config.sessionSecret)'));
+    assert.match(route, /import \{ getOAuthConfig, CUSTOMER_COOKIE_NAME \} from "@\/app\/lib\/customer-session"/);
+    assert.ok(route.includes('accountFromToken(token, oauth.config.sessionSecret)'));
     assert.ok(route.includes('{ status: 401, headers: NO_STORE }'));
-    assert.ok(route.indexOf('verifyCustomerSession(') < route.indexOf('handleUsageRequest({'), 'session check precedes the query');
+    assert.ok(route.indexOf('accountFromToken(') > -1 && route.indexOf('accountFromToken(') < route.indexOf('handleUsageRequest({'), 'session check precedes the query');
     assert.ok(route.includes('export async function GET('));
     assert.ok(!route.includes('export async function POST('), 'read-only endpoint');
   });
@@ -66,7 +66,7 @@ describe('/api/dashboard/usage — identity is the verified session, the logic i
   it('never takes the e-mail from the request — no body read, no email query param', () => {
     assert.doesNotMatch(route, /req\.json\(\)/, 'no body');
     assert.doesNotMatch(route, /searchParams\.get\(\s*["']email["']\s*\)/, 'no client-supplied identity');
-    assert.ok(route.includes('customer_email: session.e'), 'identity is the session payload');
+    assert.ok(route.includes('customer_email: account.email'), 'identity is the verified session e-mail');
   });
 
   it('delegates to the same handleUsageRequest as GET /api/v1/usage (one definition of the report)', () => {
@@ -201,7 +201,7 @@ describe('ceiling alerts (50 / 80 / 100%) — Move 51', () => {
       assert.ok(src.includes('handleUsageRequest({'), `${name} delegates`);
       assert.doesNotMatch(src, /ceiling/i, `${name} holds no ceiling logic of its own`);
     }
-    assert.ok(route.includes('customer_email: session.e'), 'the session e-mail is what finds the subscription');
+    assert.ok(route.includes('customer_email: account.email'), 'the verified session e-mail is what finds the subscription');
   });
 
   it('<UsageMeter> renders every ceiling as a labelled progress bar with a level badge', () => {

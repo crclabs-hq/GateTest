@@ -63,12 +63,14 @@ test('scan_fix maps to the full engine suite in the shared dispatcher (no silent
 
 test('/api/dashboard requires a verified customer session (no body-email lookup)', () => {
   const src = fs.readFileSync(DASHBOARD_ROUTE, 'utf8');
-  assert.match(src, /verifyCustomerSession/, 'must verify the session cookie');
+  assert.match(src, /accountFromToken\(/, 'must verify the session cookie through the one verified-account helper');
+  assert.match(src, /emailNotVerified\(\)/, 'an unverified e-mail is refused (403), not queried');
   assert.match(src, /CUSTOMER_COOKIE_NAME/, 'must read the customer session cookie');
   assert.match(src, /status:\s*401/, 'must 401 when not signed in');
   assert.doesNotMatch(src, /body\.email/, 'must NOT read the lookup email from the request body — that allowed cross-customer scan-history enumeration');
   // The email used in the SQL lookup must come from the session payload.
-  assert.match(src, /session\.e/, 'lookup email must come from the verified session payload');
+  assert.match(src, /const email = account\.email;/, 'lookup email must come from the verified session account');
+  assert.doesNotMatch(src, /session\.e\b/, 'the route never reads the raw session e-mail');
 });
 
 test('Continuous is org-flat: an active subscription on one repo covers sibling repos in the same org', async () => {
