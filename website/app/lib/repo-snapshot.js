@@ -32,6 +32,7 @@
 const zlib = require("node:zlib");
 const { githubCredential, bearerHeaderFor } = require("./host-credential");
 const { readWithRetry } = require("./host-read");
+const { TarStreamParser, field, octal, looksBinary } = require("./tar-stream-parse");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
@@ -53,25 +54,6 @@ function tarballUrl(owner, repo, ref, token) {
   return token
     ? `https://api.github.com/repos/${o}/${r}/tarball/${f}`
     : `https://codeload.github.com/${o}/${r}/tar.gz/${f}`;
-}
-
-/** Read a NUL-terminated ASCII field from a tar header. */
-function field(buf, off, len) {
-  const end = buf.indexOf(0, off);
-  const stop = end === -1 || end > off + len ? off + len : end;
-  return buf.toString("utf8", off, stop);
-}
-
-function octal(buf, off, len) {
-  const raw = field(buf, off, len).trim();
-  if (!raw) return 0;
-  const n = parseInt(raw, 8);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function looksBinary(buf) {
-  const probe = buf.subarray(0, Math.min(buf.length, 8192));
-  return probe.indexOf(0) !== -1;
 }
 
 /**
@@ -383,41 +365,91 @@ async function archiveRequest(startUrl, token, fetchImpl, signal) {
   return { status: 508, headers: { get: () => null } };
 }
 
-/** Read a response body to a Buffer, stopping at `maxBytes`. */
-async function readCapped(res, maxBytes, label, ac) {
+// The GitHub and GitLab tarball paths above buffer the whole compressed body
+// (DEFAULT_MAX_BYTES) and so have the same limit a large repository hits; moving
+// them to this streaming read is a follow-up. They are deliberately unchanged.
+const DEFAULT_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024; // compressed transfer bound
+const DEFAULT_MAX_RETAINED_BYTES = 96 * 1024 * 1024; // kept text bound (memory)
+
+/** Yield the response body as Buffers, enforcing the transfer bound. An early
+ *  exit (throw, or the consumer stopping) cancels the body so the socket closes. */
+async function* bodyChunks(res, maxDownloadBytes, label, ac) {
   const declared = Number(res.headers.get("content-length") || 0);
-  if (declared > maxBytes) throw new Error(`${label} is ${declared} bytes compressed — over the ${maxBytes}-byte snapshot cap`);
-  const chunks = [];
+  const over = () => new Error(`${label} exceeded the ${maxDownloadBytes}-byte snapshot cap`);
+  if (declared > maxDownloadBytes) throw new Error(`${label} is ${declared} bytes compressed — over the ${maxDownloadBytes}-byte snapshot cap`);
+  if (!(res.body && typeof res.body.getReader === "function")) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > maxDownloadBytes) throw over();
+    yield Buffer.from(ab);
+    return;
+  }
+  const reader = res.body.getReader();
   let total = 0;
-  if (res.body && typeof res.body.getReader === "function") {
-    const reader = res.body.getReader();
+  let finished = false;
+  try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) { finished = true; return; }
       total += value.byteLength;
-      if (total > maxBytes) { ac.abort(); throw new Error(`${label} exceeded the ${maxBytes}-byte snapshot cap`); }
-      chunks.push(Buffer.from(value));
+      if (total > maxDownloadBytes) { ac.abort(); throw over(); }
+      yield Buffer.from(value);
     }
-  } else {
-    const ab = await res.arrayBuffer();
-    total = ab.byteLength;
-    if (total > maxBytes) throw new Error(`${label} exceeded the ${maxBytes}-byte snapshot cap`);
-    chunks.push(Buffer.from(ab));
+  } finally {
+    if (!finished) await Promise.resolve(reader.cancel()).catch(() => {});
   }
-  return Buffer.concat(chunks, total);
+}
+
+/** Pipe the body through gunzip into the incremental tar parser. Any failure
+ *  aborts the request, cancels the body (bodyChunks) and destroys gunzip. */
+async function streamArchive(res, parser, maxDownloadBytes, label, ac) {
+  const gunzip = zlib.createGunzip();
+  let failed = null;
+  const done = new Promise((resolve, reject) => {
+    gunzip.on("data", (c) => {
+      try { parser.push(c); } catch (err) { gunzip.destroy(); reject(err); }
+    });
+    gunzip.on("end", resolve);
+    gunzip.on("error", (err) => reject(new Error(`${label} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`)));
+  });
+  done.catch((err) => { failed = err; });
+  try {
+    for await (const chunk of bodyChunks(res, maxDownloadBytes, label, ac)) {
+      if (failed) throw failed;
+      if (!gunzip.write(chunk)) await Promise.race([new Promise((r) => gunzip.once("drain", r)), done]);
+    }
+    gunzip.end();
+    await done;
+    try { parser.finish(); } catch (err) { throw new Error(`${label}: ${err.message}`); }
+  } catch (err) {
+    ac.abort();
+    gunzip.destroy();
+    throw err;
+  }
+}
+
+function archiveWarning(p, maxFiles, maxRetainedBytes) {
+  if (!p.truncated) return null;
+  if (p.truncatedBy === "bytes") {
+    return `Repository text is over the ${maxRetainedBytes}-byte retained limit — snapshot kept ${p.contents.size} text files; findings in the rest are not reported.`;
+  }
+  return `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.`;
 }
 
 /**
- * Download + parse a repository from a Merjax/Gluecron archive.
+ * Download + parse a repository from a Merjax/Gluecron archive, streamed:
+ * body -> gunzip -> incremental tar parser, so a repository larger than memory
+ * (screenshots, vendored binaries) is read without buffering the archive.
  *
  * @param {string} owner @param {string} repo @param {string} ref commit sha or branch
- * @param {{baseUrl:string, token?:string, fetchImpl?:Function, retry?:object, maxBytes?:number, maxFileBytes?:number, maxFiles?:number}} opts
- *   `retry` is host-read's readWithRetry deps (deadlineMs absolute, sleep, now, onThrottle, policy).
+ * @param {{baseUrl:string, token?:string, fetchImpl?:Function, retry?:object, maxDownloadBytes?:number, maxBytes?:number, maxRetainedBytes?:number, maxFileBytes?:number, maxFiles?:number}} opts
+ *   `maxDownloadBytes` (alias `maxBytes`) bounds the compressed transfer and throws; `maxRetainedBytes`
+ *   bounds kept text and only truncates. `retry` is host-read's readWithRetry deps (deadlineMs absolute, sleep, now, onThrottle, policy).
  * @returns {Promise<{ paths: string[], contents: Map<string,string>, truncated: boolean, warning: string|null, source: 'gluecron-archive' }>}
  * @throws Error with `.httpStatus` when the host refused (404, or 429/503 after the retries).
  */
 async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
-  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes = DEFAULT_MAX_BYTES, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES } = opts;
+  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes = DEFAULT_MAX_RETAINED_BYTES } = opts;
+  const maxDownloadBytes = opts.maxDownloadBytes || maxBytes || DEFAULT_MAX_DOWNLOAD_BYTES;
   if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid repository name ${owner}/${repo}`);
   if (!baseUrl) throw new Error("fetchGluecronArchiveSnapshot: a base URL is required");
   const label = `git-host archive for ${owner}/${repo}@${ref}`;
@@ -433,18 +465,10 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
       const status = typeof got.status === "number" ? got.status : undefined;
       throw httpError(`${label} ${got.kind === "absent" ? "not found (404) — the host has no such repository or ref, or no archive route" : `unavailable (${got.error || "no answer"}) after ${got.attempts} attempt(s)`}`, status);
     }
-    const gz = await readCapped(got.response, maxBytes, label, ac);
-    let tar;
-    try {
-      tar = zlib.gunzipSync(gz, { maxOutputLength: maxBytes * 8 });
-    } catch (err) {
-      throw new Error(`${label} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`);
-    }
-    const { entries, allPaths, truncated } = parseTar(tar, { maxFileBytes, maxFiles });
-    const contents = new Map();
-    for (const [p, b] of entries) contents.set(p, b.toString("utf8"));
-    const warning = truncated ? `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.` : null;
-    return { paths: allPaths, contents, truncated, warning, source: "gluecron-archive" };
+    const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes });
+    await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
+    const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
+    return { paths: parser.paths, contents: parser.contents, truncated: parser.truncated, warning, source: "gluecron-archive" };
   } finally {
     clearTimeout(timer);
   }
