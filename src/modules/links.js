@@ -7,6 +7,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { presentButUnread } = require('../core/tree-coverage');
 // One definition, imported (doctrine §4): src/core/scan-scope.js answers
 // "is this JSX a web page or a picture?" for every module that reads JSX.
 const { isImageRenderer, isNonUserFacingPage } = require('../core/scan-scope');
@@ -89,6 +90,7 @@ class LinksModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
 
     if (config && config.livePage) {
@@ -251,6 +253,9 @@ class LinksModule extends BaseModule {
         const filePart = decodeHref(href.split('#')[0].split('?')[0]);
         if (!filePart) continue;
         if (!this._resolvesOnDisk(projectRoot, source, filePart)) {
+          // The target is in the repository's tree but the loader did not hand it over (a lockfile,
+          // a bundle, a source map): the link resolves, it is not broken (src/core/tree-coverage.js).
+          if (presentButUnread(this._cfg, [path.posix.join(path.posix.dirname(source.replace(/\\/g, '/')), filePart)]).length) continue;
           brokenInternal.push({ href, source });
         }
       }
@@ -269,12 +274,12 @@ class LinksModule extends BaseModule {
     // cannot fail a build the way a missing auth check or a leaked secret
     // does (Forbidden #25). Reported, never blocking.
     if (brokenInternal.length > 0) {
-      result.addCheck('links:internal', false, {
+      this._absence(result, this._cfg, 'links:internal', {
         severity: 'warning',
         message: `${brokenInternal.length} broken internal link(s)`,
         details: brokenInternal.slice(0, 20),
         suggestion: 'Fix or remove broken internal links',
-      });
+      }, 'link-targets');
     } else {
       result.addCheck('links:internal', true, {
         message: `${uniqueInternal.size} internal links verified across ${allFiles.length} files`,

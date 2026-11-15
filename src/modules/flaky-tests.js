@@ -368,6 +368,7 @@ class FlakyTestsModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104);
     // the test-file predicate is applied on top of it.
@@ -428,7 +429,8 @@ class FlakyTestsModule extends BaseModule {
     for (const f of leaks.findings) {
       const rel = repoRelative(projectRoot, f.module);
       const tests = f.tests.map((t) => repoRelative(projectRoot, t));
-      n += this._flag(result, `flaky-tests:test-state-leak:${rel}:${f.line}:${f.name}`, {
+      // 'none resets it' is an ABSENCE: the reset may sit in a test file this run never read.
+      n += this._absence(result, this._cfg, `flaky-tests:test-state-leak:${rel}:${f.line}:${f.name}`, {
         severity: 'warning',
         file: rel,
         line: f.line,
@@ -436,7 +438,7 @@ class FlakyTestsModule extends BaseModule {
         suggestion: f.resetFns.length
           ? `Call ${f.resetFns[0]}() in a beforeEach/afterEach in each of those tests.`
           : `Export a reset function (\`${f.name}.clear()\`) and call it in a beforeEach/afterEach, or inject the collection instead of sharing it.`,
-      });
+      }, 'test-state-leak') ? 1 : 0;
     }
     return n;
   }

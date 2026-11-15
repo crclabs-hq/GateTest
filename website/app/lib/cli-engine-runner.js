@@ -31,6 +31,7 @@ const path = require('path');
 const { execSync } = require('child_process');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
+const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 
@@ -354,6 +355,14 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  * @param {string[]} [opts.licensedModules]        licensed module ids this run is entitled to
  *   (ADR-011, one option name end to end). Absent = the engine decides (not entitled);
  *   a licensed module not listed reports NOT CHECKED, never a pass.
+ * @param {{ truncated?: boolean, filesAnalysed?: number, filesInRepo?: number, treePaths?: string[] }} [opts.coverage]
+ *   the loader's coverage fact (`loadRepoFiles` `truncated`, `fileContents.length`, `paths.length`).
+ *   When `truncated: true` the engine is told the tree is partial (src/core/tree-coverage.js): a
+ *   check that would conclude something is ABSENT ("not in .env.example", "no route handler",
+ *   "no .gitignore") reports NOT CHECKED with "N of M files read" instead of an error. Absent
+ *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
+ *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
+ *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
@@ -367,7 +376,7 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules, licensedModules }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules, licensedModules, coverage }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -381,6 +390,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     requested = checked.modules;
   }
   const started = Date.now();
+  const treeCoverage = normaliseCoverage(coverage);
   const parent = workspaceParent || os.tmpdir();
   const workspaceRoot = fs.mkdtempSync(path.join(parent, 'gatetest-scan-'));
 
@@ -439,6 +449,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
       // ADR-011: the hosted entitlement, from the scan's tier (no network call).
       ...(Array.isArray(licensedModules) ? { licensedModules: [...licensedModules] } : {}),
+      // Tree coverage: a capped file read is declared to the engine so absence findings are not made
+      // on files that were never fetched (src/core/tree-coverage.js, the one definition).
+      ...(treeCoverage ? { coverage: treeCoverage } : {}),
       // Pass-through hooks for budgets when the runner supports them.
       // `budgetMs` is the ONE option the runner reads (src/core/runner.js
       // `options.budgetMs` → _budgetExhausted): modules not yet started when
@@ -524,6 +537,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
         gateStatus: summary.gateStatus,
+        // Non-null only for a run over a tree declared partial: absence checks were reported
+        // as not checked, with the count (src/core/tree-coverage.js).
+        coverage: summary.coverage || null,
         // Modules the suite held back (mutation on `full`, etc.). Carried
         // so the PR comment can say what was NOT checked (move 17) instead
         // of letting "86 modules" read as "the whole engine ran".

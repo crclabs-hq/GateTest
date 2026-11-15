@@ -256,7 +256,9 @@ class DeployScriptValidator extends BaseModule {
           ? ` Registered health-like routes: ${candidates.join(', ')}`
           : ' No health-like routes found in codebase.';
 
-        result.addCheck(`deploy-script-validator:mismatch:${url}`, false, {
+        // "No registered route matches" is an ABSENCE: on a partial tree the route
+        // file may simply not have been read (src/core/tree-coverage.js).
+        this._absence(result, config, `deploy-script-validator:mismatch:${url}`, {
           severity: verdict.state === 'complete' ? 'error' : 'warning',
           message: `Health-check URL \`${url}\` (from ${file}:${line}) has no matching registered route${verdict.state === 'complete' ? '' : `. Not certain: ${verdict.reason}`}.${candidateHint}`,
           file,
@@ -271,7 +273,7 @@ class DeployScriptValidator extends BaseModule {
               ? `Update the health check URL to one of: ${candidates.join(', ')}`
               : `Add a ${url} route handler to your app`
           ),
-        });
+        }, 'no-route-handler');
       }
     }
 
