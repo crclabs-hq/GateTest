@@ -11,6 +11,7 @@ const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extens
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { isDocsSiteMarkdown } = require('../core/docs-site');
 const { presentButUnread, coverageOf } = require('../core/tree-coverage');
 
 class DocumentationModule extends BaseModule {
@@ -136,10 +137,10 @@ class DocumentationModule extends BaseModule {
     let match;
     while ((match = linkRegex.exec(content)) !== null) {
       const href = match[2];
-      // A root-absolute href is a site route, not a file path: skipped exactly as links.js skips it
-      // (it would otherwise resolve against the filesystem root and always read as broken).
-      if (href.startsWith('/') || href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
-      const target = path.resolve(projectRoot, href);
+      if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('//')) continue;
+      // The root README is rendered by the git host, never by a docs site: `/x` is `<repo root>/x`.
+      const target = href.startsWith('/') ? this._rootAbsoluteTarget(projectRoot, href) : path.resolve(projectRoot, href);
+      if (target === null) continue;
       if (!fs.existsSync(target)) {
         this._absence(result, this._cfg, `docs:readme-link:${href}`, {
           file: 'README.md',
@@ -149,6 +150,20 @@ class DocumentationModule extends BaseModule {
         }, 'link-targets', presentButUnread(this._cfg, [repoRelative(projectRoot, target)]));
       }
     }
+  }
+
+  /**
+   * A root-absolute Markdown href as a path under the repository root: fragment and query stripped,
+   * percent-decoded. Null when there is nothing to check (bare `/`) or it would leave the root.
+   */
+  _rootAbsoluteTarget(projectRoot, href) {
+    let rel = href.split('#')[0].split('?')[0];
+    try { rel = decodeURIComponent(rel); } catch { /* keep the raw text */ }
+    rel = rel.replace(/^\/+/, '');
+    if (rel === '') return null;
+    const root = path.resolve(projectRoot);
+    const target = path.resolve(root, rel);
+    return target === root || target.startsWith(root + path.sep) ? target : null;
   }
 
   _checkChangelog(projectRoot, result) {
@@ -339,9 +354,18 @@ class DocumentationModule extends BaseModule {
 
       while ((match = linkRegex.exec(content)) !== null) {
         const href = match[2];
-        // Only check relative links
-        if (href.startsWith('/') || href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
-        const target = path.resolve(path.dirname(file), href.split('#')[0]);
+        if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('//')) continue;
+        let target;
+        if (href.startsWith('/')) {
+          // Repository Markdown: `/x` is `<repo root>/x`. In a docs-site file it is a route, not a file
+          // (the root README is rendered by the git host even inside a docs-site repo).
+          const isRootReadme = path.dirname(file) === path.resolve(projectRoot) && /^readme\.md$/i.test(path.basename(file));
+          if (!isRootReadme && isDocsSiteMarkdown(projectRoot, file)) continue;
+          target = this._rootAbsoluteTarget(projectRoot, href);
+          if (target === null) continue;
+        } else {
+          target = path.resolve(path.dirname(file), href.split('#')[0]);
+        }
         // A target the loader's tree lists exists in the repository, it was only not handed over.
         if (!fs.existsSync(target) && presentButUnread(this._cfg, [repoRelative(projectRoot, target)]).length === 0) {
           brokenCount++;
