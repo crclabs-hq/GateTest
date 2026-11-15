@@ -46,6 +46,9 @@ function parseHostedRepoUrl(raw) {
   let url;
   try { url = new URL(full); } catch { return null; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  // The host decides which platform is read and which credential is sent: no
+  // userinfo (`https://gluecron.com@github.com/o/r`) and no explicit port.
+  if (url.username || url.password || url.port) return null;
   const host = HOSTS[url.hostname.toLowerCase()];
   if (!host) return null;
   const segments = url.pathname.split('/').filter(Boolean);
