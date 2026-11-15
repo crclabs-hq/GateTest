@@ -139,7 +139,7 @@ interface EngineDispatchResult {
 }
 
 interface CliEngineRunner {
-  runFullEngine: (opts: {
+  runFullEngineOffThread: (opts: {
     fileContents: RepoFile[];
     suite: string;
     deadlineMs?: number;
@@ -252,8 +252,11 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
 
   if (cliEnabled) {
     try {
+      // The engine runs on a worker thread (ADR-010 interim step): a scan can no longer hold the web
+      // process's event loop. Same options, same result, same rejections as runFullEngine, so the
+      // alias keeps this call site reading as it always did.
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { runFullEngine } = require("./cli-engine-runner") as CliEngineRunner;
+      const { runFullEngineOffThread: runFullEngine } = require("./cli-engine-runner") as CliEngineRunner;
       const cliResult = await runFullEngine({
         fileContents,
         suite: engineSuiteForTier(tier),

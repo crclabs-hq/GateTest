@@ -29,6 +29,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
+const { Worker } = require('worker_threads');
+const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
@@ -580,8 +582,137 @@ function progressHook(onModuleEnd) {
   };
 }
 
+/**
+ * Where the worker-thread entry (engine-thread.js) is on disk. Same problem
+ * and same answer as engine-entry-resolver.js: the bundler moves this file, so
+ * `__dirname` is right only for a direct require (the test suite), and the
+ * Next server finds the source tree by its working directory (`next start`:
+ * website/; the standalone output: .next/standalone/website, where
+ * next.config.ts outputFileTracingIncludes puts the file).
+ */
+function engineThreadCandidates() {
+  return [
+    path.join(__dirname, 'engine-thread.js'),
+    path.join(process.cwd(), 'app', 'lib', 'engine-thread.js'),
+    path.join(process.cwd(), 'website', 'app', 'lib', 'engine-thread.js'),
+  ];
+}
+
+/** @returns {string} absolute path of engine-thread.js; throws, naming every place tried */
+function resolveEngineThreadScript() {
+  const candidates = engineThreadCandidates();
+  for (const candidate of candidates) {
+    if (fs.existsSync(/* turbopackIgnore: true */ candidate)) return candidate;
+  }
+  throw new Error(`engine worker script not found. Tried:\n${candidates.map((c) => `  - ${c}`).join('\n')}`);
+}
+
+/** A finished run's result, as the worker returns it, with what only the parent's async scope knows. */
+function adoptThreadResult(result, carry) {
+  if (carry && result && Array.isArray(result.findings)) {
+    const trust = result.engineMeta ? result.engineMeta.trust : null;
+    result.findings = [...result.findings, ...carryAsFindings(trust)];
+  }
+  result.engineMeta = { ...(result.engineMeta || {}), thread: 'worker' };
+  return result;
+}
+
+/**
+ * runFullEngine on a worker thread. Same options, same return, same rejections:
+ * the engine's synchronous work (38 s for 4,000 files) no longer holds the web
+ * process's event loop (ADR-010 interim; same process, same uid, same memory).
+ * `result.engineMeta.thread` says where it ran: 'worker', or 'fallback-inline'
+ * (with `threadFallbackReason`) when the worker could not START.
+ *
+ * Failure, never a silent pass:
+ *   - the worker could not start (script missing from the bundle, spawn error,
+ *     options not cloneable; nothing has run): the engine runs in-process, as
+ *     before this change, with a console.error naming the reason and the flag
+ *     above. Rejecting here would turn a bundling defect into a degraded
+ *     runTier scan for every paying customer (the 2026-07-01 shape).
+ *   - the worker died after it started (crash, out of memory, process.exit):
+ *     reject. Running the same input again on the web process's own thread
+ *     could kill the web server; scan-engine-dispatch handles a rejection
+ *     exactly like a runFullEngine throw (named in the log, runTier fallback,
+ *     `engineUsed` says so), and module callbacks have already fired once.
+ *
+ * `onModuleEnd` stays in this thread, called once per finished module in the
+ * caller's async scope. Trust and the carry-suppressed scope are read HERE
+ * (AsyncLocalStorage does not cross threads) and handed over explicitly.
+ *
+ * @param {Parameters<typeof runFullEngine>[0]} opts
+ * @returns {ReturnType<typeof runFullEngine>}
+ */
+function runFullEngineOffThread(opts) {
+  const { onModuleEnd, trust, ...rest } = opts || {};
+  if (!Array.isArray(rest.fileContents)) {
+    return Promise.reject(new TypeError('fileContents must be an array of { path, content }'));
+  }
+  const carry = carriesSuppressed();
+  const effectiveTrust = trust || scopedTrust();
+  const data = { ...rest, ...(effectiveTrust ? { trust: effectiveTrust } : {}) };
+  const notify = typeof onModuleEnd === 'function' ? AsyncResource.bind(onModuleEnd) : null;
+  // Runs in the caller's async scope (bound now), so the in-process engine sees the same trust and carry scope.
+  const inline = AsyncResource.bind((reason) => {
+    // eslint-disable-next-line no-console
+    console.error(`[engine-thread] cannot run the engine on a worker thread (${reason}); running it in-process`);
+    return runFullEngine(opts).then((result) => {
+      result.engineMeta = { ...(result.engineMeta || {}), thread: 'fallback-inline', threadFallbackReason: reason };
+      return result;
+    });
+  });
+
+  return new Promise((resolve, reject) => {
+    let worker;
+    let ready = false;
+    let settled = false;
+    const settle = (fn) => {
+      if (settled) return;
+      settled = true;
+      // Always end the thread (an engine that left a timer open must not keep it alive), then answer.
+      Promise.resolve(worker && worker.terminate())
+        .catch((err) => { console.warn(`[engine-thread] terminate failed: ${err && err.message ? err.message : err}`); })
+        .then(fn);
+    };
+    const lost = (why) => settle(() => (ready
+      ? reject(new Error(`engine worker thread ended before finishing: ${why}`))
+      : inline(why).then(resolve, reject)));
+
+    try {
+      // turbopackIgnore: the bundler would treat this as a bundled worker entry and fail on every
+      // module the guessed path could be; the file is loaded by Node at runtime, from disk.
+      worker = new Worker(/* turbopackIgnore: true */ resolveEngineThreadScript(), { workerData: data });
+    } catch (err) {
+      settled = true;
+      worker = undefined;
+      inline(err && err.message ? err.message : String(err)).then(resolve, reject);
+      return;
+    }
+    worker.on('message', (msg) => {
+      if (!msg || settled) return;
+      if (msg.type === 'ready') { ready = true; return; }
+      if (msg.type === 'module') {
+        if (notify) {
+          try { notify(msg.envelope); } catch { /* error-ok: a failing progress hook never stops the scan (as in-process) */ }
+        }
+        return;
+      }
+      if (msg.type === 'done') { settle(() => resolve(adoptThreadResult(msg.result, carry))); return; }
+      if (msg.type === 'error') {
+        const Ctor = msg.name === 'TypeError' ? TypeError : Error;
+        settle(() => reject(new Ctor(msg.message)));
+      }
+    });
+    worker.on('error', (err) => lost(err && err.message ? err.message : String(err)));
+    worker.on('messageerror', (err) => lost(`unreadable message: ${err && err.message ? err.message : err}`));
+    worker.on('exit', (code) => lost(`exited with code ${code}`));
+  });
+}
+
 module.exports = {
   runFullEngine,
+  runFullEngineOffThread,
+  resolveEngineThreadScript,
   validateModuleList,
   scopedModulesMeta,
   translateResult,
