@@ -28,6 +28,7 @@ const path = require('path');
 const { FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
 
 class ExplorerModule extends BaseModule {
@@ -82,7 +83,7 @@ class ExplorerModule extends BaseModule {
       { width: 375, height: 812, name: 'mobile' },
     ];
 
-    const browser = guardBrowser(await playwright.chromium.launch({ headless: true }), this._isHosted(config));
+    const browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true }), this._isHosted(config));
 
     try {
       for (const viewport of viewports) {

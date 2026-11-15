@@ -27,9 +27,10 @@
  * Bounds (second line of defence; every overflow sets `budget.capped` so a
  * caller can say NOT CHECKED instead of passing silently):
  *   glob pattern <= 1,024, name <= 4,096, path <= 8,192 => no match;
- *   robots wildcard pattern <= 1,024 => no match (the rule is ignored, the
- *   existing "a rule that does not match does not apply" direction); a longer
- *   path is truncated to 8,192 for an unanchored rule and fails an anchored one.
+ *   robots wildcard pattern <= 1,024 and path <= 8,192 => the rule could not be
+ *   evaluated: no match here, `budget.capped` set and `budget.reason` is
+ *   'rule-too-long' or 'path-too-long'; robots-txt.js `isAllowed` turns that
+ *   into "do not fetch" for a Disallow rule (fail closed) and ignores an Allow.
  *   A robots rule with no `*` is linear and is never capped.
  */
 
@@ -41,7 +42,7 @@ const SLASH = 47;
 const STAR = 42;
 const QMARK = 63;
 
-const newBudget = () => ({ steps: 0, capped: false });
+const newBudget = () => ({ steps: 0, capped: false, reason: null });
 
 /**
  * Iterative wildcard core. `single` makes `?` match one character; `prefix`
@@ -155,17 +156,116 @@ const ROBOTS_ANCHORED = { single: false, prefix: false, barred: ROBOTS_BARRED };
 function matchRobots(body, path, anchored, budget) {
   const b = budget || newBudget();
   const wildcard = body.indexOf('*') !== -1;
-  if (wildcard && body.length > MAX_PATTERN) { b.capped = true; return false; }
-  let target = path;
-  if (wildcard && target.length > MAX_PATH) {
-    b.capped = true;
-    if (anchored) return false;
-    target = target.slice(0, MAX_PATH);
+  if (wildcard && body.length > MAX_PATTERN) { b.capped = true; b.reason = 'rule-too-long'; return false; }
+  if (wildcard && path.length > MAX_PATH) { b.capped = true; b.reason = 'path-too-long'; return false; }
+  return wild(body, path, anchored ? ROBOTS_ANCHORED : ROBOTS_PREFIX, b);
+}
+
+// ---- ignore-file globs (.gatetestignore, .gatetest.json `ignore`) ---------
+// Grammar kept exactly as the regex translation it replaced: `*` a run of
+// non-`/`, a run of two or more `*` any run (it crosses `/`, and is not
+// segment-aware), `?` one non-`/` character, everything else literal, the
+// whole path anchored both ends, ASCII/Unicode case-insensitive as a /i
+// RegExp is. The old `.` also stopped at line terminators; kept.
+
+const IGNORE_NL = (c) => c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
+
+/** The character a /i RegExp (no `u` flag) compares: toUpperCase when it stays one code unit and does not leave ASCII. */
+function canonChar(ch) {
+  const u = ch.toUpperCase();
+  if (u.length !== 1) return ch;
+  return ch.charCodeAt(0) >= 128 && u.charCodeAt(0) < 128 ? ch : u;
+}
+
+// One finding path is tested against every ignore rule in turn: canonicalise it once.
+let lastRaw = null;
+let lastCanon = '';
+function canon(str) {
+  if (str === lastRaw) return lastCanon;
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) out += canonChar(str[i]);
+  lastRaw = str;
+  lastCanon = out;
+  return out;
+}
+
+/** Pattern -> tokens: {k:'lit',c} | {k:'any1'} (`?`) | {k:'run'} (`*`) | {k:'free'} (`**`+). */
+function ignoreTokens(pattern) {
+  const out = [];
+  for (let i = 0; i < pattern.length; i += 1) {
+    const c = pattern[i];
+    if (c === '*') {
+      let j = i;
+      while (pattern[j + 1] === '*') j += 1;
+      out.push({ k: j > i ? 'free' : 'run' });
+      i = j;
+    } else out.push(c === '?' ? { k: 'any1' } : { k: 'lit', c });
   }
-  return wild(body, target, anchored ? ROBOTS_ANCHORED : ROBOTS_PREFIX, b);
+  return out;
+}
+
+/** In place: one row of the reachability table advanced over one wildcard-or-literal token. */
+function advance(row, tok, t, b) {
+  const m = t.length;
+  b.steps += m + 1;
+  let any = false;
+  if (tok.k === 'lit' || tok.k === 'any1') {
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const code = t.charCodeAt(i);
+      row[i + 1] = row[i] && (tok.k === 'lit' ? t[i] === tok.c : code !== SLASH) ? 1 : 0;
+      if (row[i + 1]) any = true;
+    }
+    row[0] = 0;
+    return any;
+  }
+  const barred = tok.k === 'run' ? (c) => c === SLASH : IGNORE_NL;
+  for (let i = 0; i <= m; i += 1) {
+    if (!row[i] && i > 0 && row[i - 1] && !barred(t.charCodeAt(i - 1))) row[i] = 1;
+    if (row[i]) any = true;
+  }
+  return any;
+}
+
+/** Match tokens against `t` (already canonical). Cost: tokens x (length + 1), never exponential. */
+function matchTokens(tokens, t, b) {
+  let lo = 0;
+  let hi = tokens.length;
+  let a = 0;
+  let z = t.length;
+  while (lo < hi && tokens[lo].k === 'lit') { if (a >= z || t[a] !== tokens[lo].c) return false; lo += 1; a += 1; }
+  while (hi > lo && tokens[hi - 1].k === 'lit') { if (z <= a || t[z - 1] !== tokens[hi - 1].c) return false; hi -= 1; z -= 1; }
+  const mid = t.slice(a, z);
+  if (lo === hi) return mid.length === 0;
+  if (hi - lo === 1 && tokens[lo].k === 'free') return ![...mid].some((ch) => IGNORE_NL(ch.charCodeAt(0)));
+  const row = new Uint8Array(mid.length + 1);
+  row[0] = 1;
+  for (let i = lo; i < hi; i += 1) if (!advance(row, tokens[i], mid, b)) return false;
+  return row[mid.length] === 1;
+}
+
+/**
+ * Compile one ignore-file glob: `{ test(path, budget), capped }`. A pattern over
+ * MAX_PATTERN sets `capped` and never matches (the caller reports it); a path over
+ * MAX_PATH does not match a glob that has a wildcard (findings stay visible) and sets
+ * `budget.capped`. A glob with no wildcard is a plain comparison at any length.
+ */
+function compileIgnoreGlob(glob) {
+  const pattern = String(glob);
+  const capped = pattern.length > MAX_PATTERN;
+  const tokens = capped ? [] : ignoreTokens(canon(pattern));
+  const wildcard = tokens.some((t) => t.k !== 'lit');
+  return {
+    capped,
+    test(path, budget) {
+      if (capped || typeof path !== 'string') return false;
+      const b = budget || newBudget();
+      if (wildcard && path.length > MAX_PATH) { b.capped = true; return false; }
+      return matchTokens(tokens, canon(path), b);
+    },
+  };
 }
 
 module.exports = {
   MAX_PATTERN, MAX_NAME, MAX_PATH,
-  matchSegment, matchPath, matchRobots, normalizeGlob, compileGlob, newBudget,
+  matchSegment, matchPath, matchRobots, normalizeGlob, compileGlob, compileIgnoreGlob, newBudget,
 };

@@ -51,6 +51,7 @@
  */
 
 const { stripStringsAndComments } = require('./source-strip');
+const { honoured } = require('./inline-markers');
 
 /** What Bun does when nothing says otherwise. */
 const BUN_FETCH_DEFAULT_TIMEOUT_MS = 300000;
@@ -278,7 +279,7 @@ function findHiddenDeadlines(content) {
     const over = literalDeadlineOver(code, raw, s, e);
     if (!unix && over === null) continue;
     const line = lineOf(m.index);
-    if ((rawLines[line - 1] || '').includes(OPT_OUT_MARKER) || (rawLines[line - 2] || '').includes(OPT_OUT_MARKER)) continue;
+    if (honoured('bun-timeout-ok', (rawLines[line - 1] || '').includes(OPT_OUT_MARKER) || (rawLines[line - 2] || '').includes(OPT_OUT_MARKER))) continue;
     hits.push({ line, kind: over !== null ? 'deadline' : 'unix', ms: over });
   }
   return hits;

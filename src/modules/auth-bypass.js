@@ -38,6 +38,7 @@
 'use strict';
 
 const fs   = require('fs');
+const { honoured } = require('../core/inline-markers');
 const { stripStringsAndComments } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
@@ -1253,7 +1254,7 @@ class AuthBypassDetector extends BaseModule {
       const lineIdx = sessionLine + matchedUpTo.split(/\r?\n/).length - 1; // 0-indexed into lines
       const line = lines[lineIdx] || '';
       if (/^\s*(?:\/\/|\*)/.test(line)) continue;
-      if (/\bidor-ok\b/.test(line) || (lineIdx > 0 && /\bidor-ok\b/.test(lines[lineIdx - 1]))) continue;
+      if (honoured('idor-ok', /\bidor-ok\b/.test(line) || (lineIdx > 0 && /\bidor-ok\b/.test(lines[lineIdx - 1])))) continue;
       result.addCheck(`auth-bypass:idor-shadow:${rel}:${lineIdx + 1}`, false, {
         severity: 'error',
         message: `\`${name}\` from the session (line ${sessionLine}) is overridden by client-controlled \`req.params/query/body\` at line ${lineIdx + 1} — any caller can act as any ${name} (IDOR)`,

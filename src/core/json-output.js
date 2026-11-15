@@ -244,6 +244,9 @@ function buildJsonOutput(summary, ctx) {
     checks: summary.checks || null,
     duration: typeof summary.duration === 'number' ? summary.duration : null,
     deferred: Array.isArray(summary.deferred) ? summary.deferred : [],
+    // Licensed modules in the chosen suite that did not run for lack of an entitlement, `{module, reason}`:
+    // listed as not checked, they change neither gateStatus nor exitCode. Always an array.
+    licensedNotRun: Array.isArray(summary.licensedNotRun) ? summary.licensedNotRun : [],
     // Launch move 5 — which of the project's test files a --diff scan ran, per
     // test-running module (selected / not run / why the full set ran). Null
     // when no module narrowed its tests; never omitted.

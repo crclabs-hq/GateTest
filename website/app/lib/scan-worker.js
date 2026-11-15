@@ -39,7 +39,7 @@ const { withPaidRun } = require('./server-spend-guard');
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
-const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
+const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -61,6 +61,26 @@ async function callWithRetry(fn, { attempts = 3, delayMs = 400 } = {}) {
     }
   }
   throw lastErr;
+}
+
+/**
+ * Three-state callback delivery for the tick result: 'delivered',
+ * 'undelivered' (host refused or unreachable after the in-call retries; the
+ * row is marked so a later duplicate event re-sends the stored verdict) or
+ * 'not_configured'. Undefined when the sender reports nothing (GitHub hosts,
+ * test doubles). Never throws.
+ */
+async function recordDelivery({ queueStore, sql, job, callback }) {
+  const d = callback && typeof callback === 'object' ? callback.delivery : undefined;
+  if (d !== 'delivered' && d !== 'undelivered' && d !== 'not_configured') return undefined;
+  if (d === 'undelivered' && queueStore && typeof queueStore.recordCallbackDelivery === 'function') {
+    try {
+      await queueStore.recordCallbackDelivery(job.id, { state: 'undelivered', status: callback.status }, sql);
+    } catch (err) { // error-ok: the tick still reports undelivered; the row just cannot be re-sent
+      console.error('[scan-worker] could not record undelivered callback:', err && err.message ? err.message : err);
+    }
+  }
+  return d;
 }
 
 function safeEqual(a, b) {
@@ -136,9 +156,14 @@ function jobRepoVisibility(job) {
  * @param {() => Promise<object>} run
  * @returns {Promise<object>}
  */
-async function scanForAudience(job, run) {
+async function scanForAudience(job, run, runUnsoftened) {
   if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return stripSuppressed(await run());
-  return splitCarried(await runWithSuppressedCarried(run));
+  const owners = splitCarried(await runWithSuppressedCarried(run));
+  // The repository's committed CONFIG (severity, report-only window, enabled:false, ...) softens that run too, and
+  // the carriage above only re-adds what the ignore file, baseline and noise hid. When config softened it, the
+  // same scan runs once more untrusted for the public view (a clean config costs nothing extra).
+  // The public view needs findings, not model reviews: the second run is the deterministic tier (no AI call, no spend).
+  return withUnsoftenedConfigView(owners, () => runWithTrust('untrusted', runUnsoftened || run));
 }
 
 /**
@@ -746,9 +771,16 @@ async function claimAndRunNextJob({
     // The engine stops at the hosted budget (always, GT-3.12): this path's
     // surfaces (gate-verdict.js) say "partial, not a pass", as does every
     // other caller of the engine.
+    // One read-options object for both runs of this job (the audience re-run
+    // must read the repository exactly as the first run did).
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules };
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules }))),
+      run: () => withPaidRun(paidRun, () => scanForAudience(
+        job,
+        () => runScan(repoUrl, scanTier, readOptions),
+        () => runScan(repoUrl, 'deterministic', readOptions),
+      )),
     });
   } catch (err) {
     scanResult = {
@@ -871,9 +903,10 @@ async function claimAndRunNextJob({
     // Fire callback with the real result, retried through transient
     // failures — a lost callback makes a perfect scan look like it never
     // ran. Still never throws to the tick.
+    let callback;
     try {
       if (sendCallback) {
-        await callWithRetry(() => sendCallback({
+        callback = await callWithRetry(() => sendCallback({
           repository,
           sha: job.sha,
           ref: job.ref,
@@ -888,11 +921,14 @@ async function claimAndRunNextJob({
         '[scan-worker] sendCallback failed after retries:',
         err && err.message ? err.message : err
       );
+      callback = { delivery: 'undelivered', status: 0 };
     }
+    const delivery = await recordDelivery({ queueStore, sql, job, callback });
 
-    return persistence
-      ? { ok: true, ran: job.id, reclaimed, persistence }
-      : { ok: true, ran: job.id, reclaimed };
+    const done = { ok: true, ran: job.id, reclaimed };
+    if (persistence) done.persistence = persistence;
+    if (delivery) done.callback = delivery;
+    return done;
   }
 
   // Scan failed. Decide whether to retry or dead-letter.
