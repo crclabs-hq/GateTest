@@ -184,6 +184,55 @@ describe('the bounded wait for disconnection', () => {
     assert.deepEqual(fs.readdirSync(parent), []);
   });
 
+  test('timeout path: the disconnected listener is removed (count back to zero)', async () => {
+    const parent = parentOf(); const timers = timerStub(); const listeners = new Set();
+    const browser = {
+      isConnected: () => true,
+      once: (_e, fn) => listeners.add(fn),
+      off: (_e, fn) => listeners.delete(fn),
+      async close() {},
+    };
+    const b = await launchBrowser(engineWith(browser), {}, { tmpParent: parent, timers });
+    const closing = b.close();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(listeners.size, 1, 'positive control: a listener is attached while waiting');
+    timers.fire();
+    await closing;
+    assert.equal(listeners.size, 0);
+  });
+
+  test('timeout path: removeListener is used when the object has no off; neither is fine', async () => {
+    for (const shape of ['removeListener', 'neither']) {
+      const parent = parentOf(); const timers = timerStub(); const listeners = new Set();
+      const browser = { isConnected: () => true, once: (_e, fn) => listeners.add(fn), async close() {} };
+      if (shape === 'removeListener') browser.removeListener = (_e, fn) => listeners.delete(fn);
+      const b = await launchBrowser(engineWith(browser), {}, { tmpParent: parent, timers });
+      const closing = b.close();
+      await new Promise((r) => setImmediate(r));
+      timers.fire();
+      await closing;
+      assert.equal(listeners.size, shape === 'removeListener' ? 0 : 1, shape);
+      assert.deepEqual(fs.readdirSync(parent), [], shape);
+    }
+  });
+
+  test('a once() that throws: the dir is still removed and the ORIGINAL close error propagates', async () => {
+    const parent = parentOf(); const timers = timerStub();
+    const browser = { isConnected: () => true, once() { throw new Error('once exploded'); }, async close() { throw new Error('close failed first'); } };
+    const b = await launchBrowser(engineWith(browser), {}, { tmpParent: parent, timers });
+    await assert.rejects(b.close(), /close failed first/);
+    assert.deepEqual(fs.readdirSync(parent), []);
+    assert.deepEqual(timers.cleared.length, 1, 'the bound timer is cleared too');
+  });
+
+  test('control: a once() that throws after a clean close does not fail the close', async () => {
+    const parent = parentOf(); const timers = timerStub();
+    const browser = { isConnected: () => true, once() { throw new Error('once exploded'); }, async close() {} };
+    const b = await launchBrowser(engineWith(browser), {}, { tmpParent: parent, timers });
+    await b.close();
+    assert.deepEqual(fs.readdirSync(parent), []);
+  });
+
   test('control: a browser already disconnected sets no timer', async () => {
     const parent = parentOf(); const timers = timerStub();
     const browser = { isConnected: () => false, once() {}, async close() {} };
