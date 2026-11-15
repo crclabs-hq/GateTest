@@ -65,6 +65,7 @@ const { CSP_UNSAFE_EVAL_TOKEN } = require('../core/reliability/url-prober');
 // One definition of directive-aware `unsafe-inline` classification (issue
 // #681 item 3), shared with src/scanners/server-scanner.js.
 const { classifyUnsafeInline } = require('../core/csp-analyzer');
+const { duplicateHeaderChecks } = require('./web-headers-duplicates');
 
 // A line whose first non-whitespace characters are a comment marker. Used
 // to skip lines like `// NO 'unsafe-eval'` before the CSP token check runs
@@ -230,6 +231,8 @@ function liveHeaderChecks(headers) {
       suggestion: 'Echo the request\'s Origin back only for a maintained allow-list, or drop Allow-Credentials.',
     });
   }
+
+  findings.push(...duplicateHeaderChecks(headers));
 
   return findings;
 }
