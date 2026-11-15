@@ -31,10 +31,15 @@ if [ -d "$lock" ]; then
   fi
 fi
 
-if ! mkdir "$lock" 2>/dev/null; then
+if mkdir "$lock" 2>/dev/null; then
+  trap 'rmdir "$lock" 2>/dev/null' EXIT
+elif [ -d "$lock" ]; then
+  # Another sweep holds the lock: its build is judged by its own sweep.
   exit 10
 fi
-trap 'rmdir "$lock" 2>/dev/null' EXIT
+# Otherwise the lock path is unusable (read-only /tmp, a file in the way):
+# build without the lock rather than skip, so a real failure is never hidden.
+# Next's own lock still catches an overlap, and that is mapped to a skip below.
 
 (cd "$repo/website" && npx --no-install next build) >"$log" 2>&1
 rc=$?
@@ -51,5 +56,6 @@ fi
 
 errs=$(grep -E "(error|Error|⨯)" "$log" | head -3 | sed 's/^/    /')
 [ -z "$errs" ] && errs=$(tail -5 "$log" | sed 's/^/    /')
+[ -z "$errs" ] && errs="    next build exited $rc with no output (log: $log)"
 printf '%s\n' "$errs"
 exit 1

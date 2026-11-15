@@ -81,6 +81,22 @@ describe('sweep build step — a concurrent build is a skip, a real failure is r
     assert.ok(!fs.existsSync(t.lock));
   });
 
+  it('POSITIVE: an unusable lock path (a file in the way) still builds and reports a real failure', () => {
+    const t = setup('echo "Type error: y" >&2; exit 1');
+    fs.writeFileSync(t.lock, 'not a directory');
+    const r = run(t);
+    assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /Type error: y/);
+    assert.strictEqual(fs.readFileSync(t.lock, 'utf8'), 'not a directory', 'the file in the way is left alone');
+  });
+
+  it('a failed build that prints nothing is still reported, with its exit code', () => {
+    const t = setup('exit 3');
+    const r = run(t);
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stdout, /next build exited 3 with no output/);
+  });
+
   it('a lock left by a killed sweep is reclaimed once it is older than the stale limit', () => {
     const t = setup('exit 0');
     fs.mkdirSync(t.lock);
