@@ -14,9 +14,9 @@
  *      stops the scan.
  *   3. A worker that cannot start runs in-process, loudly, flagged; a worker
  *      that dies mid-run rejects. Neither is a silent pass.
- *   4. The loop stays free: lag during the off-thread run is a fraction of the
- *      lag of the same input in-process (a ratio, never a wall clock), and the
- *      in-process run proves the fixture blocks at all (positive control).
+ *   4. The loop stays free: pinned in tests/heavy/engine-off-thread-lag.test.js
+ *      (it runs the real engine in-process for a baseline, about 14 s, so it
+ *      lives outside the fast suite).
  *   5. process.exitCode, the thread, and the workspace are left clean.
  */
 
@@ -59,44 +59,6 @@ function shape(result) {
 }
 
 const base = () => ({ fileContents: SMALL, suite: 'quick', workspaceParent: makeTempDir('gt-offthread-') });
-
-/**
- * A file set the engine takes seconds on: this repository's own engine sources
- * (real code, not synthetic repetition, which the engine skips through quickly).
- */
-function sourceFiles(limit) {
-  const root = path.resolve(__dirname, '..');
-  const out = [{ path: 'package.json', content: '{"name":"big","version":"1.0.0"}\n' }];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true }).sort((x, y) => x.name.localeCompare(y.name))) {
-      if (out.length > limit) return;
-      const rel = `${dir}/${entry.name}`;
-      if (entry.isDirectory()) walk(rel);
-      else if (entry.name.endsWith('.js')) out.push({ path: rel, content: fs.readFileSync(path.join(root, rel), 'utf8') });
-    }
-  };
-  walk('src');
-  return out;
-}
-
-/** Longest gap (ms) between 10 ms timer ticks on the main thread while `work()` runs. */
-async function lagDuring(work) {
-  let max = 0;
-  let last = performance.now();
-  const timer = setInterval(() => {
-    const now = performance.now();
-    max = Math.max(max, now - last - 10);
-    last = now;
-  }, 10);
-  try {
-    await work();
-    // A loop held until the very end records its gap only when the next timer fires.
-    await new Promise((resolve) => setTimeout(resolve, 60));
-  } finally {
-    clearInterval(timer);
-  }
-  return max;
-}
 
 /**
  * Run `fn` with the engine worker script replaced by `source` (a stand-in that wedges, dies or hogs
@@ -360,15 +322,5 @@ describe('the web process keeps its loop and its exit code', () => {
     const parent = makeTempDir('gt-offthread-clean-');
     await runFullEngineOffThread({ ...base(), workspaceParent: parent });
     assert.deepStrictEqual(fs.readdirSync(parent), []);
-  });
-
-  it('event-loop lag during the run is a fraction of the in-process lag (ratio, not a clock)', { timeout: 120000 }, async () => {
-    const files = sourceFiles(300);
-    const run = (fn) => fn({ fileContents: files, suite: 'quick', workspaceParent: makeTempDir('gt-offthread-lag-') });
-    const inProcLag = await lagDuring(() => run(runFullEngine));
-    const offLag = await lagDuring(() => run(runFullEngineOffThread));
-    // Positive control: this input really does hold the loop in-process. Without it the test below says nothing.
-    assert.ok(inProcLag >= 100, `control: the fixture must block the loop in-process (saw ${inProcLag.toFixed(0)} ms)`);
-    assert.ok(offLag * 4 < inProcLag, `off-thread lag ${offLag.toFixed(0)} ms must be under a quarter of in-process lag ${inProcLag.toFixed(0)} ms`);
   });
 });
