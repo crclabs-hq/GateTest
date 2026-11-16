@@ -1,10 +1,7 @@
 # Recipe Auto-Promoter — Nightly Pending Rules
 
-_Generated 2026-10-25T13:13:02.005Z_
+_Generated 2026-10-25T03:03:42.730Z_
 
-Considered: **3** — evaluated: 2, generated: **0**, skipped: 2
+Considered: **0** — evaluated: 0, generated: **0**, skipped: 0
 
-| Rule name | Status | Before → After | Source SHAs |
-| --- | --- | --- | --- |
-| ? | no-consensus | _(no swap detected)_ |  |
-| projectroot-history-rel-path | already-drafted | _(no swap detected)_ |  |
+_No high-confidence token-swap proposals yet._

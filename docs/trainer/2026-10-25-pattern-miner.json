@@ -1,186 +1,138 @@
 {
-  "generatedAt": "2026-10-25T13:09:52.614Z",
+  "generatedAt": "2026-10-25T03:03:41.537Z",
   "inputs": {
-    "sessionFixCount": 356,
-    "fixAttemptCount": 6375,
-    "mcpEventCount": 498
-  },
-  "notChecked": [
-    {
-      "input": "fix-attempts",
-      "reason": "/home/bun/.gatetest/telemetry/fix-attempts.jsonl holds 13680 record(s) under test-fixture rule keys (totally-novel-rule 6720, rule-A 1200, novel-rule-x 1200, no-such-rule 1200, test-rule-key 1200, rare-rule 480, rule-B 480, rule-a 240, rule-b 240, rule-c 240, src-sensitive-file.js 240, old-rule 240): the test suite wrote into this store. Those are excluded below, but the same test runs also wrote records under real-looking keys that cannot be told apart, so the rule-key and layer figures are not production data"
-    }
-  ],
-  "fixtureRecordsExcluded": {
-    "count": 13680,
-    "keys": {
-      "rule-a": 240,
-      "rule-b": 240,
-      "rule-c": 240,
-      "src-sensitive-file.js": 240,
-      "rare-rule": 480,
-      "rule-A": 1200,
-      "rule-B": 480,
-      "old-rule": 240,
-      "totally-novel-rule": 6720,
-      "novel-rule-x": 1200,
-      "no-such-rule": 1200,
-      "test-rule-key": 1200
-    }
+    "sessionFixCount": 241,
+    "fixAttemptCount": 1596,
+    "mcpEventCount": 57
   },
   "topModulesByFixCount": [
-    {
-      "module": "support",
-      "count": 16
-    },
-    {
-      "module": "security",
-      "count": 15
-    },
-    {
-      "module": "admin",
-      "count": 13
-    },
     {
       "module": "perf:event-cleanup",
       "count": 13
     },
     {
-      "module": "website",
-      "count": 10
+      "module": "security",
+      "count": 12
     },
     {
-      "module": "engine",
-      "count": 8
-    },
-    {
-      "module": "deploy",
-      "count": 8
-    },
-    {
-      "module": "secrets",
-      "count": 7
+      "module": "admin",
+      "count": 9
     },
     {
       "module": "medic",
       "count": 7
     },
     {
+      "module": "engine",
+      "count": 7
+    },
+    {
       "module": "onboarding",
       "count": 6
+    },
+    {
+      "module": "php:eval",
+      "count": 5
+    },
+    {
+      "module": "quality:console",
+      "count": 5
+    },
+    {
+      "module": "vendored",
+      "count": 4
+    },
+    {
+      "module": "perf:render-blocking",
+      "count": 4
     }
   ],
   "topRuleKeysByAttempts": [
     {
+      "ruleKey": "totally-novel-rule",
+      "attempts": 532
+    },
+    {
       "ruleKey": "js-reject-unauthorized",
-      "attempts": 1200
+      "attempts": 95
     },
     {
       "ruleKey": "missing-header",
-      "attempts": 1200
+      "attempts": 95
+    },
+    {
+      "ruleKey": "rule-A",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "novel-rule-x",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "no-such-rule",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "test-rule-key",
+      "attempts": 95
     },
     {
       "ruleKey": "(unspecified)",
-      "attempts": 960
+      "attempts": 76
     },
     {
       "ruleKey": "py-float-cast",
-      "attempts": 960
+      "attempts": 76
     },
     {
       "ruleKey": "logic:throws — parse throws",
-      "attempts": 615
-    },
-    {
-      "ruleKey": "add() returns the wrong value",
-      "attempts": 480
-    },
-    {
-      "ruleKey": "unitTests:unit-tests:run — failing test \"clamp\" — Expected values to be strictly equal:\n\n1 !== 5",
-      "attempts": 480
-    },
-    {
-      "ruleKey": "logic:arith — add() returns the wrong value",
-      "attempts": 240
-    },
-    {
-      "ruleKey": "empty-catch",
-      "attempts": 240
+      "attempts": 57
     }
   ],
-  "recurringSubjects": [
-    {
-      "pattern": "fix(website): changelog page casts the gener",
-      "hits": 4,
-      "sampleShas": [
-        "c2d74c86440893b4ff25bd7a83ef1b9e24a5f81b",
-        "dccca5b4dac31a48fbc1f7c6fb28522293c35987",
-        "ed467cca174c3592544091fcd693799660d9a7b1",
-        "8cb7b5b02537128ba697668dcd0474f28f5aa07b"
-      ]
-    },
-    {
-      "pattern": "fix(cli): one pre-scan line honours both",
-      "hits": 3,
-      "sampleShas": [
-        "2978aa435247184520eb4e46c8b292995bede2ac",
-        "6af34faa8209013d2d5e70f9b89d6ee74c06acbc",
-        "8540f2801e8628cc41ccb5cfaaeca67d57817d10"
-      ]
-    },
-    {
-      "pattern": "fix(gitignore): env contract files stay in sco",
-      "hits": 3,
-      "sampleShas": [
-        "d47e3f842494cbc0c364dc5c00598d21b3444b55",
-        "f7d4237934df563191222dd5e1fbf25e74483fb0",
-        "c46e89a723ad5b07f1d0a3315e089aa9e958975e"
-      ]
-    }
-  ],
+  "recurringSubjects": [],
   "underTestedModules": [],
   "layerStats": {
     "layers": {
       "ast": {
-        "attempts": 0,
+        "attempts": 171,
         "successes": 0
       },
       "rule": {
-        "attempts": 0,
+        "attempts": 171,
         "successes": 0
       },
       "recipe": {
-        "attempts": 0,
+        "attempts": 171,
         "successes": 0
       },
       "claude": {
-        "attempts": 6375,
-        "successes": 4935
+        "attempts": 912,
+        "successes": 684
       },
       "null": {
-        "attempts": 0,
+        "attempts": 171,
         "successes": 0
       }
     },
-    "total": 6375,
-    "claudeShare": 1,
-    "deterministicShare": 0
+    "total": 1596,
+    "claudeShare": 0.571,
+    "deterministicShare": 0.321
   },
   "mcpUsage": {
-    "totalCalls": 498,
+    "totalCalls": 57,
     "tools": [
       {
         "tool": "scan_local",
-        "calls": 332,
+        "calls": 38,
         "successRate": 1,
-        "avgLatencyMs": 85,
+        "avgLatencyMs": 377,
         "gatedDenials": 0
       },
       {
         "tool": "run_module",
-        "calls": 166,
+        "calls": 19,
         "successRate": 1,
-        "avgLatencyMs": 2,
+        "avgLatencyMs": 8,
         "gatedDenials": 0
       }
     ],
@@ -195,36 +147,18 @@
   "recommendations": [
     {
       "kind": "investigate-module",
-      "module": "support",
-      "reason": "16 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+      "module": "perf:event-cleanup",
+      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
     },
     {
       "kind": "investigate-module",
       "module": "security",
-      "reason": "15 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+      "reason": "12 session-fixes recorded — high-touch module, candidate for refactor or rule split"
     },
     {
       "kind": "investigate-module",
       "module": "admin",
-      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
-    },
-    {
-      "kind": "candidate-recipe",
-      "pattern": "fix(website): changelog page casts the gener",
-      "hits": 4,
-      "reason": "4 commits with this signature — convert to deterministic recipe"
-    },
-    {
-      "kind": "candidate-recipe",
-      "pattern": "fix(cli): one pre-scan line honours both",
-      "hits": 3,
-      "reason": "3 commits with this signature — convert to deterministic recipe"
-    },
-    {
-      "kind": "candidate-recipe",
-      "pattern": "fix(gitignore): env contract files stay in sco",
-      "hits": 3,
-      "reason": "3 commits with this signature — convert to deterministic recipe"
+      "reason": "9 session-fixes recorded — high-touch module, candidate for refactor or rule split"
     },
     {
       "kind": "mcp-never-called",

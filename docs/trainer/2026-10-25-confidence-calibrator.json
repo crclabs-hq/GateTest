@@ -1,12 +1,6 @@
 {
-  "generatedAt": "2026-10-25T13:13:02.310Z",
+  "generatedAt": "2026-10-25T03:03:43.103Z",
   "sinceDays": 90,
-  "notChecked": [
-    {
-      "input": "finding_dismissals",
-      "reason": "DATABASE_URL is not set, so no finding_dismissals were read"
-    }
-  ],
   "rulesAnalysed": 0,
   "recommendations": [],
   "byKind": {
