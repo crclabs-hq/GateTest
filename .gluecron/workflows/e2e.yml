@@ -152,7 +152,7 @@ jobs:
       # Gluecron today — see the same step in ci.yml for the two causes on
       # Gluecron's side (raw `${{ }}` key at save; 279 MB over the 100 MiB cap).
       - name: Chromium cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: website/.pw
           key: ${{ env.PW_CACHE_KEY }}
@@ -382,7 +382,7 @@ jobs:
       - name: Upload evidence
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: website-e2e
           path: .gatetest-e2e/artifact
@@ -448,3 +448,5 @@ jobs:
             exit 0
           fi
           echo "no input gaps were recorded by this workflow; the selected specs ran against the production build and passed"
+# Schedule re-sync (2026-10-31): Gluecron had never fired this file's cron (its stored
+# schedule list was never populated); a push touching the file re-syncs it. See docs/ops/off-github.md.

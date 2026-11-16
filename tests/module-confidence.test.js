@@ -6,9 +6,15 @@
 // fake-sql harness mirroring scan-fingerprint-store / dissent-store.
 // ============================================================================
 
-const { describe, it, test } = require('node:test');
+const { describe, it, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
+const ledger = require('./helpers/schema-ledger');
+const baseline = require('fs').readFileSync(path.resolve(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+
+// The table is created by the migration runner (ADR-003); the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const {
   VOLUME_FLOOR_LIFT,
@@ -168,9 +174,7 @@ describe('recommendedAction', () => {
 
 describe('ensureModuleConfidenceTable', () => {
   it('issues CREATE TABLE with the expected columns + 3 indexes', async () => {
-    const sql = makeFakeSql();
-    await ensureModuleConfidenceTable(sql);
-    const joined = sql.calls.map((c) => c.text).join('\n');
+    const joined = baseline; // the DDL lives in the migration now (ADR-003)
     assert.match(joined, /CREATE TABLE IF NOT EXISTS module_confidence/);
     assert.match(joined, /score NUMERIC\(4,3\) NOT NULL/);
     assert.match(joined, /UNIQUE \(module, pattern_hash\)/);
@@ -180,14 +184,28 @@ describe('ensureModuleConfidenceTable', () => {
   });
 
   it('every CREATE uses IF NOT EXISTS', async () => {
-    const sql = makeFakeSql();
-    await ensureModuleConfidenceTable(sql);
+    const sql = { calls: (baseline.match(/^CREATE [^\n]*/gm) || []).map((text) => ({ text })) };
     for (const c of sql.calls) {
       assert.match(c.text, /IF NOT EXISTS/);
     }
   });
 
-  it('throws when sql is missing', async () => {
+  it('runs no DDL: module_confidence and its indexes belong to the migration runner', async () => {
+    const sql = makeFakeSql();
+    await ensureModuleConfidenceTable(sql);
+    assert.strictEqual(sql.calls.length, 0);
+  });
+
+  it('control: a schema behind the migrations is schema_not_checked, with no statement issued', async () => {
+    ledger.at(0);
+    const sql = makeFakeSql();
+    await assert.rejects(() => ensureModuleConfidenceTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    ledger.unreadable();
+    await assert.rejects(() => ensureModuleConfidenceTable(sql), /ledger unreadable: connection refused/);
+    assert.strictEqual(sql.calls.length, 0);
+  });
+
+  it('throws if sql is missing', async () => {
     await assert.rejects(() => ensureModuleConfidenceTable(undefined), /sql is required/);
   });
 });

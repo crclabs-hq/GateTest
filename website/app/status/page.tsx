@@ -122,6 +122,7 @@ export default async function StatusPage() {
               </>
             }
             actions={
+              // eslint-disable-next-line @next/next/no-html-link-for-pages -- API route, needs a full navigation (JSON view)
               <a href="/api/status/public" className="v2-btn">JSON &rarr;</a>
             }
           />
@@ -146,7 +147,7 @@ export default async function StatusPage() {
 
         {/* Components */}
         <section className="mt-10" aria-labelledby="components-heading">
-          <h2 id="components-heading" className="text-xs font-mono uppercase tracking-[0.13em] text-accent mb-4">
+          <h2 id="components-heading" className="text-xs font-mono uppercase tracking-widest text-accent mb-4">
             Components
           </h2>
           <ul className="divide-y divide-border rounded-xl border border-border bg-[var(--surface-solid)]">
@@ -172,7 +173,7 @@ export default async function StatusPage() {
 
         {/* Build */}
         <section className="mt-10" aria-labelledby="build-heading">
-          <h2 id="build-heading" className="text-xs font-mono uppercase tracking-[0.13em] text-accent mb-4">
+          <h2 id="build-heading" className="text-xs font-mono uppercase tracking-widest text-accent mb-4">
             Running build
           </h2>
           <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -193,7 +194,7 @@ export default async function StatusPage() {
 
         {/* Incidents */}
         <section className="mt-10" aria-labelledby="incidents-heading">
-          <h2 id="incidents-heading" className="text-xs font-mono uppercase tracking-[0.13em] text-accent mb-4">
+          <h2 id="incidents-heading" className="text-xs font-mono uppercase tracking-widest text-accent mb-4">
             Incidents — last {INCIDENT_WINDOW_DAYS} days
           </h2>
           {incidents.length === 0 ? (

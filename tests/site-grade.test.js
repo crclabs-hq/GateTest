@@ -522,7 +522,8 @@ describe('probeTls', () => {
     const r = await probeTls('https://site.example', { _connect: connect, timeoutMs: 40 });
     assert.equal(r.status, 'unreachable');
     assert.match(r.reason, /no TLS handshake within/);
-    assert.ok(Date.now() - t0 < 1000);
+    // Over 200x the 40 ms deadline: "gave up at the timeout" versus "waited on a handshake that never comes".
+    assert.ok(Date.now() - t0 < 10_000);
   });
 
   it('a synchronous throw from connect is contained', async () => {

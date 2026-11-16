@@ -75,6 +75,7 @@ function loadStreamPost(mocks) {
     '@/app/components/howitworks/modules-data': mocks.modulesData,
     '@/app/lib/free-scan-viewer': mocks.freeScanViewer,
     '@/app/lib/customer-session': mocks.customerSession,
+    '@/app/lib/password-auth-http': { csrfOk: () => true },
   });
 }
 
@@ -94,7 +95,7 @@ describe('POST /api/playground/scan/stream — wallMs accounts for the body-pars
         },
       },
       gluecronClient: {
-        resolveRepoAuth: async () => ({ token: '' }),
+        withoutServerCredential: (_host, _supplied, fn) => fn(),
         loadRepoFiles: async () => {
           await sleep(FETCH_DELAY_MS);
           return {

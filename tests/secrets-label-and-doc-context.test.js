@@ -92,6 +92,35 @@ describe('secrets — a value that NAMES something is not a credential', () => {
     }, 'django/contrib/auth/views.py'), []);
   });
 
+  it('silent: merjax.com #8755 — wrong_password: "delete-step-up-wrong-password" is a five-word error code', async () => {
+    // src/routes/workflow-secrets.tsx:117, a map from a step-up refusal to
+    // the page's `?err=` code. "step-up-wrong-password" (four words) two
+    // lines above was already silent; a fifth word made it a blocking secret.
+    assert.deepStrictEqual(await secretLines({
+      'src/routes/workflow-secrets.tsx': [
+        'const STEP_UP_ERR_CODE = {',
+        '  wrong_password: "step-up-wrong-password",',
+        '};',
+        'const DELETE_STEP_UP_ERR_CODE = {',
+        '  wrong_password: "delete-step-up-wrong-password",',
+        '};',
+        '',
+      ].join('\n'),
+    }, 'src/routes/workflow-secrets.tsx'), []);
+  });
+
+  it('fires: a long hyphenated value with no credential word is still a password', async () => {
+    assert.deepStrictEqual(await secretLines({
+      'src/auth.js': "const password = 'correct-horse-battery-staple-orange';\n",
+    }, 'src/auth.js'), [1]);
+  });
+
+  it('fires: a slug longer than six words is not read as a label', async () => {
+    assert.deepStrictEqual(await secretLines({
+      'src/auth.js': "const password = 'my-very-long-and-secret-pass-phrase';\n",
+    }, 'src/auth.js'), [1]);
+  });
+
   it('silent: a filename with a key-file extension is still a filename', async () => {
     assert.deepStrictEqual(await secretLines({
       'src/tls.js': "const keyPath = 'server.key';\nconst token = 'client-cert.pem';\n",

@@ -364,21 +364,15 @@ describe('Slack never says "Clean" or prints a grade for a cut or report-only ru
   });
   it('the plain-text fallback of a cut run is not "clean" either (control: a full run is)', async () => {
     const posted = [];
-    const https = require('https');
-    const orig = https.request;
-    https.request = (_options, cb) => {
-      const req = new EventEmitter();
-      req.write = (b) => posted.push(JSON.parse(b));
-      req.end = () => { const res = new EventEmitter(); res.statusCode = 200; cb(res); res.emit('data', Buffer.from('ok')); res.emit('end'); };
-      req.setTimeout = () => {};
-      req.destroy = () => {};
-      return req;
-    };
+    // The webhook goes through the guarded fetch (SSRF invariant), so the transport seam is fetch.
+    // A public IP literal passes the guard with no DNS lookup, so the test stays network-free.
+    const orig = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => { posted.push(JSON.parse(init.body)); return new Response('ok', { status: 200 }); };
     try {
-      await slack.notifyScanComplete({ ...base, partial: { status: 'PARTIAL', sentence: 'x' } }, { webhookUrl: 'https://hooks.slack.test/x' });
-      await slack.notifyScanComplete(base, { webhookUrl: 'https://hooks.slack.test/x' });
+      await slack.notifyScanComplete({ ...base, partial: { status: 'PARTIAL', sentence: 'x' } }, { webhookUrl: 'https://93.184.216.34/x' });
+      await slack.notifyScanComplete(base, { webhookUrl: 'https://93.184.216.34/x' });
     } finally {
-      https.request = orig;
+      globalThis.fetch = orig;
     }
     assert.equal(posted.length, 2);
     assert.doesNotMatch(posted[0].text, /clean/i);

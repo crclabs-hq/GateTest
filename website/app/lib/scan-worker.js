@@ -29,7 +29,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -37,7 +37,9 @@ const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-histor
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
-const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
+const { licensedModulesForRun } = require('./licensed-entitlement');
+const { isValidRef } = require('./forensic-scan');
+const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -59,6 +61,26 @@ async function callWithRetry(fn, { attempts = 3, delayMs = 400 } = {}) {
     }
   }
   throw lastErr;
+}
+
+/**
+ * Three-state callback delivery for the tick result: 'delivered',
+ * 'undelivered' (host refused or unreachable after the in-call retries; the
+ * row is marked so a later duplicate event re-sends the stored verdict) or
+ * 'not_configured'. Undefined when the sender reports nothing (GitHub hosts,
+ * test doubles). Never throws.
+ */
+async function recordDelivery({ queueStore, sql, job, callback }) {
+  const d = callback && typeof callback === 'object' ? callback.delivery : undefined;
+  if (d !== 'delivered' && d !== 'undelivered' && d !== 'not_configured') return undefined;
+  if (d === 'undelivered' && queueStore && typeof queueStore.recordCallbackDelivery === 'function') {
+    try {
+      await queueStore.recordCallbackDelivery(job.id, { state: 'undelivered', status: callback.status }, sql);
+    } catch (err) { // error-ok: the tick still reports undelivered; the row just cannot be re-sent
+      console.error('[scan-worker] could not record undelivered callback:', err && err.message ? err.message : err);
+    }
+  }
+  return d;
 }
 
 function safeEqual(a, b) {
@@ -134,9 +156,14 @@ function jobRepoVisibility(job) {
  * @param {() => Promise<object>} run
  * @returns {Promise<object>}
  */
-async function scanForAudience(job, run) {
+async function scanForAudience(job, run, runUnsoftened) {
   if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return stripSuppressed(await run());
-  return splitCarried(await runWithSuppressedCarried(run));
+  const owners = splitCarried(await runWithSuppressedCarried(run));
+  // The repository's committed CONFIG (severity, report-only window, enabled:false, ...) softens that run too, and
+  // the carriage above only re-adds what the ignore file, baseline and noise hid. When config softened it, the
+  // same scan runs once more untrusted for the public view (a clean config costs nothing extra).
+  // The public view needs findings, not model reviews: the second run is the deterministic tier (no AI call, no spend).
+  return withUnsoftenedConfigView(owners, () => runWithTrust('untrusted', runUnsoftened || run));
 }
 
 /**
@@ -196,6 +223,26 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
 }
 
 /**
+ * Reads metadata.modules / metadata.ref into `out` ({modules?, ref?}).
+ * Returns an error string, or null. Module names are checked against the
+ * engine registry (cli-engine-runner.js `validateModuleList`, the one list).
+ */
+function scopedScanOptions(metadata, out) {
+  if (!metadata) return null;
+  if (metadata.modules !== undefined && metadata.modules !== null) {
+    // eslint-disable-next-line global-require
+    const checked = require('./cli-engine-runner').validateModuleList(metadata.modules);
+    if (!checked.ok) return checked.error;
+    out.modules = checked.modules;
+  }
+  if (metadata.ref !== undefined && metadata.ref !== null) {
+    if (!isValidRef(metadata.ref)) return 'metadata.ref is not a valid branch, tag or commit name';
+    out.ref = metadata.ref;
+  }
+  return null;
+}
+
+/**
  * Execute an `api`-host row (KI #113 Phase 2). Before this, EVERY `api` row
  * was marked terminal without running — a customer who submitted a scan
  * through the public API got "queued" then a silent, empty terminal state;
@@ -241,6 +288,25 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: 'api', error: errMsg };
   }
 
+  // Module-scoped scan (the forensic API): metadata.modules / metadata.ref.
+  // Both are validated BEFORE any work, and a bad value fails the job loudly
+  // and for good: an unknown module name is never dropped (that would run a
+  // different, wider scan under the same label) and a bad ref never falls
+  // back to HEAD. Absent = the plain scan, unchanged.
+  const scopedOpts = {};
+  const scopeError = scopedScanOptions(metadata, scopedOpts);
+  if (scopeError) {
+    const errMsg = `[terminal] ${scopeError}`;
+    try {
+      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
+    } catch (err) { // error-ok — the terminal result below is returned to the caller regardless; a lost write is logged, not fatal to the tick
+      console.error('[scan-worker] markFailed (api, bad scope) failed:', err && err.message ? err.message : err);
+    }
+    return { ok: false, jobId: job.id, attempts: job.attempts, willRetry: false, terminal: true, reclaimed, host: 'api', error: errMsg };
+  }
+
   if (!isGitRepoUrl(targetUrl)) {
     // Bare website URL — no repository to clone. Ask the SAME gate
     // /api/web/scan uses rather than duplicating its prerequisite list here.
@@ -262,8 +328,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   }
 
   // Git URL — same execution path as a repo-host job, same budget/time
-  // guards (runScan owns ENGINE_MAX_FILES / ENGINE_TIME_BUDGET_MS). No ref
-  // is pinned: an API-submitted scan has no push event behind it, and
+  // guards (runScan owns ENGINE_MAX_FILES / ENGINE_TIME_BUDGET_MS). A ref
+  // is pinned only when the request named one (metadata.ref, validated
+  // above): an API-submitted scan has no push event behind it, and
   // job.sha is a digest of the URL (enqueueScan's placeholder for a
   // repository-shaped row), not a real commit — passing it as `ref` would
   // ask runScan to check out a ref that does not exist. Default to HEAD.
@@ -273,7 +340,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier) });
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, tier, scopedOpts) : runScan(targetUrl, tier)) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -322,7 +389,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   }
 
   const rawErrMsg = (scanResult && scanResult.error) || `scan returned status=${scanResult && scanResult.status}`;
-  const terminal = isTerminalScanError(rawErrMsg);
+  const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
   try {
@@ -507,10 +574,12 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
  *                                                          Best-effort — a ledger failure is one warning, never a
  *                                                          failed tick. Omitted → no ledger write.
  * @param {{setInterval:Function, clearInterval:Function}} [args.timers]  injected for tests (the slot heartbeat's interval)
+ * @param {Function} [args.recordEstateTelemetry]            async ({repository, host, scanResult, suite}) => {state}; estate-flywheel.js makeEstateFeed.
+ *                                                          Omitted → no first-party feed (customer scans are never fed).
  * @param {string}   [args.tier]                          defaults to 'deterministic' — the FULL engine with the
  *                                                          Anthropic-calling modules skipped. Until 2026-08-18 this
  *                                                          defaulted to 'quick' (4 in-memory modules on ≤50 files),
- *                                                          which made "122 modules on every push" false in production.
+ *                                                          which made "124 modules on every push" false in production.
  * @param {Record<string,string|undefined>} [args.env]     injected for tests (default process.env) — read only to
  *                                                          decide whether an `api`-host bare-URL row's browser-runtime
  *                                                          pass is configured (KI #111/#113 Phase 2).
@@ -522,6 +591,8 @@ async function runWorkerTick({
   sendCallback,
   continuousStore,
   usageStore,
+  recordModuleStats,
+  recordEstateTelemetry,
   tier = 'deterministic',
   env = process.env,
   timers,
@@ -551,18 +622,22 @@ async function runWorkerTick({
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
 
   const result = await claimAndRunNextJob({
-    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed, timers,
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers,
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
+  // `claimed` is the drain loop's signal (scripts/deploy/queue-drain.js): true
+  // only when a job was taken and handled this tick, so the driver asks again
+  // at once; idle, deferred and failed ticks all say false and it backs off.
+  const claimed = result.ok !== false && !result.idle && !result.deferred;
   return deadLettered.length > 0
-    ? { ...result, deadLettered: deadLettered.length, deadLetterCallbacks: notified }
-    : result;
+    ? { ...result, claimed, deadLettered: deadLettered.length, deadLetterCallbacks: notified }
+    : { ...result, claimed };
 }
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
 async function claimAndRunNextJob({
-  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed, timers,
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers,
 }) {
 
   // The outcome form says WHY nothing was claimed: idle (nothing due) and
@@ -681,6 +756,12 @@ async function claimAndRunNextJob({
     }
   }
 
+  // ADR-011: the No-Slop Gate entitlement comes from what this run is: a
+  // Continuous subscriber's push is entitled (even when its AI allowance is
+  // spent and the scan falls back to the deterministic tier); visibility never
+  // revokes it (only the free public COMMENT hides findings); the tier decides.
+  const licensedModules = licensedModulesForRun({ tier: scanTier, continuous: Boolean(continuousSubscription) });
+
   // Run the scan. runScan() is expected NEVER to throw; if it does we
   // treat it as a failed attempt.
   let scanResult;
@@ -690,9 +771,16 @@ async function claimAndRunNextJob({
     // The engine stops at the hosted budget (always, GT-3.12): this path's
     // surfaces (gate-verdict.js) say "partial, not a pass", as does every
     // other caller of the engine.
+    // One read-options object for both runs of this job (the audience re-run
+    // must read the repository exactly as the first run did).
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules };
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined }))),
+      run: () => withPaidRun(paidRun, () => scanForAudience(
+        job,
+        () => runScan(repoUrl, scanTier, readOptions),
+        () => runScan(repoUrl, 'deterministic', readOptions),
+      )),
     });
   } catch (err) {
     scanResult = {
@@ -788,12 +876,37 @@ async function claimAndRunNextJob({
       }
     }
 
+    // First-party flywheel feed (ADR-012): a scan of an estate-registry repo
+    // records its per-rule counts; the injected feed returns `not_estate` for
+    // every other repository and writes nothing. Never fails the tick.
+    if (typeof recordEstateTelemetry === 'function') {
+      try {
+        const fed = await recordEstateTelemetry({ repository, host: job.host || 'gluecron', scanResult, suite: scanTier });
+        if (fed && fed.state === 'not_checked') console.warn('[scan-worker] estate flywheel feed not checked:', fed.reason);
+      } catch (err) { // error-ok — observability only; the scan is already stored
+        console.warn('[scan-worker] estate flywheel feed threw (continuing):', err && err.message ? err.message : err);
+      }
+    }
+
+    // Per-module latency and finding counts (Mission Control S0). Never fails
+    // the tick: a lost write is reported as persistence: not_checked.
+    let persistence;
+    if (typeof recordModuleStats === 'function') {
+      try {
+        persistence = await recordModuleStats(job.event_id || String(job.id), scanResult.modules);
+      } catch (err) { // error-ok — reported in the tick response below
+        console.warn('[scan-worker] module stats write failed (continuing):', err && err.message ? err.message : err);
+        persistence = { state: 'not_checked', reason: 'module stats write threw' };
+      }
+    }
+
     // Fire callback with the real result, retried through transient
     // failures — a lost callback makes a perfect scan look like it never
     // ran. Still never throws to the tick.
+    let callback;
     try {
       if (sendCallback) {
-        await callWithRetry(() => sendCallback({
+        callback = await callWithRetry(() => sendCallback({
           repository,
           sha: job.sha,
           ref: job.ref,
@@ -808,9 +921,14 @@ async function claimAndRunNextJob({
         '[scan-worker] sendCallback failed after retries:',
         err && err.message ? err.message : err
       );
+      callback = { delivery: 'undelivered', status: 0 };
     }
+    const delivery = await recordDelivery({ queueStore, sql, job, callback });
 
-    return { ok: true, ran: job.id, reclaimed };
+    const done = { ok: true, ran: job.id, reclaimed };
+    if (persistence) done.persistence = persistence;
+    if (delivery) done.callback = delivery;
+    return done;
   }
 
   // Scan failed. Decide whether to retry or dead-letter.
@@ -821,7 +939,7 @@ async function claimAndRunNextJob({
   const rawErrMsg =
     (scanResult && scanResult.error) ||
     `scan returned status=${scanResult && scanResult.status}`;
-  const terminal = isTerminalScanError(rawErrMsg);
+  const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
 

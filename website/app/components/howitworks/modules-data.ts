@@ -2,7 +2,7 @@
  * Module catalogue grouped by category for the /how-it-works page.
  *
  * Source of truth: `node bin/gatetest.js --list` against src/core/registry.js
- * at v1.43.0 (122 modules). Descriptions match the registered module
+ * at v1.43.0. Descriptions match the registered module
  * `description` field (kept short for card display).
  *
  * Examples are honest representative findings each module emits, drawn from
@@ -64,7 +64,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
       { name: "logPii", description: "Credentials, tokens, and request objects logged in plaintext.", example: "console.log(user) at auth/login.ts:88 — leaks bcrypt hash" },
       { name: "wpExposedFiles", description: "WordPress: sensitive files exposed via public webroot (wp-config.php.bak, debug.log, .git, .env, SQL backups).", example: "wp-config.php.bak reachable at /wp-config.php.bak (HTTP 200)" },
       { name: "wpXmlrpcExposed", description: "WordPress: /xmlrpc.php exposed (brute-force amplification + DDoS reflector + auth-bypass surface).", example: "/xmlrpc.php returns 200 — disable or block at WAF" },
-      { name: "wpMalwarePatterns", description: "WordPress: rendered HTML/JS scanned for known malware signatures (eval(atob), hidden iframes, base64 payloads).", example: "eval(atob(...)) found in footer script — likely compromised" },
+      { name: "wpMalwarePatterns", description: "WordPress: public homepage HTML scanned for malware signatures (eval(atob), hidden iframes, base64 payloads).", example: "eval(atob(...)) found in footer script — likely compromised" }, // gluecron:allow-static-scan — module description text: names what a module detects, never executed
       { name: "wpAdminProtection", description: "WordPress: /wp-admin and /wp-login.php checked for rate limit / WAF / 2FA / cookie hardening.", example: "/wp-login.php has no rate limiting — brute-force open" },
     ],
   },
@@ -74,6 +74,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
     blurb: "The bugs that don't break on your machine but break in production at 3am.",
     modules: [
       { name: "errorSwallow", description: "Empty catch, .catch(noop), callback-err ignored, floating promises, global silent handlers.", example: "Empty catch block at db/save.ts:114 — error swallowed" },
+      { name: "forensicStub", description: "Code that looks finished and does nothing: a missing key answered with a mock, a route returning a literal, a button wired to nothing, a focused test or a known-failures list that lets the gate pass.", example: "if (!apiKey) return { id: \"mock_charge_1\" } at pay.ts:12" },
       { name: "nPlusOne", description: "Database calls inside loops across Prisma, Sequelize, TypeORM, Mongoose, Knex, Drizzle.", example: "await prisma.post.findUnique inside arr.map at feed.ts:42" },
       { name: "retryHygiene", description: "Tight retry loops, no backoff, unbounded retry, retry-on-4xx across fetch/axios/got/node-http.", example: "while(true) retry with no jitter at api/upload.ts:88" },
       { name: "raceCondition", description: "TOCTOU, get-or-create anti-pattern, lost-update on counters.", example: "fs.exists() then fs.unlink() — same path, symlink-race vector" },
@@ -147,6 +148,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
     title: "Developer hygiene",
     blurb: "Pulls bad-process bugs out of CI before they cost a 90-minute review.",
     modules: [
+      { name: "noSlop", description: "Unfinished work dressed as done: unfinished-work markers, empty exported bodies and fake-success functions, plus the generated-UI look (arbitrary Tailwind values, cliché gradients, emoji icons, filler copy, duplicate H1s, data components with no loading or error state, dependencies added with no reason).", example: "export async function charge() { return { success: true } } at pay.ts:3" },
       { name: "prSize", description: "Blocks unreviewably-large pull requests (files / lines / sprawl across top-level dirs).", example: "PR touches 142 files, 3,400 lines across 6 top-level dirs" },
       { name: "prQuality", description: "Weak commit messages, missing tests, mixed deps+code.", example: "Commit message 'fix' on a 200-line change" },
       { name: "flakyTests", description: "Committed .only/.skip, real clock/network/timers, env leaks, self-admitted flakes. When the engine runs your tests it also records each test per run: one that flips is quarantined as a warning for 14 days, then blocks again unless fixed.", example: "describe.only( found in tests/checkout.test.ts" },
@@ -156,7 +158,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
       { name: "trpcContract", description: "tRPC procedure definitions vs frontend call sites.", example: "Frontend calls trpc.user.delete — procedure removed in server" },
       { name: "monorepoConstraints", description: "Enforces package boundary rules in apps/ packages/ libs/.", example: "apps/web imports from apps/admin — boundary violation" },
       { name: "zodSchemaPresence", description: "React components without runtime prop validation.", example: "<Checkout> exported with no zod parse on prop input" },
-      { name: "dataIntegrity", description: "Migration safety, SQL injection patterns, PII in logs, database schema validation.", example: "Migration drops column 'email' with no backfill" },
+      { name: "dataIntegrity", description: "Migration safety, SQL injection patterns, PII in logs, credentials in web storage, relay accepts recorded as delivered, database schema validation.", example: "Migration drops column 'email' with no backfill" },
     ],
   },
   {
@@ -206,10 +208,10 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
     blurb: "Live-URL probes for the WordPress health check at /wp. Run against any public WordPress site.",
     modules: [
       { name: "wpVersionLeak", description: "Where the site leaks its core version (readme.html, meta generator, RSS feed, CSS/JS ver=).", example: "Meta generator: 'WordPress 5.8.1' — readable from view-source" },
-      { name: "wpPluginCveCheck", description: "Detects installed plugins via fingerprinting and flags any with known CVEs.", example: "elementor 3.5.2 detected — CVE-2023-XXXX critical" },
+      { name: "wpPluginCveCheck", description: "Fingerprints installed plugins and checks them against a small hand-verified advisory snapshot; other plugins are reported not checked.", example: "litespeed-cache v6.3.0.1 may be affected by CVE-2024-28000 (up to and including 6.3.0.1) — upgrade to 6.4" },
       { name: "wpUserEnumerate", description: "Checks if usernames can be enumerated via /?author=1, /wp-json/wp/v2/users, /author/admin/.", example: "/?author=1 reveals login 'admin' via redirect" },
       { name: "wpPhpVersionEol", description: "Detects the running PHP version and flags it if end-of-life.", example: "PHP 7.4 detected — EOL since 2022, no security patches" },
-      { name: "wpThemeAbandonment", description: "Detects the active theme and flags it if abandoned, deprecated, or carrying known CVEs.", example: "Theme 'oldtheme' last updated 2019 — abandoned" },
+      { name: "wpThemeAbandonment", description: "Detects the active theme; reports it as not checked unless a verified advisory list is supplied.", example: "Active theme blocksy detected — NOT CHECKED, no verified advisory data" },
       { name: "wpBackupValidation", description: "Whether a backup plugin is installed AND whether any backup files are publicly exposed.", example: "/backup-2024-01.zip reachable (HTTP 200) — full-site dump exposed" },
     ],
   },

@@ -148,7 +148,7 @@ export function organizationSchema() {
     url: SITE.baseUrl,
     logo: absUrl("/icon.svg"),
     description:
-      "GateTest is an AI-powered code quality and security gate. 122 modules scan your codebase for security, supply-chain, accessibility, and reliability issues, then open auto-fix pull requests. Pay per scan — subscriptions optional.",
+      "GateTest is an AI-powered code quality and security gate. 124 modules scan your codebase for security, supply-chain, accessibility, and reliability issues, then open auto-fix pull requests. Pay per scan — subscriptions optional.",
     // The source repository is a 404 to crawlers while it is private.
     ...(distribution.actionPublic ? { sameAs: [SOURCE_REPO_URL] } : {}),
   };
@@ -239,4 +239,27 @@ export function contentMetadata(opts: {
 /** Convenience: serialise a schema object for a <script> tag, &lt;-safe. */
 export function jsonLd(obj: unknown): string {
   return JSON.stringify(obj).replace(/</g, "\\u003c");
+}
+
+/** Canonical URL for a site path, on the configured origin. */
+export function canonicalUrl(path: string): string {
+  return absUrl(path);
+}
+
+/**
+ * Give a hand-written Metadata object the site's default share image.
+ * A page that sets its own `openGraph` / `twitter` replaces the parent's
+ * wholesale, which silently drops the card image; this puts the one default
+ * back (SITE.ogImage) unless the page chose an image of its own.
+ */
+export function withDefaultOgImage(meta: Metadata): Metadata {
+  const og = meta.openGraph ?? {};
+  const hasOgImage = Array.isArray(og.images) ? og.images.length > 0 : Boolean(og.images);
+  const tw = meta.twitter;
+  const hasTwImage = tw ? (Array.isArray(tw.images) ? tw.images.length > 0 : Boolean(tw.images)) : true;
+  return {
+    ...meta,
+    openGraph: hasOgImage ? meta.openGraph : { ...og, images: [{ url: SITE.ogImage }] },
+    ...(tw && !hasTwImage ? { twitter: { ...tw, images: [SITE.ogImage] } } : {}),
+  };
 }

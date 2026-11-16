@@ -14,7 +14,7 @@
 //   8. hashRepoUrl normalises URLs the same way as scan-fingerprint-store
 // ============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 
@@ -23,8 +23,14 @@ const {
   hashRepoUrl,
   ensureScanHistoryTable,
   saveScanResult,
+  getLatestScanForRepo,
   getRepoHistory,
 } = require(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-history-store.js'));
+const ledger = require('./helpers/schema-ledger');
+
+// The table and indexes are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 // ---------------------------------------------------------------------------
 // Fake SQL tagged-template — records calls, replays canned responses in FIFO.
@@ -42,19 +48,12 @@ function makeFakeSql(responses = []) {
   return fakeSql;
 }
 
-/** Build a fakeSql that throws on the very first non-DDL call. */
+/** Build a fakeSql that throws on the very first call. */
 function makeThrowingSql(message = 'DB unavailable') {
-  let ddlCalls = 0; // allow the two ensureTable DDL calls through
   const fakeSql = (strings, ...values) => {
-    const text = strings.join('?');
-    if (text.includes('CREATE TABLE') || text.includes('CREATE INDEX')) {
-      ddlCalls++;
-      return Promise.resolve([]);
-    }
-    void values;
+    void strings; void values;
     return Promise.reject(new Error(message));
   };
-  Object.defineProperty(fakeSql, 'ddlCalls', { get: () => ddlCalls });
   return fakeSql;
 }
 
@@ -103,24 +102,22 @@ describe('hashRepoUrl', () => {
 // ensureScanHistoryTable
 // ---------------------------------------------------------------------------
 describe('ensureScanHistoryTable', () => {
-  it('issues CREATE TABLE and both indexes', async () => {
+  it('schema current: issues no statement of its own (the table is the migration runner\'s)', async () => {
     const sql = makeFakeSql();
     await ensureScanHistoryTable(sql);
-    const joined = sql.calls.map((c) => c.text).join('\n');
-    assert.match(joined, /CREATE TABLE IF NOT EXISTS scan_history/);
-    assert.match(joined, /repo_hash TEXT NOT NULL/);
-    assert.match(joined, /module_summary JSONB/);
-    assert.match(joined, /scan_history_repo_hash_idx/);
-    assert.match(joined, /scan_history_scanned_at_idx/);
+    assert.strictEqual(sql.calls.length, 0);
   });
 
-  it('all DDL statements use IF NOT EXISTS (idempotent)', async () => {
-    const sql = makeFakeSql();
-    await ensureScanHistoryTable(sql);
-    for (const call of sql.calls) {
-      assert.match(call.text, /IF NOT EXISTS/,
-        `Expected IF NOT EXISTS in: ${call.text.slice(0, 80)}`);
-    }
+  it('schema behind or unreadable: throws schema_not_checked, issues no query, and the source has no CREATE TABLE', async () => {
+    const sql = makeFakeSql([[{ id: 1 }]]);
+    ledger.at(0);
+    await assert.rejects(() => ensureScanHistoryTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    await assert.rejects(() => saveScanResult({ sql, repoUrl: 'https://github.com/o/r', tier: 'full', totalIssues: 1, totalModules: 1 }), (e) => e.code === 'schema_not_checked');
+    await assert.rejects(() => getRepoHistory(sql, 'https://github.com/o/r'), (e) => e.code === 'schema_not_checked');
+    ledger.unreadable();
+    await assert.rejects(() => getLatestScanForRepo(sql, 'o', 'r'), /ledger unreadable/);
+    assert.strictEqual(sql.calls.length, 0);
+    assert.doesNotMatch(require('fs').readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-history-store.js'), 'utf8'), /CREATE\s+TABLE/i);
   });
 
   it('throws if sql is not provided', async () => {
@@ -133,8 +130,7 @@ describe('ensureScanHistoryTable', () => {
 // ---------------------------------------------------------------------------
 describe('saveScanResult', () => {
   it('inserts a row and returns the new id', async () => {
-    // DDL calls: CREATE TABLE + 2x CREATE INDEX (3) + INSERT (1) = 4 responses needed
-    const sql = makeFakeSql([[], [], [], [{ id: 42 }]]);
+    const sql = makeFakeSql([[{ id: 42 }]]);
     const result = await saveScanResult({
       sql,
       repoUrl: 'https://github.com/org/repo',
@@ -238,7 +234,7 @@ describe('saveScanResult', () => {
   });
 
   it('returns null id when the insert returns no rows', async () => {
-    const sql = makeFakeSql([[], [], [], []]);
+    const sql = makeFakeSql([[]]);
     const result = await saveScanResult({
       sql,
       repoUrl: 'github.com/x/y',
@@ -279,8 +275,7 @@ describe('getRepoHistory', () => {
       { id: 2, tier: 'full', total_issues: 12, total_modules: 39, duration_ms: 34000, scanned_at: '2026-05-05T10:00:00Z', module_summary: [] },
       { id: 1, tier: 'full', total_issues: 54, total_modules: 39, duration_ms: 41000, scanned_at: '2026-04-28T10:00:00Z', module_summary: [] },
     ];
-    // DDL: CREATE TABLE + 2x CREATE INDEX (3) + SELECT (1) = 4 responses needed
-    const sql = makeFakeSql([[], [], [], rows]);
+    const sql = makeFakeSql([rows]);
     const result = await getRepoHistory(sql, 'https://github.com/org/repo', 20);
     assert.strictEqual(result.length, 2);
     assert.strictEqual(result[0].total_issues, 12);
@@ -288,14 +283,14 @@ describe('getRepoHistory', () => {
   });
 
   it('returns empty array when sql returns no rows', async () => {
-    const sql = makeFakeSql([[], [], [], []]);
+    const sql = makeFakeSql([[]]);
     const result = await getRepoHistory(sql, 'github.com/x/y', 20);
     assert.ok(Array.isArray(result));
     assert.strictEqual(result.length, 0);
   });
 
   it('passes the limit value to the SQL query', async () => {
-    const sql = makeFakeSql([[], [], [], []]);
+    const sql = makeFakeSql([[]]);
     await getRepoHistory(sql, 'github.com/x/y', 5);
     const selectCall = sql.calls.find((c) => c.text.includes('SELECT') && c.text.includes('scan_history'));
     assert.ok(selectCall, 'SELECT call not found');
@@ -304,7 +299,7 @@ describe('getRepoHistory', () => {
 
   it('PRIVACY: cleartext repo URL never reaches SQL values in getRepoHistory', async () => {
     const repoUrl = 'https://github.com/secret-org/private-repo';
-    const sql = makeFakeSql([[], [], [], []]);
+    const sql = makeFakeSql([[]]);
     await getRepoHistory(sql, repoUrl, 20);
     for (const call of sql.calls) {
       for (const v of call.values) {
@@ -319,7 +314,7 @@ describe('getRepoHistory', () => {
   it('uses the hashed repo URL as the lookup key', async () => {
     const repoUrl = 'https://github.com/org/repo';
     const expectedHash = hashRepoUrl(repoUrl);
-    const sql = makeFakeSql([[], [], [], []]);
+    const sql = makeFakeSql([[]]);
     await getRepoHistory(sql, repoUrl, 20);
     const selectCall = sql.calls.find((c) => c.text.includes('WHERE repo_hash'));
     assert.ok(selectCall, 'SELECT with WHERE repo_hash not found');
@@ -352,3 +347,19 @@ describe('getRepoHistory', () => {
     );
   });
 });
+
+// ADR-003 stage 3b: the DDL these assertions pinned moved from the store to the schema's one home.
+// Each shape the store used to promise is asserted again, on the same operand name, against
+// website/migrations/schema/0001_baseline.sql.
+{
+  const nodeTest = require('node:test');
+  const baselineSql = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+  nodeTest.test('the schema home keeps the shape this store relied on', () => {
+    const joined = baselineSql;
+    assert.match(joined, /CREATE TABLE IF NOT EXISTS scan_history/);
+    assert.match(joined, /repo_hash TEXT NOT NULL/);
+    assert.match(joined, /module_summary JSONB/);
+    assert.match(joined, /scan_history_repo_hash_idx/);
+    assert.match(joined, /scan_history_scanned_at_idx/);
+  });
+}

@@ -97,12 +97,16 @@ const EXTRA_FILES = ['lib/pr-comment.js'];
 const PATH_VAR_FILES = ['website/app/testing/arena-fetch.ts'];
 const FORM_PATH_VAR = /\bconst path\s*=\s*`(\/[^`]+)`/g;
 /** A file is a GitHub caller when it names the host, its URL constant, or a request helper. */
-const GITHUB_MARKER = /api\.github\.com|\bGITHUB_API\b|\bGH_API\b|\b(?:githubApi|githubRequest|githubFetch)\(/;
+const GITHUB_MARKER = /api\.github\.com|\bGITHUB_API\b|\bGH_API\b|\b(?:githubApi|githubRequest|githubFetch)\(|\b(?:\w*[Gg]ithub\w*)\(\s*['"`](?:GET|POST|PATCH|PUT|DELETE)['"`]\s*,\s*[`'"]\/(?:repos|user|orgs|users|app)\//;
 const METHOD = '(GET|POST|PATCH|PUT|DELETE)';
 
 /** Call forms. Each yields `{ method, apiPath }`; `shapeOf` makes paths comparable. */
+// The callee may be an injected or wrapped function (`deps.githubApi(`, `ghFetch(`, `userGithub(`): any
+// name containing github/Api, and the token argument is captured so a call made with a USER token
+// cannot hide behind an installation scope that happens to match its path.
 const FORM_HELPER = new RegExp(
-  `\\b(?:githubApi|_api|_req|request)\\(\\s*['"\`]${METHOD}['"\`]\\s*,\\s*[\`'"]([^\`'"]+)[\`'"]`, 'g');
+  `\\b(?:githubApi|_api|_req|request|\\w*[Gg]ithub\\w*)\\(\\s*['"\`]${METHOD}['"\`]\\s*,\\s*[\`'"]([^\`'"]+)[\`'"]\\s*(?:,\\s*([^,)\\s]+))?`, 'g');
+const USER_TOKEN_ARG = /\b(?:user(?:Access)?Token|oauthToken|sessionToken|session\.a)\b/i;
 const FORM_TOKEN_FIRST = new RegExp(
   `\\bgithubRequest\\(\\s*\\w+\\s*,\\s*['"\`]${METHOD}['"\`]\\s*,\\s*[\`'"]([^\`'"]+)[\`'"]`, 'g');
 const FORM_URL = /(?:https:\/\/api\.github\.com|\$\{(?:GITHUB_API|GH_API)\})(\/[^`'"\s]*)/g;
@@ -135,10 +139,10 @@ function extractCalls(file, rawSource) {
   const src = withoutCommentLines(rawSource.replace(/\r\n?/g, '\n'));
   const lineAt = (i) => src.slice(0, i).split('\n').length;
   const calls = [];
-  const add = (index, method, apiPath, form) => {
-    calls.push({ file, line: lineAt(index), method, apiPath: shapeOf(apiPath), form });
+  const add = (index, method, apiPath, form, tokenArg = '') => {
+    calls.push({ file, line: lineAt(index), method, apiPath: shapeOf(apiPath), form, tokenArg });
   };
-  for (const m of src.matchAll(FORM_HELPER)) add(m.index, m[1], m[2], 'helper');
+  for (const m of src.matchAll(FORM_HELPER)) add(m.index, m[1], m[2], 'helper', m[3] || '');
   for (const m of src.matchAll(FORM_TOKEN_FIRST)) add(m.index, m[1], m[2], 'helper');
   for (const m of src.matchAll(FORM_URL)) {
     // The method sits in the options object that follows the URL. Look from the
@@ -219,6 +223,14 @@ const NON_INSTALLATION_CALLS = {
     token: 'operator token only (GITHUB_TOKEN / GATETEST_GITHUB_TOKEN); dispatches the workflow on GateTest\'s own repo, never an App installation token (D-AR)',
     calls: ['POST /repos/{x}/{x}/actions/workflows/{x}/dispatches'],
   },
+  'website/app/lib/repo-ownership.js': {
+    token: "the signed-in customer's own OAuth user token: GET /repos/{owner}/{repo} shows their admin/push permission (host proof of repository ownership)",
+    calls: ['GET /repos/{x}/{x}'],
+  },
+  'website/app/lib/installation-claim.js': {
+    token: "the signed-in customer's own OAuth user token: GitHub lists only the installations that user can access (tenant proof for /api/github/callback)",
+    calls: ['GET /user/installations'],
+  },
   'website/app/api/admin/github-profiles/route.ts': { token: 'admin-pasted PAT', calls: ['GET /user'] },
   'website/app/api/admin/repos/route.ts': {
     token: 'operator PAT (getBestGitHubToken)',
@@ -237,7 +249,7 @@ const NON_INSTALLATION_CALLS = {
   'website/app/api/auth/callback/route.ts': { token: "signed-in user's OAuth token", calls: ['GET /user', 'GET /user/emails'] },
   'website/app/api/github/admin-callback/route.ts': { token: "admin's OAuth token", calls: ['GET /user'] },
   'website/app/api/scan/fix/route.ts': { token: 'no token (public release list)', calls: ['GET /repos/{x}/{x}/releases'] },
-  'website/app/api/scan/fleet/route.ts': { token: 'operator PAT or none', calls: ['GET /users/{x}/repos'] },
+  'website/app/api/scan/fleet/route.ts': { token: 'operator PAT (admin callers only)', calls: ['GET /users/{x}/repos'] },
   'website/app/lib/admin-build-status.ts': { token: 'operator PAT or none', calls: ['GET /repos/{x}/{x}/compare/main...{x}'] },
 };
 
@@ -267,6 +279,12 @@ const NO_CALL_FILES = {
 /** Classify one call. `unknown` and `undeclared-scope` are the failures. */
 function classify(call) {
   const { file, method, apiPath } = call;
+  if (USER_TOKEN_ARG.test(call.tokenArg || '')) {
+    const reg = NON_INSTALLATION_CALLS[file];
+    return reg && reg.calls.includes(`${method} ${apiPath}`)
+      ? { kind: 'non-installation' }
+      : { kind: 'unknown', detail: `made with a user token (${call.tokenArg}): no installation scope governs it, so it must be registered in NON_INSTALLATION_CALLS with its token provenance` };
+  }
   if (isAppLevelRequest(method, apiPath)) return { kind: 'app-level' };
   const required = scopeForRequest(method, apiPath);
   if (required) {
@@ -478,6 +496,25 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
         const [hit] = fixture('lib/ai-ci-fixer-core.js', "return githubRequest(token, 'POST', `/repos/${repo}/issues`, { title, body }, opts);");
         assert.strictEqual(hit.kind, 'scoped');
         assert.deepStrictEqual(hit.required, { key: 'issues', level: 'write' });
+      });
+
+      it('positive control: a user-token call through an INJECTED function is flagged even where an installation scope matches its path', () => {
+        const [hit] = fixture('website/app/lib/new-proof.js', "const r = await deps.githubApi('GET', `/repos/${o}/${r}`, userToken);");
+        assert.strictEqual(hit.call.tokenArg, 'userToken');
+        assert.strictEqual(hit.kind, 'unknown');
+        assert.match(hit.detail, /user token/);
+      });
+
+      it('positive control: a wrapped callee with another name is still seen', () => {
+        const [hit] = fixture('website/app/lib/new-proof.js', "await callGithub('GET', `/user/orgs`, userToken);");
+        assert.strictEqual(hit.kind, 'unknown');
+      });
+
+      it('control: the registered user-token call is accepted, and an installation-token call keeps its scope rule', () => {
+        const [reg] = fixture('website/app/lib/repo-ownership.js', "await githubApi('GET', `/repos/${owner}/${name}`, userToken);");
+        assert.strictEqual(reg.kind, 'non-installation');
+        const [inst] = fixture('src/new.js', "await githubApi('GET', `/repos/${o}/${r}`, installationToken);");
+        assert.strictEqual(inst.kind, 'scoped');
       });
 
       it('control: a comment is not a call', () => {

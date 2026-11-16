@@ -8,7 +8,8 @@
  * identity /api/dashboard uses (website/app/api/dashboard/route.ts). There
  * is no parameter for an account id, a customer id, an e-mail typed into the
  * chat, or anything else a request body could carry; the support routes
- * call this with `session.e` and nothing else, and
+ * call this with the verified account's e-mail (lib/verified-account-core.js: the
+ * address only when the sign-in provider verified it) and nothing else, and
  * tests/support-store.test.js proves an identifier in the input never
  * reaches a query.
  *
@@ -28,6 +29,7 @@
 
 const { factClaims } = require('./numbers');
 const { redactRepo } = require('../usage-ledger');
+const subscriptionStore = require('../continuous-subscription-store');
 const { storedGradeWithheldOf, storedScoreForRead, ungradedBadgeText } = require('../gate-verdict');
 
 const RECENT_SCANS = 5;
@@ -88,6 +90,7 @@ async function ownAccountFacts(sql, sessionEmail) {
   }
 
   try {
+    await subscriptionStore.ensureSchema(sql); // a database that never took a subscription has no table to read
     const subs = await sql`SELECT repo_url, status, current_period_end
       FROM continuous_subscriptions WHERE LOWER(customer_email) = ${email}
       ORDER BY updated_at DESC LIMIT 10`;

@@ -6,7 +6,8 @@
  * adapter in tests/helpers/secrets-memory-adapter.js.
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -34,7 +35,7 @@ describe('crypto: AES-256-GCM with the name bound into the AAD', () => {
     assert.notEqual(a.iv, b.iv);
     assert.notEqual(a.ciphertext, b.ciphertext);
     assert.equal(sc.decrypt(ring, 'STRIPE_SECRET_KEY', a), 'sk_' + 'live_round_trip_value_123');
-    assert.match(a.keyVersion, /^v1:[0-9a-f]{16}$/);
+    assert.match(a.keyVersion, /^v2:[0-9a-f]{16}$/);
   });
 
   it('a ciphertext made for name A does NOT decrypt as name B (AAD binding)', () => {
@@ -335,6 +336,8 @@ describe('store: the compensating rollback says so when IT fails too', () => {
 });
 
 describe('store-pg: each audited write is ONE statement', () => {
+  beforeEach(() => ledger.at(1)); // schema current: the adapter proceeds (ADR-003)
+  afterEach(() => ledger.reset());
   const { createPgAdapter } = require(path.join(LIB, 'store-pg.js'));
   /** A tagged-template stand-in that records every statement it is sent. */
   function recordingSql(answer) {

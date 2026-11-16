@@ -38,6 +38,8 @@
 
 'use strict';
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const DEFAULT_MONTHLY_AI_BUDGET_USD = 10;
 
 function monthlyAiBudgetUsd() {
@@ -68,35 +70,9 @@ function monthKey(date = new Date()) {
   return `${y}-${m}`;
 }
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS continuous_subscriptions (
-    id BIGSERIAL PRIMARY KEY,
-    stripe_subscription_id TEXT UNIQUE NOT NULL,
-    stripe_customer_id TEXT,
-    repo_url TEXT NOT NULL,
-    status TEXT NOT NULL,
-    current_period_end TIMESTAMPTZ,
-    customer_email TEXT,
-    slack_webhook_url TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_continuous_subs_repo
-    ON continuous_subscriptions (repo_url) `;
-  // Safe migration: add columns if they don't exist (idempotent)
-  await sql`ALTER TABLE continuous_subscriptions
-    ADD COLUMN IF NOT EXISTS customer_email TEXT`;
-  await sql`ALTER TABLE continuous_subscriptions
-    ADD COLUMN IF NOT EXISTS slack_webhook_url TEXT`;
-  await sql`CREATE TABLE IF NOT EXISTS continuous_ai_ledger (
-    id BIGSERIAL PRIMARY KEY,
-    subscription_id TEXT NOT NULL,
-    month TEXT NOT NULL,
-    spent_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
-    ai_scans INTEGER NOT NULL DEFAULT 0,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (subscription_id, month)
-  )`;
+/** The tables and index are owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
 const VALID_STATUSES = new Set(['active', 'past_due', 'canceled']);

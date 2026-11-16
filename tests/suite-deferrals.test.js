@@ -96,7 +96,7 @@ test('the full suite defers mutation — the 60s interactive bar (CLAUDE.md §9)
   );
   // The README has always sold the $99 Full Scan as 88 modules with mutation
   // + chaos running via the Action instead. The code now matches the copy.
-  assert.equal(config.getSuite('full').length, 89, 'suites.full is the 89 modules the README advertises (88 + estate, #807 R3)');
+  assert.equal(config.getSuite('full').length, 91, 'suites.full is the 91 modules the README advertises (88 + estate #807 R3 + forensicStub + noSlop)');
 });
 
 test('mutation still runs in the nuclear suite (the CI/Action path)', () => {
@@ -144,9 +144,12 @@ test('a full-suite run carries the deferrals on its summary', async () => {
     skipModules: config.getSuite('full').filter((m) => m !== 'openapiDrift'),
   });
   assert.ok(Array.isArray(summary.deferred), 'summary.deferred must always be an array');
+  // Modules the operator excluded with --skip-module are listed too (AUDIT-1: never silently missing); the suite's own
+  // deferrals are what remains.
   assert.deepEqual(
-    summary.deferred.map((d) => d.module),
+    summary.deferred.filter((d) => d.reason !== 'excluded with --skip-module').map((d) => d.module),
     ['mutation'],
     'a full-suite summary must name what it did not run',
   );
+  assert.ok(summary.deferred.some((d) => d.module === 'syntax' && d.reason === 'excluded with --skip-module'));
 });

@@ -20,7 +20,8 @@ import { getDb } from "@/app/lib/db";
 
 type Sql = ReturnType<typeof getDb>;
 
-const { listRecentFeedback, countsBySurface } = require("@/app/lib/feedback-store") as {
+const { ensureFeedbackSchema, listRecentFeedback, countsBySurface } = require("@/app/lib/feedback-store") as {
+  ensureFeedbackSchema: (sql: Sql) => Promise<void>;
   listRecentFeedback: (sql: Sql, limit: number) => Promise<unknown[]>;
   countsBySurface: (sql: Sql, days: number) => Promise<Array<{ surface: string; up: number; down: number }>>;
 };
@@ -41,6 +42,12 @@ export async function GET(req: NextRequest) {
   }
   try {
     const sql = getDb();
+    // Create the table BEFORE the three reads run side by side: PostgreSQL does
+    // not make concurrent `CREATE TABLE IF NOT EXISTS` safe, and countsBySurface
+    // does not create it, so on a database that had never seen the table the
+    // first request returned a 500 (found by running this route against a real
+    // PostgreSQL, tests/heavy/admin-signed-in-smoke.test.js).
+    await ensureFeedbackSchema(sql);
     const [rows, d7, d30] = await Promise.all([
       listRecentFeedback(sql, RECENT_ROWS),
       countsBySurface(sql, 7),

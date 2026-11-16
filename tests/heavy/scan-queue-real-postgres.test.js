@@ -25,8 +25,20 @@
 const { describe, it, before, after, mock } = require('node:test');
 const assert = require('node:assert/strict');
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { startLocalPg } = require('../helpers/pg-local');
 const store = require('../../website/app/lib/scan-queue-store.js');
+const { runMigrations } = require('../../website/app/lib/migrate/runner');
+const { fromUrl } = require('../../website/app/lib/migrate/adapter');
+const gate = require('../../website/app/lib/migrate/require-schema');
+
+const MIGRATIONS = path.join(__dirname, '..', '..', 'website', 'migrations', 'schema');
+// The queue's DDL is the baseline's (ADR-003); a test that drops a table or index rebuilds it from there.
+const QUEUE_DDL = fs.readFileSync(path.join(MIGRATIONS, '0001_baseline.sql'), 'utf8')
+  .split(/^--#\s*$/m)
+  .map((x) => x.trim())
+  .filter((x) => /^(CREATE|ALTER)\b/i.test(x) && /\b(scan_queue|scan_slots)\b/.test(x));
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -52,7 +64,13 @@ suite('scan queue on a real PostgreSQL', () => {
   const STALE = store.SLOT_STALE_SECONDS;
   const MAX = store.MAX_ATTEMPTS;
 
-  after(() => pg.stop());
+  after(() => { gate.useAdapterForTests(null); pg.stop(); });
+  before(async () => {
+    // Migrate-first: the runner builds the schema, then the store runs against it.
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
+  });
+  const applyBaseline = async () => { for (const stmt of QUEUE_DDL) await fromUrl(pg.url).query(stmt, []); };
   before(() => { assert.equal(STALE, 90, 'the heartbeat timings below are written for a 90 s staleness window'); });
 
   // ---- helpers -------------------------------------------------------------
@@ -61,6 +79,7 @@ suite('scan queue on a real PostgreSQL', () => {
   async function reset(n, jobs) {
     await sql`DROP TABLE IF EXISTS scan_slots`;
     await sql`DROP TABLE IF EXISTS scan_queue`;
+    await applyBaseline();
     await store.ensureScanQueueTable(sql, { concurrency: n });
     for (let i = 0; i < jobs; i += 1) {
       await store.enqueueScan({ eventId: `e${i}`, repository: `o/r${i}`, sha: SHA, sql });
@@ -380,10 +399,11 @@ suite('scan queue on a real PostgreSQL', () => {
     assert.equal((await claim(2)).deferred, 'concurrency-cap');
   });
 
-  it('a missing or empty scan_slots table is recreated and reseeded by the claim; the CHECK rejects a half-filled slot', async () => {
+  it('an empty scan_slots table is reseeded by the claim; a missing one is NOT recreated by the store; the CHECK rejects a half-filled slot', async () => {
     await reset(2, 2);
     await sql`DROP TABLE scan_slots`;
-    assert.ok((await claim(2)).job, 'scan_slots missing: the claim creates it and proceeds');
+    await assert.rejects(() => claim(2), /scan_slots/, 'scan_slots missing: the store creates no table; the baseline owns it');
+    await fromUrl(pg.url).query(QUEUE_DDL.find((x) => /CREATE TABLE IF NOT EXISTS scan_slots/.test(x)), []);
     await sql`DELETE FROM scan_slots`;
     await sql`UPDATE scan_queue SET status = 'queued', attempts = 0`;
     assert.ok((await claim(2)).job, 'scan_slots empty: the claim reseeds and proceeds');
@@ -498,6 +518,57 @@ suite('scan queue on a real PostgreSQL', () => {
     assert.match(blind.slots.reason, /^not checked: .*scan_slots/);
     for (const k of ['held', 'live', 'cap', 'deferred_at_cap', 'dead_worker_slots']) {
       assert.equal(k in blind.slots, false, `no ${k} is invented for a slot table that could not be read`);
+    }
+  });
+
+  // ---- GT-F.121: queue health under vacuum -----------------------------------
+
+  /** The claim's `next` select, verbatim in its predicate and order. */
+  const planOf = async () => (await sql`EXPLAIN (ANALYZE, COSTS OFF)
+    SELECT id FROM scan_queue
+    WHERE status = 'queued' AND next_run_at <= NOW() AND attempts < ${MAX}::int
+    ORDER BY next_run_at ASC, id ASC
+    FOR UPDATE OF scan_queue SKIP LOCKED
+    LIMIT 1`).map((r) => Object.values(r)[0]).join('\n');
+  const executionMs = (plan) => Number((/Execution Time: ([\d.]+) ms/.exec(plan) || [])[1]);
+
+  it('GT-F.121: with 20k finished rows behind a few queued ones, the claim reads the partial index, not history', async () => {
+    await reset(2, 0);
+    await sql`INSERT INTO scan_queue (event_id, repository, sha, host, status, attempts, next_run_at)
+      SELECT 'done' || g, 'o/done' || g, ${SHA}, 'github',
+             (ARRAY['done','dead','not_checked'])[1 + g % 3], 1, NOW() - make_interval(secs => g)
+      FROM generate_series(1, 20000) g`;
+    for (let i = 0; i < 5; i += 1) await store.enqueueScan({ eventId: `q${i}`, repository: `o/q${i}`, sha: SHA, sql });
+    await sql`ANALYZE scan_queue`;
+
+    await sql`DROP INDEX idx_scan_queue_due`;
+    const before = await planOf();
+    await applyBaseline();
+    const after = await planOf();
+    process.stdout.write(`# GT-F.121 claim select over 20005 rows: without idx_scan_queue_due ${executionMs(before)} ms, with ${executionMs(after)} ms\n`);
+    process.stdout.write(`# plan before:\n#   ${before.split('\n').join('\n#   ')}\n# plan after:\n#   ${after.split('\n').join('\n#   ')}\n`);
+
+    assert.match(after, /idx_scan_queue_due/, `the claim does not use the partial index:\n${after}`);
+    assert.doesNotMatch(after, /Seq Scan/, `the claim scans the table:\n${after}`);
+    assert.equal((await claim(2)).job.event_id, 'q0', 'oldest due job first, as before');
+  });
+
+  it('GT-F.121: a transaction held open is seen by readOldestTransactionAge; with none open the age is a checked 0', async () => {
+    const { readOldestTransactionAge } = require('../../website/app/lib/db-health.js');
+    const idle = await readOldestTransactionAge(sql);
+    assert.equal(idle.checked, true);
+    assert.equal(idle.seconds, 0, 'nothing else is open');
+    const holder = pg.openSession();
+    await holder.ready;
+    try {
+      const held = holder.sql({ hold: 4 })`SELECT 1`;
+      await new Promise((r) => setTimeout(r, 2000));
+      const seen = await readOldestTransactionAge(sql);
+      assert.equal(seen.checked, true);
+      assert.ok(seen.seconds >= 1, `a transaction open for 2 s read as ${seen.seconds} s`);
+      await held;
+    } finally {
+      await holder.close();
     }
   });
 });

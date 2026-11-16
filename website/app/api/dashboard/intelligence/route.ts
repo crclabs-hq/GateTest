@@ -25,6 +25,7 @@ import { getDb } from "@/app/lib/db";
  
 const fingerprintStore = require("@/app/lib/scan-fingerprint-store.js") as {
   hashRepoUrl: (url: string) => string;
+  ensureScanFingerprintTable: (sql: unknown) => Promise<void>;
   findSimilarFingerprints: (opts: {
     sql: unknown;
     fingerprintSignature: string;
@@ -110,6 +111,8 @@ export async function GET(req: NextRequest): Promise<NextResponse<IntelligenceRe
   // Look up the customer's most recent fingerprint for this repo.
   let myLatest: Record<string, unknown> | null = null;
   try {
+    // Create the table before the first read: a fresh database has no scan_fingerprint yet.
+    await fingerprintStore.ensureScanFingerprintTable(sql);
     const rows = (await sql`
       SELECT created_at, tier, framework_versions, language_mix,
              module_findings, fix_outcomes, total_findings, total_fixed,
@@ -121,10 +124,11 @@ export async function GET(req: NextRequest): Promise<NextResponse<IntelligenceRe
     `) as Array<Record<string, unknown>>;
     myLatest = rows[0] || null;
   } catch (err) {
+    console.error("[api/dashboard/intelligence] BRAIN_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
-        error: `brain unavailable: ${err instanceof Error ? err.message : "unknown"}`,
+        error: "brain unavailable",
       },
       { status: 503 }
     );

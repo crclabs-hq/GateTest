@@ -19,7 +19,7 @@ import {
   revokeAdminSession,
   type AdminSessionKind,
 } from "./admin-session-store";
-import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "./customer-session";
+import { CUSTOMER_COOKIE_NAME, verifyCustomerSession, buildCustomerSessionClearCookieHeader } from "./customer-session";
 
 export const SESSION_COOKIE_NAME = "gatetest_admin_session";
 export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -192,6 +192,16 @@ export function getCustomerAdminStatus(cookieStore: CookieReader): {
   return { signedIn: true, email: String(session.e).trim().toLowerCase() };
 }
 
+/**
+ * The Set-Cookie that ends this browser's customer session, but ONLY when that
+ * session is itself an admin identity (verified, allow-listed): admin sign-out
+ * must end every identity that grants admin here, and must not sign out an
+ * unrelated customer. Null when there is nothing to clear.
+ */
+export function customerAdminClearCookieHeader(cookieStore: CookieReader): string | null {
+  return getCustomerAdminStatus(cookieStore).email ? buildCustomerSessionClearCookieHeader() : null;
+}
+
 /** The key admin sessions are signed with: SESSION_SECRET, else derived from the admin password. */
 function adminSessionSecret(): string {
   const secret = process.env.SESSION_SECRET || "";
@@ -255,6 +265,24 @@ export async function getAdminSessionLoginAsync(cookieStore: CookieReader): Prom
   }
   const state = await adminSessionState(payload.j, payload.u);
   return state === "active" ? payload.u : null;
+}
+
+/**
+ * What a step-up (`gt_admin_fresh`) cookie is bound to, or null when this
+ * request has no session to bind to (a machine token, no sign-in): the live
+ * admin session's id, else a hash of the allowlisted customer sign-in cookie.
+ * A different session, or a revoked one, can never present the same binding.
+ */
+export async function adminStepUpBindingAsync(cookieStore: CookieReader): Promise<string | null> {
+  if (await getAdminSessionLoginAsync(cookieStore)) {
+    const payload = verifySession(cookieStore.get(SESSION_COOKIE_NAME)?.value, adminSessionSecret());
+    return payload?.j ? `admin:${payload.j}` : null;
+  }
+  const raw = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value || "";
+  if (raw && getCustomerAdminStatus(cookieStore).email) {
+    return `customer:${crypto.createHash("sha256").update(raw).digest("hex")}`;
+  }
+  return null;
 }
 
 /**

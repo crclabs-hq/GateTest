@@ -127,7 +127,7 @@ function main() {
 
   // git identity for the bot
   git('config', 'user.name', 'gatetest-arena[bot]');
-  git('config', 'user.email', 'arena-bot@gatetest.ai');
+  git('config', 'user.email', 'arena-bot@gatetest.io');
 
   const branch = branchName(pattern);
   git('checkout', '-b', branch);

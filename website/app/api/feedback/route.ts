@@ -76,7 +76,8 @@ const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
 const { validateFeedbackBody } = require("@/app/lib/feedback-redact") as {
   validateFeedbackBody: (body: unknown) => { ok: true; event: FeedbackEvent } | { ok: false; status: 400; error: string };
 };
-const { recordFeedback, markEscalated, countRecentByIp, findRecentEscalation } = require("@/app/lib/feedback-store") as {
+const { recordFeedback, ensureFeedbackSchema, markEscalated, countRecentByIp, findRecentEscalation } = require("@/app/lib/feedback-store") as {
+  ensureFeedbackSchema: (sql: Sql) => Promise<void>;
   recordFeedback: (sql: Sql, event: FeedbackEvent) => Promise<string | null>;
   markEscalated: (sql: Sql, id: string | null, o: { issueNumber?: number; ref?: string | null }) => Promise<boolean>;
   countRecentByIp: (sql: Sql, ip: string, windowMs: number) => Promise<{ count: number; ttl: number }>;
@@ -100,7 +101,10 @@ const _feedbackLimiter = createLimiter({
   ...PRESETS.feedback,
   dbBackedFn: async (ip, windowMs) => {
     if (!process.env.DATABASE_URL) throw new Error("persistence unavailable");
-    return countRecentByIp(getDb(), ip, windowMs);
+    const sql = getDb();
+    // The count reads feedback_events, which a database that has never taken a feedback row lacks.
+    await ensureFeedbackSchema(sql);
+    return countRecentByIp(sql, ip, windowMs);
   },
 });
 
@@ -110,9 +114,8 @@ async function runEscalation(sql: Sql, event: FeedbackEvent, rowId: string | nul
   try {
     const auth = await resolveGithubToken(FEEDBACK_REPO.owner, FEEDBACK_REPO.repo);
     if (!auth.token) {
-      const reason = auth.error || "no git host credential configured";
-      console.warn(`[feedback] stored row ${rowId} but could not escalate: ${reason}`);
-      return { escalated: false, reason };
+      console.warn(`[feedback] stored row ${rowId} but could not escalate: ${auth.error || "no git host credential configured"}`);
+      return { escalated: false, reason: "no git host credential configured" };
     }
     let prior: { issueNumber: number } | null = null;
     if (event.surface === "finding" && event.rule) {
@@ -123,11 +126,11 @@ async function runEscalation(sql: Sql, event: FeedbackEvent, rowId: string | nul
     const outcome = await escalate({ decision, event, rowId, token: auth.token });
     if (outcome.escalated) await markEscalated(sql, rowId, { issueNumber: outcome.issueNumber, ref: outcome.ref });
     else console.warn(`[feedback] stored row ${rowId} but could not escalate: ${outcome.reason}`);
-    return outcome;
+    // The escalation's own reason can carry the git host's error text; the caller gets a fixed one.
+    return outcome.escalated ? outcome : { escalated: false, reason: "escalation did not complete" };
   } catch (err) {
-    const reason = `escalation failed: ${err instanceof Error ? err.message : String(err)}`;
-    console.warn(`[feedback] stored row ${rowId} but could not escalate: ${reason}`);
-    return { escalated: false, reason };
+    console.warn(`[feedback] stored row ${rowId} but could not escalate: escalation failed: ${err instanceof Error ? err.message : String(err)}`);
+    return { escalated: false, reason: "escalation failed" };
   }
 }
 

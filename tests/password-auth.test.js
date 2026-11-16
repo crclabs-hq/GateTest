@@ -11,16 +11,27 @@
 // live half is tests/heavy/password-auth-live.test.js.
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const core = require('../website/app/lib/password-auth-core.js');
-const { ensureSchema } = require('../website/app/lib/password-auth-store.js');
+const rawCore = require('../website/app/lib/password-auth-core.js');
+// These tests pin the flows, not the abuse limits (tests/password-auth-throttle-*.test.js do):
+// the limiter is at its boundary here, and it admits.
+const openLimits = { async hit() { return { allowed: true, retryAfterSec: 1 }; } };
+const core = {
+  ...rawCore,
+  register: (a) => rawCore.register({ limits: openLimits, ip: '1.1.1.1', ...a }),
+  forgot: (a) => rawCore.forgot({ limits: openLimits, ip: '1.1.1.1', ...a }),
+  reset: (a) => rawCore.reset({ limits: openLimits, ip: '1.1.1.1', ...a }),
+};
+const { ensureSchema, createStore } = require('../website/app/lib/password-auth-store.js');
+const ledger = require('./helpers/schema-ledger');
 
 const ROOT = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const baselineText = () => read('website/migrations/schema/0001_baseline.sql').replace(/\r?\n/g, '\n');
 
 const ORIGIN = 'https://gatetest.io';
 const GOOD = 'correct-horse-battery-staple-9';
@@ -265,7 +276,7 @@ describe('login throttle — 10 failures per email + IP per 15 min, counted in t
     await core.register({ store, mail, origin: ORIGIN, email: 'u@example.com', password: GOOD, now: T0 });
     await core.verify({ store, token: linkToken(mail.sent[0]), now: T0 });
     for (let i = 0; i < 9; i++) await core.login({ store, email: 'u@example.com', password: 'wrong-password-here', ip: '5.5.5.5', now: T0 + i });
-    assert.equal(store.failures.length, 9);
+    assert.equal(store.failures.length, 18, '9 on the (email, IP) key and 9 on the per-address key');
     assert.equal((await core.login({ store, email: 'u@example.com', password: GOOD, ip: '5.5.5.5', now: T0 + 20 })).ok, true);
     assert.equal(store.failures.length, 0);
   });
@@ -419,7 +430,8 @@ describe('wiring — routes, pages, schema, gate', () => {
   it('/api/auth/password/change is NOT auth-public and takes identity from the session cookie', () => {
     const src = read('website/app/api/auth/password/change/route.ts');
     assert.doesNotMatch(src, /auth-public/);
-    assert.match(src, /currentSessionEmail\(\)/);
+    assert.match(src, /sessionAccount\(\)/);
+    assert.match(src, /account\.state === "unverified"/, 'an unverified session is refused, not looked up by its address');
   });
   it('every POST route runs the same-origin check before any work, and the JSON/form parser', () => {
     for (const name of ['register', 'login', 'forgot', 'reset', 'change']) {
@@ -481,8 +493,9 @@ describe('wiring — routes, pages, schema, gate', () => {
     assert.match(read('website/app/lib/password-auth-http.ts'), /from "\.\/mail-transport\.js"/);
     assert.match(read('website/app/lib/password-auth-http.ts'), /deliver\(msg\)/);
   });
-  it('the schema is additive and reaches every apply path: store ensureSchema, schema.sql, /api/db/init', () => {
-    const store = read('website/app/lib/password-auth-store.js');
+  it('the schema is additive and the baseline (the schema home, ADR-003) owns it; the store carries no DDL', () => {
+    const store = baselineText(); // the baseline replaces the store as the operand: the DDL moved there
+    const src = read('website/app/lib/password-auth-store.js');
     const sql = read('website/app/lib/schema.sql');
     const init = read('website/app/api/db/init/route.ts');
     for (const col of ['password_hash TEXT', 'email_verified_at TIMESTAMPTZ', 'password_updated_at TIMESTAMPTZ']) {
@@ -497,13 +510,23 @@ describe('wiring — routes, pages, schema, gate', () => {
     assert.match(store, /token_hash TEXT NOT NULL UNIQUE/);
     assert.match(init, /ensurePasswordAuthSchema\(sql\)/);
     assert.doesNotMatch(store, /DROP |ALTER COLUMN|RENAME/);
+    assert.doesNotMatch(src, /CREATE\s+(UNIQUE\s+)?(TABLE|INDEX)|ALTER\s+TABLE/i, 'the store runs no DDL');
   });
-  it('ensureSchema issues only IF NOT EXISTS statements (run against a recording sql)', async () => {
-    const seen = [];
-    const sql = async (strings) => { seen.push(strings.join('')); return []; };
-    await ensureSchema(sql);
+  it('every password-auth statement in the baseline is idempotent, and ensureSchema sends none (control: current schema proceeds)', async () => {
+    const seen = baselineText().split('--#').map((x) => x.trim()).filter((x) => /CREATE TABLE IF NOT EXISTS customers |auth_tokens|auth_login_failures|password_hash|email_verified_at|password_updated_at/.test(x));
     assert.ok(seen.length >= 9);
     for (const s of seen) assert.match(s, /IF NOT EXISTS/, s.slice(0, 60));
+    const sent = [];
+    const sql = async (strings) => { sent.push(strings.join('')); return []; };
+    ledger.at(1);
+    await ensureSchema(sql);
+    assert.equal(sent.length, 0, 'the ledger is asked, never the tables');
+    ledger.at(0);
+    await assert.rejects(() => ensureSchema(sql), (e) => e.code === 'schema_not_checked');
+    ledger.unreadable();
+    await assert.rejects(() => ensureSchema(sql), (e) => e.code === 'schema_not_checked');
+    ledger.reset();
+    assert.equal(sent.length, 0);
   });
   it('the five pages exist, are server components with plain forms posting to the routes, and 404 when the feature is off', () => {
     const pages = {
@@ -536,5 +559,49 @@ describe('wiring — routes, pages, schema, gate', () => {
     const feat = read('website/app/lib/auth-features.ts');
     assert.match(feat, /export const PASSWORD_AUTH_ENABLED = (true|false);/);
     assert.match(read('website/app/lib/password-auth-http.ts'), /PASSWORD_AUTH_ENABLED === true/);
+  });
+});
+
+// ─── ADR-003: a schema that is not checked fails closed ──────────────────────
+describe('schema not checked — every flow answers 503 not_checked, nothing passes', () => {
+  function recordingSql() {
+    const log = [];
+    const sql = async (strings, ...values) => { log.push(strings.join('?')); void values; return []; };
+    sql.log = log;
+    return sql;
+  }
+  const mailOk = async () => ({ ok: true });
+  const flows = (store) => ({
+    register: () => core.register({ store, mail: mailOk, origin: ORIGIN, email: 'new@example.com', password: GOOD, now: T0 }),
+    verify: () => core.verify({ store, token: 'a'.repeat(43), now: T0 }),
+    login: () => core.login({ store, mail: mailOk, origin: ORIGIN, email: 'a@example.com', password: GOOD, ip: '1.2.3.4', now: T0 }),
+    forgot: () => core.forgot({ store, mail: mailOk, origin: ORIGIN, email: 'a@example.com', now: T0 }),
+    reset: () => core.reset({ store, token: 'a'.repeat(43), password: GOOD, now: T0 }),
+    change: () => core.change({ store, email: 'a@example.com', currentPassword: GOOD, newPassword: GOOD + 'x', now: T0 }),
+  });
+  afterEach(() => ledger.reset());
+
+  for (const [name, arm] of [['behind', () => ledger.at(0)], ['unreadable', () => ledger.unreadable()]]) {
+    it(`database ${name}: all six flows answer 503 not_checked with zero statements`, async () => {
+      arm();
+      const sql = recordingSql();
+      for (const [flow, run] of Object.entries(flows(createStore(sql)))) {
+        const r = await run();
+        assert.deepEqual([r.ok, r.status, r.code, r.state], [false, 503, 'not_checked', 'not_checked'], flow);
+        assert.equal(r.customer, undefined, `${flow} never issues a customer`);
+      }
+      assert.equal(sql.log.length, 0, 'no statement reached the database');
+    });
+  }
+  it('control: a current schema signs in (the same login answers differently)', async () => {
+    ledger.at(1);
+    const sql = recordingSql();
+    const r = await flows(createStore(sql)).login();
+    assert.equal(r.code, 'bad_credentials');
+    assert.ok(sql.log.length > 0, 'the failure counter was consulted');
+  });
+  it('the copy map has a sentence for not_checked and the answer carries the state', () => {
+    assert.ok(core.ERROR_COPY.not_checked);
+    assert.match(read('website/app/lib/password-auth-http.ts'), /body\.state = result\.state/);
   });
 });

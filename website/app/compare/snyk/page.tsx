@@ -4,8 +4,10 @@ import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "GateTest vs Snyk — One config, every QA tool in 2026",
   description:
     `Snyk ships separate Open Source, Code, Container, and IaC products. GateTest unifies those plus quality, performance, accessibility, and AI safety into a single config and a single bill — ${TOTAL_MODULES} modules, per-scan pricing.`,
@@ -29,7 +31,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const faqItems = [
   {
@@ -120,9 +122,7 @@ export default function SnykPage() {
         }
         actions={
           <>
-            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
-              Scan My Repo — From $29
-            </Link>
+            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
             <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -161,7 +161,7 @@ export default function SnykPage() {
         <section className="mb-16">
           <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[560px]">
+            <table className="v2-table min-w-140">
               <thead>
                 <tr>
                   <th>Feature</th>
@@ -252,15 +252,10 @@ export default function SnykPage() {
             Get {TOTAL_MODULES} modules — dependencies, code, containers, IaC, AI safety, accessibility, performance,
             and more — in a single scan. One-time payment per scan.
           </p>
-          <Link
-            href="/playground"
-            className="btn-cta inline-flex items-center justify-center px-8 py-4"
-          >
-            Scan My Repo — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
-          </p>
+          </p></PaidOnly>
         </section>
         <ComparisonReviewed slug="snyk" />
       </div>

@@ -57,14 +57,17 @@ function spendRow(usd) {
 }
 
 const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL'];
+const schemaLedger = require('./helpers/schema-ledger');
 let savedEnv;
 
 beforeEach(() => {
+  schemaLedger.at(1);
   savedEnv = {};
   for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
 });
 
 afterEach(() => {
+  schemaLedger.reset();
   for (const k of ENV_KEYS) {
     if (savedEnv[k] === undefined) delete process.env[k];
     else process.env[k] = savedEnv[k];

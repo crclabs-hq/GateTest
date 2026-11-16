@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { isPassingTestLine } = require('../core/toolchain-signals');
 const { stabilizeToolOutput } = require('../core/volatile-text');
+const { customerSuiteEnv } = require('../core/suite-env');
 
 // Signals that the E2E run never reached a journey: the browser binary is not
 // installed (Playwright's own wording, and its remedy line), or the app under
@@ -52,6 +53,7 @@ class E2eModule extends BaseModule {
 
     if (!framework) {
       result.addCheck('e2e:detect', true, {
+        notApplicable: true,
         message: 'No E2E framework detected — install Playwright: npm init playwright@latest',
       });
       return;
@@ -72,6 +74,7 @@ class E2eModule extends BaseModule {
     if (!installed) {
       result.addCheck('e2e:run', true, {
         severity: 'info',
+        notChecked: true,
         message: `Skipped — ${framework.name} is configured but not installed in this environment (no node_modules); E2E is deferred to CI`,
         suggestion: 'Run "npm ci" before scanning to include E2E results',
       });
@@ -81,6 +84,7 @@ class E2eModule extends BaseModule {
     const { exitCode, stdout, stderr } = this._exec(framework.command, {
       cwd: projectRoot,
       timeout: 600000, // 10 minutes for E2E
+      env: customerSuiteEnv(),
     });
 
     if (exitCode === 0) {

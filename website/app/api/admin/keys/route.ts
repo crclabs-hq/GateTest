@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const refused = await requireAdminRouteAsync(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
 
   const url = new URL(req.url);

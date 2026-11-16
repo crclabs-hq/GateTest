@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { siblingUrlMap } from "@/app/lib/platform-siblings";
+import { getDb } from "@/app/lib/db";
 
 // These helpers are CommonJS .js modules (shared with scripts/ outside the
 // Next app); a namespace import gives the bundler interop without an inline
@@ -7,6 +8,12 @@ import { siblingUrlMap } from "@/app/lib/platform-siblings";
 import * as tallrigPushEventStore from "@/app/lib/tallrig-push-event-store";
 import * as pullDeployStatus from "@/app/lib/pull-deploy-status";
 import * as engineBuild from "@/app/lib/engine-build";
+import * as backupStatus from "@/app/lib/backup-status";
+import * as dbHealth from "@/app/lib/db-health";
+import * as schemaStatus from "@/app/lib/migrate/status";
+import * as migrateAdapter from "@/app/lib/migrate/adapter";
+import * as platformHealth from "@/app/lib/platform-health";
+import { getRequiredCheckResults, composeHealth, type Verdict } from "@/app/lib/health-deep";
 
 // The build stamp comes from the ONE definition every surface imports
 // (app/lib/engine-build.js), read per request: the real git SHA baked at
@@ -50,17 +57,58 @@ export async function GET() {
   const lastPullDeploy = pullDeployStatus.readLastPullDeploy();
   const { version, commit, builtAt } = engineBuild.buildStamp();
 
+  // GT-F.121: oldest open transaction age (what stalls vacuum under the queue).
+  // Three-state: a missing database or a denied read is `checked: false`.
+  let oldestTransaction;
+  try {
+    oldestTransaction = await Promise.race([
+      dbHealth.readOldestTransactionAge(getDb()),
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ checked: false, reason: "not checked: database read timed out" }), 2500),
+      ),
+    ]);
+  } catch {
+    oldestTransaction = { checked: false, reason: "not checked: no database connection" };
+  }
+
+  // ADR-003 stage 3: the applied schema version against the newest migration this
+  // build carries. One cached ledger read; readSchemaStatus never runs DDL and
+  // never throws (an unreachable database is status "not_checked" with the reason).
+  const schema = await schemaStatus.readSchemaStatus({
+    getAdapter: () => migrateAdapter.fromSql(getDb()),
+  });
+
+  // `healthy` is derived, never typed (AUDIT-4): the required deep-health checks and the
+  // backups, by the rule in lib/platform-health.js. A read that cannot be made is
+  // "cannot tell", which is not healthy. The deploy scripts read only `commit` and the
+  // HTTP status from this document, never `healthy` (tests/platform-status-healthy.test.js).
+  let verdict: Verdict | null = null;
+  try {
+    verdict = composeHealth(await getRequiredCheckResults());
+  } catch {
+    verdict = null;
+  }
+  const backups = backupStatus.readBackupStatus();
+  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups });
+
   return NextResponse.json(
     {
       product: PRODUCT,
       version,
       commit,
       builtAt,
-      healthy: true,
+      healthy,
+      healthReasons,
+      healthNotes,
       timestamp: new Date().toISOString(),
       siblings: siblingUrlMap(),
       lastTallrigDeploy,
       lastPullDeploy,
+      // ADR-009: ok / stale / failed / not_checked from the box's backup
+      // health files; never throws (a missing file is not_checked).
+      backups,
+      database: { oldestTransaction },
+      schema,
     },
     {
       headers: {

@@ -19,6 +19,7 @@ const { createHmac } = require('node:crypto');
 
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const { withHealLog } = require('./helpers/medic-deps');
+const ledger = require('./helpers/schema-ledger');
 
 const ROUTE = 'app/api/heal/sentry-webhook/route.ts';
 const SECRET = 'sentry-fixture-secret-not-real'; // gluecron:allow-secret
@@ -70,6 +71,7 @@ let fetchCalls;
 let realFetch;
 
 beforeEach(() => {
+  ledger.at(1); // heal_log is the migration runner's (ADR-003)
   savedEnv = {};
   for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
   process.env.SENTRY_WEBHOOK_SECRET_HEAL = SECRET;
@@ -84,6 +86,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  ledger.reset();
   globalThis.fetch = realFetch;
   for (const k of ENV_KEYS) {
     if (savedEnv[k] === undefined) delete process.env[k];
@@ -173,6 +176,37 @@ describe('sentry heal webhook — observes, never diagnoses', () => {
     assert.equal(res.body.observed, false);
     assert.match(res.body.reason, /db down/);
     assert.ok(!('healed' in res.body));
+  });
+
+  it('a schema that is behind or unreadable is 503 not_checked (never a 200), observes nothing and issues no statement; control: current schema observes', async () => {
+    let statements = 0;
+    const sql = healOnlySql();
+    const counted = Object.assign((...a) => { statements += 1; return sql(...a); }, { state: sql.state });
+    const POST = load(counted);
+    const body = JSON.stringify(sentryPayload('behind-1'));
+    const orig = console.error;
+    console.error = () => {};
+    let behind; let unreadable;
+    try {
+      ledger.at(0);
+      behind = await POST(request(body, sign(body)));
+      ledger.unreadable();
+      unreadable = await POST(request(body, sign(body)));
+    } finally { console.error = orig; }
+    for (const res of [behind, unreadable]) {
+      assert.equal(res.status, 503);
+      assert.equal(res.body.state, 'not_checked');
+      assert.equal(res.body.ok, false);
+      assert.equal(res.body.observed, false);
+    }
+    assert.match(behind.body.reason, /schema at 0, needs 1/);
+    assert.equal(statements, 0);
+    assert.equal(sql.state.healLog.length, 0);
+    ledger.at(1);
+    const ok = await POST(request(body, sign(body)));
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.observed, true);
+    assert.equal(sql.state.healLog.length, 1);
   });
 
   it('stored frames are whitelisted — a frame carrying `vars` (local variables, possibly a secret) never reaches heal_log', async () => {

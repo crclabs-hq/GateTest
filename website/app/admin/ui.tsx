@@ -44,7 +44,7 @@ function TabStatusBadge({ status, count, label }: { status: "error" | "warn"; co
   return (
     <span
       className={`ml-1.5 inline-flex items-center justify-center rounded-full ring-1 tabular-nums ${tone} ${
-        typeof count === "number" ? "min-w-[1.25rem] px-1.5 h-5 text-[11px] font-bold" : "w-2 h-2"
+        typeof count === "number" ? "min-w-5 px-1.5 h-5 text-2xs font-bold" : "w-2 h-2"
       }`}
       title={label || word}
     >

@@ -55,7 +55,7 @@ export function FindingWrong({ rule, file, scanId, tier, className = "" }: Props
   }
 
   if (stage === "done") {
-    return <span className={`text-[11px] text-muted whitespace-nowrap ${className}`} aria-live="polite">Thanks — recorded</span>;
+    return <span className={`text-2xs text-muted whitespace-nowrap ${className}`} aria-live="polite">Thanks — recorded</span>;
   }
 
   return (
@@ -64,7 +64,7 @@ export function FindingWrong({ rule, file, scanId, tier, className = "" }: Props
       onClick={report}
       disabled={stage === "sending"}
       title="Tell us this finding is wrong"
-      className={`text-[11px] font-medium text-muted hover:text-accent underline-offset-2 hover:underline whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 rounded disabled:opacity-60 ${className}`}
+      className={`text-2xs font-medium text-muted hover:text-accent underline-offset-2 hover:underline whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 rounded disabled:opacity-60 ${className}`}
     >
       {stage === "sending" ? "Sending…" : stage === "failed" ? "Wrong? (retry)" : "Wrong?"}
     </button>

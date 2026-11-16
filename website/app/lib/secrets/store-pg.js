@@ -1,42 +1,17 @@
 'use strict';
 /**
  * Postgres adapter for the secrets store, on the Neon tagged-template client
- * (app/lib/db.ts getDb()). Schema is applied the way every other store in
- * app/lib does it: idempotent CREATE TABLE IF NOT EXISTS before the first
- * query in a process, memoised, retried after a failure.
+ * (app/lib/db.ts getDb()). The tables, indexes and constraints are owned by
+ * website/migrations/schema (ADR-003): this adapter runs no DDL. Before the
+ * first query it asks the migration ledger; a database behind it (or a ledger
+ * it cannot read) throws schema_not_checked with ZERO statements sent, and
+ * every caller treats that as a refusal, never as an empty store.
  */
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS platform_secrets (
-    name TEXT PRIMARY KEY,
-    ciphertext TEXT NOT NULL,
-    iv TEXT NOT NULL,
-    tag TEXT NOT NULL,
-    key_version TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_by TEXT,
-    last_verified_at TIMESTAMPTZ,
-    liveness TEXT
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS platform_secret_audit (
-    id BIGSERIAL PRIMARY KEY,
-    at TIMESTAMPTZ NOT NULL,
-    actor TEXT NOT NULL,
-    action TEXT NOT NULL,
-    name TEXT,
-    ip TEXT,
-    outcome TEXT NOT NULL,
-    detail TEXT,
-    prev_hash TEXT NOT NULL UNIQUE,
-    hash TEXT NOT NULL
-  )`;
-  await sql`CREATE TABLE IF NOT EXISTS admin_step_up_attempts (
-    id BIGSERIAL PRIMARY KEY,
-    scope_key TEXT NOT NULL,
-    attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_admin_step_up_key_time ON admin_step_up_attempts(scope_key, attempted_at)`;
+const { assertSchema } = require('../migrate/require-schema');
+
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
 const iso = (v) => (v ? new Date(v).toISOString() : null);
@@ -53,6 +28,20 @@ function toSecret(r) {
     updatedBy: r.updated_by || null,
     lastVerifiedAt: iso(r.last_verified_at),
     liveness: r.liveness || null,
+  };
+}
+
+function toHistory(r) {
+  return {
+    id: Number(r.id),
+    name: r.name,
+    ciphertext: r.ciphertext,
+    iv: r.iv,
+    tag: r.tag,
+    keyVersion: r.key_version,
+    fingerprint: r.fingerprint,
+    replacedAt: iso(r.replaced_at),
+    replacedBy: r.replaced_by || null,
   };
 }
 
@@ -196,10 +185,69 @@ function createPgAdapter(sql) {
       const rows = await sql`SELECT COUNT(*)::int AS n FROM admin_step_up_attempts WHERE scope_key = ${key} AND attempted_at > ${sinceIso}`;
       return rows[0] ? Number(rows[0].n) : 0;
     },
+    /** Ascending timestamps (ISO) of `key` rows newer than `sinceIso`. */
+    async listStepUp(key, sinceIso, limit) {
+      await schema();
+      const n = Math.max(1, Math.min(2000, Number(limit) || 200));
+      const rows = await sql`SELECT attempted_at FROM admin_step_up_attempts WHERE scope_key = ${key} AND attempted_at > ${sinceIso}
+        ORDER BY attempted_at ASC LIMIT ${n}`;
+      return rows.map((r) => iso(r.attempted_at));
+    },
+    /** @returns {Promise<number>} the new row's id. Old rows are swept (recovery-code claims are kept for good). */
     async recordStepUp(key, atIso) {
       await schema();
-      await sql`INSERT INTO admin_step_up_attempts (scope_key, attempted_at) VALUES (${key}, ${atIso})`;
-      await sql`DELETE FROM admin_step_up_attempts WHERE attempted_at < NOW() - INTERVAL '1 day'`;
+      const rows = await sql`INSERT INTO admin_step_up_attempts (scope_key, attempted_at) VALUES (${key}, ${atIso}) RETURNING id`;
+      await sql`DELETE FROM admin_step_up_attempts WHERE attempted_at < NOW() - INTERVAL '3 days' AND scope_key NOT LIKE 'used:recovery:%'`;
+      return Number(rows[0].id);
+    },
+    async removeStepUp(id) {
+      await schema();
+      await sql`DELETE FROM admin_step_up_attempts WHERE id = ${id}`;
+    },
+    /** true = this call took the claim (first use); false = already taken. */
+    async claimStepUp(key, atIso) {
+      await schema();
+      const rows = await sql`INSERT INTO admin_step_up_attempts (scope_key, attempted_at) VALUES (${key}, ${atIso})
+        ON CONFLICT (scope_key) WHERE scope_key LIKE 'used:%' OR scope_key LIKE 'esc:%' DO NOTHING RETURNING id`;
+      return rows.length > 0;
+    },
+    async listAuditFor(name, limit) {
+      await schema();
+      const n = Math.max(1, Math.min(500, Number(limit) || 50));
+      return (await sql`SELECT * FROM platform_secret_audit WHERE name = ${name} ORDER BY id DESC LIMIT ${n}`).map(toAudit);
+    },
+    /** Keep the row being replaced; the same bytes twice (same name + iv) are one version. */
+    async pushHistory(row, by, atIso) {
+      await schema();
+      await sql`INSERT INTO platform_secret_history (name, ciphertext, iv, tag, key_version, fingerprint, replaced_at, replaced_by)
+        VALUES (${row.name}, ${row.ciphertext}, ${row.iv}, ${row.tag}, ${row.keyVersion}, ${row.fingerprint}, ${atIso}, ${by})
+        ON CONFLICT (name, iv) DO NOTHING`;
+    },
+    async pruneHistory(name, keep) {
+      await schema();
+      await sql`DELETE FROM platform_secret_history WHERE name = ${name}
+        AND id NOT IN (SELECT id FROM platform_secret_history WHERE name = ${name} ORDER BY id DESC LIMIT ${keep})`;
+    },
+    async listHistory(name, limit) {
+      await schema();
+      const n = Math.max(1, Math.min(100, Number(limit) || 10));
+      return (await sql`SELECT * FROM platform_secret_history WHERE name = ${name} ORDER BY id DESC LIMIT ${n}`).map(toHistory);
+    },
+    async getHistory(name, id) {
+      await schema();
+      const rows = await sql`SELECT * FROM platform_secret_history WHERE name = ${name} AND id = ${id} LIMIT 1`;
+      return rows[0] ? toHistory(rows[0]) : null;
+    },
+    async allHistory() {
+      await schema();
+      return (await sql`SELECT * FROM platform_secret_history ORDER BY id ASC`).map(toHistory);
+    },
+    /** Re-encrypt one history row only if it still carries the key version the sweep read. */
+    async replaceHistoryCipher(id, fromVersion, c) {
+      await schema();
+      const rows = await sql`UPDATE platform_secret_history SET ciphertext = ${c.ciphertext}, iv = ${c.iv}, tag = ${c.tag}, key_version = ${c.keyVersion}
+        WHERE id = ${id} AND key_version = ${fromVersion} RETURNING id`;
+      return rows.length > 0;
     },
   };
 }

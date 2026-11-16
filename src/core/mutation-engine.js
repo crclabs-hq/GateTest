@@ -268,7 +268,21 @@ function applyCandidate(source, candidate) {
   return lines.join('\n');
 }
 
+/**
+ * The one definition of what a mutation score means. A run stopped by its
+ * mutant cap or time budget is a SAMPLE: the number is real but cannot carry a
+ * build decision, so it is never 'fail', only 'sample-below'. The module and
+ * the nightly workflow both classify through this function (they used to
+ * disagree: one warned, the other failed).
+ * @returns {'pass'|'fail'|'sample-below'}
+ */
+function classifyScore({ score, threshold, truncated }) {
+  if (score >= threshold) return 'pass';
+  return truncated ? 'sample-below' : 'fail';
+}
+
 module.exports = {
+  classifyScore,
   MUTATIONS,
   shouldSkipLine,
   applyMutation,

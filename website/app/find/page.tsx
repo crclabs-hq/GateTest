@@ -6,8 +6,9 @@ import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import siteStats from "../data/site-stats.json";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "CWE Top 25 — what GateTest catches and how to fix it",
   description: "Browse the 2023 MITRE CWE Top 25 most dangerous software weaknesses. See which GateTest modules catch each class, with examples and fix recommendations.",
   alternates: { canonical: "/find" },
@@ -18,7 +19,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 export default function CweIndexPage() {
   const collectionJsonLd = {
@@ -80,7 +81,7 @@ export default function CweIndexPage() {
                 </div>
                 <div className="font-display text-foreground font-semibold mb-1">{cwe.name}</div>
                 <div className="text-foreground-secondary text-sm leading-snug">{cwe.shortDesc.slice(0, 120)}{cwe.shortDesc.length > 120 ? "…" : ""}</div>
-                <div className="text-[10px] text-muted mt-2 uppercase tracking-wider">#{cwe.rank} in Top 25</div>
+                <div className="text-2xs text-muted mt-2 uppercase tracking-wider">#{cwe.rank} in Top 25</div>
               </Link>
             );
           })}

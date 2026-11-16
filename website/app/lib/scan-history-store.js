@@ -22,6 +22,8 @@
 
 const crypto = require('crypto');
 
+const { assertSchema } = require('./migrate/require-schema');
+
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 
 /**
@@ -48,7 +50,8 @@ function hashRepoUrl(repoUrl) {
 }
 
 /**
- * Ensure the scan_history table and indexes exist. Idempotent.
+ * The table and its indexes are owned by website/migrations/schema (ADR-003); a database behind
+ * it throws schema_not_checked (recordCompletedScan reports that as a not-recorded scan).
  *
  * @param {Function} sql - tagged-template SQL function
  */
@@ -56,20 +59,7 @@ async function ensureScanHistoryTable(sql) {
   if (typeof sql !== 'function') {
     throw new Error('ensureScanHistoryTable: sql is required');
   }
-  await sql`CREATE TABLE IF NOT EXISTS scan_history (
-    id SERIAL PRIMARY KEY,
-    repo_hash TEXT NOT NULL,
-    tier TEXT NOT NULL,
-    total_issues INTEGER NOT NULL,
-    total_modules INTEGER NOT NULL,
-    duration_ms INTEGER,
-    scanned_at TIMESTAMPTZ DEFAULT NOW(),
-    module_summary JSONB
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS scan_history_repo_hash_idx
-    ON scan_history (repo_hash)`;
-  await sql`CREATE INDEX IF NOT EXISTS scan_history_scanned_at_idx
-    ON scan_history (scanned_at)`;
+  await assertSchema(1);
 }
 
 /**
@@ -257,6 +247,7 @@ async function getLatestScanForRepo(sql, owner, repo, host = 'github.com') {
   if (typeof sql !== 'function') throw new Error('getLatestScanForRepo: sql is required');
   if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
   if (!SCAN_HOSTS.includes(host)) throw new Error(`getLatestScanForRepo: unknown host ${host}`);
+  await ensureScanHistoryTable(sql);
   const repoHash = hashRepoUrl(repoUrlFor(host, `${owner}/${repo}`));
   const rows = await sql`
     SELECT repo_hash, tier, total_issues, total_modules, module_summary,

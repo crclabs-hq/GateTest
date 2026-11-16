@@ -11,7 +11,7 @@
  * { ok: false, error }. The scan worker catches getAdminOrgs and falls back
  * to the env-var GATETEST_ADMIN_ORGS list; the admin tab shows the error.
  *
- * Schema (idempotent):
+ * Schema (owned by website/migrations/schema, ADR-003):
  *   admin_platforms(
  *     id           SERIAL PRIMARY KEY,
  *     github_org   TEXT NOT NULL UNIQUE,
@@ -22,20 +22,14 @@
 
 import { getDb } from "./db";
 
-let _initDone = false;
+// The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { assertSchema } = require("./migrate/require-schema") as {
+  assertSchema: (minVersion: number) => Promise<void>;
+};
 
 async function ensureSchema(): Promise<void> {
-  if (_initDone) return;
-  const sql = getDb();
-  await sql`
-    CREATE TABLE IF NOT EXISTS admin_platforms (
-      id           SERIAL PRIMARY KEY,
-      github_org   TEXT NOT NULL UNIQUE,
-      display_url  TEXT,
-      added_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `;
-  _initDone = true;
+  await assertSchema(1);
 }
 
 interface AdminPlatform {

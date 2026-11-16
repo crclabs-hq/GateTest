@@ -30,8 +30,12 @@ export const metadata = { alternates: { canonical: "/" } };
 
 export default function Home() {
   const modules = siteStats.modules.total;
-  const corpusSize = precision.repos.filter((r) => typeof r.ceiling === "number").length;
-  const clean = precision.repos.filter((r) => typeof r.ceiling === "number" && r.blocking === 0).length;
+  // The same rounded-down figure /developers shows ("12,700+"): one generated value, never the raw count beside it.
+  const testsPassing = Number(siteStats.tests.displayPassing.replace(/\D/g, ""));
+  // Every pinned repo counts, the recall-floor control (NodeGoat, no ceiling) included:
+  // filtering on `ceiling` dropped it and the page said 19 over a corpus of 20.
+  const corpusSize = precision.repos.length;
+  const clean = precision.repos.filter((r) => r.blocking === 0).length;
 
   return (
     <main>
@@ -44,14 +48,14 @@ export default function Home() {
             <span>v{siteStats.version}</span>
             <span>{modules} modules</span>
             <span>beta</span>
-            <span>github · gitlab · circleci · gluecron</span>
+            <span>github · gitlab · circleci · merjax</span>
           </div>
           <h1 className="v2-h1 max-w-4xl">
             {modules} checks, one CI gate.
             <br />
             <span className="text-[var(--v2-muted)]">Fails on the diff, not the backlog.</span>
           </h1>
-          <p className="mt-6 max-w-2xl text-[17px] leading-relaxed text-[var(--v2-muted)]">
+          <p className="mt-6 max-w-2xl text-lg leading-relaxed text-[var(--v2-muted)]">
             Deterministic static analysis on every push, scored against a baseline file you commit, so the job
             fails only on new findings. Every report lists what was not checked. Precision is measured nightly on{" "}
             {corpusSize} pinned third-party repositories and published, misses included.
@@ -75,7 +79,7 @@ export default function Home() {
               { value: modules, label: "modules in the gate", source: "site-stats.json · gatetest --list" },
               { value: corpusSize, label: "pinned third-party repositories in the corpus", source: "precision.json · nightly" },
               { value: clean, label: "of them with zero blocking findings", source: "precision.json · ceilings only ratchet down" },
-              { value: siteStats.tests.passing, label: "tests passing on our own repo, every commit", source: "site-stats.json · scripts/run-tests.js" },
+              { value: testsPassing, label: "tests passing on our own repo, every commit", source: "site-stats.json · scripts/run-tests.js", suffix: "+" },
             ]}
           />
         </div>
@@ -97,7 +101,7 @@ export default function Home() {
         <div className="v2-wrap">
           <div className="v2-kicker mb-3">measured on code we did not write</div>
           <h2 className="v2-h2 max-w-2xl">A gate that blocks clean code gets uninstalled. So the numbers are public.</h2>
-          <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-[var(--v2-muted)]">
+          <p className="mt-4 max-w-2xl text-base leading-relaxed text-[var(--v2-muted)]">
             Every push runs the full suite on {corpusSize} pinned commits of repositories we do not control. Each has a
             ceiling that only goes down. Hover a row for what that repository taught the rules.
           </p>

@@ -75,6 +75,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -85,7 +86,7 @@ const JS_EXTS = new Set([
 const PY_EXTS = new Set(['.py']);
 
 
-const SUPPRESS_RE = /\bmoney-float-ok\b/;
+const SUPPRESS_RE = marker('money-float-ok', /\bmoney-float-ok\b/);
 
 // Money-named identifiers. We anchor on the IDENTIFIER, not the
 // value. Conservative list to keep FP rate low — only terms that
@@ -140,6 +141,8 @@ function distinctWordTypesPresent(text, wordRes) {
 function hasMoneyContext(text) {
   if (MONEY_TYPED_IMPORT_RE.test(text) || PAYMENTS_OR_BILLING_IMPORT_RE.test(text)) return true;
   if (distinctWordTypesPresent(text, STRONG_CONTEXT_WORD_RES) >= 1) return true;
+  // Weak words alone, in a capacity/scheduling file, are work units.
+  if (NON_MONEY_DOMAIN_RE.test(text)) return false;
   // A weak signal only counts once corroborated by a SECOND, distinct
   // signal — which, since no strong signal or typed import matched above,
   // must be a second distinct WEAK word type.
@@ -264,6 +267,51 @@ function isDisplayTargetName(name) {
   return nameWords(name).some((w) => DISPLAY_TARGET_WORDS.has(w));
 }
 
+// An identifier whose own name says it holds integer minor units (`cents`,
+// `totalCents`, `price_cents`, `row.amountMicros`). Adding or subtracting
+// integers is exact, and `Number(x)` of such a column is a width change, not a
+// fractional parse. Multiplying or dividing it by a rate still fires.
+const MINOR_UNIT_WORDS = new Set(['cent', 'cents', 'pence', 'pennies', 'micros', 'minor', 'subunits', 'subunit', 'sats', 'satoshis']);
+function isMinorUnitsIdentifier(id) {
+  const parts = String(id || '').split('.');
+  return nameWords(parts[parts.length - 1]).some((w) => MINOR_UNIT_WORDS.has(w));
+}
+// The money-named identifiers on the right of a compound assignment are all
+// minor-unit integers (and there is at least one): `total += row.priceCents`.
+function rhsIsAllMinorUnits(rhs) {
+  const ids = String(rhs || '').match(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g) || [];
+  const money = ids.filter((id) => MONEY_NAME_RE.test(id.split('.').pop()));
+  return money.length > 0 && money.every(isMinorUnitsIdentifier);
+}
+
+// Layout maths is not currency: a bar height or an SVG coordinate that is the
+// RATIO of a money-named series to a normaliser (`const h = (s.cents / max) *
+// 100`, `<rect height={s.cents / max} />`) is a series fitted to a canvas.
+// It takes ALL of: (1) a division whose denominator is an identifier (a ratio,
+// not a rate: `amount * 0.2` and `total * 1.0825` are never exempt), (2) layout
+// context, either an attribute position (`height={...}`) or a layout-named
+// target in a file that draws (SVG / canvas / a chart library), and (3) no
+// OTHER money-named operand on the line.
+const LAYOUT_CONTEXT_RE = /<svg\b|\bviewBox\b|\bcreateElementNS\b|\bgetContext\s*\(|<canvas\b|\bfrom\s+['"](?:d3[\w-]*|recharts|chart\.js|victory[\w-]*|@visx\/[\w-]+|@nivo\/[\w-]+|react-chartjs-2)['"]|\brequire\(\s*['"](?:d3[\w-]*|chart\.js)['"]/i;
+const GEOMETRY_TARGET_WORDS = new Set([
+  'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'w', 'h', 'width', 'height', 'pct', 'percent', 'percentage',
+  'ratio', 'fraction', 'radius', 'angle', 'bar', 'points', 'coord', 'coords',
+]);
+const GEOMETRY_ATTR_RE = /\b(?:x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|width|height|points|transform|strokeDasharray|strokeDashoffset)\s*=\s*\{[^}]*$/;
+function isGeometryUse(code, mArith, opIdx, layout) {
+  if (mArith[2] !== '/' || !/^\s*\(?\s*[A-Za-z_$]/.test(code.slice(opIdx + 1))) return false;
+  const before = code.slice(0, mArith.index);
+  const target = ASSIGN_TARGET_RE.exec(before);
+  const placed = GEOMETRY_ATTR_RE.test(before)
+    || (layout && !!target && nameWords(target[1]).some((w) => GEOMETRY_TARGET_WORDS.has(w)));
+  if (!placed) return false;
+  return !hasCorroboratingMoneyIdentifier(code, mArith[1]);
+}
+
+// Capacity and scheduling code uses `cost`, `total` and `balance` for work
+// units. A file in that domain with no STRONG money signal is not currency.
+const NON_MONEY_DOMAIN_RE = /\b(?:capacity|replicas?|cpu|utili[sz]ation|autoscal\w*|runners?|throughput|latency|scheduler|scheduling|queue[_ ]?depth|workloads?)\b/i;
+
 // Object keys the file fills from SQL `count(...)` or a `::int` cast —
 // `{ total: count() }`, `{ n: sql<number>`count(*)::int` }`. A generic money
 // word (`total`) assigned from `Number(row.total)` where `total` is one of
@@ -271,11 +319,17 @@ function isDisplayTargetName(name) {
 // repair-flywheel.ts:193, health-score.ts:75).
 const SQL_COUNT_KEY_RE =
   /\b([A-Za-z_$][\w$]*)\s*:\s*(?:sql\s*(?:<[^>]*>)?\s*`[^`]*?(?:\bcount\s*\(|::\s*int\b)[^`]*`|count\s*\(\s*\))/g;
+// The aliased form: `sum(x)::int AS total` / `::bigint as "total"` in a SQL
+// string. The cast says the column is an integer; the alias is the key a row
+// is read back under.
+const SQL_INT_ALIAS_RE = /::\s*(?:int|integer|int4|int8|bigint|smallint)\b[^`'"\n;]*?\bas\s+"?([A-Za-z_$][\w$]*)"?/gi;
 function sqlCountKeys(text) {
   const keys = new Set();
   const re = new RegExp(SQL_COUNT_KEY_RE.source, 'g');
   let m;
   while ((m = re.exec(text)) !== null) keys.add(m[1]);
+  const alias = new RegExp(SQL_INT_ALIAS_RE.source, 'gi');
+  while ((m = alias.exec(text)) !== null) keys.add(m[1]);
   return keys;
 }
 function isCountCast(name, rest, countKeys) {
@@ -481,6 +535,7 @@ class MoneyFloatModule extends BaseModule {
     // strong/weak signal tiers this corroborates the bare mul/div
     // arithmetic rule below with.
     const fileHasMoneyContext = hasMoneyContext(text);
+    const layout = LAYOUT_CONTEXT_RE.test(text);
     const countKeys = sqlCountKeys(text);
     const intNames = integerNames(text);
     // issue #771 (GT-06): lines inside a toCents/fromMicros-shaped
@@ -491,7 +546,7 @@ class MoneyFloatModule extends BaseModule {
     for (let i = 0; i < lines.length; i += 1) {
       const code = masked[i] || '';
       if (!code.trim() || this._suppressed(lines, i) || conversionExempt[i]) continue;
-      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames };
+      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames, layout };
       if (!hasLibrary) {
         issues += this._castRule(code, at, result);
         issues += this._arithmeticRule(code, at, result);
@@ -505,7 +560,9 @@ class MoneyFloatModule extends BaseModule {
   _castRule(code, at, result) {
     let issues = 0;
     const m1 = JS_ASSIGN_FLOAT_RE.exec(code);
-    if (m1 && MONEY_NAME_RE.test(m1[1]) && !isCountCast(m1[1], code.slice(m1.index + m1[0].length), at.countKeys)) {
+    if (m1 && MONEY_NAME_RE.test(m1[1])
+      && !(m1[2] === 'Number' && isMinorUnitsIdentifier(m1[1]))
+      && !isCountCast(m1[1], code.slice(m1.index + m1[0].length), at.countKeys)) {
       result.addCheck(`money-float:js-parse-float:${at.rel}:${at.line}`, false, {
         severity: at.sev.err,
         message: `Money-named variable "${m1[1]}" assigned from ${m1[2]}(...) — IEEE-754 precision loss. Use Decimal.js / big.js / dinero.js.`,
@@ -516,7 +573,7 @@ class MoneyFloatModule extends BaseModule {
       issues += 1;
     }
     const m2 = JS_PROP_FLOAT_RE.exec(code);
-    if (m2 && MONEY_NAME_RE.test(m2[1])) {
+    if (m2 && MONEY_NAME_RE.test(m2[1]) && !(m2[2] === 'Number' && isMinorUnitsIdentifier(m2[1]))) {
       result.addCheck(`money-float:js-parse-float-prop:${at.rel}:${at.line}`, false, {
         severity: at.sev.err,
         message: `Money-named property ".${m2[1]}" assigned from ${m2[2]}(...) — IEEE-754 precision loss.`,
@@ -549,6 +606,9 @@ class MoneyFloatModule extends BaseModule {
     if (mCompound && MONEY_NAME_RE.test(mCompound[1])) {
       const rhs = code.slice(mCompound.index + mCompound[0].length);
       const generic = isGenericMoneyName(mCompound[1]);
+      // Integer minor units added or subtracted are exact.
+      const additive = mCompound[2] === '+=' || mCompound[2] === '-=';
+      if (additive && (isMinorUnitsIdentifier(mCompound[1]) || rhsIsAllMinorUnits(rhs))) return 0;
       const fires = generic
         ? hasCorroboratingMoneyIdentifier(code, mCompound[1]) && !isTrivialIncrementRhs(rhs)
         : true;
@@ -581,6 +641,7 @@ class MoneyFloatModule extends BaseModule {
     // code (website/app/checkout/page.tsx:17, 2026-09-05). A value
     // that is assigned, returned bare, or passed to anything else
     // still fires.
+    if (isGeometryUse(code, mArith, opIdx, at.layout)) return 0;
     const isDisplayOfMinorUnits = isMinorUnitsDisplay(code, mArith, opIdx);
     const isExactIntegerScale = isIntegerTimesConstant(code, mArith, opIdx, at.intNames);
     const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);

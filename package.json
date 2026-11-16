@@ -1,8 +1,8 @@
 {
   "name": "@gatetest/cli",
   "mcpName": "ai.gatetest.www/gatetest",
-  "version": "1.62.0",
-  "description": "GateTest — 122-module QA gate with MCP. Eyes (screenshot live pages), ears (production errors), hands (verify fixes worked). Security, supply chain, AI safety, mutation testing. Iterative AI fix loop. Replaces SonarQube + Snyk + ESLint + 10 others.",
+  "version": "1.63.0",
+  "description": "GateTest — 124-module QA gate with MCP. Eyes (screenshot live pages), ears (production errors), hands (verify fixes worked). Security, supply chain, AI safety, mutation testing. Iterative AI fix loop. Replaces SonarQube + Snyk + ESLint + 10 others.",
   "main": "src/index.js",
   "bin": {
     "gatetest": "bin/gatetest.js",
@@ -32,7 +32,7 @@
     "url": "git+https://github.com/crclabs-hq/gatetest.git"
   },
   "bugs": {
-    "url": "https://github.com/crclabs-hq/gatetest/issues"
+    "url": "https://gatetest.io/support"
   },
   "scripts": {
     "lint": "eslint src bin lib integrations",
@@ -78,7 +78,7 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "acorn": "^8.17.0",
     "pixelmatch": "^7.2.0",
     "pngjs": "^7.0.0"

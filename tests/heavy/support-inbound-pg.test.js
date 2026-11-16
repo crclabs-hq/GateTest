@@ -5,11 +5,11 @@
 // a stand-in that only reads the statements' text. Two statements had never run
 // on a real server: the partial unique index
 //   CREATE UNIQUE INDEX IF NOT EXISTS idx_support_inbound_ref ... WHERE ticket_ref LIKE 'mail:%'
-// and the matching
+// (now in the baseline, website/migrations/schema) and the matching
 //   INSERT ... ON CONFLICT (ticket_ref) WHERE ticket_ref LIKE 'mail:%' DO NOTHING RETURNING id
 // This file drives the real handleInbound over a throwaway PostgreSQL
 // (tests/helpers/pg-local.js: untyped parameters like the Neon driver):
-//   - the schema and the index are created, and again on a second run
+//   - the schema and the index come from the migration runner (ADR-003); before it the mail is not recorded
 //   - a first mail inserts one ticket and one message (201)
 //   - an identical mail is a duplicate: same ticket id, no extra message (200)
 //   - two concurrent identical mails produce exactly one ticket
@@ -20,13 +20,17 @@
 
 'use strict';
 
-const { describe, it, after } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const { handleInbound, INBOUND_ENABLED_ENV, INBOUND_SECRET_ENV } = require(path.join(ROOT, 'website', 'app', 'lib', 'support', 'inbound.js'));
 const { startLocalPg } = require('../helpers/pg-local');
+const { runMigrations } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'runner'));
+const { fromUrl } = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'adapter'));
+const gate = require(path.join(ROOT, 'website', 'app', 'lib', 'migrate', 'require-schema'));
+const MIGRATIONS = path.join(ROOT, 'website', 'migrations', 'schema');
 
 const pg = startLocalPg();
 const skip = pg.available ? false : `not checked: ${pg.reason}`;
@@ -55,16 +59,27 @@ const send = (mail) => handleInbound({
 
 suite('inbound support mail on a real PostgreSQL', () => {
   const { sql } = pg;
-  after(() => pg.stop());
+  before(() => gate.useAdapterForTests(fromUrl(pg.url)));
+  after(() => { gate.useAdapterForTests(null); pg.stop(); });
 
   const tickets = async () => Number((await sql`SELECT COUNT(*) AS n FROM support_conversations WHERE ticket_ref LIKE 'mail:%'`)[0].n);
   const messages = async () => Number((await sql`SELECT COUNT(*) AS n FROM support_messages`)[0].n);
 
-  it('the schema and the partial unique index are created, and again on a second run', async () => {
+  it('before migrations the mail is NOT recorded (503) and nothing is created (control)', async () => {
+    const r = await send({ from: 'early@example.com', subject: 'x', text: 'before the schema' });
+    assert.equal(r.status, 503);
+    assert.match(r.body.reason, /NOT recorded/);
+    const t = await sql`SELECT 1 FROM information_schema.tables WHERE table_name = 'support_conversations'`;
+    assert.equal(t.length, 0);
+  });
+
+  it('after the runner, the partial unique index exists (baseline-owned) and a mail files twice cleanly', async () => {
+    assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied');
+    gate.useAdapterForTests(fromUrl(pg.url));
     const first = await send({ from: 'ddl@example.com', subject: 'one', text: 'first mail' });
     assert.equal(first.status, 201, JSON.stringify(first.body));
     const second = await send({ from: 'ddl@example.com', subject: 'two', text: 'second mail' });
-    assert.equal(second.status, 201, 'a second CREATE ... IF NOT EXISTS ran clean');
+    assert.equal(second.status, 201, 'a second mail files clean');
     const idx = await sql`SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_support_inbound_ref'`;
     assert.equal(idx.length, 1, 'exactly one such index');
     assert.match(idx[0].indexdef, /UNIQUE/);

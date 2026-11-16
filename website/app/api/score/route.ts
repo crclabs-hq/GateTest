@@ -19,7 +19,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { neon } from "@neondatabase/serverless";
+import { createSql } from "@/app/lib/db-driver.js";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
 import { getLatestScanForRepo, countModuleStatuses, SCAN_HOSTS } from "@/app/lib/scan-history-store";
@@ -127,7 +127,7 @@ async function getLatestScan(owner: string, repo: string, host: string) {
   if (!dbUrl) return null;
 
   try {
-    const sql = neon(dbUrl);
+    const sql = createSql(dbUrl);
     // Scans are stored under a hash of the repo URL, never the cleartext URL.
     // One named host only (default github.com): a same-named repo on another
     // host must never supply the score shown for this one.

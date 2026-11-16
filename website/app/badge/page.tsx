@@ -102,7 +102,7 @@ export default function BadgePage() {
               <h3 className="text-sm font-bold text-foreground">Run your first scan</h3>
             </div>
             <p className="text-xs text-muted ml-10">
-              Paste your GitHub repo URL in the playground for a free preview. The badge shows a grade once a paid scan (from $29) is on record.
+              Paste your GitHub repo URL in the playground for a free preview. The badge shows a grade once a paid scan is on record.
             </p>
             <div className="ml-10">
               <Link href="/playground" className="btn-cta inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl">

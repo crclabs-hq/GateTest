@@ -3,6 +3,7 @@ import Link from "next/link";
 import NotifySignup from "@/app/components/NotifySignup";
 import { StateGlyph } from "@/app/components/StateGlyph";
 import { GLUECRON_DOOR } from "@/app/lib/gluecron-door";
+import { siteUrl } from "@/app/lib/site-url";
 
 /**
  * /connect/gluecron — the Gluecron door (onboarding audit 2026-10-08,
@@ -23,7 +24,8 @@ import { GLUECRON_DOOR } from "@/app/lib/gluecron-door";
  */
 
 export const metadata: Metadata = {
-  title: "GateTest on Gluecron — GateTest",
+  alternates: { canonical: siteUrl("/connect/gluecron") },
+  title: "GateTest on Merjax — GateTest",
   description: GLUECRON_DOOR.lede,
   // A waitlist for a door that is not open yet: reachable, not indexed.
   robots: { index: false, follow: true },
@@ -43,7 +45,7 @@ export default function GluecronDoorPage() {
             </p>
           </div>
 
-          <p className="text-[17px] leading-relaxed text-[var(--v2-muted)] max-w-2xl">{d.lede}</p>
+          <p className="text-lg leading-relaxed text-[var(--v2-muted)] max-w-2xl">{d.lede}</p>
           <p className="text-sm text-muted">{d.cannotSee}</p>
 
           <div className="rounded-xl border border-dashed border-border p-5 grid gap-3" data-testid="door-notify">

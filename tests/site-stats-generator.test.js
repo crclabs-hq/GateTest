@@ -101,6 +101,18 @@ describe('buildSiteStats', () => {
     assert.match(s.generatedAt, /^2026-06-13T21:00:00/);
   });
 
+  it('an empty telemetry log carries the previous flywheel block; a measured one replaces it', () => {
+    const prev = { totalFixAttempts: 81, claudeRatioPct: 66.7, accuracyPct: 40.7, recent7dFixAttempts: 81 };
+    const empty = { all: { total: 0, claudeRatioPct: 0, accuracyPct: 0 }, recent7d: { total: 0 } };
+    const base = { tap: { total: 1, passing: 1, failing: 0, skipped: 0 }, moduleCount: 110, suites: {}, mcpTools: {} };
+    // Control: nothing measured here, so the numbers measured elsewhere stand.
+    assert.deepStrictEqual(buildSiteStats({ ...base, flywheel: empty, previous: { flywheel: prev } }).flywheel, prev);
+    // Control: a real measurement wins over the previous block.
+    assert.strictEqual(buildSiteStats({ ...base, flywheel, previous: { flywheel: prev } }).flywheel.totalFixAttempts, 12);
+    // No previous block: zeros are all there is to say.
+    assert.strictEqual(buildSiteStats({ ...base, flywheel: empty }).flywheel.totalFixAttempts, 0);
+  });
+
   it('carries forward a self-scan green count when none is measured this run', () => {
     const s = buildSiteStats({
       tap: { total: 1, passing: 1, failing: 0, skipped: 0 },

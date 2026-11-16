@@ -37,7 +37,7 @@ const ROWS = ALL_ROWS.filter((r) => r.where !== "GitHub Action" || distribution.
 export function Runs() {
   return (
     <div className="overflow-x-auto">
-      <table className="v2-table">
+      <table className="v2-table v2-table-stack">
         <thead>
           <tr>
             <th>Where</th>
@@ -49,10 +49,10 @@ export function Runs() {
         <tbody>
           {ROWS.map((r) => (
             <tr key={r.where}>
-              <td className="whitespace-nowrap"><a href={r.href} className="inline-flex min-h-6 items-center underline decoration-[var(--v2-line-strong)] underline-offset-4 hover:decoration-[var(--v2-fg)]">{r.where}</a></td>
-              <td className="v2-mono text-[13px] whitespace-nowrap">{r.id}</td>
-              <td className="text-[var(--v2-muted)]">{r.price}</td>
-              <td className="text-[var(--v2-muted)]">{r.out}</td>
+              <td data-label="Where" className="whitespace-nowrap"><a href={r.href} className="inline-flex min-h-6 items-center underline decoration-[var(--v2-line-strong)] underline-offset-4 hover:decoration-[var(--v2-fg)]">{r.where}</a></td>
+              <td data-label="Identifier" className="v2-mono text-sm whitespace-nowrap">{r.id}</td>
+              <td data-label="Cost" className="text-[var(--v2-muted)]">{r.price}</td>
+              <td data-label="Output" className="text-[var(--v2-muted)]">{r.out}</td>
             </tr>
           ))}
         </tbody>

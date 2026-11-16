@@ -71,6 +71,31 @@ describe('test-count-drop — whole tests deleted while the code under test stay
     assert.equal(of(checks, 'test-count-drop').length, 0);
   });
 
+  // control-pair: fake-fix:pattern:assertion-removed (an assertion moved to another file)
+  const SETUP = (line) => `describe('s', () => {\n  before(() => {\n${line}  });\n  it('runs', () => {\n    expect(run()).toBe(0);\n  });\n});\n`;
+  const MKDB = '    assert.equal(mkdb.status, 0, mkdb.stderr);\n';
+  it('NEGATIVE: a setup assertion moved verbatim into another test file is not a removal', async () => {
+    const checks = await scan(
+      { 'tests/a.test.js': SETUP(MKDB), 'tests/heavy/b.test.js': null },
+      { 'tests/a.test.js': SETUP(''), 'tests/heavy/b.test.js': SETUP(MKDB) },
+    );
+    assert.equal(of(checks, 'assertion-removed').length, 0);
+  });
+  it('POSITIVE: the same removal fires when the other file asserts less (a token dropped)', async () => {
+    const checks = await scan(
+      { 'tests/a.test.js': SETUP(MKDB), 'tests/heavy/b.test.js': null },
+      { 'tests/a.test.js': SETUP(''), 'tests/heavy/b.test.js': SETUP('    assert.equal(mkdb.status, 0);\n') },
+    );
+    assert.equal(of(checks, 'assertion-removed').length, 1);
+  });
+  it('POSITIVE: the same removal fires when the other file has a broader assertion, not an exact one', async () => {
+    const checks = await scan(
+      { 'tests/a.test.js': SETUP(MKDB), 'tests/heavy/b.test.js': null },
+      { 'tests/a.test.js': SETUP(''), 'tests/heavy/b.test.js': SETUP('    assert.equal(mkdb.status, 0, mkdb.stderr || other);\n') },
+    );
+    assert.equal(of(checks, 'assertion-removed').length, 1);
+  });
+
   it('NEGATIVE: a Python test renamed in the same edit is not a removal', async () => {
     const head = PY_TWO.replace('def test_add_negatives', 'def test_add_two_negatives');
     assert.equal(of(await scan({ 'tests/test_add.py': PY_TWO }, { 'tests/test_add.py': head }), 'test-count-drop').length, 0);

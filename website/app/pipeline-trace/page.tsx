@@ -4,6 +4,8 @@ import Section from "../components/site/Section";
 import { SITE_URL, SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { distribution, GITHUB_ACTION_MARKETPLACE_URL, NPM_CLI_URL, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 
 /**
  * Public marketing page for the Pipeline Trace workflow.
@@ -196,7 +198,7 @@ const STAGES = [
 const PANEL = "rounded-2xl border border-panel-border bg-panel text-panel-foreground";
 const VERDICT = "rounded-lg border border-teal-400/30 bg-teal-500/10";
 const EYEBROW =
-  "inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-[var(--surface-solid)] text-[10px] text-muted font-mono uppercase tracking-widest mb-4";
+  "inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-[var(--surface-solid)] text-2xs text-muted font-mono uppercase tracking-widest mb-4";
 
 function LiveScanCounter() {
   if (process.env.NEXT_PUBLIC_LIVE_COUNTER !== "1") return null;
@@ -218,14 +220,14 @@ export default function PipelineTracePage() {
     operatingSystem: "Web, Linux, macOS",
     description:
       "GateTest Pipeline Trace checks source HEAD, latest CI, latest deploy, and the live URL — then localises divergence to one stage via a 10-rule cascade.",
-    offers: {
+    offers: offersWhenOpen({
       "@type": "Offer",
       name: "Quick Scan",
-      description: "Pipeline Trace itself runs from the operator console; the $29 Quick scan is the self-serve entry point.",
-      price: "29",
+      description: "Pipeline Trace itself runs from the operator console; the Quick scan is the self-serve entry point.",
+      price: schemaPrice("quick"),
       priceCurrency: "USD",
       url: `${SITE_URL}/scan`,
-    },
+    }),
     url: `${SITE_URL}/pipeline-trace`,
     publisher: {
       "@type": "Organization",
@@ -257,12 +259,7 @@ export default function PipelineTracePage() {
           lede="Source HEAD, latest CI, latest deploy, live URL — four probes, one verdict. A 10-rule cascade names the stage holding your update."
           actions={
             <>
-              <Link
-                href="/scan"
-                className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm"
-              >
-                Run a scan — from $29
-              </Link>
+              <ScanCta href="/scan" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Run a scan" />
               <a
                 href="#how-it-works"
                 className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
@@ -278,7 +275,7 @@ export default function PipelineTracePage() {
         >
           {/* Hero diagram preview — a deliberately dark panel */}
           <div className={`${PANEL} p-5 sm:p-7`}>
-            <div className="text-[10px] uppercase tracking-widest text-panel-muted font-mono mb-4">
+            <div className="text-2xs uppercase tracking-widest text-panel-muted font-mono mb-4">
               Pipeline trace verdict
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-6">
@@ -287,17 +284,17 @@ export default function PipelineTracePage() {
                   key={s.name}
                   className={`rounded-lg border ${s.border} p-3 bg-gradient-to-b ${s.color}`}
                 >
-                  <div className={`text-[10px] font-mono font-bold ${s.panelText}`}>
+                  <div className={`text-2xs font-mono font-bold ${s.panelText}`}>
                     {i + 1}.{s.name}
                   </div>
-                  <div className="text-panel-muted text-[10px] mt-1.5 font-mono">
+                  <div className="text-panel-muted text-2xs mt-1.5 font-mono">
                     {i < 2 ? "a3f9c12" : "8c1bea0"}
                   </div>
                 </div>
               ))}
             </div>
             <div className={`${VERDICT} p-4`}>
-              <div className="text-[10px] uppercase tracking-widest text-teal-300 font-mono mb-1">
+              <div className="text-2xs uppercase tracking-widest text-teal-300 font-mono mb-1">
                 Verdict: DEPLOY · high confidence
               </div>
               <div className="text-sm font-medium leading-snug">
@@ -354,7 +351,7 @@ export default function PipelineTracePage() {
               {STAGES.map((s, idx) => (
                 <div key={s.name} className="flex-1 flex md:items-center gap-3">
                   <div className={`flex-1 rounded-lg border ${s.border} p-4 bg-gradient-to-b ${s.color}`}>
-                    <div className={`text-[10px] font-mono font-bold ${s.panelText} mb-1`}>
+                    <div className={`text-2xs font-mono font-bold ${s.panelText} mb-1`}>
                       STAGE {idx + 1}
                     </div>
                     <div className="font-semibold text-sm">{s.name}</div>
@@ -372,7 +369,7 @@ export default function PipelineTracePage() {
               </svg>
             </div>
             <div className={`${VERDICT} p-5`}>
-              <div className="text-[10px] uppercase tracking-widest text-teal-300 font-mono mb-2">
+              <div className="text-2xs uppercase tracking-widest text-teal-300 font-mono mb-2">
                 Cascade verdict
               </div>
               <div className="font-semibold mb-1">
@@ -415,7 +412,7 @@ export default function PipelineTracePage() {
                     <div className="text-muted text-xs leading-relaxed mb-2">
                       If <span className="text-foreground-secondary">{rule.condition}</span>
                     </div>
-                    <div className="inline-flex items-center gap-1.5 text-[11px] font-mono">
+                    <div className="inline-flex items-center gap-1.5 text-2xs font-mono">
                       <span className="text-muted">→</span>
                       <span className="text-accent">{rule.verdict}</span>
                     </div>
@@ -510,8 +507,8 @@ export default function PipelineTracePage() {
                 Try it on your own repo.
               </h2>
               <p className="text-panel-muted mb-7 leading-relaxed">
-                $29 Quick scan. No signup needed before checkout. No card
-                stored after the scan completes.
+                <PaidOnly>$29 Quick scan. No signup needed before checkout. No card
+                stored after the scan completes.</PaidOnly>
               </p>
               <Link
                 href="/scan"

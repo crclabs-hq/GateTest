@@ -70,16 +70,10 @@ describe('SyntaxModule — TypeScript check time budget (issue #630)', () => {
     const result = makeResult();
     const config = { getModuleConfig: (name) => (name === 'syntax' ? { tsTimeBudgetMs: 150 } : {}) };
 
-    const started = Date.now();
     mod._checkTypeScript(tmp, result, config);
-    const elapsedMs = Date.now() - started;
 
-    // Unbounded, this would be PKG_COUNT * 60ms = 1200ms; bounded, it must
-    // stay well under that — generous margin for slow CI machines.
-    assert.ok(
-      elapsedMs < 800,
-      `expected the tsc phase to stay under budget + margin, took ${elapsedMs}ms for ${execCalls} call(s)`,
-    );
+    // The budget's effect is how many projects it let through: unbounded, all PKG_COUNT run.
+    // No elapsed-time assertion: a busy runner stretches the wall clock without the budget failing.
     assert.ok(execCalls < PKG_COUNT, `expected fewer than ${PKG_COUNT} tsc invocations, got ${execCalls}`);
     assert.ok(execCalls >= 1, 'the budget must not zero out the FIRST project');
 

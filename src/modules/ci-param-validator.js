@@ -13,8 +13,9 @@
  *   - `workflow_call` reusable workflows: `with:` keys vs `inputs:` schema.
  *   - Missing `required: true` inputs on composite actions.
  *
- * External action validation (e.g., `actions/checkout@v4`) is skipped —
- * we don't fetch from GitHub at scan time.
+ * External actions are not fetched at scan time. A small built-in table (below)
+ * covers the most used first-party actions; every other external action is
+ * reported as NOT CHECKED, by name, never as clean.
  */
 
 'use strict';
@@ -85,6 +86,8 @@ function parseWorkflowSteps(content) {
   let currentStep  = null;
   let inWith       = false;
   let withIndent   = null;
+  let inSteps      = false;
+  let stepsIndent  = 0;
 
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -92,6 +95,16 @@ function parseWorkflowSteps(content) {
     const line    = rawLine.replace(/#.*$/, '');
     const trimmed = line.trimStart();
     const indent  = line.length - trimmed.length;
+
+    if (/^steps\s*:/.test(trimmed)) { inSteps = true; stepsIndent = indent; }
+    else if (inSteps && trimmed && !trimmed.startsWith('-') && indent <= stepsIndent) inSteps = false;
+
+    // A job-level `uses:` (a reusable-workflow call) outside any `steps:`
+    if (!inSteps && /^uses\s*:/.test(trimmed)) {
+      currentStep = { uses: null, with: {}, line: i + 1 };
+      steps.push(currentStep);
+      inWith = false; withIndent = null;
+    }
 
     // New step detected
     if (/^-\s+/.test(trimmed)) {
@@ -102,10 +115,10 @@ function parseWorkflowSteps(content) {
 
     if (!currentStep) continue;
 
-    const usesMatch = trimmed.match(/^uses\s*:\s*(.+)/);
+    const usesMatch = trimmed.match(/^(?:-\s+)?uses\s*:\s*(.+)/);
     if (usesMatch) { currentStep.uses = usesMatch[1].trim(); continue; }
 
-    if (/^with\s*:/.test(trimmed)) {
+    if (/^(?:-\s+)?with\s*:/.test(trimmed)) {
       inWith = true; withIndent = null; continue;
     }
 
@@ -123,6 +136,61 @@ function parseWorkflowSteps(content) {
   return steps.filter(s => s.uses);
 }
 
+// ─── first-party actions: inputs from each published action.yml ────────────
+// Source: https://raw.githubusercontent.com/actions/<name>/<tag>/action.yml
+// (read-only GET of the public file at the tag shown; the `inputs:` keys).
+// Checked 2026-11-13 at the moving major tags below. A tag not listed (a SHA
+// pin, an older or newer major) is NOT CHECKED, never guessed.
+const FIRST_PARTY_CHECKED = '2026-11-13';
+const CHECKOUT_INPUTS = 'repository ref token ssh-key ssh-known-hosts ssh-strict ssh-user persist-credentials path clean filter sparse-checkout sparse-checkout-cone-mode fetch-depth fetch-tags show-progress lfs submodules set-safe-directory github-server-url allow-unsafe-pr-checkout';
+const UPLOAD_INPUTS = 'name path if-no-files-found retention-days compression-level overwrite include-hidden-files';
+const DOWNLOAD_INPUTS = 'name artifact-ids path pattern merge-multiple github-token repository run-id';
+const FIRST_PARTY_INPUTS = {
+  'actions/checkout': { v4: CHECKOUT_INPUTS, v5: CHECKOUT_INPUTS },
+  'actions/setup-node': {
+    v4: 'always-auth node-version node-version-file architecture check-latest registry-url scope token cache cache-dependency-path mirror mirror-token',
+    v5: 'always-auth node-version node-version-file architecture check-latest registry-url scope token cache package-manager-cache cache-dependency-path mirror mirror-token',
+  },
+  'actions/setup-python': {
+    v5: 'python-version python-version-file cache architecture check-latest token cache-dependency-path update-environment allow-prereleases freethreaded',
+    v6: 'python-version python-version-file cache architecture check-latest token cache-dependency-path update-environment allow-prereleases freethreaded pip-version pip-install',
+  },
+  'actions/cache': {
+    v4: 'path key restore-keys upload-chunk-size enableCrossOsArchive fail-on-cache-miss lookup-only save-always',
+  },
+  'actions/upload-artifact': { v4: UPLOAD_INPUTS, v5: UPLOAD_INPUTS },
+  'actions/download-artifact': { v4: DOWNLOAD_INPUTS, v5: DOWNLOAD_INPUTS },
+};
+
+// `actions/setup-node@v4` / `@v4.1.0` -> the declared input names, or null when
+// the action or its major is not in the table.
+function firstPartyInputs(uses) {
+  const m = /^([\w.-]+\/[\w.-]+)@v(\d+)(?:\.\d+){0,2}$/.exec(uses);
+  const line = m && FIRST_PARTY_INPUTS[m[1]] && FIRST_PARTY_INPUTS[m[1]][`v${m[2]}`];
+  return line ? line.split(' ') : null;
+}
+
+function editDistance(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = row;
+  }
+  return prev[b.length];
+}
+
+// The declared input a mistyped key most likely meant, or undefined.
+function didYouMean(key, declared) {
+  const norm = (k) => k.toLowerCase().replace(/[-_]/g, '');
+  const same = declared.find((k) => norm(k) === norm(key));
+  if (same) return same;
+  const near = declared.map((k) => [k, editDistance(norm(key), norm(k))]).sort((x, y) => x[1] - y[1])[0];
+  return near && near[1] <= 2 && norm(key).length >= 5 ? near[0] : undefined;
+}
+
 // ─── resolve local action path ────────────────────────────────────────────
 
 function resolveLocalAction(projectRoot, uses) {
@@ -137,6 +205,14 @@ function resolveLocalAction(projectRoot, uses) {
   return candidates.find(p => fs.existsSync(p)) || null;
 }
 
+// `docker://user:pass@registry/img` -> `docker://registry/img`: a reference can
+// carry credentials, and findings are printed to consoles and PR comments.
+function withoutCredentials(ref) {
+  return ref.replace(/(:\/\/)[^/@\s]*@/, '$1');
+}
+
+const WORKFLOW_DIRS = [['.github', 'workflows'], ['.gluecron', 'workflows']];
+
 // ─── module ────────────────────────────────────────────────────────────────
 
 class CiParamValidator extends BaseModule {
@@ -146,94 +222,121 @@ class CiParamValidator extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const workflowDir = path.join(projectRoot, '.github', 'workflows');
+    // `.github/workflows` and `.gluecron/workflows` share the step syntax.
+    const workflowDirs = WORKFLOW_DIRS.map(d => path.join(projectRoot, ...d)).filter(d => fs.existsSync(d));
 
-    if (!fs.existsSync(workflowDir)) {
+    if (workflowDirs.length === 0) {
       result.addCheck('ci-param-validator:no-workflows', true, {
         severity: 'info',
-        message: 'No .github/workflows directory — CI param validation skipped',
+        notApplicable: true,
+        message: 'No .github/workflows or .gluecron/workflows directory — CI param validation skipped',
       });
       return;
     }
 
-    let workflowFiles;
-    try {
-      workflowFiles = fs.readdirSync(workflowDir)
-        .filter(f => f.endsWith('.yml') || f.endsWith('.yaml'))
-        .map(f => path.join(workflowDir, f));
-    } catch {
-      workflowFiles = [];
-    }
+    const workflowFiles = workflowDirs.flatMap((dir) => {
+      try {
+        return fs.readdirSync(dir).filter(f => f.endsWith('.yml') || f.endsWith('.yaml')).map(f => path.join(dir, f));
+      } catch { return []; /* error-ok — an unreadable workflows directory contributes no files */ }
+    });
 
     if (workflowFiles.length === 0) {
       result.addCheck('ci-param-validator:no-workflow-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No workflow files found',
       });
       return;
     }
 
-    let issueCount = 0;
-
+    const tally = { issues: 0, local: 0, firstParty: 0, notChecked: new Set(), steps: 0 };
     for (const wf of workflowFiles) {
-      const wfRel = repoRelative(projectRoot, wf);
       let wfContent;
       try { wfContent = fs.readFileSync(wf, 'utf-8'); } catch { continue; }
+      for (const step of parseWorkflowSteps(wfContent)) {
+        tally.steps++;
+        this._checkStep(result, projectRoot, wf, step, tally);
+      }
+    }
+    this._report(result, tally, workflowFiles.length);
+  }
 
-      const steps = parseWorkflowSteps(wfContent);
+  /** Validate one `uses:` step against its local action.yml or the first-party table. */
+  _checkStep(result, projectRoot, wf, step, tally) {
+    const uses = step.uses.replace(/^['"]|['"]$/g, '');
+    const actionYml = resolveLocalAction(projectRoot, uses);
+    let declared = null;
+    if (actionYml) {
+      try { declared = parseYamlInputs(fs.readFileSync(actionYml, 'utf-8')); } catch { /* error-ok — an unreadable action.yml is listed as not checked */ }
+      if (declared) tally.local++;
+    } else {
+      const names = firstPartyInputs(uses);
+      if (names) {
+        declared = Object.fromEntries(names.map((n) => [n, { required: false, default: undefined }]));
+        tally.firstParty++;
+      }
+    }
+    if (!declared) { tally.notChecked.add(withoutCredentials(uses)); return; }
+    tally.issues += this._flagInputs(result, projectRoot, wf, { ...step, uses }, declared);
+  }
 
-      for (const step of steps) {
-        if (!step.uses) continue;
+  _flagInputs(result, projectRoot, wf, step, declaredInputs) {
+    const wfRel = repoRelative(projectRoot, wf);
+    const providedKeys = Object.keys(step.with);
+    const declaredKeys = Object.keys(declaredInputs);
+    let issues = 0;
 
-        // Only validate local actions
-        const actionYml = resolveLocalAction(projectRoot, step.uses);
-        if (!actionYml) continue;
-
-        let actionContent;
-        try { actionContent = fs.readFileSync(actionYml, 'utf-8'); } catch { continue; }
-
-        const declaredInputs = parseYamlInputs(actionContent);
-        const providedKeys   = Object.keys(step.with);
-        const declaredKeys   = Object.keys(declaredInputs);
-
-        // Required inputs not provided
-        for (const [key, meta] of Object.entries(declaredInputs)) {
-          if (meta.required && meta.default === undefined && !providedKeys.includes(key)) {
-            issueCount++;
-            result.addCheck(`ci-param-validator:missing-required:${wfRel}:${step.uses}:${key}`, false, {
-              severity: 'error',
-              message: `Required input \`${key}\` not provided for action \`${step.uses}\` in \`${wfRel}\``,
-              file: wfRel,
-              line: step.line,
-              fix: `Add \`${key}: <value>\` to the \`with:\` block of the \`${step.uses}\` step.`,
-              autoFix: makeAutoFix(wf, 'ci-param-validator:missing-required', `Required input "${key}" not provided for action ${step.uses}`, step.line, `Add "${key}: <value>" to the with: block`),
-            });
-          }
-        }
-
-        // Unknown inputs passed (typos)
-        for (const key of providedKeys) {
-          if (!declaredKeys.includes(key)) {
-            issueCount++;
-            const similar = declaredKeys.find(k => k.toLowerCase() === key.toLowerCase());
-            const hint    = similar ? ` Did you mean \`${similar}\`?` : '';
-            result.addCheck(`ci-param-validator:unknown-input:${wfRel}:${step.uses}:${key}`, false, {
-              severity: 'warning',
-              message: `Unknown input \`${key}\` passed to action \`${step.uses}\` in \`${wfRel}\`.${hint} Declared inputs: ${declaredKeys.join(', ')}`,
-              file: wfRel,
-              line: step.line,
-              fix: `Remove \`${key}\` from the \`with:\` block or check the action's action.yml.${hint}`,
-              autoFix: makeAutoFix(wf, 'ci-param-validator:unknown-input', `Unknown input "${key}" for action ${step.uses}`, step.line, similar ? `Rename "${key}" to "${similar}"` : `Remove "${key}" from the with: block`),
-            });
-          }
-        }
+    // Required inputs not provided
+    for (const [key, meta] of Object.entries(declaredInputs)) {
+      if (meta.required && meta.default === undefined && !providedKeys.includes(key)) {
+        issues++;
+        result.addCheck(`ci-param-validator:missing-required:${wfRel}:${step.uses}:${key}`, false, {
+          severity: 'error',
+          message: `Required input \`${key}\` not provided for action \`${step.uses}\` in \`${wfRel}\``,
+          file: wfRel,
+          line: step.line,
+          fix: `Add \`${key}: <value>\` to the \`with:\` block of the \`${step.uses}\` step.`,
+          autoFix: makeAutoFix(wf, 'ci-param-validator:missing-required', `Required input "${key}" not provided for action ${step.uses}`, step.line, `Add "${key}: <value>" to the with: block`),
+        });
       }
     }
 
-    if (issueCount === 0) {
+    // Unknown inputs passed (typos)
+    for (const key of providedKeys) {
+      if (declaredKeys.includes(key)) continue;
+      issues++;
+      const similar = didYouMean(key, declaredKeys);
+      const hint    = similar ? ` Did you mean \`${similar}\`?` : '';
+      result.addCheck(`ci-param-validator:unknown-input:${wfRel}:${step.uses}:${key}`, false, {
+        severity: 'warning',
+        message: `Unknown input \`${key}\` passed to action \`${step.uses}\` in \`${wfRel}\`.${hint} Declared inputs: ${declaredKeys.join(', ')}`,
+        file: wfRel,
+        line: step.line,
+        fix: `Remove \`${key}\` from the \`with:\` block or check the action's action.yml.${hint}`,
+        autoFix: makeAutoFix(wf, 'ci-param-validator:unknown-input', `Unknown input "${key}" for action ${step.uses}`, step.line, similar ? `Rename "${key}" to "${similar}"` : `Remove "${key}" from the with: block`),
+      });
+    }
+    return issues;
+  }
+
+  /** Three-state answer: N validated / found / M NOT CHECKED (listed). */
+  _report(result, tally, fileCount) {
+    const validated = tally.local + tally.firstParty;
+    const listed = [...tally.notChecked];
+    const names = listed.length > 15 ? `${listed.slice(0, 15).join(', ')} and ${listed.length - 15} more` : listed.join(', ');
+    if (tally.steps === 0) {
+      result.addCheck('ci-param-validator:no-uses-steps', true, {
+        severity: 'info',
+        notApplicable: true,
+        message: `No \`uses:\` steps in ${fileCount} workflow file(s) — nothing to validate`,
+      });
+    } else if (validated === 0) {
+      this._notChecked(result, `none of the ${listed.length} action(s) used could be validated: ${names} (only local actions and the built-in first-party table, checked ${FIRST_PARTY_CHECKED}, are validated)`);
+    } else if (tally.issues === 0) {
+      const tail = listed.length ? `; ${listed.length} external action(s) NOT CHECKED: ${names}` : '';
       result.addCheck('ci-param-validator:clean', true, {
         severity: 'info',
-        message: `All local action \`with:\` inputs validated across ${workflowFiles.length} workflow file(s)`,
+        message: `${validated} action(s) validated (${tally.local} local, ${tally.firstParty} first-party from the built-in table) across ${fileCount} workflow file(s)${tail}`,
       });
     }
   }

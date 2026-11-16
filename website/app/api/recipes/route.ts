@@ -68,6 +68,11 @@ const dbModule = require("@/app/lib/db") as {
   getDb: () => unknown;
 };
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { requireSchema } = require("@/app/lib/migrate/require-schema") as {
+  requireSchema: (minVersion: number) => Promise<{ ok: true } | { ok: false; state: "not_checked"; reason: string }>;
+};
+
 // Minimum confidence a recipe must have before we return it from GET.
 // Recipes start at 0.5 baseline and only climb via repeated successful
 // reuse — a recipe below 0.6 hasn't proven itself.
@@ -123,22 +128,14 @@ export async function GET(req: NextRequest) {
       ...values: unknown[]
     ) => Promise<Array<Record<string, unknown>>>;
 
-    // Always ensure the table exists. Idempotent CREATE TABLE IF NOT EXISTS.
-    await sql`
-      CREATE TABLE IF NOT EXISTS fix_recipes (
-        id              SERIAL PRIMARY KEY,
-        module          TEXT NOT NULL,
-        finding_type    TEXT NOT NULL,
-        file_extension  TEXT NOT NULL,
-        before_hash     TEXT NOT NULL,
-        before_snippet  TEXT NOT NULL,
-        after_snippet   TEXT NOT NULL,
-        usage_count     INTEGER NOT NULL DEFAULT 1,
-        confidence      REAL    NOT NULL DEFAULT 0.5,
-        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        last_used_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `;
+    // The table is owned by the migration runner (ADR-003). Behind it, say so: never a 200 with empty data.
+    const schema = await requireSchema(1);
+    if (!schema.ok) {
+      return NextResponse.json(
+        { recipes: [], state: "not_checked", reason: "schema-not-checked", detail: schema.reason },
+        { status: 503 },
+      );
+    }
 
     // Conditional filters compose at query time. Empty string = no filter.
     // Confidence threshold + usage_count tiebreak so the most-trusted
@@ -253,6 +250,9 @@ export async function PUT(req: NextRequest) {
     });
     return NextResponse.json({ ok: true, action: "recorded" });
   } catch (err) {
+    if ((err as { code?: string })?.code === "schema_not_checked") {
+      return NextResponse.json({ ok: false, reason: "schema-not-checked", state: "not_checked" }, { status: 503 });
+    }
     console.error("[/api/recipes PUT] error:", err);
     return NextResponse.json(
       { ok: false, reason: "store-error" },

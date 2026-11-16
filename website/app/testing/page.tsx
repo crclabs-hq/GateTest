@@ -151,6 +151,8 @@ function inferStalledReason(stats: { fixed: number; pending: number; failed: num
 }
 
 export const metadata = {
+  // Not a working feature yet: reachable, not indexed (reversible).
+  robots: { index: false, follow: true },
   alternates: { canonical: siteUrl("/testing") },
   title: "Testing — live arena | GateTest",
   description:
@@ -327,7 +329,7 @@ function CycleRow({ cycle }: { cycle: Cycle }) {
     <div className="card p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-3 mb-3">
         <span
-          className={`text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded-full ${badge.cls}`}
+          className={`text-2xs uppercase tracking-wider font-bold px-2 py-1 rounded-full ${badge.cls}`}
         >
           {badge.text}
         </span>

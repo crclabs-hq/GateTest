@@ -30,6 +30,14 @@
  *     - `config.yml` / `docker-compose.yml` env blocks
  *     - `.github/workflows/*.yml` `env:` blocks
  *     - `vercel.json` / `netlify.toml` env blocks
+ *     - an env MANIFEST: a source file that lists every variable as an entry
+ *       with a name and its documentation (`{ name: "DATABASE_URL", level:
+ *       "required", whenMissing: "..." }`, or `DATABASE_URL: { description }`).
+ *       It is the contract for a repo that keeps its variables there instead
+ *       of in `.env.example` (Tallrig: 325 entries, 100 false errors
+ *       before 2026-10-31, issue #17805). Recognised by structure, never by
+ *       file name alone (see `harvestManifestKeys`); a key in neither the
+ *       manifest nor a `.env*` file is still missing.
  *
  *   Phase 2 — Harvest referenced env keys from source:
  *     - JS/TS: `process.env.<KEY>` / `process.env["<KEY>"]`
@@ -73,6 +81,13 @@
  *            every declared env source (deploy will boot a broken app).
  *            (rule: `env-vars:missing-from-example:<KEY>`)
  *
+ *   info:    a default port (`process.env.X ?? 6432`, `*_PORT=` in an env
+ *            example, a compose `${X:-6432}`, a local URL default) that
+ *            nothing in the repo listens on (`listen(`, compose ports,
+ *            EXPOSE, unit file). NOT CHECKED when the repo declares no
+ *            listener at all.
+ *            (rule: `env-vars:default-listener:<KEY>:<port>:<file>`)
+ *
  *   warning: `X=...` declared in `.env.example` (or any `.env*` file) but
  *            nothing reads it anywhere in source. The finding points at the
  *            declaring file and line.
@@ -90,8 +105,10 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { findRepoRoot } = require('../core/repo-root');
 const { listWorkspacePackages, nearestWorkspacePackage } = require('../core/workspaces');
 const BaseModule = require('./base-module');
+const { analyzeDefaultListeners } = require('../core/default-listener');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -176,6 +193,55 @@ const RUNTIME_ENV_PREFIX_ALLOWLIST = [
   'NPM_CONFIG_', // npm sets a wide family of NPM_CONFIG_* vars for lifecycle scripts (registry, userconfig, cache, etc.)
 ];
 
+// An env manifest entry: a name key holding an UPPER_SNAKE value (`name:
+// "DATABASE_URL"`, JSON `"name": "X"`), or a map member `X: {`. It counts only
+// when documentation sits in the same entry: a doc-ish field before the next
+// entry starts. Three confirmed entries make the file a manifest.
+const MANIFEST_NAME_RE = /["']?name["']?\s*:\s*["'`]([A-Z][A-Z0-9_]+)["'`]|^[ \t]*["']?([A-Z][A-Z0-9_]{2,})["']?\s*:\s*\{/gm;
+const MANIFEST_DOC_RE = /["']?(?:description|whenMissing|when_missing|doc|docs|help|summary|purpose|subsystem|default|defaultValue|required|level)["']?\s*:/;
+const MANIFEST_MIN_ENTRIES = 3;
+const MANIFEST_MAX_BYTES = 2 * 1024 * 1024;
+const MANIFEST_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json']);
+
+// A file is a manifest candidate only when its PATH says so: a basename that
+// pairs env with manifest / schema / registry / catalog / variables, a bare
+// `env` or `manifest` file, or a file inside an `env` / `config/env` directory.
+// Structure alone is not enough: any config array of `{ name, description }`
+// rows would otherwise declare variables and silence real findings. Test,
+// fixture and spec paths never qualify (the caller applies `_isTestPath`).
+const MANIFEST_BASENAME_RE = /^(?:env(?:ironment)?[-_.]?(?:manifest|schema|registry|catalog|vars|variables|spec)|(?:manifest|schema|registry)[-_.]?env(?:ironment)?|env(?:ironment)?|manifest)(?:\.(?:schema|d))?$/i;
+const MANIFEST_DIR_RE = /(?:^|\/)(?:env|environment|config\/env)\//i;
+
+function isManifestPath(rel) {
+  const norm = rel.replace(/\\/g, '/');
+  const base = path.basename(norm).replace(/\.[^.]+$/, '');
+  if (/(?:^|\/)(?:tests?|__tests__|spec|specs|fixtures?|__fixtures__|e2e)(?:\/|$)/i.test(norm)) return false;
+  if (/\.(?:test|spec)\.[^/]+$/i.test(norm)) return false;
+  return MANIFEST_BASENAME_RE.test(base) || MANIFEST_DIR_RE.test(norm);
+}
+
+/**
+ * Keys an env manifest declares, or null when the text is not one. Pure.
+ * @returns {{ keys: string[], prefixes: string[] } | null}
+ */
+function harvestManifestKeys(text) {
+  if (!text || text.length > MANIFEST_MAX_BYTES) return null;
+  const hits = [];
+  MANIFEST_NAME_RE.lastIndex = 0;
+  let m;
+  while ((m = MANIFEST_NAME_RE.exec(text)) !== null) hits.push({ key: m[1] || m[2], at: m.index, end: m.index + m[0].length });
+  const keys = [];
+  const prefixes = [];
+  for (let i = 0; i < hits.length; i += 1) {
+    const stop = i + 1 < hits.length ? hits[i + 1].at : hits[i].end + 1500;
+    const body = text.slice(hits[i].end, Math.min(stop, hits[i].end + 1500));
+    if (!MANIFEST_DOC_RE.test(body)) continue;
+    keys.push(hits[i].key);
+    if (/["']?prefix["']?\s*:\s*true/.test(body)) prefixes.push(hits[i].key);
+  }
+  return keys.length >= MANIFEST_MIN_ENTRIES ? { keys, prefixes } : null;
+}
+
 function isRuntimeAllowed(key) {
   if (RUNTIME_ENV_ALLOWLIST.has(key)) return true;
   for (const prefix of RUNTIME_ENV_PREFIX_ALLOWLIST) {
@@ -234,13 +300,26 @@ const PY_ENV_REF_RE = /\bos\.(?:environ\[|environ\.get\(|getenv\()\s*['"]([A-Z][
 // Go: os.Getenv("FOO") / os.LookupEnv("FOO")
 const GO_ENV_REF_RE = /\bos\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"/g;
 
+// After the key: any closers (`)` of a wrapping call, `]` of a subscript), then a
+// fallback operator. ONE character class: the old `(?:\)|\]|\))*` listed `\)` twice,
+// so every run of `)` split two ways per character (exponential on a failing tail).
+const GUARD_OPERATOR_AFTER_CLOSERS_RE = /^\s*(?:[)\]]+\s*)?(?:\|\||\?\?|\?\.|\?\s|\|\|=)/;
+
 // Raw line on purpose: Python and Go lines are never masked, and the
 // `.get(K, d)` shape reads the quoted key itself.
 function isGuardedRead(raw, end) {
   const tail = raw.slice(end, end + 60);
-  return /^\s*(?:\)|\]|\))*\s*(?:\|\||\?\?|\?\.|\?\s|\|\|=)/.test(tail)
+  return GUARD_OPERATOR_AFTER_CLOSERS_RE.test(tail)
     || /^\s*,\s*[^)]+\)/.test(tail) && /(?:\.get|getenv)\s*\(\s*['"]?[A-Z_]+['"]?\s*$/.test(raw.slice(0, end))
     || /\b(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"][A-Z0-9_]+['"]\s*,/.test(raw);
+}
+
+// An assignment TO the key: `= v`, `||= v`, `??= v`, `+= v` (never `==`, `===`
+// or `=>`), or `delete process.env.X`. Python's `os.environ["X"] = v` leaves
+// the closing bracket in the tail.
+function isEnvWrite(raw, start, end) {
+  return /^\s*\]?\s*(?:\*\*|\?\?|\|\||&&|<<|>>>?|[-+*/%|&^])?=(?![=>])/.test(raw.slice(end))
+    || /\bdelete\s+$/.test(raw.slice(0, start));
 }
 
 // JS reads whose absent value only selects a branch: compared (`=== "1"`,
@@ -282,9 +361,10 @@ class EnvVarsModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_flag` for absence findings (tree coverage)
     const projectRoot = config.projectRoot;
 
-    const { declared, contract } = this._harvestDeclared(projectRoot);
+    const { declared, contract, declaredPrefixes } = this._harvestDeclared(projectRoot);
     const { referenced, prefixes } = this._harvestReferenced(projectRoot);
 
     if (declared.size === 0 && referenced.size === 0) {
@@ -330,18 +410,20 @@ class EnvVarsModule extends BaseModule {
       const owner = nearestWorkspacePackage(workspaceMembers, relFile);
       const ownerDir = owner ? owner.dir : projectRoot;
       if (ownExampleFileCache.has(ownerDir)) return ownExampleFileCache.get(ownerDir);
-      const has = ['.env.example', '.env.sample', '.env.template'].some((f) => fs.existsSync(path.join(ownerDir, f)));
+      const dirs = owner ? [ownerDir] : [...new Set([ownerDir, findRepoRoot(projectRoot)])];
+      const has = dirs.some((d) => ['.env.example', '.env.sample', '.env.template'].some((f) => fs.existsSync(path.join(d, f))));
       ownExampleFileCache.set(ownerDir, has);
       return has;
     };
     for (const [key, refs] of referenced) {
       if (isRuntimeAllowed(key)) continue;
       if (declared.has(key)) continue;
+      if (declaredPrefixes.some((p) => key.startsWith(p))) continue;
       // A key the program only SETS for a child process is not a key the
       // program needs configured — `GIT_TERMINAL_PROMPT: '0'` on a spawn is
       // an output, and nothing boots broken when it is absent from
       // `.env.example`. It still counts as a use above (unused-in-code).
-      if (refs.every((r) => r.form === 'child-env')) continue;
+      if (refs.every((r) => r.form === 'child-env' || r.form === 'write')) continue;
       const firstRef = refs[0];
       const unguardedRefs = refs.filter((r) => !r.guarded);
       const unguarded = unguardedRefs.length > 0;
@@ -351,7 +433,7 @@ class EnvVarsModule extends BaseModule {
       const blocking = unguardedRefs.some((r) => ownerHasExampleFile(r.file));
       const lang = firstRef.lang || 'js';
       const idiom = lang === 'py' ? `os.environ["${key}"]` : lang === 'go' ? `os.Getenv("${key}")` : `process.env.${key}`;
-      issues += this._flag(result, `env-vars:missing-from-example:${key}`, {
+      issues += this._flagAbsence(result, `env-vars:missing-from-example:${key}`, {
         severity: blocking ? 'error' : 'warning',
         key,
         file: firstRef.file,
@@ -359,7 +441,7 @@ class EnvVarsModule extends BaseModule {
         references: refs.length,
         message: `\`${idiom}\` is read in ${refs.length} location(s) (first: ${firstRef.file}:${firstRef.line}) but \`${key}\` is NOT in \`.env.example\` / \`.env.sample\` / CI env${unguarded ? ' — an unguarded read boots a broken app when it is unset' : ' (every read has a fallback, so this is documentation debt, not a boot risk)'}`,
         suggestion: `Add \`${key}=\` to \`.env.example\` with a comment explaining what it is.${unguarded ? ` If it has a safe default, use a fallback at the call site.` : ''}`,
-      });
+      }, 'missing-from-example');
     }
 
     // Unused-in-code: declared in a `.env*` file (the contract), not
@@ -370,14 +452,14 @@ class EnvVarsModule extends BaseModule {
       if (isRuntimeAllowed(key)) continue;
       if (referenced.has(key)) continue;
       if (prefixes.some((p) => key.startsWith(p))) continue;
-      issues += this._flag(result, `env-vars:unused-in-code:${key}`, {
+      issues += this._flagAbsence(result, `env-vars:unused-in-code:${key}`, {
         severity: 'warning',
         key,
         file: at.file,
         line: at.line,
         message: `\`${key}\` is declared in \`${at.file}\` but nothing in the codebase reads it — dead configuration`,
         suggestion: `Delete \`${key}\` from \`${at.file}\`, add the \`process.env.${key}\` read that was planned, or — when the key is read through a name built at runtime — put \`// env: ${key}\` beside that read.`,
-      });
+      }, 'unused-in-code');
     }
 
     // NEXT_PUBLIC_* info pass.
@@ -394,10 +476,42 @@ class EnvVarsModule extends BaseModule {
       });
     }
 
+    issues += this._scanDefaultListeners(projectRoot, result);
+
     result.addCheck('env-vars:summary', true, {
       severity: 'info',
       message: `Env-vars scan: declared=${declared.size}, referenced=${referenced.size}, issues=${issues}`,
     });
+  }
+
+  /**
+   * Rule `default-listener` (advisory): a default port nothing in the repo
+   * listens on (src/core/default-listener.js; issue #17804). Kept apart from
+   * the declared-vs-referenced passes above: it reads ports, not keys.
+   */
+  _scanDefaultListeners(projectRoot, result) {
+    const files = this._collectFiles(projectRoot, ['*'], EXTRA_EXCLUDES);
+    const r = analyzeDefaultListeners({ files, root: projectRoot, isTestPath: (rel) => this._isTestPath(rel) });
+    if (r.notChecked) {
+      const list = r.notChecked.candidates.slice(0, 5).map((d) => `${d.name}=${d.port}`).join(', ');
+      result.addCheck('env-vars:default-listener:not-checked', true, {
+        severity: 'info',
+        message: `NOT CHECKED: ${r.notChecked.candidates.length} default port(s) (${list}) but no listener is declared in this repo (no listen(), compose ports, EXPOSE or unit file), so whether anything serves them is unknown`,
+      });
+      return 0;
+    }
+    let n = 0;
+    for (const d of r.findings) {
+      n += this._flagAbsence(result, `env-vars:default-listener:${d.name}:${d.port}:${d.file}`, {
+        severity: 'info',
+        key: d.name,
+        file: d.file,
+        line: d.line,
+        message: `\`${d.name}\` defaults to port ${d.port} (${d.file}:${d.line}) but nothing in this repo listens on ${d.port} (listeners declared: ${r.listeners.join(', ') || 'none'}): a deploy that omits the variable connects to nothing`,
+        suggestion: `Point the default at a port something serves, declare the service that listens on ${d.port} (compose ports, unit file, EXPOSE), or make \`${d.name}\` required instead of defaulted.`,
+      }, 'default-listener');
+    }
+    return n;
   }
 
   /**
@@ -410,6 +524,7 @@ class EnvVarsModule extends BaseModule {
   _harvestDeclared(projectRoot) {
     const declared = new Set();
     const contract = new Map();
+    const declaredPrefixes = [];
     // Shared walk from BaseModule (KI #104) — '*' because the declaring
     // files (.env*, vercel.json, compose files, CI workflows) share no
     // extension; the basename routing below is unchanged.
@@ -428,9 +543,37 @@ class EnvVarsModule extends BaseModule {
         this._harvestConfigFile(full, declared);
       } else if (full.replace(/\\/g, '/').includes('.github/workflows/') && CI_WORKFLOW_RE.test(name)) {
         this._harvestWorkflowFile(full, declared);
+      } else if (MANIFEST_EXTS.has(path.extname(name).toLowerCase())
+        && isManifestPath(repoRelative(projectRoot, full)) && !this._isTestPath(repoRelative(projectRoot, full))) {
+        this._harvestManifestFile(full, declared, declaredPrefixes);
       }
     }
-    return { declared, contract };
+    // Scanning a subdirectory: the repo root's own env files still declare
+    // keys (#19547). Declared-only: the contract (unused-in-code) stays the
+    // scanned subtree's, since the rest of the repo's code is not read.
+    const repoRoot = findRepoRoot(projectRoot);
+    if (repoRoot !== path.resolve(projectRoot)) {
+      let names = [];
+      try { names = fs.readdirSync(repoRoot); } catch { names = []; } // error-ok: unreadable root = nothing extra declared
+      for (const name of names) {
+        if (ENV_BASENAME_RE.test(name)) this._harvestEnvFile(path.join(repoRoot, name), declared, new Map(), name);
+      }
+    }
+    return { declared, contract, declaredPrefixes };
+  }
+
+  _harvestManifestFile(file, out, prefixes) {
+    let content;
+    try {
+      if (fs.statSync(file).size > MANIFEST_MAX_BYTES) return;
+      content = fs.readFileSync(file, 'utf-8');
+    } catch { return; }
+    // Cheap gate before the regex walk: most files have no `name:` entries.
+    if (!/name["']?\s*:\s*["'`][A-Z]|^[ \t]*["']?[A-Z][A-Z0-9_]{2,}["']?\s*:\s*\{/m.test(content)) return;
+    const found = harvestManifestKeys(content);
+    if (!found) return;
+    for (const k of found.keys) out.add(k);
+    for (const p of found.prefixes) prefixes.push(p);
   }
 
   _harvestEnvFile(file, out, contract, rel) {
@@ -628,6 +771,13 @@ class EnvVarsModule extends BaseModule {
         // So is a presence check (`=== "1"`, `!X`, `if (X)`) and a binding
         // the next lines test before use (`const s = X; if (!s) …`): an
         // absent key takes the branch the code wrote for it.
+        // `process.env.X = "0"` / `||=` / `delete process.env.X` WRITES the key:
+        // the program is configuring its own environment (or a child's), not
+        // reading a value somebody must supply. It still counts as a use.
+        if (isEnvWrite(raw, start, end)) {
+          record(key, { file: rel, line: i + 1, guarded: true, lang, form: 'write' });
+          continue;
+        }
         const guarded = alias || isGuardedRead(raw, end)
           || (isJs && (isPresenceCheck(raw, start, end) || boundThenChecked(raw, start, end, masked, i)));
         record(key, { file: rel, line: i + 1, guarded, lang });
@@ -693,6 +843,19 @@ class EnvVarsModule extends BaseModule {
     result.addCheck(name, false, details);
     return 1;
   }
+
+  /**
+   * A finding that says something is ABSENT (not in the example file, read by
+   * nothing, listened on by nothing). On a tree declared incomplete (hosted
+   * scan over a capped read) it is reported as NOT CHECKED, not filed
+   * (`BaseModule._absence`, src/core/tree-coverage.js). Returns the issue count.
+   */
+  _flagAbsence(result, name, details, what) {
+    return this._absence(result, this._cfg, name, details, what) ? 1 : 0;
+  }
 }
 
 module.exports = EnvVarsModule;
+module.exports.harvestManifestKeys = harvestManifestKeys;
+module.exports.isManifestPath = isManifestPath;
+module.exports.GUARD_OPERATOR_AFTER_CLOSERS_RE = GUARD_OPERATOR_AFTER_CLOSERS_RE;

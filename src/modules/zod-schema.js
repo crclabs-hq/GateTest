@@ -33,6 +33,7 @@
 'use strict';
 
 const fs   = require('fs');
+const { honoured } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
@@ -97,6 +98,7 @@ class ZodSchemaPresence extends BaseModule {
     if (!rootHasLib && ![...memberHasLib.values()].some(Boolean)) {
       result.addCheck('zod-schema:not-installed', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'Zod is not installed (root or any workspace member) — schema presence check skipped. Consider adding zod for runtime prop validation.',
       });
       return;
@@ -125,7 +127,7 @@ class ZodSchemaPresence extends BaseModule {
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
 
-      if (content.includes('// zod-ok')) continue;
+      if (honoured('zod-ok', content.includes('// zod-ok'))) continue;
 
       // Must have a component export
       if (!COMPONENT_EXPORT_RE.test(content) && !COMPONENT_CONST_RE.test(content)) continue;

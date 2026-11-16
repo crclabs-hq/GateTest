@@ -35,7 +35,7 @@ describe('/api/admin/github-profiles uses the shared admin gate', () => {
   });
 
   it('GET gates first; POST and DELETE gate first with the same-origin check', () => {
-    for (const [method, opts] of [['GET', /requireAdminRouteAsync\(req\)/], ['POST', /requireAdminRouteAsync\(req, \{ mutating: true \}\)/], ['DELETE', /requireAdminRouteAsync\(req, \{ mutating: true \}\)/]]) {
+    for (const [method, opts] of [['GET', /requireAdminRouteAsync\(req\)/], ['POST', /requireAdminRouteAsync\(req, \{ mutating: true \}\)/], ['DELETE', /requireAdminRouteAsync\(req, \{ mutating: true, fresh: true \}\)/]]) {
       const body = ROUTE.slice(ROUTE.indexOf(`export async function ${method}(`)).split(/\nexport /)[0];
       assert.ok(body.length > 0, `${method} handler exists`);
       const first = body.split('\n')[1].trim();
@@ -82,5 +82,18 @@ describe('Accounts tab talks to its API honestly', () => {
   it('uses no red / orange / amber / yellow hue classes (owner design rule)', () => {
     assert.match(TAB, /className=/, 'positive control: the tab has classes');
     assert.doesNotMatch(TAB, /\b(?:text|bg|border|ring|from|to|via|fill|stroke|divide|outline|decoration|shadow|accent|caret|placeholder)-(?:red|orange|amber|yellow)-\d/);
+  });
+});
+
+describe('admin-github-profiles: the table is the migration runner\'s (ADR-003)', () => {
+  const BASELINE = fs.readFileSync(path.join(WEB, 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+
+  it('no DDL in the store; it asks assertSchema(1)', () => {
+    assert.doesNotMatch(LIB, /CREATE\s+TABLE/i);
+    assert.match(LIB, /assertSchema\(1\)/);
+  });
+
+  it('control: the baseline owns the same table shape', () => {
+    assert.match(BASELINE, /CREATE TABLE IF NOT EXISTS admin_github_profiles \(\s*id SERIAL PRIMARY KEY,\s*label TEXT NOT NULL,\s*github_login TEXT,\s*token TEXT NOT NULL,\s*orgs TEXT\[\] NOT NULL DEFAULT '\{\}',\s*added_at TIMESTAMPTZ NOT NULL DEFAULT NOW\(\)/);
   });
 });

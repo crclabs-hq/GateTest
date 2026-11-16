@@ -257,6 +257,135 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     });
   }
 
+  // A wall-clock ceiling measures the runner's load (PR 7751: `ms < 2000` "took 6473 ms"), so
+  // deleting one is the fix for a flaky test. The exemption rests on EVIDENCE: a clock difference on
+  // the removed line, or the clock assignment removed in the same hunk. A name proves nothing.
+  const base = (...body) => `describe('work', () => {\n  it('is bounded', () => {\n${body.map((l) => `    ${l}\n`).join('')}  });\n});\n`;
+  const without = (src, line) => src.replace(`    ${line}\n`, '');
+  const removedFindings = (checks) => of(checks, 'assertion-removed');
+
+  it('NEGATIVE: the pg-recall shape (clock assignment and ceiling both removed) is quiet, and says so at info', async () => {
+    const t = 'const t = Date.now();';
+    const asg = 'const ms = Date.now() - t;';
+    const ceil = 'assert.ok(ms < 2000, `took ${ms} ms`);';
+    const b = base(t, 'const out = run();', asg, ceil, 'assert.ok(out.length > 0);');
+    const head = without(without(without(b, t), asg), ceil);
+    const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': head }));
+    assert.deepEqual(hits.filter((h) => h.severity !== 'info'), [], JSON.stringify(hits.map((h) => [h.severity, h.explanation])));
+    assert.equal(hits.filter((h) => h.severity === 'info').length, 1);
+    assert.match(hits.find((h) => h.severity === 'info').explanation, /clock evidence: const ms = Date\.now\(\) - t/);
+  });
+
+  it('NEGATIVE: a ceiling on a clock difference written inline (Date.now() - t, .toBeLessThan, BOUND_MS) is quiet', async () => {
+    for (const line of ['assert.ok(Date.now() - t < 5000);', 'expect(Date.now() - t).toBeLessThan(5000);', 'assert.ok(performance.now() - t < BOUND_MS);', 'assert.ok(process.hrtime.bigint() - t < 5000n);'.replace('5000n', '5000')]) {
+      const b = base('const t = Date.now();', line);
+      const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': without(b, line) })).filter((h) => h.severity !== 'info');
+      assert.equal(hits.length, 0, line);
+    }
+  });
+
+  // The exemption needs BOTH operands of the difference to be time points: a direct clock read, or an
+  // identifier whose LAST assignment before the difference is exactly one. Strings never count.
+  const CASES = [
+    ['token.exp - now (a token lifetime, not runner load)', ['const now = Date.now(); const remaining = token.exp - now;', 'assert(remaining < 3600);'], 'remaining', 'error'],
+    ['new Date() vs a data value', ['const start = new Date(); const end = n;', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['a clock read inside a string literal', ['const start = "Date.now()"; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand reassigned to 0 before the difference', ['let start = Date.now(); start = 0; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['start = count; end = Date.now()', ['const start = count; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['a clock read plus an offset is not a time point', ['const start = Date.now() + offset; const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['non-clock end - start (a count and 0)', ['const start = 0;', 'const end = items.length;', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand reassigned inside an if block', ['let s = Date.now(); if (x) { s = 0; } const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand changed by a compound assignment', ['let s = Date.now(); s += 5; const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand changed by ++', ['let s = Date.now(); s++; const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand written by destructuring', ['let s = Date.now(); [s] = [0]; const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'error'],
+    ['an operand re-read from the clock inside an if (every write is a clock read)', ['let s = Date.now(); if (x) { s = Date.now(); } const e = Date.now();', 'const ms = e - s;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['Date.now() start and end', ['const start = Date.now();', 'const end = Date.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['performance.now() start and end', ['const start = performance.now();', 'const end = performance.now();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['process.hrtime.bigint() start and end', ['const start = process.hrtime.bigint();', 'const end = process.hrtime.bigint();', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['getTime() wrapped reads', ['const start = new Date().getTime();', 'const end = Number(Date.now());', 'const ms = end - start;', 'assert(ms < 2000);'], 'ms', 'info'],
+    ['object property carrying a clock difference, ceiling on r.elapsedMs', ['const startedAt = Date.now();', 'const r = { elapsedMs: Date.now() - startedAt };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'info'],
+    ['object property with several keys, ceiling on r.elapsedMs', ['const startedAt = Date.now();', 'const r = { ok: true, elapsedMs: Date.now() - startedAt, n: 1 };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'info'],
+    ['object property carrying a count difference', ['const r = { elapsedMs: items.length - 0 };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['object property carrying token.exp - now', ['const now = Date.now();', 'const r = { elapsedMs: token.exp - now };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['object property name mismatch', ['const t0 = Date.now();', 'const r = { took: Date.now() - t0 };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['shorthand key is not evidence', ['const elapsedMs = Date.now() - 0 + n;', 'const r = { elapsedMs };', 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['computed key is not evidence', ['const t0 = Date.now();', "const r = { [elapsedMs]: Date.now() - t0 };", 'assert(r.elapsedMs < 1000);'], 'elapsedMs', 'error'],
+    ['the clock property is on a DIFFERENT object', ['const t0 = Date.now();', 'const a = { ms: Date.now() - t0 };', 'const b = compute();', 'assert(b.ms < 1000);'], 'ms', 'error'],
+    ['a has a clock-valued ms, b a data-valued ms', ['const t0 = Date.now();', 'const a = { ms: Date.now() - t0 };', 'const b = { ms: items.length - 0 };', 'assert(b.ms < 1000);'], 'ms', 'error'],
+    ['nested { x: { ms: clock } }', ['const t0 = Date.now();', 'const r = { x: { ms: Date.now() - t0 } };', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r.ms = n written later (dot)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'r.ms = n;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r["ms"] = n written later (bracket)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'r[key] = n;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['an unrelated q = run()', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const q = run();', 'assert(q.ms < 1000);'], 'ms', 'error'],
+    ['this.ms', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'assert(this.ms < 1000);'], 'ms', 'error'],
+    ['{ ms: n, ...o } spread', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0, ...o };', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['a duplicate key { ms: clock, ms: n }', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0, ms: n };', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r reassigned later', ['const t0 = Date.now();', 'let r = { ms: Date.now() - t0 };', 'r = other;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['Object.assign(r, ...)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'Object.assign(r, extra);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['the literal is not the whole initializer', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 }.other;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r passed to mutate(r)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'mutate(r);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r passed to obj.fill(r)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'obj.fill(r);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r passed to helper.call(r)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'helper.call(r);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r pushed with list.push(r)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'list.push(r);', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['Object.defineProperty(r, "ms", ...)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'Object.defineProperty(r, "ms", { value: n });', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['a method call on r (r.reset())', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'r.reset();', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['an alias written to (q = r; q.ms = n)', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const q = r;', 'q.ms = n;', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r stored as an object value', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const h = { held: r };', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r stored as an array element', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const h = [r];', 'assert(r.ms < 1000);'], 'ms', 'error'],
+    ['r.ms passed as an argument (log(r.ms)) stays evidence', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'log(r.ms);', 'assert(r.ms < 1000);'], 'ms', 'info'],
+    ['a spread of r as a value stays evidence', ['const t0 = Date.now();', 'const r = { ms: Date.now() - t0 };', 'const copy = { ...r };', 'assert(r.ms < 1000);'], 'ms', 'info'],
+    ['the existing control: Date.now() - t', ['const t = Date.now();', 'const ms = Date.now() - t;', 'assert(ms < 2000);'], 'ms', 'info'],
+  ];
+  for (const [label, lines, , expected] of CASES) {
+    it(`${expected === 'info' ? 'NEGATIVE' : 'POSITIVE'}: ${label} removed with its ceiling is ${expected}`, async () => {
+      const b = base(...lines);
+      const head = lines.reduce((acc, l) => without(acc, l), b);
+      const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': head }));
+      if (expected === 'info') {
+        assert.deepEqual(hits.filter((h) => h.severity !== 'info'), [], label);
+        assert.match(hits.find((h) => h.severity === 'info').explanation, /clock evidence: /, label);
+      } else {
+        assert.equal(hits.filter((h) => h.severity === 'error').length, 1, label);
+      }
+    });
+  }
+
+  // POSITIVE CONTROLS: each of these fires on main today and must keep firing.
+  const STILL_FIRES = [
+    'assert(elapsed < MAX);',
+    'assert.ok(result.ms < 100);',
+    'expect(duration).toBeLessThan(5);',
+    'assert.ok(res.durationMs < 10);',
+    'assert.ok(retryMs < 3);',
+    'assert.ok(attempts.took < 3);',
+    'assert.ok(tookCount <= 2);',
+    'assert.ok(balanceMs <= 0);',
+    'expect(rows.durationRows).toBeLessThan(3);',
+    'assert.ok(out.length < 2000);',
+    'assert.ok(ms < BUDGET_MS + 1000);',
+    'assert.equal(out.length, 3);',
+  ];
+  for (const line of STILL_FIRES) {
+    it(`POSITIVE: deleting \`${line}\` is still a removed assertion`, async () => {
+      const b = base('const out = run();', line);
+      const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': without(b, line) })).filter((h) => h.severity === 'error');
+      assert.equal(hits.length, 1, line);
+    });
+  }
+
+  it('POSITIVE: removing only the ceiling while `const ms = Date.now() - t` stays fires: the evidence was not removed with it', async () => {
+    const ceil = 'assert.ok(ms < 2000, `took ${ms} ms`);';
+    const b = base('const t = Date.now();', 'const ms = Date.now() - t;', ceil);
+    const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': without(b, ceil) })).filter((h) => h.severity === 'error');
+    assert.equal(hits.length, 1);
+  });
+
+  it('POSITIVE: a counter named elapsed, assigned from something else, fires even when a clock line is removed beside it', async () => {
+    const ceil = 'assert.ok(elapsed < 2000);';
+    const b = base('const t = Date.now();', 'const elapsed = steps.length;', ceil);
+    const hits = removedFindings(await scan({ 'tests/a.test.js': b }, { 'tests/a.test.js': without(without(b, 'const t = Date.now();'), ceil) })).filter((h) => h.severity === 'error');
+    assert.equal(hits.length, 1);
+  });
+
   it('NEGATIVE: a pure move leaves no finding of either rule; a superset elsewhere is quiet here and leaves the older warning', async () => {
     const base = "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    expect(r).toEqual({ sum: 3 });\n    const s = 1;\n  });\n});\n";
     const moved = "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    const s = 1;\n    expect(r).toEqual({ sum: 3 });\n  });\n});\n";

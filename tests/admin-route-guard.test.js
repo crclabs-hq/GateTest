@@ -301,8 +301,8 @@ const ALLOWLIST = new Map([
   ['website/app/api/admin/secrets/apply/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/reveal/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up)'],
+  ['website/app/api/admin/secrets/[name]/history/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up on restore)'],
   ['website/app/api/admin/secrets/[name]/verify/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync'],
-  ['website/app/api/admin/secrets/pull/route.ts', 'secrets panel: lib/secrets/http.ts requireAdminAsync() → requireAdminRouteAsync (+ step-up); asks the box to pull from Tallrig (GT-F.96)'],
 
   ['website/app/api/admin/app/pair/route.ts', 'Ops iPhone app pairing endpoint: the phone has no token yet, so it is authenticated by the single-use, rate-limited pairing code inside appApi.pair, not by requireDeviceAuth; tests/ops-app-wiring.test.js pins the exception'],
   ['website/app/api/admin/app/overview/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in this file by requireDeviceAuth (requireCronSecret for the cron tick) from lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that each route.ts calls the guard'],
@@ -363,9 +363,9 @@ describe('every admin API route goes through requireAdminRouteAsync', () => {
       for (const h of hs) {
         assert.match(h.params, /^req: NextRequest$/, `${h.method}: takes (req: NextRequest)`);
         const first = h.body.replace(/^\s*try \{\s*/, '').trim().split('\n')[0].trim();
-        assert.match(first, /^const refused = await requireAdminRouteAsync\(req(, \{ mutating: true \})?\);$/, `${h.method}: the gate is the first statement, got: ${first}`);
+        assert.match(first, /^const refused = await requireAdminRouteAsync\(req(, \{ mutating: true(, fresh: true)? \})?\);$/, `${h.method}: the gate is the first statement, got: ${first}`);
         if (!['GET', 'HEAD', 'OPTIONS'].includes(h.method)) {
-          assert.match(first, /\{ mutating: true \}/, `${h.method}: writes run the same-origin check`);
+          assert.match(first, /\{ mutating: true(, fresh: true)? \}/, `${h.method}: writes run the same-origin check`);
         }
         const second = h.body.replace(/^\s*try \{\s*/, '').trim().split('\n')[1].trim();
         assert.equal(second, 'if (refused) return refused;', `${h.method}: the refusal is returned`);

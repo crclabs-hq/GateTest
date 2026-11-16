@@ -87,6 +87,11 @@ const jsonMocks = () => ({
     const real = require('../website/app/lib/live-scan-config');
     return { ...real, fetchLivePage: (u, o) => real.fetchLivePage(u, { ...o, allowPrivateNetwork: true }) };
   })(),
+  // The routes fetch the page through the shared deadline helper (website/app/lib/live-scan-deadline.js); same opt-out.
+  '@/app/lib/live-scan-deadline': (() => {
+    const real = require('../website/app/lib/live-scan-deadline');
+    return { fetchLivePageUnderDeadline: (u, o) => real.fetchLivePageUnderDeadline(u, { ...o, fetchOpts: { allowPrivateNetwork: true } }) };
+  })(),
   '@/app/lib/site-grade-probe': { probeTls: async (url, opts) => { state.probedWith.push({ url, opts }); return state.tls; } },
 });
 const streamMocks = () => ({
@@ -135,6 +140,8 @@ describe('POST /api/web/scan carries siteGrade (GT-D.9)', () => {
     assert.equal(g.checkedCount, 4);
     assert.deepEqual(g.notChecked, []);
     for (const c of ['headers', 'tls', 'a11y', 'perf']) assert.equal(g.categories[c].score, 100, `${c}: ${JSON.stringify(g.categories[c])}`);
+    // 60 s is the hosted route's own deadline (6x the 10 s line a busy runner can reach); it only
+    // separates "answered" from "hung".
     assert.ok(ms < 60_000, `${ms} ms`);
     assert.equal(g.categories.perf.measured.contentEncoding, 'br', 'performance was measured from the fetched response');
   });

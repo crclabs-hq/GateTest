@@ -30,6 +30,9 @@ const {
   wouldBlockFinding,
   foldBlockingChecks,
 } = require('./confidence');
+const { notCheckedVerdict, noChecksVerdict } = require('./not-checked');
+const _inlineMarkers = require('./inline-markers');
+const licensed = require('./licensed-modules');
 
 // verdictSource classification (the Fifty, move 14) — ONE table (doctrine
 // #4) of which modules' findings are a model's judgment call rather than a
@@ -81,6 +84,7 @@ function _loadBaselineMatcher(projectRoot) {
 const { readPathFilter: _readPathFilter, pathInScope: _pathInScope } = require('./scan-paths');
 const { ScanLimits } = require('./scan-limits');
 const { ruleIdentity: _ruleIdentity } = require('./rule-identity');
+const _foreignMarkers = require('./foreign-markers');
 const { isOffline: _isOffline } = require('./offline');
 const { resolveGateStatus } = require('./gate-status');
 
@@ -260,6 +264,11 @@ class TestResult {
    */
   addCheck(name, passed, details = {}) {
     let severity = details.severity || (passed ? Severity.INFO : Severity.ERROR);
+    // A ROLLUP summarises per-file findings that are already counted on their
+    // own ("Found 6 potential SQL injection pattern(s)"). Counting it too made
+    // one defect two blocking units, so a failing rollup is a note: it keeps
+    // the count visible and never adds a blocker (report honesty, 2026-10-31).
+    if (!passed && details.rollup === true) severity = Severity.INFO;
     // Only a failing error/warning is re-levelled; an info note stays a note.
     if (!passed && this._severityOverride && (severity === Severity.ERROR || severity === Severity.WARNING)) {
       severity = this._severityOverride;
@@ -605,6 +614,8 @@ class TestResult {
       module: this.module,
       status: this.status,
       duration: this.duration,
+      // Where a licensed module's entitlement came from (hosted | key | owner).
+      ...(this.licensedVia ? { licensedVia: this.licensedVia } : {}),
       totalChecks: this.checks.length,
       passedChecks: this.passedChecks.length,
       failedChecks: this.failedChecks.length,
@@ -635,8 +646,20 @@ class TestResult {
       checks: this.checks,
       appliedFixes: this.fixes,
       error: this.error ? String(this.error) : null,
+      ...(this.skipKind ? { skipKind: this.skipKind } : {}),
     };
   }
+}
+
+/** `summary.trust.counts` entries for the config keys an untrusted scan did not apply (one per key). */
+function configPending(runner) {
+  return runner.config && Array.isArray(runner.config.trustPending) ? runner.config.trustPending : [];
+}
+
+function configCounts(withheld) {
+  const counts = {};
+  for (const w of withheld || []) counts[w.id] = (counts[w.id] || 0) + 1;
+  return counts;
 }
 
 class GateTestRunner extends EventEmitter {
@@ -678,6 +701,13 @@ class GateTestRunner extends EventEmitter {
     // that to `options.reportOnly` directly; here it's applied to the
     // config-file fallback path since this constructor is the one place that
     // reads it).
+    // AUDIT-1 A: committed config that softens the gate (severity, report-only
+    // window, thresholds, suites, ...) is applied only when the scan is trusted.
+    // One function (trust-context.js applyToConfig) withholds it and names it.
+    this._trust = _trustContext.resolveTrust(options);
+    this._configWithheld = _trustContext.applyToConfig(config, this._trust, require('./config').DEFAULT_CONFIG);
+    this._markerLedger = _inlineMarkers.newLedger();
+    this._customWithheld = (Array.isArray(options.customModulesNotLoaded) ? options.customModulesNotLoaded : []).map((f) => ({ id: 'customModule', key: `.gatetest/modules/${f}` }));
     const rawReportOnlyUntil = (options.reportOnlyUntil !== undefined && options.reportOnlyUntil !== null)
       ? options.reportOnlyUntil
       : (config && typeof config.get === 'function' ? config.get('reportOnlyUntil') : null);
@@ -724,7 +754,6 @@ class GateTestRunner extends EventEmitter {
     // (public comment, public grade, hosted scan of an unproven repository)
     // loads them only to COUNT what it did not apply, and says so in
     // `summary.trust`.
-    this._trust = _trustContext.resolveTrust(options);
     const ignoreLoaded = _loadIgnoreMatcher(projectRoot, config);
     const penaltiesLoaded = _loadConfidencePenalties(projectRoot);
     this._noiseStatus = _noiseModelStatus(projectRoot);
@@ -744,6 +773,7 @@ class GateTestRunner extends EventEmitter {
       baseline: baselineLoaded ? baselineLoaded.count : 0,
       acceptedRisks: overridesLoaded.length,
       noise: penaltiesLoaded ? Object.keys(penaltiesLoaded).length : 0,
+      ...configCounts([...this._configWithheld, ...this._customWithheld]),
     };
     this._ignoreMatcher = trusted ? ignoreLoaded : null;
     this._confidencePenalties = trusted ? penaltiesLoaded : null;
@@ -768,6 +798,12 @@ class GateTestRunner extends EventEmitter {
 
   register(name, moduleInstance) {
     this.modules.set(name, moduleInstance);
+  }
+
+  /** A module whose file would not load: reported NOT CHECKED with the reason, never dropped. */
+  registerLoadFailure(name, reason) {
+    if (!this._loadFailures) this._loadFailures = new Map();
+    this._loadFailures.set(name, reason);
   }
 
   /**
@@ -844,6 +880,7 @@ class GateTestRunner extends EventEmitter {
     this._budgetDeferredModules = [];
     this._historyNotChecked = [];
     this._nothingCheckedWhy = null;
+    this._licenseGrant = null;
     this.results = [];
 
     // Is there anything here to check? A tree with no source file passes
@@ -973,6 +1010,18 @@ class GateTestRunner extends EventEmitter {
 
     this._settleOverridesAcrossDuplicates();
 
+    // Every module that ran found nothing to check or could not check: the
+    // run checked nothing, and "You're good" over it is the lie Doctrine 1
+    // forbids. Same flag as the empty scan above, so --strict fails it too.
+    // A licence-gated module the caller asked for is reported by its own
+    // NOT CHECKED verdict (licenseNotChecked, #19550), not by this flag, whose
+    // sentences blame --strict.
+    const licenseCut = this.results.some((r) => r.licenseNotChecked);
+    if (!this._nothingChecked && !licenseCut && this.results.length > 0 && this.results.every((r) => r.status === 'skipped')) {
+      this._nothingChecked = true;
+      this._nothingCheckedWhy = 'every module that ran had nothing to check or could not check: each is listed as skipped with its reason';
+    }
+
     // Inject AI autoFix closures onto checks that lack one (requires API key + file ref)
     if (this.config && this.config.projectRoot && _aiFix) {
       try { _aiFix.injectAutoFixes(this.results, this.config.projectRoot); } catch { /* error-ok — AI auto-fix injection is an enrichment; the scan result stands without it */ }
@@ -1034,6 +1083,19 @@ class GateTestRunner extends EventEmitter {
     this.results = await Promise.all(promises);
   }
 
+  /** One licence resolution per run, shared by every licensed module (also under --parallel). */
+  _licenseFor() {
+    if (!this._licenseGrant) {
+      this._licenseGrant = licensed.resolveEntitlements({
+        config: this.config,
+        hosted: this.options,
+        fetch: this.options.licenseFetch,
+        baseUrl: this.options.licenseBaseUrl,
+      });
+    }
+    return this._licenseGrant;
+  }
+
   async _runModule(name) {
     const mod = this.modules.get(name);
     // GT-3.7: a hosted scan tells every module so, and BaseModule then refuses
@@ -1068,16 +1130,40 @@ class GateTestRunner extends EventEmitter {
       // that left GATE: PASSED over zero checks (`--module doesNotExist`,
       // or an MCP scan_local `modules` typo). It is a failed module now, so
       // the gate blocks: zero work is never a pass (Doctrine #1).
-      const message = `Module "${name}" not registered — nothing was checked`;
+      const loadFailure = this._loadFailures && this._loadFailures.get(name);
+      const message = loadFailure
+        ? `Module "${name}" could not be loaded (${loadFailure}) — nothing was checked`
+        : `Module "${name}" not registered — nothing was checked`;
       result.start();
       result.addCheck('module:not-registered', false, { severity: 'error', message });
       result.fail(message);
+      // A load failure is the module crashing before it began: same NOT CHECKED
+      // plumbing (console, JSON notCheckedModules, SARIF), and the gate closes.
+      if (loadFailure) result.crashed = true;
       this.emit('module:end', result);
       return result;
     }
 
     result.start();
     this.emit('module:start', result);
+
+    // Licensed modules (ADR-011) run only with their entitlement; without it
+    // they are NOT CHECKED, never a pass and never an error.
+    if (licensed.isLicensed(name)) {
+      const grant = await this._licenseFor();
+      if (!grant.entitlements.has(licensed.entitlementFor(name))) {
+        result.addCheck(`${name}:summary`, true, { severity: 'info', notChecked: true, message: grant.notChecked || licensed.NOT_CHECKED_NO_KEY });
+        const verdict = notCheckedVerdict(result.checks);
+        result.skip(verdict.reason);
+        result.skipKind = verdict.kind;
+        result.licenseNotChecked = grant.notChecked || licensed.NOT_CHECKED_NO_KEY;
+        result.endTime = Date.now();
+        result.duration = result.endTime - result.startTime;
+        this.emit('module:end', result);
+        return result;
+      }
+      result.licensedVia = grant.source;
+    }
 
     // Incremental skip / alwaysRun logic
     if (this._incrementalMode && this._incrementalFileSet) {
@@ -1087,9 +1173,15 @@ class GateTestRunner extends EventEmitter {
         result.start();
         result.addCheck('incremental:skipped', true, {
           severity: 'info',
+          notChecked: true,
           message: `Module "${name}" skipped in incremental mode (full-graph analysis requires full scan)`,
         });
-        result.pass();
+        // Skipped, never passed: it looked at nothing (AUDIT-1 B).
+        const incVerdict = notCheckedVerdict(result.checks);
+        result.skip(incVerdict.reason);
+        result.skipKind = incVerdict.kind;
+        result.endTime = Date.now();
+        result.duration = result.endTime - result.startTime;
         this.emit('module:end', result);
         return result;
       }
@@ -1116,7 +1208,12 @@ class GateTestRunner extends EventEmitter {
       // can hand back a partial result instead of losing everything to the
       // timeout below.
       moduleConfig._moduleTimeoutMs = timeoutMs;
-      await this._runModuleWithTimeout(name, mod.run(result, moduleConfig), timeoutMs);
+      // Every inline suppression marker the module tests goes through inline-markers.js `honoured`, which reads
+      // this scope: an untrusted scan does not honour it and counts it (AUDIT-1, review blocker 2).
+      await _trustContext.runWithMarkerScope(
+        { untrusted: this._trust.untrusted === true, module: name, ledger: this._markerLedger },
+        () => this._runModuleWithTimeout(name, mod.run(result, moduleConfig), timeoutMs),
+      );
       this._scopeResultToChangedFiles(result, name);
       this._scopeResultToPathFilter(result);
       // A defensive second pass, run AFTER every module regardless of how it
@@ -1130,6 +1227,8 @@ class GateTestRunner extends EventEmitter {
       // every other scoping step in the runner uses, so no module's walker
       // shape can leave the config's `ignore.paths` globs unapplied.
       this._scopeResultToIgnoreConfig(result);
+      // Inline markers from other tools (gitleaks:allow, nosec, ...): trusted scans only.
+      _foreignMarkers.applyToResult(result, { read: (f) => this._sourceCache.read(f), trusted: !this._trust.untrusted });
 
       // Only CONFIDENT errors block — soft errors (below threshold) are
       // surfaced in the report but don't fail the module. Warnings always
@@ -1143,10 +1242,28 @@ class GateTestRunner extends EventEmitter {
         // The ONLY failure `resettleAfterFindingsChange` may undo.
         result.failedOnFindings = true;
       } else {
-        result.pass();
+        // Nothing to look at, or unable to look: never a green tick (the one
+        // definition is src/core/not-checked.js).
+        // A run that recorded no check at all proved nothing: skipped, never passed (AUDIT-1 B).
+        const verdict = notCheckedVerdict(result.checks) || noChecksVerdict(result.checks);
+        if (verdict) {
+          result.skip(verdict.reason);
+          result.skipKind = verdict.kind;
+          result.endTime = Date.now();
+          result.duration = result.endTime - result.startTime;
+        } else {
+          result.pass();
+        }
       }
     } catch (err) {
       result.fail(err);
+      // A throw is not a finding: reporters must say the module did not finish
+      // (NOT CHECKED), whatever it had already recorded before it threw.
+      // Every crash closes the gate: what a module recorded before it threw
+      // proves nothing about the files it never reached. (Advisory crash
+      // handling needs ONE module-level severity definition, e.g. a declared
+      // maxSeverity in the registry; the runner has none, so a crash fails closed.)
+      result.crashed = true;
     }
 
     this.emit('module:end', result);
@@ -1474,8 +1591,11 @@ class GateTestRunner extends EventEmitter {
       ? countIgnoredFiles(this.config.projectRoot)
       : 0;
 
+    const inlineTally = _inlineMarkers.runTally(this._markerLedger, this.results);
     const passed = this.results.filter(r => r.status === 'passed');
     const failed = this.results.filter(r => r.status === 'failed');
+    // Modules that threw: named NOT CHECKED beside the verdict. They close the gate like any failed module.
+    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({ module: r.module, error: String(r.error) }));
     const skipped = this.results.filter(r => r.status === 'skipped');
 
     const totalChecks = this.results.reduce((sum, r) => sum + r.checks.length, 0);
@@ -1706,9 +1826,29 @@ class GateTestRunner extends EventEmitter {
     // budget-limited run lands on PARTIAL / NOT_CHECKED, never PASSED
     // (review of PR #6491, head 37be6efe: GATETEST_ADMIN=1 --budget 0
     // --strict printed "GATE: PASSED (budget-limited ...)" and exited 0).
-    const gateStatus = adminOverrideActive
+    let gateStatus = adminOverrideActive
       ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: budgetDeferredCount })
       : rawGateStatus;
+
+    // #19550: a licensed module the caller asked for (--module noSlop, or the
+    // suite named after its entitlement) that could not run is NOT CHECKED, never
+    // PASSED. A real blocking finding elsewhere still BLOCKS.
+    const required = licensed.requiredLicensedModules({ suite: this.options.suite, moduleName: this.options.moduleName });
+    const licenseNotChecked = this.results
+      .filter((r) => r.licenseNotChecked && required.includes(r.module))
+      .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
+    if (licenseNotChecked.length > 0 && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
+    // AUDIT-1 C: a licensed module the caller did NOT ask for by name that sits in the suite they
+    // chose (full, nuclear, standard) and did not run for lack of an entitlement is listed as not
+    // checked, with its reason, in `summary.licensedNotRun`. It changes neither the verdict nor the
+    // exit code (README: "reports 'not checked' and the exit code is unaffected"): a customer without
+    // a key must not turn red, or PARTIAL, because a paid module joined the suite. Only a licensed
+    // module REQUESTED by name or by its own suite (above) is NOT_CHECKED.
+    // A HOSTED run is chosen by the platform; its entitlement is the tier's and is reported through
+    // `entitlementMeta` / the comment footer, so nothing is listed here for it.
+    const licensedNotRun = require('./hosted-mode').isHosted(this.options) ? [] : this.results
+      .filter((r) => r.licenseNotChecked && !required.includes(r.module))
+      .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
 
     // Finding registry: one defect = one finding across modules, ranked by
     // blocking → severity → confidence. Counts above are UNTOUCHED (the gate
@@ -1773,7 +1913,7 @@ class GateTestRunner extends EventEmitter {
       try {
         rootCause = require('./root-cause').buildRootCause({
           results: resultsJson,
-          failedModules: failed.map(r => ({ module: r.module, error: String(r.error), failedChecks: r.failedChecks })),
+          failedModules: failed.map(r => ({ module: r.module, error: String(r.error), failedChecks: r.failedChecks, crashed: r.crashed === true })),
           diffOnly: this.options.diffOnly,
           changedFiles: this.options.changedFiles,
           confidenceThreshold: this._blockThreshold,
@@ -1791,6 +1931,8 @@ class GateTestRunner extends EventEmitter {
     return {
       rootCause,
       gateStatus,
+      ...(licenseNotChecked.length ? { licenseNotChecked } : {}),
+      ...(licensedNotRun.length ? { licensedNotRun } : {}),
       // KI #107: the pre-override verdict and whether admin softening was
       // applied — always present so no reporter can show "PASSED" with no
       // trace that a blocking result was overridden (Forbidden #16).
@@ -1857,6 +1999,10 @@ class GateTestRunner extends EventEmitter {
         deferredCount: budgetDeferredCount,
         deferred: this._budgetDeferredModules.slice(),
       },
+      // Tree coverage (src/core/tree-coverage.js): non-null only when this run
+      // was given a tree declared incomplete (a hosted scan over a capped file
+      // read). Absence findings were then reported as not checked, not filed.
+      coverage: require('./tree-coverage').publicCoverage(this.options),
       slowestModules,
       // KI #112 (issue #633): `.gatetest.json` keys nothing reads used to be
       // a stderr-only warning, invisible to `--format json` and the PR
@@ -1893,13 +2039,13 @@ class GateTestRunner extends EventEmitter {
       baseline: baselineInfo,
       // GT-F.93: whether committed softening was believed, and how much of it
       // was applied (trusted) or present and not applied (untrusted).
-      trust: _trustContext.buildTrustRecord(this._trust, this._notApplied || {
+      trust: _trustContext.buildTrustRecord(this._trust, this._notApplied ? { ...this._notApplied, inlineMarker: inlineTally.notHonoured.reduce((n, m) => n + m.count, 0) } : {
         ignore: totalIgnoreSuppressed,
         baseline: totalBaselined,
         acceptedRisks: acceptedRiskOverrides.filter(o => !o.expired).reduce((n, o) => n + o.findings, 0),
         noise: totalFlywheelSoftened,
         flaky: flaky.filter(f => f && f.state === 'quarantined').length,
-      }, suppressedInfo),
+      }, suppressedInfo, _foreignMarkers.summarize(this.results), [...this._configWithheld, ...this._customWithheld], configPending(this), inlineTally),
       suppressedRules,
       // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
       // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this
@@ -1977,7 +2123,9 @@ class GateTestRunner extends EventEmitter {
         module: r.module,
         error: String(r.error),
         failedChecks: r.failedChecks,
+        crashed: r.crashed === true,
       })),
+      notCheckedModules,
     };
   }
 }

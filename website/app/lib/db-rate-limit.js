@@ -31,6 +31,7 @@
  */
 
 const { createLimiter, createFixedWindowCounter, PRESETS } = require('../../../lib/rate-limit');
+const { assertSchema } = require('./migrate/require-schema');
 
 const LOG_EVERY_MS = 60_000;
 const _lastLogged = new Map();
@@ -43,8 +44,8 @@ function defaultGetSql() {
     err.notConfigured = true;
     throw err;
   }
-  const { neon } = require('@neondatabase/serverless');
-  return neon(url);
+  const { createSql } = require('./db-driver');
+  return createSql(url);
 }
 
 function logStoreError(namespace, err, failMode, now) {
@@ -81,7 +82,7 @@ function dbLimiter({ namespace, preset, failMode = 'open', getSql = defaultGetSq
     windowMs: win.windowMs,
     maxRequests: win.maxRequests,
     failMode,
-    dbBackedFn: createFixedWindowCounter({ getSql, namespace, now }),
+    dbBackedFn: createFixedWindowCounter({ getSql, namespace, now, assertSchema: () => assertSchema(1) }),
     onDbError: (err) => logStoreError(namespace, err, failMode, clock()),
   });
 }

@@ -13,13 +13,19 @@
  * travel as parameters, never spliced into the statement text.
  */
 
+const ledger = require('./schema-ledger');
+
+/**
+ * Creating the fake also installs a CURRENT migration ledger (ADR-003 stage 3: the store asks
+ * assertSchema(1) and runs no DDL). `db.behind()` makes the ledger say the schema is behind.
+ */
 function fakeAdminSessionDb() {
-  const state = { rows: [], queries: [], fail: false };
+  ledger.at(1);
+  const state = { rows: [], queries: [], fail: false, behind: () => ledger.at(0), current: () => ledger.at(1), unreadable: () => ledger.unreadable(), release: () => ledger.reset() };
   const sql = async (strings, ...values) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
     state.queries.push({ text, values });
     if (state.fail) throw new Error('db down');
-    if (/^CREATE /.test(text)) return [];
     if (/^INSERT INTO admin_sessions/.test(text)) {
       const [jti, subject, kind, expiresAt] = values;
       state.rows.push({ jti, subject, kind, expires_at: new Date(expiresAt), revoked_at: null });

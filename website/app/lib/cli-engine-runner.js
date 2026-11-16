@@ -29,8 +29,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
+const { Worker } = require('worker_threads');
+const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
+const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 
@@ -283,6 +286,57 @@ function translateResult(r) {
   };
 }
 
+/** Registry names of every module the engine ships (src/core/registry.js, the one list). */
+function engineModuleNames() {
+  const { resolveEngineEntry } = require('./engine-entry-resolver.js');
+  const registryPath = path.join(path.dirname(resolveEngineEntry()), 'core', 'registry.js');
+  // eslint-disable-next-line global-require
+  const { BUILT_IN_MODULES } = require(/* turbopackIgnore: true */ registryPath);
+  return Object.keys(BUILT_IN_MODULES).filter((k) => typeof BUILT_IN_MODULES[k] === 'string');
+}
+
+/**
+ * Validate a requested module list against the engine registry. An unknown
+ * name, or one the hosted engine refuses to run (HOSTED_UNSAFE_MODULES), is an
+ * error naming it: never dropped. `known` is injectable for tests only.
+ *
+ * @param {unknown} modules
+ * @param {string[]} [known]
+ * @returns {{ok: true, modules: string[]} | {ok: false, error: string}}
+ */
+function validateModuleList(modules, known) {
+  if (!Array.isArray(modules) || modules.length === 0 || modules.some((m) => typeof m !== 'string' || !m)) {
+    return { ok: false, error: 'modules must be a non-empty array of module names' };
+  }
+  let names;
+  try { names = known || engineModuleNames(); } catch (err) { // error-ok — surfaced to the caller as a refusal, never a pass
+    return { ok: false, error: `cannot validate modules: engine registry unreadable (${err && err.message ? err.message : err})` };
+  }
+  const unknown = modules.filter((m) => !names.includes(m));
+  if (unknown.length > 0) return { ok: false, error: `unknown module(s): ${unknown.join(', ')}` };
+  const unsafe = modules.filter((m) => HOSTED_UNSAFE_MODULES.includes(m));
+  if (unsafe.length > 0) return { ok: false, error: `module(s) not runnable on the hosted engine: ${unsafe.join(', ')}` };
+  return { ok: true, modules: [...new Set(modules)] };
+}
+
+/** What a module-scoped run was asked for, what ran, and what did not. */
+function scopedModulesMeta(requested, rawResults, deferred) {
+  // A name the registry lists but whose file is not installed comes back from
+  // the runner as a FAILED `module:not-registered` check: it did not run.
+  const ranNames = new Set(
+    (Array.isArray(rawResults) ? rawResults : [])
+      .filter((r) => r && !r.skipped && !(r.checks || []).some((c) => c && c.name === 'module:not-registered'))
+      .map((r) => r.module)
+  );
+  const deferredNames = new Set((Array.isArray(deferred) ? deferred : []).map((d) => (d && d.module) || d));
+  const modulesRan = requested.filter((m) => ranNames.has(m) && !deferredNames.has(m));
+  return {
+    modulesRequested: requested,
+    modulesRan,
+    modulesNotChecked: requested.filter((m) => !modulesRan.includes(m)),
+  };
+}
+
 /**
  * Run the full CLI engine against an in-memory file map. Returns the
  * website-shaped result envelope.
@@ -297,6 +351,20 @@ function translateResult(r) {
  *   `runWithTrust` scope, else trusted. Untrusted runs are for surfaces with no
  *   owner's gate (a public grade or page); the public PR comment is built from a
  *   trusted run's `engineMeta.trust.suppressed` instead.
+ * @param {string[]} [opts.modules]               run ONLY these registry names (validated by
+ *   `validateModuleList`); absent = the suite, unchanged. `engineMeta` then carries
+ *   `modulesRequested` / `modulesRan` / `modulesNotChecked`.
+ * @param {string[]} [opts.licensedModules]        licensed module ids this run is entitled to
+ *   (ADR-011, one option name end to end). Absent = the engine decides (not entitled);
+ *   a licensed module not listed reports NOT CHECKED, never a pass.
+ * @param {{ truncated?: boolean, filesAnalysed?: number, filesInRepo?: number, treePaths?: string[] }} [opts.coverage]
+ *   the loader's coverage fact (`loadRepoFiles` `truncated`, `fileContents.length`, `paths.length`).
+ *   When `truncated: true` the engine is told the tree is partial (src/core/tree-coverage.js): a
+ *   check that would conclude something is ABSENT ("not in .env.example", "no route handler",
+ *   "no .gitignore") reports NOT CHECKED with "N of M files read" instead of an error. Absent
+ *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
+ *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
+ *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
@@ -310,11 +378,21 @@ function translateResult(r) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules, licensedModules, coverage }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
+  // `modules` absent: the suite runs exactly as before. Present: ONLY those
+  // modules run, validated here too (the worker checks first; this is the
+  // door nothing walks around).
+  let requested = null;
+  if (modules !== undefined && modules !== null) {
+    const checked = validateModuleList(modules);
+    if (!checked.ok) throw new TypeError(checked.error);
+    requested = checked.modules;
+  }
   const started = Date.now();
+  const treeCoverage = normaliseCoverage(coverage);
   const parent = workspaceParent || os.tmpdir();
   const workspaceRoot = fs.mkdtempSync(path.join(parent, 'gatetest-scan-'));
 
@@ -371,6 +449,11 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       hosted: true,
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
       ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
+      // ADR-011: the hosted entitlement, from the scan's tier (no network call).
+      ...(Array.isArray(licensedModules) ? { licensedModules: [...licensedModules] } : {}),
+      // Tree coverage: a capped file read is declared to the engine so absence findings are not made
+      // on files that were never fetched (src/core/tree-coverage.js, the one definition).
+      ...(treeCoverage ? { coverage: treeCoverage } : {}),
       // Pass-through hooks for budgets when the runner supports them.
       // `budgetMs` is the ONE option the runner reads (src/core/runner.js
       // `options.budgetMs` → _budgetExhausted): modules not yet started when
@@ -411,9 +494,12 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // mechanism CI's own gatetest-full job already uses (--skip-module
       // mutation) to keep the main gate fast; reused here to keep the
       // website's paid scans honest about what actually ran.
-      summary = await new GateTest(workspaceRoot, opts).init().runSuite(suite, {
-        skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
-      });
+      const engine = new GateTest(workspaceRoot, opts).init();
+      summary = requested
+        ? await engine.runModules(requested, { suite: null })
+        : await engine.runSuite(suite, {
+          skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
+        });
     } catch (err) {
       process.exitCode = previousExitCode;
       return {
@@ -421,7 +507,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         totalIssues: 0,
         duration: Date.now() - started,
         engine: 'cli',
-        engineMeta: { error: err.message || String(err), filesWritten: writeStats.filesWritten },
+        engineMeta: { error: err.message || String(err), filesWritten: writeStats.filesWritten, ...(requested ? { modulesRequested: requested, modulesRan: [], modulesNotChecked: requested } : {}) },
       };
     } finally {
       process.exitCode = previousExitCode;
@@ -453,6 +539,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
         gateStatus: summary.gateStatus,
+        // Non-null only for a run over a tree declared partial: absence checks were reported
+        // as not checked, with the count (src/core/tree-coverage.js).
+        coverage: summary.coverage || null,
         // Modules the suite held back (mutation on `full`, etc.). Carried
         // so the PR comment can say what was NOT checked (move 17) instead
         // of letting "86 modules" read as "the whole engine ran".
@@ -465,6 +554,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         // softening and how much it applied or ignored, so the public comment
         // can show the exact count.
         trust: summary.trust || null,
+        // A module-scoped run records what it was asked for and what ran, so a
+        // named module that did not run reads "not checked", never a pass.
+        ...(requested ? scopedModulesMeta(requested, summary.results, summary.deferred) : {}),
       },
     };
   } finally {
@@ -490,8 +582,222 @@ function progressHook(onModuleEnd) {
   };
 }
 
+/**
+ * Where the worker-thread entry (engine-thread.js) is on disk. Same problem
+ * and same answer as engine-entry-resolver.js: the bundler moves this file, so
+ * `__dirname` is right only for a direct require (the test suite), and the
+ * Next server finds the source tree by its working directory (`next start`:
+ * website/; the standalone output: .next/standalone/website, where
+ * next.config.ts outputFileTracingIncludes puts the file).
+ */
+function engineThreadCandidates() {
+  return [
+    path.join(__dirname, 'engine-thread.js'),
+    path.join(process.cwd(), 'app', 'lib', 'engine-thread.js'),
+    path.join(process.cwd(), 'website', 'app', 'lib', 'engine-thread.js'),
+  ];
+}
+
+/** @returns {string} absolute path of engine-thread.js; throws, naming every place tried */
+function resolveEngineThreadScript() {
+  const candidates = engineThreadCandidates();
+  for (const candidate of candidates) {
+    if (fs.existsSync(/* turbopackIgnore: true */ candidate)) return candidate;
+  }
+  throw new Error(`engine worker script not found. Tried:\n${candidates.map((c) => `  - ${c}`).join('\n')}`);
+}
+
+/** A finished run's result, as the worker returns it, with what only the parent's async scope knows. */
+function adoptThreadResult(result, carry) {
+  if (carry && result && Array.isArray(result.findings)) {
+    const trust = result.engineMeta ? result.engineMeta.trust : null;
+    result.findings = [...result.findings, ...carryAsFindings(trust)];
+  }
+  result.engineMeta = { ...(result.engineMeta || {}), thread: 'worker' };
+  return result;
+}
+
+// How long past the scan's deadline a worker may still be running before it is killed. The
+// engine stops STARTING modules at the deadline but never interrupts one in flight (the runner's
+// per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS), so a healthy scan can
+// legitimately finish up to ~120 s late; 150 s adds the result hand-over. deadline + 150 s is also
+// inside the queue's stuck threshold (scan-queue-store.js STUCK_RUNNING_MINUTES = budget + 6 min), so
+// a wedged worker is ended and answered before its row is handed to a second worker.
+const ENGINE_WORKER_KILL_GRACE_MS = 150_000;
+
+// Old-generation heap limit for the worker. The web unit (infra/systemd/gatetest-web.service) has
+// MemoryHigh=1536M (throttled past it) and MemoryMax=2G (the kernel kills the WHOLE web unit past
+// it), and the queue drain runs two lanes. A 4,000-file scan measured 428 MB peak RSS for the whole
+// process (2026-11-15), so a legitimate scan needs well under half of this limit. At 768 MB two
+// runaway workers plus the web process (~300 MB) stay near 1.8 GB, under MemoryMax: V8 ends the
+// worker with ERR_WORKER_OUT_OF_MEMORY instead of the cgroup killing the site.
+const ENGINE_WORKER_HEAP_MB_DEFAULT = 768;
+
+/**
+ * A heap limit in MB: a positive integer (a number or its decimal string), else the default.
+ * An environment override (GATETEST_ENGINE_WORKER_HEAP_MB) is wired in once it is catalogued in
+ * website/app/lib/env-catalogue.js (tests/admin-secrets-wiring.test.js fails an uncatalogued read);
+ * until then the limit is this constant, or `threadHeapMb` on the call (tests).
+ * @param {unknown} value
+ * @returns {number}
+ */
+function engineWorkerHeapMb(value) {
+  const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
+  return /^[1-9][0-9]*$/.test(text) ? Number(text) : ENGINE_WORKER_HEAP_MB_DEFAULT;
+}
+
+/**
+ * Milliseconds from now until a worker is killed: the scan's own deadline plus the grace, or, with
+ * no deadline, the hosted scan budget (the one definition, scan-queue-store.js) plus the grace.
+ */
+function engineWorkerKillAfterMs(deadlineMs, graceMs) {
+  // eslint-disable-next-line global-require
+  const { HOSTED_SCAN_BUDGET_MS } = require('./scan-queue-store.js');
+  const untilDeadline = Number.isFinite(deadlineMs) && deadlineMs > 0 ? deadlineMs - Date.now() : HOSTED_SCAN_BUDGET_MS;
+  return Math.max(0, untilDeadline) + graceMs;
+}
+
+// Where engine runs went in THIS process since it started (per process, not shared across the
+// box's processes; it resets on restart). For an operator surface such as /api/platform-status.
+const threadCounts = { worker: 0, fallbackInline: 0, killedDeadline: 0, killedOutOfMemory: 0, workerCrashed: 0 };
+
+/** @returns {{worker: number, fallbackInline: number, killedDeadline: number, killedOutOfMemory: number, workerCrashed: number}} per-process counters */
+function engineThreadCountsPerProcess() {
+  return { ...threadCounts };
+}
+
+/**
+ * runFullEngine on a worker thread. Same options, same return, same rejections:
+ * the engine's synchronous work (38 s for 4,000 files) no longer holds the web
+ * process's event loop (ADR-010 interim; same process, same uid, same memory).
+ * `result.engineMeta.thread` says where it ran: 'worker', or 'fallback-inline'
+ * (with `threadFallbackReason`) when the worker could not START.
+ *
+ * Failure, never a silent pass:
+ *   - the worker could not start (script missing from the bundle, spawn error,
+ *     options not cloneable; nothing has run): the engine runs in-process, as
+ *     before this change, with a console.error naming the reason and the flag
+ *     above. Rejecting here would turn a bundling defect into a degraded
+ *     runTier scan for every paying customer (the 2026-07-01 shape).
+ *   - the worker died after it started (crash, heap limit, process.exit) or
+ *     outlived its deadline plus ENGINE_WORKER_KILL_GRACE_MS (it is terminated):
+ *     reject, with `err.threadKilled` naming the reason. Running the same input
+ *     again on the web process's own thread could kill the web server;
+ *     scan-engine-dispatch handles a rejection exactly like a runFullEngine
+ *     throw (named in the log, runTier fallback, `engineUsed` says so, and it
+ *     stores `engineMeta.threadKilled`), and module callbacks have already fired.
+ *
+ * `onModuleEnd` stays in this thread, called once per finished module in the
+ * caller's async scope. Trust and the carry-suppressed scope are read HERE
+ * (AsyncLocalStorage does not cross threads) and handed over explicitly.
+ * `threadKillGraceMs` and `threadHeapMb` (internal, tests) replace ENGINE_WORKER_KILL_GRACE_MS and the heap limit.
+ *
+ * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number }} opts
+ * @returns {ReturnType<typeof runFullEngine>}
+ */
+function runFullEngineOffThread(opts) {
+  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, ...rest } = opts || {};
+  if (!Array.isArray(rest.fileContents)) {
+    return Promise.reject(new TypeError('fileContents must be an array of { path, content }'));
+  }
+  const carry = carriesSuppressed();
+  const effectiveTrust = trust || scopedTrust();
+  const data = { ...rest, ...(effectiveTrust ? { trust: effectiveTrust } : {}) };
+  const notify = typeof onModuleEnd === 'function' ? AsyncResource.bind(onModuleEnd) : null;
+  // Runs in the caller's async scope (bound now), so the in-process engine sees the same trust and carry scope.
+  const inline = AsyncResource.bind((reason) => {
+    threadCounts.fallbackInline += 1;
+    // eslint-disable-next-line no-console
+    console.error(`[engine-thread] cannot run the engine on a worker thread (${reason}); running it in-process`);
+    return runFullEngine({ ...rest, onModuleEnd, trust }).then((result) => {
+      result.engineMeta = { ...(result.engineMeta || {}), thread: 'fallback-inline', threadFallbackReason: reason };
+      return result;
+    });
+  });
+  const killAfterMs = engineWorkerKillAfterMs(
+    rest.deadlineMs,
+    Number.isFinite(threadKillGraceMs) && threadKillGraceMs >= 0 ? threadKillGraceMs : ENGINE_WORKER_KILL_GRACE_MS,
+  );
+
+  return new Promise((resolve, reject) => {
+    let worker;
+    let ready = false;
+    let settled = false;
+    let killTimer = null;
+    const settle = (fn) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      // Always end the thread (an engine that left a timer open must not keep it alive), then answer.
+      Promise.resolve(worker && worker.terminate())
+        .catch((err) => { console.warn(`[engine-thread] terminate failed: ${err && err.message ? err.message : err}`); })
+        .then(fn);
+    };
+    const killed = (counter, why) => {
+      threadCounts[counter] += 1;
+      const err = new Error(`engine worker thread ended before finishing: ${why}`);
+      err.threadKilled = why;
+      return err;
+    };
+    const lost = (why, oom) => settle(() => {
+      if (!ready) { inline(why).then(resolve, reject); return; }
+      reject(killed(oom ? 'killedOutOfMemory' : 'workerCrashed', why));
+    });
+
+    try {
+      // turbopackIgnore: the bundler would treat this as a bundled worker entry and fail on every
+      // module the guessed path could be; the file is loaded by Node at runtime, from disk.
+      worker = new Worker(/* turbopackIgnore: true */ resolveEngineThreadScript(), {
+        workerData: data,
+        resourceLimits: { maxOldGenerationSizeMb: engineWorkerHeapMb(threadHeapMb) },
+      });
+    } catch (err) {
+      settled = true;
+      worker = undefined;
+      inline(err && err.message ? err.message : String(err)).then(resolve, reject);
+      return;
+    }
+    killTimer = setTimeout(() => {
+      settle(() => {
+        threadCounts.killedDeadline += 1;
+        const err = new Error('engine worker exceeded its deadline: not checked');
+        err.threadKilled = `no result ${Math.round(killAfterMs / 1000)} s after the scan started (deadline plus grace)`;
+        reject(err);
+      });
+    }, killAfterMs);
+    killTimer.unref();
+    worker.on('message', (msg) => {
+      if (!msg || settled) return;
+      if (msg.type === 'ready') { ready = true; return; }
+      if (msg.type === 'module') {
+        if (notify) {
+          try { notify(msg.envelope); } catch { /* error-ok: a failing progress hook never stops the scan (as in-process) */ }
+        }
+        return;
+      }
+      if (msg.type === 'done') { settle(() => { threadCounts.worker += 1; resolve(adoptThreadResult(msg.result, carry)); }); return; }
+      if (msg.type === 'error') {
+        const Ctor = msg.name === 'TypeError' ? TypeError : Error;
+        settle(() => reject(new Ctor(msg.message)));
+      }
+    });
+    worker.on('error', (err) => lost(err && err.message ? err.message : String(err), Boolean(err) && err.code === 'ERR_WORKER_OUT_OF_MEMORY'));
+    worker.on('messageerror', (err) => lost(`unreadable message: ${err && err.message ? err.message : err}`));
+    worker.on('exit', (code) => lost(`exited with code ${code}`));
+  });
+}
+
 module.exports = {
   runFullEngine,
+  runFullEngineOffThread,
+  resolveEngineThreadScript,
+  engineThreadCountsPerProcess,
+  engineWorkerHeapMb,
+  engineWorkerKillAfterMs,
+  ENGINE_WORKER_KILL_GRACE_MS,
+  ENGINE_WORKER_HEAP_MB_DEFAULT,
+  validateModuleList,
+  scopedModulesMeta,
   translateResult,
   // Exposed for tests
   translateSummary,

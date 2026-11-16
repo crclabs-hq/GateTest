@@ -37,6 +37,18 @@
  *   warning: ALTER TABLE ... ADD CONSTRAINT without NOT VALID
  *   info:    TRUNCATE                               — destructive, rarely wanted
  *
+ * Postgres privileges (#17804, src/core/pg-privileges.js):
+ *   warning: pg-untrusted-extension  — CREATE EXTENSION of one PostgreSQL does not
+ *            mark trusted (generated list: src/core/pg-trusted-extensions.json),
+ *            run by a role the repo shows is not a superuser, unless the repo
+ *            installs it in template1
+ *   warning: pg-open-connect         — CREATE DATABASE with no REVOKE CONNECT ... FROM PUBLIC
+ *   warning: pg-rls-dump-role        — the repo enables RLS, a non-schema-only pg_dump in a
+ *            shell script runs as a role KNOWN to lack BYPASSRLS, and the script ignores
+ *            pg_dump's exit status (visible failure: info). pg_dump errors in that case;
+ *            it never dumps zero rows
+ *   info:    NOT CHECKED lines when the role cannot be resolved (never clean)
+ *
  * Pattern-keyed names (`sql:drop-column:<rel>:<line>` etc.) so the
  * memory module can cluster fixes over time.
  *
@@ -50,6 +62,10 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { findMigrationDirs, isUnderMigrationDir } = require('../core/migration-dirs');
+const { CONFIG_EXT_RE } = require('../core/pg-privileges');
+const { pgFindings, codeSqlOf } = require('../core/pg-checks');
+const PG_ABSENCE_RULES = new Set(['pg-open-connect', 'pg-rls-dump-role', 'pg-untrusted-extension']);
+const { isShellScript } = require('../core/shell-files');
 
 class SqlMigrationsModule extends BaseModule {
   constructor() {
@@ -57,14 +73,19 @@ class SqlMigrationsModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const files = this._findMigrations(projectRoot);
 
     if (files.length === 0) {
       result.addCheck('sql:no-files', true, {
         severity: 'info',
-        message: 'No SQL migration files found — skipping',
+        message: 'No SQL migration files found — skipping the migration rules',
       });
+      // SQL that lives in application code (a provisioner that runs CREATE
+      // DATABASE through client.query) is still read: no migration tree is
+      // not "no SQL".
+      this._pgPrivileges([], projectRoot, result);
       return;
     }
 
@@ -78,10 +99,42 @@ class SqlMigrationsModule extends BaseModule {
       totalIssues += this._scanFile(file, projectRoot, result);
     }
 
+    totalIssues += this._pgPrivileges(files, projectRoot, result);
+
     result.addCheck('sql:summary', true, {
       severity: 'info',
       message: `SQL migration scan: ${files.length} file(s), ${totalIssues} issue(s)`,
     });
+  }
+
+  // Postgres privilege rules (#17804): untrusted CREATE EXTENSION, CREATE
+  // DATABASE without REVOKE CONNECT, row-level security with a pg_dump role that
+  // lacks BYPASSRLS (SQL in application code is read through sql-in-code.js). Logic lives in src/core/pg-privileges.js; this only gathers the
+  // files (one shared walk) and reports.
+  _pgPrivileges(migrations, projectRoot, result) {
+    const files = { migrations, allSql: [], configs: [], scripts: [], units: [], source: [] };
+    for (const f of this._collectFiles(projectRoot, ['*'])) {
+      const rel = repoRelative(projectRoot, f);
+      if (this._isTestPath(rel)) continue;
+      if (/\.sql$/i.test(f)) files.allSql.push(f);
+      else if (/\.(?:[cm]?[jt]s|tsx)$/i.test(f)) files.source.push(f);
+      if (/\.service$/i.test(f)) files.units.push(f);
+      else if (isShellScript(f, rel)) files.scripts.push(f);
+      if (CONFIG_EXT_RE.test(rel)) files.configs.push(f);
+    }
+    let n = 0;
+    const codeSql = codeSqlOf(projectRoot, files.source, (t) => this._maskedLines(t));
+    for (const f of pgFindings(projectRoot, files, codeSql)) {
+      const unchecked = f.id.endsWith('-unchecked');
+      const details = { severity: f.severity, file: f.file, line: f.line, message: f.message, suggestion: f.suggestion };
+      const name = `sql:${f.id}:${f.file}:${f.line}`;
+      // These three conclude a privilege/REVOKE/role is ABSENT from the repository: on a partial tree
+      // (src/core/tree-coverage.js) the statement that grants it may be in an unread file.
+      if (PG_ABSENCE_RULES.has(f.id)) { if (this._absence(result, this._cfg, name, details, 'pg-privileges')) n += 1; continue; }
+      result.addCheck(name, false, details);
+      if (!unchecked) n += 1;
+    }
+    return n;
   }
 
   _findMigrations(projectRoot) {
@@ -187,7 +240,10 @@ class SqlMigrationsModule extends BaseModule {
       const addCol = upper.match(/ADD\s+COLUMN\s+\S+\s+([^,;]+)/);
       if (addCol) {
         const defn = addCol[1];
-        if (/\bNOT\s+NULL\b/.test(defn) && !/\bDEFAULT\b/.test(defn)) {
+        // serial types and identity columns carry their own default (a sequence
+        // backfills every existing row), so NOT NULL there is safe.
+        const implicitDefault = /\b(?:SMALL|BIG)?SERIAL(?:[248])?\b/.test(defn) || /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/.test(defn);
+        if (/\bNOT\s+NULL\b/.test(defn) && !/\bDEFAULT\b/.test(defn) && !implicitDefault) {
           issues += this._flag(result, `sql:add-notnull-no-default:${rel}:${i + 1}`, {
             severity: 'error',
             file: rel,
@@ -311,9 +367,26 @@ class SqlMigrationsModule extends BaseModule {
     const text = lines.join('\n');
     const rebuilt = new Set();
 
+    // The idiom by what it DOES, not what the shadow is called (#17805: Tallrig
+    // 0247 names it `dns_audit_log_new`): table A is renamed to B, the file
+    // copied ALL of B's rows into A (`INSERT ... INTO A ... FROM B`, no WHERE,
+    // LIMIT, JOIN, DISTINCT or GROUP BY), so a DROP of B lost nothing. The copy is the evidence; a rename with no copy is not it.
+    let m;
+    const anyRenameRe = /ALTER\s+TABLE\s+(?:`|"|\[)?([A-Za-z_][\w]*)(?:`|"|\])?\s+RENAME\s+TO\s+(?:`|"|\[)?([A-Za-z_][\w]*)/gi;
+    while ((m = anyRenameRe.exec(text)) !== null) {
+      const from = m[1];
+      const to = m[2];
+      if (from.toLowerCase() === to.toLowerCase()) continue;
+      const copyRe = new RegExp(`INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+(?:\`|"|\\[)?${from}(?:\`|"|\\])?([^;]*?)\\bFROM\\s+(?:\`|"|\\[)?${to}(?:\`|"|\\])?(?![\\w])([^;]*)`, 'i');
+      // An unconditional copy only: a WHERE / LIMIT / JOIN / GROUP BY after the FROM, or a DISTINCT, drops rows, so
+      // the later DROP does lose data. (A WHERE inside a select-list subquery,
+      // before the FROM, is not a filter on the copy.)
+      const cm = copyRe.exec(text);
+      if (cm && !/\b(?:WHERE|LIMIT|JOIN|GROUP\s+BY|HAVING|UNION|EXCEPT|INTERSECT)\b/i.test(cm[2]) && !/\bDISTINCT\b/i.test(cm[1])) rebuilt.add(to.toLowerCase());
+    }
+
     const createRe = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`|"|\[)?(?:__new_|new_)([A-Za-z_][\w]*)/gi;
     const created = new Set();
-    let m;
     while ((m = createRe.exec(text)) !== null) {
       created.add(m[1].toLowerCase());
     }

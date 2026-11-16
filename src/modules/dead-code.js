@@ -6,11 +6,12 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-const { buildDeadCodeIndex } = require('./dead-code-index');
+const { buildDeadCodeIndex, scanRootIsSubtree } = require('./dead-code-index');
 const { isEntryPoint, manifestEntrypoints, isFrameworkExport } = require('../core/entrypoints');
 const { buildImportGraph, reverseGraph, JS_EXTS } = require('../core/import-graph');
 const { pythonImporters } = require('../core/python-imports');
 const { parseExportsWithAcorn } = require('./dead-code-extractor');
+const { isPartialTree, partialTreeCounts } = require('../core/tree-coverage');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -81,8 +82,23 @@ class DeadCodeModule extends BaseModule {
     const reach = this._buildReach(files, projectRoot);
 
     let totalIssues = 0;
-    totalIssues += this._flagUnusedExports(index, result, ignorePatterns);
-    totalIssues += this._flagOrphanedFiles(index, result, ignorePatterns, reach);
+    if (scanRootIsSubtree(projectRoot)) {
+      result.addCheck('dead-code:subtree-not-checked', true, {
+        severity: 'info',
+        notChecked: true,
+        message: 'Unused-export and orphaned-file checks not run: the scan path is a subdirectory of a repository, so importers outside it are invisible. Scan the repository root to check them.',
+      });
+    } else if (isPartialTree(config)) {
+      // "Nothing imports it" is an ABSENCE: the importer may be in a file this run never read.
+      result.addCheck('dead-code:partial-tree-not-checked', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `Unused-export and orphaned-file checks NOT run: ${partialTreeCounts(config)}, so importers in unread files are invisible.`,
+      });
+    } else {
+      totalIssues += this._flagUnusedExports(index, result, ignorePatterns);
+      totalIssues += this._flagOrphanedFiles(index, result, ignorePatterns, reach);
+    }
     totalIssues += this._flagCommentedOutBlocks(files, projectRoot, result, ignorePatterns);
 
     result.addCheck('dead-code:summary', true, {

@@ -20,34 +20,27 @@
  * (`{file, line, text, reason}`) so every reporter can say the line did
  * nothing — an empty token must never mean "everything" (Doctrine #1).
  *
- * Matching is case-insensitive on module/rule; globs use a minimal glob→regex
- * (`*` = any non-slash run, `**` = any run incl. slashes, `?` = one char).
+ * Matching is case-insensitive on module/rule; globs use a bounded matcher, no
+ * regular expression (`*` = any non-slash run, `**` = any run incl. slashes, `?` = one
+ * non-slash char). A glob longer than 1,024 characters is not applied and is
+ * returned in `warnings`.
  * Pure — no I/O beyond the single file read in load(); parse() takes text.
  */
 
 const fs = require('fs');
 const path = require('path');
 const { toPosix } = require('./repo-path');
+const { compileIgnoreGlob, MAX_PATTERN } = require('./glob-match');
 
 const IGNORE_FILENAME = '.gatetestignore';
 
-function _globToRegExp(glob) {
-  // Escape regex metachars except our glob tokens, then expand tokens.
-  let re = '';
-  for (let i = 0; i < glob.length; i += 1) {
-    const c = glob[i];
-    if (c === '*') {
-      if (glob[i + 1] === '*') { re += '.*'; i += 1; } // ** → any incl. /
-      else re += '[^/]*';                              // *  → any non-/
-    } else if (c === '?') {
-      re += '[^/]';
-    } else if ('/.+^${}()|[]\\'.includes(c)) {
-      re += '\\' + c;
-    } else {
-      re += c;
-    }
-  }
-  return new RegExp('^' + re + '$', 'i');
+/**
+ * Compile an ignore glob without ever building a regular expression from its text (a line
+ * from the scanned repo: `a*a*a*a*b` stalled the regex engine). The matcher is
+ * glob-match.js `compileIgnoreGlob`, bounded by pattern length x path length.
+ */
+function _compileGlob(glob) {
+  return compileIgnoreGlob(glob);
 }
 
 function _normPath(p) {
@@ -94,19 +87,28 @@ function _parseLine(line) {
         kind: 'moduleRule',
         module: module === '*' ? null : module,
         rule: rule === '*' || rule === '' ? null : rule,
-        fileRe: fileGlob ? _globToRegExp(fileGlob) : null,
+        fileRe: fileGlob ? _compileGlob(fileGlob) : null,
       },
     };
   }
   if (body.includes('/') || body.includes('*') || /\.[a-z0-9]+$/i.test(body)) {
     // bare path/glob form
-    return { rule: { kind: 'path', fileRe: _globToRegExp(body) } };
+    return { rule: { kind: 'path', fileRe: _compileGlob(body) } };
   }
   // bare word → whole module. It must name one: a token with no letters or
   // digits (`[[[`, `@@@`) names nothing, and "nothing" must not mean "all".
   const module = _normToken(body);
   if (module === '') return { reason: 'does not name a module, rule or path' };
-  return { rule: { kind: 'moduleRule', module, rule: null, fileRe: fileGlob ? _globToRegExp(fileGlob) : null } };
+  return { rule: { kind: 'moduleRule', module, rule: null, fileRe: fileGlob ? _compileGlob(fileGlob) : null } };
+}
+
+/** A glob over the matcher's bound is not a rule: findings stay visible (the safe direction for a gate), and it is reported. */
+function _overCap(rule) {
+  return !!(rule.fileRe && rule.fileRe.capped);
+}
+
+function _clip(text) {
+  return text.length > 80 ? `${text.slice(0, 80)}...` : text;
 }
 
 /**
@@ -120,7 +122,9 @@ function _parseEntries(entries) {
     const trimmed = text.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const parsed = _parseLine(trimmed);
-    if (parsed.rule) rules.push(parsed.rule);
+    if (parsed.rule && _overCap(parsed.rule)) {
+      warnings.push({ file, line, text: _clip(trimmed), reason: `pattern is longer than ${MAX_PATTERN.toLocaleString('en-US')} characters and was not applied` });
+    } else if (parsed.rule) rules.push(parsed.rule);
     else warnings.push({ file, line, text: trimmed, reason: parsed.reason });
   }
   return { rules, warnings };
@@ -285,4 +289,8 @@ function formatWarning(w) {
   return `${w.file} line ${w.line} ignored (${w.reason}) — it suppresses nothing: ${w.text}`;
 }
 
-module.exports = { parse, load, suggestLine, formatWarning, IGNORE_FILENAME, _globToRegExp };
+// The inline spelling of the ignore line (other tools' markers): its one table
+// lives in foreign-markers.js and is re-exported here, the ignore line's home.
+const foreign = require('./foreign-markers');
+
+module.exports = { parse, load, suggestLine, formatWarning, IGNORE_FILENAME, foreign };

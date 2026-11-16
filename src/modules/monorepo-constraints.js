@@ -26,6 +26,7 @@
 'use strict';
 
 const fs   = require('fs');
+const { honoured } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
@@ -70,6 +71,7 @@ class MonorepoConstraints extends BaseModule {
     if (members.length < 2) {
       result.addCheck('monorepo-constraints:not-monorepo', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No monorepo structure detected (workspaces, apps/, packages/, libs/) — constraint check skipped',
       });
       return;
@@ -111,7 +113,7 @@ class MonorepoConstraints extends BaseModule {
           const stmtIndex = content[m.index] === '\n' ? m.index + 1 : m.index;
           const lineNo    = content.slice(0, stmtIndex).split(/\r?\n/).length;
           const lineText  = lines[lineNo - 1] || '';
-          if (lineText.includes('// monorepo-ok')) continue;
+          if (honoured('monorepo-ok', lineText.includes('// monorepo-ok'))) continue;
 
           let target = null;
           let viaRelative = false;

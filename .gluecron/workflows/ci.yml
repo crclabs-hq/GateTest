@@ -136,6 +136,18 @@ jobs:
             exit 1
           fi
 
+      # Craig 2026-11-04, mandatory for every platform that runs CI: an ADDED
+      # line may not carry an unfinished-work marker, a type or lint escape
+      # hatch, an empty catch or console output (docs/NO-SLOP-RULES.md section
+      # 5; rule `noSlop:banned-line`, src/modules/no-slop-diff.js). The run
+      # exits 1 on an error finding (scanExitCode in src/core/json-output.js
+      # maps gateStatus BLOCKED to gateExitCode 1, src/core/report-schema.js),
+      # so there is no flag to add and no soft-fail. Judged against the
+      # merge-base the step above proved resolves; with no base the rule
+      # prints "not checked" instead of passing quietly.
+      - name: No-Slop banned lines (Craig 2026-11-04, added lines only)
+        run: GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --module noSlop --since origin/main
+
       # GT-P.2 (decision D-7): a living doc changes with the code it covers.
       # docs/LIVING-DOCS.json lists each doc and its globs; a change to covered
       # code must change the doc or carry "Docs-Reviewed: <doc> - <reason>" in a
@@ -210,7 +222,7 @@ jobs:
       # The step stays: it is correct as written and starts hitting when
       # Gluecron fixes the save (the install then only checks the revision).
       - name: Chromium cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: website/.pw
           key: ${{ env.PW_CACHE_KEY }}
@@ -254,6 +266,12 @@ jobs:
       # comes from website/'s install above, so a missing Babel FAILS its
       # tests instead of skipping them (tests/helpers/babel.js). Until
       # 2026-10-25 those 11 suites + 1 test skipped on every gate run.
+      # `2>&1` merges the runner's stderr into the pipe this step already
+      # produces: scripts/run-tests.js writes a "# runner: heartbeat ..." line
+      # there every 30 s, and the runner kills a step silent for 10 minutes
+      # (PR 8591). The exit status is still the test runner's: `set -o pipefail`
+      # plus PIPESTATUS[0] below; the only reader of the tee file is the
+      # `grep -A 14 "^✗ "` below.
       - name: All tests pass
         run: |
           set -o pipefail
@@ -261,7 +279,7 @@ jobs:
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js | tee /tmp/test-suite.tap
+          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -290,8 +308,10 @@ jobs:
       # tests only see it through a stand-in. Same REQUIRE_PG rule as above.
       # Also inbound support mail (GT-F.12): its partial unique index and
       # ON CONFLICT insert had never run on a real server.
-      - name: Admin session and inbound mail SQL hold on a real PostgreSQL
-        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js
+      # The nightly backup script (ADR-009) dumps, verifies and restores against
+      # a real server here too: about 40 s, too slow for the fast suite's 60 s.
+      - name: Admin session, inbound mail, installation store and noise dismissals SQL hold on a real PostgreSQL
+        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js
 
       # The pipelines `gatetest --ci-init` writes for customers (GitHub,
       # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on

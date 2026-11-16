@@ -17,12 +17,12 @@ export const GLUECRON_DOOR_PATH = "/connect/gluecron";
 export const GLUECRON_NOTIFY_TOPIC = "gluecron";
 
 export const GLUECRON_DOOR = {
-  kicker: "Connect · Gluecron",
-  title: "GateTest on Gluecron",
+  kicker: "Connect · Merjax",
+  title: "GateTest on Merjax",
   /** The word beside the unavailable glyph. */
   stateWord: "Not available yet",
   lede:
-    "Better together: one install on your Gluecron repository, and a native merge check instead of a status. GateTest works on its own today through the GitHub App and the CLI.",
+    "Better together: one install on your Merjax repository, and a native merge check instead of a status. GateTest works on its own today through the GitHub App and the CLI.",
   cannotSee: "Cannot see: everything, until this door opens. Use the GitHub App or the CLI today.",
   notify: {
     topic: GLUECRON_NOTIFY_TOPIC,

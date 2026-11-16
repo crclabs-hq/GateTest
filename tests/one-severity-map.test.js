@@ -67,7 +67,7 @@ const keyOf = (f) => `${f.module}|${f.file || ''}|${f.line || ''}|${String(f.mes
 /** Git-host double: serves the fixture through the route's own filter and cap. */
 function gitHostDouble() {
   return {
-    resolveRepoAuth: async () => ({ token: '' }),
+    withoutServerCredential: (_host, _supplied, fn) => fn(),
     resolveBaseBranchSha: async () => ({ sha: 'a'.repeat(40), defaultBranch: 'main', source: 'github' }),
     loadRepoFiles: async (_owner, _repo, _ref, _token, opts = {}) => {
       const keep = FIXTURE.filter((f) => (typeof opts.filter === 'function' ? opts.filter(f.path) : true));
@@ -122,6 +122,7 @@ before(async () => {
     '@/app/lib/gluecron-client': gitHostDouble(),
     '@/app/lib/free-scan-viewer': { resolveFreeScanViewer: async () => ({ signedIn: false, canSignIn: false, login: null, canFix: false }) },
     '@/app/lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gt_customer' },
+    '@/app/lib/password-auth-http': { csrfOk: () => true },
   });
   const events = await readSse(await streamPost({
     json: async () => ({ repo_url: 'https://github.com/expressjs/express' }),

@@ -1,0 +1,85 @@
+[Unit]
+Description=GateTest CI runner (ADR-013): the Gluecron runner agent, one job per process, unprivileged, no production credentials
+Documentation=file:///opt/gatetest-ci/docs/plans/ADR-013-own-ci-runner.md
+After=network-online.target gatetest-ci-nftables.service
+Wants=network-online.target
+# The kernel egress table must be loaded before any job can run (fail closed).
+Requires=gatetest-ci-nftables.service
+# At most 5 starts in 10 minutes, then the unit stays failed (see RestartSec below).
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=gatetest-ci
+Group=gatetest-ci
+WorkingDirectory=/var/lib/gatetest-ci
+
+# ---- Configuration: non-secret values only ---------------------------------------
+# The one-time registration token is NOT here. It reaches the process as a systemd
+# credential (root-owned file, readable only by the start wrapper) and is emptied
+# once the runner has registered (ExecStartPost below).
+Environment=NODE_ENV=production
+Environment=HOME=/var/lib/gatetest-ci/home
+Environment=GLUECRON_URL=https://gluecron.com
+Environment=RUNNER_PORT=3001
+Environment=RUNNER_WORKDIR=/var/lib/gatetest-ci/work
+Environment=RUNNER_STATE_DIR=/var/lib/gatetest-ci/state
+# One job, then exit: the next job starts from a fresh process, a fresh private /tmp
+# and an empty work directory (the agent deletes each job's checkout at /cleanup).
+Environment=RUNNER_SINGLE_JOB=1
+# Site-specific values (RUNNER_PUBLIC_URL, RUNNER_NAME, RUNNER_LABELS, RUNNER_MAX_STEPS)
+# are written by bootstrap.sh from its environment, never typed here.
+EnvironmentFile=/etc/gatetest-ci/runner.env
+LoadCredential=registration.token:/etc/gatetest-ci/registration.token
+ExecStart=/usr/local/libexec/gatetest-ci-runner-start
+ExecStartPost=+/usr/local/libexec/gatetest-ci-forget-token
+# A stale or revoked token makes every start fail: back off, then stop and surface
+# (systemctl --failed) instead of looping every 2 s. Reset with `systemctl reset-failed`.
+Restart=always
+RestartSec=30
+TimeoutStartSec=120
+TimeoutStopSec=30
+KillMode=control-group
+
+# ---- Resources: a build and its tests, never the whole box ----------------------
+# 16 GB host: the job may use 14 GB, with no swap, so a runaway job is killed by the
+# kernel (and reported as exit 137 in the "Runner facts" step) instead of thrashing.
+MemoryMax=14G
+MemorySwapMax=0
+# Run 4 of publish.yml died on a shared runner with pthread_create EAGAIN while
+# launching Chromium: a thread budget that is explicit here and far above a build's.
+TasksMax=16384
+LimitNPROC=16384
+LimitNOFILE=1048576
+LimitCORE=0
+
+# ---- Sandbox: this unit executes untrusted pull-request code ----------------------
+# It runs as an ordinary user with no capabilities, cannot gain any, sees no other
+# user's home, and may write only below /var/lib/gatetest-ci and its own /tmp.
+# Deliberately NOT set: MemoryDenyWriteExecute (Node, Bun and Chromium JIT),
+# RestrictNamespaces (Chromium), PrivateDevices (Chromium needs /dev/shm).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gatetest-ci
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/etc/gatetest-ci -/etc/ssh -/root -/var/lib/gatetest
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+OOMScoreAdjust=500
+
+[Install]
+WantedBy=multi-user.target

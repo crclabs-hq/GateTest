@@ -71,6 +71,7 @@ function NewScanLink({ className, children }: { className: string; children: Rea
 export default function Dashboard() {
   const [customer, setCustomer] = useState<CustomerInfo | null>(null);
   const [loading, setLoading] = useState(true);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   const [data, setData] = useState<DashboardData | null>(null);
   const [expandedScan, setExpandedScan] = useState<string | null>(null);
   const supportMode = useSupportMode();
@@ -99,6 +100,12 @@ export default function Dashboard() {
       if (res.ok) {
         const json = await res.json();
         setData(json);
+      } else if (res.status === 403) {
+        // email_not_verified: this session's address is not verified, so it is not
+        // an account with scans. Show the sign-in card (existing copy), never an
+        // empty "No scans yet".
+        setCustomer(null);
+        setData(null);
       }
     } catch {
       // error-ok — a failed refresh keeps the previous data on screen; this page has no error surface
@@ -110,10 +117,18 @@ export default function Dashboard() {
   }, [customer, loadScans]);
 
   async function logout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    // The support conversation's browser copy belongs to the account that
-    // just signed out (components/support/useSupportChat.ts).
+    // Clear the local support copy FIRST, before any request: a failed
+    // sign-out must not leave it behind (the server keeps the conversation).
     clearSupportCopy(window, (type) => new Event(type));
+    setLogoutError(null);
+    try {
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+      if (!res.ok) throw new Error(String(res.status));
+    } catch {
+      // Still signed in: say so rather than showing a signed-out page.
+      setLogoutError("Sign out failed. You are still signed in; try again.");
+      return;
+    }
     setCustomer(null);
     setData(null);
   }
@@ -185,6 +200,11 @@ export default function Dashboard() {
             </button>
           </div>
         </div>
+        {logoutError && (
+          <p role="alert" className="card p-4 mb-4 border-l-4 border-l-border text-sm text-foreground font-medium">
+            {logoutError}
+          </p>
+        )}
 
         {/* Stats. "Total Spent" is a receipt, shown only when something was
             spent: a "$0" tile on a free account reads as a price tag. */}
@@ -253,7 +273,7 @@ export default function Dashboard() {
                     className="w-full p-5 text-left hover:bg-[var(--background-alt)] transition-colors cursor-pointer"
                   >
                     <div className="flex items-center justify-between mb-2">
-                      <span className="font-mono text-sm font-medium truncate max-w-[60%]">
+                      <span className="font-mono text-sm font-medium truncate max-w-3/5">
                         {scan.repo_url.replace("https://github.com/", "")}
                       </span>
                       <span
@@ -318,7 +338,7 @@ export default function Dashboard() {
                                   }`}
                                 >
                                   <span
-                                    className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-[10px] ${
+                                    className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-2xs ${
                                       status === "passed"
                                         ? "bg-green-100 text-green-700"
                                         : status === "failed"

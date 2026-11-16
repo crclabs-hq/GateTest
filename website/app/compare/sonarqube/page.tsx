@@ -4,8 +4,10 @@ import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "GateTest vs SonarQube — one gate, no server to run, per-run pricing",
   description:
     `GateTest replaces SonarQube with ${TOTAL_MODULES} AI-powered modules, AI auto-fix PRs at the Scan + Fix tier and above, and per-scan pricing. No complex setup. No per-seat licensing. Just results.`,
@@ -29,7 +31,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const faqItems = [
   {
@@ -112,9 +114,7 @@ export default function SonarQubePage() {
         }
         actions={
           <>
-            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
-              Scan My Repo — From $29
-            </Link>
+            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
             <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -128,7 +128,7 @@ export default function SonarQubePage() {
         <section className="mb-16">
           <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[560px]">
+            <table className="v2-table min-w-140">
               <thead>
                 <tr>
                   <th>Feature</th>
@@ -228,12 +228,7 @@ export default function SonarQubePage() {
             no config files, no per-seat pricing. One-time payment per scan.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <Link
-              href="/playground"
-              className="btn-cta inline-flex items-center justify-center px-8 py-4"
-            >
-              Scan My Repo — From $29
-            </Link>
+            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
             <Link
               href="/"
               className="btn-secondary inline-flex items-center justify-center px-8 py-4"
@@ -241,9 +236,9 @@ export default function SonarQubePage() {
               See All Features
             </Link>
           </div>
-          <p className="text-muted text-xs mt-6">
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
-          </p>
+          </p></PaidOnly>
         </section>
         <ComparisonReviewed slug="sonarqube" />
       </div>

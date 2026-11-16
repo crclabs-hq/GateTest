@@ -12,7 +12,7 @@
  * shape the old file had and the new one must not.
  */
 
-const { describe, it, before, after } = require('node:test');
+const { describe, it, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -128,7 +128,9 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
       '../../../lib/admin-auth': auth,
       '@/app/lib/admin-guard': guard,
       '@/app/lib/site-url': { SITE_URL: 'https://gatetest.example' },
+      '@/app/lib/control/stores/heartbeats': { beat: async () => ({ state: 'ok' }) },
       '@/app/lib/engine-models': { CHEAP_MODEL: 'cheap-model' },
+      '@/app/lib/watch-tick-calls': require(path.join(LIB, 'watch-tick-calls.js')),
       '@/app/lib/anthropic-config': { apiUrl: () => 'http://127.0.0.1:9/never', apiVersion: () => 'x' },
       '@/app/lib/server-spend-guard': {
         checkServerSpend: async () => ({ allowed: false, spentMicros: 0, ceilingMicros: 0, reason: 'test' }),
@@ -241,7 +243,7 @@ describe('4. KeysTab never shows "Loading..." forever or "No keys" on a failed r
     assert.match(src, /\{keysLoadError \? \(/);
   });
   it('revoke checks the response', () => {
-    assert.match(src, /const res = await fetch\(`\/api\/admin\/keys\?revoke=/);
+    assert.match(src, /const res = await fetchStep\(`\/api\/admin\/keys\?revoke=/);
     assert.match(src, /setRevokeError\(`Revoke \$\{id\} failed — \$\{httpFailure\(res, data\)\}/);
   });
 });
@@ -388,6 +390,9 @@ describe('7. LiveScanFeed reconnects with backoff and says what is true', () => 
 // ─── 8. admin-platforms — a DB failure is not an empty registry ─────────────
 
 describe('8. listAdminPlatforms propagates a read failure', () => {
+  const ledger = require('./helpers/schema-ledger');
+  beforeEach(() => ledger.at(1)); // admin_platforms is the migration runner's (ADR-003)
+  afterEach(() => ledger.reset());
   const load = (getDb) => loadTs(path.join(LIB, 'admin-platforms.ts'), { './db': { getDb } });
 
   it('DATABASE_URL unset → rejects with the reason (was: resolved [])', async () => {
@@ -397,7 +402,6 @@ describe('8. listAdminPlatforms propagates a read failure', () => {
 
   it('query error → rejects with the reason', async () => {
     const lib = load(() => fakeSql((q) => {
-      if (q.startsWith('CREATE TABLE')) return [];
       throw new Error('permission denied for table admin_platforms');
     }));
     await assert.rejects(lib.listAdminPlatforms(), /permission denied/);
@@ -406,6 +410,14 @@ describe('8. listAdminPlatforms propagates a read failure', () => {
   it('control: a readable empty registry is still []', async () => {
     const lib = load(() => fakeSql(() => []));
     assert.deepEqual(await lib.listAdminPlatforms(), []);
+  });
+
+  it('schema behind the migration runner → rejects schema not checked, zero queries (never an empty registry)', async () => {
+    ledger.at(0);
+    let queries = 0;
+    const lib = load(() => fakeSql(() => { queries += 1; return []; }));
+    await assert.rejects(lib.listAdminPlatforms(), /schema not checked/);
+    assert.equal(queries, 0);
   });
 
   it('PlatformsTab renders a failed GET instead of "No admin platforms registered yet"', () => {
@@ -464,5 +476,29 @@ describe('10. FleetIntelligencePanel shows the route note as not-checked', () =>
     assert.ok(noteIdx !== -1 && noteIdx < emptyIdx, 'the note branch must come before the empty branch');
     assert.match(src, /Not checked — \{data\.note\}/);
     assert.match(src, /setError\(`HTTP \$\{res\.status\}: /);
+  });
+});
+
+// ─── 10. admin-github-profiles — a schema behind the runner is never "no accounts" ──
+
+describe('10. admin-github-profiles answers not-checked, never an empty list, behind the schema', () => {
+  const ledger = require('./helpers/schema-ledger');
+  beforeEach(() => ledger.at(1));
+  afterEach(() => ledger.reset());
+  const load = (getDb) => loadTs(path.join(LIB, 'admin-github-profiles.ts'), { './db': { getDb } });
+
+  it('schema at 0: list is store_unavailable, add/remove are ok:false, zero queries', async () => {
+    ledger.at(0);
+    let queries = 0;
+    const lib = load(() => fakeSql(() => { queries += 1; return []; }));
+    assert.deepEqual(await lib.listGitHubProfiles(), { ok: false, reason: 'store_unavailable' });
+    assert.equal((await lib.addGitHubProfile('l', 't', null, [])).ok, false);
+    assert.equal((await lib.removeGitHubProfile(1)).ok, false);
+    assert.equal(queries, 0);
+  });
+
+  it('control: a current schema lists an empty table as ok with no profiles', async () => {
+    const lib = load(() => fakeSql(() => []));
+    assert.deepEqual(await lib.listGitHubProfiles(), { ok: true, profiles: [] });
   });
 });

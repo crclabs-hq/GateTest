@@ -90,3 +90,54 @@ describe('webhook installation resolution (GT-F.66)', () => {
     assert.strictEqual(r.source, 'not_checked');
   });
 });
+
+describe('account_login trust (GT-F.66 follow-up)', () => {
+  it('matching account_login: trusted source, case-insensitive', async () => {
+    const r = await ingest({}, fakeSql([{ installation_id: '901', account_login: 'alice' }]));
+    assert.deepStrictEqual(r.body.installation, { id: '901', source: 'store_account_login' });
+  });
+
+  it('mismatched account_login is never trusted (hint label, not the trusted one)', async () => {
+    const r = await ingest({}, fakeSql([{ installation_id: '902', account_login: 'mallory' }]));
+    assert.strictEqual(r.body.installation.source, 'store_customer_login');
+  });
+
+  it('null account_login: hint label unchanged', async () => {
+    const r = await ingest({}, fakeSql([{ installation_id: '903', account_login: null }]));
+    assert.deepStrictEqual(r.body.installation, { id: '903', source: 'store_customer_login' });
+  });
+
+  it('unreadable store: still not_checked with the fixed reason', async () => {
+    const r = await ingest({}, fakeSql([], { throws: new Error('boom secret') }));
+    assert.strictEqual(r.body.installation.reason, 'installation store unreadable');
+    assert.ok(!JSON.stringify(r.body).includes('boom secret'));
+  });
+
+  it('SQL is parameterised and excludes rows whose account_login names someone else', async () => {
+    const sql = fakeSql([]);
+    await resolveWebhookInstallation({ payload: {}, owner: 'Alice', sql });
+    const q = sql.calls[0];
+    assert.ok(q.values.includes('Alice'));
+    assert.ok(!q.text.includes('Alice'));
+    assert.match(q.text, /account_login IS NULL AND LOWER\(customer_login\)/);
+  });
+});
+
+describe('installation inspector yields account.login (GT-F.66 writer)', () => {
+  const adoptionRef = require(path.join(lib, 'adoption-ref.js'));
+  const gh = (status, data) => ({ createAppJwt: () => 'x', githubApi: async () => ({ status, data }) });
+
+  it('verified install returns account.login; the bare verifier is unchanged', async () => {
+    const ok = await adoptionRef.makeInstallationInspector(gh(200, { id: 777, account: { login: 'acme' } }))('777');
+    assert.deepStrictEqual(ok, { verdict: 'verified', accountLogin: 'acme' });
+    assert.strictEqual(await adoptionRef.makeInstallationVerifier(gh(200, { id: 777, account: { login: 'acme' } }))('777'), 'verified');
+    assert.deepStrictEqual(await adoptionRef.makeInstallationInspector(gh(200, { id: 777 }))('777'), { verdict: 'verified', accountLogin: null });
+  });
+
+  it('every failure stores null (control)', async () => {
+    assert.deepStrictEqual(await adoptionRef.makeInstallationInspector(gh(404, { account: { login: 'x' } }))('777'), { verdict: 'not_verified', accountLogin: null });
+    assert.deepStrictEqual(await adoptionRef.makeInstallationInspector(gh(500, {}))('777'), { verdict: 'not_checked', accountLogin: null });
+    const boom = { createAppJwt: () => { throw new Error('no key'); }, githubApi: async () => ({ status: 200, data: { id: 777, account: { login: 'acme' } } }) };
+    assert.deepStrictEqual(await adoptionRef.makeInstallationInspector(boom)('777'), { verdict: 'not_checked', accountLogin: null });
+  });
+});

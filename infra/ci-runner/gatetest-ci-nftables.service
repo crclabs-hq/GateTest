@@ -1,0 +1,26 @@
+[Unit]
+Description=GateTest CI runner egress wall (ADR-013): the runner user cannot reach private or metadata addresses
+Wants=network-pre.target
+Before=network-pre.target
+ConditionPathExists=/etc/gatetest-ci/nftables.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/gatetest-ci/nftables.conf
+ExecReload=/usr/sbin/nft -f /etc/gatetest-ci/nftables.conf
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

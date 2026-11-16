@@ -11,6 +11,7 @@
  * written on one OS silently not matching on the other). Every module reaches
  * for `repoRelative()` instead, and the answer is `/`-joined on every OS.
  */
+const fs = require('fs');
 const path = require('path');
 
 /**
@@ -32,7 +33,16 @@ function toPosix(p) {
  * @returns {string}
  */
 function repoRelative(root, abs) {
-  return toPosix(path.relative(root, abs));
+  const rel = path.relative(root, abs);
+  if (rel !== '..' && !rel.startsWith('..' + path.sep)) return toPosix(rel);
+  // Outside the root as spelled: a symlinked root (macOS /var -> /private/var)
+  // against a tool that reports the real path. Compare real paths before
+  // reporting the file as outside the repo.
+  try {
+    return toPosix(path.relative(fs.realpathSync(root), fs.realpathSync(abs)));
+  } catch {
+    return toPosix(rel); // error-ok — a path that does not exist keeps the lexical answer
+  }
 }
 
 module.exports = { repoRelative, toPosix };

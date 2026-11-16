@@ -5,14 +5,18 @@ import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import FindingsPanel, { type Finding } from "@/app/components/FindingsPanel";
+import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components/ForensicFindingsTable";
+import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
+import { IconLock } from "@/app/components/v2/Icons";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
+import { decideScanLink, paramsFromSearch } from "./scan-link";
 
 interface ModuleResult {
   name: string;
@@ -44,7 +48,7 @@ interface ScanResult {
   canRetry?: boolean;
   fixableIssues?: FixableIssue[];
   /** What the engine actually covered — /api/scan/run `coverage`. */
-  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null };
+  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null; licensedNotChecked?: { module: string; label: string; reason: string }[] };
   /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
   partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
   checked?: "full" | "partial" | "not_checked";
@@ -171,13 +175,13 @@ export default function ScanStatus() {
 
   const [params, setParams] = useState<{ id: string; repo: string; tier: string }>({ id: "", repo: "", tier: "quick" });
 
+  // False until the URL has been read: the empty initial params above are
+  // "unknown", not "no scan" (a paid redirect used to land on "No scan found").
+  const [paramsRead, setParamsRead] = useState(false);
+
   useEffect(() => {
-    const sp = new URLSearchParams(window.location.search);
-    setParams({
-      id: sp.get("session_id") || sp.get("id") || "",
-      repo: sp.get("repo") || decodeURIComponent(sp.get("repo_url") || ""),
-      tier: sp.get("tier") || "quick",
-    });
+    setParams(paramsFromSearch(window.location.search));
+    setParamsRead(true);
   }, []);
 
   // Timer
@@ -190,7 +194,7 @@ export default function ScanStatus() {
   // Setup the in-progress module grid from the REAL registry (the hosted
   // MCP manifest is generated from src/core/registry.js). The previous list
   // hand-typed 22 names, 7 of which are not GateTest modules at all, and
-  // showed "Module 3 of 22" for a 122-module scan (2026-08-18 audit).
+  // showed "Module 3 of 22" for a full-engine scan (2026-08-18 audit).
   useEffect(() => {
     if (!params.tier) return;
     const names = params.tier === "quick"
@@ -225,7 +229,10 @@ export default function ScanStatus() {
   useEffect(() => {
     if (scanTriggered.current) return;
 
-    if (!params.repo && params.id) {
+    const decision = decideScanLink(params, paramsRead);
+    if (decision === "waiting") return;
+
+    if (decision === "lookup") {
       fetch(`/api/scan/status?id=${params.id}`)
         .then((res) => res.json())
         .then((data) => {
@@ -248,7 +255,7 @@ export default function ScanStatus() {
       return;
     }
 
-    if (!params.repo) {
+    if (decision === "none") {
       // No session id and no repo: nothing can ever start, so never show a
       // progress bar (Bible Forbidden #4 — the page must not sit at 5%).
       setNoScan(true);
@@ -260,7 +267,7 @@ export default function ScanStatus() {
     // fire its own POST as well, so two paid runs raced each other and the
     // second could re-charge on a session the first had not yet completed.
     scanTriggered.current = true;
-  }, [params]);
+  }, [params, paramsRead]);
 
   const formatTime = (s: number) => s >= 60 ? `${Math.floor(s / 60)}m ${(s % 60).toString().padStart(2, "0")}s` : `${s}s`;
 
@@ -434,8 +441,8 @@ export default function ScanStatus() {
           {params.repo && (
             <p className="text-sm text-muted font-mono">{params.repo}</p>
           )}
-          <p className="mt-2 text-xs text-muted">
-            🔒 Your source is held only while the scan runs and never stored; findings stay in your scan history.
+          <p className="mt-2 text-xs text-muted flex items-center justify-center gap-1.5">
+            <IconLock size={12} className="shrink-0" />Your source is held only while the scan runs and never stored; findings stay in your scan history.
           </p>
           {/* Not checked — a fallback engine or the file cap must never wear "All Clear" unqualified. */}
           {cut && (
@@ -672,6 +679,15 @@ export default function ScanStatus() {
               </div>
             )}
 
+            {/* Forensic modules (forensicStub, errorSwallow) get their own table */}
+            {scanResult && scanResult.modules.some((m) => isForensicModule(m.name)) && (
+              <ForensicFindingsTable
+                state={isFailed ? "failed" : isComplete ? "complete" : "scanning"}
+                rows={forensicRowsFromModules(scanResult.modules)}
+                error={scanResult.error}
+              />
+            )}
+
             {/* Beautiful findings panel — severity, file:line, filter, search */}
             {scanResult && scanResult.modules.length > 0 && (
               <FindingsPanel
@@ -780,7 +796,7 @@ export default function ScanStatus() {
                               or paste a one-shot PAT instead &rarr;
                             </button>
                           </div>
-                          <p className="text-[11px] text-muted">
+                          <p className="text-2xs text-muted">
                             Sign-in uses GitHub OAuth — we get a token scoped to your repos,
                             you stay in control. See <Link href="/trust" className="text-accent-light hover:underline">/trust</Link>.
                           </p>
@@ -800,7 +816,7 @@ export default function ScanStatus() {
                             placeholder="ghp_… or github_pat_…"
                             className="w-full px-3 py-2 rounded-lg border border-border bg-[var(--surface-solid)]text-sm font-mono"
                           />
-                          <p className="text-[11px] text-muted mt-2 leading-relaxed">
+                          <p className="text-2xs text-muted mt-2 leading-relaxed">
                             Used <strong>only for this one fix request</strong>, never persisted,
                             never logged. Generate one at{" "}
                             <a
@@ -973,7 +989,7 @@ export default function ScanStatus() {
                       disabled={upgradingToFix}
                       className="group relative p-5 rounded-lg border-2 border-accent bg-[var(--surface-solid)]hover:bg-accent/5 hover:shadow-lg transition-all text-left ring-2 ring-accent/20 disabled:opacity-60"
                     >
-                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-[10px] font-bold uppercase tracking-wider">
+                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-2xs font-bold uppercase tracking-wider">
                         Most popular
                       </div>
                       <p className="text-xs uppercase tracking-wider text-accent font-semibold mb-1 mt-1">Recommended for you</p>

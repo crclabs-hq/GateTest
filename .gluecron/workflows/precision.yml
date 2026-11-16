@@ -394,7 +394,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 3
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: precision-corpus
           path: .gatetest-precision/artifact
@@ -483,3 +483,5 @@ jobs:
             exit 1
           fi
           echo "every selected part ran to the end and passed (job=$JOB)"
+# Schedule re-sync (2026-10-31): Gluecron had never fired this file's cron (its stored
+# schedule list was never populated); a push touching the file re-syncs it. See docs/ops/off-github.md.

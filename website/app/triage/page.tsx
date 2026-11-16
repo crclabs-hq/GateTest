@@ -4,6 +4,8 @@ import Section from "../components/site/Section";
 import { SITE_URL, SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { distribution, GITHUB_ACTION_MARKETPLACE_URL, NPM_CLI_URL, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 
 /**
  * Public marketing page for the Triage workflow.
@@ -188,7 +190,7 @@ const STAGE_ICONS = [
 const PANEL = "rounded-2xl border border-panel-border bg-panel text-panel-foreground";
 const VERDICT = "rounded-lg border border-teal-400/30 bg-teal-500/10";
 const EYEBROW =
-  "inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-[var(--surface-solid)] text-[10px] text-muted font-mono uppercase tracking-widest mb-4";
+  "inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-[var(--surface-solid)] text-2xs text-muted font-mono uppercase tracking-widest mb-4";
 
 function LiveScanCounter() {
   // Placeholder — reads from /api/scan/stats if it eventually exists.
@@ -213,14 +215,14 @@ export default function TriagePage() {
     operatingSystem: "Web, Linux, macOS",
     description:
       "GateTest Triage runs source, server, and browser scans in parallel and applies a 9-rule cascade to localise the bug to one layer.",
-    offers: {
+    offers: offersWhenOpen({
       "@type": "Offer",
       name: "Quick Scan",
-      description: "Triage itself runs from the operator console; the $29 Quick scan is the self-serve entry point.",
-      price: "29",
+      description: "Triage itself runs from the operator console; the Quick scan is the self-serve entry point.",
+      price: schemaPrice("quick"),
       priceCurrency: "USD",
       url: `${SITE_URL}/scan`,
-    },
+    }),
     url: `${SITE_URL}/triage`,
     publisher: {
       "@type": "Organization",
@@ -252,12 +254,7 @@ export default function TriagePage() {
           lede="Three scans in parallel — source, server, browser — fed to a 9-rule cascade that localises the failure to ONE layer. Built for the moments when nobody knows whose problem it is."
           actions={
             <>
-              <Link
-                href="/scan"
-                className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm"
-              >
-                Run a scan — from $29
-              </Link>
+              <ScanCta href="/scan" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Run a scan" />
               <a
                 href="#how-it-works"
                 className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
@@ -274,7 +271,7 @@ export default function TriagePage() {
           {/* Hero diagram preview — 3 layers feeding one verdict, on a
               deliberately dark panel */}
           <div className={`${PANEL} p-5 sm:p-7`}>
-            <div className="text-[10px] uppercase tracking-widest text-panel-muted font-mono mb-4">
+            <div className="text-2xs uppercase tracking-widest text-panel-muted font-mono mb-4">
               Triage verdict
             </div>
             <div className="grid grid-cols-3 gap-2 sm:gap-3 mb-6">
@@ -283,15 +280,15 @@ export default function TriagePage() {
                   key={s.name}
                   className={`rounded-lg border ${s.border} p-3 bg-gradient-to-b ${s.color}`}
                 >
-                  <div className={`text-[10px] font-mono font-bold ${s.panelText}`}>{s.name}</div>
-                  <div className="text-panel-muted text-[10px] mt-1.5 leading-snug">
+                  <div className={`text-2xs font-mono font-bold ${s.panelText}`}>{s.name}</div>
+                  <div className="text-panel-muted text-2xs mt-1.5 leading-snug">
                     scan ok
                   </div>
                 </div>
               ))}
             </div>
             <div className={`${VERDICT} p-4`}>
-              <div className="text-[10px] uppercase tracking-widest text-teal-300 font-mono mb-1">
+              <div className="text-2xs uppercase tracking-widest text-teal-300 font-mono mb-1">
                 Verdict: SOURCE · high confidence
               </div>
               <div className="text-sm font-medium leading-snug">
@@ -349,7 +346,7 @@ export default function TriagePage() {
               {STAGE_ICONS.map((s, idx) => (
                 <div key={s.name} className="relative">
                   <div className={`rounded-lg border ${s.border} p-4 bg-gradient-to-b ${s.color}`}>
-                    <div className={`text-[10px] font-mono font-bold ${s.panelText} mb-2`}>
+                    <div className={`text-2xs font-mono font-bold ${s.panelText} mb-2`}>
                       STAGE {idx + 1} · {s.name}
                     </div>
                     <div className="text-panel-muted text-xs">{s.role}</div>
@@ -363,7 +360,7 @@ export default function TriagePage() {
               </svg>
             </div>
             <div className={`${VERDICT} p-5`}>
-              <div className="text-[10px] uppercase tracking-widest text-teal-300 font-mono mb-2">
+              <div className="text-2xs uppercase tracking-widest text-teal-300 font-mono mb-2">
                 Correlator verdict
               </div>
               <div className="font-semibold mb-1">
@@ -406,7 +403,7 @@ export default function TriagePage() {
                     <div className="text-muted text-xs leading-relaxed mb-2">
                       If <span className="text-foreground-secondary">{rule.condition}</span>
                     </div>
-                    <div className="inline-flex items-center gap-1.5 text-[11px] font-mono">
+                    <div className="inline-flex items-center gap-1.5 text-2xs font-mono">
                       <span className="text-muted">→</span>
                       <span className="text-accent">{rule.verdict}</span>
                     </div>
@@ -501,8 +498,8 @@ export default function TriagePage() {
                 Try it on your own repo.
               </h2>
               <p className="text-panel-muted mb-7 leading-relaxed">
-                $29 Quick scan. No signup needed before checkout. No card
-                stored after the scan completes.
+                <PaidOnly>$29 Quick scan. No signup needed before checkout. No card
+                stored after the scan completes.</PaidOnly>
               </p>
               <Link
                 href="/scan"

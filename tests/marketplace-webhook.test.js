@@ -24,10 +24,15 @@
 //   - ensureSchema issues the documented CREATE TABLE
 // ============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
 const path = require('path');
+const ledger = require('./helpers/schema-ledger');
+
+// The table is created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const { processMarketplaceWebhookEvent } = require(path.resolve(
   __dirname, '..', 'website', 'app', 'lib', 'marketplace-webhook.js',
@@ -153,7 +158,7 @@ describe('processMarketplaceWebhookEvent — ping and unhandled events', () => {
 
 describe('processMarketplaceWebhookEvent — marketplace_purchase persists exactly the allowed columns', () => {
   it('valid signature + purchased -> 200, exactly one INSERT, no e-mail anywhere in the stored values', async () => {
-    const sql = makeFakeSql([[], [{ id: 1 }]]); // ensureSchema's CREATE, then the INSERT
+    const sql = makeFakeSql([[{ id: 1 }]]); // the INSERT (no DDL: the ledger says the schema is current)
     const payload = purchasePayload();
     const result = await processMarketplaceWebhookEvent(baseArgs({ payload, getSql: () => sql }));
 
@@ -190,8 +195,8 @@ describe('processMarketplaceWebhookEvent — marketplace_purchase persists exact
 
 describe('recordPurchaseEvent — idempotent on delivery_id (GitHub redelivery-safe)', () => {
   it('a redelivered X-GitHub-Delivery id is a no-op the second time — one row, not two', async () => {
-    // Call order: ensureSchema (CREATE) + INSERT, twice.
-    const sql = makeFakeSql([[], [{ id: 7 }], [], []]);
+    // Call order: INSERT, INSERT.
+    const sql = makeFakeSql([[{ id: 7 }], []]);
     const payload = purchasePayload();
 
     const first = await purchaseStore.recordPurchaseEvent(sql, { deliveryId: DELIVERY, payload });
@@ -219,18 +224,23 @@ describe('recordPurchaseEvent — idempotent on delivery_id (GitHub redelivery-s
   });
 });
 
-describe('ensureSchema', () => {
-  it('issues CREATE TABLE IF NOT EXISTS with exactly the documented columns', async () => {
+describe('schema ownership (ADR-003)', () => {
+  it('schema current: ensureSchema issues no statement and the store source holds no CREATE TABLE', async () => {
     const sql = makeFakeSql();
     await purchaseStore.ensureSchema(sql);
-    const joined = sql.calls.map((c) => c.text).join('\n');
-    assert.match(joined, /CREATE TABLE IF NOT EXISTS marketplace_purchases/);
-    assert.match(joined, /delivery_id TEXT UNIQUE/);
-    assert.match(joined, /account_id BIGINT/);
-    assert.match(joined, /plan_id BIGINT/);
-    assert.match(joined, /on_free_trial BOOLEAN/);
-    assert.match(joined, /effective_date TIMESTAMPTZ/);
-    assert.match(joined, /received_at TIMESTAMPTZ NOT NULL DEFAULT NOW\(\)/);
+    assert.strictEqual(sql.calls.length, 0);
+    assert.doesNotMatch(require('fs').readFileSync(require.resolve('../website/app/lib/marketplace-purchase-store'), 'utf8'), /CREATE\s+TABLE/i);
+  });
+
+  it('control: schema at 0 or an unreadable ledger throws schema_not_checked and issues no query', async () => {
+    const payload = purchasePayload();
+    for (const set of [() => ledger.at(0), () => ledger.unreadable()]) {
+      set();
+      const sql = makeFakeSql([[{ id: 1 }]]);
+      await assert.rejects(() => purchaseStore.recordPurchaseEvent(sql, { deliveryId: DELIVERY, payload }), (e) => e.code === 'schema_not_checked');
+      await assert.rejects(() => purchaseStore.summarize(sql), (e) => e.code === 'schema_not_checked');
+      assert.strictEqual(sql.calls.length, 0);
+    }
   });
 });
 
@@ -250,3 +260,21 @@ describe('extractPurchaseFields — never returns the sender or an e-mail', () =
     assert.ok(!('sender' in fields) && !('email' in fields));
   });
 });
+
+// ADR-003 stage 3b: the DDL these assertions pinned moved from the store to the schema's one home.
+// Each shape the store used to promise is asserted again, on the same operand name, against
+// website/migrations/schema/0001_baseline.sql.
+{
+  const nodeTest = require('node:test');
+  const baselineSql = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+  nodeTest.test('the schema home keeps the shape this store relied on', () => {
+    const joined = baselineSql;
+    assert.match(joined, /CREATE TABLE IF NOT EXISTS marketplace_purchases/);
+    assert.match(joined, /delivery_id TEXT UNIQUE/);
+    assert.match(joined, /account_id BIGINT/);
+    assert.match(joined, /plan_id BIGINT/);
+    assert.match(joined, /on_free_trial BOOLEAN/);
+    assert.match(joined, /effective_date TIMESTAMPTZ/);
+    assert.match(joined, /received_at TIMESTAMPTZ NOT NULL DEFAULT NOW\(\)/);
+  });
+}

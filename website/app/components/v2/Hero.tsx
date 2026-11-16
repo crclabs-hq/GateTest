@@ -29,7 +29,7 @@ export function Hero({
       {kicker && <div className={`v2-kicker mb-6 ${centered ? "flex justify-center" : ""}`}>{kicker}</div>}
       <h1 className={`v2-h1 max-w-4xl ${centered ? "mx-auto" : ""}`}>{title}</h1>
       {lede && (
-        <p className={`mt-6 text-[17px] leading-relaxed text-[var(--v2-muted)] ${centered ? "max-w-2xl mx-auto" : "max-w-2xl"}`}>
+        <p className={`mt-6 text-lg leading-relaxed text-[var(--v2-muted)] ${centered ? "max-w-2xl mx-auto" : "max-w-2xl"}`}>
           {lede}
         </p>
       )}

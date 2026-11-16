@@ -3,6 +3,10 @@
  * Be honest about what's in and what's NOT. Engineers respect honesty.
  */
 
+import { tierPrice } from "@/app/lib/format-price";
+import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import siteStats from "@/app/data/site-stats.json";
+
 type Row = {
   feature: string;
   quick: boolean | string;
@@ -12,8 +16,8 @@ type Row = {
 };
 
 const ROWS: Row[] = [
-  { feature: "Price",                                       quick: "$29",   full: "$99",  scanFix: "$199", nuclear: "$399" },
-  { feature: "Modules run (every module that applies to a repo)", quick: "4", full: "All", scanFix: "All", nuclear: "All + nuclear suite" },
+  { feature: "Price",                                       quick: tierPrice("quick"),   full: tierPrice("full"),  scanFix: tierPrice("scan_fix"), nuclear: tierPrice("nuclear") },
+  { feature: "Modules run (every module that applies to a repo)", quick: "4", full: `${FULL_SCAN_MODULES} of ${TOTAL_MODULES}`, scanFix: `${FULL_SCAN_MODULES} of ${TOTAL_MODULES}`, nuclear: `${siteStats.suites.nuclear} of ${TOTAL_MODULES}` },
   { feature: "Findings clustering by root cause",           quick: true,    full: true,   scanFix: true,   nuclear: true   },
   { feature: "Health score / verdict",                      quick: true,    full: true,   scanFix: true,   nuclear: true   },
   { feature: "Detailed report (file, line, advisory)",      quick: true,    full: true,   scanFix: true,   nuclear: true   },
@@ -45,7 +49,7 @@ export default function TierTable() {
   return (
     <div className="space-y-3">
       <div className="rounded-xl border border-border overflow-x-auto">
-        <table className="w-full text-sm min-w-[640px]">
+        <table className="w-full text-sm min-w-160">
           <thead>
             <tr className="border-b border-border bg-surface-light">
               <th className="text-left px-5 py-4 text-muted font-medium">What you get</th>

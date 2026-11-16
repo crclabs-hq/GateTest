@@ -105,6 +105,7 @@ class OpenApiDriftModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
 
     // Phase 1: harvest spec paths.
@@ -162,14 +163,15 @@ class OpenApiDriftModule extends BaseModule {
     for (const [key, meta] of specPaths) {
       if (!this._matchesAnyCode(key, codeRoutes)) {
         const [method, p] = key.split(' ', 2);
-        issues += this._flag(result, `openapi-drift:spec-ghost-route:${method}:${p}`, {
+        // 'no matching handler found' is an ABSENCE: the handler may sit in a file this run never read.
+        issues += this._absence(result, this._cfg, `openapi-drift:spec-ghost-route:${method}:${p}`, {
           severity: 'warning',
           file: meta.file,
           method,
           path: p,
           message: `${meta.file} declares \`${method} ${p}\` but no matching handler was found in scanned source — either the spec is stale or the handler lives in a file we don't parse`,
           suggestion: `Either implement \`${method} ${p}\` in code, remove it from the spec if it was never shipped, or if the handler genuinely lives in a language / framework the static scan doesn't cover (Python FastAPI, Go, etc.), this warning can be ignored.`,
-        });
+        }, 'spec-ghost-route') ? 1 : 0;
       }
     }
 

@@ -31,6 +31,14 @@ const { traceRedirects } = require("@/app/lib/trace-redirects") as {
   traceRedirects: (url: string) => Promise<{ chain: string[]; blocked: { reason: string } | null }>;
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { readJsonBody } from "@/app/lib/json-body";
+// Connect-time guard (src/core/ssrf-guard.js): the address node dials is checked at connect, so a
+// name that passed resolveAndValidateUrl and then rebinds to a private address is refused.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { guardedLookup, isPrivateOrReservedIp } = require("@/app/lib/ssrf-guard") as {
+  guardedLookup: net.LookupFunction;
+  isPrivateOrReservedIp: (ip: string) => boolean;
+};
 const _hostScanLimiter = dbLimiter({ namespace: "scan-nuclear", preset: "webScan", failMode: "open" });
 
 import https from "https";
@@ -87,7 +95,7 @@ function tcpProbe(host: string, port: number, timeout = 4000): Promise<{ open: b
 
 function inspectSSL(host: string, port: number): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
-    const socket = tls.connect({ host, port, servername: host, timeout: 8000 }, () => {
+    const socket = tls.connect({ host, port, servername: host, timeout: 8000, lookup: guardedLookup }, () => {
       const cert = socket.getPeerCertificate();
       const proto = socket.getProtocol();
       socket.end();
@@ -116,6 +124,7 @@ function timedHttp(url: string): Promise<{ status: number; headers: Record<strin
     const req = client.request(url, {
       method: "GET",
       timeout: 15000,
+      lookup: guardedLookup,
       headers: { "User-Agent": "GateTest/NuclearScan" },
     }, (res) => {
       const ttfb = Date.now() - start;
@@ -142,13 +151,13 @@ function timedHttp(url: string): Promise<{ status: number; headers: Record<strin
 // resolveAndValidateUrl (public addresses, web ports) and the _hostScanLimiter rate limit
 // (PRESETS.webScan, 3/min per IP). Audited 2026-09-29.
 export async function POST(req: NextRequest) {
-  let body: { url?: string };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
-  }
+  const read = await readJsonBody(req);
+  if (!read.ok) return NextResponse.json({ error: read.error }, { status: read.status });
+  const body = read.body;
+  if (typeof body.url !== "string") return NextResponse.json({ error: "URL required" }, { status: 400 });
 
-  let url = (body.url || "").trim();
-  if (!url) return NextResponse.json({ error: "URL required" }, { status: 400 });
+  let url = body.url.trim();
+  if (!url || url.length > 2048) return NextResponse.json({ error: "URL required" }, { status: 400 });
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
 
   let parsed: URL;
@@ -159,17 +168,18 @@ export async function POST(req: NextRequest) {
   // socket to it — this route accepted any host:port and used tls.connect /
   // http.request against it, an unauthenticated internal port scanner
   // (2026-08-18 audit). Web ports only.
-  const validated = await resolveAndValidateUrl(url);
-  if (!validated.ok) {
-    return NextResponse.json({ error: "That host cannot be scanned: it does not resolve to a public internet address" }, { status: 400 });
-  }
   const explicitPort = parsed.port ? Number(parsed.port) : 0;
   if (explicitPort && ![80, 443, 8080, 8443].includes(explicitPort)) {
     return NextResponse.json({ error: "Only web ports (80, 443, 8080, 8443) can be scanned" }, { status: 400 });
   }
+  // Rate limit before any DNS or network work: the resolution below is itself outbound traffic.
   const rl = await _hostScanLimiter.guard(req);
   if (!rl.allowed) {
     return NextResponse.json(rl.body || { error: "Too many scans — try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
+  }
+  const validated = await resolveAndValidateUrl(url);
+  if (!validated.ok) {
+    return NextResponse.json({ error: "That host cannot be scanned: it does not resolve to a public internet address" }, { status: 400 });
   }
 
   const hostname = parsed.hostname;
@@ -219,6 +229,13 @@ export async function POST(req: NextRequest) {
     findings.push({ category: "DNS", severity: "pass", title: "DMARC record", detail: "Configured" });
   } catch {
     findings.push({ category: "DNS", severity: "warning", title: "No DMARC", detail: "Email authentication not configured — spoofing risk." });
+  }
+
+  // The A record above is a second resolution, after the one resolveAndValidateUrl checked: a rebinding
+  // name can answer a private address here. Never dial it (tcpProbe connects to the bare address).
+  if (resolvedIp && isPrivateOrReservedIp(resolvedIp)) {
+    findings.push({ category: "DNS", severity: "error", title: "Host resolves to a non-public address", detail: "Probing stopped: this name no longer resolves to a public internet address." });
+    resolvedIp = null;
   }
 
   // --- Reachability + port scan (only if we have an IP) ---

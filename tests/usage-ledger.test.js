@@ -13,8 +13,12 @@
 
 'use strict';
 
-const { test, describe } = require('node:test');
+const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
+const schemaLedger = require('./helpers/schema-ledger');
+// The continuous_* tables are the migration runner's (ADR-003): the store asks the ledger first.
+beforeEach(() => schemaLedger.at(1));
+afterEach(() => schemaLedger.reset());
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -207,10 +211,12 @@ describe('recordUsage', () => {
       modelTier: 'deep',
     });
     assert.strictEqual(out.id, 7);
-    const create = sql.queries.find((q) => q.text.startsWith('CREATE TABLE IF NOT EXISTS usage_events'));
-    assert.ok(create, 'CREATE TABLE IF NOT EXISTS usage_events issued');
-    assert.ok(sql.queries.some((q) => q.text.startsWith('CREATE INDEX IF NOT EXISTS idx_usage_events_account_time')));
-    assert.ok(sql.queries.some((q) => q.text.startsWith('ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS')));
+    // The DDL is the migration runner's (ADR-003): the baseline carries it, recordUsage issues none.
+    const baseline = fs.readFileSync(path.join(ROOT, 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
+    assert.ok(baseline.includes('CREATE TABLE IF NOT EXISTS usage_events'), 'CREATE TABLE IF NOT EXISTS usage_events in the baseline');
+    assert.ok(baseline.includes('CREATE INDEX IF NOT EXISTS idx_usage_events_account_time'));
+    assert.ok(baseline.includes('ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS'));
+    assert.deepStrictEqual(sql.queries.filter((q) => /^(CREATE|ALTER)/i.test(q.text)), [], 'recordUsage runs no DDL');
     const insert = sql.queries.find((q) => q.text.startsWith('INSERT INTO usage_events'));
     assert.ok(insert, 'insert issued');
     assert.ok(insert.values.includes(EMAIL_KEY));

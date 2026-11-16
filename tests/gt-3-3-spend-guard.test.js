@@ -28,6 +28,11 @@ const { EventEmitter } = require('node:events');
 
 const { loadRoute, ROOT } = require('./helpers/route-harness');
 const guard = require('../website/app/lib/server-spend-guard');
+const ledger = require('./helpers/schema-ledger');
+
+// The stores these flows use ask the migration ledger (ADR-003 stage 3b): the schema is current here.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 const ENV_KEYS = [
   'GATETEST_ADMIN_PASSWORD',
@@ -56,7 +61,7 @@ function makeSql({ spentUsd = 0, watches = [] } = {}) {
     if (/FROM watches/i.test(text) && /^SELECT/i.test(text)) return Promise.resolve(watches);
     return Promise.resolve([]);
   };
-  sql.unsafe = (text) => sql(String(text));
+  sql.query = (text) => sql(String(text)); // the driver's executor for dynamic text (`.unsafe` only builds a fragment)
   sql.queries = queries;
   sql.usageInserts = () => queries.filter((q) => /^INSERT INTO usage_events/i.test(q.text));
   return sql;
@@ -103,7 +108,7 @@ afterEach(() => {
 
 function withLedger(sqlOpts) {
   state.sql = makeSql(sqlOpts);
-  process.env.DATABASE_URL = 'postgres://fake/db';
+  process.env.DATABASE_URL = 'postgres://u:p@ep-fake.neon.tech/db';
   return state.sql;
 }
 
@@ -195,7 +200,7 @@ describe('only the automatic watch fix counts toward the daily total', () => {
       if (failNext && /^\s*INSERT INTO usage_events/i.test(text.trim())) { failNext = false; return Promise.reject(new Error('db down')); }
       return base(strings, ...values);
     };
-    flaky.unsafe = base.unsafe;
+    flaky.query = base.query;
     const run = {};
     assert.equal((await guard.bookFixSpend({ sql: flaky, automatic: true, snap, model: 'claude-sonnet-5', run })).recorded, false);
     assert.equal((await guard.bookFixSpend({ sql: flaky, automatic: true, snap, model: 'claude-sonnet-5', run })).recorded, true);
@@ -417,7 +422,7 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     const { runTier } = loadRoute('website/app/lib/scan-modules/index.ts', {});
     const hydrate = () => hydrateFixWorkspace({
       owner: 'o', repo: 'r', tier: 'full', existingFileContents: ctx.fileContents, existingFindings: null,
-      fetchTree: async () => [], fetchBlob: async () => null, runTier,
+      fetchTree: async () => [], readBlob: async () => ({ state: 'absent', content: '', status: 404 }), runTier,
     });
     process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
     // automatic / admin fix (unpaid): gated at the ceiling ...
@@ -437,16 +442,33 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     assert.equal(sql.usageInserts().length, 0);
   });
 
+  const WORKER_PAID_ORDER = /withPaidRun\(paidRun, \(\) => scanForAudience\(\s*job,\s*\(\) => runScan\(repoUrl, scanTier,[^\n]*\n\s*\(\) => runScan\(repoUrl, 'deterministic',/;
+
+  it('negative control: the pin fails when the paid-tier call sits outside withPaidRun, or the second thunk is not deterministic', () => {
+    const real = fs.readFileSync(path.join(ROOT, 'website/app/lib/scan-worker.js'), 'utf8');
+    assert.match(real, WORKER_PAID_ORDER, 'control: the real source satisfies the pin');
+    // Mutation 1: the paid-tier runScan is hoisted out; withPaidRun wraps only the deterministic re-run.
+    const outside = real.replace(/run: \(\) => withPaidRun\(paidRun, \(\) => scanForAudience\(/, 'run: () => scanForAudience(');
+    assert.notEqual(outside, real, 'the mutation applied');
+    assert.doesNotMatch(outside, WORKER_PAID_ORDER);
+    // Mutation 2: the public-view re-run is the paid tier (an unmetered second AI call).
+    const paidTwice = real.replace("() => runScan(repoUrl, 'deterministic',", '() => runScan(repoUrl, scanTier,');
+    assert.notEqual(paidTwice, real, 'the mutation applied');
+    assert.doesNotMatch(paidTwice, WORKER_PAID_ORDER);
+  });
+
   it('the paid callers wrap on verified payment only (route pins)', () => {
     const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
     const run = read('website/app/api/scan/run/route.ts');
-    assert.match(run, /result = await scanRepo\(owner, repo, tier \|\| "quick", !isAdmin\)/);
+    assert.match(run, /result = await scanRepo\(parsedRepo\.host, owner, repo, tier \|\| "quick", !isAdmin, credential\)/);
     assert.match(run, /await withPaidRun\(paid, \(\) => runEngineForTier\(/);
     assert.equal((run.match(/scanRepo\(/g) || []).length, 2, 'one definition, one call');
     assert.match(read('website/app/api/scan/fix/route.ts'), /withPaidRun<NextResponse>\(!isAdmin, \(\) => \(runWithTracker\(/);
     const worker = read('website/app/lib/scan-worker.js');
     assert.match(worker, /paidRun = Boolean\(allowance\.allowed\)/);
-    assert.match(worker, /withPaidRun\(paidRun, \(\) => scanForAudience\(job, \(\) => runScan\(repoUrl, scanTier/);
+    // Order, not just presence: withPaidRun opens first, then scanForAudience, whose FIRST thunk is the paid-tier
+    // runScan; the SECOND thunk (the public-view re-run) must be the deterministic tier, which makes no AI call.
+    assert.match(worker, WORKER_PAID_ORDER);
     assert.equal((worker.match(/withPaidRun\(/g) || []).length, 1, 'the api-host and other worker paths stay unpaid');
   });
 });
@@ -809,19 +831,21 @@ describe('Stripe webhook: a verified paid scan reviews at the ceiling, an unpaid
     assert.equal(sql.usageInserts().length, 0, 'never booked on the server account');
   });
 
-  it('a session that does not say it is paid is unpaid: gated at the ceiling, booked under it (control)', async () => {
+  it('a session that does not say it is paid starts no job at all, at the ceiling or under it (it used to run as an unpaid, ceiling-gated scan)', async () => {
     process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
-    withLedger({ spentUsd: 10 });
-    await POST(signed(completed({ payment_status: 'unpaid' })));
+    const atCeiling = withLedger({ spentUsd: 10 });
+    assert.equal((await POST(signed(completed({ payment_status: 'unpaid' })))).status, 200);
     await drain();
-    assert.deepEqual(jobs, [{ tier: 'full', paid: false }]);
+    assert.deepEqual(jobs, [], 'no scan job for an unpaid session: the scan starts on async_payment_succeeded');
     assert.equal(modelState.calls, 0);
-    const sql = withLedger({ spentUsd: 1 });
+    assert.equal(atCeiling.usageInserts().length, 0);
+    const underCeiling = withLedger({ spentUsd: 1 });
     jobs = []; deferred.length = 0;
-    await POST(signed(completed({ payment_status: 'unpaid' })));
+    assert.equal((await POST(signed(completed({ payment_status: 'unpaid' })))).status, 200);
     await drain();
-    assert.equal(modelState.calls, 1);
-    assert.equal(sql.usageInserts().length, 1);
+    assert.deepEqual(jobs, [], 'still none under the ceiling');
+    assert.equal(modelState.calls, 0, 'no review is bought for a session nobody paid');
+    assert.equal(underCeiling.usageInserts().length, 0, 'nothing is booked on the server account');
   });
 
   it('a forged (unsigned) event runs nothing, so it can never be paid', async () => {

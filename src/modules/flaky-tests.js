@@ -32,7 +32,13 @@
  *               (rule: `flaky-tests:math-random:<rel>:<line>`)
  *      warning: `Date.now()` / `new Date()` with NO fake-timer setup
  *               anywhere in the file, asserted by VALUE — clock-dependent
- *               flake (a bound such as `elapsed < 5000` is a budget)
+ *               flake. An elapsed-time bound is a budget and stays quiet
+ *               only when its ceiling is generous (10 s or more, the shape
+ *               of "did not wait on a hang"); a TIGHT ceiling (`elapsed <
+ *               2000`, `performance.now() - t < 50`) measures the runner's
+ *               load, not the code, and fires. A test that a timeout fires
+ *               EARLY should assert ordering or use an injected clock, not
+ *               a tight upper bound
  *               (rule: `flaky-tests:real-clock:<rel>:<line>`)
  *
  *   3. Network hitting real endpoints from tests
@@ -63,6 +69,17 @@
  *               warn and let humans adjudicate)
  *               (rule: `flaky-tests:self-admitted:<rel>:<line>`)
  *
+ *   7. Shared mutable state (cross-file, via the one import graph)
+ *      warning: a non-test module keeps a top-level `Map` / `Set` /
+ *               array / object that it mutates, two or more test files
+ *               import it, and none of them resets it (`NAME.clear()`,
+ *               `NAME = ...`, a call to a reset/clear/flush function the
+ *               module defines, `jest.resetModules()`). Whatever one test
+ *               leaves in the collection the next one reads: the
+ *               order-dependent leak that blocked every Tallrig deploy for
+ *               two days (issue #17804). Medium false-positive risk.
+ *               (rule: `flaky-tests:test-state-leak:<rel>:<line>:<name>`)
+ *
  * Non-goals: we don't try to run the tests or parse their ASTs. This
  * is a line-heuristic scanner. False positives are tolerable because
  * every flag is reviewed — false negatives (a missed flaky pattern)
@@ -80,6 +97,10 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { stripStringsAndComments } = require('../core/source-strip');
+const { buildImportGraph, collectSourceFiles } = require('../core/import-graph');
+const { findTestStateLeaks } = require('../core/test-state-leak');
+const { findUnassertedEvidence } = require('./flaky-tests-evidence');
+const { TIGHT_CEILING_MS, CLOCK_READ_SOURCE, CLOCK_READ_RE, hasTightCeiling } = require('../core/wall-clock-ceiling');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -262,7 +283,6 @@ function timerIsGuard(masked, maskedAll, i, code, idx) {
 // A term that IS a point in time: a clock read, or an identifier whose
 // assignment reads the clock (`const start = Date.now()`,
 // `const expiry = new Date(Date.now() + day)`).
-const CLOCK_READ_RE = /\b(?:Date\.now\s*\(\s*\)|performance\.now\s*\(\s*\)|new\s+Date\s*\(\s*\))/;
 function isTimePoint(term, maskedAll) {
   const t = String(term).trim();
   if (CLOCK_READ_RE.test(t)) return true;
@@ -287,7 +307,7 @@ function isTimePoint(term, maskedAll) {
  * silenced both.)
  */
 function isElapsedBudget(assertionText, clockLine, maskedAll) {
-  const term = '(?:Date\\.now\\s*\\(\\s*\\)|performance\\.now\\s*\\(\\s*\\)|new\\s+Date\\s*\\(\\s*\\)|[A-Za-z_$][\\w$]*)';
+  const term = `(?:${CLOCK_READ_SOURCE}|[A-Za-z_$][\\w$]*)`;
   const diffRe = new RegExp(`(${term})\\s*-\\s*(${term})`, 'g');
   for (const text of [assertionText, clockLine]) {
     if (typeof text !== 'string') continue;
@@ -348,6 +368,7 @@ class FlakyTestsModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104);
     // the test-file predicate is applied on top of it.
@@ -368,14 +389,58 @@ class FlakyTestsModule extends BaseModule {
     });
 
     let issues = 0;
+    this._evidenceNotChecked = [];
     for (const file of files) {
       issues += this._scanFile(file, projectRoot, result);
     }
+    if (this._evidenceNotChecked.length) {
+      result.addCheck('flaky-tests:evidence-never-asserted:not-checked', true, {
+        severity: 'info',
+        message: `NOT CHECKED: unasserted evidence in ${this._evidenceNotChecked.length} test file(s) that could not be parsed (${this._evidenceNotChecked.slice(0, 3).join(', ')}${this._evidenceNotChecked.length > 3 ? ', ...' : ''})`,
+      });
+    }
+
+    issues += this._scanSharedState(files, projectRoot, result);
 
     result.addCheck('flaky-tests:summary', true, {
       severity: 'info',
       message: `Flaky tests scan: ${files.length} file(s), ${issues} issue(s)`,
     });
+  }
+
+  /** Rule 7: shared mutable module state (src/core/test-state-leak.js). */
+  _scanSharedState(testFiles, projectRoot, result) {
+    let leaks;
+    try {
+      const graph = buildImportGraph({ projectRoot, files: collectSourceFiles(projectRoot) });
+      leaks = findTestStateLeaks({
+        graph,
+        testFiles: new Set(testFiles),
+        isTestPath: (abs) => this._isTestPath(repoRelative(projectRoot, abs)),
+      });
+    } catch (err) {
+      result.addCheck('flaky-tests:test-state-leak:not-checked', true, {
+        severity: 'info',
+        message: `NOT CHECKED: shared test state (import graph unavailable: ${err && err.message})`,
+      });
+      return 0;
+    }
+    let n = 0;
+    for (const f of leaks.findings) {
+      const rel = repoRelative(projectRoot, f.module);
+      const tests = f.tests.map((t) => repoRelative(projectRoot, t));
+      // 'none resets it' is an ABSENCE: the reset may sit in a test file this run never read.
+      n += this._absence(result, this._cfg, `flaky-tests:test-state-leak:${rel}:${f.line}:${f.name}`, {
+        severity: 'warning',
+        file: rel,
+        line: f.line,
+        message: `${rel}:${f.line} \`${f.name}\` is module-scope mutable state shared by ${tests.length} test files (${tests.slice(0, 3).join(', ')}${tests.length > 3 ? ', ...' : ''}) and none resets it: test order decides the result`,
+        suggestion: f.resetFns.length
+          ? `Call ${f.resetFns[0]}() in a beforeEach/afterEach in each of those tests.`
+          : `Export a reset function (\`${f.name}.clear()\`) and call it in a beforeEach/afterEach, or inject the collection instead of sharing it.`,
+      }, 'test-state-leak') ? 1 : 0;
+    }
+    return n;
   }
 
   _isTestFile(full, projectRoot) {
@@ -392,7 +457,7 @@ class FlakyTestsModule extends BaseModule {
     const rel = repoRelative(projectRoot, file);
     const lines = content.split(/\r?\n/);
     const masked = stripStringsAndComments(content).split(/\r?\n/);
-    let issues = 0;
+    let issues = this._scanEvidence(content, rel, result, masked);
 
     const hasFakeTimers = FAKE_TIMER_HINTS.some((re) => re.test(content));
     const hasNetworkMock = MOCK_NETWORK_HINTS.some((re) => re.test(content));
@@ -485,15 +550,24 @@ class FlakyTestsModule extends BaseModule {
       // the same shape. What still fires is an assertion that names a
       // clock value: `assert.equal(path, \`report-${today}.md\`)` crosses
       // midnight (tests/scan-fix-nuclear-ciso-wire.test.js:217, 2026-09-13).
-      if ((/\bDate\.now\s*\(/.test(code) || /\bnew\s+Date\s*\(\s*\)/.test(code)) && !hasFakeTimers) {
-        const assertion = assertedValue(code, masked, i, /(?:\bDate\.now\s*\(|\bnew\s+Date\s*\(\s*\))/);
-        if (assertion && !(BOUND_ASSERT_RE.test(assertion) && isElapsedBudget(assertion, masked[i], maskedAll))) {
+      if (CLOCK_READ_RE.test(code) && !hasFakeTimers) {
+        const assertion = assertedValue(code, masked, i, CLOCK_READ_RE);
+        const isBudget = assertion && BOUND_ASSERT_RE.test(assertion) && isElapsedBudget(assertion, masked[i], maskedAll);
+        const tight = isBudget && hasTightCeiling(assertion);
+        // `performance.now()` / `process.hrtime` are monotonic and only ever measure a duration, so
+        // they enter for a tight ceiling alone; a wall-date read asserted by value still fires.
+        const wallDate = /\bDate\.now\s*\(|\bnew\s+Date\s*\(\s*\)/.test(code);
+        if (assertion && ((!isBudget && wallDate) || tight)) {
           issues += this._flag(result, `flaky-tests:real-clock:${rel}:${i + 1}`, {
             severity: 'warning',
             file: rel,
             line: i + 1,
-            message: `${rel}:${i + 1} asserts on a real clock reading (\`Date.now()\` / \`new Date()\`) with no fake-timer setup in this file`,
-            suggestion: 'Call `jest.useFakeTimers()` / `vi.useFakeTimers()` / `sinon.useFakeTimers()` at the top of the describe, or inject a clock.',
+            message: tight
+              ? `${rel}:${i + 1} asserts a tight wall-clock ceiling (under ${TIGHT_CEILING_MS} ms) on elapsed time: it fails whenever the runner is busy, whatever the code does`
+              : `${rel}:${i + 1} asserts on a real clock reading (\`Date.now()\` / \`new Date()\`) with no fake-timer setup in this file`,
+            suggestion: tight
+              ? 'Check complexity by growth (time the work at n and 8n and compare the ratio), a deterministic budget by its outcome, and "does not wait" by an injected clock or a ceiling of 10 s or more. A test that a timeout fires EARLY should assert ordering or use an injected clock, not a tight upper bound: that is why this warns.'
+              : 'Call `jest.useFakeTimers()` / `vi.useFakeTimers()` / `sinon.useFakeTimers()` at the top of the describe, or inject a clock.',
           });
         }
       }
@@ -635,6 +709,22 @@ class FlakyTestsModule extends BaseModule {
     }
 
     return issues;
+  }
+
+  /** Rule 8: evidence a test collects and never reads (src/modules/flaky-tests-evidence.js). */
+  _scanEvidence(content, rel, result, masked) {
+    const r = findUnassertedEvidence(content, rel, masked.join('\n'));
+    if (!r.checked) (this._evidenceNotChecked || []).push(`${rel}: ${r.reason}`);
+    for (const f of r.findings) {
+      this._flag(result, `flaky-tests:evidence-never-asserted:${rel}:${f.line}`, {
+        severity: 'warning',
+        file: rel,
+        line: f.line,
+        message: `${rel}:${f.line} \`${f.name}\` is filled from a callback and never read, so nothing checks what it recorded.`,
+        suggestion: `Assert on \`${f.name}\` (expect(${f.name}).toEqual([...])) or delete it. If it is read elsewhere, add \`// gatetest-ok: evidence-never-asserted <reason>\`.`,
+      });
+    }
+    return r.findings.length;
   }
 
   _flag(result, name, details) {

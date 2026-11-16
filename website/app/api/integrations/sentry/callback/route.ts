@@ -10,6 +10,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { SITE_URL } from "@/app/lib/site-url";
+import { requireRepoTenant } from "@/app/lib/repo-tenant-http";
  
 const sentry = require("@/app/lib/sentry-client.js") as {
   exchangeOAuthCode: (opts: {
@@ -74,14 +75,21 @@ export async function GET(req: NextRequest) {
   }
 
   const redirectUri = `${baseUrl}/api/integrations/sentry/callback`;
+  // Tenant scoping: credentials are bound only to a repository the signed-in
+  // customer owns (a callback anyone could point at any repoUrl would let a
+  // stranger attach their Sentry org to your repository).
+  const tenant = await requireRepoTenant(repoUrl);
+  if (!tenant.ok) return tenant.response;
+
   let tokens;
   try {
     tokens = await sentry.exchangeOAuthCode({
       code, clientId, clientSecret, redirectUri,
     });
   } catch (err) {
+    console.error("[api/integrations/sentry/callback] SENTRY_TOKEN_EXCHANGE_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
-      { ok: false, error: `Sentry token exchange failed: ${err instanceof Error ? err.message : "unknown"}` },
+      { ok: false, error: "Sentry token exchange failed. Start the connection again.", code: "SENTRY_TOKEN_EXCHANGE_FAILED" },
       { status: 502 }
     );
   }
@@ -116,8 +124,9 @@ export async function GET(req: NextRequest) {
       scope: tokens.scope,
     });
   } catch (err) {
+    console.error("[api/integrations/sentry/callback] SENTRY_CREDENTIAL_STORE_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
-      { ok: false, error: `failed to store credentials: ${err instanceof Error ? err.message : "unknown"}` },
+      { ok: false, error: "We could not store the Sentry credentials. Try again.", code: "SENTRY_CREDENTIAL_STORE_FAILED" },
       { status: 500 }
     );
   }

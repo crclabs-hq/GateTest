@@ -13,9 +13,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { revokeAllAdminSessions } from "@/app/lib/admin-session-store";
 import { buildAdminSessionClearCookieHeader } from "@/app/lib/admin-session";
+import { buildFreshClearCookieHeader } from "@/app/lib/secrets/step-up";
 
 export async function POST(req: NextRequest) {
-  const refused = await requireAdminRouteAsync(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
   const revoked = await revokeAllAdminSessions();
   if (revoked === null) {
@@ -23,5 +24,6 @@ export async function POST(req: NextRequest) {
   }
   const response = NextResponse.json({ ok: true, revoked }, { headers: { "cache-control": "no-store" } });
   response.headers.append("Set-Cookie", buildAdminSessionClearCookieHeader());
+  response.headers.append("Set-Cookie", buildFreshClearCookieHeader());
   return response;
 }

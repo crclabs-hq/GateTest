@@ -1,6 +1,6 @@
 # GateTest
 
-### One gate. 122 modules. Self-healing CI.
+### One gate. 124 modules. Self-healing CI.
 
 **AI-powered code quality. Pay per scan via Stripe.**
 
@@ -9,79 +9,41 @@
      fallback when no scan is on record yet — see website/app/badge). -->
 [![GateTest](https://gatetest.io/badge/crclabs-hq/GateTest)](https://gatetest.io)
 [![npm](https://img.shields.io/npm/v/@gatetest/cli.svg)](https://www.npmjs.com/package/@gatetest/cli)
-[![CI](https://github.com/crclabs-hq/GateTest/actions/workflows/ci.yml/badge.svg)](https://github.com/crclabs-hq/GateTest/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Modules](https://img.shields.io/badge/modules-121-purple.svg)](#what-it-replaces)
+[![Modules](https://img.shields.io/badge/modules-124-purple.svg)](#what-it-replaces)
 [![Tests](https://img.shields.io/badge/tests-6000%2B-brightgreen.svg)](#real-repo-proofs)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-339933.svg)](https://nodejs.org/)
-[![GitHub Action](https://img.shields.io/badge/action-crclabs--hq%2FGateTest%40v1-2ea44f.svg)](action.yml)
 
 ---
 
 ## The 30-second pitch
 
-**GateTest is a single CLI plus a composite GitHub Action that runs 122 static-analysis modules against any codebase, then uses an AI fix engine to repair the findings it can.** It replaces SonarQube, Snyk, ESLint, Cypress, Lighthouse, axe, pa11y, and twenty-plus other tools with one config, one gate decision, and one report.
+**GateTest is a single CLI that runs 124 static-analysis modules against any codebase, then uses an AI fix engine to repair the findings it can.** It replaces SonarQube, Snyk, ESLint, Cypress, Lighthouse, axe, pa11y, and twenty-plus other tools with one config, one gate decision, and one report.
 
 **It is different because the cost trends to zero.** Deterministic AST and rule-based layers run first — these are free and ship the fix in milliseconds. The AI layer only runs on patterns nothing else has seen. Every AI win is distilled into a reusable recipe, so the next time the same pattern appears anywhere in the network it is handled for free. The longer you run GateTest, the less of it is paid work.
 
-**What you get depends on the tier.** A pull request with the fixes, regression tests pinned to each fix, an architecture-shape critique, a cross-finding attack-chain analysis, and a CTO-readable executive summary — in whichever combination the tier you bought includes. One-time payment per scan via Stripe at checkout. No subscription, no auto-renew.
+**What you get depends on the tier.** A pull request with the fixes, regression tests pinned to each fix, an architecture-shape critique, a cross-finding attack-chain analysis, and a CTO-readable executive summary — in whichever combination the tier you bought includes. The scan tiers are one-time payments via Stripe at checkout, with no auto-renew; Continuous, MCP and the No-Slop Gate are monthly subscriptions (see [Tiers and pricing](#tiers-and-pricing)).
 
 ---
 
 ## Install &amp; Usage — 30 seconds
 
-### GitHub Action — recommended for most users
+### CLI — the path that works today
 
-**Three lines** inside a job's `steps:` give you a check run with every finding annotated on its file and line, and the SARIF report in the Security tab:
+GateTest is published on npm as `@gatetest/cli` (Node 20 or newer). Run it with no install:
 
-```yaml
-- uses: actions/checkout@v4
-- uses: crclabs-hq/GateTest@v1
-  with: { suite: quick }
+```bash
+npx -p @gatetest/cli gatetest --suite quick
 ```
 
-The job needs this `permissions:` block (a workflow's default token cannot write checks or code-scanning alerts on its own):
+or install it once:
 
-```yaml
-permissions:
-  contents: read
-  checks: write            # the check run and its annotations
-  security-events: write   # the SARIF upload (add actions: read on a private repository)
-  pull-requests: write     # the one PR summary comment
+```bash
+npm install -g @gatetest/cli
+gatetest --suite quick
 ```
 
-Turn either surface off with `check-run: false` or `sarif-upload: false`. On a pull request from a fork the token is read-only, so both steps print a warning saying they were not posted; the gate verdict is the same either way. The full workflow:
-
-Drop this in `.github/workflows/gatetest.yml`:
-
-```yaml
-name: GateTest Quality Gate
-on: [push, pull_request]
-jobs:
-  gate:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # Optional: powers the PR summary comment, inline suggestions and
-      # auto-repair PRs. Without it the gate still runs and blocks on
-      # findings — the comment and suggestions are skipped, with a warning
-      # in the log, and no PR opens even if auto-fix finds something to fix.
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: crclabs-hq/GateTest@v1
-        with:
-          suite: full
-          auto-fix: ${{ github.event_name == 'pull_request' }}
-        env:
-          # Optional: unlocks auto-fix and AI review. Without it the gate
-          # still runs and blocks on findings — CI just doesn't open a fix PR.
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-```
-
-The action is a composite — no Docker pull, no container build. It installs GateTest, runs the gate, and if `auto-fix: true` and `ANTHROPIC_API_KEY` is set, runs the AI repair loop on a blocking gate. See [`action.yml`](action.yml) for every input.
-
-The action authenticates with the workflow's own token by default (`github-token` input, `${{ github.token }}`), so the `permissions:` block above is all it needs: without `pull-requests: write` the summary comment and suggestions are skipped, with a warning in the log. Add `issues: write` if you turn on `track-non-fixable: true`, `checks: write` for the check run, and `security-events: write` (plus `actions: read` on a private repository) for the SARIF upload to the Security tab, which the action now does by default (the upload is `github/codeql-action/upload-sarif`) (see [Wire it into CI](#wire-it-into-ci--github-gitlab-or-circleci) below).
+To gate pull requests and the main branch, `gatetest --ci-init github|gitlab|circleci|bitbucket|gluecron` writes a complete, self-contained pipeline that runs the published CLI; see [Wire it into CI](#wire-it-into-ci--github-gitlab-circleci-bitbucket-or-gluecron).
 
 **Your first full run passes.** Turning a gate on against an existing codebase would otherwise fail on years of backlog nobody wrote this week, so a full-repo run that finds no `.gatetest/baseline.json` snapshots what is already there and exits green. Commit that file and every run after it fails on **new** findings only — pull requests are judged on the files they change from the very first run. Details under [baseline mode](#onboarding-a-mature-repo--baseline-mode).
 
@@ -92,23 +54,45 @@ The whole engine in your Problems panel, before you commit. Every finding lands 
 - **VS Code:** search **GateTest** in the Extensions view, or install from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=GateTestHQ.gatetest).
 - **Cursor, Windsurf, VSCodium, Gitpod, Eclipse Theia:** search **GateTest** in the Extensions view, or install from [Open VSX](https://open-vsx.org/extension/GateTestHQ/gatetest) — the registry those editors read. Same build, published on the same run.
 
-Source and the full command reference: [`vscode-extension/`](vscode-extension/).
-
-### CLI — local development
+### Everyday commands
 
 ```bash
-# Install from npm:
-npm install -g @gatetest/cli
-gatetest --suite quick
-
-# Or run against the current directory with no install:
-npx --yes @gatetest/cli --suite quick
-
-# Or clone and run from source:
-git clone https://github.com/crclabs-hq/GateTest
-cd GateTest && npm install
-node bin/gatetest.js --suite quick
+gatetest --suite quick        # the fast suite
+gatetest --suite full         # the 91-module engine suite
+gatetest --diff               # only git-changed files
+gatetest --list               # every module
+gatetest --help               # every flag (reference below)
 ```
+
+#### Flag reference
+
+The flags used most often; `gatetest --help` is the complete, authoritative list (a test checks that every flag this README names appears in it).
+
+| Flag | What it does |
+|---|---|
+| `--suite <name>` | Run a suite: `quick`, `standard` (default), `full` |
+| `--module <name>` | Run the named module (a licensed module such as `noSlop` needs `GATETEST_API_KEY`) |
+| `--skip-module <name>` | Skip a module inside the chosen suite; repeatable |
+| `--parallel` | Run modules in parallel |
+| `--diff` / `--since <ref>` / `--pr` | Scan only changed files: the working tree, since a ref, or against the pull request base |
+| `--file <path>` | Scan only the named file(s); repeatable |
+| `--json` (same as `--format json`) | One JSON document on stdout; progress goes to stderr |
+| `--report-only` / `--strict` | Report without ever failing the gate / force blocking |
+| `--budget <seconds>` | Whole-run wall-clock budget; work not started is reported as deferred, never as a pass |
+| `--timings` | Print every module's elapsed time and a running total |
+| `--list` | List every module |
+| `--init` | Create `.gatetest/` and a starter `.gatetest/config.json` in the project |
+| `--doctor` / `--doctor-quick` | Audit the environment for auto-fix prerequisites (`--doctor-quick` skips the live AI provider ping) |
+| `--health` | Check the git host API connection (reachability, latency, rate-limit budget) without scanning |
+| `--offline` | Nothing leaves the machine (see [Self-hosted and air-gapped](#self-hosted-and-air-gapped)) |
+| `--telemetry-status` | Print whether anonymized telemetry is on, which setting decided it, and the host |
+| `--version` | Print the version |
+
+### No-Slop gate
+
+`gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate (Craig 2026-11-04: every platform that runs CI should have it). Module `noSlop` also fails the run, as an error, on any line a change **adds** that carries an unfinished-work marker, a TypeScript suppression directive, an `any` annotation, an empty `catch` or a `console.log`: add `gatetest --module noSlop --since origin/main` as a CI step. It judges added lines only, says "not checked" when no diff base resolves, and a deliberate case carries `// no-slop-ok`. The rules are in [gatetest.io/no-slop](https://gatetest.io/no-slop).
+
+The No-Slop Gate is a paid, key-gated module ($49/mo per org): it runs with a GateTest key in `GATETEST_API_KEY`, in hosted Full, Scan+Fix, Forensic and Continuous scans, and it is no longer in the default `standard` suite. Without a key it reports "not checked" and the exit code is unaffected.
 
 ### Pre-push sweep
 
@@ -153,6 +137,20 @@ Suppressed findings are excluded from the gate decision and every failure count,
 
 - `gatetest --noise` — ranks your noisiest modules and prints the exact ignore line to copy. The same signal, aggregated across every opted-in scan, is published rule by rule at [gatetest.io/noise](https://gatetest.io/noise).
 - **Auto-softening** — a module you chronically dismiss stops blocking the gate on its own (never on thin evidence: it takes repeated dismissals at a high fire-rate).
+
+### Inline markers from other tools
+
+If your code already carries suppressions from other scanners, GateTest honours them on a **trusted** scan (your CLI or your own CI), as a comment on the finding's line or on the comment-only line directly above it. A marker inside a string literal does nothing. Each marker covers one rule family:
+
+| Marker | Covers |
+|---|---|
+| `gitleaks:allow`, `gluecron:allow-secret` | secret detectors |
+| `nosec`, `gluecron:allow-static-scan` | static security rules |
+| `nosemgrep` / `nosemgrep: <rule-id>` | static security rules / that rule only |
+| `selfcheck-ignore` / `selfcheck-ignore <rule-id>` | secret and static security rules / that rule only |
+| `NOSONAR` | every rule on that line (Sonar's meaning) |
+
+Secret detectors are `secrets`, `secretRotation` and the credential patterns of `security`; static security rules are the code-security modules (`security`, the language modules, `ssrf`, `authBypass`, `cookieSecurity`, `tlsSecurity`, `crossFileTaint`, ...). The two families do not overlap. A finding is suppressed only when every line it names carries a covering marker. A high-confidence live credential (or a secret whose type cannot be classified) is never suppressed by a marker, and the report says so. An **untrusted** scan (the free public PR comment, public grades) honours none of them and reports how many findings carry one. A marker that is present but does nothing (another rule family, another rule id, only some of a finding's lines, or text inside JSX that is not a comment) is reported as "not suppressed" with the reason. The report counts what was suppressed and by which marker; `NOSONAR` is shown as line-wide.
 
 ### Accepting a real risk — recorded, expiring
 
@@ -208,7 +206,9 @@ signed report records the SHA-256 of both files (`gatetest verify-report` prints
 them), so two reports that disagree can be told apart by policy, not only by
 engine.
 
-Project-wide options live in `.gatetest.json` (suites, per-module config, severity overrides) — run `gatetest --init` to scaffold one.
+Project-wide options live in `.gatetest.json` at the repo root (suites, per-module config and severity overrides via `modules.<name>.severity`, thresholds, paths); you write that file by hand. `gatetest --init` does not create it: it creates a `.gatetest/` directory (with `reports/`, `screenshots/`, `baselines/` and `modules/`) and, if none exists, a starter `.gatetest/config.json`, then prints "GateTest initialized successfully!".
+
+A key this version does not read is reported, never silently dropped: the console header prints `config: N keys not recognised and ignored: a, b, c`, the JSON report carries `config.ignoredKeys`, and `gatetest --doctor` lists them, with a "did you mean" for near misses and dotted paths for keys nested in a known section. Unknown keys never change the gate verdict or exit code. There is no `gating.mode`: the gate blocks on error-severity findings; to run advisory use `--report-only`, or `"reportOnlyUntil": "YYYY-MM-DD"` for a time-boxed window.
 
 ### Deterministic vs. model-judged findings
 
@@ -232,10 +232,10 @@ or the environment variable `GATETEST_MODEL_VERDICTS_BLOCK=1`. Every surface sho
 
 Silencing a finding hides it from your gate; reporting it is how the rule itself
 gets fixed for everyone. `gatetest report-fp <module:rule> --reason "<text>"`
-prints a prefilled GitHub issue URL — it never sends anything on its own, you
-review and submit it. The same form is at
-[`.github/ISSUE_TEMPLATE/false-positive.yml`](.github/ISSUE_TEMPLATE/false-positive.yml)
-if you'd rather open it directly. Every retraction ships with a control-pair
+prints a prefilled issue URL and never sends anything on its own. That URL
+points at the source repository, which is not public today, so it does not open
+for outside users yet: send the same `module:rule` id and reason through
+[gatetest.io/support](https://gatetest.io/support) instead. Every retraction ships with a control-pair
 test pinning the exact line that should stay quiet, and the running count —
 reported, retracted, median hours to a fix — is published at
 [gatetest.io/trust](https://gatetest.io/trust#false-positive-sla).
@@ -290,16 +290,21 @@ gatetest --crawl https://app.example.com --crawl-storage-state state.json
 
 Session material is only ever sent to the target's own origin — never to third-party links, assets, or cross-origin redirects. Without a session, a crawl that hits a login wall tells you exactly which flag to add rather than silently skipping the protected pages. The hosted scanner at [gatetest.io](https://gatetest.io) accepts the same session auth.
 
+### A polite crawl
+
+The crawler fetches nothing robots.txt disallows for it. Pages are counted and reported as `N pages not fetched (robots.txt Disallow)`; disallowed images, scripts and stylesheets as `N assets not checked: robots.txt Disallow` (they are not looked at by the broken-asset checks). That is "not checked", never clean: a crawl with nothing else wrong reads `ALL CLEAR (N URLs not fetched: robots.txt / sensitive auth)`, never a bare ALL CLEAR, and the skips do not count toward the not-checked share that fails the exit code. They also do not use up `--crawl-max`. A `Crawl-delay` is applied up to 10 s and reported; all politeness waits together are capped at half the crawl's time budget (the report says when the cap is hit), and asset and link checks that the time budget cut off are counted.
+
+A 429 backs off only the rate-limit bucket that answered (the bucket named by `RateLimit-Policy` / `X-RateLimit-Policy` / `X-RateLimit-Bucket`, else the URL path) and honours that bucket's `Retry-After`; one request is in flight per host. Password reset, forgot-password, magic-link, 2FA/OTP, verify-email, unsubscribe, logout and delete-account URLs, and any link marked to require POST, are never requested and are reported as `N sensitive auth URLs not fetched`. For your own authenticated run, `--crawl-allow-sensitive-auth` lifts the URL patterns (never the POST rule). The JSON carries `timing` (median/p95 TTFB, the 429 URLs with their Retry-After) and `politeness`, which counts pages, assets and links apart.
+
+With the browser engine (Chromium, the default when Playwright is installed) the policy governs the pages the crawler navigates to and the external links it checks. What Chromium itself loads for a page (scripts, images, XHR) is outside the policy and is reported as "not checked", not as obeying robots.txt.
+
 ### Claude Code plugin — an agent can't say "done" until the work is
 
-```
-/plugin marketplace add crclabs-hq/gatetest
-/plugin install gatetest@gatetest
-```
+The plugin ships inside the npm package, in `plugins/claude-code/`. Load that directory as a local plugin for a session (after `npm install @gatetest/cli` it sits under the package's directory in `node_modules`); the command is in the [plugin README](plugins/claude-code/README.md). A one-line `/plugin marketplace add` install needs a public source repository and is not available today.
 
-A Stop hook blocks the agent while its diff still adds a stub, a TODO, a skipped or removed test, a secret or a blocking finding; hooks on `git commit` and `git push` deny them on a blocking finding; and the MCP server below is registered for you. A package-install check (on by default; it queries the public npm, PyPI and crates.io registries, and `GATETEST_INSTALL_CHECK=0` turns it off) catches hallucinated dependency names. Anything it could not check is said, never passed. Details: [`plugins/claude-code/`](plugins/claude-code/). Without the plugin, `gatetest --init-claude-md` writes the same hooks into `.claude/settings.json`.
+A Stop hook blocks the agent while its diff still adds a stub, a TODO, a skipped or removed test, a secret or a blocking finding; hooks on `git commit` and `git push` deny them on a blocking finding; and the MCP server below is registered for you. A package-install check (on by default; it queries the public npm, PyPI and crates.io registries, and `GATETEST_INSTALL_CHECK=0` turns it off) catches hallucinated dependency names. Anything it could not check is said, never passed. Details: [`plugins/claude-code/`](plugins/claude-code/README.md). Without the plugin, `gatetest --init-claude-md` writes the same hooks into `.claude/settings.json`.
 
-### Claude Code / MCP — give your agent eyes, ears & hands
+### Claude Code / MCP — scan, look at the live page, read production errors, verify the fix
 
 Connect GateTest directly to Claude Code (or any MCP-compatible AI) in one command:
 
@@ -307,23 +312,22 @@ Connect GateTest directly to Claude Code (or any MCP-compatible AI) in one comma
 claude mcp add gatetest -- npx -y @gatetest/mcp-server
 ```
 
-24 tools across five families:
+24 tools in four groups:
 
-| Family | Tools | What it gives the agent |
-|--------|-------|----------------------|
-| **Engine** | `scan_local`, `run_module`, `fix_issue`, `verify_fix`, … | Scan + fix local code |
-| **👁 Eyes** | `capture_screenshot`, `get_visual_diff` | See the rendered page as a real image |
-| **👂 Ears** | `get_production_errors`, `run_live_checks` | Hear Sentry/Datadog/Rollbar errors + localhost runtime failures |
-| **🤝 Hands** | `verify_fix` | Hard ✅/❌ — prove the fix actually worked |
-| **🔬 Root Cause** | `resolve_stack_trace`, `blame_regression` | Resolve a minified stack trace to original file:line via source maps; find the git commit that introduced a specific line. Same engines are also CLI subcommands (`gatetest trace`, `gatetest blame`) — one implementation, both entry points |
+| Group | Tools | What it does |
+|-------|-------|--------------|
+| **Scan the code** | `scan_local`, `run_module`, `list_modules`, `check_health`, `fix_issue`, `explain_finding`, `compose_pr`, `scan_url`, `scan_repo`, `get_badge`, `get_report`, `audit_log`, `compare_repos` | Scan and fix local code, a live URL or a public repository |
+| **See the live page** | `capture_screenshot`, `get_visual_diff`, `run_live_checks` | Capture the rendered page as an image; report runtime and console errors on a live URL |
+| **Read production errors** | `get_production_errors`, `resolve_stack_trace`, `blame_regression` | Sentry/Datadog/Rollbar errors with file:line; resolve a minified stack trace via source maps; find the git commit that introduced a line. The last two are also CLI subcommands (`gatetest trace`, `gatetest blame`), one implementation for both entry points |
+| **Verify the fix** | `verify_fix`, `run_tests`, `stream_logs`, `query_db`, `http_request` | Pass/fail re-check scoped to the files you edited; run the project's tests; tail logs; read-only queries; call an API |
 
-Works with Claude Code, Cursor, Windsurf, Continue, and Cline. See [`packages/mcp-server/`](packages/mcp-server/) for the full tool reference and example prompts.
+Works with Claude Code, Cursor, Windsurf, Continue, and Cline. See [`@gatetest/mcp-server` on npm](https://www.npmjs.com/package/@gatetest/mcp-server) for the full tool reference and example prompts.
 
 ### Website — no install at all
 
 Visit [gatetest.io/web](https://gatetest.io/web) and paste any URL. You get a free preview and a paid full report. For WordPress sites use [gatetest.io/wp](https://gatetest.io/wp).
 
-### Wire it into CI — GitHub, GitLab, CircleCI, or Bitbucket
+### Wire it into CI — GitHub, GitLab, CircleCI, Bitbucket or Gluecron
 
 Don't hand-write the pipeline. One command scaffolds a complete, conventional config:
 
@@ -332,6 +336,7 @@ gatetest --ci-init github     # .github/workflows/gatetest.yml
 gatetest --ci-init gitlab     # .gitlab-ci.yml
 gatetest --ci-init circleci   # .circleci/config.yml
 gatetest --ci-init bitbucket  # bitbucket-pipelines.yml
+gatetest --ci-init gluecron   # .gluecron/workflows/gatetest.yml
 ```
 
 Each generated config gates the right thing at the right time rather than running
@@ -346,15 +351,13 @@ copy the jobs you want instead).
 
 **GitLab merge request widget.** `gatetest --gitlab` writes GitLab's Code Quality
 (`gl-code-quality-report.json`) and SAST (`gl-sast-report.json`) reports, and
-`gatetest gitlab-mr-note` posts one merge request note. A CI/CD Catalog component
-wraps them in one include line (`templates/gatetest.yml`; setup and what is not yet
-verified on a live GitLab: [docs/gitlab/README.md](docs/gitlab/README.md)).
+`gatetest gitlab-mr-note` posts one merge request note.
 
 On any other CI — Jenkins, Buildkite, Drone — the CLI is the whole
 integration:
 
 ```bash
-npx --yes @gatetest/cli --suite full --junit --sarif
+npx -p @gatetest/cli gatetest --suite full --junit --sarif
 ```
 
 Onboarding an existing codebase? Pair this with **baseline mode** above so the gate
@@ -362,12 +365,11 @@ only fails on new findings.
 
 ### Merge queues and monorepos
 
-**Merge queues.** The GitHub Action and the drop-in workflow handle the `merge_group`
-event: each group is scanned diff-scoped against the *queue's* base (the event
-payload's `base_sha`, which the engine resolves through one shared base resolver —
-the same one `--pr`, prSize and the fake-fix detector use, so no module measures a
-different diff from another). Add `merge_group:` under `on:` in your workflow and
-nothing else changes.
+**Merge queues.** A `gatetest --pr` run on a `merge_group` event is scanned diff-scoped
+against the *queue's* base (the event payload's `base_sha`, which the engine resolves
+through one shared base resolver — the same one `--pr`, prSize and the fake-fix
+detector use, so no module measures a different diff from another). Add `merge_group:`
+under `on:` in your workflow and nothing else changes.
 
 **Path filters.** In a monorepo, scope the gate to the packages it owns in
 `.gatetest.json`:
@@ -405,8 +407,11 @@ already carry this command with the run's URL filled in.
 
 The engine is an npm package with four runtime dependencies that reads your tree and
 writes to `.gatetest/`. The only thing that can leave the machine is the
-anonymized telemetry flush (module and rule ids with integer counts, never code,
-paths or repo names). Switch it with `GATETEST_TELEMETRY=1|0` or
+anonymized telemetry flush, which is **on by default**: module and rule ids with
+integer counts and one anonymous install id, never code, file paths, findings or
+repo names. Three ways to turn it off: the environment variable `GATETEST_TELEMETRY=0`
+(or `GATETEST_NO_TELEMETRY=1`), `"telemetry": false` in `.gatetest.json`, or `--offline`.
+Switch it with `GATETEST_TELEMETRY=1|0` or
 `"telemetry": true|false` in `.gatetest.json` (`GATETEST_NO_TELEMETRY=1` still
 works as an alias for off); `gatetest --telemetry-status` prints the current
 setting, which switch decided it and the host. The first run prints exactly what
@@ -432,10 +437,9 @@ There is no licence server and no account; nothing expires.
 
 ### The JSON report is a versioned contract
 
-Every JSON report carries a top-level `schemaVersion`; the stable fields, the
-version rules and the deprecation policy are in
-[`docs/api/report-schema.md`](docs/api/report-schema.md), pinned by
-`tests/report-schema-contract.test.js`.
+Every JSON report carries a top-level `schemaVersion`; the stable fields,
+version rules and deprecation policy are a contract kept in the source repository
+and pinned by a test there. `gatetest --format json` prints the document.
 
 ### Redirecting or disabling report output
 
@@ -498,32 +502,25 @@ paths were skipped either way.
 
 ### Docker
 
-Every release tag and every push to `main` publishes an image to GitHub Container
-Registry: `ghcr.io/crclabs-hq/gatetest` (`1.61.1`, `1.61`, `1`, `latest` for
-releases; `main` and `sha-<short>` for main). It is primarily the gatetest.io
-website plus the sandbox worker — the image `docker compose up` runs — but the
-scan engine ships in the same image at `/app`, so `docker run` with CLI-flag
-arguments (anything starting with `-`) runs a scan instead: no npm install, no
-second image. With no arguments it falls through to its default command, which
-serves the site on port 3000:
+The release workflow builds an image to GitHub Container Registry,
+`ghcr.io/crclabs-hq/gatetest`, but the image trails the CLI: as of 2026-11-13 the
+newest release tag published is `1.62.0` (checked against the registry's tag list), and no `1.63` tag exists, while the CLI on npm
+is newer. The npm package is the current path (`npx -p @gatetest/cli gatetest --suite quick`);
+use the image only if you need that older engine in a container. It is primarily the
+gatetest.io website plus the sandbox worker, but the scan engine ships in the same image
+at `/app`, so `docker run` with CLI-flag arguments (anything starting with `-`) runs a scan
+instead. With no arguments it serves the site on port 3000:
 
 ```bash
-# Run the bundled CLI against a repo on the host, no npm install — CLI-flag
-# arguments dispatch to the scan engine, not the website:
-docker run --rm -v "$PWD:/repo" ghcr.io/crclabs-hq/gatetest:1.61.1 --project /repo --suite quick
+# Run the bundled (older) CLI against a repo on the host, no npm install:
+docker run --rm -v "$PWD:/repo" ghcr.io/crclabs-hq/gatetest:1.62.0 --project /repo --suite quick
 
-# Self-host the site + API instead (needs the env from docs/ops/docker.md; /api/health answers without it):
+# Self-host the site + API instead (needs the environment the site reads; /api/health answers without it):
 docker run --rm -p 3000:3000 --env-file .env.local ghcr.io/crclabs-hq/gatetest
-
-# Pin a release instead of the moving tags:
-docker pull ghcr.io/crclabs-hq/gatetest:1.61.1
 ```
 
 The container runs as an unprivileged user, so the mounted repo must be readable
-by it (it writes the report to `.gatetest/` in the mount). For day-to-day use the
-npm package is smaller and faster: `npx -p @gatetest/cli gatetest --suite quick`.
-Build it yourself with `docker compose up --build`; everything the image reads is
-listed in [`docs/ops/docker.md`](docs/ops/docker.md).
+by it (it writes the report to `.gatetest/` in the mount).
 
 ### Verify a scan report
 
@@ -531,7 +528,7 @@ Every JSON report (`.gatetest/reports/gatetest-report-latest.json`) carries a
 `provenance` block — engine version, runtime, which modules ran, which were
 skipped or deferred, the suppression state, and a SHA-256 digest of the
 findings — and, when `GATETEST_REPORT_SIGNING_KEY` is set where the scan runs,
-an HMAC-SHA256 signature over it.
+an HMAC-SHA256 signature over it. The key must be at least 16 characters; a shorter key is treated as no key and the report is written unsigned.
 
 ```bash
 gatetest verify-report .gatetest/reports/gatetest-report-latest.json --key "$GATETEST_REPORT_SIGNING_KEY"
@@ -569,6 +566,20 @@ same provenance + signature as every report, so `gatetest verify-report` verifie
 It states what it does not cover: CRA conformity is not certified, vulnerability-handling
 processes are not assessed, no vulnerability data is included, and any other lockfile
 (Cargo.lock, yarn.lock, ...) is named as **not checked** rather than yielding an empty SBOM.
+
+### European Accessibility Act evidence pack
+
+```bash
+gatetest --module accessibility --eaa
+```
+
+Writes `.gatetest/reports/gatetest-eaa-<timestamp>.json`: the accessibility module's findings,
+each mapped to the WCAG 2.1 success criteria it is evidence against (EN 301 549 maps to WCAG 2.1
+AA), a **draft** accessibility statement for you to complete, and the same provenance + signature
+as every report, so `gatetest verify-report` verifies it. It is evidence, not a verdict. It lists
+what it does not cover: manual testing, assistive-technology testing, non-web content, and any
+criterion the module does not check. If the accessibility module did not run or had nothing to
+audit, the pack says **not checked** rather than reporting a clean result.
 
 ### PCI DSS payment-page script inventory
 
@@ -679,7 +690,7 @@ Scan tiers are one-time payments via Stripe at checkout — no auto-renew. Conti
 | Tier              | Price   | What you get                                                                                                                                       |
 | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Quick Scan**    | $29     | 4 modules — syntax, linting, secrets, code quality. Fastest path to a first signal. Scan-only — no auto-fix.                                       |
-| **Full Scan**     | $99     | Every module that applies to a repository — 89 of the 122 (live-site and WordPress modules need a deployed site; mutation + chaos run via the GitHub Action or a nightly instead — they need a CI runner to execute your test suite, and mutation re-runs it once per mutant). Every scan prints what it deferred and where that work runs. SARIF + JUnit reports via the CLI / GitHub Action. Scan-only — auto-fix ships at the Scan + Fix tier. |
+| **Full Scan**     | $99     | Every module that applies to a repository — 91 of the 124 (live-site and WordPress modules need a deployed site; mutation + chaos run via the GitHub Action or a nightly instead — they need a CI runner to execute your test suite, and mutation re-runs it once per mutant). Every scan prints what it deferred and where that work runs. SARIF + JUnit reports via the CLI / GitHub Action. Scan-only — auto-fix ships at the Scan + Fix tier. |
 | **Scan + Fix**    | $199    | Everything in Full, plus a second-AI pair-review critique on every fix and an architecture-shape design-observations report.                   |
 | **Forensic Scan** | $399    | Everything in Scan + Fix, plus real AI diagnosis on every finding, cross-finding attack-chain correlation, board-ready CISO report (findings mapped to OWASP Top 10 and CIS Controls v8, with a 30/60/90-day remediation plan), and a CTO-readable executive summary. Mutation testing and chaos / fuzz pass are also available via the GitHub Action (`mutation: true` / `chaos: true`) — they need a CI runner to execute your test suite and a headless browser, so they ship with the Action rather than the website-only scan. |
 | **Continuous**    | $49/mo  | Scan every push via the GitHub App. Unlimited deterministic push scans plus a monthly AI-review allowance. Fix PRs are a per-scan upsell.    |
@@ -693,53 +704,47 @@ Live prices and Stripe checkout at [gatetest.io](https://gatetest.io).
 
 GateTest is not magic. The things it does not yet do, said out loud:
 
-- **Headless-browser modules (`liveCrawler`, `runtimeErrors`, `explorer`, `chaos`) do not run inside the hosted web request.** The hosted URL scan runs its static probes inline and hands the headless runtime pass to the platform worker tier, best effort — if that dispatch fails the report says so and the rest of the scan continues. Full power requires the CLI, the GitHub Action, or local dev.
-- **Hosted repo scans are capped.** The free Quick tier reads a 60-file sample (manifests first, so monorepo discovery still works); the engine tiers (Full, Scan + Fix, Forensic) read the whole repo up to 4,000 files, bounded by the engine's time budget. The CLI and GitHub Action scan everything with no cap.
-
-The full Known Issues table (with severity and status) lives in [CLAUDE.md](CLAUDE.md) — that file is the project's source of truth.
+- **Headless-browser modules (`liveCrawler`, `runtimeErrors`, `explorer`, `chaos`) do not run inside the hosted web request.** The hosted URL scan runs its static probes inline and hands the headless runtime pass to the platform worker tier, best effort — if that dispatch fails the report says so and the rest of the scan continues. Full power requires the CLI or local dev.
+- **Hosted repo scans are capped.** The free Quick tier reads a 60-file sample (manifests first, so monorepo discovery still works); the engine tiers (Full, Scan + Fix, Forensic) read the whole repo up to 4,000 files, bounded by the engine's time budget. The CLI scans everything with no cap.
 
 ---
 
 ## Architecture
 
-**Static engine.** 122 modules, every one extending `BaseModule`. Each module is a self-contained scanner that emits checks at three severity levels (error blocks the gate, warning reports, info is informational). The runner is `EventEmitter`-based, supports parallel execution, diff-mode (`--diff` scans only git-changed files and runs only the project's test files the import graph says they touch — the full set, with the reason printed, when a change cannot be mapped; `--all-tests` forces the full set), watch mode, and five output formats (Console, JSON, HTML, SARIF for the GitHub Security tab, JUnit XML for any CI). The gate has four small runtime dependencies (`acorn`, `pngjs`, `pixelmatch`, and the MCP SDK) — `node bin/gatetest.js --list` runs anywhere Node 20+ runs.
+**Static engine.** 124 modules, every one extending `BaseModule`. Each module is a self-contained scanner that emits checks at three severity levels (error blocks the gate, warning reports, info is informational). The runner is `EventEmitter`-based, supports parallel execution, diff-mode (`--diff` scans only git-changed files and runs only the project's test files the import graph says they touch — the full set, with the reason printed, when a change cannot be mapped; `--all-tests` forces the full set), watch mode, and five output formats (Console, JSON, HTML, SARIF for the GitHub Security tab, JUnit XML for any CI). The gate has four small runtime dependencies (`acorn`, `pngjs`, `pixelmatch`, and the MCP SDK) — `node bin/gatetest.js --list` runs anywhere Node 20+ runs.
 
-**Website and payments.** [gatetest.io](https://gatetest.io) is Next.js 16 with the App Router, Tailwind 4, and Stripe in per-scan upfront-charge mode. One-time payment per scan at checkout — no subscription, no auto-renew, no hold-then-capture flow. All scan state is persisted in Stripe metadata so the request handlers stay stateless across requests — there is no shared in-memory state and no webhook is required for the critical user flow. The scan executes inside the request and reports back directly.
+**Website and payments.** [gatetest.io](https://gatetest.io) is Next.js 16 with the App Router, Tailwind 4, and Stripe in per-scan upfront-charge mode. Scan tiers are one-time payments at checkout with no auto-renew and no hold-then-capture flow; Continuous, MCP and the No-Slop Gate are monthly subscriptions. All scan state is persisted in Stripe metadata so the request handlers stay stateless across requests — there is no shared in-memory state and no webhook is required for the critical user flow. The scan executes inside the request and reports back directly.
 
-**AI layer.** On the GitHub Action the customer brings their own `ANTHROPIC_API_KEY` and pays the provider directly. On the website the key is managed and the cost is folded into the tier price. Every AI success is distilled into a recipe by the flywheel orchestrator (see [`lib/`](lib/) and the AI CI-fixer at [`scripts/ai-ci-fixer.js`](scripts/ai-ci-fixer.js)) so subsequent runs on the same pattern are deterministic and free.
+**AI layer.** In the CLI the customer brings their own `ANTHROPIC_API_KEY` and pays the provider directly. On the website the key is managed and the cost is folded into the tier price. Every AI success is distilled into a recipe by the flywheel orchestrator (see [`lib/`](lib/) and the AI CI-fixer at [`scripts/ai-ci-fixer.js`](scripts/ai-ci-fixer.js)) so subsequent runs on the same pattern are deterministic and free.
 
-The codebase ships under MIT, the gate runs locally with no external calls, and every architectural decision is documented inline in [CLAUDE.md](CLAUDE.md).
+The codebase ships under MIT and the gate runs on your machine. The one thing that can leave it is the anonymized telemetry upload, which is on by default and carries only module and rule ids with counts and one random install id — never code, paths, findings or repo names (what is sent and the three ways to turn it off: [Self-hosted and air-gapped](#self-hosted-and-air-gapped)). The AI-backed fix paths are the only other network use, and they are opt-in.
 
 ---
 
 ## Real-repo proofs
 
-GateTest is dogfooded against itself on every push, and the team runs the full Forensic pipeline against external production codebases before shipping changes that touch the deeper tiers. The reports below are reproducible artifacts in this repo:
+GateTest is dogfooded against itself on every push, and the team runs the full Forensic pipeline against external production codebases before shipping changes that touch the deeper tiers. The records below are kept in the source repository, which is not public today and whose proof files are not part of the npm package:
 
-- **AI CI-fixer end-to-end run** — full orchestrator path exercised (log → parse → AI → patch → gate → commit → push → PR): [docs/proofs/ai-ci-fixer-real-run.md](docs/proofs/ai-ci-fixer-real-run.md)
-- **GateTest scanning itself** — quick-suite self-scan, 30 of 39 modules pass, 37 errors found and triaged: [docs/proofs/phase-1-self-scan.md](docs/proofs/phase-1-self-scan.md)
-- **Iterative fix loop on the live repo** — one-attempt fix on `src/runtime/alerts.js`, 8.5 seconds wall time, syntax gate green: [docs/proofs/phase-1-self-fix-real.md](docs/proofs/phase-1-self-fix-real.md)
-- **Forensic scan of Tallrig** (May 2026, under the platform's first name, since retired) — Bun + Turbo TypeScript monorepo, 754 errors found, 23 of 39 modules pass, two critical attack chains including a supply-chain CI takeover: [docs/proofs/phase-2-3-crontech-real-customer-grade.md](docs/proofs/phase-2-3-crontech-real-customer-grade.md) <!-- retired-ok: dated proof filename -->
-- **Forensic scan of Gluecron.com** — 649 errors and three chains (incl. an "operational lock-in" chain neither finding describes alone): [docs/proofs/phase-2-3-gluecron.md](docs/proofs/phase-2-3-gluecron.md)
-- **Pair-review and architecture annotator on the self-scan** — Phase 2 deliverables exercised end-to-end: [docs/proofs/phase-2-self-pair-review-and-architecture.md](docs/proofs/phase-2-self-pair-review-and-architecture.md)
-- **Full Forensic pipeline on the self-scan** — 12 of 12 findings diagnosed, four chains including a session-forgery vector: [docs/proofs/phase-3-self-nuclear.md](docs/proofs/phase-3-self-nuclear.md)
+- **AI CI-fixer end-to-end run** — full orchestrator path exercised (log → parse → AI → patch → gate → commit → push → PR)
+- **GateTest scanning itself** — quick-suite self-scan, 30 of 39 modules pass, 37 errors found and triaged
+- **Iterative fix loop on the live repo** — one-attempt fix on `src/runtime/alerts.js`, 8.5 seconds wall time, syntax gate green
+- **Forensic scan of Tallrig** (May 2026, under the platform's first name, since retired) — Bun + Turbo TypeScript monorepo, 754 errors found, 23 of 39 modules pass, two critical attack chains including a supply-chain CI takeover <!-- retired-ok: dated proof filename -->
+- **Forensic scan of Gluecron.com** — 649 errors and three chains (incl. an "operational lock-in" chain neither finding describes alone)
+- **Pair-review and architecture annotator on the self-scan** — Phase 2 deliverables exercised end-to-end
+- **Full Forensic pipeline on the self-scan** — 12 of 12 findings diagnosed, four chains including a session-forgery vector
 
 ---
 
 ## Develop and contribute
 
+The source repository is not public today, so there is no public clone URL; the published package is the way to run and inspect the engine:
+
 ```bash
-git clone https://github.com/crclabs-hq/GateTest
-cd GateTest
-npm install
-(cd website && npm install)
-node --test tests/*.test.js
-node bin/gatetest.js --list
+npm install -g @gatetest/cli
+gatetest --list
 ```
 
-The Bible — [CLAUDE.md](CLAUDE.md) — is required reading for contributors. It defines the architecture, the quality bar, the forbidden list, the protected platforms, and the authorization rules that apply to anything touching money, user data, or public-facing communication.
-
-Bug reports and feature requests are welcome via [GitHub Issues](https://github.com/crclabs-hq/GateTest/issues). Small PRs that fix one thing and add a test are merged fastest. The pre-commit and pre-push hooks under [`src/hooks/`](src/hooks/) run the gate locally — running them before pushing keeps CI green.
+Bug reports and feature requests are welcome at [gatetest.io/support](https://gatetest.io/support). The pre-commit and pre-push hooks under [`src/hooks/`](src/hooks/) run the gate locally.
 
 ---
 
@@ -751,5 +756,5 @@ MIT — see [LICENSE](LICENSE).
 
 <sub>
 GateTest is built and maintained at <a href="https://gatetest.io">gatetest.io</a>.
-Talk to the team via the chat on the site. File bugs at <a href="https://github.com/crclabs-hq/GateTest/issues">GitHub Issues</a>.
+Talk to the team via the chat on the site. File bugs at <a href="https://gatetest.io/support">gatetest.io/support</a>.
 </sub>

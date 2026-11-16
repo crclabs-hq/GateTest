@@ -14,7 +14,7 @@ export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgr
         </div>
         <p className="text-sm text-muted font-mono tabular-nums">{elapsedSec.toFixed(1)}s</p>
       </div>
-      <ul className="space-y-2.5 max-h-[400px] overflow-y-auto pr-2">
+      <ul className="space-y-2.5 max-h-100 overflow-y-auto pr-2">
         {modules.map((m) => {
           const done = m.state === "done";
           const skipped = m.state === "skipped";
@@ -49,9 +49,9 @@ export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgr
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                   </svg>
                 ) : notChecked ? (
-                  <span className="text-[10px] font-bold">?</span>
+                  <span className="text-2xs font-bold">?</span>
                 ) : skipped ? (
-                  <span className="text-[10px] font-bold">—</span>
+                  <span className="text-2xs font-bold">—</span>
                 ) : running ? (
                   <span className="w-2 h-2 rounded-full bg-accent animate-pulse" />
                 ) : null}

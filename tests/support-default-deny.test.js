@@ -21,6 +21,9 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const schemaLedger = require('./helpers/schema-ledger');
+require('node:test').beforeEach(() => schemaLedger.at(1));
+require('node:test').afterEach(() => schemaLedger.reset());
 const assert = require('node:assert/strict');
 
 const { handleStatelessMessage, TICKET_REASONS, filesTicket } = require('../website/app/lib/support/chat-handler');

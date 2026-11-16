@@ -37,6 +37,21 @@
 #       or the Node, the package.json or a PRESENT engines.node cannot be read
 #       — nothing was installed or built. A MISSING engines.node (every commit
 #       before PR 7013) is not a refusal: see "The toolchain marker".
+#   18  busy: another deploy holds the deploy lock and did not release it
+#       within DEPLOY_LOCK_WAIT seconds. Nothing was touched; it is not a
+#       build failure ("The deploy lock" below).
+#   19  migrate NOT CHECKED: no DATABASE_URL in the box's env files, or the
+#       read-only plan could not read the migration ledger (unreachable database,
+#       checksum drift, unreadable migrations directory). Built, NOT swapped,
+#       NOT restarted: the old build keeps serving ("The migrate step" below).
+#   20  migrate snapshot failed: pg_dump missing or older than a non-Neon server,
+#       the dump failed or timed out, or `pg_restore --list` of it listed nothing.
+#       (Older pg_dump on a Neon host is not a failure: a point-in-time restore
+#       point is recorded instead.) The operator override file clears 19/20/21 once. Nothing was applied; not
+#       swapped, not restarted.
+#   21  migrate apply failed: `node scripts/db-migrate.js` exited non-zero (the
+#       failing migration is named in the log; its transaction rolled back). Not
+#       swapped, not restarted.
 #   other  the failing command's own status (git 128, npm/next build 1, …)
 #
 # Step markers. An exit code says THAT a step failed, not WHICH one: on
@@ -48,6 +63,18 @@
 # after it as that step's output (scripts/deploy/deploy-log-tail.js — the step
 # names are an allowlist there; tests/pull-deploy.test.js
 # keeps the two lists equal).
+#
+# The migrate step (ADR-003 stage 3; Craig 2026-11-06). After a successful build and
+# BEFORE the swap and restart, the database is brought to the head of
+# website/migrations/schema/: plan (read-only, one query); if nothing is pending
+# log "migrate: current at N" and go on; otherwise snapshot with `pg_dump -Fc`
+# into $GATETEST_PRE_MIGRATE_DIR (default /var/lib/gatetest/pre-migrate, mode 700,
+# files 600, verified, newest 5 kept), then apply. A failure at any point exits
+# 19/20/21 with the old build still serving. Migrations are additive (expand
+# first), so the OLD build also runs against the NEW schema: that is what makes a
+# deploy that fails after the migrate (health, exit 16) safe. The URL is read from
+# the same env files the web unit loads and handed to node by environment only,
+# never on a command line. docs/deploy/PULL-DEPLOY.md "The migrate step".
 #
 # The built-commit marker. A successful build writes the commit it built to
 # GATETEST_BUILT_COMMIT inside the build directory, so the marker moves with
@@ -80,6 +107,50 @@ APP_DIR="${GATETEST_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$APP_DIR"
 
 step() { echo "[deploy] step: $1"; }
+
+# --- The deploy lock. ONE lock for every path that runs this script: the timer
+# (pull-deploy.sh holds it on fd 200 for its whole run and pipes this script
+# in, so the fd is inherited) and a human running it directly (recovery, a
+# rollback). Two `next build`s on one tree collide ("Another next build process
+# is already running"), and that collision is what put a false failure into
+# /api/platform-status on 2026-11-02. flock(2) locks die with their holder, so
+# a crashed deploy never leaves a stale lock.
+#   fd 200 open AND (pull-deploy.sh's PULL_DEPLOY_LOCK_HELD names this file, or
+#     fd 200 is that file by inode: an older pull-deploy.sh exports no marker,
+#     and Linux's /dev/fd answers the inode) -> the parent holds it; take nothing
+#   otherwise wait up to DEPLOY_LOCK_WAIT seconds (default 900), then exit 18
+#   no flock, or the lock file cannot be opened -> say so ("NOT CHECKED") and
+#     go on: a dev machine has no flock, the box always has it
+#   DEPLOY_LOCK_WAIT=0 (or any non-number) -> do not wait
+DEPLOY_LOCK_FILE="${PULL_DEPLOY_LOCK:-/var/lock/gatetest-pull-deploy.lock}"
+DEPLOY_LOCK_WAIT="${DEPLOY_LOCK_WAIT:-900}"
+case "$DEPLOY_LOCK_WAIT" in ''|*[!0-9]*) DEPLOY_LOCK_WAIT=0 ;; esac
+acquire_deploy_lock() {
+  if [ -e /dev/fd/200 ] && { [ "${PULL_DEPLOY_LOCK_HELD:-}" = "$DEPLOY_LOCK_FILE" ] || [ /dev/fd/200 -ef "$DEPLOY_LOCK_FILE" ]; }; then
+    echo "[deploy] lock: held by the calling pull-deploy run"
+    return 0
+  fi
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "[deploy] lock: NOT CHECKED - flock is not installed, so a concurrent deploy would not be detected" >&2
+    return 0
+  fi
+  if ! mkdir -p "$(dirname "$DEPLOY_LOCK_FILE")" 2>/dev/null || ! { exec 200>>"$DEPLOY_LOCK_FILE"; } 2>/dev/null; then
+    echo "[deploy] lock: NOT CHECKED - cannot open $DEPLOY_LOCK_FILE, so a concurrent deploy would not be detected" >&2
+    return 0
+  fi
+  if ! flock -n 200; then
+    local holder=""
+    if [ -r "$DEPLOY_LOCK_FILE.pid" ]; then holder="$(head -n1 "$DEPLOY_LOCK_FILE.pid" 2>/dev/null || true)"; fi
+    echo "[deploy] lock: another deploy is running (pid ${holder:-unknown}); waiting up to ${DEPLOY_LOCK_WAIT}s"
+    if ! flock -w "$DEPLOY_LOCK_WAIT" 200; then
+      echo "[deploy] busy: another deploy is running (pid ${holder:-unknown}); gave up after ${DEPLOY_LOCK_WAIT}s - nothing was changed" >&2
+      exit 18
+    fi
+  fi
+  echo "$$" > "$DEPLOY_LOCK_FILE.pid" 2>/dev/null || true
+  echo "[deploy] lock: acquired $DEPLOY_LOCK_FILE"
+}
+acquire_deploy_lock
 
 # The commit the build in directory $1 was built from ("" when the build has
 # no marker — a build from before the marker existed, or no build at all).
@@ -222,8 +293,14 @@ if [ "${DEPLOY_RECOVER:-0}" = "1" ]; then
     echo "[deploy] RECOVER: box is on '$R_BRANCH' at $R_HEAD; changed paths:"
     printf '%s\n' "${R_DIRTY:-  (none)}"
     if [ -n "$R_DIRTY" ]; then
-      if git diff HEAD > "/var/tmp/$R_TAG.patch"; then
-        echo "[deploy] RECOVER: tracked edits copied to /var/tmp/$R_TAG.patch"
+      # GATETEST_RECOVER_DIR: a persistent, root/owner-only directory. Default
+      # /var/tmp keeps box 161 as it was; the own box (infra/systemd/
+      # gatetest-pull-deploy.service.d-10-own-box.conf) sets /var/lib/gatetest/recover
+      # because its unit has a PrivateTmp that discards /var/tmp at exit.
+      R_DIR="${GATETEST_RECOVER_DIR:-/var/tmp}"
+      if [ "$R_DIR" != "/var/tmp" ]; then ( umask 077; mkdir -p "$R_DIR" ) && chmod 0700 "$R_DIR"; fi
+      if git diff HEAD > "$R_DIR/$R_TAG.patch"; then
+        echo "[deploy] RECOVER: tracked edits copied to $R_DIR/$R_TAG.patch"
       else
         echo "[deploy] RECOVER: could not write the patch copy — the stash below is the only record" >&2
       fi
@@ -243,20 +320,43 @@ if [ "${DEPLOY_RECOVER:-0}" = "1" ]; then
     echo "[deploy] RECOVER: requested, but the box is already clean on main — nothing to recover"
   fi
 fi
+# What a refusal says about the box, for the status line (pull-deploy.sh reads
+# the LAST `[deploy] refused:` line and /api/platform-status serves it): names
+# only, never contents. Each name is checked against a safe path charset and
+# length; one that fails is shown as (unsafe-name), never echoed. At most five
+# are listed, the rest counted ("+N more"). 2026-11-02: 50 refusals read only
+# "exited 11 at step sync" and nobody without a shell could say which files.
+refusal_names() {
+  local f n=0 more=0 out=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1))
+    if [ "$n" -gt 5 ]; then more=$((more + 1)); continue; fi
+    if [ "${#f}" -gt 120 ] || ! [[ "$f" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then f='(unsafe-name)'; fi
+    out="${out:+$out, }$f"
+  done
+  if [ "$more" -gt 0 ]; then out="$out, +$more more"; fi
+  printf '%s' "$out"
+}
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 if [ "$BRANCH" != "main" ]; then
   echo "[deploy] ERROR: $APP_DIR is on branch '$BRANCH', not main — production deploys main only." >&2
   echo "[deploy]        Save any hand edits first (git stash push -u -m box-edits-$(date -u +%F), then re-apply them in a PR)," >&2
   echo "[deploy]        then: cd $APP_DIR && git checkout main && re-run the Deploy workflow." >&2
+  echo "[deploy] refused: wrong branch: $(printf '%s\n' "$BRANCH" | refusal_names)"
   exit 10
 fi
 SELF_DIRTIED='package-lock.json website/app/data/build-info.json website/app/data/changelog.json website/app/data/fp-ledger-stats.json website/package-lock.json'
-UNEXPECTED="$(git status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
-  case " $SELF_DIRTIED " in *" $f "*) ;; *) echo "$f" ;; esac
+# core.fileMode=false: a mode-only change (an installer's chmod 755 on a file
+# the repo tracks as 644) is not an edit of content, and `git reset --hard`
+# below restores the committed mode. It used to block the deploy forever.
+UNEXPECTED="$(git -c core.fileMode=false status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
+  case " $SELF_DIRTIED " in (*" $f "*) ;; (*) echo "$f" ;; esac
 done)"
 if [ -n "$UNEXPECTED" ]; then
   echo "[deploy] ERROR: unexpected uncommitted changes on the box — resolve manually first." >&2
   echo "$UNEXPECTED" >&2
+  echo "[deploy] refused: unexpected tracked changes: $(printf '%s\n' "$UNEXPECTED" | refusal_names)"
   exit 11
 fi
 
@@ -401,6 +501,25 @@ npm install --no-audit --no-fund
 rm -rf website/.next/dev website/.next/types website/.next-staging
 step npm-install-website
 (cd website && npm install --no-audit --no-fund)
+# ADR-007 secrets migration (one time per box, marker-guarded). Moves any
+# secrets still in the legacy /var/lib/gatetest/unit-env/tallrig.env into
+# GateTest's own vault BEFORE anything stops reading that file. Three states,
+# never silent: exit 0 = done / nothing to import / imported (the retired pull
+# units are then switched off); exit 2 = NOT CHECKED (the web unit keeps
+# loading tallrig.env, so no secret is lost; the deploy continues and the next
+# one retries). The importer prints names and counts only, never a value.
+IMPORT_RC=0
+node scripts/deploy/import-tallrig-env.js || IMPORT_RC=$?
+if [ "$IMPORT_RC" -eq 0 ]; then
+  # Switch the retired pull off AND delete its installed units: the installed
+  # web unit still Wants= the service, which would otherwise pull again and
+  # re-create tallrig.env at the next restart.
+  systemctl disable --now gatetest-env-pull.timer gatetest-env-pull.path 2>/dev/null || true
+  rm -f /etc/systemd/system/gatetest-env-pull.service /etc/systemd/system/gatetest-env-pull.timer /etc/systemd/system/gatetest-env-pull.path
+  systemctl daemon-reload || echo "[deploy] WARNING: systemctl daemon-reload failed after removing the retired pull units" >&2
+elif [ "$IMPORT_RC" -ne 0 ]; then
+  echo "[deploy] WARNING: secrets import NOT CHECKED (exit $IMPORT_RC) - tallrig.env stays in place and keeps loading; fix the reason printed above" >&2
+fi
 step prebuild
 (cd website && npm run prebuild)
 step build
@@ -421,6 +540,120 @@ if [ "$STAMPED" != "$AFTER" ]; then
 fi
 printf '%s\n' "$AFTER" > website/.next-staging/GATETEST_BUILT_COMMIT
 printf 'node=%s\nnpm=%s\n' "$BUILD_NODE" "$BUILD_NPM" > website/.next-staging/GATETEST_BUILT_TOOLCHAIN
+step migrate
+# The newest assignment wins, as in the web unit (.env.local, then platform.env).
+env_value() {
+  [ -r "$1" ] || return 0
+  local line
+  if line="$(grep -E "^(export[[:space:]]+)?$2=" "$1" | tail -n1)" && [ -n "$line" ]; then
+    printf '%s\n' "$line" | sed -E "s/^(export[[:space:]]+)?$2=//; s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"
+  fi
+}
+# Print command output with the URL (and nothing else) redacted.
+say() { printf '%s\n' "${1//"$MIGRATE_URL"/[redacted]}"; }
+# The operator override (recovery for exits 19, 20 and 21). A file
+# $GATETEST_MIGRATE_OVERRIDE (default /var/lib/gatetest/migrate-override) whose first
+# word is `skip-snapshot` (apply without a snapshot) or `skip-migrate` (skip the whole
+# step; the old schema stays), then a free-text reason, REQUIRED (an empty reason is
+# refused). Honoured only for a regular file owned by root or the deploy user that is
+# not world-writable; anything else is ignored and the reason printed. It applies
+# ONCE: it is deleted as soon as it is read. The audit line goes to the log and
+# pull-deploy.sh copies it into the last-deploy status JSON (migrateOverride) from
+# the file named by $GATETEST_OVERRIDE_RECORD, not from this log (build output could spoof a log line).
+file_owner_and_mode() {
+  local out
+  if out="$(stat -c '%u %a' "$1" 2>/dev/null)"; then printf '%s' "$out"; elif out="$(stat -f '%u %Lp' "$1" 2>/dev/null)"; then printf '%s' "$out"; fi
+}
+OVERRIDE_MODE=""
+OVERRIDE_FILE="${GATETEST_MIGRATE_OVERRIDE:-/var/lib/gatetest/migrate-override}"
+if [ -e "$OVERRIDE_FILE" ] || [ -L "$OVERRIDE_FILE" ]; then
+  OV_FACTS="$(file_owner_and_mode "$OVERRIDE_FILE")"
+  OV_UID="${OV_FACTS%% *}"
+  OV_PERM="${OV_FACTS##* }"
+  if [ -L "$OVERRIDE_FILE" ] || [ ! -f "$OVERRIDE_FILE" ]; then
+    echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - not a regular file" >&2
+  elif [ -z "$OV_FACTS" ] || { [ "$OV_UID" != "0" ] && [ "$OV_UID" != "$(id -u)" ]; }; then
+    echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - owner uid ${OV_UID:-unknown} is neither root nor the deploy user" >&2
+  elif [ $(( 8#${OV_PERM:-777} & 2 )) -ne 0 ]; then
+    echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - it is world-writable (mode $OV_PERM)" >&2
+  else
+    OV_FIRST="$(head -n1 "$OVERRIDE_FILE" | tr -d '\r')"
+    OV_WORD="${OV_FIRST%%[[:space:]]*}"
+    OV_REASON="$( { printf '%s\n' "${OV_FIRST#"$OV_WORD"}"; tail -n +2 "$OVERRIDE_FILE"; } | tr '\r\n' '  ' | tr -c 'A-Za-z0-9 .,:;_/@()#=+-' '?' | sed -E 's/^ +//; s/ +$//; s/ +/ /g' | cut -c1-200)"
+    case "$OV_WORD" in
+      skip-snapshot|skip-migrate)
+        if [ -z "$OV_REASON" ]; then
+          echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - $OV_WORD needs a free-text reason after it (an empty reason is refused); the file is left in place" >&2
+        else
+          OVERRIDE_MODE="$OV_WORD"
+          rm -f "$OVERRIDE_FILE" || echo "[deploy] migrate: WARNING could not delete $OVERRIDE_FILE - remove it by hand or it applies again" >&2
+          echo "[deploy] migrate: OVERRIDE $OVERRIDE_MODE by operator file: $OV_REASON"
+          if [ -n "${GATETEST_OVERRIDE_RECORD:-}" ]; then
+            printf '%s: %s\n' "$OVERRIDE_MODE" "$OV_REASON" > "$GATETEST_OVERRIDE_RECORD" || echo "[deploy] migrate: WARNING could not write the override record $GATETEST_OVERRIDE_RECORD" >&2
+          fi
+        fi ;;
+      *) echo "[deploy] migrate: override file $OVERRIDE_FILE ignored - first word must be skip-snapshot or skip-migrate" >&2 ;;
+    esac
+  fi
+fi
+if [ "$OVERRIDE_MODE" = "skip-migrate" ]; then
+  echo "[deploy] migrate: skipped by override - the schema was not compared or changed; the old schema stays"
+elif [ ! -f scripts/db-migrate.js ]; then
+  echo "[deploy] migrate: NOT CHECKED - this commit has no scripts/db-migrate.js (it predates ADR-003); schema left as is"
+else
+  MIGRATE_URL=""
+  for f in website/.env.local "${GATETEST_UNIT_ENV_FILE:-/var/lib/gatetest/unit-env/platform.env}"; do
+    v="$(env_value "$f" DATABASE_URL)"
+    if [ -n "$v" ]; then MIGRATE_URL="$v"; fi
+  done
+  if [ -z "$MIGRATE_URL" ]; then MIGRATE_URL="${DATABASE_URL:-}"; fi
+  if [ -z "$MIGRATE_URL" ]; then
+    echo "[deploy] ERROR: migrate NOT CHECKED - no DATABASE_URL in website/.env.local, the platform.env vault file or the environment; the schema was not compared, nothing is swapped or restarted" >&2
+    exit 19
+  fi
+  PLAN_RC=0
+  PLAN_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --plan) 2>&1 )" || PLAN_RC=$?
+  say "$PLAN_OUT"
+  if [ "$PLAN_RC" -ne 0 ]; then
+    echo "[deploy] ERROR: migrate NOT CHECKED - the plan could not read the migration ledger (exit $PLAN_RC); nothing is swapped or restarted, the old build keeps serving" >&2
+    exit 19
+  fi
+  MIG_FROM="$(printf '%s' "$PLAN_OUT" | sed -nE 's/.*current=([0-9]+).*/\1/p' | head -n1)"
+  MIG_TO="$(printf '%s' "$PLAN_OUT" | sed -nE 's/.*latest=([0-9]+).*/\1/p' | head -n1)"
+  MIG_PENDING="$(printf '%s' "$PLAN_OUT" | sed -nE 's/.*pending=([0-9]+).*/\1/p' | head -n1)"
+  if [ -z "$MIG_FROM" ] || [ -z "$MIG_TO" ] || [ -z "$MIG_PENDING" ]; then
+    echo "[deploy] ERROR: migrate NOT CHECKED - the plan printed no current/latest/pending; nothing is swapped or restarted" >&2
+    exit 19
+  fi
+  if [ "$MIG_PENDING" -eq 0 ]; then
+    echo "[deploy] migrate: current at $MIG_FROM"
+  else
+    if [ "$OVERRIDE_MODE" = "skip-snapshot" ]; then
+      echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO); snapshot SKIPPED by override"
+    else
+      echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO); snapshot first"
+      SNAP_RC=0
+      SNAP_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --snapshot "${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}" --from "$MIG_FROM" --to "$MIG_TO") 2>&1 )" || SNAP_RC=$?
+      say "$SNAP_OUT"
+      case "$SNAP_OUT" in
+        *"snapshot = Neon point-in-time restore point"*)
+          echo "[deploy] migrate: UNVERIFIED - the snapshot is only a Neon point-in-time record; nothing reads it back or restores from it, so it is not a verified backup" ;;
+      esac
+      if [ "$SNAP_RC" -ne 0 ]; then
+        echo "[deploy] ERROR: migrate snapshot failed (exit $SNAP_RC) - nothing was applied; nothing is swapped or restarted, the old build keeps serving. Recovery: docs/deploy/PULL-DEPLOY.md \"The operator override\"" >&2
+        exit 20
+      fi
+    fi
+    APPLY_RC=0
+    APPLY_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js) 2>&1 )" || APPLY_RC=$?
+    say "$APPLY_OUT"
+    if [ "$APPLY_RC" -ne 0 ]; then
+      echo "[deploy] ERROR: migrate apply failed (exit $APPLY_RC) - the failing migration is named above and its transaction rolled back; the snapshot is in ${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}; nothing is swapped or restarted, the old build keeps serving" >&2
+      exit 21
+    fi
+    echo "[deploy] migrate: applied, schema now at $MIG_TO"
+  fi
+fi
 step swap
 # Keep the previous build's hashed static files in the new one: a page the
 # old process rendered (or a tab left open across the deploy) still asks for

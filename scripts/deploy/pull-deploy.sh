@@ -14,6 +14,8 @@
 # Environment (optional):
 #   GATETEST_APP_DIR             repo checkout path        (default: /opt/gatetest)
 #   PULL_DEPLOY_LOCK             flock path                (default: /var/lock/gatetest-pull-deploy.lock)
+#                                the ONE deploy lock: deploy-on-box.sh takes the
+#                                same file when a human runs it directly
 #   PULL_DEPLOY_STATUS_FILE      one-line JSON status path (default: /var/lib/gatetest/pull-deploy-status.json)
 #   PULL_DEPLOY_EXPECTED_ORIGIN  newline-separated list of origin URLs this box
 #                                is allowed to deploy from — overrides the
@@ -133,6 +135,11 @@
 #                "unchecked" when that commit declared no engines.node (every
 #                commit before PR 7013 — deploy-on-box.sh warns and builds);
 #                "" when no attempt has said. Carried like deployNode.
+#   migrateOverride  "<mode>: <reason>" when this attempt consumed the operator
+#                override file (recorded by deploy-on-box.sh in $STATUS_FILE.override, not read from the log; its `[deploy] migrate: OVERRIDE`
+#                line, the audit trail of docs/deploy/PULL-DEPLOY.md "The
+#                operator override"); "" otherwise. NOT carried: it records one
+#                attempt. The reason is charset-limited by deploy-on-box.sh.
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
@@ -228,6 +235,7 @@ node_floor_or_empty() {
   if [ "$1" = "unchecked" ] || [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s' "$1"; fi
 }
 NODE_FLOOR="$(node_floor_or_empty "$PREV_NODE_FLOOR")"
+MIGRATE_OVERRIDE=""
 
 # The commit the public site reports serving ("" when it cannot be read) —
 # the same URL, the same field (the FIRST "commit" key, the top-level build
@@ -257,6 +265,20 @@ built_commit() {
   esac
   [ "${#v}" -eq 40 ] || return 0
   printf '%s' "$v"
+}
+
+# "<mode>: <reason>" for the migrate override, else "". Only the two modes and a
+# reason in the charset deploy-on-box.sh already limits it to survive, so nothing
+# else can reach the status file or the public endpoint.
+override_or_empty() {
+  case "$1" in
+    skip-snapshot:\ *|skip-migrate:\ *) ;;
+    *) return 0 ;;
+  esac
+  case "$1" in
+    *[!A-Za-z0-9\ .,:\;_/@\(\)#=+-]*) return 0 ;;
+  esac
+  printf '%s' "${1:0:230}"
 }
 
 # What made the build on disk: `node` or `npm` from GATETEST_BUILT_TOOLCHAIN
@@ -397,11 +419,11 @@ write_status() {
     *[!a-z-]*) step="" ;;
   esac
 
-  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s","buildNode":"%s","buildNpm":"%s","deployNode":"%s","deployNpm":"%s","nodeFloor":"%s"}\n' \
+  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s","buildNode":"%s","buildNpm":"%s","deployNode":"%s","deployNpm":"%s","nodeFloor":"%s","migrateOverride":"%s"}\n' \
     "$(date -u +%FT%TZ)" "$BEFORE" "$AFTER" "$RESULT" "$escaped_reason" "$consecutive_failures" "$first_failed_at" "$RUN_ID" \
     "$(built_commit)" "$SERVING" "$step" "$tail_json" "$(int_or "$ATTEMPTS" 0)" "$NEXT_RETRY_AT" \
     "$(built_toolchain node)" "$(built_toolchain npm)" "$(version_or_empty "$DEPLOY_NODE")" "$(version_or_empty "$DEPLOY_NPM")" \
-    "$(node_floor_or_empty "$NODE_FLOOR")" > "$tmp" 2>/dev/null; then
+    "$(node_floor_or_empty "$NODE_FLOOR")" "$(override_or_empty "$MIGRATE_OVERRIDE")" > "$tmp" 2>/dev/null; then
     echo "[pull-deploy] WARNING: could not write $tmp — status not recorded" >&2
     rm -f "$tmp" 2>/dev/null
     return 0
@@ -542,6 +564,10 @@ if ! flock -n 200; then
   echo "[pull-deploy] another run already holds the lock — exiting"
   exit 0
 fi
+# Who holds it, for a second deploy's "another deploy is running (pid N)".
+# deploy-on-box.sh (piped in below) inherits this fd and takes nothing more.
+echo "$$" > "$LOCK_FILE.pid" 2>/dev/null || true
+export PULL_DEPLOY_LOCK_HELD="$LOCK_FILE"
 
 # GIT_TERMINAL_PROMPT=0: a revoked token or an interactive credential helper
 # must never hang this unattended tick waiting on stdin — it must fail fast
@@ -756,6 +782,13 @@ DEPLOY_LOG="$STATUS_FILE.deploy.log"
 if ! mkdir -p "$(dirname "$DEPLOY_LOG")" || ! (umask 077 && : > "$DEPLOY_LOG" && chmod 600 "$DEPLOY_LOG"); then
   echo "[pull-deploy] WARNING: could not create $DEPLOY_LOG — a failure will be reported without its step" >&2
 fi
+# The record deploy-on-box.sh writes when it consumes the operator override
+# (a file, not a log line: see "The operator override this attempt consumed").
+OVERRIDE_RECORD="$STATUS_FILE.override"
+if ! rm -f "$OVERRIDE_RECORD"; then
+  echo "[pull-deploy] WARNING: could not clear $OVERRIDE_RECORD - migrateOverride may be stale" >&2
+fi
+export GATETEST_OVERRIDE_RECORD="$OVERRIDE_RECORD"
 set +e
 if [ "$RESTART_MODE" = "in-place" ]; then
   git show origin/main:scripts/deploy/deploy-on-box.sh | env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} GATETEST_APP_DIR="$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"} 2>&1 | tee "$DEPLOY_LOG"
@@ -802,6 +835,14 @@ if [ -n "$TOOLCHAIN_LINE" ]; then
   fi
 fi
 
+# The operator override this attempt consumed (header, migrateOverride). Read
+# from the record file deploy-on-box.sh writes, NEVER grepped out of
+# $DEPLOY_LOG: that log carries npm/next build output, and a line shaped like
+# the marker there would spoof the field. override_or_empty re-validates it.
+if [ -r "$OVERRIDE_RECORD" ]; then
+  if ! MIGRATE_OVERRIDE="$(head -n1 "$OVERRIDE_RECORD" | tr -d '\r')"; then MIGRATE_OVERRIDE=""; fi
+fi
+
 if [ "$DEPLOY_RC" -eq 0 ]; then
   RESULT="deployed"
   REASON=""
@@ -838,6 +879,19 @@ else
       REASON="deploy-on-box.sh exited $DEPLOY_RC at step $FAILED_STEP"
     else
       REASON="deploy-on-box.sh exited $DEPLOY_RC (no step recorded)"
+    fi
+    # A refusal names what blocked it (deploy-on-box.sh refusal_names: paths or
+    # a branch name, never contents). The log is raw output, so the line is
+    # re-validated here against the same strict shape before it joins the
+    # reason that /api/platform-status serves; anything else is dropped.
+    REFUSAL_RE='^\[deploy\] refused: (unexpected tracked changes|wrong branch): [A-Za-z0-9._/@+(), -]+$'
+    REFUSAL_LINE=""
+    if [ -r "$DEPLOY_LOG" ]; then
+      if ! REFUSAL_LINE="$(grep -a '^\[deploy\] refused: ' "$DEPLOY_LOG" | tail -n1)"; then REFUSAL_LINE=""; fi
+    fi
+    # Length is checked apart: a {1,700} repeat exceeds the 255 limit of BSD regex.
+    if [ -n "$REFUSAL_LINE" ] && [ "${#REFUSAL_LINE}" -le 700 ] && [[ "$REFUSAL_LINE" =~ $REFUSAL_RE ]]; then
+      REASON="$REASON; ${REFUSAL_LINE#\[deploy\] }"
     fi
   fi
 fi

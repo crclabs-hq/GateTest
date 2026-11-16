@@ -17,6 +17,7 @@
 const path = require('path');
 const { botUserAgent } = require('./site-url');
 const { guardBrowser } = require('./ssrf-guard');
+const { launchBrowser } = require('./browser-launcher');
 
 function slugifyRoute(route) {
   const cleaned = String(route).replace(/^\/+/, '').replace(/\/+$/, '');
@@ -86,7 +87,7 @@ async function captureUrlScreenshot(opts = {}) {
 
   let browser;
   try {
-    browser = guardBrowser(await pw.chromium.launch({ headless: true, timeout: 15000 }), opts.hosted !== false);
+    browser = guardBrowser(await launchBrowser(pw.chromium, { headless: true, timeout: 15000 }), opts.hosted !== false);
   } catch (launchErr) {
     const err = new Error(`Browser launch failed: ${launchErr.message || launchErr}`);
     err.code = 'BROWSER_LAUNCH_FAILED';

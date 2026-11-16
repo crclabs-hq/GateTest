@@ -12,10 +12,12 @@ export type Guarded = <T>(fn: () => Promise<T>) => Promise<T>;
 /** Plain-language copy for any error a panel call can throw. */
 export function messageFor(err: unknown): string {
   if (err instanceof SecretsApiError) {
-    // "Pull now" could not ask the box: say why, in words (never a bare code).
-    if (err.code === "pull_not_requested") return `The pull was not requested. ${reasonLine(err.reason, "pull")}`;
     // A store that is down names its real cause (database, key, audit), not "the master key".
     if (err.code === "store_unavailable" && err.reason) return reasonLine(err.reason);
+    // A refused retry right after a successful confirmation names why, in words.
+    if (err.code === "step_up_required" && (err as { afterStepUp?: boolean }).afterStepUp) {
+      return errorCopy(err.reason === "expired" ? "step_up_expired" : "step_up_not_carried");
+    }
     return errorCopy(err.code, err.status);
   }
   return errorCopy("network");

@@ -12,7 +12,7 @@
  * tests/heavy/adoption-retention-real-postgres.test.js.
  */
 
-const { describe, it, mock } = require('node:test');
+const { describe, it, mock, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -25,6 +25,11 @@ const events = require('../website/app/lib/adoption-events.js');
 const job = require('../website/app/lib/adoption-retention-job.js');
 const runs = require('../website/app/lib/maintenance-runs.js');
 const facts = require('../website/app/legal/_facts.js');
+const ledger = require('./helpers/schema-ledger');
+
+// maintenance_runs is created by the migration runner (ADR-003); here the ledger says it has run.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 /** A tagged-template `sql` that records every statement and answers from `script(text, values)`. */
 function fakeSql(script) {
@@ -167,6 +172,28 @@ describe('failure is visible, never swallowed', () => {
   });
 });
 
+describe('a schema the migrations have not reached (control)', () => {
+  it('the run is not_checked with the schema reason, the marker is not asked and nothing is deleted', async () => {
+    ledger.at(0);
+    const warn = quiet();
+    try {
+      const sql = fakeSql(() => []);
+      const r = await job.runAdoptionRetention({ sql, now: FIXED_NOW });
+      assert.deepEqual([r.ran, r.state], [false, 'not_checked']);
+      assert.match(r.reason, /schema at 0, needs 1/);
+      assert.equal(sql.calls.length, 0, 'no statement of any kind reached the database');
+    } finally { warn.mock.restore(); }
+  });
+
+  it('claimRun and finishRun refuse (schema_not_checked) rather than write into a table that may not exist', async () => {
+    ledger.at(0);
+    const sql = fakeSql(() => []);
+    await assert.rejects(() => runs.claimRun(sql, 'j'), (e) => e.code === 'schema_not_checked');
+    await assert.rejects(() => runs.finishRun(sql, 'j', { status: 'ok' }), (e) => e.code === 'schema_not_checked');
+    assert.equal(sql.calls.length, 0);
+  });
+});
+
 describe('the daily gate (statement shape; the behaviour is proven on real PostgreSQL)', () => {
   it('a claim that returns no row means not due: the purge is not run', async () => {
     const sql = fakeSql((text) => (text.startsWith('INSERT INTO maintenance_runs') ? [] : []));
@@ -263,10 +290,10 @@ describe('the privacy copy says the number the code enforces', () => {
   });
 
   it('what the table says is kept is what the table holds: week start, event, channel, hash only', async () => {
-    const sql = fakeSql();
-    await events.ensureSchema(sql);
-    const create = sql.calls.find((c) => c.text.startsWith('CREATE TABLE IF NOT EXISTS adoption_events'));
-    const cols = [...create.text.matchAll(/(?:\(|,) ?(\w+) (?:BIGSERIAL|TIMESTAMPTZ|TEXT)/g)].map((m) => m[1]);
+    const baseline = read('website/migrations/schema/0001_baseline.sql');
+    const create = baseline.match(/CREATE TABLE IF NOT EXISTS adoption_events \(([\s\S]*?)\n\)/)[0];
+    const cols = [...create.matchAll(/^\s+(\w+) (?:BIGSERIAL|TIMESTAMPTZ|TEXT)/gm)].map((m) => m[1]);
+    assert.doesNotMatch(read('website/app/lib/adoption-events.js'), /CREATE\s+TABLE/i);
     assert.deepEqual(cols, ['id', 'occurred_at', 'event', 'channel', 'subject']);
   });
 });

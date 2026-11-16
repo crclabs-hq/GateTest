@@ -17,8 +17,9 @@
 //   - Contract guards: missing sql, missing required fields throw
 // ============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
 const path = require('path');
 
 const {
@@ -80,28 +81,53 @@ function makeFakeSql(responses = []) {
   return fakeSql;
 }
 
-describe('ensureScanQueueTable', () => {
-  it('issues CREATE TABLE IF NOT EXISTS plus both indexes', async () => {
-    const sql = makeFakeSql();
-    await ensureScanQueueTable(sql);
+const ledger = require('./helpers/schema-ledger');
+const BASELINE_SQL = fs.readFileSync(path.resolve(__dirname, '..', 'website', 'migrations', 'schema', '0001_baseline.sql'), 'utf8');
 
-    const joined = sql.calls.map((c) => c.text).join('\n');
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
+
+describe('ensureScanQueueTable', () => {
+  it('the baseline owns the scan_queue and scan_slots shape (the DDL left the store, ADR-003)', () => {
+    const joined = BASELINE_SQL;
     assert.match(joined, /CREATE TABLE IF NOT EXISTS scan_queue/);
     assert.match(joined, /event_id TEXT UNIQUE NOT NULL/);
     assert.match(joined, /CREATE INDEX IF NOT EXISTS idx_scan_queue_ready/);
     assert.match(joined, /CREATE INDEX IF NOT EXISTS idx_scan_queue_repo_sha/);
   });
 
-  it('creates and seeds scan_slots 1..N idempotently (GT-3.13)', async () => {
+  it('a current schema: runs only the slot seed, no DDL', async () => {
     const sql = makeFakeSql();
-    await ensureScanQueueTable(sql, { concurrency: 3 });
-    const create = sql.calls.find((c) => /CREATE TABLE IF NOT EXISTS scan_slots/.test(c.text));
+    await ensureScanQueueTable(sql);
+    assert.strictEqual(sql.calls.length, 1);
+    assert.match(sql.calls[0].text, /INSERT INTO scan_slots/);
+    assert.ok(!sql.calls.some((c) => /CREATE|ALTER/i.test(c.text)), 'the store runs no DDL');
+    await ensureScanQueueTable(sql);
+    await ensureScanQueueTable(sql);
+    assert.strictEqual(sql.calls.length, 3, 'idempotent: one seed per call, nothing else');
+    assert.match(sql.calls[2].text, /INSERT INTO scan_slots/);
+  });
+
+  it('CONTROL — a schema behind, or a ledger that cannot be read: schema_not_checked and zero statements', async () => {
+    for (const arm of ['at', 'unreadable']) {
+      if (arm === 'at') ledger.at(0); else ledger.unreadable();
+      const sql = makeFakeSql();
+      await assert.rejects(() => ensureScanQueueTable(sql), (e) => e.code === 'schema_not_checked');
+      await assert.rejects(() => ensureScanSlots(sql), (e) => e.code === 'schema_not_checked');
+      assert.strictEqual(sql.calls.length, 0, 'zero statements ran');
+    }
+  });
+
+  it('seeds scan_slots 1..N idempotently (GT-3.13); the table shape is the baseline\'s', async () => {
+    const create = { text: BASELINE_SQL.slice(BASELINE_SQL.indexOf('CREATE TABLE IF NOT EXISTS scan_slots')) };
     assert.ok(create, 'scan_slots is created with IF NOT EXISTS');
     assert.match(create.text, /slot INT PRIMARY KEY/);
     assert.match(create.text, /job_id BIGINT/);
     assert.match(create.text, /attempts INT/);
     assert.match(create.text, /claimed_at TIMESTAMPTZ/);
     assert.match(create.text, /CHECK \(\(job_id IS NULL\) = \(attempts IS NULL\)/);
+    const sql = makeFakeSql();
+    await ensureScanQueueTable(sql, { concurrency: 3 });
     const seed = sql.calls.find((c) => /INSERT INTO scan_slots/.test(c.text));
     assert.ok(seed, 'slots are seeded');
     assert.match(seed.text, /generate_series\(1, \?::int\)/);
@@ -485,14 +511,16 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
   it('SELF-HEAL — at the cap with fewer than N slot rows (a failed seed): seeds and retries once, instead of a permanent cap', async () => {
     const sql = makeFakeSql([
       [{ outcome: 'at-cap', slots: 0 }], // first claim: nothing to lock because nothing was seeded
-      [], [],                            // CREATE TABLE IF NOT EXISTS + seed
+      [],                                // seed
       [{ ...claimedRow }],               // retry succeeds
     ]);
     const out = await claimNextJobOutcome(sql, { concurrency: 2 });
     assert.ok(out.job && out.job.id === '5');
-    assert.strictEqual(sql.calls.length, 4);
-    assert.match(sql.calls[1].text, /CREATE TABLE IF NOT EXISTS scan_slots/);
-    assert.match(sql.calls[2].text, /INSERT INTO scan_slots/);
+    assert.strictEqual(sql.calls.length, 3);
+    assert.match(sql.calls[1].text, /INSERT INTO scan_slots/);
+    // The baseline, not the store, holds the table's statement.
+    const baselineCalls = { calls: [null, { text: BASELINE_SQL }] };
+    assert.match(baselineCalls.calls[1].text, /CREATE TABLE IF NOT EXISTS scan_slots/);
   });
 
   it('CONTROL — at the cap with ALL N slot rows present is a real deferral: no re-seed, no retry', async () => {
@@ -502,17 +530,19 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
     assert.strictEqual(sql.calls.length, 1);
   });
 
-  it('SELF-HEAL — scan_slots missing entirely: creates it and retries once', async () => {
-    let n = 0;
+  it('scan_slots missing: the claim error propagates and the store creates nothing; once the baseline has made the table, the claim works', async () => {
     const calls = [];
-    const sql = (strings, ...values) => {
+    const sql = (strings) => {
       calls.push(strings.join('?'));
-      n += 1;
-      if (n === 1) return Promise.reject(new Error('relation "scan_slots" does not exist'));
-      return Promise.resolve(n === 4 ? [claimedRow] : []);
+      if (calls.length === 1) return Promise.reject(new Error('relation "scan_slots" does not exist'));
+      return Promise.resolve(calls.length === 3 ? [claimedRow] : []);
     };
+    await assert.rejects(() => claimNextJobOutcome(sql, { concurrency: 2 }), /scan_slots/);
+    assert.strictEqual(calls.length, 1, 'no create, no seed after the failed claim');
+    await sql([BASELINE_SQL.slice(BASELINE_SQL.indexOf('CREATE TABLE IF NOT EXISTS scan_slots'))]); // the migration runner's work
     const out = await claimNextJobOutcome(sql, { concurrency: 2 });
     assert.ok(out.job);
+    assert.deepStrictEqual((await claimNextJobOutcome(sql, { concurrency: 2 })).job, null, 'idle afterwards: no re-seed');
     assert.strictEqual(calls.length, 4);
     assert.match(calls[1], /CREATE TABLE IF NOT EXISTS scan_slots/);
   });
@@ -1010,7 +1040,8 @@ describe('getQueueStats', () => {
       { status: 'done', n: 40, oldest_age_s: 90000 },
       { status: 'dead', n: 2, oldest_age_s: 500 },
     ];
-    const { slots, ...counts } = await getQueueStats(sql);
+    const { slots, recent, ...counts } = await getQueueStats(sql);
+    assert.strictEqual(recent.checked, false, 'a recent read that came back unreadable is not checked, never zeros (AUDIT-4)');
     assert.deepStrictEqual(counts, { queued: 3, running: 1, done: 40, dead: 2, oldest_queued_age_s: 120 });
     // This fake answers every statement with the status rows, so the slot read
     // gets an answer it cannot parse: NOT CHECKED, never zeros (GT-3.15;
@@ -1019,7 +1050,8 @@ describe('getQueueStats', () => {
   });
 
   it('empty queue → zeros and null age', async () => {
-    const { slots, ...counts } = await getQueueStats(async () => []);
+    const { slots, recent, ...counts } = await getQueueStats(async () => []);
+    assert.strictEqual(recent.checked, false, 'no row from the recent read is not "nothing happened"');
     assert.deepStrictEqual(counts, { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null });
     assert.strictEqual(slots.checked, false, 'no row from the slot read is not "0 slots held"');
   });

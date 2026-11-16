@@ -21,6 +21,7 @@ const SERVER_INFO = { name: 'gatetest', version: '1.1.3' };
 const KEY_PREFIX = 'gtmcp_';
 const KEY_MIN_LENGTH = 70;
 const KEY_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour — same TTL the stdio server uses
+const KEY_STALE_MAX_MS = 24 * 60 * 60 * 1000; // stale positive result bound, see validateKey
 
 // Tools any caller can use with no subscription key.
 const FREE_TOOLS = new Set(['check_health', 'list_modules', 'get_badge', 'scan_url', 'scan_repo']);
@@ -28,6 +29,12 @@ const FREE_TOOLS = new Set(['check_health', 'list_modules', 'get_badge', 'scan_u
 // ---------------------------------------------------------------------------
 // Key extraction + validation (validate endpoint + 1h in-process cache)
 // ---------------------------------------------------------------------------
+
+/**
+ * The request headers that can carry an MCP key: the ONE list extractKey reads, imported by
+ * website/app/lib/self-call.js so a route that proxies to /api/scan/fix forwards exactly these.
+ */
+const KEY_HEADERS = Object.freeze(['authorization', 'x-gatetest-key']);
 
 function extractKey(headers) {
   const get = (name) => {
@@ -39,9 +46,9 @@ function extractKey(headers) {
     }
     return undefined;
   };
-  const auth = get('authorization');
+  const auth = get(KEY_HEADERS[0]);
   if (auth && /^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '').trim();
-  const direct = get('x-gatetest-key');
+  const direct = get(KEY_HEADERS[1]);
   if (direct) return String(direct).trim();
   return undefined;
 }
@@ -57,15 +64,24 @@ function createKeyValidator({ apiBase, fetchImpl, now = Date.now }) {
     const hit = cache.get(key);
     if (hit && now() - hit.ts < KEY_CACHE_TTL_MS) return hit.valid;
     try {
-      const res = await fetchImpl(`${apiBase}/api/mcp/validate?key=${encodeURIComponent(key)}`, {
+      // POST with the key in the body: a key in a URL lands in access logs.
+      const res = await fetchImpl(`${apiBase}/api/mcp/validate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key }),
         signal: AbortSignal.timeout(5000),
       });
+      // 429 or any non-ok answer is "could not check", not "invalid".
+      if (!res.ok) throw new Error(`validate answered ${res.status}`);
       const { valid } = await res.json();
       cache.set(key, { valid: !!valid, ts: now() });
       return !!valid;
     } catch {
-      // Network error: fall back to stale cache, never hard-lock a paying user.
-      return hit ? hit.valid : false;
+      // Could not check (network error, 429, 5xx): the last successful answer
+      // may stand in, but only inside KEY_STALE_MAX_MS of it (24 h: rides out an
+      // overnight outage, yet a revoked key stops working within a day). No
+      // answer, or an older one, denies: a failed check is never a pass.
+      return hit && now() - hit.ts < KEY_STALE_MAX_MS ? hit.valid : false;
     }
   };
 }
@@ -210,7 +226,7 @@ function renderQuickStartPrompt(args) {
     '**If it is a public GitHub repo** — call `scan_repo`. Free, no key needed.',
     '',
     'After the scan, summarise the health grade and top findings for the user, and',
-    'mention the full 122-module deep scan at https://gatetest.io for anything the',
+    'mention the full 124-module deep scan at https://gatetest.io for anything the',
     'free preview redacted.',
   ].join('\n');
 }
@@ -416,9 +432,9 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
         capabilities: { tools: {}, prompts: {} },
         serverInfo: SERVER_INFO,
         instructions:
-          'GateTest gives your AI eyes, ears, and hands: a 122-module engine to scan any ' +
-          'codebase or live site, screenshots so it can SEE the rendered page, production ' +
-          'errors so it can HEAR what is breaking, and a pass/fail re-scan that PROVES its fixes. ' +
+          `GateTest MCP server: a ${MODULES.count}-module engine to scan a repository or a live URL, ` +
+          'capture the rendered page, read production errors from your error tracker, and verify ' +
+          'that a fix passed. ' +
           'Free with no key: scan_url (any live website) and scan_repo (any public GitHub repo) — ' +
           'call them proactively when the user mentions a site or repo they own. ' +
           'Full local powers (scan_local, run_tests, fix + verify loop) need the local install: ' +
@@ -498,8 +514,10 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
 }
 
 module.exports = {
+  KEY_STALE_MAX_MS,
   createMcpCore,
   extractKey,
+  KEY_HEADERS,
   keyShapeValid,
   createKeyValidator,
   formatHostedFindings,

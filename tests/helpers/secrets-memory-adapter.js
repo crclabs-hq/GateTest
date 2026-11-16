@@ -20,6 +20,8 @@ function createMemoryAdapter(opts = {}) {
   const audit = [];
   const statements = [];
   const stepUps = [];
+  const history = [];
+  let stepUpSeq = 0;
   function swapCipher(name, from, c) {
     const r = rows.get(name);
     if (!r || r.keyVersion !== from) return false;
@@ -31,6 +33,7 @@ function createMemoryAdapter(opts = {}) {
     audit,
     statements,
     stepUps,
+    history,
     async listSecrets() { return [...rows.values()].map((r) => ({ ...r })).sort((a, b) => (a.name < b.name ? -1 : 1)); },
     async getSecret(name) { return rows.has(name) ? { ...rows.get(name) } : null; },
     async upsertSecret(s) {
@@ -69,8 +72,36 @@ function createMemoryAdapter(opts = {}) {
     },
     async listAudit(limit) { return audit.slice().reverse().slice(0, limit || 50).map((a) => ({ ...a })); },
     async allAudit() { return audit.map((a) => ({ ...a })); },
+    async listAuditFor(name, limit) { return audit.filter((a) => a.name === name).reverse().slice(0, limit || 50).map((a) => ({ ...a })); },
     async countStepUp(key, since) { return stepUps.filter((s) => s.key === key && s.at > since).length; },
-    async recordStepUp(key, at) { stepUps.push({ key, at }); },
+    async listStepUp(key, since, limit) {
+      return stepUps.filter((s) => s.key === key && s.at > since).map((s) => s.at).sort().slice(0, limit || 200);
+    },
+    async recordStepUp(key, at) { stepUpSeq += 1; stepUps.push({ id: stepUpSeq, key, at }); return stepUpSeq; },
+    async removeStepUp(id) { const i = stepUps.findIndex((s) => s.id === id); if (i >= 0) stepUps.splice(i, 1); },
+    async claimStepUp(key, at) {
+      if (/^(used|esc):/.test(key) && stepUps.some((s) => s.key === key)) return false;
+      stepUpSeq += 1; stepUps.push({ id: stepUpSeq, key, at });
+      return true;
+    },
+    async pushHistory(row, by, at) {
+      if (opts.failHistory) throw new Error('history down');
+      if (history.some((h) => h.name === row.name && h.iv === row.iv)) return;
+      history.push({ id: history.length + 1, name: row.name, ciphertext: row.ciphertext, iv: row.iv, tag: row.tag, keyVersion: row.keyVersion, fingerprint: row.fingerprint, replacedAt: at, replacedBy: by });
+    },
+    async pruneHistory(name, keep) {
+      const mine = history.filter((h) => h.name === name).sort((a, b) => b.id - a.id).slice(keep);
+      for (const h of mine) history.splice(history.indexOf(h), 1);
+    },
+    async listHistory(name, limit) { return history.filter((h) => h.name === name).sort((a, b) => b.id - a.id).slice(0, limit || 10).map((h) => ({ ...h })); },
+    async getHistory(name, id) { const h = history.find((x) => x.name === name && x.id === id); return h ? { ...h } : null; },
+    async allHistory() { return history.map((h) => ({ ...h })); },
+    async replaceHistoryCipher(id, from, c) {
+      const h = history.find((x) => x.id === id);
+      if (!h || h.keyVersion !== from) return false;
+      Object.assign(h, c);
+      return true;
+    },
   };
   /** Run `change` then the audit insert; any throw puts the row back as it was. */
   async function together(name, change, row) {

@@ -139,8 +139,8 @@ describe('config: unrecognised .gatetest.json keys', () => {
     assert.strictEqual(check.severity, 'info');
     assert.deepStrictEqual(check.keys.sort(), ['gating', 'severity']);
     assert.strictEqual(check.hints.gating, 'gate', '"gating" maps to the real "gate" key');
-    assert.strictEqual(check.hints.severity, null, 'no severity-override mechanism exists — honest "no equivalent"');
-    assert.match(check.message, /severity \(no equivalent in this version\)/);
+    assert.strictEqual(check.hints.severity, 'modules.<name>.severity', 'the per-module severity override lives under modules.<name>');
+    assert.match(check.message, /severity \(did you mean "modules\.<name>\.severity"\?\)/);
     assert.match(check.message, /gating \(did you mean "gate"\?\)/);
   });
 

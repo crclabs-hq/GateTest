@@ -260,6 +260,7 @@ const ERROR_COPY = Object.freeze({
   no_password: 'This account signs in with GitHub or Google and has no password yet. Use "Forgot password" to set one.',
   csrf: 'The request did not come from this site. Reload the page and try again.',
   mail_unavailable: 'Email delivery is not available on this deployment right now. Try again later or sign in with GitHub or Google.',
+  not_checked: 'Sign-in is paused while the account database is being checked. Try again in a minute.',
   db_unavailable: 'The account store is not reachable right now. Try again in a minute.',
   not_signed_in: 'Sign in first.',
   unavailable: 'Password sign-in is not available on this deployment.',

@@ -75,7 +75,7 @@ test("the header offers no Install Gluecron action (GT-D.2)", async ({ page }, t
   await gotoInTheme(page, "/", theme);
 
   const scope = width === 1440 ? page.getByRole("banner") : await openMobileMenu(page);
-  await expect(scope.getByRole("link", { name: "Install Gluecron" })).toHaveCount(0);
+  await expect(scope.getByRole("link", { name: "Install Merjax" })).toHaveCount(0);
   await expect(scope.locator(`a[href="${GLUECRON_DOOR_PATH}"]`)).toHaveCount(0);
   await expect(scope.getByText("Not available yet")).toHaveCount(0);
   // The remaining header install action is the scan link; it stays on-site.
@@ -115,7 +115,7 @@ test("the door is unavailable, offers Notify me, and has no install button", asy
   await expect(main.getByRole("button", { name: /install/i })).toHaveCount(0);
   await expect(main.getByRole("link", { name: /install/i })).toHaveCount(0);
   const hrefs = await hrefsIn(page);
-  expect(hrefs.filter((h) => /gluecron\.com/i.test(h)), "no link to gluecron.com in the page body").toEqual([]);
+  expect(hrefs.filter((h) => /(?:gluecron|merjax)\.com/i.test(h)), "no link to merjax.com in the page body").toEqual([]);
   // Every link that is there works: the two doors open today, on this server.
   expectNone(await deadHrefs(page, hrefs, { knownExternal: [], knownDead: [] }), "dead links on the door page");
   for (const door of GLUECRON_DOOR.today.doors) {

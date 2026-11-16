@@ -194,12 +194,18 @@ The installer copies the pull-deploy unit files plus the `gatetest-web@.service`
 blue/green template into `/etc/systemd/system/`, runs `systemctl daemon-reload`,
 enables and starts the timer, and prints
 `systemctl list-timers gatetest-pull-deploy.timer` so you can see it scheduled
-immediately. It is idempotent — re-run it any time a later commit ships an
+immediately. The timer (like the tick and watches timers) carries
+`OnActiveSec=1min`, so enabling it on a box that is already running starts the
+cycle within a minute. Without it, `OnBootSec` has already passed and
+`OnUnitActiveSec` waits for a first run that never comes: on 2026-11-03 gatetest-1
+showed the timer active with no next run. It is idempotent — re-run it any time a later commit ships an
 updated unit file or a fixed `pull-deploy.sh`. It refuses to run as anything
 but root, and it never touches `ufw`, `ssh`, or `tailscale` — those are
 estate-managed and out of scope for a repo-shipped script. It does **not**
 start a `gatetest-web@<port>` instance or touch the existing `gatetest-web`
 unit — see "Blue/green" below for that one-time migration.
+
+The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer` and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
 
 ## Blue/green — no more 502s on every deploy (issue #663)
 
@@ -566,9 +572,62 @@ exit code, so each refusal has its own:
 | 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
 | 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
 | 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`website/app/lib/engine-build.js`): remove it |
+| 18 | busy: another deploy holds the deploy lock (the timer's, or a human's) and did not release it within `DEPLOY_LOCK_WAIT` seconds. **Not a build failure**; nothing was touched | wait, or `cat /var/lock/gatetest-pull-deploy.lock.pid` for the holder (see "One lock for every deploy path") |
 | 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or the Node, the `package.json` or a present `engines.node` cannot be read; nothing was installed or built. (A *missing* `engines.node` is not 17: it warns and builds.) | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
+| 19 | step `migrate`, NOT CHECKED: no `DATABASE_URL` (in `website/.env.local`, the `platform.env` vault file or the environment), or the read-only plan could not read the ledger (unreachable database, checksum drift, unreadable `website/migrations/schema/`). The build is NOT swapped and NOT restarted: the old build keeps serving | the line above the error says which; fix the URL / database, the next tick retries |
+| 20 | step `migrate`, snapshot failed: `pg_dump` missing or older than a non-Neon server, the dump failed or timed out, or `pg_restore --list` of it listed nothing. Nothing was applied. (An older `pg_dump` against Neon is not exit 20: a point-in-time restore point is recorded) | install the `postgresql-client` matching the server; check disk in `/var/lib/gatetest/pre-migrate` |
+| 21 | step `migrate`, apply failed: `scripts/db-migrate.js` exited non-zero; the failing migration is named in the log and its transaction rolled back. Nothing swapped or restarted | fix the migration in a new PR (never edit an applied file); the snapshot is in `/var/lib/gatetest/pre-migrate`. For 19, 20 and 21 the one-shot override file clears a deploy a human has judged safe ("The operator override") |
 | 128 | a git command failed | the journal names it |
 | 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
+
+**One lock for every deploy path (2026-11-02).** At 21:58Z a human's
+`DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` and the timer started
+`next build` together; the timer's run died with "Another next build process is
+already running" and `/api/platform-status` showed a failure that was only a
+collision. `pull-deploy.sh` serialised itself with `flock` but `deploy-on-box.sh`,
+run directly, took no lock. Now both use the same file,
+`PULL_DEPLOY_LOCK` (default `/var/lock/gatetest-pull-deploy.lock`):
+
+- `pull-deploy.sh` still takes it first, non-blocking, on fd 200 for its whole
+  run (a held lock exits 0 without writing a status, so a manual deploy in
+  progress never shows as a failure) and exports `PULL_DEPLOY_LOCK_HELD`.
+  The `deploy-on-box.sh` it pipes in inherits fd 200 and takes nothing more, so
+  the nested path cannot deadlock. An older `pull-deploy.sh` with no marker is
+  recognised on Linux by fd 200's inode.
+- Run directly, `deploy-on-box.sh` takes the lock itself and, if it is held,
+  waits up to `DEPLOY_LOCK_WAIT` seconds (default 900; `0` = do not wait), then
+  exits **18** with `busy: another deploy is running (pid N)`. Exit 18 is a
+  refusal that changed nothing, never a build failure.
+- `flock` locks die with their holder, so a crashed deploy leaves no stale lock;
+  only the `.pid` file stays, and it is informational.
+- With no `flock` (a dev machine) or an unopenable lock file the script prints
+  `lock: NOT CHECKED` and goes on; the box always has `flock`.
+
+So `DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` is now safe to run
+while the timer is active: whichever starts second waits or reports busy.
+`tests/deploy-one-lock.test.js` runs the lock block for real (concurrent runs,
+the nested path, a killed holder, no flock).
+
+**Which files blocked a refusal (2026-11-02).** After 50 identical
+`exited 11 at step sync` failures nobody without a shell could say which files.
+`deploy-on-box.sh` now prints one `[deploy] refused:` line and `pull-deploy.sh`
+appends it to the reason: `deploy-on-box.sh exited 11 at step sync; refused:
+unexpected tracked changes: website/tsconfig.json, scripts/x.sh, +2 more` (exit
+11), or `...; refused: wrong branch: <name>` (exit 10). Paths and the branch
+name only, never contents. At most 5 names are listed, the rest counted as
+`+N more`. Each name must match `[A-Za-z0-9._/@+-]` and be at most 120
+characters, otherwise it is shown as `(unsafe-name)` and never echoed.
+`pull-deploy.sh` re-validates the whole line (strict shape, at most 700
+characters) before using it and drops anything else; the public reader
+(`website/app/lib/pull-deploy-status.js`, `safeReason`) cuts any `; refused:`
+clause that is not that exact shape. The exit-11 guard ignores mode-only
+changes (`git -c core.fileMode=false`): `install-pull-deploy.sh` runs
+`chmod 755` on `pull-deploy-onfailure.sh`, which git tracked as 100644, so the
+box showed a modified file on every tick. That file is now tracked 100755 (an
+installer's chmod target must be tracked executable;
+`tests/deploy-refusal-names.test.js` checks every one), and `git reset --hard`
+restores the committed mode. This is the probable cause of the 2026-11-02
+refusals, reproduced locally and not yet confirmed on the box.
 
 **The OnFailure safety net** (`gatetest-pull-deploy-onfailure.service`,
 `scripts/deploy/pull-deploy-onfailure.sh`) appends its "killed before it could
@@ -602,6 +661,8 @@ systemctl list-timers gatetest-pull-deploy.timer
 
 ## How recovery differs
 
+A box already stuck on the chmod still needs one recovery (below), because systemd runs the box's own checkout of `pull-deploy.sh`: the streamed `deploy-on-box.sh` ignores the mode change at once, but the new reason clause and the executable mode only reach the box once a deploy lands.
+
 **Without SSH — a recovery request on main.** The pull timer cannot pass
 `DEPLOY_RECOVER=1`. Commit `scripts/deploy/RECOVER_REQUEST` holding
 `from=<sha>`, where `<sha>` is the commit the box is stuck on
@@ -609,7 +670,7 @@ systemctl list-timers gatetest-pull-deploy.timer
 `deploy-on-box.sh` honours it only while the box HEAD is exactly that commit,
 so it is inert everywhere else and goes inert once the box moves. Remove the
 file in a follow-up once the box is current. The edits are kept as described
-below: the patch in `/var/tmp`, plus a named stash.
+below: the patch in `$GATETEST_RECOVER_DIR` (default `/var/tmp`; on the own box `/var/lib/gatetest/recover`, mode 0700, because the deploy unit's private tmp discards `/var/tmp` at exit), plus a named stash.
 
 `pull-deploy.sh` **never sets `DEPLOY_RECOVER`**. If the box is stuck on the
 wrong branch or has hand edits — the scenario `DEPLOY_RECOVER=1` fixes (see
@@ -625,36 +686,109 @@ DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh
 This is unchanged by pull-deploy — it is documented here only so recovery is
 not confused with something the timer does on its own.
 
-## The Tallrig env pull alongside the deploy (GT-F.95)
+## The migrate step (ADR-003 stage 3, Craig 2026-11-06)
 
-Runtime secrets are owned by Tallrig and delivered by a second set of units
-that run next to the deploy, never inside it. The pull never builds, never
-touches git and never restarts the site itself.
+`deploy-on-box.sh` brings the database schema to the head of
+`website/migrations/schema/` after the build succeeds and **before the swap and the
+restart**, so a failure leaves the old build serving against the old schema (the
+same property as a failed build). The step name is `migrate`
+(`scripts/deploy/deploy-log-tail.js` `STEPS`).
 
-- **Units.** `gatetest-env-pull.service` is a oneshot running
-  `scripts/deploy/tallrig-env-pull.js`; `gatetest-env-pull.timer` fires it at
-  boot + 30 s and then every 5 minutes; `gatetest-env-pull.path` fires it when
-  the admin panel's "Pull now" touches `.pull-request`. It writes
-  `/var/lib/gatetest/unit-env/tallrig.env` only when the pulled entries changed,
-  plus a names-and-fingerprints status file.
-- **Load order in `gatetest-web@.service`.** `EnvironmentFile=` lines are read
-  `.env.local`, then `tallrig.env`, then `platform.env`; a later file wins, so
-  `platform.env` (the local panel, break-glass) stays last. The template
-  `Wants=` and is `After=` the pull service, so a blue/green start pulls first;
-  `Wants`, not `Requires`, so a failed pull never stops a deploy or the site.
-- **A changed pull restarts through the same path as a panel edit.**
-  `gatetest-secrets-apply.path` now watches `tallrig.env` as well as
-  `platform.env`. A change runs `secrets-apply.sh`, which takes this deploy's
-  flock (`/var/lock/gatetest-pull-deploy.lock`, waiting up to 30 minutes)
-  before `blue-green-restart.sh`, so a secrets restart and a deploy never swap
-  instances at the same time. An unchanged pull writes nothing and restarts
-  nothing, so the 5-minute timer costs the deploy nothing in the common case.
-- **Install.** `scripts/deploy/install-env-pull.sh` previews first (a
-  `--dry-run`, names only, nothing installed); `CONFIRM=1` installs and enables
-  the units. It is not part of `deploy-on-box.sh`.
+1. **Plan** (`node scripts/db-migrate.js --plan`, read-only, one query). Nothing
+   pending logs `[deploy] migrate: current at N` and the deploy goes on. This is
+   the common case.
+2. **Snapshot** when anything is pending: `pg_dump -Fc` into
+   `/var/lib/gatetest/pre-migrate/<UTC ts>_<from>_to_<to>.dump` (override the
+   directory with `GATETEST_PRE_MIGRATE_DIR`). Directory mode 700, file mode 600,
+   verified with `pg_restore --list` (must list entries), the newest 5 kept.
+   Missing `pg_dump`, a failed dump, a dump that outruns
+   `GATETEST_MIGRATE_DUMP_TIMEOUT_S` (default 900 s; reported as "timed out") or a
+   failed verify is exit **20**; the bad file is deleted. Before dumping, the
+   snapshot compares `pg_dump --version` with the server's `SHOW
+   server_version_num`:
+   - **same or newer pg_dump:** the normal `pg_dump -Fc` above.
+   - **older pg_dump, Neon host (`*.neon.tech`):** not a failure. The snapshot is a
+     **Neon point-in-time restore point**: `<ts>_<from>_to_<to>.neon-pitr.json`
+     (mode 600) holding the host (never credentials), `now()`, the WAL LSN, both
+     majors and the reason, and the log says `[deploy] migrate: snapshot = Neon
+     point-in-time restore point <ts> LSN <lsn> (pg_dump 16 < server N)`. It is **unverified**: nothing reads the record back or restores from it (the file and the result carry `verified: false`, and the deploy log adds `[deploy] migrate: UNVERIFIED ...`).
+   - **older pg_dump, any other host:** refused, exit 20, naming both majors and
+     the PGDG client to install (`postgresql-client-N` from apt.postgresql.org).
+   - **pooled Neon host (`-pooler`):** dumped through the direct host (the same
+     host minus `-pooler`); the log says so. The URL is never an argument.
 
-Runbook, reason codes, the pull budget and rollback:
-`docs/ops/tallrig-env-pull.md`.
+   **Restoring from a Neon restore point:** in the Neon console open the project,
+   Branches, Create branch, "Past data" and enter the timestamp (or LSN) from the
+   restore-point file; the new branch is the database as it was before the apply.
+   Point the app at it (or copy tables back) once checked. This works only while
+   the point is inside the project's **history retention window** (a project
+   setting; short on the free plan), so restore promptly or raise the retention
+   before relying on it.
+3. **Apply** (`node scripts/db-migrate.js`): one transaction per file under an
+   advisory lock. Non-zero is exit **21**.
+4. No `DATABASE_URL`, or a plan that cannot read the ledger, is exit **19**
+   (NOT CHECKED), never a skip. (A commit that predates ADR-003 and has no
+   `scripts/db-migrate.js` logs `migrate: NOT CHECKED` and goes on, so a rollback
+   to an old commit is not blocked.)
+
+The URL is read from the same files the web unit loads (`website/.env.local`, then
+`platform.env`, then the environment) and reaches node and `pg_dump` by environment
+only (`PG*` variables for `pg_dump`); it is never an argument, so it is not in
+`ps`, and the deploy log redacts it. Rollback note: migrations are additive (expand
+first), so the previous build runs against the new schema; a deploy that fails
+after the migrate (exit 16) needs no schema rollback.
+
+**Restoring a pre-migrate dump** (owner-run, on the box; it replaces data):
+
+```
+ls -l /var/lib/gatetest/pre-migrate/          # newest last; name = ts_from_to_to
+pg_restore --list /var/lib/gatetest/pre-migrate/<file>.dump | head   # check it first
+createdb gatetest_restore && pg_restore --no-owner -d gatetest_restore <file>.dump
+# inspect gatetest_restore; to replace the live database, stop gatetest-web first
+```
+
+### The operator override (recovery for exits 19, 20 and 21)
+
+When the step keeps failing and a human has judged it safe, put a one-shot file on
+the box (owned by root or the deploy user, not world-writable):
+
+```
+printf 'skip-snapshot\nneon pg_dump 16 too old, took a PITR branch by hand #123\n' > /var/lib/gatetest/migrate-override
+```
+
+The first word is `skip-snapshot` (apply the migrations without a snapshot) or
+`skip-migrate` (skip the whole step; the old schema stays). A free-text **reason is
+required** (rest of the first line and/or the following lines); an empty reason, a
+symlink, a file owned by someone else or a world-writable file is ignored with the
+reason printed, and a file with no reason is left in place. The deploy deletes the
+file as soon as it reads it, so it applies **once**, prints `[deploy] migrate:
+OVERRIDE <mode> by operator file: <reason>`, and `pull-deploy.sh` copies the same
+into the status JSON (`lastPullDeploy.migrateOverride` on `/api/platform-status`). It reads it from a record file deploy-on-box.sh writes (`<status file>.override`, named by `GATETEST_OVERRIDE_RECORD`), never from the deploy log, so build output cannot spoof the field.
+`skip-snapshot` still needs a `DATABASE_URL` (exit 19 stands). Path override for
+tests: `GATETEST_MIGRATE_OVERRIDE`.
+
+`/api/platform-status` reports the result: `schema: { version, latest, status }`,
+`status` one of `current`, `behind` (files pending) or `not_checked` (with `reason`;
+the database is unreachable or the ledger unreadable). One cached ledger read, no
+DDL.
+
+## Secrets import inside the deploy (ADR-007)
+
+GateTest's runtime secrets live in its own vault (`docs/ops/secrets-panel.md`);
+nothing is pulled from another platform. `deploy-on-box.sh` runs
+`scripts/deploy/import-tallrig-env.js` once per box (marker
+`/var/lib/gatetest/unit-env/.tallrig-env-imported`), after `npm install` and
+before the build. It moves any names still in the legacy
+`/var/lib/gatetest/unit-env/tallrig.env` into the vault and `platform.env`.
+Exit 0 (`imported`, `done`, `nothing_to_import`) also switches off and deletes
+the retired `gatetest-env-pull.*` units. Exit 2 is `not_checked`: the file
+stays, the web unit keeps loading it, the deploy continues with a warning, and
+the next deploy retries. Since ADR-003 stage 3b the vault store no longer
+creates its tables, so on a database the migration runner has not yet brought
+to the baseline the importer reports `not_checked` (reason
+`schema_not_checked`) without writing `platform.env` or the marker; the
+`migrate` step later in the same deploy applies the schema and the next deploy
+imports. The importer never prints a value.
 
 ## Rollback
 

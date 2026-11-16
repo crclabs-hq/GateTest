@@ -4,8 +4,10 @@ import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "GateTest vs GitHub Code Scanning — security plus the rest of the gate",
   description:
     `GitHub Code Scanning covers security basics. GateTest covers ${TOTAL_MODULES} quality dimensions: security, performance, accessibility, AI safety, visual regression, chaos testing (via GitHub Action), and auto-fix at the Scan + Fix tier and above.`,
@@ -29,7 +31,7 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
 const faqItems = [
   {
@@ -50,7 +52,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest work with repos on git hosts other than GitHub?",
-    a: "Yes. GateTest was built with a host-agnostic HostBridge abstraction. It supports GitHub natively and Gluecron via the Signal Bus. Support for additional git hosts is in the roadmap. GitHub Code Scanning is GitHub-exclusive.",
+    a: "Yes. GateTest was built with a host-agnostic HostBridge abstraction. It supports GitHub natively and Merjax via the Signal Bus. Support for additional git hosts is in the roadmap. GitHub Code Scanning is GitHub-exclusive.",
   },
   {
     q: "Can GateTest auto-fix the issues it finds?",
@@ -113,9 +115,7 @@ export default function GitHubCodeScanningPage() {
         }
         actions={
           <>
-            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
-              Scan My Repo — From $29
-            </Link>
+            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
             <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
               See All {TOTAL_MODULES} Modules
             </Link>
@@ -156,7 +156,7 @@ export default function GitHubCodeScanningPage() {
         <section className="mb-16">
           <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-[560px]">
+            <table className="v2-table min-w-140">
               <thead>
                 <tr>
                   <th>Feature</th>
@@ -208,7 +208,7 @@ export default function GitHubCodeScanningPage() {
               },
               {
                 title: "Host-agnostic by design",
-                body: "GitHub Code Scanning is permanently tied to GitHub. GateTest's HostBridge architecture means it works across git hosts — GitHub today, Gluecron and others as the ecosystem evolves. If you ever migrate away from GitHub, your quality gate moves with you.",
+                body: "GitHub Code Scanning is permanently tied to GitHub. GateTest's HostBridge architecture means it works across git hosts — GitHub today, Merjax and others as the ecosystem evolves. If you ever migrate away from GitHub, your quality gate moves with you.",
               },
             ].map((card) => (
               <div
@@ -247,15 +247,10 @@ export default function GitHubCodeScanningPage() {
             Get {TOTAL_MODULES} quality dimensions in one scan — security, performance, accessibility, AI safety,
             visual regression, and more. Same PR workflow as GitHub Code Scanning.
           </p>
-          <Link
-            href="/playground"
-            className="btn-cta inline-flex items-center justify-center px-8 py-4"
-          >
-            Scan My Repo — From $29
-          </Link>
-          <p className="text-muted text-xs mt-6">
+          <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
+          <PaidOnly><p className="text-muted text-xs mt-6">
             One-time charge at checkout for scan tiers — no per-seat licensing. Continuous ($49/mo, org-flat) is the optional every-push plan.
-          </p>
+          </p></PaidOnly>
         </section>
         <ComparisonReviewed slug="github-code-scanning" />
       </div>

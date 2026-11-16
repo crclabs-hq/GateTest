@@ -22,6 +22,7 @@
 const lang = require('./test-integrity-lang');
 const { TITLE_BY_ID } = require('./test-integrity-catalog');
 const { testSubjectStem } = require('./test-paths');
+const { wallClockEvidence } = require('./wall-clock-ceiling');
 
 const { prepareHunk, changeRun, tokensOf, groupByFile, removedLineBag, consumeFromBag, focusKind, skipKind } = lang;
 
@@ -69,6 +70,9 @@ function isAssertion(p, i) {
   return p.testLike;
 }
 const isWeak = (p, i) => WEAK_RE[p.lang].test(p.code[i]);
+// Which test a removed assertion was in, and whether an added assertion really replaces it: test-integrity-ownership.js.
+const own = require('./test-integrity-ownership');
+own.configure({ isAssertion, isWeak, TEST_OPENER_RE, ASSERTION_RE, NEUTERED_RE });
 
 /** Every added assertion in the diff, per file, as a pool a removed one can have MOVED into. */
 function addedAssertionPools(prepared) {
@@ -78,11 +82,25 @@ function addedAssertionPools(prepared) {
     p.sign.forEach((sg, i) => {
       if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i])) {
         const tokens = new Set(tokensOf(p.raw[i]));
-        pools.get(p.file).push({ tokens, size: tokens.size, used: false });
+        pools.get(p.file).push({ tokens, size: tokens.size, used: false, hunk: p.hunk, at: i });
       }
     });
   }
   return pools;
+}
+
+/**
+ * An unused added assertion in ANOTHER file with exactly this token set: the line
+ * moved files. Exact only (every token, nothing more), so a rewritten or weaker
+ * assertion elsewhere never excuses a removal here.
+ */
+function exactMoveElsewhere(pools, file, removed, open) {
+  for (const [other, pool] of pools) {
+    if (other === file) continue;
+    const hit = pool.find((e) => open(e) && e.size === removed.size && [...removed].every((t) => e.tokens.has(t)));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /** The assertion that took this removed one's place in the same edit, by order within the change run. */
@@ -94,13 +112,6 @@ function replacementInRun(p, i) {
     return out;
   };
   return at('+')[at('-').indexOf(i)];
-}
-
-/** Does the same change run delete the test's opener ahead of this line? Then the whole test went: test-count-drop's finding, not this one. */
-function insideRemovedTest(p, i) {
-  const [start] = changeRun(p, i);
-  for (let k = start; k < i; k += 1) if (p.sign[k] === '-' && TEST_OPENER_RE[p.lang].test(p.code[k])) return true;
-  return false;
 }
 
 // A function declaration, per language, with the name captured.
@@ -175,39 +186,106 @@ function replacedBySkip(p, i) {
   return false;
 }
 
+/** A wall-clock ceiling measures the runner, not the code: deleting one is how a test stops failing on a busy machine. Exempt only on evidence (a clock difference on the line, or the clock assignment removed in this hunk); reported at info, never silent. */
+function wallClockRemoval(out, p, i) {
+  const clockLine = wallClockEvidence(p.raw[i], p.raw.filter((_, k) => p.sign[k] === '-'));
+  if (!clockLine) return false;
+  claim(out.claimed, p, i);
+  out.findings.push(finding('assertion-removed', p, i, 'info', 'wall-clock ceiling', `wall-clock ceiling removed (clock evidence: ${clockLine.slice(0, 80)}). A busy runner fails it whatever the code does; keep asserting the deterministic outcome.`));
+  return true;
+}
+
+/** The added lines of one hunk already standing in for a removal (one shared set across every way a removal is settled). */
+function spentIn(spent, hunk) {
+  if (!spent.has(hunk)) spent.set(hunk, new Set());
+  return spent.get(hunk);
+}
+
+/** Moved, re-indented, strengthened, moved to another test file, or extracted to an added helper: the assertion still runs, so there is nothing to report. */
+function settledElsewhere(spent, pools, helpers, p, i) {
+  const removed = new Set(tokensOf(p.raw[i]));
+  // One added line settles ONE removal, whichever way it is found: the pool entry and the shared `spent` set agree.
+  const open = (e) => !e.used && !spentIn(spent, e.hunk).has(e.at);
+  const take = (e) => { e.used = true; spentIn(spent, e.hunk).add(e.at); };
+  // Some added assertion carries every token. A pure move is not a removal at all; a superset
+  // elsewhere is quiet for this rule but leaves the older warning to say "check it".
+  const moved = pools.get(p.file).find((e) => open(e) && [...removed].every((t) => e.tokens.has(t)));
+  if (moved) { take(moved); return moved.size === removed.size ? 'claim' : 'quiet'; }
+  // Only an exact match counts across files (setup lines of a suite split into a heavy tier, say).
+  const movedAway = exactMoveElsewhere(pools, p.file, removed, open);
+  if (movedAway) { take(movedAway); return 'claim'; }
+  return callsAddedHelper(p, helpers) ? 'claim' : null;
+}
+
+/** The in-run replacement, unless the diff shows it sits in a different test than the removed line's own (git paired lines across two tests: that is alignment, not a replacement). */
+function nearPartner(out, p, i) {
+  const at = replacementInRun(p, i);
+  const range = at === undefined ? null : own.bounds(out, p, i);
+  return range && (at < range[0] || at > range[1]) ? undefined : at;
+}
+
+/** Every added assertion a removed one in this hunk is paired with by order inside its change run: reserved, so the far path never hands it to a second removal. */
+function inRunPartners(out, p) {
+  const reserved = new Set();
+  for (let i = 0; i < p.size; i += 1) {
+    const at = p.sign[i] === '-' && isAssertion(p, i) && own.bounds(out, p, i) !== false ? nearPartner(out, p, i) : undefined;
+    if (at !== undefined) reserved.add(at);
+  }
+  return reserved;
+}
+
+/** The finding for a removed assertion nothing replaced (`next` undefined) or something weaker replaced. */
+function emitRemoval(out, p, i, next, unread) {
+  claim(out.claimed, p, i);
+  const note = unread ? ' (Deleted-source evidence was not used: the repository tree could not be read, so it is not checked.)' : '';
+  if (next === undefined) {
+    out.findings.push(finding('assertion-removed', p, i, 'error', 'removed', `assertion removed with nothing replacing it: ${p.raw[i].trim().slice(0, 80)}. A test that asserts less proves less: restore it, or assert the new behaviour instead.${note}`));
+  } else {
+    out.findings.push(finding('assertion-removed', p, next, 'error', 'weakened', `assertion weakened: ${p.raw[i].trim().slice(0, 60)} became ${p.raw[next].trim().slice(0, 60)}. Assert the same thing again, or say in the commit why less is right.${note}`));
+  }
+}
+
+/**
+ * What took a removed assertion's place. In a test removed whole, only an equal-strength assertion on the
+ * same subject in the test that stands in its place counts (`j`). In a test that lives on, a replacement in
+ * the same change run counts as it always did; otherwise the stricter far path (`j`). One added assertion
+ * replaces one removal, on every path.
+ */
+function judgeRemoval(prepared, out, p, i, used, j) {
+  let next = j.kind === 'rejected' ? j.weak : undefined;
+  if (!j.whole) {
+    const near = nearPartner(out, p, i);
+    if (near !== undefined && !used.has(near)) next = near;
+    else if (j.kind === 'replaced') next = j.at;
+  } else if (j.kind === 'replaced') next = j.at;
+  if (next !== undefined) used.add(next);
+  // Replaced by an assertion that is not weaker: a legitimate edit.
+  if (next !== undefined && !(isWeak(p, next) && !isWeak(p, i))) return;
+  // The behaviour it asserted went with its own source: deleted in this change, and gone from the tree.
+  const evidence = own.sourceDeleted(out, prepared, p, i, j);
+  if (evidence === 'deleted') { claim(out.claimed, p, i); return; }
+  emitRemoval(out, p, i, next, evidence === 'not-checked');
+}
+
 /** assertion-removed: an assertion deleted with nothing replacing it, or weakened. */
 function collectAssertions(prepared, out) {
   const pools = addedAssertionPools(prepared);
   const helpers = addedAssertionHelpers(prepared);
+  const spent = new Map();
   for (const p of prepared) {
     if (!p.lang || p.deletedFile) continue;
+    const used = spentIn(spent, p.hunk);
+    const reserved = inRunPartners(out, p);
     for (let i = 0; i < p.size; i += 1) {
       if (p.sign[i] !== '-' || !isAssertion(p, i)) continue;
-      // The whole test went: test-count-drop says so once, at its opener, and the
-      // older per-assertion warning inside it has nothing to add.
-      if (insideRemovedTest(p, i) || openerDropped(out, p, i) || replacedBySkip(p, i)) { claim(out.claimed, p, i); continue; }
-      const removed = new Set(tokensOf(p.raw[i]));
-      // Moved, re-indented or strengthened: some added assertion carries every token.
-      const moved = pools.get(p.file).find((e) => !e.used && [...removed].every((t) => e.tokens.has(t)));
-      // A pure move is not a removal at all; a superset elsewhere is quiet for this
-      // rule but leaves the older warning to say "check it".
-      if (moved) {
-        moved.used = true;
-        if (moved.size === removed.size) claim(out.claimed, p, i);
-        continue;
-      }
-      // Extracted: the same change adds a helper that asserts, and calls it here.
-      // The assertion runs from the helper now; quiet, the older warning too.
-      if (callsAddedHelper(p, helpers)) { claim(out.claimed, p, i); continue; }
-      const next = replacementInRun(p, i);
-      // Replaced by an assertion that is not weaker: a legitimate edit.
-      if (next !== undefined && !(isWeak(p, next) && !isWeak(p, i))) continue;
-      claim(out.claimed, p, i);
-      if (next === undefined) {
-        out.findings.push(finding('assertion-removed', p, i, 'error', 'removed', `assertion removed with nothing replacing it: ${p.raw[i].trim().slice(0, 80)}. A test that asserts less proves less: restore it, or assert the new behaviour instead.`));
-      } else {
-        out.findings.push(finding('assertion-removed', p, next, 'error', 'weakened', `assertion weakened: ${p.raw[i].trim().slice(0, 60)} became ${p.raw[next].trim().slice(0, 60)}. Assert the same thing again, or say in the commit why less is right.`));
-      }
+      const j = own.judge(out, p, i, used, reserved);
+      // The whole test went (test-count-drop says so once, at its opener) and nothing asserts on this
+      // line's subject in its place: the older per-assertion warning inside it has nothing to add.
+      if (j.kind === 'whole' || openerDropped(out, p, i) || replacedBySkip(p, i)) { claim(out.claimed, p, i); continue; }
+      if (wallClockRemoval(out, p, i)) continue;
+      const settled = settledElsewhere(spent, pools, helpers, p, i);
+      if (settled) { if (settled === 'claim') claim(out.claimed, p, i); continue; }
+      judgeRemoval(prepared, out, p, i, used, j);
     }
   }
 }
@@ -241,6 +319,43 @@ function codeUnderTestDeleted(prepared, testFile) {
   return prepared.some((p) => p.deletedFile && !p.testLike && p.lang && testSubjectStem(p.file) === stem);
 }
 
+/**
+ * Retitled in the same edit: one removed opener for one added opener, and the added test is the old one
+ * under a new name (carriesOn), not a different test git happened to pair with it. Where no added test
+ * carries it on, the first unpaired added opener of the run is the test that STANDS IN ITS PLACE
+ * (`out.neighbour`): the removed assertions are judged against it, never assumed gone.
+ */
+function retitlePartner(out, p, i, addedAt, consume) {
+  const [start, end] = changeRun(p, i);
+  let neighbour;
+  for (let k = start; k <= end; k += 1) {
+    const at = `${p.file}:${p.hunk.lineNumber}:${k}`;
+    const k2 = p.sign[k] === '+' && !addedAt.has(at) ? testKey(p, k) : null;
+    if (!k2) continue;
+    if (own.carriesOn(p, i, k)) { addedAt.add(at); consume(k2); own.pair(out, 'retitled', p, i, k); return true; }
+    if (neighbour === undefined) neighbour = k;
+  }
+  if (neighbour !== undefined) own.pair(out, 'neighbour', p, i, neighbour);
+  return false;
+}
+
+/** The warnings for the removed tests nothing re-added, once per test (or once per deleted file). */
+function reportDrops(prepared, drops, out) {
+  for (const [file, list] of drops) {
+    if (codeUnderTestDeleted(prepared, file)) continue;
+    const names = (e) => e.key.replace(/^\w+:/, '');
+    if (list[0].p.deletedFile) {
+      list.forEach((e) => claim(out.claimed, e.p, e.i));
+      out.findings.push(finding('test-count-drop', list[0].p, list[0].i, 'warning', `${list.length} deleted with the file`, `${list.length} test(s) deleted with this file, and the code they covered is still here. Restore them, or say in the commit why that behaviour no longer needs a test.`));
+      continue;
+    }
+    for (const e of list) {
+      claim(out.claimed, e.p, e.i);
+      out.findings.push(finding('test-count-drop', e.p, e.i, 'warning', names(e).slice(0, 60), `test removed ("${names(e).slice(0, 60)}") while the code it covered is still here. Restore it, or say in the commit why that behaviour no longer needs a test.`));
+    }
+  }
+}
+
 /** test-count-drop: whole tests deleted while the code under test stays. */
 function collectCountDrops(prepared, out) {
   const added = new Map();
@@ -260,14 +375,7 @@ function collectCountDrops(prepared, out) {
       // Moved to another place or file under the same title / name.
       // The test is still there, so the older `test-block-deleted` has nothing to say about this line either.
       if ((added.get(key) || 0) > 0) { consume(key); claim(out.claimed, p, i); continue; }
-      // Retitled in the same edit: one removed opener for one added opener.
-      const [start, end] = changeRun(p, i);
-      let retitled = false;
-      for (let k = start; k <= end && !retitled; k += 1) {
-        const k2 = p.sign[k] === '+' && !addedAt.has(`${p.file}:${p.hunk.lineNumber}:${k}`) ? testKey(p, k) : null;
-        if (k2) { addedAt.add(`${p.file}:${p.hunk.lineNumber}:${k}`); consume(k2); retitled = true; }
-      }
-      if (retitled) { claim(out.claimed, p, i); continue; }
+      if (retitlePartner(out, p, i, addedAt, consume)) { claim(out.claimed, p, i); continue; }
       if (!drops.has(p.file)) drops.set(p.file, []);
       drops.get(p.file).push({ p, i, key });
     }
@@ -280,19 +388,7 @@ function collectCountDrops(prepared, out) {
       out.dropped.get(e.p.hunk).add(e.i);
     }
   }
-  for (const [file, list] of drops) {
-    if (codeUnderTestDeleted(prepared, file)) continue;
-    const names = (e) => e.key.replace(/^\w+:/, '');
-    if (list[0].p.deletedFile) {
-      list.forEach((e) => claim(out.claimed, e.p, e.i));
-      out.findings.push(finding('test-count-drop', list[0].p, list[0].i, 'warning', `${list.length} deleted with the file`, `${list.length} test(s) deleted with this file, and the code they covered is still here. Restore them, or say in the commit why that behaviour no longer needs a test.`));
-      continue;
-    }
-    for (const e of list) {
-      claim(out.claimed, e.p, e.i);
-      out.findings.push(finding('test-count-drop', e.p, e.i, 'warning', names(e).slice(0, 60), `test removed ("${names(e).slice(0, 60)}") while the code it covered is still here. Restore it, or say in the commit why that behaviour no longer needs a test.`));
-    }
-  }
+  reportDrops(prepared, drops, out);
 }
 
 // ── exit-shortcut ───────────────────────────────────────────────────────────
@@ -405,7 +501,7 @@ function eachAddedLine(prepared, visit) {
  */
 function judgeTestIntegrity(hunks, ctx) {
   const prepared = hunks.map((h) => prepareHunk(h, ctx.isTestPath));
-  const out = { findings: [], claimed: new Map(), escalate: [], dropped: new Map() };
+  const out = { treeHas: ctx.treeHas, findings: [], claimed: new Map(), escalate: [], dropped: new Map(), retitled: new Map(), neighbour: new Map() };
 
   eachAddedLine(prepared, (p, i) => {
     const focus = focusKind(p, i);

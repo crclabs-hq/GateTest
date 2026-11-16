@@ -102,7 +102,7 @@ export default function HomeKills() {
             the gate to confirm it.
           </p>
           <div className="rounded-2xl border border-border bg-background-alt overflow-x-auto">
-            <table className="w-full text-sm min-w-[640px]">
+            <table className="w-full text-sm min-w-160">
               <thead>
                 <tr className="border-b border-border">
                   <th className="text-left px-4 py-4 text-muted font-semibold">Capability</th>
@@ -118,7 +118,7 @@ export default function HomeKills() {
                     <td className="px-4 py-3 text-foreground/90">
                       {row.label}
                       {row.note && (
-                        <span className="block text-[11px] text-muted mt-0.5">{row.note}</span>
+                        <span className="block text-2xs text-muted mt-0.5">{row.note}</span>
                       )}
                     </td>
                     <td className="px-3 py-3 text-center text-base bg-accent/[0.04]"><CapCell v={row.gt} /></td>
@@ -130,7 +130,7 @@ export default function HomeKills() {
               </tbody>
             </table>
           </div>
-          <p className="text-[11px] text-muted mt-3 text-center">
+          <p className="text-2xs text-muted mt-3 text-center">
             <span className="text-accent font-bold">✓</span> yes ·{" "}
             <span className="text-amber-500 font-bold">~</span> partial ·{" "}
             <span className="text-muted/60">✗</span> no. Competitor cells reflect
@@ -205,7 +205,7 @@ function KillTileCard({ tile }: { tile: KillTile }) {
         <div className="text-base font-bold text-foreground tracking-tight">
           {tile.tool}
         </div>
-        <div className="text-[10px] uppercase tracking-wider text-muted mt-2">
+        <div className="text-2xs uppercase tracking-wider text-muted mt-2">
           We replace this
         </div>
       </div>

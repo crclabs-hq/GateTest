@@ -13,9 +13,8 @@
 'use strict';
 
 const BaseModule = require('./base-module');
-const { LiveProbeRunner } = require('../core/live-probe-runner');
+const { prepareLiveRunner, recordNotTested, noteIgnoredConfig } = require('../core/live-probe-runner');
 const { PATH_TRAVERSAL_PAYLOADS, PATH_TRAVERSAL_MARKERS } = require('../core/payload-library');
-const { authorize, AuthorizationRefusedError } = require('../core/authorization-gate');
 
 function detectTraversalLeak(body, marker) {
   if (typeof body !== 'string') return false;
@@ -44,23 +43,15 @@ class LivePathTraversalModule extends BaseModule {
       return;
     }
 
-    try {
-      await authorize({
-        url: baseUrl, consent: cfg.consent, actorId: cfg.actorId,
-        actorIp: cfg.actorIp, moduleName: 'livePathTraversal',
-        dnsResolver: cfg.dnsResolver, auditDir: cfg.auditDir,
-      });
-    } catch (err) {
-      if (err instanceof AuthorizationRefusedError) {
-        result.addCheck('live-path-traversal:refused', true, {
-          severity: 'info', message: `Authorization refused: ${err.reason}`, reason: err.reason,
-        });
-        return;
-      }
-      throw err;
+    // The runner enforces the authorization gate; a refusal is "not tested", never a pass.
+    const prepared = await prepareLiveRunner(cfg, 'livePathTraversal', baseUrl);
+    noteIgnoredConfig(result, 'live-path-traversal', prepared);
+    if (prepared.refusal) {
+      recordNotTested(result, 'live-path-traversal', prepared.refusal);
+      return;
     }
 
-    const runner = cfg.runner || new LiveProbeRunner(cfg.runnerOpts || {});
+    const runner = prepared.runner;
     const findings = [];
 
     for (const target of targets.slice(0, cfg.maxTargets || 50)) {

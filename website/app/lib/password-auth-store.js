@@ -3,63 +3,23 @@
  * Password sign-in — the database side of password-auth-core.js, on the
  * Neon tagged-template client (app/lib/db.ts getDb()).
  *
- * Schema is applied the way every other store in app/lib does it
- * (release-notifier.js, usage-ledger.js, continuous-subscription-store.js):
- * `ensureSchema(sql)` runs idempotent `CREATE TABLE IF NOT EXISTS` /
- * `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` statements before the first
- * query in a process, and the same statements are mirrored into
- * app/lib/schema.sql and the admin `POST /api/db/init` route. There is no
- * hand-run migration.
- *
- * Additive only:
- *   customers.password_hash        TEXT         — `scrypt$N$r$p$salt$hash`, NULL for OAuth-only
- *   customers.email_verified_at    TIMESTAMPTZ  — set by a verify or reset link
- *   customers.password_updated_at  TIMESTAMPTZ
- *   auth_tokens                    — verify / reset links (sha256 of the token only)
- *   auth_login_failures            — the cross-process sign-in throttle
+ * The tables (customers and its password columns, auth_tokens,
+ * auth_login_failures) are owned by website/migrations/schema (ADR-003); this
+ * store runs no DDL. A database behind the baseline, or a ledger it cannot
+ * read, throws schema_not_checked before any statement is sent, and the flows
+ * in password-auth-core.js answer 503 not_checked: never "bad credentials",
+ * never an account, never a token, never a skipped login-failure counter.
  */
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS customers (
-    id TEXT PRIMARY KEY,
-    email TEXT UNIQUE NOT NULL,
-    github_login TEXT,
-    stripe_customer_id TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    total_scans INTEGER DEFAULT 0,
-    total_spent_usd NUMERIC(10,2) DEFAULT 0
-  )`;
-  await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS password_hash TEXT`;
-  await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ`;
-  await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS password_updated_at TIMESTAMPTZ`;
-  await sql`CREATE TABLE IF NOT EXISTS auth_tokens (
-    id TEXT PRIMARY KEY,
-    customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('verify', 'reset')),
-    token_hash TEXT NOT NULL UNIQUE,
-    payload TEXT,
-    expires_at TIMESTAMPTZ NOT NULL,
-    used_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_auth_tokens_customer_kind ON auth_tokens(customer_id, kind)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_auth_tokens_expires ON auth_tokens(expires_at)`;
-  await sql`CREATE TABLE IF NOT EXISTS auth_login_failures (
-    id BIGSERIAL PRIMARY KEY,
-    scope_key TEXT NOT NULL,
-    attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_auth_login_failures_key_time ON auth_login_failures(scope_key, attempted_at)`;
+const { assertSchema } = require('./migrate/require-schema');
+
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
-// One schema pass per process; a failure clears the memo so the next
-// request retries rather than running against a half-applied schema.
-let schemaReady = null;
-function ensureSchemaOnce(sql) {
-  if (!schemaReady) {
-    schemaReady = ensureSchema(sql).catch((err) => { schemaReady = null; throw err; });
-  }
-  return schemaReady;
+// The ledger answer is cached by requireSchema itself (ok forever, failure for 5 s).
+function ensureSchemaOnce() {
+  return ensureSchema();
 }
 
 const iso = (ms) => new Date(ms).toISOString();

@@ -43,7 +43,7 @@ function reply(body: Record<string, unknown>, status: number): NextResponse {
 }
 
 export async function DELETE(req: NextRequest) {
-  const refused = await requireAdminRouteAsync(req, { mutating: true });
+  const refused = await requireAdminRouteAsync(req, { mutating: true, fresh: true });
   if (refused) return refused;
 
   let body: { email?: unknown; topic?: unknown };

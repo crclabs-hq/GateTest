@@ -27,7 +27,7 @@ export function ScansTab({ dbData, dbLoading }: { dbData: DbData | null; dbLoadi
             <tbody>
               {dbData.scans.map((scan) => (
                 <tr key={scan.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50 transition-colors">
-                  <td className="px-4 py-3 font-mono text-xs text-gray-700 max-w-[200px] truncate">
+                  <td className="px-4 py-3 font-mono text-xs text-gray-700 max-w-50 truncate">
                     {scan.repo_url?.replace("https://github.com/", "") || "-"}
                   </td>
                   <td className="px-4 py-3 text-gray-700">{scan.tier}</td>

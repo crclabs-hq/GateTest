@@ -4,9 +4,10 @@ import { Hero, Section, Card, Pricing as V2Pricing } from "../components/v2";
 import AfterFree from "../components/AfterFree";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { NO_SLOP_GATE_NAME } from "@/app/lib/no-slop-gate-product";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "../lib/seo/schema";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { SalesGate } from "@/app/components/SalesGate";
+import { PaidOnly } from "@/app/components/ScanCta";
 
 /**
  * /pricing — the canonical pricing URL.
@@ -57,7 +58,10 @@ function countWord(n: number): string {
 // Derived from the same TIERS table <V2Pricing /> renders, so the sentence
 // can never disagree with the table below it (it said "Four" over six rows).
 const ONE_TIME_TIERS = Object.values(TIERS).filter((t) => !t.recurring).length;
-const SUBSCRIPTION_TIERS = Object.values(TIERS).filter((t) => t.recurring).length;
+// The No-Slop Gate has its own checkout (per org, key-based), so it is a table
+// row but not a TIERS entry; the sentence said "two subscriptions" over three rows.
+const SUBSCRIPTION_TIERS =
+  Object.values(TIERS).filter((t) => t.recurring).length + [NO_SLOP_GATE_NAME].length;
 
 /** Pages a buyer actually wants before they reach for a card. All real routes. */
 const NEXT_STEPS: { href: string; title: string; body: string }[] = [
@@ -123,10 +127,10 @@ export default function PricingPage() {
                   </Link>{" "}
                   plan.
                   {/* How checkout charges is a sales prompt: said only while sales are open. */}
-                  <SalesGate closed={null}>
+                  <PaidOnly>
                     {" "}Everything is charged upfront at checkout — no seats, no
                     minimum commitment, no sales call to see a price.
-                  </SalesGate>
+                  </PaidOnly>
                 </>
               }
             />

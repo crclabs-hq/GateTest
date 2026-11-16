@@ -4,10 +4,15 @@
 // Each block failed on f73ccd01 (the head the round-5 review read) and passes now. No model call anywhere.
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { stateless, agentTurn, capReason } = require('./helpers/support-round6');
+const ledger = require('./helpers/schema-ledger');
+
+// The stores these flows use ask the migration ledger (ADR-003 stage 3b): the schema is current here.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 
 describe('3. wanting out, and how long one has, are a person\'s', () => {
   for (const m of ['I want out', 'get me out', 'get me out of this', 'how long do I have', 'I need out', 'let me out', 'we want out', 'how much time do I have left']) {

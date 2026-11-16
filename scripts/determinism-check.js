@@ -26,7 +26,8 @@ const path = require('path');
 const { runFreshScan } = require('./lib/fresh-scan-report');
 
 const ROOT = path.resolve(__dirname, '..');
-const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
+// The CLI with the first-party licence grant (ADR-011): licensed modules run on the corpus.
+const GATETEST = path.join(ROOT, 'scripts', 'lib', 'first-party-cli.js');
 // Modules that need a CI runner or mutate the tree are not part of a
 // determinism claim about the scanner itself (same skip list as the dogfood
 // self-scan).

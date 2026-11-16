@@ -28,6 +28,9 @@
  *                 read to the customer as "scanned clean".
  */
 
+const { assertSchema } = require('./migrate/require-schema');
+const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
+
 const MAX_ATTEMPTS = 5;
 /**
  * Wall-clock budget for ONE hosted scan, in ms — the engine run a worker tick
@@ -208,52 +211,23 @@ function normalizeHost(host) {
 }
 
 /**
- * Ensure the `scan_queue` table exists. Idempotent. Mirrors the schema in
- * /api/db/init/route.ts — keep in sync.
+ * Check the `scan_queue` schema is in place, then seed the slots. The tables,
+ * columns and indexes are owned by website/migrations/schema/0001_baseline.sql
+ * (ADR-003); this runs no DDL. A database behind version 1, or a ledger that
+ * cannot be read, throws SchemaNotCheckedError (code 'schema_not_checked')
+ * before any statement touches scan_queue.
  *
  * @param {Function} sql - tagged-template SQL function
  * @param {{concurrency?:number, env?:object}} [opts]  the slot cap to seed (default: GATETEST_SCAN_CONCURRENCY)
  */
 async function ensureScanQueueTable(sql, opts = {}) {
-  await sql`CREATE TABLE IF NOT EXISTS scan_queue (
-    id BIGSERIAL PRIMARY KEY,
-    event_id TEXT UNIQUE NOT NULL,
-    repository TEXT NOT NULL,
-    sha TEXT NOT NULL,
-    ref TEXT,
-    pull_request_number INT,
-    host TEXT NOT NULL DEFAULT 'gluecron',
-    status TEXT NOT NULL DEFAULT 'queued',
-    attempts INT NOT NULL DEFAULT 0,
-    last_error TEXT,
-    result_json JSONB,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    started_at TIMESTAMPTZ,
-    completed_at TIMESTAMPTZ,
-    next_run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    triggered_by TEXT,
-    metadata JSONB
-  )`;
-  await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS host TEXT NOT NULL DEFAULT 'gluecron'`;
-  // base_sha: the commit this push/PR is compared against, so findings can
-  // say whether they sit in code THIS change touched (2026-08-18).
-  await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS base_sha TEXT`;
-  // triggered_by / metadata (KI #113, 2026-09-16): who asked for the scan
-  // ("api_key:<id>", "webhook:<delivery>", …) and the producer's own payload
-  // (URL, suite, callback for API scans). NULL = unattributed row from before
-  // the columns existed, or a producer that passes nothing.
-  await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS triggered_by TEXT`;
-  await sql`ALTER TABLE scan_queue ADD COLUMN IF NOT EXISTS metadata JSONB`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_ready
-    ON scan_queue (status, next_run_at)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_repo_sha
-    ON scan_queue (repository, sha)`;
+  await assertSchema(1);
   await ensureScanSlots(sql, opts);
 }
 
 /**
- * Ensure the `scan_slots` capacity table exists and slots 1..N are seeded.
- * Idempotent (CREATE TABLE IF NOT EXISTS + INSERT ... ON CONFLICT DO NOTHING).
+ * Check the schema (assertSchema(1)) and seed `scan_slots` slots 1..N.
+ * Idempotent (INSERT ... ON CONFLICT DO NOTHING); the table itself is created by the baseline.
  * Raising N adds slots; lowering N removes none — the extra rows stay, are
  * never claimable (the claim only takes `slot <= N`), and drain as their
  * scans finish. A slot is free when job_id IS NULL; job_id / attempts /
@@ -268,13 +242,7 @@ async function ensureScanSlots(sql, opts = {}) {
     throw new Error('ensureScanSlots: sql tagged-template is required');
   }
   const n = resolveConcurrency(opts, 'ensureScanSlots');
-  await sql`CREATE TABLE IF NOT EXISTS scan_slots (
-    slot INT PRIMARY KEY,
-    job_id BIGINT,
-    attempts INT,
-    claimed_at TIMESTAMPTZ,
-    CHECK ((job_id IS NULL) = (attempts IS NULL) AND (job_id IS NULL) = (claimed_at IS NULL))
-  )`;
+  await assertSchema(1);
   await sql`INSERT INTO scan_slots (slot)
     SELECT g FROM generate_series(1, ${n}::int) AS g
     ON CONFLICT (slot) DO NOTHING`;
@@ -414,14 +382,8 @@ async function claimNextJobOutcome(sql, opts = {}) {
   }
   const concurrency = resolveConcurrency(opts, 'claimNextJob');
 
-  let rows;
-  try {
-    rows = await runSlotClaim(sql, concurrency);
-  } catch (err) {
-    if (!isMissingSlotsTable(err)) throw err;
-    await ensureScanSlots(sql, { concurrency });
-    rows = await runSlotClaim(sql, concurrency);
-  }
+  // A missing scan_slots table is the baseline's to create (ADR-003): the error propagates.
+  const rows = await runSlotClaim(sql, concurrency);
   let outcome = interpretClaim(rows);
   if (outcome.deferred && outcome.slots < concurrency) {
     await ensureScanSlots(sql, { concurrency });
@@ -433,11 +395,6 @@ async function claimNextJobOutcome(sql, opts = {}) {
 /** Legacy contract: the claimed job, or null (idle OR deferred — use claimNextJobOutcome to tell them apart). */
 async function claimNextJob(sql, opts = {}) {
   return (await claimNextJobOutcome(sql, opts)).job;
-}
-
-function isMissingSlotsTable(err) {
-  const msg = String(err && err.message ? err.message : err);
-  return /scan_slots/.test(msg) && /does not exist/i.test(msg);
 }
 
 function interpretClaim(rows) {
@@ -540,6 +497,34 @@ async function getScanByEventId(eventId, sql) {
   `;
   if (!Array.isArray(rows) || rows.length === 0) return null;
   return rows[0];
+}
+
+/**
+ * Record whether the verdict callback reached the git host, in the row's
+ * metadata (`metadata.callback`): no new column, no migration. The duplicate
+ * push path reads it to re-send a verdict the host never received.
+ *
+ * @param {number} id
+ * @param {{state:'delivered'|'undelivered', status?:number, resends?:number}} delivery
+ * @param {Function} sql
+ */
+async function recordCallbackDelivery(id, delivery, sql) {
+  if (!sql || typeof sql !== 'function') {
+    throw new Error('recordCallbackDelivery: sql tagged-template is required');
+  }
+  if (id === null || id === undefined) throw new Error('recordCallbackDelivery: id is required');
+  const state = delivery && delivery.state === 'delivered' ? 'delivered' : 'undelivered';
+  const json = JSON.stringify({
+    state,
+    status: Number(delivery && delivery.status) || 0,
+    resends: Number(delivery && delivery.resends) || 0,
+    at: new Date().toISOString(),
+  });
+  await sql`
+    UPDATE scan_queue
+    SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('callback', ${json}::jsonb)
+    WHERE id = ${id}
+  `;
 }
 
 /**
@@ -960,7 +945,24 @@ async function reclaimStuck(sql) {
  * @returns {boolean} true when retrying cannot possibly succeed
  */
 const RETRYABLE_HINT_RE = /rate limit|secondary limit|abuse detection|timed? ?out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|503|502|504/i;
-const TERMINAL_RE = /\b404\b|not found|bad credentials|\b401\b|repository (?:access )?(?:blocked|disabled|unavailable)|empty repository|unknown revision|no commit found|has been archived|repository is archived|invalid repository/i;
+const TERMINAL_RE = /\b404\b|not found|bad credentials|\b401\b|repository (?:access )?(?:blocked|disabled|unavailable)|empty repository|unknown revision|no commit found|has been archived|repository is archived|invalid repository|is no longer the head of/i;
+
+/**
+ * Terminal by the typed read failure (lib/gluecron-client.ts GitHostReadError, carried as
+ * `notCheckedReason: "git-host:<kind>"`), not by a status number in the text: a 403 from
+ * the host retried five times while a 401 did not. A credential the host refuses, a tree
+ * it refuses at a ref, and a commit that is no longer the branch head fail identically on
+ * every attempt. host_error / unreachable / no_credential stay retryable (they can clear).
+ * Anything without a kind falls back to the text rule.
+ */
+const TERMINAL_READ_KINDS = new Set(['credential_rejected', 'tree_refused', 'ref_moved']);
+
+function isTerminalScanResult(scanResult, message) {
+  const reason = scanResult && typeof scanResult.notCheckedReason === 'string' ? scanResult.notCheckedReason : '';
+  const m = /^git-host:([a-z_]+)$/.exec(reason);
+  if (m) return TERMINAL_READ_KINDS.has(m[1]);
+  return isTerminalScanError(message);
+}
 
 function isTerminalScanError(message) {
   const msg = String(message || '');
@@ -1130,6 +1132,36 @@ function slotsNotChecked(err) {
 }
 
 /**
+ * What happened to scans lately, for the health verdict (queue-recency.js): dead letters
+ * and completions inside the window, and when a scan last completed / last
+ * dead-lettered. The all-time counts above never recover from a past outage; this does.
+ * Answers `{ checked: false, reason }` when the read fails or returns nothing readable:
+ * the counts stay, and the verdict says it cannot tell.
+ */
+async function readRecentTerminal(sql) {
+  const hours = QUEUE_HEALTH_WINDOW_HOURS;
+  const rows = await sql`
+    SELECT
+      (SELECT COUNT(*)::int FROM scan_queue WHERE status = 'dead' AND completed_at >= NOW() - (${hours}::int * INTERVAL '1 hour')) AS dead,
+      (SELECT COUNT(*)::int FROM scan_queue WHERE status = 'done' AND completed_at >= NOW() - (${hours}::int * INTERVAL '1 hour')) AS done,
+      (SELECT MAX(completed_at) FROM scan_queue WHERE status = 'done') AS last_completed_at,
+      (SELECT MAX(completed_at) FROM scan_queue WHERE status = 'dead') AS last_dead_at
+  `;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || typeof row.dead !== 'number' || typeof row.done !== 'number') {
+    return { checked: false, reason: 'not checked: the recent scan read returned no usable row' };
+  }
+  const stamp = (v) => (v instanceof Date ? v.toISOString() : typeof v === 'string' && v ? new Date(v).toISOString() : null);
+  return { checked: true, window_hours: hours, dead: row.dead, done: row.done, last_completed_at: stamp(row.last_completed_at), last_dead_at: stamp(row.last_dead_at) };
+}
+
+/** A recent read that did not answer. Never echoes a connection string. */
+function recentNotChecked(err) {
+  const raw = String(err && err.message ? err.message : err).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>').slice(0, 200);
+  return { checked: false, reason: `not checked: ${raw}` };
+}
+
+/**
  * Full queue posture for /api/status (advancement #11: "queue depth on
  * /api/status"). Grouped counts plus the age of the oldest waiting job — the
  * number that says "the queue is moving" or "nothing has been picked up for
@@ -1148,7 +1180,7 @@ async function getQueueStats(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('getQueueStats: sql tagged-template is required');
   }
-  const [rows, slots] = await Promise.all([
+  const [rows, slots, recent] = await Promise.all([
     sql`
       SELECT status, COUNT(*)::int AS n,
              EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::int AS oldest_age_s
@@ -1156,13 +1188,14 @@ async function getQueueStats(sql, opts = {}) {
       GROUP BY status
     `,
     readSlotUsage(sql, opts).catch(slotsNotChecked),
+    readRecentTerminal(sql).catch(recentNotChecked),
   ]);
   const stats = { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null };
   for (const r of Array.isArray(rows) ? rows : []) {
     if (r.status in stats) stats[r.status] = r.n;
     if (r.status === 'queued') stats.oldest_queued_age_s = r.oldest_age_s;
   }
-  return { ...stats, slots };
+  return { ...stats, slots, recent };
 }
 
 module.exports = {
@@ -1175,17 +1208,21 @@ module.exports = {
   claimOf,
   heartbeatSlot,
   getScanByEventId,
+  recordCallbackDelivery,
   markDone,
   markFailed,
   markNotChecked,
   deadLetter,
   getQueueDepth,
   getQueueStats,
+  readRecentTerminal,
   readSlotUsage,
   classifySlotUsage,
   describeSlotUsage,
   reclaimStuck,
   isTerminalScanError,
+  isTerminalScanResult,
+  isTerminalScanResult,
   normalizeHost,
   publicStatusFor,
   PUBLIC_STATUS_MAP,

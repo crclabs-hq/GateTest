@@ -28,6 +28,7 @@
  */
 
 const crypto = require('crypto');
+const { assertSchema } = require('./migrate/require-schema');
 
 /**
  * The five recognised dissent kinds. Adding a new one bumps the schema
@@ -57,34 +58,13 @@ function hashReviewer(reviewer) {
 }
 
 /**
- * Ensure the dissent table exists. Idempotent. Indexed for the read
- * shape the FP scorer (5.2.2) uses: GROUP BY (module, pattern_hash).
+ * The dissent table and its indexes (read shapes: GROUP BY module, pattern_hash; time series;
+ * per repo; per kind) are owned by website/migrations/schema (ADR-003). A database behind the
+ * schema throws schema_not_checked.
  */
 async function ensureDissentTable(sql) {
   if (typeof sql !== 'function') throw new Error('ensureDissentTable: sql is required');
-  await sql`CREATE TABLE IF NOT EXISTS dissent (
-    id BIGSERIAL PRIMARY KEY,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    repo_url_hash TEXT NOT NULL,
-    module TEXT NOT NULL,
-    pattern_hash TEXT,
-    kind TEXT NOT NULL,
-    reviewer_hash TEXT,
-    fix_pr_number INT,
-    notes TEXT
-  )`;
-  // Read shape #1: aggregate by (module, pattern_hash) over last N days.
-  await sql`CREATE INDEX IF NOT EXISTS idx_dissent_module_pattern
-    ON dissent (module, pattern_hash, created_at DESC)`;
-  // Read shape #2: time-series queries for the operator dashboard.
-  await sql`CREATE INDEX IF NOT EXISTS idx_dissent_created
-    ON dissent (created_at DESC)`;
-  // Read shape #3: "all dissent for this repo" (customer self-service).
-  await sql`CREATE INDEX IF NOT EXISTS idx_dissent_repo
-    ON dissent (repo_url_hash, created_at DESC)`;
-  // Read shape #4: kind-aggregate dashboards.
-  await sql`CREATE INDEX IF NOT EXISTS idx_dissent_kind
-    ON dissent (kind, created_at DESC)`;
+  await assertSchema(1);
 }
 
 /**

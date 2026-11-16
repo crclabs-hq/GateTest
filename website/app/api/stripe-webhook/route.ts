@@ -181,15 +181,36 @@ export async function POST(req: NextRequest) {
       } catch {
         // error-ok — No matching MCP row is expected and fine — not an error
       }
+      // No-Slop Gate store — updates 0 rows for any other product's subscription.
+      // A canceled status revokes the key. A store failure is logged and answered
+      // 500 so Stripe retries: an unrecorded cancellation must not stay active.
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { setSubscriptionStatus: setNoSlopStatus } = require("@/app/lib/no-slop-gate-store");
+        await setNoSlopStatus(getDb(), subId, status);
+      } catch (err) {
+        console.error("[GateTest] no-slop-gate subscription status sync failed", {
+          subPrefix: subId.slice(0, 12) + "...",
+          status,
+          error: err instanceof Error ? err.message : "unknown",
+        });
+        return NextResponse.json({ error: "status_sync_failed" }, { status: 500 });
+      }
     }
     return NextResponse.json({ received: true });
   }
 
-  if (event.type !== "checkout.session.completed") {
+  const isAsyncResult =
+    event.type === "checkout.session.async_payment_succeeded" ||
+    event.type === "checkout.session.async_payment_failed";
+  if (event.type !== "checkout.session.completed" && !isAsyncResult) {
     return NextResponse.json({ received: true });
   }
 
   const session = (event.data?.object || {}) as Record<string, unknown>;
+  // A delayed payment method (bank debit) completes the session BEFORE the money
+  // arrives: only the session's own payment_status says it is paid.
+  const sessionPaid = session.payment_status === "paid";
   const sessionId = typeof session.id === "string" ? session.id : "";
   const paymentIntentId =
     typeof session.payment_intent === "string" ? session.payment_intent : "";
@@ -200,6 +221,9 @@ export async function POST(req: NextRequest) {
   //   tier=mcp        → MCP ($29/mo, key-based, no repo URL)
   //   tier=continuous → Continuous ($49/mo, repo-based push gating)
   if (session.mode === "subscription") {
+    // Subscription fulfilment is unchanged: it keeps acting on checkout.session.completed
+    // only, and a delayed-payment result for a subscription is acknowledged, not acted on.
+    if (isAsyncResult) return NextResponse.json({ received: true });
     const subscriptionId =
       typeof session.subscription === "string" ? session.subscription : "";
     const customerId =
@@ -211,6 +235,14 @@ export async function POST(req: NextRequest) {
         ? (session.customer_details as Record<string, unknown>).email as string
         : null;
     const subTier = sessionMetadata.tier || "";
+
+    // ── No-Slop Gate (monthly per org, key-based; ADR-011) ──────────────────
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { fulfilNoSlopCheckout, isNoSlopSession } = require("@/app/lib/no-slop-gate-fulfilment");
+    if (isNoSlopSession(session)) {
+      const fulfilled = await fulfilNoSlopCheckout({ session, sql: getDb() });
+      return NextResponse.json(fulfilled.body, { status: fulfilled.status });
+    }
 
     // ── MCP tier ────────────────────────────────────────────────────────────
     if (subTier === "mcp") {
@@ -302,6 +334,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ received: true, subscription: true });
   }
 
+  // A delayed payment failed: no scan will ever run for this session, so a pending
+  // row must not sit forever. No refund logic (nothing was captured).
+  if (event.type === "checkout.session.async_payment_failed") {
+    if (sessionId) {
+      try {
+        const sql = getDb();
+        await sql`UPDATE scans SET status = 'failed', completed_at = NOW()
+          WHERE session_id = ${sessionId} AND status = 'pending'`;
+      } catch (dbErr) { // error-ok: logged; the 500 makes Stripe retry so the row is not left pending
+        console.error("[GateTest] Could not mark scan failed after async payment failure:", dbErr);
+        return NextResponse.json({ error: "status_sync_failed" }, { status: 500 });
+      }
+    }
+    return NextResponse.json({ received: true, paymentFailed: true });
+  }
+
+  // A session that completed without being paid (a delayed method still in flight)
+  // runs nothing: the scan starts on checkout.session.async_payment_succeeded. Answer
+  // 200 so Stripe does not retry. Only the session id is logged, never customer data.
+  if (!sessionPaid) {
+    console.error("[GateTest] Checkout session completed unpaid; scan not started", { sessionId });
+    return NextResponse.json({ received: true, note: "awaiting_payment" });
+  }
+
   let tier = sessionMetadata.tier || "";
   let repoUrl = sessionMetadata.repo_url || "";
 
@@ -385,17 +441,18 @@ export async function POST(req: NextRequest) {
   // checkout.session.completed, and the session says it is paid (a session
   // that does not say so is unpaid). A paid scan's AI review is never gated
   // by, or booked on, the daily server-key ceiling (GT-3.3).
-  const sessionPaid = session.payment_status === "paid";
   after(async () => {
     try {
       const outcome = await withPaidRun(sessionPaid, () => runScanJob({
         jobId,
+        sessionId,
         paymentIntentId,
         repoUrl,
         tier,
         scanId,
         customerEmail: customerEmail || undefined,
         tierPriceUsd,
+        paid: sessionPaid,
       }));
       if (outcome.skipped) {
         // code-quality-ok — operational status log inside webhook after() handler

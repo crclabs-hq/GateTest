@@ -109,6 +109,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const fs = require('fs');
 const path = require('path');
@@ -116,6 +117,7 @@ const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { unusedTlsCredentials } = require('../core/tls-credentials');
+const { isPartialTree } = require('../core/tree-coverage');
 
 // Transport facts, read from LIVE code (a match must start where the masked
 // text shows code — a commented-out `https.createServer` is not TLS).
@@ -132,7 +134,7 @@ const JS_EXTS = new Set([
 const PY_EXTS = new Set(['.py']);
 
 
-const SUPPRESS_RE = /\bcookie-ok\b/;
+const SUPPRESS_RE = marker('cookie-ok', /\bcookie-ok\b/);
 
 // JS/TS patterns — every one is matched on the MASKED line
 // (BaseModule._maskedLines): string, template, regex and comment bodies are
@@ -151,7 +153,25 @@ const JS_SECURE_FALSE_RE = /\bsecure\s*:\s*false\b/;
 // payloads, self-scan 2026-07-15).
 const JS_WEAK_SECRET_SHAPE_RE = /\bsecret\s*:\s*['"]/;
 const JS_WEAK_SECRET_RE =
-  /\bsecret\s*:\s*['"](changeme|secret|default|password|keyboard cat|test|mysecret|sessionsecret|session-secret|abcd1234|foo|bar|change[_-]?me|your[_-]?secret[_-]?here|replace[_-]?me)['"]/iy;
+  /\bsecret\s*:\s*['"](changeme|secret|default|password|keyboard cat|test|mysecret|sessionsecret|session-secret|abcd1234|foo|bar|change[_-]?me|your[_-]?secret[_-]?here|replace[_-]?me|abc|abc123|abcdef|1234|123456|12345678|qwerty)['"]/iy;
+
+// A display label is not a secret: a UI map entry `secret: "Secret"` (Tallrig
+// KindBadge.tsx, #17805) is the key's OWN word, Capitalised, inside a label
+// map. Exempt only that, only in a label context: neighbouring lines are more
+// `key: "Text",` entries and nothing nearby configures a session/cookie. Any
+// other placeholder ("Changeme", "Password", "Default", "Test", "Keyboard cat")
+// keeps firing whatever its case.
+const LABEL_ENTRY_RE = /^\s*(?:[A-Za-z_$][\w$]*|["'][^"']+["'])\s*:\s*["'][^"']*["']\s*,?\s*$/;
+const SESSION_CONTEXT_RE = /session|cookie|csrf|jwt|auth|signing|hmac/i;
+
+function isLabelMapEntry(value, lines, i) {
+  if (value !== 'Secret') return false;
+  const near = lines.slice(Math.max(0, i - 3), i + 4);
+  const own = Math.min(3, i);
+  if (near.some((l, k) => k !== own && SESSION_CONTEXT_RE.test(l))) return false;
+  const neighbours = [lines[i - 1], lines[i + 1]].filter((l) => l !== undefined);
+  return neighbours.some((l) => LABEL_ENTRY_RE.test(l));
+}
 
 const JS_RULES = [
   { re: JS_HTTPONLY_FALSE_RE, id: 'js-httponly-false', sev: 'err', message: '`httpOnly: false` on a session cookie — readable from JS. XSS becomes session takeover.' },
@@ -293,6 +313,7 @@ class CookieSecurityModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by the TLS-credential proof (tree coverage, src/core/tree-coverage.js)
     // Hosted URL scan: the route fetched the page once and shared the
     // response headers via config.livePage — Set-Cookie flags (HttpOnly /
     // Secure / SameSite) are visible there without any source to read.
@@ -506,7 +527,7 @@ class CookieSecurityModule extends BaseModule {
     // (src/core/tls-credentials.js): the repository commits a TLS private key
     // and certificate and no live file names them. Then the plain listener is
     // not a proxy's backend — an ERROR; without it the warning stands.
-    const creds = proven && projectRoot ? unusedTlsCredentials(projectRoot, (rel) => this._isTestPath(rel)) : null;
+    const creds = proven && projectRoot ? unusedTlsCredentials(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) }) : null;
     const disabled = Boolean(creds && creds.proven);
     const severity = disabled ? 'error' : 'warning';
     const why = disabled ? ` The repository commits its own TLS private key and certificate (${creds.files.join(', ')}) and no live code or config loads them: the HTTPS server was switched off, not moved behind a proxy.` : '';
@@ -579,7 +600,7 @@ class CookieSecurityModule extends BaseModule {
       }
 
       const weakMatch = this._matchOnRaw(code, line, JS_WEAK_SECRET_SHAPE_RE, JS_WEAK_SECRET_RE);
-      if (weakMatch) {
+      if (weakMatch && !isLabelMapEntry(weakMatch[1], lines, i)) {
         result.addCheck(`cookie-sec:js-weak-secret:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: `Session secret is a known-weak placeholder ("${weakMatch[1]}") — replace before deploy.`,

@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { makeTempDir } = require('./helpers/tmp-dir');
 
 const ROOT = path.resolve(__dirname, '..');
 const WORKFLOW = '.gluecron/workflows/precision.yml';
@@ -274,7 +275,7 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('timeout -k 30 "$CAP" node scripts/determinism-check.js', 'node scripts/determinism-check.js'), /Determinism is not wrapped in timeout/],
       [text.replace('BUDGET_MIN=55', 'BUDGET_MIN=60'), /BUDGET_MIN \(60\) is not the job's timeout-minutes \(55\)/],
       [text.replace('RESERVE_MIN=10', 'RESERVE_MIN=4'), /keeps 4 minutes, less than the upload's 3 plus 2/],
-      [text.replace('        timeout-minutes: 3\n        uses: actions/upload-artifact@v4', '        uses: actions/upload-artifact@v4'), /Upload evidence has no timeout-minutes/],
+      [text.replace(/        timeout-minutes: 3\n(        uses: actions\/upload-artifact@)/, '$1'), /Upload evidence has no timeout-minutes/],
       [text.replace('if ! timeout -k 30 600 npm ci', 'if ! npm ci'), /npm ci --ignore-scripts under a timeout/],
       [text.replace('            if grep -q "^$key:" "$NC"; then return 0; fi\n', ''), /counts a part twice/],
       [text.replace('      - name: Collect evidence\n        if: always()\n        run: |\n          set -o pipefail\n', '      - name: Collect evidence\n        if: always()\n        run: |\n'), /Collect evidence pipes without set -o pipefail/],
@@ -521,9 +522,17 @@ describe(`${WORKFLOW}: Runner facts validates the inputs once`, () => {
   });
 });
 
+// The restore step uses `mapfile` (bash 4+). The workflow runs on a Linux runner;
+// macOS ships bash 3.2, where `mapfile` is absent and the step cannot do its job.
+// Detect the capability, not the OS: Linux (and any bash 4+) still runs the test.
+const BASH_HAS_MAPFILE = (() => {
+  try { execFileSync('bash', ['-c', 'mapfile -t A < <(true)'], { stdio: 'ignore' }); return true; } catch { return false; } // error-ok — no mapfile means skip
+})();
+const NO_MAPFILE = !BASH_HAS_MAPFILE && 'needs bash 4+ mapfile; the workflow runs on Linux only';
+
 describe(`${WORKFLOW}: the restore step leaves a shared checkout as found`, () => {
-  it('a rewritten tracked file is named and checked out again; an untouched tree says so', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'precision-wf-git-'));
+  it('a rewritten tracked file is named and checked out again; an untouched tree says so', { skip: NO_MAPFILE }, () => {
+    const dir = makeTempDir('precision-wf-git-');
     const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     git('init', '-q');
     git('config', 'user.email', 't@example.invalid');

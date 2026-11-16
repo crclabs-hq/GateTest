@@ -17,6 +17,8 @@
  * helper is serverless-safe (single queries, no state).
  */
 
+const { assertSchema } = require('./migrate/require-schema');
+
 /**
  * Topics we accept signups for. Add here when a new waitlist opens — and
  * only once removeSignup and the admin removal route can take its rows out
@@ -45,14 +47,9 @@ function normalizeEmail(email) {
   return String(email).trim().toLowerCase();
 }
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS notify_signups (
-    id BIGSERIAL PRIMARY KEY,
-    email TEXT NOT NULL,
-    topic TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (email, topic)
-  )`;
+/** The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked. */
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
 /**

@@ -29,7 +29,7 @@
  * own record: `api_keys.customer_email` (gt_live_ REST keys),
  * `mcp_subscriptions.customer_email` (gtmcp_ hosted-MCP keys),
  * `continuous_subscriptions.customer_email` (the $49/mo push scans), the
- * OAuth session cookie (`payload.e`) on the dashboard, and the Stripe
+ * OAuth session cookie (its VERIFIED e-mail, lib/verified-account-core.js) on the dashboard, and the Stripe
  * checkout session (`customer_details.email`) on every pay-per-scan run.
  * The ONE field all five share is the customer's e-mail. API-key ids,
  * Stripe customer ids and OAuth logins each exist on only some doors, so a
@@ -57,6 +57,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { assertSchema } = require('./migrate/require-schema');
 
 const ACCOUNT_KEY_SALT = 'gatetest:usage_ledger:v1';
 
@@ -280,40 +281,13 @@ function normalizeUsageEvent(event) {
 // Schema
 // ---------------------------------------------------------------------------
 
-async function ensureSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS usage_events (
-    id BIGSERIAL PRIMARY KEY,
-    occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    account_key TEXT NOT NULL,
-    surface TEXT NOT NULL,
-    repo TEXT,
-    suite TEXT,
-    modules_run INTEGER NOT NULL DEFAULT 0,
-    findings_total INTEGER NOT NULL DEFAULT 0,
-    findings_blocking INTEGER NOT NULL DEFAULT 0,
-    ai_calls INTEGER NOT NULL DEFAULT 0,
-    tokens_in BIGINT NOT NULL DEFAULT 0,
-    tokens_out BIGINT NOT NULL DEFAULT 0,
-    usd_estimated DOUBLE PRECISION NOT NULL DEFAULT 0,
-    key_owner TEXT NOT NULL DEFAULT 'gatetest',
-    model_tier TEXT,
-    scan_id TEXT,
-    tier TEXT
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_usage_events_account_time
-    ON usage_events (account_key, occurred_at DESC)`;
-  // Safe migration slot: add columns here with ADD COLUMN IF NOT EXISTS
-  // (idempotent) when the row shape grows — never edit the CREATE above.
-  await sql`ALTER TABLE usage_events
-    ADD COLUMN IF NOT EXISTS model_tier TEXT`;
-  // Idempotency for local-surface uploads: a re-sent batch carries the same
-  // eventId, so the second insert hits this index and books nothing. Scoped
-  // per account so one customer's ids can never suppress another's rows.
-  await sql`ALTER TABLE usage_events
-    ADD COLUMN IF NOT EXISTS source_event_id TEXT`;
-  await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event
-    ON usage_events (account_key, source_event_id)
-    WHERE source_event_id IS NOT NULL`;
+/**
+ * The table, indexes and columns are owned by website/migrations/schema
+ * (ADR-003). A database behind the baseline throws schema_not_checked, which
+ * every reader must treat as "not checked", never as zero spent.
+ */
+async function ensureSchema() {
+  await assertSchema(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -371,8 +345,8 @@ async function recordUsageDetailed(event, opts = {}) {
     if (!sql) {
       if (!process.env.DATABASE_URL) return { ok: false, id: null, duplicate: false };
       // eslint-disable-next-line global-require
-      const { neon } = require('@neondatabase/serverless');
-      sql = neon(process.env.DATABASE_URL);
+      const { createSql } = require('./db-driver');
+      sql = createSql(process.env.DATABASE_URL);
     }
     const out = await recordUsage(sql, event);
     return { ok: true, id: out.id, duplicate: out.duplicate };
@@ -950,12 +924,21 @@ async function handleUsageRequest({ auth, searchParams, getSql, now = new Date()
   } catch (err) {
     return { status: 503, body: { error: err && err.message ? err.message : 'database not configured', code: 'DB_UNAVAILABLE' } };
   }
-  const report = await buildUsageReport(sql, keys, {
-    from: window.from,
-    to: window.to,
-    email: auth.key.customer_email,
-    now,
-  });
+  let report;
+  try {
+    report = await buildUsageReport(sql, keys, {
+      from: window.from,
+      to: window.to,
+      email: auth.key.customer_email,
+      now,
+    });
+  } catch (err) {
+    // A database behind the baseline is "not checked", never an empty meter.
+    if (err && err.code === 'schema_not_checked') {
+      return { status: 503, body: { state: 'not_checked', error: err.message, code: 'SCHEMA_NOT_CHECKED' } };
+    }
+    throw err;
+  }
   return { status: 200, body: report };
 }
 

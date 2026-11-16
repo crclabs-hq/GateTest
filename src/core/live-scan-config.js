@@ -28,8 +28,12 @@
  */
 
 const { guardedFetch } = require('./guarded-fetch');
+const { resolvePageContent } = require('./page-content-coverage');
+const { readBounded } = require('./bounded-body');
 
 const DEFAULT_FETCH_TIMEOUT_MS = 15000;
+/** A page larger than this is not a page we can grade: it is reported not checked, never read to the end. */
+const MAX_LIVE_PAGE_BYTES = 5 * 1024 * 1024;
 
 /**
  * Issue #768 item 3: is the fetched root document a JSON API response, not
@@ -74,7 +78,10 @@ function isJsonApiResponse(headers, html) {
  * their own reason rather than fabricating a pass.
  *
  * @param {string} targetUrl
- * @param {{ timeoutMs?: number, fetchImpl?: typeof fetch, headers?: Record<string, string>, allowPrivateNetwork?: boolean }} [opts]
+ * @param {{ signal?: AbortSignal, maxBytes?: number, timeoutMs?: number, fetchImpl?: typeof fetch, headers?: Record<string, string>, allowPrivateNetwork?: boolean }} [opts]
+ *   `timeoutMs` is ONE wall-clock budget for the headers AND the whole body; `signal` (the route's
+ *   deadline) aborts the same read; `maxBytes` caps it. A body that hit the cap or the deadline
+ *   resolves to null (not checked), never to a truncated page that would be graded as if whole.
  *   `headers`: extra request headers (the CLI's same-origin --crawl-header/--crawl-cookie session)
  *   `allowPrivateNetwork`: the CLI's explicit opt-out (an operator crawling their own localhost); every
  *   hosted caller leaves it unset, so the target AND every redirect hop is SSRF-validated (guarded-fetch.js)
@@ -88,9 +95,16 @@ async function fetchLivePage(targetUrl, opts = {}) {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onOuterAbort = () => controller.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', onOuterAbort, { once: true });
+    }
     const startedAt = Date.now();
     let res;
     let finalUrl = targetUrl;
+    let ttfbMs;
+    let body;
     try {
       // Every hop goes through the SSRF validator (src/core/guarded-fetch.js): a public
       // URL that 302s to 169.254.169.254 or 127.0.0.1 is refused, not fetched. A refused
@@ -101,11 +115,16 @@ async function fetchLivePage(targetUrl, opts = {}) {
       }, { fetchImpl: opts.fetchImpl, allowPrivateNetwork: opts.allowPrivateNetwork === true, dnsAdapter: opts.dnsAdapter, validate: opts.validate });
       res = got.response;
       finalUrl = res.url || got.url;
+      ttfbMs = Date.now() - startedAt;
+      // The timer stays armed through the body: a target that sends headers and then
+      // trickles or streams forever is cut at the deadline or the byte cap (bounded-body.js).
+      body = await readBounded(res, { maxBytes: opts.maxBytes || MAX_LIVE_PAGE_BYTES, signal: controller.signal });
     } finally {
       clearTimeout(timer);
+      if (opts.signal) opts.signal.removeEventListener('abort', onOuterAbort);
     }
-    const ttfbMs = Date.now() - startedAt;
-    const html = await res.text().catch(() => '');
+    if (body.reason !== 'complete') return null; // truncated or unfinished: not checked, never graded
+    const html = body.text;
     return {
       url: finalUrl,
       status: res.status,
@@ -211,6 +230,7 @@ function retainPagesForChecks(pages, cap) {
 }
 
 module.exports = {
+  resolvePageContent,
   fetchLivePage, applyLiveScanConfig, isJsonApiResponse, DEFAULT_FETCH_TIMEOUT_MS,
   crawledPageToLivePage, retainPagesForChecks, CRAWLED_PAGE_BODY_CAP,
 };

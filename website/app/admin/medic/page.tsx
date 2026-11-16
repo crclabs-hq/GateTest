@@ -15,6 +15,8 @@ import Link from "next/link";
 import { getAdminLoginFromCookiesAsync } from "../../lib/admin-session";
 import { getDb } from "../../lib/db";
 
+// The medic dashboard lib is CommonJS (node:test requires it too).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { medicBoardView, formatAge } = require("../../lib/medic/dashboard") as {
   medicBoardView: (sql: unknown) => Promise<BoardView>;
   formatAge: (ms: number | null) => string;
@@ -104,7 +106,7 @@ export default async function AdminMedicPage() {
             </table>
           </div>
         )}
-        <p className="text-[11px] text-gray-400">Generated {view.generatedAt}</p>
+        <p className="text-2xs text-gray-400">Generated {view.generatedAt}</p>
       </div>
     </main>
   );

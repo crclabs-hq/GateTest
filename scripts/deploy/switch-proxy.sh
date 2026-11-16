@@ -78,7 +78,7 @@ fi
 BACKUP="$f.pre-switch.$$"
 cp -p "$f" "$BACKUP"
 
-sed "s#http://${host}:300[01]\b#http://${host}:${P}#" "$f" > "$f.tmp"
+sed -E "s#http://${host}:300[01]([^[:alnum:]_]|\$)#http://${host}:${P}\\1#" "$f" > "$f.tmp"
 mv -f "$f.tmp" "$f"
 echo "[switch-proxy] $f now points at http://${host}:${P}"
 

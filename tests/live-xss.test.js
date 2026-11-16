@@ -8,14 +8,15 @@ const LiveXssModule = require('../src/modules/live-xss');
 const { detectReflection, XSS_PROBE_MARKER } = LiveXssModule;
 const { ARMED_ENV } = require('../src/core/authorization-gate');
 
+const { LiveProbeRunner } = require('../src/core/live-probe-runner');
 const VALID_TOKEN = 'a'.repeat(64);
 const makeResult = () => ({ checks: [], addCheck(n, p, d = {}) { this.checks.push({ name: n, passed: p, ...d }); } });
 const makeFakeRunner = (responses) => {
   let i = 0;
-  return {
+  return Object.assign(new LiveProbeRunner({ benign: true }), {
     probe: async () => responses[i++] || responses[responses.length - 1] || { ok: true, body: '', timeMs: 5 },
     summary: () => ({ totalRequests: i, aborted: false, abortReason: null, durationMs: 100, hostsTouched: [] }),
-  };
+  });
 };
 
 describe('liveXss — detection', () => {
@@ -67,7 +68,7 @@ describe('liveXss — module shape', () => {
           auditDir: tmpDir,
         },
       });
-      const refusal = r.checks.find((c) => c.name === 'live-xss:refused');
+      const refusal = r.checks.find((c) => c.name === 'live-xss:not-checked');
       assert.ok(refusal);
       assert.strictEqual(refusal.reason, 'process-not-armed');
     } finally {

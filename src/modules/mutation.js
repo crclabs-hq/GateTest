@@ -17,7 +17,7 @@ const { repoRelative } = require('../core/repo-path');
 const { writableReportDir } = require('../core/report-paths');
 // Mutation operators extracted to a testable engine module so they can
 // be unit-tested independently of the test-runner orchestration.
-const { MUTATIONS, shouldSkipLine } = require('../core/mutation-engine');
+const { MUTATIONS, shouldSkipLine, classifyScore } = require('../core/mutation-engine');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Never write to the user's tree (the Fifty, move 20).
@@ -36,7 +36,20 @@ const { MUTATIONS, shouldSkipLine } = require('../core/mutation-engine');
 // never opened for writing. What survives a kill is a temp directory,
 // removed on every exit path Node can observe and harmless if not.
 // ─────────────────────────────────────────────────────────────────────────────
-const { copyTreeForSandbox, removeTree } = require('../core/tree-copy');
+const { copyTreeForSandbox, initSandboxIndex, removeTree } = require('../core/tree-copy');
+const { scrubbedSuiteEnv } = require('../core/suite-env');
+
+// The whole suite is the baseline: this repo's takes ~2 minutes, so the old
+// 120s ceiling (and a 90s mutant cap) could never pass or finish a mutant.
+const BASELINE_TIMEOUT_MS = 600000;
+const MUTANT_TIMEOUT_CAP_MS = 600000;
+
+/** The first failing-test lines of a run, so a skipped baseline names the file. */
+function failedLines(run) {
+  const out = `${run.stdout || ''}\n${run.stderr || ''}`;
+  const hits = splitLines(out).filter((l) => /^(✗|not ok|FAIL)/.test(l.trim())).slice(0, 5);
+  return hits.length ? hits.map((l) => l.trim().slice(0, 120)).join(' | ') : 'no failing test line was captured';
+}
 const SANDBOXES = new Set();
 let cleanupInstalled = false;
 function removeAllSandboxes() {
@@ -81,20 +94,14 @@ class MutationModule extends BaseModule {
     // Detect test command
     const testCmd = this._detectTestCommand(projectRoot);
     if (!testCmd) {
-      result.addCheck('mutation:detect', true, {
-        message: 'No test framework detected — skipping mutation testing',
-        severity: 'info',
-      });
+      this._notChecked(result, 'No test framework detected — mutation testing was not run');
       return;
     }
 
     // Find source files (non-test files)
     const sourceFiles = this._findSourceFiles(projectRoot);
     if (sourceFiles.length === 0) {
-      result.addCheck('mutation:sources', true, {
-        message: 'No source files found for mutation testing',
-        severity: 'info',
-      });
+      this._notChecked(result, 'No source files found for mutation testing — nothing was mutated');
       return;
     }
 
@@ -106,18 +113,11 @@ class MutationModule extends BaseModule {
     // this repo, and on a Python repo it mutated docs JS with `node --test`.)
     const pkgPath = path.join(projectRoot, 'package.json');
     if (fs.existsSync(pkgPath) && !fs.existsSync(path.join(projectRoot, 'node_modules'))) {
-      result.addCheck('mutation:baseline', true, {
-        severity: 'info',
-        message: 'Skipped — dependencies are not installed, so the suite cannot run as a mutation baseline',
-        suggestion: 'Run "npm ci" before scanning, or run mutation testing in CI',
-      });
+      this._notChecked(result, 'Skipped — dependencies are not installed, so the suite cannot run as a mutation baseline. Run "npm ci" before scanning, or run mutation testing in CI');
       return;
     }
     if (!fs.existsSync(pkgPath)) {
-      result.addCheck('mutation:baseline', true, {
-        severity: 'info',
-        message: 'Skipped — mutation testing supports Node.js projects (package.json) only',
-      });
+      this._notChecked(result, 'Skipped — mutation testing supports Node.js projects (package.json) only');
       return;
     }
 
@@ -137,11 +137,7 @@ class MutationModule extends BaseModule {
     // reported as NOT RUN — never a silent fall back to mutating in place.
     const sandbox = copyTreeForSandbox(projectRoot, { prefix: 'gt-mutate-' });
     if (sandbox.error) {
-      result.addCheck('mutation:sandbox', true, {
-        severity: 'info',
-        message: `Not run — could not copy the tree into a sandbox (${sandbox.error}). Your working tree was not touched.`,
-        suggestion: 'Exclude build output from the tree, or run mutation testing in CI where the checkout is smaller',
-      });
+      this._notChecked(result, `Not run — could not copy the tree into a sandbox (${sandbox.error}). Your working tree was not touched. Exclude build output from the tree, or run mutation testing in CI where the checkout is smaller`);
       return;
     }
     installSandboxCleanup();
@@ -161,15 +157,27 @@ class MutationModule extends BaseModule {
       message: `Mutants are applied to a sandbox copy (${sandbox.files} files; node_modules linked), never to your working tree`,
     });
 
+    // The suite sees a version-control index in the copy only when the real
+    // tree has one, so a repo without history is not given a fake one.
+    if (fs.existsSync(path.join(projectRoot, '.git'))) {
+      const idx = initSandboxIndex(cwd);
+      if (!idx.ok) {
+        result.addCheck('mutation:sandbox-index', true, {
+          severity: 'info',
+          message: `Not checked — the sandbox copy has no git index (${idx.reason}), so tests that ask git about the tree may fail the baseline`,
+        });
+      }
+    }
+
     const baselineStart = Date.now();
-    const baseline = this._exec(testCmd, { cwd, timeout: 120000 });
+    const baselineTimeoutMs = (mutationConfig && mutationConfig.baselineTimeoutMs) || BASELINE_TIMEOUT_MS;
+    const baseline = this._exec(testCmd, { cwd, timeout: baselineTimeoutMs, env: scrubbedSuiteEnv() });
     const baselineMs = Date.now() - baselineStart;
     if (baseline.exitCode !== 0) {
-      result.addCheck('mutation:baseline', true, {
-        message: 'Skipped — the suite does not pass in the sandbox copy, so mutants cannot be measured (see unitTests for the failure)',
-        severity: 'info',
-        suggestion: 'Fix failing tests first, then re-run mutation testing',
-      });
+      const why = baseline.timedOut
+        ? `the suite did not finish within ${Math.round(baselineTimeoutMs / 1000)}s (raise modules.mutation.baselineTimeoutMs)`
+        : `the suite exited ${baseline.exitCode}; ${failedLines(baseline)}`;
+      this._notChecked(result, `Skipped — the suite does not pass in the sandbox copy, so mutants cannot be measured (${why}). Fix failing tests first, then re-run mutation testing`);
       return;
     }
 
@@ -180,7 +188,7 @@ class MutationModule extends BaseModule {
 
     // A mutant gets three times what the clean suite needed, floored at the
     // old 30s and capped so one pathological run cannot eat the budget.
-    const mutantTimeout = Math.min(Math.max(baselineMs * 2, 30000), 90000);
+    const mutantTimeout = Math.min(Math.max(baselineMs * 2, 30000), MUTANT_TIMEOUT_CAP_MS);
 
     // Wall-clock budget for the whole module. maxMutants alone bounds the
     // COUNT, not the TIME: 50 mutants against a 30s suite is 25 minutes, and
@@ -241,7 +249,7 @@ class MutationModule extends BaseModule {
           const target = path.join(cwd, relPath);
           try {
             fs.writeFileSync(target, mutatedSource);
-            const testResult = this._exec(testCmd, { cwd, timeout: mutantTimeout });
+            const testResult = this._exec(testCmd, { cwd, timeout: mutantTimeout, env: scrubbedSuiteEnv() });
 
             if (testResult.timedOut) {
               // We learned nothing. The suite did not finish, so it neither
@@ -273,10 +281,7 @@ class MutationModule extends BaseModule {
     }
 
     if (totalMutants === 0) {
-      result.addCheck('mutation:none', true, {
-        message: 'No applicable mutations found in source files',
-        severity: 'info',
-      });
+      this._notChecked(result, 'No applicable mutations found in source files — nothing was mutated');
       return;
     }
 
@@ -286,14 +291,11 @@ class MutationModule extends BaseModule {
     const conclusive = killed + survived;
 
     if (conclusive === 0) {
-      result.addCheck('mutation:score', true, {
-        message:
-          `Mutation score: not measured — all ${totalMutants} mutant run(s) exceeded ` +
-          `${Math.round(mutantTimeout / 1000)}s and were inconclusive. The suite takes ` +
-          `~${Math.round(baselineMs / 1000)}s clean; raise modules.mutation.timeBudgetMs ` +
-          'or speed the suite up.',
-        severity: 'info',
-      });
+      this._notChecked(result,
+        `Mutation score: not measured — all ${totalMutants} mutant run(s) exceeded ` +
+        `${Math.round(mutantTimeout / 1000)}s and were inconclusive. The suite takes ` +
+        `~${Math.round(baselineMs / 1000)}s clean; raise modules.mutation.timeBudgetMs ` +
+        'or speed the suite up.');
       return;
     }
 
@@ -310,8 +312,9 @@ class MutationModule extends BaseModule {
     // reserved for a run that finished; a truncated one reports the same
     // number as a warning, says it is a sample, and says why it stopped.
     const truncated = budgetExhausted || totalMutants >= maxMutants;
-    const failing = score < threshold;
-    const blocks = failing && !truncated;
+    const klass = classifyScore({ score, threshold, truncated });
+    const failing = klass !== 'pass';
+    const blocks = klass === 'fail';
 
     result.addCheck('mutation:score', !failing || truncated, {
       message:

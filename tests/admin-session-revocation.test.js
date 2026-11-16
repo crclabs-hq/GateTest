@@ -108,11 +108,12 @@ beforeEach(() => {
   });
   authRoute = loadTs(path.join(APP, 'api', 'admin', 'auth', 'route.ts'), {
     'next/server': fakeNextServer,
+    '@/app/lib/secrets/step-up': require(path.join(LIB, 'secrets', 'step-up.js')),
     '@/app/lib/admin-auth': auth,
     '@/app/lib/admin-session': session,
     '@lib/client-ip': { clientIp: () => '1.2.3.4', clientKey: () => '1.2.3.4' },
     '@/app/lib/admin-lockout': {
-      checkLockout: async () => ({ locked: false }), recordFailure: async () => {}, recordSuccess: async () => {},
+      checkLockout: async () => ({ locked: false, checked: true }), recordFailure: async () => ({ locked: false, checked: true }), recordSuccess: async () => {},
       recordLockedRejection: async () => {}, LOCKOUT_MS: 1,
     },
     '@/app/lib/password-auth-http': { csrfOk },
@@ -120,6 +121,7 @@ beforeEach(() => {
   revokeAllRoute = loadTs(path.join(APP, 'api', 'admin', 'auth', 'revoke-all', 'route.ts'), {
     'next/server': fakeNextServer,
     '@/app/lib/admin-guard': guard,
+    '@/app/lib/secrets/step-up': require(path.join(LIB, 'secrets', 'step-up.js')),
     '@/app/lib/admin-session-store': store,
     '@/app/lib/admin-session': session,
   });
@@ -129,6 +131,13 @@ const mint = async (login = 'admin', kind = 'password') => (await session.issueA
 const asCookie = (token) => ({ gatetest_admin_session: token });
 const gate = (token, extra = {}) => guard.requireAdminRouteAsync(fakeReq({ cookies: asCookie(token), ...extra }));
 const refused = (r) => r && r.status === 401;
+const stepUpLib = require(path.join(LIB, 'secrets', 'step-up.js'));
+/** A genuine step-up cookie for the session behind `token`: what POST /api/admin/step-up mints after a factor. */
+const freshFor = async (token) => stepUpLib.mintFreshToken(stepUpLib.freshKey(process.env), await session.adminStepUpBindingAsync(cookiesOf(asCookie(token)))).token;
+const stepGate = (token, fresh) => guard.requireAdminRouteAsync(
+  fakeReq({ method: 'POST', cookies: { ...asCookie(token), ...(fresh ? { gt_admin_fresh: fresh } : {}) }, headers: SAME }),
+  { mutating: true, fresh: true },
+);
 
 describe('the control pair: a session works until it is revoked, and only that session stops', () => {
   it('A works', async () => {
@@ -160,7 +169,12 @@ describe('the control pair: a session works until it is revoked, and only that s
     assert.equal((await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: asCookie(a), headers: { 'sec-fetch-site': 'cross-site' } }))).status, 403);
     assert.equal(db.rows.filter((r) => r.revoked_at).length, 0, 'control: a refused call revokes nothing');
     assert.equal(await gate(b), null);
-    const r = await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: asCookie(a), headers: SAME }));
+    // destructive: also needs step-up proof (control: without it nothing is revoked)
+    const noStep = await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: asCookie(a), headers: SAME }));
+    assert.equal(noStep.status, 403);
+    assert.equal(noStep.body.error, 'step_up_required');
+    assert.equal(db.rows.filter((r) => r.revoked_at).length, 0, 'control: no step-up revokes nothing');
+    const r = await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: { ...asCookie(a), gt_admin_fresh: await freshFor(a) }, headers: SAME }));
     assert.equal(r.status, 200);
     assert.deepEqual({ ok: r.body.ok, revoked: r.body.revoked }, { ok: true, revoked: 2 });
     assert.ok(refused(await gate(a)));
@@ -231,6 +245,32 @@ describe('fail closed', () => {
   });
 });
 
+describe('the schema gate (ADR-003): a session that cannot be verified is never valid', () => {
+  it('CONTROL PAIR - a current schema honours a session; a schema that is behind or unreadable denies it, with zero statements', async () => {
+    const a = await mint();
+    assert.equal(await gate(a), null, 'control: schema current, the session works');
+    const orig = console.warn; console.warn = () => {};
+    try {
+      db.behind();
+      db.queries.length = 0;
+      assert.ok(refused(await gate(a)), 'schema behind: denied');
+      assert.equal(await session.issueAdminSession('admin', 'password'), null, 'and no new session can be issued');
+      assert.equal(db.queries.length, 0, 'zero statements against admin_sessions while the schema is behind');
+      db.unreadable();
+      assert.ok(refused(await gate(a)), 'ledger unreadable: denied');
+      db.current();
+      assert.equal(await gate(a), null, 'recovers when the schema is current');
+    } finally { console.warn = orig; db.release(); }
+  });
+
+  it('no statement the store issues is DDL', async () => {
+    const a = await mint();
+    await gate(a);
+    await store.revokeAdminSession(db.rows[0].jti);
+    assert.ok(db.queries.length > 0 && db.queries.every((q) => !/^(CREATE|ALTER|DROP)\b/i.test(q.text)));
+  });
+});
+
 describe('the retired credential and the server-to-server path', () => {
   it('the gt_admin password cookie is no longer accepted; the X-Admin-Token header still is', async () => {
     const legacy = crypto.createHmac('sha256', PASSWORD).update('gatetest-admin-v1').digest('hex');
@@ -266,6 +306,62 @@ describe('the store is parameterised and Postgres-only', () => {
   it('the store source holds no module-level Map/Set of sessions (Forbidden #2)', () => {
     const src = read(path.join(LIB, 'admin-session-store.ts'));
     assert.doesNotMatch(src, /new (Map|Set)\(/);
-    assert.match(src, /CREATE TABLE IF NOT EXISTS admin_sessions/);
+    assert.doesNotMatch(src, /CREATE\s+(TABLE|INDEX)/i, 'the store runs no DDL (ADR-003): the migration runner owns admin_sessions');
+    // The table moved to the baseline; the DDL-shape assertion moves with it (same operand name, same tokens).
+    const baseline = read(path.join(WEB, 'migrations', 'schema', '0001_baseline.sql'));
+    {
+      const src = baseline;
+      assert.match(src, /CREATE TABLE IF NOT EXISTS admin_sessions/);
+      assert.match(src, /CREATE TABLE IF NOT EXISTS admin_sessions \(\s*jti TEXT PRIMARY KEY,\s*subject TEXT NOT NULL,\s*kind TEXT NOT NULL,\s*created_at TIMESTAMPTZ NOT NULL DEFAULT NOW\(\),\s*expires_at TIMESTAMPTZ NOT NULL,\s*revoked_at TIMESTAMPTZ\s*\)/);
+      assert.match(src, /CREATE INDEX IF NOT EXISTS admin_sessions_subject_idx ON admin_sessions\(subject\)/);
+    }
+  });
+});
+
+describe('the step-up cookie is bound to the admin session it was minted in', () => {
+  it('same session: works (control for the refusals below)', async () => {
+    const a = await mint();
+    assert.equal(await stepGate(a, await freshFor(a)), null);
+  });
+
+  it('a fresh cookie from session A is refused in session B (bad_signature), and B without one is refused', async () => {
+    const a = await mint(); const b = await mint();
+    const freshA = await freshFor(a);
+    const r = await stepGate(b, freshA);
+    assert.equal(r.status, 403);
+    assert.equal(r.body.error, 'step_up_required');
+    assert.equal(r.body.reason, 'bad_signature');
+    assert.equal((await stepGate(b, undefined)).body.reason, 'missing');
+    assert.equal(await stepGate(b, await freshFor(b)), null, 'control: B with its own cookie passes');
+  });
+
+  it('after revoke-all the old cookie is refused: the old session is 401 and a new session cannot reuse it', async () => {
+    const a = await mint();
+    const freshA = await freshFor(a);
+    assert.equal(await stepGate(a, freshA), null);
+    const r = await revokeAllRoute.POST(fakeReq({ method: 'POST', cookies: { ...asCookie(a), gt_admin_fresh: freshA }, headers: SAME }));
+    assert.equal(r.status, 200);
+    assert.ok(r.setCookies.some((c) => c.startsWith('gt_admin_fresh=;') && c.includes('Max-Age=0') && c.includes('Path=/api/admin')), 'the response also clears the cookie');
+    assert.equal((await stepGate(a, freshA)).status, 401, 'the revoked session itself');
+    const c = await mint();
+    const reuse = await stepGate(c, freshA);
+    assert.equal(reuse.status, 403);
+    assert.equal(reuse.body.reason, 'bad_signature', 'a brand-new session cannot use the old cookie');
+  });
+
+  it('sign-out clears the cookie and ends the session it was bound to', async () => {
+    const a = await mint();
+    const freshA = await freshFor(a);
+    const out = await authRoute.DELETE(fakeReq({ method: 'DELETE', cookies: { ...asCookie(a), gt_admin_fresh: freshA }, headers: SAME }));
+    assert.equal(out.status, 200);
+    assert.ok(out.setCookies.some((c) => c.startsWith('gt_admin_fresh=;') && c.includes('Max-Age=0')));
+    assert.equal((await stepGate(a, freshA)).status, 401);
+    assert.equal((await stepGate(await mint(), freshA)).body.reason, 'bad_signature');
+  });
+
+  it('a request with no session to bind to (no admin cookie) can neither mint nor use a fresh cookie', async () => {
+    assert.equal(await session.adminStepUpBindingAsync(cookiesOf({})), null);
+    assert.equal(stepUpLib.verifyFreshToken('1999999999.' + '0'.repeat(64), stepUpLib.freshKey(process.env), null).reason, 'no_session');
+    assert.equal((await stepGate('not-a-session', 'x')).status, 401);
   });
 });

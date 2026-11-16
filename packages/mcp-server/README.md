@@ -1,13 +1,13 @@
 # @gatetest/mcp-server
 
-**Give your AI agent eyes, ears, and hands** — the three capabilities missing from every AI coding agent.
+**GateTest MCP server** for coding agents: scan the code, look at the live page, read production errors, verify the fix.
 
-- **Eyes** — `capture_screenshot` returns a real image of the rendered page. The agent sees nav, layout, broken CTAs, tiny fonts. Works with `localhost`.
-- **Ears** — `get_production_errors` pulls file:line from Sentry/Datadog/Rollbar. `run_live_checks` hears JS errors, CSP violations, API timeouts on any live URL.
-- **Hands** — `verify_fix` re-runs the gate on exactly the files you edited and returns a hard ✅/❌. No more "I think that fixed it."
+- **See the live page** — `capture_screenshot` returns an image of the rendered page: nav, layout, CTAs, font sizes. Works with `localhost`.
+- **Read production errors** — `get_production_errors` pulls file:line from Sentry/Datadog/Rollbar. `run_live_checks` reports JS errors, CSP violations, API timeouts on any live URL.
+- **Verify the fix** — `verify_fix` re-runs the gate on exactly the files you edited and returns a pass/fail result.
 - **Root Cause** — `resolve_stack_trace` turns a minified bundle location into the original file:line via source maps. `blame_regression` finds which git commit introduced a specific line — read-only, never checks out or mutates the working tree.
 
-24 tools. 122-module engine. Stdio transport — no account, no webhook, no infra.
+24 tools. 124-module engine. Stdio transport — no account, no webhook, no infra.
 
 ## Install in 1 command
 
@@ -36,9 +36,9 @@ Works with Claude Code, Cursor, Windsurf, Continue, Cline, and any MCP-compatibl
 
 | Tool | When to use |
 |------|-------------|
-| `scan_local` | Before opening a PR — 122 modules across security, reliability, code quality |
+| `scan_local` | Before opening a PR — 124 modules across security, reliability, code quality |
 | `run_module` | One specific module (e.g. `secrets`, `tlsSecurity`, `importCycle`) |
-| `list_modules` | See all 122 modules with descriptions |
+| `list_modules` | See all 124 modules with descriptions |
 | `check_health` | Verify the engine loaded + get the full agent workflow cheat-sheet |
 | `audit_log` | Past scan history for a project path |
 | `compare_repos` | Finding patterns across scan history |
@@ -60,21 +60,21 @@ Works with Claude Code, Cursor, Windsurf, Continue, Cline, and any MCP-compatibl
 | `get_badge` | Embeddable quality badge for a README |
 | `get_report` | Full result of the last scan this session |
 
-### 👁 EYES — see the rendered page
+### See the live page
 
 | Tool | When to use |
 |------|-------------|
-| `capture_screenshot` | After every UI change — returns a real JPEG/PNG image the agent can see |
+| `capture_screenshot` | After every UI change — returns a JPEG/PNG image of the rendered page |
 | `get_visual_diff` | After a visual regression scan — baseline vs current vs diff composite |
 
-### 👂 EARS — hear what's breaking
+### Read production errors
 
 | Tool | When to use |
 |------|-------------|
 | `run_live_checks` | After deploying locally — JS errors, console warnings, API health on any URL |
 | `get_production_errors` | **Call first** — top Sentry/Datadog/Rollbar errors with file:line |
 
-### 🤝 HANDS — prove the fix worked
+### Verify the fix
 
 | Tool | When to use |
 |------|-------------|
@@ -131,7 +131,7 @@ Once installed, ask your agent:
 
 `get_production_errors` returns setup instructions when no credentials are configured — no error, just a 30-second guide.
 
-## What the 122 modules cover
+## What the 124 modules cover
 
 - **Security** — secrets, TLS bypass, SSRF, cookie config, web headers, SQL injection vectors, hardcoded URLs
 - **Reliability** — race conditions, resource leaks, retry hygiene, N+1 queries, async iteration bugs
@@ -144,5 +144,4 @@ Once installed, ask your agent:
 ## Links
 
 - [gatetest.io](https://gatetest.io) — web scan, pricing, playground
-- [GitHub](https://github.com/crclabs-hq/gatetest) — source
-- [Issues](https://github.com/crclabs-hq/gatetest/issues)
+- [Support](https://gatetest.io/support) — bug reports and questions

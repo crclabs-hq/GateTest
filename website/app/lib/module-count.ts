@@ -16,7 +16,7 @@
 //   2. `totalModuleCount()` from website/app/components/howitworks/modules-data.ts
 //   3. TOTAL_MODULES constant below.
 //
-// Last verified: 2026-05-27 (122 modules).
+// Last verified: 2026-05-27 (124 modules).
 
 import { totalModuleCount } from "@/app/components/howitworks/modules-data";
 import siteStats from "@/app/data/site-stats.json";
@@ -34,7 +34,7 @@ export const TOTAL_MODULES: number = totalModuleCount();
  * the engine's `full` suite (website/app/lib/scan-engine-dispatch.ts). It is
  * NOT TOTAL_MODULES — live-URL, WordPress and mutation modules need a
  * deployed site or a CI runner, and the dormant live probes run in no suite
- * (Craig 2026-10-01: "fix the full scan 122 modules wording").
+ * (Craig 2026-10-01: "fix the full scan 124 modules wording").
  *
  * Generated: scripts/generate-site-stats.js counts the suite from a real
  * `gatetest --list` run into website/app/data/site-stats.json.

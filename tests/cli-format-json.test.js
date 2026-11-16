@@ -44,7 +44,7 @@ function onlyJson(stdout) {
   return JSON.parse(stdout);
 }
 
-const AWS_KEY = ['AKIA', 'IOSFODNN7EXAMPLE'].join(''); // split so this file is not itself a finding
+const AWS_KEY = ['AKIA', 'Q7X2P9M4K8R3T6V1'].join(''); // not the documented example (that one is info now) // split so this file is not itself a finding
 
 /** Two files with a secret each, so `--file` has something to leave out. */
 function makeFixture() {
@@ -243,8 +243,8 @@ describe('buildJsonOutput', () => {
     };
     const doc = buildJsonOutput(withTimings, { projectRoot: root, suite: 'quick', files: null, exitCode: 1, reportPath: null });
     assert.deepEqual(doc.modules.list, [
-      { module: 'secrets', status: 'failed', durationMs: 842 },
-      { module: 'codeQuality', status: 'passed', durationMs: 1911 },
+      { module: 'secrets', status: 'failed', crashed: false, notChecked: false, durationMs: 842 },
+      { module: 'codeQuality', status: 'passed', crashed: false, notChecked: false, durationMs: 1911 },
     ]);
     // Still keyed off the same aggregate counts as before — additive, not a replacement.
     assert.equal(doc.modules.total, 3);

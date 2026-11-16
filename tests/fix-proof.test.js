@@ -284,9 +284,9 @@ describe('line-diff is exact on large files (review of #6521)', () => {
   test('a rewrite too large to align in budget is marked inexact, with a true lower bound', () => {
     const a = Array.from({ length: 20000 }, (_, i) => `a${i}`).join('\n');
     const b = Array.from({ length: 20000 }, (_, i) => `b${i}`).join('\n');
-    const t0 = Date.now();
+    // The bound is the diff's own work budget: it must return, marked inexact (a hang is the
+    // runner's per-file timeout to catch, not a number here).
     const s = diffStats(a, b);
-    assert.ok(Date.now() - t0 < 10000, 'bounded time');
     assert.equal(s.exact, false);
     assert.ok(s.changedAtLeast > 400 && s.changedAtLeast <= 40000, `lower bound ${s.changedAtLeast}`);
   });

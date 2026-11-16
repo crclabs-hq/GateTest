@@ -98,7 +98,12 @@ describe('perf cleanup rules — what still fires', () => {
   });
 
   it('an interval whose handle is a function-local binding', () => {
-    const lib = ['export function onRequest() {', '  const t = setInterval(poll, 100);', '}'].join('\n');
+    const lib = ['export function onResize() {', '  const t = setInterval(() => window.scrollBy(0, 1), 100);', '}'].join('\n');
     assert.deepStrictEqual(run({ 'src/handler.ts': lib }), ['perf:interval-cleanup:src/handler.ts']);
+  });
+
+  it('the same Node-side handler timer is resource-leak\'s site, not perf\'s', () => {
+    const lib = ['export function onRequest() {', '  const t = setInterval(poll, 100);', '}'].join('\n');
+    assert.deepStrictEqual(run({ 'src/handler.ts': lib }), []);
   });
 });

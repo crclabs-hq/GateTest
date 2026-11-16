@@ -19,7 +19,12 @@
 //      foreignMoney(), on the folded text.
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The tables are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 
 const { classify, uncoveredWord, wordCount, MIN_UNCOVERED_WORD_LETTERS } = require('../website/app/lib/support/intent');

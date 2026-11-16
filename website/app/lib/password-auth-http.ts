@@ -7,12 +7,10 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import {
   CUSTOMER_COOKIE_NAME,
   CUSTOMER_MAX_AGE_SECONDS,
   signCustomerSession,
-  verifyCustomerSession,
 } from "./customer-session";
 import { PASSWORD_AUTH_ENABLED } from "./auth-features";
 import { checkSameOrigin, sessionLogin } from "./password-auth-core";
@@ -32,6 +30,7 @@ interface FlowResult {
   customer?: { id: string; email: string; github_login: string | null };
   email?: string;
   delivered?: boolean | null;
+  state?: string;
 }
 
 export function passwordAuthEnabled(): boolean {
@@ -40,16 +39,6 @@ export function passwordAuthEnabled(): boolean {
 
 export function sessionSecret(): string {
   return process.env.SESSION_SECRET || "";
-}
-
-/** The signed-in customer's email from the session cookie, or null. */
-export async function currentSessionEmail(): Promise<string | null> {
-  const secret = sessionSecret();
-  if (!secret) return null;
-  const cookieStore = await cookies();
-  const session = verifyCustomerSession(cookieStore.get(CUSTOMER_COOKIE_NAME)?.value, secret);
-  if (!session || typeof session.e !== "string" || !session.e.includes("@")) return null;
-  return session.e.trim().toLowerCase();
 }
 
 /**
@@ -167,6 +156,7 @@ export function answer(
   }
   const body: Record<string, unknown> = { ok: result.ok, code: result.code };
   if (result.ok && pages.next) body.next = pages.next;
+  if (result.state) body.state = result.state;
   const res = NextResponse.json(body, { status: result.status, headers: { "Cache-Control": "no-store" } });
   if (cookie) res.headers.set("Set-Cookie", cookie);
   return res;

@@ -2,6 +2,10 @@
 Description=Run GateTest watches every 5 minutes
 
 [Timer]
+# OnActiveSec: fire once a minute after the timer is started, so enabling
+# it on a running box (no reboot) starts the cycle; OnBootSec has already
+# passed then, and OnUnitActiveSec waits for a first run that never comes.
+OnActiveSec=1min
 OnBootSec=5min
 OnUnitActiveSec=5min
 AccuracySec=30s

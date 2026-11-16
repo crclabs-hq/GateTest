@@ -224,6 +224,7 @@ describe('GET /api/status — queue.slots is on the wire', () => {
     const { GET } = loadTsRoute('app/api/status/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ status: (init && init.status) || 200, body }) } },
       '@/app/lib/admin-auth': { isAdminRequestAsync: () => true },
+      '@/app/lib/admin-signin-posture': { adminSigninPosture: () => ({ emails: false, usernames: false, password: false, note: 'fixture' }) },
       '@/app/lib/scan-worker': { isAuthorisedTick: () => true },
       '@/app/lib/db': { getDb: () => { if (dbThrows) throw new Error('DATABASE_URL is not set.'); return sql; } },
     });

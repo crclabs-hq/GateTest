@@ -13,6 +13,8 @@ import StatTiles from '../components/site/StatTiles';
 import { siteUrl } from "@/app/lib/site-url";
 
 export const metadata: Metadata = {
+  // Not a working feature yet: reachable, not indexed (reversible).
+  robots: { index: false, follow: true },
   alternates: { canonical: siteUrl("/fixes") },
   title: 'Fixed by GateTest — Public Fix Registry',
   description: 'Every bug, vulnerability, and code issue fixed by GateTest — public proof from real repos.',
@@ -137,7 +139,7 @@ export default async function FixesPage() {
                 <div key={fix.id} className="card p-5">
                   <div className="flex items-start justify-between gap-4 flex-wrap">
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="text-foreground-secondary font-mono text-sm truncate max-w-[180px]" title={fix.repo_name}>
+                      <span className="text-foreground-secondary font-mono text-sm truncate max-w-45" title={fix.repo_name}>
                         {repoShortName(fix.repo_name)}
                       </span>
                       <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${tier.color}`}>

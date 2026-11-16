@@ -1,0 +1,99 @@
+'use strict';
+
+/**
+ * requireSchema(minVersion): what a store asks instead of creating its own tables
+ * (ADR-003 stage 3). One ledger read per process, cached only when it says ok.
+ *
+ *   { ok: true }
+ *   { ok: false, state: 'not_checked', reason: 'schema at N, needs M' | 'ledger unreadable: ...' }
+ *
+ * It never runs DDL and never throws (Doctrine 1: a store that cannot tell must say so, not
+ * guess). A failure is remembered for RETRY_MS so a database that is down is asked once per
+ * interval, not once per request; after that it is asked again.
+ *
+ * assertSchema(minVersion) is the one-line form for a store whose honest shape for a database
+ * problem is to throw: it throws SchemaNotCheckedError (code 'schema_not_checked'), never returns
+ * quietly. The default adapter reads DATABASE_URL through the same driver every store uses.
+ */
+
+const { fromUrl } = require('./adapter');
+
+const RETRY_MS = 5000;
+const LEDGER_SQL = 'SELECT COALESCE(MAX(version), 0)::int AS version FROM schema_migrations';
+const UNDEFINED_TABLE = '42P01';
+const DEFAULT_KEY = Symbol('default-adapter');
+
+let defaultOverride = null;
+let defaultAdapter = null;
+const state = new Map();
+
+class SchemaNotCheckedError extends Error {
+  constructor(reason) {
+    super(`schema not checked: ${reason}`);
+    this.name = 'SchemaNotCheckedError';
+    this.code = 'schema_not_checked';
+    this.state = 'not_checked';
+    this.reason = reason;
+  }
+}
+
+function adapterFor(opts) {
+  if (opts.adapter) return opts.adapter;
+  if (defaultOverride) return defaultOverride;
+  if (!defaultAdapter) {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error('DATABASE_URL is not set');
+    defaultAdapter = fromUrl(url);
+  }
+  return defaultAdapter;
+}
+
+async function readVersion(adapter) {
+  try {
+    const rows = await adapter.query(LEDGER_SQL, []);
+    return { version: Number(rows && rows[0] ? rows[0].version : 0) || 0 };
+  } catch (err) {
+    if (err && err.code === UNDEFINED_TABLE) return { version: 0 };
+    return { error: err && err.message ? err.message : String(err) };
+  }
+}
+
+const notChecked = (reason) => ({ ok: false, state: 'not_checked', reason });
+
+/** @returns {Promise<{ok: true} | {ok: false, state: 'not_checked', reason: string}>} */
+async function requireSchema(minVersion, opts = {}) {
+  try {
+    const now = (opts.now || Date.now)();
+    const key = opts.adapter || (defaultOverride ? defaultOverride : DEFAULT_KEY);
+    const seen = state.get(key) || {};
+    if (seen.version !== undefined && seen.version >= minVersion) return { ok: true };
+    if (seen.failure && now - seen.failedAt < RETRY_MS) return seen.failure;
+    const read = await readVersion(adapterFor(opts));
+    if (read.error === undefined && read.version >= minVersion) {
+      state.set(key, { version: read.version });
+      return { ok: true };
+    }
+    const failure = notChecked(read.error === undefined
+      ? `schema at ${read.version}, needs ${minVersion}`
+      : `ledger unreadable: ${read.error}`);
+    state.set(key, { failure, failedAt: now });
+    return failure;
+  } catch (err) {
+    return notChecked(`ledger unreadable: ${err && err.message ? err.message : String(err)}`);
+  }
+}
+
+/** Resolve when the schema is at `minVersion`; otherwise throw SchemaNotCheckedError. */
+async function assertSchema(minVersion, opts) {
+  const r = await requireSchema(minVersion, opts);
+  if (!r.ok) throw new SchemaNotCheckedError(r.reason);
+}
+
+/** Tests only: route the default adapter to a fake (null restores) and forget what was cached. */
+function useAdapterForTests(adapter) {
+  defaultOverride = adapter || null;
+  defaultAdapter = null;
+  state.clear();
+}
+
+module.exports = { requireSchema, assertSchema, SchemaNotCheckedError, useAdapterForTests, RETRY_MS };

@@ -18,7 +18,12 @@
 // tests/heavy/support-store-pg.test.js (a real Postgres).
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The tables are created by the migration runner (ADR-003): the store only asks the ledger.
+beforeEach(() => ledger.at(1));
+afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -61,6 +66,38 @@ function recordingMail({ ok = true } = {}) {
 async function turn(sql, { body, session = null, ip = '203.0.113.7', e = env(), deliver = recordingMail(), fetch = scriptedFetch([]), now = NOW }) {
   return handleSupportMessage({ body, session, clientIp: () => ip, env: e, sql, deliver, fetch, now });
 }
+
+describe('support store: schema owned by the migration runner (ADR-003)', () => {
+  it('schema current: ensureSupportSchema issues no statement', async () => {
+    let seen = 0;
+    const sql = supportSql();
+    const counted = Object.assign((...a) => { seen += 1; return sql(...a); }, sql);
+    await store.ensureSupportSchema(counted);
+    assert.equal(seen, 0);
+  });
+  it('schema behind or ledger unreadable: schema_not_checked, zero statements, the chat answers no turn', async () => {
+    let seen = 0;
+    const sql = supportSql();
+    const counted = Object.assign((...a) => { seen += 1; return sql(...a); }, sql);
+    ledger.at(0);
+    await assert.rejects(() => store.ensureSupportSchema(counted), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    ledger.unreadable();
+    await assert.rejects(() => store.ensureSupportSchema(counted), /ledger unreadable/);
+    await assert.rejects(() => turn(counted, { body: { message: 'hello' } }), (e) => e.code === 'schema_not_checked');
+    assert.equal(seen, 0);
+  });
+  it('the store carries no DDL and the baseline carries every support table', () => {
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'website/app/lib/support/store.js'), 'utf8'), /CREATE\s+(UNIQUE\s+)?(TABLE|INDEX)|ALTER\s+TABLE/i);
+    const joined = fs.readFileSync(path.join(ROOT, 'website/migrations/schema/0001_baseline.sql'), 'utf8').replace(/\s+/g, ' ');
+    for (const t of ['support_conversations', 'support_messages', 'support_ip_calls', 'support_ticket_day', 'support_rate_hits', 'support_spend_day', 'support_controls']) {
+      assert.match(joined, new RegExp(`CREATE TABLE IF NOT EXISTS ${t} `));
+    }
+    assert.match(joined, /CREATE INDEX IF NOT EXISTS idx_support_conversations_created ON support_conversations \(created_at DESC\)/);
+    assert.match(joined, /CREATE INDEX IF NOT EXISTS idx_support_messages_conversation ON support_messages \(conversation_id, id\)/);
+    assert.match(joined, /ALTER TABLE support_conversations ADD COLUMN IF NOT EXISTS escalations INTEGER NOT NULL DEFAULT 0/);
+    assert.match(joined, /ALTER TABLE support_ip_calls ADD COLUMN IF NOT EXISTS escalations INTEGER NOT NULL DEFAULT 0/);
+  });
+});
 
 describe('own account only — an identifier in the input never reads', () => {
   it("Bob's e-mail, id and conversation in Alice's request: every account query is parameterised by Alice's session e-mail", async () => {
@@ -109,7 +146,8 @@ describe('own account only — an identifier in the input never reads', () => {
   it('the chat route passes the session, never a body field, as identity', () => {
     const route = fs.readFileSync(path.join(ROOT, 'website/app/api/chat/route.ts'), 'utf8');
     assert.match(route, /session: sessionOf\(req\)/);
-    assert.match(route, /verifyCustomerSession\(req\.cookies\.get\(CUSTOMER_COOKIE_NAME\)\?\.value, secret\)/);
+    assert.match(route, /accountFromToken\(req\.cookies\.get\(CUSTOMER_COOKIE_NAME\)\?\.value, secret\)/);
+    assert.match(route, /account\.state === "verified" \? \{ email: account\.email \} : null/, 'only a verified address is the owner');
     const handler = fs.readFileSync(path.join(ROOT, 'website/app/lib/support/chat-handler.js'), 'utf8');
     assert.match(handler, /ownAccountFacts\(sql, sessionEmail\)/);
     assert.doesNotMatch(handler, /ownAccountFacts\(sql, (?:body|contact)/);

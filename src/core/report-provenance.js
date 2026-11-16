@@ -82,6 +82,7 @@ const LEGACY_WARNING = 'legacy pack: changeDetection, notChecked and notAssessed
 const PACK_KINDS = Object.freeze({
   'pci-evidence': Object.freeze(['gatetest', 'framework', 'inventory', 'changeDetection', 'notChecked', 'notAssessed']),
   'cra-evidence': Object.freeze(['gatetest', 'framework', 'sbom', 'notChecked', 'notAssessed']),
+  'eaa-evidence': Object.freeze(['gatetest', 'framework', 'accessibility', 'statement', 'notChecked', 'notAssessed']),
 });
 const PACK_ENVELOPE = Object.freeze(['results', 'provenance', 'signature']);
 
@@ -182,13 +183,35 @@ function signProvenance(provenance, key) {
   };
 }
 
+/** The shortest signing key accepted; a shorter one yields an unsigned report. */
+const MIN_SIGNING_KEY_LENGTH = 16;
+let warnedShortKey = false;
+
+/** Why `key` cannot sign, or null when it can (also used by verify-report). */
+function signingKeyProblem(key) {
+  if (typeof key === 'string' && key.length > 0 && key.length < MIN_SIGNING_KEY_LENGTH) {
+    return `signing key is too short (${key.length} characters; the minimum is ${MIN_SIGNING_KEY_LENGTH})`;
+  }
+  return null;
+}
+
+// A key that is set but too short used to produce an unsigned report with no
+// word said at scan time. Once per process, on stderr.
+function warnShortKey(key) {
+  const problem = signingKeyProblem(key);
+  if (!problem || warnedShortKey) return;
+  warnedShortKey = true;
+  process.stderr.write(`[GateTest] Warning: GATETEST_REPORT_SIGNING_KEY is set but the ${problem}; this report is UNSIGNED.\n`);
+}
+
 /**
  * Sign when a key is present; otherwise say plainly that the report is
  * unsigned and why. A missing field would read as "signing is not a thing".
  */
 function signatureFor(provenance, env = process.env) {
   const key = env.GATETEST_REPORT_SIGNING_KEY;
-  if (typeof key === 'string' && key.length >= 16) return signProvenance(provenance, key);
+  if (typeof key === 'string' && key.length >= MIN_SIGNING_KEY_LENGTH) return signProvenance(provenance, key);
+  warnShortKey(key);
   return {
     algorithm: null,
     keyId: null,
@@ -232,4 +255,6 @@ function verifyReport(report, key) {
   return { ok: true, reason: 'signature and findings digest verified' };
 }
 
-module.exports = { fingerprintFindings, buildProvenance, signProvenance, signatureFor, verifyReport, canonicalJson, packClaimDigests, PACK_KINDS };
+module.exports = {
+  MIN_SIGNING_KEY_LENGTH,
+  signingKeyProblem, fingerprintFindings, buildProvenance, signProvenance, signatureFor, verifyReport, canonicalJson, packClaimDigests, PACK_KINDS };

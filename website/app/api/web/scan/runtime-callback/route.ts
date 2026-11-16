@@ -135,12 +135,10 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    await sql`
-      ALTER TABLE scan_queue
-        ADD COLUMN IF NOT EXISTS runtime_status TEXT,
-        ADD COLUMN IF NOT EXISTS runtime_payload JSONB,
-        ADD COLUMN IF NOT EXISTS runtime_completed_at TIMESTAMPTZ
-    `;
+    // The runtime_* columns are owned by the baseline (ADR-003); a database
+    // behind it answers not_checked with no statement run.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    await require("@/app/lib/migrate/require-schema").assertSchema(1);
     const payload = {
       status: body.status,
       durationMs: body.durationMs ?? null,
@@ -165,6 +163,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ received: true, persisted: true, scanId: body.scanId }, { status: 200 });
   } catch (err) {
+    if ((err as { code?: string } | null)?.code === "schema_not_checked") {
+      // 503, not 200: the payload was not stored, so the sender must retry.
+      return NextResponse.json({ state: "not_checked", received: true, persisted: false, code: "schema_not_checked" }, { status: 503 });
+    }
     console.warn(
       `[runtime-callback] Failed to persist runtime payload for scan ${body.scanId}: ${err instanceof Error ? err.message : String(err)}`
     );
