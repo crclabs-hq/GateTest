@@ -24,11 +24,11 @@
  *      plus generic /backup.zip /backup.sql /site.zip in the webroot.
  *
  *   3. Missing-backup signal:
- *      If no backup plugin detected AND the customer's URL is on a
- *      managed host known for backup-by-default (WP Engine, Kinsta,
- *      SiteGround Cloud), we can downgrade severity. Otherwise the
- *      finding is "you appear to have no backup plugin AND we can't
- *      confirm host-level backups — verify both."
+ *      Host-level and server-side backups are invisible from outside, and a
+ *      custom domain says nothing about the host, so "no backup plugin
+ *      visible" is an info note ("not detectable from outside"), never a
+ *      warning. Exposure probes are judged against the site's own soft-404
+ *      and the bytes of the file (see wp-exposed-files.js `probe`).
  *
  * Module ID: 101 (WordPress family).
  * Pre-authorisation: Craig 2026-05-13 — WordPress side product Boss Rule D.
@@ -36,6 +36,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { redirectReason, learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix } = require('./wp-probe-judge');
 
 const BACKUP_PLUGIN_SLUGS = [
   'updraftplus',
@@ -57,38 +58,26 @@ const BACKUP_PLUGIN_SLUGS = [
 // a popular backup plugin.
 const EXPOSED_BACKUP_PATHS = [
   // UpdraftPlus
-  { path: 'wp-content/updraft/', severity: 'error', plugin: 'UpdraftPlus' },
-  { path: 'wp-content/uploads/updraft/', severity: 'error', plugin: 'UpdraftPlus' },
+  { path: 'wp-content/updraft/', kind: 'listing', severity: 'error', plugin: 'UpdraftPlus' },
+  { path: 'wp-content/uploads/updraft/', kind: 'listing', severity: 'error', plugin: 'UpdraftPlus' },
   // BackWPup
-  { path: 'wp-content/uploads/backwpup-logs/', severity: 'error', plugin: 'BackWPup' },
+  { path: 'wp-content/uploads/backwpup-logs/', kind: 'listing', severity: 'error', plugin: 'BackWPup' },
   // Duplicator
-  { path: 'wp-snapshots/', severity: 'error', plugin: 'Duplicator' },
-  { path: 'wp-content/uploads/duplicator/', severity: 'error', plugin: 'Duplicator' },
+  { path: 'wp-snapshots/', kind: 'listing', severity: 'error', plugin: 'Duplicator' },
+  { path: 'wp-content/uploads/duplicator/', kind: 'listing', severity: 'error', plugin: 'Duplicator' },
   // All-in-One WP Migration
-  { path: 'wp-content/ai1wm-backups/', severity: 'error', plugin: 'All-in-One WP Migration' },
+  { path: 'wp-content/ai1wm-backups/', kind: 'listing', severity: 'error', plugin: 'All-in-One WP Migration' },
   // Generic / manual backups in webroot
-  { path: 'backup.zip', severity: 'error', plugin: 'manual backup file' },
-  { path: 'backup.sql', severity: 'error', plugin: 'manual backup file' },
-  { path: 'site.zip', severity: 'error', plugin: 'manual backup file' },
-  { path: 'dump.sql', severity: 'error', plugin: 'manual backup file' },
-  { path: 'database.sql', severity: 'error', plugin: 'manual backup file' },
-  { path: 'wp-content/uploads/backup.sql', severity: 'error', plugin: 'manual backup in uploads' },
-  { path: 'wp-content/uploads/db-backup.sql', severity: 'error', plugin: 'manual backup in uploads' },
+  { path: 'backup.zip', kind: 'archive', severity: 'error', plugin: 'manual backup file' },
+  { path: 'backup.sql', kind: 'sql', severity: 'error', plugin: 'manual backup file' },
+  { path: 'site.zip', kind: 'archive', severity: 'error', plugin: 'manual backup file' },
+  { path: 'dump.sql', kind: 'sql', severity: 'error', plugin: 'manual backup file' },
+  { path: 'database.sql', kind: 'sql', severity: 'error', plugin: 'manual backup file' },
+  { path: 'wp-content/uploads/backup.sql', kind: 'sql', severity: 'error', plugin: 'manual backup in uploads' },
+  { path: 'wp-content/uploads/db-backup.sql', kind: 'sql', severity: 'error', plugin: 'manual backup in uploads' },
 ];
 
 const PLUGIN_URL_REGEX = /\/wp-content\/plugins\/([a-z0-9-]+)\//gi;
-
-// Hosts with backup-by-default — used to downgrade severity if no plugin found.
-const MANAGED_HOST_DOMAINS = [
-  '.wpengine.com',
-  '.kinsta.com',
-  '.kinsta.cloud',
-  '.siteground.com',
-  '.pantheon.io',
-  '.flywheel.io',
-  '.wpvip.com',
-  '.cloudways.com',
-];
 
 class WpBackupValidationModule extends BaseModule {
   constructor() {
@@ -104,10 +93,8 @@ class WpBackupValidationModule extends BaseModule {
       || (config && config.targetUrl)
       || (config && config.wpUrl);
     if (!url) {
-      result.addCheck('wp-backup:no-url', true, {
-        severity: 'info',
-        message: 'wpBackupValidation: no URL provided — skipped (WP-URL mode only)',
-      });
+      addNotChecked(result, 'wp-backup:no-url',
+        'wpBackupValidation: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');
       return;
     }
     const normalised = this._normaliseBaseUrl(url);
@@ -119,135 +106,148 @@ class WpBackupValidationModule extends BaseModule {
       return;
     }
 
-    // Bound. Extracting the method bare loses `this`, so any `this._x()` inside
-    // it throws — and every probe's catch turns that into a passed check, so
-    // the module reports a clean site having never completed a request.
-    // wpVersionLeak shipped exactly that (2026-09-02). The other WP modules
-    // survived only because their _defaultFetch happened not to call `this`.
+    // Bound (not extracted bare): a bare method reference loses `this`, every
+    // probe then throws and each catch emits a passed check (wpVersionLeak,
+    // 2026-09-02; the guard test matches any `this._default*`).
     const fetchFn = moduleConfig.fetchFn || this._defaultFetch.bind(this);
-    // Bound for the same reason as _defaultFetch above — the 2026-09-02 fix
-    // bound nine `_defaultFetch` extractions but missed the two
-    // `_defaultProbe` ones because the guard test grepped the method name.
     const probeFn = moduleConfig.probeFn || this._defaultProbe.bind(this);
     const timeoutMs = Math.max(1000, Math.min(moduleConfig.timeoutMs || 8000, 30000));
 
-    // 1. Detect backup plugins from homepage HTML
-    let html = '';
-    let homepageFailed = false;
+    const home = await this._readHomepage(result, fetchFn, normalised, timeoutMs);
+    this._reportPlugins(result, home);
+    const exposure = await this._probeExposure(result, probeFn, normalised, timeoutMs);
+    this._summarise(result, home, exposure);
+  }
+
+  /** Homepage HTML for plugin fingerprinting; `failed` when it could not be read. */
+  async _readHomepage(result, fetchFn, base, timeoutMs) {
+    const home = { html: '', failed: false, slugs: new Set() };
     try {
-      const res = await fetchFn(`${normalised}/`, { timeoutMs });
-      if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
-        html = res.body;
+      const res = await fetchFn(`${base}/`, { timeoutMs });
+      const blocked = blockedReason(res, false);
+      if (blocked) {
+        home.failed = true;
+        result.addCheck('wp-backup:homepage-unusable', true, {
+          severity: 'info', message: `Homepage could not be judged: ${blocked} — plugin detection could not run`,
+        });
+      } else if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
+        home.html = res.body;
       } else {
         // A 403/500/redirect-loop homepage yields no HTML to search either.
-        homepageFailed = true;
+        home.failed = true;
         result.addCheck('wp-backup:homepage-unusable', true, {
           severity: 'info',
           message: `Homepage returned ${res.status} with no usable HTML — plugin detection could not run`,
         });
       }
     } catch (err) {
-      homepageFailed = true;
+      home.failed = true;
       result.addCheck('wp-backup:homepage-error', true, {
-        severity: 'info',
-        message: `Could not fetch homepage: ${err.message || err}`,
+        severity: 'info', message: `Could not fetch homepage: ${err.message || err}`,
       });
     }
-    const detectedSlugs = new Set();
+    const re = new RegExp(PLUGIN_URL_REGEX.source, 'gi');
     let m;
-    PLUGIN_URL_REGEX.lastIndex = 0;
-    while ((m = PLUGIN_URL_REGEX.exec(html)) !== null) {
-      if (BACKUP_PLUGIN_SLUGS.includes(m[1])) detectedSlugs.add(m[1]);
+    while ((m = re.exec(home.html)) !== null) {
+      if (BACKUP_PLUGIN_SLUGS.includes(m[1])) home.slugs.add(m[1]);
     }
+    return home;
+  }
 
-    if (detectedSlugs.size > 0) {
+  _reportPlugins(result, home) {
+    if (home.slugs.size > 0) {
       result.addCheck('wp-backup:plugin-detected', true, {
-        severity: 'info',
+        severity: 'info', evidence: true,
         message:
-          `wpBackupValidation: backup plugin(s) detected on the site: ${[...detectedSlugs].join(', ')}. ` +
+          `wpBackupValidation: backup plugin(s) detected on the site: ${[...home.slugs].join(', ')}. ` +
           `Good. Confirm your most recent backup is recent (last 7 days) and that you've TESTED a restore — ` +
           `an untested backup is no backup.`,
       });
+    } else if (home.failed) {
+      // WE NEVER READ THE HOMEPAGE, SO WE CANNOT SAY WHAT IS NOT ON IT
+      // (measured 2026-09-04: a failed fetch produced a blocking warning).
+      addNotChecked(result, 'wp-backup:not-checked',
+        'wpBackupValidation: NOT CHECKED — the homepage could not be read, so no backup '
+        + 'plugin detection was possible. This is neither a pass nor a finding; re-run when '
+        + 'the site is reachable.');
     } else {
-      // Check if site is on a managed host with backup-by-default
-      const isManaged = MANAGED_HOST_DOMAINS.some((d) => normalised.toLowerCase().includes(d));
-      if (isManaged) {
-        result.addCheck('wp-backup:managed-host', true, {
-          severity: 'info',
-          message:
-            `wpBackupValidation: no backup plugin detected but URL appears to be on a managed host that backs up by default. ` +
-            `Verify in your hosting dashboard that the auto-backup schedule is active and you know how to restore.`,
-        });
-      } else if (homepageFailed) {
-        // WE NEVER READ THE HOMEPAGE, SO WE CANNOT SAY WHAT IS NOT ON IT.
-        //
-        // Measured 2026-09-04 against an unreachable host: this module raised
-        // a BLOCKING warning — "no backup plugin detected on the site" — built
-        // entirely out of a failed fetch. The mirror image of a false clean
-        // bill: an unmeasurable state reported as a definite measurement, this
-        // time manufacturing a finding rather than hiding one.
-        result.addCheck('wp-backup:not-checked', true, {
-          severity: 'info',
-          message:
-            'wpBackupValidation: NOT CHECKED — the homepage could not be read, so no backup '
-            + 'plugin detection was possible. This is neither a pass nor a finding; re-run when '
-            + 'the site is reachable.',
-        });
-      } else {
-        result.addCheck('wp-backup:no-plugin-detected', false, {
-          severity: 'warning',
-          message:
-            `wpBackupValidation: no backup plugin detected on the site, and the URL is not on a managed host known for default backups. ` +
-            `This is the #7 cause of WordPress catastrophic data loss — owners assume the host is backing up; the host isn't. ` +
-            `Fix: install UpdraftPlus (free, mature) AND verify a successful restore on a staging copy before you need it. ` +
-            `Alternative: BlogVault for managed off-site backups.`,
-        });
-      }
+      // Host-level and server-side backups (managed hosts, cPanel, snapshots)
+      // leave no trace in the page, and a custom domain says nothing about the
+      // host. Not seeing a plugin from outside is not a defect.
+      result.addCheck('wp-backup:plugin-not-visible', true, {
+        severity: 'info', evidence: true,
+        message:
+          'wpBackupValidation: no backup plugin is visible from outside. Host-level and server-side backups '
+          + 'cannot be detected from outside, so this is not a finding. Verify in your hosting dashboard or '
+          + 'plugin list that a backup runs on a schedule and that you have TESTED a restore.',
+      });
     }
+  }
 
-    // 2. Probe for exposed-backup paths
-    let exposedCount = 0;
-    let probeErrors = 0;
+  /** Probe the backup paths against the site's soft-404; returns tallies, or { notChecked }. */
+  async _probeExposure(result, probeFn, base, timeoutMs) {
+    const baseline = await learnBaseline(probeFn, base, timeoutMs);
+    if (baseline.notChecked) return { notChecked: baseline.notChecked, total: EXPOSED_BACKUP_PATHS.length };
+    const t = { total: EXPOSED_BACKUP_PATHS.length, found: 0, unverified: 0, errors: 0, redirects: 0, redirectAll: false, baseline };
     for (const entry of EXPOSED_BACKUP_PATHS) {
-      const probeUrl = `${normalised}/${entry.path}`;
+      const probeUrl = `${base}/${entry.path}`;
       let res;
       try {
         res = await probeFn(probeUrl, { timeoutMs });
       } catch {
-        // Not "this backup is not exposed" — we never got an answer.
-        probeErrors += 1;
+        t.errors += 1; // Not "this backup is not exposed" — we never got an answer.
         continue;
       }
-      if (res.status >= 200 && res.status < 300) {
-        exposedCount += 1;
+      if (blockedReason(res, false)) { t.errors += 1; continue; }
+      if (res.status >= 300 && res.status < 400) t.redirects += 1;
+      const verdict = classifyProbe(entry.kind, res, baseline);
+      if (verdict === 'exposed') {
+        t.found += 1;
         result.addCheck(`wp-backup:exposed:${entry.path}`, false, {
           severity: entry.severity,
           message:
-            `EXPOSED BACKUP: ${probeUrl} returns ${res.status}. Anyone on the internet can download your ${entry.plugin} backup, ` +
-            `which contains your ENTIRE database (including hashed admin passwords) and uploaded files. ` +
+            `EXPOSED BACKUP: ${probeUrl} returns ${res.status} with content that matches a ${entry.plugin} backup. ` +
+            `Anyone on the internet can download it; it contains your ENTIRE database (including hashed admin passwords) and uploaded files. ` +
             `This is a catastrophic data leak. ` +
             `Fix immediately: (1) delete the file or directory from the server, ` +
             `(2) rotate ALL WordPress passwords + your database password, ` +
             `(3) generate fresh WordPress secret keys (https://api.wordpress.org/secret-key/1.1/salt/), ` +
             `(4) audit recent admin logins for unauthorised access.`,
         });
+      } else if (verdict === 'unclassified') {
+        t.unverified += 1;
+        result.addCheck(`wp-backup:unverified:${entry.path}`, false, {
+          severity: 'warning',
+          message: `UNVERIFIED: ${probeUrl} answered ${res.status} but the content does not look like a ${entry.plugin} backup `
+            + `and is not this site's soft-404 page, so it is not confirmed as exposed. Check it by hand.`,
+        });
       }
     }
+    // Redirects are not followed (SSRF guard): a site that redirects every path was not inspected.
+    t.redirectAll = baseline.redirect && t.redirects > 0 && t.redirects === t.total - t.errors;
+    return t;
+  }
 
-    const totalProbes = EXPOSED_BACKUP_PATHS.length;
-    let summary;
-    if (homepageFailed && probeErrors >= totalProbes) {
-      summary = `wpBackupValidation: NOT CHECKED — the homepage and all ${totalProbes} exposed-backup `
-        + 'probes failed to complete. This is not a clean result; the site could not be reached.';
-    } else if (probeErrors > 0 || homepageFailed) {
-      summary = `wpBackupValidation: plugins detected=${homepageFailed ? 'not checked' : detectedSlugs.size}, `
-        + `exposed-backup files=${exposedCount} across the ${totalProbes - probeErrors} of ${totalProbes} `
-        + 'paths that could be probed — partial result.';
-    } else {
-      summary = `wpBackupValidation: plugins detected=${detectedSlugs.size}, exposed-backup files=${exposedCount}. `
-        + 'Best state: at least one plugin detected AND zero exposed files.';
+  _summarise(result, home, t) {
+    if (t.redirectAll) {
+      t.notChecked = redirectReason(t.baseline);
     }
-    result.addCheck('wp-backup:summary', true, { severity: 'info', message: summary });
+    if (t.notChecked || t.errors >= t.total) {
+      addNotChecked(result, 'wp-backup:summary',
+        `wpBackupValidation: NOT CHECKED — ${t.notChecked ? `the ${t.total} exposed-backup probes were not run: ${t.notChecked}`
+          : `all ${t.total} exposed-backup probes failed to complete`}. `
+        + 'This is not a clean result; the site could not be measured.');
+      return;
+    }
+    const plugins = home.failed ? 'not checked' : home.slugs.size;
+    const tail = t.errors > 0 || home.failed
+      ? ` across the ${t.total - t.errors} of ${t.total} paths that could be probed — partial result.`
+      : '. Best state: at least one plugin detected AND zero exposed files.';
+    const unverified = t.unverified > 0 ? ` unverified=${t.unverified},` : '';
+    result.addCheck('wp-backup:summary', true, {
+      severity: 'info', evidence: true,
+      message: `wpBackupValidation: plugins detected=${plugins},${unverified} exposed-backup files=${t.found}${tail}`,
+    });
   }
 
   _normaliseBaseUrl(input) {
@@ -281,24 +281,12 @@ class WpBackupValidationModule extends BaseModule {
     }
   }
 
-  async _defaultProbe(url, { timeoutMs }) {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
-    try {
-      // First hop validated too; a redirect is returned, never followed (src/core/guarded-fetch.js).
-      const { response: res } = await guardedFetch(url, {
-        method: 'HEAD',
-        signal: ac.signal,
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
-      }, { ...this._egress(), follow: false });
-      return { status: res.status };
-    } finally {
-      clearTimeout(timer);
-    }
+  async _defaultProbe(url, opts) {
+    // Bounded GET prefix (not HEAD): the bytes are judged against the file the path names.
+    return fetchPrefix(url, opts, this._egress());
   }
 }
 
 module.exports = WpBackupValidationModule;
 module.exports.BACKUP_PLUGIN_SLUGS = BACKUP_PLUGIN_SLUGS;
 module.exports.EXPOSED_BACKUP_PATHS = EXPOSED_BACKUP_PATHS;
-module.exports.MANAGED_HOST_DOMAINS = MANAGED_HOST_DOMAINS;

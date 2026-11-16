@@ -102,6 +102,7 @@ class CompatibilityModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
 
     this._checkBrowserslist(projectRoot, result);
@@ -164,11 +165,11 @@ class CompatibilityModule extends BaseModule {
       return;
     }
 
-    result.addCheck('compat:browserslist', false, {
+    this._absence(result, this._cfg, 'compat:browserslist', {
       severity: 'warning',
       message: 'No browserslist configuration found',
       suggestion: 'Add a .browserslistrc or "browserslist" field in package.json',
-    });
+    }, 'browserslist-config');
   }
 
   _checkNodeVersion(projectRoot, result) {
@@ -406,19 +407,19 @@ class CompatibilityModule extends BaseModule {
     }
 
     if (cssFiles.length > 0 && !hasMediaQueries) {
-      result.addCheck('compat:responsive', false, {
+      this._absence(result, this._cfg, 'compat:responsive', {
         severity: 'warning',
         message: 'No @media queries found — site may not be responsive',
         suggestion: 'Add responsive breakpoints for mobile, tablet, and desktop',
-      });
+      }, 'media-queries');
     }
 
     if ((htmlFiles.length > 0 || layoutFiles.length > 0) && !hasViewportMeta) {
-      result.addCheck('compat:viewport-meta', false, {
+      this._absence(result, this._cfg, 'compat:viewport-meta', {
         severity: 'warning',
         message: 'No viewport meta tag found in HTML or layout files — mobile browsers may render at desktop width',
         suggestion: 'Add <meta name="viewport" content="width=device-width, initial-scale=1"> to your HTML head (or the Next.js viewport export in layout.tsx)',
-      });
+      }, 'viewport-meta');
     }
 
     // Check minimum touch target sizes in CSS

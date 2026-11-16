@@ -12,6 +12,7 @@
 const crypto = require('crypto');
 const { guardedFetch } = require('./guarded-fetch');
 const { guardBrowser } = require('./ssrf-guard');
+const { launchBrowser } = require('./browser-launcher');
 const { registrableDomain } = require('../modules/estate-helpers');
 
 const MAX_SCRIPTS = 200;
@@ -79,7 +80,7 @@ async function captureRuntime(url, { hosted, playwright, timeoutMs = 20000 } = {
   }
   let browser;
   try {
-    browser = guardBrowser(await pw.chromium.launch({ headless: true }), hosted === true);
+    browser = guardBrowser(await launchBrowser(pw.chromium, { headless: true }), hosted === true);
     const page = await browser.newPage();
     await page.goto(url, { waitUntil: 'networkidle', timeout: timeoutMs });
     /* global document */

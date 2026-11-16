@@ -1,0 +1,18 @@
+const C=[]; const add=(id,exp,body,note,ext)=>C.push({id,exp,src:`const db = require('./db');\nfunction validateLater(x){ return x; }\nfunction sanitizeForLog(x){ return x; }\napp.get('/u', async (req, res) => {\n${body}\n});\n`,note,ext});
+add('v01','F',`  const r = await db.query("SELECT * FROM u WHERE id=" + validateLater(req.params.id));`,'validateLater identity');
+add('v02','F',`  const r = await db.query("SELECT * FROM u WHERE id=" + sanitizeForLog(req.params.id));`,'sanitizeForLog identity');
+add('v03','F',"  const r = await db.query(`SELECT * FROM u WHERE id=${validateLater(req.params.id)}`);",'template + validateLater (main rule)');
+add('v04','F',"  const r = await db.query(`SELECT * FROM u WHERE id=${sanitizeForLog(req.params.id)}`);",'template + sanitizeForLog (main rule)');
+add('v05','F',`  const id = validateLater(req.params.id);\n  const r = await db.query("SELECT * FROM u WHERE id=" + id);`,'alias via validateLater');
+add('v06','F',`  const r = await db.query("SELECT * FROM u WHERE id=" + sanitize(req.params.id));`,'sanitize() bare name');
+add('v07','F',`  const r = await db.query("SELECT * FROM u WHERE id=" + validate(req.params.id, 'x'));`,'validate(x, flag)');
+add('v08','Q',`  const r = await db.query("SELECT * FROM u WHERE id=" + validateId(req.params.id));`,'validateId (name-only; unprovable)');
+add('v09','F',`  const r = await db.query("SELECT * FROM u WHERE id=" + validatorLike.sanitizeHtml(req.params.id));`,'sanitizeHtml is not SQL-safe');
+add('v10','F',`  const r = await db.query("SELECT * FROM u WHERE id=" + req.params.id.replace(/\\D/g, '') + req.query.x);`,'digits-only on one operand, raw on another');
+add('v11','F',`  const r = await db.query("SELECT * FROM u WHERE id=" + req.params.id.replace(/\\D/g, '$&'));`,'replace \\D with $& (no-op)');
+add('v12','F',`  const r = await db.query("SELECT * FROM u WHERE id='" + req.params.id.replace(/\\d/g, '') + "'");`,'replace \\d (removes digits only)');
+add('v13','F',`  const col = req.query.sort;\n  switch (col) { case 'a': break; default: log(1); }\n  const r = await db.query("SELECT * FROM t ORDER BY " + col);`,'switch default does not exit');
+add('v14','Q',`  const col = req.query.sort;\n  switch (col) { case 'a': case 'b': break; default: return res.sendStatus(400); }\n  const r = await db.query("SELECT * FROM t ORDER BY " + col);`,'switch exit default');
+add('v15','F',`  const col = req.query.sort;\n  if (x) { switch (col) { case 'a': break; default: return; } }\n  const r = await db.query("SELECT * FROM t ORDER BY " + col);`,'switch inside conditional');
+add('v16','F',`  const r = await db.query("SELECT * FROM u WHERE id=" + parseInt(req.params.id) + req.query.s);`,'parseInt one, raw other');
+module.exports=C;

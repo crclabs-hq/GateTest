@@ -347,8 +347,10 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
     assert.match(tick, /function keptIssueCount\(result: ScanResult, previous: number \| null\): number \| null \{\s+return result\.cut \? previous : result\.totalIssues;/);
     assert.equal((tick.match(/last_issue_count = \$\{keptIssueCount\(result, watch\.last_issue_count\)\}/g) || []).length, 2, 'both UPDATE watches paths');
     assert.doesNotMatch(tick, /last_issue_count = \$\{result\.totalIssues\}/, 'no path stores a cut run\'s count');
-    assert.match(tick, /cut: cutRun,/);
-    assert.match(tick, /cut: false,/, 'the server probe is never cut');
+    // The scan calls moved to the bounded-call lib (watch tick timeouts, 2026-11-14).
+    const calls = read('website/app/lib/watch-tick-calls.js');
+    assert.match(calls, /cut: cutRun,/);
+    assert.match(calls, /cut: false,/, 'the server probe is never cut');
   });
 
   it('github-callback: a cut run never says "Passed"; a full run still says "All checks passed"', () => {
@@ -392,8 +394,8 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
     const fleet = read('website/app/api/scan/fleet/route.ts');
     assert.match(fleet, /data\.checked === "partial" \|\| data\.checked === "not_checked"[\s\S]*?score: null,\s+grade: "\?",/, 'no score and no grade for a cut run');
 
-    const tick = read('website/app/api/watches/tick/route.ts');
-    assert.match(tick, /\(cutRun \? "unknown" : "healthy"\)/);
+    const calls = read('website/app/lib/watch-tick-calls.js');
+    assert.match(calls, /\(cutRun \? 'unknown' : 'healthy'\)/);
   });
 
   it('LiveScanTerminal badges a cut run PARTIAL / NOT CHECKED, never PASSED', () => {
