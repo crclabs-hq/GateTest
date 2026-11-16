@@ -106,6 +106,17 @@ function bindStatement(q0, params, terminator = '\\g') {
   return { q, text: `${q.replace(/;\s*$/, '')} \\bind ${bindArgs} ${terminator}\n` };
 }
 
+/**
+ * initdb arguments for the throwaway cluster. The encoding is pinned to
+ * UTF8, the encoding production runs: without it initdb takes the encoding
+ * from the runner's locale, and under LANG=C that is SQL_ASCII, where
+ * length() counts bytes. That made the heavy neon-to-local test read 645000
+ * for a 602000-character text column on CI (repair issue #22365).
+ */
+function initdbArgs(data) {
+  return ['-D', data, '-A', 'trust', '-U', 'gt', '-E', 'UTF8', '--no-sync'];
+}
+
 function startLocalPg() {
   const initdb = findBin('initdb');
   const pgCtl = findBin('pg_ctl');
@@ -122,7 +133,7 @@ function startLocalPg() {
   const run = (cmd, args) => { const [c, a] = asServerUser(cmd, args); return spawnSync(c, a, { encoding: 'utf8' }); };
   // A "not available" return owns nothing afterwards: its temp dir goes too.
   const unavailable = (reason) => { fs.rmSync(dir, { recursive: true, force: true }); return { available: false, reason }; };
-  const init = run(initdb, ['-D', data, '-A', 'trust', '-U', 'gt', '--no-sync']);
+  const init = run(initdb, initdbArgs(data));
   if (init.status !== 0) return unavailable(`initdb failed: ${(init.stderr || '').slice(0, 200)}`);
   const start = run(pgCtl, ['-D', data, '-o', `-c listen_addresses='' -c unix_socket_directories=${sock} -c fsync=off`, '-w', 'start', '-l', path.join(dir, 'log')]);
   if (start.status !== 0) {
@@ -276,4 +287,4 @@ function startLocalPg() {
   return { available: true, sql, url, openSession, runScript, urlFor, stop, socketDir: sock };
 }
 
-module.exports = { startLocalPg, parseCsv, bindStatement };
+module.exports = { startLocalPg, parseCsv, bindStatement, initdbArgs };
