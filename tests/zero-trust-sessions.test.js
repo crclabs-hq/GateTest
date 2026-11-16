@@ -190,7 +190,7 @@ describe('customer logout is same-origin only (run for real)', () => {
     return loadTsRoute('app/api/auth/logout/route.ts', {
       'next/server': { NextResponse: { json: res } },
       '@/app/lib/password-auth-http': { csrfOk: () => ok },
-      '../../../lib/customer-session': { CUSTOMER_COOKIE_NAME: 'gt_customer' },
+      '../../../lib/customer-session': { buildCustomerSessionClearCookieHeader: () => 'gt_customer=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax' },
     });
   }
   it('cross-origin: 403 cross_origin and the cookie is not cleared', async () => {

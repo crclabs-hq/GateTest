@@ -46,6 +46,14 @@ const FRAGMENT_PATH_RE = /(^|\/)(fragments?|partials?|includes?|_includes|compon
 // `isImageRenderer` lives in src/core/scan-scope.js beside isSpaShell (one
 // definition); re-exported below for callers that still reach it here.
 
+// A top-level `const X = \`…\`;` declaration. The template body is escapes, `${…}` holes or
+// plain chars; `$` not opening a hole is excluded from the plain class and handled by its own
+// `\$(?!\{)` branch, so each character has exactly one way to match (the old `[^`\\]` also took
+// `$`, so `${` split two ways: exponential on an unterminated template). A hole is capped at
+// 4000 chars: an unclosed `${` made every `const x = \`` line rescan to the end of the file
+// (a 1 MB file of such lines took 40 s).
+const CODE_SAMPLE_DECL_RE = /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$\{[^}]{0,4000}\}|[^`\\$]|\$(?!\{))*`\s*;/gm;
+
 class AccessibilityModule extends BaseModule {
   constructor() {
     super('accessibility', 'Accessibility (WCAG 2.2, AA + AAA-aligned) Audit');
@@ -311,7 +319,7 @@ class AccessibilityModule extends BaseModule {
       // string a docs page prints, not markup it renders (Tallrig
       // docs/components/catalog.tsx:73). Only that declaration shape: a
       // JSX attribute's template (`class={\`…\`}`) must keep scanning.
-      .replace(isScript ? /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$\{[^}]*\}|[^`\\])*`\s*;/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '));
+      .replace(isScript ? CODE_SAMPLE_DECL_RE : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '));
     const at = ctx && ctx.at;
     const collapse = ctx && ctx.collapse;
     // Uppercase-initial definitions in this file, in order, so a literal
@@ -1157,3 +1165,4 @@ class AccessibilityModule extends BaseModule {
 AccessibilityModule.isImageRenderer = isImageRenderer;
 module.exports = AccessibilityModule;
 module.exports.isImageRenderer = isImageRenderer;
+module.exports.CODE_SAMPLE_DECL_RE = CODE_SAMPLE_DECL_RE;
