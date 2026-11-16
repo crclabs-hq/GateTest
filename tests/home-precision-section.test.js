@@ -25,6 +25,7 @@ describe('homepage precision + honesty sections', () => {
     const page = read('website/app/page.tsx');
     assert.match(page, /<HomeNumbers \/>/);
     assert.match(page, /<HomeCorpus \/>/);
+    assert.match(page, /<HomeNumbers \/>[\s\S]*<HomeCorpus \/>/, 'the numbers plate comes before the corpus');
     const corpus = read('website/app/components/home/HomeCorpus.tsx');
     assert.match(corpus, /import precision from "\.\.\/\.\.\/data\/precision\.json"/);
     assert.match(corpus, /precision\.repos as Repo\[\]/);
