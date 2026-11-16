@@ -15,17 +15,21 @@ const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 describe('homepage precision + honesty sections', () => {
-  it('the homepage (v2, promoted at issue #686 phase 3, 2026-09-23) renders the precision chart behind the rail\'s "gate"/"merge" stages', () => {
-    // Hero/HomePrecision/HomeHonest were the OLD homepage's precision
-    // section (see the other two `it`s below, which still test those files'
-    // own content — they are kept as fixtures even though nothing renders
-    // them today; see the PR for the follow-up). The promoted v2 homepage
-    // carries the same numbers-are-public argument through Numbers +
-    // PrecisionChart instead.
+  it('the glossy homepage (design/home-gloss, 2026-11-17) renders the numbers plate and the corpus, both read from generated files', () => {
+    // The v2 homepage carried the numbers-are-public argument through Rail +
+    // Numbers + PrecisionChart. The rail's stages belonged to that layout and
+    // the bar chart is retired by DESIGN.md ("No block charts"); the argument
+    // is now HomeNumbers + HomeCorpus, ruled rows on glass plates. What stays
+    // pinned is the part that mattered: the page renders the precision
+    // corpus, and one row per pinned repository comes from precision.json.
     const page = read('website/app/page.tsx');
-    assert.match(page, /<Rail \/>/);
-    assert.match(page, /<Numbers\b/);
-    assert.match(page, /<PrecisionChart \/>/);
+    assert.match(page, /<HomeNumbers \/>/);
+    assert.match(page, /<HomeCorpus \/>/);
+    const corpus = read('website/app/components/home/HomeCorpus.tsx');
+    assert.match(corpus, /import precision from "\.\.\/\.\.\/data\/precision\.json"/);
+    assert.match(corpus, /precision\.repos as Repo\[\]/);
+    assert.match(corpus, /withCeiling\.map\(/, 'a row per pinned repository');
+    assert.match(corpus, /href="\/precision"/, 'the corpus reaches /precision');
   });
 
   it('Precision is a primary nav link', () => {
@@ -50,16 +54,22 @@ describe('homepage precision + honesty sections', () => {
   });
 });
 
-// Craig, 2026-09-05: "Yes let's do it" — the hero leads with the precision
-// claim. The repository count in it must be read from precision.json.
-// The old components/Hero.tsx carried this until the v2 homepage replaced it;
-// it was deleted as dead code in the onboarding PR 1b (2026-10-08), so the
-// claim is now checked where it renders: app/page.tsx.
-describe('homepage hero — the precision thesis', () => {
-  it('leads with the claim and reads the corpus size from precision.json', () => {
-    const hero = read('website/app/page.tsx');
-    assert.match(hero, /Fails on the diff, not the backlog\./);
-    assert.match(hero, /import precision from "\.\/data\/precision\.json"/);
-    assert.match(hero, /measured nightly on\{" "\}\s*\{corpusSize\} pinned third-party/);
+// Craig, 2026-09-05: "Yes let's do it" — the precision claim is public and its
+// repository count is read from precision.json. The old hero line ("Fails on
+// the diff, not the backlog") was the home page's h1 until the approved glossy
+// draft replaced the hero (Craig, 2026-11-16: "Nothing ships unchecked."); the
+// claim lives on in the corpus section's heading and in the site description.
+describe('homepage — the precision thesis', () => {
+  it('the corpus section makes the claim and reads the corpus size from precision.json', () => {
+    const corpus = read('website/app/components/home/HomeCorpus.tsx');
+    assert.match(corpus, /So the numbers are public\./);
+    assert.match(corpus, /\{CORPUS_SIZE\} pinned commits/);
+    const data = read('website/app/components/home/home-data.ts');
+    assert.match(data, /import precision from "\.\.\/\.\.\/data\/precision\.json"/);
+    assert.match(data, /CORPUS_SIZE = precision\.repos\.length/);
+  });
+
+  it('the site description still leads with the diff-not-the-backlog claim', () => {
+    assert.match(read('website/app/layout.tsx'), /Fails on the diff, not the backlog\./);
   });
 });
