@@ -6,394 +6,146 @@
  * Workflow:
  *   1. Operator pastes their Show HN URL (or item id) into the box
  *   2. Page polls /api/admin/hn-launch/poll every 60s
- *   3. Each new comment lands in the queue with a Claude-drafted reply
+ *   3. Each new comment lands in the queue with a drafted reply
  *      (banner-prefixed "[DRAFT — REVIEW BEFORE POSTING]")
- *   4. Operator hits "Copy + Open HN" — clipboard gets the draft,
- *      new tab opens the HN reply form, operator pastes + clicks
- *      Reply on HN
- *   5. Operator hits "Mark replied" — comment id moves to the seen
- *      set (localStorage), won't reappear
+ *   4. Operator hits "Copy draft", then "Open HN reply form": HN's own
+ *      form opens in a new tab, operator pastes + clicks Reply on HN
+ *   5. Operator hits "Mark replied": the comment id moves to the seen
+ *      set (localStorage) and won't reappear
  *
- * Persistence is client-side only (localStorage). Comment IDs that
- * have already been handled never re-trigger a Claude draft.
+ * State and handlers: ./useHnLaunch.ts. Persistence is client-side only
+ * (localStorage); comment ids already handled never re-trigger a draft.
  *
  * Boss-Rule respect: this surface NEVER posts to HN. It assists the
  * human who posts.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RelativeTime } from "../_ui/RelativeTime";
-import { copyText } from "../../lib/clipboard";
-
-interface Draft {
-  commentId: number;
-  author: string;
-  authorProfileUrl: string;
-  createdAtUnix: number | null;
-  text: string;
-  parentAuthor: string | null;
-  parentText: string | null;
-  hnReplyUrl: string;
-  hnItemUrl: string;
-  draft: string;
-  model: string | null;
-  error?: string;
-}
-
-interface PollResponse {
-  ok?: boolean;
-  error?: string;
-  message?: string;
-  polledAt?: string;
-  storyMeta?: {
-    id: number;
-    title: string | null;
-    author: string | null;
-    points: number | null;
-    url: string | null;
-    createdAtUnix: number | null;
-  } | null;
-  stats?: {
-    totalCommentsInThread: number;
-    freshSinceParam: number;
-    drafted: number;
-    overPerPollCap: number;
-    voiceExamplesUsed: number;
-  };
-  drafts: Draft[];
-}
-
-const SEEN_KEY = "gatetest:hn-launch:seenIds";
-const STORY_KEY = "gatetest:hn-launch:storyId";
-const POLL_INTERVAL_MS = 60_000;
-
-function loadSeen(): Set<number> {
-  if (typeof window === "undefined") return new Set();
-  try {
-    const raw = window.localStorage.getItem(SEEN_KEY);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw) as unknown;
-    if (!Array.isArray(arr)) return new Set();
-    return new Set(arr.filter((n): n is number => typeof n === "number"));
-  } catch {
-    return new Set();
-  }
-}
-
-function persistSeen(seen: Set<number>) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SEEN_KEY, JSON.stringify(Array.from(seen)));
-  } catch { /* error-ok — localStorage quota or private mode — the seen-set lives in memory for this session */ }
-}
-
-function loadStoryId(): string {
-  if (typeof window === "undefined") return "";
-  return window.localStorage.getItem(STORY_KEY) || "";
-}
-
-function persistStoryId(value: string) {
-  if (typeof window === "undefined") return;
-  try { window.localStorage.setItem(STORY_KEY, value); } catch { /* error-ok — localStorage quota or private mode — the story id lives in memory for this session */ }
-}
+import { Mark, RelativeTime } from "../_ui";
+import "../integrations/screens.css";
+import "./hn-launch.css";
+import { DraftCard } from "./DraftCard";
+import { useHnLaunch } from "./useHnLaunch";
 
 export default function HnLaunchDashboard() {
-  const [storyId, setStoryId] = useState("");
-  const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [seen, setSeen] = useState<Set<number>>(new Set());
-  const [polling, setPolling] = useState(false);
-  const [autoPoll, setAutoPoll] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [lastPolledAt, setLastPolledAt] = useState<string | null>(null);
-  const [storyMeta, setStoryMeta] = useState<PollResponse["storyMeta"]>(null);
-  const [stats, setStats] = useState<PollResponse["stats"] | null>(null);
-  const [copyToast, setCopyToast] = useState<number | null>(null);
-  const [regenInFlight, setRegenInFlight] = useState<number | null>(null);
-  const [hint, setHint] = useState<Record<number, string>>({});
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const hn = useHnLaunch();
+  const { storyId, storyMeta, stats, error, polling, lastPolledAt, visibleDrafts } = hn;
+  // Empty is a claim about a read that worked: only after a poll that returned, and no failure since.
+  const readOk = lastPolledAt !== null && error === null;
 
-  useEffect(() => {
-    setSeen(loadSeen());
-    setStoryId(loadStoryId());
-  }, []);
-
-  const visibleDrafts = useMemo(
-    () => drafts.filter((d) => !seen.has(d.commentId)),
-    [drafts, seen]
-  );
-
-  const poll = useCallback(async () => {
-    if (!storyId) return;
-    setPolling(true);
-    setError(null);
-    try {
-      const seenParam = Array.from(seen).join(",");
-      const res = await fetch(
-        `/api/admin/hn-launch/poll?storyId=${encodeURIComponent(storyId)}&seen=${encodeURIComponent(seenParam)}`,
-        { credentials: "same-origin" }
-      );
-      const data: PollResponse = await res.json();
-      if (!res.ok || data.error) {
-        setError(data.message || data.error || `HTTP ${res.status}`);
-        return;
-      }
-      setStoryMeta(data.storyMeta);
-      setStats(data.stats || null);
-      setLastPolledAt(data.polledAt || new Date().toISOString());
-      // Merge new drafts on top of existing — dedupe by commentId
-      setDrafts((prev) => {
-        const byId = new Map(prev.map((d) => [d.commentId, d]));
-        for (const d of data.drafts) byId.set(d.commentId, d);
-        return Array.from(byId.values()).sort(
-          (a, b) => (b.createdAtUnix || 0) - (a.createdAtUnix || 0)
-        );
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPolling(false);
-    }
-  }, [storyId, seen]);
-
-  // Auto-poll loop
-  useEffect(() => {
-    if (!autoPoll || !storyId) return;
-    poll();
-    timerRef.current = setInterval(poll, POLL_INTERVAL_MS);
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, [autoPoll, storyId, poll]);
-
-  const handleStorySubmit = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    const raw = String(form.get("storyId") || "").trim();
-    persistStoryId(raw);
-    setStoryId(raw);
-    setDrafts([]);
-  };
-
-  const handleCopy = async (draft: Draft) => {
-    const copied = await copyText(draft.draft);
-    if (copied.ok) {
-      setCopyToast(draft.commentId);
-      setTimeout(() => setCopyToast(null), 1500);
-    } else {
-      setError("Clipboard write failed — long-press to copy manually");
-    }
-  };
-
-  const handleMarkReplied = (commentId: number) => {
-    const next = new Set(seen);
-    next.add(commentId);
-    setSeen(next);
-    persistSeen(next);
-  };
-
-  const handleRegenerate = async (draft: Draft) => {
-    setRegenInFlight(draft.commentId);
-    try {
-      const body = {
-        commentId: draft.commentId,
-        commentText: draft.text,
-        commentAuthor: draft.author,
-        parentText: draft.parentText,
-        parentAuthor: draft.parentAuthor,
-        hint: hint[draft.commentId] || undefined,
-      };
-      const res = await fetch("/api/admin/hn-launch/draft", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        setError(data.message || data.error || `HTTP ${res.status}`);
-        return;
-      }
-      setDrafts((prev) =>
-        prev.map((d) => (d.commentId === draft.commentId ? { ...d, draft: data.draft, model: data.model } : d))
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRegenInFlight(null);
-    }
-  };
-
-  const clearSeen = () => {
-    setSeen(new Set());
-    persistSeen(new Set());
-  };
-
-  // Token-native since admin PR #1 (docs/admin-audit/05-synthesis.md §4,
-  // "orange page → tokens"): the page follows the White / Black theme like
-  // every other admin view instead of forcing a black terminal background,
-  // and nothing on it is orange. Primary actions are ink.
-  const ink2 = "text-[var(--gt-admin-ink-2)]";
-  const ink3 = "text-[var(--gt-admin-ink-2)]";
   return (
-    <main className="gt-admin-page">
-      <header className="flex flex-wrap items-center justify-between gap-3 mb-5">
+    <div className="gt-scr gt-stack">
+      <header className="gt-page-h">
         <div>
-          <h1 className="text-xl leading-7 font-semibold">HN launch</h1>
-          <p className={`text-sm ${ink3}`}>Drafts replies for review. Nothing here posts to HN.</p>
+          <h1>HN launch</h1>
+          <p>Drafts replies for review. Nothing here posts to HN.</p>
         </div>
-        <a href="/admin" className={`text-sm underline underline-offset-4 ${ink2}`}>Back to overview</a>
+        <a href="/admin" className="gt-link">Back to overview</a>
       </header>
 
-      <section className="max-w-5xl">
-        <form onSubmit={handleStorySubmit} className="flex flex-col sm:flex-row gap-2 mb-4">
-          <label htmlFor="hn-story-id" className="sr-only">HN item id or URL</label>
-          <input
-            id="hn-story-id"
-            name="storyId"
-            type="text"
-            defaultValue={storyId}
-            placeholder="HN item id or full URL (e.g. 43210000 or https://news.ycombinator.com/item?id=43210000)"
-            className="flex-1 min-h-7.5 px-3 rounded-sm border text-sm"
-          />
-          <button type="submit" className="gt-admin-btn gt-admin-btn-primary">
-            Watch this thread
-          </button>
-        </form>
-
-        <div className={`flex flex-wrap items-center gap-3 text-xs mb-6 ${ink3}`}>
-          <button onClick={poll} disabled={!storyId || polling} className="gt-admin-btn">
-            {polling ? "Polling…" : "Poll now"}
-          </button>
-          <label className={`inline-flex items-center gap-2 cursor-pointer ${ink2}`}>
-            <input
-              type="checkbox"
-              checked={autoPoll}
-              onChange={(e) => setAutoPoll(e.target.checked)}
-              className="accent-[var(--gt-admin-ink-1)]"
-            />
-            Auto-poll every 60s
-          </label>
-          <button onClick={clearSeen} className="gt-admin-btn">
-            Reset seen ({seen.size})
-          </button>
-          {lastPolledAt && <span>Last poll <RelativeTime value={lastPolledAt} /></span>}
+      <section className="gt-panel" aria-labelledby="hn-watch-h">
+        <div className="gt-panel-h">
+          <h2 id="hn-watch-h">Watch a story</h2>
+          <span className="gt-read-stamp">auto-polls every 60s</span>
         </div>
-
-        {storyMeta && (
-          <div className="gt-admin-card mb-6">
-            <div className={`text-xs ${ink3} mb-1`}>Watching</div>
-            <div className="font-semibold">{storyMeta.title || `Item #${storyMeta.id}`}</div>
-            <div className={`text-xs mt-1 ${ink3}`}>
-              by {storyMeta.author || "?"} &middot; {storyMeta.points ?? 0} pts &middot;{" "}
-              {stats?.totalCommentsInThread ?? 0} comments &middot;{" "}
-              {stats?.voiceExamplesUsed ?? 0} voice examples loaded
+        <div className="gt-panel-b">
+          <form onSubmit={hn.handleStorySubmit} className="hn-form">
+            <label htmlFor="hn-story-id">HN item id or URL</label>
+            <div className="hn-form-row">
+              <input
+                key={storyId}
+                id="hn-story-id"
+                name="storyId"
+                type="text"
+                defaultValue={storyId}
+                placeholder="HN item id or full URL (e.g. 43210000 or https://news.ycombinator.com/item?id=43210000)"
+              />
+              <button type="submit" className="gt-admin-btn gt-admin-btn-primary">
+                Watch this thread
+              </button>
             </div>
+          </form>
+          <div className="hn-bar">
+            <button type="button" onClick={hn.poll} disabled={!storyId || polling} className="gt-admin-btn">
+              {polling ? "Polling…" : "Poll now"}
+            </button>
+            <label className="hn-check">
+              <input type="checkbox" checked={hn.autoPoll} onChange={(e) => hn.setAutoPoll(e.target.checked)} />
+              Auto-poll every 60s
+            </label>
+            <button type="button" onClick={hn.clearSeen} className="gt-admin-btn">
+              Reset seen ({hn.seen.size})
+            </button>
+            {lastPolledAt && <span className="hn-stamp">Last poll <RelativeTime value={lastPolledAt} /></span>}
           </div>
-        )}
-
-        {error && (
-          <div role="alert" className="gt-admin-callout mb-6">
-            <span className="font-semibold">Failed</span> — {error}
-          </div>
-        )}
-
-        {stats && stats.overPerPollCap > 0 && (
-          <div role="status" className="gt-admin-callout mb-6" data-state="cannot-tell">
-            {stats.overPerPollCap} more comment(s) pending — hit Poll now to draft them.
-          </div>
-        )}
-
-        {visibleDrafts.length === 0 && storyId && !polling && (
-          <div className={`text-sm py-12 text-center ${ink3}`}>
-            No new comments to reply to. The dashboard auto-polls every 60s.
-          </div>
-        )}
-
-        {!storyId && (
-          <div className={`text-sm py-12 text-center ${ink3}`}>
-            Paste the HN item id or URL above to start watching.
-          </div>
-        )}
-
-        <div className="space-y-4">
-          {visibleDrafts.map((d) => (
-            <article key={d.commentId} className="gt-admin-card">
-              <header className={`flex items-center justify-between mb-3 text-xs ${ink3}`}>
-                <div className="flex items-center gap-2">
-                  <a href={d.authorProfileUrl} target="_blank" rel="noreferrer" className="font-medium text-[var(--gt-admin-ink-1)] underline underline-offset-4">
-                    {d.author}
-                  </a>
-                  <span>&middot;</span>
-                  <RelativeTime value={d.createdAtUnix} unknown="time not recorded" />
-                  <span>&middot;</span>
-                  <a href={d.hnItemUrl} target="_blank" rel="noreferrer" className="font-mono underline underline-offset-4">
-                    #{d.commentId}
-                  </a>
-                </div>
-                <button
-                  onClick={() => handleMarkReplied(d.commentId)}
-                  className={`min-h-6 underline underline-offset-4 ${ink2}`}
-                  title="Hide this card — don't redraft"
-                >
-                  Mark replied
-                </button>
-              </header>
-
-              {d.parentAuthor && d.parentText && (
-                <div className={`text-xs mb-2 italic border-l-2 border-[var(--gt-admin-line-strong)] pl-3 ${ink3}`}>
-                  Replying to <strong className={ink2}>{d.parentAuthor}</strong>:{" "}
-                  {d.parentText.slice(0, 200)}{d.parentText.length > 200 ? "…" : ""}
-                </div>
-              )}
-
-              <div className="text-sm leading-relaxed mb-4 whitespace-pre-wrap break-words">{d.text}</div>
-
-              <div className="rounded-sm bg-[var(--gt-admin-surface-2)] border border-[var(--gt-admin-line)] p-3 mb-3">
-                <div className={`text-xs font-medium mb-2 ${ink3}`}>Suggested reply</div>
-                <div className="text-sm leading-relaxed whitespace-pre-wrap break-words font-mono">
-                  {d.error ? <span className="font-semibold">Draft failed: {d.error}</span> : d.draft}
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <button onClick={() => handleCopy(d)} disabled={!d.draft} className="gt-admin-btn flex-1">
-                  {copyToast === d.commentId ? "Copied" : "Copy draft"}
-                </button>
-                <a href={d.hnReplyUrl} target="_blank" rel="noreferrer" className="gt-admin-btn gt-admin-btn-primary flex-1">
-                  Open HN reply form &rarr;
-                </a>
-              </div>
-
-              <details className="mt-3">
-                <summary className={`text-xs cursor-pointer ${ink3}`}>Regenerate with hint</summary>
-                <div className="flex gap-2 mt-2">
-                  <label htmlFor={`hn-hint-${d.commentId}`} className="sr-only">Hint for the redraft</label>
-                  <input
-                    id={`hn-hint-${d.commentId}`}
-                    type="text"
-                    value={hint[d.commentId] || ""}
-                    onChange={(e) => setHint({ ...hint, [d.commentId]: e.target.value })}
-                    placeholder="e.g. shorter, more technical, less defensive"
-                    className="flex-1 min-h-7 px-2 rounded-sm border text-xs"
-                  />
-                  <button
-                    onClick={() => handleRegenerate(d)}
-                    disabled={regenInFlight === d.commentId}
-                    className="gt-admin-btn"
-                  >
-                    {regenInFlight === d.commentId ? "…" : "Regenerate"}
-                  </button>
-                </div>
-              </details>
-            </article>
-          ))}
         </div>
-
-        <footer className={`mt-12 text-xs text-center ${ink3}`}>
-          Drafts are <strong>never</strong> auto-posted. The Copy button puts text on your clipboard;
-          the Open HN button takes you to HN&apos;s reply form where YOU click submit.
-        </footer>
       </section>
-    </main>
+
+      <section className="gt-panel" aria-labelledby="hn-watching-h">
+        <div className="gt-panel-h">
+          <h2 id="hn-watching-h">Watching</h2>
+          <span className="gt-read-stamp">{storyId ? (storyMeta ? "read" : polling ? "polling" : "not read") : "nothing watched"}</span>
+        </div>
+        <div className="gt-panel-b">
+          {storyMeta ? (
+            <div>
+              <div className="hn-title">{storyMeta.title || `Item #${storyMeta.id}`}</div>
+              <div className="hn-meta">
+                by {storyMeta.author || "?"} &middot; {storyMeta.points ?? 0} pts &middot;{" "}
+                {stats?.totalCommentsInThread ?? 0} comments &middot; {stats?.voiceExamplesUsed ?? 0} voice examples loaded
+              </div>
+            </div>
+          ) : (
+            <p className="hn-none">
+              <Mark kind="notrun" />
+              {storyId
+                ? polling ? "Polling the thread…" : "Not read: this thread has not been polled yet."
+                : "Paste the HN item id or URL above to start watching."}
+            </p>
+          )}
+        </div>
+      </section>
+
+      {error && (
+        <div role="alert" className="gt-note" data-state="failed">
+          <Mark kind="failed" />
+          <span><b>Failed</b> — {error}</span>
+        </div>
+      )}
+
+      {stats && stats.overPerPollCap > 0 && (
+        <div role="status" className="gt-note" data-state="cannot-tell">
+          <Mark kind="notrun" />
+          <span>{stats.overPerPollCap} more comment(s) pending — hit Poll now to draft them.</span>
+        </div>
+      )}
+
+      {visibleDrafts.length === 0 && storyId && readOk && !polling && (
+        <div className="gt-note">
+          <Mark kind="pass" />
+          <span>No new comments to reply to. The dashboard auto-polls every 60s.</span>
+        </div>
+      )}
+
+      <div className="hn-list">
+        {visibleDrafts.map((d) => (
+          <DraftCard
+            key={d.commentId}
+            draft={d}
+            copied={hn.copyToast === d.commentId}
+            regenerating={hn.regenInFlight === d.commentId}
+            hint={hn.hint[d.commentId] || ""}
+            onHint={(value) => hn.setHint({ ...hn.hint, [d.commentId]: value })}
+            onCopy={() => hn.handleCopy(d)}
+            onMarkReplied={() => hn.handleMarkReplied(d.commentId)}
+            onRegenerate={() => hn.handleRegenerate(d)}
+          />
+        ))}
+      </div>
+
+      <footer className="hn-foot">
+        Drafts are <strong>never</strong> auto-posted. The Copy button puts text on your clipboard; the Open HN button
+        takes you to HN&apos;s reply form where YOU click submit.
+      </footer>
+    </div>
   );
 }

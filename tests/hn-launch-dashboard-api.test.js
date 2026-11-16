@@ -9,6 +9,9 @@ const ROOT = path.resolve(__dirname, "..");
 const POLL_ROUTE_PATH = path.join(ROOT, "website/app/api/admin/hn-launch/poll/route.ts");
 const DRAFT_ROUTE_PATH = path.join(ROOT, "website/app/api/admin/hn-launch/draft/route.ts");
 const PAGE_PATH = path.join(ROOT, "website/app/admin/hn-launch/page.tsx");
+// The page was split (presentation restyle): state and handlers live in the hook, the seen set and the poll interval in the model.
+const HOOK_PATH = path.join(ROOT, "website/app/admin/hn-launch/useHnLaunch.ts");
+const MODEL_PATH = path.join(ROOT, "website/app/admin/hn-launch/hn-model.ts");
 
 // We can't import the .ts routes from node:test, so we assert the file
 // shape — auth check present, no auto-post, correct imports, banner-
@@ -70,10 +73,15 @@ test("draft route: accepts operator hint", () => {
 });
 
 test("dashboard page: client-side seen-IDs persistence (localStorage)", () => {
-  const src = fs.readFileSync(PAGE_PATH, "utf8");
-  assert.match(src, /localStorage/);
-  assert.match(src, /SEEN_KEY/);
-  assert.match(src, /persistSeen/);
+  const model = fs.readFileSync(MODEL_PATH, "utf8");
+  const hook = fs.readFileSync(HOOK_PATH, "utf8");
+  assert.match(model, /localStorage/);
+  assert.match(model, /const SEEN_KEY = "gatetest:hn-launch:seenIds"/);
+  assert.match(model, /export function persistSeen/);
+  assert.match(model, /export function loadSeen/);
+  // The hook is what the page runs: it loads the seen set on mount and persists it on Mark replied and Reset.
+  assert.match(hook, /setSeen\(loadSeen\(\)\)/);
+  assert.equal((hook.match(/persistSeen\(/g) || []).length, 2);
 });
 
 test("dashboard page: explicitly tells the operator nothing auto-posts", () => {
@@ -92,8 +100,10 @@ test("dashboard page: uses \"use client\" directive", () => {
 });
 
 test("dashboard page: auto-poll interval is 60 seconds", () => {
-  const src = fs.readFileSync(PAGE_PATH, "utf8");
-  assert.match(src, /POLL_INTERVAL_MS\s*=\s*60_000|POLL_INTERVAL_MS\s*=\s*60000/);
+  const model = fs.readFileSync(MODEL_PATH, "utf8");
+  const hook = fs.readFileSync(HOOK_PATH, "utf8");
+  assert.match(model, /POLL_INTERVAL_MS\s*=\s*60_000|POLL_INTERVAL_MS\s*=\s*60000/);
+  assert.match(hook, /setInterval\(poll, POLL_INTERVAL_MS\)/, "the loop actually uses it");
 });
 
 test("dashboard page: copy + open-HN buttons present", () => {
