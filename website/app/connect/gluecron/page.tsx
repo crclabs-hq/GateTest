@@ -3,6 +3,7 @@ import Link from "next/link";
 import NotifySignup from "@/app/components/NotifySignup";
 import { StateGlyph } from "@/app/components/StateGlyph";
 import { GLUECRON_DOOR } from "@/app/lib/gluecron-door";
+import { siteUrl } from "@/app/lib/site-url";
 
 /**
  * /connect/gluecron — the Gluecron door (onboarding audit 2026-10-08,
@@ -23,7 +24,8 @@ import { GLUECRON_DOOR } from "@/app/lib/gluecron-door";
  */
 
 export const metadata: Metadata = {
-  title: "GateTest on Gluecron — GateTest",
+  alternates: { canonical: siteUrl("/connect/gluecron") },
+  title: "GateTest on Merjax — GateTest",
   description: GLUECRON_DOOR.lede,
   // A waitlist for a door that is not open yet: reachable, not indexed.
   robots: { index: false, follow: true },

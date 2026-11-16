@@ -28,6 +28,12 @@
 #   GATETEST_BACKUP_DIR (/var/backups/gatetest)  GATETEST_BACKUP_KEEP (14)
 #   GATETEST_FINGERPRINT_SCRIPT (/usr/local/sbin/gatetest-db-fingerprint.sh)
 #   OFFBOX_HOST, OFFBOX_USER (gatetest-backup, the backup box's receive-only user),
+#   GATETEST_BACKUP_STATE_DIR (/var/lib/gatetest-backup): the service's state
+#   directory; the push key (.ssh/id_ed25519) and the enrolled backup server's
+#   host key (.ssh/known_hosts) live under it. They are named explicitly on the
+#   ssh command line: OpenSSH takes ~/.ssh from the passwd home of the user
+#   (postgres -> /var/lib/postgresql), never from $HOME, so without -i and
+#   UserKnownHostsFile the push could not find either (measured 2026-11-14).
 #   OFFBOX_GPG_RECIPIENT: the dump is encrypted on this box to a public key
 #   whose private half lives on neither box; without both host and recipient
 #   no off-box copy is made and the health file says so.
@@ -41,7 +47,13 @@ FINGERPRINT="${GATETEST_FINGERPRINT_SCRIPT:-/usr/local/sbin/gatetest-db-fingerpr
 OFFBOX="${OFFBOX_HOST:-}"
 OFFBOX_USER="${OFFBOX_USER:-gatetest-backup}"
 GPG_RECIPIENT="${OFFBOX_GPG_RECIPIENT:-}"
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
+STATE_DIR="${GATETEST_BACKUP_STATE_DIR:-/var/lib/gatetest-backup}"
+PUSH_KEY="$STATE_DIR/.ssh/id_ed25519"
+KNOWN_HOSTS="$STATE_DIR/.ssh/known_hosts"
+# Identity and host-key file are named, never discovered; the host key is always
+# verified (no accept-new, no StrictHostKeyChecking=no).
+SSH_OPTS=(-i "$PUSH_KEY" -o IdentitiesOnly=yes -o "UserKnownHostsFile=$KNOWN_HOSTS"
+  -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 SCRATCH="${DB}_restore_check"
 
@@ -50,8 +62,12 @@ chmod 0751 "$BACKUP_DIR"   # the web app must stat the health files; dumps stay 
 printf '%s\n' "${OFFBOX:-unset}" > "$BACKUP_DIR/OFFBOX_TARGET"
 chmod 0644 "$BACKUP_DIR/OFFBOX_TARGET"
 
+# fail <category> <text>: LAST_ERROR's first token is a fixed category word
+# (snapshot|fingerprint|dump|restore_list|restore_check|verify|config) that
+# backup-status.js publishes; the free text after it never leaves the box.
 fail() {
-  echo "$(date -u +%FT%TZ) $*" | tee "$BACKUP_DIR/LAST_ERROR" >&2
+  local cat="$1"; shift
+  echo "$cat $(date -u +%FT%TZ) $*" | tee "$BACKUP_DIR/LAST_ERROR" >&2
   exit 1
 }
 
@@ -102,7 +118,7 @@ take_snapshot() {
     [[ -z "$SNAP" ]] || break
     sleep 0.3
   done
-  [[ -n "$SNAP" ]] || { release_snapshot; fail "could not export a snapshot of $DB: $(head -c 200 "$HOLD_DIR/err" 2>/dev/null)"; }
+  [[ -n "$SNAP" ]] || { release_snapshot; fail snapshot "could not export a snapshot of $DB: $(head -c 200 "$HOLD_DIR/err" 2>/dev/null)"; }
 }
 release_snapshot() {
   exec 9>&- || true
@@ -116,12 +132,12 @@ newest_dump() { ls -1t "$BACKUP_DIR"/gatetest-*.dump 2>/dev/null | head -1 || tr
 # -- Restore drill ------------------------------------------------------------
 if [[ "${1:-}" == "--verify" ]]; then
   NEWEST="$(newest_dump)"
-  [[ -n "$NEWEST" ]] || fail "verify: no local dump found in $BACKUP_DIR"
-  [[ -f "$NEWEST.sha256" && -f "$NEWEST.fingerprint" ]] || fail "verify: $NEWEST has no recorded sha256/fingerprint"
-  [[ "$(sha256_of "$NEWEST")" == "$(cut -d' ' -f1 "$NEWEST.sha256")" ]] || fail "verify: $NEWEST no longer matches its recorded sha256 (the file changed on disk)"
-  GOT="$(restore_fingerprint "$NEWEST")" || fail "verify: pg_restore of $NEWEST reported errors (see $BACKUP_DIR/restore.stderr)"
-  [[ -n "$GOT" ]] || fail "verify: restore of $NEWEST produced no tables (see $BACKUP_DIR/restore.stderr)"
-  [[ "$GOT" == "$(cat "$NEWEST.fingerprint")" ]] || fail "verify: restored fingerprint differs from the LIVE database's fingerprint recorded at dump time for $NEWEST"
+  [[ -n "$NEWEST" ]] || fail verify "verify: no local dump found in $BACKUP_DIR"
+  [[ -f "$NEWEST.sha256" && -f "$NEWEST.fingerprint" ]] || fail verify "verify: $NEWEST has no recorded sha256/fingerprint"
+  [[ "$(sha256_of "$NEWEST")" == "$(cut -d' ' -f1 "$NEWEST.sha256")" ]] || fail verify "verify: $NEWEST no longer matches its recorded sha256 (the file changed on disk)"
+  GOT="$(restore_fingerprint "$NEWEST")" || fail verify "verify: pg_restore of $NEWEST reported errors (see $BACKUP_DIR/restore.stderr)"
+  [[ -n "$GOT" ]] || fail verify "verify: restore of $NEWEST produced no tables (see $BACKUP_DIR/restore.stderr)"
+  [[ "$GOT" == "$(cat "$NEWEST.fingerprint")" ]] || fail verify "verify: restored fingerprint differs from the LIVE database's fingerprint recorded at dump time for $NEWEST"
   date -u +%FT%TZ > "$BACKUP_DIR/LAST_VERIFY_OK"
   echo "verify ok: $NEWEST restores to the recorded fingerprint ($(printf '%s\n' "$GOT" | wc -l | tr -d ' ') tables)"
   exit 0
@@ -134,26 +150,26 @@ DUMP="$BACKUP_DIR/gatetest-${TS}.dump"
 # not be able to define what "correct" is.
 take_snapshot
 LIVE_FP="$(as_pg env GATETEST_FP_SNAPSHOT="$SNAP" bash "$FINGERPRINT" "$DB" 2>"$BACKUP_DIR/fingerprint.stderr")" \
-  || { release_snapshot; fail "live fingerprint of $DB failed (see $BACKUP_DIR/fingerprint.stderr)"; }
+  || { release_snapshot; fail fingerprint "live fingerprint of $DB failed (see $BACKUP_DIR/fingerprint.stderr)"; }
 if ! as_pg pg_dump -Fc --no-owner --no-privileges --snapshot="$SNAP" -d "$DB" > "$DUMP.part"; then
   rm -f "$DUMP.part"
   release_snapshot
-  fail "pg_dump of $DB failed"
+  fail dump "pg_dump of $DB failed"
 fi
 release_snapshot
 mv "$DUMP.part" "$DUMP"
 chmod 0640 "$DUMP"
 SIZE="$(size_of "$DUMP")"
-[[ "$SIZE" -gt 1024 ]] || fail "dump suspiciously small: $SIZE bytes"
-as_pg pg_restore --list "$DUMP" >/dev/null 2>&1 || fail "pg_restore --list rejects $DUMP"
+[[ "$SIZE" -gt 1024 ]] || fail dump "dump suspiciously small: $SIZE bytes"
+as_pg pg_restore --list "$DUMP" >/dev/null 2>&1 || fail restore_list "pg_restore --list rejects $DUMP"
 printf '%s  %s\n' "$(sha256_of "$DUMP")" "$(basename "$DUMP")" > "$DUMP.sha256"
 printf '%s\n' "$LIVE_FP" > "$DUMP.fingerprint"
 
 # A dump that cannot be restored to exactly what the live database held is not
 # a backup: restore it now and compare. The weekly drill proves it again.
-FP="$(restore_fingerprint "$DUMP")" || fail "restore check: pg_restore of $DUMP reported errors (see $BACKUP_DIR/restore.stderr)"
-[[ -n "$FP" ]] || fail "restore check: $DUMP restored to no tables (see $BACKUP_DIR/restore.stderr)"
-[[ "$FP" == "$LIVE_FP" ]] || fail "restore check: $DUMP restores to a different fingerprint than the live database had at dump time (data lost in the dump or the restore)"
+FP="$(restore_fingerprint "$DUMP")" || fail restore_check "restore check: pg_restore of $DUMP reported errors (see $BACKUP_DIR/restore.stderr)"
+[[ -n "$FP" ]] || fail restore_check "restore check: $DUMP restored to no tables (see $BACKUP_DIR/restore.stderr)"
+[[ "$FP" == "$LIVE_FP" ]] || fail restore_check "restore check: $DUMP restores to a different fingerprint than the live database had at dump time (data lost in the dump or the restore)"
 echo "backup ok: ${TS} ${DUMP} ${SIZE} bytes"
 
 # Local retention: newest $KEEP dumps, with their sidecar files.
@@ -168,6 +184,23 @@ offbox_refusal() {
   command -v gpg >/dev/null 2>&1 || { echo "gpg not installed: cannot encrypt, so no off-box push"; return; }
   gpg --batch --list-keys "$GPG_RECIPIENT" >/dev/null 2>&1 \
     || { echo "public key $GPG_RECIPIENT is not in the keyring: cannot encrypt"; return; }
+  [[ -s "$PUSH_KEY" ]] || { echo "push key missing: run gatetest-offbox-enroll"; return; }
+  [[ -s "$KNOWN_HOSTS" ]] || { echo "backup server host key not enrolled: run gatetest-offbox-enroll"; return; }
+}
+
+# Turn ssh's stderr and exit code into a reason a human can act on. Fixed strings
+# for everything ssh itself says (no path, no key, no address); only the receive
+# script's own "refused: ..." line is passed on, sanitised and capped.
+classify_ssh_failure() {
+  local err="$1" rc="$2" line
+  line="$(printf '%s\n' "$err" | grep -m1 'refused:' || true)"
+  if [[ -n "$line" ]]; then
+    line="${line#*refused:}"
+    printf 'refused: %s' "${line# }" | tr -cd '[:alnum:] %().:,;_-' | cut -c1-160
+  elif grep -qi 'host key verification failed' <<<"$err"; then printf 'host key verification failed'
+  elif grep -qi 'permission denied' <<<"$err"; then printf 'permission denied (push key not authorised on the backup server)'
+  elif grep -qiE 'timed out|connection refused|no route to host|could not resolve|network is unreachable' <<<"$err"; then printf 'connection timed out / refused'
+  else printf 'ssh exit %s' "$rc"; fi
 }
 
 # The backup box (bootstrap.sh --role backup) accepts exactly two commands over
@@ -187,8 +220,10 @@ push_offbox() {
   # stderr; keep its first line as the reason, so a full backup disk shows in
   # backups health instead of a bare failure.
   PUSH_REASON=""
-  if ! PUSH_REASON="$(ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" "put $name" < "$enc" 2>&1 >/dev/null)"; then
-    PUSH_REASON="$(printf '%s' "$PUSH_REASON" | grep -m1 'refused' | tr -cd '[:alnum:] %().:,;_-' | cut -c1-160)"
+  local err rc=0
+  err="$(ssh "${SSH_OPTS[@]}" "$OFFBOX_USER@$OFFBOX" "put $name" < "$enc" 2>&1 >/dev/null)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    PUSH_REASON="$(classify_ssh_failure "$err" "$rc")"
     rm -f "$enc"; return 1
   fi
   rm -f "$enc"
@@ -199,6 +234,8 @@ push_offbox() {
     [[ -z "$remote_sha" ]] || break
     sleep 5
   done
+  PUSH_REASON="pushed but the backup server never reported the sealed file"
+  [[ -z "$remote_sha" ]] || PUSH_REASON="pushed but the sealed file's sha256 differs from the local copy"
   [[ -n "$remote_sha" && "$remote_sha" == "$local_sha" ]]
 }
 
@@ -215,7 +252,7 @@ elif push_offbox; then
   echo "offbox ok: ${OFFBOX}:gatetest-${TS}.dump.gz.gpg (encrypted, sealed, sha256 verified)"
 else
   echo "failed push for ${TS}${PUSH_REASON:+: $PUSH_REASON}" > "$BACKUP_DIR/OFFBOX_STATE"
-  echo "off-box push to ${OFFBOX} failed for ${TS}; local dump OK" >&2
+  echo "off-box push to ${OFFBOX} failed for ${TS}${PUSH_REASON:+ (${PUSH_REASON})}; local dump OK" >&2
 fi
 chmod 0644 "$BACKUP_DIR/OFFBOX_STATE"
 # A configured off-box copy that failed turns the unit red; an unconfigured one

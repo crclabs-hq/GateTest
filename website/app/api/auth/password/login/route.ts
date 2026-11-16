@@ -8,7 +8,7 @@
  *   403 { ok: false, code: "unverified" }        — right password, address not yet confirmed (link re-sent)
  *   403 { ok: false, code: "csrf" }
  *   404 { ok: false, code: "unavailable" }
- *   429 { ok: false, code: "throttled" }         — 10 failures per email + IP per 15 min (database counter)
+ *   429 { ok: false, code: "throttled" }         — 10 failures per email + IP, or 20 per email from any IP, per 15 min (database counter); Retry-After set
  *   503 { ok: false, code: "db_unavailable" }
  *
  * A form post answers 303: to `next` (or /dashboard) with the cookie on
@@ -19,6 +19,7 @@
 import { NextRequest } from "next/server";
 import { login } from "@/app/lib/password-auth-core";
 import { safeNext } from "@/app/lib/session-gate";
+import { withRetryAfter } from "@/app/lib/password-auth-limits";
 import {
   answer, csrfOk, mailer, origin, passwordAuthEnabled, readFields, redirectTo,
   sessionSecret, signInCookie, store, CSRF_FAIL, UNAVAILABLE,
@@ -48,13 +49,14 @@ export async function POST(req: NextRequest) {
       store: store(), mail: mail.configured ? mail.send : undefined, origin: origin(),
       email: fields.email, password: fields.password, ip: clientKey(req),
     });
-    if (!result.ok || !result.customer) return answer(form, result, pages);
+    if (!result.ok || !result.customer) return withRetryAfter(answer(form, result, pages), result, form);
     const cookie = signInCookie(result.customer);
     // "Save this scan" (lib/scan-claim.js): a pending claim becomes a row for
     // this account, exactly as in the OAuth callbacks.
     const claimCookie = req.cookies.get(CLAIM_COOKIE)?.value;
-    await saveClaimOnSignIn(claimCookie, result.customer.email, sessionSecret());
-    if (claimCookie) (await cookies()).delete(CLAIM_COOKIE);
+    // login() answers a customer only once the address is verified (signInCookie says so too).
+    const claimResult = await saveClaimOnSignIn(claimCookie, result.customer.email, true, sessionSecret());
+    if (claimCookie && claimResult !== "unverified") (await cookies()).delete(CLAIM_COOKIE);
     const res = form
       ? redirectTo(next ?? "/dashboard")
       : answer(false, result, { ok: PAGE, error: PAGE, next: next ?? "/dashboard" }, cookie);

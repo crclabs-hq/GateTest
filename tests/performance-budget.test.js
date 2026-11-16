@@ -23,8 +23,10 @@ test('run() returns gracefully when no URL is configured', async () => {
   const config = { getModuleConfig: () => ({}), get: () => undefined };
   await m.run(result, config);
   assert.equal(checks.length, 1);
-  assert.equal(checks[0].name, 'performance-budget:config');
-  assert.equal(checks[0].passed, true);
+  assert.equal(checks[0].name, 'performanceBudget:not-checked');
+  assert.match(checks[0].details.message, /No target URL configured \(no URL was given\)/);
+  assert.equal(checks[0].passed, false);
+  assert.equal(checks[0].details.notChecked, true);
   assert.equal(checks[0].details.severity, 'info');
 });
 
@@ -45,7 +47,8 @@ test('run() falls back gracefully when playwright is not installed', async () =>
     const config = { getModuleConfig: () => ({ url: 'https://example.com' }), get: () => undefined };
     await m.run(result, config);
     assert.equal(checks.length, 1);
-    assert.equal(checks[0].name, 'performance-budget:playwright-missing');
+    assert.equal(checks[0].name, 'performanceBudget:not-checked');
+    assert.match(checks[0].details.message, /Playwright not available in this environment/);
   } finally {
     Module._resolveFilename = originalResolve;
   }
@@ -189,7 +192,7 @@ test('_checkRoute does not change pass/fail based on clsShiftCount — it is dia
   assert.equal(checks[0].passed, true);
 });
 
-test('_checkRoute reports a warning when every measurement run fails to load', async () => {
+test('_checkRoute reports a warning when every measurement run fails to load (a reachable site that cannot be measured is a finding)', async () => {
   const m = new PerformanceBudgetModule();
   const browser = makeFakeBrowser({ shouldThrow: true });
   const checks = [];
@@ -199,5 +202,7 @@ test('_checkRoute reports a warning when every measurement run fails to load', a
 
   assert.equal(checks.length, 1);
   assert.equal(checks[0].passed, false);
+  assert.equal(checks[0].name, 'performance-budget:/');
   assert.equal(checks[0].details.severity, 'warning');
+  assert.match(checks[0].details.message, /Could not measure \/ — all 2 run\(s\) failed to load/);
 });

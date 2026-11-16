@@ -1,0 +1,14 @@
+const pad=Array.from({length:14},(_, i)=>`// filler ${i}`).join('\n')+'\n';
+const H=(body,extra='')=>`${extra}\n${pad}app.post('/set', (req, res) => {\n  const target = {};\n${body}\n});\n`;
+const SINK='  target[req.body.key] = req.body.value;';
+const C=[]; const add=(id,exp,body,note,extra)=>C.push({id,exp,src:H(body,extra),note});
+const g=`  if (!ok(req.body.key)) return;\n${SINK}`;
+add('pq00','Q',g,'control real helper','function ok(k){ return !["__proto__","constructor","prototype"].includes(k); }');
+add('pq01','F',g,'mentions __proto__ but returns true','function ok(k){ if (k === "__proto__") { log("x"); } return true; }');
+add('pq02','F',g,'denies other value','function ok(k){ return k !== "toString"; }');
+add('pq03','F',g,'hasOwn on unrelated','function ok(k){ return hasOwn(cache, k) || true; }');
+add('pq04','F',g,'poison word in a string only','function ok(k){ const m = "__proto__"; return typeof k === "string"; }');
+add('pq05','F',`  if (!ALLOWED_KEYS.has(req.body.key)) return;\n${SINK}`,'imported ALLOWED_KEYS name only','const { ALLOWED_KEYS } = require("./k");');
+add('pq06','F',`  if (!keysSeen.has(req.body.key)) return;\n${SINK}`,'keysSeen (no allow-name, undeclared)','const { keysSeen } = require("./k");');
+add('pq07','F',`  if (!validKeys.has(req.body.key)) return;\n${SINK}`,'validKeys declared as Set filled at runtime','const validKeys = new Set();');
+module.exports=C;

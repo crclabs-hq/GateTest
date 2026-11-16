@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title:
     "Pipeline Trace — find where in your deploy chain the update is stuck · GateTest",
   description:
@@ -33,7 +34,7 @@ export const metadata: Metadata = {
     description:
       "Source HEAD, CI, deploy, live — four probes, one verdict. A 10-rule cascade.",
   },
-};
+});
 
 export default function PipelineTraceLayout({
   children,

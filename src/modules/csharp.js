@@ -4,10 +4,11 @@
  */
 const BaseModule = require('./base-module');
 const { runLanguageChecks } = require('../core/universal-checker');
+const { isPartialTree } = require('../core/tree-coverage');
 
 class CSharpModule extends BaseModule {
   constructor() { super('csharp', 'C# Checks — Console.WriteLine, empty catches'); }
-  async run(result, config) { runLanguageChecks('csharp', config.projectRoot, result); }
+  async run(result, config) { runLanguageChecks('csharp', config.projectRoot, result, { incomplete: isPartialTree(config) }); }
 }
 
 module.exports = CSharpModule;

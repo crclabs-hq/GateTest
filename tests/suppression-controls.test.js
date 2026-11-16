@@ -51,7 +51,7 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 
 // `if (<regex>.test(<lineVar>)) continue;` — a whole-line skip in a scan loop.
-const SKIP_RE = /if\s*\(\s*(\/(?:\\.|\[(?:\\.|[^\]])*\]|[^/\\])+\/[a-z]*)\s*\.test\(\s*(?:line|trimmed|raw|l)\s*\)\s*\)\s*continue\s*;/g;
+const SKIP_RE = /if\s*\(\s*(\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\/[a-z]*)\s*\.test\(\s*(?:line|trimmed|raw|l)\s*\)\s*\)\s*continue\s*;/g;
 
 const ANNOTATION_RE = /\/\/\s*suppression-control:\s*(tests\/[\w.-]+\.test\.js)/;
 

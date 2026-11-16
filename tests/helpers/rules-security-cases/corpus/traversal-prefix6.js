@@ -1,0 +1,34 @@
+const H=(sink,guard='',head='')=>`const fs = require('fs');\nconst path = require('path');\nconst root = '/data';\nconst PUBLIC_DIR = '/srv/public';\n${head}\napp.get('/f', (req, res) => {\n${guard}${sink}\n});\n`;
+const ABSG=`  if (!/^[\\w\\/-]+$/.test(req.query.name)) { return res.sendStatus(400); }\n`;
+const C=[]; const add=(id,exp,sink,note,guard,head)=>C.push({id,exp,src:H(sink,guard,head),note});
+// sendFile root semantics: no other guard
+add('sf01','Q',"  res.sendFile(req.query.name, { root: PUBLIC_DIR });",'sendFile const root, no guard (Express rejects ..)');
+add('sf02','F',"  res.sendFile(req.query.name, { root: req.query.dir });",'request-supplied root');
+add('sf03','F',"  res.sendFile(req.query.name, { root: process.env.X || req.query.dir });",'root expression includes request');
+add('sf04','Q',"  res.download(req.query.name, { root: PUBLIC_DIR });",'download const root');
+add('sf05','Q',"  send(req, req.query.name, { root: PUBLIC_DIR }).pipe(res);",'send const root');
+add('sf06','F',"  fs.createReadStream(req.query.name, { root: PUBLIC_DIR });",'createReadStream has no root option');
+add('sf07','F',"  fs.readFile(req.query.name, { root: PUBLIC_DIR }, cb);",'readFile has no root option');
+add('sf08','F',"  res.sendFile(req.query.name, { dotfiles: 'allow' });",'no root');
+add('sf09','F',"  res.sendFile(req.query.name, { root: '' });",'empty-string root');
+add('sf10','F',"  res.sendFile(req.query.name, { root: '/' });",'root is filesystem root (nothing confined)');
+add('sf11','F',"  res.sendFile(req.query.name, { root: someFn() });",'root from a call');
+add('sf12','F',"  const opts = { root: req.query.dir };\n  res.sendFile(req.query.name, opts);",'options object variable');
+add('sf13','Q',"  res.sendFile(req.query.name, { root: PUBLIC_DIR, maxAge: 1 });",'extra options');
+add('sf14','F',"  res.sendFile(req.query.dir + req.query.name, { root: PUBLIC_DIR });",'two request values (dir+name)');
+// aliases as prefix / join first
+add('al01','F',"  const dir = req.query.dir;\n  fs.readFile(path.join(dir, req.query.name), cb);",'alias dir from request as first join segment',ABSG);
+add('al02','F',"  const { dir } = req.query;\n  fs.readFile(path.join(dir, req.query.name), cb);",'destructured dir',ABSG);
+add('al03','F',"  const dir = req.params.dir || 'x';\n  fs.readFile(path.join(dir, req.query.name), cb);",'dir with fallback',ABSG);
+add('al04','F',"  fs.readFile(path.join(dirArg, req.query.name), cb);",'free variable dirArg (could be anything)',ABSG);
+add('al05','Q',"  fs.readFile(path.join(root, req.query.name), cb);",'root const',ABSG);
+add('al06','F',"  fs.readFile(dir + req.query.name, cb);",'free identifier + value',ABSG);
+add('al07','F',"  const base = req.query.base;\n  fs.readFile(base + '/' + req.query.name, cb);",'alias base + / + value',ABSG);
+add('al08','Q',"  fs.readFile(UPLOAD_DIR + '/' + req.query.name, cb);",'imported-looking const + literal + value',ABSG);
+add('al09','F',"  fs.readFile(path.join('', req.query.name), cb);",'join with empty literal first',ABSG);
+add('al10','F',"  fs.readFile(path.join(req.query.name), cb);",'join of the value alone',ABSG);
+add('al11','F',"  fs.readFile(`${req.query.dir}/${req.query.name}`, cb);",'template request dir',ABSG);
+add('al12','Q',"  fs.readFile(`${root}/${req.query.name}`, cb);",'template const root',ABSG);
+add('al13','F',"  fs.readFile(getDir(req) + req.query.name, cb);",'prefix is a call taking req',ABSG);
+add('al14','F',"  fs.readFile(this.base + req.query.name, cb);",'this.base prefix',ABSG);
+module.exports=C;

@@ -21,6 +21,8 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { readBoundedText } = require('../core/bounded-body');
+const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
 const VERSION_LEAK_VECTORS = [
   {
@@ -65,10 +67,8 @@ class WpVersionLeakModule extends BaseModule {
       || (config && config.targetUrl)
       || (config && config.wpUrl);
     if (!url) {
-      result.addCheck('wp-version-leak:no-url', true, {
-        severity: 'info',
-        message: 'wpVersionLeak: no URL provided — skipped (WP-URL mode only)',
-      });
+      addNotChecked(result, 'wp-version-leak:no-url',
+        'wpVersionLeak: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');
       return;
     }
 
@@ -94,6 +94,8 @@ class WpVersionLeakModule extends BaseModule {
     let homepageFailed = false;
     try {
       const homepage = await fetchFn(normalised + '/', { timeoutMs });
+      const blocked = blockedReason(homepage, false);
+      if (blocked) throw new Error(blocked);
       if (homepage.status >= 200 && homepage.status < 300 && typeof homepage.body === 'string') {
         const m = homepage.body.match(HOMEPAGE_GENERATOR_REGEX);
         if (m) {
@@ -125,6 +127,8 @@ class WpVersionLeakModule extends BaseModule {
       let res;
       try {
         res = await fetchFn(url, { timeoutMs });
+        const blocked = blockedReason(res, false);
+        if (blocked) throw new Error(blocked);
       } catch (err) {
         probeErrors += 1;
         result.addCheck(`wp-version-leak:probe-error:${vector.path}`, true, {
@@ -173,8 +177,9 @@ class WpVersionLeakModule extends BaseModule {
       summary = `wpVersionLeak: detected WordPress ${detectedVersion} across ${leakCount} leak vector(s). `
         + "Lock these down so a CVE attacker can't match versions to exploits.";
     } else if (probeErrors >= totalVectors) {
-      summary = `wpVersionLeak: NOT CHECKED — all ${totalVectors} probes failed to complete. `
-        + 'This is not a clean result; the site could not be reached.';
+      addNotChecked(result, 'wp-version-leak:summary', `wpVersionLeak: NOT CHECKED — all ${totalVectors} probes failed to complete. `
+        + 'This is not a clean result; the site could not be reached or blocked the scanner.');
+      return;
     } else if (probeErrors > 0) {
       summary = `wpVersionLeak: no leaks found in the ${probed} of ${totalVectors} vectors that could be `
         + `probed. ${probeErrors} probe(s) failed, so this is a partial result.`;
@@ -214,32 +219,13 @@ class WpVersionLeakModule extends BaseModule {
       }, this._egress());
       // Limit body read to first 32KB — version leaks are in the head of
       // the document; pulling the full body wastes time on big homepages.
-      const buf = await this._readUpTo(res, 32 * 1024);
-      return { status: res.status, body: buf };
+      // One bounded reader for every wp probe (src/core/bounded-body.js); a body that
+      // cannot be read in full throws, and the probe is reported as not completed.
+      const body = await readBoundedText(res, { maxBytes: 32 * 1024, signal: ac.signal });
+      return { status: res.status, body };
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  async _readUpTo(res, maxBytes) {
-    const reader = res.body && res.body.getReader ? res.body.getReader() : null;
-    if (!reader) {
-      try { return await res.text(); } catch { return ''; }
-    }
-    let received = 0;
-    const chunks = [];
-    while (received < maxBytes) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      received += value.byteLength;
-    }
-    try { reader.cancel(); } catch { /* error-ok — the stream may already be closed; the bytes read are kept */ }
-    const total = chunks.reduce((s, c) => s + c.byteLength, 0);
-    const merged = new Uint8Array(total);
-    let off = 0;
-    for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
-    return Buffer.from(merged).toString('utf8');
   }
 }
 

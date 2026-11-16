@@ -21,6 +21,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const { resolveDiffBase, unsafeRevisions } = require('../core/diff-base');
 const { maskSource } = require('../core/source-strip');
 const { judgeTestIntegrity } = require('../core/test-integrity-rules');
@@ -327,7 +328,9 @@ const PATTERN_RULES = [
     direction: 'added',
     // Exclude lines that carry a `// error-ok` suppressor documenting why
     // the empty catch is intentional (e.g. cleanup in finally, fallback value).
-    pattern: /^\+.*\bcatch\s*(\([^)]*\))?\s*\{\s*\}(?!.*\berror-ok\b)/,
+    pattern: /^\+.*\bcatch\s*(\([^)]*\))?\s*\{\s*\}/,
+    // The suppressor is read through the one marker predicate (an untrusted scan does not honour it).
+    exemptMarker: marker('error-ok', /\berror-ok\b/),
     // The empty block must be CODE. A string that shows one is display text:
     // website/app/components/howitworks/modules-data.ts carries
     // `example: "catch (Exception e) {} at OrderService.java:301"`, and the
@@ -526,6 +529,9 @@ const PATTERN_RULES = [
 
 ];
 
+// Source a deleted feature's literal can still live in (the working-tree check of the test-integrity rules).
+const TREE_SOURCE_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.py', '.go', '.rs', '.vue', '.svelte', '.css', '.scss', '.html'];
+
 class FakeFixDetectorModule extends BaseModule {
   constructor() {
     super('fakeFixDetector', 'Fake Fix Detector — Catches symptom patching and skipped tests');
@@ -533,6 +539,8 @@ class FakeFixDetectorModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
+    this._treeRoot = projectRoot;
+    this._treeText = null;
     const moduleConfig = config.getModuleConfig
       ? config.getModuleConfig('fakeFixDetector')
       : {};
@@ -759,11 +767,46 @@ class FakeFixDetectorModule extends BaseModule {
    * findings, the diff lines whose weaker older finding they supersede, and
    * the older skip findings the same change makes blocking.
    */
+  /**
+   * Does any non-test source file in the working tree still contain `literal`? The test-integrity rules ask
+   * before they accept "its source was deleted" as the reason an assertion went. true / false, or null when
+   * the tree cannot be read (never a silent false: the rule then says it did not check). The walk is
+   * BaseModule._collectFiles with the diff narrowing and the path filter off, because the question is about
+   * the whole repository, not the files this change touched.
+   */
+  _treeHas(literal) {
+    if (!this._treeRoot) return null;
+    try {
+      if (!this._treeText) this._treeText = this._readTreeSources(this._treeRoot);
+      // A tree with no source in it is a tree this scan could not read (a hosted diff with no checkout), not an empty repository.
+      if (this._treeText.length === 0) return null;
+      return this._treeText.some((text) => text.includes(literal));
+    } catch {
+      return null;
+    }
+  }
+
+  _readTreeSources(root) {
+    const fs = require('fs');
+    const path = require('path');
+    const saved = [this._respectsIncremental, this._scanPathFilter];
+    this._respectsIncremental = false;
+    this._scanPathFilter = null;
+    try {
+      return this._collectFiles(root, TREE_SOURCE_EXTENSIONS)
+        .filter((f) => !this._isTestPath(path.relative(root, f).split(path.sep).join('/')))
+        .map((f) => fs.readFileSync(f, 'utf8'));
+    } finally {
+      [this._respectsIncremental, this._scanPathFilter] = saved;
+    }
+  }
+
   _judgeTestIntegrity(hunks) {
     const judged = hunks.filter((h) => !this._isDemoFile(h.file));
     const ctx = {
       isTestPath: (f) => this._isTestPath(f),
       isSourceFile: (f) => this._isSourceFile(f),
+      treeHas: (literal) => this._treeHas(literal),
       legacyCovers: (kind, diffLine) => kind === 'skip'
         && PATTERN_RULES.some((r) => TEST_DISABLING_RULES.has(r.id) && r.pattern.test(diffLine)),
     };
@@ -836,7 +879,7 @@ class FakeFixDetectorModule extends BaseModule {
 
           if (rule.outsideLiterals && !rule.outsideLiterals.test(maskSource(line.slice(1), hunk.file))) continue;
 
-          if (rule.pattern.test(line)) {
+          if (rule.pattern.test(line) && !(rule.exemptMarker && rule.exemptMarker.test(line))) {
             if (rule.unlessReplacedBy && rule.unlessReplacedBy(hunk.lines, idx)) continue;
             let severity = rule.severity;
             // #673: inside a test file, `@ts-expect-error` is a compile-time
@@ -870,7 +913,7 @@ class FakeFixDetectorModule extends BaseModule {
       // added line matching `replacement` at a similar position.
       for (const rule of PATTERN_RULES.filter(r => r.direction === 'changed')) {
         if (isDemo && rule.severity === 'error') continue; // same fixture exemption
-        const removed = hunk.lines.filter(l => l.startsWith('-') && rule.pattern.test(l));
+        const removed = hunk.lines.filter(l => l.startsWith('-') && rule.pattern.test(l) && !(rule.exemptMarker && rule.exemptMarker.test(l)));
         const addedIdx = hunk.lines.findIndex(l => l.startsWith('+') && rule.replacement.test(l));
         const added = hunk.lines.filter(l => l.startsWith('+') && rule.replacement.test(l));
         let dropped = true;

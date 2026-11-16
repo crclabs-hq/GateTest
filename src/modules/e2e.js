@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { isPassingTestLine } = require('../core/toolchain-signals');
 const { stabilizeToolOutput } = require('../core/volatile-text');
+const { customerSuiteEnv } = require('../core/suite-env');
 
 // Signals that the E2E run never reached a journey: the browser binary is not
 // installed (Playwright's own wording, and its remedy line), or the app under
@@ -83,6 +84,7 @@ class E2eModule extends BaseModule {
     const { exitCode, stdout, stderr } = this._exec(framework.command, {
       cwd: projectRoot,
       timeout: 600000, // 10 minutes for E2E
+      env: customerSuiteEnv(),
     });
 
     if (exitCode === 0) {

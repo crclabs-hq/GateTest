@@ -45,6 +45,13 @@ function replaceAll(content, pattern, replacement) {
 // Rules
 // ---------------------------------------------------------------------------
 
+// `from datetime import a, b, c` on one line. Items are split on commas only: the old
+// `(?:,\s*[^,\n]+)*` let a space after a comma belong to `\s*` or to the item (two ways per
+// comma: exponential when the line then failed to match), and a trailing `(\s*)$` overlapped the
+// item class. The empty third group keeps the replacer's (match, prefix, names, suffix) shape;
+// whitespace before the newline stays inside `names` (the replacer trims it).
+const DATETIME_IMPORT_LIST_RE = /^(from\s+datetime\s+import\s+)([^,\n]+(?:,[^,\n]+)*)()$/m;
+
 const RULES = [
   // --- TLS / certificate bypass -----------------------------------------
 
@@ -172,7 +179,7 @@ const RULES = [
         );
         // If datetime is already imported with other names, add timezone
         out = out.replace(
-          /^(from\s+datetime\s+import\s+)([^,\n]+(?:,\s*[^,\n]+)*)(\s*)$/m,
+          DATETIME_IMPORT_LIST_RE,
           (match, prefix, names, suffix) => {
             if (/\btimezone\b/.test(names)) return match;
             return `${prefix}${names.trimEnd()}, timezone${suffix}`;
@@ -192,7 +199,7 @@ const RULES = [
       let out = replaceAll(content, /\bdatetime\.now\s*\(\s*\)/g, 'datetime.now(timezone.utc)');
       if (/timezone\.utc/.test(out) && !/from\s+datetime\s+import.*\btimezone\b/.test(out) && !/import\s+datetime/.test(out)) {
         out = out.replace(
-          /^(from\s+datetime\s+import\s+)([^,\n]+(?:,\s*[^,\n]+)*)(\s*)$/m,
+          DATETIME_IMPORT_LIST_RE,
           (match, prefix, names, suffix) => {
             if (/\btimezone\b/.test(names)) return match;
             return `${prefix}${names.trimEnd()}, timezone${suffix}`;
@@ -343,4 +350,4 @@ function tryRuleBasedFix(content, filePath, issues) {
   return result.content;
 }
 
-module.exports = { tryRuleBasedFix, applyRules, RULES };
+module.exports = { tryRuleBasedFix, applyRules, RULES, DATETIME_IMPORT_LIST_RE };

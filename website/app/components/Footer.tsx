@@ -1,5 +1,6 @@
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
 import Link from "next/link";
+import { PaidOnly, SalesLine } from "./ScanCta";
 import StackBar from "./StackBar";
 import { distribution } from "../lib/distribution";
 
@@ -76,7 +77,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           <div>
             <h4 className="font-semibold text-sm mb-4">Ecosystem</h4>
             <ul className="space-y-2">
-              <li><a href="https://gluecron.com" rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Gluecron — git hosting, with its own CI gate</a></li>
+              <li><a href="https://merjax.com" rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Merjax — git hosting, with its own CI gate</a></li>
               <li><a href={PLATFORM_SITE_URL} rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">{PLATFORM_NAME} — the platform that runs it</a></li>
               <li><Link href="/stack" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">How the stack fits together</Link></li>
               <li><Link href="/github/setup" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">GitHub App</Link></li>
@@ -105,9 +106,11 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           <p className="text-xs text-muted">
             &copy; {new Date().getFullYear()} GateTest. All rights reserved.
           </p>
-          <p className="text-xs text-muted">
-            Hosted scans billed per run.
-          </p>
+          <PaidOnly closed={<SalesLine className="!text-xs" />}>
+            <p className="text-xs text-muted">
+              Hosted scans billed per run.
+            </p>
+          </PaidOnly>
         </div>
       </div>
     </footer>

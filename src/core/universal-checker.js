@@ -21,9 +21,11 @@
  * (`mask: true`): strings and comments are blanked by
  * src/core/source-strip.js before a rule sees the line, and a rule may be a
  * `detect(ctx)` function or carry a `quietIf(ctx)` that names the safe idiom
- * a matched line turned out to be. Ruby, PHP, C#, Kotlin and Swift still
- * match the raw line and have no measured fixtures yet. Any rule, in either
- * group, may also carry an `exempt(line, lines, i, match, content)` PROOF
+ * a matched line turned out to be. Ruby, PHP, C#, Kotlin and Swift match the
+ * masked line too (src/core/language-rules/literal-mask.js, their own literal
+ * syntax; interpolated code is kept, literal text is blanked); their
+ * detection tests are tests/rules-lang-*.test.js, not the recall corpus.
+ * Any rule, in either group, may also carry an `exempt(line, lines, i, match, content)` PROOF
  * that every match on the line is the legitimate form of the shape
  * (src/core/language-idioms.js, src/core/python-sql-safety.js; see
  * lineIsExempt below).
@@ -39,6 +41,9 @@ const { isTestPath } = require('./test-paths');
 const { maskSource } = require('./source-strip');
 const { readProjectTexts } = require('./caller-index');
 const { neutraliseRustLifetimes } = require('./language-rules/shared');
+const { MASKED_LANGUAGES } = require('./language-rules/literal-mask');
+const { detectUnescapedSuper } = require('./language-rules/php-output');
+const { detectEmptyCatchAll } = require('./language-rules/csharp');
 const { GO_SPEC } = require('./language-rules/go');
 const { PYTHON_SPEC } = require('./language-rules/python');
 const { JAVA_SPEC } = require('./language-rules/java');
@@ -46,6 +51,7 @@ const { RUST_SPEC } = require('./language-rules/rust');
 // Proofs for the raw-line specs below (ruby, php, kotlin). The four measured
 // languages import theirs inside src/core/language-rules/.
 const idioms = require('./language-idioms');
+const { shellInterpDowngrade } = require('./language-rules/ruby-shell');
 
 /**
  * Skip these files & directories entirely.
@@ -136,24 +142,14 @@ const LANGUAGE_SPECS = {
         exempt: idioms.isLiteralOnlyCommandWrapper,
         message: 'Shell command with string interpolation — command injection risk',
         suggestion: 'Use the array form: system("cmd", arg1, arg2) to avoid shell parsing.',
-        // `system "kill -9 #{pid}"` where pid came from `fork` cannot inject
-        // anything — an Integer has no shell metacharacters. When EVERY
-        // interpolation on the line is provably numeric ($$, Process.pid,
-        // .to_i/.size/.length/.count, Integer(...), a digit literal, or an
-        // identifier the file assigns from fork/Process.*/an integer), keep
-        // the finding visible but below the block threshold. 2026-08-18
-        // audit residue (sinatra, "debatable").
-        downgrade(line, content) {
-          const interps = [...line.matchAll(/#\{([^}]*)\}/g)].map((m) => m[1].trim());
-          if (interps.length === 0) return null;
-          const NUMERIC_RE = /^(?:\$\$|\d+|Process\.pid|Integer\([^)]*\)|[\w.@$[\]]+\.(?:to_i|size|length|count))$/;
-          const numericById = (id) => new RegExp(
-            `^\\s*${id}\\s*=\\s*(?:fork\\b|Process\\.(?:fork|spawn|pid)\\b|\\d+\\s*$|[^\\n]*\\.to_i\\s*$)`, 'm'
-          ).test(content);
-          const allNumeric = interps.every((expr) =>
-            NUMERIC_RE.test(expr) || (/^[a-z_][\w]*$/.test(expr) && numericById(expr)));
-          return allNumeric ? 'every interpolated value is a provable integer (pid/count), which cannot carry shell metacharacters' : null;
-        } },
+        // A shape match is a finding; EVIDENCE that no request or user input
+        // reaches the shell keeps it visible but below the block threshold.
+        // `system "kill -9 #{pid}"` (a provable integer), a Shellwords-escaped
+        // value, a constant / Rails.root / allow-listed `executable(:diff)`.
+        // `params[:x]`, a bare local, a method parameter or an unproven helper
+        // keeps the error, and so does any statement whose continuation lines
+        // are not all proven. The classifier: language-rules/ruby-shell.js.
+        downgrade: shellInterpDowngrade },
       { name: 'rescue-all', pattern: /^\s*rescue\s*(=>|\n|$)/, severity: 'warning',
         message: 'rescue without a class catches StandardError silently',
         suggestion: 'Rescue a specific exception, e.g. `rescue ArgumentError => e`.' },
@@ -186,9 +182,12 @@ const LANGUAGE_SPECS = {
       { name: 'mysql-legacy', pattern: /\bmysql_(query|connect|fetch_)/, severity: 'error',
         message: 'mysql_* functions removed in PHP 7',
         suggestion: 'Migrate to mysqli or PDO with prepared statements.' },
-      { name: 'unescaped-super', pattern: /(echo|print)\s+\$(_GET|_POST|_REQUEST|_COOKIE)\[/, severity: 'error',
-        message: 'Unescaped superglobal output — XSS risk',
-        suggestion: 'htmlspecialchars($var, ENT_QUOTES, "UTF-8") before echoing.' },
+      // A request value anywhere in an echo / print / printf / `<?=` expression
+      // (`echo '<p>' . $_GET['name']` too), unless a safe call or numeric cast
+      // wraps THAT value. See language-rules/php-output.js.
+      { name: 'unescaped-super', detect: detectUnescapedSuper, severity: 'error',
+        message: 'Unescaped request value ($_GET/$_POST/$_REQUEST/$_COOKIE/$_SERVER) reaches output — XSS risk (json_encode, trim, strip_tags and sanitize_text_field do not HTML-escape)',
+        suggestion: 'Wrap the value: htmlspecialchars($v, ENT_QUOTES, "UTF-8") (WordPress: esc_html() / esc_attr(); a number: (int) or intval()).' },
       { name: 'var-dump', pattern: /^\s*(var_dump|print_r)\s*\(/, severity: 'warning',
         message: 'var_dump / print_r left in code',
         suggestion: 'Remove before shipping, or use a proper logger.' },
@@ -204,7 +203,7 @@ const LANGUAGE_SPECS = {
       { name: 'console-writeline', pattern: /^\s*Console\.WriteLine\s*\(/, severity: 'info',
         message: 'Console.WriteLine in library code — use a logger',
         suggestion: 'Use ILogger / Serilog / NLog for structured logs.' },
-      { name: 'catch-all', pattern: /catch\s*(\(\s*Exception[^)]*\))?\s*\{\s*\}/, severity: 'error',
+      { name: 'catch-all', detect: detectEmptyCatchAll, severity: 'error',
         message: 'Empty catch — silently swallows errors',
         suggestion: 'Log, re-throw, or handle explicitly. Never swallow.' },
       { name: 'catch-exception', pattern: /catch\s*\(\s*Exception\s+\w+\s*\)/, severity: 'warning',
@@ -250,7 +249,7 @@ const LANGUAGE_SPECS = {
       { name: 'force-try', pattern: /\btry!\s/, severity: 'warning',
         message: 'try! crashes on error — handle with do/catch or try?',
         suggestion: 'Use do { try ... } catch { ... } or try? for optional handling.' },
-      { name: 'force-unwrap', pattern: /!\s*(\.|\)|$|,)/, severity: 'info',
+      { name: 'force-unwrap', pattern: /!\s*(\.|\)|\r?$|,)/, severity: 'info',
         message: 'Force-unwrap — verify the value cannot be nil',
         suggestion: 'Use if-let, guard-let, or the nil-coalescing operator.' },
       { name: 'print-in-lib', pattern: /^\s*print\s*\(/, severity: 'info',
@@ -336,6 +335,7 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
   }
 
   let issuesFound = 0;
+  let infoFound = 0;
   let filesScanned = 0;
   let quieted = 0;
   // One lazily-read view of the whole repo per run, for proofs that must see
@@ -345,7 +345,7 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
   // what ships (django tests/backends/*/test_creation.py patch
   // `_execute_create_test_db` by name with mock.patch.object).
   let texts = null;
-  const repo = { projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => isTestFile(spec, rel)))) };
+  const repo = { projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => isTestFile(spec, rel), { incomplete: options.incomplete === true }))) };
 
   for (const file of files) {
     let content;
@@ -358,12 +358,13 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
     const tally = scanFile(spec, projectRoot, file, content, result, repo);
     issuesFound += tally.issues;
     quieted += tally.quieted;
+    infoFound += tally.infoNotes;
   }
 
   const quietNote = quieted > 0 ? `, ${quieted} matched line(s) judged the documented safe idiom` : '';
   result.addCheck(`${lang}:summary`, true, {
     severity: 'info',
-    message: `${spec.displayName}: scanned ${filesScanned} file(s), ${issuesFound} issue(s) found${quietNote}`,
+    message: `${spec.displayName}: scanned ${filesScanned} file(s), ${issuesFound} issue(s) found${infoFound > 0 ? `, ${infoFound} informational note(s)` : ''}${quietNote}`,
   });
 
   return { filesScanned, issuesFound };
@@ -391,6 +392,10 @@ function isTestFile(spec, relPath) {
  * kept) for a spec that matches on code only; null for the raw-line specs.
  */
 function maskedLinesFor(spec, content, relPath) {
+  // Ruby, PHP, C#, Kotlin and Swift have literal syntax the C-like stripper
+  // does not know (heredocs, %q, verbatim and interpolated strings); their
+  // own masker keeps interpolated code and blanks the rest.
+  if (MASKED_LANGUAGES.has(spec.name)) return maskSource(content, relPath).split('\n');
   if (!spec.mask) return null;
   const src = spec.name === 'rust' ? neutraliseRustLifetimes(content) : content;
   return maskSource(src, relPath).split('\n');
@@ -407,6 +412,7 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
   const rawLines = content.split('\n');
   const maskedLines = maskedLinesFor(spec, content, relPath);
   let issues = 0;
+  let infoNotes = 0;
   let quieted = 0;
   // Rust keeps its unit tests INSIDE the source file, under
   // `#[cfg(test)] mod tests { … }` at the bottom. The path pattern cannot
@@ -448,22 +454,25 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
       // but drops below the block threshold instead of gating the build.
       let downgradeNote = '';
       if (severity === 'error' && typeof p.downgrade === 'function') {
-        const reason = p.downgrade(line, content);
+        const reason = p.downgrade(line, content, ctx);
         if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
       }
 
-      const passed = severity === 'info';
-      result.addCheck(`${spec.name}:${p.name}:${relPath}:${i + 1}`, passed, {
+      // An info rule is a finding that does not block: `passed: false` with
+      // severity 'info' (TestResult.infoFindingChecks, the engine's one
+      // representation). Recording it as PASSED hid every advertised info rule
+      // (Console.WriteLine, println, print, puts, force-unwrap) from reports.
+      result.addCheck(`${spec.name}:${p.name}:${relPath}:${i + 1}`, false, {
         severity,
         file: relPath,
         line: i + 1,
         message: `[${spec.displayName}] ${p.message}${downgradeNote}`,
         suggestion: p.suggestion,
       });
-      if (!passed) issues += 1;
+      if (severity === 'info') infoNotes += 1; else issues += 1;
     }
   }
-  return { issues, quieted };
+  return { issues, quieted, infoNotes };
 }
 
 function collectLanguageFiles(projectRoot, extensions) {

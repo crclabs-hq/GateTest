@@ -29,7 +29,7 @@
  * own record: `api_keys.customer_email` (gt_live_ REST keys),
  * `mcp_subscriptions.customer_email` (gtmcp_ hosted-MCP keys),
  * `continuous_subscriptions.customer_email` (the $49/mo push scans), the
- * OAuth session cookie (`payload.e`) on the dashboard, and the Stripe
+ * OAuth session cookie (its VERIFIED e-mail, lib/verified-account-core.js) on the dashboard, and the Stripe
  * checkout session (`customer_details.email`) on every pay-per-scan run.
  * The ONE field all five share is the customer's e-mail. API-key ids,
  * Stripe customer ids and OAuth logins each exist on only some doors, so a

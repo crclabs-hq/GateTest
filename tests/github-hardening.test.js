@@ -70,8 +70,11 @@ describe('fetchTreeWithMetadata — source-text contract', () => {
   });
 
   it('warns on Gluecron truncation in the same way', () => {
-    // The Gluecron branch should also check truncated and emit a warning
-    assert.match(src, /payload\.truncated\s*===\s*true/);
+    // The Gluecron branch should also check truncated and emit a warning (the
+    // listing logic lives in host-read.js treeResultOf, which the client calls)
+    const helper = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'host-read.js'), 'utf8');
+    assert.match(helper, /payload\.truncated\s*===\s*true/);
+    assert.match(src, /hostRead\.treeResultOf\(owner, repo, ref, payload\)/);
   });
 
   // -------------------------------------------------------------------------
