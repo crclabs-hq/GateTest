@@ -144,10 +144,13 @@ function inspectConfig(projectRoot) {
   console.error = (...args) => warned.push(args.join(' '));
   try {
     const cfg = new GateTestConfig(projectRoot);
-    const present = fs.existsSync(path.join(projectRoot, '.gatetest.json'))
-      || fs.existsSync(path.join(projectRoot, '.gatetest', 'config.json'));
+    // Same precedence as the loader (config.js `_loadConfig`): the root
+    // `.gatetest.json` wins, `.gatetest/config.json` is the legacy path.
+    const file = ['.gatetest.json', path.join('.gatetest', 'config.json')]
+      .find((f) => fs.existsSync(path.join(projectRoot, f))) || null;
+    const present = Boolean(file);
     const parseError = warned.find((w) => /Failed to parse/.test(w)) || null;
-    return { present, parseError, entries: cfg.unknownKeyEntries || [] };
+    return { present, file, parseError, entries: cfg.unknownKeyEntries || [] };
   } finally {
     console.error = original;
   }
@@ -164,7 +167,9 @@ function inspectConfig(projectRoot) {
 async function runDoctor(opts = {}) {
   const projectRoot = opts.projectRoot || process.cwd();
   const lines = [];
-  const summary = { ok: 0, warn: 0, bad: 0 };
+  // Three prerequisite states: ok, missing-required (bad), missing-optional
+  // (optional: the feature is off, nothing is broken, the exit code is unaffected).
+  const summary = { ok: 0, warn: 0, bad: 0, info: 0, optional: 0 };
 
   function record(kind, line, fix) {
     summary[kind] += 1;
@@ -191,13 +196,13 @@ async function runDoctor(opts = {}) {
   // ── 1b. .gatetest.json ────────────────────────────────────────────
   const cfgReport = inspectConfig(projectRoot);
   if (!cfgReport.present) {
-    record('info', 'no .gatetest.json (defaults apply)');
+    record('info', 'no config file found (.gatetest.json); defaults apply. "gatetest --init" writes one');
   } else if (cfgReport.parseError) {
-    record('bad', `.gatetest.json could not be parsed: ${cfgReport.parseError}`, 'Fix the JSON; until then defaults apply');
+    record('bad', `${cfgReport.file} could not be parsed: ${cfgReport.parseError}`, 'Fix the JSON; until then defaults apply');
   } else if (cfgReport.entries.length === 0) {
-    record('ok', '.gatetest.json: every key is recognised');
+    record('ok', `${cfgReport.file}: every key is recognised`);
   } else {
-    record('warn', `.gatetest.json: ${cfgReport.entries.length} key(s) not recognised and ignored`,
+    record('warn', `${cfgReport.file}: ${cfgReport.entries.length} key(s) not recognised and ignored`,
       cfgReport.entries.map(describeUnknownKey).join('\n'));
   }
 
@@ -217,9 +222,10 @@ async function runDoctor(opts = {}) {
   // ── 3. ANTHROPIC_API_KEY — the big one ────────────────────────────
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
-    record('bad',
-      'ANTHROPIC_API_KEY is NOT set — AI auto-fix CANNOT run',
-      'Local: export ANTHROPIC_API_KEY=sk-ant-...\nIn GitHub Actions: Repo Settings → Secrets and variables → Actions → New repository secret\nIn Vercel: Project → Settings → Environment Variables → Add new\nGet a key: https://console.anthropic.com/');
+    // Optional: scanning needs no AI key; only AI auto-fix does.
+    record('optional',
+      'ANTHROPIC_API_KEY is not set — AI auto-fix is off (scanning works without it)',
+      'To enable AI auto-fix:\nLocal: export ANTHROPIC_API_KEY=sk-ant-...\nIn CI: add it as a secret in your git host\'s CI settings\nGet a key: https://console.anthropic.com/');
   } else if (!apiKey.startsWith('sk-ant-')) {
     record('warn',
       'ANTHROPIC_API_KEY is set but does not start with sk-ant- (probably invalid)',
@@ -295,9 +301,9 @@ async function runDoctor(opts = {}) {
   if (process.env.DATABASE_URL) {
     record('ok', `DATABASE_URL set (Postgres backing for api_keys + scan_queue + audit_log)`);
   } else {
-    record('bad',
-      'DATABASE_URL not set — public API cannot authenticate keys or queue scans',
-      'Set DATABASE_URL=postgres://... in your deploy host\'s env vars');
+    record('optional',
+      'DATABASE_URL not set — only the hosted API needs it (it authenticates keys and queues scans); local scanning is unaffected',
+      'Hosted deployments: set DATABASE_URL=postgres://... in the service environment');
   }
 
   // ── 6c. Website dismissals reach the noise model (GT-F.44 part 2) ─────
@@ -315,7 +321,7 @@ async function runDoctor(opts = {}) {
     record('info', 'GATETEST_API_KEY not set (optional: syncs your website dismissals into the noise model)');
   }
 
-  // ── 7. Disk space (lightweight check — Vercel /tmp + local) ───────
+  // ── 7. Disk space (lightweight check) ───────
   try {
     const diskCheck = trySh('df -h .', { cwd: projectRoot });
     if (diskCheck.ok) {
@@ -342,7 +348,8 @@ function renderDoctor(result) {
     else if (kind === 'warn') out.push('  ' + warn(line));
     else if (kind === 'bad') out.push('  ' + bad(line));
     else if (kind === 'info') out.push('  ' + info(line));
-    if (fix && (kind === 'bad' || kind === 'warn')) {
+    else if (kind === 'optional') out.push('  ' + info(`${line} [optional]`));
+    if (fix && (kind === 'bad' || kind === 'warn' || kind === 'optional')) {
       const fixLines = fix.split('\n');
       for (const f of fixLines) {
         out.push(`     ${C.gray}└─ Fix:${C.reset} ${f}`);

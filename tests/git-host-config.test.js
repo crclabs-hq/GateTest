@@ -41,12 +41,17 @@ describe('git-host-config values', () => {
     }
   });
 
-  it('the repo-URL pattern takes both domains', () => {
+  // The loose `(?:merjax|gluecron)\.com/...` pattern was retired when this PR was re-applied on main's
+  // exact-host parser (website/app/lib/repo-url.js); both domains are still taken, by exact hostname.
+  it('repo URLs on both domains parse through the one exact-host parser; the loose pattern is gone', () => {
+    const { parseHostedRepoUrl } = require('../website/app/lib/repo-url.js');
     for (const u of ['https://merjax.com/o/r', 'https://gluecron.com/o/r.git?x=1']) {
-      const m = u.match(engine.GIT_HOST_REPO_URL_RE);
-      assert.ok(m && m[1] === 'o' && m[2].startsWith('r'), u);
+      assert.deepStrictEqual(parseHostedRepoUrl(u), { host: 'gluecron', owner: 'o', repo: 'r' }, u);
     }
-    assert.strictEqual('https://github.com/o/r'.match(engine.GIT_HOST_REPO_URL_RE), null);
+    assert.strictEqual(parseHostedRepoUrl('https://evil.example/merjax.com/o/r'), null);
+    assert.strictEqual(parseHostedRepoUrl('https://github.com/o/r').host, 'github');
+    assert.strictEqual(engine.GIT_HOST_REPO_URL_RE, undefined);
+    assert.strictEqual(web.GIT_HOST_REPO_URL_RE, undefined);
   });
 });
 

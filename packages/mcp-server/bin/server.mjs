@@ -62,6 +62,14 @@ Tool list and setup: https://gatetest.io/mcp
 // Use import.meta.resolve so Node's module resolution finds @gatetest/cli
 // correctly whether npm hoists it (global install) or nests it (local install).
 // This avoids the hardcoded ../node_modules/ path that breaks on hoisting.
+// The server reports THIS package's version as serverInfo.version (the engine
+// has its own, shown separately by check_health). The engine's `packages/` is
+// not published, so the launcher supplies the value from its own package.json.
+try {
+  const own = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'));
+  if (own && own.version) process.env.GATETEST_MCP_PACKAGE_VERSION = String(own.version);
+} catch { /* the engine then reports its own version and says so */ }
+
 const serverUrl = import.meta.resolve('@gatetest/cli/bin/gatetest-mcp.mjs');
 
 // `await import(serverUrl)` on its own does NOT start the server. The cli's

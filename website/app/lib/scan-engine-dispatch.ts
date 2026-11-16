@@ -83,6 +83,12 @@ interface EngineDispatchInput {
    *  Quick and the free public-repo comment no. A licensed module not listed
    *  is reported NOT CHECKED by the runner, never passed. */
   licensedModules?: string[];
+  /** What the file loader knows about this tree: `truncated` when a cap stopped the read. The
+   *  dispatcher completes the fact from `files` (the whole tree the loader listed) and
+   *  `fileContents` (what it handed over) and gives it to the engine (src/core/tree-coverage.js):
+   *  an "X is absent" check is NOT CHECKED on a truncated tree, and for a file the tree lists but
+   *  the loader dropped (lockfiles, bundles, source maps). Absent = the caller makes no claim. */
+  coverage?: { truncated: boolean };
 }
 
 export interface RankedFinding {
@@ -133,7 +139,7 @@ interface EngineDispatchResult {
 }
 
 interface CliEngineRunner {
-  runFullEngine: (opts: {
+  runFullEngineOffThread: (opts: {
     fileContents: RepoFile[];
     suite: string;
     deadlineMs?: number;
@@ -142,6 +148,7 @@ interface CliEngineRunner {
     trust?: "trusted" | "untrusted";
     modules?: string[];
     licensedModules?: string[];
+    coverage?: { truncated: boolean; filesAnalysed: number; filesInRepo: number; treePaths: string[] };
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -243,10 +250,16 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
     };
   }
 
+  // Set when the engine's worker thread was killed or died (cli-engine-runner.js `err.threadKilled`): the
+  // reason rides in the stored result's engineMeta, so a run the engine did not finish says so.
+  let threadKilled: string | undefined;
   if (cliEnabled) {
     try {
+      // The engine runs on a worker thread (ADR-010 interim step): a scan can no longer hold the web
+      // process's event loop. Same options, same result, same rejections as runFullEngine, so the
+      // alias keeps this call site reading as it always did.
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { runFullEngine } = require("./cli-engine-runner") as CliEngineRunner;
+      const { runFullEngineOffThread: runFullEngine } = require("./cli-engine-runner") as CliEngineRunner;
       const cliResult = await runFullEngine({
         fileContents,
         suite: engineSuiteForTier(tier),
@@ -255,6 +268,9 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         onModuleEnd: notify,
         trust,
         licensedModules,
+        ...(input.coverage
+          ? { coverage: { truncated: input.coverage.truncated === true, filesAnalysed: fileContents.length, filesInRepo: files.length, treePaths: files } }
+          : {}),
         ...(modules ? { modules } : {}),
       });
       // A run the time budget stopped before ANY module started is not a crash:
@@ -280,12 +296,18 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
     } catch (err) { // error-ok — deliberate degradation: a CLI-engine crash falls back to the in-memory runTier below so the customer gets honest partial coverage, never nothing
       // eslint-disable-next-line no-console
       console.error(`[engine-dispatch] CLI engine crashed for ${owner}/${repo} (${tier}), falling back to runTier:`, err instanceof Error ? err.message : String(err));
+      threadKilled = (err as { threadKilled?: unknown } | null)?.threadKilled as string | undefined;
       if (modules) {
-        return { modules: [], totalIssues: 0, engineUsed: "cli", engineMeta: { error: err instanceof Error ? err.message : String(err), modulesRequested: modules, modulesRan: [], modulesNotChecked: modules } };
+        return { modules: [], totalIssues: 0, engineUsed: "cli", engineMeta: { error: err instanceof Error ? err.message : String(err), ...(threadKilled ? { thread: "killed", threadKilled } : {}), modulesRequested: modules, modulesRan: [], modulesNotChecked: modules } };
       }
     }
   }
 
   const fallback = await runTier(tier, { owner, repo, files, fileContents, token, deadlineMs }, notify);
-  return { modules: fallback.modules, totalIssues: fallback.totalIssues, engineUsed: "runTier" };
+  return {
+    modules: fallback.modules,
+    totalIssues: fallback.totalIssues,
+    engineUsed: "runTier",
+    ...(threadKilled ? { engineMeta: { thread: "killed", threadKilled } } : {}),
+  };
 }

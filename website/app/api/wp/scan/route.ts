@@ -56,27 +56,6 @@ interface WpScanRequest {
   auth?: { headers?: Record<string, string>; cookie?: string };
 }
 
-interface WpFinding {
-  severity: "error" | "warning" | "info";
-  title: string;
-  body: string;
-  module: string;
-  ruleKey: string;
-  // The Fifty, move 14: 'deterministic' | 'model' | 'mixed' — set once in
-  // scan-finding-translate.js from the raw engine check.
-  verdictSource: "deterministic" | "model" | "mixed";
-}
-
-// Doctrine #4 (one definition, imported) / issue #695: translateFinding
-// used to be a per-route copy (with its own WordPress-specific branches
-// and missing the #687 cross-browser branch); it now lives in
-// scan-finding-translate.js and is imported by all four hosted scan
-// routes (web + wp, JSON + stream), WP branches included.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { translateFinding } = require("@/app/lib/scan-finding-translate") as {
-  translateFinding: (check: { name: string; severity?: string; message?: string; verdictSource?: string }) => WpFinding | null;
-};
-
 export async function POST(req: NextRequest) {
   const _rlWpScan = await _wpScanLimiter.guard(req);
   if (!_rlWpScan.allowed) {
@@ -174,7 +153,7 @@ export async function POST(req: NextRequest) {
   // Pre-empt the engine setting process.exitCode = 1 if any module fails.
   const previousExitCode = process.exitCode;
 
-  let summary: { results?: Array<{ module?: string; name?: string; checks?: Array<{ name: string; severity?: string; passed: boolean; message?: string }>; errors?: number; warnings?: number; info?: number; duration?: number; skipped?: string }>; gateStatus?: string; totalErrors?: number; totalWarnings?: number };
+  let summary: unknown;
 
   // ONE shared fetch (issue #643) and ONE shared definition (issue #681
   // item 1 / #695) of how it's wired onto the engine —
@@ -208,7 +187,7 @@ export async function POST(req: NextRequest) {
     } else if (gt.config && (gt.config as { data?: Record<string, unknown> }).data) {
       (gt.config as { data: Record<string, unknown> }).data.wpUrl = targetUrl;
     }
-    summary = (await gt.init().runSuite("wp")) as typeof summary;
+    summary = await gt.init().runSuite("wp");
   } catch (err) {
     process.exitCode = previousExitCode;
     // Best-effort cleanup
@@ -223,88 +202,20 @@ export async function POST(req: NextRequest) {
     try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
   }
 
-  // Flatten findings, translate to plain-language
-  const allFindings: WpFinding[] = [];
-  for (const r of summary.results || []) {
-    if (!Array.isArray(r.checks)) continue;
-    for (const c of r.checks) {
-      if (c.passed === true) continue; // skip passing checks
-      const translated = translateFinding(c);
-      if (translated) allFindings.push(translated);
-    }
-  }
-
-  // Cluster by rule + rank by signal/severity/count, drop info chatter.
-  // One finding per cluster gets surfaced (with its instance count),
-  // so the customer sees "1 missing CSP header (affects all pages)"
-  // not 47 copies of the same finding.
+  // ONE three-state builder shared with the stream route (wp-scan-state.js):
+  // findings, what could not be checked and why, an overall verdict, and the
+  // paywall state (open or paused). Passing checks are no longer discarded
+  // blindly: a "not checked" result arrives as a passing info check.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { clusterAndRankUrlFindings } = require("@/app/lib/url-finding-clusterer") as {
-    clusterAndRankUrlFindings: (
-      findings: WpFinding[],
-      opts?: { includeInfo?: boolean }
-    ) => {
-      clusters: Array<{ ruleKey: string; severity: 'error' | 'warning' | 'info'; title: string; body: string; module: string; count: number; instances: WpFinding[]; isHighSignal: boolean; verdictSource: 'deterministic' | 'model' | 'mixed' }>;
-      totalIn: number;
-      totalInstances: number;
-      droppedInfo: number;
-    };
+  const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
+    buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
   };
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { computeHealthScore } = require("@/app/lib/health-score") as {
-    computeHealthScore: (clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>) => {
-      score: number;
-      grade: 'A' | 'B' | 'C' | 'D' | 'F';
-      deductions: Array<unknown>;
-      summary: string;
-    };
-  };
-
-  const clusterResult = clusterAndRankUrlFindings(allFindings);
-  const healthScore = computeHealthScore(clusterResult.clusters);
-
-  const PREVIEW_LIMIT = 3;
-  const isPreview = !fullReport;
-  const visibleClusters = isPreview ? clusterResult.clusters.slice(0, PREVIEW_LIMIT) : clusterResult.clusters;
-  // Surface each cluster as ONE finding with a count. Keeps the
-  // customer-facing list tidy: 3 clusters not 47 noise rows.
-  const findings = visibleClusters.map((c) => ({
-    severity: c.severity,
-    title: c.title,
-    body: c.body,
-    module: c.module,
-    ruleKey: c.ruleKey,
-    instanceCount: c.count,
-    highSignal: c.isHighSignal,
-    verdictSource: c.verdictSource,
-  }));
 
   return NextResponse.json({
     targetUrl,
     scannedAt: new Date().toISOString(),
     duration: Date.now() - startTime,
-    healthScore: {
-      score: healthScore.score,
-      grade: healthScore.grade,
-      summary: healthScore.summary,
-    },
-    totalFindings: allFindings.length,
-    totalClusters: clusterResult.clusters.length,
-    errorCount: clusterResult.clusters.filter((c) => c.severity === "error").length,
-    warningCount: clusterResult.clusters.filter((c) => c.severity === "warning").length,
-    infoCount: clusterResult.droppedInfo,
-    preview: isPreview,
-    findings,
-    // Honesty flag, the same as /api/web/scan: true when the caller supplied a session.
-    authenticatedScan: Boolean(sanitizedAuth),
-    paywall: isPreview
-      ? {
-          remainingCount: Math.max(0, clusterResult.clusters.length - findings.length),
-          fullReportPriceUsd: 19,
-          fullReportCadence: "one-shot",
-          ctaUrl: "/checkout?tier=wp_health",
-        }
-      : null,
+    ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth) }),
   });
 }
 

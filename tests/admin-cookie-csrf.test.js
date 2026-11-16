@@ -71,7 +71,7 @@ before(async () => {
   });
   const auth = loadTs(path.join(LIB, 'admin-auth.ts'), { 'next/server': {}, './admin-session': session });
   cookie = { gatetest_admin_session: (await session.issueAdminSession('admin', 'password')).token };
-  origin = loadTs(path.join(LIB, 'admin-auth-origin.ts'), { './admin-auth': auth, './password-auth-http': { csrfOk } });
+  origin = loadTs(path.join(LIB, 'admin-auth-origin.ts'), { './admin-auth': auth, './admin-session': session, './password-auth-http': { csrfOk } });
 });
 after(() => {
   const [pw, base, dbUrl, secret] = saved;

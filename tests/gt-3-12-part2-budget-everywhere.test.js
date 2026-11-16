@@ -98,7 +98,8 @@ describe('GT-3.12 part 2 — the flag is gone: the budget is always on, and boun
     // The api-host job and the repo-host job call the same runScan with no flag.
     const worker = read('website/app/lib/scan-worker.js');
     assert.match(worker, /runScan\(targetUrl, tier\)/);
-    assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules \}\)/);
+    assert.match(worker, /const readOptions = \{ ref: job\.sha \|\| undefined, branchRef: job\.ref \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules \};/);
+    assert.match(worker, /runScan\(repoUrl, scanTier, readOptions\)/);
   });
 });
 
@@ -189,8 +190,8 @@ describe('GT-3.12 part 2 — the playground (stream and non-streaming)', () => {
   const plain = read('website/app/api/playground/scan/route.ts');
 
   it('both routes grade through the cut and return partial + checked', () => {
-    assert.match(stream, /const partial = gateVerdict\.partialSummaryOf\(engine\);\s+const verdict = scanGrade\.computeScanGrade\(\{ modules, counts, engineUsed: engine\.engineUsed, cut: partial \}\);/);
-    assert.match(stream, /partial,\s+checked: gateVerdict\.checkedOf\(engine\),/);
+    assert.match(stream, /const partial = gateVerdict\.partialSummaryOf\(judged\);\s+const verdict = scanGrade\.computeScanGrade\(\{ modules, counts, engineUsed: engine\.engineUsed, cut: partial \}\);/);
+    assert.match(stream, /partial,\s+checked: gateVerdict\.checkedOf\(judged\),/);
     assert.match(plain, /const partial = gateVerdict\.partialSummaryOf\(result\);\s+const verdict = scanGrade\.computeScanGrade\(\{ modules: result\.modules, counts, engineUsed, cut: partial \}\);/);
     assert.match(plain, /partial,\s+checked:\s+gateVerdict\.checkedOf\(result\),/);
     // the locked list reads the run's engineMeta so budget-deferred modules are not locked
@@ -317,7 +318,7 @@ function dispatchDouble(mode) {
 
 function gitHostDouble() {
   return {
-    resolveRepoAuth: async () => ({ token: '' }),
+    withoutServerCredential: (_host, _supplied, fn) => fn(),
     loadRepoFiles: async () => ({
       paths: ['index.js', 'README.md'],
       fileContents: [{ path: 'index.js', content: 'module.exports = 1;\n' }, { path: 'README.md', content: '# p\n' }],

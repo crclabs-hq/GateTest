@@ -22,9 +22,11 @@
  * — or the shape Gluecron's src/lib/gate.ts notifyGateTestOfPush has emitted
  *   since before the Signal Bus existed (verified by vapron-4f 2026-09-02 on
  *   gluecron.com main @167ecb8 and the old platform box's Gluecron @07773a0):
- *   { repository, ref, sha, baseSha?, source:'gluecron', mode:'async'|... }
- *   It is normalised into the Signal Bus shape (see normaliseLegacyPayload)
- *   with a DETERMINISTIC eventId, so a retry still hits the duplicate path.
+ *   { eventId?, repository, ref, sha, baseSha?, source:'gluecron', mode:'async'|... }
+ *   It is normalised into the Signal Bus shape (see normaliseLegacyPayload).
+ *   The sender's own eventId (the merge gate sends one, with no eventType) is
+ *   kept as the idempotency key; with none, a DETERMINISTIC eventId is derived,
+ *   so a retry still hits the duplicate path.
  *   Both shapes land on one intake so Craig mints one secret and no Gluecron
  *   deploy is needed for the first push to queue.
  *
@@ -40,6 +42,7 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
 const { merjaxEnv } = require('./git-host-config');
+const { resendUndeliveredVerdict } = require('./gluecron-callback');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
@@ -105,18 +108,25 @@ function deriveEventId({ repository, ref, sha, baseSha, mode }) {
 
 /**
  * Gluecron's gate.ts emitter sends { repository, ref, sha, baseSha?, source,
- * mode } — no eventId, eventType or emittedAt. Rebuild the Signal Bus shape
- * from it. Anything already carrying eventId + eventType is returned as-is,
+ * mode, eventId? } — no eventType or emittedAt, and eventId only from the
+ * merge gate. Rebuild the Signal Bus shape from it, keeping the sender's
+ * eventId when it sent one. Anything carrying an eventType is returned as-is,
  * so an emitter that has moved to the Signal Bus shape is never touched.
  */
 function normaliseLegacyPayload(parsed) {
   if (!parsed || typeof parsed !== 'object') return parsed;
-  if (parsed.eventId || parsed.eventType) return parsed;
+  // Already Signal Bus shaped only when it carries an eventType; a body with
+  // eventType but no eventId stays untouched so the validator still rejects it.
+  if (parsed.eventType) return parsed;
+  // A legacy body may carry its own eventId (the git host's merge gate does):
+  // keep it as the idempotency key. A non-string or empty one is not a usable
+  // key, so a non-string stays untouched (validator rejects) and empty derives.
+  if (parsed.eventId && typeof parsed.eventId !== 'string') return parsed;
   if (typeof parsed.sha !== 'string' || typeof parsed.repository !== 'string') return parsed;
   const sha = parsed.sha.toLowerCase();
   const baseSha = typeof parsed.baseSha === 'string' ? parsed.baseSha.toLowerCase() : parsed.baseSha;
   return {
-    eventId: deriveEventId({ repository: parsed.repository, ref: parsed.ref, sha, baseSha, mode: parsed.mode }),
+    eventId: parsed.eventId || deriveEventId({ repository: parsed.repository, ref: parsed.ref, sha, baseSha, mode: parsed.mode }),
     eventType: 'push.received',
     repository: parsed.repository,
     sha,
@@ -169,8 +179,11 @@ function validatePushPayload(parsed) {
   }
 
   // baseSha (optional): the commit this push is compared against —
-  // post-receive's oldSha, or the merge-base for a merge-gate scan. Gluecron
-  // omits it on branch creation. Without it every push is whole-repo
+  // post-receive's oldSha, or the merge-base for a merge-gate scan. On a new
+  // branch the host sends the merge-base with its default branch (Merjax PR
+  // 8700, live 2026-11-15) and omits it only when there is none (no common
+  // ancestor, the default branch's first push, a tag, a failed lookup).
+  // Without it every push is whole-repo
   // enforced (gate-verdict.js), which is the loud mode; with it only code
   // this push touched can fail. Anything that isn't a 40-hex sha is
   // rejected rather than silently dropped — a malformed base that vanished
@@ -321,10 +334,12 @@ async function processPushEvent({
   }
 
   if (enq.duplicate) {
-    return {
-      status: 200,
-      body: { duplicate: true, eventId: payload.eventId },
-    };
+    // A completed scan whose verdict never reached the host is re-sent once
+    // here (capped), so a transient refusal cannot block a merge for good.
+    const resend = await resendUndeliveredVerdict({ eventId: payload.eventId, repository: payload.repository, sha: payload.sha, sql, queueStore, env, fetchImpl });
+    const body = { duplicate: true, eventId: payload.eventId };
+    if (resend.resent || resend.reason === 'resend-cap' || resend.status) body.callback = resend.resent ? 'delivered' : 'undelivered';
+    return { status: 200, body };
   }
   return {
     status: 202,

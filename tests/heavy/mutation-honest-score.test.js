@@ -91,8 +91,11 @@ describe('mutation — a timed-out suite is inconclusive, never a kill', () => {
     const root = buildSlowSuiteProject(35);
     try {
       const checks = await runMutation(root, { maxMutants: 2 });
-      const score = checks.find((c) => c.id === 'mutation:score');
-      assert.ok(score, 'the module must report a score check');
+      assert.ok(!checks.some((c) => c.id === 'mutation:score'), 'no score may be emitted when no mutant finished');
+      // Since 6db72906 an all-inconclusive run is reported as NOT CHECKED
+      // (Doctrine 1), not as a score check carrying a caveat.
+      const score = checks.find((c) => c.id === 'mutation:not-checked');
+      assert.ok(score && score.notChecked === true, 'the module must report not checked');
 
       assert.ok(
         !/100%/.test(score.message),
@@ -106,6 +109,19 @@ describe('mutation — a timed-out suite is inconclusive, never a kill', () => {
         !/\d+\/\d+ killed/.test(score.message) || /0\/0/.test(score.message),
         `no mutant may be counted as killed. Got: ${score.message}`,
       );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('control: a fast suite that finishes still produces a measured score', async () => {
+    const root = buildSlowSuiteProject(0);
+    try {
+      const checks = await runMutation(root, { maxMutants: 2 });
+      const score = checks.find((c) => c.id === 'mutation:score');
+      assert.ok(score, 'a suite that finishes must yield a score check');
+      assert.match(score.message, /Mutation score: \d+%/);
+      assert.ok(!checks.some((c) => c.id === 'mutation:not-checked'), 'a measured run is not "not checked"');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

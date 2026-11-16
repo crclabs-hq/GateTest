@@ -21,8 +21,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
+import { bindPaidSession, claimPaidRun, settlePaidRun, markPaidDelivering, fixRunOutcome, type PaidSessionFacts } from "@/app/lib/paid-run-http";
+import { resolveCustomerRepoCredential } from "@/app/lib/customer-repo-credential";
 import { cookies } from "next/headers";
-import { GIT_HOST_REPO_URL_RE } from "@/app/lib/git-host-config";
 import https from "https";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
@@ -42,24 +43,31 @@ const { isAutomaticFixCaller, bookFixSpend, withPaidRun } = require("@/app/lib/s
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
   bookFixSpend: (opts: { run: object; automatic: boolean; snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }; model: string }) => Promise<{ recorded: boolean; reason?: string }>;
 };
-import {
-  CUSTOMER_COOKIE_NAME,
-  getOAuthConfig,
-  verifyCustomerSession,
-} from "@/app/lib/customer-session";
+import { CUSTOMER_COOKIE_NAME, getOAuthConfig } from "@/app/lib/customer-session";
+import { accountFromToken, ledgerEmailFromAccount } from "@/app/lib/verified-account";
 import {
   createBranch,
-  fetchBlob,
   fetchFileSha,
   fetchTree,
+  readBlob,
   openPullRequest,
   resolveBaseBranchSha,
   resolveRepoAuth,
+  withoutServerCredential,
   upsertFile,
   upsertPrComment,
   describeCommentUpsert,
   FIX_REPORT_MARKER,
 } from "../../../lib/gluecron-client";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl, boundHostMatches } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+  boundHostMatches: (host: "github" | "gluecron", boundHost: unknown) => boolean;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { sourceReadProblem } = require("@/app/lib/fix-source-read") as {
+  sourceReadProblem: (filePath: string, read: { state: "ok" | "absent" | "unreadable"; content: string; status: number | string | null }) => string | null;
+};
 // The one fix-report comment (move 7): every section collected, written once.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { renderFixReport, verificationSection } = require("@/app/lib/fix-report-comment") as {
@@ -284,7 +292,7 @@ const { hydrateFixWorkspace } = require("@/app/lib/fix-workspace-hydrator") as {
     existingFileContents?: Array<{ path: string; content: string }>;
     existingFindings?: Record<string, string[]> | null;
     fetchTree: (owner: string, repo: string, ref: string, token: string) => Promise<string[]>;
-    fetchBlob: (owner: string, repo: string, path: string, ref: string, token: string) => Promise<string | null>;
+    readBlob: (owner: string, repo: string, path: string, ref: string, token: string) => Promise<{ state: "ok" | "absent" | "unreadable"; content: string; status: number | string | null }>;
     runTier?: (tier: string, ctx: { owner: string; repo: string; files: string[]; fileContents: Array<{ path: string; content: string }> }) => Promise<{ modules: Array<{ name: string; details?: string[] }>; totalIssues: number }>;
     maxFiles?: number;
   }) => Promise<{
@@ -660,7 +668,7 @@ function stripeApi(
 async function verifyFixPayment(
   sessionId: string | undefined,
 ): Promise<
-  | { ok: true; paidTier: string | undefined; customerEmail: string | null; stripeCustomerId: string | null }
+  | { ok: true; paidTier: string | undefined; customerEmail: string | null; stripeCustomerId: string | null; facts: PaidSessionFacts }
   | { ok: false; response: ReturnType<typeof NextResponse.json> }
 > {
   if (!sessionId) {
@@ -687,6 +695,9 @@ async function verifyFixPayment(
       customer?: string | null;
       customer_email?: string | null;
       customer_details?: { email?: string | null } | null;
+      // What the session was bought for (set at checkout): the repository it
+      // is bound to. Compared with the request's by bindPaidSession.
+      metadata?: Record<string, string>;
     };
     if (!existing.payment_intent) {
       return {
@@ -707,6 +718,11 @@ async function verifyFixPayment(
     return {
       ok: true,
       paidTier: pi.metadata?.tier,
+      facts: {
+        paid: true,
+        tier: existing.metadata?.tier || pi.metadata?.tier,
+        repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url,
+      },
       customerEmail: existing.customer_details?.email || existing.customer_email || null,
       stripeCustomerId: typeof existing.customer === "string" ? existing.customer : null,
     };
@@ -1316,6 +1332,7 @@ export async function POST(req: NextRequest) {
   // the MCP server forwards `Authorization: Bearer gtmcp_…`. An entitled key
   // runs the Full-tier fix (never a higher tier than the subscription sells).
   let mcpSubscriptionId: string | null = null;
+  let paidBinding: { tier: string; targetKey: string; target?: { host: string; owner: string; name: string } } | null = null;
   const mcpEntitlement = isAdmin ? { state: "none" as const } : await verifyMcpFixEntitlement({
     headers: req.headers,
     sql: process.env.DATABASE_URL ? getDb() : null,
@@ -1342,6 +1359,12 @@ export async function POST(req: NextRequest) {
     if (!paymentCheck.ok) {
       return paymentCheck.response;
     }
+    // The session must be for a tier that includes fixing AND for THIS repository
+    // (paid-session.js); the claim that makes it single-use is taken just before
+    // the work starts, below.
+    const bound = bindPaidSession("fix", paymentCheck.facts, repoUrl);
+    if (!bound.ok) return bound.response;
+    paidBinding = bound;
     ledgerEmail = paymentCheck.customerEmail;
     ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
     if (paymentCheck.paidTier && paymentCheck.paidTier !== input.tier) {
@@ -1514,19 +1537,33 @@ export async function POST(req: NextRequest) {
   // gate) are part of what the customer paid for: a PAID run, never gated by or
   // booked on the daily ceiling. Admin and the automatic watch fix are OUR
   // spend: unpaid, so those scans (and their AI review) are gated and booked.
-  return await withPaidRun<NextResponse>(!isAdmin, () => (runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
+  const claimKey = paidBinding && input.sessionId ? { sessionId: input.sessionId, kind: "fix" as const } : null;
+  if (claimKey && paidBinding) {
+    const claimed = await claimPaidRun(claimKey, paidBinding.targetKey, paidBinding.tier);
+    if (!claimed.ok) return claimed.response;
+  }
+  let paidResponse: NextResponse;
+  try {
+  // A customer fix reads and writes with NO server credential on any rung (workspace hydration,
+  // base-branch resolution, tree and blob reads): gluecron-client.ts withoutServerCredential. The
+  // operator path (admin session) is not scoped and keeps the server token.
+  const scoped = <T,>(fn: () => Promise<T>): Promise<T> => (isAdmin ? fn() : withoutServerCredential(parseHostedRepoUrl(repoUrl)?.host ?? "github", "", fn));
+  paidResponse = await scoped(() => withPaidRun<NextResponse>(!isAdmin, () => (runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
 
-  // Accept merjax.com (and the old gluecron.com) URLs first; fall back to github.com for links
-  // still in customer bookmarks during the migration window.
-  const gluecronMatch = repoUrl.match(GIT_HOST_REPO_URL_RE);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
+  // The URL's PARSED host decides the platform and the credential
+  // (repo-url.js, the one definition); a substring of the text never does.
+  const parsedRepo = parseHostedRepoUrl(repoUrl);
+  if (!parsedRepo) {
     return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)" }, { status: 400 });
   }
 
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
+  const { host, owner, repo } = parsedRepo;
+
+  // The session was bound to what the URL PARSER says (host/owner/name), the same
+  // parse used here. A URL where the two disagree is refused.
+  if (paidBinding?.target && (!boundHostMatches(host, paidBinding.target.host) || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
+    return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
+  }
 
   // Top-level guard — wraps everything from auth resolution through PR creation.
   // Node 24 changed unhandledRejection from 'warn' to 'throw'; any uncaught
@@ -1558,27 +1595,27 @@ export async function POST(req: NextRequest) {
       const cookieStore = await cookies();
       const sessionCookie = cookieStore.get(CUSTOMER_COOKIE_NAME);
       if (sessionCookie && sessionCookie.value) {
-        const payload = verifyCustomerSession(sessionCookie.value, oauthStatus.config.sessionSecret);
-        // A signed-in customer's e-mail is the strongest identity for the
-        // usage ledger — it is the same one their dashboard session carries.
-        if (payload && typeof payload.e === "string" && payload.e && !ledgerEmail) {
-          ledgerEmail = payload.e;
-        }
-        if (payload && typeof payload.a === "string" && payload.a) {
+        const account = accountFromToken(sessionCookie.value, oauthStatus.config.sessionSecret);
+        // A signed-in customer's VERIFIED e-mail is the strongest identity for
+        // the usage ledger — it is the same one their dashboard session carries.
+        // An unverified address never names a meter (it would bill someone else's).
+        ledgerEmail = ledgerEmailFromAccount(account, ledgerEmail);
+        const sessionToken = account.state === "signed_out" ? null : account.accessToken;
+        if (sessionToken) {
           // Probe — does the session's OAuth token actually grant access
           // to THIS repo? OAuth tokens are user-scoped so the user might
           // not have access to the pasted repo URL.
           const probeRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
             method: "GET",
             headers: {
-              Authorization: `Bearer ${payload.a}`,
+              Authorization: `Bearer ${sessionToken}`,
               Accept: "application/vnd.github+json",
               "X-GitHub-Api-Version": "2022-11-28",
               "User-Agent": "GateTest-Session-OAuth/1.0",
             },
           });
           if (probeRes.status === 200) {
-            sessionResolvedToken = payload.a;
+            sessionResolvedToken = sessionToken;
           }
           // 401 / 404 / other — fall through to PAT / server cascade.
         }
@@ -1643,10 +1680,27 @@ export async function POST(req: NextRequest) {
     token = customerPat;
     authSource = "customer-pat";
   } else {
-    // Fall through to server-side token resolution (Gluecron PAT, then
-    // GITHUB_TOKEN env). This is the GitHub-App-installed path — works
-    // when our App has been installed on the customer's repo.
-    const auth = await resolveRepoAuth(owner, repo);
+    // A CUSTOMER request never gets the server's own token (it reaches any repository
+    // the operator can): only a credential that proves the customer's access, here a
+    // signed-in owner with the App installed. The operator (admin session) keeps the
+    // server token below.
+    if (!isAdmin) {
+      const cred = await resolveCustomerRepoCredential({ owner, repo, repoUrl });
+      if (!cred.ok) {
+        // An API client (hosted-MCP key) has no browser session: the key identifies a subscriber, not
+        // the repository's owner, so what it can do is supply its own repository token.
+        const hint = mcpSubscriptionId && cred.reason === "no_proving_credential"
+          ? "API clients: pass customerPat with a token for your own repository (scope 'repo'); a subscription key does not prove ownership."
+          : cred.hint;
+        return NextResponse.json(
+          { error: cred.error, hint, reason: cred.reason, installUrl: appInstallUrl() },
+          { status: cred.status },
+        );
+      }
+      token = cred.token;
+      authSource = cred.source;
+    } else {
+    const auth = await resolveRepoAuth(owner, repo, { host });
     if (!auth.token) {
       return NextResponse.json(
         {
@@ -1660,6 +1714,7 @@ export async function POST(req: NextRequest) {
     }
     token = auth.token;
     authSource = auth.source;
+    }
   }
 
   // Phase 1.2b — hydrate the original workspace + baseline findings when
@@ -1675,8 +1730,8 @@ export async function POST(req: NextRequest) {
     issueFiles: [...new Set(issues.map((i) => i.file).filter((f): f is string => Boolean(f)))],
     existingFileContents: input.originalFileContents || [],
     existingFindings: input.originalFindingsByModule || null,
-    fetchTree,
-    fetchBlob,
+    fetchTree: (o, r, ref, t) => fetchTree(o, r, ref, t, { host }),
+    readBlob: (o, r, p, ref, t) => readBlob(o, r, p, ref, t, { host }),
     runTier,
   });
   input.originalFileContents = hydration.fileContents;
@@ -1838,8 +1893,16 @@ export async function POST(req: NextRequest) {
     const cveIssues = fileIssueTexts.filter((t) => CVE_ID_PATTERN.test(t));
     if (cveIssues.length > 0) {
       try {
-        const originalContent = await fetchBlob(owner, repo, filePath, "", token);
-        if (originalContent && originalContent.length <= MAX_FILE_BYTES) {
+        const cveRead = await readBlob(owner, repo, filePath, "", token, { host });
+        const cveProblem = sourceReadProblem(filePath, cveRead);
+        if (cveProblem) {
+          // A refused read is not the file: stop here, never fall through to a
+          // model call over content we do not have.
+          errors.push(cveProblem);
+          return;
+        }
+        const originalContent = cveRead.content;
+        if (originalContent.length <= MAX_FILE_BYTES) {
           let workingContent = originalContent;
           const appliedPatches: CvePatch[] = [];
           const unappliedCveIssues: string[] = [];
@@ -1937,14 +2000,15 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      // fetchBlob already routes through Gluecron-first / GitHub-fallback so
-      // a GitHub PAT can read files when Gluecron is unavailable.
-      const originalContent = await fetchBlob(owner, repo, filePath, "", token);
-
-      if (!originalContent) {
-        errors.push(`Could not read ${filePath}`);
+      // Read from the repository's own host only (the URL's parsed host). A
+      // refused read stops this file with a clear error; "" is never its content.
+      const sourceRead = await readBlob(owner, repo, filePath, "", token, { host });
+      const sourceProblem = sourceReadProblem(filePath, sourceRead);
+      if (sourceProblem) {
+        errors.push(sourceProblem);
         return;
       }
+      const originalContent = sourceRead.content;
 
       if (originalContent.length > MAX_FILE_BYTES) {
         errors.push(`Skipped ${filePath}: file too large (${originalContent.length} bytes, limit ${MAX_FILE_BYTES})`);
@@ -2461,6 +2525,11 @@ export async function POST(req: NextRequest) {
 
     // Create branch via Gluecron.
     const branchName = `gatetest/auto-fix-${Date.now()}`;
+    // From here we write to the customer's repository: mark the paid claim 'delivering' first, so a
+    // crash can never be mistaken for "nothing was delivered" and re-run into a second PR.
+    if (claimKey && !(await markPaidDelivering(claimKey))) {
+      return NextResponse.json({ error: "Your purchase could not be marked for delivery right now. Nothing was written; try again in a minute.", reason: "not_checked" }, { status: 503 });
+    }
     const branchRes = await createBranch(owner, repo, branchName, baseSha, token);
 
     if (branchRes.status !== 201) {
@@ -3030,6 +3099,16 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
-  }) as Promise<NextResponse>)); // close runWithTracker IIFE (inside withPaidRun); typed so Next's route validator sees Promise<NextResponse>
+  }) as Promise<NextResponse>))); // close runWithTracker IIFE (inside withPaidRun); typed so Next's route validator sees Promise<NextResponse>
+  } catch (runErr) { // error-ok — frees the paid claim for a retry, then rethrows
+    if (claimKey) await settlePaidRun(claimKey, "failed");
+    throw runErr;
+  }
+  // A delivered PR keeps the claim spent; a recorded failure frees it for a retry.
+  if (claimKey) {
+    const settled = await fixRunOutcome(paidResponse);
+    await settlePaidRun(claimKey, settled.outcome, settled.ref);
+  }
+  return paidResponse;
 }
 

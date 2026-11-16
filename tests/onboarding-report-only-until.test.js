@@ -27,7 +27,7 @@ const BIN = path.join(ROOT, 'bin', 'gatetest.js');
 // suite (tests/scan-honours-gitignore.test.js, tests/mcp-verify-fix.test.js)
 // — real enough in shape to fire the secrets module at blocking confidence,
 // fake enough to commit.
-const BLOCKING_SECRET = 'AKIAIOSFODNN7EXAMPLE';
+const BLOCKING_SECRET = 'AKIA' + 'Q7X2P9M4K8R3T6V1'; // real-shaped; the documented example is info now
 
 function tmpRepo() {
   const root = makeTempDir('gt-onboard-');

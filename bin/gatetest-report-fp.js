@@ -5,9 +5,10 @@
  * move 20; complaint C1: "every scanner is too noisy, nobody publishes how
  * fast they fix a false positive").
  *
- * This command sends NOTHING itself. It prints a prefilled GitHub issue URL
- * for `.github/ISSUE_TEMPLATE/false-positive.yml` — the second entrance —
- * so the operator reviews and submits it themselves. The finding id is the
+ * This command sends NOTHING itself. It prints the fields of the report and
+ * the public support page (the site's route, from src/core/site-url.js, never
+ * a domain literal) where the operator submits it themselves. It used to print
+ * a GitHub issue URL on a repository that answers 404 for the public. The finding id is the
  * same `module:rule` identity `.gatetestignore` already uses (one
  * definition, `src/core/ignore-file.js` / `src/core/rule-identity.js`;
  * `--accept-risk` will read the same id once it ships).
@@ -20,15 +21,16 @@
 
 const fs = require('fs');
 
-const REPO = 'crclabs-hq/GateTest';
-const ISSUE_TEMPLATE = 'false-positive.yml';
+const { siteUrl } = require('../src/core/site-url');
+
+const SUPPORT_PATH = '/support';
 const SNIPPET_CONTEXT_LINES = 3;
 
 const HELP = `
   gatetest report-fp <module:rule> --reason "<text>" [options]
 
-  Print a prefilled GitHub issue URL reporting a false positive. Nothing is
-  sent — the URL opens the issue form for you to review and submit.
+  Prepare a false-positive report. Nothing is sent: the command prints the
+  report and the support page where you review and submit it.
 
   USAGE
     gatetest report-fp secrets:apiKey --reason "matches a rejected placeholder"
@@ -77,17 +79,9 @@ function readSnippet(file, line) {
   return { snippet: lines.slice(start, end).join('\n'), truncated: false };
 }
 
-function buildIssueUrl(fields) {
-  const params = new URLSearchParams();
-  params.set('template', ISSUE_TEMPLATE);
-  params.set('title', `False positive: ${fields.ruleId}`);
-  params.set('labels', 'false-positive');
-  params.set('rule-id', fields.ruleId);
-  params.set('finding-message', fields.reason);
-  if (fields.snippet) params.set('snippet', fields.snippet);
-  params.set('engine-version', fields.engineVersion);
-  if (fields.expectedVerdict) params.set('expected-verdict', fields.expectedVerdict);
-  return `https://github.com/${REPO}/issues/new?${params.toString()}`;
+/** The public page where a false-positive report is submitted (one definition: the site's support route). */
+function buildReportUrl() {
+  return `${siteUrl(SUPPORT_PATH)}?topic=false-positive`;
 }
 
 async function main(argv) {
@@ -136,7 +130,7 @@ async function main(argv) {
   const engineVersion = require('../package.json').version;
 
   const fields = { ruleId: positional, reason, snippet, expectedVerdict, engineVersion };
-  const url = buildIssueUrl(fields);
+  const url = buildReportUrl();
 
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ ...fields, url }, null, 2));
@@ -146,12 +140,13 @@ async function main(argv) {
   console.log(`Finding:  ${positional}`);
   console.log(`Reason:   ${reason}`);
   if (snippet) console.log(`Snippet:  ${file}${line ? `:${line}` : ''} (${snippet.split('\n').length} lines)`);
+  if (snippet) console.log(snippet.split('\n').map((l) => `    ${l}`).join('\n'));
   if (expectedVerdict) console.log(`Expected: ${expectedVerdict}`);
   console.log(`Engine:   v${engineVersion}`);
   console.log('');
-  console.log('Nothing has been sent. Review and submit this issue yourself:');
+  console.log('Nothing has been sent. Paste the details above into the support form and submit it yourself:');
   console.log(url);
   return 0;
 }
 
-module.exports = { main, buildIssueUrl, readSnippet };
+module.exports = { main, buildReportUrl, readSnippet };

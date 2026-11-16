@@ -38,9 +38,6 @@ const GIT_HOST_DOMAIN = 'merjax.com';
 /** Every domain that is still the same host when parsing a repo URL (the old name stays first-class until retired). */
 const GIT_HOST_DOMAINS = Object.freeze(['merjax.com', 'gluecron.com']);
 
-/** Matches `<host-domain>/<owner>/<repo>` inside a repo URL (groups 1 and 2). */
-const GIT_HOST_REPO_URL_RE = /(?:merjax|gluecron)\.com\/([^/]+)\/([^/?#]+)/;
-
 /**
  * Is this hostname the git host: an exact domain or any subdomain of one.
  * Whole labels only, so `merjax.com.evil.com` and `notmerjax.com` are not it.
@@ -104,7 +101,6 @@ module.exports = {
   DEFAULT_GIT_HOST_URL,
   GIT_HOST_DOMAIN,
   GIT_HOST_DOMAINS,
-  GIT_HOST_REPO_URL_RE,
   isGitHostDomain,
   isSameGitHost,
   merjaxEnv,

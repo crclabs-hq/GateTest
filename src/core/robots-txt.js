@@ -14,6 +14,8 @@
  *   empty `Disallow` allows everything. No matching rule means allowed.
  */
 
+const { matchRobots } = require('./glob-match');
+
 function stripComment(line) {
   const i = line.indexOf('#');
   return (i === -1 ? line : line.slice(0, i)).trim();
@@ -71,13 +73,16 @@ function normalizeEncoding(str) {
   return out;
 }
 
-/** Does `pattern` (with `*` and a trailing `$`) match the start of `path`? */
-function patternMatches(pattern, path) {
+/**
+ * Does `pattern` (with `*` and a trailing `$`) match the start of `path`? No RegExp is built
+ * from the rule text (a hostile site's `Disallow: /a*a*a*a*b` used to hang the scan): the
+ * iterative matcher in glob-match.js is bounded by pattern length x path length. `budget`
+ * (optional, `{steps, capped}`) reports the work done and whether an input bound applied.
+ */
+function patternMatches(pattern, path, budget) {
   const anchored = pattern.endsWith('$');
   const body = normalizeEncoding(anchored ? pattern.slice(0, -1) : pattern);
-  path = normalizeEncoding(path);
-  const source = body.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-  return new RegExp(`^${source}${anchored ? '$' : ''}`).test(path);
+  return matchRobots(body, normalizeEncoding(path), anchored, budget);
 }
 
 function matchingGroups(parsed, userAgent) {
@@ -110,20 +115,34 @@ function crawlDelaySeconds(parsed, userAgent) {
 /**
  * May `userAgent` (a product token such as "GateTest") fetch `pathAndQuery`?
  * `pathAndQuery` is `/path?query`; a full URL is accepted and reduced to it.
+ *
+ * Fail closed on what could not be evaluated (doctrine #1, #6): a wildcard Disallow
+ * rule longer than 1,024 characters, or a path over 8,192 characters tested against a
+ * wildcard Disallow rule, means "not allowed", and `budget.reason` says which
+ * ('rule-too-long' | 'path-too-long'). An unevaluable Allow rule is ignored (the
+ * restrictive direction). Optional `budget` is `{steps, capped, reason}`; `reason` stays
+ * null when the answer is an ordinary match or no match.
  */
-function isAllowed(parsed, userAgent, pathAndQuery) {
+function isAllowed(parsed, userAgent, pathAndQuery, budget) {
   let target = String(pathAndQuery || '/');
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) {
     try { const u = new URL(target); target = u.pathname + u.search; } catch { target = '/'; }
   }
   if (!target.startsWith('/')) target = `/${target}`;
   let winner = null;
+  let unevaluated = null;
   for (const rule of rulesFor(parsed, userAgent)) {
     if (rule.pattern === '') continue; // empty Disallow / Allow: no restriction, matches nothing
-    if (!patternMatches(rule.pattern, target)) continue;
+    const own = { steps: 0, capped: false, reason: null };
+    const hit = patternMatches(rule.pattern, target, own);
+    if (budget) budget.steps = (budget.steps || 0) + own.steps;
+    if (own.capped && !rule.allow && !unevaluated) unevaluated = own.reason;
+    if (!hit) continue;
     if (!winner || rule.pattern.length > winner.pattern.length
       || (rule.pattern.length === winner.pattern.length && rule.allow && !winner.allow)) winner = rule;
   }
+  if (budget && unevaluated) { budget.capped = true; budget.reason = budget.reason || unevaluated; }
+  if (unevaluated) return false;
   return !winner || winner.allow;
 }
 

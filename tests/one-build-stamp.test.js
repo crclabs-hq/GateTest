@@ -67,6 +67,7 @@ function loadPlatformStatus() {
     '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
     '@/app/lib/pull-deploy-status': { readLastPullDeploy: () => ({ result: 'unknown', reason: 'fixture' }) },
     '@/app/lib/db': { getDb: () => { throw new Error('no database in this fixture'); } },
+    '@/app/lib/health-deep': { getRequiredCheckResults: async () => ({}), composeHealth: require('../website/app/lib/health-composite.js').composeHealth },
   }).GET;
 }
 

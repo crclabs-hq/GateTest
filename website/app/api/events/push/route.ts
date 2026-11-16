@@ -19,7 +19,10 @@
  *       sha: "<40-hex>",
  *       ref: "refs/heads/main",
  *       pullRequestNumber: <int|null>,
- *       baseSha: "<40-hex>",               // optional — oldSha / merge-base; OMIT on branch creation
+ *       baseSha: "<40-hex>",               // optional — the pre-push tip; on a NEW branch the merge-base
+ *                                          // with the default branch (Merjax PR 8700, live 2026-11-15);
+ *                                          // OMITTED only with no common ancestor, the default branch's
+ *                                          // own first push, a tag, or a failed lookup; never all-zero
  *       emittedAt: "<ISO-8601>"
  *     }
  *
@@ -73,23 +76,32 @@ export async function POST(req: NextRequest) {
   try {
     sql = getDb();
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "database not configured";
-    return NextResponse.json({ error: msg }, { status: 503 });
+    // The database error text can carry a connection string; the sender gets a fixed code.
+    console.error("[api/events/push] EVENTS_PUSH_DB_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "database_unavailable", code: "EVENTS_PUSH_DB_UNAVAILABLE" }, { status: 503 });
   }
 
   // The platform's own origin from the one definition (site-url.js), never the request's Host header.
   const baseUrl = siteUrl();
 
-  const result = await eventsPush.processPushEvent({
-    rawBody,
-    signatureHeader,
-    authorizationHeader,
-    env: process.env,
-    sql,
-    queueStore,
-    fetchImpl: (url: string, init: RequestInit) => fetch(url, init),
-    baseUrl,
-  });
+  // processPushEvent verifies the signature first, then touches the queue. A store or queue throw
+  // used to leave the framework's bare 500 and no log line on the route every push scan enters by.
+  let result;
+  try {
+    result = await eventsPush.processPushEvent({
+      rawBody,
+      signatureHeader,
+      authorizationHeader,
+      env: process.env,
+      sql,
+      queueStore,
+      fetchImpl: (url: string, init: RequestInit) => fetch(url, init),
+      baseUrl,
+    });
+  } catch (err) {
+    console.error("[api/events/push] EVENTS_PUSH_PROCESSING_FAILED:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "processing_failed", code: "EVENTS_PUSH_PROCESSING_FAILED" }, { status: 500 });
+  }
 
   const res = NextResponse.json(result.body, { status: result.status });
   if (result.headers) {
