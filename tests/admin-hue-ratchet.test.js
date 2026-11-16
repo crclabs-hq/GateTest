@@ -744,3 +744,23 @@ describe('Schibsted Grotesk and Geist Mono self-hosted; the theme toggle is gone
     assert.deepEqual(hits.filter((f) => f !== 'e2e/admin-tokens.spec.ts'), []);
   });
 });
+
+describe('no green in the admin: passed is blue (DESIGN.md has no green)', () => {
+  const GREEN_UTILITY = /(?<![\w-])(?:[a-z0-9-]+:)*(?:bg|text|border(?:-[trblxyse])?|ring|from|via|to|fill|stroke|outline|divide|accent|decoration|shadow|placeholder|caret)-(?:emerald|teal|green|lime|cyan)-\d{2,3}(?:\/\d{1,3})?(?![\w-])/;
+
+  it('control: the shapes that shipped are caught, the replacements are not', () => {
+    for (const bad of ['text-emerald-700', 'bg-emerald-600', 'focus:ring-emerald-500/30', 'accent-emerald-500', 'hover:text-teal-700', 'border-l-emerald-500']) {
+      assert.match(bad, GREEN_UTILITY, bad);
+    }
+    for (const ok of ['text-[var(--gt-admin-sky)]', 'btn-primary', 'bg-[image:var(--gt-admin-orb)]', 'accent-[var(--gt-admin-blue-mark)]', 'text-accent']) {
+      assert.doesNotMatch(ok, GREEN_UTILITY, ok);
+    }
+  });
+
+  it('no emerald, teal, green, lime or cyan utility (and no teal literal) in any admin file outside the console', () => {
+    const files = adminSources().filter(notConsole);
+    assert.ok(files.length > 40, 'anti-vacuity: the admin tree was scanned');
+    const offenders = files.filter((f) => GREEN_UTILITY.test(read(f)) || /#0f766e|#14b8a6/i.test(read(f))).map(rel);
+    assert.deepEqual(offenders, [], 'passed / up / ok is the blue mark or --gt-admin-sky text, never green');
+  });
+});

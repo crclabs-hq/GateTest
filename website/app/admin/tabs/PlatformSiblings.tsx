@@ -39,11 +39,11 @@ function statusPalette(status: SiblingStatus) {
   switch (status) {
     case "up":
       return {
-        dot: "bg-emerald-400",
-        pulse: "bg-emerald-400/40",
-        text: "text-emerald-300",
+        dot: "bg-[image:var(--gt-admin-orb)]",
+        pulse: "bg-[var(--gt-admin-blue-mark)]/40",
+        text: "text-[var(--gt-admin-sky)]",
         label: "UP",
-        border: "border-emerald-500/20",
+        border: "border-[var(--gt-admin-lit-line)]",
       };
     case "down":
       return {

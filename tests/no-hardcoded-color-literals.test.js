@@ -105,7 +105,6 @@ const SHRINKING_ALLOWLIST = {
   // --- Admin shell (website/app/admin/**) — issue #691's scope, not #686's.
   //     Left untouched here on purpose; #691 restyles admin onto the same v2
   //     tokens this branch's theme system defines. ---
-  'admin/learning/page.tsx': 7,
   // lib/admin-hue.js left this list on 2026-11-16: its palette table (22 literals) is gone. The palette now lives in
   // DESIGN.md section 2 and tests/admin-hue-ratchet.test.js parses it from there, so the oracle carries no literal.
 

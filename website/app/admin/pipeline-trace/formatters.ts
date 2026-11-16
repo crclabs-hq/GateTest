@@ -21,7 +21,7 @@ export function humanAge(minutes: number | null): string {
 export function conclusionClass(value: string | null | undefined): string {
   if (!value) return "text-gray-500";
   const v = String(value).toLowerCase();
-  if (v === "success" || v === "succeeded") return "text-emerald-700";
+  if (v === "success" || v === "succeeded") return "text-[var(--gt-admin-sky)]";
   if (
     v === "failure" ||
     v === "failed" ||
