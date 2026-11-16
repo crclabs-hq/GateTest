@@ -50,7 +50,6 @@ const DESIGN = hue.parseDesignTokens(read(ROOT, 'DESIGN.md'));
 const RATCHET = Object.freeze({
   'compliance/page.tsx': 20,
   'feedback/page.tsx': 5,
-  'integrations/tallrig/page.tsx': 3,
   'learning/page.tsx': 13,
   'pipeline-trace/formatters.ts': 2,
   'pipeline-trace/LiveScanFeed.tsx': 6,
@@ -540,7 +539,8 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     assert.match(body(tokensCss, '.gt-admin-btn'), /background:\s*var\(--gt-admin-secondary-fill\)/, 'glass secondary');
     // Passed marks are the blue mark, not the accent alias (DESIGN.md: blue means passed).
     assert.match(secrets('_ui/primitives.css'), /\.gt-mk\[data-mark="pass"\] \{ color: var\(--gt-admin-blue-mark\); \}/);
-    assert.match(secrets('secrets/secrets.css'), /\.gs-mark\.dot\.accent \{ background: var\(--gt-admin-blue-mark\); \}/);
+    // The secrets panel's own passed mark is the glossy orb (DESIGN.md section 4), never a flat blue.
+    assert.match(body(secrets('secrets/secrets.css'), '.gs-mark.dot.accent'), /background:\s*var\(--gt-admin-orb\);\s*box-shadow:\s*var\(--gt-admin-orb-glow\)/);
     assert.match(body(tokensCss, '.gt-admin-btn'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
   });
 });
