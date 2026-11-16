@@ -132,3 +132,44 @@ describe('white small text sits on --blue, not --accent (4.19:1)', () => {
     assert.match(CSS, /--blue:\s*#2463eb/);
   });
 });
+
+// ---- The blue lacquer carries white text: every stop must clear 4.5:1 -------
+
+const lin = (c) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+const lum = (hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  return 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+};
+/** WCAG contrast of white against a #rrggbb fill. */
+const whiteOn = (hex) => 1.05 / (lum(hex) + 0.05);
+/** The #rrggbb stops of a linear-gradient declaration. */
+const stopsOf = (gradient) => gradient.match(/#[0-9a-f]{6}\b/gi);
+const tokenValue = (css, name) => {
+  const m = new RegExp(`${name}:\\s*(linear-gradient\\([^;]*\\));`).exec(css);
+  return m && m[1];
+};
+
+describe('--lacquer-blue: white text clears 4.5:1 on every stop (control pair)', () => {
+  it('control: the retired #7da6ff-topped fill fails, so the check can fail', () => {
+    const old = stopsOf('linear-gradient(180deg, #7da6ff 0, #2f6bf0 48%, #1b4fcf 100%)');
+    assert.ok(whiteOn(old[0]) < 3, `old top stop measured ${whiteOn(old[0]).toFixed(2)}`);
+    assert.ok(old.some((s) => whiteOn(s) < 4.5));
+  });
+
+  it('every stop of the real token is at least 4.5:1 under white', () => {
+    const stops = stopsOf(tokenValue(CSS, '--lacquer-blue'));
+    assert.strictEqual(stops.length, 3);
+    for (const s of stops) assert.ok(whiteOn(s) >= 4.5, `${s} is ${whiteOn(s).toFixed(2)}:1`);
+  });
+
+  it('the shine is a separate 8px highlight, not a pale fill stop', () => {
+    assert.match(CSS, /--lacquer-blue-gloss:\s*linear-gradient\(180deg,\s*rgba\(255, 255, 255, 0\.34\),\s*rgba\(255, 255, 255, 0\)\)/);
+    assert.match(CSS, /\.btn-primary::before,[^{]*\{[^}]*height:\s*8px[^}]*var\(--lacquer-blue-gloss\)/);
+    assert.match(CSS, /\.v2-btn-primary:not\(\.v2-btn-white\)::before/);
+  });
+
+  it('guard: #7da6ff does not start any gradient on a white-text button', () => {
+    const bare = CSS.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.doesNotMatch(bare, /#7da6ff/i);
+  });
+});

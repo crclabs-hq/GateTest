@@ -52,7 +52,9 @@
   /* Lacquered buttons */
   --lacquer-white: linear-gradient(180deg, #ffffff 0, #e9f0ff 52%, #c9daff 100%);
   --lacquer-white-shadow: inset 0 1px 0 #ffffff, inset 0 -3px 8px rgba(36, 99, 235, 0.22), 0 14px 34px -10px rgba(125, 166, 255, 0.75);
-  --lacquer-blue: linear-gradient(180deg, #7da6ff 0, #2f6bf0 48%, #1b4fcf 100%);
+  /* White text is 5.4:1 on the first stop (DESIGN.md Buttons). The shine is a separate 8px highlight above the label band. */
+  --lacquer-blue: linear-gradient(180deg, #2360e4 0, #1f58d8 48%, #1b4fcf 100%);
+  --lacquer-blue-gloss: linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0));
   --lacquer-blue-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), inset 0 -3px 8px rgba(3, 8, 26, 0.35), 0 14px 36px -10px rgba(61, 116, 245, 0.95);
   --lacquer-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04));
   --lacquer-sheen: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.55), transparent);

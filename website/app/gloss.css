@@ -64,6 +64,19 @@
   display: inline-block;
 }
 
+.btn-primary::before,
+.v2-btn-primary:not(.v2-btn-white)::before,
+.hero-cta::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  background: var(--lacquer-blue-gloss);
+  pointer-events: none;
+}
+
 .btn-primary:hover,
 .btn-primary:active,
 .v2-btn-primary:hover {
