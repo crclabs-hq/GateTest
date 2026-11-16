@@ -100,7 +100,8 @@ function makeGithubFetch(world = {}) {
     // A Gluecron-hosted load first asks the host's own archive endpoint through
     // fetch. That is a Gluecron request (it may carry the Gluecron credential),
     // not a GitHub one: it is recorded apart so `requests` stays GitHub-only.
-    if (new URL(u).hostname === 'gluecron.com') {
+    // The git host answers on both exact names (renamed Gluecron -> Merjax; merjax.com is the default origin).
+    if (['merjax.com', 'gluecron.com'].includes(new URL(u).hostname)) {
       gluecronRequests.push({ url: u, auth });
       return archiveResponse(404);
     }
@@ -226,7 +227,7 @@ describe('the Gluecron token never reaches a github.com host', () => {
       assert.strictEqual(gh.requests.length, 0, `GitHub must not be asked: ${JSON.stringify(gh.requests)}`);
       assert.deepStrictEqual(gh.requests.map((r) => r.url), []);
       const archiveAsked = gh.gluecronRequests.map((r) => `${r.url} ${r.auth}`);
-      assert.deepStrictEqual(archiveAsked, [`https://gluecron.com/acme/hosted/archive/HEAD.tar.gz Bearer ${secret}`], 'the host archive is asked first, with the Gluecron credential');
+      assert.deepStrictEqual(archiveAsked, [`https://merjax.com/acme/hosted/archive/HEAD.tar.gz Bearer ${secret}`], 'the host archive is asked first, with the Gluecron credential');
 
       // The Gluecron host still gets it, on the ping, the tree and the blob.
       const glcReads = gluecron.requests.filter((r) => /\/(tree|contents)\//.test(r.path));
