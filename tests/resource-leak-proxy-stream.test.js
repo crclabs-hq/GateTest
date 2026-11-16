@@ -183,11 +183,12 @@ describe('proxy-buffers-upstream-body', () => {
   }
   return new Response(up.body, { status: up.status, headers: up.headers });`));
   });
-  it('QUIET: the read is on a clone, the original body is returned', async () => {
+  // Review 2026-11-11: an AWAITED clone read holds the headers back like the original defect (pinned as FIRES
+  // below); the clone idiom that is quiet is the one whose read is not awaited before the answer.
+  it('QUIET: the read is on a clone that is not awaited, the original body is returned', async () => {
     await quiet(wrap(`const up = await fetch(u);
   const copy = up.clone();
-  const txt = await copy.text();
-  log(txt.length);
+  void copy.text().then((txt) => log(txt.length));
   return new Response(up.body, { status: up.status, headers: up.headers });`));
   });
   it('QUIET: test files, and the gatetest-ok suppression with its reason', async () => {
@@ -240,5 +241,125 @@ describe('not checked', () => {
     const checks = await scan({ 'src/broken.ts': 'async function h(u) {\n  const r = await fetch(u);\n  return r.json();\n' });
     const nc = checks.find((c) => c.name === 'resource-leak:proxy-stream-not-checked');
     assert.ok(nc && /src\/broken\.ts/.test(nc.message));
+  });
+});
+
+// ---- changes requested 2026-11-11 on afc38d8c (re-confirmed 2026-11-16) ----
+// A guard counts only when it points the right way: the rules ask what happens to a successful
+// text/event-stream response (ok, status 200, no content-length) and exempt a read only when that
+// response cannot reach it.
+const PROXY_ANSWER = 'return new Response(buf, { status: up.status, headers: up.headers });';
+describe('proxy-buffers-upstream-body: a guard is judged by which way it points', () => {
+  it('QUIET (reproduced 2026-11-16): stream on success, buffer only the error body', async () => {
+    await quiet(wrap(`const res = await fetch(u);
+  if (!res.ok) {
+    const body = await res.text();
+    return new Response(body, { status: res.status });
+  }
+  return new Response(res.body, { status: res.status, headers: res.headers });`));
+  });
+  it('FIRES (reproduced 2026-11-16): an inverted type test buffers everything but JSON, streams included', async () => {
+    await fires(wrap(`const up = await fetch(u);
+  const ct = up.headers.get("content-type") ?? "";
+  if (ct !== "application/json") {
+    const buf = await up.text();
+    ${PROXY_ANSWER}
+  }
+  return up;`), A);
+  });
+  it('FIRES: a specific literal OR-ed with a text/ prefix still admits streams', async () => {
+    await fires(wrap(`const up = await fetch(u);
+  const ct = up.headers.get("content-type") ?? "";
+  if (ct.includes("text/html") || ct.startsWith("text/")) {
+    const buf = await up.arrayBuffer();
+    ${PROXY_ANSWER}
+  }
+  return up;`), A);
+  });
+  it('FIRES: the read sits inside the event-stream branch', async () => {
+    await fires(wrap(`const up = await fetch(u);
+  const ct = up.headers.get("content-type") ?? "";
+  if (ct.includes("text/event-stream")) {
+    const buf = await up.arrayBuffer();
+    ${PROXY_ANSWER}
+  }
+  return up;`), A);
+  });
+  it('FIRES: a content-length check with the read in both branches', async () => {
+    await fires(wrap(`const up = await fetch(u);
+  const len = Number(up.headers.get("content-length"));
+  if (len > 1000000) {
+    const buf = await up.arrayBuffer();
+    ${PROXY_ANSWER}
+  } else {
+    const buf = await up.arrayBuffer();
+    ${PROXY_ANSWER}
+  }`), A);
+  });
+  it('FIRES: the length checked is the request\'s, not the upstream\'s', async () => {
+    await fires(wrap(`const up = await fetch(u);
+  const len = Number(req.headers.get("content-length"));
+  if (len > 0 && len < 1000000) {
+    const buf = await up.arrayBuffer();
+    ${PROXY_ANSWER}
+  }
+  return up;`), A);
+  });
+  it('FIRES: an early exit only for a large length (a stream has none and falls through)', async () => {
+    await fires(wrap(`const up = await fetch(u);
+  const len = up.headers.get("content-length");
+  if (len && Number(len) > 1000000) return up;
+  const buf = await up.arrayBuffer();
+  ${PROXY_ANSWER}`), A);
+  });
+  it('FIRES: a clone read awaited before the answer holds the headers back; QUIET when it is not awaited', async () => {
+    await fires(wrap(`const up = await fetch(u);
+  const copy = up.clone();
+  const txt = await copy.text();
+  log(txt.length);
+  return new Response(up.body, { status: up.status, headers: up.headers });`), A);
+    await quiet(wrap(`const up = await fetch(u);
+  const copy = up.clone();
+  copy.text().then((txt) => log(txt.length));
+  return new Response(up.body, { status: up.status, headers: up.headers });`));
+  });
+  it('QUIET: an upstream status reported inside a health-check body is not forwarding', async () => {
+    await quiet(wrap(`const up = await fetch(u);
+  const txt = await up.text();
+  return new Response(JSON.stringify({ upstream: up.status, bytes: txt.length }), { status: 200 });`));
+  });
+});
+
+describe('fetch-timeout-covers-stream: reading in place and clearing on every path', () => {
+  it('QUIET: a reader loop that accumulates and sends once afterwards reads in place', async () => {
+    await quiet(wrap(`const res = await fetch(u, { signal: AbortSignal.timeout(9000) });
+  const reader = res.body.getReader();
+  const parts = [];
+  while (true) { const { value, done } = await reader.read(); if (done) break; parts.push(value); }
+  out.write(Buffer.concat(parts));`, 'async function h(u, out)'), 'src/r.js');
+  });
+  it('FIRES: a reader loop that writes each chunk onward', async () => {
+    await fires(wrap(`const res = await fetch(u, { signal: AbortSignal.timeout(9000) });
+  const reader = res.body.getReader();
+  while (true) { const { value, done } = await reader.read(); if (done) break; out.write(value); }`, 'async function h(u, out)'), B, 'src/r.js');
+  });
+  it('FIRES: a timer cleared only on the error path', async () => {
+    await fires(wrap(`const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 30000);
+  let res;
+  try { res = await fetch(u, { signal: ctl.signal }); } catch (e) { clearTimeout(t); throw e; }
+  return new Response(res.body, { status: res.status });`), B);
+  });
+});
+
+describe('proxy-stream rules: work is linear in the function', () => {
+  const { assertNotSuperlinear } = require('./helpers/bounded-work');
+  const { scanProxyStream } = require('../src/modules/resource-leak-proxy-stream');
+  it('a function holding a long object literal (no = or ;) is scanned in linear time', async () => {
+    await assertNotSuperlinear(assert, 'object literal', (n) => {
+      const src = 'async function h(u) {\n  const r = await fetch(u);\n  const t = await r.text();\n  const big = {'
+        + Array.from({ length: n }, (_, i) => ` k${i}: ${i}`).join(',') + ' };\n  return new Response(t, { status: r.status });\n}\n';
+      return () => scanProxyStream(src, 'src/a.ts');
+    }, { sizes: [1000, 8000] });
   });
 });

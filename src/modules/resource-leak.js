@@ -187,7 +187,7 @@ class ResourceLeakModule extends BaseModule {
     if (this._proxyNotChecked.length) {
       result.addCheck('resource-leak:proxy-stream-not-checked', true, {
         severity: 'info',
-        message: `Proxy-stream rules not checked in ${this._proxyNotChecked.length} file(s) (braces did not balance): ${this._proxyNotChecked.slice(0, 5).join(', ')}`,
+        message: `Proxy-stream rules not checked in ${this._proxyNotChecked.length} file(s) (braces did not balance, or the file needed more work than the budget): ${this._proxyNotChecked.slice(0, 5).join(', ')}`,
       });
     }
 
