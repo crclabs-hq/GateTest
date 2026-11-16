@@ -29,6 +29,7 @@ function ignored(p) {
 describe('agent artifacts are ignored without any global gitignore', () => {
   const MUST_IGNORE = [
     'CLAUDE.local.md',
+    '.claude/settings.local.json',
     '.aider.chat.history.md',
     '.aider.conf.yml',
     '.cursor/mcp.json',

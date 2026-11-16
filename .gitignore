@@ -51,6 +51,7 @@ website/app/data/tallrig-push-events.jsonl
 # ignore. Anchored to the root so plugins/claude-code/.mcp.json, which is
 # committed on purpose, stays tracked.
 CLAUDE.local.md
+/.claude/settings.local.json
 .aider*
 .cursor/mcp.json
 /.mcp.json
