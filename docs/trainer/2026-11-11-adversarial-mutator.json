@@ -1,0 +1,200 @@
+{
+  "generatedAt": "2026-11-11T03:04:56.699Z",
+  "repoRoot": "/warm/jobs/gluecron-job-LSc4bT/checkout",
+  "suite": "quick",
+  "files": 6,
+  "notChecked": [],
+  "terminated": null,
+  "recoveredFromSidecar": [],
+  "gateRuns": 24,
+  "mutationsTried": 18,
+  "mutationsCaught": 0,
+  "caughtByLint": 0,
+  "invalidMutants": 0,
+  "mutationsErrored": 0,
+  "caught": [],
+  "lintCaught": [],
+  "coverageHoles": [
+    {
+      "file": "src/ai-loop.js",
+      "line": 46,
+      "operator": "math-add",
+      "before": "console.log('  Scanning: ' + url);",
+      "after": "console.log('  Scanning: ' - url);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 68,
+      "operator": "boundary-lt",
+      "before": "while (queue.length > 0 && visited.size < MAX_PAGES) {",
+      "after": "while (queue.length > 0 && visited.size <= MAX_PAGES) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 70,
+      "operator": "or-to-and",
+      "before": "if (!pageUrl || visited.has(pageUrl)) continue;",
+      "after": "if (!pageUrl && visited.has(pageUrl)) continue;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/operator-cli.js",
+      "line": 55,
+      "operator": "remove-return",
+      "before": "if (pkgScriptsCache.has(dir)) return pkgScriptsCache.get(dir);",
+      "after": "if (pkgScriptsCache.has(dir)) return void pkgScriptsCache.get(dir);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/operator-cli.js",
+      "line": 59,
+      "operator": "negate-conditional",
+      "before": "if (pkg && pkg.scripts && typeof pkg.scripts === 'object') text = Object.values(pkg.scripts).join('\\n');",
+      "after": "if (pkg && pkg.scripts && typeof pkg.scripts !== 'object') text = Object.values(pkg.scripts).join('\\n');",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/operator-cli.js",
+      "line": 62,
+      "operator": "remove-return",
+      "before": "return text;",
+      "after": "return void text;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-param-validator.js",
+      "line": 41,
+      "operator": "math-sub",
+      "before": "const indent  = line.length - trimmed.length;",
+      "after": "const indent  = line.length + trimmed.length;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-param-validator.js",
+      "line": 49,
+      "operator": "and-to-or",
+      "before": "if (inOnSection && /workflow_call\\s*:/.test(trimmed)) {",
+      "after": "if (inOnSection || /workflow_call\\s*:/.test(trimmed)) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-param-validator.js",
+      "line": 52,
+      "operator": "and-to-or",
+      "before": "if (inWorkflowCall && /^inputs\\s*:/.test(trimmed)) {",
+      "after": "if (inWorkflowCall || /^inputs\\s*:/.test(trimmed)) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/gitlab-reporter.js",
+      "line": 28,
+      "operator": "remove-return",
+      "before": "function sha(s) { return crypto.createHash('sha256').update(s).digest('hex'); }",
+      "after": "function sha(s) { return void crypto.createHash('sha256').update(s).digest('hex'); }",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/gitlab-reporter.js",
+      "line": 32,
+      "operator": "remove-return",
+      "before": "return Boolean(meta && meta.securitySeverity && Array.isArray(meta.tags) && meta.tags.includes('security'));",
+      "after": "return void Boolean(meta && meta.securitySeverity && Array.isArray(meta.tags) && meta.tags.includes('security'));",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/gitlab-reporter.js",
+      "line": 41,
+      "operator": "and-to-or",
+      "before": "const threshold = summary && summary.confidenceThreshold;",
+      "after": "const threshold = summary || summary.confidenceThreshold;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/fp-trend.js",
+      "line": 37,
+      "operator": "remove-return",
+      "before": "if (!timestamp) return null;",
+      "after": "if (!timestamp) return void null;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/fp-trend.js",
+      "line": 38,
+      "operator": "negate-conditional",
+      "before": "const t = typeof timestamp === 'number' ? timestamp : new Date(timestamp).getTime();",
+      "after": "const t = typeof timestamp !== 'number' ? timestamp : new Date(timestamp).getTime();",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/fp-trend.js",
+      "line": 39,
+      "operator": "remove-return",
+      "before": "if (Number.isNaN(t)) return null;",
+      "after": "if (Number.isNaN(t)) return void null;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/rule-based-fixer-loader.js",
+      "line": 48,
+      "operator": "or-to-and",
+      "before": "const raw = (envVar || process.env.GATETEST_LOAD_AUTO_RULES || '').trim();",
+      "after": "const raw = (envVar && process.env.GATETEST_LOAD_AUTO_RULES && '').trim();",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/rule-based-fixer-loader.js",
+      "line": 49,
+      "operator": "remove-return",
+      "before": "if (!raw) return { enabled: false, allowAll: false, names: new Set() };",
+      "after": "if (!raw) return void { enabled: false, allowAll: false, names: new Set() };",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/rule-based-fixer-loader.js",
+      "line": 50,
+      "operator": "negate-conditional",
+      "before": "if (raw === '0' || raw.toLowerCase() === 'false' || raw.toLowerCase() === 'off') {",
+      "after": "if (raw !== '0' || raw.toLowerCase() !== 'false' || raw.toLowerCase() !== 'off') {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    }
+  ],
+  "errors": []
+}
