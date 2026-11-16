@@ -82,11 +82,70 @@ function addedAssertionPools(prepared) {
     p.sign.forEach((sg, i) => {
       if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i])) {
         const tokens = new Set(tokensOf(p.raw[i]));
-        pools.get(p.file).push({ tokens, size: tokens.size, used: false, hunk: p.hunk, at: i });
+        pools.get(p.file).push({ tokens, size: tokens.size, used: false, hunk: p.hunk, at: i, raw: p.raw[i].trim() });
       }
     });
   }
   return pools;
+}
+
+const SPECIFIC_LITERAL_LEN = 8;
+const BARE_WORD_RE = /^[A-Za-z]+$|^\d+$/;
+// A regex argument (`/body/flags`), as the assertion's own raw text shows it. Never a quoted string: `"data-state", "cannot-tell"`
+// is on a dozen unrelated lines, so a string says nothing about WHICH element the removed line asserted on.
+const LITERAL_RE = /\/((?:[^/\\\n]|\\.)+)\/[a-z]*(?=\s*[,)])/g;
+const NEGATED_CALL_RE = /doesNot|\.not\b|\bnot(?:Equal|Strict|Deep|Match|Ok|Includes)|\bisNot/;
+
+/** The specific regex sources of an assertion: at least 8 characters and not a bare word. */
+function specificLiterals(raw) {
+  const out = [];
+  for (const m of raw.matchAll(LITERAL_RE)) {
+    const body = m[1];
+    if (body.length >= SPECIFIC_LITERAL_LEN && !BARE_WORD_RE.test(body)) out.push(body);
+  }
+  return out;
+}
+
+/**
+ * Does an added assertion of this file carry the removed one on, by the removed assertion's OWN text?
+ * (1) the same text up to whitespace: a re-indented line, a line moved into a loop or a successor test;
+ * (2) every specific regex source of the removed line sits inside the added line, same polarity: the same
+ * pattern kept or made stricter, against a renamed subject. Never "the file was touched" or "tests were
+ * added": the evidence is a line this diff adds that holds what the removed line asserted. A literal that
+ * got shorter or a different attribute is NOT carried on, and stays a finding.
+ */
+function survivesVerbatim(entry, removedRaw, literals, exact) {
+  const squash = (s) => s.replace(/\s+/g, '');
+  if (exact) return squash(entry.raw) === squash(removedRaw);
+  if (!literals.length || NEGATED_CALL_RE.test(entry.raw) !== NEGATED_CALL_RE.test(removedRaw)) return false;
+  return literals.every((l) => entry.raw.includes(l));
+}
+
+/**
+ * Every removed assertion whose own text an added assertion of the same file still holds (identical text
+ * first, so a looser match never takes a line an exact one needs). Returns `hunk -> Set(i)`. Each added line
+ * vouches for ONE removal and is then spent everywhere (`used`, and `spent` for the in-run and far paths):
+ * one added line settles one removal, however it is found.
+ */
+function settleSurvivors(prepared, pools, spent) {
+  const settled = new Map();
+  const done = (p, i) => settled.get(p.hunk)?.has(i);
+  for (const exact of [true, false]) {
+    for (const p of prepared) {
+      if (!p.lang || p.deletedFile) continue;
+      for (let i = 0; i < p.size; i += 1) {
+        if (p.sign[i] !== '-' || done(p, i) || !isAssertion(p, i) || NEUTERED_RE.test(p.code[i])) continue;
+        const literals = specificLiterals(p.raw[i]);
+        const hit = (pools.get(p.file) || []).find((e) => !e.used && survivesVerbatim(e, p.raw[i].trim(), literals, exact));
+        if (!hit) continue;
+        hit.used = true;
+        spentIn(spent, hit.hunk).add(hit.at);
+        if (!settled.has(p.hunk)) settled.set(p.hunk, new Set());
+        settled.get(p.hunk).add(i);
+      }
+    }
+  }
+  return settled;
 }
 
 /**
@@ -272,12 +331,15 @@ function collectAssertions(prepared, out) {
   const pools = addedAssertionPools(prepared);
   const helpers = addedAssertionHelpers(prepared);
   const spent = new Map();
+  const survivors = settleSurvivors(prepared, pools, spent);
   for (const p of prepared) {
     if (!p.lang || p.deletedFile) continue;
     const used = spentIn(spent, p.hunk);
     const reserved = inRunPartners(out, p);
     for (let i = 0; i < p.size; i += 1) {
       if (p.sign[i] !== '-' || !isAssertion(p, i)) continue;
+      // Its own text is still asserted by a line this diff adds to the file: not removed, moved.
+      if (survivors.get(p.hunk)?.has(i)) { claim(out.claimed, p, i); continue; }
       const j = own.judge(out, p, i, used, reserved);
       // The whole test went (test-count-drop says so once, at its opener) and nothing asserts on this
       // line's subject in its place: the older per-assertion warning inside it has nothing to add.
