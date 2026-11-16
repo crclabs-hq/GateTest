@@ -42,7 +42,14 @@ describe('admin tabs — TabDef carries live problem state', () => {
     assert.match(tabsSrc, /role="tablist"/);
     assert.match(tabsSrc, /role="tab"/);
     for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) assert.match(tabsSrc, new RegExp(`"${key}"`));
-    assert.match(tabsSrc, /aria-controls=\{panelDomId\(t\.id\)\}/);
+    // aria-controls only on the SELECTED tab: only the selected panel is rendered (each tab fetches when it
+    // opens), and aria-controls must name an element that exists. Rendering every panel hidden would make
+    // every tab fetch at load.
+    assert.match(tabsSrc, /aria-controls=\{selected \? panelDomId\(t\.id\) : undefined\}/);
+    assert.doesNotMatch(tabsSrc, /aria-controls=\{panelDomId/);
+    assert.match(panelSrc, /<GlassTabPanel id=\{activeTab\}>/);
+    assert.match(tabsSrc, /data-more-left/);
+    assert.match(tabsSrc, /scrollIntoView/);
     assert.match(tabsSrc, /role="tabpanel"/);
     assert.match(tabsSrc, /aria-labelledby=\{tabDomId\(id\)\}/);
     assert.match(tabsSrc, /tabIndex=\{selected \? 0 : -1\}/);

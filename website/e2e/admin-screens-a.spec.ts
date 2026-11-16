@@ -151,6 +151,11 @@ test.describe("Triage", () => {
     await expect(verdict.locator(".gt-a-pill", { hasText: "high confidence" })).toBeVisible();
     await expect(verdict).toContainText("The server answers 5xx on every probe");
     await expect(page.locator('section[aria-label="server layer"] span[data-mark=failed]')).toContainText("Failed to run");
+    // A layer that failed to run counted nothing: no zeros. A layer that ran clean prints its counts.
+    await expect(page.locator('section[aria-label="server layer"]')).not.toContainText("0 issues");
+    await expect(page.locator('section[aria-label="server layer"]')).not.toContainText("failed modules");
+    await expect(page.locator('section[aria-label="server layer"]')).toContainText("HTTP 502 from the upstream");
+    await expect(page.locator('section[aria-label="browser layer"]')).toContainText("1 issues");
     await expect(page.locator('section[aria-label="source layer"] span[data-mark=pass]')).toContainText("Ran");
     await expect(page.locator('section[aria-label="source layer"] span[data-mark=blocker]')).toContainText("errorSwallow");
     await expect(page.locator(".gt-tr-fleet [role=alert]")).toContainText("No number is shown because none was read");
@@ -194,11 +199,51 @@ test.describe("Overview tabs", () => {
     await expect(tabs.first()).toBeFocused();
     await page.keyboard.press("ArrowRight");
     const id = await tabs.nth(1).getAttribute("id");
+    // aria-controls only on the selected tab, and it names a panel that exists; inactive tabs name nothing.
     await expect(tabs.nth(1)).toHaveAttribute("aria-controls", /gt-tabpanel-/);
+    await expect(page.locator("[role=tab][aria-controls]")).toHaveCount(1);
+    const controls = await tabs.nth(1).getAttribute("aria-controls");
+    await expect(page.locator(`[id="${controls}"]`)).toHaveCount(1);
     await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", id!);
     await page.keyboard.press("a"); // a letter is not a tablist key
     await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
   });
+
+  for (const vp of VIEWPORTS) {
+    test(`@ ${vp.width}x${vp.height}: the tab strip scrolls inside itself, fades the side with more tabs, keeps a keyboard-chosen tab in view, and the page never scrolls sideways`, async ({ page }) => {
+      await page.setViewportSize(vp);
+      await page.goto("/admin");
+      const wrap = page.locator(".gt-tabs-wrap");
+      const strip = page.locator(".gt-tabs");
+      await expect(wrap).toBeVisible();
+      const m = () => strip.evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth, sl: el.scrollLeft }));
+      const first = await m();
+      expect(first.sw, "ten tabs do not fit at this width: the strip scrolls").toBeGreaterThan(first.cw);
+      expect(await page.locator(".gt-tab").evaluateAll((els) => new Set(els.map((e) => Math.round(e.getBoundingClientRect().top))).size), "one row, never wrapped").toBe(1);
+      await expect(wrap).toHaveAttribute("data-more-right", "true");
+      await expect(wrap).not.toHaveAttribute("data-more-left", /.*/);
+      const tabs = page.getByRole("tab");
+      await tabs.first().focus();
+      await page.keyboard.press("End");
+      const last = tabs.last();
+      await expect(last).toHaveAttribute("aria-selected", "true");
+      await expect(wrap).toHaveAttribute("data-more-left", "true");
+      await expect(wrap).not.toHaveAttribute("data-more-right", /.*/);
+      await expect
+        .poll(() =>
+          last.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const s = el.parentElement!.getBoundingClientRect();
+            return r.left >= s.left - 1 && r.right <= s.right + 1;
+          }),
+          { message: "the tab chosen by keyboard is fully inside the strip" },
+        )
+        .toBe(true);
+      expect((await m()).sl).toBeGreaterThan(0);
+      const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(spill, "the page itself never scrolls sideways").toBeLessThanOrEqual(1);
+    });
+  }
 
   test("the headline gradient is on the page title and the Overview verdict sentence, nothing else", async ({ page }) => {
     await page.goto("/admin");

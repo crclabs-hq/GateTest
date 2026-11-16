@@ -68,11 +68,14 @@ function LayerCard({ name, layer, open, onToggle }: { name: string; layer: Layer
             {layer.error}
           </p>
         )}
-        <p className="gt-tr-counts">
-          <b>{layer.totalIssues}</b> issues · <b>{layer.failedModules}</b> failed modules
-        </p>
+        {/* A layer that failed to run counted nothing: its zeros were never measured, so no count is shown. */}
+        {layer.ok && (
+          <p className="gt-tr-counts">
+            <b>{layer.totalIssues}</b> issues · <b>{layer.failedModules}</b> failed modules
+          </p>
+        )}
         <ModuleList layer={layer} />
-        {noDetail ? (
+        {noDetail && layer.ok ? (
           <p className="gt-a-none">
             <Mark kind="notrun" />
             <span>No findings returned.</span>

@@ -83,20 +83,46 @@
 .gt-ov-open { margin: 10px 0 0; }
 
 /* ---- the in-page section tabs (GlassTabs.tsx): glass pills, a lit current one */
-.gt-tabs {
-  display: flex;
-  gap: 6px;
+/* The wrap is the glass pill and clips the strip; the strip scrolls inside
+   it. An edge fade (navy over the glass) shows on each side that has more tabs. */
+.gt-tabs-wrap {
+  position: relative;
   margin: 0 0 20px;
-  padding: 6px;
-  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid var(--gt-admin-panel-line);
   border-radius: var(--gt-admin-radius-pill);
   background: var(--gt-admin-glass);
   box-shadow: var(--gt-admin-glass-shadow);
   -webkit-backdrop-filter: var(--gt-admin-blur);
   backdrop-filter: var(--gt-admin-blur);
-  scrollbar-width: thin;
+  overflow: hidden;
 }
+.gt-tabs-wrap::before,
+.gt-tabs-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 36px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.gt-tabs-wrap::before { left: 0; background: linear-gradient(90deg, var(--gt-admin-navy-1), transparent); }
+.gt-tabs-wrap::after { right: 0; background: linear-gradient(270deg, var(--gt-admin-navy-1), transparent); }
+.gt-tabs-wrap[data-more-left]::before,
+.gt-tabs-wrap[data-more-right]::after { opacity: 1; }
+.gt-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.gt-tabs::-webkit-scrollbar { display: none; }
 .gt-tab {
   flex: none;
   display: inline-flex;
@@ -145,5 +171,5 @@
 .gt-tabpanel:focus-visible { outline-offset: 4px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .gt-tab { transition: none; }
+  .gt-tab, .gt-tabs-wrap::before, .gt-tabs-wrap::after { transition: none; }
 }

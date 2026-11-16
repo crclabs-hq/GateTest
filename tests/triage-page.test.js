@@ -194,6 +194,15 @@ test("triage copy: the plain-text export names the verdict, every layer, every m
   assert.doesNotMatch(text, /^#/m);
 });
 
+test("triage page: a layer that failed to run shows no counts (control pair)", () => {
+  const src = read("LayerCards.tsx");
+  // The line that must be there: a layer that ran prints its counts.
+  assert.match(src, /\{layer\.ok && \(\s*<p className="gt-tr-counts">[\s\S]*?issues[\s\S]*?failed modules/);
+  // The idiom beside it that must stay quiet: no unguarded counts line, and no "No findings returned" for a failed layer.
+  assert.equal((src.match(/gt-tr-counts/g) || []).length, 1, "one counts line, and it is guarded");
+  assert.match(src, /noDetail && layer\.ok/);
+});
+
 test("triage page: dark glass, not the retired light slab: one glass card per part, no light utilities", () => {
   // Replaces the light-theme assertions (bg-gray-50, bg-white shadow-sm): the admin is dark only.
   const page = fs.readFileSync(PAGE_PATH, "utf8");
