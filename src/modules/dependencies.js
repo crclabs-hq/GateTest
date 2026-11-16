@@ -13,7 +13,7 @@
  *   - typosquats of popular npm / PyPI names (offline, dated list)
  *   - lockfile drift (package.json vs package-lock.json / yarn.lock / pnpm-lock.yaml)
  *   - malware-shaped install scripts in packages already in node_modules
- *     (OSV `MAL-` advisories are matched by the cve-feed module)
+ *     (OSV `MAL-` advisories are matched by src/modules/cve-feed.js, which is NOT registered, so they are not checked)
  *
  * Zero dependencies, zero network calls (nothing is installed or executed). This is pattern + heuristic only —
  * the paid-for network CVE lookups are the `security` module's job.
@@ -29,6 +29,7 @@ const BaseModule = require('./base-module');
 const { checkTyposquat } = require('../core/supply-chain/typosquat');
 const { scanInstallScripts } = require('../core/supply-chain/install-scripts');
 const { npmLockDrift, yarnLockDrift, pnpmLockDrift } = require('../core/supply-chain/lockfile-drift');
+const { presentButUnread } = require('../core/tree-coverage');
 const { parsePolicy, judge, lockfilePackages, manifestPackages, LOCKFILES } = require('../core/supply-chain/policy');
 
 // ---------------------------------------------------------------------------
@@ -69,6 +70,7 @@ class DependenciesModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const manifests = this._discoverManifests(projectRoot);
     this._checkPolicy(manifests, projectRoot, config, result);
@@ -85,6 +87,12 @@ class DependenciesModule extends BaseModule {
     result.addCheck('dependencies:scanning', true, {
       severity: 'info',
       message: `Scanning ${manifests.length} manifest file(s): ${manifests.map((m) => m.kind).join(', ')}`,
+    });
+
+    // Doctrine 6: a clean result here is hygiene only, never an advisory scan.
+    result.addCheck('dependencies:advisories:not-checked', true, {
+      severity: 'info',
+      message: 'known-vulnerability advisories: not checked by this module',
     });
 
     for (const manifest of manifests) {
@@ -542,7 +550,11 @@ class DependenciesModule extends BaseModule {
     let lockfiles = 0;
     for (const file of Object.keys(LOCKFILES)) {
       const full = path.join(projectRoot, file);
-      if (!fs.existsSync(full)) continue;
+      if (!fs.existsSync(full)) {
+        // In the repository but not read (a hosted loader drops lockfiles): named, never a quiet pass.
+        if (presentButUnread(this._cfg, [file]).length) skipped.push(`${file} (in the repository, not read)`);
+        continue;
+      }
       const list = lockfilePackages(file, fs.readFileSync(full, 'utf-8'));
       if (list.notChecked) { skipped.push(`${file} (${list.notChecked})`); continue; }
       lockfiles += 1;
@@ -650,7 +662,17 @@ class DependenciesModule extends BaseModule {
     let any = false;
     for (const [file, drift] of lockfiles) {
       const full = path.join(projectRoot, file);
-      if (!fs.existsSync(full)) continue;
+      if (!fs.existsSync(full)) {
+        if (presentButUnread(this._cfg, [file]).length) {
+          any = true;
+          result.addCheck(`dependencies:lockfile-drift:not-checked:${file}`, true, {
+            severity: 'info',
+            file,
+            message: `lockfile drift: not checked for ${file} (in the repository, not read by this scan)`,
+          });
+        }
+        continue;
+      }
       any = true;
       const found = drift(pkg, fs.readFileSync(full, 'utf-8'));
       if (found.notChecked) {
@@ -712,12 +734,12 @@ class DependenciesModule extends BaseModule {
     if (!manifest.lockfiles || manifest.lockfiles.length === 0) return;
     const found = manifest.lockfiles.some((lf) => fs.existsSync(path.join(projectRoot, lf)));
     if (!found) {
-      result.addCheck(`dependencies:no-lockfile:${manifest.kind}:${manifest.rel}`, false, {
+      this._absence(result, this._cfg, `dependencies:no-lockfile:${manifest.kind}:${manifest.rel}`, {
         severity: 'warning',
         file: manifest.rel,
         message: `${manifest.rel} has no matching lockfile (${manifest.lockfiles.join(' / ')}) — builds are non-reproducible`,
         suggestion: `Generate and commit a lockfile so every CI run uses the same versions.`,
-      });
+      }, 'lockfile', manifest.lockfiles);
     }
   }
 }

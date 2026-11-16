@@ -101,11 +101,12 @@ function namesLive(rel, text, needle) {
 /**
  * @param {string} projectRoot
  * @param {(rel: string) => boolean} isTestPath
+ * @param {{ incomplete?: boolean }} [opts]  the tree was declared partial (src/core/tree-coverage.js): a user of the credentials may be in an unread file, so nothing is proven
  * @returns {{ proven: boolean, files: string[], reason: string }}
  *   `files`: the unreferenced key and certificate files (repo-relative) when proven.
  */
-function unusedTlsCredentials(projectRoot, isTestPath) {
-  const { sources, blind } = readProjectTexts(projectRoot);
+function unusedTlsCredentials(projectRoot, isTestPath, opts = {}) {
+  const { sources, blind } = readProjectTexts(projectRoot, undefined, { incomplete: Boolean(opts && opts.incomplete) });
   if (blind) return { proven: false, files: [], reason: 'a file of the repository could not be read, so a user of the credentials could be hiding' };
   const gitignore = (sources.find((s) => s.rel === '.gitignore') || { text: '' }).text;
   const candidates = sources.filter((s) => CREDENTIAL_EXT_RE.test(s.rel) && !isTestPath(s.rel) && !isIllustrationPath(s.rel.toLowerCase()) && !gitignored(s.rel, gitignore) && !isClientCredential(s.rel));

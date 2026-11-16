@@ -127,6 +127,7 @@ export default function UsagePage() {
           <p className="text-muted text-sm mb-8">
             Scans, fixes, AI tokens and estimated cost across every surface — BYOK and metered runs listed separately.
           </p>
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- API route, needs a full navigation (OAuth redirect) */}
           <a href="/api/auth/github" className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold">
             Sign in with GitHub
           </a>

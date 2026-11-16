@@ -73,6 +73,7 @@ class DataIntegrityModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
 
     // One walk for both migration rules, by the shared convention
@@ -680,11 +681,11 @@ class DataIntegrityModule extends BaseModule {
     if (hasDbOps) {
       const hasBackup = backupIndicators.some(f => fs.existsSync(path.join(projectRoot, f)));
       if (!hasBackup) {
-        result.addCheck('data:backup', false, {
+        this._absence(result, this._cfg, 'data:backup', {
           severity: 'info',
           message: 'Database operations detected but no backup/restore scripts',
           suggestion: 'Add backup and restore scripts for disaster recovery',
-        });
+        }, 'backup-scripts');
       }
     }
   }

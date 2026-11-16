@@ -122,6 +122,7 @@ export default async function StatusPage() {
               </>
             }
             actions={
+              // eslint-disable-next-line @next/next/no-html-link-for-pages -- API route, needs a full navigation (JSON view)
               <a href="/api/status/public" className="v2-btn">JSON &rarr;</a>
             }
           />

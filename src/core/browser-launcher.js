@@ -61,9 +61,20 @@ function waitDisconnected(browser, ms, timers) {
   try { connected = browser.isConnected(); } catch { return Promise.resolve(); } // error-ok — a dead handle is a disconnected one
   if (!connected) return Promise.resolve();
   return new Promise((resolve) => {
-    const t = timers.setTimeout(resolve, ms);
+    let t = null;
+    const onDisconnected = () => { timers.clearTimeout(t); resolve(); };
+    const detach = () => {
+      const off = typeof browser.off === 'function' ? browser.off : browser.removeListener;
+      if (typeof off === 'function') { try { off.call(browser, 'disconnected', onDisconnected); } catch { /* error-ok — a handle that cannot detach is already dead */ } }
+    };
+    t = timers.setTimeout(() => { detach(); resolve(); }, ms);
     if (t && t.unref) t.unref();
-    browser.once('disconnected', () => { timers.clearTimeout(t); resolve(); });
+    try {
+      browser.once('disconnected', onDisconnected);
+    } catch {
+      timers.clearTimeout(t); // error-ok — no event to wait for: carry on to the removal; close()'s own outcome is what the caller sees
+      resolve();
+    }
   });
 }
 

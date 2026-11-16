@@ -345,7 +345,7 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
   // what ships (django tests/backends/*/test_creation.py patch
   // `_execute_create_test_db` by name with mock.patch.object).
   let texts = null;
-  const repo = { projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => isTestFile(spec, rel)))) };
+  const repo = { projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => isTestFile(spec, rel), { incomplete: options.incomplete === true }))) };
 
   for (const file of files) {
     let content;

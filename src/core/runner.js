@@ -1999,6 +1999,10 @@ class GateTestRunner extends EventEmitter {
         deferredCount: budgetDeferredCount,
         deferred: this._budgetDeferredModules.slice(),
       },
+      // Tree coverage (src/core/tree-coverage.js): non-null only when this run
+      // was given a tree declared incomplete (a hosted scan over a capped file
+      // read). Absence findings were then reported as not checked, not filed.
+      coverage: require('./tree-coverage').publicCoverage(this.options),
       slowestModules,
       // KI #112 (issue #633): `.gatetest.json` keys nothing reads used to be
       // a stderr-only warning, invisible to `--format json` and the PR

@@ -8,6 +8,11 @@
  * - DATABASE_URL points at a host under the reserved `.invalid` TLD; the
  *   same preload answers the Neon HTTP protocol for it from a JSON file, and
  *   refuses to switch on for any other database or a non-localhost site.
+ *   GATETEST_DB_DRIVER=neon keeps that host on the Neon HTTP driver: since
+ *   GT-4.4 (app/lib/db-driver.js) a host that is not Neon's gets the `pg`
+ *   TCP driver, which no fetch preload can answer — every query then failed
+ *   with "getaddrinfo ENOTFOUND db.e2e.invalid" (Website E2E nightly run 21,
+ *   2026-11-11; tests/e2e-fake-database.test.js).
  * - SESSION_SECRET is a fixed test value, not a credential: it signs the test
  *   session cookie and, with no GATETEST_SHARE_SIGNING_KEY, the share links
  *   the spec mints, exactly as on a real box.
@@ -71,6 +76,7 @@ export function e2eServerEnv(baseUrl: string, port: number, inherited: NodeJS.Pr
     GITHUB_CLIENT_ID: "e2e-github-client-id",
     GITHUB_CLIENT_SECRET: "e2e-github-client-secret",
     DATABASE_URL: "postgresql://e2e:e2e@db.e2e.invalid/gatetest",
+    GATETEST_DB_DRIVER: "neon",
     GATETEST_SHARE_SIGNING_KEY: "",
   };
 }

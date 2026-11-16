@@ -6,6 +6,7 @@
  * cannot drift from what production panels render.
  */
 
+import Link from "next/link";
 import type { AdminRead } from "../../lib/admin-fetch";
 import { classifyRead, failedTransport } from "../../lib/admin-fetch";
 import {
@@ -78,7 +79,7 @@ function FixturePanels({ now }: { now: number }) {
         {render}
       </Panel>
       <Panel title="Failed" view={fixtureView(failed)} what="the scans table">{render}</Panel>
-      <Panel title="Cannot tell" view={fixtureView(cannot)} cannotTell={{ explain: "Either this deployment has no database, or its address is missing — this panel cannot decide.", action: <a className="gt-admin-btn" href="/admin/secrets">Open secrets</a> }}>
+      <Panel title="Cannot tell" view={fixtureView(cannot)} cannotTell={{ explain: "Either this deployment has no database, or its address is missing — this panel cannot decide.", action: <Link className="gt-admin-btn" href="/admin/secrets">Open secrets</Link> }}>
         {render}
       </Panel>
       <Panel title="Failed: timeout" view={fixtureView(timeout)} what="the scans table">{render}</Panel>
