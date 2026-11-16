@@ -19,7 +19,7 @@ This is the work list for the 2026-11-16 redesign changeover to the glossy finis
    - 4.11 [ ] Ops app
    - 4.12 [ ] Launch
 5. [ ] Admin: skeleton loading states and the "not read" state on every panel
-6. [ ] Admin: Cmd+K command palette (navigation and existing actions only)
+6. [ ] Admin: Cmd+K command palette (navigation and existing actions only), built on the console's existing `CommandPalette.tsx` and `commands.ts`, not a second one
 7. [ ] Admin: live status indicator in the top bar from the existing status endpoint
 8. [ ] Scan report page in the glossy look
 9. [ ] Public shell: fonts, tokens, glass header from `site-nav.ts`, footer
