@@ -34,6 +34,7 @@ const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, S
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
 const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-history-store');
+const { isDeadlineReadPartial } = require('./gate-verdict');
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
@@ -408,6 +409,45 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     reclaimed,
     error: String(errMsg).slice(0, 500),
   };
+}
+
+/**
+ * The single read-retry (see the call site). Returns the tick result when the
+ * job was re-queued (the interim `pending` callback is sent), or null to carry
+ * on down the normal path: not a deadline-only partial, already retried, no
+ * attempts left, a store without the call, or the re-queue write refused/threw.
+ * Never throws.
+ */
+async function tryReadRetry({ job, scanResult, sql, queueStore, sendCallback, repository, reclaimed }) {
+  if (!isDeadlineReadPartial(scanResult)) return null;
+  if ((parseJobMetadata(job) || {}).readRetry) return null;
+  if (job.attempts >= MAX_ATTEMPTS) return null;
+  if (!queueStore || typeof queueStore.requeueForReadRetry !== 'function') return null;
+  let outcome;
+  try {
+    outcome = await queueStore.requeueForReadRetry(job.id, 'deadline', sql, { claim: claimOf(job) });
+  } catch (err) { // error-ok — fall back to the terminal verdict below: a lost re-queue must never hide the result
+    console.error('[scan-worker] requeueForReadRetry failed:', err && err.message ? err.message : err);
+    return null;
+  }
+  if (!outcome || outcome.retried !== true) return null;
+  try {
+    if (sendCallback) {
+      await callWithRetry(() => sendCallback({
+        repository,
+        sha: job.sha,
+        ref: job.ref,
+        pullRequestNumber: job.pull_request_number,
+        host: job.host || 'gluecron',
+        repoVisibility: jobRepoVisibility(job),
+        scanResult,
+        readRetrying: true,
+      }));
+    }
+  } catch (err) { // error-ok — the retry run posts the verdict; a lost interim status is logged
+    console.error('[scan-worker] read-retry pending callback failed after retries:', err && err.message ? err.message : err);
+  }
+  return { ok: true, jobId: job.id, readRetry: true, requeued: true, reclaimed };
 }
 
 /**
@@ -817,6 +857,15 @@ async function claimAndRunNextJob({
         );
       }
     }
+  }
+
+  // A deadline-partial read (transient: the git host timed out) is re-queued
+  // ONCE, the host sees `pending` meanwhile, and the retry's own run posts the
+  // real verdict. The bound is durable in the row's metadata (`readRetry`); a
+  // second partial, or any non-deadline unreadable status, completes as before.
+  if (!scanFailed) {
+    const retry = await tryReadRetry({ job, scanResult, sql, queueStore, sendCallback, repository, reclaimed });
+    if (retry) return retry;
   }
 
   if (!scanFailed) {
