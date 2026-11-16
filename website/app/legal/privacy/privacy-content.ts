@@ -11,7 +11,7 @@ const SECTIONS_1: LegalSection[] = [
     id: "who-we-are",
     heading: "Who We Are",
     body: [
-      { p: `**${F.LEGAL_ENTITY}** ("we", "us", "our") operates ${F.siteHost()}, the GateTest command-line tool, the GateTest MCP server and the GateTest apps for GitHub and Gluecron. We are based in New Zealand.` },
+      { p: `**${F.LEGAL_ENTITY}** ("we", "us", "our") operates ${F.siteHost()}, the GateTest command-line tool, the GateTest MCP server and the GateTest apps for GitHub and Merjax. We are based in New Zealand.` },
       { p: `This Privacy Policy explains what personal data we collect, why, how long we keep it, who we share it with, and the rights you have over it. It is written to meet the disclosure requirements of the New Zealand Privacy Act 2020, the EU and UK General Data Protection Regulation (GDPR), and the California Consumer Privacy Act as amended by the CPRA.` },
       { p: `**Our role.** For the data you give us to run your account, take payment and deliver scans, we are the **controller** (the "agency" under New Zealand law). For personal data that happens to be inside the repositories you ask us to scan, **you** are the controller and we are your **processor**: that processing is governed by our [Data Processing Addendum](/legal/dpa), which forms part of the [Terms of Service](/legal/terms).` },
       { p: `**Contact.** For any question, request or complaint about your personal data, e-mail [${F.SUPPORT_EMAIL}](mailto:${F.SUPPORT_EMAIL}). We do not currently have a separate privacy or security mailbox; that address reaches the people who run the service.` },

@@ -65,7 +65,7 @@ export const SECTIONS_2: LegalSection[] = [
     id: "suspension-and-termination",
     heading: "Suspension and Termination",
     body: [
-      { p: `**By you.** You may stop using the Service at any time. Cancel subscriptions through the [billing portal](/billing), uninstall the GitHub App or disconnect your Gluecron repositories to end our access, and e-mail ${mailto("Close account")} to close your Account.` },
+      { p: `**By you.** You may stop using the Service at any time. Cancel subscriptions through the [billing portal](/billing), uninstall the GitHub App or disconnect your Merjax repositories to end our access, and e-mail ${mailto("Close account")} to close your Account.` },
       { p: "**By us.** We may suspend or terminate your access to all or part of the Service, with notice where practicable, if: you materially breach these Terms or the [Acceptable Use Policy](/legal/acceptable-use); a Fee is overdue; your use creates a security, legal, or operational risk to the Service, our providers, or other customers; we are required to by law or by a Git Host or payment provider; or you dispute a charge for a delivered scan with your card issuer rather than with us." },
       { p: "Where a breach can be cured, we will normally give you notice and a reasonable period to cure before terminating. Where immediate action is needed to protect the Service or others, or where the law requires it, we may act without prior notice and will notify you afterwards." },
       { p: "We may also stop providing the Service, or any Plan, on at least 30 days' notice; see [The Service](#the-service) for what happens to prepaid Fees." },
