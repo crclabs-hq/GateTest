@@ -71,7 +71,8 @@ function isAssertion(p, i) {
 }
 const isWeak = (p, i) => WEAK_RE[p.lang].test(p.code[i]);
 // Which test a removed assertion was in, and whether an added assertion really replaces it: test-integrity-ownership.js.
-const own = require('./test-integrity-ownership')({ isAssertion, isWeak, TEST_OPENER_RE, ASSERTION_RE, NEUTERED_RE });
+const own = require('./test-integrity-ownership');
+own.configure({ isAssertion, isWeak, TEST_OPENER_RE, ASSERTION_RE, NEUTERED_RE });
 
 /** Every added assertion in the diff, per file, as a pool a removed one can have MOVED into. */
 function addedAssertionPools(prepared) {
@@ -81,7 +82,7 @@ function addedAssertionPools(prepared) {
     p.sign.forEach((sg, i) => {
       if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i])) {
         const tokens = new Set(tokensOf(p.raw[i]));
-        pools.get(p.file).push({ tokens, size: tokens.size, used: false });
+        pools.get(p.file).push({ tokens, size: tokens.size, used: false, hunk: p.hunk, at: i });
       }
     });
   }
@@ -93,10 +94,10 @@ function addedAssertionPools(prepared) {
  * moved files. Exact only (every token, nothing more), so a rewritten or weaker
  * assertion elsewhere never excuses a removal here.
  */
-function exactMoveElsewhere(pools, file, removed) {
+function exactMoveElsewhere(pools, file, removed, open) {
   for (const [other, pool] of pools) {
     if (other === file) continue;
-    const hit = pool.find((e) => !e.used && e.size === removed.size && [...removed].every((t) => e.tokens.has(t)));
+    const hit = pool.find((e) => open(e) && e.size === removed.size && [...removed].every((t) => e.tokens.has(t)));
     if (hit) return hit;
   }
   return null;
@@ -194,16 +195,25 @@ function wallClockRemoval(out, p, i) {
   return true;
 }
 
+/** The added lines of one hunk already standing in for a removal (one shared set across every way a removal is settled). */
+function spentIn(spent, hunk) {
+  if (!spent.has(hunk)) spent.set(hunk, new Set());
+  return spent.get(hunk);
+}
+
 /** Moved, re-indented, strengthened, moved to another test file, or extracted to an added helper: the assertion still runs, so there is nothing to report. */
-function settledElsewhere(pools, helpers, p, i) {
+function settledElsewhere(spent, pools, helpers, p, i) {
   const removed = new Set(tokensOf(p.raw[i]));
+  // One added line settles ONE removal, whichever way it is found: the pool entry and the shared `spent` set agree.
+  const open = (e) => !e.used && !spentIn(spent, e.hunk).has(e.at);
+  const take = (e) => { e.used = true; spentIn(spent, e.hunk).add(e.at); };
   // Some added assertion carries every token. A pure move is not a removal at all; a superset
   // elsewhere is quiet for this rule but leaves the older warning to say "check it".
-  const moved = pools.get(p.file).find((e) => !e.used && [...removed].every((t) => e.tokens.has(t)));
-  if (moved) { moved.used = true; return moved.size === removed.size ? 'claim' : 'quiet'; }
+  const moved = pools.get(p.file).find((e) => open(e) && [...removed].every((t) => e.tokens.has(t)));
+  if (moved) { take(moved); return moved.size === removed.size ? 'claim' : 'quiet'; }
   // Only an exact match counts across files (setup lines of a suite split into a heavy tier, say).
-  const movedAway = exactMoveElsewhere(pools, p.file, removed);
-  if (movedAway) { movedAway.used = true; return 'claim'; }
+  const movedAway = exactMoveElsewhere(pools, p.file, removed, open);
+  if (movedAway) { take(movedAway); return 'claim'; }
   return callsAddedHelper(p, helpers) ? 'claim' : null;
 }
 
@@ -225,12 +235,13 @@ function inRunPartners(out, p) {
 }
 
 /** The finding for a removed assertion nothing replaced (`next` undefined) or something weaker replaced. */
-function emitRemoval(out, p, i, next) {
+function emitRemoval(out, p, i, next, unread) {
   claim(out.claimed, p, i);
+  const note = unread ? ' (Deleted-source evidence was not used: the repository tree could not be read, so it is not checked.)' : '';
   if (next === undefined) {
-    out.findings.push(finding('assertion-removed', p, i, 'error', 'removed', `assertion removed with nothing replacing it: ${p.raw[i].trim().slice(0, 80)}. A test that asserts less proves less: restore it, or assert the new behaviour instead.`));
+    out.findings.push(finding('assertion-removed', p, i, 'error', 'removed', `assertion removed with nothing replacing it: ${p.raw[i].trim().slice(0, 80)}. A test that asserts less proves less: restore it, or assert the new behaviour instead.${note}`));
   } else {
-    out.findings.push(finding('assertion-removed', p, next, 'error', 'weakened', `assertion weakened: ${p.raw[i].trim().slice(0, 60)} became ${p.raw[next].trim().slice(0, 60)}. Assert the same thing again, or say in the commit why less is right.`));
+    out.findings.push(finding('assertion-removed', p, next, 'error', 'weakened', `assertion weakened: ${p.raw[i].trim().slice(0, 60)} became ${p.raw[next].trim().slice(0, 60)}. Assert the same thing again, or say in the commit why less is right.${note}`));
   }
 }
 
@@ -244,24 +255,26 @@ function judgeRemoval(prepared, out, p, i, used, j) {
   let next = j.kind === 'rejected' ? j.weak : undefined;
   if (!j.whole) {
     const near = nearPartner(out, p, i);
-    if (near !== undefined) next = near;
+    if (near !== undefined && !used.has(near)) next = near;
     else if (j.kind === 'replaced') next = j.at;
   } else if (j.kind === 'replaced') next = j.at;
   if (next !== undefined) used.add(next);
   // Replaced by an assertion that is not weaker: a legitimate edit.
   if (next !== undefined && !(isWeak(p, next) && !isWeak(p, i))) return;
-  // The behaviour it asserted went with its own source, deleted in this same change.
-  if (own.sourceDeleted(prepared, p, i, j)) { claim(out.claimed, p, i); return; }
-  emitRemoval(out, p, i, next);
+  // The behaviour it asserted went with its own source: deleted in this change, and gone from the tree.
+  const evidence = own.sourceDeleted(out, prepared, p, i, j);
+  if (evidence === 'deleted') { claim(out.claimed, p, i); return; }
+  emitRemoval(out, p, i, next, evidence === 'not-checked');
 }
 
 /** assertion-removed: an assertion deleted with nothing replacing it, or weakened. */
 function collectAssertions(prepared, out) {
   const pools = addedAssertionPools(prepared);
   const helpers = addedAssertionHelpers(prepared);
+  const spent = new Map();
   for (const p of prepared) {
     if (!p.lang || p.deletedFile) continue;
-    const used = new Set();
+    const used = spentIn(spent, p.hunk);
     const reserved = inRunPartners(out, p);
     for (let i = 0; i < p.size; i += 1) {
       if (p.sign[i] !== '-' || !isAssertion(p, i)) continue;
@@ -270,7 +283,7 @@ function collectAssertions(prepared, out) {
       // line's subject in its place: the older per-assertion warning inside it has nothing to add.
       if (j.kind === 'whole' || openerDropped(out, p, i) || replacedBySkip(p, i)) { claim(out.claimed, p, i); continue; }
       if (wallClockRemoval(out, p, i)) continue;
-      const settled = settledElsewhere(pools, helpers, p, i);
+      const settled = settledElsewhere(spent, pools, helpers, p, i);
       if (settled) { if (settled === 'claim') claim(out.claimed, p, i); continue; }
       judgeRemoval(prepared, out, p, i, used, j);
     }
@@ -488,7 +501,7 @@ function eachAddedLine(prepared, visit) {
  */
 function judgeTestIntegrity(hunks, ctx) {
   const prepared = hunks.map((h) => prepareHunk(h, ctx.isTestPath));
-  const out = { findings: [], claimed: new Map(), escalate: [], dropped: new Map(), retitled: new Map(), neighbour: new Map() };
+  const out = { treeHas: ctx.treeHas, findings: [], claimed: new Map(), escalate: [], dropped: new Map(), retitled: new Map(), neighbour: new Map() };
 
   eachAddedLine(prepared, (p, i) => {
     const focus = focusKind(p, i);

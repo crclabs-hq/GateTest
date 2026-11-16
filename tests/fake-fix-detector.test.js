@@ -1060,7 +1060,7 @@ describe('FakeFixDetectorModule — a replaced assertion or test title is not a 
 // -----------------------------------------------------------------------------
 describe('assertion-removed — a test removed whole is test-count-drop\'s finding, however git aligns the diff', () => {
   // control-pair: fake-fix:pattern:assertion-removed (the removed test's assertions stay quiet; every other removal fires)
-  const { scan: scanDiff, of: ofId } = require('./helpers/test-integrity-scan');
+  const { scan: scanDiff, scanThroughGit, of: ofId } = require('./helpers/test-integrity-scan');
   const FILE = 'tests/shell.spec.ts';
   const SETUP = ['    await signIn(page);', "    await page.goto('/admin');", '    await settle(page);'];
   const testBlock = (title, rest) => [`  test(${title}, async ({ page }) => {`, ...SETUP, ...rest, '  });'];
@@ -1082,14 +1082,18 @@ describe('assertion-removed — a test removed whole is test-count-drop\'s findi
   ]);
   const KEEP = testBlock("'keeps the rail'", ["    await expect(page.locator('.rail')).toBeVisible();"]);
   const run = (base, head) => scanDiff({ [FILE]: base }, { [FILE]: head });
-  // The retired feature's own source, deleted in the same change: it holds the literals the removed test exercised.
-  const TOGGLE = 'src/ThemeToggle.ts';
-  const TOGGLE_SRC = 'export const THEME = { role: "radiogroup", attr: "data-theme" };\n';
-  const runDeleting = (base, head) => scanDiff({ [FILE]: base, [TOGGLE]: TOGGLE_SRC }, { [FILE]: head, [TOGGLE]: null });
   const names = (checks, id) => ofId(checks, id).map((c) => c.message);
-
-  it('NEGATIVE: a test removed whole because its feature (source) was deleted, a neighbour with the same setup lines added in its place, reports the removal once and no assertion', async () => {
-    const checks = await runDeleting(suite(KEEP, CONTROL), suite(KEEP, DARK));
+  // The retired feature's own source, deleted in the same change: it holds the literal the removed assertion names.
+  const TOGGLE = 'src/ThemeToggle.ts';
+  const TOGGLE_SRC = 'export const THEME_ATTRIBUTE = "data-theme";\n';
+  // A test with a body of its own (nothing like DARK's), so it reads as REMOVED, not as a retitle.
+  const stampTest = (title, lines) => [`  test(${title}, async ({ page }) => {`, '    const panel = await openThemeSettingsPanel(appearanceSection, { expanded: true });', '    const choices = panel.getByRole("radio", { name: "White" });', '    await choices.click();', '    const persisted = await readStoredThemeChoice(panel, choices);', '    await waitUntilThemeApplied(panel, persisted, { timeout: 50 });', ...lines, '  });'];
+  const STAMP_LINE = "    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');";
+  const STAMP = stampTest("'theme control: the choice is stamped'", [STAMP_LINE]);
+  // The deleted-source evidence reads the working tree, so these cases run in a real repo (scanThroughGit).
+  const runDeleting = (src, base, head) => scanThroughGit({ [FILE]: base, [TOGGLE]: src, 'src/index.ts': 'export const X = 1;\n' }, { [FILE]: head, [TOGGLE]: null });
+  it('NEGATIVE: a test removed whole, its neighbour with the same setup lines added in its place, reports the removal once and no assertion', async () => {
+    const checks = await run(suite(KEEP, CONTROL), suite(KEEP, testBlock("'logo'", ["    await expect(page.locator('.logo')).toBeVisible();"])));
     assert.deepEqual(names(checks, 'assertion-removed'), []);
     assert.equal(ofId(checks, 'assertion-deleted').length, 0, 'the older line rule is superseded too');
     const drops = ofId(checks, 'test-count-drop');
@@ -1098,17 +1102,92 @@ describe('assertion-removed — a test removed whole is test-count-drop\'s findi
     assert.match(drops[0].explanation, /theme control: arrows select a theme/);
   });
 
-  it('POSITIVE: the same removal with the feature\'s source still present fires: the neighbour asserts on the same subject at another strength', async () => {
-    const checks = await run(suite(KEEP, CONTROL), suite(KEEP, DARK));
-    const hits = ofId(checks, 'assertion-removed');
-    assert.ok(hits.length >= 1, JSON.stringify(checks.map((c) => c.name)));
-    assert.ok(hits.some((h) => /data-theme/.test(h.explanation)), 'the html data-theme stamp assertions are judged against the neighbour that asserts the opposite');
+  // --- a test removed whole because its feature went: evidence from the deleted code, and the tree -------
+  it('NEGATIVE: removed whole, a weaker neighbour on the same subject, the assertion\'s own literal found only in code the same change deletes and gone from the tree', async () => {
+    const checks = await runDeleting(TOGGLE_SRC, suite(KEEP, STAMP), suite(KEEP, DARK));
+    assert.deepEqual(names(checks, 'assertion-removed'), [], JSON.stringify(checks.map((c) => c.name)));
+    assert.equal(ofId(checks, 'test-count-drop').length, 1);
   });
 
-  it('NEGATIVE: a removed test whose neighbour asserts on none of its subjects is test-count-drop\'s alone, source deleted or not', async () => {
-    const checks = await run(suite(KEEP, CONTROL), suite(KEEP, testBlock("'unrelated'", ["    await expect(page.locator('.logo')).toBeVisible();"])));
-    assert.deepEqual(names(checks, 'assertion-removed'), []);
-    assert.equal(ofId(checks, 'test-count-drop').length, 1);
+  it('POSITIVE: the same with the literal still in a kept source file (it is not gone from the repository)', async () => {
+    const base = { [FILE]: suite(KEEP, STAMP), [TOGGLE]: TOGGLE_SRC, 'src/index.ts': 'export const X = 1;\n', 'src/kept.ts': 'export const A = "data-theme";\n' };
+    const checks = await scanThroughGit(base, { [FILE]: suite(KEEP, DARK), [TOGGLE]: null });
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: the same with the feature\'s source NOT deleted', async () => {
+    const checks = await scanThroughGit({ [FILE]: suite(KEEP, STAMP), [TOGGLE]: TOGGLE_SRC }, { [FILE]: suite(KEEP, DARK) });
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: the literal only in a COMMENT of the deleted file is no evidence', async () => {
+    const checks = await runDeleting('// the "data-theme" attribute was stamped here\nexport const X = 1;\n', suite(KEEP, STAMP), suite(KEEP, DARK));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: an unrelated deleted file (it does not hold the assertion\'s literal) is no evidence', async () => {
+    const checks = await runDeleting('export const UNRELATED = "something-else-entirely";\n', suite(KEEP, STAMP), suite(KEEP, DARK));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: a SURVIVING test that loses the assertion never takes the exemption, whatever was deleted beside it', async () => {
+    const old = testBlock("'html stamps'", ["    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');", "    await expect(page.locator('.rail')).toBeVisible();"]);
+    const head = testBlock("'html stamps'", ["    await expect(page.locator('.rail')).toBeVisible();"]);
+    const checks = await runDeleting(TOGGLE_SRC, suite(old), suite(head));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: a RETITLED test that loses the assertion never takes the exemption either', async () => {
+    const old = testBlock("'html stamps'", ["    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');", "    await expect(page.locator('.rail')).toBeVisible();"]);
+    const head = testBlock("'html is dark'", ["    await expect(page.locator('.rail')).toBeVisible();"]);
+    const checks = await runDeleting(TOGGLE_SRC, suite(old), suite(head));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: a specific-looking literal of a deleted src file that other code still uses ("submit-button") is no evidence', async () => {
+    const old = stampTest("'submit is shown'", ["    await expect(page.getByTestId('submit-button')).toBeVisible();"]);
+    const head = testBlock("'something else'", ["    await expect(page.getByTestId('submit-button')).toBeEnabled();"]);
+    const base = { [FILE]: suite(old), 'src/old.tsx': 'export const ID = "submit-button";\n', 'src/form.tsx': 'export const F = "submit-button";\n' };
+    const checks = await scanThroughGit(base, { [FILE]: suite(head), 'src/old.tsx': null });
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: a short or bare-word literal is not specific enough, even when only the deleted file held it', async () => {
+    for (const lit of ['light', 'Settings']) {
+      const stamp = stampTest("'theme control: the choice is stamped'", [`    await expect(page.locator('html')).toHaveAttribute('data-x', '${lit}');`]);
+      const dark = testBlock("'dark only'", ["    await expect(page.locator('html')).not.toHaveAttribute('data-x', /.*/);"]);
+      const checks = await runDeleting(`export const V = "${lit}";\n`, suite(KEEP, stamp), suite(KEEP, dark));
+      assert.equal(ofId(checks, 'assertion-removed').length, 1, `${lit}: ${JSON.stringify(checks.map((c) => c.name))}`);
+    }
+  });
+
+  it('with a neighbour that shares the subject, each removed assertion needs its own evidence: the one without it fires', async () => {
+    const two = stampTest("'theme control: the choice is stamped'", [STAMP_LINE, "    await expect(page.locator('html')).toHaveClass('dark-ground');"]);
+    const checks = await runDeleting(TOGGLE_SRC, suite(KEEP, two), suite(KEEP, DARK));
+    const hits = ofId(checks, 'assertion-removed');
+    assert.equal(hits.length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.match(hits[0].explanation, /toHaveClass/);
+  });
+
+  it('NOT CHECKED: a diff with no checkout beside it (nothing to read) is not "gone from the repository"', async () => {
+    const checks = await scanDiff({ [FILE]: suite(KEEP, STAMP), [TOGGLE]: TOGGLE_SRC }, { [FILE]: suite(KEEP, DARK), [TOGGLE]: null });
+    const hits = ofId(checks, 'assertion-removed');
+    assert.equal(hits.length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.match(hits[0].explanation, /not checked/);
+  });
+
+  it('NOT CHECKED: when the tree cannot be read the exemption does not apply, and the finding says so', async () => {
+    const FakeFix = require('../src/modules/fake-fix-detector');
+    const saved = FakeFix.prototype._treeHas;
+    FakeFix.prototype._treeHas = () => null;
+    try {
+      const checks = await runDeleting(TOGGLE_SRC, suite(KEEP, STAMP), suite(KEEP, DARK));
+      const hits = ofId(checks, 'assertion-removed');
+      assert.equal(hits.length, 1, JSON.stringify(checks.map((c) => c.name)));
+      assert.match(hits[0].explanation, /not checked/);
+    } finally {
+      FakeFix.prototype._treeHas = saved;
+    }
   });
 
   it('NEGATIVE: the same removal with the new test far from the old one is just as quiet', async () => {
@@ -1234,6 +1313,24 @@ describe('assertion-removed — a test removed whole is test-count-drop\'s findi
     const head = TWO("'checks r now'", ['    await settle();', '    expect(r).toBe(3);']);
     const checks = await run(suite(old), suite(head));
     assert.equal(ofId(checks, 'assertion-removed').length, 1, 'two removals, one added assertion: ' + JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  // --- one added line settles one removal however it is found (in-run, moved, far, neighbour) ---------
+  const SAME = (lines) => ["  test('t', async () => {", '    const r = await f();', ...lines, '  });'];
+  const A = '    await a();';
+  const B = '    await b();';
+  const one = (n) => `    expect(r).toBe(${n});`;
+  const fires = async (oldLines, headLines, why) => {
+    const checks = await run(suite(SAME(oldLines)), suite(SAME(headLines)));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, `${why}: ${JSON.stringify(checks.map((c) => c.name))}`);
+  };
+  it('POSITIVE: toBe(1); a(); toBe(2); b() -> a(); b(); toBe(1) loses one assertion', () => fires([one(1), A, one(2), B], [A, B, one(1)], 'pure move then far'));
+  it('POSITIVE: two adjacent removals, one far addition of the first', () => fires([one(1), one(2), A, B], [A, B, one(1)], 'adjacent, far toBe(1)'));
+  it('POSITIVE: two adjacent removals in the other order, one far addition of toBe(1)', () => fires([one(2), one(1), A, B], [A, B, one(1)], 'swapped, far toBe(1)'));
+  it('POSITIVE: two separated removals, one far toBe(1)', () => fires([one(1), A, one(2), B], [A, B, one(1)], 'separated, far toBe(1)'));
+  it('POSITIVE: two separated removals, one far toBe(2)', () => fires([one(1), A, one(2), B], [A, B, one(2)], 'separated, far toBe(2)'));
+  it('NEGATIVE: two separated removals and two equal far additions are quiet', async () => {
+    assert.deepEqual(names(await run(suite(SAME([one(1), A, one(2), B])), suite(SAME([A, B, one(1), one(2)]))), 'assertion-removed'), []);
   });
 
   it('NEGATIVE: two removals and two added assertions on the same subject are two replacements', async () => {
