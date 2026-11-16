@@ -35,6 +35,15 @@ describe('bounded-work: theft that hits only one size', () => {
     });
   }
 
+  it('CONTROL: planted quadratic work still fails when the only early clean small sample is itself stolen from x3.5 (real contention on top of the injected theft): a near miss is confirmed, not passed', async () => {
+    // Without the near-miss confirm the ratio stops at ~x17 (under the x22.6 limit) after 2 rounds and passes.
+    const disturb = (which, i) => (which !== 'small' ? 1 : i % 4 !== 3 ? 8 : i === 3 ? 3.5 : 1);
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'quadratic, small inflated', heavyQuadratic, { ...HEAVY, sizes: [100, 800], disturb }),
+      /super-linear growth/,
+    );
+  });
+
   it('CONTROL: the injected theft is real: with every sample of the large size stolen from, linear work is judged super-linear (so the cases above prove the clean sample is found, not that the seam is inert)', async () => {
     await assert.rejects(
       assertNotSuperlinear(assert, 'linear, every large sample stolen', heavyLinear, { ...HEAVY, disturb: (which) => (which === 'large' ? 6 : 1) }),
