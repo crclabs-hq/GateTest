@@ -34,14 +34,49 @@ Referenced from `website/app/layout.tsx` via `next/font/local`, once per
 weight (600/700/800), all pointing at this same file — reproducing the
 `next/font/google` output exactly, without the build-time network fetch.
 
-## Geist and Geist Mono (admin console)
+## Schibsted Grotesk (admin text, DESIGN.md section 3)
 
-`geist-latin.woff2` and `geist-mono-latin.woff2` are the owner console's
-type (`website/app/admin/layout.tsx`, via `next/font/local`, exposed as
-`--gt-admin-font-geist` / `--gt-admin-font-geist-mono` and composed into
-`--gt-admin-sans` / `--gt-admin-mono` in `website/app/admin/tokens.css`).
-Design reference: `docs/admin-audit/05-synthesis.md` §2 — Geist 400/500/600
-for text, Geist Mono (tabular) for ids, SHAs, paths, money and counts.
+`schibsted-grotesk-latin-400-600.woff2` is the admin's text face
+(`website/app/admin/layout.tsx`, via `next/font/local`, exposed as
+`--gt-admin-font-schibsted` and composed into `--gt-admin-sans` in
+`website/app/admin/tokens.css`). DESIGN.md (accepted 2026-11-16) sets all
+prose, headings, buttons and figures in Schibsted Grotesk at weights 400, 500
+and 600 only; the public site follows in a later step.
+
+- **Font:** Schibsted Grotesk, variable font, weight axis 400-600, "latin"
+  subset (U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+  U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191,
+  U+2193, U+2212, U+2215, U+FEFF, U+FFFD). One file covers every weight the
+  admin uses.
+- **License:** SIL Open Font License, Version 1.1 (OFL). The full text, as
+  distributed by Google Fonts, is `schibsted-grotesk-OFL.txt` in this folder
+  (`https://raw.githubusercontent.com/google/fonts/main/ofl/schibstedgrotesk/OFL.txt`).
+- **Copyright:** Copyright 2023 The Schibsted-Grotesk Project Authors
+  (https://github.com/schibsted/schibsted-grotesk)
+- **Source:** the Google Fonts CSS API
+  (`https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400..600&display=swap`,
+  read 2026-11-16) resolved the "latin" subset of the 400-600 variable range
+  to one `fonts.gstatic.com` file,
+  `https://fonts.gstatic.com/s/schibstedgrotesk/v7/Jqz55SSPQuCQF3t8uOwiUL-taUTtap9GayojdSFO.woff2`
+  (46,864 bytes, a real WOFF2: `file` reports "Web Open Font Format (Version
+  2)"), saved here unchanged. Self-hosted for the same reason as the faces
+  below: `next build` must never depend on a font CDN. Specimen:
+  https://fonts.google.com/specimen/Schibsted+Grotesk
+
+## Geist Mono (admin data) and Geist (flagged console only)
+
+`geist-mono-latin.woff2` is the admin's mono face (`website/app/admin/layout.tsx`,
+via `next/font/local`, exposed as `--gt-admin-font-geist-mono` and composed
+into `--gt-admin-mono` in `website/app/admin/tokens.css`): code, paths,
+commands, rule names, commit ids, hashes, timestamps and columns of figures
+(tabular numerals).
+
+`geist-latin.woff2` (the sans) is no longer the admin's text face. It stays
+declared, and not preloaded, for one reader only: the flagged console
+(`GATETEST_CONSOLE=1`, `website/app/admin/(console)/_ui/ui.css` reads
+`--gt-admin-font-geist`) until its own stage moves it to Schibsted Grotesk.
+Delete the file and its loader in `admin/layout.tsx` in that stage
+(`tests/admin-hue-ratchet.test.js` fails when the console stops reading it).
 
 - **Fonts:** Geist and Geist Mono, variable fonts (weight axis 100–900),
   "latin" subset — one file per family covers every weight the console uses.
