@@ -3,7 +3,7 @@
 // merges kept both sides of conflicts in a status document. A finding needs a
 // COMPLETE ORDERED block (opener, optional base, separator, closer). ERROR where
 // a marker line cannot be content (JSON, lockfiles, JS/TS/Python code position,
-// YAML, Markdown body); WARNING in any other source type; QUIET for prose,
+// YAML); WARNING in Markdown and any other source type; QUIET for prose,
 // fixtures and anything inside an obvious multi-line literal.
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
@@ -20,7 +20,6 @@ const sev = (rel, text) => findConflictMarkers(text, rel).map((b) => `${b.line}:
 
 describe('conflict markers: FIRES at error', () => {
   const cases = {
-    'S.md': `intro\n${blk}end\n`,
     'a.json': `{\n${O} HEAD\n"a":1\n${E}\n"a":2\n${C} b\n}\n`,
     'package-lock.json': `${blk}`,
     'yarn.lock': blk.replace(/\n/g, '\r\n'),
@@ -56,10 +55,24 @@ describe('conflict markers: FIRES at error', () => {
   });
   it('a BOM on line 1', () => assert.deepStrictEqual(sev('a.json', '﻿' + blk), ['1:error']));
   it('two blocks give two findings', () => {
-    assert.deepStrictEqual(sev('a.md', `${blk}mid\n${blk}`), ['1:error', '7:error']);
+    assert.deepStrictEqual(sev('a.json', `${blk}mid\n${blk}`), ['1:error', '7:error']);
   });
-  it('an opener in Markdown after a closed fence', () => {
-    assert.deepStrictEqual(sev('R.md', '```\nfenced\n```\n\n' + blk), ['5:error']);
+  it('an opener in Markdown after a closed fence is a warning', () => {
+    assert.deepStrictEqual(sev('R.md', '```\nfenced\n```\n\n' + blk), ['5:warning']);
+  });
+  it('Markdown never blocks: MDX literals, Liquid raw, Hugo shortcodes, list-item fences are at most a warning', () => {
+    const docs = {
+      'a.mdx': 'export const x = `\n' + blk + '`;\n',
+      'b.mdx': '<CodeBlock code={`\n' + blk + '`} />\n',
+      'c.md': '{% raw %}\n' + blk + '{% endraw %}\n',
+      'd.md': '{% highlight diff %}\n' + blk + '{% endhighlight %}\n',
+      'e.md': '{{< highlight diff >}}\n' + blk + '{{< /highlight >}}\n',
+      'f.md': '- step\n  ```\n' + blk + '  ```\n',
+      'S.md': `intro\n${blk}end\n`,
+    };
+    for (const [rel, text] of Object.entries(docs)) {
+      for (const s of sev(rel, text)) assert.match(s, /:warning$/, `${rel} ${s}`);
+    }
   });
 });
 
@@ -166,8 +179,8 @@ describe('conflict markers: ordering', () => {
 describe('conflict markers: Markdown comment', () => {
   it('a complete block inside an HTML comment is quiet; after the comment it fires', () => {
     assert.deepStrictEqual(sev('a.md', `<!--\n${blk}-->\n`), []);
-    assert.deepStrictEqual(sev('a.md', `<!--\nnote\n-->\n${blk}`), ['4:error']);
-    assert.deepStrictEqual(sev('a.md', `<!--\nnever closed\n${blk}`), ['3:error']);
+    assert.deepStrictEqual(sev('a.md', `<!--\nnote\n-->\n${blk}`), ['4:warning']);
+    assert.deepStrictEqual(sev('a.md', `<!--\nnever closed\n${blk}`), ['3:warning']);
   });
 });
 
@@ -201,9 +214,9 @@ describe('conflict markers: through the syntax module', () => {
     return checks;
   }
   it('id style and severities; clean files stay quiet', async () => {
-    const c = (await runIn({ 'S.md': `# S\n${blk}`, 'x.go': `package x\n${blk}`, 'ok.md': 'Title\n=======\n' }, {}))
+    const c = (await runIn({ 'S.json': `${blk}`, 'S.md': `# S\n${blk}`, 'x.go': `package x\n${blk}`, 'ok.md': 'Title\n=======\n' }, {}))
       .filter((k) => k.name.startsWith('syntax:conflict-marker:'));
-    assert.deepStrictEqual(c.map((k) => `${k.name} ${k.severity}`), ['syntax:conflict-marker:S.md:2 error', 'syntax:conflict-marker:x.go:2 warning']);
+    assert.deepStrictEqual(c.map((k) => `${k.name} ${k.severity}`), ['syntax:conflict-marker:S.json:1 error', 'syntax:conflict-marker:S.md:2 warning', 'syntax:conflict-marker:x.go:2 warning']);
     assert.ok(c.every((k) => k.passed === false));
   });
 });

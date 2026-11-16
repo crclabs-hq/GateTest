@@ -12,8 +12,12 @@
  * (a lone `=======` is a Markdown setext underline). One finding per block, at
  * the opener.
  *  - ERROR where a marker line cannot be content: JSON, lockfiles, JS/TS and
- *    Python code position (the shared masker), YAML, Markdown outside fences,
- *    `<pre>` and indentation.
+ *    Python code position (the shared masker), YAML.
+ *  - WARNING ("possible") in Markdown outside fences, `<pre>`, comments and
+ *    indentation: Markdown also carries MDX template literals, Liquid/Jekyll
+ *    `{% raw %}` and Hugo shortcode blocks and fences nested in list items,
+ *    where a documented conflict example is legitimate content, so it never
+ *    blocks on its own.
  *  - WARNING ("possible") in every other source type, unless the block sits
  *    inside a multi-line literal found by a cheap line scan (heredoc, backtick,
  *    triple-quote, raw string, Lua long string, block or markup comment). A
@@ -70,7 +74,7 @@ function shouldRead(rel) {
 
 /** Is this file one whose certainty is ERROR when the block is in code position? */
 function isErrorTier(rel) {
-  return isJson(rel) || isLockfile(rel) || MASKED_EXT.test(rel) || YAML_EXT.test(rel) || MD_EXT.test(rel);
+  return isJson(rel) || isLockfile(rel) || MASKED_EXT.test(rel) || YAML_EXT.test(rel);
 }
 
 /** True when `lines[start+1 .. end-1]` hold a block between two region ends. */

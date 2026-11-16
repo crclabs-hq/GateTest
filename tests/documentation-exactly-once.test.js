@@ -112,8 +112,25 @@ describe('exactly-once: QUIET / NOT CHECKED', () => {
     try { fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'docs', 'link.md')); } catch (e) { t.skip(`cannot create symlinks here: ${e.code}`); return; }
     const [c] = await runIn(root, [{ file: 'docs/link.md', startsWith: 'TOP SECRET' }]);
     assert.strictEqual(c.notChecked, true);
-    assert.match(c.message, /resolves outside the repository/);
+    assert.match(c.message, /missing, unreadable or outside the repository/);
     assert.doesNotMatch(c.message, /SECRET line/);
+  });
+  it('an outside path that exists and one that does not give the same reason (no existence oracle)', async (t) => {
+    const outside = makeTempDir('gt-eo-out-');
+    fs.writeFileSync(path.join(outside, 'present.txt'), 'x\n');
+    const root = makeTempDir('gt-eo-root-');
+    try {
+      fs.symlinkSync(path.join(outside, 'present.txt'), path.join(root, 'a.md'));
+      fs.symlinkSync(path.join(outside, 'absent.txt'), path.join(root, 'b.md'));
+    } catch (e) { t.skip(`cannot create symlinks here: ${e.code}`); return; }
+    const files = ['a.md', 'b.md', '../present.txt', '../absent.txt', path.join(outside, 'present.txt'), path.join(outside, 'absent.txt')];
+    const reasons = new Set();
+    for (const f of files) {
+      const [c] = await runIn(root, [sw('x', f)]);
+      assert.strictEqual(c.notChecked, true, f);
+      reasons.add(c.message.replace(f, '<file>'));
+    }
+    assert.strictEqual(reasons.size, 1, [...reasons].join(' | '));
   });
   it('a symlink to a file inside the repository is read', async (t) => {
     const root = makeTempDir('gt-eo-root-');

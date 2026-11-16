@@ -81,23 +81,32 @@ function entriesOf(config) {
   return mc && Array.isArray(mc.exactlyOnce) ? mc.exactlyOnce : [];
 }
 
+// One reason for every way a configured path fails to resolve to a readable
+// file inside the repository. The configuration is untrusted in a hosted
+// scan: distinct reasons for "missing" and "outside" would let it probe which
+// paths exist on the scanner host.
+const UNREADABLE = 'the file is missing, unreadable or outside the repository';
+
 /** Read `rel` only if it really lives inside the repository (symlinks resolved). */
 function readInside(projectRoot, rel, seen) {
-  if (!rel) return { reason: 'the file is missing or outside the repository' };
+  if (!rel || path.isAbsolute(rel)) return { reason: UNREADABLE };
+  const root = path.resolve(projectRoot);
+  const lexical = path.resolve(root, rel);
+  if (!lexical.startsWith(root + path.sep)) return { reason: UNREADABLE };
   let real;
   let realRoot;
   try {
-    realRoot = fs.realpathSync(projectRoot);
-    real = fs.realpathSync(path.resolve(projectRoot, rel));
-  } catch { return { reason: 'the file does not exist or cannot be read' }; }
-  if (!real.startsWith(realRoot + path.sep)) return { reason: 'path resolves outside the repository' };
+    realRoot = fs.realpathSync(root);
+    real = fs.realpathSync(lexical);
+  } catch { return { reason: UNREADABLE }; }
+  if (!real.startsWith(realRoot + path.sep)) return { reason: UNREADABLE };
   try {
     const st = fs.statSync(real);
     if (!st.isFile()) return { reason: 'the path is not a regular file' };
     if (st.size > MAX_BYTES) return { reason: 'the file is over 5 MB' };
     if (!seen.has(real)) seen.set(real, visibleLines(fs.readFileSync(real, 'utf-8')));
     return { lines: seen.get(real) };
-  } catch { return { reason: 'the file does not exist or cannot be read' }; }
+  } catch { return { reason: UNREADABLE }; }
 }
 
 /** @param {object} mod DocumentationModule (supplies `_notChecked`) */
