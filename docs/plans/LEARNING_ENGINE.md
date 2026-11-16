@@ -16,7 +16,8 @@ The way frontier models get better is not "combine all the data". It is a
 loop: **a corpus → a reward that can be checked → an evaluation gate a new
 version must pass → red-teaming → the failures become the next round's data.**
 The eval gate is what makes each version reliably better rather than merely
-different.
+different: a measurement that a change must pass before it merges, not one
+read after it has.
 
 This document applies that loop to GateTest. It must work for a customer who
 has never heard of Tallrig or Gluecron, so it learns from **public code
@@ -42,34 +43,39 @@ history and from our own customers' outcomes**, not from our platforms.
    GitHub Advisory Database, PyPA, Go, RustSec and others — one external
    service, no GitHub API dependency.
 
-## 3. What exists today (measured on gluecron/main 68b9e3a5)
+## 3. What exists today (re-measured 2026-11-17 on main 1a3a7c08)
 
 | Piece | Where | What it does | Runs |
 |---|---|---|---|
-| Scan telemetry | `src/core/scan-telemetry.js:263`, uploader `telemetry-uploader.js:112`, ingest `website/app/api/telemetry/scan/route.ts:45` → table `scan_findings` | Per-scan counts + per-rule `fired`/`silenced` (rule ids only; sanitiser `scan-telemetry-sanitize.js:43-46` rejects paths/code/repo names) | Every CLI/MCP scan, opt-out |
+| Scan telemetry | `src/core/scan-telemetry.js:263` (`recordScanFindings`), uploader `src/core/telemetry-uploader.js:116` (`flush`), ingest `website/app/api/telemetry/scan/route.ts:40` → table `scan_findings` | Per-scan counts + per-rule `fired`/`silenced` (rule ids only; sanitiser `website/app/lib/scan-telemetry-sanitize.js:57-60` (`FORBIDDEN_KEYS`) rejects paths/code/repo names) | Every CLI/MCP scan, opt-out |
 | Noise model | `website/app/lib/rule-noise.js:26` → `/noise`; `scripts/generate-rule-demotions.js` → `data/rule-demotions.json` | Silenced-rate per rule; demotion list | /noise live; demotions file reads "not enough data, scans 0" |
 | 8 trainers | `bin/gatetest-train.js:37-73`, `website/app/lib/trainers/*.js` | pattern-miner, recipe-promoter, recipe-auto-promoter, regression-test-generator, adversarial-mutator, cross-repo-promoter, confidence-calibrator, hacker-news-monitor | Nightly `.gluecron/workflows/trainer-nightly.yml` |
-| Session-fix corpus | `src/core/session-telemetry.js:278` `ingestGitHistory` → `~/.gatetest/session-fixes.jsonl` | Fix commits from **this repo's** last 30 days | Nightly, our history only |
-| Precision gate | `scripts/real-world-precision.js` over `reliability-corpus/real-world.json` (20 pinned repos, ceilings, NodeGoat floor 40) | Blocking count per repo must stay ≤ ceiling; `--ratchet` lowers only | **`.github/workflows` only** |
-| Reliability corpus | `bin/gatetest-reliability.js`, `reliability-corpus/known-{bad,good}/` (4 + 2 cases) | Manifest-declared expected findings | **`.github/workflows` only** |
-| Determinism | `scripts/determinism-check.js` | Same tree twice → identical findings | **`.github/workflows` only** |
+| Session-fix corpus | `src/core/session-telemetry.js:249` `ingestGitHistory` (called from `bin/gatetest-train.js:117`) → `~/.gatetest/session-fixes.jsonl` | Fix commits from **this repo's** last 30 days | Nightly, our history only |
+| Precision gate | `scripts/real-world-precision.js` over `reliability-corpus/real-world.json` (20 pinned repos, ceilings, NodeGoat floor `minBlocking` 42) | Blocking count per repo must stay ≤ ceiling; `--ratchet` lowers only (never run on Gluecron: the script refuses it with `--shard`) | Nightly on Gluecron, sharded: `.gluecron/workflows/precision.yml:263-355`; **non-blocking** (`:6-7`), no PR waits on it |
+| Reliability corpus | `bin/gatetest-reliability.js`, `reliability-corpus/known-{bad,good}/` (4 + 2 cases) | Manifest-declared expected findings | Nightly on Gluecron: `precision.yml:181` (known-good), `:206` (known-bad); **non-blocking** |
+| Determinism | `scripts/determinism-check.js` | Same tree twice → identical findings | Nightly on Gluecron: `precision.yml:231`; **non-blocking** |
 | Head-to-head | `scripts/head-to-head.js` → `website/app/data/head-to-head.json` | GateTest vs Semgrep vs eslint-plugin-security vs CodeQL on the 20 repos | Weekly, **`.github/workflows` only** |
-| Fix verification | `website/app/api/scan/fix/route.ts:2246` (scanner gate, fail-closed), `src/core/cli-fix-orchestrator.js:465` (re-runs the failing test) | A fix must clear the finding and not break syntax/tests | Per fix |
-| Dissent store | `website/app/lib/dissent-store.js:36-42` (`ROLLED_BACK`, `PR_CLOSED_UNMERGED`, `FIX_REJECTED`) | Outcome vocabulary | **Nothing writes it** |
-| Spend ceiling | `website/app/lib/server-spend-guard.js:107` | Daily ceiling for server-key AI calls | `GATETEST_DAILY_API_BUDGET_USD` blank → **no ceiling** (:110-111) |
+| Fix verification | `website/app/api/scan/fix/route.ts:2365` → `website/app/lib/cross-fix-scanner-gate.js:224-238` (scanner gate, fail-closed), `src/core/cli-fix-orchestrator.js:494` (re-runs the failing test) | A fix must clear the finding and not break syntax/tests | Per fix |
+| Dissent store | `website/app/lib/dissent-store.js:37-43` (`ROLLED_BACK`, `PR_CLOSED_UNMERGED`, `FIX_REJECTED`) | Outcome vocabulary | **Nothing writes it in practice**: `/api/dissent` (`website/app/api/dissent/route.ts:127`) calls `recordDissent`, and nothing calls that route |
+| Spend ceiling | `website/app/lib/server-spend-guard.js:108` (`checkServerSpend`) | Daily ceiling for server-key AI calls | `GATETEST_DAILY_API_BUDGET_USD` blank → **no ceiling** (:111-113) |
 
 ## 4. Measured gaps
 
-1. **The eval gate is off.** Precision, determinism and the reliability corpus
-   run only from `.github/workflows/{reliability-corpus,dogfood-nightly,head-to-head}.yml`.
-   GitHub Actions stopped being the gate on 2026-10-08; `grep -rln
-   "real-world-precision\|determinism-check\|gatetest-reliability" .gluecron`
-   returns nothing. Since then no rule change has been measured against the 20
-   third-party repos. *Nothing in this design may promote a rule until this is
-   fixed* — it is Stage 0.
+1. **The eval runs, but it is not a gate.** `.gluecron/workflows/precision.yml`
+   runs the known-good / known-bad corpus, determinism and the sharded
+   real-world corpus every night (cron `0 5 * * *`, `:76`) and on dispatch.
+   Its own header says it is **non-blocking**: it is not the merge gate
+   (`.gluecron/workflows/ci.yml`, which runs none of the three) and no PR
+   waits on it (`:6-7`). So a rule change is measured against the 20
+   third-party repos only after it has merged, on the next night's run of
+   main; a regression is found the morning after, not refused at the PR.
+   Head-to-head still runs only from `.github/workflows/head-to-head.yml`
+   (weekly), whose runners stopped on 2026-10-08. *Nothing in this design may
+   promote a rule until a rule change waits on the eval* — that is Stage 0.
 2. **No outcome labels.** Whether a GateTest fix PR was merged, closed
-   unmerged or reverted is recorded nowhere. `website/app/lib/github-events.js:179-183`
-   ignores `pull_request` `closed`; `/api/dissent` has no caller.
+   unmerged or reverted is recorded nowhere. `website/app/lib/github-events.js:210-214`
+   ignores `pull_request` `closed` (only opened / synchronize / reopened /
+   ready_for_review are acted on; anything else returns `ignore`); `/api/dissent` has no caller.
 3. **No external corpus.** Learning reads only our own git history. OSV is
    used for dependency CVEs (`website/app/lib/scan-modules/dependencies.ts:17`)
    but never as a source of *code* bugs; `src/modules/cve-feed.js` is
@@ -80,7 +86,7 @@ history and from our own customers' outcomes**, not from our platforms.
    (`recipe-auto-promoter.js:10-13`); the confidence calibrator's output is
    applied nowhere.
 6. **The daily AI ceiling is unset, and unset means unlimited**
-   (`server-spend-guard.js:110-111`), contrary to the Usage Doctrine (Meter 3:
+   (`server-spend-guard.js:111-113`), contrary to the Usage Doctrine (Meter 3:
    "say not checked … rather than silently spending").
 
 ## 5. The design — six stages
@@ -89,13 +95,16 @@ Each stage ships as its own PR(s), each behind the merge contract, each with
 red-first tests. A stage that is not finished never reports success (Doctrine
 #1): every new job prints CHECKED / FOUND / **NOT CHECKED**.
 
-### Stage 0 — turn the eval gate back on (prerequisite)
+### Stage 0 — make the existing nightly a per-PR gate for rule changes (prerequisite)
 
-- Port precision, determinism and the reliability corpus to Gluecron:
-  `.gluecron/workflows/eval-gate.yml` — on every PR that touches
-  `src/modules/**`, `src/core/{runner,registry,confidence,rule-*}.js` or
-  `reliability-corpus/**`, plus nightly on main.
-- Port head-to-head (weekly) and dogfood-nightly to `.gluecron/workflows/`.
+- The eval already runs on Gluecron (`.gluecron/workflows/precision.yml`,
+  nightly, non-blocking). Stage 0 is not a port: it makes the same checks a
+  required check on every PR that touches `src/modules/**`,
+  `src/core/{runner,registry,confidence,rule-*}.js` or
+  `reliability-corpus/**`, reusing precision.yml's steps and verdict
+  (`scripts/ops/precision-verdict.js`), and keeps the nightly on main.
+- Port head-to-head (weekly) to `.gluecron/workflows/`; the precision part of
+  `.github/workflows/dogfood-nightly.yml` is already covered by precision.yml.
 - Pinned clones are cached on the runner (the 20 repos are ~1 GB); a missing
   clone is NOT CHECKED, never a pass.
 - **Spend ceiling:** unset `GATETEST_DAILY_API_BUDGET_USD` stops being
@@ -213,15 +222,16 @@ To verify in Stage 0 (each row: what fails, what the customer sees, fallback):
 
 | Stage | Size | Needs Craig |
 |---|---|---|
-| 0 Eval gate + spend ceiling | 2 PRs, small | **Default daily ceiling value** (money) |
+| 0 Per-PR eval gate + spend ceiling | 2 PRs, small | **Default daily ceiling value** (money) |
 | 1 Outcome labels | 2–3 PRs | Privacy sentence (copy) — approved in principle 2026-10-20 |
 | 2 Public corpus | 2 PRs | OSV.dev as an external service — approved 2026-10-20 |
 | 3 Distillation | 2 PRs | — (spend within the ceiling) |
 | 4 Calibration | 1 PR | — |
 | 5 Red-team + scoreboard | 2 PRs | Public scoreboard copy (brand) |
 
-Stage 0 is first because it is a correctness bug today, independent of the
-rest: rules can currently change with no precision measurement at all.
+Stage 0 is first because it is a correctness gap today, independent of the
+rest: a rule change can merge before any precision measurement, which only
+happens on the next nightly run of main.
 
 ## 9. Open questions
 
