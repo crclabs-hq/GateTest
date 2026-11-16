@@ -112,7 +112,7 @@ function everyString(result) {
 async function failure(opts = {}, ref = SHA) {
   const { loadRepoFiles } = loadClient();
   try {
-    await loadRepoFiles('acme', 'app', ref, TOKEN, { maxBlobReads: 0, ...opts });
+    await loadRepoFiles('acme', 'app', ref, TOKEN, { host: 'gluecron', maxBlobReads: 0, ...opts });
   } catch (err) { return err; }
   throw new Error('expected loadRepoFiles to throw');
 }
@@ -204,14 +204,14 @@ describe('the branch ref recovers a sha the host cannot serve, only for the same
   it('branch head equals the requested sha: the scan proceeds from the branch tree', async () => {
     hostWorld = world(SHA);
     const { loadRepoFiles } = loadClient();
-    const out = await loadRepoFiles('acme', 'app', SHA, TOKEN, { maxBlobReads: 0, branchRef: 'refs/heads/main' });
+    const out = await loadRepoFiles('acme', 'app', SHA, TOKEN, { host: 'gluecron', maxBlobReads: 0, branchRef: 'refs/heads/main' });
     assert.deepStrictEqual(out.paths.sort(), ['package.json', 'src/a.js']);
   });
 
   it('branch head differs: refused, never a different commit', async () => {
     hostWorld = world(OTHER_SHA);
     const { loadRepoFiles } = loadClient();
-    await assert.rejects(loadRepoFiles('acme', 'app', SHA, TOKEN, { maxBlobReads: 0, branchRef: 'refs/heads/main' }), (err) => {
+    await assert.rejects(loadRepoFiles('acme', 'app', SHA, TOKEN, { host: 'gluecron', maxBlobReads: 0, branchRef: 'refs/heads/main' }), (err) => {
       assert.strictEqual(err.kind, 'ref_moved');
       assert.match(err.message, new RegExp(`commit ${SHA} is no longer the head of main`));
       return true;
@@ -228,7 +228,7 @@ describe('the branch ref recovers a sha the host cannot serve, only for the same
   it('control: a sha that reads fine never touches the branch', async () => {
     hostWorld = (m, p) => (p === treePath(SHA) ? { status: 200, body: OK_TREE } : { status: 200, body: {} });
     const { loadRepoFiles } = loadClient();
-    const out = await loadRepoFiles('acme', 'app', SHA, TOKEN, { maxBlobReads: 0, branchRef: 'refs/heads/main' });
+    const out = await loadRepoFiles('acme', 'app', SHA, TOKEN, { host: 'gluecron', maxBlobReads: 0, branchRef: 'refs/heads/main' });
     assert.strictEqual(out.paths.length, 2);
     assert.ok(!hostCalls.some((c) => c.path === treePath('main')));
   });
@@ -236,7 +236,7 @@ describe('the branch ref recovers a sha the host cannot serve, only for the same
   it('a hostile branch name is not sent to the host', async () => {
     hostWorld = world(SHA);
     const { loadRepoFiles } = loadClient();
-    await assert.rejects(loadRepoFiles('acme', 'app', SHA, TOKEN, { maxBlobReads: 0, branchRef: 'refs/heads/../../x?y' }));
+    await assert.rejects(loadRepoFiles('acme', 'app', SHA, TOKEN, { host: 'gluecron', maxBlobReads: 0, branchRef: 'refs/heads/../../x?y' }));
     assert.ok(!hostCalls.some((c) => c.path.includes('x?y')));
   });
 });
@@ -259,7 +259,7 @@ describe('branchNameOf: only a plain branch name is sent to the host', () => {
   async function sentFor(branchRef) {
     hostWorld = (m, p) => (p === META ? { status: 200, body: {} } : { status: 404, body: {} });
     const { loadRepoFiles } = loadClient();
-    await assert.rejects(loadRepoFiles('acme', 'app', SHA, TOKEN, { maxBlobReads: 0, branchRef }));
+    await assert.rejects(loadRepoFiles('acme', 'app', SHA, TOKEN, { host: 'gluecron', maxBlobReads: 0, branchRef }));
     return hostCalls.map((c) => c.path).some((p) => p.includes('/commits?ref='));
   }
   it('a normal name (including a slash) is used; the commits listing is asked', async () => {

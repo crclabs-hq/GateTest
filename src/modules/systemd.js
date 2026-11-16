@@ -51,6 +51,7 @@ class SystemdModule extends BaseModule {
   constructor() { super('systemd', 'Systemd Unit File Validator'); }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const root = config.projectRoot;
     const serviceFiles = this._findServiceFiles(root);
 
@@ -119,11 +120,11 @@ class SystemdModule extends BaseModule {
     if (workingDir && !workingDir.includes('$')) {
       const absWork = workingDir.startsWith('/') ? workingDir : path.join(root, workingDir);
       if (!fs.existsSync(absWork)) {
-        result.addCheck(`systemd:missing-workdir:${rel}`, false, {
+        this._absence(result, this._cfg, `systemd:missing-workdir:${rel}`, {
           severity: 'warning',
           file,
           fix: `${rel}: WorkingDirectory=${workingDir} does not exist in this repo. The service will fail to start if this path is missing on the deployment server.`,
-        });
+        }, 'working-directory');
       }
     }
 
@@ -269,11 +270,11 @@ class SystemdModule extends BaseModule {
     const baseDir = workingDir && !workingDir.startsWith('/') ? path.join(root, workingDir) : root;
     const absPath = path.join(baseDir, binary);
     if (!fs.existsSync(absPath)) {
-      result.addCheck(`systemd:missing-binary:${rel}`, false, {
+      this._absence(result, this._cfg, `systemd:missing-binary:${rel}`, {
         severity: 'warning',
         file,
         fix: `${rel}: ExecStart binary "${binary}" not found in repo at ${absPath}. It must exist on the deployment server or be created by the install step (e.g. bun install, npm ci).`,
-      });
+      }, 'exec-binary');
     }
   }
 

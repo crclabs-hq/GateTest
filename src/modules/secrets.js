@@ -1074,6 +1074,7 @@ class SecretsModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const sourceExtensions = ['.js', '.ts', '.jsx', '.tsx', '.py', '.rb', '.go', '.rs',
       '.java', '.env', '.yml', '.yaml', '.json', '.toml', '.cfg', '.ini', '.conf',
@@ -1610,7 +1611,7 @@ class SecretsModule extends BaseModule {
     // Repo-level fact: the repo root's .gitignore, not a scanned subdir's (#19547).
     const gitignorePath = path.join(findRepoRoot(projectRoot), '.gitignore');
     if (!fs.existsSync(gitignorePath)) {
-      result.addCheck('secrets:gitignore-exists', false, {
+      this._absence(result, this._cfg, 'secrets:gitignore-exists', {
         // Warning, not error: missing setup files are hygiene advisories.
         // Actually-committed secrets still block (the scanner checks the
         // real file contents); a brand-new repo's first scan shouldn't be
@@ -1627,7 +1628,7 @@ class SecretsModule extends BaseModule {
             return { fixed: true, description: 'Created .gitignore with standard secret exclusions', filesChanged: ['.gitignore'] };
           } catch { return { fixed: false }; }
         },
-      });
+      }, 'gitignore');
       return;
     }
 

@@ -1010,7 +1010,7 @@
       "id": "adr-010-decisions",
       "title": "Decide ADR-010 stages 2-4 (scanner isolation): execute, web off root first, Gluecron per-job tokens, separate spend-capped AI key",
       "since": "2026-11-03",
-      "unblocks": "Moving customer-code scanning out of the process that holds every production secret; afterwards rotate GLUECRON_API_TOKEN (owner-level), GitHub PAT, App private key, Stripe, AI key and DB password.",
+      "unblocks": "Scanning a large Merjax-hosted repository whole: measured 2026-11-15, a 4,000-file hosted scan run inside the web process stalled it past the host gate's 60 s, so the streamed archive read (PR 8701) was reverted (PR 8709). Also moving customer-code scanning out of the process that holds every production secret; afterwards rotate GLUECRON_API_TOKEN (owner-level), GitHub PAT, App private key, Stripe, AI key and DB password.",
       "step": "Read docs/plans/ADR-010-scanner-isolation.md section 10 and answer each decision (D-AV) in the session.",
       "where": "GateTest repo",
       "priority": 2,

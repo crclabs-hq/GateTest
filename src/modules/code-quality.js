@@ -7,6 +7,7 @@ const BaseModule = require('./base-module');
 const { honoured } = require('../core/inline-markers');
 const { deliberateConsoleReason } = require('../core/console-intent');
 const { readProjectTexts } = require('../core/caller-index');
+const { isPartialTree } = require('../core/tree-coverage');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { splitLines, joinLines } = require('../core/text-lines');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
@@ -47,6 +48,7 @@ class CodeQualityModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_repoView` (a caller may sit in an unread file; src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const moduleConfig = config.getModuleConfig('codeQuality');
     const thresholds = config.config.thresholds;
@@ -574,7 +576,7 @@ class CodeQualityModule extends BaseModule {
     if (!projectRoot) return null;
     if (!this._repo || this._repo.root !== projectRoot) {
       let texts = null;
-      this._repo = { root: projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel)))) };
+      this._repo = { root: projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) }))) };
     }
     return this._repo;
   }

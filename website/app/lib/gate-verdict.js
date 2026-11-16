@@ -746,6 +746,20 @@ function telemetryGateStatus(scanResult) {
 }
 
 /**
+ * The tree-coverage fact of a hosted result (the executor's `coverageTruncated` / `filesAnalysed` /
+ * `filesInRepo`, the same fact the engine was handed as `coverage`): non-null only when the file read
+ * was capped. The engine then reported every "X is absent" check as NOT CHECKED
+ * (src/core/tree-coverage.js), so this verdict is for the files read, not the repository.
+ */
+function treeCoverageOf(scanResult) {
+  if (!scanResult || scanResult.coverageTruncated !== true) return null;
+  const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
+  const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
+  const counts = read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read';
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, sentence: `${counts} — a verdict on those files; checks that a file, entry or route is missing were not made` };
+}
+
+/**
  * @param {object} scanResult
  * @param {'advisory'|'strict'|'admin'} [mode='advisory']
  * @returns {{
@@ -760,6 +774,7 @@ function telemetryGateStatus(scanResult) {
  *   wouldFail: boolean,
  *   partial: 'PARTIAL'|'NOT_CHECKED'|null,
  *   cut: {status:string, ran:number, intended:number, deferred:number, seconds:number|null}|null,
+ *   coverage: {truncated:true, filesAnalysed:number|null, filesInRepo:number|null, sentence:string}|null,
  *   reason: string,
  * }}
  */
@@ -813,8 +828,10 @@ function computeGateVerdict(scanResult, mode = 'advisory') {
   const cut = budgetCutOf(scanResult);
   const sentence = partialSentence(scanResult);
   if (sentence) reason = `${sentence} · ${reason}`;
+  const coverage = treeCoverageOf(scanResult);
+  if (coverage) reason += ` · ${coverage.sentence}`;
 
-  return { ...base, ...counts, state, wouldFail, partial: cut ? cut.status : null, cut, reason };
+  return { ...base, ...counts, state, wouldFail, partial: cut ? cut.status : null, cut, coverage, reason };
 }
 
 function countBlocking(scanResult) {
@@ -876,4 +893,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, treeCoverageOf, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

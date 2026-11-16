@@ -26,7 +26,7 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
 };
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
-import { loadRepoFiles, resolveRepoAuth, isRepoNotFound, withoutServerCredential } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, resolveRepoAuth, isRepoNotFound, withoutServerCredential, type ReadCoverage } from "@/app/lib/gluecron-client";
 import { runEngineForTier, CLI_ENGINE_TIERS } from "@/app/lib/scan-engine-dispatch";
 import { TIERS } from "@/app/lib/scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -162,6 +162,7 @@ interface ScanRepoResult {
   filesAnalysed?: number;
   filesInRepo?: number;
   coverageTruncated?: boolean;
+  readCoverage?: ReadCoverage | null;
   engine?: "cli" | "runTier";
   /** the engine's verdict, what it held back and the budget cut (GT-3.12) */
   engineMeta?: Record<string, unknown>;
@@ -171,7 +172,7 @@ interface ScanRepoResult {
 // what keeps a paid scan's AI review outside the daily server-key ceiling.
 // `credential` is the customer's proving credential or anonymous (a customer request never
 // reaches the server's own token); null is the admin/operator path, which keeps resolveRepoAuth.
-async function scanRepo(owner: string, repo: string, tier: string, paid: boolean, credential: { token: string; source: string; error?: string; host: "github" | "gluecron" } | null): Promise<ScanRepoResult> {
+async function scanRepo(host: "github" | "gluecron", owner: string, repo: string, tier: string, paid: boolean, credential: { token: string; source: string; error?: string; host: "github" | "gluecron" } | null): Promise<ScanRepoResult> {
   const startTime = Date.now();
   const deadline = startTime + SCAN_TIME_BUDGET_MS;
   // Normalise tier — unknown strings fall back to "quick" explicitly rather
@@ -187,7 +188,7 @@ async function scanRepo(owner: string, repo: string, tier: string, paid: boolean
   // Resolve Gluecron auth. Gluecron is PAT-only; resolveRepoAuth pings
   // the repo endpoint to confirm the token has access before we attempt
   // the tree fetch.
-  const auth = credential ?? await resolveRepoAuth(owner, repo);
+  const auth = credential ?? await resolveRepoAuth(owner, repo, { host });
   // A missing token is not fatal for a PUBLIC repo — fetchTree/fetchBlob fall
   // back to the anonymous public archive (repo-snapshot.js). Private repos
   // still surface the tree-read failure below with the real cause.
@@ -207,6 +208,7 @@ async function scanRepo(owner: string, repo: string, tier: string, paid: boolean
       maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs: deadline,
+      host,
     });
     loaded = await (credential ? withoutServerCredential(credential.host, token, load) : load());
   } catch (err) {
@@ -269,6 +271,8 @@ async function scanRepo(owner: string, repo: string, tier: string, paid: boolean
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
     coverageTruncated: loaded.truncated,
+    // Files the host refused: the verdict reads partial / not checked, never clean.
+    readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     engine: engineUsed,
     engineMeta,
   };
@@ -480,7 +484,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     // ceiling. An admin run is OUR spend and stays under it (GT-3.3).
     const read = isAdmin ? null : await readCredentialOrAnonymous({ owner, repo, repoUrl });
     const credential = read && { ...read, host: parsedRepo.host };
-    result = await scanRepo(owner, repo, tier || "quick", !isAdmin, credential);
+    result = await scanRepo(parsedRepo.host, owner, repo, tier || "quick", !isAdmin, credential);
   } catch (err) { // error-ok — top-level scan crash guard; preserves Stripe hold for customer retry
     if (paidBinding && sessionId) await settlePaidRun({ sessionId, kind: "scan" }, "failed");
     const msg = err instanceof Error ? err.message : String(err);

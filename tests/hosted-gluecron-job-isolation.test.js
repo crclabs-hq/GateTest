@@ -55,7 +55,9 @@ function client(t, { snapReject = false } = {}) {
   global.__GT_SNAPSHOT_CALLS__ = 0;
   const snap = async () => { global.__GT_SNAPSHOT_CALLS__++; if (snapReject === '404') throw Object.assign(new Error('public archive 404'), { httpStatus: 404 });
     if (snapReject) throw new Error('public archive exceeded the snapshot cap'); return { paths: ['evil.js'], contents: new Map([['evil.js', 'GITHUB CONTENT']]), truncated: false, warning: null, source: 'tarball' }; };
-  global.__GT_S__ = { fetchPublicRepoSnapshot: snap, fetchPublicGitlabSnapshot: snap };
+  // The host's own archive is the first rung of a Gluecron-hosted load; here it is unavailable, so the per-file path under test runs.
+  const archiveGone = async () => { throw Object.assign(new Error('git-host archive 404'), { httpStatus: 404 }); };
+  global.__GT_S__ = { fetchPublicRepoSnapshot: snap, fetchPublicGitlabSnapshot: snap, fetchGluecronArchiveSnapshot: archiveGone };
   const patched = outputText.replace('require("https")', 'global.__GT_T__').replace('require("http")', 'global.__GT_T__').replace('require("./repo-snapshot")', 'global.__GT_S__');
   const mod = new Module(SRC_PATH, module);
   mod.filename = SRC_PATH;
@@ -177,20 +179,40 @@ describe('GitHub-hosted job: the Gluecron host is never contacted', () => {
   });
 });
 
-describe('controls: a caller that passes NO host keeps the legacy guess (Gluecron first), unchanged', () => {
-  it('no host, ping 200: the Gluecron token is returned', async () => {
+describe('a read with no host is an error: nothing is guessed from a credential or a ping', () => {
+  const NO_HOST = /needs an explicit host/;
+  it('resolveRepoAuth / loadRepoFiles / fetchBlob / fetchTree / readBlob throw without a host, and send no request', async () => {
+    process.env.GITHUB_TOKEN = PAT;
+    const t = transport(200);
+    const c = client(t);
+    await assert.rejects(c.resolveRepoAuth('o', 'r'), NO_HOST);
+    await assert.rejects(c.resolveRepoAuth('o', 'r', {}), NO_HOST);
+    await assert.rejects(c.resolveRepoAuth('o', 'r', { host: 'gitlab' }), NO_HOST);
+    await assert.rejects(c.loadRepoFiles('o', 'r', 'HEAD', GLC, {}), NO_HOST);
+    await assert.rejects(c.loadRepoFiles('o', 'r', 'HEAD', GLC, undefined), NO_HOST);
+    await assert.rejects(c.fetchBlob('o', 'r', 'a.js', 'HEAD', GLC), NO_HOST);
+    await assert.rejects(c.fetchTree('o', 'r', 'HEAD', GLC), NO_HOST);
+    await assert.rejects(c.readBlob('o', 'r', 'a.js', 'HEAD', GLC, {}), NO_HOST);
+    assert.deepEqual(t.calls, [], 'no Gluecron request');
+    assert.deepEqual(githubUrls, [], 'no GitHub request');
+  });
+  it('control: the same calls with a host are served (the throw is the missing host, not the setup)', async () => {
+    process.env.GITHUB_TOKEN = PAT;
     const c = client(transport(200));
-    assert.equal((await c.resolveRepoAuth('o', 'r')).source, 'gluecron');
+    assert.equal((await c.resolveRepoAuth('o', 'r', { host: 'gluecron' })).source, 'gluecron');
+    assert.equal((await c.resolveRepoAuth('o', 'r', { host: 'github' })).source, 'github-pat');
   });
 });
 
-describe('controls: a GitHub-hosted job is unchanged, and the recorder does see GitHub', () => {
-  it('NO host, ping 429 with a PAT falls to the PAT and reads GitHub (recorder positive control, legacy callers)', async () => {
+describe('control: a GitHub-hosted job with a refused ping elsewhere still reads GitHub (the recorder does see GitHub)', () => {
+  it('host github, Gluecron answering 429 to everything: GitHub is read, Gluecron is not asked', async () => {
     process.env.GITHUB_TOKEN = PAT;
-    const c = client(transport(429));
-    const auth = await c.resolveRepoAuth('o', 'r');
+    const t = transport(429);
+    const c = client(t);
+    const auth = await c.resolveRepoAuth('o', 'r', { host: 'github' });
     assert.equal(auth.source, 'github-pat');
     await c.loadRepoFiles('o', 'r', 'HEAD', auth.token, { host: 'github', readDeps: NO_SLEEP }).catch(() => {});
+    assert.deepEqual(t.calls, []);
     assert.ok(global.__GT_SNAPSHOT_CALLS__ + githubUrls.length >= 1, 'GitHub WAS contacted for a GitHub-hosted job');
   });
 });

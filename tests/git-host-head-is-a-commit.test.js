@@ -112,7 +112,7 @@ function everyString(result) {
 async function failure(opts = {}, ref = SHA) {
   const { loadRepoFiles } = loadClient();
   try {
-    await loadRepoFiles('acme', 'app', ref, TOKEN, { maxBlobReads: 0, ...opts });
+    await loadRepoFiles('acme', 'app', ref, TOKEN, { host: 'gluecron', maxBlobReads: 0, ...opts });
   } catch (err) { return err; }
   throw new Error('expected loadRepoFiles to throw');
 }
@@ -151,7 +151,7 @@ describe('the head sha is a commit, from the commits listing', () => {
     const { resolveBaseBranchSha, loadRepoFiles } = loadClient();
     const head = await resolveBaseBranchSha('acme', 'app', '', TOKEN);
     hostCalls.length = 0;
-    const out = await loadRepoFiles('acme', 'app', head.sha, TOKEN, { maxBlobReads: 0, branchRef: `refs/heads/${head.defaultBranch}` });
+    const out = await loadRepoFiles('acme', 'app', head.sha, TOKEN, { host: 'gluecron', maxBlobReads: 0, branchRef: `refs/heads/${head.defaultBranch}` });
     assert.deepEqual(out.paths.sort(), ['package.json', 'src/a.js']);
     const paths = hostCalls.map((c) => c.path);
     assert.ok(!paths.includes(META), 'no metadata probe on the normal path');
@@ -162,7 +162,7 @@ describe('the head sha is a commit, from the commits listing', () => {
   it('control: reading the tree by the blob sha is 404 on this host (the old enqueue value)', async () => {
     hostWorld = realHost();
     const { loadRepoFiles } = loadClient();
-    await assert.rejects(loadRepoFiles('acme', 'app', BLOB, TOKEN, { maxBlobReads: 0 }), (e) => e.kind === 'tree_refused');
+    await assert.rejects(loadRepoFiles('acme', 'app', BLOB, TOKEN, { host: 'gluecron', maxBlobReads: 0 }), (e) => e.kind === 'tree_refused');
   });
 
   it('a commits listing that is unavailable, empty or not a commit gives sha null with the step and status, never a tree sha', async () => {
