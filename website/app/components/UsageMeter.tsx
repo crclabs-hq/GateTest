@@ -136,7 +136,7 @@ function whenOf(iso: string | null | undefined): string {
 const SURFACE_LABEL: Record<string, string> = {
   web: "Website scan",
   "hosted-fix": "Hosted fix",
-  push: "Push scan (GitHub App / Gluecron)",
+  push: "Push scan (GitHub App / Merjax)",
   api: "REST API",
   mcp: "MCP",
   cli: "CLI",

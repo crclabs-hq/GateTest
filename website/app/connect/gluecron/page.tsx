@@ -25,7 +25,7 @@ import { siteUrl } from "@/app/lib/site-url";
 
 export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/connect/gluecron") },
-  title: "GateTest on Gluecron — GateTest",
+  title: "GateTest on Merjax — GateTest",
   description: GLUECRON_DOOR.lede,
   // A waitlist for a door that is not open yet: reachable, not indexed.
   robots: { index: false, follow: true },

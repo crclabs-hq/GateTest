@@ -133,7 +133,7 @@ export function IntegrationsPanel({ page }: { page: ReadView<OverviewFacts> }) {
       {(i) => (
         <dl className="gt-kv">
           <Row label="GitHub App">{i.gitHubAppConfigured ? "configured" : "not configured"}</Row>
-          <Row label="Gluecron">{i.gluecronConfigured ? "configured" : "not configured"}</Row>
+          <Row label="Merjax">{i.gluecronConfigured ? "configured" : "not configured"}</Row>
           <Row label="Marketplace">
             <SubRead read={i.marketplace}>
               {(m) => (

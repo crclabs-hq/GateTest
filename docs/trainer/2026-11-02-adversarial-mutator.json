@@ -1,0 +1,179 @@
+{
+  "generatedAt": "2026-11-02T03:02:48.308Z",
+  "repoRoot": "/work/gluecron-job-8ZjZZr/checkout",
+  "suite": "quick",
+  "files": 6,
+  "notChecked": [
+    {
+      "input": "gate-runs",
+      "reason": "3 mutant(s) got no gate verdict (errors below), so they are neither caught nor holes"
+    }
+  ],
+  "terminated": null,
+  "recoveredFromSidecar": [],
+  "gateRuns": 24,
+  "mutationsTried": 18,
+  "mutationsCaught": 0,
+  "caughtByLint": 0,
+  "invalidMutants": 0,
+  "mutationsErrored": 3,
+  "caught": [],
+  "lintCaught": [],
+  "coverageHoles": [
+    {
+      "file": "src/ai-loop.js",
+      "line": 46,
+      "operator": "math-add",
+      "before": "console.log('  Scanning: ' + url);",
+      "after": "console.log('  Scanning: ' - url);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 68,
+      "operator": "boundary-lt",
+      "before": "while (queue.length > 0 && visited.size < MAX_PAGES) {",
+      "after": "while (queue.length > 0 && visited.size <= MAX_PAGES) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 70,
+      "operator": "or-to-and",
+      "before": "if (!pageUrl || visited.has(pageUrl)) continue;",
+      "after": "if (!pageUrl && visited.has(pageUrl)) continue;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/noise-model.js",
+      "line": 37,
+      "operator": "remove-return",
+      "before": "try { return JSON.parse(fs.readFileSync(filePath, 'utf-8')); }",
+      "after": "try { return void JSON.parse(fs.readFileSync(filePath, 'utf-8')); }",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/noise-model.js",
+      "line": 38,
+      "operator": "remove-return",
+      "before": "catch { return fallback; }",
+      "after": "catch { return void fallback; }",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/noise-model.js",
+      "line": 54,
+      "operator": "or-to-and",
+      "before": "for (const key of Object.keys(fps || {})) {",
+      "after": "for (const key of Object.keys(fps && {})) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/api-health.js",
+      "line": 77,
+      "operator": "or-to-and",
+      "before": "const n = (paramName || '').toLowerCase();",
+      "after": "const n = (paramName && '').toLowerCase();",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/api-health.js",
+      "line": 78,
+      "operator": "remove-return",
+      "before": "if (/email/.test(n)) return FIXTURE_EMAIL;",
+      "after": "if (/email/.test(n)) return void FIXTURE_EMAIL;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/api-health.js",
+      "line": 79,
+      "operator": "remove-return",
+      "before": "if (/url|link|redirect|callback|return/.test(n)) return siteUrl();",
+      "after": "if (/url|link|redirect|callback|return/.test(n)) return void siteUrl();",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/fix-report-comment.js",
+      "line": 42,
+      "operator": "negate-conditional",
+      "before": "if (!Array.isArray(remaining) || remaining.length === 0) {",
+      "after": "if (!Array.isArray(remaining) || remaining.length !== 0) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/fix-report-comment.js",
+      "line": 43,
+      "operator": "remove-return",
+      "before": "return {",
+      "after": "return void {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/fix-report-comment.js",
+      "line": 48,
+      "operator": "remove-return",
+      "before": "return {",
+      "after": "return void {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/rule-based-fixer-pending/projectroot-history-rel-path.js",
+      "line": 38,
+      "operator": "math-add",
+      "before": "const g = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g');",
+      "after": "const g = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags - 'g');",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/rule-based-fixer-pending/projectroot-history-rel-path.js",
+      "line": 39,
+      "operator": "remove-return",
+      "before": "return content.replace(g, replacement);",
+      "after": "return void content.replace(g, replacement);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/rule-based-fixer-pending/projectroot-history-rel-path.js",
+      "line": 41,
+      "operator": "remove-return",
+      "before": "return content.split(pattern).join(replacement);",
+      "after": "return void content.split(pattern).join(replacement);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    }
+  ],
+  "errors": [
+    "src/reporters/console-reporter.js:46: gate run on the mutant failed: the gate exited 1 with no JSON report (/work/gluecron-job-8ZjZZr/checkout/src/reporters/console-reporter.js:46 /     this.runner.on('suite:start', (data) =>= this._onSuiteStart(data));)",
+    "src/reporters/console-reporter.js:47: gate run on the mutant failed: the gate exited 1 with no JSON report (/work/gluecron-job-8ZjZZr/checkout/src/reporters/console-reporter.js:47 /     this.runner.on('module:start', (result) =>= this._onModuleStart(result));)",
+    "src/reporters/console-reporter.js:48: gate run on the mutant failed: the gate exited 1 with no JSON report (/work/gluecron-job-8ZjZZr/checkout/src/reporters/console-reporter.js:48 /     this.runner.on('module:end', (result) =>= this._onModuleEnd(result));)"
+  ]
+}

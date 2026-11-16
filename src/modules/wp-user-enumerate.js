@@ -29,6 +29,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { readBoundedText } = require('../core/bounded-body');
 const crypto = require('crypto');
 const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
@@ -240,12 +241,12 @@ class WpUserEnumerateModule extends BaseModule {
       const res = opts.redirect === 'manual'
         ? (await guardedFetch(url, init, { ...this._egress(), follow: false })).response
         : (await guardedFetch(url, init, this._egress())).response;
-      let body = '';
-      try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
+      // A body that cannot be read in full throws (bounded-body.js): the probe is then reported not checked, never judged on a partial page.
+      const body = await readBoundedText(res, { maxBytes: 32 * 1024, signal: ac.signal });
       return {
         status: res.status,
         location: res.headers.get('location') || null,
-        body: body.slice(0, 32 * 1024),
+        body,
       };
     } finally {
       clearTimeout(timer);

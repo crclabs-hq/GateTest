@@ -61,12 +61,26 @@
  *            recorded for dashboard confidence.
  *            (rule: `ssrf:library-ok:<rel>:<line>`)
  *
+ * Validation evidence (closed vocabulary, tied to the sink's variable): a call
+ * whose callee segments begin or end with a validating verb and carry no
+ * negating segment (`guard(u)`, `assertPublic(u)`, `ssrfGuard.check(u)`
+ * validate; `skipGuard(u)`, `safeguard(u)` do not), with the variable or a
+ * value derived from it (`new URL(u)`, `.hostname`) among its arguments; or a
+ * comparison / membership test of it in an `if` whose block exits or holds
+ * the sink. Taint scopes are real function scopes (parameters shadow).
+ *
+ * NOT covered (shared misses, by design for now): destructuring renames
+ * (`const { target: url } = req.query`), default parameters as sources,
+ * template-string URLs, object properties (`opts.url`), taint through helper
+ * calls, `axios({ url })`, and validation that is only a schema parse.
+ *
  * TODO(gluecron): host-neutral — pure source scan.
  */
 
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { splitLines } = require('../core/text-lines');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
@@ -105,9 +119,175 @@ const METADATA_ENDPOINT_RE = /\b(?:169\.254\.169\.254|100\.100\.100\.200|fd00:ec
 // Variable names that strongly suggest user-controlled URL.
 const SUSPICIOUS_VAR_RE = /\b(?:user|target|callback|webhook|redirect|image|source|remote|import|proxy|forward|destination|external|fetch|third[Pp]arty)(?:Url|URL|Uri|URI|Endpoint|Host)\b/;
 
-// Validation-call shapes that suppress findings when present in the
-// window between the taint assignment and the HTTP call.
-const VALIDATION_RE = /\b(?:validateUrl|isValidUrl|assertSafeUrl|checkUrl|isSafeUrl|sanitizeUrl|allowedHosts?|ALLOW_?LIST|HOST_?ALLOW|safeUrl|isAllowedHost|validateHost|\.hostname\s*(?:===|!==|==|!=|in\b)|SSRF_?FILTER)/;
+// ---------------------------------------------------------------------------
+// Scope pass: ONE linear walk over the masked file (no per-brace re-slicing,
+// so cost is linear in file size however long a line is). A `{` opens a
+// FUNCTION scope after a function head, a method head or `=>`; control-flow
+// blocks, object literals and class bodies are plain blocks.
+// ---------------------------------------------------------------------------
+const CONTROL_HEADS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with']);
+const TYPE_PUNCT = new Set([',', ':', '<', '>', '[', ']', '.', '|', '&', '?']); // keep a pending `(...)` across a TS return type
+
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of text) {
+    if (ch === '(' || ch === '{' || ch === '[') depth += 1;
+    else if (ch === ')' || ch === '}' || ch === ']') depth -= 1;
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
+  }
+  parts.push(cur);
+  return parts;
+}
+
+// Names a parameter list binds (plain, destructured, defaulted, decorated).
+function paramNames(text) {
+  const names = [];
+  for (let part of splitTopLevel(text)) {
+    part = part.trim().replace(/@[\w$.]+\s*(?:\([^)]*\))?\s*/g, '').replace(/^\.\.\./, '').replace(/^(?:(?:public|private|protected|readonly)\s+)+/, '');
+    if (part[0] === '{' || part[0] === '[') {
+      let depth = 0;
+      let end = part.length;
+      for (let k = 0; k < part.length; k += 1) {
+        if (part[k] === '{' || part[k] === '[') depth += 1;
+        else if (part[k] === '}' || part[k] === ']') { depth -= 1; if (depth === 0) { end = k; break; } }
+      }
+      for (const m of part.slice(0, end).matchAll(/([A-Za-z_$][\w$]*)(?!\s*:)(?![\w$])/g)) names.push(m[1]);
+    } else {
+      const m = part.match(/^[A-Za-z_$][\w$]*/);
+      if (m && m[0] !== 'this') names.push(m[0]);
+    }
+  }
+  return names;
+}
+
+// Brace events per line: {open:true, fn, params} / {open:false, leading}.
+function scopeEvents(masked) {
+  const full = masked.map((l) => l || '').join('\n');
+  const events = masked.map(() => null);
+  const stack = [];
+  let line = 0;
+  let lineStart = 0;
+  let leading = true;
+  let prevTok = '';
+  let prevPrev = '';
+  let pending = null; // the `(...)` group that just closed (kept across a TS return type)
+  let arrowParams = [];
+  let sawClass = false;
+  const emit = (ev) => { (events[line] || (events[line] = [])).push(ev); };
+  const setTok = (t) => { prevPrev = prevTok; prevTok = t; };
+  const n = full.length;
+  for (let p = 0; p < n;) {
+    const ch = full[p];
+    if (ch === '\n') { line += 1; leading = true; p += 1; lineStart = p; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { p += 1; continue; }
+    const cc = full.charCodeAt(p);
+    if ((cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || cc === 95 || cc === 36) {
+      let e = p + 1;
+      for (let c = full.charCodeAt(e); (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36; c = full.charCodeAt(e)) e += 1;
+      const id = full.slice(p, e);
+      if (id === 'class') sawClass = true;
+      p = e; leading = false; setTok(id); continue;
+    }
+    if (ch === '=' && full[p + 1] === '>') {
+      arrowParams = pending ? paramNames(full.slice(pending.open + 1, pending.close)) : (/^[A-Za-z_$]/.test(prevTok) ? [prevTok] : []);
+      pending = null; leading = false; setTok('=>'); p += 2; continue;
+    }
+    p += 1;
+    if (ch === '(') {
+      stack.push({ open: p - 1, head: prevTok === '*' && prevPrev === 'function' ? 'function' : prevTok, headPrev: prevPrev });
+      pending = null; leading = false;
+    } else if (ch === ')') {
+      const g = stack.pop();
+      if (g) { g.close = p - 1; pending = g; } else pending = null;
+    } else if (ch === '{') {
+      let fn = false;
+      let params = [];
+      if (prevTok === '=>') { fn = true; params = arrowParams; }
+      else if (!sawClass && pending) {
+        const { head, headPrev } = pending;
+        const control = CONTROL_HEADS.has(head) || (head === 'await' && headPrev === 'for');
+        if (!control && /^[A-Za-z_$]/.test(head)) { fn = true; params = paramNames(full.slice(pending.open + 1, pending.close)); }
+      }
+      emit({ open: true, fn, params, col: p - 1 - lineStart });
+      pending = null; sawClass = false; leading = false;
+    } else if (ch === '}') {
+      emit({ open: false, leading, col: p - 1 - lineStart });
+      pending = null; sawClass = false;
+    } else if (ch === ';') {
+      pending = null; sawClass = false;
+    } else if (!TYPE_PUNCT.has(ch)) {
+      pending = null;
+    }
+    if (ch !== '}' && ch !== ')' && ch !== ';' && ch !== ',') leading = false;
+    setTok(ch);
+  }
+  return events;
+}
+
+// --- Validation evidence -----------------------------------------------------
+// A call validates the sink's variable only when ALL hold: (a) the variable (or
+// a value derived from it) is an argument; (b) the callee is about the
+// DESTINATION (a destination noun among its camel/snake/dot segments, or a bare
+// guard form: `guard`, `<destination>Guard`, `<guard>.method`), and no segment
+// negates it; (c) its failure stops the sink: an assert-style callee used as a
+// statement or assignment (assumed to throw), or any validator whose RESULT
+// gates an exit or the sink, or replaces the variable. `isSafe(url);` with the
+// result dropped, `healthCheck(url)`, `check(url)`, `require(url)` are not.
+const NEGATING_SEGS = new Set(['skip', 'disable', 'disabled', 'no', 'bypass', 'ignore', 'unsafe', 'without', 'off', 'not', 'mock', 'fake', 'stub', 'noop']);
+const DEST_NOUNS = new Set(['url', 'uri', 'href', 'link', 'host', 'hostname', 'origin', 'domain', 'address', 'addr', 'endpoint', 'target', 'destination', 'dest', 'ssrf', 'egress', 'outbound', 'redirect', 'webhook', 'callback', 'proxy', 'upstream', 'remote', 'network', 'ip']);
+const QUALIFIER_SEGS = new Set(['public', 'private', 'internal', 'local', 'loopback', 'reserved']); // only with assert / ensure / is
+const ASSERT_VERBS = new Set(['assert', 'ensure', 'validate', 'verify', 'sanitize', 'sanitise', 'require', 'check', 'block', 'allow']);
+const BOOL_VERBS = new Set(['is', 'has', 'can', 'should']);
+const GUARD_METHOD_VERBS = new Set(['check', 'assert', 'ensure', 'validate', 'verify', 'enforce', 'require', 'guard', 'sanitize', 'sanitise']);
+
+const segmentsOf = (name) => name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2').split(/[\s_$-]+/).filter(Boolean).map((x) => x.toLowerCase());
+
+// 'guard' | 'assert' | 'bool' | null for a callee chain such as `this.guard.check`.
+function classifyCallee(chain) {
+  const parts = chain.replace(/\s+/g, '').split('.');
+  const all = parts.flatMap(segmentsOf);
+  if (all.some((x) => NEGATING_SEGS.has(x))) return null;
+  const last = segmentsOf(parts[parts.length - 1]);
+  const guardForm = (segs) => segs[segs.length - 1] === 'guard' && (segs.length === 1 || segs.some((x) => DEST_NOUNS.has(x)));
+  if (guardForm(last)) return 'guard'; // the guard object called directly
+  if (parts.length > 1 && guardForm(segmentsOf(parts[parts.length - 2]))) {
+    // a method on a guard object validates only if the method itself is a validating verb
+    if (GUARD_METHOD_VERBS.has(last[0])) return 'guard';
+    return BOOL_VERBS.has(last[0]) ? 'bool' : null;
+  }
+  const dest = all.some((x) => DEST_NOUNS.has(x));
+  const qual = all.some((x) => QUALIFIER_SEGS.has(x));
+  if (ASSERT_VERBS.has(last[0])) return dest || (qual && (last[0] === 'assert' || last[0] === 'ensure')) ? 'assert' : null;
+  if (BOOL_VERBS.has(last[0])) return dest || qual ? 'bool' : null;
+  return null;
+}
+
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const PARSE_RE = /\bnew\s+URL\s*\(|\bURL\.parse\s*\(|\burl\.parse\s*\(|\bparseUrl\s*\(|\.(?:hostname|host|origin|protocol)\b/;
+const SCHEME_RE = /\.protocol\b/;
+const TRIVIAL_SIDE_RE = /^\s*(?:null|undefined|NaN|void\s+0|\d[\w.]*|(["'`])\1)\s*\)*\s*$/;
+const THROW_RE = /\bthrow\b/;
+const LEAVE_RE = /\b(?:return|continue|break)\b|\bprocess\.exit\s*\(|\.(?:end|send|sendStatus|json|status|redirect|reject)\s*\(|\bnext\s*\(/;
+const EXIT_RE = new RegExp(`${THROW_RE.source}|${LEAVE_RE.source}`);
+const MAX_SPAN_LINES = 10;
+
+// Index of the bracket closing the one at `open` (text[open] is the opener),
+// bounded to `maxLines` newlines; -1 when not closed inside the bound.
+function matchClose(text, open, maxLines) {
+  const o = text[open];
+  const c = o === '(' ? ')' : o === '{' ? '}' : ']';
+  let depth = 0;
+  let nl = 0;
+  for (let k = open; k < text.length; k += 1) {
+    const ch = text[k];
+    if (ch === '\n' && (nl += 1) > maxLines) return -1;
+    if (ch === o) depth += 1;
+    else if (ch === c) { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
 
 // SSRF-filter library imports anywhere in the file → library-ok.
 const SSRF_LIB_RE = /(?:require\s*\(\s*['"]|from\s+['"])(?:ssrf-req-filter|ssrf-filter|request-filtering-agent|safe-url|ssrfcheck|@[^/]+\/ssrf[^'"]*)['"]/;
@@ -180,30 +360,42 @@ class SSRFModule extends BaseModule {
 
     // Taint map: `varName` → line number of last assignment from a
     // request body/query/params/headers source (within current function).
-    // We approximate "current function" by resetting the map on lines
-    // that look like function boundaries (`function` / `=>` new blocks
-    // at column 0-ish, class methods, arrow function start).
-    const taintedVars = new Map();
+    // The "current function" is a real function scope on a brace stack
+    // (declaration, method, arrow, function expression); `if`/`for`/`while`/
+    // `switch`/`catch` blocks and nested callbacks never wipe the taint.
+    const stack = [{ fn: true, map: new Map(), startLine: 0 }];
 
+    const allEvents = scopeEvents(masked);
+    let pendingAfter = [];
     for (let i = 0; i < lines.length; i += 1) {
+      this._applyEvents(stack, pendingAfter, i);
+      pendingAfter = [];
       const code = masked[i] || '';
       if (!code.trim()) continue;
 
-      // Rough "function boundary" reset.
-      if (/^\s*(?:async\s+)?function\b|^\s*\w+\s*\([^)]*\)\s*\{|^\s*(?:const|let|var)\s+\w+\s*=\s*(?:async\s+)?(?:function|\()|^}$/.test(code)) {
-        // A new function scope could start; we clear prior taint
-        // assignments to stop cross-function leak.
-        // (Keep the map but prune old entries — simple: clear.)
-        taintedVars.clear();
-      }
+      // Scope events for this line (from the one-pass scope walk): leading `}`
+      // close first, everything through the last open before the line's code, trailing closes after it.
+      const events = allEvents[i] ? [...allEvents[i]] : [];
+      while (events.length && !events[0].open && events[0].leading) this._applyEvents(stack, [events.shift()], i);
+      let lastOpen = -1;
+      events.forEach((e, k) => { if (e.open) lastOpen = k; });
+      const before = events.slice(0, lastOpen + 1); // balanced pairs inside the line settle first
+      const after = events.slice(lastOpen + 1); // trailing closes apply after the line's code
+      this._applyEvents(stack, before, i);
+      pendingAfter = after;
+      const top = () => this._fnScopes(stack).pop();
+      const scopeStart = () => top().startLine;
 
       // --- Track taint assignments ---
       // `const x = req.body.url;` / `let x = req.query.target;` / etc.
       const taintAssign = code.match(
         /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]*?\b(?:req|request|ctx|event)\.(?:body|query|params|headers|rawBody)\b/,
       );
+      const plainDecl = code.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
       if (taintAssign) {
-        taintedVars.set(taintAssign[1], i);
+        top().map.set(taintAssign[1], i);
+      } else if (plainDecl) {
+        top().map.set(plainDecl[1], null); // a same-named local shadows outer taint
       }
       // Destructured: `const { url } = req.body;` → treat `url` as tainted
       const destruct = code.match(
@@ -212,15 +404,8 @@ class SSRFModule extends BaseModule {
       if (destruct) {
         for (const name of destruct[1].split(',')) {
           const clean = name.trim().split(/[:=\s]/)[0];
-          if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) taintedVars.set(clean, i);
+          if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) top().map.set(clean, i);
         }
-      }
-
-      // --- Validation call clears taint on referenced vars ---
-      if (VALIDATION_RE.test(code)) {
-        // crude: any identifier passed to a validator gets untainted
-        const valArgs = code.match(/\b(?:validateUrl|isValidUrl|assertSafeUrl|checkUrl|isSafeUrl|sanitizeUrl)\s*\(\s*([A-Za-z_$][\w$]*)/);
-        if (valArgs) taintedVars.delete(valArgs[1]);
       }
 
       // --- HTTP client call site ---
@@ -230,6 +415,7 @@ class SSRFModule extends BaseModule {
         if (m) { httpMatch = m; break; }
       }
       if (!httpMatch) continue;
+      const sinkScope = { events: allEvents, sinkCol: httpMatch.index };
 
       // Pull the first argument: text from after '(' to matching ')' or
       // first ',' at depth 0, on this line + up to 3 continuation lines.
@@ -256,8 +442,8 @@ class SSRFModule extends BaseModule {
       if (INLINE_TAINT_RE.test(argCode)) {
         // Suppress if a validation call is in scope (same line or
         // preceding 5 lines referencing the argument).
-        const windowTxt = masked.slice(Math.max(0, i - 5), i + 1).join('\n');
-        if (VALIDATION_RE.test(windowTxt)) continue;
+        const inline = argCode.match(INLINE_TAINT_RE);
+        if (this._validatedBetween(masked, Math.max(scopeStart(), i - 5), i, [inline[0]], sinkScope)) continue;
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
           severity: isTestFile ? 'info' : 'error',
           file: rel,
@@ -272,11 +458,10 @@ class SSRFModule extends BaseModule {
       // Tainted variable reference: the argument's first identifier
       // is in the taint map AND no validator ran in between.
       const firstIdent = argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
-      if (firstIdent && taintedVars.has(firstIdent[1])) {
-        const taintLine = taintedVars.get(firstIdent[1]);
-        const windowTxt = masked.slice(taintLine, i + 1).join('\n');
-        if (VALIDATION_RE.test(windowTxt)) {
-          taintedVars.delete(firstIdent[1]);
+      const taintLine = firstIdent ? this._lookupTaint(stack, firstIdent[1]) : null;
+      if (taintLine != null) {
+        if (this._validatedBetween(masked, taintLine, i, [firstIdent[1]], sinkScope)) {
+          this._forgetTaint(stack, firstIdent[1]);
           continue;
         }
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
@@ -296,8 +481,7 @@ class SSRFModule extends BaseModule {
       if (susVar && !isTestFile) {
         // Look back 10 lines for a validator call on this var or
         // nearby.
-        const windowTxt = masked.slice(Math.max(0, i - 10), i + 1).join('\n');
-        if (VALIDATION_RE.test(windowTxt)) continue;
+        if (this._validatedBetween(masked, Math.max(scopeStart(), i - 10), i, [susVar[0]], sinkScope)) continue;
         issues += this._flag(result, `ssrf:unvalidated-url-var:${rel}:${i + 1}`, {
           severity: 'warning',
           file: rel,
@@ -311,6 +495,232 @@ class SSRFModule extends BaseModule {
     }
 
     return issues;
+  }
+
+  // Taint lives per FUNCTION scope on a brace stack: leaving a function drops
+  // its taint, leaving a nested callback or block keeps the handler's.
+  _applyEvents(stack, events, line) {
+    for (const ev of events) {
+      if (ev.open) {
+        const map = ev.fn ? new Map() : null;
+        if (map) for (const name of ev.params || []) map.set(name, null); // a parameter shadows outer taint
+        stack.push({ fn: ev.fn, map, startLine: line });
+      }
+      else if (stack.length > 1) stack.pop();
+    }
+  }
+
+  _fnScopes(stack) { return stack.filter((s) => s.fn); }
+
+  _lookupTaint(stack, name) {
+    const scopes = this._fnScopes(stack);
+    for (let k = scopes.length - 1; k >= 0; k -= 1) {
+      if (scopes[k].map.has(name)) return scopes[k].map.get(name);
+    }
+    return null;
+  }
+
+  _forgetTaint(stack, name) {
+    for (const s of this._fnScopes(stack)) if (s.map.get(name) != null) s.map.set(name, null);
+  }
+
+  // Validation evidence on THIS variable, over lines[from..to] (the last line
+  // is the sink). Evidence is a validating CALL (classifyCallee; used as a
+  // statement or assignment when assert-style) or a TEST whose allowed path is
+  // the one that reaches the sink: a membership test or equality with an
+  // allowed value of the variable (or a value derived from it: `new URL(v)`,
+  // `.hostname`/`.host`/`.origin`), in an `if` that exits when the value is NOT
+  // allowed, or whose block holds the sink when it IS. A denylist
+  // (`host === "localhost"` then return), a scheme-only check and a test whose
+  // block neither exits nor holds the sink are not validation.
+  _validatedBetween(masked, from, to, seeds, sc) {
+    const lines = masked.slice(from, to + 1);
+    const W = lines.join('\n');
+    const sinkLine = lines[lines.length - 1] || '';
+    const sinkOff = W.length - sinkLine.length + sc.sinkCol; // the sink's own offset, not its line's
+    const { names, schemes, built } = this._derivedNames(W, seeds);
+    const ctx = { names, schemes, built, aliases: new Set(), seeds: new Set(seeds), from, to, sc, W, sinkOff };
+    ctx.mention = new RegExp(`(?<![\\w$.])(?:${[...names].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\w$])`);
+    return this._validatingCall(W, ctx) || this._exitingTest(W, ctx, sinkOff) || this._sinkLineGate(sinkLine, ctx);
+  }
+
+  _derivedNames(W, seeds) {
+    const names = new Set(seeds);
+    const schemes = new Set();
+    const built = new Set(); // allow-lists assembled from the tainted value itself
+    const mention = () => new RegExp(`(?<![\\w$.])(?:${[...names].map(escapeRe).join('|')})(?![\\w$])`);
+    for (const m of W.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]*)/g)) {
+      const rhs = splitLines(m[2]).slice(0, 3).join(' ');
+      if (!mention().test(rhs)) continue;
+      if (!PARSE_RE.test(rhs)) { built.add(m[1]); continue; }
+      names.add(m[1]);
+      if (SCHEME_RE.test(rhs)) schemes.add(m[1]); // a scheme is not a destination
+    }
+    return { names, schemes, built };
+  }
+
+  // Function scopes enclosing offset `off` of the window text, innermost last
+  // (ids are the open-brace order from the window start, so two walks agree).
+  _fnPathAt(ctx, line, col) {
+    const stack = [];
+    let id = 0;
+    for (let ln = ctx.from; ln <= line; ln += 1) {
+      for (const ev of ctx.sc.events[ln] || []) {
+        if (ln === line && ev.col >= col) return stack.filter((e) => e.fn).map((e) => e.id);
+        if (ev.open) { id += 1; stack.push({ fn: ev.fn, id }); } else stack.pop();
+      }
+    }
+    return stack.filter((e) => e.fn).map((e) => e.id);
+  }
+
+  _posOf(ctx, off) {
+    const before = ctx.W.slice(0, off);
+    const nl = before.lastIndexOf('\n');
+    return { line: ctx.from + (before.match(/\n/g) || []).length, col: off - (nl + 1) };
+  }
+
+  // THE definition of "this block exits": the text [from, to) of the window holds
+  // a token matching `re` at the block's OWN function scope, not inside a function
+  // nested in it (a `return` in a callback leaves the callback, not the block).
+  // Used for the polarity/boolean exit block and for the catch body.
+  _exitsIn(ctx, from, to, re) {
+    const innermost = (off) => {
+      const at = this._posOf(ctx, off);
+      const path = this._fnPathAt(ctx, at.line, at.col);
+      return path.length ? path[path.length - 1] : -1;
+    };
+    const own = innermost(from);
+    for (const m of ctx.W.slice(from, to).matchAll(new RegExp(re.source, 'g'))) {
+      if (innermost(from + m.index) === own) return true;
+    }
+    return false;
+  }
+
+  // An exit or a throw stops the sink only if it leaves a function scope that
+  // contains the sink: the if's innermost function must be the sink's own or one
+  // enclosing it, never a callback that merely runs beside it.
+  _stopsSink(ctx, off) {
+    const at = this._posOf(ctx, off);
+    const mine = this._fnPathAt(ctx, at.line, at.col);
+    if (!mine.length) return true;
+    const sink = this._fnPathAt(ctx, ctx.to, ctx.sc.sinkCol);
+    return sink.includes(mine[mine.length - 1]);
+  }
+
+  // A throw at `off` is swallowed if it sits in a `try {}` block with a `catch`
+  // whose body can fall through (no return / throw) and the sink is outside that
+  // block. try/finally without a catch, a catch that exits and a sink inside
+  // the same try all keep the throw effective.
+  _throwCaught(ctx, off, sinkOff) {
+    const { W } = ctx;
+    for (const m of W.matchAll(/\btry\s*\{/g)) {
+      const open = m.index + m[0].length - 1;
+      const end = matchClose(W, open, 200);
+      if (end < 0 || off < open || off > end || (sinkOff > open && sinkOff <= end)) continue;
+      const c = /^\s*catch\b\s*(?:\([^)]*\))?\s*\{/.exec(W.slice(end + 1));
+      if (!c) continue;
+      const bodyOpen = end + c[0].length;
+      const bodyEnd = matchClose(W, bodyOpen, 200);
+      if (!this._exitsIn(ctx, bodyOpen + 1, bodyEnd < 0 ? W.length : bodyEnd, EXIT_RE)) return true;
+    }
+    return false;
+  }
+
+  // Assert-style validators as a statement / awaited statement / assignment
+  // (they throw on failure); any validator assigned to a name records an alias
+  // so a later `if (!ok) return` is judged as the test it is.
+  _validatingCall(W, ctx) {
+    for (const m of W.matchAll(/([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/g)) {
+      const kind = classifyCallee(m[1]);
+      if (!kind) continue;
+      const open = m.index + m[0].length - 1;
+      const close = matchClose(W, open, MAX_SPAN_LINES);
+      if (!ctx.mention.test(W.slice(open + 1, close < 0 ? W.length : close))) continue;
+      const cut = Math.max(W.lastIndexOf(';', m.index), W.lastIndexOf('{', m.index), W.lastIndexOf('}', m.index), W.lastIndexOf('\n', m.index));
+      const prefix = W.slice(cut + 1, m.index).trim();
+      const assigned = prefix.match(/(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$.]*)\s*(?<![=!<>])=(?!=)\s*(?:await)?$/);
+      if (assigned) ctx.aliases.add(assigned[1]);
+      const stmt = /^(?:await|void)?$/.test(prefix);
+      if (((kind !== 'bool' && (assigned || stmt)) || (kind === 'guard' && stmt)) && this._stopsSink(ctx, m.index) && !this._throwCaught(ctx, m.index, ctx.sinkOff)) return true;
+    }
+    return false;
+  }
+
+  // Tests in a text: [{allowed}] where `allowed` is whether the test being TRUE
+  // means the value is in the allowed set / equals an allowed literal / passed.
+  _testAtoms(text, ctx) {
+    const atoms = [];
+    for (const piece of text.split(/&&|\|\|/)) {
+      const neg = (piece.match(/^[\s(]*(!)/) ? 1 : 0);
+      const core = piece.replace(/^[\s(!]+/, '').replace(/[\s)]+$/, '');
+      if (!core) continue;
+      if (ctx.aliases.has(core)) { atoms.push({ allowed: !neg }); continue; }
+      const call = core.match(/^(?:await\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/);
+      if (call) {
+        const open = core.indexOf('(', call.index + call[1].length);
+        const close = matchClose(core, open, MAX_SPAN_LINES);
+        const args = core.slice(open + 1, close < 0 ? core.length : close);
+        const chain = call[1].replace(/\s+/g, '');
+        const lastPart = chain.split('.').pop();
+        if (/^(?:has|includes|some)$/.test(lastPart) && ctx.mention.test(args)) { if (!ctx.built.has(chain.split('.')[0])) atoms.push({ allowed: !neg }); }
+        else if (lastPart === 'endsWith' && chain.includes('.') && ctx.mention.test(chain.slice(0, chain.lastIndexOf('.'))) && !SCHEME_RE.test(chain)) atoms.push({ allowed: !neg });
+        else if (classifyCallee(chain) && ctx.mention.test(args)) atoms.push({ allowed: !neg });
+        continue;
+      }
+      const cmp = core.match(/^(.*?)(===|!==|==|!=)(.*)$/);
+      if (!cmp) continue;
+      const [, left, op, right] = cmp;
+      const side = ctx.mention.test(left) ? left : ctx.mention.test(right) ? right : null;
+      const other = side === left ? right : left;
+      if (!side || TRIVIAL_SIDE_RE.test(other) || SCHEME_RE.test(side) || /^\s*typeof\b|\.length\b/.test(side) || [...ctx.schemes].some((n) => new RegExp(`(?<![\\w$.])${escapeRe(n)}(?![\\w$])`).test(side))) continue;
+      atoms.push({ allowed: op[0] === '=' ? !neg : !!neg });
+    }
+    return atoms;
+  }
+
+  _exitingTest(W, ctx, sinkOff) {
+    for (const m of W.matchAll(/\bif\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const close = matchClose(W, open, MAX_SPAN_LINES);
+      if (close < 0) continue;
+      const cond = W.slice(open + 1, close);
+      if (!ctx.mention.test(cond) && ![...ctx.aliases].some((a) => cond.includes(a))) continue;
+      let q = close + 1;
+      while (q < W.length && /\s/.test(W[q])) q += 1;
+      let end;
+      if (W[q] === '{') { end = matchClose(W, q, 60); if (end < 0) end = W.length; }
+      else { end = W.indexOf(';', q); if (end < 0) end = W.length; }
+      const atoms = this._testAtoms(cond, ctx);
+      // Exit when the test says "not allowed": reached only when allowed.
+      const exits = this._exitsIn(ctx, q, end + 1, EXIT_RE);
+      const throwOnly = exits && !this._exitsIn(ctx, q, end + 1, LEAVE_RE);
+      if (exits && !cond.includes('&&') && atoms.some((a) => !a.allowed) && this._stopsSink(ctx, m.index) && !(throwOnly && this._throwCaught(ctx, m.index, sinkOff))) return true;
+      // Sink in the ELSE of a not-allowed test: reached only when allowed.
+      if (this._sinkInElse(W, end, sinkOff) && !cond.includes('&&') && atoms.some((a) => !a.allowed)) return true;
+      // Sink inside the block: reached only when the test says "allowed".
+      if (end >= sinkOff && !cond.includes('||') && atoms.some((a) => a.allowed)) return true;
+    }
+    return false;
+  }
+
+  // Does `else <block|statement>` follow the if-body ending at `end`, with the sink inside it?
+  _sinkInElse(W, end, sinkOff) {
+    const m = /^\s*else\b(?!\s+if\b)\s*/.exec(W.slice(end + 1));
+    if (!m) return false;
+    const q = end + 1 + m[0].length;
+    let stop;
+    if (W[q] === '{') { stop = matchClose(W, q, 60); if (stop < 0) stop = W.length; }
+    else { stop = W.indexOf(';', q); if (stop < 0) stop = W.length; }
+    return q <= sinkOff && sinkOff <= stop + 1;
+  }
+
+  // `allowed(url) && fetch(url)` / `allowed(url) ? fetch(url) : null` on the sink line.
+  _sinkLineGate(sinkLine, ctx) {
+    let guardText = null;
+    const q = sinkLine.indexOf('?');
+    if (q >= 0) guardText = sinkLine.slice(0, q);
+    else if (sinkLine.includes('&&')) guardText = sinkLine.slice(0, sinkLine.lastIndexOf('&&'));
+    return guardText != null && this._testAtoms(guardText, ctx).some((a) => a.allowed);
   }
 
   _extractFirstArg(masked, lines, startLine, startCol) {

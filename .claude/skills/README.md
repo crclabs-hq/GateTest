@@ -11,10 +11,10 @@ Check state is **not checked** for every skill until its evals have a recorded r
 | 3 | `store-to-migration` | convert a store, add a column or table, migration | GT-F.156 | not checked |
 | 4 | `rule-precision` | false positive, new rule, recall gap, module diff | GT-F.156 | not checked |
 | 5 | `new-module` | add a module, module 125 | GT-F.156 | not checked |
-| 6 | `red-main` | main is red, deploy stalled, production on an old commit | GT-F.157 | not built |
+| 6 | `red-main` | main is red, deploy stalled, production on an old commit | GT-F.157 | not checked |
 | 7 | `session-close` | close the session, handoff, stale docs finding | GT-F.155 | not checked |
-| 8 | `sync-surfaces` | tier, capability list, GitHub API call or webhook event changes | GT-F.157 | not built |
-| 9 | `adr-author` | design, architecture, plan a major capability | GT-F.157 | not built |
+| 8 | `sync-surfaces` | tier, capability list, GitHub API call or webhook event changes | GT-F.157 | not checked |
+| 9 | `adr-author` | design, architecture, plan a major capability | GT-F.157 | not checked |
 | 10 | `design-system` | a `.tsx` or `.css` diff under `website/app/` | GT-F.158 | not built |
 | 11 | `page-2026` | new page, redesign, landing | GT-F.158 | not built |
 | 12 | `public-copy` | README, listing, release notes, website copy | GT-F.158 | not built |

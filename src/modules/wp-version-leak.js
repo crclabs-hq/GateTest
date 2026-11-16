@@ -21,6 +21,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { readBoundedText } = require('../core/bounded-body');
 const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
 const VERSION_LEAK_VECTORS = [
@@ -218,32 +219,13 @@ class WpVersionLeakModule extends BaseModule {
       }, this._egress());
       // Limit body read to first 32KB — version leaks are in the head of
       // the document; pulling the full body wastes time on big homepages.
-      const buf = await this._readUpTo(res, 32 * 1024);
-      return { status: res.status, body: buf };
+      // One bounded reader for every wp probe (src/core/bounded-body.js); a body that
+      // cannot be read in full throws, and the probe is reported as not completed.
+      const body = await readBoundedText(res, { maxBytes: 32 * 1024, signal: ac.signal });
+      return { status: res.status, body };
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  async _readUpTo(res, maxBytes) {
-    const reader = res.body && res.body.getReader ? res.body.getReader() : null;
-    if (!reader) {
-      try { return await res.text(); } catch { return ''; }
-    }
-    let received = 0;
-    const chunks = [];
-    while (received < maxBytes) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      received += value.byteLength;
-    }
-    try { reader.cancel(); } catch { /* error-ok — the stream may already be closed; the bytes read are kept */ }
-    const total = chunks.reduce((s, c) => s + c.byteLength, 0);
-    const merged = new Uint8Array(total);
-    let off = 0;
-    for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
-    return Buffer.from(merged).toString('utf8');
   }
 }
 

@@ -19,7 +19,7 @@ const SECTIONS_1: LegalSection[] = [
     id: "introduction",
     heading: "Introduction",
     body: [
-      { p: `This Data Processing Addendum ("**DPA**") forms part of the [Terms of Service](/legal/terms) (the "**Agreement**") between ${F.LEGAL_ENTITY} ("**GateTest**", "**we**") and the customer that accepts the Agreement ("**Customer**", "**you**"). It sets out the terms on which GateTest processes personal data on your behalf when you use the hosted service, the command-line tool in hosted mode, the GitHub App, the Gluecron integration, the MCP endpoint and every related feature (together, the "**Service**").` },
+      { p: `This Data Processing Addendum ("**DPA**") forms part of the [Terms of Service](/legal/terms) (the "**Agreement**") between ${F.LEGAL_ENTITY} ("**GateTest**", "**we**") and the customer that accepts the Agreement ("**Customer**", "**you**"). It sets out the terms on which GateTest processes personal data on your behalf when you use the hosted service, the command-line tool in hosted mode, the GitHub App, the Merjax integration, the MCP endpoint and every related feature (together, the "**Service**").` },
       { p: `This DPA applies automatically, without signature, to every Customer whose use of the Service involves personal data. It is incorporated into the Agreement by reference and takes effect on the later of ${F.EFFECTIVE_DATE} and the date you first use the Service. If your procurement or compliance process needs a countersigned copy, e-mail ${F.SUPPORT_EMAIL} and we will return one; a countersigned copy has the same terms as this page.` },
       { p: `Where this DPA uses a capitalised term that the Agreement defines, it has the meaning given there. Where the two conflict on a matter of data protection, this DPA prevails (clause 12).` },
     ],
@@ -47,7 +47,7 @@ const SECTIONS_1: LegalSection[] = [
     body: [
       { p: `**Repository and scan data.** For Personal Data contained in the repositories, archives, URLs, files and other inputs you submit for scanning, and in the findings, fixes and reports the Service produces from them ("**Customer Data**"), you are the Controller (or a Processor acting for another Controller) and GateTest is your Processor. You are responsible for having a lawful basis to submit that data to the Service and for the instructions you give.` },
       { p: `**Account, billing and telemetry data.** For the Personal Data GateTest collects to run its own business — your account and sign-in identity, billing records, support correspondence, product analytics and the anonymous engine telemetry described in the [Privacy Policy](/legal/privacy) — GateTest is an independent Controller. That Processing is governed by the Privacy Policy, not by this DPA.` },
-      { p: `**Git hosts.** GitHub and Gluecron act on your instructions under your own agreements with them. When the Service reads a repository or writes a status, comment or branch back to a git host, it does so as your Processor using the access you granted at installation.` },
+      { p: `**Git hosts.** GitHub and Merjax act on your instructions under your own agreements with them. When the Service reads a repository or writes a status, comment or branch back to a git host, it does so as your Processor using the access you granted at installation.` },
     ],
   },
   {
