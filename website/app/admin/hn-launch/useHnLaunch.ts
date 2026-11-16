@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * useHnLaunch: the HN-launch dashboard's state and handlers. Polls
- * /api/admin/hn-launch/poll every 60 s while auto-poll is on; a comment marked
- * replied lives in the seen set (localStorage) and never re-triggers a draft.
- * Nothing here posts to HN.
+ * useHnLaunch: the HN-launch dashboard's state and handlers, composed from
+ * four named helpers. Polls /api/admin/hn-launch/poll every 60 s while
+ * auto-poll is on; a comment marked replied lives in the seen set
+ * (localStorage) and never re-triggers a draft. Nothing here posts to HN.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,27 +20,36 @@ import {
   type PollResponse,
 } from "./hn-model";
 
-export function useHnLaunch() {
-  const [storyId, setStoryId] = useState("");
-  const [drafts, setDrafts] = useState<Draft[]>([]);
+type SetError = (message: string | null) => void;
+type SetDrafts = React.Dispatch<React.SetStateAction<Draft[]>>;
+
+/** The ids already handled: loaded once on mount, persisted on every change. */
+function useSeenSet() {
   const [seen, setSeen] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    setSeen(loadSeen());
+  }, []);
+  const markReplied = (commentId: number) => {
+    const next = new Set(seen);
+    next.add(commentId);
+    setSeen(next);
+    persistSeen(next);
+  };
+  const clearSeen = () => {
+    setSeen(new Set());
+    persistSeen(new Set());
+  };
+  return { seen, markReplied, clearSeen };
+}
+
+/** One poll, the 60 s loop around it, and what the last good poll returned. */
+function usePoller(storyId: string, seen: Set<number>, autoPoll: boolean, setError: SetError) {
+  const [drafts, setDrafts] = useState<Draft[]>([]);
   const [polling, setPolling] = useState(false);
-  const [autoPoll, setAutoPoll] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [lastPolledAt, setLastPolledAt] = useState<string | null>(null);
   const [storyMeta, setStoryMeta] = useState<PollResponse["storyMeta"]>(null);
   const [stats, setStats] = useState<PollResponse["stats"] | null>(null);
-  const [copyToast, setCopyToast] = useState<number | null>(null);
-  const [regenInFlight, setRegenInFlight] = useState<number | null>(null);
-  const [hint, setHint] = useState<Record<number, string>>({});
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    setSeen(loadSeen());
-    setStoryId(loadStoryId());
-  }, []);
-
-  const visibleDrafts = useMemo(() => drafts.filter((d) => !seen.has(d.commentId)), [drafts, seen]);
 
   const poll = useCallback(async () => {
     if (!storyId) return;
@@ -61,7 +70,7 @@ export function useHnLaunch() {
     } finally {
       setPolling(false);
     }
-  }, [storyId, seen]);
+  }, [storyId, seen, setError]);
 
   // Auto-poll loop
   useEffect(() => {
@@ -73,13 +82,14 @@ export function useHnLaunch() {
     };
   }, [autoPoll, storyId, poll]);
 
-  const handleStorySubmit = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const raw = String(new FormData(e.currentTarget).get("storyId") || "").trim();
-    persistStoryId(raw);
-    setStoryId(raw);
-    setDrafts([]);
-  };
+  return { drafts, setDrafts, polling, lastPolledAt, storyMeta, stats, poll };
+}
+
+/** Copy a draft to the clipboard, or ask for a redraft with the operator's hint. */
+function useDraftActions(setDrafts: SetDrafts, setError: SetError) {
+  const [copyToast, setCopyToast] = useState<number | null>(null);
+  const [regenInFlight, setRegenInFlight] = useState<number | null>(null);
+  const [hint, setHint] = useState<Record<number, string>>({});
 
   const handleCopy = async (draft: Draft) => {
     const copied = await copyText(draft.draft);
@@ -89,13 +99,6 @@ export function useHnLaunch() {
     } else {
       setError("Clipboard write failed — long-press to copy manually");
     }
-  };
-
-  const handleMarkReplied = (commentId: number) => {
-    const next = new Set(seen);
-    next.add(commentId);
-    setSeen(next);
-    persistSeen(next);
   };
 
   const handleRegenerate = async (draft: Draft) => {
@@ -114,14 +117,36 @@ export function useHnLaunch() {
     }
   };
 
-  const clearSeen = () => {
-    setSeen(new Set());
-    persistSeen(new Set());
+  return { copyToast, regenInFlight, hint, setHint, handleCopy, handleRegenerate };
+}
+
+export function useHnLaunch() {
+  const [storyId, setStoryId] = useState("");
+  const [autoPoll, setAutoPoll] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const { seen, markReplied, clearSeen } = useSeenSet();
+  const poller = usePoller(storyId, seen, autoPoll, setError);
+  const actions = useDraftActions(poller.setDrafts, setError);
+
+  useEffect(() => {
+    setStoryId(loadStoryId());
+  }, []);
+
+  const visibleDrafts = useMemo(() => poller.drafts.filter((d) => !seen.has(d.commentId)), [poller.drafts, seen]);
+
+  const handleStorySubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const raw = String(new FormData(e.currentTarget).get("storyId") || "").trim();
+    persistStoryId(raw);
+    setStoryId(raw);
+    poller.setDrafts([]);
   };
 
   return {
-    storyId, seen, polling, autoPoll, setAutoPoll, error, lastPolledAt, storyMeta, stats,
-    copyToast, regenInFlight, hint, setHint, visibleDrafts,
-    poll, handleStorySubmit, handleCopy, handleMarkReplied, handleRegenerate, clearSeen,
+    storyId, seen, polling: poller.polling, autoPoll, setAutoPoll, error, lastPolledAt: poller.lastPolledAt,
+    storyMeta: poller.storyMeta, stats: poller.stats, copyToast: actions.copyToast,
+    regenInFlight: actions.regenInFlight, hint: actions.hint, setHint: actions.setHint, visibleDrafts,
+    poll: poller.poll, handleStorySubmit, handleCopy: actions.handleCopy, handleMarkReplied: markReplied,
+    handleRegenerate: actions.handleRegenerate, clearSeen,
   };
 }
