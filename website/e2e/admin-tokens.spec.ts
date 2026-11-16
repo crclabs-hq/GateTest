@@ -639,8 +639,37 @@ test.describe("admin tokens: the walk's own controls", () => {
       host.appendChild(pale);
     });
     const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
-    expect(found, "white on the lacquer mid stop #2F6BF0 is 4.69:1, which passes").not.toMatch(/button#lacquer/);
+    expect(found, "white on the lacquer's palest stop #2360E4 is 5.43:1, which passes").not.toMatch(/button#lacquer/);
     expect(found, "a pale band under the label is caught").toMatch(/button#pale-band/);
+  });
+
+  test("CONTRAST CONTROL PAIR: a first stop written `0` or left implicit is placed at the top, so a genuinely pale fill is caught and a deep one is not", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    await page.evaluate(() => {
+      const host = document.querySelector(".gt-admin-page")!;
+      const plant = (id: string, background: string) => {
+        const b = document.createElement("button");
+        b.id = id;
+        b.className = "btn-primary px-6 py-3 text-sm";
+        b.style.background = background;
+        b.textContent = "planted";
+        host.appendChild(b);
+      };
+      // Chrome prints a first stop written `0` as `0px`; the walker once read that stop as black (21:1) and passed it.
+      plant("pale-zero-px", "linear-gradient(180deg, #e5e7eb 0, #e5e7eb 100%)");
+      plant("pale-implicit", "linear-gradient(#e5e7eb, #e5e7eb)");
+      plant("pale-three-implicit", "linear-gradient(#e5e7eb, #cbd5e1, #e5e7eb)");
+      plant("deep-zero-px", "linear-gradient(180deg, #1b4fcf 0, #1b4fcf 100%)");
+      plant("deep-implicit", "linear-gradient(#2360e4, #1f58d8, #1b4fcf)");
+    });
+    const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
+    expect(found).toMatch(/button#pale-zero-px/);
+    expect(found).toMatch(/button#pale-implicit/);
+    expect(found).toMatch(/button#pale-three-implicit/);
+    expect(found).not.toMatch(/button#deep-zero-px/);
+    expect(found).not.toMatch(/button#deep-implicit/);
   });
 });
 
@@ -854,7 +883,7 @@ test.describe("admin tokens: the glossy shell, Schibsted Grotesk", () => {
         return { image: cs.backgroundImage, color: cs.color, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow, overflow: cs.overflow, left: af.left, display: af.display, weight: cs.fontWeight, h: el.getBoundingClientRect().height };
       });
     const rest = await read();
-    expect(rest.image).toMatch(/linear-gradient\(.*rgb\(125, 166, 255\) 0(?:px|%).*rgb\(47, 107, 240\) 48%.*rgb\(27, 79, 207\) 100%/);
+    expect(rest.image).toMatch(/linear-gradient\(.*rgb\(35, 96, 228\)(?: 0(?:px|%))?, rgb\(31, 88, 216\) 48%.*rgb\(27, 79, 207\) 100%/);
     expect(rest.color).toBe("rgb(255, 255, 255)");
     expect(rest.radius).toBe("999px");
     expect(rest.overflow).toBe("hidden");

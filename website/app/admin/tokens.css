@@ -83,7 +83,9 @@
   --gt-admin-brand-fill: linear-gradient(160deg, #7da6ff 0, #2463eb 55%, #163fae 100%);
 
   /* Buttons: lacquered blue (primary) and glass secondary (section 4). */
-  --gt-admin-lacquer-fill: linear-gradient(180deg, #7da6ff 0, #2f6bf0 48%, #1b4fcf 100%);
+  --gt-admin-lacquer-fill: linear-gradient(180deg, #2360e4 0%, #1f58d8 48%, #1b4fcf 100%);
+  /* The gloss: a highlight in the button's top 8px, above the label band (a 38px pill's glyphs start near 12px). */
+  --gt-admin-lacquer-gloss: linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0));
   --gt-admin-lacquer-line: rgba(255, 255, 255, 0.3);
   --gt-admin-lacquer-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), inset 0 -3px 8px rgba(3, 8, 26, 0.35), 0 14px 36px -10px rgba(61, 116, 245, 0.95);
   --gt-admin-secondary-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04));
@@ -97,7 +99,10 @@
 
   /* State marks: the passed orb and the not-checked ring (the found square is
      built from --gt-admin-found in admin.css, so amber stays in amber tokens). */
-  --gt-admin-orb: radial-gradient(circle at 32% 28%, #dce8ff 0, #3d74f5 48%, #1b3fa8 100%);
+  --gt-admin-orb-hi: #dce8ff;
+  --gt-admin-orb-mid: #3d74f5;
+  --gt-admin-orb-lo: #1b3fa8;
+  --gt-admin-orb: radial-gradient(circle at 32% 28%, #dce8ff 0, #3d74f5 48%, #1b3fa8 100%); /* the three stops above, for CSS; the SVG mark reads them as tokens (tests/admin-mark-orb.test.js keeps the two equal) */
   --gt-admin-orb-glow: 0 0 10px rgba(61, 116, 245, 0.95);
   --gt-admin-ring-glow: 0 0 8px rgba(185, 198, 228, 0.45);
 
@@ -313,6 +318,16 @@
   backdrop-filter: none;
 }
 .gt-admin-scope :is(.btn-primary, .gt-admin-btn-primary):is(:hover, :active):not(:disabled) { filter: brightness(1.1); }
+.gt-admin-scope :is(.btn-primary, .gt-admin-btn-primary)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  background: var(--gt-admin-lacquer-gloss);
+  pointer-events: none;
+}
 .gt-admin-scope :is(.btn-primary, .gt-admin-btn-primary)::after {
   content: "";
   position: absolute;

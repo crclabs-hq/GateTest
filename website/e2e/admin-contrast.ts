@@ -13,7 +13,9 @@ import hue from "../app/lib/admin-hue.js";
 // label sits in one band of it, not on every stop: the lacquered blue's pale
 // top stop is 2.4:1 under white, but no label ever sits there. A single
 // vertical linear-gradient is therefore judged at the stops the label's own
-// box spans (its top edge, its centre, its bottom edge), interpolated. Any
+// glyph band spans (its top edge, its centre, its bottom edge), interpolated.
+// Stop positions are read as the CSS computed value prints them: a percentage,
+// or a length (`0px`) that is a fraction of the box height. Any
 // other gradient (an angle, a radial, two layers) keeps the old rule: every
 // colour stop is a ground the label must read on.
 
@@ -51,7 +53,7 @@ export function walkControlContrast(selector: string): ControlSample[] {
 
   type RGBA = [number, number, number, number];
   // The colours of a single vertical linear-gradient at the fractions the label spans; null for any other image.
-  const stopsUnderLabel = (bi: string, ts: number[]): RGBA[] | null => {
+  const stopsUnderLabel = (bi: string, ts: number[], height: number): RGBA[] | null => {
     const m = /^linear-gradient\((.*)\)$/.exec(bi);
     if (!m || /\)\s*,\s*(?:repeating-)?(?:linear|radial|conic)-gradient\(/.test(bi)) return null;
     const args: string[] = [];
@@ -72,9 +74,11 @@ export function walkControlContrast(selector: string): ControlSample[] {
       args.shift();
     }
     const stops = args.map((a) => {
-      const pos = /\s(-?[\d.]+)%$/.exec(a);
+      // Chrome prints a first stop written `0` as `0px`: a length is a fraction of the box height.
+      const pos = /\s(-?[\d.]+)(%|px)$/.exec(a);
       const colour = rgba(pos ? a.slice(0, a.length - pos[0].length) : a);
-      return { colour, at: pos ? parseFloat(pos[1]) / 100 : NaN };
+      const at = !pos ? NaN : pos[2] === "%" ? parseFloat(pos[1]) / 100 : height > 0 ? parseFloat(pos[1]) / height : NaN;
+      return { colour, at };
     });
     if (stops.length < 2 || stops.some((x) => !x.colour)) return null;
     if (Number.isNaN(stops[0].at)) stops[0].at = 0;
@@ -108,9 +112,11 @@ export function walkControlContrast(selector: string): ControlSample[] {
     // The label's own colour: the element holding the first visible text.
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     let label: Element | null = null;
+    let textNode: Node | null = null;
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if ((n.textContent || "").trim() && n.parentElement && n.parentElement.getClientRects().length) {
         label = n.parentElement;
+        textNode = n;
         break;
       }
     }
@@ -127,13 +133,21 @@ export function walkControlContrast(selector: string): ControlSample[] {
       const s = getComputedStyle(n);
       const bi = s.backgroundImage || "none";
       if (bi.includes("url(")) image = true;
-      const lr = label.getBoundingClientRect();
+      // The band the glyphs occupy (the text's own rects), not the label element's box: a
+      // button's padding is not under the text, so its pale top edge is not judged.
+      let lr = label.getBoundingClientRect();
+      if (textNode) {
+        const range = document.createRange();
+        range.selectNodeContents(textNode);
+        const tr = range.getBoundingClientRect();
+        if (tr.height > 0) lr = tr;
+      }
       const nr = n.getBoundingClientRect();
       const span = nr.height > 0 ? [(lr.top - nr.top) / nr.height, (lr.top + lr.height / 2 - nr.top) / nr.height, (lr.bottom - nr.top) / nr.height] : [0.5];
       const stops =
         bi === "none"
           ? []
-          : stopsUnderLabel(bi, span) || (bi.match(COLOR_TOKEN) || []).map(rgba).filter((c): c is [number, number, number, number] => !!c);
+          : stopsUnderLabel(bi, span, nr.height) || (bi.match(COLOR_TOKEN) || []).map(rgba).filter((c): c is [number, number, number, number] => !!c);
       if (stops.length) layers.push(stops);
       const c = rgba(s.backgroundColor);
       if (c) layers.push([c]);

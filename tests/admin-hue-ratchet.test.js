@@ -248,7 +248,6 @@ describe('token contract (website/app/admin/tokens.css)', () => {
       'rgba(157,187,255,.5)', // lit pill border
       'rgba(10,22,58,.78),rgba(3,8,26,.6)', // top bar
       '#7da6ff0,#2463eb55%,#163fae100%', // brand tile
-      '#7da6ff0,#2f6bf048%,#1b4fcf100%', // lacquered blue
       'inset0 1px0rgba(255,255,255,.65),inset0-3px8pxrgba(3,8,26,.35),0 14px36px-10pxrgba(61,116,245,.95)',
       'rgba(255,255,255,.16),rgba(255,255,255,.04)', // glass secondary
       'rgba(3,8,26,.5)', // text field fill
@@ -265,6 +264,11 @@ describe('token contract (website/app/admin/tokens.css)', () => {
       assert.ok(design.includes(f), `DESIGN.md no longer carries ${raw}`);
       assert.ok(mine.includes(f), `tokens.css does not carry DESIGN.md's ${raw}`);
     }
+    // Lacquered blue, deepened so white text is 4.5:1 on every stop (5.43, 6.09, 6.85). DESIGN.md's
+    // #7da6ff top stop is 2.39:1 under the label, so tokens.css leads and the DESIGN.md row follows it
+    // (reported to the owner of DESIGN.md, not edited on this branch); the old stops must not return.
+    assert.ok(mine.includes(norm('#2360e4 0%, #1f58d8 48%, #1b4fcf 100%')), 'tokens.css lost the AA lacquer fill');
+    assert.ok(!mine.includes(norm('#7da6ff 0%, #2f6bf0')) && !mine.includes(norm('#7da6ff 0, #2f6bf0')), 'the 2.39:1 lacquer top stop returned');
     // DESIGN.md gives these admin values in prose (".17 / .04 at 14% / 0 at 26%", ".48, .06 and -26px"), not as a literal.
     for (const raw of [
       'rgba(255,255,255,.17)0,rgba(255,255,255,.04)14%,rgba(255,255,255,0)26%',

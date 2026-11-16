@@ -28,7 +28,10 @@
 }
 .gt-mk[data-mark="low"],
 .gt-mk[data-mark="notrun"] { color: var(--gt-admin-ink-2); }
+/* The passed mark on glass is the glossy orb (DESIGN.md section 4 and 7), never a flat fill:
+   the gradient is the sprite's #gt-mk-orb, its glow the same token the dot uses. */
 .gt-mk[data-mark="pass"] { color: var(--gt-admin-blue-mark); }
+.gt-mk[data-mark="pass"] { filter: drop-shadow(var(--gt-admin-orb-glow)); }
 .gt-mk[data-mark="blocker"],
 .gt-mk[data-mark="high"],
 .gt-mk[data-mark="failed"] { color: var(--gt-admin-found); }
