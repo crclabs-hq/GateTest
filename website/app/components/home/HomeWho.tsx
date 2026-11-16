@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { GLUECRON_DOOR_PATH as MERJAX_DOOR_PATH } from "@/app/lib/gluecron-door";
 
 /**
  * "Built for where you work": four audiences, each card ONE link to a real
@@ -6,13 +7,11 @@ import Link from "next/link";
  * and websites card also carries a second link, so both doors are reachable.
  * The pictures are decorative, so their alt text is empty.
  */
-const MERJAX_DOOR = "/connect/gluecron";
-
 const CARDS = [
   { id: "engineers", img: "eng", title: "Engineers", href: "/developers", text: "One command on your laptop or in any pipeline. Reports in SARIF, JUnit and JSON." },
   { id: "enterprise", img: "ent", title: "Enterprise", href: "/enterprise", text: "Runs inside your own network, with no internet access. Sign reports with a key only you hold." },
   { id: "sites", img: "sites", title: "WordPress and websites", href: "/wp", text: "No code needed. Give us the address of a site you own and get a plain-language health report.", more: { href: "/web", label: "Scan any website" } },
-  { id: "merjax", img: "merge", title: "Teams on Merjax", href: MERJAX_DOOR, text: "The gate is built into the git host, on every push and pull request." },
+  { id: "merjax", img: "merge", title: "Teams on Merjax", href: MERJAX_DOOR_PATH, text: "The gate is built into the git host, on every push and pull request." },
 ];
 
 export function HomeWho() {

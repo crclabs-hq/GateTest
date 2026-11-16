@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-16T14:58:25.468Z",
+  "generatedAt": "2026-11-16T20:31:56.202Z",
   "source": "scripts/generate-home-proof.js",
   "note": "Measured on a real run of this repo engine. Do not hand-edit: run the script.",
   "engineVersion": "1.63.0",
@@ -15,10 +15,10 @@
     "passed": 34,
     "found": 8,
     "notChecked": 0,
-    "blocking": 14,
-    "durationMs": 508,
+    "blocking": 13,
+    "durationMs": 500,
     "durationRuns": 3,
-    "blockingLine": "14 issues are blocking this commit."
+    "blockingLine": "13 issues are blocking this commit."
   },
   "findings": [
     {
