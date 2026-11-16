@@ -1,18 +1,28 @@
 'use strict';
 
 /**
- * The admin hue law — one definition (Doctrine #4).
+ * The admin colour law — one definition (Doctrine #4).
  *
- * Craig, 2026-09-30: the owner console has one white and one black theme and
- * NO red, orange, amber or yellow anywhere. Severity is carried by shape,
- * fill, weight and label, never by a warm hue. "Warm" is measured, not
- * named: a colour breaks the law when it has visible chroma AND its hue sits
- * in 0–65° (red → yellow) or 330–360° (pink → red). Greys have no hue and
- * never break it; the teal accent (hue ~175°) never breaks it.
+ * DESIGN.md (accepted 2026-11-16) makes the admin dark only and gives amber
+ * one job: amber means a finding and nothing else. It is never an accent, a
+ * hover, a nav state, a focus ring or a primary button, and there is no green
+ * (passed is blue). "Amber" is measured, not named: a colour is in the amber
+ * band when it has visible chroma AND its hue sits in 0–65° (red → yellow)
+ * or 330–360° (pink → red); it is green (including teal) when its hue sits in 75–190°. Greys
+ * have no hue and never break either rule; the blues (hue about 220°) never
+ * break either. The tokens that may carry the amber band are AMBER_TOKENS;
+ * every other colour in the admin is outside both bands.
  *
- * Consumers (both import this file — neither keeps its own copy):
+ * The palette's own values are NOT kept here: they live in DESIGN.md section
+ * 2, and `parseDesignTokens` reads them from that file's text, so there is
+ * one definition and no copy to drift. (`breaksHueLaw`, `isBannedHue` and
+ * `BANNED_HUE_RANGES` keep their names for the consumers that already import
+ * them; they now name the amber band.)
+ *
+ * Consumers (all import this file — none keeps its own copy):
  *   - tests/admin-hue-ratchet.test.js   — source ratchet over website/app/admin
  *   - website/e2e/admin-tokens.spec.ts  — computed-colour walk in a browser
+ *   - tests/pr-comment.test.js, tests/console-ui-tokens.test.js
  *
  * Pure: no DOM, no fs. CommonJS so the root node:test suite can require it.
  */
@@ -160,24 +170,109 @@ function findHueBreaches(source) {
 }
 
 /**
- * The owner console's palette contract (05-synthesis.md §2): every colour
- * token's White and Black value. website/app/admin/tokens.css must carry
- * exactly these (tests/admin-hue-ratchet.test.js), and the browser walk
- * reads them back from computed style in both themes (admin-tokens.spec.ts).
+ * The admin tokens that may carry an amber-band colour (the names in
+ * website/app/admin/tokens.css, without the `--gt-admin-` prefix). Every
+ * other admin token is outside the amber band.
  */
-const ADMIN_THEME_TOKENS = Object.freeze({
-  '--gt-admin-bg': Object.freeze(['#ffffff', '#000000']),
-  '--gt-admin-surface': Object.freeze(['#ffffff', '#0b0b0c']),
-  '--gt-admin-surface-2': Object.freeze(['#f6f7f8', '#141518']),
-  '--gt-admin-line': Object.freeze(['#e4e7eb', '#26282d']),
-  '--gt-admin-line-strong': Object.freeze(['#c5cbd2', '#3b3f46']),
-  '--gt-admin-ink-1': Object.freeze(['#0b0f14', '#f2f3f5']),
-  '--gt-admin-ink-2': Object.freeze(['#3f4752', '#aab0b9']),
-  '--gt-admin-ink-3': Object.freeze(['#687280', '#7a818b']),
-  '--gt-admin-ink-off': Object.freeze(['#a3aab3', '#50555d']),
-  '--gt-admin-accent': Object.freeze(['#0f766e', '#2dd4bf']),
-  '--gt-admin-accent-fg': Object.freeze(['#ffffff', '#00201c']),
-});
+const AMBER_TOKENS = Object.freeze(['found', 'found-ink', 'found-fill', 'found-line', 'warn']);
+
+/** Green is a hue band too: the system has no green, "passed" is blue. */
+const GREEN_HUE_RANGE = Object.freeze([75, 190]);
+
+/** True when a hue in degrees falls in the green band. */
+function isGreenHue(hue) {
+  return hue >= GREEN_HUE_RANGE[0] && hue <= GREEN_HUE_RANGE[1];
+}
+
+/** Does this colour sit in the green band (with visible chroma)? null when unreadable. */
+function isGreen(color) {
+  const c = typeof color === 'string' ? parseColor(color) : color;
+  if (!c) return null;
+  if (c.a < MIN_ALPHA) return false;
+  const { hue, chroma } = hueOf(c);
+  return chroma >= MIN_CHROMA && isGreenHue(hue);
+}
+
+/**
+ * A selector that says "this element carries a finding, a danger or a
+ * warning": the state classes, the state attributes, the callout, the site's
+ * danger / warning utilities, or a legacy red/orange/amber/yellow/rose/pink utility (the older tabs' way of
+ * saying the same). Amber tokens may be used only under one of these. The
+ * browser walk asks the element the same question with FINDING_SELECTORS.
+ */
+const FINDING_SELECTOR_RE = new RegExp(
+  String.raw`\.(?:bad|warn|found)(?![\w-])|\[data-state="(?:fail|warn)"\]|\[data-finding\]|\.gt-admin-callout(?![\w-])|(?:bg|text|border(?:-l)?|ring)-(?:${BANNED_FAMILIES.join('|')})-\d|(?:bg|text|border|ring)-(?:danger|warning)(?![\w-])`,
+);
+
+/** The same set as CSS selectors, for `element.closest(...)` in the browser walk. */
+const FINDING_SELECTORS = Object.freeze([
+  '.bad',
+  '.warn',
+  '.found',
+  '[data-state="fail"]',
+  '[data-state="warn"]',
+  '[data-finding]',
+  '.gt-admin-callout',
+  '[class*="text-danger"]',
+  '[class*="bg-danger"]',
+  '[class*="border-danger"]',
+  '[class*="text-warning"]',
+  '[class*="bg-warning"]',
+  '[class*="border-warning"]',
+  ...BANNED_FAMILIES.map((family) => `[class*="-${family}-"]`),
+]);
+
+/**
+ * Read DESIGN.md's colour tables. Returns {dark, light}, each a map of the
+ * table's token name (`--navy-0`) to its value string (`#03081A`), for the
+ * "Dark surfaces" and "Light bands" tables of section 2. A row that names two
+ * tokens (`--found-fill` / `--found-line`) carries two values in the same
+ * order. Throws when a table is missing or empty: a parser that read nothing
+ * must not look like a palette that matches.
+ * @param {string} markdown
+ * @returns {{dark: Record<string,string>, light: Record<string,string>}}
+ */
+function parseDesignTokens(markdown) {
+  const table = (heading) => {
+    const start = markdown.indexOf(heading);
+    if (start === -1) throw new Error(`DESIGN.md has no "${heading}" table`);
+    const rest = markdown.slice(start + heading.length);
+    const end = rest.search(/^#{2,3} /m);
+    const body = end === -1 ? rest : rest.slice(0, end);
+    const out = {};
+    for (const line of body.split('\n')) {
+      const cells = line.split('|').map((c) => c.trim());
+      if (cells.length < 4 || !cells[1].startsWith('`--')) continue;
+      const names = cells[1].split(' / ').map((n) => n.replace(/`/g, '').trim());
+      const values = cells[2].split(' / ').map((v) => v.replace(/`/g, '').trim());
+      if (names.length !== values.length) throw new Error(`DESIGN.md row "${cells[1]}" has ${names.length} names and ${values.length} values`);
+      names.forEach((n, i) => {
+        out[n] = values[i];
+      });
+    }
+    if (Object.keys(out).length === 0) throw new Error(`DESIGN.md "${heading}" table has no token rows`);
+    return out;
+  };
+  return { dark: table('### Dark surfaces (every page)'), light: table('### Light bands (public marketing pages only)') };
+}
+
+/** The admin custom property for a DESIGN.md token name: `--navy-0` becomes `--gt-admin-navy-0`. */
+function adminTokenName(designName) {
+  return `--gt-admin-${designName.replace(/^--/, '')}`;
+}
+
+/**
+ * Composite a translucent colour over an opaque ground: the colour a reader
+ * sees for text on a glass panel. Returns null when either side is unreadable.
+ * @returns {{r:number,g:number,b:number,a:number}|null}
+ */
+function compositeOver(top, ground) {
+  const t = typeof top === 'string' ? parseColor(top) : top;
+  const g = typeof ground === 'string' ? parseColor(ground) : ground;
+  if (!t || !g) return null;
+  const mix = (a, b) => a * t.a + b * (1 - t.a);
+  return { r: mix(t.r, g.r), g: mix(t.g, g.g), b: mix(t.b, g.b), a: 1 };
+}
 
 /** WCAG 2.x relative luminance of an opaque sRGB colour. */
 function relativeLuminance(c) {
@@ -198,15 +293,23 @@ function contrastRatio(fg, bg) {
 }
 
 module.exports = {
-  ADMIN_THEME_TOKENS,
+  AMBER_TOKENS,
   BANNED_HUE_RANGES,
   BANNED_FAMILIES,
+  GREEN_HUE_RANGE,
+  FINDING_SELECTOR_RE,
+  FINDING_SELECTORS,
   MIN_CHROMA,
   MIN_ALPHA,
   parseColor,
   hueOf,
   isBannedHue,
+  isGreenHue,
+  isGreen,
   breaksHueLaw,
+  parseDesignTokens,
+  adminTokenName,
+  compositeOver,
   PICTOGRAPHIC_RE,
   findHueBreaches,
   relativeLuminance,

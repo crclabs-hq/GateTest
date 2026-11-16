@@ -4,7 +4,10 @@
 // the white bars i can barely see the writing". Measured in Chromium before
 // the fix: the Platforms org box and all three GitHub Accounts boxes rendered
 // typed text at 1.18:1 in dark mode (near-white on white); after it, every one
-// of 38 admin inputs across 18 views was >= 15:1 in both themes.
+// of 38 admin inputs across 18 views was >= 15:1 in both themes. The admin is
+// dark only since DESIGN.md (2026-11-16): the same two causes are closed on
+// the one navy palette, and an input sits on the glass-panel fill with a
+// visible sky focus ring.
 //
 // Two causes, both closed in website/app/admin/admin.css:
 //   1. inputs had no colours of their own and inherited the wrapper's text;
@@ -42,8 +45,10 @@ describe('admin input contrast', () => {
   it('every admin text input, textarea and select takes theme colours from --gt-admin-* tokens', () => {
     const rule = css.match(/\.gt-admin-root :is\(input:not\([^{]*\{([^}]*)\}/);
     assert.ok(rule, 'the admin input rule is missing from admin.css');
-    assert.match(rule[1], /background-color:\s*var\(--gt-admin-surface\)/);
+    assert.match(rule[1], /background-color:\s*var\(--gt-admin-panel\)/);
     assert.match(rule[1], /color:\s*var\(--gt-admin-ink-1\)/);
+    assert.match(rule[1], /border-color:\s*var\(--gt-admin-panel-line\)/);
+    assert.match(css, /\.gt-admin-root :is\(input, textarea, select\):focus-visible\s*\{[^}]*outline:\s*2px solid var\(--gt-admin-sky\)/);
     assert.match(css, /\.gt-admin-root :is\(input, textarea\)::placeholder\s*\{[^}]*color:\s*var\(--gt-admin-ink-3\)/);
   });
 
@@ -64,13 +69,16 @@ describe('admin input contrast', () => {
     assert.deepEqual(unmapped, [], `admin.css has no dark-mode mapping for: ${unmapped.join(', ')}`);
   });
 
-  it('the mapped values alias a canonical token that is defined for White, system-Black and explicit Black', () => {
+  it('the mapped values alias a canonical token that the one dark :root defines exactly once', () => {
     for (const token of ['--gt-admin-l-card', '--gt-admin-l-text-strong', '--gt-admin-l-text-4', '--gt-admin-l-line']) {
       const alias = tokensCss.match(new RegExp(`${token}:\\s*var\\((--gt-admin-[a-z0-9-]+)\\);`));
       assert.ok(alias, `${token} must be a single var() alias of a canonical token in tokens.css`);
       assert.equal(tokensCss.split(`${token}:`).length - 1, 1, `${token} must be defined exactly once`);
+      // The canonical token is itself defined once (a literal, or an alias of one defined once),
+      // in the single palette; there is no second theme block to keep in step.
       const defs = tokensCss.split(`${alias[1]}:`).length - 1;
-      assert.equal(defs, 3, `${alias[1]} (behind ${token}) must be defined in all three theme blocks (found ${defs})`);
+      assert.equal(defs, 1, `${alias[1]} (behind ${token}) must be defined exactly once (found ${defs})`);
     }
+    assert.doesNotMatch(tokensCss, /prefers-color-scheme|data-theme/, 'one dark palette: no second theme block');
   });
 });

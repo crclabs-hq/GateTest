@@ -1,29 +1,40 @@
 /**
- * Admin shell layout + legacy-tab readability — issue #691.
+ * Admin shell layout + legacy-tab readability — issue #691, restyled to
+ * DESIGN.md (2026-11-16): dark only, matte deep navy, frosted-glass panels.
  *
- * Every colour here is a --gt-admin-* token from ./tokens.css (the theme
- * contract, the hue law, and the shared buttons and callouts live there).
- * This file holds structure only: change a value in tokens.css, never here.
+ * Every colour here is a --gt-admin-* token from ./tokens.css (the palette,
+ * the amber-means-finding law, the primary button and the callouts live
+ * there). This file holds structure only: change a value in tokens.css,
+ * never here. Amber tokens (found, found-ink, found-fill, found-line, warn)
+ * are used below only in rules whose selector says it is a finding, a danger
+ * or a warning (.bad, .warn, [data-state="fail"], [data-state="warn"]).
  */
 
 /* === Shell layout ======================================================= */
 
+/* The canvas: navy-0 at the top, navy-1 lower down (DESIGN.md section 2). */
 .gt-admin-root {
   min-height: 100vh;
-  background: var(--gt-admin-bg);
+  background: linear-gradient(180deg, var(--gt-admin-navy-0) 0, var(--gt-admin-navy-1) 900px, var(--gt-admin-navy-1) 100%);
   color: var(--gt-admin-ink-1);
-  color-scheme: var(--gt-admin-color-scheme);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 15px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   display: flex;
 }
 
-/* The rail is the page background in both themes — no dark sidebar. */
+/* The signed-out login screen has no .gt-admin-root: the page behind it is
+   still the admin's canvas, never the public site's light ground. */
+body:has(.gt-admin-scope) {
+  background: var(--gt-admin-navy-0);
+  color: var(--gt-admin-ink-1);
+}
+
+/* The rail: a quiet translucent strip with a hairline. */
 .gt-admin-sidebar {
   width: 15rem;
   flex-shrink: 0;
-  background: var(--gt-admin-bg);
+  background: var(--gt-admin-rail);
   color: var(--gt-admin-ink-2);
   border-right: 1px solid var(--gt-admin-line);
   display: flex;
@@ -38,7 +49,7 @@
   align-items: center;
   gap: 0.5rem;
   padding: 1rem 1.25rem 0.75rem;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--gt-admin-ink-1);
   border-bottom: 1px solid var(--gt-admin-line);
@@ -72,35 +83,24 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  min-height: 30px;
-  padding: 0 0.5rem 0 0.625rem;
-  border-radius: var(--gt-admin-radius-md);
-  font-size: 13px;
+  min-height: 36px;
+  padding: 0 0.75rem;
+  border-radius: var(--gt-admin-radius-inner);
+  font-size: 14px;
   color: var(--gt-admin-ink-2);
   text-decoration: none;
 }
 
 .gt-admin-nav-link:hover {
-  background: var(--gt-admin-surface-2);
+  background: var(--gt-admin-hover);
   color: var(--gt-admin-ink-1);
 }
 
+/* Current page: the blue tint, white text. Blue means selected. */
 .gt-admin-nav-link[aria-current="page"] {
-  background: var(--gt-admin-surface-2);
-  color: var(--gt-admin-ink-1);
+  background: var(--gt-admin-sel);
+  color: var(--gt-admin-white);
   font-weight: 500;
-}
-
-/* Current-nav bar: one of the three places the accent may appear. */
-.gt-admin-nav-link[aria-current="page"]::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--gt-admin-accent);
 }
 
 .gt-admin-sidebar-footer {
@@ -109,28 +109,27 @@
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--gt-admin-ink-3);
 }
 
 .gt-admin-signout {
   display: block;
   width: 100%;
-  min-height: 30px;
+  min-height: 36px;
   text-align: center;
-  padding: 0 0.75rem;
-  border-radius: var(--gt-admin-radius-md);
-  font-size: 13px;
+  padding: 0 1rem;
+  border-radius: var(--gt-admin-radius-pill);
+  font-size: 14px;
   font-weight: 500;
-  color: var(--gt-admin-ink-2);
-  background: var(--gt-admin-surface);
-  border: 1px solid var(--gt-admin-line-strong);
+  color: var(--gt-admin-ink-1);
+  background: transparent;
+  border: 1px solid var(--gt-admin-btn-line);
   cursor: pointer;
 }
 
 .gt-admin-signout:hover {
-  color: var(--gt-admin-ink-1);
-  border-color: var(--gt-admin-ink-3);
+  background: var(--gt-admin-hover);
 }
 
 .gt-admin-main {
@@ -140,6 +139,7 @@
   flex-direction: column;
 }
 
+/* Top bar: translucent navy over a blur, with a hairline. */
 .gt-admin-topbar {
   position: sticky;
   top: 0;
@@ -148,9 +148,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  min-height: 48px;
+  min-height: 52px;
   padding: 0.5rem 1.5rem;
-  background: var(--gt-admin-bg);
+  background: var(--gt-admin-bar);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--gt-admin-line);
   flex-wrap: wrap;
 }
@@ -160,7 +162,7 @@
   align-items: center;
   gap: 0.875rem;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--gt-admin-ink-3);
 }
 
@@ -170,19 +172,20 @@
   gap: 0.375rem;
 }
 
-/* Dots carry a state by FILL, not hue: pass = accent disc, failure = ink
-   disc, warn = ink ring, unknown = dashed ring. */
+/* Dots carry a state by SHAPE as well as colour (DESIGN.md section 2):
+   passed = filled circle, found = filled square, warning = square turned 45
+   degrees, not checked = hollow ring. */
 .gt-admin-dot {
   width: 0.5rem;
   height: 0.5rem;
-  border-radius: 999px;
+  border-radius: var(--gt-admin-radius-pill);
   flex-shrink: 0;
   background: transparent;
-  border: 1px dashed var(--gt-admin-ink-3);
+  border: 1.5px solid var(--gt-admin-ink-3);
 }
-.gt-admin-dot.ok { background: var(--gt-admin-accent); border: 0; }
-.gt-admin-dot.warn { border: 1.5px solid var(--gt-admin-ink-1); }
-.gt-admin-dot.bad { background: var(--gt-admin-ink-1); border: 0; }
+.gt-admin-dot.ok { background: var(--gt-admin-blue-mark); border: 0; }
+.gt-admin-dot.warn { background: var(--gt-admin-warn); border: 0; border-radius: 0; transform: rotate(45deg); }
+.gt-admin-dot.bad { background: var(--gt-admin-found); border: 0; border-radius: 2px; }
 
 .gt-admin-content {
   flex: 1;
@@ -195,41 +198,6 @@
   min-height: 100%;
 }
 
-/* Theme toggle — a radiogroup (System / White / Black). The checked radio
-   is ink, like every primary control; the accent is reserved. */
-.gt-theme-toggle {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--gt-admin-line-strong);
-  border-radius: var(--gt-admin-radius-md);
-  background: var(--gt-admin-surface);
-  overflow: hidden;
-}
-
-.gt-theme-toggle [role="radio"] {
-  appearance: none;
-  border: 0;
-  border-right: 1px solid var(--gt-admin-line-strong);
-  background: transparent;
-  color: var(--gt-admin-ink-2);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  min-height: 28px;
-  padding: 0 0.625rem;
-  cursor: pointer;
-}
-
-.gt-theme-toggle [role="radio"]:last-child { border-right: 0; }
-.gt-theme-toggle [role="radio"]:hover { color: var(--gt-admin-ink-1); }
-.gt-theme-toggle [role="radio"]:focus-visible { outline-offset: -2px; }
-
-.gt-theme-toggle [role="radio"][aria-checked="true"] {
-  background: var(--gt-admin-ink-1);
-  color: var(--gt-admin-bg);
-  font-weight: 500;
-}
-
 /* Overview dashboard */
 .gt-admin-grid {
   display: grid;
@@ -237,26 +205,32 @@
   gap: 0.875rem;
 }
 
+/* The glass panel (DESIGN.md section 4): the one container. */
 .gt-admin-card {
-  background: var(--gt-admin-surface);
-  border: 1px solid var(--gt-admin-line);
-  border-radius: var(--gt-admin-radius-lg);
-  padding: 1rem;
+  background: var(--gt-admin-panel);
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-panel);
+  box-shadow: var(--gt-admin-glass-shadow);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  padding: 1.25rem;
 }
 
 .gt-admin-card h3 {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 13px;
+  line-height: 1.25rem;
   font-weight: 500;
+  letter-spacing: 0;
   color: var(--gt-admin-ink-3);
   margin: 0 0 0.625rem;
 }
 
+/* A large figure: weight 600, normal figure spacing (DESIGN.md section 3). */
 .gt-admin-card-value {
-  font-size: 1.5rem;
+  font-size: 1.75rem;
   line-height: 2rem;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
   color: var(--gt-admin-ink-1);
 }
 
@@ -264,7 +238,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.375rem;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .gt-admin-checklist-item {
@@ -272,57 +246,61 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.25rem 0;
-  border-bottom: 1px dashed var(--gt-admin-line);
+  padding: 0.375rem 0;
+  border-bottom: 1px solid var(--gt-admin-line);
 }
 
 .gt-admin-checklist-item:last-child { border-bottom: none; }
 
-/* Badges: a state by fill and weight. ok = accent outline (a pass mark),
-   bad = solid ink, warn = ink outline, muted = dashed. */
+/* Badges are pills. ok = passed (blue), bad = a finding (amber), warn = a
+   warning (amber), muted = not checked (dashed). */
 .gt-admin-badge {
   display: inline-flex;
   align-items: center;
   gap: 0.3125rem;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
-  line-height: 16px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  padding: 0 0.375rem;
-  border-radius: var(--gt-admin-radius-sm);
+  line-height: 1.25rem;
+  letter-spacing: 0.02em;
+  padding: 0 0.625rem;
+  border-radius: var(--gt-admin-radius-pill);
   border: 1px solid transparent;
 }
 
-.gt-admin-badge.ok { color: var(--gt-admin-accent); border-color: var(--gt-admin-accent); background: var(--gt-admin-accent-soft); }
-.gt-admin-badge.warn { color: var(--gt-admin-ink-1); border-color: var(--gt-admin-ink-1); }
-.gt-admin-badge.bad { color: var(--gt-admin-bg); background: var(--gt-admin-ink-1); font-weight: 600; }
+.gt-admin-badge.ok { color: var(--gt-admin-sky); border-color: var(--gt-admin-blue-mark); background: var(--gt-admin-sel); }
+.gt-admin-badge.warn { color: var(--gt-admin-warn); border-color: var(--gt-admin-warn); }
+.gt-admin-badge.bad { color: var(--gt-admin-found-ink); border-color: var(--gt-admin-found-line); background: var(--gt-admin-found-fill); font-weight: 600; }
 .gt-admin-badge.muted { color: var(--gt-admin-ink-3); border: 1px dashed var(--gt-admin-ink-3); }
 
 .gt-admin-note {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--gt-admin-ink-3);
   margin-top: 0.5rem;
 }
 
-/* === Readable in both themes =============================================
+/* === Readable on the dark ground =========================================
  * 2026-10-01, Craig: "when we enter information into the white bars i can
  * barely see the writing". Two causes, both fixed here rather than in 25
  * tab files:
  *   1. Inputs carried no colours of their own, so typed text inherited
- *      whatever the wrapper said — a `text-gray-400` label, or the admin's
- *      near-white dark-mode foreground on a `bg-white` card.
+ *      whatever the wrapper said.
  *   2. The older tabs use light-only utilities (`bg-white`, `text-gray-*`,
- *      `border-gray-*`), which stay light while the shell turns dark.
+ *      `border-gray-*`) that stay light while the admin is dark.
  * This file is not inside a Tailwind @layer, so these rules win over the
  * utility classes without !important. Remove a mapping once no admin file
  * uses that utility (tests/admin-input-contrast.test.js counts them).
  */
 .gt-admin-root :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="submit"], [type="button"]), textarea, select) {
-  background-color: var(--gt-admin-surface);
+  background-color: var(--gt-admin-panel);
   color: var(--gt-admin-ink-1);
-  border-color: var(--gt-admin-line-strong);
-  caret-color: var(--gt-admin-accent);
+  border-color: var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-inner);
+  caret-color: var(--gt-admin-sky);
+}
+.gt-admin-root :is(input, textarea, select):focus-visible {
+  outline: 2px solid var(--gt-admin-sky);
+  outline-offset: 2px;
+  border-color: var(--gt-admin-sky);
 }
 .gt-admin-root :is(input, textarea)::placeholder {
   color: var(--gt-admin-ink-3);
@@ -351,14 +329,17 @@
 .gt-admin-root .divide-gray-100 > * + * { border-color: var(--gt-admin-l-line-soft); }
 
 /* === Live operations (LiveOps.tsx, useLiveRefresh.tsx) ================== */
-/* Tokens only — every colour below is a --gt-admin-* value, so both themes
-   follow the three token blocks at the top of this file. */
+/* Tokens only. The panel is glass; the tile grid is a figure row (DESIGN.md
+   section 4): figures under one rule, vertical hairlines, no box around each. */
 
 .gt-admin-liveops {
-  background: var(--gt-admin-surface);
-  border: 1px solid var(--gt-admin-line);
-  border-radius: var(--gt-admin-radius-lg);
-  padding: 1rem;
+  background: var(--gt-admin-panel);
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-panel);
+  box-shadow: var(--gt-admin-glass-shadow);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  padding: 1.25rem 1.375rem;
   margin-bottom: 1.25rem;
 }
 
@@ -374,7 +355,7 @@
 .gt-admin-liveops-head h2 {
   display: flex;
   align-items: center;
-  font-size: 13px;
+  font-size: 15.5px;
   font-weight: 600;
   color: var(--gt-admin-ink-1);
   margin: 0;
@@ -385,12 +366,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--gt-admin-ink-3);
 }
 
 .gt-admin-live-stamp .gt-admin-badge {
-  text-transform: none;
   max-width: 28rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -401,40 +381,40 @@
 
 .gt-admin-refresh-btn {
   font: inherit;
+  font-size: 13px;
   font-weight: 500;
   color: var(--gt-admin-ink-1);
-  background: var(--gt-admin-surface);
-  border: 1px solid var(--gt-admin-line-strong);
-  border-radius: var(--gt-admin-radius-md);
-  min-height: 24px;
-  padding: 0 0.625rem;
+  background: transparent;
+  border: 1px solid var(--gt-admin-btn-line);
+  border-radius: var(--gt-admin-radius-pill);
+  min-height: 32px;
+  padding: 0 0.875rem;
   cursor: pointer;
 }
 
-.gt-admin-refresh-btn:hover:not(:disabled) { border-color: var(--gt-admin-ink-3); }
-.gt-admin-refresh-btn:disabled { color: var(--gt-admin-ink-3); cursor: progress; }
+.gt-admin-refresh-btn:hover:not(:disabled) { background: var(--gt-admin-hover); }
+.gt-admin-refresh-btn:disabled { color: var(--gt-admin-ink-3); border-color: var(--gt-admin-line-2); cursor: progress; }
 
+/* The figure row. Each tile keeps a hairline on its left edge; the grid is
+   pulled one pixel left and clipped one pixel, so the first tile of every
+   wrapped row shows no stray vertical rule. */
 .gt-admin-ops-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  gap: 0.75rem;
+  gap: 0;
+  margin-left: -1px;
+  clip-path: inset(0 0 0 1px);
 }
 
-/* Tile state by the left rule's weight and style, never by hue:
-   ok = accent hairline, warn = 2px ink, fail = 4px ink, not checked = dashed. */
 .gt-admin-ops-tile {
-  background: var(--gt-admin-surface-2);
-  border: 1px solid var(--gt-admin-line);
-  border-left: 2px dashed var(--gt-admin-ink-3);
-  border-radius: var(--gt-admin-radius-md);
-  padding: 0.75rem;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--gt-admin-line-2);
+  border-left: 1px solid var(--gt-admin-line);
+  border-radius: 0;
+  padding: 1rem 1rem 1.375rem 1.125rem;
   min-width: 0;
 }
-
-.gt-admin-ops-tile[data-state="ok"] { border-left: 2px solid var(--gt-admin-accent); }
-.gt-admin-ops-tile[data-state="warn"] { border-left: 2px solid var(--gt-admin-ink-1); }
-.gt-admin-ops-tile[data-state="fail"] { border-left: 4px solid var(--gt-admin-ink-1); }
-.gt-admin-ops-tile[data-state="not_checked"] { border-left: 2px dashed var(--gt-admin-ink-3); }
 
 .gt-admin-ops-tile-head {
   display: flex;
@@ -447,37 +427,45 @@
 .gt-admin-ops-tile-head .gt-admin-badge { white-space: nowrap; }
 
 .gt-admin-ops-tile-head h3 {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--gt-admin-ink-3);
+  letter-spacing: 0;
+  color: var(--gt-admin-ink-2);
   margin: 0;
 }
 
 .gt-admin-ops-value {
-  font-size: 1.125rem;
+  font-size: 1.75rem;
+  line-height: 1.15;
   font-weight: 600;
+  letter-spacing: -0.03em;
   color: var(--gt-admin-ink-1);
-  margin: 0.375rem 0 0.25rem;
-  font-variant-numeric: tabular-nums;
+  margin: 0.5rem 0 0.375rem;
   overflow-wrap: anywhere;
 }
 
+/* A figure that is a finding or a warning takes the amber ink; the badge
+   beside it already says so in words. Not checked is smaller and quieter. */
+.gt-admin-ops-tile[data-state="warn"] .gt-admin-ops-value { color: var(--gt-admin-warn); }
+.gt-admin-ops-tile[data-state="fail"] .gt-admin-ops-value { color: var(--gt-admin-found-ink); }
+.gt-admin-ops-tile[data-state="not_checked"] .gt-admin-ops-value { font-size: 1.25rem; font-weight: 500; letter-spacing: -0.01em; color: var(--gt-admin-ink-2); }
+
 .gt-admin-ops-reason {
-  font-size: 12px;
-  line-height: 1.35;
-  color: var(--gt-admin-ink-2);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--gt-admin-ink-3);
   margin: 0;
   overflow-wrap: anywhere;
 }
 
 .gt-admin-ops-dead {
   margin-top: 0.875rem;
-  border-top: 1px dashed var(--gt-admin-line);
+  border-top: 1px solid var(--gt-admin-line);
   padding-top: 0.75rem;
 }
 
 .gt-admin-ops-dead h3 {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--gt-admin-ink-1);
   margin: 0 0 0.5rem;
@@ -486,22 +474,57 @@
 .gt-admin-ops-dead ul { list-style: none; margin: 0; padding: 0; }
 
 .gt-admin-ops-dead li {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--gt-admin-ink-1);
-  padding: 0.3125rem 0;
-  border-bottom: 1px dashed var(--gt-admin-line);
+  padding: 0.375rem 0;
+  border-bottom: 1px solid var(--gt-admin-line);
   overflow-wrap: anywhere;
 }
 
 .gt-admin-ops-dead li:last-child { border-bottom: none; }
 .gt-admin-ops-dead code { color: var(--gt-admin-ink-3); }
 
+/* The status sentence: a rule on its left, by state. */
 .gt-admin-ops-banner {
   border-left: 2px dashed var(--gt-admin-ink-3);
   margin-bottom: 1.25rem;
-  font-size: 14px;
+  font-size: 15px;
   color: var(--gt-admin-ink-1);
 }
 
-.gt-admin-ops-banner[data-state="warn"] { border-left: 2px solid var(--gt-admin-ink-1); }
-.gt-admin-ops-banner[data-state="fail"] { border-left: 4px solid var(--gt-admin-ink-1); }
+.gt-admin-ops-banner[data-state="warn"] { border-left: 2px solid var(--gt-admin-warn); }
+.gt-admin-ops-banner[data-state="fail"] { border-left: 2px solid var(--gt-admin-found); }
+
+/* === Narrow screens: the rail becomes a horizontal strip below 760px ====== */
+@media (max-width: 760px) {
+  .gt-admin-root { flex-direction: column; }
+  .gt-admin-sidebar {
+    position: static;
+    width: auto;
+    min-height: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--gt-admin-line);
+    padding: 0.5rem 1rem;
+  }
+  .gt-admin-brand { border-bottom: 0; margin: 0; padding: 0 0.5rem 0 0; white-space: nowrap; }
+  .gt-admin-nav { flex: none; flex-direction: row; overflow: visible; padding: 0; }
+  .gt-admin-nav-link { flex: none; white-space: nowrap; }
+  .gt-admin-sidebar-footer { flex: none; flex-direction: row; align-items: center; border-top: 0; padding: 0; white-space: nowrap; }
+  .gt-admin-signout { width: auto; }
+  .gt-admin-topbar { position: static; padding: 0.5rem 1rem; }
+  .gt-admin-content { padding: 1rem; }
+}
+
+/* DESIGN.md section 6: reduced motion removes every transition and animation. */
+@media (prefers-reduced-motion: reduce) {
+  .gt-admin-scope *,
+  .gt-admin-scope *::before,
+  .gt-admin-scope *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
