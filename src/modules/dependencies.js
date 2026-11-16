@@ -13,7 +13,7 @@
  *   - typosquats of popular npm / PyPI names (offline, dated list)
  *   - lockfile drift (package.json vs package-lock.json / yarn.lock / pnpm-lock.yaml)
  *   - malware-shaped install scripts in packages already in node_modules
- *     (OSV `MAL-` advisories are matched by the cve-feed module)
+ *     (OSV `MAL-` advisories are matched by src/modules/cve-feed.js, which is NOT registered, so they are not checked)
  *
  * Zero dependencies, zero network calls (nothing is installed or executed). This is pattern + heuristic only —
  * the paid-for network CVE lookups are the `security` module's job.
@@ -87,6 +87,12 @@ class DependenciesModule extends BaseModule {
     result.addCheck('dependencies:scanning', true, {
       severity: 'info',
       message: `Scanning ${manifests.length} manifest file(s): ${manifests.map((m) => m.kind).join(', ')}`,
+    });
+
+    // Doctrine 6: a clean result here is hygiene only, never an advisory scan.
+    result.addCheck('dependencies:advisories:not-checked', true, {
+      severity: 'info',
+      message: 'known-vulnerability advisories: not checked by this module',
     });
 
     for (const manifest of manifests) {
