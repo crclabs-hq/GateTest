@@ -156,6 +156,21 @@ describe('no public chrome reads or writes a stored theme (a visitor\'s old stor
   });
 });
 
+describe('the two declarations the old script-source scrape used to find are still found, in their new homes', () => {
+  // The old tests scraped THEME_STORAGE_KEY and THEME_INIT_SCRIPT out of
+  // ThemeToggle.tsx and asserted each export was present. The exports are gone
+  // on purpose; the same "is it declared" question is asked of what replaced them.
+  it('layout.tsx exports the viewport that carries themeColor and colorScheme', () => {
+    const m = LAYOUT.match(/export const viewport: Viewport = \{[\s\S]*?\};/);
+    assert.ok(m, 'viewport export not found in layout.tsx');
+  });
+
+  it('the token file declares color-scheme: dark in its :root block', () => {
+    const m = read('tokens.css').match(/:root\s*\{[^}]*color-scheme:\s*dark/);
+    assert.ok(m, 'color-scheme: dark not found in the :root block of tokens.css');
+  });
+});
+
 describe('the browser chrome agrees with the page', () => {
   it('viewport themeColor is the --ground token and colorScheme is dark', () => {
     const navy = GLOBALS.match(/--ground:\s*(#[0-9a-fA-F]{6})/);
