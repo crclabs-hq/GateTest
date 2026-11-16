@@ -957,6 +957,15 @@
       "nextAction": "Batch 3b: the 11 allow-listed files (scan-queue, usage-ledger, secrets/store-pg, admin-session-store, admin-lockout, password-auth-store, rate-limit, runtime-callback), then stage 4; GT-F.156 onwards for skills; GT-F.161 needs a reproduction first."
     },
     {
+      "id": "build-gt-4-3-stage3b-batch3b",
+      "kind": "decision",
+      "owner": "any session (orchestrator)",
+      "title": "2026-11-07: GT-4.3 stage 3b complete (allow-list 3: db/init, schema.sql, control/migrate); admin lockout no longer fails open; GT-F.156 skills stage 2 merged",
+      "ref": "PR 8356 merged as 37509146 (CI run 1486 green on 76007d60); PR 8352 merged as 2b2d46d1 (CI re-run 1481 green on b5d8370c)",
+      "state": "Closed 2026-11-07T20:40Z. Four builders on disjoint files in worktrees (scan-queue + runtime-callback; usage-ledger; secrets store + password auth; admin lockout + admin sessions + lib/rate-limit), integrated by the orchestrator (ratchet, derived floors in lazy-schema-first and db-migrate-pg (d), a planted real-code control, stores-schema-pg entries, db/init 503). Pre-existing security defect fixed: admin-lockout returned locked:false on any database error (brute-force protection vanished on a database fault); it now returns checked:false and the admin login answers 503 without comparing the password. Security review APPROVE on d87d2ec3 (no holes; two LOW: the secrets verify route, fixed in 16a3fe22; the vacuous derived lazy floor, accepted with the planted control); delta APPROVE on 76007d60 (merge-tree equal). Production measured after the merge: /api/platform-status commit 37509146, healthy, failedStep null, schema {version 1, latest 1, status current}, lastPullDeploy deployed 20:34Z, consecutiveFailures 0; /, /pricing, /api/status, /admin answer 200. NOT CHECKED: a real admin login on production after the deploy; scripts/ops/secrets-*.js surface schema_not_checked as an uncaught error; v1/scans and forensic-scan 503 branches have no dedicated test. Tooling notes: the work-claims store answered not_checked (GLUECRON_API_TOKEN unset) and the Gluecron PR list and git fetch returned 502 for a while, so overlap was checked against the 40 newest remote branches; Turbopack refuses a node_modules symlink that leaves the project (next build in a worktree fails), so builder worktrees are removed once their commits are integrated.",
+      "nextAction": "Stage 4 of GT-4.3 (delete website/app/lib/schema.sql and the /api/db/init DDL; unify the control_migrations ledger), GT-F.157 (skills stage 3), GT-F.161 needs a reproduction first."
+    },
+    {
       "id": "gatetest-own-account-move-2026-11-13",
       "kind": "box-step",
       "owner": "any session (orchestrator) + Craig",
