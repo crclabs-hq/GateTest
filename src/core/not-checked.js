@@ -44,4 +44,22 @@ function notCheckedVerdict(checks) {
   return { kind, reason: `${kind === 'not_checked' ? 'NOT CHECKED' : 'not applicable'}: ${message}` };
 }
 
-module.exports = { notCheckedVerdict };
+/** The reason a module that recorded no check at all is filed `skipped` (AUDIT-1 B). */
+const NO_CHECKS_REASON = 'NOT CHECKED: produced no checks';
+
+/**
+ * A module whose run recorded no check at all, and did not say it had nothing
+ * to look at (`notApplicable`) or could not look (`notChecked`), proved
+ * nothing: "no failures" over zero checks is not a pass (Doctrine 1). The
+ * runner files it `skipped` with `NO_CHECKS_REASON`, counted as not checked in
+ * every report, instead of `passed`. A module that has nothing to inspect says
+ * so itself with a marked passing info check, and `notCheckedVerdict` reads it.
+ *
+ * @param {Array<object>} checks a TestResult's checks
+ * @returns {{ kind: 'not_checked', reason: string } | null} null when at least one check exists
+ */
+function noChecksVerdict(checks) {
+  return Array.isArray(checks) && checks.length === 0 ? { kind: 'not_checked', reason: NO_CHECKS_REASON } : null;
+}
+
+module.exports = { notCheckedVerdict, noChecksVerdict, NO_CHECKS_REASON };

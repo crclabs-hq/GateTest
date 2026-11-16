@@ -52,15 +52,25 @@ We are the **audit** layer. We tell you exactly what's wrong, where, and how to 
 
 The scan runs on gatetest.io's infrastructure — your site is probed over HTTP from outside, same way an attacker would see it. No source code is sent to us; only your site's URL, WordPress version and plugin version.
 
-= Pricing =
+= Full report =
 
-The health check in this plugin is free and shows the three most urgent findings. If there are more, the plugin tells you how many and links to the **full report — a one-time $19 purchase on gatetest.io** (no subscription): every finding, with step-by-step fix instructions. The full report is delivered on gatetest.io, not inside WordPress. See [gatetest.io/wp](https://gatetest.io/wp).
+The health check in this plugin is free and shows the three most urgent findings. If there are more, the plugin tells you how many. Whether a full report can be bought at the moment is decided on gatetest.io: the plugin shows a purchase link, with the price gatetest.io reports, only when the full report is on sale, and otherwise says it is not. The full report is delivered on gatetest.io, not inside WordPress. See [gatetest.io/wp](https://gatetest.io/wp).
 
 == Installation ==
 
 1. Upload the `gatetest-health-check` plugin to the `/wp-content/plugins/` directory, or install through the WordPress plugin directory.
 2. Activate the plugin through the **Plugins** menu in WordPress.
 3. Go to **Tools → GateTest** and click "Scan my site now".
+
+== External services ==
+
+This plugin sends requests to one external service, the GateTest scan API at gatetest.io (operated by GateTest). The scan itself runs on that service, so the plugin cannot work without it.
+
+* **What the service does:** it probes your public website over HTTP from outside and returns a plain-language report.
+* **When data is sent:** each time an administrator clicks "Scan my site now", and once a week if (and only if) you tick the optional weekly scan in Settings. Nothing is sent when the plugin is merely active.
+* **What is sent:** a POST request to `https://gatetest.io/api/wp/scan` containing your site's public URL, your WordPress version, the plugin version and a label saying the request came from the plugin. The request's User-Agent repeats the plugin and WordPress versions. If you paste an optional API key into Settings it is sent as an Authorization header; otherwise none is sent. No source code, database content, credentials, plugin list, theme data or visitor data is sent.
+* **Terms of service:** [gatetest.io/legal/terms](https://gatetest.io/legal/terms)
+* **Privacy policy:** [gatetest.io/legal/privacy](https://gatetest.io/legal/privacy)
 
 == Frequently Asked Questions ==
 
@@ -78,7 +88,7 @@ No. The free health check runs without either. The API Key field in Settings is 
 
 = Is the free health check enough? =
 
-For most sites, it surfaces the top 3 most urgent findings. That's enough to know whether you need to dig deeper. If everything looks clean, you probably don't need the full report.
+For most sites, it surfaces the top 3 most urgent findings. That's enough to know whether you need to dig deeper. If the report says everything was checked and nothing was found, you probably don't need the full report. If it says some things could not be checked, it is not a clean result: it lists what was skipped and why.
 
 = How does this compare to Wordfence? =
 

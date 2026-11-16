@@ -36,9 +36,9 @@
  *   get_badge        — get the embeddable README badge markdown for a repo
  *   get_report       — retrieve the full result of the last scan_local/scan_url/scan_repo call this session
  *   verify_fix       — after editing code, re-run the modules relevant to the changed files and get a fix-scoped pass/fail verdict
- *   capture_screenshot — screenshot a live URL and return it as an actual image (the AI's eyes on the rendered page)
+ *   capture_screenshot — screenshot a live URL and return it as an actual image (the rendered page, as an image)
  *   get_visual_diff  — fetch a visualRegression baseline/current/diff (or composite) as an image
- *   run_live_checks  — run the runtime triad (runtimeErrors/consoleErrors/apiHealth) against a live URL (the AI's ears)
+ *   run_live_checks  — run the runtime triad (runtimeErrors/consoleErrors/apiHealth) against a live URL
  *   get_production_errors — top Sentry/Datadog/Rollbar errors with file:line (fix what prod says is broken, first)
  *   resolve_stack_trace — resolve a minified/bundled stack trace back to original file:line:column via source maps
  *   blame_regression — find which git commit introduced a specific line (read-only, never checks out/mutates)
@@ -102,6 +102,17 @@ const ARTIFACT_POLICY = applyEmbedderArtifactPolicy(process.env);
 // site-stats generation in the website: wire the claim to the source of truth
 // rather than remembering to update it.
 const PKG_VERSION = require('../package.json').version;
+// The MCP package (@gatetest/mcp-server) versions on its own (1.3.0 while the
+// engine was 1.63.0), and a client shows serverInfo.version as the server's
+// version. Source: GATETEST_MCP_PACKAGE_VERSION, set by the package's launcher
+// (packages/ is not published, so nothing else can supply it). Absent, the
+// server reports the engine version and check_health says so.
+function mcpPackageVersion() {
+  const fromEnv = (process.env.GATETEST_MCP_PACKAGE_VERSION || '').trim();
+  return /^\d+\.\d+\.\d+/.test(fromEnv) ? fromEnv : null;
+}
+const MCP_VERSION = mcpPackageVersion();
+const SERVER_VERSION = MCP_VERSION || PKG_VERSION;
 // The module count every tool description quotes, read from the registry —
 // a typed number went stale here when module 122 landed (2026-09-29).
 const MODULE_COUNT = Object.keys(require('../src/core/registry.js').BUILT_IN_MODULES).length;
@@ -162,6 +173,12 @@ const GATED_TOOLS = new Set([]);
 // module-level state persists. Re-validates once per hour.
 let _keyCache = { valid: null, ts: 0 };
 const KEY_TTL_MS = 60 * 60 * 1000;
+// How long a past successful check may stand in when a re-check cannot be made
+// (offline, 429, 5xx). 24 h: long enough to ride out an overnight outage
+// without locking a paying user out, short enough that a revoked key stops
+// working within a day even if the server keeps failing. After it, a failed
+// check denies.
+const KEY_STALE_MAX_MS = 24 * 60 * 60 * 1000;
 const GATETEST_MCP_BASE = apiBaseUrl();
 
 async function isKeyValid() {
@@ -170,16 +187,27 @@ async function isKeyValid() {
   const now = Date.now();
   if (_keyCache.valid !== null && now - _keyCache.ts < KEY_TTL_MS) return _keyCache.valid;
   try {
+    // POST with the key in the body: a key in a URL lands in access and proxy
+    // logs. (The old GET ?key= form is deprecated server-side.)
     const r = await fetch(
-      `${GATETEST_MCP_BASE}/api/mcp/validate?key=${encodeURIComponent(key)}`,
-      { signal: AbortSignal.timeout(5000) }
+      `${GATETEST_MCP_BASE}/api/mcp/validate`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key }),
+        signal: AbortSignal.timeout(5000),
+      }
     );
+    // 429 or any non-ok answer is "could not check": throw to the stale-cache path.
+    if (!r.ok) throw new Error(`validate answered ${r.status}`);
     const { valid } = await r.json();
     _keyCache = { valid: !!valid, ts: now };
     return _keyCache.valid;
   } catch {
-    // Network error — fall back to stale cache (never gate-out an offline user)
-    if (_keyCache.valid !== null) return _keyCache.valid;
+    // Could not check (network error, 429, 5xx): fall back to the last
+    // successful answer, but only inside KEY_STALE_MAX_MS of it. No answer, or
+    // an older one, denies: a failed check is never a pass.
+    if (_keyCache.valid !== null && now - _keyCache.ts < KEY_STALE_MAX_MS) return _keyCache.valid;
     return false;
   }
 }
@@ -645,7 +673,7 @@ const TOOLS = [
   {
     name: 'capture_screenshot',
     description:
-      'Your eyes on the rendered page — screenshot a live URL and return it as an actual image you can SEE. ' +
+      'Screenshot a live URL and return the rendered page as an image. ' +
       'Use after editing UI code ("what did I build?"), before editing ("what does it look like now?"), ' +
       'or to verify a visual fix worked. Works with localhost (e.g. http://localhost:3000). ' + // hardcoded-url-ok: doc example, not an endpoint
       'Defaults to a 1280×900 viewport JPEG (payload-safe); pass fullPage:true for the full scroll height. ' +
@@ -698,12 +726,12 @@ const TOOLS = [
   {
     name: 'run_live_checks',
     description:
-      'Your ears on the running app — run the runtime triad against any live URL, including http://localhost:3000. ' + // hardcoded-url-ok: doc example, not an endpoint
+      'Run the available live checks (runtime errors, console warnings, API health) against any live URL, including http://localhost:3000. ' + // hardcoded-url-ok: doc example, not an endpoint
       'runtimeErrors: uncaught JS errors, console errors, failed requests, CSP violations, hydration mismatches. ' +
       'consoleErrors: site-wide crawl across all pages, fingerprinted and deduped so repeated errors collapse to one finding. ' +
       'apiHealth: probes discoverable API endpoints for 5xx, 404, wrong content-type, and slow responses. ' +
-      'Use after deploying locally to hear what\'s failing before you push, or against production to confirm a deploy is clean. ' +
-      'Browser-based modules skip gracefully without Chromium — the result says explicitly which ears were available.',
+      'Use after deploying locally to see what is failing before you push, or against production to confirm a deploy is clean. ' +
+      'Browser-based modules skip gracefully without Chromium — the result says explicitly which checks ran.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -789,7 +817,7 @@ const TOOLS = [
   {
     name: 'run_tests',
     description:
-      '🤝 Hands — auto-detect and run the project\'s test suite (Jest / Vitest / Mocha / node --test / pytest / ' +
+      'Auto-detect and run the project\'s test suite (Jest / Vitest / Mocha / node --test / pytest / ' +
       'cargo / go test / rspec / npm test). Returns structured pass/fail per test with failing-test output. ' +
       'Call this after EVERY edit — never assume a fix worked without running the tests.',
     inputSchema: {
@@ -805,7 +833,7 @@ const TOOLS = [
   {
     name: 'stream_logs',
     description:
-      '🤝 Hands — tail a running process or log file in real time for N seconds (max 60). Three modes: ' +
+      'Tail a running process or log file in real time for N seconds (max 60). Three modes: ' +
       '`command` (spawn it and capture stdout/stderr), `logFile` (follow appended lines), `pid` (attach to a ' +
       'running process — Linux only). Use it to HEAR what the app says while you reproduce a bug.',
     inputSchema: {
@@ -822,7 +850,7 @@ const TOOLS = [
   {
     name: 'query_db',
     description:
-      '🤝 Hands — run a READ-ONLY query against the project\'s database (Postgres / MySQL / SQLite / MongoDB / ' +
+      'Run a READ-ONLY query against the project\'s database (Postgres / MySQL / SQLite / MongoDB / ' +
       'Redis). Mutations are hard-blocked (INSERT/UPDATE/DELETE/DROP/ALTER/…). Connection resolves from the ' +
       'explicit arg, env vars (DATABASE_URL etc.), or .gatetest.json. SELECTs get an automatic LIMIT. ' +
       'Use it to check what the data ACTUALLY looks like instead of guessing from the schema.',
@@ -840,7 +868,7 @@ const TOOLS = [
   {
     name: 'http_request',
     description:
-      '🤝 Hands — call any HTTP API (localhost or external) with auth headers, follow redirects (max 5), and ' +
+      'Call any HTTP API (localhost or external) with auth headers, follow redirects (max 5), and ' +
       'inspect status/headers/body (1MB cap). Auth shortcuts: {type:"bearer",token}, {type:"basic",username,password}, ' +
       '{type:"header",name,value}. Use it to probe the API a bug report mentions before touching the code.',
     inputSchema: {
@@ -1099,6 +1127,14 @@ async function handleListModules() {
   }
 }
 
+/**
+ * Did this check skip because no browser was available? Keys on the explicit
+ * `notChecked: true` marker, or the legacy check names it replaces.
+ */
+function isBrowserSkipCheck(c) {
+  return Boolean(c) && (c.notChecked === true || /playwright-missing|browser-launch/.test(c.name || ''));
+}
+
 async function handleCheckHealth() {
   try {
     const gt = new GateTest(process.cwd()).init();
@@ -1108,11 +1144,12 @@ async function handleCheckHealth() {
       content: [{
         type: 'text',
         text:
-          `## GateTest MCP — v${PKG_VERSION} ✅ Operational\n\n` +
+          `## GateTest MCP — v${SERVER_VERSION} ✅ Operational\n\n` +
+          `- Engine version: ${PKG_VERSION}${MCP_VERSION ? '' : ' (MCP package version not reported by this launcher)'}\n` +
           `- Modules loaded: ${moduleNames.length}\n` +
           `- Transport: stdio\n` +
           `- AI provider key (ANTHROPIC_API_KEY): ${hasAnthropic ? '✅ present (fix_issue, explain_finding available — BYOK, your key funds the calls)' : '⚠️ missing (fix_issue, explain_finding will return an error)'}\n` +
-          `- Default AI model: ${resolveRequestedModel(null).errorResult ? `⚠️ invalid GATETEST_FIX_MODEL (${process.env.GATETEST_FIX_MODEL})` : resolveRequestedModel(null).model} (override per-call via the \`model\` arg: sonnet | opus | fable)\n\n` +
+          `- Fix engine model: ${resolveRequestedModel(null).errorResult ? `⚠️ invalid GATETEST_FIX_MODEL (${process.env.GATETEST_FIX_MODEL})` : 'default tier'} (override per-call via the \`model\` arg: sonnet | opus | fable)\n\n` +
           `## Agent Workflow\n\n` +
           `**Before fixing anything — hear what prod says is broken:**\n` +
           `→ \`get_production_errors\` — real users, real file:line, occurrence count\n\n` +
@@ -1673,7 +1710,7 @@ async function handleVerifyFix(args) {
   }
 }
 
-// ── eyes tools: capture_screenshot + get_visual_diff ────────────────────────
+// ── page-capture tools: capture_screenshot + get_visual_diff ────────────────────────
 
 // MCP hosts practically cap tool results around ~1MB and base64 inflates
 // raw bytes by 33% — 700KB raw ≈ 933KB encoded, safely under the line.
@@ -1971,7 +2008,7 @@ async function handleGetVisualDiff(args) {
   }
 }
 
-// ── ears tools: run_live_checks + get_production_errors ─────────────────────
+// ── live-check and error tools: run_live_checks + get_production_errors ─────────────────────
 
 const RUNTIME_TRIAD = ['runtimeErrors', 'consoleErrors', 'apiHealth'];
 
@@ -2011,7 +2048,7 @@ async function handleRunLiveChecks(args) {
       }
     }
     const skippedEars = allChecks
-      .filter((c) => /playwright-missing|browser-launch/.test(c.name || ''))
+      .filter(isBrowserSkipCheck)
       .map((c) => c.module);
     const liveEars = requested.filter((m) => !skippedEars.includes(m));
 
@@ -2021,7 +2058,7 @@ async function handleRunLiveChecks(args) {
       lines.unshift(
         `⚠️ Browser unavailable in this environment — ${skippedEars.join(' + ')} skipped; ` +
           `only ${liveEars.join(' + ') || 'no module'} produced live signal. ` +
-          'Install Chromium (npx playwright install chromium) for full ears.\n',
+          'Install Chromium (npx playwright install chromium) to run every check.\n',
       );
     }
     // Machine-consumable digest for the caller.
@@ -2238,7 +2275,7 @@ async function handleGetReport() {
 }
 
 // ---------------------------------------------------------------------------
-// Hands tools — run_tests, stream_logs, query_db, http_request
+// Verification tools — run_tests, stream_logs, query_db, http_request
 // ---------------------------------------------------------------------------
 
 async function handleRunTests(args) {
@@ -2515,7 +2552,7 @@ async function handleHttpRequest(args) {
 // ---------------------------------------------------------------------------
 
 const server = new Server(
-  { name: 'gatetest', version: PKG_VERSION },
+  { name: 'gatetest', version: SERVER_VERSION },
   { capabilities: { tools: {}, prompts: {} } }
 );
 
@@ -2704,6 +2741,7 @@ function describeArtifactPolicy(policy) {
 // tests/mcp-eyes-tools.test.js and tests/report-dir-everywhere.test.js.
 export {
   TOOLS,
+  isBrowserSkipCheck,
   ARTIFACT_POLICY,
   handleScanLocal,
   handleRunModule,

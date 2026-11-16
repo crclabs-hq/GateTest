@@ -1,6 +1,266 @@
 {
-          "updated": "2026-11-07",
-          "items": [
+  "updated": "2026-11-15",
+  "items": [
+    {
+      "id": "stripe-live-delayed-payment-events",
+      "title": "Live Stripe endpoint: add the two delayed-payment events, or switch delayed payment methods off",
+      "since": "2026-11-14",
+      "unblocks": "Lifting the sales pause safely. Checkout no longer restricts payment methods (PR 8636, live), so a customer can pay by a delayed method; PR 8657 (armed, not merged at 15:06Z) runs that scan only when the payment succeeds, which needs these events delivered. Without them a bank-paying customer is charged and gets no scan.",
+      "step": "Stripe dashboard, live account: Developers, Webhooks, the gatetest.io endpoint, add checkout.session.async_payment_succeeded and checkout.session.async_payment_failed. Or: Settings, Payment methods, turn off the delayed methods. Then one paid purchase on production before GATETEST_SALES_PAUSED is lifted (the pause is yours).",
+      "where": "dashboard.stripe.com (live account)",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "merjax-rate-allowance-per-credential",
+      "title": "Merjax issue 22306: rate allowance per credential, and the archive route for GateTest's token",
+      "since": "2026-11-14",
+      "unblocks": "Estate platforms scanning each other at volume. Today one address shares 100 API reads a minute; a temporary 1,600 allowance for the GateTest box is in force and comes out when PR 8653 (archive read) is live.",
+      "step": "Have the Merjax session land issue 22306 on ccantynz/merjax.com: a bucket per credential, verdict writes outside the read bucket, and confirmation that the archive route accepts GateTest's token for private repositories.",
+      "where": "ccantynz/merjax.com issue 22306",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "rotate-credentials-exposed-on-box-161",
+      "title": "Rotate every credential that was stored on the old 161 server",
+      "since": "2026-11-14",
+      "unblocks": "The old server is treated as compromised and held copies of the live site's keys; until they are replaced, anyone who read that server holds working keys.",
+      "step": "First: an SSH password was stored in /opt/gatetest/website/.env.vercel on that server (GATETEST_SSH_PASSWORD, with GATETEST_SSH_HOST and GATETEST_SSH_USER beside it): find which host it opens and change it. Revoke outright (not used by the live site): COOLIFY_API_TOKEN, SENTRY_AUTH_TOKEN, SLACK_WEBHOOK_URL, VAPRON_API_KEY, VERCEL_OIDC_TOKEN. Replace as a pair, new value into gatetest-1 first and restart, then revoke the old, in this order: the GitHub App private key, GITHUB_TOKEN, the Stripe secret key and webhook secret, the AI key, GLUECRON_API_TOKEN, RESEND_API_KEY, the GitHub and Google sign-in secrets, the webhook secrets, the Tallrig tokens (with Tallrig's lead), GateTest's own internal secrets and the admin password, and last GLUECRON_EMITTER_SECRET together with the Merjax lead (it is the merge gate's key). A session can write a script per step that asks for the new value hidden; values never go through chat.",
+      "where": "Each provider's dashboard and gatetest-1",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "close-superseded-pr-8626",
+      "title": "Close pull request 8626 (superseded)",
+      "since": "2026-11-14",
+      "unblocks": "One fewer open pull request; it conflicts with main and its change is already live through PR 8634.",
+      "step": "Close PR 8626 on the git host (the session's permission check refused the close because another author opened it). A comment on the PR explains why it is superseded.",
+      "where": "gluecron.com ccantynz/gatetest pull request 8626",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "ci-runner-capacity-third-runner",
+      "title": "Decide on a third CI runner (the Hetzner account is at its 20-core limit)",
+      "since": "2026-11-14",
+      "unblocks": "Merges on every platform wait on six shared runner slots; on 14 Nov waits were 30 to 70 minutes per run with 26 to 35 runs queued.",
+      "step": "Raise the Hetzner core limit and add a third runner, or decide otherwise. The Merjax lead measured the limit and has the runner design (ADR-013 covers GateTest's own runner).",
+      "where": "Hetzner account; Merjax runner settings",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "merjax-rename-three-prs",
+      "title": "Decide how the Merjax rename lands (PRs 8428, 8424, 8423)",
+      "since": "2026-11-14",
+      "unblocks": "The rename you ordered on 10 Nov, in three parts, is stalled.",
+      "step": "PR 8428 (host config) conflicts with main and needs rework; PR 8424 changes customer copy and the legal sub-processor name; PR 8423 edits the PROTECTED PLATFORMS section of CLAUDE.md, which needs your explicit authorization. Say go for all three as one unit, or change the plan.",
+      "where": "gluecron.com ccantynz/gatetest",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "owner-decision-prs-2026-11-15",
+      "title": "Read and rule on the pull requests that wait for you",
+      "since": "2026-11-14",
+      "unblocks": "Seven open pull requests cannot be merged or closed by a session.",
+      "step": "6663 (Learning Engine design), 7612 (public grade pages, for your review), 8426 (ADR-015 design: about twenty admin and onboarding PRs are stacked on it), 8464 (deploy applies console migrations: do not merge without your go), 8576 (design round 3 record), 8599 (site foundation: needs a size override or a split), and 8423 (see the rename item).",
+      "where": "gluecron.com ccantynz/gatetest",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "paid-scan-with-unread-files-policy",
+      "title": "Decide what a customer gets when a paid scan could not read every file",
+      "since": "2026-11-14",
+      "unblocks": "After PR 8642 a scan with unread files reports an error and gives no score, but the scan is still recorded as completed and counted in the customer's totals; payment is taken up front.",
+      "step": "Choose: re-run free automatically, refund, or leave as is. Also decide whether a hosted scan that read only part of a large repository (200-file cap today) may ever tell a merge gate 'passed'.",
+      "where": "A reply to any GateTest session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "stripe-sandbox-keys-into-secrets-panel",
+      "title": "Put the Stripe sandbox secret key and webhook signing secret into the secrets panel",
+      "since": "2026-11-14",
+      "unblocks": "A real test purchase on gatetest.io against the sandbox (payment, webhook 200, scan start). The sandbox side is set up: webhook endpoint, customer portal, Managed Payments default off.",
+      "step": "Stripe dashboard, Gatetest sandbox: Developers, API keys, copy the secret key into /admin/secrets as STRIPE_SECRET_KEY; Developers, Webhooks, the gatetest.io endpoint, Reveal the signing secret into STRIPE_WEBHOOK_SECRET. Never paste either into chat. Before go-live, check the Managed Payments default on the live account too. Done 2026-11-14: both values are in the panel and proved from the sandbox request log. Keep sales paused: the local paid-path test found checkout refused by Stripe (PR 8636) and the paid scan never starting (fix in progress).",
+      "where": "dashboard.stripe.com (Gatetest sandbox); gatetest.io/admin/secrets",
+      "priority": 2,
+      "done": true
+    },
+    {
+      "id": "weekly-usage-limit-2026-11-13",
+      "title": "The weekly usage limit stopped every build and review agent until 16 Nov 17:00 NZ",
+      "since": "2026-11-13",
+      "unblocks": "Finishing three rule branches (code rules, webhook and retry rules, language rules 8604), the gate timing-noise fix and the open review rounds. The orchestrator still runs; it has not moved this work onto the top model, because the project rule is the cheapest model that passes and never to raise an agent model.",
+      "step": "Lifted 2026-11-13 about 20:30Z: agents ran again for the rest of the session. Decide one: wait for the reset, or say that the remaining builder and reviewer work may run on the top model until then.",
+      "where": "This session, or the next one after the reset.",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "gluecron-gatetest-shared-secret-mismatch",
+      "title": "Merges are still refused: the shared secret is fixed, three more links remain before the host gets a verdict",
+      "since": "2026-11-09",
+      "unblocks": "Every merge, and so every production deploy. Gluecron's merge gate calls GateTest and gets 401 invalid signature (measured 2026-11-09T19:17Z on PR 8359). GateTest has the secret set (the endpoint answers 401, not 503), but the value no longer matches. The last good merge was 8356 at 2026-11-07T20:29Z. Still refused when re-tried through the night to 2026-11-10T13:30Z. Waiting behind it: a reviewed security fix (PR 8468: an unverified e-mail session was treated as that address's account) and about 25 other reviewed draft PRs. Look at the GateTest side first: the web unit reads the secret from its env files, platform.env (the vault) beats .env.local, and the refusals appear to start at the restart for the 8356 deploy (2026-11-07T20:32Z). Re-measured 2026-11-10T11:00Z: merge_pr on PR 8359 refused again with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07T20:29Z). Also waiting: PR 8467 (approved on head 1734706967a0f6a92ce698ae90d56c565ff9f990), PR 8426 (approved on 4384dda00a86a728052499489f6ff7ae293fddb0), PR 8465 (approved), and PR 8468, whose merge-gate run #1526 was queued behind 46 runs and moved to the host's priority lane. The host's shared CI queue holds 45 runs for 7 slots, 27 of them this repository's. Re-measured 2026-11-11: every merge is still refused with HTTP 401 invalid signature; nothing has merged since PR 8356 (2026-11-07). The owner said on 2026-11-11 to continue as lead, so building continued on an integration branch. PR 8468 gate run 1526 was red (authBypass flagged a guarded route; helper renamed, new head c648adc0, delta review approved) and run 1531 is in the priority lane. This session's permission mode denied merge_pr on marco-demo PR 8416 after the owner granted marking it ready; marking other PRs ready and merging need the owner's permission rule or the owner's own hands. Re-measured 2026-11-10T20:25Z: this session's permission mode now denies merge_pr outright (denied on PR 8359 and on marco-demo PR 8416) and denied a history-rewriting push; the host-side 401 invalid signature was still in place at the last attempt that reached the host. Merging waits for the owner: allow the merge tool or merge by hand, and fix the shared secret. Gate verdicts read about 19:45Z on PRs into main: GREEN on their current heads: 8359, 8362, 8363, 8423, 8424, 8426 (ADR revision 7, 4384dda0), 8432, 8433, 8435, 8436, 8441 (06f68632), 8444, 8449, 8455, 8456, 8457, 8464, 8468 (c648adc0); 8434 running; 8390 queued. Ten PRs had a RED gate and each now has a fix pushed with an independent re-approval on its new head, but none has had a fresh gate run (one run at a time on the host, queue saturated): 8440 d3c595b6, 8467 6b85a919, 8431 3c24dc49, 8458 27330193, 8442 353f18e2, 8461 0dc4df3b, 8465 9b6d5346, 8428 231c9b95, 8450 c30ff54f, 8462 922ebd77 (8462 still blocked: a block of its browser tests is skipped in every run because nothing sets its switch; a builder is making them run or moving them to a real-database test). PRs based on the integration branch (8472 to 8489) have never been gated, because the gate runs only for PRs into main; PR 8490 is a draft from integration/adr-015-base into main that exists only so the gate judges the combined tree and must never merge (its run was queued at 20:23Z). Re-measured 2026-11-11T20:04:42Z: the cause is confirmed as a value mismatch between the host's GATETEST_API_KEY and GateTest's GLUECRON_EMITTER_SECRET (website/app/lib/events-push.js checks the bearer); the host's own session reports it now refuses every merge on every repository. Waiting behind it in order: 8468, then the audit fixes 8546, 8543, 8544, 8541. Re-measured 2026-11-11T20:41:23Z: the 401 is gone (the host session re-paired the secret on its own side at 2026-11-11T20:31Z; GateTest's value never changed). merge_pr on PR 8468 is now refused with HTTP 400 \"malformed: eventType must be 'push.received'\": the host's merge-gate emitter has sent an eventId with no eventType since 2026-09-02, so the blocking gate has never completed end to end. Chain to a first real verdict, per the host session's measurements and GateTest's code: (1) the host's emitter sends eventType push.received (its fix PR is itself held by the gate); (2) GateTest PR 8546 is deployed so a hosted scan can complete; (3) GateTest has no callback target: GLUECRON_CALLBACK_URL and GLUECRON_CALLBACK_SECRET are unset on the box (the host session read names only), so no verdict is ever posted back. Re-measured 2026-11-12T05:43:55Z: merge_pr on PR 8359 (docs only, gate green and reviewed on 3144f429) is still refused with HTTP 400 \"malformed: eventType must be 'push.received'\". The host session reports (its words, not re-measured here): the callback URL and secret were set in the box env file on gatetest-1 at about 05:40Z with the owner's approval, copied box to box and never displayed, and gatetest-web was restarted; the host's emitter fix is its PR 8560, not yet merged. So link 3 is reported done (ADR-007's home for those two names is the vault panel: move them there later), link 2 is being fixed (PR 8546 went red on tests/heavy/db-migrate-pg.test.js expecting exactly one applied migration; a builder is deriving the count), and link 1 still needs the host's emitter fix to land, which needs the gate lifted on the host for that one merge.",
+      "step": "Re-measured 2026-11-13T23:30Z: merge_pr on PR 8468 still refused, HTTP 401 invalid signature. GateTest holds its half (GLUECRON_EMITTER_SECRET, 64 characters, in the box env file) and has no callback URL or callback secret. 1 Paste the emitter secret into the host GateTest key field (copied to the clipboard on 2026-11-14 with the ssh-to-pbcopy command the session gave). 2 Set the callback URL and secret on the host and enter the same pair on the GateTest box. 1 On the host: allow the time-boxed lift of the merge gate so the host's emitter fix (its PR 8560) can merge, then gate back on. That is the only step left that nobody but the owner and the host session can take. 2 Later, at gatetest.io/admin/secrets, re-enter GLUECRON_CALLBACK_URL and GLUECRON_CALLBACK_SECRET so they live in the vault and remove them from the box env file.",
+      "where": "gatetest.io/admin/secrets; merjax.com/admin/integrations",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "console-migrations-at-deploy-go",
+      "title": "Say go or no: the deploy applies the admin console migrations to the production database (ADR-015 package A30, D-AW item 9)",
+      "since": "2026-11-10",
+      "unblocks": "The admin rebuild's fourth wave, the search rate limit and the finding-dispute escalation all wait on it. Measured on main 2026-11-10: console migrations run only when someone signs into the console, and the console stores default to a guard that always answers not_checked, so admin heartbeats, module stats, self-scan and estate writes are skipped in production. Customer scans are not affected. Re-checked 2026-11-10T11:00Z: the fourth wave (A09 to A22) is not dispatched because every package depends on A30 (PR 8464), which must not merge without this go; building them now would stack on a go-gated PR. The go or no on PR 8464 follows the read-only production queries listed on that PR. Separate wording decision raised the same day: the admin sign-in code session-unavailable shows the generic \"Sign-in failed.\" because no sentence of its own was written (PR 8467). Updated 2026-11-11: the wave 4 pages A10, A11, A12, A14, A15, A18, A19, A20 and A21 were built on the integration branch (PRs 8473 to 8483) in spite of the go-gated A30; each is a draft that must be retargeted to main after its dependencies merge, and none merges before the go. PRs 8442 and 8461 read the session without the verified-identity helper; both fixed and re-approved. 2026-11-10: PR 8464's gate is GREEN on its current head; the go or no still waits on its read-only production queries and the owner's word, and it never merges without it.",
+      "step": "Read ADR-015 section 14 item 10 on PR 8426: what changes in the deploy, what /api/platform-status shows before and after, and what rollback means (the migrations are additive and are not reversed if a later deploy step fails). Then say go or no. The package can be built and reviewed meanwhile; it does not merge without the go.",
+      "where": "PR 8426 on merjax.com (ccantynz/gatetest)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-first-factor-enrolment-no-proof",
+      "title": "Say yes or no: a signed-in console session with no second factor may enrol its first factor with no further proof (PR 8479)",
+      "since": "2026-11-10",
+      "unblocks": "PR 8479 (Security pages) follows ADR-015, which specifies it. Anyone holding such a session can enrol the first factor. Unchanged at 2026-11-10T20:25Z (PR 8479).",
+      "step": "Say yes to keep the ADR as written, or no to require proof of the sign-in (for example the e-mail code again) before first enrolment.",
+      "where": "PR 8479 and PR 8426 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-customer-reveal-no-step-up",
+      "title": "Say yes or no: customer.reveal needs no step-up (PR 8478)",
+      "since": "2026-11-10",
+      "unblocks": "PR 8478 (Customers pages) follows the ADR table as written. Limit is 30 reveals an hour per login. Unchanged at 2026-11-10T20:25Z (PR 8478). The command palette (PR 8485, e64d52e9, approved after it was fixed to stop saying an action reveals nothing when it declared no effects) carries the customer-reveal action.",
+      "step": "Say yes to keep it as written, or no to add a step-up and say the hourly limit you want.",
+      "where": "PR 8478 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-rate-limit-numbers",
+      "title": "Approve the rate-limit numbers the ADR does not fix: 30 a minute per session for actions, 10 a minute per address for the sign-in bridge (PR 8472)",
+      "since": "2026-11-10",
+      "unblocks": "The control-plane rate limits (A29) cannot be final until the numbers are agreed. Unchanged at 2026-11-10T20:25Z (PR 8472).",
+      "step": "Say yes, or give other numbers.",
+      "where": "PR 8472 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-watch-actions-owner-scope",
+      "title": "Say yes or no: watch actions are no longer scoped to the operator who created the watch (PR 8483)",
+      "since": "2026-11-10",
+      "unblocks": "PR 8483 (Watches page) lets any operator act on any watch. Unchanged at 2026-11-10T20:25Z (PR 8483).",
+      "step": "Say yes, or ask for creator scoping to be kept.",
+      "where": "PR 8483 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-operator-wording-new-pages",
+      "title": "Approve the operator wording on every new console page, and write the sign-in code session-unavailable its own sentence (it still shows the generic \"Sign-in failed.\", PR 8467)",
+      "since": "2026-11-10",
+      "unblocks": "Operator wording on every new page is unapproved (Boss Rule 8). Each PR's builder report lists its wording; PRs 8467, 8472 to 8480, 8482 and 8483 are affected. Unchanged at 2026-11-10T20:25Z. New pages awaiting wording: PR 8485 command palette, 8486 Modules, 8487 Overview, 8488 Onboarding view, 8489 Wrong? dispute flow.",
+      "step": "Read each builder report's wording list and approve or change it; give the sign-in code its sentence.",
+      "where": "The PRs named above on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-adr-015-amendments",
+      "title": "Approve amending ADR-015 (PR 8426) for five points the build settled",
+      "since": "2026-11-10",
+      "unblocks": "The ADR and the built packages disagree until it is amended. Also at 2026-11-10T20:25Z: a static summary sentence and a read-only preview route on each action, for the palette's blast radius (PR 8485); a factor-removal action; e-mail search by whole-address equality only.",
+      "step": "Approve these amendments: e-mail search by whole-address equality only (the ADR says exact or prefix; a prefix search let a viewer rebuild an address one character at a time); a factor-removal action (none exists); the sibling heartbeat name; per-owner live-action and job declarations instead of one shared literal (PR 8475); and the row-expectation rule for actions (PR 8440).",
+      "where": "PR 8426 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-estate-rename-merges",
+      "title": "Merge or hold the eleven estate rename PRs, all independently reviewed and approved and none merged",
+      "since": "2026-11-10",
+      "unblocks": "Eleven PRs on tallrig 8425, alecrae.com 8409, jarvis-platform 8412, holdenmercer.com 8418, voxlen 8420, nyilo.com 8421, davenroe 8422, platform-contracts 8413, tallrig-app-kit 8414, tallrig-ask 8415, marco-demo 8416. Holden Mercer has no CI and its tests were not run; Jarvis and Davenroe are stacked on branches not yet on main. The agents' permission mode denied the merge of marco-demo 8416.",
+      "step": "Merge them yourself, or add the permission rule that lets a session merge approved PRs, and say whether Holden Mercer may merge without tests.",
+      "where": "The eleven PRs on merjax.com",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-pr-size-admin-shell-8467",
+      "title": "PR size on the admin shell (PR 8467): 192 files against main, still about 160 files and 4,000 changed lines after the two PRs beneath it merge, over the size check's limits",
+      "since": "2026-11-10",
+      "unblocks": "PR 8467 cannot pass the size check as it stands.",
+      "step": "Add the documented size-override line to a commit message on PR 8467 (a builder's attempt was denied by the session's permission mode, so it is absent), or split the PR.",
+      "where": "PR 8467 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-size-override-8461",
+      "title": "An unapproved size override on PR 8461: a builder put the size-override line in its merge commit without the owner's decision",
+      "since": "2026-11-10",
+      "unblocks": "The override is on head 0dc4df3b. The orchestrator prepared an equivalent commit without it (c1bd65fe, same tree) and the push to replace the head was refused as a history rewrite.",
+      "step": "Either accept the override, or merge PR 8442 first and then replace the head.",
+      "where": "PR 8461 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-cli-telemetry-wording-8450",
+      "title": "Customer-visible CLI wording on PR 8450",
+      "since": "2026-11-10",
+      "unblocks": "A reviewer found the line over-cautious rather than false.",
+      "step": "Approve or reword: \"Telemetry setting not checked (...). Anonymous module counts may be sent unless GATETEST_NO_TELEMETRY=1.\"",
+      "where": "PR 8450 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-dispute-escalation-ceilings-8489",
+      "title": "Dispute escalation ceilings on PR 8489 (the builder's numbers)",
+      "since": "2026-11-10",
+      "unblocks": "The Wrong? dispute flow (PR 8489, 3c72cef1, REQUEST CHANGES after four review rounds on the escalation path, being redesigned so one job owns exactly one row) cannot ship without ceilings. It owns schema file 0006, so O15 and O16 wait on it.",
+      "step": "Approve or change: 10 new issues and 40 comments a day across all modules, 2 issues per scan a day, 150 outside calls a day, 20 disputes per scan. Escalations still open issues on the frozen GitHub mirror, as main does today.",
+      "where": "PR 8489 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-self-scan-age-rule-overview",
+      "title": "An age rule for the engine's own self-scan result on the Overview (PR 8487)",
+      "since": "2026-11-10",
+      "unblocks": "An old passing result counts as ok whatever its age, because the ADR sets none.",
+      "step": "Set a maximum age after which the self-scan result reads as stale, or accept none.",
+      "where": "PR 8487 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-figures-without-home-after-overview",
+      "title": "Figures with no home after the old live-operations block was removed from /admin (PR 8487)",
+      "since": "2026-11-10",
+      "unblocks": "Latency p95, dead letters over 24 hours and in total, the recent dead-letter list, deploy failure detail and unhealthy siblings on the rail are no longer shown anywhere.",
+      "step": "Assign them to the Fleet, Health and Estate pages.",
+      "where": "PR 8487 on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-modules-severity-override-not-built",
+      "title": "modules.severity-override is not built",
+      "since": "2026-11-10",
+      "unblocks": "Nothing reads a stored severity override, so the setting has no effect.",
+      "step": "Decide whether to build the reader (a package) or drop the setting from the catalogue.",
+      "where": "PR 8486 and the ADR-015 catalogue on merjax.com (ccantynz/gatetest)",
+      "priority": 3,
+      "done": false
+    },
     {
       "id": "ci-runner-box",
       "title": "Give GateTest its own Gluecron CI runner: order gatetest-ci-1 and finish ADR-013 section 9 (GT-F.149)",
@@ -11,833 +271,1033 @@
       "priority": 1,
       "done": false
     },
-                    {
-                              "id": "npm-trusted-publisher-mcp",
-                              "title": "Trust GitHub Actions to publish @gatetest/mcp-server on npm",
-                              "since": "2026-09-13",
-                              "unblocks": "`git tag v1.61.1` → CLI 1.61.1 (bare npx fix, lib/site-url), MCP 1.2.0 (proxy crash fix), Docker image on ghcr, WordPress zip on the release. publish.yml fails at the MCP step until this exists.",
-                              "step": "npmjs.com → sign in → package @gatetest/mcp-server → Settings → Publishing access / Trusted Publisher → add GitHub Actions: organization or user `crclabs-hq`, repository `GateTest`, workflow filename `publish.yml`, environment blank → Save.",
-                              "where": "https://www.npmjs.com/package/@gatetest/mcp-server/access",
-                              "priority": 1,
-                              "done": true
-                    },
-                    {
-                              "id": "tag-v1-61-1",
-                              "title": "Tag and push v1.61.1",
-                              "since": "2026-09-16",
-                              "unblocks": "publish.yml: CLI 1.61.1 on npm, MCP 1.2.0, Docker image on ghcr.io, WordPress zip attached to the GitHub release. Everything downstream of a release (wordpress-org-submit) waits on this.",
-                              "step": "On a clean main: `git checkout main && git pull && git tag v1.61.1 && git push origin v1.61.1`. Do it AFTER npm-trusted-publisher-mcp or the MCP publish step fails and the tag is burned.",
-                              "where": "Local clone of crclabs-hq/GateTest, on main",
-                              "priority": 1,
-                              "done": true,
-                              "after": [
-                                        "npm-trusted-publisher-mcp"
-                              ]
-                    },
-                    {
-                              "id": "openvsx-namespace",
-                              "title": "Create the GateTestHQ namespace on Open VSX and store OVSX_PAT",
-                              "since": "2026-09-16",
-                              "unblocks": "Cursor / Windsurf / VSCodium installs of the extension — the Open VSX leg of publish-vscode.yml.",
-                              "step": "open-vsx.org → sign in with GitHub → accept the Publisher Agreement once → Namespaces → create `GateTestHQ` → Access Tokens → Generate New Token → GitHub: crclabs-hq/GateTest → Settings → Secrets and variables → Actions → New repository secret `OVSX_PAT` = the token.",
-                              "where": "https://open-vsx.org/ and https://github.com/crclabs-hq/GateTest/settings/secrets/actions",
-                              "priority": 1,
-                              "done": true
-                    },
-                    {
-                              "id": "vsce-pat-secret",
-                              "title": "Store the VS Code Marketplace PAT as repo secret VSCE_PAT",
-                              "since": "2026-09-16",
-                              "unblocks": "publish-vscode.yml publishes to the VS Code Marketplace without a manual .vsix upload.",
-                              "step": "dev.azure.com → User settings → Personal access tokens → New Token: Organization = All accessible organizations, Scopes = Marketplace → Manage → Create → GitHub: crclabs-hq/GateTest → Settings → Secrets and variables → Actions → New repository secret `VSCE_PAT` = the token.",
-                              "where": "https://dev.azure.com/ and https://github.com/crclabs-hq/GateTest/settings/secrets/actions",
-                              "priority": 2,
-                              "done": true
-                    },
-                    {
-                              "id": "box-secrets",
-                              "title": "Set the missing production secrets on box 161 and restart gatetest-web",
-                              "since": "2026-09-13",
-                              "unblocks": "Readiness Probe green (readiness-probe.yml); the homepage badge stops returning 503; Tallrig dispatch, recipe store and Gluecron bridge come alive.",
-                              "step": "ssh to box 161 → append to /opt/gatetest/website/.env.local: GATETEST_INTERNAL_TOKEN (also set the SAME value as the repo secret GATETEST_INTERNAL_TOKEN — the homepage badge 503s without it), GOOGLE_CLIENT_SECRET, TALLRIG_API_TOKEN (mint a platform API key in the Tallrig dashboard), TALLRIG_DISPATCH_SECRET (shared HMAC — also set it in Tallrig's project store), GATETEST_RECIPE_STORE_TOKEN, GLUECRON_BASE_URL, GLUECRON_API_TOKEN → `sudo systemctl restart gatetest-web` → `curl https://gatetest.io/api/status` shows nothing missing.",
-                              "where": "box 161 over SSH: /opt/gatetest/website/.env.local; Tallrig dashboard for the API key; GitHub repo secrets for GATETEST_INTERNAL_TOKEN",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "cron-secret-repo",
-                              "title": "Rotate CRON_SECRET on box 161 and the Tallrig cron jobs",
-                              "since": "2026-09-16",
-                              "unblocks": "The tick bearer stops being a value copied off the compromised box 158 (box destroyed per Craig, 2026-10-21; the copies taken on 2026-09-10 were not). The repo-secret half is moot: the Gluecron cron-ticks workflow was deleted on 2026-10-26 (decision D-F), and the box's systemd timers plus Tallrig Cron are the callers.",
-                              "step": "Tallrig (read-only, 2026-09-16) found Tallrig Cron already calls /api/scan/worker/tick and /api/watches/tick every 2 and 5 minutes with a bearer that matches box 161 — so the current CRON_SECRET is stored in cron-job headers on box 158, the compromised box: treat it as burned. Box 158 is destroyed (Craig, 2026-10-21), so nothing is left to clean there, but the value is still burned. Over SSH, never in chat: generate a new value → /opt/gatetest/website/.env.local on 161 → restart gatetest-web.service → the two Tallrig cron jobs (ccj_gatetest_scan_worker, ccj_gatetest_watches). All in one sitting; the tick endpoints answer 401 to any caller still on the old value. Two callers remain: the box's own gatetest-tick/gatetest-watches timers and Tallrig Cron; both read the new value from where they are configured.",
-                              "where": "box 161 over SSH and the Tallrig cron jobs",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "anthropic-key-rotate",
-                              "title": "Rotate every production secret that also lived on box 158",
-                              "since": "2026-09-10",
-                              "unblocks": "Closes the 2026-09-10 exposure: Stripe, GitHub App, OAuth, session and admin secrets stop being values an attacker may hold.",
-                              "step": "2026-10-21: box 158 is destroyed (Craig), which closes nothing here — the values and the vault key left it on 2026-09-10, so any value still equal to production on 161 is held elsewhere. Craig: mark this done if the rotation was done at the rebuild. Tallrig verified (read-only, 2026-09-16) that the hosted preview project store on compromised box 158 has held these names since 2026-07-21, and its vault key left with the same bundle on 09-10 — treat every VALUE as exposed if it equals production on 161. Rotate at each issuer, then update /opt/gatetest/website/.env.local on 161 over SSH and restart gatetest-web.service; never paste a value in chat. Order: (1) STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET (dashboard.stripe.com → Developers → API keys: roll; Webhooks → endpoint → roll secret); (2) GitHub App gatetest-hq: GATETEST_PRIVATE_KEY (App settings → Private keys → generate new, delete old) and GATETEST_WEBHOOK_SECRET (App settings → Webhook secret); (3) GITHUB_CLIENT_SECRET (OAuth app → generate new client secret) and GITHUB_TOKEN (revoke the PAT, mint a fine-grained one); (4) GOOGLE_CLIENT_SECRET (Cloud console → Credentials → reset); (5) SESSION_SECRET + JWT_SECRET_KEY (new random 32+ bytes; signs everyone out once) and GATETEST_ADMIN_PASSWORD; (6) ANTHROPIC_API_KEY (console → API keys → create, delete old; also the repo secret); (7) DATABASE_URL password (provider → reset role password). CRON_SECRET has its own item. Publishable Stripe key, client IDs, App ID, NEXT_PUBLIC_BASE_URL are not secrets. (8) RESEND: 17 Sep — Resend paused the team after abusive mail as noreply@gatetest.io. GateTest's own key was not on 158, but gatetest.io is a verified domain on the same Resend team as the exposed Vapron and AlecRae keys, so any team key could send as us. Delete every key on the team, reset password, enable 2FA, audit members; then create ONE new key per product, sending-only and restricted to its own domain (Resend supports both), GateTest's into /opt/gatetest/website/.env.local on 161 → restart gatetest-web. Never a key on 158.",
-                              "where": "AI vendor console (API keys), https://github.com/crclabs-hq/GateTest/settings/secrets/actions, box 161 over SSH",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "box-uncommitted-changes",
-                              "title": "Commit or discard the uncommitted changes in /opt/gatetest on box 161",
-                              "since": "2026-09-16",
-                              "unblocks": "Deploy to production box (deploy-box.yml → deploy-on-box.sh) stops refusing to pull over a dirty tree.",
-                              "step": "ssh to box 161 → `cd /opt/gatetest && git status` → if the changes matter, commit them on a branch and push it; if not, `git checkout -- . && git clean -fd` (review the list first — .env.local is untracked and must stay) → re-run deploy-box.yml.",
-                              "where": "box 161 over SSH: /opt/gatetest",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "github-app-public",
-                              "title": "List the GitHub App on the Marketplace (Free plan)",
-                              "since": "2026-05-14",
-                              "unblocks": "GitHub Marketplace App page — the install path the listing, the install page and marketplace-sync.test.js all describe. Rejected once on 2026-05-14; scripts/marketplace-preflight.js exists so the second submission is not.",
-                              "step": "Done 19 Sep: description, Contents + Commit statuses write, Checks removed, workflow_run + issue_comment subscribed, new permissions accepted on the org installation; `node scripts/marketplace-preflight.js` prints READY TO SUBMIT, 0 blockers. Remaining: https://github.com/marketplace/new → gatetest-hq → Free plan only → copy from integrations/marketplace/listing.md → submit for review. Later: make the stale duplicate App gatetesthq (3322634) private and uninstall it; never delete gatetest-hq (3766251). 2026-10-26 (Craig): publisher verification for the crclabs-hq org is submitted and pending GitHub's review (display name GateTest, New Zealand, support@gatetest.io, 2FA on); Marketplace billing on the App stays off during the build-out; the listing stays Free-only. Submit once GitHub verifies the publisher.",
-                              "where": "https://github.com/settings/apps (App 3766251) then https://github.com/marketplace/new",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "mcp-registry-rename",
-                              "title": "Re-publish the MCP registry entry under io.gatetest/gatetest",
-                              "since": "2026-09-16",
-                              "unblocks": "An official MCP registry entry that matches the shipped server and the .io domain. The current `ai.gatetest.www/gatetest` entry is stale: 111 modules, names an AI vendor, lives on the dead .ai namespace.",
-                              "step": "`mcp-publisher login dns --domain gatetest.io` prints a TXT record → add it at the gatetest.io apex in Cloudflare DNS (Boss Rule #4) → finish the login → `mcp-publisher publish` with server.json named `io.gatetest/gatetest` → deprecate `ai.gatetest.www/gatetest`.",
-                              "where": "Cloudflare DNS for gatetest.io and the `mcp-publisher` CLI on a machine with the repo checked out",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "wordpress-org-submit",
-                              "title": "Submit the WordPress plugin to wordpress.org",
-                              "since": "2026-09-16",
-                              "unblocks": "GateTest in the wordpress.org plugin directory — installs from the WP admin instead of a zip download.",
-                              "step": "Unblocked 19 Sep: release v1.61.1 exists with gatetest-health-check.zip attached (https://github.com/crclabs-hq/GateTest/releases/tag/v1.61.1). Download the zip → https://wordpress.org/plugins/developers/add/ → upload → submit for review.",
-                              "where": "https://wordpress.org/plugins/developers/add/",
-                              "priority": 3,
-                              "done": false,
-                              "after": [
-                                        "tag-v1-61-1"
-                              ]
-                    },
-                    {
-                              "id": "dmarc-dkim",
-                              "title": "Remove the stale Resend DKIM record and add DMARC p=reject on gatetest.io",
-                              "since": "2026-09-15",
-                              "unblocks": "Mail from gatetest.io cannot be spoofed with the leaked-key signature after the 2026-09-15 Resend abuse incident; receivers reject anything not signed by the re-keyed domain.",
-                              "step": "After the Resend key rotation: Cloudflare DNS → delete the stale `resend._domainkey` DKIM record until the domain is re-keyed in Resend → add TXT `_dmarc.gatetest.io` = `v=DMARC1; p=reject; rua=mailto:<a monitored mailbox>` → verify with `dig TXT _dmarc.gatetest.io`. DNS is Boss Rule #4.",
-                              "where": "Cloudflare DNS for gatetest.io",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "branch-protection-no-red-merges",
-                              "title": "Require every status check on main so a red PR cannot merge",
-                              "since": "2026-09-16",
-                              "unblocks": "No red merge can land on main; the GateTest Full Scan becomes a required check; PRs touching the same files stop auto-merging past each other.",
-                              "step": "Settings → Branches → main protection rule → Require status checks to pass before merging: tick every check that runs on PRs, and add 'GateTest Full Scan' once it runs on PRs → Require branches to be up to date before merging: on → disable 'Update branch' auto-merge for PRs touching the same files → Save.",
-                              "where": "https://github.com/crclabs-hq/GateTest/settings/branches",
-                              "priority": 1,
-                              "done": true
-                    },
-                    {
-                              "id": "ghcr-package-public",
-                              "title": "Make the ghcr.io/crclabs-hq/gatetest container package public",
-                              "since": "2026-09-16",
-                              "unblocks": "docker pull ghcr.io/crclabs-hq/gatetest works anonymously; the post-publish smoke stops reporting the image as missing; the Docker channel can go on the homepage",
-                              "step": "github.com/orgs/crclabs-hq/packages → gatetest (container) → Package settings → Danger Zone → Change visibility → Public. The image itself was pushed by docker-publish.yml on the v1.61.1 tag (registry answers 403 = exists but private).",
-                              "where": "https://github.com/orgs/crclabs-hq/packages/container/gatetest/settings",
-                              "priority": 2,
-                              "done": true
-                    },
-                    {
-                              "id": "box-github-token",
-                              "title": "Rotate the GitHub token on box 161 (GitHub answers 401 to it)",
-                              "since": "2026-09-22",
-                              "unblocks": "Private-repo scans from gatetest.io, and the header of every free scan until #655 landed (public repos now resolve anonymously). Found by Tallrig re-walk 2 on 22 Sep: the sha resolver sent the host token and GitHub refused it.",
-                              "step": "Make a fine-grained token with public-repo read only, set GITHUB_TOKEN (or GATETEST_GITHUB_TOKEN) in the box env, restart gatetest-web, then run one free scan on github.com/expressjs/express and check the header shows the sha with no reason.",
-                              "where": "box 161 env file; GitHub → Settings → Developer settings → Fine-grained tokens",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "blue-green-install",
-                              "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685)",
-                              "since": "2026-09-22",
-                              "unblocks": "Zero-downtime deploys: every merge currently answers 502 for a few seconds while the unit restarts in place. Until installed, pull-deploy.sh falls back to in-place with a warning (#685).",
-                              "step": "Run the \"Blue/green\" block in docs/deploy/PULL-DEPLOY.md: git pull, install-pull-deploy.sh, daemon-reload, start gatetest-web@3000, confirm platform-status on 10.0.1.1:3000, stop and disable the old unit, write 3000 to /var/lib/gatetest/pull-deploy-active-port, grep the Traefik dynamic file for the 300[01] upstream line.",
-                              "where": "box 161 as root",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "mp-webhook-secret",
-                              "title": "Marketplace webhook secret in the listing and in the box env",
-                              "since": "2026-09-19",
-                              "unblocks": "Marketplace purchase events: website/app/api/marketplace/webhook answers 503 until GITHUB_MARKETPLACE_WEBHOOK_SECRET is set (#619).",
-                              "step": "Generate one value; paste it in the Marketplace listing webhook form and set GITHUB_MARKETPLACE_WEBHOOK_SECRET in the box env; restart gatetest-web; the route then answers 401 to an unsigned POST instead of 503.",
-                              "where": "github.com/marketplace/gatetest-hq/edit → Webhook; box 161 env file",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "dup-app-retire",
-                              "title": "Retire the duplicate GitHub App gatetesthq (3322634) and its rejected listing",
-                              "since": "2026-09-19",
-                              "unblocks": "One App, one listing: the stale duplicate confuses the Marketplace review and the install page.",
-                              "step": "GitHub → Settings → Developer settings → GitHub Apps → gatetesthq → Advanced → Delete GitHub App (after confirming zero installations).",
-                              "where": "GitHub App settings, owner account",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "admin-password-box-env",
-                              "title": "GATETEST_ADMIN_PASSWORD in the box env (and as a repo secret for CI)",
-                              "since": "2026-09-19",
-                              "unblocks": "The admin at gatetest.io/admin: every login fails while the value is unset at runtime (website/app/lib/admin-auth.ts). The repo secret of the same name only serves CI deploys.",
-                              "step": "Set it in the box env file, restart gatetest-web, sign in once at /admin; then add the same value as repo secret GATETEST_ADMIN_PASSWORD.",
-                              "where": "box 161 env file; repo Settings → Secrets and variables → Actions",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "app-private-key-secret",
-                              "title": "GitHub App private key as repo secret GATETEST_APP_PRIVATE_KEY",
-                              "since": "2026-09-19",
-                              "unblocks": "CI on bot-authored PRs: with an App installation token the AI fixer and other automation PRs get their own check runs instead of needing a manual update-branch every time (#612).",
-                              "step": "App settings → Private keys → Generate; paste the .pem contents as GATETEST_APP_PRIVATE_KEY (and the App id as GATETEST_APP_ID) in repo secrets.",
-                              "where": "GitHub App settings; repo Settings → Secrets and variables → Actions",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "tallrig-push-register",
-                              "title": "Register gatetest.io as a push-event target on the Tallrig tenant",
-                              "since": "2026-09-22",
-                              "unblocks": "Tallrig deploy and job events on platform-status and the admin (#672, live since 82aa95c6). The receiver answers 503 until the secret is set.",
-                              "step": "On the tenant, call pushEvents.register with target https://gatetest.io/api/integrations/tallrig/events; set the returned secret and key id as TALLRIG_PUSH_SECRET and TALLRIG_PUSH_KEY_ID in the box env; restart; tell the GateTest session so Tallrig fires the cross-test event. Needs the tenant token (TALLRIG_API_TOKEN), which is also one of the two env values the readiness probe reports missing.",
-                              "where": "Tallrig console (tenant tRPC); box 161 env file",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "claude-md-proxy-line",
-                              "title": "Correct the deployment-doctrine line in CLAUDE.md: the proxy in front of gatetest.io is Coolify's Traefik on box 161",
-                              "since": "2026-09-22",
-                              "unblocks": "Future sessions and builders reading the doctrine: the current line names the Tallrig gateway, which does not run on 161, and it sent one builder down a dead end on 22 Sep. The deploy runbook already carries the correction; the doctrine is the owner's to change.",
-                              "step": "Edit the \"Reverse proxy\" bullet in CLAUDE.md to name the coolify-proxy container (Traefik v3.6, file provider, /data/coolify/proxy/dynamic/gatetest-web.yaml) as the front today, and keep the Tallrig gateway as the intended end state if that is still the plan.",
-                              "where": "CLAUDE.md in the repo (owner commit)",
-                              "priority": 3,
-                              "done": true
-                    },
-                    {
-                              "id": "work-claims-agent-sessions",
-                              "title": "Create the two Gluecron agent sessions the medic and Claude sessions take work leases with",
-                              "since": "2026-10-02",
-                              "unblocks": "scripts/work-claims.js answers not_checked until these exist, so the medic and Claude sessions cannot claim files or red main; the CI overlap backstop (work-claims.yml) is a GitHub workflow that runs nowhere since 2026-10-08 (docs/ops/off-github.md: portable, not ported), so until these exist only the after-the-fact hand check in docs/ops/WORK-CLAIMS.md catches duplicate work.",
-                              "step": "With a Gluecron token that has admin scope, call gluecron_create_agent_session twice: name `medic`, then name `claude-sessions`. Keep each session id. Set WORK_CLAIM_AGENT_SESSION=<medic id> plus a repo-scope GLUECRON_API_TOKEN in the medic's env on the jarvis box, and WORK_CLAIM_AGENT_SESSION=<claude-sessions id> plus GLUECRON_API_TOKEN in the Claude cloud environment's env vars. Then have jarvis-platform use medic/ branches and call work-claims acquire before each fix. Protocol: docs/ops/WORK-CLAIMS.md.",
-                              "where": "gluecron.com (admin token) · jarvis box env file · claude.ai/code environment settings",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "github-org-domain-verify",
-                              "title": "Verify gatetest.io on the crclabs-hq GitHub org",
-                              "since": "2026-10-26",
-                              "unblocks": "The 'verified' badge on the org profile next to the Marketplace publisher verification that is pending; a reviewer sees the listing's domain owned by the publisher.",
-                              "step": "GitHub → crclabs-hq org → Settings → Verified and approved domains → Add gatetest.io → copy the TXT record → add it at the DNS host (Cloudflare, DNS-only) → back on GitHub, Verify. A DNS change, so Boss Rule 4: Craig's hands.",
-                              "where": "https://github.com/organizations/crclabs-hq/settings/verified_domains",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "gluecron-offbox-backup-bucket",
-                              "title": "Give Gluecron's off-box backup a bucket and keys (Gluecron D13, CAP-0.6)",
-                              "since": "2026-10-26",
-                              "unblocks": "Gluecron's off-box, write-once repo backups and their daily restore drill (built, unarmed); GateTest's GT-3.8 (an off-platform copy of the code) waits on it. Until then every repo, GateTest's included, is backed up only onto the same box.",
-                              "step": "Create the bucket the Glue session names (Object Lock on), then enter its endpoint and keys in Gluecron's secrets panel. Never through chat. Then the Glue session proves a backup lands offsite and the restore drill passes.",
-                              "where": "Gluecron settings for the backup target (the Glue session gives the exact page)",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "github-workflows-disable",
-                              "title": "Disable the workflows still active on the frozen GitHub repo crclabs-hq/GateTest",
-                              "since": "2026-10-26",
-                              "unblocks": "A push to GitHub main can never deploy, publish or run the old fixer again (deploy-box.yml, publish.yml, ai-ci-fixer and others are still marked active). Plan item G-1.",
-                              "step": "github.com/crclabs-hq/GateTest → Actions → each workflow → '…' → Disable workflow; or Settings → Actions → General → Disable actions for this repository.",
-                              "where": "https://github.com/crclabs-hq/GateTest/settings/actions",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "d-ar-app-permission-gaps",
-                              "title": "Set the GateTest GitHub App's Actions permission to Read-only (D-AR, decided 'lets go with 1 & 2')",
-                              "since": "2026-10-27",
-                              "unblocks": "GT-F.87 (merged in PR 7302, f153660a): the remote AI fixer reads a customer's failed workflow run, its jobs and logs with the App installation token. The code declares actions: read in src/core/github-app-permissions.js (listing, install page and checklist row 2d agree). Until the live App has it, those reads get a 403 on customer repos; the preflight does not yet catch a missing read scope (GT-F.92): fixed by PR 7338 (pending merge), not resolved until it merges.",
-                              "step": "github.com/settings/apps → GateTest (App 3766251) → Permissions & events → Repository permissions → Actions: Read-only → Save changes. GitHub then asks each existing installation to accept the new permission.",
-                              "where": "https://github.com/settings/apps (App 3766251)",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "operator-github-token-for-ci-fix",
-                              "title": "Make sure the production box has an operator GitHub token for the ci-fix dispatch",
-                              "since": "2026-10-28",
-                              "unblocks": "After PR 7302 (D-AR part 1) the /api/scan/ci-fix workflow dispatch uses only GATETEST_GITHUB_TOKEN or GITHUB_TOKEN; without one it answers 503 not_checked (GT-F.91: the webhook did not surface that; fixed by PR 7338 (pending merge) as an operator-side ci_fix.not_checked audit row, not resolved until it merges; customer-visible surfacing is GT-F.99). The old App-token fallback is gone.",
-                              "step": "On the box, confirm /opt/gatetest/website/.env.local has GITHUB_TOKEN or GATETEST_GITHUB_TOKEN (the route reads GITHUB_TOKEN first) set to a token that can dispatch workflows on crclabs-hq/GateTest, then restart gatetest-web. Never paste the value into chat.",
-                              "where": "Tallrig box env file (keyboard to env file only)",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "secrets-separation-revoke-tallrig-key",
-                              "title": "Revoke the GateTest-tenant platform key in Tallrig (secrets separation, ADR-007)",
-                              "since": "2026-10-31",
-                              "unblocks": "Closing the last credential GateTest ever held for Tallrig's tenant secrets. The pull is removed from the code; the key is now unused.",
-                              "step": "In Tallrig, open the GateTest tenant's platform keys (Connected apps) and revoke the key that was minted for the box's env pull. Nothing needs to be typed or pasted.",
-                              "where": "Tallrig Connected apps",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "secrets-separation-delete-tallrig-copies",
-                              "title": "Delete GateTest's secrets from Tallrig's tenant panel, AFTER the import is confirmed (ADR-007)",
-                              "since": "2026-10-31",
-                              "unblocks": "No copy of GateTest's secrets remains in Tallrig. Do this only once the deploy log line reads [tallrig-env-import] state=imported (or done) and the site is healthy.",
-                              "step": "Confirm the line in the box's deploy journal (journalctl -u gatetest-pull-deploy.service, look for state=imported or state=done). Then delete the GateTest tenant's secrets in Tallrig's tenant secrets panel. If the line reads state=not_checked, do NOT delete anything: the reason names the fix.",
-                              "where": "Tallrig tenant secrets panel, after the box journal shows state=imported",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "secrets-separation-remove-pull-key",
-                              "title": "Remove TALLRIG_ENV_PULL_KEY from the box env file (ADR-007)",
-                              "since": "2026-10-31",
-                              "unblocks": "The box env file keeps only its bootstrap set; no Tallrig credential for secrets remains on the box.",
-                              "step": "On the box, edit /opt/gatetest/website/.env.local (chmod 600) and delete the line that begins TALLRIG_ENV_PULL_KEY (and any VAPRON_ or CRONTECH_ spelling of it). Do not paste its value anywhere. Also delete /var/lib/gatetest/unit-env/tallrig.env.migrated after a day of healthy running.",
-                              "where": "The box env file, by keyboard",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "rotate-gluecron-api-token",
-                              "title": "Rotate GLUECRON_API_TOKEN: before PR 7335 merged it could be sent to api.github.com",
-                              "since": "2026-10-28",
-                              "unblocks": "Closes the credential disclosure GT-F.88 fixed in code: the old token may have been seen by a GitHub host and must be treated as exposed.",
-                              "step": "In Gluecron, revoke the current API token and mint a new one with the same scopes; replace GLUECRON_API_TOKEN in /opt/gatetest/website/.env.local on the box by keyboard (no echo), then restart gatetest-web. Never paste the value into chat.",
-                              "where": "Gluecron token settings, then the Tallrig box env file (keyboard to env file only)",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "decision-paid-scan-budget",
-                              "title": "Decide the paid-tier scan time budget (D-AS)",
-                              "since": "2026-10-28",
-                              "unblocks": "Large repositories on Full, Scan+Fix and Forensic stop reading partial at 240 seconds. Today every paid tier gets the same 240 s.",
-                              "step": "Answer D-AS in docs/plans/build-plan.json (or tell the session): the recommendation is to keep Quick at 240 s and give Full, Scan+Fix and Forensic longer, inside the 10-minute stuck rule.",
-                              "where": "This repository, docs/plans/build-plan.json decision D-AS",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "decision-undici-dependency",
-                              "title": "Approve undici as a dependency so the fetch-based SSRF guard can pin DNS (D-AU, Boss Rule 2)",
-                              "since": "2026-10-28",
-                              "unblocks": "GT-F.102: closes DNS rebinding on the hosted fetch-based URL-scan paths. Today a host can answer a public address to the validator and a private one when fetch connects; the node-socket paths are already closed.",
-                              "step": "Answer D-AU in docs/plans/build-plan.json (or tell the session): the recommendation is to approve undici at one exact pinned version, imported only by src/core/guarded-fetch.js. Saying no leaves the window open and records it as accepted.",
-                              "where": "This repository, docs/plans/build-plan.json decision D-AU",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "investigate-unreviewed-merge-actor",
-                              "title": "Find what merged PR 7351 before its review was recorded, and require an approval on the exact head",
-                              "since": "2026-10-28",
-                              "unblocks": "The merge contract (green gate and an independent review on the exact head, then the orchestrator merges) holds for every merge. PR 7351 was merged into its stacked base at 04:21Z on 2026-10-28 by an actor that was not the builder or reviewer session, before its review was recorded; the same happened to PRs 6803 and 6795 on 2026-10-22. 2026-10-31: a second case, GT-F.108 pushed straight to main as baeb60b1 with no PR; branch protection on main (branch-protection-no-red-merges) closes both paths.",
-                              "step": "In Gluecron, check the audit log for the merge actor on PR 7351 (and 6803, 6795): a session, an automation or a token. Then make any other merging session or automation require an approval on the exact head, or revoke its merge scope. Never paste a token into chat.",
-                              "where": "Gluecron audit log and token settings for ccantynz/gatetest",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "admin-sign-in-again",
-                              "title": "Sign in to the admin pages again: admin session revocation went live (PR 7552), so the old session no longer works",
-                              "since": "2026-10-31",
-                              "unblocks": "Admin access. Old sessions were fixed-value cookies; every session now has its own id in admin_sessions and logout or revoke-all ends it.",
-                              "step": "Open gatetest.io/admin, sign in with the admin password. If you suspect any old cookie leaked, use Revoke all sessions afterwards.",
-                              "where": "gatetest.io/admin",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "gluecron-branch-protection-main",
-                              "title": "Turn on branch protection for main on Gluecron: require CI — merge gate and one approval on the exact head",
-                              "since": "2026-10-31",
-                              "unblocks": "No red, unreviewed or direct-pushed change can reach production. Read 2026-10-31 with gluecron_get_branch_protection: protected false (merge train on, batch 4). Closes the two cases in investigate-unreviewed-merge-actor; GT-0.5 (D-D). The GitHub item branch-protection-no-red-merges was for the frozen mirror.",
-                              "step": "Call gluecron_set_branch_protection {owner:\"ccantynz\", repo:\"gatetest\", branch:\"main\", required_checks:[\"CI — merge gate\"], require_pr_run:true} (needs admin), or set the same rule in Gluecron → ccantynz/gatetest → Settings → Branches. Re-read 2026-10-31 18:09Z: eleven PRs merged today under the contract only; the rule is still not set.",
-                              "where": "Gluecron settings for ccantynz/gatetest",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "decision-daily-ai-ceiling",
-                              "title": "Decide the daily ceiling for server-key AI calls (D-C; proposed $10/day)",
-                              "since": "2026-10-31",
-                              "unblocks": "GT-F.104. Until GATETEST_DAILY_API_BUDGET_USD is set there is no daily ceiling on the automatic callers (website/app/lib/server-spend-guard.js).",
-                              "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in GateTest's own panel at /admin/secrets yourself.",
-                              "where": "Reply in session; GateTest /admin/secrets",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "decision-stage-1a-host",
-                              "title": "Decide where production lives and order the host for ADR-001 stage 1a (D-B)",
-                              "since": "2026-10-31",
-                              "unblocks": "GT-3.5 (the stage-1a runbook) and every later ADR-001 stage.",
-                              "step": "Read docs/plans/ADR-001-production-architecture.md stage 1a, choose the host, and order it; tell the session which.",
-                              "where": "docs/plans/ADR-001-production-architecture.md",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "npm-token-secret",
-                              "title": "Add NPM_TOKEN as a Gluecron repo secret so releases and the MCP registry listings can publish (D-I)",
-                              "since": "2026-10-31",
-                              "unblocks": "The v1.63.0 npm release (Zoobicon's npx MCP still runs cli 1.62.0 and gets none of the 2026-11-05 fixes until it ships), GT-D.6 listings (official MCP Registry, GitHub MCP Registry, VS Code gallery) and every later npm release from Gluecron. Measured 2026-11-06 with gluecron_list_repo_secrets: the repo holds CRON_SECRET only. Once it is set, tell the session and it pushes the v1.63.0 tag.",
-                              "step": "Done 2026-11-06: Craig replaced NPM_TOKEN (Gluecron secret updated_at 2026-11-06T14:00:24Z) with a token that bypasses 2FA; @gatetest/cli 1.63.0 published to npm the same day (run 5c879209). mcp-server 1.3.0 published the same day (run 554367ef, #7, success 16:22Z; npm view 1.3.0). Original step: On npmjs.com create a granular automation token for @gatetest packages; paste it into Gluecron → ccantynz/gatetest → Settings → Secrets as NPM_TOKEN. Never paste it into chat.",
-                              "where": "npmjs.com tokens; Gluecron repo secrets",
-                              "priority": 1,
-                              "done": true
-                    },
-                    {
-                              "id": "review-pr-6663",
-                              "title": "Review PR 6663, the Learning Engine design (D-H)",
-                              "since": "2026-10-31",
-                              "unblocks": "The Learning Engine build; the PR is a design and stays open until you decide.",
-                              "step": "Read PR 6663 on Gluecron and reply approve, change or reject.",
-                              "where": "Gluecron PR 6663 on ccantynz/gatetest",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "close-gt-f106",
-                              "title": "Say whether GT-F.106 (engine boot latency) can close: measured, not built",
-                              "since": "2026-10-31",
-                              "unblocks": "Closes a build-plan item. Measured 2026-10-29/30: module loading is about 40 ms of a 197 ms CLI call, not the 0.4 s the item assumed, so lazy loading buys little.",
-                              "step": "Reply close or build.",
-                              "where": "Reply in session",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "gt-f105-docs-copy",
-                              "title": "Approve the docs-page copy that finishes GT-F.105 (flaky quarantine and trust)",
-                              "since": "2026-10-31",
-                              "unblocks": "GT-F.105 closes; its code parts merged in PR 7523. One real public-repo run is also still owed.",
-                              "step": "Approve or edit the proposed docs-page copy when the session puts it in front of you (brand copy is Boss Rule 8).",
-                              "where": "Reply in session",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "gluecron-schedules-not-firing",
-                              "title": "Gluecron has never fired 6 scheduled workflows for ccantynz/gatetest on their schedule: the precision, E2E, mutation, fleet-crawl and estate-probe nightlies are silent",
-                              "since": "2026-10-31",
-                              "unblocks": "The checks that judge what the merge gate does not (Doctrine §2 precision corpus, website E2E, mutation, the daily site crawl, readiness probe). Measured 2026-10-31 with gluecron_list_workflow_runs event=schedule: the newest schedule run of any workflow is cron-ticks run 4124 at 2026-10-26T19:07Z (cron-ticks was deleted that day, D-F); no fleet-crawl run exists at all. A manual dispatch works: the session dispatched precision.yml on main at 08:59Z (run 90656412, commit 967347ed). Re-measured by the Gluecron session 2026-10-31: 6 workflows have NEVER fired on a schedule (not \"stopped on 10-26\"). The client-side resync (PR 7609, which touched every scheduled workflow) was negative: estate-probe did not fire at the 16:41Z slot. Gluecron owns the fix; the cause is production state (schedule_crons, a pause stamp, or a tick error). Manual dispatch works: fleet-crawl run #23 (3f6e9bd3) succeeded 16:12-16:18Z.",
-                              "step": "Gluecron side: inspect schedule_crons, any pause stamp and the scheduler tick error for ccantynz/gatetest and fix the registration. Nothing is needed from this repo (PR 7609 proved the client-side resync does not help). Until fixed, a session dispatches the nightlies by hand; GT-F.2, F.29, F.64 and F.79 wait on real scheduled runs.",
-                              "where": "Gluecron scheduler for ccantynz/gatetest",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "gt-d0-audit-dispositions",
-                              "title": "Give every finding in the GT-D.0 pre-publication audit a disposition (keep, move private, strip, rotate)",
-                              "since": "2026-10-31",
-                              "unblocks": "GT-D.0 closes; the source can go public; GT-D.2 can re-add the open-source/MIT claim; GT-D.6 listings. Report: docs/plans/GT-D.0-prepublication-audit.md (PR 7568). No live secret found in the tree or history; four items to rotate or confirm (R1 a CRON_SECRET once pasted into chat ~2026-10-19, R2 an AKIA-shaped test fixture, R3/R4 the docker-compose default Postgres password and its history); high: third-party personal data in docs/trainer, chat logs with personal content, the production infrastructure map across 18+ files, personal author emails on every commit, and the root MIT licence vs the Terms (H5). Recommendation: keep Gluecron private as the code of record and publish a squashed, scrubbed mirror under a neutral identity.",
-                              "step": "Read the report, mark each finding keep / move / strip / rotate, decide the licence (H5) and where the public source lives. Rotate R1 if not already rotated.",
-                              "where": "docs/plans/GT-D.0-prepublication-audit.md",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "adr-003-approve",
-                              "title": "Approve ADR-003 (one schema home and a forward-only migration runner) and supply a read-only production schema dump",
-                              "since": "2026-10-31",
-                              "unblocks": "GT-4.3 execution: 59 tables created by 82 CREATE TABLE sites in 39 files today. Phase 4 also needs dated gateEvidence (measured row counts and growth) before any phase-4 item can start.",
-                              "step": "Read docs/plans/ADR-003-schema-and-migrations.md (PR 7571). Reply approve or change; then run pg_dump --schema-only against production yourself and put the file where the session can read it (it holds no data). Stage 3 (db:migrate in the deploy path, with a snapshot first) needs your go separately.",
-                              "where": "docs/plans/ADR-003-schema-and-migrations.md",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "legal-open-source-mit-copy",
-                              "title": "Decide the Terms and Refunds wording that still says the engine is open source under the MIT License while the repository is private",
-                              "since": "2026-10-31",
-                              "unblocks": "Legal copy matches the repo state (PR 7587 removed every other open-source claim). Lines: website/app/legal/terms/terms-content.ts:28,57; terms-content-2.ts:80,91; refunds-content.ts:109. Also H5 in the GT-D.0 audit (the MIT root licence vs the Terms clause forbidding copying the hosted Service).",
-                              "step": "Choose: keep (if the source goes public under MIT soon), or approve wording that drops the claim until then.",
-                              "where": "website/app/legal/",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "support-inbound-enable",
-                              "title": "Inbound support mail (GT-F.12) is merged but OFF: three things before GATETEST_SUPPORT_INBOUND_ENABLED=1",
-                              "since": "2026-10-31",
-                              "unblocks": "Mail to support creates a ticket in the Ops Support tab and /admin/support (PR 7583: authenticated, 64 KB cap before buffering, fail-closed rate limit, replay dedupe). Off means 404 with no database touch.",
-                              "step": "(1) The real-PostgreSQL heavy test of its SQL must be green in the merge gate (follow-up PR in flight 2026-10-31). (2) Wire Tallrig inbound mail to POST /api/support/inbound with GATETEST_SUPPORT_INBOUND_SECRET (contract: JSON {from, subject, text}; bearer or X-Signal-Signature HMAC over the raw body). (3) Decide whether to send an auto-reply (public communication, Boss Rule 9). Then set the flag in the Tallrig secrets panel.",
-                              "where": "Tallrig mail routing and secrets panel",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "gluecron-dependency-reindex",
-                              "title": "Click Reindex on the Gluecron dependency graph for ccantynz/gatetest",
-                              "since": "2026-10-31",
-                              "unblocks": "Gluecron's security scan can then check our dependencies (it has no index to read today).",
-                              "step": "Open gluecron.com/ccantynz/gatetest/dependencies and click \"Reindex\".",
-                              "where": "gluecron.com/ccantynz/gatetest/dependencies",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "decision-adr-005-pentest-edition",
-                              "title": "Decide the pen-test edition (ADR-005): schedule, lawyer and insurance, pricing, a human head-to-head, lab apps, our own signed scope",
-                              "since": "2026-10-31",
-                              "unblocks": "ADR-005 stage 0 (the safety gate, PR 7638) can ship, but nothing beyond it may run against a target until these are decided. Pricing and new dependencies are Boss Rules 3 and 2.",
-                              "step": "Read the ADR-005 design under docs/plans/ and answer: (1) when to schedule it; (2) a lawyer for the rules of engagement, terms and AUP, plus insurance; (3) pricing; (4) commission a human pen test of Gluecron, Tallrig and GateTest for the head-to-head; (5) approve the lab vulnerable apps (Boss Rule 2); (6) sign the scope for our own estate.",
-                              "where": "docs/plans/ (ADR-005, merged in PR 7632)",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "decision-adr-006-soc2-evidence",
-                              "title": "Decide the SOC 2 evidence product (ADR-006): schedule, pricing, auditor relationship",
-                              "since": "2026-10-31",
-                              "unblocks": "ADR-006 stage 1 can start. No SOC 2 mapping is sold today (Craig 2026-10-01); this decides whether and when it becomes a product.",
-                              "step": "Read the ADR-006 design under docs/plans/ and answer the schedule, the price and whether to partner with an auditor.",
-                              "where": "docs/plans/ (ADR-006, merged in PR 7632)",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "confirm-999-pentest-figure",
-                              "title": "Confirm or remove the \"$999 Pen Test\" figure in docs/legal/pentest-compliance-plan.md (line 7)",
-                              "since": "2026-10-31",
-                              "unblocks": "The figure was never decided and sits in a legal plan as if it were a tier. Pricing is Boss Rule 3.",
-                              "step": "Say \"keep $999\" (then it is recorded as a decision) or \"remove it\" (the next docs pass strips it).",
-                              "where": "docs/legal/pentest-compliance-plan.md",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "review-gt-d8-grade-pages",
-                              "title": "Look at draft PR 7612 (GT-D.8 public grade pages, dark behind a flag) and answer two questions",
-                              "since": "2026-10-31",
-                              "unblocks": "GT-D.8 can go from dark to live. Approved as dark and flag-off; waiting for your look.",
-                              "step": "Answer: (1) pages only for requested scans? (2) accept \"grade not checked\" on a page until hosted scans run untrusted?",
-                              "where": "Gluecron PR ccantynz/gatetest#7612",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "decision-gating-mode-advisory",
-                              "title": "Decide whether .gatetest.json gating.mode \"advisory\" is supported (Forbidden #24 and #25)",
-                              "since": "2026-10-31",
-                              "unblocks": "Tallrig's config relies on gating.mode advisory; GateTest ignores the key and now reports it (PR 7634). A soft-fail mode touches the CI-gate rule and the admin rule.",
-                              "step": "Reply: support it for local hooks only, support it everywhere, or refuse it (then Tallrig drops the key).",
-                              "where": "Reply in session",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "route-tallrig-findings-15e8533c",
-                              "title": "Route the Tallrig findings from GateTest's read-only scan at 15e8533c (no Tallrig session exists)",
-                              "since": "2026-10-31",
-                              "unblocks": "Seven findings, one possibly high, sit unrouted. ADR-004 routes findings to the owner; there is no owner session to receive them.",
-                              "step": "Give them to whoever works on Tallrig: (1) the substrate systemd unit cannot start (ProtectHome=yes vs /root/.bun), high if in use; (2) object-storage delete orphans blobs (object-storage.ts:634, :944); (3) x-tenant-id picks the image-optimizer allowlist (handler.ts:180, server.ts:47); (4) the encryption key is a bare sha256(SESSION_SECRET) (crypto.ts:66); (5) deploy.sh hides failed installs with `|| true`; (6) 79 unlabelled form controls; (7) UNSURE, potentially high: the orchestrator deploy and rollback API relies only on loopback or on-box checks.",
-                              "where": "Tallrig repo (gluecron.com/ccantynz/tallrig)",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "tallrig-gatetest-json-keys",
-                              "title": "Tallrig .gatetest.json: move 8 ignored keys to supported ones",
-                              "since": "2026-10-31",
-                              "unblocks": "GateTest ignores 8 keys in Tallrig's config (now reported since PR 7634), so Tallrig believes settings are in force that are not.",
-                              "step": "Have the Tallrig side replace each reported key with the supported one (modules.<name>.severity etc.); run gatetest on Tallrig and read the unknown-keys notice.",
-                              "where": "Tallrig .gatetest.json",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "mutual-scanning-bot-tokens",
-                              "title": "Mutual scanning: create per-repo bot identities for cross-repo issue filing (ADR-004 stage 3)",
-                              "since": "2026-10-31",
-                              "unblocks": "Findings can route to the owning repo as issues; without separate bot identities GateTest would file as you.",
-                              "step": "Create one bot identity per repo (Gluecron, Tallrig, GateTest) with issue-write on the other two; put the tokens in the Tallrig secrets panel yourself, never in chat.",
-                              "where": "ADR-004 stage 3; Tallrig secrets panel",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "decision-marketing-honesty-table",
-                              "title": "Marketing copy decisions from the honesty table in docs/marketing/MARKET-PAIN-POINTS.md",
-                              "since": "2026-10-31",
-                              "unblocks": "Public comparison copy is Boss Rule 8. SonarQube \"Same rules\" and the Snyk comparison rows overstate what we prove; the Dependabot tile becomes true once PR 7637 merges (license risks are still missing).",
-                              "step": "For each row choose: keep, soften, or remove. Decide the Dependabot tile after 7637 merges.",
-                              "where": "docs/marketing/MARKET-PAIN-POINTS.md",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "tallrig-gatetest-secondary-deployment",
-                              "title": "Repoint or retire the Tallrig project \"gatetest\" (gatetest.tallrig.app), a stale second deployment built from the frozen GitHub mirror",
-                              "since": "2026-11-01",
-                              "unblocks": "One deployment of GateTest instead of two: a second copy on stale code must not process the shared scan queue (Quality Bar §12). Tallrig refused this session a DB write, so the stop has to come from you.",
-                              "step": "In Tallrig, either repoint the gatetest project at gluecron.com/ccantynz/gatetest main or retire it; then run the project_stops command from Tallrig PR 7743 to keep it stopped.",
-                              "where": "Tallrig admin → Projects → gatetest",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "bounce-cname-gatetest",
-                              "title": "Delete the dangling CNAMEs bounce.gatetest.ai and bounce.gatetest.io (they point at bounce.alecrae.com; subdomain-takeover risk)",
-                              "since": "2026-11-01",
-                              "unblocks": "Closes a takeover risk the estate module now reports as estate:dangling-cname. GateTest does not use AlecRae bounce handling. Delete only after the AlecRae verifier change lands so nothing in AlecRae still expects the record.",
-                              "step": "Cloudflare DNS → gatetest.ai and gatetest.io zones → delete the CNAME records named bounce (Boss Rule 4: DNS is yours).",
-                              "where": "Cloudflare dashboard, DNS records",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "box-deploy-stuck-exit-11",
-                              "title": "Production has not deployed since 4ee2f532: pull-deploy refuses at sync (exit 11, unexpected tracked changes on box 161) since 2026-11-02 04:33Z",
-                              "since": "2026-11-02",
-                              "unblocks": "Every merge since 4ee2f532 going live, including the zero-trust security fixes (tenant scoping, CSRF/Origin, SSRF guard, step-up, repo ownership). Production keeps serving the last good build meanwhile.",
-                              "step": "On box 161: `journalctl -u gatetest-pull-deploy -n 100 --no-pager` to see which tracked files are dirty and whether a person edited them. Then either say go on draft PR 7848 (RECOVER_REQUEST from=4ee2f532: copies the edits to /var/tmp/*.patch and a named stash, deletes nothing, deploys main) or run `cd /opt/gatetest && DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` by hand.",
-                              "where": "box 161 shell, or gluecron.com/ccantynz/gatetest/pulls/7848",
-                              "priority": 1,
-                              "done": true
-                    },
-                    {
-                              "id": "github-signin-app-type",
-                              "title": "Confirm whether gatetest.io GitHub sign-in (GITHUB_CLIENT_ID) is the GitHub App's own user login or a separate OAuth App",
-                              "since": "2026-11-02",
-                              "unblocks": "Installation-to-customer linking (PR 7824) needs a GitHub App user token for GET /user/installations; with a plain OAuth App it fails closed and stays dormant (only Sentry connect for install-only customers is affected).",
-                              "step": "GitHub → Settings → Developer settings: check whether the client id in GITHUB_CLIENT_ID belongs to the GateTest GitHub App or to an OAuth App. Tell the session which.",
-                              "where": "github.com/settings/apps and /settings/developers",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "adr-009-order-box",
-                              "title": "Order gatetest-1 (Vultr, Ubuntu 24.04, a small class you choose) and add your SSH public key at order time",
-                              "since": "2026-11-02",
-                              "unblocks": "Everything in ADR-009: the box GateTest moves to before box 161 is destroyed.",
-                              "step": "Done 2026-11-03: gatetest-1 ordered (Vultr Chicago, vhp-2c-4gb-amd, Ubuntu 24.04). Original step: Vultr: deploy Ubuntu 24.04 in the region you want; choose the class (the ADR's sizing check says what to measure; about 2 vCPU / 4 GB RAM is the expected fit); tick your SSH key. Tell the session the HOSTNAME, never the address (the address is not committed anywhere).",
-                              "where": "Vultr dashboard",
-                              "priority": 1,
-                              "done": true
-                    },
-                    {
-                              "id": "adr-009-bootstrap-secrets",
-                              "title": "On gatetest-1: run scripts/new-box/bootstrap.sh and type the bootstrap secrets into website/.env.local",
-                              "since": "2026-11-02",
-                              "unblocks": "The box can serve; env-preflight.sh prints ready. The master key must be the SAME one as today or the migrated vault cannot be read.",
-                              "step": "Done 2026-11-03: bootstrap at f2242fdb, verify-host --profile app 96 PASS 0 FAIL; preflight ready (database external: Neon until the DB window, Craig: \"App now, DB later\"). The vault master key was generated on the box: 161 never had one and platform_secrets held 0 rows, so nothing was lost. Original step: SSH in, clone or copy the repo, run: SITE_HOST=<hostname> ACME_EMAIL=<address> bash scripts/new-box/bootstrap.sh (it asks for the read-only Gluecron deploy token on the terminal). Then edit /opt/gatetest/website/.env.local (mode 600) and type the names the preflight lists as missing. No value through chat.",
-                              "where": "The new box, as root",
-                              "priority": 1,
-                              "done": true,
-                              "after": [
-                                        "adr-009-order-box"
-                              ]
-                    },
-                    {
-                              "id": "adr-009-dns-flip",
-                              "title": "Flip DNS for the site and www to gatetest-1, then restart Caddy",
-                              "since": "2026-11-02",
-                              "unblocks": "GateTest serves from its own box.",
-                              "step": "Done 2026-11-04 (Craig): gatetest.io and www A records on gatetest-1 (Cloudflare, DNS only). Caddy restarted, certificate obtained for gatetest.io; tick and watches timers enabled and firing; https://gatetest.io/api/platform-status commit 3dd5fdf5 = Gluecron main; /api/health/deep db ok. Done out of the listed order: the data migration is deferred to its own window (ADR-009 \"Cutover order as executed\"). gatetest.ai is NOT moved: its zone is on ns1/ns2.tallrig.net, so the change was asked of the Tallrig session; until then 161 serves the .ai redirect. Original step: After the session reports the data migration verified (fingerprints identical, one backup and one restore drill ok): change the A records, then run systemctl restart caddy on the new box so certificates are requested only once DNS points there. Stop 161's worker tick and pull-deploy timer at the same time.",
-                              "where": "Cloudflare DNS (DNS-only) and the new box",
-                              "priority": 1,
-                              "done": true,
-                              "after": [
-                                        "adr-009-bootstrap-secrets"
-                              ]
-                    },
-                    {
-                              "id": "gatetest-ai-dns-to-gatetest-1",
-                              "title": "Move gatetest.ai and www.gatetest.ai to gatetest-1 (the zone is on Tallrig's nameservers, not Cloudflare)",
-                              "since": "2026-11-04",
-                              "unblocks": "Stopping GateTest's units on 161 without breaking customer README badges on gatetest.ai (gatetest-1 already serves the path-preserving 308 for both names).",
-                              "step": "Done 2026-11-04 (Craig, Tallrig DNS panel): gatetest.ai, www.gatetest.ai and mcp.gatetest.ai A records on gatetest-1. Measured: certificates obtained for all three; gatetest.ai/badge/x/y 308 to the same path on gatetest.io; mcp.gatetest.ai/mcp serves the same 8 MCP tools (the app's /api/mcp, mapped by Caddy; it ran as packages/mcp-remote on 161), GET 405, /healthz 200. GateTest no longer needs box 161 for any hostname. Original step: Asked of the Tallrig session (tallrig-dc) 2026-11-04; if it needs your go, give it there. After the records resolve the session checks the .ai certificate and the 308, then GateTest's units on 161 are stopped.",
-                              "where": "Tallrig DNS (ns1/ns2.tallrig.net)",
-                              "priority": 1,
-                              "done": true,
-                              "after": [
-                                        "adr-009-dns-flip"
-                              ]
-                    },
-                    {
-                              "id": "gatetest-io-registrar-to-tallrig",
-                              "title": "Move gatetest.io off Cloudflare (registrar and DNS) to Tallrig, after Tallrig proves a transfer-in",
-                              "since": "2026-11-04",
-                              "unblocks": "Craig's final decision (2026-11-04): Cloudflare is competition, GateTest dogfoods Tallrig. Also gives mcp.gatetest.io a home.",
-                              "step": "1) Tallrig proves transfer-in end to end on vapron.io (unlocked at Porkbun; submitted via /dashboard/domain-transfers; Tallrig reports step timestamps). The live gaining registrar is name.com; the CentralNic route is not live. 2) Add A mcp -> gatetest-1 in the Tallrig gatetest.io zone. 3) Cloudflare: turn off Transfer lock, copy the EPP code (gatetest.io is eligible: created 2026-04-08, DNSSEC unsigned). 4) Transfer through Tallrig. 5) Before nameservers move to ns1/ns2.tallrig.net, the session re-diffs the zones (2026-11-04: only the MX names differ, all resolving to mail.tallrig.com; bounce CNAME only in Tallrig). 6) Same PR as the move: CLAUDE.md current facts and website/app/legal/_facts.js stop naming Cloudflare, and Caddy gets mcp.gatetest.io.",
-                              "where": "Tallrig dashboard, Cloudflare dashboard",
-                              "priority": 2,
-                              "done": false,
-                              "after": [
-                                        "gatetest-ai-dns-to-gatetest-1"
-                              ]
-                    },
-                    {
-                              "id": "adr-009-retire-161",
-                              "title": "After a week on gatetest-1 with backups and a drill green, retire box 161's GateTest units (not the box: see box-161-not-yet-destroyable); keep Neon until a final dump is stored off-box",
-                              "since": "2026-11-02",
-                              "unblocks": "Ends the shared-host blast radius and the Neon dependency.",
-                              "step": "GateTest's units on 161 are already stopped and disabled (2026-11-04). Remaining: after a week on gatetest-1 with backups and a drill green, and after the Neon-to-local data migration, remove the Neon project. Check /api/platform-status backups.status is ok (it reads degraded until a working off-box copy exists, so this needs adr-009-offbox-target done) and backups.verify is ok for a week; then stop and disable GateTest's units on 161 and, last, remove the Neon project. Destroying the 161 instance is a separate step, gated on box-161-not-yet-destroyable (ADR-009 stage 5); update the sub-processor list in the same commit as the Neon removal.",
-                              "where": "Vultr and Neon dashboards",
-                              "priority": 2,
-                              "done": false,
-                              "after": [
-                                        "adr-009-dns-flip",
-                                        "adr-009-offbox-target"
-                              ]
-                    },
-                    {
-                              "id": "adr-009-offbox-target",
-                              "title": "Choose where GateTest's off-box backups go (not another platform's box)",
-                              "since": "2026-11-02",
-                              "unblocks": "backups.status can read ok instead of degraded; retiring box 161 and Neon safely, since the only copy of the database would otherwise live on the box it protects.",
-                              "step": "Pick one: (a) a Vultr Object Storage bucket, or (b) a second tiny GateTest-owned box. Create it, then tell the session which. For (b) put OFFBOX_HOST and OFFBOX_GPG_RECIPIENT in /etc/gatetest/backup.env on gatetest-1 and import the public key into root's gpg keyring (private key stays on neither box). For (a) the session adds an S3 leg to the backup script, which needs your go on the client tool as a new dependency.",
-                              "where": "Vultr dashboard and gatetest-1",
-                              "priority": 1,
-                              "done": false,
-                              "after": [
-                                        "adr-009-order-box"
-                              ]
-                    },
-                    {
-                              "id": "order-gatetest-1-and-backup-box",
-                              "title": "Order gatetest-1 (2 vCPU / 4 GB + 2 GB swap, 80 GB+, Ubuntu 24.04) and a small separate backup box on Vultr",
-                              "since": "2026-11-02",
-                              "unblocks": "Moving GateTest off box 161 (to be destroyed) and off Neon onto its own Postgres (ADR-009). Size measured: next build peaks ~3 GB on the box beside Postgres, app and scan worker. Backups go to the small box first, Tallrig object storage once Tallrig is reliable (Craig 2026-11-02).",
-                              "step": "Vultr → Deploy: Ubuntu 24.04, 2 vCPU / 4 GB, your SSH key at order time, name gatetest-1; plus the cheapest plan with ~14 days of dump space as the backup box. Send the session the hostnames (never put IPs in git). Then pick a short window for the database copy (the site stops for it).",
-                              "where": "Vultr dashboard",
-                              "priority": 1,
-                              "done": true
-                    },
-                    {
-                              "id": "backup-gpg-recipient-key",
-                              "title": "Create the GateTest backup encryption key on your Mac and store the private key + passphrase in your password manager",
-                              "since": "2026-11-03",
-                              "unblocks": "gatetest-backup-1 bootstrap and the off-box backup push (backups.status reads ok only with a verified off-box copy).",
-                              "step": "Run in the GateTest session: ! gpg --quick-gen-key \"GateTest backups <admin@gatetest.io>\" cv25519 encr never (set a passphrase when prompted). Then export/back up the private key to the password manager. Only the public half ever goes to the boxes.",
-                              "where": "Your Mac",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "adr-010-decisions",
-                              "title": "Decide ADR-010 stages 2-4 (scanner isolation): execute, web off root first, Gluecron per-job tokens, separate spend-capped AI key",
-                              "since": "2026-11-03",
-                              "unblocks": "Moving customer-code scanning out of the process that holds every production secret; afterwards rotate GLUECRON_API_TOKEN (owner-level), GitHub PAT, App private key, Stripe, AI key and DB password.",
-                              "step": "Read docs/plans/ADR-010-scanner-isolation.md section 10 and answer each decision (D-AV) in the session.",
-                              "where": "GateTest repo",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "box-161-not-yet-destroyable",
-                              "title": "Box 161 (\"Jarvis Control Tower\") must not be destroyed yet: Gluecron, the Tallrig vapron-dns secondary and the only copy of Jarvis memory still live there",
-                              "since": "2026-11-03",
-                              "unblocks": "Safe retirement of box 161 once every platform has moved off it (GateTest itself is ready to leave).",
-                              "step": "Confirm with the Gluecron, Tallrig and Jarvis sessions that their moves are done before destroying the Vultr instance. Status asked of all three 2026-11-04. Jarvis replied: nothing removed; blocked on your rulings (a home for jarvis.db: create jarvis-1 or export to your desktop; an age key on your desktop for the encrypted export; your go for the hand copies; the forensic Vultr snapshot of 161 that only you can take). After the destroy, rotate rather than copy every credential 161 held (secrets.env, root Gluecron/GitHub keys, Tailscale identity, GateTest's Gluecron deploy token ending 7806, /root/.ssh/push_alecrae1). Gluecron replied: nothing removed; its removal IS its cutover to git-1 (docs/ops/CUTOVER-2026-11.md in that repo), which waits on your age recipient for the encrypted repo push, freshly minted class C secrets, your yes to the git-1 Caddy/compose runner edge, six PRs for your sign-off, a rehearsal restore, then your DNS change for gluecron.com; earliest destroy is after a verified week on git-1. Tallrig: no reply yet. Also still pointing at 161 per Jarvis: DavenRoe, tallrig.online status, the davenroe.com mail route, the chi2 standby. Craig 2026-11-03, via the Jarvis session: do not destroy 161 until (1) the Jarvis memory DB is exported, (2) the export is restored and its row counts verified, (3) Marco's transcripts and the held logs are copied, (4) the offline snapshot is taken. GateTest's units on 161 were stopped and disabled 2026-11-04 by the Jarvis session on Craig's instruction (pull-deploy, tick, watches timers; gatetest-web and gatetest-mcp services; unit files and /opt/gatetest kept); every GateTest hostname verified answering from gatetest-1 afterwards.",
-                              "where": "Vultr dashboard",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "estate-gate-test-enabled",
-                              "title": "Turn on GateTest per estate repo on Gluecron (gate_test_enabled), or have the Gluecron session ship a bulk/API switch",
-                              "since": "2026-11-04",
-                              "unblocks": "Scan on every push for all 12 estate repos (ADR-012). The nightly sweep covers them once a day without this; the push path fires only for repos with repo_settings.gate_test_enabled, default false, a UI-only toggle (Gluecron.com src/lib/gate.ts:318).",
-                              "step": "Either flip the toggle in each repo's Gluecron settings (12 repos, list in website/app/data/estate-repos.json), or ask the Gluecron session for one admin API/bulk switch that sets gate_test_enabled for a list of repos; then push to one repo and confirm a row appears in scan_queue.",
-                              "where": "Gluecron repo settings, or the Gluecron session",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "estate-gatetest-url-prod",
-                              "title": "Confirm GATETEST_URL on Gluecron production points at GateTest",
-                              "since": "2026-11-04",
-                              "unblocks": "Push events from Gluecron reaching /api/events/push at all (ADR-012). Not readable from this repo: NOT CHECKED.",
-                              "step": "On the Gluecron production environment, confirm GATETEST_URL is set to GateTest's public origin and the shared push secret matches; if unset, set it (keyboard to the env file or panel, never chat).",
-                              "where": "Gluecron production env",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "estate-sweep-timer-enable",
-                              "title": "Enable the nightly estate sweep timer on the box",
-                              "since": "2026-11-04",
-                              "unblocks": "Every estate repo scanned nightly (03:30 UTC) and fed to the flywheel (ADR-012 stage A). New-box bootstrap installs the units; a running box needs the units copied and the timer enabled once.",
-                              "step": "After the PR merges and the pull-deploy lands: cp scripts/deploy/systemd/gatetest-estate-sweep.{service,timer} to /etc/systemd/system/, install the two infra/systemd/gatetest-estate-sweep.service.d-*.conf drop-ins, systemctl daemon-reload && systemctl enable --now gatetest-estate-sweep.timer, then systemctl start gatetest-estate-sweep.service once and read the journal for enqueued/not_checked per repo.",
-                              "where": "The GateTest box (SSH)",
-                              "priority": 2,
-                              "done": false,
-                              "after": [
-                                        "estate-gatetest-url-prod"
-                              ]
-                    },
-                    {
-                              "id": "estate-readonly-bot-credential",
-                              "title": "Later: a least-privilege read-only Gluecron bot credential for GateTest",
-                              "since": "2026-11-04",
-                              "unblocks": "Retiring the owner PAT (GLUECRON_API_TOKEN, repo scope) from the sweep's head lookups and clones (ADR-004 decision 1, ADR-012 stage C). Not urgent: the sweep works on the owner PAT today.",
-                              "step": "Create a Gluecron bot user or deploy token with read-only access to the 12 estate repos and store it in the GateTest vault (/admin/secrets) as the sweep's credential; the Gluecron session says which token kind it supports.",
-                              "where": "Gluecron token settings, then /admin/secrets",
-                              "priority": 3,
-                              "done": false
-                    },
-                    {
-                              "id": "zoobicon-estate-key",
-                              "title": "Issue Zoobicon its complimentary No-Slop estate key",
-                              "since": "2026-11-05",
-                              "unblocks": "Zoobicon sessions get the licensed noSlop module (and everything else) through the MCP without Stripe.",
-                              "step": "/admin → API Keys → Estate keys: org `zoobicon`, label \"Zoobicon production\", Issue key, step-up, copy the gtns_ key (shown once), then `export GATETEST_API_KEY=…` in your shell profile. Never paste it into chat.",
-                              "where": "gatetest.io /admin, then your shell profile",
-                              "priority": 1,
-                              "done": false
-                    },
-                    {
-                              "id": "enable-queue-drain",
-                              "title": "Enable the long-lived queue-drain service on the box",
-                              "since": "2026-11-05",
-                              "unblocks": "Scans start within seconds instead of waiting up to 2 minutes for the tick (GT-F.120, PR 8043).",
-                              "step": "`sudo systemctl enable --now gatetest-queue-drain.service`, then `systemctl status gatetest-queue-drain` shows active.",
-                              "where": "the production box",
-                              "priority": 2,
-                              "done": false
-                    },
-                    {
-                              "id": "gatetest-io-tallrig-txt",
-                              "title": "Add the Tallrig verification TXT for gatetest.io",
-                              "since": "2026-11-06",
-                              "unblocks": "Tallrig verifies gatetest.io (gatetest.ai and www.gatetest.ai already verified, per tallrig-dc 2026-11-06).",
-                              "step": "TXT `_vapron-verify.gatetest.io` = `vapron-verify=5a79e805a72f775bf35dbe5a`.",
-                              "where": "the gatetest.io DNS provider",
-                              "priority": 2,
-                              "done": false
-                    }
-          ]
+    {
+      "id": "npm-trusted-publisher-mcp",
+      "title": "Trust GitHub Actions to publish @gatetest/mcp-server on npm",
+      "since": "2026-09-13",
+      "unblocks": "`git tag v1.61.1` → CLI 1.61.1 (bare npx fix, lib/site-url), MCP 1.2.0 (proxy crash fix), Docker image on ghcr, WordPress zip on the release. publish.yml fails at the MCP step until this exists.",
+      "step": "npmjs.com → sign in → package @gatetest/mcp-server → Settings → Publishing access / Trusted Publisher → add GitHub Actions: organization or user `crclabs-hq`, repository `GateTest`, workflow filename `publish.yml`, environment blank → Save.",
+      "where": "https://www.npmjs.com/package/@gatetest/mcp-server/access",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "tag-v1-61-1",
+      "title": "Tag and push v1.61.1",
+      "since": "2026-09-16",
+      "unblocks": "publish.yml: CLI 1.61.1 on npm, MCP 1.2.0, Docker image on ghcr.io, WordPress zip attached to the GitHub release. Everything downstream of a release (wordpress-org-submit) waits on this.",
+      "step": "On a clean main: `git checkout main && git pull && git tag v1.61.1 && git push origin v1.61.1`. Do it AFTER npm-trusted-publisher-mcp or the MCP publish step fails and the tag is burned.",
+      "where": "Local clone of crclabs-hq/GateTest, on main",
+      "priority": 1,
+      "done": true,
+      "after": [
+        "npm-trusted-publisher-mcp"
+      ]
+    },
+    {
+      "id": "openvsx-namespace",
+      "title": "Create the GateTestHQ namespace on Open VSX and store OVSX_PAT",
+      "since": "2026-09-16",
+      "unblocks": "Cursor / Windsurf / VSCodium installs of the extension — the Open VSX leg of publish-vscode.yml.",
+      "step": "open-vsx.org → sign in with GitHub → accept the Publisher Agreement once → Namespaces → create `GateTestHQ` → Access Tokens → Generate New Token → GitHub: crclabs-hq/GateTest → Settings → Secrets and variables → Actions → New repository secret `OVSX_PAT` = the token.",
+      "where": "https://open-vsx.org/ and https://github.com/crclabs-hq/GateTest/settings/secrets/actions",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "vsce-pat-secret",
+      "title": "Store the VS Code Marketplace PAT as repo secret VSCE_PAT",
+      "since": "2026-09-16",
+      "unblocks": "publish-vscode.yml publishes to the VS Code Marketplace without a manual .vsix upload.",
+      "step": "dev.azure.com → User settings → Personal access tokens → New Token: Organization = All accessible organizations, Scopes = Marketplace → Manage → Create → GitHub: crclabs-hq/GateTest → Settings → Secrets and variables → Actions → New repository secret `VSCE_PAT` = the token.",
+      "where": "https://dev.azure.com/ and https://github.com/crclabs-hq/GateTest/settings/secrets/actions",
+      "priority": 2,
+      "done": true
+    },
+    {
+      "id": "box-secrets",
+      "title": "Set the missing production secrets on box 161 and restart gatetest-web",
+      "since": "2026-09-13",
+      "unblocks": "Readiness Probe green (readiness-probe.yml); the homepage badge stops returning 503; Tallrig dispatch, recipe store and Gluecron bridge come alive.",
+      "step": "ssh to box 161 → append to /opt/gatetest/website/.env.local: GATETEST_INTERNAL_TOKEN (also set the SAME value as the repo secret GATETEST_INTERNAL_TOKEN — the homepage badge 503s without it), GOOGLE_CLIENT_SECRET, TALLRIG_API_TOKEN (mint a platform API key in the Tallrig dashboard), TALLRIG_DISPATCH_SECRET (shared HMAC — also set it in Tallrig's project store), GATETEST_RECIPE_STORE_TOKEN, GLUECRON_BASE_URL, GLUECRON_API_TOKEN → `sudo systemctl restart gatetest-web` → `curl https://gatetest.io/api/status` shows nothing missing.",
+      "where": "box 161 over SSH: /opt/gatetest/website/.env.local; Tallrig dashboard for the API key; GitHub repo secrets for GATETEST_INTERNAL_TOKEN",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "cron-secret-repo",
+      "title": "Rotate CRON_SECRET on box 161 and the Tallrig cron jobs",
+      "since": "2026-09-16",
+      "unblocks": "The tick bearer stops being a value copied off the compromised box 158 (box destroyed per Craig, 2026-10-21; the copies taken on 2026-09-10 were not). The repo-secret half is moot: the Gluecron cron-ticks workflow was deleted on 2026-10-26 (decision D-F), and the box's systemd timers plus Tallrig Cron are the callers.",
+      "step": "Tallrig (read-only, 2026-09-16) found Tallrig Cron already calls /api/scan/worker/tick and /api/watches/tick every 2 and 5 minutes with a bearer that matches box 161 — so the current CRON_SECRET is stored in cron-job headers on box 158, the compromised box: treat it as burned. Box 158 is destroyed (Craig, 2026-10-21), so nothing is left to clean there, but the value is still burned. Over SSH, never in chat: generate a new value → /opt/gatetest/website/.env.local on 161 → restart gatetest-web.service → the two Tallrig cron jobs (ccj_gatetest_scan_worker, ccj_gatetest_watches). All in one sitting; the tick endpoints answer 401 to any caller still on the old value. Two callers remain: the box's own gatetest-tick/gatetest-watches timers and Tallrig Cron; both read the new value from where they are configured.",
+      "where": "box 161 over SSH and the Tallrig cron jobs",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "anthropic-key-rotate",
+      "title": "Rotate every production secret that also lived on box 158",
+      "since": "2026-09-10",
+      "unblocks": "Closes the 2026-09-10 exposure: Stripe, GitHub App, OAuth, session and admin secrets stop being values an attacker may hold.",
+      "step": "2026-10-21: box 158 is destroyed (Craig), which closes nothing here — the values and the vault key left it on 2026-09-10, so any value still equal to production on 161 is held elsewhere. Craig: mark this done if the rotation was done at the rebuild. Tallrig verified (read-only, 2026-09-16) that the hosted preview project store on compromised box 158 has held these names since 2026-07-21, and its vault key left with the same bundle on 09-10 — treat every VALUE as exposed if it equals production on 161. Rotate at each issuer, then update /opt/gatetest/website/.env.local on 161 over SSH and restart gatetest-web.service; never paste a value in chat. Order: (1) STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET (dashboard.stripe.com → Developers → API keys: roll; Webhooks → endpoint → roll secret); (2) GitHub App gatetest-hq: GATETEST_PRIVATE_KEY (App settings → Private keys → generate new, delete old) and GATETEST_WEBHOOK_SECRET (App settings → Webhook secret); (3) GITHUB_CLIENT_SECRET (OAuth app → generate new client secret) and GITHUB_TOKEN (revoke the PAT, mint a fine-grained one); (4) GOOGLE_CLIENT_SECRET (Cloud console → Credentials → reset); (5) SESSION_SECRET + JWT_SECRET_KEY (new random 32+ bytes; signs everyone out once) and GATETEST_ADMIN_PASSWORD; (6) ANTHROPIC_API_KEY (console → API keys → create, delete old; also the repo secret); (7) DATABASE_URL password (provider → reset role password). CRON_SECRET has its own item. Publishable Stripe key, client IDs, App ID, NEXT_PUBLIC_BASE_URL are not secrets. (8) RESEND: 17 Sep — Resend paused the team after abusive mail as noreply@gatetest.io. GateTest's own key was not on 158, but gatetest.io is a verified domain on the same Resend team as the exposed Vapron and AlecRae keys, so any team key could send as us. Delete every key on the team, reset password, enable 2FA, audit members; then create ONE new key per product, sending-only and restricted to its own domain (Resend supports both), GateTest's into /opt/gatetest/website/.env.local on 161 → restart gatetest-web. Never a key on 158.",
+      "where": "AI vendor console (API keys), https://github.com/crclabs-hq/GateTest/settings/secrets/actions, box 161 over SSH",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "box-uncommitted-changes",
+      "title": "Commit or discard the uncommitted changes in /opt/gatetest on box 161",
+      "since": "2026-09-16",
+      "unblocks": "Deploy to production box (deploy-box.yml → deploy-on-box.sh) stops refusing to pull over a dirty tree.",
+      "step": "ssh to box 161 → `cd /opt/gatetest && git status` → if the changes matter, commit them on a branch and push it; if not, `git checkout -- . && git clean -fd` (review the list first — .env.local is untracked and must stay) → re-run deploy-box.yml.",
+      "where": "box 161 over SSH: /opt/gatetest",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "github-app-public",
+      "title": "List the GitHub App on the Marketplace (Free plan)",
+      "since": "2026-05-14",
+      "unblocks": "GitHub Marketplace App page — the install path the listing, the install page and marketplace-sync.test.js all describe. Rejected once on 2026-05-14; scripts/marketplace-preflight.js exists so the second submission is not.",
+      "step": "Done 19 Sep: description, Contents + Commit statuses write, Checks removed, workflow_run + issue_comment subscribed, new permissions accepted on the org installation; `node scripts/marketplace-preflight.js` prints READY TO SUBMIT, 0 blockers. Remaining: https://github.com/marketplace/new → gatetest-hq → Free plan only → copy from integrations/marketplace/listing.md → submit for review. Later: make the stale duplicate App gatetesthq (3322634) private and uninstall it; never delete gatetest-hq (3766251). 2026-10-26 (Craig): publisher verification for the crclabs-hq org is submitted and pending GitHub's review (display name GateTest, New Zealand, support@gatetest.io, 2FA on); Marketplace billing on the App stays off during the build-out; the listing stays Free-only. Submit once GitHub verifies the publisher.",
+      "where": "https://github.com/settings/apps (App 3766251) then https://github.com/marketplace/new",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "mcp-registry-rename",
+      "title": "Re-publish the MCP registry entry under io.gatetest/gatetest",
+      "since": "2026-09-16",
+      "unblocks": "An official MCP registry entry that matches the shipped server and the .io domain. The current `ai.gatetest.www/gatetest` entry is stale: 111 modules, names an AI vendor, lives on the dead .ai namespace.",
+      "step": "`mcp-publisher login dns --domain gatetest.io` prints a TXT record → add it at the gatetest.io apex in Cloudflare DNS (Boss Rule #4) → finish the login → `mcp-publisher publish` with server.json named `io.gatetest/gatetest` → deprecate `ai.gatetest.www/gatetest`.",
+      "where": "Cloudflare DNS for gatetest.io and the `mcp-publisher` CLI on a machine with the repo checked out",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "wordpress-org-submit",
+      "title": "Submit the WordPress plugin to wordpress.org",
+      "since": "2026-09-16",
+      "unblocks": "GateTest in the wordpress.org plugin directory — installs from the WP admin instead of a zip download.",
+      "step": "Unblocked 19 Sep: release v1.61.1 exists with gatetest-health-check.zip attached (https://github.com/crclabs-hq/GateTest/releases/tag/v1.61.1). Download the zip → https://wordpress.org/plugins/developers/add/ → upload → submit for review.",
+      "where": "https://wordpress.org/plugins/developers/add/",
+      "priority": 3,
+      "done": false,
+      "after": [
+        "tag-v1-61-1"
+      ]
+    },
+    {
+      "id": "dmarc-dkim",
+      "title": "Remove the stale Resend DKIM record and add DMARC p=reject on gatetest.io",
+      "since": "2026-09-15",
+      "unblocks": "Mail from gatetest.io cannot be spoofed with the leaked-key signature after the 2026-09-15 Resend abuse incident; receivers reject anything not signed by the re-keyed domain.",
+      "step": "After the Resend key rotation: Cloudflare DNS → delete the stale `resend._domainkey` DKIM record until the domain is re-keyed in Resend → add TXT `_dmarc.gatetest.io` = `v=DMARC1; p=reject; rua=mailto:<a monitored mailbox>` → verify with `dig TXT _dmarc.gatetest.io`. DNS is Boss Rule #4.",
+      "where": "Cloudflare DNS for gatetest.io",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "branch-protection-no-red-merges",
+      "title": "Require every status check on main so a red PR cannot merge",
+      "since": "2026-09-16",
+      "unblocks": "No red merge can land on main; the GateTest Full Scan becomes a required check; PRs touching the same files stop auto-merging past each other.",
+      "step": "Settings → Branches → main protection rule → Require status checks to pass before merging: tick every check that runs on PRs, and add 'GateTest Full Scan' once it runs on PRs → Require branches to be up to date before merging: on → disable 'Update branch' auto-merge for PRs touching the same files → Save.",
+      "where": "https://github.com/crclabs-hq/GateTest/settings/branches",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "ghcr-package-public",
+      "title": "Make the ghcr.io/crclabs-hq/gatetest container package public",
+      "since": "2026-09-16",
+      "unblocks": "docker pull ghcr.io/crclabs-hq/gatetest works anonymously; the post-publish smoke stops reporting the image as missing; the Docker channel can go on the homepage",
+      "step": "github.com/orgs/crclabs-hq/packages → gatetest (container) → Package settings → Danger Zone → Change visibility → Public. The image itself was pushed by docker-publish.yml on the v1.61.1 tag (registry answers 403 = exists but private).",
+      "where": "https://github.com/orgs/crclabs-hq/packages/container/gatetest/settings",
+      "priority": 2,
+      "done": true
+    },
+    {
+      "id": "box-github-token",
+      "title": "Rotate the GitHub token on box 161 (GitHub answers 401 to it)",
+      "since": "2026-09-22",
+      "unblocks": "Private-repo scans from gatetest.io, and the header of every free scan until #655 landed (public repos now resolve anonymously). Found by Tallrig re-walk 2 on 22 Sep: the sha resolver sent the host token and GitHub refused it.",
+      "step": "Make a fine-grained token with public-repo read only, set GITHUB_TOKEN (or GATETEST_GITHUB_TOKEN) in the box env, restart gatetest-web, then run one free scan on github.com/expressjs/express and check the header shows the sha with no reason.",
+      "where": "box 161 env file; GitHub → Settings → Developer settings → Fine-grained tokens",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "blue-green-install",
+      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685)",
+      "since": "2026-09-22",
+      "unblocks": "Zero-downtime deploys: every merge currently answers 502 for a few seconds while the unit restarts in place. Until installed, pull-deploy.sh falls back to in-place with a warning (#685).",
+      "step": "Run the \"Blue/green\" block in docs/deploy/PULL-DEPLOY.md: git pull, install-pull-deploy.sh, daemon-reload, start gatetest-web@3000, confirm platform-status on 10.0.1.1:3000, stop and disable the old unit, write 3000 to /var/lib/gatetest/pull-deploy-active-port, grep the Traefik dynamic file for the 300[01] upstream line.",
+      "where": "box 161 as root",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "mp-webhook-secret",
+      "title": "Marketplace webhook secret in the listing and in the box env",
+      "since": "2026-09-19",
+      "unblocks": "Marketplace purchase events: website/app/api/marketplace/webhook answers 503 until GITHUB_MARKETPLACE_WEBHOOK_SECRET is set (#619).",
+      "step": "Generate one value; paste it in the Marketplace listing webhook form and set GITHUB_MARKETPLACE_WEBHOOK_SECRET in the box env; restart gatetest-web; the route then answers 401 to an unsigned POST instead of 503.",
+      "where": "github.com/marketplace/gatetest-hq/edit → Webhook; box 161 env file",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "dup-app-retire",
+      "title": "Retire the duplicate GitHub App gatetesthq (3322634) and its rejected listing",
+      "since": "2026-09-19",
+      "unblocks": "One App, one listing: the stale duplicate confuses the Marketplace review and the install page.",
+      "step": "GitHub → Settings → Developer settings → GitHub Apps → gatetesthq → Advanced → Delete GitHub App (after confirming zero installations).",
+      "where": "GitHub App settings, owner account",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "admin-password-box-env",
+      "title": "GATETEST_ADMIN_PASSWORD in the box env (and as a repo secret for CI)",
+      "since": "2026-09-19",
+      "unblocks": "The admin at gatetest.io/admin: every login fails while the value is unset at runtime (website/app/lib/admin-auth.ts). The repo secret of the same name only serves CI deploys.",
+      "step": "Set it in the box env file, restart gatetest-web, sign in once at /admin; then add the same value as repo secret GATETEST_ADMIN_PASSWORD.",
+      "where": "box 161 env file; repo Settings → Secrets and variables → Actions",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "app-private-key-secret",
+      "title": "GitHub App private key as repo secret GATETEST_APP_PRIVATE_KEY",
+      "since": "2026-09-19",
+      "unblocks": "CI on bot-authored PRs: with an App installation token the AI fixer and other automation PRs get their own check runs instead of needing a manual update-branch every time (#612).",
+      "step": "App settings → Private keys → Generate; paste the .pem contents as GATETEST_APP_PRIVATE_KEY (and the App id as GATETEST_APP_ID) in repo secrets.",
+      "where": "GitHub App settings; repo Settings → Secrets and variables → Actions",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "tallrig-push-register",
+      "title": "Register gatetest.io as a push-event target on the Tallrig tenant",
+      "since": "2026-09-22",
+      "unblocks": "Tallrig deploy and job events on platform-status and the admin (#672, live since 82aa95c6). The receiver answers 503 until the secret is set.",
+      "step": "On the tenant, call pushEvents.register with target https://gatetest.io/api/integrations/tallrig/events; set the returned secret and key id as TALLRIG_PUSH_SECRET and TALLRIG_PUSH_KEY_ID in the box env; restart; tell the GateTest session so Tallrig fires the cross-test event. Needs the tenant token (TALLRIG_API_TOKEN), which is also one of the two env values the readiness probe reports missing.",
+      "where": "Tallrig console (tenant tRPC); box 161 env file",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "claude-md-proxy-line",
+      "title": "Correct the deployment-doctrine line in CLAUDE.md: the proxy in front of gatetest.io is Coolify's Traefik on box 161",
+      "since": "2026-09-22",
+      "unblocks": "Future sessions and builders reading the doctrine: the current line names the Tallrig gateway, which does not run on 161, and it sent one builder down a dead end on 22 Sep. The deploy runbook already carries the correction; the doctrine is the owner's to change.",
+      "step": "Edit the \"Reverse proxy\" bullet in CLAUDE.md to name the coolify-proxy container (Traefik v3.6, file provider, /data/coolify/proxy/dynamic/gatetest-web.yaml) as the front today, and keep the Tallrig gateway as the intended end state if that is still the plan.",
+      "where": "CLAUDE.md in the repo (owner commit)",
+      "priority": 3,
+      "done": true
+    },
+    {
+      "id": "work-claims-agent-sessions",
+      "title": "Create the two Gluecron agent sessions the medic and Claude sessions take work leases with",
+      "since": "2026-10-02",
+      "unblocks": "scripts/work-claims.js answers not_checked until these exist, so the medic and Claude sessions cannot claim files or red main; the CI overlap backstop (work-claims.yml) is a GitHub workflow that runs nowhere since 2026-10-08 (docs/ops/off-github.md: portable, not ported), so until these exist only the after-the-fact hand check in docs/ops/WORK-CLAIMS.md catches duplicate work.",
+      "step": "With a Gluecron token that has admin scope, call gluecron_create_agent_session twice: name `medic`, then name `claude-sessions`. Keep each session id. Set WORK_CLAIM_AGENT_SESSION=<medic id> plus a repo-scope GLUECRON_API_TOKEN in the medic's env on the jarvis box, and WORK_CLAIM_AGENT_SESSION=<claude-sessions id> plus GLUECRON_API_TOKEN in the Claude cloud environment's env vars. Then have jarvis-platform use medic/ branches and call work-claims acquire before each fix. Protocol: docs/ops/WORK-CLAIMS.md.",
+      "where": "gluecron.com (admin token) · jarvis box env file · claude.ai/code environment settings",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "github-org-domain-verify",
+      "title": "Verify gatetest.io on the crclabs-hq GitHub org",
+      "since": "2026-10-26",
+      "unblocks": "The 'verified' badge on the org profile next to the Marketplace publisher verification that is pending; a reviewer sees the listing's domain owned by the publisher.",
+      "step": "GitHub → crclabs-hq org → Settings → Verified and approved domains → Add gatetest.io → copy the TXT record → add it at the DNS host (Cloudflare, DNS-only) → back on GitHub, Verify. A DNS change, so Boss Rule 4: Craig's hands.",
+      "where": "https://github.com/organizations/crclabs-hq/settings/verified_domains",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "gluecron-offbox-backup-bucket",
+      "title": "Give Gluecron's off-box backup a bucket and keys (Gluecron D13, CAP-0.6)",
+      "since": "2026-10-26",
+      "unblocks": "Gluecron's off-box, write-once repo backups and their daily restore drill (built, unarmed); GateTest's GT-3.8 (an off-platform copy of the code) waits on it. Until then every repo, GateTest's included, is backed up only onto the same box.",
+      "step": "Create the bucket the Glue session names (Object Lock on), then enter its endpoint and keys in Gluecron's secrets panel. Never through chat. Then the Glue session proves a backup lands offsite and the restore drill passes.",
+      "where": "Gluecron settings for the backup target (the Glue session gives the exact page)",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "github-workflows-disable",
+      "title": "Disable the workflows still active on the frozen GitHub repo crclabs-hq/GateTest",
+      "since": "2026-10-26",
+      "unblocks": "A push to GitHub main can never deploy, publish or run the old fixer again (deploy-box.yml, publish.yml, ai-ci-fixer and others are still marked active). Plan item G-1.",
+      "step": "github.com/crclabs-hq/GateTest → Actions → each workflow → '…' → Disable workflow; or Settings → Actions → General → Disable actions for this repository.",
+      "where": "https://github.com/crclabs-hq/GateTest/settings/actions",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "d-ar-app-permission-gaps",
+      "title": "Set the GateTest GitHub App's Actions permission to Read-only (D-AR, decided 'lets go with 1 & 2')",
+      "since": "2026-10-27",
+      "unblocks": "GT-F.87 (merged in PR 7302, f153660a): the remote AI fixer reads a customer's failed workflow run, its jobs and logs with the App installation token. The code declares actions: read in src/core/github-app-permissions.js (listing, install page and checklist row 2d agree). Until the live App has it, those reads get a 403 on customer repos; the preflight does not yet catch a missing read scope (GT-F.92): fixed by PR 7338 (pending merge), not resolved until it merges.",
+      "step": "github.com/settings/apps → GateTest (App 3766251) → Permissions & events → Repository permissions → Actions: Read-only → Save changes. GitHub then asks each existing installation to accept the new permission.",
+      "where": "https://github.com/settings/apps (App 3766251)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "operator-github-token-for-ci-fix",
+      "title": "Make sure the production box has an operator GitHub token for the ci-fix dispatch",
+      "since": "2026-10-28",
+      "unblocks": "After PR 7302 (D-AR part 1) the /api/scan/ci-fix workflow dispatch uses only GATETEST_GITHUB_TOKEN or GITHUB_TOKEN; without one it answers 503 not_checked (GT-F.91: the webhook did not surface that; fixed by PR 7338 (pending merge) as an operator-side ci_fix.not_checked audit row, not resolved until it merges; customer-visible surfacing is GT-F.99). The old App-token fallback is gone.",
+      "step": "On the box, confirm /opt/gatetest/website/.env.local has GITHUB_TOKEN or GATETEST_GITHUB_TOKEN (the route reads GITHUB_TOKEN first) set to a token that can dispatch workflows on crclabs-hq/GateTest, then restart gatetest-web. Never paste the value into chat.",
+      "where": "Tallrig box env file (keyboard to env file only)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "secrets-separation-revoke-tallrig-key",
+      "title": "Revoke the GateTest-tenant platform key in Tallrig (secrets separation, ADR-007)",
+      "since": "2026-10-31",
+      "unblocks": "Closing the last credential GateTest ever held for Tallrig's tenant secrets. The pull is removed from the code; the key is now unused.",
+      "step": "In Tallrig, open the GateTest tenant's platform keys (Connected apps) and revoke the key that was minted for the box's env pull. Nothing needs to be typed or pasted.",
+      "where": "Tallrig Connected apps",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "secrets-separation-delete-tallrig-copies",
+      "title": "Delete GateTest's secrets from Tallrig's tenant panel, AFTER the import is confirmed (ADR-007)",
+      "since": "2026-10-31",
+      "unblocks": "No copy of GateTest's secrets remains in Tallrig. Do this only once the deploy log line reads [tallrig-env-import] state=imported (or done) and the site is healthy.",
+      "step": "Confirm the line in the box's deploy journal (journalctl -u gatetest-pull-deploy.service, look for state=imported or state=done). Then delete the GateTest tenant's secrets in Tallrig's tenant secrets panel. If the line reads state=not_checked, do NOT delete anything: the reason names the fix.",
+      "where": "Tallrig tenant secrets panel, after the box journal shows state=imported",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "secrets-separation-remove-pull-key",
+      "title": "Remove TALLRIG_ENV_PULL_KEY from the box env file (ADR-007)",
+      "since": "2026-10-31",
+      "unblocks": "The box env file keeps only its bootstrap set; no Tallrig credential for secrets remains on the box.",
+      "step": "On the box, edit /opt/gatetest/website/.env.local (chmod 600) and delete the line that begins TALLRIG_ENV_PULL_KEY (and any VAPRON_ or CRONTECH_ spelling of it). Do not paste its value anywhere. Also delete /var/lib/gatetest/unit-env/tallrig.env.migrated after a day of healthy running.",
+      "where": "The box env file, by keyboard",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "rotate-gluecron-api-token",
+      "title": "Rotate GLUECRON_API_TOKEN: before PR 7335 merged it could be sent to api.github.com",
+      "since": "2026-10-28",
+      "unblocks": "Closes the credential disclosure GT-F.88 fixed in code: the old token may have been seen by a GitHub host and must be treated as exposed.",
+      "step": "In Gluecron, revoke the current API token and mint a new one with the same scopes; replace GLUECRON_API_TOKEN in /opt/gatetest/website/.env.local on the box by keyboard (no echo), then restart gatetest-web. Never paste the value into chat.",
+      "where": "Gluecron token settings, then the Tallrig box env file (keyboard to env file only)",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "decision-paid-scan-budget",
+      "title": "Decide the paid-tier scan time budget (D-AS)",
+      "since": "2026-10-28",
+      "unblocks": "Large repositories on Full, Scan+Fix and Forensic stop reading partial at 240 seconds. Today every paid tier gets the same 240 s.",
+      "step": "Answer D-AS in docs/plans/build-plan.json (or tell the session): the recommendation is to keep Quick at 240 s and give Full, Scan+Fix and Forensic longer, inside the 10-minute stuck rule.",
+      "where": "This repository, docs/plans/build-plan.json decision D-AS",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-undici-dependency",
+      "title": "Approve undici as a dependency so the fetch-based SSRF guard can pin DNS (D-AU, Boss Rule 2)",
+      "since": "2026-10-28",
+      "unblocks": "GT-F.102: closes DNS rebinding on the hosted fetch-based URL-scan paths. Today a host can answer a public address to the validator and a private one when fetch connects; the node-socket paths are already closed.",
+      "step": "Answer D-AU in docs/plans/build-plan.json (or tell the session): the recommendation is to approve undici at one exact pinned version, imported only by src/core/guarded-fetch.js. Saying no leaves the window open and records it as accepted.",
+      "where": "This repository, docs/plans/build-plan.json decision D-AU",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "investigate-unreviewed-merge-actor",
+      "title": "Find what merged PR 7351 before its review was recorded, and require an approval on the exact head",
+      "since": "2026-10-28",
+      "unblocks": "The merge contract (green gate and an independent review on the exact head, then the orchestrator merges) holds for every merge. PR 7351 was merged into its stacked base at 04:21Z on 2026-10-28 by an actor that was not the builder or reviewer session, before its review was recorded; the same happened to PRs 6803 and 6795 on 2026-10-22. 2026-10-31: a second case, GT-F.108 pushed straight to main as baeb60b1 with no PR; branch protection on main (branch-protection-no-red-merges) closes both paths.",
+      "step": "In Gluecron, check the audit log for the merge actor on PR 7351 (and 6803, 6795): a session, an automation or a token. Then make any other merging session or automation require an approval on the exact head, or revoke its merge scope. Never paste a token into chat.",
+      "where": "Gluecron audit log and token settings for ccantynz/gatetest",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "admin-sign-in-again",
+      "title": "Sign in to the admin pages again: admin session revocation went live (PR 7552), so the old session no longer works",
+      "since": "2026-10-31",
+      "unblocks": "Admin access. Old sessions were fixed-value cookies; every session now has its own id in admin_sessions and logout or revoke-all ends it.",
+      "step": "Open gatetest.io/admin, sign in with the admin password. If you suspect any old cookie leaked, use Revoke all sessions afterwards.",
+      "where": "gatetest.io/admin",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "gluecron-branch-protection-main",
+      "title": "Turn on branch protection for main on Gluecron: require CI — merge gate and one approval on the exact head",
+      "since": "2026-10-31",
+      "unblocks": "No red, unreviewed or direct-pushed change can reach production. Read 2026-10-31 with gluecron_get_branch_protection: protected false (merge train on, batch 4). Closes the two cases in investigate-unreviewed-merge-actor; GT-0.5 (D-D). The GitHub item branch-protection-no-red-merges was for the frozen mirror.",
+      "step": "Call gluecron_set_branch_protection {owner:\"ccantynz\", repo:\"gatetest\", branch:\"main\", required_checks:[\"CI — merge gate\"], require_pr_run:true} (needs admin), or set the same rule in Gluecron → ccantynz/gatetest → Settings → Branches. Re-read 2026-10-31 18:09Z: eleven PRs merged today under the contract only; the rule is still not set.",
+      "where": "Gluecron settings for ccantynz/gatetest",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "decision-daily-ai-ceiling",
+      "title": "Decide the daily ceiling for server-key AI calls (D-C; proposed $10/day)",
+      "since": "2026-10-31",
+      "unblocks": "GT-F.104. Until GATETEST_DAILY_API_BUDGET_USD is set there is no daily ceiling on the automatic callers (website/app/lib/server-spend-guard.js). 2026-11-10T20:25Z: with no ceiling variable set, the restored Overview AI-spend tile (PR 8487) reads as a problem and shows today's spend; the ceiling itself is still unset.",
+      "step": "Reply with a number (or keep it uncapped); then set GATETEST_DAILY_API_BUDGET_USD in GateTest's own panel at /admin/secrets yourself.",
+      "where": "Reply in session; GateTest /admin/secrets",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-stage-1a-host",
+      "title": "Decide where production lives and order the host for ADR-001 stage 1a (D-B)",
+      "since": "2026-10-31",
+      "unblocks": "GT-3.5 (the stage-1a runbook) and every later ADR-001 stage.",
+      "step": "Read docs/plans/ADR-001-production-architecture.md stage 1a, choose the host, and order it; tell the session which.",
+      "where": "docs/plans/ADR-001-production-architecture.md",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "npm-token-secret",
+      "title": "Add NPM_TOKEN as a Gluecron repo secret so releases and the MCP registry listings can publish (D-I)",
+      "since": "2026-10-31",
+      "unblocks": "The v1.63.0 npm release (Zoobicon's npx MCP still runs cli 1.62.0 and gets none of the 2026-11-05 fixes until it ships), GT-D.6 listings (official MCP Registry, GitHub MCP Registry, VS Code gallery) and every later npm release from Gluecron. Measured 2026-11-06 with gluecron_list_repo_secrets: the repo holds CRON_SECRET only. Once it is set, tell the session and it pushes the v1.63.0 tag.",
+      "step": "Done 2026-11-06: Craig replaced NPM_TOKEN (Gluecron secret updated_at 2026-11-06T14:00:24Z) with a token that bypasses 2FA; @gatetest/cli 1.63.0 published to npm the same day (run 5c879209). mcp-server 1.3.0 published the same day (run 554367ef, #7, success 16:22Z; npm view 1.3.0). Original step: On npmjs.com create a granular automation token for @gatetest packages; paste it into Gluecron → ccantynz/gatetest → Settings → Secrets as NPM_TOKEN. Never paste it into chat.",
+      "where": "npmjs.com tokens; Gluecron repo secrets",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "review-pr-6663",
+      "title": "Review PR 6663, the Learning Engine design (D-H)",
+      "since": "2026-10-31",
+      "unblocks": "The Learning Engine build; the PR is a design and stays open until you decide.",
+      "step": "Read PR 6663 on Gluecron and reply approve, change or reject.",
+      "where": "Gluecron PR 6663 on ccantynz/gatetest",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "close-gt-f106",
+      "title": "Say whether GT-F.106 (engine boot latency) can close: measured, not built",
+      "since": "2026-10-31",
+      "unblocks": "Closes a build-plan item. Measured 2026-10-29/30: module loading is about 40 ms of a 197 ms CLI call, not the 0.4 s the item assumed, so lazy loading buys little.",
+      "step": "Reply close or build.",
+      "where": "Reply in session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "gt-f105-docs-copy",
+      "title": "Approve the docs-page copy that finishes GT-F.105 (flaky quarantine and trust)",
+      "since": "2026-10-31",
+      "unblocks": "GT-F.105 closes; its code parts merged in PR 7523. One real public-repo run is also still owed.",
+      "step": "Approve or edit the proposed docs-page copy when the session puts it in front of you (brand copy is Boss Rule 8).",
+      "where": "Reply in session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "gluecron-schedules-not-firing",
+      "title": "Gluecron has never fired 6 scheduled workflows for ccantynz/gatetest on their schedule: the precision, E2E, mutation, fleet-crawl and estate-probe nightlies are silent",
+      "since": "2026-10-31",
+      "unblocks": "The checks that judge what the merge gate does not (Doctrine §2 precision corpus, website E2E, mutation, the daily site crawl, readiness probe). Measured 2026-10-31 with gluecron_list_workflow_runs event=schedule: the newest schedule run of any workflow is cron-ticks run 4124 at 2026-10-26T19:07Z (cron-ticks was deleted that day, D-F); no fleet-crawl run exists at all. A manual dispatch works: the session dispatched precision.yml on main at 08:59Z (run 90656412, commit 967347ed). Re-measured by the Gluecron session 2026-10-31: 6 workflows have NEVER fired on a schedule (not \"stopped on 10-26\"). The client-side resync (PR 7609, which touched every scheduled workflow) was negative: estate-probe did not fire at the 16:41Z slot. Gluecron owns the fix; the cause is production state (schedule_crons, a pause stamp, or a tick error). Manual dispatch works: fleet-crawl run #23 (3f6e9bd3) succeeded 16:12-16:18Z.",
+      "step": "Gluecron side: inspect schedule_crons, any pause stamp and the scheduler tick error for ccantynz/gatetest and fix the registration. Nothing is needed from this repo (PR 7609 proved the client-side resync does not help). Until fixed, a session dispatches the nightlies by hand; GT-F.2, F.29, F.64 and F.79 wait on real scheduled runs.",
+      "where": "Gluecron scheduler for ccantynz/gatetest",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "gt-d0-audit-dispositions",
+      "title": "Give every finding in the GT-D.0 pre-publication audit a disposition (keep, move private, strip, rotate)",
+      "since": "2026-10-31",
+      "unblocks": "GT-D.0 closes; the source can go public; GT-D.2 can re-add the open-source/MIT claim; GT-D.6 listings. Report: docs/plans/GT-D.0-prepublication-audit.md (PR 7568). No live secret found in the tree or history; four items to rotate or confirm (R1 a CRON_SECRET once pasted into chat ~2026-10-19, R2 an AKIA-shaped test fixture, R3/R4 the docker-compose default Postgres password and its history); high: third-party personal data in docs/trainer, chat logs with personal content, the production infrastructure map across 18+ files, personal author emails on every commit, and the root MIT licence vs the Terms (H5). Recommendation: keep Gluecron private as the code of record and publish a squashed, scrubbed mirror under a neutral identity.",
+      "step": "Read the report, mark each finding keep / move / strip / rotate, decide the licence (H5) and where the public source lives. Rotate R1 if not already rotated.",
+      "where": "docs/plans/GT-D.0-prepublication-audit.md",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "adr-003-approve",
+      "title": "Approve ADR-003 (one schema home and a forward-only migration runner) and supply a read-only production schema dump",
+      "since": "2026-10-31",
+      "unblocks": "GT-4.3 execution: 59 tables created by 82 CREATE TABLE sites in 39 files today. Phase 4 also needs dated gateEvidence (measured row counts and growth) before any phase-4 item can start.",
+      "step": "Read docs/plans/ADR-003-schema-and-migrations.md (PR 7571). Reply approve or change; then run pg_dump --schema-only against production yourself and put the file where the session can read it (it holds no data). Stage 3 (db:migrate in the deploy path, with a snapshot first) needs your go separately.",
+      "where": "docs/plans/ADR-003-schema-and-migrations.md",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "legal-open-source-mit-copy",
+      "title": "Decide the Terms and Refunds wording that still says the engine is open source under the MIT License while the repository is private",
+      "since": "2026-10-31",
+      "unblocks": "Legal copy matches the repo state (PR 7587 removed every other open-source claim). Lines: website/app/legal/terms/terms-content.ts:28,57; terms-content-2.ts:80,91; refunds-content.ts:109. Also H5 in the GT-D.0 audit (the MIT root licence vs the Terms clause forbidding copying the hosted Service).",
+      "step": "Choose: keep (if the source goes public under MIT soon), or approve wording that drops the claim until then.",
+      "where": "website/app/legal/",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "support-inbound-enable",
+      "title": "Inbound support mail (GT-F.12) is merged but OFF: three things before GATETEST_SUPPORT_INBOUND_ENABLED=1",
+      "since": "2026-10-31",
+      "unblocks": "Mail to support creates a ticket in the Ops Support tab and /admin/support (PR 7583: authenticated, 64 KB cap before buffering, fail-closed rate limit, replay dedupe). Off means 404 with no database touch.",
+      "step": "(1) The real-PostgreSQL heavy test of its SQL must be green in the merge gate (follow-up PR in flight 2026-10-31). (2) Wire Tallrig inbound mail to POST /api/support/inbound with GATETEST_SUPPORT_INBOUND_SECRET (contract: JSON {from, subject, text}; bearer or X-Signal-Signature HMAC over the raw body). (3) Decide whether to send an auto-reply (public communication, Boss Rule 9). Then set the flag in the Tallrig secrets panel.",
+      "where": "Tallrig mail routing and secrets panel",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "gluecron-dependency-reindex",
+      "title": "Click Reindex on the Gluecron dependency graph for ccantynz/gatetest",
+      "since": "2026-10-31",
+      "unblocks": "Gluecron's security scan can then check our dependencies (it has no index to read today).",
+      "step": "Open gluecron.com/ccantynz/gatetest/dependencies and click \"Reindex\".",
+      "where": "gluecron.com/ccantynz/gatetest/dependencies",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-adr-005-pentest-edition",
+      "title": "Decide the pen-test edition (ADR-005): schedule, lawyer and insurance, pricing, a human head-to-head, lab apps, our own signed scope",
+      "since": "2026-10-31",
+      "unblocks": "ADR-005 stage 0 (the safety gate, PR 7638) can ship, but nothing beyond it may run against a target until these are decided. Pricing and new dependencies are Boss Rules 3 and 2.",
+      "step": "Read the ADR-005 design under docs/plans/ and answer: (1) when to schedule it; (2) a lawyer for the rules of engagement, terms and AUP, plus insurance; (3) pricing; (4) commission a human pen test of Gluecron, Tallrig and GateTest for the head-to-head; (5) approve the lab vulnerable apps (Boss Rule 2); (6) sign the scope for our own estate.",
+      "where": "docs/plans/ (ADR-005, merged in PR 7632)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-adr-006-soc2-evidence",
+      "title": "Decide the SOC 2 evidence product (ADR-006): schedule, pricing, auditor relationship",
+      "since": "2026-10-31",
+      "unblocks": "ADR-006 stage 1 can start. No SOC 2 mapping is sold today (Craig 2026-10-01); this decides whether and when it becomes a product.",
+      "step": "Read the ADR-006 design under docs/plans/ and answer the schedule, the price and whether to partner with an auditor.",
+      "where": "docs/plans/ (ADR-006, merged in PR 7632)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "confirm-999-pentest-figure",
+      "title": "Confirm or remove the \"$999 Pen Test\" figure in docs/legal/pentest-compliance-plan.md (line 7)",
+      "since": "2026-10-31",
+      "unblocks": "The figure was never decided and sits in a legal plan as if it were a tier. Pricing is Boss Rule 3.",
+      "step": "Say \"keep $999\" (then it is recorded as a decision) or \"remove it\" (the next docs pass strips it).",
+      "where": "docs/legal/pentest-compliance-plan.md",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "review-gt-d8-grade-pages",
+      "title": "Look at draft PR 7612 (GT-D.8 public grade pages, dark behind a flag) and answer two questions",
+      "since": "2026-10-31",
+      "unblocks": "GT-D.8 can go from dark to live. Approved as dark and flag-off; waiting for your look.",
+      "step": "Answer: (1) pages only for requested scans? (2) accept \"grade not checked\" on a page until hosted scans run untrusted?",
+      "where": "Gluecron PR ccantynz/gatetest#7612",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-gating-mode-advisory",
+      "title": "Decide whether .gatetest.json gating.mode \"advisory\" is supported (Forbidden #24 and #25)",
+      "since": "2026-10-31",
+      "unblocks": "Tallrig's config relies on gating.mode advisory; GateTest ignores the key and now reports it (PR 7634). A soft-fail mode touches the CI-gate rule and the admin rule.",
+      "step": "Reply: support it for local hooks only, support it everywhere, or refuse it (then Tallrig drops the key).",
+      "where": "Reply in session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "route-tallrig-findings-15e8533c",
+      "title": "Route the Tallrig findings from GateTest's read-only scan at 15e8533c (no Tallrig session exists)",
+      "since": "2026-10-31",
+      "unblocks": "Seven findings, one possibly high, sit unrouted. ADR-004 routes findings to the owner; there is no owner session to receive them.",
+      "step": "Give them to whoever works on Tallrig: (1) the substrate systemd unit cannot start (ProtectHome=yes vs /root/.bun), high if in use; (2) object-storage delete orphans blobs (object-storage.ts:634, :944); (3) x-tenant-id picks the image-optimizer allowlist (handler.ts:180, server.ts:47); (4) the encryption key is a bare sha256(SESSION_SECRET) (crypto.ts:66); (5) deploy.sh hides failed installs with `|| true`; (6) 79 unlabelled form controls; (7) UNSURE, potentially high: the orchestrator deploy and rollback API relies only on loopback or on-box checks.",
+      "where": "Tallrig repo (gluecron.com/ccantynz/tallrig)",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "tallrig-gatetest-json-keys",
+      "title": "Tallrig .gatetest.json: move 8 ignored keys to supported ones",
+      "since": "2026-10-31",
+      "unblocks": "GateTest ignores 8 keys in Tallrig's config (now reported since PR 7634), so Tallrig believes settings are in force that are not.",
+      "step": "Have the Tallrig side replace each reported key with the supported one (modules.<name>.severity etc.); run gatetest on Tallrig and read the unknown-keys notice.",
+      "where": "Tallrig .gatetest.json",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "mutual-scanning-bot-tokens",
+      "title": "Mutual scanning: create per-repo bot identities for cross-repo issue filing (ADR-004 stage 3)",
+      "since": "2026-10-31",
+      "unblocks": "Findings can route to the owning repo as issues; without separate bot identities GateTest would file as you.",
+      "step": "Create one bot identity per repo (Gluecron, Tallrig, GateTest) with issue-write on the other two; put the tokens in the Tallrig secrets panel yourself, never in chat.",
+      "where": "ADR-004 stage 3; Tallrig secrets panel",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-marketing-honesty-table",
+      "title": "Marketing copy decisions from the honesty table in docs/marketing/MARKET-PAIN-POINTS.md",
+      "since": "2026-10-31",
+      "unblocks": "Public comparison copy is Boss Rule 8. SonarQube \"Same rules\" and the Snyk comparison rows overstate what we prove; the Dependabot tile becomes true once PR 7637 merges (license risks are still missing).",
+      "step": "For each row choose: keep, soften, or remove. Decide the Dependabot tile after 7637 merges.",
+      "where": "docs/marketing/MARKET-PAIN-POINTS.md",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "tallrig-gatetest-secondary-deployment",
+      "title": "Repoint or retire the Tallrig project \"gatetest\" (gatetest.tallrig.app), a stale second deployment built from the frozen GitHub mirror",
+      "since": "2026-11-01",
+      "unblocks": "One deployment of GateTest instead of two: a second copy on stale code must not process the shared scan queue (Quality Bar §12). Tallrig refused this session a DB write, so the stop has to come from you.",
+      "step": "In Tallrig, either repoint the gatetest project at gluecron.com/ccantynz/gatetest main or retire it; then run the project_stops command from Tallrig PR 7743 to keep it stopped.",
+      "where": "Tallrig admin → Projects → gatetest",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "bounce-cname-gatetest",
+      "title": "Delete the dangling CNAMEs bounce.gatetest.ai and bounce.gatetest.io (they point at bounce.alecrae.com; subdomain-takeover risk)",
+      "since": "2026-11-01",
+      "unblocks": "Closes a takeover risk the estate module now reports as estate:dangling-cname. GateTest does not use AlecRae bounce handling. Delete only after the AlecRae verifier change lands so nothing in AlecRae still expects the record.",
+      "step": "Cloudflare DNS → gatetest.ai and gatetest.io zones → delete the CNAME records named bounce (Boss Rule 4: DNS is yours).",
+      "where": "Cloudflare dashboard, DNS records",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "box-deploy-stuck-exit-11",
+      "title": "Production has not deployed since 4ee2f532: pull-deploy refuses at sync (exit 11, unexpected tracked changes on box 161) since 2026-11-02 04:33Z",
+      "since": "2026-11-02",
+      "unblocks": "Every merge since 4ee2f532 going live, including the zero-trust security fixes (tenant scoping, CSRF/Origin, SSRF guard, step-up, repo ownership). Production keeps serving the last good build meanwhile.",
+      "step": "On box 161: `journalctl -u gatetest-pull-deploy -n 100 --no-pager` to see which tracked files are dirty and whether a person edited them. Then either say go on draft PR 7848 (RECOVER_REQUEST from=4ee2f532: copies the edits to /var/tmp/*.patch and a named stash, deletes nothing, deploys main) or run `cd /opt/gatetest && DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh` by hand.",
+      "where": "box 161 shell, or gluecron.com/ccantynz/gatetest/pulls/7848",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "github-signin-app-type",
+      "title": "Confirm whether gatetest.io GitHub sign-in (GITHUB_CLIENT_ID) is the GitHub App's own user login or a separate OAuth App",
+      "since": "2026-11-02",
+      "unblocks": "Installation-to-customer linking (PR 7824) needs a GitHub App user token for GET /user/installations; with a plain OAuth App it fails closed and stays dormant (only Sentry connect for install-only customers is affected).",
+      "step": "GitHub → Settings → Developer settings: check whether the client id in GITHUB_CLIENT_ID belongs to the GateTest GitHub App or to an OAuth App. Tell the session which.",
+      "where": "github.com/settings/apps and /settings/developers",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "adr-009-order-box",
+      "title": "Order gatetest-1 (Vultr, Ubuntu 24.04, a small class you choose) and add your SSH public key at order time",
+      "since": "2026-11-02",
+      "unblocks": "Everything in ADR-009: the box GateTest moves to before box 161 is destroyed.",
+      "step": "Done 2026-11-03: gatetest-1 ordered (Vultr Chicago, vhp-2c-4gb-amd, Ubuntu 24.04). Original step: Vultr: deploy Ubuntu 24.04 in the region you want; choose the class (the ADR's sizing check says what to measure; about 2 vCPU / 4 GB RAM is the expected fit); tick your SSH key. Tell the session the HOSTNAME, never the address (the address is not committed anywhere).",
+      "where": "Vultr dashboard",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "adr-009-bootstrap-secrets",
+      "title": "On gatetest-1: run scripts/new-box/bootstrap.sh and type the bootstrap secrets into website/.env.local",
+      "since": "2026-11-02",
+      "unblocks": "The box can serve; env-preflight.sh prints ready. The master key must be the SAME one as today or the migrated vault cannot be read.",
+      "step": "Done 2026-11-03: bootstrap at f2242fdb, verify-host --profile app 96 PASS 0 FAIL; preflight ready (database external: Neon until the DB window, Craig: \"App now, DB later\"). The vault master key was generated on the box: 161 never had one and platform_secrets held 0 rows, so nothing was lost. Original step: SSH in, clone or copy the repo, run: SITE_HOST=<hostname> ACME_EMAIL=<address> bash scripts/new-box/bootstrap.sh (it asks for the read-only Gluecron deploy token on the terminal). Then edit /opt/gatetest/website/.env.local (mode 600) and type the names the preflight lists as missing. No value through chat.",
+      "where": "The new box, as root",
+      "priority": 1,
+      "done": true,
+      "after": [
+        "adr-009-order-box"
+      ]
+    },
+    {
+      "id": "adr-009-dns-flip",
+      "title": "Flip DNS for the site and www to gatetest-1, then restart Caddy",
+      "since": "2026-11-02",
+      "unblocks": "GateTest serves from its own box.",
+      "step": "Done 2026-11-04 (Craig): gatetest.io and www A records on gatetest-1 (Cloudflare, DNS only). Caddy restarted, certificate obtained for gatetest.io; tick and watches timers enabled and firing; https://gatetest.io/api/platform-status commit 3dd5fdf5 = Gluecron main; /api/health/deep db ok. Done out of the listed order: the data migration is deferred to its own window (ADR-009 \"Cutover order as executed\"). gatetest.ai is NOT moved: its zone is on ns1/ns2.tallrig.net, so the change was asked of the Tallrig session; until then 161 serves the .ai redirect. Original step: After the session reports the data migration verified (fingerprints identical, one backup and one restore drill ok): change the A records, then run systemctl restart caddy on the new box so certificates are requested only once DNS points there. Stop 161's worker tick and pull-deploy timer at the same time.",
+      "where": "Cloudflare DNS (DNS-only) and the new box",
+      "priority": 1,
+      "done": true,
+      "after": [
+        "adr-009-bootstrap-secrets"
+      ]
+    },
+    {
+      "id": "gatetest-ai-dns-to-gatetest-1",
+      "title": "Move gatetest.ai and www.gatetest.ai to gatetest-1 (the zone is on Tallrig's nameservers, not Cloudflare)",
+      "since": "2026-11-04",
+      "unblocks": "Stopping GateTest's units on 161 without breaking customer README badges on gatetest.ai (gatetest-1 already serves the path-preserving 308 for both names).",
+      "step": "Done 2026-11-04 (Craig, Tallrig DNS panel): gatetest.ai, www.gatetest.ai and mcp.gatetest.ai A records on gatetest-1. Measured: certificates obtained for all three; gatetest.ai/badge/x/y 308 to the same path on gatetest.io; mcp.gatetest.ai/mcp serves the same 8 MCP tools (the app's /api/mcp, mapped by Caddy; it ran as packages/mcp-remote on 161), GET 405, /healthz 200. GateTest no longer needs box 161 for any hostname. Original step: Asked of the Tallrig session (tallrig-dc) 2026-11-04; if it needs your go, give it there. After the records resolve the session checks the .ai certificate and the 308, then GateTest's units on 161 are stopped.",
+      "where": "Tallrig DNS (ns1/ns2.tallrig.net)",
+      "priority": 1,
+      "done": true,
+      "after": [
+        "adr-009-dns-flip"
+      ]
+    },
+    {
+      "id": "gatetest-io-registrar-to-tallrig",
+      "title": "Move gatetest.io off Cloudflare (registrar and DNS) to Tallrig, after Tallrig proves a transfer-in",
+      "since": "2026-11-04",
+      "unblocks": "Craig's final decision (2026-11-04): Cloudflare is competition, GateTest dogfoods Tallrig. Also gives mcp.gatetest.io a home.",
+      "step": "1) Tallrig proves transfer-in end to end on vapron.io (unlocked at Porkbun; submitted via /dashboard/domain-transfers; Tallrig reports step timestamps). The live gaining registrar is name.com; the CentralNic route is not live. 2) Add A mcp -> gatetest-1 in the Tallrig gatetest.io zone. 3) Cloudflare: turn off Transfer lock, copy the EPP code (gatetest.io is eligible: created 2026-04-08, DNSSEC unsigned). 4) Transfer through Tallrig. 5) Before nameservers move to ns1/ns2.tallrig.net, the session re-diffs the zones (2026-11-04: only the MX names differ, all resolving to mail.tallrig.com; bounce CNAME only in Tallrig). 6) Same PR as the move: CLAUDE.md current facts and website/app/legal/_facts.js stop naming Cloudflare, and Caddy gets mcp.gatetest.io.",
+      "where": "Tallrig dashboard, Cloudflare dashboard",
+      "priority": 2,
+      "done": false,
+      "after": [
+        "gatetest-ai-dns-to-gatetest-1"
+      ]
+    },
+    {
+      "id": "adr-009-retire-161",
+      "title": "After a week on gatetest-1 with backups and a drill green, retire box 161's GateTest units (not the box: see box-161-not-yet-destroyable); keep Neon until a final dump is stored off-box",
+      "since": "2026-11-02",
+      "unblocks": "Ends the shared-host blast radius and the Neon dependency.",
+      "step": "GateTest's units on 161 are already stopped and disabled (2026-11-04). Remaining: after a week on gatetest-1 with backups and a drill green, and after the Neon-to-local data migration, remove the Neon project. Check /api/platform-status backups.status is ok (it reads degraded until a working off-box copy exists, so this needs adr-009-offbox-target done) and backups.verify is ok for a week; then stop and disable GateTest's units on 161 and, last, remove the Neon project. Destroying the 161 instance is a separate step, gated on box-161-not-yet-destroyable (ADR-009 stage 5); update the sub-processor list in the same commit as the Neon removal.",
+      "where": "Vultr and Neon dashboards",
+      "priority": 2,
+      "done": false,
+      "after": [
+        "adr-009-dns-flip",
+        "adr-009-offbox-target"
+      ]
+    },
+    {
+      "id": "adr-009-offbox-target",
+      "title": "Backups reach the second GateTest server; the copy outside the Vultr account still needs a destination",
+      "since": "2026-11-02",
+      "unblocks": "backups.status can read ok instead of degraded; retiring box 161 and Neon safely, since the only copy of the database would otherwise live on the box it protects.",
+      "step": "Done 2026-11-13: encrypted nightly copies go to gatetest-backup-1 and are sealed there. Remaining (Craig said yes on 2026-11-14, probably Hetzner): create a Hetzner Storage Box at the smallest size and give the session its hostname and user; its key or password is entered at the keyboard, never through chat.",
+      "where": "Vultr dashboard and gatetest-1",
+      "priority": 1,
+      "done": false,
+      "after": [
+        "adr-009-order-box"
+      ]
+    },
+    {
+      "id": "order-gatetest-1-and-backup-box",
+      "title": "Order gatetest-1 (2 vCPU / 4 GB + 2 GB swap, 80 GB+, Ubuntu 24.04) and a small separate backup box on Vultr",
+      "since": "2026-11-02",
+      "unblocks": "Moving GateTest off box 161 (to be destroyed) and off Neon onto its own Postgres (ADR-009). Size measured: next build peaks ~3 GB on the box beside Postgres, app and scan worker. Backups go to the small box first, Tallrig object storage once Tallrig is reliable (Craig 2026-11-02).",
+      "step": "Vultr → Deploy: Ubuntu 24.04, 2 vCPU / 4 GB, your SSH key at order time, name gatetest-1; plus the cheapest plan with ~14 days of dump space as the backup box. Send the session the hostnames (never put IPs in git). Then pick a short window for the database copy (the site stops for it).",
+      "where": "Vultr dashboard",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "backup-gpg-recipient-key",
+      "title": "Create the GateTest backup encryption key on your Mac and store the private key + passphrase in your password manager",
+      "since": "2026-11-03",
+      "unblocks": "gatetest-backup-1 bootstrap and the off-box backup push (backups.status reads ok only with a verified off-box copy).",
+      "step": "2026-11-14: replaced. The first key's passphrase is not known, so a second key (fingerprint 80AA64D6A9C07859ED39913B7612FFC97C469747, no passphrase) was made on the owner Mac, both servers switched to it, and the owner reported the restore drill passed. REMAINING: copy the private key into your password manager (gpg --armor --export-secret-keys 80AA64D6A9C07859ED39913B7612FFC97C469747 | pbcopy, paste, then copy something else), then set a passphrase with gpg --passwd and store it too. Until then the only copy of the private key is this Mac. History: 2026-11-12 the first key existed on the owner Mac (fingerprint 97AE64398C102303AD627707410DC3A2A41ADE1D) and its public half was on both servers. Run in the GateTest session: ! gpg --quick-gen-key \"GateTest backups <admin@gatetest.io>\" cv25519 encr never (set a passphrase when prompted). Then export/back up the private key to the password manager. Only the public half ever goes to the boxes.",
+      "where": "Your Mac",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "adr-010-decisions",
+      "title": "Decide ADR-010 stages 2-4 (scanner isolation): execute, web off root first, Gluecron per-job tokens, separate spend-capped AI key",
+      "since": "2026-11-03",
+      "unblocks": "Scanning a large Merjax-hosted repository whole: measured 2026-11-15, a 4,000-file hosted scan run inside the web process stalled it past the host gate's 60 s, so the streamed archive read (PR 8701) was reverted (PR 8709). Also moving customer-code scanning out of the process that holds every production secret; afterwards rotate GLUECRON_API_TOKEN (owner-level), GitHub PAT, App private key, Stripe, AI key and DB password.",
+      "step": "Read docs/plans/ADR-010-scanner-isolation.md section 10 and answer each decision (D-AV) in the session.",
+      "where": "GateTest repo",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "box-161-not-yet-destroyable",
+      "title": "Box 161 (\"Jarvis Control Tower\") must not be destroyed yet: Gluecron, the Tallrig vapron-dns secondary and the only copy of Jarvis memory still live there",
+      "since": "2026-11-03",
+      "unblocks": "Safe retirement of box 161 once every platform has moved off it (GateTest itself is ready to leave).",
+      "step": "Confirm with the Gluecron, Tallrig and Jarvis sessions that their moves are done before destroying the Vultr instance. Status asked of all three 2026-11-04. Jarvis replied: nothing removed; blocked on your rulings (a home for jarvis.db: create jarvis-1 or export to your desktop; an age key on your desktop for the encrypted export; your go for the hand copies; the forensic Vultr snapshot of 161 that only you can take). After the destroy, rotate rather than copy every credential 161 held (secrets.env, root Gluecron/GitHub keys, Tailscale identity, GateTest's Gluecron deploy token ending 7806, /root/.ssh/push_alecrae1). Gluecron replied: nothing removed; its removal IS its cutover to git-1 (docs/ops/CUTOVER-2026-11.md in that repo), which waits on your age recipient for the encrypted repo push, freshly minted class C secrets, your yes to the git-1 Caddy/compose runner edge, six PRs for your sign-off, a rehearsal restore, then your DNS change for gluecron.com; earliest destroy is after a verified week on git-1. Tallrig: no reply yet. Also still pointing at 161 per Jarvis: DavenRoe, tallrig.online status, the davenroe.com mail route, the chi2 standby. Craig 2026-11-03, via the Jarvis session: do not destroy 161 until (1) the Jarvis memory DB is exported, (2) the export is restored and its row counts verified, (3) Marco's transcripts and the held logs are copied, (4) the offline snapshot is taken. GateTest's units on 161 were stopped and disabled 2026-11-04 by the Jarvis session on Craig's instruction (pull-deploy, tick, watches timers; gatetest-web and gatetest-mcp services; unit files and /opt/gatetest kept); every GateTest hostname verified answering from gatetest-1 afterwards.",
+      "where": "Vultr dashboard",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "estate-gate-test-enabled",
+      "title": "Turn on GateTest per estate repo on Gluecron (gate_test_enabled), or have the Gluecron session ship a bulk/API switch",
+      "since": "2026-11-04",
+      "unblocks": "Scan on every push for all 12 estate repos (ADR-012). The nightly sweep covers them once a day without this; the push path fires only for repos with repo_settings.gate_test_enabled, default false, a UI-only toggle (Gluecron.com src/lib/gate.ts:318).",
+      "step": "Either flip the toggle in each repo's Gluecron settings (12 repos, list in website/app/data/estate-repos.json), or ask the Gluecron session for one admin API/bulk switch that sets gate_test_enabled for a list of repos; then push to one repo and confirm a row appears in scan_queue.",
+      "where": "Gluecron repo settings, or the Gluecron session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "estate-gatetest-url-prod",
+      "title": "Confirm GATETEST_URL on Gluecron production points at GateTest",
+      "since": "2026-11-04",
+      "unblocks": "Push events from Gluecron reaching /api/events/push at all (ADR-012). Not readable from this repo: NOT CHECKED.",
+      "step": "On the Gluecron production environment, confirm GATETEST_URL is set to GateTest's public origin and the shared push secret matches; if unset, set it (keyboard to the env file or panel, never chat).",
+      "where": "Gluecron production env",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "estate-sweep-timer-enable",
+      "title": "Enable the nightly estate sweep timer on the box",
+      "since": "2026-11-04",
+      "unblocks": "Every estate repo scanned nightly (03:30 UTC) and fed to the flywheel (ADR-012 stage A). New-box bootstrap installs the units; a running box needs the units copied and the timer enabled once.",
+      "step": "After the PR merges and the pull-deploy lands: cp scripts/deploy/systemd/gatetest-estate-sweep.{service,timer} to /etc/systemd/system/, install the two infra/systemd/gatetest-estate-sweep.service.d-*.conf drop-ins, systemctl daemon-reload && systemctl enable --now gatetest-estate-sweep.timer, then systemctl start gatetest-estate-sweep.service once and read the journal for enqueued/not_checked per repo.",
+      "where": "The GateTest box (SSH)",
+      "priority": 2,
+      "done": false,
+      "after": [
+        "estate-gatetest-url-prod"
+      ]
+    },
+    {
+      "id": "estate-readonly-bot-credential",
+      "title": "Later: a least-privilege read-only Gluecron bot credential for GateTest",
+      "since": "2026-11-04",
+      "unblocks": "Retiring the owner PAT (GLUECRON_API_TOKEN, repo scope) from the sweep's head lookups and clones (ADR-004 decision 1, ADR-012 stage C). Not urgent: the sweep works on the owner PAT today.",
+      "step": "Create a Gluecron bot user or deploy token with read-only access to the 12 estate repos and store it in the GateTest vault (/admin/secrets) as the sweep's credential; the Gluecron session says which token kind it supports.",
+      "where": "Gluecron token settings, then /admin/secrets",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "zoobicon-estate-key",
+      "title": "Issue Zoobicon its complimentary No-Slop estate key",
+      "since": "2026-11-05",
+      "unblocks": "Zoobicon sessions get the licensed noSlop module (and everything else) through the MCP without Stripe.",
+      "step": "/admin → API Keys → Estate keys: org `zoobicon`, label \"Zoobicon production\", Issue key, step-up, copy the gtns_ key (shown once), then `export GATETEST_API_KEY=…` in your shell profile. Never paste it into chat.",
+      "where": "gatetest.io /admin, then your shell profile",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "enable-queue-drain",
+      "title": "Enable the long-lived queue-drain service on the box",
+      "since": "2026-11-05",
+      "unblocks": "Scans start within seconds instead of waiting up to 2 minutes for the tick (GT-F.120, PR 8043).",
+      "step": "`sudo systemctl enable --now gatetest-queue-drain.service`, then `systemctl status gatetest-queue-drain` shows active.",
+      "where": "the production box",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "gatetest-io-tallrig-txt",
+      "title": "Add the Tallrig verification TXT for gatetest.io",
+      "since": "2026-11-06",
+      "unblocks": "Tallrig verifies gatetest.io (gatetest.ai and www.gatetest.ai already verified, per tallrig-dc 2026-11-06).",
+      "step": "TXT `_vapron-verify.gatetest.io` = `vapron-verify=5a79e805a72f775bf35dbe5a`.",
+      "where": "the gatetest.io DNS provider",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "merjax-host-unreachable-2026-11-10",
+      "title": "The git host (merjax.com / gluecron.com) refuses connections",
+      "since": "2026-11-10",
+      "unblocks": "Pushing eight reviewed package fixes, gate runs for ten fixed PRs, every draft PR for wave 5, and all merges.",
+      "step": "Bring merjax.com back up (measured unreachable 2026-11-10T20:50Z to 21:19Z, curl code 000 on both hostnames; gatetest.io unaffected). If it was taken down on purpose, nothing to do but say so. Done: the host answered again when measured 2026-11-10T22:32Z and 2026-11-11T03:17Z; nothing needed from the owner.",
+      "where": "the Merjax box",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "feedback-repo-posted-text-check-2026-11-10",
+      "title": "Check posted wrong-finding issues for credential-shaped text",
+      "since": "2026-11-10",
+      "unblocks": "Knowing whether a customer-pasted credential was ever published by the feedback escalation.",
+      "step": "The redactor applied before posting let eight shapes through (for example NAME_PASSWORD = \"value\", a quoted \"password\": \"value\", whsec_ tokens, short JWTs, PEM blocks), and a review on 2026-11-10 found fourteen more (a value after the word is, command-line password flags, session and csrf values, short bearer values). Read the issues and comments the escalation opened on the feedback repository; edit or delete any that carry such a value and tell the customer to rotate it. Measured 2026-11-10T22:36Z: that repository answers 404 to an anonymous read, so a session cannot read its issues and they are not publicly listed; the check needs your signed-in account. The fix is draft PR 8496 (being extended to the fourteen further shapes; not yet reviewed) and needs a merge.",
+      "where": "the feedback repository on the customer distribution host",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "triage-three-layer-decision-2026-11-10",
+      "title": "Admin triage now judges one stored scan: keep, or restore the three-layer run",
+      "since": "2026-11-10",
+      "unblocks": "The scan page package (A23) and the truth of the public triage page.",
+      "step": "The rebuilt triage reads one stored scan and marks the other two layers not checked. The public triage page still says three scans run in parallel. Decide: restore the three-layer run as a background job, or change the page copy.",
+      "where": "reply in session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "org-installation-claim-design-2026-11-10",
+      "title": "How an organisation installation is claimed after sign-in",
+      "since": "2026-11-10",
+      "unblocks": "Customers who installed on an organisation while signed out seeing their first results after sign-in.",
+      "step": "Sign-in will link only user-account installations whose account id equals the signed-in user. For organisations choose: record the installer at install time (a column on installations, from the webhook sender) and link only that user, or require the organisation owner role. Linking any member was rejected in review: the linked customer is treated as owner of every repository under the account.",
+      "where": "reply in session; then an amendment to ADR-015",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "secrets-fingerprint-and-read-audit-2026-11-10",
+      "title": "Secrets panel: short-value fingerprint and read audit",
+      "since": "2026-11-10",
+      "unblocks": "Closing two findings on the secrets panel package (A26).",
+      "step": "1) The vault shows the first 8 hex characters of a hash of every secret, with no minimum length: a short stored password can be brute-forced from it. Keep, hide for short values, or drop. 2) On the new surface, listing secrets and reading history or audit no longer write rows to the vault audit chain. Accept, or restore read audit.",
+      "where": "reply in session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-admin-rebuild-landing-path-2026-11-11",
+      "title": "Decide how the admin and onboarding rebuild lands on main",
+      "since": "2026-11-11",
+      "unblocks": "Landing ADR-015 wave 4 and wave 5 (about 20 reviewed packages). They are combined on the integration branch, where the fast suite, type check and site build pass (measured 2026-11-11 on 3c50b9ff). The host has marked each package PR as merged into that branch, so none has an open PR against main.",
+      "step": "Choose one: (a) land the integration branch as one PR to main, which needs your word on size (577 files and about 31,000 changed lines against ceilings of 150 and 3,000) and replaces PR 8490, which was opened only for a gate run and marked never to merge; or (b) have a session open a fresh PR to main per package in dependency order, each re-gated and re-reviewed, which is slower and keeps every PR under the ceilings where the package itself is. Either way PR 8464 (the deploy applies console migrations) still needs your go first, and the Watches panel file sits at 506 changed lines against 500.",
+      "where": "reply in a session, or comment on PR 8490",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "where": "docs/audits/AUDIT-2026-11-11.md",
+      "priority": 1,
+      "done": false,
+      "id": "decision-audit-report-2026-11-11",
+      "title": "Decide where the end-to-end audit report lives",
+      "since": "2026-11-11",
+      "unblocks": "The report (docs/audits/AUDIT-2026-11-11.md) is on your disk, untracked and not pushed. It lists open vulnerabilities in the product by file, so pushing it to the repository before the fixes merge would publish them to anyone with read access.",
+      "step": "Say one: commit it after the tier-1 fix PRs (8546, 8543, 8544, 8541) have merged; keep it off the repository for good; or commit it now."
+    },
+    {
+      "where": "integrations/gluecron/adapter.ts",
+      "priority": 1,
+      "done": false,
+      "id": "decision-integrations-gluecron-adapter-sha-2026-11-11",
+      "title": "Allow the wrong-commit read in integrations/gluecron/adapter.ts to be fixed",
+      "since": "2026-11-11",
+      "unblocks": "Line 171 takes the first tree entry's sha as the branch head, the same flaw PR 8546 fixes in the website. Nothing imports the file at runtime, so no scan depends on it today. The directory is protected: no session edits it without your word.",
+      "step": "Say \"go\" for a one-file fix in integrations/gluecron/adapter.ts with its test, or say leave it."
+    },
+    {
+      "where": "the production box",
+      "priority": 1,
+      "done": false,
+      "id": "backups-protect-the-wrong-database-2026-11-11",
+      "title": "Production has a backup off the app server, but no restore drill has passed yet",
+      "since": "2026-11-11",
+      "unblocks": "/api/platform-status reports backups failed with lastOkAt null. The backup script dumps the box-local PostgreSQL, while production data is on Neon until the ADR-009 cutover, so even a successful run would not protect it. After PR 8546 deploys, healthy reads false until a backup succeeds.",
+      "step": "Measured 2026-11-14T00:03Z: backups status ok, off-server ok, verify not_checked. Remaining: run the restore drill script in a normal Terminal (export GPG_TTY first) and type the backup key passphrase when asked; two attempts stopped at the prompt."
+    },
+    {
+      "where": "this workstation",
+      "priority": 1,
+      "done": false,
+      "id": "orphaned-load-generators-2026-11-11",
+      "title": "Stop 36 orphaned test processes on the workstation",
+      "since": "2026-11-11",
+      "unblocks": "They belong to another session, hold the load average at 100 to 175 and make every local test timing unreliable. A session may not stop another session's processes.",
+      "step": "Run: pkill -f 'claude-subscription.test.ts -t N3'"
+    },
+    {
+      "id": "own-account-db-switch-2026-11-13",
+      "title": "The database switch on the new gatetest-1 is done; the old servers wait on a passed restore drill and a copy outside the account",
+      "since": "2026-11-13",
+      "unblocks": "The app leaves the hosted database for the box's own PostgreSQL, the first off-box backup can verify, and the original-account servers can go.",
+      "step": "Measured on the box 2026-11-13T23:36Z: the running app uses the box-local database. Do not destroy the old servers until the restore drill has passed and one encrypted copy exists outside the Vultr account. Then: destroy the old servers in the original account; add the HP laptop SSH key and, optionally, a reserved IP in the new account.",
+      "where": "this session; Vultr panel (admin@gatetest.io account and the original account)",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "session-merge-permission-2026-11-13",
+      "title": "Allow the session to merge: sixteen reviewed PRs wait on it",
+      "since": "2026-11-13",
+      "unblocks": "Every fix from the 13 Nov audit reaches production; today the merge call is refused by the session permission mode before it reaches the host.",
+      "step": "Add a permission rule for the tool mcp__claude_ai_Gluecron__merjax_merge_pr in the Claude Code settings for this project (or merge the PRs yourself in the order in the ledger entry record-session-2026-11-13-second-audit-and-fix-wave).",
+      "where": "Claude Code settings on the Mac; or the git host web UI",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "decision-size-override-8599-2026-11-13",
+      "title": "Say yes or no: size override for the site design foundation (PR 8599)",
+      "since": "2026-11-13",
+      "unblocks": "The accepted design (tokens, fonts, contrast) can land; our own gate blocks it on one finding: 1,171 changed lines in website/app/globals.css against the 500-line per-file ceiling.",
+      "step": "Say \"override 8599\" or \"split it\". The reviewer found a split into three PRs possible but the change is essentially one. Lead recommendation: override.",
+      "where": "this session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-refund-dispute-handling-2026-11-13",
+      "title": "Decide what a refund, dispute or failed payment does to an entitlement",
+      "since": "2026-11-13",
+      "unblocks": "The Stripe webhook acknowledges and logs these events but does nothing with them (PR 8590 lists each event type and what it could do); needed before sales open.",
+      "step": "Say, per event: charge.refunded, charge.dispute.created, invoice.payment_failed, checkout.session.async_payment_succeeded. Default proposal: refund or lost dispute revokes the entitlement and flags the scan; payment_failed leaves the subscription to Stripe status events; async success starts the scan.",
+      "where": "this session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-python-in-default-suites-2026-11-13",
+      "title": "Decide whether the default suites check Python",
+      "since": "2026-11-13",
+      "unblocks": "The quickstart recommends --suite standard, which does not include the python module: a Python project with eval(input()) passes the gate (measured with the published CLI 1.63.0).",
+      "step": "Say yes to language-aware suites (a suite adds the language modules for the languages it finds) or name the suites that should include python. It changes what a tier includes.",
+      "where": "this session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-public-repo-links-2026-11-13",
+      "title": "Decide whether the GitHub repository becomes public, and the npm repository field",
+      "since": "2026-11-13",
+      "unblocks": "README (PR 8594) now leads with npm and --ci-init because the repository, the Action, the installer and the badges answer 404; the package.json repository field still points at the 404 repository.",
+      "step": "Say public or private. If private: say whether to remove the repository field from both package.json files.",
+      "where": "this session; GitHub",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-refused-scanner-exit-code-2026-11-13",
+      "title": "Decide whether a scan refused by bot protection fails the gate",
+      "since": "2026-11-13",
+      "unblocks": "PR 8607 makes the live modules say not checked and exit 0 when the site answers 429 or a signalled challenge; on main that blocked the gate.",
+      "step": "Say \"not checked is right\" or \"keep it blocking\".",
+      "where": "this session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-paused-price-prose-and-labels-2026-11-13",
+      "title": "Approve two wording choices on the public site (PR 8598)",
+      "since": "2026-11-13",
+      "unblocks": "While sales are paused the pricing table and price prose such as \"Scan + Fix ($199)\" stay visible beside the paused line, with no buy button; the module shown as claudeCompliance is labelled \"AI Output Compliance\".",
+      "step": "Say whether price prose should also hide while paused, and approve or replace the label.",
+      "where": "this session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-empty-tree-verdict-2026-11-13",
+      "title": "Decide what the gate says for a repository with nothing it can check",
+      "since": "2026-11-13",
+      "unblocks": "Today an empty or uncovered-language repository reads PASSED with a warning; nine tests pin that. Branch fix/not-checked-one-definition keeps it and makes a single-module run with nothing to look at exit 3.",
+      "step": "Say PASSED with a warning, or NOT CHECKED (exit 3).",
+      "where": "this session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-enterprise-agency-features-2026-11-13",
+      "title": "Choose which missing buyer features to build before sale",
+      "since": "2026-11-13",
+      "unblocks": "The 13 Nov audit found none of these exist: SSO or SAML, organisations with roles and invites, a customer API-key page (the API docs send people to one), self-serve data export and deletion, agency workspaces and white-label reports, dashboard exports and trends.",
+      "step": "Rank them or say which are in scope for the launch; each is a design (ADR) first.",
+      "where": "this session",
+      "priority": 2,
+      "done": false
+    }
+  ]
 }

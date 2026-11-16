@@ -1,6 +1,7 @@
 ﻿import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { headers } from "next/headers";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import "./globals.css";
 import { ChatWidget } from "./components/ChatWidget";
 import { SiteHeader, SiteFooter } from "./components/SiteChrome";
@@ -149,18 +150,18 @@ export default async function RootLayout({
               url: SITE_URL,
               description:
                 `AI-powered QA platform that scans your entire codebase with ${TOTAL_MODULES} modules — security, supply chain, auth flaws, CI hardening, and more. Pay per scan via Stripe — one-time scan tiers, with optional Continuous and hosted MCP subscriptions.`,
-              offers: [
+              offers: offersWhenOpen([
                 {
                   "@type": "Offer",
                   name: "Quick Scan",
-                  price: "29.00",
+                  price: schemaPrice("quick"),
                   priceCurrency: "USD",
                   description: "4 modules: syntax, lint, secrets, code quality",
                 },
                 {
                   "@type": "Offer",
                   name: "Full Scan",
-                  price: "99.00",
+                  price: schemaPrice("full"),
                   priceCurrency: "USD",
                   description:
                     `The ${FULL_SCAN_MODULES}-module repository suite of the ${TOTAL_MODULES}-module engine, including AI code review, security, supply chain, auth flaws, and more`,
@@ -168,7 +169,7 @@ export default async function RootLayout({
                 {
                   "@type": "Offer",
                   name: "Scan + Fix",
-                  price: "199.00",
+                  price: schemaPrice("scan_fix"),
                   priceCurrency: "USD",
                   description:
                     `The ${FULL_SCAN_MODULES}-module repository suite plus an AI auto-fix pull request with regression tests, pair-review, and architecture annotations`,
@@ -176,12 +177,12 @@ export default async function RootLayout({
                 {
                   "@type": "Offer",
                   name: "Forensic Scan",
-                  price: "399.00",
+                  price: schemaPrice("nuclear"),
                   priceCurrency: "USD",
                   description:
                     "Deep scan with per-finding AI diagnosis, cross-finding attack-chain correlation, auto-fix PR, pair-review, and an executive summary report",
                 },
-              ],
+              ]),
             }),
           }}
         />

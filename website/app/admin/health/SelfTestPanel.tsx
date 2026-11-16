@@ -15,6 +15,7 @@
  * clickable divs.
  */
 
+import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { adminFetch, type AdminRead } from "../../lib/admin-fetch";
 import { CopyButton, FailedState, Mark, RelativeTime, StatusLabel, useNow } from "../_ui";
@@ -103,7 +104,7 @@ function ReportBody({ report }: { report: SelfTestReport }) {
         {report.ready ? null : (
           <>
             {" "}
-            · <a href="/admin/secrets">Set them at /admin/secrets</a>
+            · <Link href="/admin/secrets">Set them at /admin/secrets</Link>
           </>
         )}
       </p>

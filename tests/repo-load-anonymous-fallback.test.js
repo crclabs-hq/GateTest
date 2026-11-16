@@ -145,7 +145,7 @@ describe('loadRepoFiles — public repo, refused credential, archive over the ca
     const stub = makeFetchStub({ anonTreeStatus: 200 });
     global.fetch = stub;
     const { loadRepoFiles } = loadGluecronClient(); // fresh module: fresh memos
-    const result = await loadRepoFiles('o', 'r', 'HEAD', 'ghp_refused', { maxFiles: 10, maxBlobReads: 10 });
+    const result = await loadRepoFiles('o', 'r', 'HEAD', 'ghp_refused', { host: 'github', maxFiles: 10, maxBlobReads: 10 });
 
     assert.deepStrictEqual(result.paths.sort(), ['src/a.js', 'src/nested dir/b.ts']);
     assert.strictEqual(result.fileContents.length, 2, 'both blobs must be read');
@@ -162,7 +162,7 @@ describe('loadRepoFiles — public repo, refused credential, archive over the ca
   it('does not re-download the archive once per blob (a failed snapshot is memoised for the scan)', async () => {
     global.fetch = makeFetchStub({ anonTreeStatus: 200 });
     const { loadRepoFiles } = loadGluecronClient();
-    await loadRepoFiles('o', 'r', 'HEAD', 'ghp_refused', { maxFiles: 10, maxBlobReads: 10 });
+    await loadRepoFiles('o', 'r', 'HEAD', 'ghp_refused', { host: 'github', maxFiles: 10, maxBlobReads: 10 });
     // loadRepoFiles: two archive attempts (auth, anon); fetchTree: one public
     // snapshot; fetchBlob ×2: served from the memoised failure, no new call.
     assert.ok(snapshotCalls.n <= 3, `archive fetched ${snapshotCalls.n} times for a 2-blob scan — the failure memo is gone`);
@@ -173,7 +173,7 @@ describe('loadRepoFiles — public repo, refused credential, archive over the ca
     global.fetch = stub;
     const { loadRepoFiles } = loadGluecronClient();
     await assert.rejects(
-      loadRepoFiles('o', 'r', 'HEAD', 'ghp_refused', { maxFiles: 10, maxBlobReads: 10 }),
+      loadRepoFiles('o', 'r', 'HEAD', 'ghp_refused', { host: 'github', maxFiles: 10, maxBlobReads: 10 }),
       (err) => {
         assert.match(err.message, /Could not read the file tree for o\/r/);
         assert.match(err.message, /401 Bad credentials/, 'our credential failure must stay the headline cause');
@@ -190,7 +190,7 @@ describe('loadRepoFiles — public repo, refused credential, archive over the ca
     const stub = makeFetchStub({ anonTreeStatus: 200 });
     global.fetch = stub;
     const { loadRepoFiles } = loadGluecronClient();
-    const result = await loadRepoFiles('o', 'r', 'HEAD', '', { maxFiles: 10, maxBlobReads: 10 });
+    const result = await loadRepoFiles('o', 'r', 'HEAD', '', { host: 'github', maxFiles: 10, maxBlobReads: 10 });
     assert.strictEqual(result.paths.length, 2);
     assert.strictEqual(result.fileContents.length, 2);
     assert.strictEqual(stub.seen.authTree, 0, 'no token, no credentialed attempt');

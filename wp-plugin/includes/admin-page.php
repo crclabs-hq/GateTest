@@ -73,7 +73,6 @@ function gatetest_hc_enqueue_assets($hook) {
         'nonce'       => wp_create_nonce('gatetest_hc_scan'),
         'siteUrl'     => home_url(),
         'apiBase'     => GATETEST_HC_API_BASE,
-        'checkoutUrl' => GATETEST_HC_API_BASE . '/checkout?tier=wp_health',
         'lastResult'  => is_array($lastResult) ? $lastResult : null,
         'i18n'        => [
             'scanning'         => __('Probing your site… this usually takes 20-60 seconds.', 'gatetest-health-check'),
@@ -90,8 +89,19 @@ function gatetest_hc_enqueue_assets($hook) {
             'untitled'         => __('(untitled)', 'gatetest-health-check'),
             /* translators: %1$s: number of findings not shown in the free health check */
             'hidden'           => __('%1$s more finding(s) are in the full report', 'gatetest-health-check'),
-            'fullReport'       => __('The full report is a one-time $19 purchase on gatetest.io — every finding, with step-by-step fix instructions.', 'gatetest-health-check'),
-            'getFullReport'    => __('Get the full report ($19, one-time)', 'gatetest-health-check'),
+            'fullReport'       => __('The full report lists every finding, with step-by-step fix instructions, and is bought on gatetest.io.', 'gatetest-health-check'),
+            /* translators: %1$s: the full-report price as reported by gatetest.io, such as a dollar amount */
+            'fullReportPrice'  => __('Price: %1$s, one-time.', 'gatetest-health-check'),
+            'getFullReport'    => __('Get the full report', 'gatetest-health-check'),
+            'notOnSale'        => __('The full report cannot be bought from here right now.', 'gatetest-health-check'),
+            'couldNotScan'     => __('We could not scan your site, so nothing was checked.', 'gatetest-health-check'),
+            /* translators: %1$s: number of things that could not be checked */
+            'couldNotCheck'    => __('We could not check %1$s thing(s). Here is why:', 'gatetest-health-check'),
+            /* translators: %1$s: number of things that could not be checked */
+            'partialStatus'    => __('Scan finished, but we could not check %1$s thing(s).', 'gatetest-health-check'),
+            'partialNothing'   => __('No problems were found in the parts we could check.', 'gatetest-health-check'),
+            'noReason'         => __('no reason given', 'gatetest-health-check'),
+            'unknownCoverage'  => __('This saved result has no coverage information, so we cannot say your site is clean. Run a new scan.', 'gatetest-health-check'),
         ],
     ]);
 }
@@ -116,7 +126,7 @@ function gatetest_hc_render_admin_page() {
             <?php esc_html_e('Health Check', 'gatetest-health-check'); ?>
         </h1>
         <p class="gatetest-hc-tagline">
-            <?php esc_html_e('Audit your site for security, performance, and quality issues. 30 modules, plain-language report.', 'gatetest-health-check'); ?>
+            <?php esc_html_e('Audit your site for security, performance, and quality issues. 31 modules, plain-language report.', 'gatetest-health-check'); ?>
         </p>
 
         <div class="gatetest-hc-panels">
@@ -144,7 +154,7 @@ function gatetest_hc_render_admin_page() {
                     <?php
                     printf(
                         /* translators: %s: link to the GateTest WordPress page */
-                        esc_html__('Free, no account needed. The full report ($19, one-time) is available at %s.', 'gatetest-health-check'),
+                        esc_html__('Free, no account needed. Details about the full report are at %s.', 'gatetest-health-check'),
                         '<a href="' . esc_url(GATETEST_HC_API_BASE . '/wp') . '" target="_blank" rel="noopener">gatetest.io/wp</a>'
                     );
                     ?>

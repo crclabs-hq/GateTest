@@ -7,10 +7,11 @@
  */
 const BaseModule = require('./base-module');
 const { runLanguageChecks } = require('../core/universal-checker');
+const { isPartialTree } = require('../core/tree-coverage');
 
 class GoModule extends BaseModule {
   constructor() { super('go', 'Go Checks — ignored errors, panics, SQL built with Sprintf, TLS verification off, servers without timeouts, defer in loops'); }
-  async run(result, config) { runLanguageChecks('go', config.projectRoot, result); }
+  async run(result, config) { runLanguageChecks('go', config.projectRoot, result, { incomplete: isPartialTree(config) }); }
 }
 
 module.exports = GoModule;

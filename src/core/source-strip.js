@@ -370,11 +370,17 @@ function splitTopLevel(expr, sep, { angle = false } = {}) {
 // scored 0.2 and slipped under the gate (KI #85's class, on a shell file).
 const HASH_COMMENT_EXT_RE = /\.(?:rb|yml|yaml|toml|ini|cfg|conf|pl|pm|r|env|properties|gitignore|dockerignore)$/i;
 const HASH_COMMENT_BASENAME_RE = /^(?:dockerfile|containerfile|makefile|gnumakefile|gemfile|rakefile|procfile|brewfile|justfile)(?:[-_.].*)?$/i;
+const { maskLanguage } = require('./language-rules/literal-mask');
+const LITERAL_MASK_LANGUAGES = { '.php': 'php', '.rb': 'ruby', '.cs': 'csharp', '.kt': 'kotlin', '.kts': 'kotlin', '.swift': 'swift' };
 function maskSource(sourceText, filePath = '') {
   const text = String(sourceText);
   const base = path.basename(filePath || '');
   const ext = path.extname(base).toLowerCase();
   if (ext === '.py') return stripPythonStringsAndComments(text);
+  // Ruby, PHP, C#, Kotlin and Swift: their own literal grammars (heredocs, %q,
+  // verbatim and interpolated strings), interpolated code kept. One
+  // implementation, registered here so every maskSource caller gets it.
+  if (LITERAL_MASK_LANGUAGES[ext]) return maskLanguage(LITERAL_MASK_LANGUAGES[ext], text);
   const shell = SHELL_EXTENSIONS.includes(ext) || (ext === '' && base !== '' && headIsShellScript(Buffer.from(text.slice(0, SNIFF_BYTES), 'utf8')));
   if (shell) return text.split('\n').map(stripShellLiterals).join('\n');
   if (HASH_COMMENT_EXT_RE.test(base) || HASH_COMMENT_BASENAME_RE.test(base)) return text.split('\n').map(stripLineLiterals).join('\n');

@@ -14,6 +14,7 @@
  * uses). Nothing here reads files: callers pass text.
  */
 'use strict';
+const { honoured } = require('./inline-markers');
 
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/;
@@ -51,7 +52,7 @@ function findRetiredHostHits(source, compiled, skipLine) {
   const hits = [];
   if (!compiled.length) return hits;
   source.split(/\r?\n/).forEach((line, i) => {
-    if (line.includes('retired-ok:') || (skipLine && skipLine(line))) return;
+    if (honoured('retired-ok', line.includes('retired-ok:')) || (skipLine && skipLine(line))) return;
     for (const c of compiled) {
       c.re.lastIndex = 0;
       for (const m of line.matchAll(c.re)) {

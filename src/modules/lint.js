@@ -39,15 +39,11 @@ class LintModule extends BaseModule {
       // gibberish error on every non-JS codebase we scan.
       const jsFiles = this._collectFiles(projectRoot, ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
       if (jsFiles.length > 0) {
-        result.addCheck('lint:eslint-config', false, {
-          // Warning, not error: a missing linter config is setup hygiene,
-          // not a defect in the customer's code. Blocking a fresh repo's
-          // very first scan over "you don't have ESLint yet" teaches
-          // people to distrust the gate (first-run audit 2026-07-23).
-          severity: 'warning',
-          message: 'No ESLint configuration found',
-          suggestion: 'Initialize ESLint: npx eslint --init',
-        });
+        // One note for one fact: no configuration means there was no rule set to judge the JS/TS
+        // source against, so it was NOT linted. A missing linter config is setup hygiene, not a
+        // defect, so it never blocks (first-run audit 2026-07-23); it was a warning-severity
+        // failure before, and the gate outcome is the same: nothing blocks either way.
+        this._notChecked(result, 'No ESLint configuration found, so there was no rule set to judge the JS/TS source against — it was not linted. Initialize ESLint: npx eslint --init');
       } else {
         result.addCheck('lint:eslint-not-applicable', true, {
           severity: 'info',
