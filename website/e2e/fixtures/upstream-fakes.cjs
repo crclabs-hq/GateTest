@@ -14,9 +14,13 @@
  *     with page.route, so the whole round trip runs through the real routes.
  *
  *   https://api.<host of DATABASE_URL>/sql   (the Neon HTTP protocol)
- *     A small database for the queries the sign-in journey makes: the claim
- *     INSERT, the claim lookup and the dashboard's two SELECTs. State is a
- *     JSON file (GATETEST_E2E_FAKE_DB_FILE) so every dev-server process sees
+ *     A small database for the queries the journeys make: the claim INSERT,
+ *     the claim lookup and the dashboard's two SELECTs; the schema ledger read
+ *     every store makes first (app/lib/migrate/require-schema.js), answered
+ *     with the newest migration in migrations/schema, as a migrated database
+ *     would; and the admin_sessions rows every admin sign-in writes and every
+ *     admin request looks up (app/lib/admin-session-store.ts, GT-3.4). State
+ *     is a JSON file (GATETEST_E2E_FAKE_DB_FILE) so every server process sees
  *     the same rows. Any other SELECT answers no rows, any other write answers
  *     zero rows changed, so other pages render their empty state.
  *
@@ -32,6 +36,8 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- a --require preload must be CommonJS
 const fs = require('fs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- a --require preload must be CommonJS
+const path = require('path');
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- a --require preload must be CommonJS
 const { isFixtureServer } = require('./fixture-server.cjs');
 
 // The localhost + `.invalid` rule lives in fixture-server.cjs (one definition,
@@ -46,8 +52,21 @@ function json(body, status = 200) {
 }
 
 function loadDb() {
-  try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { return { scans: [] }; }
+  // No file yet is an empty database (the first query of a run); any other read error is the fake's own fault and is thrown.
+  const text = fs.existsSync(DB_FILE) ? fs.readFileSync(DB_FILE, 'utf8') : '{}';
+  return { scans: [], admin_sessions: [], ...JSON.parse(text) };
 }
+
+/** The newest migration in the schema home: what schema_migrations holds on a migrated database. */
+function latestMigration() {
+  const dir = path.join(__dirname, '..', '..', 'migrations', 'schema');
+  const versions = fs.readdirSync(dir).map((f) => /^(\d+)_.*\.sql$/.exec(f)).filter(Boolean).map((m) => Number(m[1]));
+  if (versions.length === 0) throw new Error(`e2e fake database: no migrations in ${dir}`);
+  return Math.max(...versions);
+}
+
+/** Is this admin_sessions row live now: not revoked and not expired (the store's WHERE). */
+const sessionLive = (row) => row.revoked_at === null && Date.parse(row.expires_at) > Date.now();
 function saveDb(db) {
   fs.writeFileSync(DB_FILE, JSON.stringify(db));
 }
@@ -67,17 +86,53 @@ function valueOf(token, params) {
 
 const asText = (v) => (v === null || v === undefined ? null : typeof v === 'object' ? JSON.stringify(v) : String(v));
 
-function rowsResult(columns, rows) {
+function rowsResult(columns, rows, dataTypeID = 25) {
   return {
     command: 'SELECT',
     rowCount: rows.length,
-    fields: columns.map((name) => ({ name, dataTypeID: 25 })),
+    fields: columns.map((name) => ({ name, dataTypeID })),
     rows: rows.map((r) => columns.map((c) => asText(r[c]))),
   };
 }
 
+const INT4 = 23;
+
+/** The schema ledger and admin_sessions statements; null when `q` is none of them. */
+function schemaOrSessionQuery(q, params) {
+  if (/^SELECT COALESCE\(MAX\(version\), 0\)::int AS version FROM schema_migrations$/i.test(q)) {
+    return rowsResult(['version'], [{ version: latestMigration() }], INT4);
+  }
+  let m = /^INSERT INTO admin_sessions \(([^)]+)\) VALUES \((.+)\)$/i.exec(q);
+  if (m) {
+    const cols = splitList(m[1]);
+    const vals = splitList(m[2]).map((t) => valueOf(t, params));
+    const row = { ...Object.fromEntries(cols.map((c, i) => [c, vals[i]])), created_at: new Date().toISOString(), revoked_at: null };
+    const db = loadDb();
+    db.admin_sessions.push(row);
+    saveDb(db);
+    return { command: 'INSERT', rowCount: 1, fields: [], rows: [] };
+  }
+  if (/^SELECT 1 AS ok FROM admin_sessions WHERE jti = \$1 AND subject = \$2 AND revoked_at IS NULL AND expires_at > NOW\(\) LIMIT 1$/i.test(q)) {
+    const hit = loadDb().admin_sessions.filter((r) => r.jti === params[0] && r.subject === params[1] && sessionLive(r)).slice(0, 1);
+    return rowsResult(['ok'], hit.map(() => ({ ok: 1 })), INT4);
+  }
+  m = /^UPDATE admin_sessions SET revoked_at = NOW\(\) WHERE (jti = \$1 AND )?revoked_at IS NULL( RETURNING jti)?$/i.exec(q);
+  if (m) {
+    const db = loadDb();
+    const now = new Date().toISOString();
+    const hit = db.admin_sessions.filter((r) => r.revoked_at === null && (!m[1] || r.jti === params[0]));
+    for (const r of hit) r.revoked_at = now;
+    saveDb(db);
+    if (m[2]) return { ...rowsResult(['jti'], hit), command: 'UPDATE' };
+    return { command: 'UPDATE', rowCount: hit.length, fields: [], rows: [] };
+  }
+  return null;
+}
+
 function runQuery(query, params) {
   const q = query.replace(/\s+/g, ' ').trim();
+  const known = schemaOrSessionQuery(q, params);
+  if (known) return known;
   let m = /^INSERT INTO scans \(([^)]+)\) VALUES \((.+)\) ON CONFLICT \(id\) DO NOTHING$/i.exec(q);
   if (m) {
     const cols = splitList(m[1]);
