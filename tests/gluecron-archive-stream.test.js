@@ -199,24 +199,29 @@ describe('incremental parser, directly', () => {
 });
 
 describe('error exits release the connection', () => {
-  function cancellable(gz, step = 100) {
+  // stall: after the last chunk the server goes quiet instead of closing, so a
+  // body that ends by itself can never stand in for one the code released. The
+  // error exits must cancel it; only cancel() frees the pending read.
+  function cancellable(gz, step = 100, { stall = false } = {}) {
     const seen = { cancelled: false };
     let off = 0;
+    let release;
+    const quiet = new Promise((r) => { release = r; });
     const stream = new ReadableStream({
       async pull(ctrl) {
         await new Promise((r) => setImmediate(r));
-        if (off >= gz.length) return ctrl.close();
+        if (off >= gz.length) return stall ? quiet : ctrl.close();
         ctrl.enqueue(new Uint8Array(gz.subarray(off, off + step)));
         off += step;
       },
-      cancel() { seen.cancelled = true; },
+      cancel() { seen.cancelled = true; release(); },
     });
     return { seen, res: { ok: true, status: 200, headers: new Headers(), body: stream } };
   }
   const run = (res) => fetchGluecronArchiveSnapshot('o', 'r', 'abc', { baseUrl: 'https://h.test', fetchImpl: async () => res });
 
   it('corrupt gzip: the body is cancelled', async () => {
-    const { seen, res } = cancellable(Buffer.concat([Buffer.from([0x1f, 0x8b, 8, 0]), crypto.randomBytes(200_000)]));
+    const { seen, res } = cancellable(Buffer.concat([Buffer.from([0x1f, 0x8b, 8, 0]), crypto.randomBytes(200_000)]), 100, { stall: true });
     await assert.rejects(run(res), /could not be decompressed/);
     assert.equal(seen.cancelled, true);
   });
@@ -225,7 +230,7 @@ describe('error exits release the connection', () => {
     const orig = TarStreamParser.prototype.push;
     TarStreamParser.prototype.push = () => { throw new Error('boom'); };
     try {
-      const { seen, res } = cancellable(zlib.gzipSync(tarOf([entry(W + 'a.js', T('A'.repeat(300_000)))])), 50);
+      const { seen, res } = cancellable(zlib.gzipSync(tarOf([entry(W + 'a.js', T('A'.repeat(300_000)))])), 50, { stall: true });
       await assert.rejects(run(res), /boom/);
       assert.equal(seen.cancelled, true);
     } finally { TarStreamParser.prototype.push = orig; }
