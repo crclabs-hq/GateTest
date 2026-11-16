@@ -45,7 +45,7 @@ describe('admin input contrast', () => {
   it('every admin text input, textarea and select takes theme colours from --gt-admin-* tokens', () => {
     const rule = css.match(/\.gt-admin-root :is\(input:not\([^{]*\{([^}]*)\}/);
     assert.ok(rule, 'the admin input rule is missing from admin.css');
-    assert.match(rule[1], /background-color:\s*var\(--gt-admin-panel\)/);
+    assert.match(rule[1], /background-color:\s*var\(--gt-admin-field\)/);
     assert.match(rule[1], /color:\s*var\(--gt-admin-ink-1\)/);
     assert.match(rule[1], /border-color:\s*var\(--gt-admin-panel-line\)/);
     assert.match(css, /\.gt-admin-root :is\(input, textarea, select\):focus-visible\s*\{[^}]*outline:\s*2px solid var\(--gt-admin-sky\)/);

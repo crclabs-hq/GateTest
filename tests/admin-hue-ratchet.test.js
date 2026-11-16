@@ -4,8 +4,9 @@
 //
 // History: admin PR #1 (docs/admin-audit/05-synthesis.md §2) pinned a White /
 // Black pair with a teal accent and "no warm hue anywhere". Craig accepted a
-// new direction on 2026-11-16 (DESIGN.md): the admin is DARK ONLY, deep matte
-// navy, frosted-glass panels, Schibsted Grotesk. Amber now has exactly one
+// new direction on 2026-11-16 (DESIGN.md): the admin is DARK ONLY, deep
+// navy, glass panels that catch light (the glossy finish, DESIGN.md as
+// rewritten the same evening), Schibsted Grotesk. Amber now has exactly one
 // job — it marks a finding — and "passed" is blue. This file replaces the
 // old law with the new one (DESIGN.md section 9: rewritten, never deleted).
 //
@@ -14,8 +15,8 @@
 //      definition the browser walk in website/e2e/admin-tokens.spec.ts also
 //      imports), and the DESIGN.md table parser;
 //   2. the token contract in website/app/admin/tokens.css: its palette EQUALS
-//      DESIGN.md's dark-surface table (parsed from that file, so there is one
-//      definition), one palette only, legacy names as pure aliases, WCAG
+//      DESIGN.md's "Grounds and text" table (parsed from that file, so there
+//      is one definition) and its section 4 recipes, one palette only, legacy names as pure aliases, WCAG
 //      contrast on the navy ground and on a glass panel, no green;
 //   3. the amber rule: amber tokens are used only where a selector says
 //      finding / danger / warning, never by accent, nav, focus or a primary
@@ -204,32 +205,76 @@ describe('the colour law (website/app/lib/admin-hue.js)', () => {
 });
 
 describe('DESIGN.md is the one definition of the palette', () => {
-  it('the parser reads both colour tables (control: the real file)', () => {
-    assert.equal(Object.keys(DESIGN.dark).length, 19, 'dark-surface rows in DESIGN.md section 2');
-    assert.equal(DESIGN.dark['--navy-0'], '#03081A');
-    assert.equal(DESIGN.dark['--found-line'], 'rgba(240,138,60,.3)', 'a two-name row keeps its values in order');
-    assert.equal(DESIGN.light['--paper'], '#FFFFFF');
+  it('the parser reads the palette table (control: the real file)', () => {
+    assert.equal(Object.keys(DESIGN.dark).length, 12, 'palette rows the admin keeps, DESIGN.md section 2');
+    assert.equal(DESIGN.dark['--navy-0'], '#030818', '--ground-admin is the admin canvas');
+    assert.equal(DESIGN.dark['--navy-1'], '#040B22', '--ground');
+    assert.equal(DESIGN.dark['--line'], 'rgba(255,255,255,.13)', '--rule is the hairline');
+    assert.deepEqual(Object.keys(DESIGN.unused).sort(), ['--found-hot', '--ground-deep', '--mist'], 'rows the admin has no token for are named, not dropped');
   });
 
   it('a table that is missing, empty or ragged throws instead of reading as a match', () => {
-    assert.throws(() => hue.parseDesignTokens('# nothing'), /no "### Dark surfaces/);
-    assert.throws(() => hue.parseDesignTokens('### Dark surfaces (every page)\n\nno rows\n### Light bands (public marketing pages only)\n| `--a` | `#fff` | x |\n'), /no token rows/);
-    assert.throws(
-      () => hue.parseDesignTokens('### Dark surfaces (every page)\n| `--a` / `--b` | `#fff` | x |\n### Light bands (public marketing pages only)\n| `--a` | `#fff` | x |\n'),
-      /2 names and 1 values/,
-    );
+    const heading = '### Grounds and text (every page)';
+    assert.throws(() => hue.parseDesignTokens('# nothing'), /no "### Grounds and text/);
+    assert.throws(() => hue.parseDesignTokens(`${heading}\n\nno rows\n## next\n`), /no token rows/);
+    assert.throws(() => hue.parseDesignTokens(`${heading}\n| \`--a\` / \`--b\` | \`#fff\` | x |\n`), /2 names and 1 values/);
   });
 });
 
 describe('token contract (website/app/admin/tokens.css)', () => {
-  it('the admin palette equals DESIGN.md section 2 "Dark surfaces", token for token', () => {
-    assert.ok(Object.keys(ROOT_TOKENS).length > 40, 'anti-vacuity: the :root block was read');
+  it('the admin palette equals DESIGN.md section 2 "Grounds and text", token for token', () => {
+    assert.ok(Object.keys(ROOT_TOKENS).length > 60, 'anti-vacuity: the :root block was read');
     for (const [name, value] of Object.entries(DESIGN.dark)) {
       const mine = ROOT_TOKENS[hue.adminTokenName(name)];
       assert.ok(mine, `${hue.adminTokenName(name)} is missing from tokens.css`);
       assert.ok(sameColour(mine, value), `${hue.adminTokenName(name)}: tokens.css has ${mine}, DESIGN.md has ${value}`);
     }
     assert.doesNotMatch(tokensCss, /prefers-color-scheme|data-theme/, 'no second theme block: the OS preference cannot change the palette');
+  });
+
+  // The recipes of sections 3, 4 and 8 are not in the table, so each is pinned
+  // as a fragment that must appear, whitespace and leading zeros aside, in BOTH
+  // DESIGN.md and tokens.css. Change one and this fails until the other follows.
+  it('the glass, lacquer, lit-pill, mark and headline recipes in tokens.css are DESIGN.md\'s, fragment for fragment', () => {
+    const norm = (t) => t.toLowerCase().replace(/\s+/g, '').replace(/(?<![\d])0\./g, '.');
+    const design = norm(fs.readFileSync(path.join(ROOT, 'DESIGN.md'), 'utf8'));
+    const mine = norm(tokensCss);
+    const fragments = [
+      'rgba(255,255,255,.15)0,rgba(255,255,255,.055)36%,rgba(255,255,255,.022)100%', // admin glass fill
+      'blur(26px)saturate(170%)',
+      '#ffffff28%,#a9c4ff100%', // headline gradient
+      'rgba(255,255,255,.085),rgba(255,255,255,.02)', // rail
+      'rgba(125,166,255,.5),rgba(36,99,235,.34)', // lit pill
+      'rgba(157,187,255,.5)', // lit pill border
+      'rgba(10,22,58,.78),rgba(3,8,26,.6)', // top bar
+      '#7da6ff0,#2463eb55%,#163fae100%', // brand tile
+      '#7da6ff0,#2f6bf048%,#1b4fcf100%', // lacquered blue
+      'inset0 1px0rgba(255,255,255,.65),inset0-3px8pxrgba(3,8,26,.35),0 14px36px-10pxrgba(61,116,245,.95)',
+      'rgba(255,255,255,.16),rgba(255,255,255,.04)', // glass secondary
+      'rgba(3,8,26,.5)', // text field fill
+      'inset0 2px6pxrgba(0,0,0,.5),0 1px0rgba(255,255,255,.12)',
+      '0 0 0 3px rgba(61,116,245,.4)'.replace(/ /g, ''), // focus ring
+      'circleat32%28%,#dce8ff0,#3d74f548%,#1b3fa8100%', // the passed orb
+      '0 0 10px rgba(61,116,245,.95)'.replace(/ /g, ''),
+      '0 0 8px rgba(185,198,228,.45)'.replace(/ /g, ''), // the ring glow
+      'rgba(61,116,245,.34)0,transparent62%', // admin ground glow
+      'rgba(36,99,235,.2)0,transparent62%',
+    ];
+    for (const raw of fragments) {
+      const f = norm(raw);
+      assert.ok(design.includes(f), `DESIGN.md no longer carries ${raw}`);
+      assert.ok(mine.includes(f), `tokens.css does not carry DESIGN.md's ${raw}`);
+    }
+    // DESIGN.md gives these admin values in prose (".17 / .04 at 14% / 0 at 26%", ".48, .06 and -26px"), not as a literal.
+    for (const raw of [
+      'rgba(255,255,255,.17)0,rgba(255,255,255,.04)14%,rgba(255,255,255,0)26%',
+      'inset0 1px0var(--gt-admin-panel-top),inset0-1px0var(--gt-admin-panel-foot)',
+      '0 40px80px-34pxrgba(0,0,0,.85),0 0 70px-26pxrgba(61,116,245,.5)',
+    ]) assert.ok(mine.includes(norm(raw)), `tokens.css lost ${raw}`);
+    assert.match(design, /\.17\/\.04at14%\/0at26%/, 'DESIGN.md still gives the card sheen as .17 / .04 at 14% / 0 at 26%');
+    assert.match(design, /with`\.48`,`\.06`and`-26px`/, 'DESIGN.md still gives the admin shadow as .48, .06 and -26px');
+    assert.match(mine, /--gt-admin-panel-top:rgba\(255,255,255,\.48\)/);
+    assert.match(mine, /--gt-admin-panel-foot:rgba\(255,255,255,\.06\)/);
   });
 
   it('control: a drifted value is caught by the same comparison', () => {
@@ -268,32 +313,65 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     }
   });
 
-  it('text and marks meet contrast on the navy ground and on a glass panel (DESIGN.md section 2)', () => {
+  // DESIGN.md section 7 computes this table from the same values. The numbers
+  // are pinned to two places so a token change that costs contrast fails here,
+  // and the placement rules (ink-3 never on glass, amber and sky never at the
+  // glow peak, only ink and white under the sheen) are what keeps the rest legal.
+  it('text and marks meet contrast on the ground and on glass, and the DESIGN.md placement rules hold (section 7)', () => {
     const ground = token('navy-0');
-    const panel = hue.compositeOver(token('panel'), token('navy-1'));
-    const hover = hue.compositeOver(token('hover'), token('navy-1'));
-    const ratio = (fg, bg) => hue.contrastRatio(hue.compositeOver(fg, bg) || fg, bg);
-    for (const [label, bg] of [['navy-0', ground], ['panel', panel], ['hover', hover]]) {
-      assert.ok(ratio(token('ink'), bg) >= 7, `ink on ${label}`);
-      assert.ok(ratio(token('ink-2'), bg) >= 7, `ink-2 on ${label}`);
-      assert.ok(ratio(token('ink-3'), bg) >= 4.5, `ink-3 on ${label}`);
-      assert.ok(ratio(token('found-ink'), bg) >= 4.5, `found-ink on ${label}`);
-      assert.ok(ratio(token('sky'), bg) >= 4.5, `sky on ${label}`);
-      assert.ok(ratio(token('warn'), bg) >= 4.5, `warn on ${label}`);
-    }
-    for (const mark of ['blue-mark', 'found', 'warn']) {
-      assert.ok(hue.contrastRatio(token(mark), ground) >= 3, `${mark} mark on navy-0`);
-    }
-    // The pairs the shell paints: current nav, primary button, filled danger, badges.
-    const sel = hue.compositeOver(token('sel'), token('navy-1'));
-    assert.ok(hue.contrastRatio(token('white'), sel) >= 7, 'white on the current-nav tint');
-    assert.ok(hue.contrastRatio(token('navy-2'), token('white')) >= 7, 'primary button text on its white fill');
-    assert.ok(hue.contrastRatio(token('navy-0'), token('sky')) >= 4.5, 'accent-fg on sky');
+    const white = (a) => `rgba(255, 255, 255, ${a})`;
+    const lightest = hue.compositeOver(white(0.15), ground);
+    const darkest = hue.compositeOver(white(0.022), ground);
+    const sheen = hue.compositeOver(white(0.17), lightest);
+    const peak = hue.compositeOver('rgba(61, 116, 245, 0.34)', ground);
+    const peakGlass = hue.compositeOver(white(0.15), peak);
+    const r = (fg, bg) => Math.round(hue.contrastRatio(token(fg), bg) * 100) / 100;
+    const base = hue.parseColor(ground);
+    // Exact pins, computed 2026-11-17 from the values in tokens.css.
+    assert.deepEqual(['ink', 'ink-2', 'ink-3', 'found-ink', 'sky', 'warn'].map((n) => r(n, base)), [18.45, 11.66, 7.18, 9.93, 10.44, 10.26], 'on the admin ground');
+    assert.deepEqual(['ink', 'ink-2', 'ink-3', 'found-ink', 'sky', 'warn'].map((n) => r(n, darkest)), [17.82, 11.26, 6.93, 9.59, 10.09, 9.91], 'on the darkest glass');
+    assert.deepEqual(['ink', 'ink-2', 'ink-3', 'found-ink', 'sky', 'warn'].map((n) => r(n, lightest)), [12.66, 8, 4.93, 6.82, 7.17, 7.04], 'on the lightest plain glass');
+    assert.deepEqual(['ink', 'ink-2', 'ink-3', 'found-ink', 'sky', 'warn'].map((n) => r(n, sheen)), [7.35, 4.64, 2.86, 3.95, 4.16, 4.09], 'under the sheen corner');
+    assert.deepEqual(['ink', 'ink-2', 'ink-3', 'found-ink', 'sky', 'warn'].map((n) => r(n, peakGlass)), [7.75, 4.9, 3.02, 4.17, 4.39, 4.31], 'at the glow peak, no sheen');
+    // The rules those numbers force.
+    assert.ok(r('ink-3', base) >= 7, 'ink-3 is for the ground');
+    assert.ok(r('ink-3', peakGlass) < 4.5 && r('ink-3', sheen) < 4.5, 'ink-3 fails on glass at the glow peak and under the sheen: it is never used on a plate');
+    for (const n of ['ink', 'ink-2', 'found-ink', 'sky', 'warn']) assert.ok(r(n, lightest) >= 4.5, `${n} on the lightest plain glass`);
+    for (const n of ['found-ink', 'sky']) assert.ok(r(n, peakGlass) < 4.5, `${n} fails at the glow peak: it is never placed over one`);
+    assert.ok(r('ink', sheen) >= 7 && r('ink-2', sheen) >= 4.5, 'only ink (and white) are safe in the sheen corner; ink-2 is at the edge');
+    // Marks: a flat blue-mark fails the 3:1 floor near the top of a plate, so passed is the orb, 10px or more.
+    assert.ok(r('blue-mark', lightest) >= 3 && r('blue-mark', peakGlass) < 3, 'flat blue-mark fails at the glow peak: passed is never drawn flat on glass');
+    for (const mark of ['found', 'warn']) assert.ok(r(mark, lightest) >= 3, `${mark} mark on the lightest plain glass`);
+    // The pairs the shell paints.
+    const litTop = hue.compositeOver('rgba(125, 166, 255, 0.5)', hue.compositeOver('rgba(255, 255, 255, 0.085)', ground));
+    assert.ok(hue.contrastRatio(token('white'), litTop) >= 4.5, 'white on the lightest stop of the lit pill');
+    assert.ok(hue.contrastRatio(token('white'), '#2f6bf0') >= 4.5, 'white on the lacquer where the label sits (mid stop)');
     assert.ok(hue.contrastRatio(token('navy-0'), token('found')) >= 4.5, 'navy text on a solid found fill');
     assert.ok(hue.contrastRatio(token('navy-0'), token('warn')) >= 4.5, 'navy text on a solid warn fill');
-    const foundFill = hue.compositeOver(token('found-fill'), token('navy-1'));
-    assert.ok(hue.contrastRatio(token('found-ink'), foundFill) >= 4.5, 'found-ink on found-fill');
+    const foundFill = hue.compositeOver(token('found-fill'), hue.compositeOver(white(0.055), ground));
+    assert.ok(hue.contrastRatio(token('found-ink'), foundFill) >= 4.5, 'found-ink on found-fill over glass');
+    const sel = hue.compositeOver(token('sel'), hue.compositeOver(white(0.055), ground));
     assert.ok(hue.contrastRatio(token('sky'), sel) >= 4.5, 'sky on the selected tint (ok badge)');
+    const field = hue.compositeOver('rgba(3, 8, 26, 0.5)', lightest);
+    assert.ok(hue.contrastRatio(token('ink'), field) >= 7 && hue.contrastRatio(token('ink-3'), field) >= 4.5, 'typed text and the placeholder on a field');
+  });
+
+  it('control: the same pins fail when a token loses contrast', () => {
+    const lightest = hue.compositeOver('rgba(255, 255, 255, 0.15)', token('navy-0'));
+    assert.equal(Math.round(hue.contrastRatio('#8e9bba', lightest) * 100) / 100, 4.93, 'the real ink-3 value reproduces its pin');
+    assert.notEqual(Math.round(hue.contrastRatio('#7a86a3', lightest) * 100) / 100, 4.93, 'a dimmer ink-3 moves the number');
+  });
+
+  it('no admin rule sets small text in ink-3 inside a glass plate: ink-3 is for disabled controls, placeholders and the ground', () => {
+    const uses = [];
+    for (const file of adminSources().filter((f) => f.endsWith('.css') && notConsole(f))) {
+      const css = read(file).replace(/\/\*[\s\S]*?\*\//g, '');
+      for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (/(?:^|;|\s)color:\s*var\(--gt-admin-ink-3\)/.test(m[2])) uses.push(`${rel(file)}: ${m[1].trim().replace(/\s+/g, ' ')}`);
+      }
+    }
+    const allowed = /:disabled|::placeholder|placeholder|\[disabled\]/;
+    assert.deepEqual(uses.filter((u) => !allowed.test(u)), []);
   });
 
   it('control: the contrast comparison fails a known-bad pair', () => {
@@ -330,25 +408,47 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     assert.equal(ROOT_TOKENS['--gt-admin-accent'], 'var(--gt-admin-sky)', 'the accent is sky, never an amber token');
   });
 
-  it('the shell follows DESIGN.md: navy gradient canvas, translucent rail and top bar, glass panels, pill badges', () => {
+  it('the shell follows DESIGN.md: navy ground under blue glows, glass rail and top bar, lit active pill, glass panels, pill badges', () => {
     const rule = (css, sel) => {
       const m = css.match(new RegExp(`${sel.replace(/[.[\]()]/g, '\\$&')} \\{([^}]*)\\}`));
       assert.ok(m, `${sel} rule missing`);
       return m[1];
     };
-    assert.match(rule(adminCss, '.gt-admin-root'), /linear-gradient\(180deg, var\(--gt-admin-navy-0\)[^;]*var\(--gt-admin-navy-1\)/);
-    assert.match(rule(adminCss, '.gt-admin-sidebar'), /background:\s*var\(--gt-admin-rail\)/);
-    assert.match(rule(adminCss, '.gt-admin-topbar'), /background:\s*var\(--gt-admin-bar\)/);
-    assert.match(rule(adminCss, '.gt-admin-topbar'), /backdrop-filter:\s*blur\(/);
-    assert.match(rule(adminCss, '.gt-admin-nav-link[aria-current="page"]'), /background:\s*var\(--gt-admin-sel\)/);
-    assert.match(rule(adminCss, '.gt-admin-nav-link[aria-current="page"]'), /color:\s*var\(--gt-admin-white\)/);
+    const root = rule(adminCss, '.gt-admin-root');
+    assert.match(root, /background:\s*var\(--gt-admin-glow-a\),\s*var\(--gt-admin-glow-b\),\s*var\(--gt-admin-navy-0\)/);
+    assert.match(root, /background-attachment:\s*fixed/);
+    const rail = rule(adminCss, '.gt-admin-sidebar');
+    assert.match(rail, /background:\s*var\(--gt-admin-rail\)/);
+    assert.match(rail, /backdrop-filter:\s*blur\(24px\) saturate\(160%\)/);
+    assert.match(rail, /border-right:\s*1px solid var\(--gt-admin-rail-line\)/);
+    const bar = rule(adminCss, '.gt-admin-topbar');
+    assert.match(bar, /background:\s*var\(--gt-admin-bar\)/);
+    assert.match(bar, /backdrop-filter:\s*blur\(22px\) saturate\(160%\)/);
+    const link = rule(adminCss, '.gt-admin-nav-link');
+    assert.match(link, /min-height:\s*36px/);
+    assert.match(link, /border-radius:\s*var\(--gt-admin-radius-pill\)/, 'items are pills');
+    const lit = rule(adminCss, '.gt-admin-nav-link[aria-current="page"]');
+    assert.match(lit, /background:\s*var\(--gt-admin-lit-fill\)/);
+    assert.match(lit, /border-color:\s*var\(--gt-admin-lit-line\)/);
+    assert.match(lit, /box-shadow:\s*var\(--gt-admin-lit-shadow\)/);
+    assert.match(lit, /color:\s*var\(--gt-admin-white\)/);
+    assert.match(rule(adminCss, '.gt-admin-brand-mark'), /background:\s*var\(--gt-admin-brand-fill\)/);
     for (const panel of ['.gt-admin-card', '.gt-admin-liveops']) {
       const body = rule(adminCss, panel);
-      assert.match(body, /background:\s*var\(--gt-admin-panel\)/, panel);
+      assert.match(body, /background:\s*var\(--gt-admin-glass\)/, panel);
       assert.match(body, /border:\s*1px solid var\(--gt-admin-panel-line\)/, panel);
       assert.match(body, /border-radius:\s*var\(--gt-admin-radius-panel\)/, panel);
       assert.match(body, /box-shadow:\s*var\(--gt-admin-glass-shadow\)/, panel);
-      assert.match(body, /backdrop-filter:\s*blur\(/, panel);
+      assert.match(body, /backdrop-filter:\s*var\(--gt-admin-blur\)/, panel);
+    }
+    // The page title, and only the page title, carries the headline gradient.
+    const title = rule(adminCss, '.gt-admin-root .gt-admin-page h1');
+    assert.match(title, /background:\s*var\(--gt-admin-g-text\)/);
+    assert.match(title, /background-clip:\s*text/);
+    assert.match(title, /font-size:\s*clamp\(34px, 4vw, 52px\)/);
+    for (const file of adminSources().filter((f) => notConsole(f))) {
+      const n = (read(file).match(/var\(--gt-admin-g-text\)/g) || []).length;
+      assert.equal(n, rel(file) === 'admin.css' ? 1 : 0, `${rel(file)}: the headline gradient is used on the page title only`);
     }
     assert.match(rule(adminCss, '.gt-admin-badge'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
     // The tile grid is a figure row: ruled, no fill and no box per figure.
@@ -360,11 +460,18 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     assert.match(adminCss, /@media \(max-width: 760px\) \{[\s\S]*\.gt-admin-sidebar \{[^}]*flex-direction:\s*row/);
   });
 
-  it('the dots draw state by shape: passed circle, found square, warning diamond, not checked ring', () => {
-    assert.match(adminCss, /\.gt-admin-dot\.ok \{[^}]*background:\s*var\(--gt-admin-blue-mark\)/);
-    assert.match(adminCss, /\.gt-admin-dot\.bad \{[^}]*background:\s*var\(--gt-admin-found\)[^}]*border-radius:\s*2px/);
+  it('control: the shell checks reject a matte shell (a flat rail and a plain tint are not the lit pill)', () => {
+    const matteLink = '.gt-admin-nav-link[aria-current="page"] { background: var(--gt-admin-sel); color: var(--gt-admin-white); }';
+    assert.doesNotMatch(matteLink, /background:\s*var\(--gt-admin-lit-fill\)/);
+    assert.doesNotMatch('.gt-admin-card { background: var(--gt-admin-panel); }', /background:\s*var\(--gt-admin-glass\)/);
+  });
+
+  it('the dots draw state by shape: passed orb, found square, warning diamond, not checked ring', () => {
+    assert.match(adminCss, /\.gt-admin-dot\.ok \{[^}]*background:\s*var\(--gt-admin-orb\)[^}]*box-shadow:\s*var\(--gt-admin-orb-glow\)/);
+    assert.match(adminCss, /\.gt-admin-dot\.bad \{[^}]*var\(--gt-admin-found\)[^}]*border-radius:\s*2px/);
     assert.match(adminCss, /\.gt-admin-dot\.warn \{[^}]*background:\s*var\(--gt-admin-warn\)[^}]*rotate\(45deg\)/);
-    assert.match(adminCss, /\.gt-admin-dot \{[^}]*background:\s*transparent;[^}]*border:\s*1\.5px solid var\(--gt-admin-ink-3\)/);
+    assert.match(adminCss, /\.gt-admin-dot \{[^}]*width:\s*0\.625rem[^}]*background:\s*transparent;[^}]*border:\s*1\.5px solid var\(--gt-admin-ink-2\)/, 'a hollow ring, 10px');
+    assert.match(adminCss, /\.gt-admin-dot\.bad \{[^}]*color-mix\(in srgb, var\(--gt-admin-found\)/, 'the lit square is built from the amber token, so amber stays in the amber tokens');
   });
 
   it('no primary button sets its own colour inline (an inline style beats the token rule and could paint ink on ink)', () => {
@@ -404,25 +511,32 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     assert.deepEqual(offenders, [], 'drop the inline background/color — .gt-admin-scope .btn-primary is the one definition');
   });
 
-  it('primary buttons are white pills with navy-2 text, never the accent, blue-as-text or amber', () => {
+  it('primary buttons are lacquered blue pills with white text and a sheen, never the accent, amber or a flat white fill', () => {
     const body = (css, sel) => css.match(new RegExp(`${sel.replace(/[.[\]()]/g, '\\$&')} \\{([^}]*)\\}`))[1];
-    for (const sel of ['.gt-admin-scope .btn-primary', '.gt-admin-btn-primary']) {
-      const rule = body(tokensCss, sel);
-      assert.match(rule, /background:\s*var\(--gt-admin-white\)/, sel);
-      assert.match(rule, /color:\s*var\(--gt-admin-navy-2\)/, sel);
-      assert.doesNotMatch(rule, /accent|sky|found|warn|blue/, `${sel} must not borrow a colour role`);
-    }
-    // The secrets panel's own primary button follows the same rule, through tokens.
-    const secrets = rel => read(ADMIN, ...rel.split('/'));
+    const primary = body(tokensCss, '.gt-admin-btn-primary');
+    assert.match(primary, /background:\s*var\(--gt-admin-lacquer-fill\)/);
+    assert.match(primary, /border:\s*1px solid var\(--gt-admin-lacquer-line\)/);
+    assert.match(primary, /box-shadow:\s*var\(--gt-admin-lacquer-shadow\)/);
+    assert.match(primary, /color:\s*var\(--gt-admin-white\)/);
+    assert.match(primary, /overflow:\s*hidden/, 'the sheen is clipped to the pill');
+    assert.match(primary, /border-radius:\s*var\(--gt-admin-radius-pill\)/);
+    assert.match(primary, /min-height:\s*38px/);
+    assert.match(tokensCss, /\.gt-admin-scope :is\(\.btn-primary, \.gt-admin-btn-primary\)::after \{[^}]*left:\s*-60%[^}]*width:\s*45%[^}]*skewX\(-18deg\)[^}]*600ms cubic-bezier\(0\.2, 0\.8, 0\.2, 1\)/);
+    assert.match(tokensCss, /:is\(\.btn-primary, \.gt-admin-btn-primary\):is\(:hover, :focus-visible\):not\(:disabled\)::after \{ left: 120%; \}/);
+    assert.match(tokensCss, /@media \(prefers-reduced-motion: reduce\) \{[^}]*::after \{ display: none; \}/, 'the sweep is removed under reduced motion');
+    assert.doesNotMatch(primary, /accent|sky|found|warn/, 'no colour role borrowed');
+    // The secrets panel's own primary button is the same lacquer, through tokens.
+    const secrets = (relative) => read(ADMIN, ...relative.split('/'));
     const gs = body(secrets('secrets/secrets.css'), '.gs-btn.primary');
-    assert.match(gs, /background:\s*var\(--gt-admin-white\)/);
-    assert.match(gs, /color:\s*var\(--gt-admin-navy-2\)/);
-    assert.doesNotMatch(gs, /accent|sky|found|warn|blue/);
+    assert.match(gs, /background:\s*var\(--gt-admin-lacquer-fill\)/);
+    assert.match(gs, /color:\s*var\(--gt-admin-white\)/);
+    assert.doesNotMatch(gs, /accent|sky|found|warn/);
     assert.match(body(secrets('secrets/secrets.css'), '.gs-btn'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
+    assert.match(body(secrets('secrets/secrets.css'), '.gs-btn'), /background:\s*var\(--gt-admin-secondary-fill\)/, 'glass secondary');
+    assert.match(body(tokensCss, '.gt-admin-btn'), /background:\s*var\(--gt-admin-secondary-fill\)/, 'glass secondary');
     // Passed marks are the blue mark, not the accent alias (DESIGN.md: blue means passed).
     assert.match(secrets('_ui/primitives.css'), /\.gt-mk\[data-mark="pass"\] \{ color: var\(--gt-admin-blue-mark\); \}/);
     assert.match(secrets('secrets/secrets.css'), /\.gs-mark\.dot\.accent \{ background: var\(--gt-admin-blue-mark\); \}/);
-    assert.match(body(tokensCss, '.gt-admin-scope .btn-primary'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
     assert.match(body(tokensCss, '.gt-admin-btn'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
   });
 });

@@ -232,37 +232,55 @@ const FINDING_SELECTORS = Object.freeze([
 ]);
 
 /**
- * Read DESIGN.md's colour tables. Returns {dark, light}, each a map of the
- * table's token name (`--navy-0`) to its value string (`#03081A`), for the
- * "Dark surfaces" and "Light bands" tables of section 2. A row that names two
- * tokens (`--found-fill` / `--found-line`) carries two values in the same
- * order. Throws when a table is missing or empty: a parser that read nothing
- * must not look like a palette that matches.
+ * DESIGN.md section 2 names two grounds differently from the admin tokens:
+ * `--ground-admin` is the admin canvas (`--gt-admin-navy-0`) and `--ground`
+ * the public ground the admin keeps as `--gt-admin-navy-1`; `--rule` is the
+ * hairline (`--gt-admin-line`). Every other row keeps its name.
+ */
+const ADMIN_NAME_FOR_DESIGN = Object.freeze({ '--ground-admin': '--navy-0', '--ground': '--navy-1', '--rule': '--line' });
+
+/**
+ * Rows of the table the admin deliberately has no token for (public image
+ * bands, and the found tally figure the admin does not draw). A row that is
+ * neither mapped nor listed here is required of tokens.css under its own
+ * name, so a new DESIGN.md token cannot be silently ignored by the admin.
+ */
+const NOT_IN_ADMIN = Object.freeze(['--ground-deep', '--mist', '--found-hot']);
+
+/**
+ * Read DESIGN.md's palette table, "### Grounds and text (every page)" of
+ * section 2. Returns {dark, unused}: `dark` maps each admin token's table name
+ * (`--navy-0`, via ADMIN_NAME_FOR_DESIGN) to its value string (`#030818`);
+ * `unused` holds the rows in NOT_IN_ADMIN. A row that names two tokens
+ * (`--a` / `--b`) carries two values in the same order. Throws when the table
+ * is missing, empty or ragged: a parser that read nothing must not look like
+ * a palette that matches.
  * @param {string} markdown
- * @returns {{dark: Record<string,string>, light: Record<string,string>}}
+ * @returns {{dark: Record<string,string>, unused: Record<string,string>}}
  */
 function parseDesignTokens(markdown) {
-  const table = (heading) => {
-    const start = markdown.indexOf(heading);
-    if (start === -1) throw new Error(`DESIGN.md has no "${heading}" table`);
-    const rest = markdown.slice(start + heading.length);
-    const end = rest.search(/^#{2,3} /m);
-    const body = end === -1 ? rest : rest.slice(0, end);
-    const out = {};
-    for (const line of body.split('\n')) {
-      const cells = line.split('|').map((c) => c.trim());
-      if (cells.length < 4 || !cells[1].startsWith('`--')) continue;
-      const names = cells[1].split(' / ').map((n) => n.replace(/`/g, '').trim());
-      const values = cells[2].split(' / ').map((v) => v.replace(/`/g, '').trim());
-      if (names.length !== values.length) throw new Error(`DESIGN.md row "${cells[1]}" has ${names.length} names and ${values.length} values`);
-      names.forEach((n, i) => {
-        out[n] = values[i];
-      });
-    }
-    if (Object.keys(out).length === 0) throw new Error(`DESIGN.md "${heading}" table has no token rows`);
-    return out;
-  };
-  return { dark: table('### Dark surfaces (every page)'), light: table('### Light bands (public marketing pages only)') };
+  const heading = '### Grounds and text (every page)';
+  const start = markdown.indexOf(heading);
+  if (start === -1) throw new Error(`DESIGN.md has no "${heading}" table`);
+  const rest = markdown.slice(start + heading.length);
+  const end = rest.search(/^#{2,3} /m);
+  const body = end === -1 ? rest : rest.slice(0, end);
+  const dark = {};
+  const unused = {};
+  for (const line of body.split('\n')) {
+    const cells = line.split('|').map((c) => c.trim());
+    if (cells.length < 4 || !cells[1].startsWith('`--')) continue;
+    const names = cells[1].split(' / ').map((n) => n.replace(/`/g, '').trim());
+    const values = cells[2].split(' / ').map((v) => v.replace(/`/g, '').trim());
+    if (names.length !== values.length) throw new Error(`DESIGN.md row "${cells[1]}" has ${names.length} names and ${values.length} values`);
+    names.forEach((n, i) => {
+      if (NOT_IN_ADMIN.includes(n)) unused[n] = values[i];
+      else if (ADMIN_NAME_FOR_DESIGN[n]) dark[ADMIN_NAME_FOR_DESIGN[n]] = values[i];
+      else dark[n] = values[i];
+    });
+  }
+  if (Object.keys(dark).length === 0) throw new Error(`DESIGN.md "${heading}" table has no token rows`);
+  return { dark, unused };
 }
 
 /** The admin custom property for a DESIGN.md token name: `--navy-0` becomes `--gt-admin-navy-0`. */

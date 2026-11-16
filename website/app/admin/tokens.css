@@ -1,66 +1,109 @@
 /**
- * Admin design tokens — DESIGN.md (accepted 2026-11-16) applied to the
- * owner console.
+ * Admin design tokens: DESIGN.md (glossy finish, accepted 2026-11-16) applied
+ * to the owner console.
  *
- * THE LAW: the admin is dark only, one palette, matte deep navy. The values
- * in the first block are DESIGN.md section 2 "Dark surfaces", one for one;
- * tests/admin-hue-ratchet.test.js parses that table and fails if a value
- * drifts (DESIGN.md is the one definition). Amber means a finding and
- * nothing else: it appears only through the found / found-ink / found-fill /
- * found-line / warn tokens, on elements that carry a finding, a danger or a
- * warning. It is never an accent, a hover, a nav state, a focus ring or a
- * primary button. There is no green: "passed" is blue. State is carried by
- * shape as well as colour (passed = filled circle, found = filled square,
- * warning = square turned 45 degrees, not checked = hollow ring).
+ * THE LAW: the admin is dark only, one palette: deep navy ground, glass
+ * panels that catch light, lacquered buttons, glossy state marks, a blue
+ * under-glow. The first block is DESIGN.md section 2 "Grounds and text" and
+ * the section 4 recipes, one for one; tests/admin-hue-ratchet.test.js parses
+ * that table and fails if a value drifts (DESIGN.md is the one definition).
+ * Amber means a finding and nothing else: it appears only through the found /
+ * found-ink / found-fill / found-line / warn tokens, on elements that carry a
+ * finding, a danger or a warning. It is never an accent, a hover, a nav state,
+ * a focus ring or a primary button. There is no green: "passed" is blue.
+ * State is carried by shape as well as colour (passed = filled circle, found =
+ * filled square, warning = square turned 45 degrees, not checked = hollow
+ * ring).
  *
  * Structure:
  *   1. The palette, on the bare :root, named --gt-admin-<DESIGN.md token>
- *   2. Tokens DESIGN.md describes but its table does not list (derived)
+ *   2. Glass, lacquer, lit-pill and mark recipes (DESIGN.md section 4)
  *   3. Legacy --gt-admin-* names as pure aliases (never values)
  *   4. The admin scope: fonts, site-wide semantic tokens re-pointed, shared
- *      focus ring, the primary button, legacy warm utilities, buttons and
- *      callouts
+ *      focus ring, the lacquered primary button, legacy warm utilities,
+ *      buttons and callouts
  *
  * This file is the only place a colour literal may be written in the admin
  * (tests/no-hardcoded-color-literals.test.js).
  */
 
 :root {
-  /* DESIGN.md section 2, Dark surfaces. */
-  --gt-admin-navy-0: #03081a;
-  --gt-admin-navy-1: #04102e;
+  /* DESIGN.md section 2, Grounds and text. navy-0 is --ground-admin, navy-1
+     is --ground; navy-2 is the lacquer text colour of section 4. */
+  --gt-admin-navy-0: #030818;
+  --gt-admin-navy-1: #040b22;
   --gt-admin-navy-2: #06153a;
-  --gt-admin-panel: rgba(255, 255, 255, 0.045);
-  --gt-admin-panel-line: rgba(255, 255, 255, 0.12);
-  --gt-admin-panel-top: rgba(255, 255, 255, 0.1);
-  --gt-admin-line: rgba(255, 255, 255, 0.09);
-  --gt-admin-line-2: rgba(255, 255, 255, 0.18);
+  --gt-admin-line: rgba(255, 255, 255, 0.13);
   --gt-admin-ink: #f2f6ff;
-  --gt-admin-ink-2: #b4c2e0;
+  --gt-admin-ink-2: #b9c6e4;
   --gt-admin-ink-3: #8e9bba;
   --gt-admin-blue: #2463eb;
   --gt-admin-blue-mark: #3d74f5;
   --gt-admin-sky: #9dbbff;
   --gt-admin-found: #f08a3c;
   --gt-admin-found-ink: #f5a562;
-  --gt-admin-found-fill: rgba(240, 138, 60, 0.08);
-  --gt-admin-found-line: rgba(240, 138, 60, 0.3);
   --gt-admin-warn: #e3b341;
 
-  /* Derived from the table, not listed in it (DESIGN.md sections 2 and 4). */
-  --gt-admin-white: #ffffff; /* primary button on dark */
-  --gt-admin-sel: rgba(61, 116, 245, 0.2); /* blue-mark at 20%: current nav, selected row */
-  --gt-admin-hover: rgba(255, 255, 255, 0.06); /* hovered row, raised inner block */
-  --gt-admin-rail: rgba(255, 255, 255, 0.03); /* the quiet strip the nav sits on */
-  --gt-admin-bar: rgba(3, 8, 26, 0.72); /* navy-0, translucent, under the top bar's blur */
-  --gt-admin-btn-line: rgba(255, 255, 255, 0.4); /* secondary button outline */
+  /* Admin-only values the table does not list (DESIGN.md sections 2 and 4). */
+  --gt-admin-line-2: rgba(255, 255, 255, 0.19); /* glass border, and the rule over a figure row */
+  --gt-admin-found-fill: rgba(240, 138, 60, 0.08);
+  --gt-admin-found-line: rgba(240, 138, 60, 0.3);
+  --gt-admin-white: #ffffff;
+  --gt-admin-sel: rgba(61, 116, 245, 0.2); /* blue-mark at 20%: selected row, ok badge */
+  --gt-admin-hover: rgba(255, 255, 255, 0.07); /* hovered row, raised inner block */
+  --gt-admin-panel: rgba(255, 255, 255, 0.055); /* flat glass, for chips and inner blocks */
+  --gt-admin-panel-line: var(--gt-admin-line-2);
+  --gt-admin-panel-top: rgba(255, 255, 255, 0.48); /* the lit top edge */
+  --gt-admin-panel-foot: rgba(255, 255, 255, 0.06);
   --gt-admin-overlay: rgba(3, 8, 26, 0.72);
-  --gt-admin-shadow: 0 40px 80px -40px rgba(3, 8, 26, 0.8);
-  --gt-admin-glass-shadow: inset 0 1px 0 var(--gt-admin-panel-top), var(--gt-admin-shadow);
+  --gt-admin-btn-line: rgba(255, 255, 255, 0.3); /* glass secondary outline */
 
-  /* DESIGN.md radius scale: pills, panels, small inner blocks. Nothing else. */
+  /* Ground light: two soft blue glows over navy-0, fixed to the viewport. */
+  --gt-admin-glow-a: radial-gradient(1000px 560px at 82% -8%, rgba(61, 116, 245, 0.34) 0, transparent 62%);
+  --gt-admin-glow-b: radial-gradient(760px 520px at 0% 100%, rgba(36, 99, 235, 0.2) 0, transparent 62%);
+
+  /* The glass surface: fill with the corner sheen above it, light border, lit
+     top edge, blue under-glow. Panels, cards, code blocks, the rail, the bar. */
+  --gt-admin-glass-fill: linear-gradient(160deg, rgba(255, 255, 255, 0.15) 0, rgba(255, 255, 255, 0.055) 36%, rgba(255, 255, 255, 0.022) 100%);
+  --gt-admin-glass-sheen: linear-gradient(118deg, rgba(255, 255, 255, 0.17) 0, rgba(255, 255, 255, 0.04) 14%, rgba(255, 255, 255, 0) 26%);
+  --gt-admin-glass: var(--gt-admin-glass-sheen), var(--gt-admin-glass-fill);
+  --gt-admin-shadow: 0 40px 80px -34px rgba(0, 0, 0, 0.85), 0 0 70px -26px rgba(61, 116, 245, 0.5);
+  --gt-admin-glass-shadow: inset 0 1px 0 var(--gt-admin-panel-top), inset 0 -1px 0 var(--gt-admin-panel-foot), var(--gt-admin-shadow);
+  --gt-admin-blur: blur(26px) saturate(170%);
+  --gt-admin-g-text: linear-gradient(180deg, #ffffff 28%, #a9c4ff 100%); /* page titles only */
+
+  /* Rail, top bar and the lit pill of the current page (section 8). */
+  --gt-admin-rail: linear-gradient(180deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.02));
+  --gt-admin-rail-line: rgba(255, 255, 255, 0.16);
+  --gt-admin-bar: linear-gradient(180deg, rgba(10, 22, 58, 0.78), rgba(3, 8, 26, 0.6));
+  --gt-admin-bar-line: rgba(255, 255, 255, 0.14);
+  --gt-admin-lit-fill: linear-gradient(180deg, rgba(125, 166, 255, 0.5), rgba(36, 99, 235, 0.34));
+  --gt-admin-lit-line: rgba(157, 187, 255, 0.5);
+  --gt-admin-lit-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 10px 26px -10px rgba(61, 116, 245, 0.95);
+  --gt-admin-brand-fill: linear-gradient(160deg, #7da6ff 0, #2463eb 55%, #163fae 100%);
+
+  /* Buttons: lacquered blue (primary) and glass secondary (section 4). */
+  --gt-admin-lacquer-fill: linear-gradient(180deg, #7da6ff 0, #2f6bf0 48%, #1b4fcf 100%);
+  --gt-admin-lacquer-line: rgba(255, 255, 255, 0.3);
+  --gt-admin-lacquer-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), inset 0 -3px 8px rgba(3, 8, 26, 0.35), 0 14px 36px -10px rgba(61, 116, 245, 0.95);
+  --gt-admin-secondary-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04));
+  --gt-admin-secondary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  --gt-admin-sweep: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+
+  /* Text fields (section 4) and the focus ring around them. */
+  --gt-admin-field: rgba(3, 8, 26, 0.5);
+  --gt-admin-field-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(255, 255, 255, 0.12);
+  --gt-admin-focus-ring: 0 0 0 3px rgba(61, 116, 245, 0.4);
+
+  /* State marks: the passed orb and the not-checked ring (the found square is
+     built from --gt-admin-found in admin.css, so amber stays in amber tokens). */
+  --gt-admin-orb: radial-gradient(circle at 32% 28%, #dce8ff 0, #3d74f5 48%, #1b3fa8 100%);
+  --gt-admin-orb-glow: 0 0 10px rgba(61, 116, 245, 0.95);
+  --gt-admin-ring-glow: 0 0 8px rgba(185, 198, 228, 0.45);
+
+  /* DESIGN.md radius scale: pills, cards, small inner blocks. Nothing else. */
   --gt-admin-radius-pill: 999px;
-  --gt-admin-radius-panel: 20px;
+  --gt-admin-radius-panel: 22px;
   --gt-admin-radius-inner: 12px;
 
   /* Legacy names are ALIASES, never values: each resolves to one canonical
@@ -71,7 +114,7 @@
   --gt-admin-surface-2: var(--gt-admin-hover);
   --gt-admin-line-strong: var(--gt-admin-line-2);
   --gt-admin-ink-1: var(--gt-admin-ink);
-  --gt-admin-ink-off: var(--gt-admin-ink-3);
+  --gt-admin-ink-off: var(--gt-admin-ink-2);
   --gt-admin-accent: var(--gt-admin-sky);
   --gt-admin-accent-soft: var(--gt-admin-sel);
   --gt-admin-accent-fg: var(--gt-admin-navy-0);
@@ -84,7 +127,7 @@
   --gt-admin-bg-alt: var(--gt-admin-surface-2);
   --gt-admin-fg: var(--gt-admin-ink-1);
   --gt-admin-fg-secondary: var(--gt-admin-ink-2);
-  --gt-admin-muted: var(--gt-admin-ink-3);
+  --gt-admin-muted: var(--gt-admin-ink-2);
   --gt-admin-border: var(--gt-admin-line);
   --gt-admin-border-strong: var(--gt-admin-line-strong);
 
@@ -96,8 +139,8 @@
   --gt-admin-l-text-strong: var(--gt-admin-ink-1);
   --gt-admin-l-text: var(--gt-admin-ink-2);
   --gt-admin-l-text-2: var(--gt-admin-ink-2);
-  --gt-admin-l-text-3: var(--gt-admin-ink-3);
-  --gt-admin-l-text-4: var(--gt-admin-ink-3);
+  --gt-admin-l-text-3: var(--gt-admin-ink-2);
+  --gt-admin-l-text-4: var(--gt-admin-ink-2);
   --gt-admin-l-line-soft: var(--gt-admin-line);
   --gt-admin-l-line: var(--gt-admin-line);
   --gt-admin-l-line-strong: var(--gt-admin-line-strong);
@@ -134,7 +177,7 @@
   --background-alt: var(--gt-admin-surface-2);
   --foreground: var(--gt-admin-ink-1);
   --foreground-secondary: var(--gt-admin-ink-2);
-  --muted: var(--gt-admin-ink-3);
+  --muted: var(--gt-admin-ink-2);
   --border: var(--gt-admin-line);
   --border-strong: var(--gt-admin-line-strong);
   --surface: var(--gt-admin-surface);
@@ -145,7 +188,7 @@
   --v2-bg: var(--gt-admin-bg);
   --v2-bg-alt: var(--gt-admin-surface-2);
   --v2-fg: var(--gt-admin-ink-1);
-  --v2-muted: var(--gt-admin-ink-3);
+  --v2-muted: var(--gt-admin-ink-2);
   --v2-line: var(--gt-admin-line);
   --v2-line-strong: var(--gt-admin-line-strong);
   --v2-accent: var(--gt-admin-sky);
@@ -167,24 +210,14 @@
   text-wrap: balance;
 }
 
-/* Primary button on dark: white, with navy-2 text; a pill (DESIGN.md
-   section 4). Never the accent. */
-.gt-admin-scope .btn-primary {
-  background: var(--gt-admin-white);
-  color: var(--gt-admin-navy-2);
-  font-weight: 500;
-  border-radius: var(--gt-admin-radius-pill);
-}
-.gt-admin-scope .btn-primary:is(:hover, :active) { background: var(--gt-admin-ink-1); }
-
 /* The legacy `.card` becomes the glass panel. */
 .gt-admin-scope :is(.card, .card:hover) {
-  background: var(--gt-admin-panel);
+  background: var(--gt-admin-glass);
   border-color: var(--gt-admin-panel-line);
   border-radius: var(--gt-admin-radius-panel);
   box-shadow: var(--gt-admin-glass-shadow);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: var(--gt-admin-blur);
+  backdrop-filter: var(--gt-admin-blur);
 }
 
 .gt-admin-scope :focus-visible {
@@ -238,26 +271,56 @@
   align-items: center;
   justify-content: center;
   gap: 0.375rem;
-  min-height: 36px;
+  min-height: 38px;
   padding: 0 1rem;
   border-radius: var(--gt-admin-radius-pill);
   border: 1px solid var(--gt-admin-btn-line);
-  background: transparent;
-  color: var(--gt-admin-ink-1);
+  background: var(--gt-admin-secondary-fill);
+  box-shadow: var(--gt-admin-secondary-shadow);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  color: var(--gt-admin-white);
   font: inherit;
   font-size: 14px;
   font-weight: 500;
   text-decoration: none;
   cursor: pointer;
 }
-.gt-admin-btn:hover:not(:disabled) { background: var(--gt-admin-hover); }
+.gt-admin-btn:hover:not(:disabled) { filter: brightness(1.15); }
 .gt-admin-btn:disabled { color: var(--gt-admin-ink-3); border-color: var(--gt-admin-line-2); cursor: not-allowed; }
+
+/* Lacquered blue primary (DESIGN.md section 4): a pill with a 1px light
+   border, white label, a lit top edge, and a sheen that sweeps on hover and
+   keyboard focus. Never the accent, never amber. */
+.gt-admin-scope .btn-primary,
 .gt-admin-btn-primary {
-  background: var(--gt-admin-white);
-  border-color: var(--gt-admin-white);
-  color: var(--gt-admin-navy-2);
+  position: relative;
+  overflow: hidden;
+  min-height: 38px;
+  background: var(--gt-admin-lacquer-fill);
+  border: 1px solid var(--gt-admin-lacquer-line);
+  color: var(--gt-admin-white);
+  font-weight: 600;
+  border-radius: var(--gt-admin-radius-pill);
+  box-shadow: var(--gt-admin-lacquer-shadow);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
-.gt-admin-btn-primary:hover:not(:disabled) { background: var(--gt-admin-ink-1); border-color: var(--gt-admin-ink-1); }
+.gt-admin-scope :is(.btn-primary, .gt-admin-btn-primary):is(:hover, :active):not(:disabled) { filter: brightness(1.1); }
+.gt-admin-scope :is(.btn-primary, .gt-admin-btn-primary)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 45%;
+  background: var(--gt-admin-sweep);
+  transform: skewX(-18deg);
+  pointer-events: none;
+  transition: left 600ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.gt-admin-scope :is(.btn-primary, .gt-admin-btn-primary):is(:hover, :focus-visible):not(:disabled)::after { left: 120%; }
+.gt-admin-scope :is(.btn-primary, .gt-admin-btn-primary):disabled { filter: saturate(0.4) brightness(0.8); cursor: not-allowed; }
 
 /* Failed is a finding: the amber square's fill and line. Cannot tell is not
    a finding: a dashed ink border, never a hue. */
@@ -273,4 +336,10 @@
 .gt-admin-callout[data-state="cannot-tell"] {
   border: 1px dashed var(--gt-admin-ink-3);
   background: var(--gt-admin-surface-2);
+}
+
+/* DESIGN.md section 4: under reduced motion the sweep is removed; the button
+   keeps its lacquer, hover state and focus ring. */
+@media (prefers-reduced-motion: reduce) {
+  .gt-admin-scope :is(.btn-primary, .gt-admin-btn-primary)::after { display: none; }
 }

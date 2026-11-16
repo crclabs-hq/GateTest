@@ -109,7 +109,7 @@ export default function PlatformSiblings() {
       <div className="flex items-center justify-between mb-4">
         <div>
           <h3 className="text-sm font-bold text-[var(--gt-admin-ink-1)]">Platform Family</h3>
-          <p className="text-xs text-[var(--gt-admin-ink-3)]">
+          <p className="text-xs text-[var(--gt-admin-ink-2)]">
             Live health across {PLATFORM_NAME}, Merjax, and GateTest.
             {report?.cached && <span className="ml-1">(cached)</span>}
           </p>
@@ -200,7 +200,7 @@ export default function PlatformSiblings() {
       </div>
 
       {report?.generated_at && (
-        <p className="text-2xs text-[var(--gt-admin-ink-3)] mt-3 font-mono">
+        <p className="text-2xs text-[var(--gt-admin-ink-2)] mt-3 font-mono">
           Generated <RelativeTime value={report.generated_at} />
         </p>
       )}
