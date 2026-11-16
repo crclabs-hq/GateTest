@@ -210,7 +210,7 @@ test.describe("proof 2: the fixture page on the dark palette, desktop and phone"
 
         // Marks: every kind beside its word, coloured by meaning (DESIGN.md): passed is the blue
         // mark, a blocker / high / failed finding the found amber, medium the warn mark, the rest ink-3.
-        const markToken: Record<string, string> = { blocker: "--found", high: "--found", medium: "--warn", low: "--ink-3", pass: "--blue-mark", notrun: "--ink-3", failed: "--found" };
+        const markToken: Record<string, string> = { blocker: "--found", high: "--found", medium: "--warn", low: "--ink-2", pass: "--blue-mark", notrun: "--ink-2", failed: "--found" };
         const markColours = await page.locator(".gt-mark-list li").evaluateAll((lis) =>
           lis.map((li) => ({ kind: li.getAttribute("data-kind"), word: li.textContent, color: getComputedStyle(li.querySelector("svg")!).color, hidden: li.querySelector("svg")!.getAttribute("aria-hidden") })),
         );
@@ -236,7 +236,8 @@ test.describe("proof 2: the fixture page on the dark palette, desktop and phone"
         // Amber only on findings and no green anywhere on the page; every control readable.
         await expectAmberOnlyOnFindings(page.locator("body"), "/admin/primitives");
         const controls = await page.evaluate(walkControlContrast, CONTROL_SELECTOR);
-        expect(controls.length, "anti-vacuity: controls measured").toBeGreaterThan(3);
+        // 3 since the public chat launcher left the admin (it was a fourth, incidental, button).
+        expect(controls.length, "anti-vacuity: controls measured").toBeGreaterThanOrEqual(3);
         expect(lowContrast("/admin/primitives", controls)).toEqual([]);
         expect(unmeasuredControls("/admin/primitives", controls)).toEqual([]);
 

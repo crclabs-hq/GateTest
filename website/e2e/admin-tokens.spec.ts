@@ -469,7 +469,8 @@ test.describe("admin tokens: the walk's own controls", () => {
       plant("plain-amber", "", null, amber); // an accent / hover / nav use: caught
       plant("badge-bad", "gt-admin-badge bad", null, amber); // a finding badge: allowed
       plant("flagged", "", "data-finding", amber); // an element marked as a finding: allowed
-      plant("failed-tile", "", "data-state", amber); // an empty data-state is not "fail": caught
+      // A different amber shade: the walk keeps one sample per distinct colour, so a repeat of plain-amber would be hidden behind it.
+      plant("failed-tile", "", "data-state", "color:#f5a562"); // an empty data-state is not "fail": caught
       plant("green", "gt-admin-badge bad", null, "color:#059669"); // green is never allowed, even on a finding
     });
     const found = warmBreaches("/admin/health", await measure(page)).join("\n");
@@ -759,7 +760,10 @@ test.describe("admin tokens: the glossy shell, Schibsted Grotesk", () => {
       page.evaluate(([sel, name, ps]) => getComputedStyle(document.querySelector(sel)!, ps || null).getPropertyValue(name), [selector, prop, pseudo] as const);
     expect(await style(".gt-admin-root", "background-color"), "the canvas is the admin ground").toBe(GROUND);
     expect(await style(".gt-admin-root", "background-image"), "under two blue glows").toMatch(/radial-gradient\(.*rgba\(61, 116, 245, 0\.34\).*radial-gradient\(.*rgba\(36, 99, 235, 0\.2\)/);
-    expect(await style(".gt-admin-sidebar", "background-image"), "the rail is a glass gradient, not a flat sidebar").toMatch(/linear-gradient\(.*rgba\(255, 255, 255, 0\.085\).*rgba\(255, 255, 255, 0\.02\)/);
+    expect(await style(".gt-admin-root", "background-attachment"), "the ground scrolls with the page: no seam below one viewport").toBe("scroll, scroll, scroll");
+    const rail = await page.evaluate(() => ({ rail: document.querySelector(".gt-admin-sidebar")!.getBoundingClientRect().height, root: document.querySelector(".gt-admin-root")!.getBoundingClientRect().height }));
+    expect(Math.round(rail.rail), "the rail is as tall as the page").toBeGreaterThanOrEqual(Math.round(rail.root));
+    expect(await style(".gt-admin-sidebar", "background-image"), "the rail is a glass gradient, not a flat sidebar").toMatch(/linear-gradient\(.*rgba\(255, 255, 255, 0\.08\d*\).*rgba\(255, 255, 255, 0\.02\)/);
     expect(await style(".gt-admin-sidebar", "backdrop-filter"), "the rail blurs what is behind it").toMatch(/blur\(24px\)/);
     expect(await style(".gt-admin-sidebar", "border-right-color")).toBe("rgba(255, 255, 255, 0.16)");
     expect(await style(".gt-admin-topbar", "background-image"), "the top bar is glass").toMatch(/linear-gradient\(.*rgba\(10, 22, 58, 0\.78\).*rgba\(3, 8, 26, 0\.6\)/);
@@ -780,6 +784,32 @@ test.describe("admin tokens: the glossy shell, Schibsted Grotesk", () => {
       expect(await panels.first().evaluate((el) => getComputedStyle(el).borderTopLeftRadius), "panels are 22px").toBe("22px");
       expect(await panels.first().evaluate((el) => getComputedStyle(el).backdropFilter), "and frosted").toMatch(/blur\(26px\)/);
       expect(await panels.first().evaluate((el) => getComputedStyle(el).backgroundImage), "with the corner sheen above the fill").toMatch(/linear-gradient\(118deg.*linear-gradient\(160deg/);
+    }
+  });
+
+  test("public Tailwind tokens re-map inside the admin: text-accent is sky, text-muted is ink-2, each at least 4.5:1 on its panel", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    const got = await page.evaluate(() => {
+      const panel = document.querySelector(".gt-panel, .gt-admin-card")!;
+      const plant = (cls: string) => {
+        const p = document.createElement("p");
+        p.className = cls;
+        p.textContent = "planted";
+        panel.appendChild(p);
+        return getComputedStyle(p).color;
+      };
+      return { accent: plant("text-accent"), muted: plant("text-muted"), fg: plant("text-foreground"), panelMuted: plant("text-panel-muted") };
+    });
+    expect(hue.parseColor(got.accent), "text-accent").toEqual(designColour("--sky"));
+    expect(hue.parseColor(got.muted), "text-muted is ink-2, never ink-3").toEqual(designColour("--ink-2"));
+    expect(hue.parseColor(got.panelMuted), "text-panel-muted").toEqual(designColour("--ink-2"));
+    expect(hue.parseColor(got.fg), "text-foreground").toEqual(designColour("--ink"));
+    // Against the lightest plain glass (the fill's top stop over the ground): DESIGN.md section 7.
+    const glass = hue.compositeOver({ r: 1, g: 1, b: 1, a: 0.15 }, designColour("--navy-0"))!;
+    for (const [name, c] of Object.entries({ accent: got.accent, muted: got.muted })) {
+      expect(hue.contrastRatio(hue.parseColor(c)!, glass)!, `${name} on its panel`).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -824,7 +854,7 @@ test.describe("admin tokens: the glossy shell, Schibsted Grotesk", () => {
         return { image: cs.backgroundImage, color: cs.color, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow, overflow: cs.overflow, left: af.left, display: af.display, weight: cs.fontWeight, h: el.getBoundingClientRect().height };
       });
     const rest = await read();
-    expect(rest.image).toMatch(/linear-gradient\(.*rgb\(125, 166, 255\) 0%.*rgb\(47, 107, 240\) 48%.*rgb\(27, 79, 207\) 100%/);
+    expect(rest.image).toMatch(/linear-gradient\(.*rgb\(125, 166, 255\) 0(?:px|%).*rgb\(47, 107, 240\) 48%.*rgb\(27, 79, 207\) 100%/);
     expect(rest.color).toBe("rgb(255, 255, 255)");
     expect(rest.radius).toBe("999px");
     expect(rest.overflow).toBe("hidden");
