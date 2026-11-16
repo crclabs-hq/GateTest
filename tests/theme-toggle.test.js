@@ -39,9 +39,26 @@ const NAVBAR = read('components', 'Navbar.tsx');
 // The stylesheet is three files imported in order (tokens.css, gloss.css, globals.css).
 const GLOBALS = ['tokens.css', 'gloss.css', 'globals.css'].map((f) => read(f)).join('\n');
 
+function declaredViewport() {
+  const m = LAYOUT.match(/export const viewport: Viewport = \{[\s\S]*?\};/);
+  assert.ok(m, 'viewport export not found in layout.tsx');
+  return m[0];
+}
+
 /** Source that writes a data-theme attribute on the document element. */
 function stampsTheme(src) {
   return /setAttribute\(\s*["']data-theme["']/.test(src) || /\bTHEME_INIT_SCRIPT\b/.test(src);
+}
+
+// The old tests scraped THEME_STORAGE_KEY and THEME_INIT_SCRIPT out of
+// ThemeToggle.tsx and asserted each export was present. Those exports are gone
+// on purpose; the same "is it declared where it should be" question is asked
+// of what replaced them: the viewport export (themeColor, colorScheme) and the
+// token file's color-scheme declaration.
+function declaredColorScheme() {
+  const m = read('tokens.css').match(/:root\s*\{[^}]*color-scheme:\s*dark/);
+  assert.ok(m, 'color-scheme: dark not found in the :root block of tokens.css');
+  return m[0];
 }
 
 /** CSS that still carries a light/system palette switch. */
@@ -156,18 +173,15 @@ describe('no public chrome reads or writes a stored theme (a visitor\'s old stor
   });
 });
 
-describe('the two declarations the old script-source scrape used to find are still found, in their new homes', () => {
-  // The old tests scraped THEME_STORAGE_KEY and THEME_INIT_SCRIPT out of
-  // ThemeToggle.tsx and asserted each export was present. The exports are gone
-  // on purpose; the same "is it declared" question is asked of what replaced them.
-  it('layout.tsx exports the viewport that carries themeColor and colorScheme', () => {
-    const m = LAYOUT.match(/export const viewport: Viewport = \{[\s\S]*?\};/);
-    assert.ok(m, 'viewport export not found in layout.tsx');
+describe('the declarations exist in their new homes', () => {
+  it('layout.tsx declares a viewport with themeColor and colorScheme', () => {
+    const v = declaredViewport();
+    assert.match(v, /themeColor/);
+    assert.match(v, /colorScheme/);
   });
 
-  it('the token file declares color-scheme: dark in its :root block', () => {
-    const m = read('tokens.css').match(/:root\s*\{[^}]*color-scheme:\s*dark/);
-    assert.ok(m, 'color-scheme: dark not found in the :root block of tokens.css');
+  it('tokens.css declares color-scheme: dark', () => {
+    assert.match(declaredColorScheme(), /color-scheme:\s*dark/);
   });
 });
 
