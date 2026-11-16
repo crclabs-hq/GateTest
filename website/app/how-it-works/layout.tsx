@@ -1,7 +1,8 @@
 ﻿import type { Metadata } from "next";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: "How GateTest works — Architecture, modules, flywheel, tiers",
   description:
     `${TOTAL_MODULES} modules — deterministic first. A model is called only to generate a fix. The full technical architecture behind GateTest — the static engine, the fix flywheel, the 4-tier deliverable, and the documented limits.`,
@@ -34,7 +35,7 @@ export const metadata: Metadata = {
     description:
       "The full technical architecture: static engine first, a model only for the fix.",
   },
-};
+});
 
 export default function HowItWorksLayout({
   children,

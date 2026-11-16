@@ -5,6 +5,7 @@
  */
 
 // One definition (Doctrine 4): the same pattern and length the server enforces.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { NAME_RE, NAME_MAX_LEN } = require('../../lib/secrets/reserved.js');
 const NAME_MAX = NAME_MAX_LEN;
 

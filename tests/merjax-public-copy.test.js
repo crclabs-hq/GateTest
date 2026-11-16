@@ -24,10 +24,16 @@ function walk(dir) {
   return out;
 }
 
+// A trailing engine directive (`// gluecron:allow-static-scan — reason`) is
+// read by the scanner, never rendered, and keeps its name until the engine
+// renames it; it is cut before the line is judged.
+const ENGINE_DIRECTIVE = /\/\/\s*gluecron:allow-[\w-]+.*$/;
+
 // Pure: lines that render the old name (comments and identifiers are not
 // rendered: a quoted or JSX-text occurrence is).
 function renderedOldName(source) {
-  return source.split('\n').map((line, i) => ({ line, n: i + 1 })).filter(({ line }) => {
+  return source.split('\n').map((line, i) => ({ line, n: i + 1 })).filter(({ line: raw }) => {
+    const line = raw.replace(ENGINE_DIRECTIVE, '');
     if (!OLD_NAME.test(line)) return false;
     if (/retired-ok:/.test(line)) return false;
     const t = line.trim();
@@ -51,6 +57,8 @@ test('control pair: a rendered Gluecron fires; retired-ok and comments stay quie
   assert.equal(renderedOldName('<span>Gluecron</span> {/* retired-ok: history */}').length, 0);
   assert.equal(renderedOldName(' * Gluecron door notes').length, 0);
   assert.equal(renderedOldName('<span>Merjax</span>').length, 0);
+  assert.equal(renderedOldName('{ name: "x", description: "y" }, // gluecron:allow-static-scan — module text').length, 0);
+  assert.equal(renderedOldName('{ name: "Gluecron" }, // gluecron:allow-static-scan — module text').length, 1);
 });
 
 test('"formerly Gluecron" appears once on the stack page and once in the legal entry', () => {

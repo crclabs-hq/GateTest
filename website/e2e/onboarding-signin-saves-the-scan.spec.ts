@@ -163,8 +163,11 @@ test("Save this scan, sign in, land back on the same result; the dashboard holds
   }
   await saveScreen(page, testInfo, SPEC, "3-saved");
 
-  // 5. The dashboard API lists it for this account, as a free scan.
-  const res = await page.request.post("/api/dashboard");
+  // 5. The dashboard API lists it for this account, as a free scan. The
+  // request carries the Origin a same-origin browser fetch sends (the
+  // dashboard page's own POST does): since bd1c1b60 every cookie-authenticated
+  // mutating route refuses a POST without it (403 cross_origin).
+  const res = await page.request.post("/api/dashboard", { headers: { origin: new URL(baseURL!).origin } });
   expect(res.status()).toBe(200);
   const body = (await res.json()) as { scans: Array<{ id: string; repo_url: string; tier: string; status: string }> };
   const row = body.scans.find((s) => s.id.startsWith(`claim_${scanId}_`));

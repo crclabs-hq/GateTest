@@ -66,6 +66,7 @@
  */
 
 const fs = require('fs');
+const { marker } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -81,7 +82,7 @@ const { lineStarts, lineOf, readText } = require('./no-slop-lex');
 
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const MARKUP_EXTS = ['.html', '.vue', '.svelte'];
-const MARKER_RE = /\bno-slop-ok\b/;
+const MARKER_RE = marker('no-slop-ok', /\bno-slop-ok\b/);
 const MOCK_BASENAME_RE = /^mocks?(?:[-_.]|$)/i;
 const GIT_TIMEOUT_MS = 15000;
 // No marker word, no rule-1 finding: skips the line walk.

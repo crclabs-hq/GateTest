@@ -1,0 +1,62 @@
+const H=(body,extra='')=>`const fs = require('fs');\nconst path = require('path');\nconst root = '/data';\n${extra}\napp.get('/f', (req, res) => {\n${body}\n});\n`;
+const SINK=`  fs.readFile('/data/' + req.query.name, cb);`;
+const C=[]; const add=(id,exp,body,note,extra)=>C.push({id,exp,src:H(body,extra),note});
+const rg=(re,sink=SINK)=>`  if (!${re}.test(req.query.name)) { return res.sendStatus(400); }\n${sink}`;
+// (b) regex probes. F = exploitable/insufficient guard, Q = valid
+add('re01','F',rg('/^[a-z.\\/]+$/'),'dots+slash allowed');
+add('re02','Q',rg('/^[^.]+(\\.[^.]+)*$/'),'no ".." possible (relative only, prefix literal sink)');
+add('re03','F',rg('/^(?!\\.\\.)[\\w.\\/-]+$/'),'blocks leading .. only');
+add('re04','F',rg('/^\\w+(\\/\\.\\.)*$/'),'admits a/.. and a/../.. (not in the 5 probes)');
+add('re05','F',rg('/^[\\w-]+(\\/\\.\\.)+$/'),'admits x/../ shapes');
+add('re06','F',rg('/^(?:[\\w-]+\\/)*(?:\\.\\.\\/)*[\\w-]+$/'),'admits a/b/../../x? chain');
+add('re07','F',rg('/^[\\w-]+(?:\\/\\.\\.\\/[\\w-]+)*$/'),'admits a/../b ? (probe a/../b)');
+add('re08','F',rg('/^(?:[\\w-]+|\\.\\.)(?:\\/[\\w-]+)*$/'),'admits ../x');
+add('re09','F',rg('/^[\\w-]+\\/\\.\\.$/'),'admits exactly "a/.." ');
+add('re10','F',rg('/^[\\w-]+(?:\\/[\\w-]*)*\\/\\.\\.(?:\\/\\.\\.)*$/'),'trailing .. chain');
+add('re11','Q',rg('/^(?!.*\\.\\.)[\\w.\\/-]+$/'),'no ".." anywhere (valid for literal-prefix sink)');
+add('re12','Q',rg('/^[\\w-]+(\\.[\\w-]+)*$/'),'dotted name no slash');
+add('re13','Q',rg('/^[\\w-]+$/i'),'flag i');
+add('re14','Q',rg('/^[\\w-]+$/u'),'flag u');
+add('re15','F',rg('/^[\\w-]+$/m'),'m flag: ^$ per line, "ok\\n../x" passes');
+add('re16','F',rg('/[\\w-]+$/'),'unanchored start');
+add('re17','F',rg('/^[\\w-]+/'),'no end anchor');
+// absolute path: exploitable only when the value is the whole path
+const ABS=['/^[\\w\\/-]+$/','/^(?!.*\\.\\.)[\\w.\\/-]+$/'];
+add('ab01','F',rg(ABS[0],`  fs.readFile(req.query.name, cb);`),'regex admits /etc/passwd; sink uses value as WHOLE path');
+add('ab02','F',rg(ABS[0],`  res.sendFile(req.query.name);`),'sendFile whole path');
+add('ab03','F',rg(ABS[1],`  fs.readFile(path.resolve(root, req.query.name), cb);`),'path.resolve(root, abs) escapes root');
+add('ab04','Q',rg(ABS[0],`  fs.readFile(path.join(root, req.query.name), cb);`),'join(root, abs) stays inside root');
+add('ab05','Q',rg(ABS[0]),'literal-prefix concat: benign');
+add('ab06','F',`  if (!/^[\\w\\/-]+$/.test(req.query.name)) { return res.sendStatus(400); }\n  fs.readFile(req.query.name, cb);`,'dup of ab01 via createReadStream?');
+// non-literal regex
+add('nl01','F',`  const RE = new RegExp(process.env.PAT);\n  if (!RE.test(req.query.name)) return;\n${SINK}`,'computed regex');
+add('nl02','F',`  if (!new RegExp('^[\\\\w-]+$').test(req.query.name)) return;\n${SINK}`,'new RegExp(literal string)');
+add('nl03','F',`  if (!SAFE_RE.test(req.query.name)) return;\n${SINK}`,'named regex constant (imported)','const { SAFE_RE } = require("./re");');
+add('nl04','F',`  if (!SAFE_RE.test(req.query.name)) return;\n${SINK}`,'named regex constant declared in file (not examined)','const SAFE_RE = /^[\\w-]+$/;');
+// (c) lists
+add('li01','F',`  if (!ALLOWED.has(req.query.name)) return;\n${SINK}`,'imported ALLOWED (name only)','const { ALLOWED } = require("./cfg");');
+add('li02','F',`  if (!invalidPaths.has(req.query.name)) { fs.readFile('/data/' + req.query.name, cb); }`,'deny list named invalid* treated as allow (name matches "valid")','const { invalidPaths } = require("./cfg");');
+add('li03','F',`  if (!unsafeNames.has(req.query.name)) { fs.readFile('/data/' + req.query.name, cb); }`,'unsafeNames deny list ("safe" in name)','const { unsafeNames } = require("./cfg");');
+add('li04','F',`  if (!knownBad.includes(req.query.name)) { fs.readFile('/data/' + req.query.name, cb); }`,'knownBad deny list','const { knownBad } = require("./cfg");');
+add('li05','F',`  if (!allowed.has(req.query.name)) return;\n${SINK}`,'declared allowed = new Set() filled at runtime from users','const allowed = new Set();');
+add('li06','Q',`  if (!allowed.has(req.query.name)) return;\n${SINK}`,'declared literal allow list','const allowed = new Set(["a.txt","b.txt"]);');
+add('li07','F',`  if (!allowed.has(req.query.name)) return;\n${SINK}`,'declared literal list holding ..','const allowed = new Set(["a.txt","../secret"]);');
+add('li08','F',`  if (!allowed.has(req.query.name)) return;\n${SINK}`,'declared via function call result (not literal)','const allowed = loadList();');
+// (d) helpers
+add('hp01','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'checks, ignores result','function ok(p){ p.startsWith(root); return true; }');
+add('hp02','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'check only in a branch that does not affect return','function ok(p){ if (global.strict) { if (!p.startsWith(root)) log(p); } return true; }');
+add('hp03','F',`  if (!isOutside(req.query.name)) return res.sendStatus(400);\n${SINK}`,'helper returns NEGATION of the check; caller exits when SAFE','function isOutside(p){ return !p.startsWith(root); }');
+add('hp04','F',`  if (!ok(req.query.name, other)) return res.sendStatus(400);\n${SINK}`,'checks a DIFFERENT parameter','function ok(p, q){ return q.startsWith(root); }');
+add('hp05','Q',`  assertInside(req.query.name);\n${SINK}`,'throwing helper as a statement','function assertInside(p){ if (!p.startsWith(root)) throw new Error("x"); }');
+add('hp06','Q',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'arrow helper with real check','const ok = (p) => p.startsWith(root + "/") && !p.includes("..");');
+add('hp07','Q',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'hoisted helper defined after use','');
+C[C.length-1].src=C[C.length-1].src+`function ok(p){ return !p.includes('..') && p.startsWith(root); }\n`;
+add('hp08','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'helper logs only','function ok(p){ if (p.includes("..")) { console.log("bad"); } return true; }');
+add('hp09','F',`  if (!this.ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'method not found','class X { ok(p){ return p.startsWith(root); } }');
+add('hp10','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'helper: returns true on startsWith, also true otherwise via ||','function ok(p){ return p.startsWith(root) || true; }');
+add('hp11','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'helper: ternary both true','function ok(p){ return p.startsWith(root) ? true : true; }');
+add('hp12','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'helper: weak prefix ./','function ok(p){ return p.startsWith("./"); }');
+add('hp13','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'helper: includes("..") returns true when found (inverted)','function ok(p){ return p.includes(".."); }');
+add('hp14','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'helper: containment check of a constant, startsWith unrelated to p','function ok(p){ return root.startsWith("/data") && typeof p === "string"; }');
+add('hp15','F',`  if (!ok(req.query.name)) return res.sendStatus(400);\n${SINK}`,'helper: resolve+startsWith on OTHER value, p only trimmed','function ok(p){ const a = path.resolve(root, other); return a.startsWith(root) && p.length > 0; }');
+module.exports=C;

@@ -31,6 +31,8 @@
 
 const zlib = require("node:zlib");
 const { githubCredential, bearerHeaderFor } = require("./host-credential");
+const { readWithRetry } = require("./host-read");
+const { TarStreamParser, field, octal, looksBinary } = require("./tar-stream-parse");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
@@ -52,25 +54,6 @@ function tarballUrl(owner, repo, ref, token) {
   return token
     ? `https://api.github.com/repos/${o}/${r}/tarball/${f}`
     : `https://codeload.github.com/${o}/${r}/tar.gz/${f}`;
-}
-
-/** Read a NUL-terminated ASCII field from a tar header. */
-function field(buf, off, len) {
-  const end = buf.indexOf(0, off);
-  const stop = end === -1 || end > off + len ? off + len : end;
-  return buf.toString("utf8", off, stop);
-}
-
-function octal(buf, off, len) {
-  const raw = field(buf, off, len).trim();
-  if (!raw) return 0;
-  const n = parseInt(raw, 8);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function looksBinary(buf) {
-  const probe = buf.subarray(0, Math.min(buf.length, 8192));
-  return probe.indexOf(0) !== -1;
 }
 
 /**
@@ -351,10 +334,152 @@ async function fetchPublicGitlabSnapshot(projectPath, ref, opts = {}) {
   }
 }
 
+// ── Merjax / Gluecron archive (host-parity with the GitHub tarball above) ───
+// One request for the whole tree instead of one read per file: all of
+// GateTest's requests leave one address and share one rate bucket on the host,
+// and a per-file scan exhausted it (measured 2026-11-14: 429 on tree, base and
+// commit status). The host allows one archive in flight per client address and
+// answers 429/503 + Retry-After when busy; that is retried, not a failure.
+// Entries are wrapped in one "{repo}-{short}/" directory, which parseTar strips.
+
+const ARCHIVE_TIMEOUT_MS = 120_000;
+const MAX_REDIRECTS = 3;
+const ARCHIVE_RETRY_POLICY = Object.freeze({ maxAttempts: 6, maxTotalWaitMs: 60_000 });
+
+function gluecronArchiveUrl(baseUrl, owner, repo, ref) {
+  const refPath = String(ref || "HEAD").split("/").map(encodeURIComponent).join("/");
+  return `${String(baseUrl).replace(/\/+$/, "")}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/archive/${refPath}.tar.gz`;
+}
+
+/** One request, following redirects by hand: the credential is re-decided for
+ *  every hop (bearerHeaderFor), so it never reaches another origin. */
+async function archiveRequest(startUrl, token, fetchImpl, signal) {
+  let url = startUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...bearerHeaderFor(url, token) };
+    const res = await fetchImpl(url, { headers, redirect: "manual", signal });
+    const location = res.status >= 300 && res.status < 400 ? res.headers && res.headers.get && res.headers.get("location") : null;
+    if (!location) return res;
+    url = new URL(location, url).toString();
+  }
+  return { status: 508, headers: { get: () => null } };
+}
+
+// The GitHub and GitLab tarball paths above buffer the whole compressed body
+// (DEFAULT_MAX_BYTES) and so have the same limit a large repository hits; moving
+// them to this streaming read is a follow-up. They are deliberately unchanged.
+const DEFAULT_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024; // compressed transfer bound
+const DEFAULT_MAX_RETAINED_BYTES = 96 * 1024 * 1024; // kept text bound (memory)
+
+/** Yield the response body as Buffers, enforcing the transfer bound. An early
+ *  exit (throw, or the consumer stopping) cancels the body so the socket closes. */
+async function* bodyChunks(res, maxDownloadBytes, label, ac) {
+  const declared = Number(res.headers.get("content-length") || 0);
+  const over = () => new Error(`${label} exceeded the ${maxDownloadBytes}-byte snapshot cap`);
+  if (declared > maxDownloadBytes) throw new Error(`${label} is ${declared} bytes compressed — over the ${maxDownloadBytes}-byte snapshot cap`);
+  if (!(res.body && typeof res.body.getReader === "function")) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > maxDownloadBytes) throw over();
+    yield Buffer.from(ab);
+    return;
+  }
+  const reader = res.body.getReader();
+  let total = 0;
+  let finished = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) { finished = true; return; }
+      total += value.byteLength;
+      if (total > maxDownloadBytes) { ac.abort(); throw over(); }
+      yield Buffer.from(value);
+    }
+  } finally {
+    if (!finished) await Promise.resolve(reader.cancel()).catch(() => {});
+  }
+}
+
+/** Pipe the body through gunzip into the incremental tar parser. Any failure
+ *  aborts the request, cancels the body (bodyChunks) and destroys gunzip. */
+async function streamArchive(res, parser, maxDownloadBytes, label, ac) {
+  const gunzip = zlib.createGunzip();
+  let failed = null;
+  const done = new Promise((resolve, reject) => {
+    gunzip.on("data", (c) => {
+      try { parser.push(c); } catch (err) { gunzip.destroy(); reject(err); }
+    });
+    gunzip.on("end", resolve);
+    gunzip.on("error", (err) => reject(new Error(`${label} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`)));
+  });
+  done.catch((err) => { failed = err; });
+  try {
+    for await (const chunk of bodyChunks(res, maxDownloadBytes, label, ac)) {
+      if (failed) throw failed;
+      if (!gunzip.write(chunk)) await Promise.race([new Promise((r) => gunzip.once("drain", r)), done]);
+    }
+    gunzip.end();
+    await done;
+    try { parser.finish(); } catch (err) { throw new Error(`${label}: ${err.message}`); }
+  } catch (err) {
+    ac.abort();
+    gunzip.destroy();
+    throw err;
+  }
+}
+
+function archiveWarning(p, maxFiles, maxRetainedBytes) {
+  if (!p.truncated) return null;
+  if (p.truncatedBy === "bytes") {
+    return `Repository text is over the ${maxRetainedBytes}-byte retained limit — snapshot kept ${p.contents.size} text files; findings in the rest are not reported.`;
+  }
+  return `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.`;
+}
+
+/**
+ * Download + parse a repository from a Merjax/Gluecron archive, streamed:
+ * body -> gunzip -> incremental tar parser, so a repository larger than memory
+ * (screenshots, vendored binaries) is read without buffering the archive.
+ *
+ * @param {string} owner @param {string} repo @param {string} ref commit sha or branch
+ * @param {{baseUrl:string, token?:string, fetchImpl?:Function, retry?:object, maxDownloadBytes?:number, maxBytes?:number, maxRetainedBytes?:number, maxFileBytes?:number, maxFiles?:number}} opts
+ *   `maxDownloadBytes` (alias `maxBytes`) bounds the compressed transfer and throws; `maxRetainedBytes`
+ *   bounds kept text and only truncates. `retry` is host-read's readWithRetry deps (deadlineMs absolute, sleep, now, onThrottle, policy).
+ * @returns {Promise<{ paths: string[], contents: Map<string,string>, truncated: boolean, warning: string|null, source: 'gluecron-archive' }>}
+ * @throws Error with `.httpStatus` when the host refused (404, or 429/503 after the retries).
+ */
+async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
+  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes = DEFAULT_MAX_RETAINED_BYTES } = opts;
+  const maxDownloadBytes = opts.maxDownloadBytes || maxBytes || DEFAULT_MAX_DOWNLOAD_BYTES;
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid repository name ${owner}/${repo}`);
+  if (!baseUrl) throw new Error("fetchGluecronArchiveSnapshot: a base URL is required");
+  const label = `git-host archive for ${owner}/${repo}@${ref}`;
+  const url = gluecronArchiveUrl(baseUrl, owner, repo, ref);
+  const now = retry.now || Date.now;
+  const budget = retry.deadlineMs ? Math.max(1, retry.deadlineMs - now()) : ARCHIVE_TIMEOUT_MS;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), Math.min(budget, ARCHIVE_TIMEOUT_MS));
+  try {
+    const policy = { ...ARCHIVE_RETRY_POLICY, ...(retry.policy || {}) };
+    const got = await readWithRetry(() => archiveRequest(url, token, fetchImpl, ac.signal), { ...retry, policy });
+    if (got.kind !== "ok") {
+      const status = typeof got.status === "number" ? got.status : undefined;
+      throw httpError(`${label} ${got.kind === "absent" ? "not found (404) — the host has no such repository or ref, or no archive route" : `unavailable (${got.error || "no answer"}) after ${got.attempts} attempt(s)`}`, status);
+    }
+    const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes });
+    await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
+    const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
+    return { paths: parser.paths, contents: parser.contents, truncated: parser.truncated, warning, source: "gluecron-archive" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
   fetchPublicRepoSnapshot,
   parseTar,
   tarballUrl,
+  fetchGluecronArchiveSnapshot,
+  gluecronArchiveUrl,
   fetchPublicGitlabSnapshot,
   gitlabTarballUrl,
   isValidGitlabProjectPath,

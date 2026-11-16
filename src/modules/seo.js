@@ -17,6 +17,7 @@ class SeoModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
 
     // Hosted URL scan: the route fetched the page once and shared the HTML
@@ -486,7 +487,7 @@ class SeoModule extends BaseModule {
     const found = paths.some((p) => fs.existsSync(path.join(projectRoot, p)))
       || SeoModule.generatedAtBuild(projectRoot, kind);
     if (!found) {
-      result.addCheck(id, false, { severity: 'warning', message, suggestion });
+      this._absence(result, this._cfg, id, { severity: 'warning', message, suggestion }, 'site-file');
     } else {
       result.addCheck(id, true);
     }

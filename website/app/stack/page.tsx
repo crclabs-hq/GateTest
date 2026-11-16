@@ -1,4 +1,7 @@
 ﻿import Link from "next/link";
+import { readSalesState } from "@/app/lib/sales-state";
+import { tierPrice } from "@/app/lib/format-price";
+import { PaidOnly } from "@/app/components/ScanCta";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { Card, Stat, Callout } from "../components/v2";
@@ -83,7 +86,7 @@ export default function StackPage() {
               <p className="text-base text-foreground leading-relaxed mb-4 font-medium">{p.tagline}</p>
               <p className="text-sm text-foreground-secondary leading-relaxed mb-6">{p.body}</p>
               <ul className="text-sm text-foreground-secondary space-y-2 mb-6">
-                {p.bullets.map((b) => (
+                {p.bullets.flatMap((b) => (typeof b === "string" ? [b] : readSalesState() === "open" ? [b.paid] : [])).map((b) => (
                   <li key={b} className="flex items-start gap-2">
                     <span className="text-accent mt-0.5 font-bold" aria-hidden="true">✓</span>
                     <span>{b}</span>
@@ -164,9 +167,9 @@ export default function StackPage() {
                 genuine bugs the customer fixed
               </li>
             </ul>
-            <p className="text-sm text-foreground-secondary mb-4">
-              From $29 per scan &mdash; no subscription required.
-            </p>
+            <PaidOnly><p className="text-sm text-foreground-secondary mb-4">
+              From {tierPrice("quick")} per scan &mdash; per-scan tiers need no subscription.
+            </p></PaidOnly>
             <p className="text-xs text-foreground-secondary italic mb-6">
               Runs on GitHub or any CI you already use.
             </p>
@@ -284,7 +287,7 @@ const PRODUCTS = [
       `QA + security audit for your codebase OR your live website. ${siteStats.modules.total} modules covering security, performance, accessibility, SEO, supply chain, AI safety. Pay per scan, not per seat.`,
     bullets: [
       "Free preview shows your top issues — no card, no signup",
-      "Pay-per-scan from $29 — no subscription required",
+      { paid: `Pay-per-scan from ${tierPrice("quick")} — per-scan tiers need no subscription` },
       "Same engine scans your code AND your live URL",
       "Plain-language report you can hand to anyone",
     ],

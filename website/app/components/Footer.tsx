@@ -1,5 +1,6 @@
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
 import Link from "next/link";
+import { PaidOnly, SalesLine } from "./ScanCta";
 import StackBar from "./StackBar";
 import { distribution } from "../lib/distribution";
 
@@ -105,9 +106,11 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           <p className="text-xs text-muted">
             &copy; {new Date().getFullYear()} GateTest. All rights reserved.
           </p>
-          <p className="text-xs text-muted">
-            Hosted scans billed per run.
-          </p>
+          <PaidOnly closed={<SalesLine className="!text-xs" />}>
+            <p className="text-xs text-muted">
+              Hosted scans billed per run.
+            </p>
+          </PaidOnly>
         </div>
       </div>
     </footer>

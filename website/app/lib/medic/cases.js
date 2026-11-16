@@ -471,6 +471,7 @@ async function probeProductionErrors(deps) {
  */
 async function probeMainRed(deps) {
   const budget = require('./budget');
+  const { MEDIC_HOST } = require('./propose');
   const client = deps.gluecron;
   if (!client || typeof client.resolveRepoAuth !== 'function' || typeof client.listWorkflowRuns !== 'function') {
     return verdict('not_checked', 'git host client cannot list workflow runs');
@@ -480,7 +481,7 @@ async function probeMainRed(deps) {
 
   let auth;
   try {
-    auth = await client.resolveRepoAuth(repoCfg.owner, repoCfg.repo);
+    auth = await client.resolveRepoAuth(repoCfg.owner, repoCfg.repo, { host: MEDIC_HOST });
   } catch (err) {
     return verdict('not_checked', 'git host auth threw', { error: err instanceof Error ? err.message : String(err) });
   }

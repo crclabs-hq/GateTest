@@ -19,7 +19,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const TOP = Object.freeze({
   status: 'enum:complete|failed', modules: 'modules', totalModules: 'num', completedModules: 'num', totalIssues: 'num',
   totalFixed: 'num', duration: 'num', authSource: 'str?', error: 'str', notChecked: 'bool', notCheckedReason: 'str',
-  filesAnalysed: 'num', filesInRepo: 'num', coverageTruncated: 'bool', engine: 'enum:cli|runTier', findings: 'free',
+  filesAnalysed: 'num', filesInRepo: 'num', coverageTruncated: 'bool', readCoverage: 'free', engine: 'enum:cli|runTier', findings: 'free',
   findingSummary: 'free', rootCause: 'free', engineMeta: 'free', changedFiles: 'num?', baseRef: 'str?',
 });
 const MODULE_KEYS = Object.freeze({

@@ -11,6 +11,24 @@ import { gluecronOAuthBaseUrl } from "./gluecron-oauth.js";
 export const CUSTOMER_COOKIE_NAME = "gatetest_customer";
 export const CUSTOMER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
 
+/**
+ * The Set-Cookie that removes the customer session: the one definition both
+ * sign-out routes use. Its attributes mirror how the cookie is set (Path,
+ * HttpOnly, SameSite=Lax, and Secure in production), because a clear that
+ * omits an attribute the browser stored the cookie with can fail to clear it.
+ */
+export function buildCustomerSessionClearCookieHeader(): string {
+  const isProduction = process.env.NODE_ENV === "production";
+  return [
+    `${CUSTOMER_COOKIE_NAME}=`,
+    "Max-Age=0",
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    ...(isProduction ? ["Secure"] : []),
+  ].join("; ");
+}
+
 interface CustomerPayload {
   u: string; // GitHub login
   e: string; // email

@@ -20,7 +20,7 @@
  *     the gate uses for the post-fix workspace, so the diff is
  *     symmetric by construction.
  *
- * Pure JS, dependency-injected (fetchTree / fetchBlob / runTier), never
+ * Pure JS, dependency-injected (fetchTree / readBlob / runTier), never
  * throws — a hydration failure degrades to the pre-hydration behaviour
  * (gate skips, grounding empty) and reports why.
  */
@@ -119,7 +119,9 @@ function findingsByModuleFromScan(scan) {
  * @param {Array<{path: string, content: string}>} [opts.existingFileContents]
  * @param {Record<string, string[]>|null} [opts.existingFindings]
  * @param {(owner, repo, ref, token) => Promise<string[]>} opts.fetchTree
- * @param {(owner, repo, path, ref, token) => Promise<string|null>} opts.fetchBlob
+ * @param {(owner, repo, path, ref, token) => Promise<{state:'ok'|'absent'|'unreadable', content:string, status:*}>} opts.readBlob
+ *        The three-state read, host-bound by the caller. A refused read is
+ *        unreadable, never an empty file.
  * @param {(tier, ctx) => Promise<{modules: Array, totalIssues: number}>} [opts.runTier]
  *        When provided and findings are missing, the baseline is computed.
  * @param {number} [opts.maxFiles]
@@ -140,7 +142,7 @@ async function hydrateFixWorkspace({
   existingFileContents = [],
   existingFindings = null,
   fetchTree,
-  fetchBlob,
+  readBlob,
   runTier,
   maxFiles = 60,
 }) {
@@ -154,6 +156,7 @@ async function hydrateFixWorkspace({
 
   let fileContents = hasFiles ? existingFileContents : [];
   let hydratedFiles = false;
+  let incomplete = false;
   let reason = null;
 
   if (!hasFiles) {
@@ -161,12 +164,15 @@ async function hydrateFixWorkspace({
       const treePaths = await fetchTree(owner, repo, 'HEAD', token);
       if (Array.isArray(treePaths) && treePaths.length > 0) {
         const wanted = selectFilesToHydrate({ treePaths, issueFiles, maxFiles });
+        let unreadable = 0;
         const blobs = await Promise.all(
           wanted.map(async (path) => {
             try {
-              const content = await fetchBlob(owner, repo, path, 'HEAD', token);
-              return content ? { path, content } : null;
+              const read = await readBlob(owner, repo, path, 'HEAD', token);
+              if (read.state === 'unreadable') { unreadable++; return null; }
+              return read.state === 'ok' && read.content ? { path, content: read.content } : null;
             } catch {
+              unreadable++;
               return null;
             }
           })
@@ -174,6 +180,12 @@ async function hydrateFixWorkspace({
         fileContents = blobs.filter(Boolean);
         hydratedFiles = fileContents.length > 0;
         if (!hydratedFiles) reason = 'tree fetched but no file contents could be read';
+        // A workspace missing files the host refused is not the repository: a
+        // baseline over it would call every unread file's findings "new".
+        if (unreadable > 0) {
+          reason = `${unreadable} of ${wanted.length} files could not be read from the git host - not checked; no baseline was computed over a partial workspace`;
+          incomplete = true;
+        }
       } else {
         reason = 'empty repo tree';
       }
@@ -185,7 +197,7 @@ async function hydrateFixWorkspace({
   let findingsByModule = hasFindings ? existingFindings : null;
   let hydratedFindings = false;
 
-  if (!hasFindings && typeof runTier === 'function' && fileContents.length > 0) {
+  if (!hasFindings && !incomplete && typeof runTier === 'function' && fileContents.length > 0) {
     try {
       const baseline = await runTier(tier, {
         owner,
