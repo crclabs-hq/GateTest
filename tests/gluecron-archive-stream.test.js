@@ -236,6 +236,19 @@ describe('error exits release the connection', () => {
     } finally { TarStreamParser.prototype.push = orig; }
   });
 
+  it('a parser throw after the LAST chunk, then the host goes quiet: the body is still cancelled', { timeout: 10000 }, async () => {
+    const orig = TarStreamParser.prototype.push;
+    TarStreamParser.prototype.push = () => { throw new Error('boom'); };
+    try {
+      const gz = zlib.gzipSync(tarOf([entry(W + 'a.js', T('A'))]));
+      // one chunk carries the whole archive; the error can only surface after it
+      // was delivered (gunzip emits asynchronously) while the body is stalled
+      const { seen, res } = cancellable(gz, gz.length, { stall: true });
+      await assert.rejects(run(res), /boom/);
+      assert.equal(seen.cancelled, true);
+    } finally { TarStreamParser.prototype.push = orig; }
+  });
+
   it('the download bound: the body is cancelled', async () => {
     const { seen, res } = cancellable(zlib.gzipSync(crypto.randomBytes(50_000)), 100);
     await assert.rejects(fetchGluecronArchiveSnapshot('o', 'r', 'abc', { baseUrl: 'https://h.test', fetchImpl: async () => res, maxDownloadBytes: 1000 }), /1000-byte/);
