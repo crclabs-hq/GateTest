@@ -174,6 +174,37 @@ async function settle(eventId: string, ok: boolean) {
   }
 }
 
+type StatusSetter = (sql: unknown, subscriptionId: string, status: string) => Promise<unknown>;
+
+/**
+ * After a completion's store write: true when the subscription is cancelled and the caller must
+ * deliver nothing. The write itself returns 'canceled' for any cancellation committed before it
+ * ran. A cancellation committed while it ran recorded its lifecycle row first and then updated a
+ * store row that was not there yet; this re-read, after our row is committed, sees that lifecycle
+ * row, so between the two statements every interleaving ends cancelled.
+ */
+async function supersededAfterWrite(
+  row: { status?: string } | null,
+  subscriptionId: string,
+  completedAt: number,
+  setStatus: StatusSetter,
+): Promise<boolean> {
+  let cancelled = Boolean(row && row.status === "canceled");
+  if (!cancelled) {
+    const known = await eventLedger.lifecycleOf(getDb(), subscriptionId);
+    if (known && known.status === "canceled" && known.lastEventAt >= completedAt) {
+      await setStatus(getDb(), subscriptionId, "canceled");
+      cancelled = true;
+    }
+  }
+  if (cancelled) {
+    console.warn("[GateTest] checkout.session.completed superseded by a cancellation; nothing delivered", {
+      subPrefix: subscriptionId.slice(0, 12) + "...",
+    });
+  }
+  return cancelled;
+}
+
 async function processEvent(event: StripeEvent) {
   // Subscription lifecycle — keep local records in sync for both the
   // Continuous ($49/mo, repo-based) and MCP ($29/mo, key-based) tiers.
@@ -291,9 +322,12 @@ async function processEvent(event: StripeEvent) {
     // A completion must not move a subscription backwards. If a lifecycle event at or after
     // this completion already cancelled it, this one is late or replayed: ignore it. Otherwise
     // activate with the newest known state (e.g. past_due), not blindly 'active'.
+    // This read only picks the status and the early answer. The guarantee is the store write
+    // itself: it consults stripe_subscription_lifecycle in the same statement and returns
+    // 'canceled' when a cancellation landed after this read (supersededAfterWrite below).
     let activationStatus = "active";
+    const completedAt = typeof event.created === "number" ? event.created : Math.floor(Date.now() / 1000);
     if (subscriptionId) {
-      const completedAt = typeof event.created === "number" ? event.created : Math.floor(Date.now() / 1000);
       const known = await eventLedger.lifecycleOf(getDb(), subscriptionId);
       if (known && known.lastEventAt >= completedAt) {
         if (known.status === "canceled") {
@@ -323,7 +357,7 @@ async function processEvent(event: StripeEvent) {
         return NextResponse.json({ received: true, note: "missing_subscription_id" });
       }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { generateApiKey, upsertMcpSubscription } = require("@/app/lib/mcp-subscription-store");
+      const { generateApiKey, upsertMcpSubscription, setMcpSubscriptionStatus } = require("@/app/lib/mcp-subscription-store");
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { getDb: getMcpDb } = require("@/app/lib/db");
       const apiKey = generateApiKey();
@@ -335,7 +369,11 @@ async function processEvent(event: StripeEvent) {
           apiKey,
           status: activationStatus,
           customerEmail: subCustomerEmail,
+          notCancelledSince: completedAt,
         });
+        if (await supersededAfterWrite(row, subscriptionId, completedAt, setMcpSubscriptionStatus)) {
+          return NextResponse.json({ received: true, note: "superseded_by_cancellation" });
+        }
         // The key to deliver is the STORED one: on a retry the row already exists and keeps
         // its original key, so the freshly generated one above is discarded.
         storedKey = row && typeof row.api_key === "string" ? row.api_key : "";
@@ -389,16 +427,20 @@ async function processEvent(event: StripeEvent) {
     }
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { upsertSubscription } = require("@/app/lib/continuous-subscription-store");
+      const { upsertSubscription, setSubscriptionStatus } = require("@/app/lib/continuous-subscription-store");
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { getDb } = require("@/app/lib/db");
-      await upsertSubscription(getDb(), {
+      const row = await upsertSubscription(getDb(), {
         stripeSubscriptionId: subscriptionId,
         stripeCustomerId: customerId,
         repoUrl: subRepoUrl,
         status: activationStatus,
         customerEmail: subCustomerEmail,
+        notCancelledSince: completedAt,
       });
+      if (await supersededAfterWrite(row, subscriptionId, completedAt, setSubscriptionStatus)) {
+        return NextResponse.json({ received: true, note: "superseded_by_cancellation" });
+      }
     } catch (err) {
       console.error("[GateTest] subscription record write failed", {
         subPrefix: subscriptionId.slice(0, 12) + "...",

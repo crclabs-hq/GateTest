@@ -25,6 +25,16 @@ let pg;
 let webhook;
 let warnings;
 let realWarn;
+// One-shot hook run right after the first statement whose text matches `match` returns, so a
+// test can put another delivery exactly between two of the route's own statements.
+let hook = null;
+function hookedSql(strings, ...values) {
+  const run = pg.sql(strings, ...values);
+  const h = hook;
+  if (!h || !h.match.test(strings.join('?'))) return run;
+  hook = null;
+  return run.then(async (rows) => { await h.then(); return rows; });
+}
 
 // The real migration directory, as deploy applies it: the runner refuses a numbering gap, so this
 // also proves 0004 follows 0003 with no hole.
@@ -42,8 +52,8 @@ before(async () => {
     'next/server': { NextResponse, after: () => {} },
     '../../lib/scan-executor': { runScanJob: async () => { throw new Error('a scan must not run for a subscription'); } },
     '../../lib/server-spend-guard': { withPaidRun: async (_p, fn) => fn() },
-    '../../lib/db': { getDb: () => pg.sql },
-    '@/app/lib/db': { getDb: () => pg.sql },
+    '../../lib/db': { getDb: () => hookedSql },
+    '@/app/lib/db': { getDb: () => hookedSql },
     '@/app/lib/digest-mailer': {
       sendApiKeyEmail: async (m) => {
         if (!mailOk) return { ok: false, error: 'provider down' };
@@ -61,6 +71,7 @@ after(() => {
   if (pg && pg.available) pg.stop();
 });
 beforeEach(() => {
+  hook = null;
   sent.length = 0;
   mailOk = true;
   warnings = [];
@@ -86,6 +97,14 @@ const mcpCompleted = (sub, over = {}) => ({
     customer_details: { email: 'dev@acme.example' }, metadata: { tier: 'mcp' }, ...over,
   } },
 });
+const continuousCompleted = (sub) => ({
+  id: nextId(), type: 'checkout.session.completed', created: Math.floor(Date.now() / 1000),
+  data: { object: {
+    id: `cs_${sub}`, mode: 'subscription', subscription: sub, customer: 'cus_c',
+    customer_details: { email: 'dev@acme.example' }, metadata: { tier: 'continuous', repo_url: `https://github.com/acme/${sub}` },
+  } },
+});
+const continuousRow = async (sub) => (await pg.sql`SELECT status FROM continuous_subscriptions WHERE stripe_subscription_id = ${sub}`)[0];
 const lifecycle = (type, sub, status, created) => ({ id: nextId(), type, created, data: { object: { id: sub, status } } });
 const storedKey = async (sub) => (await pg.sql`SELECT api_key, status FROM mcp_subscriptions WHERE stripe_subscription_id = ${sub}`)[0];
 
@@ -203,6 +222,98 @@ describe('a completion cannot move a subscription backwards (real route)', () =>
     const newer = await webhook.POST(request(lifecycle('customer.subscription.updated', 'sub_order', 'active', now + 30)));
     assert.equal(newer.body.note, undefined, 'control: a newer event is applied');
     assert.equal((await storedKey('sub_order')).status, 'active');
+  });
+});
+
+describe('a cancel that lands between the completion\'s read and its write (real route, both tiers)', () => {
+  const tiers = [
+    { name: 'MCP', completed: mcpCompleted, row: storedKey, store: 'mcp_subscriptions' },
+    { name: 'Continuous', completed: continuousCompleted, row: continuousRow, store: 'continuous_subscriptions' },
+  ];
+  for (const tier of tiers) {
+    it(`${tier.name}: customer.subscription.deleted processed after the lifecycle read leaves the row cancelled, no key mailed`, async (t) => {
+      if (skipNoPg(t)) return;
+      const sub = `sub_race_read_${tier.name.toLowerCase()}`;
+      const done = tier.completed(sub);
+      hook = {
+        match: /FROM stripe_subscription_lifecycle/,
+        then: async () => {
+          const del = await webhook.POST(request(lifecycle('customer.subscription.deleted', sub, 'canceled', done.created)));
+          assert.equal(del.status, 200);
+        },
+      };
+      const res = await webhook.POST(request(done));
+      assert.equal(hook, null, 'the cancel ran between the read and the write');
+      assert.equal(res.status, 200);
+      assert.equal(res.body.note, 'superseded_by_cancellation');
+      assert.equal((await tier.row(sub)).status, 'canceled');
+      assert.equal(sent.length, 0, 'no key mailed for a cancelled subscription');
+    });
+
+    it(`${tier.name}: a cancel recorded while the write runs (its store update missed the new row) still ends cancelled`, async (t) => {
+      if (skipNoPg(t)) return;
+      const sub = `sub_race_write_${tier.name.toLowerCase()}`;
+      const done = tier.completed(sub);
+      const ledgerLib = require('../website/app/lib/stripe-event-ledger');
+      hook = {
+        match: new RegExp(`INSERT INTO ${tier.store}`),
+        then: async () => {
+          assert.equal(await ledgerLib.recordLifecycle(pg.sql, { subscriptionId: sub, status: 'canceled', at: done.created }), true);
+        },
+      };
+      const res = await webhook.POST(request(done));
+      assert.equal(hook, null, 'the cancel was recorded during the write');
+      assert.equal(res.status, 200);
+      assert.equal(res.body.note, 'superseded_by_cancellation');
+      assert.equal((await tier.row(sub)).status, 'canceled');
+      assert.equal(sent.length, 0);
+    });
+
+    it(`${tier.name} control: with no cancel the completion activates`, async (t) => {
+      if (skipNoPg(t)) return;
+      const sub = `sub_race_ctl_${tier.name.toLowerCase()}`;
+      const res = await webhook.POST(request(tier.completed(sub)));
+      assert.equal(res.status, 200);
+      assert.equal(res.body.note, undefined);
+      assert.equal((await tier.row(sub)).status, 'active');
+    });
+  }
+
+  it('Continuous store-level guard: an upsert never re-activates a cancelled row', async (t) => {
+    if (skipNoPg(t)) return;
+    const store = require('../website/app/lib/continuous-subscription-store');
+    const base = { stripeSubscriptionId: 'sub_cstore', repoUrl: 'https://github.com/acme/cstore' };
+    assert.equal((await store.upsertSubscription(pg.sql, { ...base, status: 'active' })).status, 'active');
+    await store.setSubscriptionStatus(pg.sql, 'sub_cstore', 'canceled');
+    const row = await store.upsertSubscription(pg.sql, { ...base, status: 'active' });
+    assert.equal(row.status, 'canceled');
+    assert.equal((await continuousRow('sub_cstore')).status, 'canceled');
+  });
+
+  it('control: a Continuous upsert still moves past_due back to active', async (t) => {
+    if (skipNoPg(t)) return;
+    const store = require('../website/app/lib/continuous-subscription-store');
+    const base = { stripeSubscriptionId: 'sub_cdue', repoUrl: 'https://github.com/acme/cdue' };
+    await store.upsertSubscription(pg.sql, { ...base, status: 'past_due' });
+    assert.equal((await store.upsertSubscription(pg.sql, { ...base, status: 'active' })).status, 'active');
+  });
+
+  it('store-level guard on insert: a recorded cancellation at or after the completion is stored cancelled (both stores)', async (t) => {
+    if (skipNoPg(t)) return;
+    const ledgerLib = require('../website/app/lib/stripe-event-ledger');
+    const cstore = require('../website/app/lib/continuous-subscription-store');
+    const mstore = require('../website/app/lib/mcp-subscription-store');
+    const at = Math.floor(Date.now() / 1000);
+    await ledgerLib.recordLifecycle(pg.sql, { subscriptionId: 'sub_ins_c', status: 'canceled', at });
+    await ledgerLib.recordLifecycle(pg.sql, { subscriptionId: 'sub_ins_m', status: 'canceled', at });
+    const c = await cstore.upsertSubscription(pg.sql, { stripeSubscriptionId: 'sub_ins_c', repoUrl: 'https://github.com/acme/ins', status: 'active', notCancelledSince: at });
+    const m = await mstore.upsertMcpSubscription(pg.sql, { stripeSubscriptionId: 'sub_ins_m', apiKey: mstore.generateApiKey(), status: 'active', notCancelledSince: at });
+    assert.equal(c.status, 'canceled');
+    assert.equal(m.status, 'canceled');
+    // control: a cancellation older than the completion does not block it
+    await ledgerLib.recordLifecycle(pg.sql, { subscriptionId: 'sub_ins_old', status: 'canceled', at: at - 60 });
+    const fresh = await cstore.upsertSubscription(pg.sql, { stripeSubscriptionId: 'sub_ins_old', repoUrl: 'https://github.com/acme/old', status: 'active', notCancelledSince: at });
+    assert.equal(fresh.status, 'active');
   });
 });
 
