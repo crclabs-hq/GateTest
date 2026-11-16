@@ -14,6 +14,7 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 const fs = require('fs');
 const path = require('path');
 const { GUARD_OPERATOR_AFTER_CLOSERS_RE } = require('../src/modules/env-vars');
@@ -137,15 +138,21 @@ test('accessibility code-sample declarations: documented divergences stay delibe
   assert.ok(!clone(CODE_SAMPLE_DECL_RE).test(`const A = \`\${${'x'.repeat(4001)}}\`;`), 'a hole past the 4000-char cap is not');
 });
 
-test('accessibility code-sample declarations: 1 MB adversarial input is linear', () => {
+test('accessibility code-sample declarations: 1 MB adversarial input is linear', async () => {
   const run = (s) => within(1000, () => s.replace(CODE_SAMPLE_DECL_RE, ' '));
   run(`const a = \`${'$'.repeat(MB)}`);
   run(`const a = \`${'${}'.repeat(MB / 3)}x`);
   run(`const a = \`${'${'.repeat(MB / 2)}`);
   run(`const a = \`${'$\\'.repeat(MB / 2)}`);
   run(`const a = \`${'x'.repeat(MB)}`);
-  // every line a fresh unclosed head: each head used to rescan to the end of the file (28 s at 1 MB)
-  within(2000, () => 'const a=`${\n'.repeat(MB / 12).replace(CODE_SAMPLE_DECL_RE, ' '));
+  // every line a fresh unclosed head: each head used to rescan to the end of the file (28 s at 1 MB).
+  // Judged by growth, not a wall-clock budget: a fixed 2 s budget measured 0.66 s on a workstation and
+  // 2.03 to 2.08 s on loaded merge-gate runners (CI #1643, #1669), while the old quadratic shape is 28 s.
+  // Control: the old pattern on these sizes is x59 time for x8 input, against the x22.6 limit.
+  await assertNotSuperlinear(assert, 'unclosed template heads, one per line', (lines) => {
+    const text = 'const a=`${\n'.repeat(lines);
+    return () => text.replace(CODE_SAMPLE_DECL_RE, ' ');
+  }, { sizes: [500, 4000] });
 });
 
 // -------------------------------------------------------- rule-based-fixer
