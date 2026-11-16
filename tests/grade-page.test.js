@@ -10,7 +10,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { resolveGradePage, gradePagesEnabled, modelFromRow } = require('../website/app/lib/grade-page');
+const { resolveGradePage, gradePagesEnabled, modelFromRow, GRADE_HOST } = require('../website/app/lib/grade-page');
 
 const ON = { GATETEST_GRADE_PAGES_ENABLED: '1' };
 const MODS = [
@@ -85,6 +85,23 @@ describe('GT-D.8 privacy gate', () => {
       assert.equal((await run([row({ metadata })])).out.kind, 'not_found');
     });
   }
+  it('visibility is judged on the latest scan, not used to pick it', async () => {
+    const r = await run([row()]);
+    assert.ok(!r.calls[0].vals.includes('public'));
+    assert.doesNotMatch(r.calls[0].text, /repoVisibility/);
+    assert.match(r.calls[0].text, /ORDER BY completed_at DESC/);
+  });
+  it('a repo whose latest scan is private is not_found (control: latest public renders)', async () => {
+    assert.equal((await run([row({ metadata: { repoVisibility: 'private' } })])).out.kind, 'not_found');
+    assert.equal((await run([row()])).out.kind, 'page');
+  });
+  it('reads GitHub rows only, so a same-named repo on another host is never shown', async () => {
+    const r = await run([row()]);
+    assert.equal(GRADE_HOST, 'github');
+    assert.match(r.calls[0].text, /host = \?/);
+    assert.ok(r.calls[0].vals.includes('github'));
+    assert.ok(!r.calls[0].vals.includes('gluecron'));
+  });
   it('no stored scan is not_found', async () => {
     assert.equal((await run([])).out.kind, 'not_found');
   });

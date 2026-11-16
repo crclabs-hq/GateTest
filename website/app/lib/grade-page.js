@@ -12,7 +12,11 @@
  *   stored visibility not "public" (private, absent, unknown) -> not_found
  *   public + stored scan    -> a model: grade (or "not checked") + the not-checked list
  *
- * Reads only the latest finished scan_queue row for the repository. Nothing is
+ * Reads only the latest finished scan_queue row for the repository on GitHub
+ * (GRADE_HOST): the slug carries no host, and only GitHub's signed webhook stores
+ * a visibility, so a same-named repository on another host is never read. The
+ * visibility is judged on that latest row, not used to pick it: a repository
+ * that went private after a public scan is not_found. Nothing is
  * graded that nobody scanned. The model carries counts and module names only:
  * never a finding message, a file path or any code.
  *
@@ -28,6 +32,9 @@ const { partialSummaryOf } = require('./gate-verdict');
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { TRUST } = require('../../../src/core/trust-context');
 const { countBands } = require('../../../src/core/severity-map');
+
+// The only host whose events store `repoVisibility` (lib/github-events.js).
+const GRADE_HOST = 'github';
 
 const FLAG = 'GATETEST_GRADE_PAGES_ENABLED';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
@@ -127,8 +134,8 @@ async function resolveGradePage({ owner, repo, env, getSql }) {
       SELECT repository, sha, host, completed_at, result_json, metadata
       FROM scan_queue
       WHERE lower(repository) = lower(${slug})
+        AND host = ${GRADE_HOST}
         AND status = 'done'
-        AND metadata->>'repoVisibility' = ${VISIBILITY.PUBLIC}
       ORDER BY completed_at DESC NULLS LAST, id DESC
       LIMIT 1
     `;
@@ -139,4 +146,4 @@ async function resolveGradePage({ owner, repo, env, getSql }) {
   return model ? { kind: 'page', model } : { kind: 'not_found' };
 }
 
-module.exports = { FLAG, gradePagesEnabled, validSlug, modelFromRow, resolveGradePage };
+module.exports = { FLAG, GRADE_HOST, gradePagesEnabled, validSlug, modelFromRow, resolveGradePage };
