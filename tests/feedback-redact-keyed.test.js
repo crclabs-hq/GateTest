@@ -480,3 +480,43 @@ describe('feedback redaction: the finding messages our modules emit (precision c
     assert.ok(altered.length <= PINNED_ALTERED, `${altered.length} altered, pinned ${PINNED_ALTERED}:\n${altered.join('\n')}`);
   });
 });
+
+// Review of 2026-11-16 (head 5850e534): a vendor pattern replaced only the head of a value that
+// began with a vendor prefix, and every later pass skipped a value that started with the marker,
+// so the rest of the secret was stored and posted. Main redacts each keyed row in full.
+describe('feedback redaction: a vendor-prefixed secret is consumed whole, never in part', () => {
+  const TAILS = [
+    ['password=' + 'sk_live_' + 'abcdefgh!Rest0fP4ss', 'Rest0fP4ss', 'password=[redacted]'],
+    ['token=' + 'ghp_' + 'aaaaaaaaaaaaaaaaaaaaaaaa.moreSecret9', 'moreSecret9', 'token=[redacted]'],
+    ['secret=' + 'whsec_' + 'MfKQ9r8GKYqrTwj+PD8ILPZIo2LaLaSw', 'PD8ILPZIo2LaLaSw', 'secret=[redacted]'],
+    ['secret=' + 'SG.' + 'aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbb+tail42', 'tail42', 'secret=[redacted]'],
+    ['password=' + 'xoxb-' + 'abc123defgh_tail_9x', 'tail_9x', 'password=[redacted]'],
+    ['--password=' + 'sk_live_' + 'abcdefgh!Rest0fP4ss', 'Rest0fP4ss', '--password=[redacted]'],
+    ['password is ' + 'sk_live_' + 'abcdefgh!Rest0fP4ss', 'Rest0fP4ss', 'password is [redacted]'],
+  ];
+  for (const [input, tail, want] of TAILS) {
+    it(`keyed: ${want.split('=')[0]} loses the tail ${tail}`, () => {
+      assert.strictEqual(r(input), want);
+    });
+  }
+  const BARE = [
+    ['sk_live_' + 'abcdefgh!Rest0fP4ss', 'Rest0fP4ss'],
+    ['ghp_' + 'aaaaaaaaaaaaaaaaaaaaaaaa.moreSecret9', 'moreSecret9'],
+    ['SG.' + 'aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbb+tail42', 'tail42'],
+    ['xoxb-' + 'abc123defgh_tail_9x', 'tail_9x'],
+    ['whsec_' + 'abc123+def/ghiJKL==', 'ghiJKL'],
+  ];
+  for (const [token, tail] of BARE) {
+    it(`bare in a sentence: ${token.slice(0, 6)} loses the tail ${tail}`, () => {
+      assert.strictEqual(r(`see ${token} now`), 'see [redacted] now');
+    });
+  }
+  it('sentence punctuation and brackets after a token stay', () => {
+    assert.strictEqual(r('use ' + 'sk_live_' + 'abcdefgh1234.'), 'use [redacted].');
+    assert.strictEqual(r('key (' + 'sk_live_' + 'abcdefgh1234), ok'), 'key ([redacted]), ok');
+    assert.strictEqual(r('"' + 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2", she said'), '"[redacted]", she said');
+  });
+  it('a value that is only the marker is left as it is (stable on a second pass)', () => {
+    for (const [input] of TAILS) assert.strictEqual(r(r(input)), r(input));
+  });
+});

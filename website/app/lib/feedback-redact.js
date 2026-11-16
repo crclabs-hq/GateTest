@@ -50,7 +50,7 @@ const VENDOR_TOKEN_RES = [
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,                    // GitHub tokens
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,                  // GitHub fine-grained
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,                     // AWS access key id (long-lived, STS)
-  /\bwhsec_[A-Za-z0-9]{6,}/g,                           // Stripe webhook signing secret
+  /\bwhsec_[A-Za-z0-9+/=_-]{6,}/g,                      // webhook signing secret (Stripe; Svix-style base64)
   /\bglpat-[A-Za-z0-9_-]{10,}/g,                        // GitLab personal access token
   /\bnpm_[A-Za-z0-9]{16,}/g,                            // npm token
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,                    // Slack tokens
@@ -59,6 +59,32 @@ const VENDOR_TOKEN_RES = [
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,              // Authorization headers
 ];
+// A vendor match ends at its own character class; the token it starts runs on to the next
+// whitespace, quote or bracket (`sk_live_abc!Rest`, `ghp_x.more`), so that tail goes with it.
+// Sentence punctuation at the very end of the token stays.
+const TOKEN_TAIL_RE = /[^\s"'`<>()[\]{},;]*/y;
+function redactVendorTokens(input) {
+  let s = input;
+  for (const re of VENDOR_TOKEN_RES) {
+    let out = '';
+    let cursor = 0;
+    for (const m of s.matchAll(re)) {
+      if (m.index < cursor) continue;
+      TOKEN_TAIL_RE.lastIndex = m.index + m[0].length;
+      const tail = TOKEN_TAIL_RE.exec(s)[0].replace(/[.!?:]+$/, '');
+      out += s.slice(cursor, m.index) + '[redacted]';
+      cursor = m.index + m[0].length + tail.length;
+    }
+    s = out + s.slice(cursor);
+  }
+  return s;
+}
+// A value that is only a redaction marker (quoted, or with trailing punctuation) was handled
+// by an earlier pass. One that starts with a marker and goes on still holds secret text.
+const WHOLE_MARKER_RE = /^["'`]?\[redacted[^\]]*\]["'`]?[.,;:!?)]*$/;
+function isWholeMarker(v) {
+  return WHOLE_MARKER_RE.test(v);
+}
 // `Bearer <value>` of any length, except where the next word is ordinary prose
 // ("the Bearer token header").
 const BEARER_ANY_RE = /\bBearer\s+([A-Za-z0-9._~+/=-]+)/g;
@@ -410,7 +436,7 @@ function typedAssignment(s, end, value) {
   if (!sep) return null;
   KEYED_VALUE_RE.lastIndex = end + value.length + sep[0].length;
   const v = KEYED_VALUE_RE.exec(s);
-  if (!v || !v[0] || isPlaceholder(v[0]) || v[0].startsWith('[redacted')) return null;
+  if (!v || !v[0] || isPlaceholder(v[0]) || isWholeMarker(v[0])) return null;
   return [value.length + sep[0].length + v[0].length, value + sep[0] + '[redacted]'];
 }
 
@@ -425,7 +451,7 @@ function keyedValueSpan(s, m, end) {
   else if (isCookieHeader(name, s, m.index, m[0])) re = REST_OF_LINE_RE;
   re.lastIndex = end;
   const v = re.exec(s);
-  if (!v || !v[0] || v[0].startsWith('[redacted')) return null;
+  if (!v || !v[0] || isWholeMarker(v[0])) return null;
   if (re === REST_OF_LINE_RE) {
     const text = redactCookiePairs(v[0]);
     return text === v[0] ? null : [v[0].length, text];
@@ -480,12 +506,12 @@ function isSecretFlag(name) {
 function redactFlags(s) {
   return s
     .replace(LONG_FLAG_RE, (m, name, sep, v) => {
-      if (!isSecretFlag(name) || v.startsWith('[redacted')) return m;
+      if (!isSecretFlag(name) || isWholeMarker(v)) return m;
       if (sep !== '=' && FLAG_PROSE.has(v.toLowerCase())) return m;
       return `--${name}${sep}[redacted]`;
     })
-    .replace(USER_FLAG_RE, (m, head, v) => (!v.startsWith('[redacted') && (/^[^\s:]*:/.test(v) || head.startsWith('--')) ? head + '[redacted]' : m))
-    .replace(CLIENT_P_RE, (m, client, mid, v) => (v.startsWith('[redacted') || (/^(?:psql|pg_)/i.test(client) && /^\d{1,5}$/.test(v)) ? m : `${client}${mid}-p [redacted]`));
+    .replace(USER_FLAG_RE, (m, head, v) => (!isWholeMarker(v) && (/^[^\s:]*:/.test(v) || head.startsWith('--')) ? head + '[redacted]' : m))
+    .replace(CLIENT_P_RE, (m, client, mid, v) => (isWholeMarker(v) || (/^(?:psql|pg_)/i.test(client) && /^\d{1,5}$/.test(v)) ? m : `${client}${mid}-p [redacted]`));
 }
 
 // netrc: `machine h login u password x`.
@@ -503,15 +529,15 @@ function redactProse(s) {
   return s
     .replace(NETRC_RE, '$1[redacted]')
     .replace(PROSE_IS_RE, (m, v, next) => {
-      if (v.startsWith('[redacted') || isProseWord(v.replace(/^["'`]|["'`]$/g, ''))) return m;
+      if (isWholeMarker(v) || isProseWord(v.replace(/^["'`]|["'`]$/g, ''))) return m;
       const tail = /^["'`]/.test(v) ? '' : (v.match(/[.!?,;:]+$/) || [''])[0];
       const body = /^["'`]/.test(v) || looksSecret(v, false, next !== undefined);
       if (!body) return m;
       return m.slice(0, m.length - v.length - (next || '').length) + '[redacted]' + tail + (next || '');
     })
-    .replace(PROSE_DASH_RE, (m, v) => (!v.startsWith('[redacted') && looksSecret(v, true) ? m.slice(0, m.length - v.length) + '[redacted]' + (v.match(/[.,;:!?)]+$/) || [''])[0] : m))
-    .replace(PROSE_PAREN_RE, (m, v) => (!v.startsWith('[redacted') && looksSecret(v, true) ? m.slice(0, m.length - v.length - 1) + '[redacted])' : m))
-    .replace(PROSE_BARE_RE, (m, v) => (v.startsWith('[redacted') || !looksSecret(v, true) ? m : m.slice(0, m.length - v.length) + '[redacted]'));
+    .replace(PROSE_DASH_RE, (m, v) => (!isWholeMarker(v) && looksSecret(v, true) ? m.slice(0, m.length - v.length) + '[redacted]' + (v.match(/[.,;:!?)]+$/) || [''])[0] : m))
+    .replace(PROSE_PAREN_RE, (m, v) => (!isWholeMarker(v) && looksSecret(v, true) ? m.slice(0, m.length - v.length - 1) + '[redacted])' : m))
+    .replace(PROSE_BARE_RE, (m, v) => (isWholeMarker(v) || !looksSecret(v, true) ? m : m.slice(0, m.length - v.length) + '[redacted]'));
 }
 
 /**
@@ -584,7 +610,7 @@ function redactFeedbackText(raw) {
 
 function redactRound(input) {
   let s = redactPem(input);
-  for (const re of VENDOR_TOKEN_RES) s = s.replace(re, '[redacted]');
+  s = redactVendorTokens(s);
   s = redactBearer(s);
   s = s.replace(DB_URL_USERINFO_RE, '$1[redacted]@').replace(URL_USERINFO_RE, '$1[redacted]@');
   s = redactFlags(s);
