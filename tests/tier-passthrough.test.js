@@ -122,8 +122,8 @@ const callers = [
     expectedCount: 1,
   },
   {
-    label: 'continuous watches tick — auto-fix',
-    file: 'website/app/api/watches/tick/route.ts',
+    label: 'continuous watches tick — auto-fix (the call lives in watch-tick-calls.js)',
+    file: 'website/app/lib/watch-tick-calls.js',
     expectedCount: 1,
   },
 ];
@@ -165,7 +165,7 @@ describe('tier passthrough — every /api/scan/fix caller must send tier', () =>
   });
 
   it('watches tick auto-fix passes explicit tier (matches the scan call)', () => {
-    const full = path.join(ROOT, 'website/app/api/watches/tick/route.ts');
+    const full = path.join(ROOT, 'website/app/lib/watch-tick-calls.js');
     const src = fs.readFileSync(full, 'utf8');
     // The scan call uses tier: "full"; the fix call must too.
     assert.match(

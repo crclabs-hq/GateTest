@@ -15,8 +15,10 @@
  * file parses and answers.
  */
 
-import { NextRequest } from "next/server";
+import { after, NextRequest } from "next/server";
 import { register } from "@/app/lib/password-auth-core";
+import { clientKey } from "@lib/client-ip";
+import { getLimits, withRetryAfter } from "@/app/lib/password-auth-limits";
 import { safeNext } from "@/app/lib/session-gate";
 import {
   answer, csrfOk, mailer, origin, passwordAuthEnabled, readFields, store,
@@ -27,6 +29,8 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const PAGE = "/login/password/register";
+const background = (what: string) => (err: unknown) => console.error(`[password-auth] ${what} background work failed:`, err instanceof Error ? err.message : "error");
+
 
 // auth-public — creating an account is, by definition, done without one. The
 // address is only ever confirmed by a link sent to it; the answer is the same
@@ -46,8 +50,9 @@ export async function POST(req: NextRequest) {
     const result = await register({
       store: store(), mail: mail.send, origin: origin(),
       email: fields.email, password: fields.password, next,
+      ip: clientKey(req), limits: getLimits(), defer: after, onError: background("register"),
     });
-    return answer(form, result, pages);
+    return withRetryAfter(answer(form, result, pages), result, form);
   } catch (err) {
     console.error("[password-auth] register failed:", err instanceof Error ? err.message : "error");
     return answer(form, { ok: false, status: 503, code: "db_unavailable" }, pages);

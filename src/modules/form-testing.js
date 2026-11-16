@@ -43,6 +43,8 @@ const path = require('path');
 const BaseModule = require('./base-module');
 const { botUserAgent, FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
+const { accessBlock, startPageNotLoaded, pageTitle } = require('./live-access');
 
 const PAYMENT_FIELD_PATTERNS = [
   /card.?number/i, /cc.?number/i, /cardnum/i, /\bcvv\b/i, /\bcvc\b/i,
@@ -131,31 +133,21 @@ class FormTestingModule extends BaseModule {
       config.get('targetUrl');
 
     if (!baseUrl) {
-      result.addCheck('form-testing:config', true, {
-        severity: 'info',
-        message: 'No target URL configured — set GATETEST_FORM_TESTING_URL or modules.formTesting.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No target URL configured (no URL was given) — set GATETEST_FORM_TESTING_URL or modules.formTesting.url in .gatetest/config.json');
       return;
     }
 
     const playwright = resolvePlaywright();
     if (!playwright) {
-      result.addCheck('form-testing:playwright-missing', true, {
-        severity: 'info',
-        message: 'Playwright not available in this environment — form testing checks skipped.',
-        suggestion: 'npm install playwright && npx playwright install chromium',
-      });
+      this._notChecked(result, 'Playwright not available in this environment — form testing checks skipped. npm install playwright && npx playwright install chromium');
       return;
     }
 
     let browser;
     try {
-      browser = guardBrowser(await playwright.chromium.launch({ headless: true, timeout: 15000 }), this._isHosted(config));
+      browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      result.addCheck('form-testing:browser-launch', true, {
-        severity: 'info',
-        message: `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`,
-      });
+      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
       return;
     }
 
@@ -187,6 +179,8 @@ class FormTestingModule extends BaseModule {
       skippedAuth: [],
       skippedCaptcha: [],
       skippedDestructive: [],
+      pagesLoaded: 0,
+      start: null,
     };
 
     const context = await browser.newContext({
@@ -204,16 +198,29 @@ class FormTestingModule extends BaseModule {
         visited.add(url);
 
         let response;
+        let navError = null;
         try {
           response = await page.goto(url, { timeout, waitUntil: 'networkidle' });
         } catch {
           try {
             response = await page.goto(url, { timeout, waitUntil: 'load' });
-          } catch {
-            continue;
+          } catch (err) {
+            response = null;
+            navError = err && err.message ? err.message : String(err);
           }
         }
-        if (!response || response.status() >= 400) continue;
+        const blocked = response ? accessBlock({
+          status: response.status(),
+          headers: typeof response.headers === 'function' ? response.headers() : {},
+          title: await pageTitle(page),
+        }) : null;
+        if (!response || blocked || response.status() >= 400) {
+          if (url === baseUrl) {
+            stats.start = blocked ? { refused: blocked } : (response ? { status: response.status() } : { error: navError });
+          }
+          continue;
+        }
+        stats.pagesLoaded++;
 
         const links = await page.$$eval('a[href]', (anchors, base) =>
           anchors.map((a) => a.href).filter((href) => href.startsWith(base) && !href.includes('#')), baseUrl,
@@ -421,6 +428,10 @@ class FormTestingModule extends BaseModule {
   }
 
   _report(result, stats, baseUrl) {
+    if (stats.pagesLoaded === 0) {
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — forms were not tested`);
+      return;
+    }
     if (stats.silentFailures.length > 0) {
       result.addCheck('form-testing:silent-failures', false, {
         severity: 'error',

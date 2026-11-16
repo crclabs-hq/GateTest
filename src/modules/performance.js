@@ -14,6 +14,7 @@ const { createLifetimeOracle } = require('../core/listener-lifetime');
 const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
 const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
 const { createCallerIndex } = require('../core/caller-index');
+const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
 
 // A pre-paint guard is a few lines that set the theme / mode on <html>
@@ -26,6 +27,7 @@ class PerformanceModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const thresholds = config.config.thresholds;
     const perfConfig = config.getModuleConfig('performance');
@@ -233,11 +235,11 @@ class PerformanceModule extends BaseModule {
     // warning rather than a blocking error.
     const webpFiles = this._collectFiles(projectRoot, ['.webp', '.avif']);
     if (imageFiles.length > 0 && webpFiles.length === 0) {
-      result.addCheck('perf:modern-images', false, {
+      this._absence(result, this._cfg, 'perf:modern-images', {
         severity: 'warning',
         message: 'No WebP/AVIF images found — using only legacy formats',
         suggestion: 'Convert images to WebP/AVIF with fallbacks for better performance',
-      });
+      }, 'modern-images');
     }
   }
 
@@ -615,7 +617,7 @@ class PerformanceModule extends BaseModule {
 
   /** See src/core/caller-index.js. */
   _externalReferenceIndex(projectRoot) {
-    return createCallerIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel) });
+    return createCallerIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel), incomplete: isPartialTree(this._cfg) });
   }
 
   _runLighthouse(projectRoot, thresholds, result) {

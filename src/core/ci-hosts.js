@@ -67,4 +67,17 @@ function discoverCi(projectRoot, ciHostConfig) {
   return { live, retired, unknownHosts };
 }
 
-module.exports = { CI_LOCATIONS, KNOWN_HOSTS, discoverCi, declaredLiveHosts };
+/**
+ * Is this process running inside a CI system? The one definition: `CI` set to
+ * anything but false/0, or a host's own marker (Jenkins, TeamCity and Azure
+ * set no `CI`). Used to make usage errors fatal where nobody reads stderr.
+ */
+const CI_ENV_MARKERS = ['GITHUB_ACTIONS', 'GITLAB_CI', 'JENKINS_URL', 'BUILDKITE', 'CIRCLECI', 'TF_BUILD', 'TEAMCITY_VERSION', 'BITBUCKET_BUILD_NUMBER', 'WOODPECKER_CI'];
+function isCiEnvironment(env = process.env) {
+  if (!env) return false;
+  const ci = env.CI;
+  if (ci && String(ci).toLowerCase() !== 'false' && String(ci) !== '0') return true;
+  return CI_ENV_MARKERS.some((k) => env[k] && String(env[k]).toLowerCase() !== 'false' && String(env[k]) !== '0');
+}
+
+module.exports = { CI_LOCATIONS, KNOWN_HOSTS, CI_ENV_MARKERS, discoverCi, declaredLiveHosts, isCiEnvironment };

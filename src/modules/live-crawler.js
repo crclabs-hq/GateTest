@@ -96,9 +96,7 @@ class LiveCrawlerModule extends BaseModule {
     const baseUrl = this._resolveBaseUrl(config, crawlConfig);
 
     if (!baseUrl) {
-      result.addCheck('crawl:config', true, {
-        message: 'No live URL configured — set modules.liveCrawler.url in .gatetest/config.json',
-      });
+      this._notChecked(result, 'No live URL configured (no URL was given) — set modules.liveCrawler.url in .gatetest/config.json');
       return;
     }
 

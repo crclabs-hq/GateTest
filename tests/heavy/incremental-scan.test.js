@@ -288,9 +288,11 @@ describe('runner._runModule — incremental skip & alwaysRun lists', () => {
 
       const result = await runner._runModule('importCycle');
       assert.strictEqual(timesRan, 0);
-      assert.strictEqual(result.status, 'passed');
+      // AUDIT-1 B: a module that looked at nothing is skipped (not checked), never passed.
+      assert.strictEqual(result.status, 'skipped');
+      assert.ok(result.skipKind, 'the skip carries its not-checked kind');
       assert.ok(
-        result.checks.find((c) => c.name === 'incremental:skipped'),
+        result.checks.find((c) => c.name === 'incremental:skipped' && c.notChecked === true),
       );
     } finally {
       fs.rmSync(repo.dir, { recursive: true, force: true });

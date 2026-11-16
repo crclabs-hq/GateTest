@@ -151,6 +151,8 @@ function inferStalledReason(stats: { fixed: number; pending: number; failed: num
 }
 
 export const metadata = {
+  // Not a working feature yet: reachable, not indexed (reversible).
+  robots: { index: false, follow: true },
   alternates: { canonical: siteUrl("/testing") },
   title: "Testing — live arena | GateTest",
   description:

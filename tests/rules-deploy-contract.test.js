@@ -1,0 +1,153 @@
+// =============================================================================
+// rules-deploy-contract.test.js — deployContract depth audit (RULES-DEPLOY 1, 2)
+//
+// 1. A health URL matched ANY route once the app declared `app.get('/')`
+//    (string-prefix match: the stripped prefix of "/" is ""), and `/healthz`
+//    matched route `/health`. Paths are matched on SEGMENTS.
+// 2. CURL_OUTPUT_FLAG was a variable-length lookbehind: quadratic on one long
+//    line (6.8 s at 130 KB, 21 s at 260 KB). The command is now tokenised in
+//    one linear pass; a synchronous regex cannot be timed out.
+//
+// Control pair (Doctrine 3): the line that fires beside the look-alike that
+// stays quiet.
+// =============================================================================
+
+const { test, describe } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+
+const DeployContract = require('../src/modules/deploy-contract');
+
+function makeResult() {
+  const checks = [];
+  return { checks, addCheck(n, passed, d = {}) { checks.push({ name: n, passed, ...d }); } };
+}
+
+function write(root, rel, content) {
+  const abs = path.join(root, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, content);
+}
+
+async function scan(server, script, name = 'scripts/deploy-health.sh') {
+  const tmp = makeTempDir('gt-rules-deploy-contract-');
+  write(tmp, 'src/server.js', server);
+  write(tmp, name, script);
+  const r = makeResult();
+  await new DeployContract().run(r, { projectRoot: tmp });
+  return r.checks.filter(c => !c.passed).map(c => c.name);
+}
+
+describe('deployContract: route match is per path segment', () => {
+  const ROOT_AND_HEALTH = "app.get('/', h);\napp.get('/health', h);\n";
+
+  test('fires: /nope-health is not served by app.get("/")', async () => {
+    const errors = await scan(ROOT_AND_HEALTH, 'curl -fsS http://localhost:3000/nope-health\n');
+    assert.deepStrictEqual(errors, ['deploy-contract:/nope-health']);
+  });
+
+  test('fires: /healthz is not route /health', async () => {
+    const errors = await scan("app.get('/health', h);\n", 'curl -fsS http://localhost:3000/healthz\n');
+    assert.deepStrictEqual(errors, ['deploy-contract:/healthz']);
+  });
+
+  test('quiet: exact route, trailing slash, and a parameterised route segment', async () => {
+    assert.deepStrictEqual(await scan(ROOT_AND_HEALTH, 'curl -fsS http://localhost:3000/health\n'), []);
+    assert.deepStrictEqual(await scan(ROOT_AND_HEALTH, 'curl -fsS http://localhost:3000/health/\n'), []);
+    assert.deepStrictEqual(
+      await scan("app.get('/status/:id', h);\n", 'curl -fsS http://localhost:3000/status/42\n'), []);
+  });
+
+  test('quiet: a wildcard route serves its descendants; a longer URL than a plain route is not served', async () => {
+    assert.deepStrictEqual(
+      await scan("app.get('/api/*', h);\n", 'curl -fsS http://localhost:3000/api/health\n'), []);
+    assert.deepStrictEqual(
+      await scan("app.get('/health', h);\n", 'curl -fsS http://localhost:3000/health/deep\n'),
+      ['deploy-contract:/health/deep']);
+  });
+});
+
+describe('tokeniser: a here-string (<<<) is not a here-document', () => {
+  test('deployContract still sees the URL after `read x <<< "$y"` (a here-doc reading would swallow the rest of the file)', async () => {
+    const errors = await scan("app.get('/ready', h);\n", 'read x <<< "$y"\ncurl -f http://localhost:3000/gone-health\n');
+    assert.deepStrictEqual(errors, ['deploy-contract:/gone-health']);
+  });
+  test('control: a real here-document still hides its body, and the line after it is seen', async () => {
+    const errors = await scan("app.get('/ready', h);\n", 'cat <<EOF\ncurl -f http://localhost:3000/in-the-doc-health\nEOF\ncurl -f http://localhost:3000/gone-health\n');
+    assert.deepStrictEqual(errors, ['deploy-contract:/gone-health']);
+  });
+});
+
+describe('YAML block scalars: a here-document ends at its own block', () => {
+  const wf = (steps) => `jobs:\n  deploy:\n    steps:\n${steps}`;
+  const yml = (steps, name = '.github/workflows/deploy.yml') => scan("app.get('/ready', h);\n", wf(steps), name);
+  const CURL = (n) => `          curl -f http://localhost:3000/gone-health-${n}`;
+
+  test('the URL after an indented-terminator here-document is found (main errors; the swallowed file passed)', async () => {
+    assert.deepStrictEqual(await yml(['      - run: |', '          cat <<EOF', '          note', '          EOF', CURL('a'), ''].join('\n')), ['deploy-contract:/gone-health-a']);
+  });
+  test('a here-document in step 1 does not hide step 2; an unterminated one hides only the rest of its own block', async () => {
+    const steps = ['      - run: |', '          cat <<EOF', '          never closed', CURL('hidden'), '      - run: |', CURL('b'), ''].join('\n');
+    assert.deepStrictEqual(await yml(steps), ['deploy-contract:/gone-health-b']);
+  });
+  test('`cat <<EOF >> $GITHUB_ENV` then more lines; a `run: >` folded block; a `script:` list item', async () => {
+    assert.deepStrictEqual(await yml(['      - run: |', '          cat <<EOF >> $GITHUB_ENV', '          A=1', '          EOF', CURL('env'), ''].join('\n')), ['deploy-contract:/gone-health-env']);
+    assert.deepStrictEqual(await yml(['      - run: >', CURL('folded'), ''].join('\n')), ['deploy-contract:/gone-health-folded']);
+    assert.deepStrictEqual(
+      await scan("app.get('/ready', h);\n", 'deploy:\n  script:\n    - curl -f http://localhost:3000/gone-health-list\n    - |\n      cat <<EOF\n      x\n      EOF\n      curl -f http://localhost:3000/gone-health-block\n', '.gitlab-ci.yml'),
+      ['deploy-contract:/gone-health-list', 'deploy-contract:/gone-health-block']);
+  });
+  test('control: a plain .sh with an INDENTED terminator keeps the body going (bash semantics); an exact one ends it', async () => {
+    assert.deepStrictEqual(await scan("app.get('/ready', h);\n", 'cat <<EOF\nbody\n  EOF\ncurl -f http://localhost:3000/gone-health-sh\n'), []);
+    assert.deepStrictEqual(await scan("app.get('/ready', h);\n", 'cat <<EOF\nbody\nEOF\ncurl -f http://localhost:3000/gone-health-sh\n'), ['deploy-contract:/gone-health-sh']);
+  });
+});
+
+describe('tokeniser: quoting', () => {
+  const targets = (text) => DeployContract.requestCalls(text).map(c => c.targets);
+  test('a `;` / `|` / `&&` inside single or double quotes does not end the command', () => {
+    assert.deepStrictEqual(targets("curl -H 'A: b; c' http://x/health"), [['http://x/health']]);
+    assert.deepStrictEqual(targets('curl -H "A: b; c" http://x/health'), [['http://x/health']]);
+    assert.deepStrictEqual(targets("curl -H 'A: b | c && d' http://x/health"), [['http://x/health']]);
+  });
+  test('control: an UNQUOTED `;` does end it - the URL after it belongs to the next command', () => {
+    assert.deepStrictEqual(targets('curl -H A:b ; curl http://x/health'), [[], ['http://x/health']]);
+    assert.deepStrictEqual(targets("echo 'a'; curl http://x/health"), [['http://x/health']]);
+  });
+  test('an apostrophe inside double quotes (and vice versa) does not open a quote', () => {
+    assert.deepStrictEqual(targets(`curl -H "X: it's" http://x/health`), [['http://x/health']]);
+    assert.deepStrictEqual(targets(`curl -H 'X: say "hi"' http://x/health`), [['http://x/health']]);
+  });
+});
+
+describe('deployContract: a variable authority is skipped, not substituted', () => {
+  test('quiet then fires: http://${HOST}:${PORT}/api/platform-status resolves to its path', async () => {
+    const line = 'PREV="$(curl -s -m 5 "http://${HOST}:${ACTIVE_PORT}/api/platform-status")"\n';
+    assert.deepStrictEqual(await scan("app.get('/api/platform-status', h);\n", line), []);
+    assert.deepStrictEqual(await scan("app.get('/api/other', h);\n", line), ['deploy-contract:/api/platform-status']);
+  });
+});
+
+describe('deployContract: tokenised curl parse is linear', () => {
+  test('perf: a 1 MB one-line adversarial `curl -s -s ...` input finishes under 1 s', async () => {
+    // Just under the 1 MiB scan size ceiling, so the file really is read.
+    const line = 'curl ' + '-s '.repeat(330000) + 'http://localhost:3000/gone-health\n';
+    assert(line.length > 900000 && line.length < 1048576);
+    const t0 = Date.now();
+    const errors = await scan("app.get('/health', h);\n", line);
+    const ms = Date.now() - t0;
+    // Positive control: the file was read and the URL at its end was checked.
+    assert.deepStrictEqual(errors, ['deploy-contract:/gone-health']);
+    assert(ms < 1000, `took ${ms} ms`);
+  });
+
+  test('fires and stays quiet: the output-flag value is a file, the URL after it is still checked', async () => {
+    assert.deepStrictEqual(
+      await scan("app.get('/health', h);\n", 'curl -fsSL -o /tmp/x.tgz http://localhost:3000/gone-health\n'),
+      ['deploy-contract:/gone-health']);
+    assert.deepStrictEqual(
+      await scan("app.get('/health', h);\n", 'curl -fsSL -o $OUT http://localhost:3000/health\n'), []);
+  });
+});

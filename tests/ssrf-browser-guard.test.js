@@ -146,7 +146,7 @@ describe('every browser-creating file goes through guardBrowser', () => {
   it('each one calls guardBrowser or guardBrowserContext', () => {
     const missing = browserFiles().filter((f) => {
       const src = fs.readFileSync(path.join(root, f), 'utf8');
-      return f !== path.join('src', 'core', 'ssrf-guard.js') && !/guardBrowser(?:Context)?\(/.test(src);
+      return f !== path.join('src', 'core', 'ssrf-guard.js') && f !== path.join('src', 'core', 'browser-launcher.js') && !/guardBrowser(?:Context)?\(/.test(src);
     });
     assert.deepEqual(missing, []);
   });

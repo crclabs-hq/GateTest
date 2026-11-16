@@ -19,7 +19,7 @@ import {
   revokeAdminSession,
   type AdminSessionKind,
 } from "./admin-session-store";
-import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "./customer-session";
+import { CUSTOMER_COOKIE_NAME, verifyCustomerSession, buildCustomerSessionClearCookieHeader } from "./customer-session";
 
 export const SESSION_COOKIE_NAME = "gatetest_admin_session";
 export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -190,6 +190,16 @@ export function getCustomerAdminStatus(cookieStore: CookieReader): {
   if (!session) return { signedIn: false, email: null };
   if (!isAdminEmail(session.e, session.ev)) return { signedIn: true, email: null };
   return { signedIn: true, email: String(session.e).trim().toLowerCase() };
+}
+
+/**
+ * The Set-Cookie that ends this browser's customer session, but ONLY when that
+ * session is itself an admin identity (verified, allow-listed): admin sign-out
+ * must end every identity that grants admin here, and must not sign out an
+ * unrelated customer. Null when there is nothing to clear.
+ */
+export function customerAdminClearCookieHeader(cookieStore: CookieReader): string | null {
+  return getCustomerAdminStatus(cookieStore).email ? buildCustomerSessionClearCookieHeader() : null;
 }
 
 /** The key admin sessions are signed with: SESSION_SECRET, else derived from the admin password. */

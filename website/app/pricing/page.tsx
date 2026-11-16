@@ -7,7 +7,7 @@ import { TIERS } from "@/app/lib/checkout-tiers";
 import { NO_SLOP_GATE_NAME } from "@/app/lib/no-slop-gate-product";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "../lib/seo/schema";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { SalesGate } from "@/app/components/SalesGate";
+import { PaidOnly } from "@/app/components/ScanCta";
 
 /**
  * /pricing — the canonical pricing URL.
@@ -127,10 +127,10 @@ export default function PricingPage() {
                   </Link>{" "}
                   plan.
                   {/* How checkout charges is a sales prompt: said only while sales are open. */}
-                  <SalesGate closed={null}>
+                  <PaidOnly>
                     {" "}Everything is charged upfront at checkout — no seats, no
                     minimum commitment, no sales call to see a price.
-                  </SalesGate>
+                  </PaidOnly>
                 </>
               }
             />

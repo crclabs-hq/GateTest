@@ -60,6 +60,152 @@ const SECRET_PATTERNS = [
   { name: 'generic-token', pattern: /(?:token|secret|password|api_key)\s*=\s*"[A-Za-z0-9+/_-]{20,}"/i },
 ];
 
+// ---- HCL block extraction: token and brace based, independent of line breaks ----
+
+const blankOf = (ch) => (ch === '\n' || ch === '\r' ? ch : ' ');
+
+/**
+ * Index just past the string opening at `i` (honours `\"`, and `${ ... }` with
+ * its own nested strings and braces); a plain string stops at a newline.
+ * Iterative with an explicit stack: nesting depth cannot overflow the call stack.
+ */
+function skipString(src, i) {
+  const stack = ['s']; // 's' = inside a string; a number = brace depth inside `${ }`
+  let j = i + 1;
+  while (j < src.length && stack.length > 0) {
+    const c = src[j];
+    const top = stack[stack.length - 1];
+    if (top === 's') {
+      if (c === '\\') j += 2;
+      else if (c === '$' && src[j + 1] === '{') { stack.push(1); j += 2; }
+      else if (c === '"') { stack.pop(); j += 1; }
+      else if (c === '\n') return j;
+      else j += 1;
+      continue;
+    }
+    if (c === '"') stack.push('s');
+    else if (c === '{') stack[stack.length - 1] += 1;
+    else if (c === '}') { stack[stack.length - 1] -= 1; if (stack[stack.length - 1] === 0) stack.pop(); }
+    j += 1;
+  }
+  return Math.min(j, src.length);
+}
+
+/** Where a heredoc opened at `start` (first body char) ends: { bodyEnd, next }. */
+function heredocEnd(src, start, id) {
+  let pos = start;
+  while (pos < src.length) {
+    const nl = src.indexOf('\n', pos);
+    const end = nl < 0 ? src.length : nl;
+    if (src.slice(pos, end).trim() === id) return { bodyEnd: pos, next: end };
+    pos = end + 1;
+  }
+  return { bodyEnd: src.length, next: src.length };
+}
+
+/**
+ * Two same-length copies of `src`: `code` has comments and heredoc bodies
+ * blanked (newlines kept, so line numbers hold); `docs` blanks comments only,
+ * keeping heredoc bodies (a JSON policy lives there). Strings stay in both.
+ */
+function maskHcl(src) {
+  const code = src.split('');
+  const docs = src.split('');
+  const blank = (a, b, arrs) => { for (let k = a; k < b; k += 1) for (const arr of arrs) arr[k] = blankOf(src[k]); };
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '"') { i = skipString(src, i); continue; }
+    if (ch === '#' || (ch === '/' && src[i + 1] === '/')) {
+      const nl = src.indexOf('\n', i);
+      const end = nl < 0 ? src.length : nl;
+      blank(i, end, [code, docs]);
+      i = end;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const close = src.indexOf('*/', i + 2);
+      const end = close < 0 ? src.length : close + 2;
+      blank(i, end, [code, docs]);
+      i = end;
+      continue;
+    }
+    const hd = ch === '<' ? /^<<-?([A-Za-z_]\w*)[ \t]*\r?\n/.exec(src.slice(i, i + 80)) : null;
+    if (hd) {
+      const end = heredocEnd(src, i + hd[0].length, hd[1]);
+      blank(i + hd[0].length, end.bodyEnd, [code]);
+      i = end.next;
+      continue;
+    }
+    i += 1;
+  }
+  return { code: code.join(''), docs: docs.join('') };
+}
+
+/** Index of the `}` closing the `{` at `open` (strings skipped), or -1 if never closed. */
+function matchBrace(code, open) {
+  let depth = 0;
+  for (let j = open; j < code.length; j += 1) {
+    if (code[j] === '"') { j = skipString(code, j) - 1; continue; }
+    if (code[j] === '{') depth += 1;
+    else if (code[j] === '}') { depth -= 1; if (depth === 0) return j; }
+  }
+  return -1;
+}
+
+const RESOURCE_RE = /resource\s+"([^"]+)"\s+"([^"]+)"\s*\{/y;
+
+/** 1-based line number of a text index, by binary search over precomputed line starts. */
+function lineIndex(text) {
+  const starts = [0];
+  for (let k = text.indexOf('\n'); k >= 0; k = text.indexOf('\n', k + 1)) starts.push(k + 1);
+  return (idx) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= idx) lo = mid; else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
+
+/**
+ * Every top-level `resource "type" "name" { ... }` block, whatever its line
+ * layout. One forward pass: each block is matched once and scanning resumes
+ * after it. An opener that never closes ends the scan (everything after it is
+ * inside it), so unterminated input costs one pass, not one pass per opener.
+ */
+function findResources(code, docs) {
+  const out = [];
+  const lineAt = lineIndex(code);
+  let i = 0;
+  while (i < code.length) {
+    if (code[i] === '"') { i = skipString(code, i); continue; }
+    if (code[i] === 'r' && !/[\w-]/.test(code[i - 1] || ' ')) {
+      RESOURCE_RE.lastIndex = i;
+      const m = RESOURCE_RE.exec(code);
+      if (m) {
+        const open = i + m[0].length - 1;
+        const close = matchBrace(code, open);
+        if (close < 0) break;
+        const openLine = lineAt(open);
+        out.push({
+          type: m[1],
+          name: m[2],
+          startLine: lineAt(i),
+          bodyLines: code.slice(open + 1, close).split(/\r?\n/).map((line, k) => ({ line, lineNo: openLine + k })),
+          docBody: docs.slice(open + 1, close),
+        });
+        i = close + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
 class TerraformModule extends BaseModule {
   constructor() {
     super('terraform', 'Terraform / IaC Security — public buckets, wildcard ingress, hardcoded secrets, missing encryption, IAM wildcards');
@@ -113,42 +259,11 @@ class TerraformModule extends BaseModule {
     const lines = content.split(/\r?\n/);
     let issues = 0;
 
-    // Track open resource blocks so we can report resource-scoped issues.
-    let currentResource = null; // { type, name, startLine, lines: [...] }
-    let braceDepth = 0;
-    const resources = [];
+    const masked = maskHcl(content);
+    const resources = findResources(masked.code, masked.docs);
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      const trimmed = line.trim();
-
-      // Block opener: `resource "aws_s3_bucket" "foo" {`
-      const resOpen = trimmed.match(/^resource\s+"([^"]+)"\s+"([^"]+)"\s*\{/);
-      if (resOpen && braceDepth === 0) {
-        currentResource = {
-          type: resOpen[1],
-          name: resOpen[2],
-          startLine: i + 1,
-          bodyLines: [],
-        };
-        braceDepth = 1;
-        continue;
-      }
-
-      if (currentResource) {
-        // Count braces to detect end of resource.
-        for (const ch of line) {
-          if (ch === '{') braceDepth += 1;
-          else if (ch === '}') braceDepth -= 1;
-        }
-        if (braceDepth <= 0) {
-          resources.push(currentResource);
-          currentResource = null;
-          braceDepth = 0;
-          continue;
-        }
-        currentResource.bodyLines.push({ line, lineNo: i + 1 });
-      }
 
       // File-wide: hardcoded secrets (any line, .tf/.tfvars)
       for (const { name, pattern } of SECRET_PATTERNS) {
@@ -291,7 +406,7 @@ class TerraformModule extends BaseModule {
     // IAM wildcard: Effect=Allow + Principal="*"
     if (/aws_iam_policy|aws_iam_role_policy|aws_s3_bucket_policy/.test(res.type)) {
       // Very rough: look for both signals in the same block.
-      if (/"Effect"\s*:\s*"Allow"/.test(body) && /"Principal"\s*:\s*"\*"/.test(body)) {
+      if (/"Effect"\s*:\s*"Allow"/.test(res.docBody) && /"Principal"\s*:\s*"\*"/.test(res.docBody)) {
         issues += this._flag(result, `terraform:iam-wildcard:${rel}:${res.startLine}`, {
           severity: 'error',
           file: rel,

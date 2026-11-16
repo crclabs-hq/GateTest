@@ -106,9 +106,18 @@ describe('scan-finding-translate.js — translateFinding routes cross-browser fi
 
 describe('all four hosted scan routes import translateFinding from the ONE shared module (Doctrine #4, issue #695)', () => {
   for (const rel of ROUTES) {
-    it(`${rel} imports translateFinding from @/app/lib/scan-finding-translate`, () => {
+    it(`${rel} gets translateFinding from @/app/lib/scan-finding-translate (directly, or via the shared wp builder)`, () => {
       const src = read(rel);
-      assert.match(src, /require\("@\/app\/lib\/scan-finding-translate"\)/);
+      if (/\/api\/wp\//.test(rel)) {
+        // The wp routes build their result in ONE shared builder
+        // (website/app/wp/wp-scan-state.js), which is where the translation
+        // import lives; the route must go through it, and the builder through
+        // the shared translator (behaviour proven below).
+        assert.match(src, /require\("@\/app\/wp\/wp-scan-state"\)/);
+        assert.match(read('website/app/wp/wp-scan-state.js'), /require\('\.\.\/lib\/scan-finding-translate'\)/);
+      } else {
+        assert.match(src, /require\("@\/app\/lib\/scan-finding-translate"\)/);
+      }
     });
 
     it(`${rel} no longer carries its own inline translateFinding definition or cross-browser: branch`, () => {
@@ -136,5 +145,20 @@ describe('cross-browser finding maps through the wp routes exactly as through th
     assert.equal(finding.module, 'crossBrowser');
     assert.equal(finding.body, FIXTURE_MESSAGE);
     assert.equal(finding.title, 'Cross-browser rendering difference');
+  });
+});
+
+describe('a cross-browser finding through the wp routes shared builder comes out translated', () => {
+  it('buildWpScanResult maps cross-browser:* to the crossBrowser module with its evidence', () => {
+    const { buildWpScanResult } = require('../website/app/wp/wp-scan-state.js');
+    const summary = { results: [{ module: 'crossBrowser', status: 'failed', checks: [
+      { name: 'cross-browser:navigation-broken', passed: false, severity: 'error', message: FIXTURE_MESSAGE },
+    ] }] };
+    const r = buildWpScanResult({ summary, fullReport: true, paused: false });
+    assert.equal(r.findings.length, 1);
+    assert.equal(r.findings[0].module, 'crossBrowser');
+    assert.match(r.findings[0].body, /ERR_CONNECTION_REFUSED/);
+    const direct = translateFinding(summary.results[0].checks[0]);
+    assert.equal(r.findings[0].title, direct.title);
   });
 });

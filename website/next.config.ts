@@ -30,6 +30,31 @@ const CLI_ENGINE_ROUTES = [
   "/api/scan/run/route",
 ];
 
+// The hosted engine runs on a worker thread (cli-engine-runner.js
+// runFullEngineOffThread; ADR-010 interim step). The Worker loads
+// app/lib/engine-thread.js by file path, which no tracer can see, and that
+// file in turn requires cli-engine-runner.js and its siblings by plain Node
+// require inside the thread. Every route that reaches runEngineForTier needs
+// them (and the engine itself, src/**) in its deployed bundle. Under
+// `next start` the whole tree is on disk and this list changes nothing; it is
+// for `output: "standalone"`.
+const ENGINE_THREAD_ROUTES = [
+  ...CLI_ENGINE_ROUTES,
+  "/api/scan/worker/tick/route",
+  "/api/scan/preview/route",
+  "/api/playground/scan/route",
+  "/api/playground/scan/stream/route",
+  "/api/v1/scan/route",
+  "/api/stripe-webhook/route",
+];
+const ENGINE_THREAD_FILES = [
+  "../src/**",
+  "./app/lib/engine-thread.js",
+  "./app/lib/cli-engine-runner.js",
+  "./app/lib/engine-entry-resolver.js",
+  "./app/lib/severity-map.js",
+];
+
 // The one public origin (CLAUDE.md THE DOMAIN: never a domain literal in
 // runtime code). `www.` is not a second site: the proxy in front of the box
 // forwards both hosts to this process, so the redirect has to live here.
@@ -91,7 +116,7 @@ const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || ".next",
   outputFileTracingRoot: repoRoot,
   outputFileTracingIncludes: Object.fromEntries(
-    CLI_ENGINE_ROUTES.map((route) => [route, ["../src/**"]])
+    ENGINE_THREAD_ROUTES.map((route) => [route, ENGINE_THREAD_FILES])
   ),
   turbopack: {
     root: repoRoot,

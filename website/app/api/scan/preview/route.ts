@@ -29,7 +29,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { type RepoFile } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
-import { loadRepoFiles, resolveRepoAuth } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, withoutServerCredential, type ReadCoverage } from "@/app/lib/gluecron-client";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { createFreeSuiteGuard, freeSuiteLimitWords, FREE_SUITE_RATE_LIMIT_MS } from "@/app/lib/free-suite-limit";
@@ -45,6 +45,16 @@ const freeSuite = require("@/app/lib/free-suite") as {
   FREE_SUITE_MAX_FILES: number;
   isFreeSuiteSource: (path: string) => boolean;
   tallyBands: (findings: PreviewFinding[]) => Record<SeverityBand, number>;
+};
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withReadCoverage, needsSignInNotice } = require("@/app/lib/read-coverage") as {
+  withReadCoverage: <T>(result: T, readCoverage: ReadCoverage | null) => T;
+  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
 };
 
 // GT-3.12 — the engine stops at HARD_DEADLINE_MS and says so: a preview it cut
@@ -118,38 +128,29 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
+  // The URL's PARSED host decides which platform is read and which credential is
+  // sent (repo-url.js, the one definition), never a substring of the text.
+  const parsed = parseHostedRepoUrl(repoUrl);
+  if (!parsed) {
     return NextResponse.json(
       { ok: false, error: "expected a github.com or gluecron.com URL", hint: "e.g. https://github.com/vercel/next.js" },
       { status: 400 }
     );
   }
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
+  const { host, owner, repo } = parsed;
+  if (host === "gluecron") {
+    // Anonymous reads never use the server token, and Gluecron reads nothing without a credential.
+    return NextResponse.json({ ok: false, ...needsSignInNotice(owner, repo) }, { status: 403 });
+  }
 
   const startTime = Date.now();
   const deadline = startTime + HARD_DEADLINE_MS;
 
-  let auth;
-  try {
-    auth = await resolveRepoAuth(owner, repo);
-  } catch (err) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "could not authenticate repo access",
-        hint: err instanceof Error ? err.message : "auth provider unreachable",
-      },
-      { status: 503 }
-    );
-  }
-  // No git-host token is NOT a dead end for a public repo: fetchTree/fetchBlob
-  // fall back to the anonymous public archive (repo-snapshot.js), so the free
-  // funnel no longer depends on any credential being alive (KI #100/#101).
-  const token = auth.token || "";
+  // A visitor on the free funnel is anonymous: the read never uses the server's own
+  // git token, on any rung (gluecron-client.ts withoutServerCredential), so it reaches
+  // exactly what an anonymous reader of the URL's own host can. Public repos need no
+  // credential (the anonymous public archive, repo-snapshot.js).
+  const token = "";
 
   // One archive read for tree + contents (credentialed → anonymous → per-blob
   // API), capped to the free suite's file budget. The selection — sources plus
@@ -157,20 +158,25 @@ export async function POST(req: NextRequest) {
   // one /playground reads.
   let files: string[] = [];
   let fileContents: RepoFile[] = [];
+  let readCoverage: ReadCoverage | null = null;
   try {
-    const loaded = await loadRepoFiles(owner, repo, "HEAD", token, {
+    const loaded = await withoutServerCredential(host, token, () => loadRepoFiles(owner, repo, "HEAD", token, {
       maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
       filter: freeSuite.isFreeSuiteSource,
       deadlineMs: deadline,
-    });
+      host,
+    }));
     files = loaded.paths;
     fileContents = loaded.fileContents;
+    readCoverage = loaded.readCoverage ?? null;
   } catch (err) {
+    console.error("[api/scan/preview] PREVIEW_TREE_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
         error: "could not read repo file tree",
-        hint: err instanceof Error ? err.message : "tree fetch failed",
+        hint: "The repository could not be read. Confirm the URL is correct and the repo is public.",
+        code: "PREVIEW_TREE_UNAVAILABLE",
       },
       { status: 502 }
     );
@@ -210,11 +216,13 @@ export async function POST(req: NextRequest) {
       deadlineMs: deadline,
     });
   } catch (err) {
+    console.error("[api/scan/preview] PREVIEW_ENGINE_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
         error: "scan engine error",
-        hint: err instanceof Error ? err.message : "unknown",
+        hint: "The scan engine could not finish. Try again, or run it locally.",
+        code: "PREVIEW_ENGINE_FAILED",
       },
       { status: 500 }
     );
@@ -225,6 +233,8 @@ export async function POST(req: NextRequest) {
   // top five every run). The fallback path has no per-finding severity; its
   // findings are classified from the detail text and the response's
   // `engine: "runTier"` says which engine ran.
+  // A file the host refused is unread, never clean: the verdict says so.
+  scanResult = withReadCoverage(scanResult, readCoverage);
   const findings: PreviewFinding[] = freeSuiteResultFindings(scanResult);
   const counts = freeSuite.tallyBands(findings);
   const blocking = counts.blocking;

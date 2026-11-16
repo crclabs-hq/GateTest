@@ -1,5 +1,7 @@
 'use strict';
 
+const { isCiEnvironment } = require('./ci-hosts');
+
 /**
  * CLI argument parsing for `bin/gatetest.js`.
  *
@@ -135,7 +137,9 @@ const FLAG_SPEC = [
   { flags: ['--since'], key: 'since', type: 'value' },
   { flags: ['--ci-init'], key: 'ciInit', type: 'value' },
   { flags: ['--suite'], key: 'suite', type: 'value' },
-  { flags: ['--module'], key: 'module', type: 'value' },
+  // Repeatable AND comma-separated, like --skip-module / --file: `--module a --module b`
+  // == `--module a,b`. `args.module` is derived below (the joined display string).
+  { flags: ['--module'], key: 'modules', type: 'append', split: ',', emptyIsFatal: 'names no module' },
   { flags: ['--project'], key: 'project', type: 'value' },
   // Complaint C22: redirect every reporter + the two memory stores away from
   // the scanned checkout. Absolute or relative to --project (see
@@ -322,7 +326,10 @@ function parseArgs(argv) {
     } else if (spec.type === 'append') {
       const parts = spec.split ? value.split(spec.split).map((s) => s.trim()).filter(Boolean) : [value];
       if (parts.length === 0) {
-        invalidValues.push({ arg: token, value, reason: 'expects a path' });
+        // An empty selection (`--module ,`) must not fall through to the
+        // default suite: it is a usage error on every run, not only in CI.
+        if (spec.emptyIsFatal) (args.emptyLists = args.emptyLists || []).push({ arg: token, value, reason: spec.emptyIsFatal });
+        else invalidValues.push({ arg: token, value, reason: 'expects a path' });
         continue;
       }
       (args[spec.key] = args[spec.key] || []).push(...parts);
@@ -340,6 +347,7 @@ function parseArgs(argv) {
     }
   }
 
+  if (args.modules) args.module = args.modules.join(',');
   if (unknownArgs.length) args.unknownArgs = unknownArgs;
   if (missingValues.length) args.missingValues = missingValues;
   if (invalidValues.length) args.invalidValues = invalidValues;
@@ -382,8 +390,7 @@ function hasArgProblems(args) {
 function argProblemsAreFatal(args, env = process.env) {
   if (!hasArgProblems(args)) return false;
   if (args.strict === true) return true;
-  const ci = env && env.CI;
-  return Boolean(ci) && String(ci).toLowerCase() !== 'false' && String(ci) !== '0';
+  return isCiEnvironment(env);
 }
 
 /**
