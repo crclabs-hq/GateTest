@@ -135,11 +135,11 @@ describe('legal documents carry no unfinished-legal markers and no dead links', 
     const nav = read('website/app/components/legal/LegalDocument.tsx');
     const slugs = [...nav.matchAll(/href:\s*"\/legal\/([^"]+)"/g)].map((m) => m[1]);
     const allUrls = read('website/app/lib/seo/all-urls.js');
-    const sitemap = read('website/app/sitemap.ts');
+    const sitemapRoutes = require(path.join(__dirname, '..', 'website', 'app', 'lib', 'seo', 'static-routes.js')).sitemapStaticRoutes(path.join(__dirname, '..', 'website', 'app'));
     const preflight = read('scripts/marketplace-preflight.js');
     for (const s of slugs) {
       assert.ok(allUrls.includes(`"${s}"`) || allUrls.includes(`'${s}'`), `all-urls.js LEGAL_SLUGS missing ${s}`);
-      assert.ok(sitemap.includes(`/legal/${s}`), `sitemap.ts missing /legal/${s}`);
+      assert.ok(sitemapRoutes.includes(`/legal/${s}`), `sitemap missing /legal/${s} (static routes are discovered from the page files)`);
       assert.ok(preflight.includes(`/legal/${s}`), `marketplace-preflight LEGAL_URLS missing /legal/${s}`);
     }
   });

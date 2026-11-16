@@ -7,10 +7,11 @@
  */
 const BaseModule = require('./base-module');
 const { runLanguageChecks } = require('../core/universal-checker');
+const { isPartialTree } = require('../core/tree-coverage');
 
 class PythonModule extends BaseModule {
   constructor() { super('python', 'Python Checks — eval/exec, SQL and shell injection, unsafe YAML and pickle, bare-except, mutable defaults'); }
-  async run(result, config) { runLanguageChecks('python', config.projectRoot, result); }
+  async run(result, config) { runLanguageChecks('python', config.projectRoot, result, { incomplete: isPartialTree(config) }); }
 }
 
 module.exports = PythonModule;

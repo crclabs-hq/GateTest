@@ -43,6 +43,7 @@
  */
 
 const fs = require('fs');
+const { marker } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -54,7 +55,7 @@ const { scanOutcome } = require('./forensic-stub-outcome');
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const CONFIG_EXTS = ['.yml', '.yaml', '.sh', '.json'];
 const CI_DIR_RE = /(^|\/)(?:\.github\/workflows|\.gluecron\/workflows|\.circleci|\.husky)\//;
-const MARKER_RE = /\bforensic-ok\b/;
+const MARKER_RE = marker('forensic-ok', /\bforensic-ok\b/);
 
 function lineStarts(content) {
   const starts = [0];

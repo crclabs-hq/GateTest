@@ -111,6 +111,7 @@ describe('gatetest-db-backup.sh against a real Postgres', () => {
     assert.match(fs.readFileSync(path.join(dir, 'LAST_ERROR'), 'utf8'), /no longer matches its recorded sha256/);
     assert.ok(!fs.existsSync(path.join(dir, 'LAST_VERIFY_OK')));
     assert.equal(readBackupStatus({ dir }).status, 'failed');
+    assert.match(readBackupStatus({ dir }).reason, /^backup_failed:(verify|restore_check)$/);
   });
 
   it('control: damage hidden by re-writing the sha256 is still caught by the restore', (t) => {
@@ -125,7 +126,7 @@ describe('gatetest-db-backup.sh against a real Postgres', () => {
     fs.writeFileSync(`${file}.sha256`, `${sum}  ${dump}\n`);
     const v = backup(dir, {}, ['--verify']);
     assert.notEqual(v.status, 0, 'a truncated dump must not verify');
-    assert.match(fs.readFileSync(path.join(dir, 'LAST_ERROR'), 'utf8'), /^\S+ verify: /);
+    assert.match(fs.readFileSync(path.join(dir, 'LAST_ERROR'), 'utf8'), /^verify \S+ verify: /);
   });
 
   it('control: a database that does not exist fails and writes LAST_ERROR, no LAST_OK', (t) => {

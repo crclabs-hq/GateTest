@@ -74,6 +74,7 @@ function loadChat(sql) {
   return loadControl('app/api/chat/route.ts', {
     'lib/db.ts': { getDb: () => sql },
     'lib/password-auth-http.ts': { csrfOk: () => false },
+    'lib/verified-account.ts': { accountFromToken: () => ({ state: 'signed_out' }) }, // no cookie in these requests
   });
 }
 const chatReq = () => ({
@@ -105,6 +106,7 @@ function loadRating(sql) {
   return loadControl('app/api/chat/rating/route.ts', {
     'lib/db.ts': { getDb: () => sql },
     'lib/password-auth-http.ts': { csrfOk: () => false },
+    'lib/verified-account.ts': { accountFromToken: () => ({ state: 'signed_out' }) }, // no cookie in these requests
   });
 }
 const ratingReq = () => ({ json: async () => ({ conversationId: 'sc_AAAAAAAAAAAAAAAAAAAAAA', rating: 'up' }), headers: { get: () => null }, cookies: { get: () => undefined } });

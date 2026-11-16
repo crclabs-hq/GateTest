@@ -73,6 +73,7 @@ class SpineHealthModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = (config && config.projectRoot) || process.cwd();
     const graph = buildImportGraph({ projectRoot });
 
@@ -160,7 +161,8 @@ class SpineHealthModule extends BaseModule {
 
     for (const s of candidates.slice(0, MAX_PER_CATEGORY)) {
       const reasons = this._fragilityOf(s, m, testTargets);
-      result.addCheck(`spine-health:fragile-spine:${s.rel}`, false, {
+      // 'has no matching test file' (and the blast figure) is an ABSENCE read off the files this run saw.
+      this._absence(result, this._cfg, `spine-health:fragile-spine:${s.rel}`, {
         severity: 'warning',
         message: `${s.rel} is load-bearing (${s.blastPct}% of the codebase transitively depends on it: `
           + `${s.blast} file(s)) and ${reasons.join('; ')} — a change here has the widest reach in the repo`,
@@ -170,7 +172,7 @@ class SpineHealthModule extends BaseModule {
         fanIn: s.fanIn,
         fanOut: s.fanOut,
         reasons,
-      });
+      }, 'fragile-spine');
     }
     this._discloseCap(result, 'fragile-spine', candidates.length);
   }

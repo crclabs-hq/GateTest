@@ -23,7 +23,9 @@
 // CommonJS on both sides (see the header), so a plain require.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { formatRelative } = require('../../lib/relative-time.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { errorCopy } = require('./error-copy.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { NAME_MAX, normalizeName, nameProblem } = require('./name-logic.js');
 
 /** How long a revealed value stays in state before it is cleared. */

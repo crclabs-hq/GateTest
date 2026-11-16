@@ -82,7 +82,7 @@ describe('createNoSlopCheckoutSession', () => {
     assert.equal(f.get('metadata[email]'), 'dev@acme.example');
     assert.equal(f.get('subscription_data[metadata][product]'), 'no-slop-gate');
     assert.equal(f.get('customer_email'), 'dev@acme.example');
-    assert.equal(f.get('payment_method_types[0]'), 'card');
+    assert.equal(f.has('payment_method_types[0]'), false, 'the removed parameter is never sent: Stripe refuses it and takes payment methods from the dashboard');
     assert.match(f.get('success_url'), /^https:\/\/gatetest\.example\/no-slop\?checkout=success/);
     assert.equal(f.has('payment_intent_data[metadata][tier]'), false, 'subscription mode forbids payment_intent_data');
   });
