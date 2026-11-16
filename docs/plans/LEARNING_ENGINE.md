@@ -50,8 +50,8 @@ history and from our own customers' outcomes**, not from our platforms.
 | Scan telemetry | `src/core/scan-telemetry.js:263` (`recordScanFindings`), uploader `src/core/telemetry-uploader.js:116` (`flush`), ingest `website/app/api/telemetry/scan/route.ts:40` → table `scan_findings` | Per-scan counts + per-rule `fired`/`silenced` (rule ids only; sanitiser `website/app/lib/scan-telemetry-sanitize.js:57-60` (`FORBIDDEN_KEYS`) rejects paths/code/repo names) | Every CLI/MCP scan, opt-out |
 | Noise model | `website/app/lib/rule-noise.js:26` → `/noise`; `scripts/generate-rule-demotions.js` → `data/rule-demotions.json` | Silenced-rate per rule; demotion list | /noise live; demotions file reads "not enough data, scans 0" |
 | 8 trainers | `bin/gatetest-train.js:37-73`, `website/app/lib/trainers/*.js` | pattern-miner, recipe-promoter, recipe-auto-promoter, regression-test-generator, adversarial-mutator, cross-repo-promoter, confidence-calibrator, hacker-news-monitor | Nightly `.gluecron/workflows/trainer-nightly.yml` |
-| Session-fix corpus | `src/core/session-telemetry.js:249` `ingestGitHistory` (called from `bin/gatetest-train.js:117`) → `~/.gatetest/session-fixes.jsonl` | Fix commits from **this repo's** last 30 days | Nightly, our history only |
-| Precision gate | `scripts/real-world-precision.js` over `reliability-corpus/real-world.json` (20 pinned repos, ceilings, NodeGoat floor `minBlocking` 42) | Blocking count per repo must stay ≤ ceiling; `--ratchet` lowers only | Nightly on Gluecron, sharded: `.gluecron/workflows/precision.yml:240-355` (shard steps); **non-blocking** (`:6-7`), no PR waits on it. **The ratchet and the `/precision` data refresh do not run anywhere**: they lived in `.github/workflows/dogfood-nightly.yml:92-109` (`--ratchet --write-json website/app/data/precision.json`); `precision.yml:71-72` never ratchets (the script refuses it with `--shard`), and `.gluecron/workflows/dogfood-nightly.yml:20-22` did not port it |
+| Session-fix corpus | `src/core/session-telemetry.js:249` `ingestGitHistory` (called nightly by `.gluecron/workflows/trainer-nightly.yml:147-152`) → `~/.gatetest/session-fixes.jsonl` | Fix commits from **this repo's** last 30 days | Nightly, our history only |
+| Precision gate | `scripts/real-world-precision.js` over `reliability-corpus/real-world.json` (20 pinned repos, ceilings, NodeGoat floor `minBlocking` 42) | Blocking count per repo must stay ≤ ceiling; `--ratchet` lowers only | Nightly on Gluecron, sharded: `.gluecron/workflows/precision.yml:240-359` (shard steps); **non-blocking** (`:6-7`), no PR waits on it. **No scheduled job ratchets ceilings or refreshes the `/precision` data**: both are done by hand since GitHub's runners stopped (last ratchet 8557eabe, 2026-10-25; last `precision.json` 2026-10-31). The scheduled run lived in `.github/workflows/dogfood-nightly.yml:92-109` (`--ratchet --write-json website/app/data/precision.json`); `precision.yml:71-72` never ratchets (the script refuses it with `--shard`), and `.gluecron/workflows/dogfood-nightly.yml:20-22` did not port it |
 | Reliability corpus | `bin/gatetest-reliability.js`, `reliability-corpus/known-{bad,good}/` (4 + 2 cases) | Manifest-declared expected findings | Nightly on Gluecron: `precision.yml:181` (known-good), `:206` (known-bad); **non-blocking** |
 | Determinism | `scripts/determinism-check.js` | Same tree twice → identical findings | Nightly on Gluecron: `precision.yml:231`; **non-blocking** |
 | Head-to-head | `scripts/head-to-head.js` → `website/app/data/head-to-head.json` | GateTest vs Semgrep vs eslint-plugin-security vs CodeQL on the 20 repos | Weekly, **`.github/workflows` only** |
@@ -92,12 +92,16 @@ history and from our own customers' outcomes**, not from our platforms.
    `decision-daily-ai-ceiling`, proposed $10/day). Its "not checked … instead
    of silently spending" protection therefore does not exist until Craig sets
    the value, and every automatic server-key caller spends without a cap.
-7. **Ceilings have not ratcheted since 2026-10-08.** The only `--ratchet` run
-   and the only writer of `website/app/data/precision.json` (which feeds
-   `/precision`) are in `.github/workflows/dogfood-nightly.yml:92-109`, on
-   runners that stopped that day. A ceiling that a fix earned stays at its old
-   value, so a later regression up to the old count still passes, and
-   `/precision` shows numbers from before then.
+7. **No scheduled job ratchets ceilings or refreshes `/precision`.** The
+   scheduled `--ratchet --write-json website/app/data/precision.json` run is
+   in `.github/workflows/dogfood-nightly.yml:92-109`, on runners that stopped
+   on 2026-10-08, and nothing on Gluecron replaced it. Since then both have
+   been done by hand: a whole-corpus ratchet on 2026-10-25 (8557eabe,
+   `docs/ops/precision-nightly.md` "The post-fold ratchet"), and
+   `precision.json` regenerated in 2a951d51 (2026-10-26) and 5c2f2bd1
+   (`generatedAt` 2026-10-31). Between hand runs, a ceiling a fix earned stays
+   at its old value, so a later regression up to the old count still passes,
+   and `/precision` ages.
 
 ## 5. The design — six stages
 
@@ -213,7 +217,7 @@ customer's own CI and reviewers?**
 - No auto-merge of learned rules, ever. Learning proposes; the merge contract
   and the eval gate dispose.
 - Ceilings ratchet down only; a learned rule that raises one is red. (No
-  ratchet runs today, §4 gap 7; Stage 0 restores it.)
+  scheduled job ratchets today, §4 gap 7; Stage 0 restores it.)
 - Every learned rule carries a control pair from real code.
 - Every job has a NOT CHECKED state that is printed, never a silent pass.
 - Customer data: rule ids, counts and outcomes only; one sanitiser; one
