@@ -32,6 +32,7 @@ class DeployContractModule extends BaseModule {
 
   async run(result, config) {
     const root = config.projectRoot;
+    this._cfg = config; // read by `_compare` for absence findings (tree coverage)
     const healthUrls = this._findHealthCheckUrls(root);
 
     if (healthUrls.length === 0) {
@@ -69,13 +70,15 @@ class DeployContractModule extends BaseModule {
       const knownRoutes = routes.slice(0, 10).join(', ');
       const basePrefixes = disc.bases.length > 0 ? ` (detected base paths: ${disc.bases.join(', ')})` : '';
       const certain = verdict.state === 'complete';
-      result.addCheck(`deploy-contract:${urlPath}`, false, {
+      // "No route handler matches" is an ABSENCE: on a partial tree the route
+      // file may simply not have been read (src/core/tree-coverage.js).
+      this._absence(result, this._cfg, `deploy-contract:${urlPath}`, {
         severity: certain ? 'error' : 'warning',
         fix: `${rel}:${line || '?'} — deploy curls "${urlPath}" but no route handler matches this path${basePrefixes}.\n`
           + (certain ? '' : `Not certain: ${verdict.reason}.\n`)
           + `Known routes: ${knownRoutes || '(none found)'}\nFix: correct the URL in the deploy script or add the missing route.`,
         file,
-      });
+      }, 'no-route-handler');
     }
   }
 

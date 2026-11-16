@@ -70,11 +70,13 @@ function decodeUtf32(b, littleEndian) {
  *
  * @param {string} projectRoot
  * @param {(rel: string) => boolean} [skipFile]  repo-relative path → skip it
+ * @param {{ incomplete?: boolean }} [opts]  `incomplete`: the tree itself was declared partial
+ *   (src/core/tree-coverage.js), so a caller may sit in a file never fetched: `blind` from the start
  * @returns {{ sources: Array<{file: string, rel: string, text: string}>, blind: boolean }}
  */
-function readProjectTexts(projectRoot, skipFile = () => false) {
+function readProjectTexts(projectRoot, skipFile = () => false, opts = {}) {
   const sources = [];
-  let blind = false;
+  let blind = Boolean(opts && opts.incomplete);
   const walk = (dir) => {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { blind = true; return; }
@@ -110,12 +112,12 @@ function readProjectTexts(projectRoot, skipFile = () => false) {
  * `readProjectTexts`; JavaScript is masked so a name in a string or comment
  * of a script is not a caller.
  */
-function createCallerIndex({ projectRoot, isTestPath }) {
+function createCallerIndex({ projectRoot, isTestPath, incomplete = false }) {
   let sources = null;
   let blind = false;
   const answers = new Map();
   const load = () => {
-    const read = readProjectTexts(projectRoot, isTestPath);
+    const read = readProjectTexts(projectRoot, isTestPath, { incomplete });
     blind = read.blind;
     sources = read.sources.map((s) => ({ file: s.file, text: JS_SOURCE_EXTS.includes(path.extname(s.file)) ? maskSource(s.text, s.rel) : s.text }));
   };

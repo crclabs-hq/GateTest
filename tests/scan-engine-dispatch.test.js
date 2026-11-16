@@ -87,8 +87,8 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
     // passes the caller's trust option (GT-F.105: absent = the worker's scope,
     // else trusted). `modules` is spread in only when the caller named some, so
     // the unscoped call is unchanged.
-    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    \.\.\.\(scopedModules \? \{ modules: scopedModules \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the gitlab engine call passes the deadline and the optional module scope');
-    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    trust: opts\.trust,\n    \.\.\.\(opts\.licensedModules \? \{ licensedModules: opts\.licensedModules \} : \{\}\),\n    \.\.\.\(opts\.modules \? \{ modules: opts\.modules \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the github engine call passes the deadline, the trust option and the optional module scope');
+    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    coverage: \{ truncated: loaded\.truncated \},\n    \.\.\.\(scopedModules \? \{ modules: scopedModules \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the gitlab engine call passes the deadline and the optional module scope');
+    assert.strictEqual((exec.match(/^\s+deadlineMs,\n    coverage: \{ truncated: loaded\.truncated \},\n    trust: opts\.trust,\n    \.\.\.\(opts\.licensedModules \? \{ licensedModules: opts\.licensedModules \} : \{\}\),\n    \.\.\.\(opts\.modules \? \{ modules: opts\.modules \} : \{\}\),\n  \}\);$/gm) || []).length, 1, 'the github engine call passes the deadline, the trust option and the optional module scope');
     const dispatch = read('website/app/lib/scan-engine-dispatch.ts');
     assert.doesNotMatch(dispatch, /enforceBudget/);
     assert.match(dispatch, /runFullEngine\(\{[\s\S]*?deadlineMs,\s+skipModules/);

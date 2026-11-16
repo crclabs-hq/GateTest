@@ -168,9 +168,9 @@ describe('SEC-CACHE: archive snapshot cache is bound to the credential that obta
     const host = makeHost({ owner: TOKEN_A });
     global.fetch = host;
     const { loadRepoFiles } = loadGluecronClient();
-    const a = await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { maxFiles: 10 });
+    const a = await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
     assert.match(contentOf(a), new RegExp(SECRET), 'positive control: the owner reads the private content');
-    const b = await tryLoad(loadRepoFiles, 'acme', 'private', 'main', TOKEN_B, { maxFiles: 10 });
+    const b = await tryLoad(loadRepoFiles, 'acme', 'private', 'main', TOKEN_B, { host: 'github', maxFiles: 10 });
     const leaked = !(b instanceof Error) && contentOf(b).includes(SECRET);
     assert.strictEqual(leaked, false, 'caller B was served caller A\'s private snapshot');
     assert.ok(host.requests.some((r) => r.auth === `Bearer ${TOKEN_B}`), 'B\'s credential must have been checked by the host');
@@ -180,8 +180,8 @@ describe('SEC-CACHE: archive snapshot cache is bound to the credential that obta
     const host = makeHost({ owner: TOKEN_A });
     global.fetch = host;
     const { loadRepoFiles } = loadGluecronClient();
-    await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { maxFiles: 10 });
-    const again = await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { maxFiles: 10 });
+    await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
+    const again = await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
     assert.match(contentOf(again), new RegExp(SECRET));
     assert.strictEqual(host.apiReads(), 1);
   });
@@ -197,11 +197,11 @@ describe('SEC-CACHE: archive snapshot cache is bound to the credential that obta
       return archiveResponse(404);
     };
     const { loadRepoFiles } = loadGluecronClient();
-    const anon1 = await loadRepoFiles('acme', 'mixed', 'main', '', { maxFiles: 10 });
+    const anon1 = await loadRepoFiles('acme', 'mixed', 'main', '', { host: 'github', maxFiles: 10 });
     assert.doesNotMatch(contentOf(anon1), new RegExp(SECRET));
-    const auth1 = await loadRepoFiles('acme', 'mixed', 'main', TOKEN_A, { maxFiles: 10 });
+    const auth1 = await loadRepoFiles('acme', 'mixed', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
     assert.match(contentOf(auth1), new RegExp(SECRET), 'credentialed read is not answered from the anonymous entry');
-    const anon2 = await loadRepoFiles('acme', 'mixed', 'main', '', { maxFiles: 10 });
+    const anon2 = await loadRepoFiles('acme', 'mixed', 'main', '', { host: 'github', maxFiles: 10 });
     assert.doesNotMatch(contentOf(anon2), new RegExp(SECRET), 'anonymous read is not answered from the credentialed entry');
     assert.match(contentOf(anon2), /PUBLIC/);
   });
@@ -212,10 +212,10 @@ describe('SEC-CACHE: archive snapshot cache is bound to the credential that obta
     const host = makeHost({ owner: BOX, anonStatus: 500 });
     global.fetch = host;
     const client = loadGluecronClient();
-    const server = await client.loadRepoFiles('acme', 'private', 'main', BOX, { maxFiles: 10 });
+    const server = await client.loadRepoFiles('acme', 'private', 'main', BOX, { host: 'github', maxFiles: 10 });
     assert.match(contentOf(server), new RegExp(SECRET), 'positive control: server token reads it');
     const cust = await tryLoad(() => client.withoutServerCredential('github', TOKEN_B, () =>
-      client.loadRepoFiles('acme', 'private', 'main', TOKEN_B, { maxFiles: 10 })));
+      client.loadRepoFiles('acme', 'private', 'main', TOKEN_B, { host: 'github', maxFiles: 10 })));
     assert.strictEqual(!(cust instanceof Error) && contentOf(cust).includes(SECRET), false, 'scoped customer read got the server-token entry');
     assert.ok(host.requests.some((r) => r.auth === `Bearer ${TOKEN_B}`), 'customer credential was checked by the host');
   });
@@ -224,11 +224,11 @@ describe('SEC-CACHE: archive snapshot cache is bound to the credential that obta
     const host = makeHost({ owner: TOKEN_A });
     global.fetch = host;
     const { loadRepoFiles } = loadGluecronClient();
-    for (let i = 0; i < 20; i++) await loadRepoFiles('acme', `r${i}`, 'main', TOKEN_A, { maxFiles: 10 });
+    for (let i = 0; i < 20; i++) await loadRepoFiles('acme', `r${i}`, 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
     assert.strictEqual(host.apiReads(), 20);
-    await loadRepoFiles('acme', 'r19', 'main', TOKEN_A, { maxFiles: 10 });
+    await loadRepoFiles('acme', 'r19', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
     assert.strictEqual(host.apiReads(), 20, 'newest is still cached');
-    await loadRepoFiles('acme', 'r0', 'main', TOKEN_A, { maxFiles: 10 });
+    await loadRepoFiles('acme', 'r0', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
     assert.strictEqual(host.apiReads(), 21, 'oldest was evicted by the entry bound');
   });
 
@@ -243,11 +243,11 @@ describe('SEC-CACHE: archive snapshot cache is bound to the credential that obta
       return archiveResponse(404);
     };
     const { loadRepoFiles } = loadGluecronClient();
-    for (const n of ['a', 'b', 'c']) await loadRepoFiles('acme', n, 'main', TOKEN_A, { maxFiles: 50 });
+    for (const n of ['a', 'b', 'c']) await loadRepoFiles('acme', n, 'main', TOKEN_A, { host: 'github', maxFiles: 50 });
     assert.strictEqual(reads, 3);
-    await loadRepoFiles('acme', 'c', 'main', TOKEN_A, { maxFiles: 50 });
+    await loadRepoFiles('acme', 'c', 'main', TOKEN_A, { host: 'github', maxFiles: 50 });
     assert.strictEqual(reads, 3, 'newest still cached');
-    await loadRepoFiles('acme', 'a', 'main', TOKEN_A, { maxFiles: 50 });
+    await loadRepoFiles('acme', 'a', 'main', TOKEN_A, { host: 'github', maxFiles: 50 });
     assert.strictEqual(reads, 4, '~36 MB resolved exceeds the 32 MB byte bound, so the oldest was evicted');
   });
 
@@ -255,8 +255,8 @@ describe('SEC-CACHE: archive snapshot cache is bound to the credential that obta
     const host = makeHost({ owner: TOKEN_A });
     global.fetch = host;
     const { loadRepoFiles } = loadGluecronClient();
-    await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { maxFiles: 10 });
-    const b = await tryLoad(loadRepoFiles, 'acme', 'private', 'main', TOKEN_B, { maxFiles: 10 });
+    await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
+    const b = await tryLoad(loadRepoFiles, 'acme', 'private', 'main', TOKEN_B, { host: 'github', maxFiles: 10 });
     const text = logs.join('\n') + '\n' + (b instanceof Error ? b.message : '');
     for (const t of [TOKEN_A, TOKEN_B, BOX]) assert.strictEqual(text.includes(t), false, `a token leaked into logs/errors: ${t.slice(0, 8)}`);
   });

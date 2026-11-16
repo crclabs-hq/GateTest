@@ -178,8 +178,11 @@ function validatePushPayload(parsed) {
   }
 
   // baseSha (optional): the commit this push is compared against —
-  // post-receive's oldSha, or the merge-base for a merge-gate scan. Gluecron
-  // omits it on branch creation. Without it every push is whole-repo
+  // post-receive's oldSha, or the merge-base for a merge-gate scan. On a new
+  // branch the host sends the merge-base with its default branch (Merjax PR
+  // 8700, live 2026-11-15) and omits it only when there is none (no common
+  // ancestor, the default branch's first push, a tag, a failed lookup).
+  // Without it every push is whole-repo
   // enforced (gate-verdict.js), which is the loud mode; with it only code
   // this push touched can fail. Anything that isn't a 40-hex sha is
   // rejected rather than silently dropped — a malformed base that vanished

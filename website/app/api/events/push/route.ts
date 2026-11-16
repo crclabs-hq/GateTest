@@ -19,7 +19,10 @@
  *       sha: "<40-hex>",
  *       ref: "refs/heads/main",
  *       pullRequestNumber: <int|null>,
- *       baseSha: "<40-hex>",               // optional — oldSha / merge-base; OMIT on branch creation
+ *       baseSha: "<40-hex>",               // optional — the pre-push tip; on a NEW branch the merge-base
+ *                                          // with the default branch (Merjax PR 8700, live 2026-11-15);
+ *                                          // OMITTED only with no common ancestor, the default branch's
+ *                                          // own first push, a tag, or a failed lookup; never all-zero
  *       emittedAt: "<ISO-8601>"
  *     }
  *

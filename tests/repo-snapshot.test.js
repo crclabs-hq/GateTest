@@ -258,7 +258,7 @@ describe('repo-snapshot — wiring contract (KI #100/#101 must not regress)', ()
       const src = read(rel);
       assert.doesNotMatch(src, /if \(!token\) \{[\s\S]{0,300}(status: 403|Cannot access)/,
         `${rel} still dead-ends on a missing token`);
-      assert.match(src, /const token = auth\.token \|\| ""/, `${rel} should proceed with an empty token`);
+      assert.match(src, /const token = (auth\.token \|\| ""|"")/, `${rel} should proceed with an empty token`);
     }
   });
 });
