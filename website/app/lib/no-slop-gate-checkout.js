@@ -41,7 +41,6 @@ function validateCheckoutInput(body) {
 /** The URL-encoded Stripe form body. */
 function buildCheckoutParams({ ownerScope, email, baseUrl = SITE_URL }) {
   const params = new URLSearchParams({
-    'payment_method_types[0]': 'card',
     mode: 'subscription',
     'metadata[product]': NO_SLOP_GATE_PRODUCT,
     'metadata[owner]': ownerScope,

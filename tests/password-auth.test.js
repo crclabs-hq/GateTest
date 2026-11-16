@@ -16,7 +16,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const core = require('../website/app/lib/password-auth-core.js');
+const rawCore = require('../website/app/lib/password-auth-core.js');
+// These tests pin the flows, not the abuse limits (tests/password-auth-throttle-*.test.js do):
+// the limiter is at its boundary here, and it admits.
+const openLimits = { async hit() { return { allowed: true, retryAfterSec: 1 }; } };
+const core = {
+  ...rawCore,
+  register: (a) => rawCore.register({ limits: openLimits, ip: '1.1.1.1', ...a }),
+  forgot: (a) => rawCore.forgot({ limits: openLimits, ip: '1.1.1.1', ...a }),
+  reset: (a) => rawCore.reset({ limits: openLimits, ip: '1.1.1.1', ...a }),
+};
 const { ensureSchema, createStore } = require('../website/app/lib/password-auth-store.js');
 const ledger = require('./helpers/schema-ledger');
 
@@ -267,7 +276,7 @@ describe('login throttle — 10 failures per email + IP per 15 min, counted in t
     await core.register({ store, mail, origin: ORIGIN, email: 'u@example.com', password: GOOD, now: T0 });
     await core.verify({ store, token: linkToken(mail.sent[0]), now: T0 });
     for (let i = 0; i < 9; i++) await core.login({ store, email: 'u@example.com', password: 'wrong-password-here', ip: '5.5.5.5', now: T0 + i });
-    assert.equal(store.failures.length, 9);
+    assert.equal(store.failures.length, 18, '9 on the (email, IP) key and 9 on the per-address key');
     assert.equal((await core.login({ store, email: 'u@example.com', password: GOOD, ip: '5.5.5.5', now: T0 + 20 })).ok, true);
     assert.equal(store.failures.length, 0);
   });
@@ -421,7 +430,8 @@ describe('wiring — routes, pages, schema, gate', () => {
   it('/api/auth/password/change is NOT auth-public and takes identity from the session cookie', () => {
     const src = read('website/app/api/auth/password/change/route.ts');
     assert.doesNotMatch(src, /auth-public/);
-    assert.match(src, /currentSessionEmail\(\)/);
+    assert.match(src, /sessionAccount\(\)/);
+    assert.match(src, /account\.state === "unverified"/, 'an unverified session is refused, not looked up by its address');
   });
   it('every POST route runs the same-origin check before any work, and the JSON/form parser', () => {
     for (const name of ['register', 'login', 'forgot', 'reset', 'change']) {

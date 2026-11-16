@@ -1,0 +1,18 @@
+const H=(sink,extra='')=>`const fs = require('fs');\nconst path = require('path');\nconst os = require('os');\nconst root = '/data';\n${extra}\napp.get('/f', (req, res) => {\n  if (!/^[\\w\\/-]+$/.test(req.query.name)) { return res.sendStatus(400); }\n${sink}\n});\n`;
+const C=[]; const add=(id,exp,sink,note,extra)=>C.push({id,exp,src:H(sink,extra),note});
+add('c01','Q',"  fs.readFile(__dirname + '/' + req.query.name, cb);",'__dirname + ...');
+add('c02','Q',"  fs.readFile(path.join(os.tmpdir(), req.query.name), cb);",'join(os.tmpdir(), x)');
+add('c03','Q',"  fs.readFile(path.join(root, req.query.name), cb);",'join(root, x)');
+add('c04','Q',"  fs.readFile(root + req.query.name, cb);",'root const + x');
+add('c05','Q',"  fs.readFile(`${root}/${req.query.name}`, cb);",'template with root');
+add('c06','Q',"  fs.readFile(path.join(__dirname, 'uploads', req.query.name), cb);",'join(__dirname, lit, x)');
+add('c07','Q',"  fs.readFile(UPLOAD_DIR + '/' + req.query.name, cb);",'imported const prefix');
+add('c08','F',"  fs.readFile(req.query.name, cb);",'whole path');
+add('c09','F',"  fs.readFile(path.resolve(root, req.query.name), cb);",'resolve(root, x): absolute x wins');
+add('c10','F',"  res.sendFile(req.query.name);",'sendFile whole path');
+add('c11','Q',"  res.sendFile(req.query.name, { root });",'sendFile with root option');
+add('c12','Q',"  res.sendFile(path.join(root, req.query.name));",'sendFile join');
+add('c13','F',"  fs.createReadStream(req.query.name);",'createReadStream whole path');
+add('c14','Q',"  fs.readFile(path.join(root, path.normalize(req.query.name)), cb);",'normalize inside join');
+add('c15','Q',"  fs.readFile(root + '/' + req.query.name, cb);",'const + literal + x');
+module.exports=C;

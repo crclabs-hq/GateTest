@@ -65,7 +65,7 @@ function recommendForProfile({ profile }) {
   let suite = 'web';
   if (p.cms === 'WordPress') {
     suite = 'wp';
-    reasoning.push('WordPress detected — using the WordPress-specific suite (10 extra probes for malware, exposed files, XML-RPC, plugin CVEs, etc.).');
+    reasoning.push('WordPress detected — using the WordPress-specific suite (10 extra probes for malware, exposed files, XML-RPC, a plugin advisory snapshot, etc.).');
     emphasis.add('wpExposedFiles');
     emphasis.add('wpXmlrpcExposed');
     emphasis.add('wpPluginCveCheck');

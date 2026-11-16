@@ -52,8 +52,8 @@ export async function POST(req: NextRequest) {
   try {
     sql = getDb();
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "database not configured";
-    return NextResponse.json({ error: msg }, { status: 503 });
+    console.error("[GateTest] WEBHOOK_DB_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "database_unavailable", code: "WEBHOOK_DB_UNAVAILABLE" }, { status: 503 });
   }
 
   // The platform's own origin from the one definition (site-url.js), never the request's Host header.

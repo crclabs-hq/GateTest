@@ -32,7 +32,7 @@
     "url": "git+https://github.com/crclabs-hq/gatetest.git"
   },
   "bugs": {
-    "url": "https://github.com/crclabs-hq/gatetest/issues"
+    "url": "https://gatetest.io/support"
   },
   "scripts": {
     "lint": "eslint src bin lib integrations",
@@ -78,7 +78,7 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "acorn": "^8.17.0",
     "pixelmatch": "^7.2.0",
     "pngjs": "^7.0.0"

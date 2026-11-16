@@ -4,6 +4,7 @@ import { useState } from "react";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
 import type { UnparseableIssue } from "@/app/lib/issue-extractor";
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { parseHostedRepoUrl } from "@/app/lib/repo-url";
 import { cutOfResponse, readJsonBody, repoScanTierKeys, scanTierLabel } from "@/app/lib/scan-outcome";
 import { useAutoFix, parseIssues, parseUnparseableIssues } from "./useAutoFix";
 import { maxPullRequests } from "./auto-fix-logic";
@@ -49,8 +50,8 @@ export function RepoScanTab({ onScanRecorded }: { onScanRecorded: () => void }) 
   const repoName = (scanned?.repoUrl || repoUrl).replace(/^https?:\/\/[^/]+\//, "");
 
   function runScan() {
-    if (!repoUrl.includes("github.com")) {
-      setError("Enter a valid GitHub repo URL");
+    if (!parseHostedRepoUrl(repoUrl)) {
+      setError("Enter a valid repository URL (github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)");
       return;
     }
     setScanned({ repoUrl, tier });
@@ -144,7 +145,7 @@ export function RepoScanTab({ onScanRecorded }: { onScanRecorded: () => void }) 
             type="url"
             value={repoUrl}
             onChange={(e) => setRepoUrl(e.target.value)}
-            placeholder="https://github.com/owner/repo"
+            placeholder="https://github.com/owner/repo or https://gluecron.com/owner/repo"
             aria-label="Repository URL"
             className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm w-full"
           />
