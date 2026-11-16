@@ -54,6 +54,7 @@ import { DeleteDialog } from "./DeleteDialog";
 import { StepUpDialog } from "./StepUpDialog";
 import { AuditDrawer } from "./AuditDrawer";
 import { DropKeysDialog } from "./DropKeysDialog";
+import "../integrations/screens.css";
 
 type DialogState =
   | { kind: "set"; mode: "set" | "replace" | "add"; name: string }
@@ -212,7 +213,7 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
   const storeWhy = storeReady ? undefined : reasonLine(data.storeError);
 
   return (
-    <div className="gs-wrap">
+    <div className="gs-wrap gt-scr">
       <Header>
         <button type="button" className="gs-btn" onClick={() => setDialog({ kind: "audit" })}>
           Audit log

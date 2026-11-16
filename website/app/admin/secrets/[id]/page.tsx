@@ -47,7 +47,7 @@ export default async function AdminSecretPage({ params }: { params: Promise<{ id
   const adminLogin = await getAdminLoginFromCookiesAsync(await cookies());
   if (!adminLogin) {
     return (
-      <div className="gs-wrap">
+      <div className="gs-wrap gt-scr">
         <h1 className="gs-title">Secrets</h1>
         <p className="gs-sub">
           Not signed in as admin.{" "}
