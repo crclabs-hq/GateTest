@@ -46,15 +46,51 @@ function buildCtx(raw, m, stats) {
   for (const f of fns) if (f.name) { if (!byName.has(f.name)) byName.set(f.name, []); byName.get(f.name).push(f); }
   const byCallee = new Map();
   for (const c of tokens.calls) { if (!byCallee.has(c.callee)) byCallee.set(c.callee, []); byCallee.get(c.callee).push(c); }
+  assignInnermost(fns, tokens.calls);
   const promisified = new Set();
   const re = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:util\.)?promisify\s*\(/g;
   for (let r = re.exec(m); r; r = re.exec(m)) promisified.add(r[1]);
   const wrappers = new Set();
   for (const c of tokens.calls) {
     if (!C.PRIMITIVES.has(c.callee)) continue;
-    for (let f = P.innermost(fns, c.start); f; f = f.parent) if (f.name && f.end - f.start < 1200) { wrappers.add(f.name); break; }
+    const w = wrapperOf(c.fn);
+    if (w) wrappers.add(w.name);
   }
   return { raw, m, S, calls: tokens.calls, fns, byName, byCallee, promisified, wrappers, noThrowCfg: C.NO_THROW_RE.test(m), budget: { n: raw.length <= 1.1e6 ? 200 * raw.length + 1e6 : 2e7 }, stats, flagged: S.unmatched };
+}
+
+/**
+ * The innermost function around every call, in one sweep over calls and functions in source order
+ * (both are sorted by start). Walking parents per call cost depth x calls on a deep nest.
+ */
+function assignInnermost(fns, calls) {
+  const stack = [];
+  let j = 0;
+  for (const c of calls) {
+    for (; j < fns.length && fns[j].start <= c.start; j += 1) {
+      while (stack.length && stack[stack.length - 1].end <= fns[j].start) stack.pop();
+      stack.push(fns[j]);
+    }
+    while (stack.length && stack[stack.length - 1].end <= c.start) stack.pop();
+    c.fn = stack.length ? stack[stack.length - 1] : null;
+  }
+}
+
+/** The nearest named function under 1200 characters at or above f, memoised on each function so a nest is walked once. */
+function wrapperOf(f) {
+  if (!f) return null;
+  if (f.wrapper === undefined) f.wrapper = f.name && f.end - f.start < 1200 ? f : wrapperOf(f.parent);
+  return f.wrapper;
+}
+
+/** isRunner and commandOf for one call, each evaluated once per call however many functions enclose it. */
+function runnerOf(ctx, c) {
+  if (c.runner === undefined) c.runner = c.close >= 0 && C.isRunner(ctx, c);
+  return c.runner;
+}
+function commandFor(ctx, c) {
+  if (c.cmd === undefined) c.cmd = c.fn ? C.commandOf(ctx, c, c.fn) : null;
+  return c.cmd;
 }
 
 /** Is the value of the runner call thrown away (an expression statement, or an assignment never read)? */
@@ -63,7 +99,7 @@ function readIndex(ctx) {
   if (ctx.readIdx) return ctx.readIdx;
   const idx = { verbs: [], empty: new Map(), fs: [] };
   for (const c of ctx.calls) {
-    if (c.close < 0 || !C.isRunner(ctx, c)) continue;
+    if (!runnerOf(ctx, c)) continue;
     const t = P.argvTokens(ctx.raw.slice(c.open, Math.min(c.close, c.open + 3000) + 1));
     if (P.effectVerb(t) !== null) continue;
     if (P.isReadVerb(t)) idx.verbs.push(c);
@@ -95,9 +131,44 @@ function runnerNote(ctx, call) {
   return known ? '' : ` Its runner \`${call.callee}\` is not defined in this file: if it throws on failure this is safe.`;
 }
 
+/** Does function f read its first parameter (the error of a Node-style callback)? */
+function readsFirstParam(ctx, f) {
+  const { m, S } = ctx;
+  if (f.po === undefined) return false;
+  const head = m[f.po] === '(' ? m.slice(f.po + 1, S.pairs[f.po]) : m.slice(f.po, f.po + 60);
+  const first = /^\s*([A-Za-z_$][\w$]*)/.exec(head);
+  const body = m.slice(f.start, f.end);
+  return !!first && new RegExp(`(?<![\\w$.])${first[1].replace(/\$/g, '\\$')}(?![\\w$])`).test(body);
+}
+
+const CALLBACK_RUNNERS = new Set(['exec', 'execFile']);
+const OPTIONS_NAME_RE = /^(?:opts?|options|config|cfg|env|settings|undefined|null)$/i;
+/**
+ * `exec(cmd, cb)` / `execFile(bin, args, done)`: the last argument is a callback passed by name, so the
+ * result goes to it. A same-file function must read its error argument; an options-shaped name, or a
+ * name bound to an object literal in the function, is not a callback.
+ */
+function callbackByName(ctx, call, fn) {
+  if (call.tagged || !CALLBACK_RUNNERS.has(call.callee.split('.').pop()) || call.close - call.open > 3000) return false;
+  const { m, S } = ctx;
+  let last = call.open + 1;
+  for (let i = call.open + 1; i < call.close; i += 1) {
+    const ch = m[i];
+    if ((ch === '(' || ch === '[' || ch === '{') && S.pairs[i] > i) i = S.pairs[i];
+    else if (ch === ',') last = i + 1;
+  }
+  const id = /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(m.slice(last, call.close));
+  if (last === call.open + 1 || !id || OPTIONS_NAME_RE.test(id[1])) return false;
+  const named = ctx.byName.get(id[1]);
+  if (named) return named.length === 1 && named[0] !== fn && readsFirstParam(ctx, named[0]);
+  const esc = id[1].replace(/\$/g, '\\$');
+  return !new RegExp(`(?:const|let|var)\\s+${esc}\\s*(?::[^=;]{0,60})?=\\s*\\{`).test(m.slice(fn.start, Math.min(fn.end, fn.start + 20000)));
+}
+
 /** A callback passed to the runner that tests its error argument, or reads the exit code of a close/exit handler, checks the result. */
 function callbackChecks(ctx, call, fn) {
   const { m, raw, S } = ctx;
+  if (callbackByName(ctx, call, fn)) return true;
   for (let i = C.firstAfter(ctx.fns, call.open); i < ctx.fns.length && ctx.fns[i].start < call.close; i += 1) {
     const f = ctx.fns[i];
     if (f.parent !== fn || f.po === undefined || S.encl[f.po] !== call.open) continue; // a direct argument only
@@ -159,7 +230,7 @@ function callSites(ctx, f) {
 
 function callerClaim(ctx, site, f, verb = '') {
   const { m, S } = ctx;
-  const g = P.innermost(ctx.fns, site.start);
+  const g = site.fn;
   if (!g) return null;
   const op = S.encl[site.start];
   const blockEnd = op >= 0 && m[op] === '{' && S.pairs[op] > 0 ? S.pairs[op] : g.end;
@@ -183,9 +254,9 @@ function scanDiscarded(ctx, out) {
   const cands = [];
   for (const call of ctx.calls) {
     if (ctx.budget.n < 0) break;
-    if (call.close < 0 || !C.isRunner(ctx, call)) continue;
-    const fn = P.innermost(ctx.fns, call.start);
-    const cmd = fn && C.commandOf(ctx, call, fn);
+    if (!runnerOf(ctx, call)) continue;
+    const fn = call.fn;
+    const cmd = fn && commandFor(ctx, call);
     if (!cmd || !cmd.verb || !P.isDiscarded(ctx, call, fn)) continue;
     const v = judge(ctx, call, fn);
     if (v.fire) out.push(hitA(ctx, call, fn, cmd.verb, null));
@@ -220,48 +291,98 @@ function chainUnawaited(m, at) {
   return !/\b(?:return|await)\b|=(?!=)|=>|\(\s*$/.test(head.slice(0, 60)) && !/^\s*\)/.test(head);
 }
 
-function deferredRegions(ctx, f) {
-  const regs = [];
-  for (let i = C.firstAfter(ctx.calls, f.start - 1); i < ctx.calls.length && ctx.calls[i].start < f.end && regs.length <= 500; i += 1) {
-    const c = ctx.calls[i];
-    const last = c.callee.split('.').pop();
+/**
+ * Index for the deferred-effect rule, built once per file in source order. Per function the rule
+ * then asks only range questions (binary searches and a range minimum), so a nest of D functions
+ * around K calls costs D log K, not D x K (review of 61169366: 29 s on a 792 KB nest).
+ *   regs     deferrer calls (a timer, or an un-awaited then/catch/finally), sorted by start
+ *   runEff   starts of runner calls that name a state-changing command
+ *   reEff    offsets of EFFECT_RE matches (process.kill, server.close, fs.rm ...)
+ *   each effect carries `inside`: the start of the innermost deferrer region around it (-1 for none)
+ *   promises `return|await new Promise(` calls, `wraps` when a deferrer region sits inside the call
+ */
+function deferredIndex(ctx) {
+  if (ctx.defIdx) return ctx.defIdx;
+  const regs = []; const runEff = []; const promises = [];
+  for (const c of ctx.calls) {
+    ctx.budget.n -= 1;
     if (c.close < 0) continue;
-    if (DEFERRERS.has(last) || (/^(?:then|catch|finally)$/.test(last) && chainUnawaited(ctx.m, c.start))) regs.push({ open: c.open, close: c.close });
+    const last = c.callee.split('.').pop();
+    if (DEFERRERS.has(last) || (/^(?:then|catch|finally)$/.test(last) && chainUnawaited(ctx.m, c.start))) regs.push(c);
+    if (runnerOf(ctx, c)) { const cmd = commandFor(ctx, c); if (cmd && cmd.verb) runEff.push(c.start); }
+    if (c.callee === 'Promise' && /\bnew\s+$/.test(ctx.m.slice(Math.max(0, c.start - 6), c.start))) {
+      const [ls] = P.lineBounds(ctx.m, c.start);
+      if (/\b(?:return|await)\s+new\s+$/.test(ctx.m.slice(ls, c.start))) promises.push(c);
+    }
   }
-  return regs;
+  const reEff = [];
+  EFFECT_RE.lastIndex = 0;
+  for (let r = EFFECT_RE.exec(ctx.m); r; r = EFFECT_RE.exec(ctx.m)) { ctx.budget.n -= 1; reEff.push(r.index); }
+  const regOpens = regs.map((g) => g.open);
+  for (const p of promises) {
+    const i = lowerBound(regOpens, p.open + 1);
+    p.wraps = i < regs.length && regs[i].open < p.close;
+  }
+  const promiseStarts = promises.map((p) => p.start);
+  const promiseWraps = new Int32Array(promises.length + 1);
+  promises.forEach((p, i) => { promiseWraps[i + 1] = promiseWraps[i] + (p.wraps ? 1 : 0); });
+  ctx.defIdx = {
+    regStarts: regs.map((g) => g.start), runEff, reEff,
+    runInside: rangeMin(insideOf(regs, runEff)), reInside: rangeMin(insideOf(regs, reEff)), promiseStarts, promiseWraps,
+  };
+  return ctx.defIdx;
 }
 
-function effectOffsets(ctx, f) {
-  const out = [];
-  for (let i = C.firstAfter(ctx.calls, f.start - 1); i < ctx.calls.length && ctx.calls[i].start < f.end && out.length <= 1000; i += 1) {
-    const c = ctx.calls[i];
-    if (c.close < 0 || !C.isRunner(ctx, c)) continue;
-    const cmd = C.commandOf(ctx, c, f);
-    if (cmd && cmd.verb) out.push(c.start);
-  }
-  const body = ctx.m.slice(f.start, Math.min(f.end, f.start + 20000));
-  EFFECT_RE.lastIndex = 0;
-  for (let r = EFFECT_RE.exec(body); r && out.length <= 1000; r = EFFECT_RE.exec(body)) out.push(f.start + r.index);
+/** For sorted offsets, the start of the innermost deferrer region strictly around each (-1 for none): one sweep with a stack. */
+function insideOf(regs, offsets) {
+  const out = new Array(offsets.length);
+  const stack = [];
+  let j = 0;
+  offsets.forEach((o, k) => {
+    for (; j < regs.length && regs[j].open < o; j += 1) {
+      while (stack.length && stack[stack.length - 1].close <= regs[j].open) stack.pop();
+      stack.push(regs[j]);
+    }
+    while (stack.length && stack[stack.length - 1].close <= o) stack.pop();
+    out[k] = stack.length ? stack[stack.length - 1].start : -1;
+  });
   return out;
 }
 
-function returnsPromiseOfEffect(ctx, f, regs) {
-  for (let i = C.firstAfter(ctx.calls, f.start - 1); i < ctx.calls.length && ctx.calls[i].start < f.end; i += 1) {
-    const c = ctx.calls[i];
-    if (c.callee !== 'Promise' || c.close < 0 || !/\bnew\s+$/.test(ctx.m.slice(Math.max(0, c.start - 6), c.start))) continue;
-    const [ls] = P.lineBounds(ctx.m, c.start);
-    if (/\b(?:return|await)\s+new\s+$/.test(ctx.m.slice(ls, c.start)) && regs.some((g) => g.open > c.open && g.close < c.close)) return true;
+/** Sparse table: min over [a, b) in O(1) after an n log n build. */
+function rangeMin(values) {
+  const levels = [Int32Array.from(values)];
+  for (let w = 1; 2 * w <= values.length; w *= 2) {
+    const prev = levels[levels.length - 1];
+    const next = new Int32Array(prev.length - w);
+    for (let i = 0; i < next.length; i += 1) next[i] = Math.min(prev[i], prev[i + w]);
+    levels.push(next);
   }
-  return false;
+  return (a, b) => {
+    if (b <= a) return Infinity;
+    const k = 31 - Math.clz32(b - a);
+    return Math.min(levels[k][a], levels[k][b - (1 << k)]);
+  };
 }
 
+function lowerBound(sorted, v) {
+  let lo = 0; let hi = sorted.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < v) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+
+/** F's every effect sits inside a deferrer region that starts in F, and F does not return a promise of it. */
 function deferredOnly(ctx, f) {
-  const regs = deferredRegions(ctx, f);
-  if (regs.length === 0 || regs.length > 500) return false;
-  const effects = effectOffsets(ctx, f);
-  if (effects.length === 0 || effects.length > 1000) return false;
-  if (!effects.every((o) => regs.some((g) => o > g.open && o < g.close))) return false;
-  return !returnsPromiseOfEffect(ctx, f, regs);
+  const d = deferredIndex(ctx);
+  const regs = lowerBound(d.regStarts, f.end) - lowerBound(d.regStarts, f.start);
+  if (regs === 0 || regs > 500) return false;
+  const ra = lowerBound(d.runEff, f.start); const rb = lowerBound(d.runEff, f.end);
+  const ea = lowerBound(d.reEff, f.start); const eb = lowerBound(d.reEff, Math.min(f.end, f.start + 20000));
+  const effects = (rb - ra) + (eb - ea);
+  if (effects === 0 || effects > 1000) return false;
+  if (Math.min(d.runInside(ra, rb), d.reInside(ea, eb)) < f.start) return false;
+  const pa = lowerBound(d.promiseStarts, f.start); const pb = lowerBound(d.promiseStarts, f.end);
+  return d.promiseWraps[pb] - d.promiseWraps[pa] === 0;
 }
 
 function scanDeferred(ctx, out) {

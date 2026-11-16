@@ -493,3 +493,75 @@ describe('forensicStub outcome - the budget formula is pinned', () => {
     await fires(A, [...bulk, 'async function stopLate(u) {', '  await run(["systemctl", "stop", u]).catch(() => {});', '}']);
   });
 });
+
+// ---- review of 61169366 (2026-11-16): work grew with nesting depth; a callback passed by name was read as discarded ----
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
+const { scanOutcome } = require('../src/modules/forensic-stub-outcome');
+const OutcomeCalls = require('../src/modules/forensic-stub-outcome-calls');
+
+// D nested named functions, each scheduling an effect and calling the next, around K plain calls in the innermost.
+const nestedDeferred = (d, k) => {
+  let s = '';
+  for (let i = 0; i < d; i += 1) s += `function f${i}(){ f${i + 1}(); setTimeout(() => { process.kill(1) });\n`;
+  return s + 'x();\n'.repeat(k) + '}\n'.repeat(d);
+};
+// D nested anonymous arrows that close before K calls in the same outer function.
+const nestedThenCalls = (d, k) => 'function outer(){ exec("systemctl stop a");\n' + '(() => {\n'.repeat(d) + '})();\n'.repeat(d) + 'exec("ls");\n'.repeat(k) + '}\n';
+
+describe('forensicStub outcome - work is linear in the file, not in nesting depth x calls', () => {
+  it('count: runner and command checks per file grow linearly with D nested functions around 20*D calls', async () => {
+    const count = (n) => {
+      let steps = 0;
+      const saved = { isRunner: OutcomeCalls.isRunner, commandOf: OutcomeCalls.commandOf };
+      OutcomeCalls.isRunner = (...a) => { steps += 1; return saved.isRunner(...a); };
+      OutcomeCalls.commandOf = (...a) => { steps += 1; return saved.commandOf(...a); };
+      try {
+        const src = nestedDeferred(n, 20 * n);
+        scanOutcome(src, src, { notChecked: 0 });
+      } finally {
+        Object.assign(OutcomeCalls, saved);
+      }
+      return steps;
+    };
+    await assertNotSuperlinear(assert, 'nested deferred functions', null, { sizes: [50, 400], count });
+  });
+  it('cpu: calls after a deep nest of closed arrows do not each walk the nest', async () => {
+    await assertNotSuperlinear(assert, 'calls after a closed nest', (n) => {
+      const src = nestedThenCalls(n, 20 * n);
+      return () => scanOutcome(src, src, { notChecked: 0 });
+    }, { sizes: [100, 800] });
+  });
+  it('still fires on the deferred-effect shape after the change', async () => {
+    await fires(B, [
+      'function stopOld() { setTimeout(() => { process.kill(oldPid); }, 5000); }',
+      'async function deploy() {',
+      '  stopOld();',
+      '  log.info("old release stopped");',
+      '}',
+    ]);
+  });
+});
+
+describe('forensicStub outcome - a result callback passed by name is a checked result', () => {
+  it('quiet: execFile forwards its result to the caller\'s cb', async () => {
+    await quiet(A, ['function stopService(name, cb) { execFile("systemctl", ["stop", name], cb); }']);
+  });
+  it('quiet: exec forwards its result to done', async () => {
+    await quiet(A, ['function killWorker(pid, done) { exec("kill " + pid, done); }']);
+  });
+  it('quiet: a same-file named handler that tests its error argument', async () => {
+    await quiet(A, [
+      'function onDone(err) { if (err) throw err; console.log("stopped"); }',
+      'function stopService() { exec("systemctl stop nginx", onDone); }',
+    ]);
+  });
+  it('fires: a same-file named handler that ignores its error argument', async () => {
+    await fires(A, [
+      'function onDone() { console.log("stopped"); }',
+      'function stopService() { exec("systemctl stop nginx", onDone); }',
+    ]);
+  });
+  it('fires: an options object is not a callback', async () => {
+    await fires(A, ['function stopService(name) { const opts = { timeout: 5 }; exec("systemctl stop " + name, opts); }']);
+  });
+});
