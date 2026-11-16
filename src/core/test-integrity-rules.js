@@ -111,11 +111,102 @@ function replacementInRun(p, i) {
   return at('+')[at('-').indexOf(i)];
 }
 
-/** Does the same change run delete the test's opener ahead of this line? Then the whole test went: test-count-drop's finding, not this one. */
-function insideRemovedTest(p, i) {
-  const [start] = changeRun(p, i);
-  for (let k = start; k < i; k += 1) if (p.sign[k] === '-' && TEST_OPENER_RE[p.lang].test(p.code[k])) return true;
-  return false;
+// A suite holds tests; it is not one (`test.describe(`, `describe(`).
+const SUITE_OPENER_RE = /(?<![\w$])(?:describe|suite|context)(?![\w$])/;
+const isSuiteOpener = (p, k) => p.lang === 'js' && SUITE_OPENER_RE.test(p.code[k]);
+
+/**
+ * The test an old-side line (removed or context) belongs to: the nearest SHALLOWER opener above it,
+ * by indentation, so git's split of the diff into change runs cannot hide it. null when the hunk
+ * does not show the opener, a suite comes first, or the language marks a test off its own line (Rust).
+ */
+function enclosingOldTest(p, i) {
+  let depth = p.indent(i);
+  for (let k = i - 1; k >= 0; k -= 1) {
+    if (p.sign[k] === '+' || !p.code[k].trim() || p.indent(k) >= depth) continue;
+    depth = p.indent(k);
+    if (TEST_OPENER_RE[p.lang].test(p.code[k])) return isSuiteOpener(p, k) ? null : k;
+  }
+  return null;
+}
+
+/**
+ * Was this removed line inside a test the change deleted WHOLE? The test is named by identity: its
+ * opener is a removed line whose title nothing re-added and no added test carries on (test-count-drop's
+ * `dropped`, which reports that removal). Where the opener sits in the diff is not evidence: git aligns
+ * a removed test's lines with an unrelated neighbour's and splits the test into several change runs.
+ * A retitled or moved test is NOT removed, so a rename never launders an assertion deleted inside it.
+ */
+function insideRemovedTest(out, p, i) {
+  let opener = enclosingOldTest(p, i);
+  if (opener === null) {
+    const [start] = changeRun(p, i);
+    for (let k = start; k < i; k += 1) if (p.sign[k] === '-' && TEST_OPENER_RE[p.lang].test(p.code[k])) opener = k;
+  }
+  const set = opener === null || p.sign[opener] !== '-' ? null : out.dropped.get(p.hunk);
+  return Boolean(set && set.has(opener));
+}
+
+/** What an assertion asserts ON: the first argument of its call (`expect(found)` -> `found`, `assert.equal(a, b)` -> `a`), read from the raw line. null when not JS or not readable on one line. */
+function assertionSubject(p, i) {
+  if (p.lang !== 'js') return null;
+  const m = ASSERTION_RE.js.exec(p.code[i]);
+  if (!m) return null;
+  const open = m.index + m[0].length;
+  let depth = 0;
+  for (let k = open; k < p.code[i].length; k += 1) {
+    const c = p.code[i][k];
+    if ('([{'.includes(c)) depth += 1;
+    else if (')]}'.includes(c)) { if (depth === 0) return p.raw[i].slice(open, k).replace(/\s+/g, ''); depth -= 1; }
+    else if (c === ',' && depth === 0) return p.raw[i].slice(open, k).replace(/\s+/g, '');
+  }
+  return null;
+}
+
+/** The matcher chain after the subject's call (`.not.toMatch(`, `.toEqual(`): the same matcher is the same claim. */
+function assertionMatcher(p, i) {
+  const m = /\)\s*((?:\.\s*\w+)+)\s*\(/.exec(p.code[i].slice(p.code[i].search(ASSERTION_RE.js)));
+  return m ? m[1].replace(/\s+/g, '') : '';
+}
+
+/**
+ * The new side's last line of the test whose opener is `from`: the line before the first non-removed
+ * line that dedents back to the opener (or the end of the hunk).
+ */
+function newTestEnd(p, from) {
+  const base = p.indent(from);
+  let end = from;
+  for (let k = from + 1; k < p.size; k += 1) {
+    if (p.sign[k] === '-' || !p.code[k].trim()) continue;
+    if (p.indent(k) <= base) break;
+    end = k;
+  }
+  return end;
+}
+
+/**
+ * The assertion that took a removed one's place INSIDE THE SAME TEST, wherever git put it. git splits one
+ * test's edit into several change runs and aligns lines with whatever sits nearby, so a re-worded assertion
+ * can be a screen away from the line it replaced (replacementInRun cannot see it). The evidence is the test's
+ * identity and the assertion's subject: the test is the one the removed line was in, untitled or retitled
+ * (`out.retitled`); the replacement is an ADDED assertion in the new test on the same first argument. A
+ * different subject is not a replacement. Each added assertion replaces one removed one.
+ */
+function replacementInTest(out, p, i, used) {
+  const subject = assertionSubject(p, i);
+  const old = subject === null ? null : enclosingOldTest(p, i);
+  if (old === null) return undefined;
+  const opener = p.sign[old] === ' ' ? old : (out.retitled.get(p.hunk) || new Map()).get(old);
+  if (opener === undefined) return undefined;
+  const matcher = assertionMatcher(p, i);
+  const fits = [];
+  for (let k = opener + 1; k <= newTestEnd(p, opener); k += 1) {
+    if (p.sign[k] === '+' && !used.has(k) && isAssertion(p, k) && !NEUTERED_RE.test(p.code[k]) && assertionSubject(p, k) === subject) fits.push(k);
+  }
+  const rank = (k) => (isWeak(p, k) && !isWeak(p, i) ? 2 : assertionMatcher(p, k) === matcher ? 0 : 1);
+  const best = fits.sort((a, b) => rank(a) - rank(b))[0];
+  if (best !== undefined) used.add(best);
+  return best;
 }
 
 // A function declaration, per language, with the name captured.
@@ -194,13 +285,15 @@ function replacedBySkip(p, i) {
 function collectAssertions(prepared, out) {
   const pools = addedAssertionPools(prepared);
   const helpers = addedAssertionHelpers(prepared);
+  const usedReplacements = new Set();
   for (const p of prepared) {
     if (!p.lang || p.deletedFile) continue;
+    usedReplacements.clear();
     for (let i = 0; i < p.size; i += 1) {
       if (p.sign[i] !== '-' || !isAssertion(p, i)) continue;
       // The whole test went: test-count-drop says so once, at its opener, and the
       // older per-assertion warning inside it has nothing to add.
-      if (insideRemovedTest(p, i) || openerDropped(out, p, i) || replacedBySkip(p, i)) { claim(out.claimed, p, i); continue; }
+      if (insideRemovedTest(out, p, i) || openerDropped(out, p, i) || replacedBySkip(p, i)) { claim(out.claimed, p, i); continue; }
       // A wall-clock ceiling measures the runner, not the code: deleting one is how a test stops
       // failing on a busy machine. Exempt only on evidence (a clock difference on the line, or the
       // clock assignment removed in this hunk); the exemption is reported at info, never silent.
@@ -227,7 +320,7 @@ function collectAssertions(prepared, out) {
       // Extracted: the same change adds a helper that asserts, and calls it here.
       // The assertion runs from the helper now; quiet, the older warning too.
       if (callsAddedHelper(p, helpers)) { claim(out.claimed, p, i); continue; }
-      const next = replacementInRun(p, i);
+      const next = replacementInRun(p, i) ?? replacementInTest(out, p, i, usedReplacements);
       // Replaced by an assertion that is not weaker: a legitimate edit.
       if (next !== undefined && !(isWeak(p, next) && !isWeak(p, i))) continue;
       claim(out.claimed, p, i);
@@ -263,10 +356,43 @@ function testKey(p, i) {
   return `rs:line-${p.line(i)}`;
 }
 
+// A retitle keeps its test: most of the old body is still in the new one. A different test that merely
+// stands where the old one stood (git pairs their openers and setup lines) keeps a few shared lines.
+const RETITLE_CONTINUITY = 0.5;
+
+/** The tokens of the test whose opener is line `from`, on one side of the diff (`skip` is the sign that side lacks). */
+function bodyTokens(p, from, skip) {
+  const out = [];
+  const base = p.indent(from);
+  for (let k = from; k < p.size; k += 1) {
+    if (p.sign[k] === skip) continue;
+    if (k > from && p.code[k].trim() && p.indent(k) <= base) break;
+    out.push(...tokensOf(p.raw[k]));
+  }
+  return out;
+}
+
+/** Does the added test at `added` carry on the removed test at `removed`: at least half of its tokens, counted with multiplicity, survive? Suites and Rust (attribute-marked tests) keep the adjacency rule. */
+function carriesOn(p, removed, added) {
+  if (p.lang === 'rs' || isSuiteOpener(p, removed)) return true;
+  const before = bodyTokens(p, removed, '+');
+  const left = new Map();
+  for (const t of bodyTokens(p, added, '-')) left.set(t, (left.get(t) || 0) + 1);
+  let kept = 0;
+  for (const t of before) if ((left.get(t) || 0) > 0) { left.set(t, left.get(t) - 1); kept += 1; }
+  return kept >= before.length * RETITLE_CONTINUITY;
+}
+
 /** Did the same diff delete the source file this test file is named for? Then the code under test went too. */
 function codeUnderTestDeleted(prepared, testFile) {
   const stem = testSubjectStem(testFile);
   return prepared.some((p) => p.deletedFile && !p.testLike && p.lang && testSubjectStem(p.file) === stem);
+}
+
+/** Remember which added opener carries on which removed one: assertions are replaced within that pair. */
+function pairRetitle(out, p, removed, added) {
+  if (!out.retitled.has(p.hunk)) out.retitled.set(p.hunk, new Map());
+  out.retitled.get(p.hunk).set(removed, added);
 }
 
 /** test-count-drop: whole tests deleted while the code under test stays. */
@@ -288,12 +414,13 @@ function collectCountDrops(prepared, out) {
       // Moved to another place or file under the same title / name.
       // The test is still there, so the older `test-block-deleted` has nothing to say about this line either.
       if ((added.get(key) || 0) > 0) { consume(key); claim(out.claimed, p, i); continue; }
-      // Retitled in the same edit: one removed opener for one added opener.
+      // Retitled in the same edit: one removed opener for one added opener, and the added test is the old
+      // one under a new name (carriesOn), not a different test git happened to pair with it.
       const [start, end] = changeRun(p, i);
       let retitled = false;
       for (let k = start; k <= end && !retitled; k += 1) {
         const k2 = p.sign[k] === '+' && !addedAt.has(`${p.file}:${p.hunk.lineNumber}:${k}`) ? testKey(p, k) : null;
-        if (k2) { addedAt.add(`${p.file}:${p.hunk.lineNumber}:${k}`); consume(k2); retitled = true; }
+        if (k2 && carriesOn(p, i, k)) { addedAt.add(`${p.file}:${p.hunk.lineNumber}:${k}`); consume(k2); retitled = true; pairRetitle(out, p, i, k); }
       }
       if (retitled) { claim(out.claimed, p, i); continue; }
       if (!drops.has(p.file)) drops.set(p.file, []);
@@ -433,7 +560,7 @@ function eachAddedLine(prepared, visit) {
  */
 function judgeTestIntegrity(hunks, ctx) {
   const prepared = hunks.map((h) => prepareHunk(h, ctx.isTestPath));
-  const out = { findings: [], claimed: new Map(), escalate: [], dropped: new Map() };
+  const out = { findings: [], claimed: new Map(), escalate: [], dropped: new Map(), retitled: new Map() };
 
   eachAddedLine(prepared, (p, i) => {
     const focus = focusKind(p, i);

@@ -1049,3 +1049,186 @@ describe('FakeFixDetectorModule — a replaced assertion or test title is not a 
     assert.strictEqual(failedCheckNames(r).filter((n) => /test-count-drop|test-block-deleted/.test(n)).length, 1, 'exactly one finding for one removal');
   });
 });
+
+// -----------------------------------------------------------------------------
+// assertion-removed follows the TEST an assertion was in (its identity), not git's alignment.
+//
+// website/e2e/admin-tokens.spec.ts on design/admin-matte-shell (2026-11-16): two tests whose feature was
+// retired were removed and a neighbouring test with similar setup lines was added. git paired the old and
+// new openers and setup lines, split each removed test into several change runs, and the rule read 14
+// assertions of two removed tests as weakened tests. Every case here runs on the diff git itself prints.
+// -----------------------------------------------------------------------------
+describe('assertion-removed — a test removed whole is test-count-drop\'s finding, however git aligns the diff', () => {
+  // control-pair: fake-fix:pattern:assertion-removed (the removed test's assertions stay quiet; every other removal fires)
+  const { scan: scanDiff, of: ofId } = require('./helpers/test-integrity-scan');
+  const FILE = 'tests/shell.spec.ts';
+  const SETUP = ['    await signIn(page);', "    await page.goto('/admin');", '    await settle(page);'];
+  const testBlock = (title, rest) => [`  test(${title}, async ({ page }) => {`, ...SETUP, ...rest, '  });'];
+  const suite = (...tests) => ["test.describe('shell', () => {", ...tests.flat(), '});', ''].join('\n');
+  const RADIOS = "    const radios = page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio');";
+  const CONTROL_BODY = [
+    RADIOS,
+    "    await expect(radios).toHaveText(['System', 'White', 'Black']);",
+    "    await expect(radios.nth(0)).toHaveAttribute('aria-checked', 'true');",
+    '    await radios.nth(0).focus();',
+    "    await page.keyboard.press('ArrowRight');",
+    '    await expect(radios.nth(1)).toBeFocused();',
+    "    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');",
+  ];
+  const CONTROL = testBlock("'theme control: arrows select a theme'", CONTROL_BODY);
+  const DARK = testBlock("'dark only: there is no theme control'", [
+    "    await expect(page.getByRole('radiogroup', { name: 'Theme' })).toHaveCount(0);",
+    "    await expect(page.locator('html')).not.toHaveAttribute('data-theme', /.*/);",
+  ]);
+  const KEEP = testBlock("'keeps the rail'", ["    await expect(page.locator('.rail')).toBeVisible();"]);
+  const run = (base, head) => scanDiff({ [FILE]: base }, { [FILE]: head });
+  const names = (checks, id) => ofId(checks, id).map((c) => c.message);
+
+  it('NEGATIVE: a test removed whole, its neighbour with the same setup lines added in its place, reports the removal once and no assertion', async () => {
+    const checks = await run(suite(KEEP, CONTROL), suite(KEEP, DARK));
+    assert.deepEqual(names(checks, 'assertion-removed'), []);
+    assert.equal(ofId(checks, 'assertion-deleted').length, 0, 'the older line rule is superseded too');
+    const drops = ofId(checks, 'test-count-drop');
+    assert.equal(drops.length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.equal(drops[0].severity, 'warning');
+    assert.match(drops[0].explanation, /theme control: arrows select a theme/);
+  });
+
+  it('NEGATIVE: the same removal with the new test far from the old one is just as quiet', async () => {
+    const checks = await run(suite(CONTROL, KEEP), suite(KEEP, DARK));
+    assert.deepEqual(names(checks, 'assertion-removed'), []);
+    assert.equal(ofId(checks, 'test-count-drop').length, 1);
+  });
+
+  it('NEGATIVE: a test removed with no replacement at all', async () => {
+    const checks = await run(suite(KEEP, CONTROL), suite(KEEP));
+    assert.deepEqual(names(checks, 'assertion-removed'), []);
+    assert.equal(ofId(checks, 'test-count-drop').length, 1);
+  });
+
+  it('NEGATIVE: a removed test inside a loop, its assertions split from its opener by a kept setup line', async () => {
+    const looped = ["  for (const theme of THEMES) {", ...testBlock('`${theme}: rail is the page background`', [
+      '    const shell = await page.evaluate(() => read());',
+      '    expect(shell.rail, "rail is bg").toBe(shell.page);',
+      '    expect(shell.font).toContain("geist");',
+    ]).map((l) => `  ${l}`), '  }'];
+    const checks = await run(suite(looped, KEEP), suite(KEEP, testBlock("'the rail is a strip'", ['    const shell = await page.evaluate(() => read());', '    expect(shell.rail).toMatch(/rgba/);'])));
+    assert.deepEqual(names(checks, 'assertion-removed'), []);
+    assert.equal(ofId(checks, 'test-count-drop').length, 1);
+  });
+
+  // --- the removals that must STILL fire ------------------------------------------------------
+  const THREE = testBlock("'rejects an expired token'", [
+    '    const r = login(tok);',
+    '    expect(r.ok).toBe(false);',
+    '    expect(r.reason).toBe("expired");',
+  ]);
+  const without = (lines, drop) => lines.filter((l) => !l.includes(drop));
+  const retitled = (lines, title) => [`  test(${title}, async ({ page }) => {`, ...lines.slice(1)];
+
+  it('POSITIVE: an assertion deleted from a test that still exists fires, even beside a removed test', async () => {
+    const checks = await run(suite(CONTROL, THREE), suite(without(THREE, 'toBe("expired")')));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.match(ofId(checks, 'assertion-removed')[0].explanation, /expired/);
+    assert.equal(ofId(checks, 'test-count-drop').length, 1, 'the removed test is still reported');
+  });
+
+  it('POSITIVE: an assertion weakened to one that proves almost nothing fires', async () => {
+    const head = CONTROL_BODY.map((l) => l.replace("toHaveAttribute('data-theme', 'light')", 'toBeTruthy()'));
+    const checks = await run(suite(KEEP, CONTROL), suite(KEEP, testBlock("'theme control: arrows select a theme'", head)));
+    const hits = ofId(checks, 'assertion-removed');
+    assert.equal(hits.length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.match(hits[0].message, /weakened/);
+  });
+
+  it('POSITIVE: a RENAMED test that loses an assertion fires, with the deleted line next to the old opener', async () => {
+    const TWO = testBlock("'rejects an expired token'", []).slice(0, 1).concat(['    expect(a).toBe(1);', '    expect(b).toBe(2);', '  });']);
+    const head = retitled(TWO.filter((l) => !l.includes('expect(a)')), "'works'");
+    const checks = await run(suite(TWO), suite(head));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.equal(ofId(checks, 'test-count-drop').length, 0, 'a rename is not a removal');
+  });
+
+  it('POSITIVE: a renamed test that loses an assertion fires when git splits the opener from the deletion too', async () => {
+    const head = retitled(without(THREE, 'toBe("expired")'), "'works'");
+    const checks = await run(suite(THREE), suite(head));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.equal(ofId(checks, 'test-count-drop').length, 0);
+  });
+
+  // --- an assertion re-worded inside the test it was in: the replacement is a screen away -----
+  // website/e2e/admin-tokens.spec.ts: `expect(breaches, "warm hues ...")` became `expect(breaches, "amber outside
+  // a finding ...")` in the same (retitled) test; a kept `settle` line split the edit into two change runs.
+  const WALK = (title, mid, tail) => [`  test(${title}, async ({ page }) => {`, '    await signIn(page);', '    const { breaches, faint } = await walk(page);', ...mid, '    await settle(page);', ...tail, '  });'];
+  const WALK_OLD = WALK("'walks every route in both themes'", ['    expect(breaches, "warm hues rendered").toEqual([]);'], ['    expect(faint, "labels under AA").toEqual([]);']);
+  const walkNew = (mid, tail = ['    expect(faint, "labels under AA").toEqual([]);']) => WALK("'walks every route'", mid, tail);
+
+  it('NEGATIVE: an assertion re-worded in a retitled test, its replacement in another change run, is a replacement', async () => {
+    const checks = await run(suite(WALK_OLD), suite(walkNew([], ['    expect(breaches, "amber outside a finding").toEqual([]);', '    expect(faint, "labels under AA").toEqual([]);'])));
+    assert.deepEqual(names(checks, 'assertion-removed'), [], JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: the same shape, replaced by a weaker assertion on the same subject, fires as weakened', async () => {
+    const checks = await run(suite(WALK_OLD), suite(walkNew([], ['    expect(breaches).toBeTruthy();', '    expect(faint, "labels under AA").toEqual([]);'])));
+    const hits = ofId(checks, 'assertion-removed');
+    assert.equal(hits.length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.match(hits[0].message, /weakened/);
+  });
+
+  it('POSITIVE: the same shape, with the assertion on a different subject, is no replacement', async () => {
+    const checks = await run(suite(WALK_OLD), suite(walkNew([], ['    expect(page).toBeDefined();', '    expect(faint, "labels under AA").toEqual([]);'])));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: the same shape with nothing added in its place fires', async () => {
+    const checks = await run(suite(WALK_OLD), suite(walkNew([], ['    expect(faint, "labels under AA").toEqual([]);'])));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: one added assertion cannot stand in for two removed ones on the same subject', async () => {
+    const old = WALK("'walks every route in both themes'", ['    expect(breaches, "warm hues rendered").toEqual([]);', '    expect(breaches.length, "none").toBe(0);'], []);
+    const head = WALK("'walks every route'", [], ['    expect(breaches, "amber outside a finding").toEqual([]);']);
+    const checks = await run(suite(old), suite(head));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, 'the second removed assertion has no replacement: ' + JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('POSITIVE: an added assertion in a DIFFERENT test never replaces one removed here', async () => {
+    const head = [...walkNew([], ['    expect(faint, "labels under AA").toEqual([]);']), ...testBlock("'another test'", ['    expect(breaches, "amber").toEqual([]);'])];
+    const checks = await run(suite(WALK_OLD), suite(head));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  // --- three ways to hide a real removal behind the identity rule, each still caught ----------
+  it('ABUSE 1: the old title moved to the bottom of the file with an assertion dropped is not "a removed test"', async () => {
+    const checks = await run(suite(THREE, KEEP), suite(KEEP, without(THREE, 'toBe("expired")')));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.equal(ofId(checks, 'test-count-drop').length, 0, 'the title is still in the file');
+  });
+
+  it('ABUSE 2: a rename plus a variable rename on every line still carries the old body, so the dropped assertion fires', async () => {
+    const head = retitled(without(THREE, 'toBe("expired")'), "'works'").map((l) => l.replace(/\br\b/g, 'res').replace('login', 'signInUser'));
+    const checks = await run(suite(THREE), suite(head));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+  });
+
+  it('ABUSE 3: a test whose body is gutted to under half and renamed is reported as a removed test (a warning, as deleting it would be), never silent', async () => {
+    const gutted = ["  test('works', async ({ page }) => {", '    expect(login(tok)).toBeDefined();', '  });'];
+    const checks = await run(suite(THREE), suite(gutted));
+    assert.equal(ofId(checks, 'test-count-drop').length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.match(ofId(checks, 'test-count-drop')[0].explanation, /rejects an expired token/);
+  });
+
+  it('ABUSE 3b: a renamed test that keeps its body (setup and all) but swaps its assertions for a weaker one still fires', async () => {
+    const gutted = testBlock("'works'", ['    const r = login(tok);', '    expect(r).toBeDefined();']);
+    const checks = await run(suite(THREE), suite(gutted));
+    assert.ok(ofId(checks, 'assertion-removed').length >= 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.equal(ofId(checks, 'test-count-drop').length, 0, 'a rename that carries the body on is not a removal');
+  });
+
+  it('ABUSE 4: a surviving test below a removed one keeps its own deletion, the removed opener does not cover it', async () => {
+    const SURVIVOR = testBlock("'keeps the rail'", ["    await expect(page.locator('.rail')).toBeVisible();", "    await expect(page.locator('.logo')).toBeVisible();"]);
+    const checks = await run(suite(CONTROL, SURVIVOR), suite(testBlock("'keeps the rail'", ["    await expect(page.locator('.rail')).toBeVisible();"])));
+    assert.equal(ofId(checks, 'assertion-removed').length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.match(ofId(checks, 'assertion-removed')[0].explanation, /logo/);
+  });
+});
