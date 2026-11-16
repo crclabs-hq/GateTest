@@ -50,6 +50,11 @@ const APP_DIR = path.join(ROOT, 'website', 'app');
 
 const EXCLUDE = [
   /^globals\.css$/,
+  // The public site's token file and its gloss layer (DESIGN.md: one token
+  // file per surface; the gloss layer holds the gradient and shadow recipes
+  // those tokens name). globals.css imports both.
+  /^tokens\.css$/,
+  /^gloss\.css$/,
   /^preview\/preview\.css$/,
   /^components\/v2\//,
   /^admin\/tokens\.css$/,

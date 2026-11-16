@@ -43,9 +43,9 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
-  // The navy ground (--navy-0 in globals.css). A meta value cannot read a
+  // The navy ground (--ground in globals.css). A meta value cannot read a
   // CSS variable, so it is the one place the value is typed twice.
-  themeColor: "#03081a",
+  themeColor: "#040b22",
   colorScheme: "dark",
 };
 

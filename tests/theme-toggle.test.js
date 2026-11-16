@@ -36,7 +36,8 @@ const read = (...p) => fs.readFileSync(path.join(APP, ...p), 'utf8');
 
 const LAYOUT = read('layout.tsx');
 const NAVBAR = read('components', 'Navbar.tsx');
-const GLOBALS = read('globals.css');
+// The stylesheet is three files imported in order (tokens.css, gloss.css, globals.css).
+const GLOBALS = ['tokens.css', 'gloss.css', 'globals.css'].map((f) => read(f)).join('\n');
 
 /** Source that writes a data-theme attribute on the document element. */
 function stampsTheme(src) {
@@ -111,6 +112,14 @@ describe('globals.css is one dark palette', () => {
     assert.strictEqual(hasLightBranch(GLOBALS), false);
   });
 
+  it('globals.css imports the token file and the gloss layer, and no second palette lives anywhere', () => {
+    const g = read('globals.css');
+    assert.match(g, /@import "\.\/tokens\.css";/);
+    assert.match(g, /@import "\.\/gloss\.css";/);
+    assert.strictEqual((GLOBALS.match(/:root\s*\{/g) || []).length, 1, 'exactly one :root token block');
+    assert.strictEqual(fs.existsSync(path.join(APP, 'light.css')), false);
+  });
+
   it('declares color-scheme: dark on :root', () => {
     assert.match(GLOBALS, /:root\s*\{[^}]*color-scheme:\s*dark/);
   });
@@ -122,10 +131,35 @@ describe('globals.css is one dark palette', () => {
   });
 });
 
+describe('no public chrome reads or writes a stored theme (a visitor\'s old stored choice is inert)', () => {
+  const SHELL = ['layout.tsx', path.join('components', 'Navbar.tsx'), path.join('components', 'Footer.tsx'), path.join('components', 'SiteChrome.tsx')];
+
+  it('layout, navbar, footer and site chrome never touch localStorage for a theme', () => {
+    for (const f of SHELL) {
+      const src = read(f);
+      assert.doesNotMatch(src, /localStorage[^;\n]*theme/i, `${f} reads or writes a stored theme`);
+      assert.doesNotMatch(src, /getItem\(\s*["']gatetest-theme/, `${f} reads the retired theme key`);
+    }
+  });
+
+  it('the footer carries no theme control either', () => {
+    assert.doesNotMatch(read('components', 'Footer.tsx'), /ThemeToggle|role="radio/);
+  });
+
+  it('SiteChrome still opts /admin out, so the console keeps its own theme', () => {
+    assert.match(read('components', 'SiteChrome.tsx'), /NO_CHROME_PREFIXES = \["\/admin"\]/);
+  });
+
+  it('the manifest link is the first thing in <head> now that no script precedes it', () => {
+    const head = LAYOUT.slice(LAYOUT.indexOf('<head>'), LAYOUT.indexOf('</head>'));
+    assert.match(head.trim().replace(/^<head>\s*/, ''), /^<link rel="manifest"/);
+  });
+});
+
 describe('the browser chrome agrees with the page', () => {
-  it('viewport themeColor is the --navy-0 ground and colorScheme is dark', () => {
-    const navy = GLOBALS.match(/--navy-0:\s*(#[0-9a-fA-F]{6})/);
-    assert.ok(navy, '--navy-0 not found in globals.css');
+  it('viewport themeColor is the --ground token and colorScheme is dark', () => {
+    const navy = GLOBALS.match(/--ground:\s*(#[0-9a-fA-F]{6})/);
+    assert.ok(navy, '--ground not found in globals.css');
     const theme = LAYOUT.match(/themeColor:\s*"(#[0-9a-fA-F]{6})"/);
     assert.ok(theme, 'themeColor not found in layout.tsx');
     assert.strictEqual(theme[1].toLowerCase(), navy[1].toLowerCase());

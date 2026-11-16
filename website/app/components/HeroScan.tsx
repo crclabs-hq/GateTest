@@ -72,7 +72,7 @@ export function HeroScan() {
             aria-describedby={error ? ERROR_ID : undefined}
             className="min-h-11 min-w-0 flex-1 border-0 bg-transparent px-2.5 py-2 font-mono text-base text-[var(--v2-fg)] placeholder:text-[var(--v2-muted)] focus:outline-none"
           />
-          <button type="submit" className="v2-btn v2-btn-primary !h-auto min-h-11 justify-center" aria-busy={opening || undefined}>
+          <button type="submit" className="v2-btn v2-btn-primary v2-btn-white !h-auto min-h-11 justify-center" aria-busy={opening || undefined}>
             Scan
           </button>
         </div>

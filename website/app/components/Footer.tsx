@@ -11,14 +11,14 @@ import { distribution } from "../lib/distribution";
  */
 export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
   return (
-    <footer className="relative mt-16 py-12 px-6 bg-[var(--navy-0)]">
+    <footer className="relative mt-16 py-12 px-6 bg-background">
       <div className="footer-accent-bar absolute top-0 left-0 right-0" aria-hidden="true" />
       <div className="mx-auto max-w-6xl">
         {stackBar && <StackBar currentProduct="GateTest" />}
         <div className={`${stackBar ? "mt-12 " : ""}grid sm:grid-cols-2 ${distribution.actionPublic ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-10 mb-12`}>
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <div className="w-6 h-6 rounded-md bg-[var(--blue)] flex items-center justify-center">
+              <div className="w-6 h-6 rounded bg-brand flex items-center justify-center">
                 <span className="text-white font-semibold text-xs font-[var(--font-mono)]">G</span>
               </div>
               <span className="font-semibold">

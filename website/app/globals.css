@@ -1,129 +1,15 @@
 @import "tailwindcss";
-
-/* ===================================================================== */
-/* THE ONE THEME — dark glossy navy (DESIGN.md sections 2 to 4)          */
-/* The public site is dark only (Craig 2026-11-16). There is no light    */
-/* palette, no operating-system colour branch and no theme switch: the  */
-/* values below are the values. Every colour on every page is one of     */
-/* these tokens, never a literal (tests/no-hardcoded-color-literals).    */
-/* Legacy names (--background, --accent, --v2-*) stay so no component    */
-/* breaks; they are re-valued, not removed.                              */
-/* ===================================================================== */
-:root {
-  color-scheme: dark;
-
-  /* Ground (DESIGN.md section 2) */
-  --navy-0: #03081a;
-  --navy-1: #04102e;
-  --navy-2: #06153a;
-  --ink: #f2f6ff;
-  --ink-2: #b4c2e0;
-  --ink-3: #8e9bba;
-  --blue: #2463eb;
-  --blue-mark: #3d74f5;
-  --sky: #9dbbff;
-  --found: #f08a3c;
-  --found-ink: #f5a562;
-  --found-fill: rgba(240, 138, 60, 0.08);
-  --found-line: rgba(240, 138, 60, 0.3);
-  --warn: #e3b341;
-
-  /* Glass (DESIGN.md section 4, glossy finish of 2026-11-17) */
-  --panel: rgba(255, 255, 255, 0.045);
-  --panel-line: rgba(255, 255, 255, 0.12);
-  --panel-top: rgba(255, 255, 255, 0.1);
-  --line: rgba(255, 255, 255, 0.09);
-  --line-2: rgba(255, 255, 255, 0.18);
-  --glass-fill: linear-gradient(160deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.06) 36%, rgba(255, 255, 255, 0.025));
-  --glass-line: rgba(255, 255, 255, 0.2);
-  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 40px 80px -40px rgba(3, 8, 26, 0.8), 0 0 60px -28px rgba(61, 116, 245, 0.55);
-  --glass-blur: blur(24px) saturate(170%);
-  /* A menu or sheet must not show page text through it: solid navy steps. */
-  --sheet-fill: linear-gradient(180deg, #0c1b45, #07122f);
-  --headline-gradient: linear-gradient(180deg, #ffffff 0%, #a9c4ff 100%);
-
-  /* Lacquered buttons */
-  --lacquer-white: linear-gradient(180deg, #ffffff 0, #e9f0ff 52%, #c9daff 100%);
-  --lacquer-white-shadow: inset 0 1px 0 #ffffff, inset 0 -3px 8px rgba(36, 99, 235, 0.22), 0 14px 34px -10px rgba(125, 166, 255, 0.75);
-  --lacquer-blue: linear-gradient(180deg, #7da6ff 0, #2f6bf0 48%, #1b4fcf 100%);
-  --lacquer-blue-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), inset 0 -3px 8px rgba(3, 8, 26, 0.35), 0 14px 36px -10px rgba(61, 116, 245, 0.95);
-  --lacquer-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04));
-  --lacquer-sheen: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.55), transparent);
-
-  /* Legacy names, re-valued */
-  --background: var(--navy-0);
-  --background-alt: var(--navy-1);
-  --foreground: var(--ink);
-  --foreground-secondary: var(--ink-2);
-
-  /* The one accent is the brand blue. #3d74f5 is 4.8:1 as text on --navy-0;
-     white on it is 4.2:1, so a solid fill that carries small white text uses
-     --blue (5.2:1) instead. */
-  --accent: var(--blue-mark);
-  --accent-light: var(--sky);
-  --accent-hover: var(--blue);
-
-  --surface: rgba(255, 255, 255, 0.06);
-  --surface-solid: var(--navy-2);
-  --border: var(--panel-line);
-  --border-strong: var(--glass-line);
-  --muted: var(--ink-3);
-
-  /* Status: blue means passed, amber means a finding, nothing else.
-     No green and no red exist in the system. */
-  --success: var(--blue-mark);
-  --warning: var(--warn);
-  --danger: var(--found);
-
-  /* Typography: Schibsted Grotesk and Geist Mono, self-hosted (layout.tsx
-     sets --font-sans and --font-display on <html> from next/font/local; the
-     stacks here are the fallbacks before those load). */
-  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-sans: "Schibsted Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
-
-  /* === ELEVATION SCALE === soft and wide, only under glass. */
-  --shadow-sm: 0 1px 2px rgba(3, 8, 26, 0.5);
-  --shadow-md: 0 8px 24px -8px rgba(3, 8, 26, 0.7);
-  --shadow-lg: 0 40px 80px -40px rgba(3, 8, 26, 0.8);
-  --shadow-accent: 0 1px 2px rgba(36, 99, 235, 0.3);
-
-  /* === RADIUS SCALE === DESIGN.md: 999 pills, 20 panels, 12 inner blocks. */
-  --radius-sm: 0.75rem;
-  --radius-md: 0.75rem;
-  --radius-lg: 1.25rem;
-  --radius-xl: 1.25rem;
-
-  /* Legacy dark-panel names (terminals, code): navy, not black. */
-  --panel-alt: var(--navy-1);
-  --panel-foreground: var(--ink);
-  --panel-muted: var(--ink-3);
-  --panel-border: var(--panel-line);
-
-  /* === V2 DESIGN SYSTEM TOKENS === */
-  --v2-bg: var(--background);
-  --v2-bg-alt: var(--background-alt);
-  --v2-fg: var(--foreground);
-  --v2-muted: var(--muted);
-  --v2-line: var(--line);
-  --v2-line-strong: var(--line-2);
-  --v2-accent: var(--accent-light);
-  --v2-ok: var(--success);
-  --v2-warn: var(--warning);
-  --v2-bad: var(--danger);
-  --v2-mono: var(--font-mono);
-
-  --v2-radius-sm: 12px;
-  --v2-radius: 12px;
-  --v2-radius-lg: 20px;
-
-  --v2-motion-fast: 0.15s;
-  --v2-motion-base: 0.3s;
-}
+/* Every colour, gradient, shadow, radius and font token lives in the one token
+   file (DESIGN.md section 2); this file only maps and uses them. */
+@import "./tokens.css";
+@import "./gloss.css";
 
 @theme inline {
   /* bg-panel / text-panel are solid navy (text-panel sits on bright buttons);
      the glass fill is the plain --panel variable and the .glass classes. */
-  --color-panel: var(--navy-2);
+  --color-panel: var(--mist);
+  /* A solid fill that carries small white text (5.2:1); --accent is 4.2:1. */
+  --color-brand: var(--blue);
   --color-panel-alt: var(--panel-alt);
   --color-panel-foreground: var(--panel-foreground);
   --color-panel-muted: var(--panel-muted);
@@ -173,14 +59,14 @@
 /* === BASE === */
 
 html {
-  background: var(--navy-0);
+  background: var(--ground);
 }
 
 body {
   background-color: var(--background);
   background-image:
-    radial-gradient(900px 520px at 50% -8%, rgba(61, 116, 245, 0.22), transparent 70%),
-    linear-gradient(180deg, var(--navy-0) 0, var(--navy-1) 100%);
+    radial-gradient(900px 520px at 50% -8%, rgba(61, 116, 245, 0.24), transparent 62%),
+    linear-gradient(180deg, var(--ground) 0, var(--ground-deep) 100%);
   background-repeat: no-repeat;
   background-size: 100% 100vh, 100% 100%;
   color: var(--foreground);
@@ -196,7 +82,379 @@ b, strong, h1, h2, h3, h4, h5, h6, .font-bold, .font-extrabold, .font-black {
   font-weight: 600;
 }
 
-h1, h2, h3, .font-display {
+h1, h2, h3, .font-display { text-wrap: balance; }
+
+a { text-underline-offset: 3px; }
+
+::selection {
+  background: rgba(61, 116, 245, 0.45);
+  color: var(--ink);
+}
+
+/* === BACKGROUNDS === */
+
+.hero-dark {
+  background: var(--ground-deep);
+  position: relative;
+}
+
+/* === MOBILE PERFORMANCE / VISIBILITY === */
+@media (max-width: 767px) {
+  /* The 40s grid drift animation pegs mobile GPUs and is invisible at
+     phone framerate anyway. Show the grid, skip the motion. */
+  .hero-grid { animation: none; }
+  /* Decorative gradient shimmer is GPU-heavy and adds nothing semantic. */
+  .gradient-text { animation: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-grid,
+  .hero-blob,
+  .status-pulse,
+  .gradient-text,
+  .fade-up,
+  .slide-in,
+  .progress-glow,
+  .module-pulse,
+  .flash-pass,
+  .flash-fail { animation: none !important; }
+}
+
+.hero-accent-text {
+  color: var(--sky);
+}
+
+.hero-cta {
+  background: var(--lacquer-blue);
+  box-shadow: var(--lacquer-blue-shadow);
+  color: #ffffff;
+  font-weight: 600;
+  display: inline-block;
+}
+
+.hero-bg {
+  background: var(--background);
+}
+
+.section-alt {
+  background: var(--background-alt);
+}
+
+.section-accent {
+  background: var(--background-alt);
+}
+
+.grid-bg {
+  background: var(--background);
+}
+
+/* === GLASS === */
+
+.glass,
+.glass-strong {
+  background: var(--g-fill);
+  backdrop-filter: var(--g-blur);
+  -webkit-backdrop-filter: var(--g-blur);
+  border: var(--g-line);
+  box-shadow: var(--g-shadow);
+}
+
+.glass-strong {
+  background: var(--sheet-fill);
+}
+
+/* === CARDS ===
+   One glass panel (DESIGN.md section 4): .card and .v2-card are the same
+   surface on purpose; the two names merge once every page uses <Card>.
+   min-width: 0 is the overflow fix both carry (see .v2-card below). */
+.card {
+  background: var(--panel);
+  border: 1px solid var(--panel-line);
+  border-radius: var(--v2-radius-lg);
+  box-shadow: inset 0 1px 0 var(--panel-top), var(--shadow-lg);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  min-width: 0;
+  transition: border-color var(--v2-motion-fast) ease;
+}
+
+.card:hover {
+  border-color: var(--sky);
+}
+
+.card-highlight {
+  background: var(--panel);
+  border: 1px solid var(--sky);
+  border-radius: var(--v2-radius-lg);
+  min-width: 0;
+  box-shadow: inset 0 1px 0 var(--panel-top), var(--shadow-lg);
+}
+
+/* 3D perspective tilt on module cards — subtle depth, not a fairground ride */
+.module-card-3d {
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 0.22s ease;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .module-card-3d:hover {
+    border-color: var(--border-strong);
+  }
+}
+
+/* === ACCENT TEXT (subtle gradient shimmer) === */
+
+.gradient-text {
+  color: var(--accent);
+}
+
+@keyframes gradient-shimmer {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+/* === TERMINAL === */
+
+.terminal {
+  background: var(--ground-deep);
+  border: 1px solid var(--panel-line);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 var(--panel-top), var(--shadow-lg);
+}
+
+.terminal-header {
+  background: rgba(255, 255, 255, 0.04);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.terminal-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+/* === BADGE === */
+
+.badge-accent {
+  background: rgba(61, 116, 245, 0.12);
+  color: var(--sky);
+  border: 1px solid rgba(157, 187, 255, 0.3);
+  border-radius: 999px;
+  font-weight: 500;
+}
+
+/* === GLOW (minimal) === */
+
+.glow-border {
+  border: 2px solid var(--accent);
+}
+
+.pulse-glow {
+  /* No animation — clean and still */
+}
+
+/* === HERO GRID BACKGROUND === */
+
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(61, 116, 245, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(61, 116, 245, 0.07) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(ellipse 60% 60% at 50% 40%, #000 0%, transparent 75%);
+  mask-image: radial-gradient(ellipse 60% 60% at 50% 40%, #000 0%, transparent 75%);
+  pointer-events: none;
+  animation: hero-grid-drift 40s linear infinite;
+}
+
+@keyframes hero-grid-drift {
+  0% { background-position: 0 0, 0 0; }
+  100% { background-position: 48px 48px, 48px 48px; }
+}
+
+/* === HERO BLOB — animated teal gradient that drifts so the page feels alive ===
+   Slow drift (18s) + subtle scale breathing keeps it from reading as a banner. */
+.hero-blob {
+  animation: hero-blob-drift 18s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes hero-blob-drift {
+  0%, 100% {
+    transform: translateX(-50%) translateY(0) scale(1);
+    opacity: 0.9;
+  }
+  33% {
+    transform: translateX(-30%) translateY(-12px) scale(1.05);
+    opacity: 1;
+  }
+  66% {
+    transform: translateX(-70%) translateY(8px) scale(0.95);
+    opacity: 0.85;
+  }
+}
+
+/* === GLASS CARD — used for hero chips, sample buttons, status cells ===
+   Layered: low-opacity fill + backdrop blur + accent-tinted border + inner highlight. */
+.glass-card {
+  background: var(--g-fill);
+  backdrop-filter: var(--g-blur);
+  -webkit-backdrop-filter: var(--g-blur);
+  border: var(--g-line);
+  box-shadow: var(--g-shadow);
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+.glass-card:hover {
+  border-color: var(--sky);
+}
+
+/* === STATUS PULSE — soft accent ping on hero stat cells so they feel live === */
+@keyframes status-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(61, 116, 245, 0.15); }
+  50%      { box-shadow: 0 0 0 6px rgba(61, 116, 245, 0.00); }
+}
+.status-pulse { animation: status-pulse 2.4s ease-in-out infinite; }
+
+/* === FOOTER ACCENT BAR === */
+
+.footer-accent-bar {
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, rgba(157, 187, 255, 0.55) 50%, transparent 100%);
+}
+
+/* === ANIMATIONS === */
+
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.fade-up {
+  animation: fade-up 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.stagger > *:nth-child(1) { animation-delay: 0s; }
+.stagger > *:nth-child(2) { animation-delay: 0.06s; }
+.stagger > *:nth-child(3) { animation-delay: 0.12s; }
+.stagger > *:nth-child(4) { animation-delay: 0.18s; }
+
+/* === SCAN PAGE === */
+
+@keyframes slide-in {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.slide-in { animation: slide-in 0.25s ease-out forwards; }
+
+@keyframes module-pulse {
+  0%, 100% { background: rgba(61, 116, 245, 0.03); }
+  50% { background: rgba(61, 116, 245, 0.06); }
+}
+.module-running {
+  animation: module-pulse 1.5s ease-in-out infinite;
+  border-left: 2px solid var(--accent);
+}
+
+@keyframes flash-green {
+  0% { background: rgba(61, 116, 245, 0.1); }
+  100% { background: transparent; }
+}
+.flash-pass { animation: flash-green 0.5s ease-out; }
+
+@keyframes flash-red {
+  0% { background: rgba(240, 138, 60, 0.1); }
+  100% { background: transparent; }
+}
+.flash-fail { animation: flash-red 0.5s ease-out; }
+
+@keyframes progress-glow {
+  0%, 100% { box-shadow: none; }
+  50% { box-shadow: 0 0 8px rgba(61, 116, 245, 0.2); }
+}
+.progress-glow { animation: progress-glow 2s ease-in-out infinite; }
+
+@keyframes celebrate {
+  0% { transform: scale(0.97); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.celebrate { animation: celebrate 0.3s ease-out forwards; }
+
+@keyframes blink {
+  0%, 50% { opacity: 1; }
+  51%, 100% { opacity: 0; }
+}
+.cursor-blink::after {
+  content: '|';
+  animation: blink 1s step-end infinite;
+  color: var(--accent);
+}
+
+@keyframes scan {
+  0% { transform: translateY(-100%); opacity: 0; }
+  10% { opacity: 0.2; }
+  90% { opacity: 0.2; }
+  100% { transform: translateY(100vh); opacity: 0; }
+}
+
+.scan-line {
+  position: absolute;
+  width: 100%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: scan 4s linear infinite;
+}
+
+@keyframes terminal-scan {
+  0% { top: 0; opacity: 0.3; }
+  100% { top: 100%; opacity: 0; }
+}
+.terminal-scan-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent 5%, rgba(61, 116, 245, 0.4) 50%, transparent 95%);
+  animation: terminal-scan 2.5s linear infinite;
+  pointer-events: none;
+}
+
+.count-up { animation: fade-up 0.3s ease-out; }
+
+/* === DIVIDER — gradient fade, not flat line === */
+
+.section-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, rgba(61, 116, 245, 0.18) 50%, transparent 100%);
+}
+
+/* === SCROLL === */
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 80px;
+}
+
+/* === SCROLLBAR === */
+
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.3); }
+
+/* ===================================================================== */
+/* KLAVIYO-TIER HERO (prototype) — warm editorial light treatment        */
+/* ===================================================================== */
+
+/* Opt-in editorial display face for headlines. */
+.font-display {
   font-family: var(--font-display), var(--font-sans), system-ui, sans-serif;
   font-weight: 600;
   letter-spacing: -0.03em;
@@ -222,11 +480,11 @@ h1, h2, h3, .font-display {
 
 /* Floating "kpi" chip overlapping the product card for depth. */
 .product-chip {
-  background: var(--glass-fill);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-line);
-  box-shadow: var(--glass-shadow);
+  background: var(--g-fill);
+  backdrop-filter: var(--g-blur);
+  -webkit-backdrop-filter: var(--g-blur);
+  border: var(--g-line);
+  box-shadow: var(--g-shadow);
 }
 
 /* Soft gentle float for the product card (respects reduced-motion). */
@@ -270,7 +528,7 @@ h1, h2, h3, .font-display {
    White display numbers + teal labels; gives the clean dark/light rhythm
    without the bright band Craig (rightly) didn't want. */
 .stats-band {
-  background: var(--navy-1);
+  background: var(--mist);
   border-top: 1px solid var(--line-2);
   border-bottom: 1px solid var(--line);
 }
@@ -483,7 +741,7 @@ h1, h2, h3, .font-display {
 .term {
   border: 1px solid var(--v2-line-strong);
   border-radius: var(--v2-radius);
-  background: var(--navy-0);
+  background: var(--ground-deep);
   font-family: var(--v2-mono);
   font-size: 12.5px;
   line-height: 1.6;
@@ -636,6 +894,9 @@ h1, h2, h3, .font-display {
 .v2-btn:hover { border-color: var(--sky); }
 .v2-btn.v2-btn-primary { background: var(--lacquer-blue); box-shadow: var(--lacquer-blue-shadow); color: #ffffff; }
 .v2-btn.v2-btn-primary:hover { border-color: rgba(255, 255, 255, 0.5); }
+/* The one primary on the public hero is the lacquered white (DESIGN.md section 4). */
+.v2-btn.v2-btn-primary.v2-btn-white { background: var(--lacquer-white); box-shadow: var(--lacquer-white-shadow); color: var(--on-lacquer); border-color: transparent; }
+.v2-btn.v2-btn-primary.v2-btn-white:hover { border-color: transparent; filter: brightness(1.04); }
 
 
 /* ── The shared shell: floating glass bar and glass sheets ───────────────
@@ -643,19 +904,24 @@ h1, h2, h3, .font-display {
    dropdown or the phone drawer is a SHEET: solid navy steps, so body text
    behind it never shows through. */
 .site-bar {
-  background: var(--glass-fill);
-  border: 1px solid var(--glass-line);
-  box-shadow: var(--glass-shadow);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  background: var(--g-fill);
+  border: var(--g-line);
+  box-shadow: var(--g-shadow);
+  backdrop-filter: var(--g-blur);
+  -webkit-backdrop-filter: var(--g-blur);
   border-radius: 999px;
 }
 .site-sheet {
   background: var(--sheet-fill);
-  border: 1px solid var(--glass-line);
+  border: var(--g-line);
   border-radius: 20px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 40px 80px -30px rgba(0, 0, 0, 0.9), 0 0 60px -24px rgba(61, 116, 245, 0.6);
 }
-@media (max-width: 639px) {
-  .site-bar { padding-left: 16px; }
+/* Section 7: 66px bar, 18px from the top, padding 0 10px 0 22px; 60px under 900px. */
+.site-header { padding-top: 18px; }
+.site-bar { height: 66px; padding-left: 22px; padding-right: 10px; }
+.site-bar .btn-cta, .site-bar .btn-white, .site-bar .btn-secondary { height: 46px; display: inline-flex; align-items: center; }
+@media (max-width: 899px) {
+  .site-bar { height: 60px; padding-left: 18px; }
 }
+

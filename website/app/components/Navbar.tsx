@@ -86,11 +86,11 @@ export default function Navbar() {
   return (
     <header
       ref={rootRef}
-      className="sticky top-0 z-50 px-3 sm:px-6 pt-3"
+      className="site-header sticky top-0 z-50 px-3 sm:px-6"
     >
       <div className="site-bar mx-auto max-w-7xl pl-5 pr-3 h-16 flex items-center justify-between gap-4">
         <Link href="/" className="flex items-center gap-2.5 shrink-0" aria-label="GateTest home">
-          <span className="w-8 h-8 rounded-lg bg-[var(--blue)] flex items-center justify-center text-white font-semibold text-sm font-mono">G</span>
+          <span className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center text-white font-semibold text-sm font-mono">G</span>
           <span className="text-lg font-semibold tracking-tight text-foreground">Gate<span className="text-accent-light">Test</span></span>
         </Link>
 
@@ -133,7 +133,7 @@ export default function Navbar() {
 
         <div className="hidden lg:flex items-center gap-2">
           <AccountLink account={account} variant="bar" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} />
-          <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "btn-secondary"} inline-flex items-center min-h-6 px-4 py-2 text-sm font-semibold rounded-full whitespace-nowrap`}>
+          <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "btn-white"} inline-flex items-center min-h-6 px-4 py-2 text-sm font-semibold rounded-full whitespace-nowrap`}>
             {NAV_ACTIONS.primary.label} →
           </Link>
         </div>
@@ -184,7 +184,7 @@ export default function Navbar() {
             <AccountLink account={account} variant="drawer" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} onNavigate={() => setDrawer(false)} />
           </div>
           <div className="grid gap-2 p-3">
-            <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "btn-secondary"} flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-full font-semibold`} onClick={() => setDrawer(false)}>{NAV_ACTIONS.primary.label} →</Link>
+            <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "btn-white"} flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-full font-semibold`} onClick={() => setDrawer(false)}>{NAV_ACTIONS.primary.label} →</Link>
           </div>
         </nav>
       </div>
