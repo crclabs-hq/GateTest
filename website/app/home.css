@@ -96,7 +96,7 @@
 .hm-hero-l p { margin: 0 0 22px; max-width: 30em; font-size: clamp(17px, 1.5vw, 22px); line-height: 1.45; color: var(--ink); text-shadow: 0 2px 20px color-mix(in srgb, var(--ground-deep) 90%, transparent); }
 @media (min-width: 1700px) {
   .hm-hero { max-width: 1636px; margin-inline: auto; background: transparent; }
-  .hm-hero-art { -webkit-mask-image: linear-gradient(90deg, transparent, black 12%, black 88%, transparent); mask-image: linear-gradient(90deg, transparent, black 12%, black 88%, transparent); }
+  .hm-hero-art, .hm-hero-scrim { -webkit-mask-image: linear-gradient(90deg, transparent, black 12%, black 88%, transparent); mask-image: linear-gradient(90deg, transparent, black 12%, black 88%, transparent); }
 }
 
 /* the scan form: a glass field and the one lacquered-white primary */
