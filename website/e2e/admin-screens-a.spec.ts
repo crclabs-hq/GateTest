@@ -240,6 +240,29 @@ test.describe("Overview tabs", () => {
         )
         .toBe(true);
       expect((await m()).sl).toBeGreaterThan(0);
+      // A middle tab reached by arrow key: its focus ring (2px outline + 2px offset) sits inside the
+      // strip and clear of the 36px edge fade, not flush under it.
+      await tabs.first().focus();
+      await page.keyboard.press("Home");
+      for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowRight");
+      const mid = tabs.nth(6);
+      await expect(mid).toBeFocused();
+      await expect
+        .poll(
+          () =>
+            mid.evaluate((el) => {
+              const r = el.getBoundingClientRect();
+              const strip = el.parentElement!;
+              const s = strip.getBoundingClientRect();
+              const ring = 4; // outline 2px + offset 2px
+              const fade = 36;
+              const fadeLeft = strip.scrollLeft > 1 ? fade : 0;
+              const fadeRight = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1 ? fade : 0;
+              return r.left - ring >= s.left + fadeLeft - 1 && r.right + ring <= s.right - fadeRight + 1 && r.top - ring >= s.top - 1 && r.bottom + ring <= s.bottom + 1;
+            }),
+          { message: "a middle tab chosen by keyboard has its whole focus ring inside the strip and clear of the fade" },
+        )
+        .toBe(true);
       const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(spill, "the page itself never scrolls sideways").toBeLessThanOrEqual(1);
     });

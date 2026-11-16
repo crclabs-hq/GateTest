@@ -119,6 +119,9 @@
   gap: 6px;
   padding: 6px;
   overflow-x: auto;
+  /* A tab scrolled into view by keyboard rests clear of the 36px edge fade, with its 2px outline
+     and 2px offset inside the strip: 36 + 4, plus 4 of air (tests/admin-tab-signals.test.js). */
+  scroll-padding-inline: 44px;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
 }

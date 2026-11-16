@@ -126,6 +126,27 @@ describe('admin — the sibling health widget is no longer dead code', () => {
   });
 });
 
+describe('admin — the tab strip leaves a keyboard-chosen tab clear of the edge fade', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'admin', 'overview', 'overview.css'), 'utf8');
+  const block = (sel) => {
+    const at = css.indexOf('\n' + sel + ' {');
+    return at < 0 ? '' : css.slice(at, css.indexOf('}', at));
+  };
+
+  it('scroll-padding-inline covers the fade width plus the 2px outline and 2px offset (the fade width is read, not assumed)', () => {
+    const fadeAt = css.indexOf('.gt-tabs-wrap::after {');
+    const fade = Number((css.slice(fadeAt, css.indexOf('}', fadeAt)).match(/width:\s*(\d+)px/) || [])[1]);
+    assert.ok(fade > 0, 'the fade width must be readable from the CSS');
+    const pad = Number((block('.gt-tabs').match(/scroll-padding-inline:\s*(\d+)px/) || [])[1]);
+    assert.ok(pad >= fade + 4, `scroll-padding-inline (${pad}px) must be at least the fade (${fade}px) + outline and offset (4px)`);
+  });
+
+  it('the strip has vertical room for the outline (padding at least 4px)', () => {
+    const padding = Number((block('.gt-tabs').match(/\n\s*padding:\s*(\d+)px/) || [])[1]);
+    assert.ok(padding >= 4, 'overflow-x:auto clips vertically too: padding must hold the 4px outline reach');
+  });
+});
+
 describe('admin — retired-host copy', () => {
   it('PlatformsTab no longer tells the operator to set a Vercel env var', () => {
     assert.ok(
