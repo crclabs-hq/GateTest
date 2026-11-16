@@ -12,12 +12,13 @@
 
 /* === Shell layout ======================================================= */
 
-/* The canvas: the admin ground (navy-0) under two blue glows, fixed to the
-   viewport (DESIGN.md section 4, ground light). */
+/* The canvas: the admin ground (navy-0) under two blue glows (DESIGN.md
+   section 4, ground light). Not `fixed`: a fixed layer paints only one
+   viewport of a full-page capture and leaves a hard seam below it; scrolling
+   with the page, the glows sit at its top and bottom at any length. */
 .gt-admin-root {
   min-height: 100vh;
   background: var(--gt-admin-glow-a), var(--gt-admin-glow-b), var(--gt-admin-navy-0);
-  background-attachment: fixed;
   color: var(--gt-admin-ink-1);
   font-size: 15px;
   line-height: 1.5;

@@ -416,7 +416,7 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     };
     const root = rule(adminCss, '.gt-admin-root');
     assert.match(root, /background:\s*var\(--gt-admin-glow-a\),\s*var\(--gt-admin-glow-b\),\s*var\(--gt-admin-navy-0\)/);
-    assert.match(root, /background-attachment:\s*fixed/);
+    assert.doesNotMatch(root, /background-attachment/, 'a fixed ground leaves a seam below one viewport on a full-page capture');
     const rail = rule(adminCss, '.gt-admin-sidebar');
     assert.match(rail, /background:\s*var\(--gt-admin-rail\)/);
     assert.match(rail, /backdrop-filter:\s*blur\(24px\) saturate\(160%\)/);
