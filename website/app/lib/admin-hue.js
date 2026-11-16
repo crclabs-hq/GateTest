@@ -170,6 +170,27 @@ function findHueBreaches(source) {
 }
 
 /**
+ * RETIRED 2026-11-16: the White / Black palette pair is gone, and the one
+ * palette is DESIGN.md's (use `parseDesignTokens`). website/e2e/admin-
+ * primitives.spec.ts, outside the changeover's file list, still reads this
+ * name, so it stays exported but THROWS on any read, naming what to do: a
+ * stale spec fails loudly instead of comparing against a copy of an old
+ * palette. tests/admin-hue-ratchet.test.js fails once no file reads it, so
+ * this cannot linger.
+ * @type {Record<string, [string, string]>}
+ */
+const ADMIN_THEME_TOKENS = new Proxy(
+  {},
+  {
+    get() {
+      throw new Error(
+        'ADMIN_THEME_TOKENS was retired with the White/Black pair (DESIGN.md, 2026-11-16): rewrite this spec like website/e2e/admin-tokens.spec.ts and read hue.parseDesignTokens(DESIGN.md) instead',
+      );
+    },
+  },
+);
+
+/**
  * The admin tokens that may carry an amber-band colour (the names in
  * website/app/admin/tokens.css, without the `--gt-admin-` prefix). Every
  * other admin token is outside the amber band.
@@ -293,6 +314,7 @@ function contrastRatio(fg, bg) {
 }
 
 module.exports = {
+  ADMIN_THEME_TOKENS,
   AMBER_TOKENS,
   BANNED_HUE_RANGES,
   BANNED_FAMILIES,

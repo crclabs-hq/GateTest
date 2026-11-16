@@ -242,7 +242,8 @@ describe('token contract (website/app/admin/tokens.css)', () => {
       const src = read(file);
       assert.doesNotMatch(src, /data-theme/, `${rel(file)} must not switch on data-theme`);
       assert.doesNotMatch(src, /prefers-color-scheme/, `${rel(file)} must not branch on the OS scheme`);
-      assert.doesNotMatch(src, /gatetest-admin-theme/, `${rel(file)} must not read the retired theme key`);
+      // theme-script.ts is the retired key's one named constant (pinned below), never a read.
+      if (rel(file) !== 'theme-script.ts') assert.doesNotMatch(src, /gatetest-admin-theme/, `${rel(file)} must not read the retired theme key`);
       assert.doesNotMatch(src, /--gt-admin-color-scheme/, `${rel(file)} still names the retired scheme token`);
     }
     assert.match(tokensCss, /\.gt-admin-scope \{[^}]*color-scheme:\s*dark;/);
@@ -577,14 +578,47 @@ describe('Schibsted Grotesk and Geist Mono self-hosted; the theme toggle is gone
   });
 
   it('the System / White / Black toggle, its pre-paint script and its storage key are gone', () => {
-    for (const gone of ['ThemeToggle.tsx', 'theme-script.ts']) {
-      assert.equal(fs.existsSync(path.join(ADMIN, gone)), false, `${gone} must be deleted, not left as dead code`);
-    }
+    assert.equal(fs.existsSync(path.join(ADMIN, 'ThemeToggle.tsx')), false, 'ThemeToggle.tsx must be deleted, not left as dead code');
     for (const file of ['layout.tsx', 'AdminShell.tsx']) {
       const src = read(ADMIN, file);
       assert.doesNotMatch(src, /ThemeToggle|theme-script|getAdminThemeScript|x-nonce|localStorage|radiogroup/, `${file} still wires the retired toggle`);
     }
     assert.doesNotMatch(layout, /dangerouslySetInnerHTML/);
     assert.doesNotMatch(adminCss, /gt-theme-toggle/);
+  });
+
+  // Two retired names survive for files outside the changeover's file list.
+  // Each exists only while one of those files still reads it, and fails the
+  // day it has no reader, so the shim cannot outlive its caller.
+  const WEBSITE = path.join(ROOT, 'website');
+  const walkWebsite = (dir, out = []) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === '.next') continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walkWebsite(full, out);
+      else if (/\.(tsx?|jsx?|mjs)$/.test(e.name)) out.push(full);
+    }
+    return out;
+  };
+  const relWeb = (f) => path.relative(WEBSITE, f).split(path.sep).join('/');
+
+  it('theme-script.ts is only the retired storage key, imported by nothing under website/app, and deleted once e2e stops importing it', () => {
+    const file = path.join(ADMIN, 'theme-script.ts');
+    const importers = walkWebsite(WEBSITE).filter((f) => f !== file && /theme-script/.test(read(f))).map(relWeb);
+    if (!fs.existsSync(file)) {
+      assert.deepEqual(importers, [], 'something still imports the deleted theme-script');
+      return;
+    }
+    const src = read(file).replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.equal(src.trim(), 'export const ADMIN_THEME_STORAGE_KEY = "gatetest-admin-theme";', 'no function, no script, no storage access');
+    assert.deepEqual(importers.filter((f) => f.startsWith('app/')), [], 'the app never reads the retired key');
+    assert.ok(importers.length > 0, 'nothing imports theme-script.ts any more: delete the file');
+  });
+
+  it('ADMIN_THEME_TOKENS throws on read, and is deleted once no spec reads it', () => {
+    assert.throws(() => hue.ADMIN_THEME_TOKENS['--gt-admin-accent'], /retired with the White\/Black pair/);
+    const readers = walkWebsite(WEBSITE).filter((f) => relWeb(f) !== 'app/lib/admin-hue.js' && /ADMIN_THEME_TOKENS/.test(read(f))).map(relWeb);
+    assert.ok(readers.length > 0, 'nothing reads ADMIN_THEME_TOKENS any more: delete the export from admin-hue.js and this test');
+    assert.deepEqual(readers.filter((f) => f.startsWith('app/')), [], 'the app never reads it');
   });
 });
