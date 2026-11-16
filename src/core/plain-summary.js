@@ -17,7 +17,7 @@
 const fs = require('fs');
 const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
-const { budgetVerdictSentence, emptyScanVerdictLine, presentedGateStatus } = require('./gate-status');
+const { budgetVerdictSentence, emptyScanVerdictLine, presentedGateStatus, licensedNotRunSentence } = require('./gate-status');
 const { formatWarning: formatIgnoreWarning } = require('./ignore-file');
 const { untrustedDisclosure, foreignMarkerNote } = require('./trust-context');
 const { describeNotChecked } = require('./scan-limits');
@@ -167,6 +167,8 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
 
   if (summary.gateStatus === 'PASSED') {
     lines.push(`  ${c.g}${c.bold}✓ You're good.${c.off} Nothing${baselined > 0 ? ' NEW' : ''} is blocking this commit.`);
+    const licensedLine = licensedNotRunSentence(summary);
+    if (licensedLine) lines.push(`  ${c.dim}${licensedLine}${c.off}`);
     if (soft || warnings) {
       lines.push(`  ${c.dim}${soft + warnings} low-priority note(s) noted — worth a look, but not blockers.${c.off}`);
     }

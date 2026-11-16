@@ -57,7 +57,10 @@ describe('WpExposedFiles — HTTP probe', () => {
     return async function probe(url, _opts) {
       const u = new URL(url);
       const p = u.pathname.replace(/^\//, '');
-      return { status: statusByPath[p] !== undefined ? statusByPath[p] : 404 };
+      const v = statusByPath[p];
+      if (v === undefined) return { status: 404 };
+      // A bare number is a status with no content (cannot be verified); an object carries the body.
+      return typeof v === 'number' ? { status: v } : v;
     };
   }
 
@@ -67,7 +70,7 @@ describe('WpExposedFiles — HTTP probe', () => {
     await mod.run(r, {
       wpExposedFiles: {
         url: 'https://example.test',
-        probeFn: makeProbe({ 'wp-config.php.bak': 200 }),
+        probeFn: makeProbe({ 'wp-config.php.bak': { status: 200, contentType: 'text/plain', body: "<?php\ndefine('DB_PASSWORD', 'hunter2');" } }),
       },
     });
     const names = ruleNames(r);
@@ -82,7 +85,7 @@ describe('WpExposedFiles — HTTP probe', () => {
     await mod.run(r, {
       wpExposedFiles: {
         url: 'https://example.test',
-        probeFn: makeProbe({ '.git/HEAD': 200 }),
+        probeFn: makeProbe({ '.git/HEAD': { status: 200, contentType: 'text/plain', body: 'ref: refs/heads/main\n' } }),
       },
     });
     assert.ok(ruleNames(r).includes('wp-exposed-files:found:.git/HEAD'));
@@ -94,7 +97,7 @@ describe('WpExposedFiles — HTTP probe', () => {
     await mod.run(r, {
       wpExposedFiles: {
         url: 'https://example.test',
-        probeFn: makeProbe({ '.DS_Store': 200 }),
+        probeFn: makeProbe({ '.DS_Store': { status: 200, contentType: 'application/octet-stream', body: '\x00\x00\x00\x01Bud1\x00\x00' } }),
       },
     });
     const check = (r.checks || r._checks || []).find((c) => c.name === 'wp-exposed-files:found:.DS_Store');

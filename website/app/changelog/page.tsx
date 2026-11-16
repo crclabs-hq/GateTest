@@ -7,6 +7,8 @@ import StatTiles from "../components/site/StatTiles";
 import { Hero, Section } from "../components/v2";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { namesAnAiVendor } from "@/app/lib/public-copy-filter";
+import { publicModuleName } from "@/app/lib/module-label";
 
 // Every entry on this page comes from website/app/data/changelog.json, which
 // scripts/generate-changelog.js writes from the main branch's first-parent
@@ -47,7 +49,7 @@ function RepoLink({ path, className, children }: { path: string; className: stri
 // entries with empty `modules` and `null` `version` (2026-09-26 refresh) makes
 // the inferred shape non-overlapping with Entry and TS2352 breaks the build.
 // The shape is enforced by tests/changelog-sync.test.js, not by inference.
-const entries = changelog.entries as unknown as Entry[];
+const entries = (changelog.entries as unknown as Entry[]).filter((e) => !namesAnAiVendor(e.title));
 const generated = new Date(changelog.generatedAt);
 
 const AREA_LABEL: Record<string, string> = {
@@ -87,8 +89,9 @@ const longDate = (iso: string) =>
     timeZone: "UTC",
   });
 
-function ModuleChip({ name }: { name: string }) {
-  const slug = getSlugForModuleName(name);
+function ModuleChip({ name: engineName }: { name: string }) {
+  const name = publicModuleName(engineName);
+  const slug = getSlugForModuleName(engineName);
   // inline-flex + min-h-6: GT-07 tap-target fix — a bare px-1.5/py-0.5 chip
   // measured under the WCAG 2.5.8 24px floor.
   const cls = "inline-flex items-center min-h-6 font-mono text-2xs px-1.5 py-0.5 rounded border border-border text-muted";

@@ -124,10 +124,11 @@ export async function GET(req: NextRequest): Promise<NextResponse<IntelligenceRe
     `) as Array<Record<string, unknown>>;
     myLatest = rows[0] || null;
   } catch (err) {
+    console.error("[api/dashboard/intelligence] BRAIN_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
       {
         ok: false,
-        error: `brain unavailable: ${err instanceof Error ? err.message : "unknown"}`,
+        error: "brain unavailable",
       },
       { status: 503 }
     );

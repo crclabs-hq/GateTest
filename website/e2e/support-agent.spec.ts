@@ -261,7 +261,7 @@ test.describe("support agent ON (stubbed server) — widget, /support, dashboard
   test("/dashboard carries the support panel for the signed-in customer", async ({ page, baseURL }) => {
     requireSessionSecret();
     const customer = { login: "e2e-customer", email: "e2e-customer@example.com" };
-    await page.context().addCookies([{ name: CUSTOMER_COOKIE_NAME, value: signCustomerSession(customer.login, customer.email, SESSION_SECRET), url: baseURL || "http://localhost:3000" }]);
+    await page.context().addCookies([{ name: CUSTOMER_COOKIE_NAME, value: signCustomerSession(customer.login, customer.email, SESSION_SECRET, undefined, true), url: baseURL || "http://localhost:3000" }]);
     let signedIn = true;
     await stubMe(page, () => (signedIn ? customer : null));
     await page.route("**/api/dashboard", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ scans: [], customer }) }));
@@ -346,7 +346,7 @@ test.describe("support agent OFF (the real server route: GATETEST_SUPPORT_AGENT_
   test("/dashboard labels the panel as published information only", async ({ page, baseURL }) => {
     requireSessionSecret();
     const customer = { login: "e2e-customer", email: "e2e-customer@example.com" };
-    await page.context().addCookies([{ name: CUSTOMER_COOKIE_NAME, value: signCustomerSession(customer.login, customer.email, SESSION_SECRET), url: baseURL || "http://localhost:3000" }]);
+    await page.context().addCookies([{ name: CUSTOMER_COOKIE_NAME, value: signCustomerSession(customer.login, customer.email, SESSION_SECRET, undefined, true), url: baseURL || "http://localhost:3000" }]);
     await stubMe(page, () => customer);
     await page.route("**/api/dashboard", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ scans: [], customer }) }));
     await page.goto("/dashboard");

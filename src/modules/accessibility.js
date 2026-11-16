@@ -12,6 +12,7 @@ const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
 const { guardBrowser } = require('../core/ssrf-guard');
+const { launchBrowser } = require('../core/browser-launcher');
 
 // Named CSS colors mapped to RGB values
 const NAMED_COLORS = {
@@ -1051,7 +1052,7 @@ class AccessibilityModule extends BaseModule {
 
     let browser;
     try {
-      browser = guardBrowser(await playwright.chromium.launch({ headless: true }), this._isHosted(config));
+      browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true }), this._isHosted(config));
       const page = await browser.newPage();
       await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
 

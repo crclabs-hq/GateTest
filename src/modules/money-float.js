@@ -75,6 +75,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -85,7 +86,7 @@ const JS_EXTS = new Set([
 const PY_EXTS = new Set(['.py']);
 
 
-const SUPPRESS_RE = /\bmoney-float-ok\b/;
+const SUPPRESS_RE = marker('money-float-ok', /\bmoney-float-ok\b/);
 
 // Money-named identifiers. We anchor on the IDENTIFIER, not the
 // value. Conservative list to keep FP rate low — only terms that

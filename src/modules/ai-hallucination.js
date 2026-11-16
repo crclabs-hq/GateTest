@@ -29,6 +29,7 @@
 'use strict';
 
 const fs   = require('fs');
+const { honoured } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { workspacePackageNames } = require('../core/workspaces');
@@ -462,7 +463,7 @@ class AiHallucinationDetector extends BaseModule {
           maskedLines = this._maskedLines(content, rel);
         }
         const lineText = lines[lineNo - 1] || '';
-        if (lineText.includes('// hallucination-ok')) continue;
+        if (honoured('hallucination-ok', lineText.includes('// hallucination-ok'))) continue;
         const guarded = isGuardedImport(maskedLines, lineNo - 1);
 
         issueCount++;
@@ -511,7 +512,7 @@ class AiHallucinationDetector extends BaseModule {
         while ((m = reGlobal.exec(masked)) !== null) {
           const lineNo   = masked.slice(0, m.index).split(/\r?\n/).length;
           const lineText = lines[lineNo - 1] || '';
-          if (lineText.includes('// hallucination-ok')) continue;
+          if (honoured('hallucination-ok', lineText.includes('// hallucination-ok'))) continue;
 
           issueCount++;
           flaggedLines.add(lineNo);

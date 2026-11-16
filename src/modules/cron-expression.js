@@ -71,6 +71,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -83,7 +84,7 @@ const SOURCE_EXTS = new Set([
 const YAML_EXTS = new Set(['.yml', '.yaml']);
 const JSON_EXTS = new Set(['.json']);
 
-const SUPPRESS_RE = /\bcron-ok\b/;
+const SUPPRESS_RE = marker('cron-ok', /\bcron-ok\b/);
 
 
 // Predefined aliases accepted by most cron implementations.

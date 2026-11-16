@@ -12,7 +12,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { readBackupStatus, STALE_BACKUP_MS } = require('../website/app/lib/backup-status');
+const { readBackupStatus, STALE_BACKUP_MS, FAIL_CATEGORIES } = require('../website/app/lib/backup-status');
 
 function fakeFs(files) {
   return {
@@ -24,6 +24,14 @@ function fakeFs(files) {
       if (!(p in files) || files[p].text === undefined) throw new Error('ENOENT');
       return files[p].text;
     },
+    openSync(p) {
+      if (!(p in files) || files[p].text === undefined) throw new Error('ENOENT');
+      return p;
+    },
+    readSync(p, buf, off, len) {
+      return Buffer.from(files[p].text).copy(buf, off, 0, len);
+    },
+    closeSync() {},
   };
 }
 
@@ -71,5 +79,32 @@ describe('backup-status: the three-state contract', () => {
   });
   it('a missing directory on the real fs is not_checked and does not throw', () => {
     assert.equal(readBackupStatus({ dir: path.join(makeTempDir('gt-nobackup-'), 'absent') }).status, 'not_checked');
+  });
+});
+
+describe('backup-status: a failed status names a fixed category, never free text', () => {
+  const NOW = Date.parse('2026-11-02T12:00:00Z');
+  const failedWith = (text) => {
+    const files = { '/b/LAST_ERROR': { mtimeMs: NOW, text } };
+    return readBackupStatus({ _fs: fakeFs(files), dir: '/b', now: NOW });
+  };
+  it('a known category token gives backup_failed:<category> and no path leaks', () => {
+    const r = failedWith('dump 2026-11-07T00:00:00Z pg_dump of gatetest failed /var/secret/path\n');
+    assert.deepEqual([r.status, r.reason], ['failed', 'backup_failed:dump']);
+    assert.ok(!JSON.stringify(r).includes('/var/secret'));
+  });
+  it('every category in the closed set is accepted', () => {
+    for (const c of FAIL_CATEGORIES) assert.equal(failedWith(`${c} t x`).reason, `backup_failed:${c}`);
+  });
+  it('control: an old free-text file, a planted token and an empty file are unknown', () => {
+    assert.equal(failedWith('2026-11-07T00:00:00Z pg_dump failed /var/secret\n').reason, 'backup_failed:unknown');
+    const planted = failedWith('<script> dump x');
+    assert.equal(planted.reason, 'backup_failed:unknown');
+    assert.ok(!JSON.stringify(planted).includes('script'));
+    assert.equal(failedWith('').reason, 'backup_failed:unknown');
+  });
+  it('control: an ok-but-degraded status keeps its offbox reason', () => {
+    const files = { '/b/LAST_OK': { mtimeMs: NOW - 3600000 } };
+    assert.equal(readBackupStatus({ _fs: fakeFs(files), dir: '/b', now: NOW }).reason, 'offbox_not_configured');
   });
 });

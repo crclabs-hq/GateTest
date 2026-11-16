@@ -111,7 +111,7 @@ describe('end to end: a big file is reported not-checked, a normal file is still
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-limits-e2e-'));
     fs.writeFileSync(path.join(root, 'package.json'), '{"name":"fixture","version":"1.0.0"}\n');
     // Normal size, planted defects: an eval() and the AWS documentation key.
-    fs.writeFileSync(path.join(root, 'app.js'), "function run(code) {\n  return eval(code);\n}\nconst KEY = 'AKIAIOSFODNN7EXAMPLE';\nmodule.exports = { run, KEY };\n"); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
+    fs.writeFileSync(path.join(root, 'app.js'), "function run(code) {\n  return eval(code);\n}\nconst KEY = 'AKIA" + "Q7X2P9M4K8R3T6V1';\nmodule.exports = { run, KEY };\n"); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
     // Over the default ceiling, carrying the SAME eval() on every line.
     writeSized(path.join(root, 'bundle.js'), Math.floor(1.5 * MB), 'function a(c){return eval(c)}'); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
   });

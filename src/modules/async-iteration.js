@@ -99,6 +99,7 @@
  */
 
 const fs = require('fs');
+const { marker } = require('../core/inline-markers');
 const { repoRelative } = require('../core/repo-path');
 const { collectSourceFiles } = require('../core/import-graph');
 const BaseModule = require('./base-module');
@@ -116,7 +117,7 @@ const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts
 const METHOD_CALL_RE = /\.\s*(reduce|reduceRight|filter|some|every|forEach|map|flatMap|find|findIndex|findLast|findLastIndex)\s*\(\s*async(?:\s*\(|\s+[A-Za-z_$]|\s+function\b)/g;
 
 // Explicit opt-out marker.
-const OK_MARKER_RE = /\basync-iteration-ok\b/;
+const OK_MARKER_RE = marker('async-iteration-ok', /\basync-iteration-ok\b/);
 
 /**
  * Walk backwards through `before` tracking paren depth. If we pop back

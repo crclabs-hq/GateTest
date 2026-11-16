@@ -109,6 +109,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const fs = require('fs');
 const path = require('path');
@@ -116,6 +117,7 @@ const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { unusedTlsCredentials } = require('../core/tls-credentials');
+const { isPartialTree } = require('../core/tree-coverage');
 
 // Transport facts, read from LIVE code (a match must start where the masked
 // text shows code — a commented-out `https.createServer` is not TLS).
@@ -132,7 +134,7 @@ const JS_EXTS = new Set([
 const PY_EXTS = new Set(['.py']);
 
 
-const SUPPRESS_RE = /\bcookie-ok\b/;
+const SUPPRESS_RE = marker('cookie-ok', /\bcookie-ok\b/);
 
 // JS/TS patterns — every one is matched on the MASKED line
 // (BaseModule._maskedLines): string, template, regex and comment bodies are
@@ -311,6 +313,7 @@ class CookieSecurityModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by the TLS-credential proof (tree coverage, src/core/tree-coverage.js)
     // Hosted URL scan: the route fetched the page once and shared the
     // response headers via config.livePage — Set-Cookie flags (HttpOnly /
     // Secure / SameSite) are visible there without any source to read.
@@ -524,7 +527,7 @@ class CookieSecurityModule extends BaseModule {
     // (src/core/tls-credentials.js): the repository commits a TLS private key
     // and certificate and no live file names them. Then the plain listener is
     // not a proxy's backend — an ERROR; without it the warning stands.
-    const creds = proven && projectRoot ? unusedTlsCredentials(projectRoot, (rel) => this._isTestPath(rel)) : null;
+    const creds = proven && projectRoot ? unusedTlsCredentials(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) }) : null;
     const disabled = Boolean(creds && creds.proven);
     const severity = disabled ? 'error' : 'warning';
     const why = disabled ? ` The repository commits its own TLS private key and certificate (${creds.files.join(', ')}) and no live code or config loads them: the HTTPS server was switched off, not moved behind a proxy.` : '';

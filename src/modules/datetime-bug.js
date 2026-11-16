@@ -97,6 +97,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -107,7 +108,7 @@ const JS_EXTS = new Set([
 const PY_EXTS = new Set(['.py']);
 
 
-const SUPPRESS_RE = /\bdatetime-ok\b/;
+const SUPPRESS_RE = marker('datetime-ok', /\bdatetime-ok\b/);
 
 // ---- Pattern regexes ----
 
