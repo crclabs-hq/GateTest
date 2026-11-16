@@ -59,7 +59,7 @@ function engineRun() {
 
 function gitHostDouble() {
   return {
-    resolveRepoAuth: async () => ({ token: '' }),
+    withoutServerCredential: (_host, _supplied, fn) => fn(),
     loadRepoFiles: async () => ({
       paths: ['index.js', '.npmrc'],
       fileContents: [{ path: 'index.js', content: 'module.exports = 1;\n' }, { path: '.npmrc', content: 'save-exact=true\n' }],

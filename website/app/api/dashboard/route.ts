@@ -3,22 +3,21 @@
  *
  * POST /api/dashboard
  *   Auth: gatetest_customer session cookie (OAuth sign-in). The lookup
- *   email comes from the VERIFIED session payload — never from the
+ *   email comes from the VERIFIED session payload (and only when the
+ *   provider verified that address, lib/verified-account-core.js) — never from the
  *   request body. A client-supplied email would let anyone enumerate any
  *   customer's scan history, repos, and total spend (fixed 2026-07-23;
  *   previously the body email was trusted with only IP rate limiting).
- *   Returns: { scans: [...], customer: {...} } · 401 when not signed in.
+ *   Returns: { scans: [...], customer: {...} } · 401 when not signed in ·
+ *   403 email_not_verified when the session's address is not verified.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "../../lib/db";
-import {
-  getOAuthConfig,
-  verifyCustomerSession,
-  CUSTOMER_COOKIE_NAME,
-} from "../../lib/customer-session";
+import { getOAuthConfig, CUSTOMER_COOKIE_NAME } from "../../lib/customer-session";
+import { accountFromToken, emailNotVerified } from "../../lib/verified-account";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 // One definition of "this stored scan may not wear a score" (gate-verdict.js).
@@ -50,15 +49,17 @@ export async function POST(req: NextRequest) {
   }
   const cookieStore = await cookies();
   const token = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value;
-  const session = verifyCustomerSession(token, oauth.config.sessionSecret);
-  if (!session || typeof session.e !== "string" || !session.e.includes("@")) {
+  const account = accountFromToken(token, oauth.config.sessionSecret);
+  if (account.state === "signed_out") {
     return NextResponse.json(
       { error: "Sign in to view your scan history" },
       { status: 401 }
     );
   }
+  // An address the provider did not verify is not this account's scan list.
+  if (account.state === "unverified") return emailNotVerified();
 
-  const email = session.e.trim().toLowerCase();
+  const email = account.email;
 
   try {
     const sql = getDb();

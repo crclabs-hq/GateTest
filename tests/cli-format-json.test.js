@@ -44,7 +44,7 @@ function onlyJson(stdout) {
   return JSON.parse(stdout);
 }
 
-const AWS_KEY = ['AKIA', 'IOSFODNN7EXAMPLE'].join(''); // split so this file is not itself a finding
+const AWS_KEY = ['AKIA', 'Q7X2P9M4K8R3T6V1'].join(''); // not the documented example (that one is info now) // split so this file is not itself a finding
 
 /** Two files with a secret each, so `--file` has something to leave out. */
 function makeFixture() {

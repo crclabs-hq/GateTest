@@ -251,7 +251,20 @@ function emptyScanVerdictLine(summary) {
   return `Cannot tell: verdict ${String(status)} is not one this line knows, and no source file was inspected. Check the --project path.`;
 }
 
+/**
+ * The one sentence for licensed modules that did not run for lack of an entitlement, or null.
+ * They are listed as not checked and change neither the verdict nor the exit code.
+ * @param {object} summary
+ * @returns {string|null}
+ */
+function licensedNotRunSentence(summary) {
+  const lic = summary && Array.isArray(summary.licensedNotRun) ? summary.licensedNotRun : [];
+  if (lic.length === 0) return null;
+  return `Not checked: ${lic.length} licensed module${lic.length === 1 ? '' : 's'} not run: ${lic.map((l) => `${l.module} (${l.reason})`).join('; ')}. The verdict and exit code are unaffected. Set GATETEST_API_KEY to run ${lic.length === 1 ? 'it' : 'them'}, or exclude ${lic.length === 1 ? 'it' : 'them'} with ${lic.map((l) => `--skip-module ${l.module}`).join(' ')}.`;
+}
+
 module.exports = {
+  licensedNotRunSentence,
   resolveGateStatus, cutStatusOf, presentedGateStatus, gradeWithheldReason, BUDGET_SKIP_REASON,
   budgetVerdictSentence, budgetBannerLines, modulesLine, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES,
 };

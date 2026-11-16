@@ -19,6 +19,7 @@
 const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 
 const BaseModule = require('./base-module');
+const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
@@ -41,6 +42,17 @@ const { isTestPath } = require('../core/test-paths');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
+const {
+  guardCoversSink, taintedExpressions, wrappedBy, unprovenHelpers, sanitisedBy,
+} = require('../core/guard-coverage');
+const {
+  TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP, hasUnverifiableRegex, nodeBasenameCallee,
+} = require('../core/guard-proofs');
+const { makeImportResolver } = require('../core/import-resolve');
+const { valueIsPrefixed, sendFileRootIsConstant } = require('../core/sink-prefix');
+const { gitignoreCovers } = require('../core/gitignore-covers');
+// REQUEST_DATA_RE: the one definition of "request data" for the sink rules.
+const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
@@ -365,6 +377,7 @@ class SecurityModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
 
     // Dependency vulnerability scan
@@ -392,6 +405,9 @@ class SecurityModule extends BaseModule {
       ['prototype pollution', () => this._checkPrototypePollution(projectRoot, result)],
       // Path traversal — user-controlled path into a filesystem call
       ['path traversal', () => this._checkPathTraversal(projectRoot, result)],
+      // Request data reflected into an HTML response; a literal JWT secret
+      ['reflected XSS', () => this._checkReflectedXss(projectRoot, result)],
+      ['hardcoded JWT secret', () => this._checkHardcodedJwtSecret(projectRoot, result)],
       // Scan for hardcoded secrets, API keys, tokens, and passwords
       ['secret scan', () => this._scanForSecrets(projectRoot, result)],
       // Session tokens in URLs, configuration facts in responses, keys made
@@ -761,7 +777,7 @@ class SecurityModule extends BaseModule {
           // and nothing else would notice.
           // suppression-control: tests/security-inert-patterns.test.js
           const line = lines[i];
-          if (/gatetest-self-pattern|gatetest-pattern-ok/.test(line)) continue;
+          if (honoured('gatetest-pattern-ok', /gatetest-self-pattern|gatetest-pattern-ok/.test(line))) continue;
           // Prose about eval() is not a call to eval(). Without these two
           // guards this loop reported 13 BLOCKING errors on a file whose
           // every dangerous token sat inside a doc string or a comment —
@@ -1153,7 +1169,7 @@ class SecurityModule extends BaseModule {
       const lines = content.split(/\r?\n/);
       for (const f of findPasswordDefects(content, { repoHashes })) {
         const at = f.line - 1;
-        if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
+        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
           file: relPath,
           line: f.line,
@@ -1185,7 +1201,7 @@ class SecurityModule extends BaseModule {
       const lines = content.split(/\r?\n/);
       for (const f of findMarkedSanitize(content)) {
         const at = f.line - 1;
-        if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
+        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
         result.addCheck(`security:marked-sanitize-option:${relPath}:${f.line}`, false, {
           file: relPath,
           line: f.line,
@@ -1223,15 +1239,13 @@ class SecurityModule extends BaseModule {
    */
   _checkPrototypePollution(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
+    const importCache = new Map(); // one-hop imports, per run
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
 
     // `something[req.body…] = ` / `[req.query…]` / `[req.params…]`, also
     // ctx/request/event for Koa/Lambda-style handlers.
     const SINK_RE =
-      /[\w$\].]\s*\[\s*(?:req|request|ctx|event)\.(?:body|query|params|payload)\b[^\]]*\]\s*=(?!=)/;
-    // Evidence the author already defends against this.
-    const GUARD_RE =
-      /__proto__|\bconstructor\b|\bprototype\b|Object\.create\s*\(\s*null\s*\)|hasOwnProperty|new\s+Map\b|\bfreeze\s*\(/;
+      new RegExp(String.raw`[\w$\].]\s*\[\s*${REQUEST_DATA_RE.source}[^\]]*\]\s*=(?!=)`);
 
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file);
@@ -1251,10 +1265,8 @@ class SecurityModule extends BaseModule {
         const m = (masked[i] || '').match(SINK_RE);
         if (!m) continue;
 
-        // Wider window than the weak-hash check: a key denylist is usually a
-        // few lines above the assignment, not adjacent to it.
-        const windowText = lines.slice(Math.max(0, i - 6), i + 3).join('\n');
-        if (GUARD_RE.test(windowText)) continue;
+        const resolve = makeImportResolver({ projectRoot, file, lines, cache: importCache });
+        if (this._pollutionGuarded(lines, masked, i, m[0], resolve)) continue;
 
         result.addCheck(`security:prototype-pollution:${relPath}:${i + 1}`, false, {
           file: relPath,
@@ -1262,7 +1274,7 @@ class SecurityModule extends BaseModule {
           line: i + 1,
           column: m.index,
           severity: 'error',
-          message: `${relPath}:${i + 1} CRITICAL: user-controlled key written straight into an object — a request supplying "__proto__" poisons Object for the whole process`,
+          message: `${relPath}:${i + 1} CRITICAL: user-controlled key written straight into an object — a request supplying "__proto__" poisons Object for the whole process${this._guardNotes(lines, masked, i, taintedExpressions(m[0], REQUEST_DATA_RE), KEY_PROBES, resolve)}`,
           suggestion: 'Reject __proto__/constructor/prototype keys, or store user-keyed data in a `new Map()` / `Object.create(null)` instead of a plain object.',
         });
         break; // one finding per file; the remedy is the same throughout
@@ -1294,16 +1306,12 @@ class SecurityModule extends BaseModule {
    */
   _checkPathTraversal(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
+    const importCache = new Map(); // one-hop imports, per run
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
 
-    const FS_SINK_RE =
-      /\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\([^)]*(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload)\b/;
+    const FS_SINK_RE = new RegExp(String.raw`\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\([^)]*${REQUEST_DATA_RE.source}`);
     // sendFile/download take a path just as directly.
-    const RES_SINK_RE =
-      /\bres\s*\.\s*(?:sendFile|download)\s*\([^)]*(?:req|request|ctx|event)\s*\.\s*(?:body|query|params|payload)\b/;
-    // The actual defences. path.join is NOT one of them.
-    const GUARD_RE =
-      /\bbasename\s*\(|startsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|allow(?:ed)?[_-]?(?:list|files|paths)/i;
+    const RES_SINK_RE = new RegExp(String.raw`\bres\s*\.\s*(?:sendFile|download)\s*\([^)]*${REQUEST_DATA_RE.source}`);
 
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file);
@@ -1324,8 +1332,8 @@ class SecurityModule extends BaseModule {
         const m = code.match(FS_SINK_RE) || code.match(RES_SINK_RE);
         if (!m) continue;
 
-        const windowText = lines.slice(Math.max(0, i - 6), i + 3).join('\n');
-        if (GUARD_RE.test(windowText)) continue;
+        const resolve = makeImportResolver({ projectRoot, file, lines, cache: importCache });
+        if (this._traversalGuarded(lines, masked, i, code, resolve)) continue;
 
         result.addCheck(`security:path-traversal:${relPath}:${i + 1}`, false, {
           file: relPath,
@@ -1333,11 +1341,145 @@ class SecurityModule extends BaseModule {
           line: i + 1,
           column: m.index,
           severity: 'error',
-          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)`,
+          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)${this._guardNotes(lines, masked, i, taintedExpressions(code, REQUEST_DATA_RE), this._traversalProbes(lines[i], code, { lines, masked, resolve }), resolve)}`,
           suggestion: 'Take path.basename() of the user value, or resolve() it and verify the result startsWith the intended root before touching the filesystem. path.join alone is not a defence.',
         });
         break; // one finding per file; the remedy is the same throughout
       }
+    }
+  }
+
+  /**
+   * The guard must cover the SAME request value that reaches the sink and
+   * dominate it (src/core/guard-coverage.js). A `startsWith` or `basename`
+   * on some other input within a few lines used to clear the finding.
+   */
+  _traversalGuarded(lines, masked, i, code, resolve) {
+    const tainted = taintedExpressions(code, REQUEST_DATA_RE);
+    // basename() discards directory parts; wrapped around the value it is the fix.
+    // Only Node's path.basename counts: a local identity function named basename is not a sanitiser.
+    const basenameCallee = nodeBasenameCallee(masked, lines);
+    if (basenameCallee && tainted.some((e) => wrappedBy(code, e, new RegExp(basenameCallee)))) return true;
+    // res.sendFile(v, { root: <PROVEN constant> }): Express confines the value to root.
+    if (tainted.some((e) => sendFileRootIsConstant(lines[i], e, { lines, masked, resolve }))) return true;
+    // ... and so is a same-file helper that returns basename(its parameter) on every path.
+    if (tainted.some((e) => sanitisedBy(code, e, { lines, masked, resolve }))) return true;
+    // The actual defences. path.join is NOT one of them.
+    const isGuardOp = (cond, raw) =>
+      /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|\.\s*(?:has|includes)\s*\(|\bin\s+[A-Za-z_$]/i.test(raw);
+    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, probes: this._traversalProbes(lines[i], code, { lines, masked, resolve }), resolve });
+  }
+
+  /**
+   * What a path guard must keep out. An absolute path (`/etc/passwd`, `C:\x`)
+   * is a threat only when the sink uses the value as the WHOLE path: a literal
+   * prefix (`'/data/' + v`) or `path.join(root, v)` keeps it inside, but
+   * `fs.readFile(v)`, `res.sendFile(v)` and `path.resolve(root, v)` do not.
+   */
+  _traversalProbes(rawLine, code, ctx) {
+    const values = taintedExpressions(code, REQUEST_DATA_RE);
+    const prefixed = (e) => {
+      // A constant before the value (src/core/sink-prefix.js).
+      return valueIsPrefixed(code, rawLine, e, ctx);
+    };
+    return values.every(prefixed) ? TRAVERSAL_PROBES : [...TRAVERSAL_PROBES, ...ABSOLUTE_PROBES];
+  }
+
+  /** Why a guard-shaped check beside the sink did not count: an unprovable helper, or a pattern too complex to verify. */
+  _guardNotes(lines, masked, i, tainted, probes, resolve) {
+    const helpers = unprovenHelpers({ lines, masked, sinkIdx: i, tainted, probes, resolve });
+    let note = helpers.length ? ` — the helper ${helpers.join(', ')} could not be shown to validate the path` : '';
+    for (let g = i - 1; g >= Math.max(0, i - 40); g--) {
+      if (/\.test\s*\(/.test(lines[g] || '') && hasUnverifiableRegex(lines[g])) { note += ' — a guard pattern was too complex to verify (not executed)'; break; }
+    }
+    return note;
+  }
+
+  /**
+   * A key denylist / own-property check on the SAME key, or a target that is
+   * a prototype-less object or Map, clears the finding; a `constructor` word
+   * elsewhere in the window does not.
+   */
+  _pollutionGuarded(lines, masked, i, sinkText, resolve) {
+    // Every request-derived key in the chain must be covered: `target[req.body.a][req.body.b]`
+    // is two levels deep, where `constructor.prototype` is open as well as `__proto__`.
+    const keys = taintedExpressions(masked[i] || '', new RegExp(String.raw`\[\s*(${REQUEST_DATA_RE.source})\s*\]`)).map((k) => k.replace(/^\[|\]$/g, ''));
+    const tainted = keys.length ? keys : taintedExpressions(sinkText, REQUEST_DATA_RE);
+    const deep = (masked[i] || '').split('=')[0].split(/\]\s*\[/).length > 1;
+    const target = ((masked[i] || '').match(new RegExp(String.raw`([\w$.]+)\s*\[\s*${REQUEST_DATA_RE.source}`)) || [])[1];
+    const from = Math.max(0, i - 40);
+    if (target && !deep) {
+      const t = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const safeTarget = new RegExp(`${t}\\s*=\\s*(?:Object\\.create\\s*\\(\\s*null\\s*\\)|new\\s+Map\\b)|freeze\\s*\\(\\s*${t}\\b`);
+      if (masked.slice(from, i + 1).some((l) => safeTarget.test(l))) return true;
+    }
+    // `const BLOCKED = ['__proto__', 'constructor']; if (BLOCKED.includes(key)) return`
+    const lists = [];
+    for (let j = from; j < i; j++) {
+      const d = (masked[j] || '').match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
+      const text = lines.slice(j, j + 3).join(' ');
+      if (d && /__proto__/.test(text) && (!deep || /constructor/.test(text))) lists.push(d[1]);
+    }
+    // A literal denylist guards a two-level chain only if it names both __proto__ and constructor.
+    const literal = (raw) => /__proto__/.test(raw) && (!deep || /constructor/.test(raw));
+    const isGuardOp = (cond, raw) => literal(raw) || /\bhasOwn(?:Property)?\b|\.has\s*\(|\.includes\s*\(|\.test\s*\(|\bin\s+[A-Za-z_$]/.test(raw)
+      || lists.some((n) => new RegExp(`\\b${n}\\b`).test(cond));
+    return tainted.every((k) => guardCoversSink({
+      lines, masked, sinkIdx: i, tainted: [k], isGuardOp, denyNames: lists,
+      probes: deep ? KEY_PROBES_DEEP : KEY_PROBES, resolve,
+    }));
+  }
+
+  /**
+   * Reflected XSS — request data concatenated into an HTML string that
+   * res.send/write/end returns. Clean when each request-derived piece is
+   * wrapped in a recognised escaper (src/core/request-sink-rules.js).
+   */
+  _checkReflectedXss(projectRoot, result) {
+    this._requestSinkRule(projectRoot, result, findReflectedXss, {
+      id: 'reflected-xss',
+      prefilter: /\b(?:res|response)\b/,
+      message: (at, hit) => `${at} HIGH: request data is concatenated into an HTML response body — a crafted value runs script in the visitor's browser (reflected XSS)${hit && hit.context && hit.context !== 'text' ? `; the value lands in a ${hit.context} context, where a < escape or no escape is not enough` : ''}`,
+      suggestion: 'Escape the value with an HTML escaper before it enters the markup (escapeHtml(value)), or send it as JSON / text/plain, or render through a template engine that escapes by default.',
+    });
+  }
+
+  /**
+   * Hard-coded JWT secret — `jwt.sign(payload, 'literal')` /
+   * `jwt.verify(token, 'literal')`. Anyone who can read the source can mint
+   * a valid token. A secret from the environment, a variable or a file is clean.
+   */
+  _checkHardcodedJwtSecret(projectRoot, result) {
+    this._requestSinkRule(projectRoot, result, findHardcodedJwtSecret, {
+      id: 'jwt-hardcoded-secret',
+      prefilter: /jwt|jsonwebtoken|\bsign\s*\(|\bverify\s*\(/i,
+      message: (at) => `${at} HIGH: the JWT signing/verification secret is a string literal in source — anyone who can read the code can forge tokens`,
+      suggestion: 'Read the secret from an environment variable or a secrets manager and rotate the one that was committed.',
+    });
+  }
+
+  /** Shared walk for the two rules above: one finding per file, test and scanner paths skipped. */
+  _requestSinkRule(projectRoot, result, finder, spec) {
+    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    for (const file of this._collectFiles(projectRoot, JS_SOURCE_EXTS)) {
+      const relPath = repoRelative(projectRoot, file);
+      if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
+      let content;
+      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      // Cheap text test first: masking is the expensive part, and most files
+      // never mention the sink at all.
+      if (!spec.prefilter.test(content)) continue;
+      const lines = content.split(/\r?\n/);
+      const hit = finder(lines, this._maskedLines(content))[0];
+      if (!hit) continue;
+      result.addCheck(`security:${spec.id}:${relPath}:${hit.line}`, false, {
+        file: relPath,
+        impact: 'high',
+        line: hit.line,
+        severity: 'error',
+        message: spec.message(`${relPath}:${hit.line}`, hit),
+        suggestion: spec.suggestion,
+      });
     }
   }
 
@@ -1798,7 +1940,7 @@ class SecurityModule extends BaseModule {
     const gitignorePath = path.join(repoRoot, '.gitignore');
     if (!fs.existsSync(gitignorePath)) {
       if (fs.existsSync(path.join(repoRoot, '.git'))) {
-        result.addCheck('security:gitignore-missing', false, {
+        this._absence(result, this._cfg, 'security:gitignore-missing', {
           // Warning, not error: no .gitignore is a real risk signal but not
           // itself a defect — the secrets module blocks on any actually
           // committed secret. Blocking a brand-new repo's first scan over
@@ -1806,17 +1948,20 @@ class SecurityModule extends BaseModule {
           severity: 'warning',
           message: 'Git repository has no .gitignore — sensitive files may be committed',
           suggestion: 'Create a .gitignore excluding .env, node_modules, .pem, credentials, etc.',
-        });
+        }, 'gitignore');
       }
       return;
     }
 
-    const content = fs.readFileSync(gitignorePath, 'utf-8').toLowerCase();
+    const content = fs.readFileSync(gitignorePath, 'utf-8');
 
+    // Judged by what the .gitignore IGNORES (gitignoreCovers parses the
+    // lines), not by whether `.env` appears as text: `!.env.example`,
+    // `.envrc`, `.environment` and a `# .env` comment all contain it.
     const mustIgnore = [
-      { pattern: '.env', check: content.includes('.env'), label: '.env files' },
-      { pattern: 'node_modules', check: content.includes('node_modules'), label: 'node_modules' },
-      { pattern: '.pem', check: content.includes('.pem') || content.includes('*.pem'), label: 'PEM keys' },
+      { pattern: '.env', check: gitignoreCovers(content, '.env'), label: '.env files' },
+      { pattern: 'node_modules', check: gitignoreCovers(content, 'node_modules', true), label: 'node_modules' },
+      { pattern: '.pem', check: gitignoreCovers(content, 'key.pem'), label: 'PEM keys' },
     ];
 
     for (const item of mustIgnore) {

@@ -24,11 +24,13 @@ function fakeSql() {
   };
 }
 
+const HEALTHY_RECENT = { checked: true, window_hours: 24, dead: 0, done: 9, last_completed_at: '2026-10-01T11:00:00.000Z', last_dead_at: null };
+
 function deps(overrides = {}) {
   return {
     now: () => NOW,
     getSql: () => fakeSql(),
-    getQueueStats: async () => ({ queued: 2, running: 1, done: 40, dead: 0, oldest_queued_age_s: 30 }),
+    getQueueStats: async () => ({ queued: 2, running: 1, done: 40, dead: 0, oldest_queued_age_s: 30, recent: HEALTHY_RECENT }),
     getLaunchMetrics: async () => ({
       pipeline: { '2026-10-01': { queued: 2, running: 1, done: 9, dead: 0 } },
       latency: { completed: 9, queue_wait_s: { avg: 5, p95: 12 }, push_to_result_s: { avg: 40, p95: 95 }, avg_attempts: 1 },
@@ -211,14 +213,23 @@ describe('buildOpsSnapshot', () => {
     assert.match(s.deploy.reason, /status file not readable/);
   });
 
-  it('queue with dead letters is warn; a long-waiting job is fail', async () => {
+  it('queue: a recent dead letter with no completion since is warn; an old one that has recovered is not (the all-time total stays a number); a long-waiting job is fail', async () => {
     const dead = await buildOpsSnapshot(deps({
-      getQueueStats: async () => ({ queued: 0, running: 0, done: 5, dead: 2, oldest_queued_age_s: null }),
+      getQueueStats: async () => ({ queued: 0, running: 0, done: 5, dead: 2, oldest_queued_age_s: null, recent: { checked: true, window_hours: 24, dead: 2, done: 0, last_completed_at: null, last_dead_at: '2026-10-01T11:00:00.000Z' } }),
     }));
     assert.equal(dead.queue.state, 'warn');
-    assert.match(dead.queue.reason, /2 dead letter/);
+    assert.match(dead.queue.reason, /2 scans could not complete after retries/);
+    const recovered = await buildOpsSnapshot(deps({
+      getQueueStats: async () => ({ queued: 0, running: 0, done: 5, dead: 2, oldest_queued_age_s: null, recent: HEALTHY_RECENT }),
+    }));
+    assert.equal(recovered.queue.state, 'ok');
+    assert.equal(recovered.queue.dead, 2);
+    const unread = await buildOpsSnapshot(deps({
+      getQueueStats: async () => ({ queued: 0, running: 0, done: 5, dead: 0, oldest_queued_age_s: null }),
+    }));
+    assert.equal(unread.queue.state, 'not_checked');
     const stuck = await buildOpsSnapshot(deps({
-      getQueueStats: async () => ({ queued: 4, running: 0, done: 5, dead: 1, oldest_queued_age_s: 3600 }),
+      getQueueStats: async () => ({ queued: 4, running: 0, done: 5, dead: 1, oldest_queued_age_s: 3600, recent: HEALTHY_RECENT }),
     }));
     assert.equal(stuck.queue.state, 'fail');
   });

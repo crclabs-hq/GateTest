@@ -356,6 +356,7 @@ class EnvVarsModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_flag` for absence findings (tree coverage)
     const projectRoot = config.projectRoot;
 
     const { declared, contract, declaredPrefixes } = this._harvestDeclared(projectRoot);
@@ -427,7 +428,7 @@ class EnvVarsModule extends BaseModule {
       const blocking = unguardedRefs.some((r) => ownerHasExampleFile(r.file));
       const lang = firstRef.lang || 'js';
       const idiom = lang === 'py' ? `os.environ["${key}"]` : lang === 'go' ? `os.Getenv("${key}")` : `process.env.${key}`;
-      issues += this._flag(result, `env-vars:missing-from-example:${key}`, {
+      issues += this._flagAbsence(result, `env-vars:missing-from-example:${key}`, {
         severity: blocking ? 'error' : 'warning',
         key,
         file: firstRef.file,
@@ -435,7 +436,7 @@ class EnvVarsModule extends BaseModule {
         references: refs.length,
         message: `\`${idiom}\` is read in ${refs.length} location(s) (first: ${firstRef.file}:${firstRef.line}) but \`${key}\` is NOT in \`.env.example\` / \`.env.sample\` / CI env${unguarded ? ' — an unguarded read boots a broken app when it is unset' : ' (every read has a fallback, so this is documentation debt, not a boot risk)'}`,
         suggestion: `Add \`${key}=\` to \`.env.example\` with a comment explaining what it is.${unguarded ? ` If it has a safe default, use a fallback at the call site.` : ''}`,
-      });
+      }, 'missing-from-example');
     }
 
     // Unused-in-code: declared in a `.env*` file (the contract), not
@@ -446,14 +447,14 @@ class EnvVarsModule extends BaseModule {
       if (isRuntimeAllowed(key)) continue;
       if (referenced.has(key)) continue;
       if (prefixes.some((p) => key.startsWith(p))) continue;
-      issues += this._flag(result, `env-vars:unused-in-code:${key}`, {
+      issues += this._flagAbsence(result, `env-vars:unused-in-code:${key}`, {
         severity: 'warning',
         key,
         file: at.file,
         line: at.line,
         message: `\`${key}\` is declared in \`${at.file}\` but nothing in the codebase reads it — dead configuration`,
         suggestion: `Delete \`${key}\` from \`${at.file}\`, add the \`process.env.${key}\` read that was planned, or — when the key is read through a name built at runtime — put \`// env: ${key}\` beside that read.`,
-      });
+      }, 'unused-in-code');
     }
 
     // NEXT_PUBLIC_* info pass.
@@ -496,14 +497,14 @@ class EnvVarsModule extends BaseModule {
     }
     let n = 0;
     for (const d of r.findings) {
-      n += this._flag(result, `env-vars:default-listener:${d.name}:${d.port}:${d.file}`, {
+      n += this._flagAbsence(result, `env-vars:default-listener:${d.name}:${d.port}:${d.file}`, {
         severity: 'info',
         key: d.name,
         file: d.file,
         line: d.line,
         message: `\`${d.name}\` defaults to port ${d.port} (${d.file}:${d.line}) but nothing in this repo listens on ${d.port} (listeners declared: ${r.listeners.join(', ') || 'none'}): a deploy that omits the variable connects to nothing`,
         suggestion: `Point the default at a port something serves, declare the service that listens on ${d.port} (compose ports, unit file, EXPOSE), or make \`${d.name}\` required instead of defaulted.`,
-      });
+      }, 'default-listener');
     }
     return n;
   }
@@ -836,6 +837,16 @@ class EnvVarsModule extends BaseModule {
   _flag(result, name, details) {
     result.addCheck(name, false, details);
     return 1;
+  }
+
+  /**
+   * A finding that says something is ABSENT (not in the example file, read by
+   * nothing, listened on by nothing). On a tree declared incomplete (hosted
+   * scan over a capped read) it is reported as NOT CHECKED, not filed
+   * (`BaseModule._absence`, src/core/tree-coverage.js). Returns the issue count.
+   */
+  _flagAbsence(result, name, details, what) {
+    return this._absence(result, this._cfg, name, details, what) ? 1 : 0;
   }
 }
 

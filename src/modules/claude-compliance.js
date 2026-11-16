@@ -51,6 +51,7 @@
 'use strict';
 
 const fs = require('fs');
+const { marker } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -67,7 +68,7 @@ const TEST_FILE_RE = /\.(?:test|spec|e2e|stories)\.[a-z0-9]+$/i;
 const MOCK_FILE_RE = /(?:^|\/)(?:mock|fixture|seed|example|demo)[^/]*$/i;
 const MINIFIED_RE = /\.(?:min|bundle|prod)\.[a-z]+$/i;
 
-const SUPPRESS_RE = /\bclaude-ok\b/;
+const SUPPRESS_RE = marker('claude-ok', /\bclaude-ok\b/);
 
 // Mock-data signals — chosen for low false-positive rate. Each pattern
 // has appeared verbatim in production codebases from assistant scaffolds.

@@ -4,8 +4,10 @@ import { APP_PERMISSIONS, APP_SLUG, appInstallUrl } from "@/app/lib/github-app-p
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { SalesGate } from "@/app/components/SalesGate";
+import { siteUrl } from "@/app/lib/site-url";
 
 export const metadata: Metadata = {
+  alternates: { canonical: siteUrl("/github/setup") },
   title: "Install GateTest — GitHub App · Private repo scanning",
   description:
     "Install GateTest on GitHub free. Every push and PR runs the full deterministic engine — secrets, security, CI hardening, supply chain, code quality and more — with results as commit statuses and PR comments.",

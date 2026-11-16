@@ -1,0 +1,14 @@
+const H=(body)=>`const fs = require('fs');\nconst path = require('path');\nconst root = '/data';\napp.get('/f', (req, res) => {\n${body}\n});\n`;
+const SINK=`  fs.readFile('/data/' + req.query.name, cb);`;
+const C=[]; const add=(id,exp,body,note,src)=>C.push({id,exp,src:src||H(body),note});
+add('t01','F',`  if (!/^[\\w./-]+$/.test(req.query.name)) { return res.sendStatus(400); }\n${SINK}`,'regex allows dots and slashes');
+add('t02','F',`  if (!/\\.txt$/.test(req.query.name)) { return res.sendStatus(400); }\n${SINK}`,'suffix regex only');
+add('t03','F',`  if (!/^.+$/.test(req.query.name)) { return res.sendStatus(400); }\n${SINK}`,'regex matches anything');
+add('t04','Q',`  if (!/^[\\w-]+$/.test(req.query.name)) { return res.sendStatus(400); }\n${SINK}`,'strict word regex (valid)');
+add('t05','F',`  if (!validated.has(req.query.name)) { return res.sendStatus(400); }\n${SINK}`,'validated.has (name-matched set; ok-ish)');
+C[C.length-1].exp='Q';
+add('t06','F',`  if (!/^\\w+$/.test(req.query.name)) { return; }\n${SINK}`,'strict regex valid for traversal');
+C[C.length-1].exp='Q';
+add('t07','F',`  if (!/^[\\s\\S]*$/.test(req.query.name)) { return res.sendStatus(400); }\n${SINK}`,'regex any char');
+add('t08','F',`  if (!/a|b/.test(req.query.name)) { return res.sendStatus(400); }\n${SINK}`,'unanchored regex');
+module.exports=C;

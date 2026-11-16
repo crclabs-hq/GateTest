@@ -67,7 +67,7 @@ const keyOf = (f) => `${f.module}|${f.file || ''}|${f.line || ''}|${String(f.mes
 /** Git-host double: serves the fixture through the route's own filter and cap. */
 function gitHostDouble() {
   return {
-    resolveRepoAuth: async () => ({ token: '' }),
+    withoutServerCredential: (_host, _supplied, fn) => fn(),
     resolveBaseBranchSha: async () => ({ sha: 'a'.repeat(40), defaultBranch: 'main', source: 'github' }),
     loadRepoFiles: async (_owner, _repo, _ref, _token, opts = {}) => {
       const keep = FIXTURE.filter((f) => (typeof opts.filter === 'function' ? opts.filter(f.path) : true));

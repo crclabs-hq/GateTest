@@ -242,7 +242,8 @@ describe('repo-snapshot — wiring contract (KI #100/#101 must not regress)', ()
     // tree: snapshot tried after github + gluecron, before throwing
     assert.match(src, /const snap = await publicSnapshot\(owner, repo, ref\);[\s\S]*?return \{ paths: snap\.paths/);
     // blob: snapshot lookup is the terminal fallback, not `return ""`
-    assert.match(src, /return snap\.contents\.get\(filePath\) \|\| ""/);
+    // (readBlob: a snapshot hit is "ok"; a miss is absent or unreadable, never a bare "")
+    assert.match(src, /const hit = snap\.contents\.get\(filePath\);\s*return hit \? \{ state: "ok", content: hit, status: 200 \} : unresolved\(\)/);
     // a failed download is memoised only briefly (2026-09-25: the blob rung
     // after it would otherwise re-download an over-cap archive once per blob),
     // and for strictly less time than a successful one
@@ -257,7 +258,7 @@ describe('repo-snapshot — wiring contract (KI #100/#101 must not regress)', ()
       const src = read(rel);
       assert.doesNotMatch(src, /if \(!token\) \{[\s\S]{0,300}(status: 403|Cannot access)/,
         `${rel} still dead-ends on a missing token`);
-      assert.match(src, /const token = auth\.token \|\| ""/, `${rel} should proceed with an empty token`);
+      assert.match(src, /const token = (auth\.token \|\| ""|"")/, `${rel} should proceed with an empty token`);
     }
   });
 });
@@ -288,11 +289,11 @@ describe('gitlab.com fetch-layer wiring', () => {
     // `runScan(` with the literal paren excludes runScanDirect(/runScanJob(,
     // which both also start with the substring "runScan".
     const runScanBody = src.slice(src.indexOf('export async function runScan('));
-    // gitlab is matched before the gluecron/github owner/repo regexes, which
-    // only ever capture two path segments and would truncate a subgroup path.
+    // gitlab is matched before the gluecron/github owner/repo parse (repo-url.js), which
+    // only ever accepts two path segments and would truncate a subgroup path.
     assert.ok(
-      runScanBody.indexOf('GITLAB_URL_RE') < runScanBody.indexOf('gluecronMatch'),
-      'gitlab.com must be checked before the two-segment owner/repo regexes'
+      runScanBody.indexOf('GITLAB_URL_RE') < runScanBody.indexOf('parseHostedRepoUrl(repoUrl)'),
+      'gitlab.com must be checked before the owner/repo parser'
     );
   });
 

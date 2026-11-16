@@ -34,6 +34,10 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 // Sales pause (Craig 2026-10-01) — the one switch that stops checkout.
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+};
 
 const _checkoutLimiter = dbLimiter({ namespace: "checkout", preset: "checkout", failMode: "open" });
 
@@ -142,10 +146,10 @@ export async function POST(req: NextRequest) {
     }
     targetSiteUrl = `${parsedUrl.protocol}//${parsedUrl.host}${parsedUrl.pathname === "/" ? "" : parsedUrl.pathname}`;
   } else if (input.tier !== "mcp") {
-    if (
-      !input.repoUrl ||
-      !(input.repoUrl.includes("github.com") || input.repoUrl.includes("gluecron.com"))
-    ) {
+    // The PARSED host and exactly /owner/repo (repo-url.js), the same reader the
+    // paid scan uses: text that merely contains a host name is refused here, not
+    // paid for and then failed by the worker.
+    if (!input.repoUrl || !parseHostedRepoUrl(input.repoUrl)) {
       return NextResponse.json(
         { error: "A valid GitHub or Gluecron repository URL is required" },
         { status: 400 }
@@ -173,7 +177,6 @@ export async function POST(req: NextRequest) {
     //     the stripe-webhook lifecycle handlers read).
     const params = tier.recurring
       ? new URLSearchParams({
-          "payment_method_types[0]": "card",
           mode: "subscription",
           "metadata[tier]": input.tier || "",
           "metadata[repo_url]": input.repoUrl || "",
@@ -193,7 +196,6 @@ export async function POST(req: NextRequest) {
           cancel_url: `${BASE_URL}/checkout/cancel`,
         })
       : new URLSearchParams({
-          "payment_method_types[0]": "card",
           mode: "payment",
           "payment_intent_data[metadata][tier]": input.tier || "",
           "payment_intent_data[metadata][repo_url]": input.repoUrl || "",
