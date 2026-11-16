@@ -234,6 +234,36 @@ test.describe("Integrations, Ops app and Launch keep every honest state", () => 
   });
 });
 
+test.describe("Launch: a story change starts unread", () => {
+  test("with auto-poll off, a new story id is Not read until a poll of IT succeeds (no claim carried over from the old one)", async ({ page }) => {
+    await page.setViewportSize(VIEWPORTS[0]);
+    await signIn(page);
+    await page.route("**/api/admin/hn-launch/poll**", (r) =>
+      r.fulfill(json({ ok: true, polledAt: ago(0), storyMeta: { id: 1, title: "A fixture story", author: "x", points: 1, url: null, createdAtUnix: null }, stats: { totalCommentsInThread: 0, freshSinceParam: 0, drafted: 0, overPerPollCap: 0, voiceExamplesUsed: 0 }, drafts: [] })),
+    );
+    await page.goto("/admin/hn-launch");
+    await page.getByLabel("Auto-poll every 60s").uncheck();
+    const empty = page.getByText("No new comments to reply to");
+    const unread = page.getByText("Not read: this thread has not been polled yet");
+
+    await page.getByLabel("HN item id or URL").fill("43210000");
+    await page.getByRole("button", { name: "Watch this thread" }).click();
+    await expect(unread, "watched but never polled").toBeVisible();
+    await page.getByRole("button", { name: "Poll now" }).click();
+    await expect(empty, "anti-vacuity: a poll that worked may say empty").toBeVisible();
+    await expect(page.getByText("A fixture story")).toBeVisible();
+
+    await page.getByLabel("HN item id or URL").fill("43219999");
+    await page.getByRole("button", { name: "Watch this thread" }).click();
+    await expect(empty, "the old story's reading is not a reading of the new one").toHaveCount(0);
+    await expect(page.getByText("A fixture story"), "the old story's title is gone").toHaveCount(0);
+    await expect(unread).toBeVisible();
+
+    await page.getByRole("button", { name: "Poll now" }).click();
+    await expect(empty, "CONTROL: a poll of the new story reads again").toBeVisible();
+  });
+});
+
 test.describe("each screen fits its column at desktop and phone width", () => {
   for (const vp of VIEWPORTS) {
     test(`@ ${vp.width}: no screen of this group scrolls sideways inside its own box`, async ({ page }) => {

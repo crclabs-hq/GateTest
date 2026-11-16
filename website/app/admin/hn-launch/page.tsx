@@ -24,13 +24,13 @@ import { Mark, RelativeTime } from "../_ui";
 import "../integrations/screens.css";
 import "./hn-launch.css";
 import { DraftCard } from "./DraftCard";
+import { mayClaimNoNewComments } from "./hn-model";
 import { useHnLaunch } from "./useHnLaunch";
 
 export default function HnLaunchDashboard() {
   const hn = useHnLaunch();
   const { storyId, storyMeta, stats, error, polling, lastPolledAt, visibleDrafts } = hn;
-  // Empty is a claim about a read that worked: only after a poll that returned, and no failure since.
-  const readOk = lastPolledAt !== null && error === null;
+  const claimsEmpty = mayClaimNoNewComments({ visibleCount: visibleDrafts.length, storyId, lastPolledAt, error, polling });
 
   return (
     <div className="gt-scr gt-stack">
@@ -119,7 +119,7 @@ export default function HnLaunchDashboard() {
         </div>
       )}
 
-      {visibleDrafts.length === 0 && storyId && readOk && !polling && (
+      {claimsEmpty && (
         <div className="gt-note">
           <Mark kind="pass" />
           <span>No new comments to reply to. The dashboard auto-polls every 60s.</span>

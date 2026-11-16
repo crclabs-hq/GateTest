@@ -76,3 +76,26 @@ export function persistStoryId(value: string) {
   try { window.localStorage.setItem(STORY_KEY, value); } catch { /* error-ok — localStorage quota or private mode — the story id lives in memory for this session */ }
 }
 
+/**
+ * What the screen knows about a thread before any poll of it has succeeded.
+ * A story change returns to this, so nothing read from the OLD story can be
+ * mistaken for a reading of the new one.
+ */
+export const UNREAD = {
+  lastPolledAt: null as string | null,
+  storyMeta: null as PollResponse["storyMeta"],
+  stats: null as PollResponse["stats"] | null,
+  error: null as string | null,
+  drafts: [] as Draft[],
+};
+
+/** "No new comments" is a claim about a read that worked: a poll returned and nothing has failed since. */
+export function readOk(lastPolledAt: string | null, error: string | null): boolean {
+  return lastPolledAt !== null && error === null;
+}
+
+/** Whether the screen may say "No new comments to reply to": a thread is watched, was read, nothing is showing, and no poll is in flight. */
+export function mayClaimNoNewComments(s: { visibleCount: number; storyId: string; lastPolledAt: string | null; error: string | null; polling: boolean }): boolean {
+  return s.visibleCount === 0 && s.storyId !== "" && readOk(s.lastPolledAt, s.error) && !s.polling;
+}
+

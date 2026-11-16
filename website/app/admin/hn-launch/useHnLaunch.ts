@@ -12,6 +12,7 @@ import { copyText } from "../../lib/clipboard";
 import { mergeDrafts, requestPoll, requestRegenerate } from "./hn-api";
 import {
   POLL_INTERVAL_MS,
+  UNREAD,
   loadSeen,
   loadStoryId,
   persistSeen,
@@ -50,6 +51,17 @@ function usePoller(storyId: string, seen: Set<number>, autoPoll: boolean, setErr
   const [storyMeta, setStoryMeta] = useState<PollResponse["storyMeta"]>(null);
   const [stats, setStats] = useState<PollResponse["stats"] | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const storyRef = useRef(storyId);
+
+  // A different thread starts unread. Declared before the loop below, so it resets first.
+  useEffect(() => {
+    storyRef.current = storyId;
+    setDrafts(UNREAD.drafts);
+    setLastPolledAt(UNREAD.lastPolledAt);
+    setStoryMeta(UNREAD.storyMeta);
+    setStats(UNREAD.stats);
+    setError(UNREAD.error);
+  }, [storyId, setError]);
 
   const poll = useCallback(async () => {
     if (!storyId) return;
@@ -57,6 +69,7 @@ function usePoller(storyId: string, seen: Set<number>, autoPoll: boolean, setErr
     setError(null);
     try {
       const out = await requestPoll(storyId, seen);
+      if (storyRef.current !== storyId) return; // the story changed while this poll was in flight
       if (out.error !== undefined) {
         setError(out.error);
         return;

@@ -83,17 +83,58 @@ describe('Ops app: pair and revoke keep their guard and say what happened', () =
   });
 });
 
-describe('Launch: empty is only claimed after a poll that worked', () => {
+describe('Launch: empty is only claimed after a poll of THIS thread that worked', () => {
   const src = read('hn-launch', 'page.tsx');
-  it('the "No new comments" note needs readOk, and an unread thread says "Not read"', () => {
-    assert.match(src, /const readOk = lastPolledAt !== null && error === null;/);
-    assert.match(src, /visibleDrafts\.length === 0 && storyId && readOk && !polling/);
+  const hook = read('hn-launch', 'useHnLaunch.ts');
+  // The real functions the page and hook use, not a copy of their condition.
+  const { loadTsTree } = require('./helpers/load-ts-tree');
+  const model = loadTsTree('app/admin/hn-launch/hn-model.ts');
+  const watched = { visibleCount: 0, storyId: '43210000', lastPolledAt: '2026-11-17T01:00:00Z', error: null, polling: false };
+
+  it('the page asks mayClaimNoNewComments, and an unread thread says "Not read"', () => {
+    assert.match(src, /const claimsEmpty = mayClaimNoNewComments\(\{[^}]*lastPolledAt, error, polling \}\)/);
+    assert.match(src, /\{claimsEmpty && \(/);
     assert.match(src, /Not read: this thread has not been polled yet/);
   });
-  it('CONTROL: the old condition (no readOk) would claim empty after a failed poll', () => {
-    assert.ok(/visibleDrafts\.length === 0 && storyId && !polling/.test('visibleDrafts.length === 0 && storyId && !polling'));
-    assert.doesNotMatch(src, /visibleDrafts\.length === 0 && storyId && !polling/);
+
+  it('a story change after a successful poll returns to not read', () => {
+    assert.equal(model.mayClaimNoNewComments(watched), true, 'anti-vacuity: a successful poll of the watched story may claim empty');
+    // Change story: the hook applies UNREAD to lastPolledAt / error before anything is read.
+    const afterChange = { ...watched, storyId: '99999999', lastPolledAt: model.UNREAD.lastPolledAt, error: model.UNREAD.error };
+    assert.equal(model.UNREAD.lastPolledAt, null);
+    assert.equal(model.UNREAD.storyMeta, null);
+    assert.equal(model.UNREAD.stats, null);
+    assert.deepEqual(model.UNREAD.drafts, []);
+    assert.equal(model.readOk(afterChange.lastPolledAt, afterChange.error), false);
+    assert.equal(model.mayClaimNoNewComments(afterChange), false, 'the new thread has not been read: no claim');
   });
+
+  it('CONTROL: a successful poll of the NEW story then reads as read, and a failed one never does', () => {
+    const polledNew = { visibleCount: 0, storyId: '99999999', lastPolledAt: '2026-11-17T01:05:00Z', error: null, polling: false };
+    assert.equal(model.readOk(polledNew.lastPolledAt, polledNew.error), true);
+    assert.equal(model.mayClaimNoNewComments(polledNew), true);
+    assert.equal(model.mayClaimNoNewComments({ ...polledNew, error: 'HN did not answer' }), false, 'a failure after a read clears the claim');
+    assert.equal(model.mayClaimNoNewComments({ ...polledNew, polling: true }), false, 'not while a poll is in flight');
+    assert.equal(model.mayClaimNoNewComments({ ...polledNew, visibleCount: 1 }), false, 'not with a draft showing');
+    assert.equal(model.mayClaimNoNewComments({ ...polledNew, storyId: '' }), false, 'not with nothing watched');
+  });
+
+  it('the hook resets all five fields on a story change, before the auto-poll loop, and drops a stale in-flight answer', () => {
+    const reset = hook.indexOf('storyRef.current = storyId;');
+    const loop = hook.indexOf('// Auto-poll loop');
+    assert.ok(reset > 0 && loop > reset, 'the reset effect is declared before the loop');
+    const block = hook.slice(reset, hook.indexOf('}, [storyId, setError]);', reset));
+    for (const f of ['setDrafts(UNREAD.drafts)', 'setLastPolledAt(UNREAD.lastPolledAt)', 'setStoryMeta(UNREAD.storyMeta)', 'setStats(UNREAD.stats)', 'setError(UNREAD.error)']) {
+      assert.ok(block.includes(f), f);
+    }
+    assert.match(hook, /if \(storyRef\.current !== storyId\) return;/);
+  });
+
+  it('CONTROL: without the reset a story change would keep the old reading (the claim stays true)', () => {
+    const stale = { ...watched, storyId: '99999999' }; // lastPolledAt of the OLD story left in place
+    assert.equal(model.mayClaimNoNewComments(stale), true, 'this is the defect the reset removes');
+  });
+
   it('nothing posts to HN: the card only copies and links out', () => {
     const card = read('hn-launch', 'DraftCard.tsx');
     assert.match(card, /target="_blank" rel="noreferrer"/);
