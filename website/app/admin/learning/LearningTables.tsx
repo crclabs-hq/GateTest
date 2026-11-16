@@ -2,101 +2,44 @@
 
 /**
  * The two ruled tables on /admin/learning: the modules whose confidence the
- * dissent has moved, and the dissent events behind them.
+ * dissent has moved, and the dissent events behind them. The action a score
+ * leads to is a mark plus a word (shape carries the meaning): trust is the
+ * passed orb; downgrade, double-down and suppress climb the severity marks.
  */
 
-import { RelativeTime } from "../_ui/RelativeTime";
+import { RelativeTime, StatusLabel, type MarkKind } from "../_ui";
+import { DataTable, Pill, type Column } from "../feedback/DataTable";
 import { KIND_LABEL, type DissentRow, type TrackedModule } from "./types";
 
-const ACTION_TONE: Record<TrackedModule["action"], string> = {
-  trust: "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)] border-[var(--gt-admin-lit-line)]",
-  downgrade: "bg-amber-50 text-amber-700 border-amber-200",
-  "double-down": "bg-orange-50 text-orange-700 border-orange-200",
-  suppress: "bg-red-50 text-red-700 border-red-200",
+const ACTION_MARK: Record<TrackedModule["action"], MarkKind> = {
+  trust: "pass",
+  downgrade: "medium",
+  "double-down": "high",
+  suppress: "blocker",
 };
 
-function TrackedTable({ data }: { data: { trackedModules?: TrackedModule[] } }) {
-  return (
-    <>
-              {data.trackedModules && data.trackedModules.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="border-b border-border text-muted">
-                        <th className="text-left py-2 font-semibold">Module</th>
-                        <th className="text-left py-2 font-semibold">Pattern</th>
-                        <th className="text-right py-2 font-semibold">Score</th>
-                        <th className="text-left py-2 font-semibold">Action</th>
-                        <th className="text-right py-2 font-semibold">Dissent</th>
-                        <th className="text-right py-2 font-semibold">Repos</th>
-                        <th className="text-right py-2 font-semibold">Updated</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.trackedModules.map((m, i) => (
-                        <tr key={`${m.module}-${m.patternHash ?? "all"}-${i}`} className="border-b border-border/40">
-                          <td className="py-2 font-medium text-foreground">{m.module}</td>
-                          <td className="py-2 font-mono text-muted">{m.patternHash || "(module-level)"}</td>
-                          <td className="py-2 text-right font-mono tabular-nums">{m.score.toFixed(3)}</td>
-                          <td className="py-2">
-                            <span className={`inline-block px-1.5 py-0.5 rounded border text-2xs font-bold uppercase ${ACTION_TONE[m.action]}`}>
-                              {m.action}
-                            </span>
-                          </td>
-                          <td className="py-2 text-right font-mono tabular-nums">{m.dissentCount}</td>
-                          <td className="py-2 text-right font-mono tabular-nums">{m.distinctRepos}</td>
-                          <td className="py-2 text-right text-muted"><RelativeTime value={m.updatedAt} unknown="—" /></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p className="text-sm text-muted">
-                  No modules tracked yet. Once dissent rows accumulate, run &quot;Refresh confidence&quot; to populate.
-                </p>
-              )}
-    </>
-  );
+const TRACKED_COLUMNS: ReadonlyArray<Column<TrackedModule>> = [
+  { header: "Module", rowHeader: true, cell: (m) => m.module },
+  { header: "Pattern", mono: true, cell: (m) => m.patternHash || "(module-level)" },
+  { header: "Score", mono: true, end: true, cell: (m) => m.score.toFixed(3) },
+  { header: "Action", cell: (m) => <StatusLabel kind={ACTION_MARK[m.action]}>{m.action}</StatusLabel> },
+  { header: "Dissent", mono: true, end: true, cell: (m) => m.dissentCount },
+  { header: "Repos", mono: true, end: true, cell: (m) => m.distinctRepos },
+  { header: "Updated", end: true, cell: (m) => <RelativeTime value={m.updatedAt} unknown="—" /> },
+];
+
+const DISSENT_COLUMNS: ReadonlyArray<Column<DissentRow>> = [
+  { header: "When", cell: (r) => <RelativeTime value={r.createdAt} unknown="—" /> },
+  { header: "Module", cell: (r) => r.module },
+  { header: "Kind", cell: (r) => <Pill>{KIND_LABEL[r.kind] || r.kind}</Pill> },
+  { header: "Pattern", mono: true, cell: (r) => r.patternHash || "—" },
+  { header: "PR #", mono: true, end: true, cell: (r) => r.fixPrNumber ?? "—" },
+];
+
+export function TrackedTable({ rows }: { rows: TrackedModule[] }) {
+  return <DataTable label="Tracked modules" columns={TRACKED_COLUMNS} rows={rows} rowKey={(m, i) => `${m.module}-${m.patternHash ?? "all"}-${i}`} />;
 }
 
-function DissentTable({ data }: { data: { recentDissent?: DissentRow[] } }) {
-  return (
-    <>
-              {data.recentDissent && data.recentDissent.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="border-b border-border text-muted">
-                        <th className="text-left py-2 font-semibold">When</th>
-                        <th className="text-left py-2 font-semibold">Module</th>
-                        <th className="text-left py-2 font-semibold">Kind</th>
-                        <th className="text-left py-2 font-semibold">Pattern</th>
-                        <th className="text-right py-2 font-semibold">PR #</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.recentDissent.map((r) => (
-                        <tr key={r.id} className="border-b border-border/40">
-                          <td className="py-2 text-muted"><RelativeTime value={r.createdAt} unknown="—" /></td>
-                          <td className="py-2 font-medium text-foreground">{r.module}</td>
-                          <td className="py-2">
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-background-alt text-foreground text-2xs font-mono">
-                              {KIND_LABEL[r.kind] || r.kind}
-                            </span>
-                          </td>
-                          <td className="py-2 font-mono text-muted">{r.patternHash || "—"}</td>
-                          <td className="py-2 text-right font-mono">{r.fixPrNumber ?? "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p className="text-sm text-muted">No dissent recorded in the window.</p>
-              )}
-    </>
-  );
+export function DissentTable({ rows }: { rows: DissentRow[] }) {
+  return <DataTable label="Recent dissent events" columns={DISSENT_COLUMNS} rows={rows} rowKey={(r) => String(r.id)} />;
 }
-
-export { TrackedTable, DissentTable };

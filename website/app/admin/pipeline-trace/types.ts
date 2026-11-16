@@ -4,18 +4,11 @@
  * home for the page and its panels.
  */
 
-type Layer =
-  | "source"
-  | "ci"
-  | "deploy"
-  | "live"
-  | "edge"
-  | "synced"
-  | "unknown";
-type Confidence = "high" | "medium" | "low";
-type StageName = "source" | "ci" | "deploy" | "live";
-type StageStatus = "in-sync" | "ahead" | "behind" | "unknown";
-type DivergencePoint =
+export type Layer = "source" | "ci" | "deploy" | "live" | "edge" | "synced" | "unknown";
+export type Confidence = "high" | "medium" | "low";
+export type StageName = "source" | "ci" | "deploy" | "live";
+export type StageStatus = "in-sync" | "ahead" | "behind" | "unknown";
+export type DivergencePoint =
   | "ci-not-built"
   | "ci-failed"
   | "deploy-behind"
@@ -25,7 +18,7 @@ type DivergencePoint =
   | "in-sync"
   | "no-signal";
 
-interface StageState {
+export interface StageState {
   ok: boolean;
   sha: string | null;
   shortSha: string | null;
@@ -38,19 +31,19 @@ interface StageState {
   error?: string;
 }
 
-interface Stage {
+export interface Stage {
   name: StageName;
   state: StageState;
   status: StageStatus;
   comparedTo?: "source" | "ci" | "deploy";
 }
 
-interface CommitDelta {
+export interface CommitDelta {
   behind: number;
   commits: Array<{ sha: string; message: string; author?: string }>;
 }
 
-interface TraceResponse {
+export interface TraceResponse {
   ok: true;
   tracedAt: string;
   durationMs: number;
@@ -68,7 +61,7 @@ interface TraceResponse {
   markdown: string;
 }
 
-const DIVERGENCE_LABEL: Record<DivergencePoint, string> = {
+export const DIVERGENCE_LABEL: Record<DivergencePoint, string> = {
   "ci-not-built": "CI not built",
   "ci-failed": "CI failed",
   "deploy-behind": "Deploy behind",
@@ -79,17 +72,14 @@ const DIVERGENCE_LABEL: Record<DivergencePoint, string> = {
   "no-signal": "No signal",
 };
 
-const STAGE_ORDER: StageName[] = ["source", "ci", "deploy", "live"];
+export const STAGE_ORDER: StageName[] = ["source", "ci", "deploy", "live"];
 
-export type {
-  Layer,
-  Confidence,
-  StageName,
-  StageStatus,
-  DivergencePoint,
-  StageState,
-  Stage,
-  CommitDelta,
-  TraceResponse,
-};
-export { DIVERGENCE_LABEL, STAGE_ORDER };
+/** One place in the canonical chain: the stage the orchestrator returned, or none. A stage that is absent was not checked, never dropped. */
+export interface StageSlot {
+  name: StageName;
+  stage: Stage | undefined;
+}
+
+export function stageSlots(stages: Stage[]): StageSlot[] {
+  return STAGE_ORDER.map((name) => ({ name, stage: stages.find((s) => s.name === name) }));
+}

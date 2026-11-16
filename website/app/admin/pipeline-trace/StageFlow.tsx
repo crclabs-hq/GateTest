@@ -1,102 +1,123 @@
 /**
- * The pieces of the pipeline chain: one box per stage and the arrow between
- * two neighbours that says whether they sit on the same SHA.
+ * The four-step chain (source, CI, deploy, live), one ruled cell per stage.
+ * Each stage is a mark and a word, then its facts. Between neighbours the
+ * cell says whether the two sit on the same SHA, so "where did it diverge"
+ * reads straight down the row. Before a trace, every stage says "Not traced
+ * yet" beside the ring: no stage is shown as passing without a probe.
+ *
+ * Server-safe: no hooks.
  */
 
-import { humanAge, conclusionClass } from "./formatters";
-import type { Stage, StageStatus } from "./types";
+import { Mark, StatusLabel } from "../_ui";
+import { TracePanel } from "./TracePanel";
+import { conclusionMark, gapBetween, humanAge, STATUS_MARK } from "./formatters";
+import { STAGE_ORDER, type Stage, type StageName, type StageSlot } from "./types";
 
-const STATUS_DOT: Record<StageStatus, string> = {
-  "in-sync": "bg-[image:var(--gt-admin-orb)]",
-  ahead: "bg-purple-500",
-  behind: "bg-red-500",
-  unknown: "bg-gray-400",
-};
+const STAGE_LABEL: Record<StageName, string> = { source: "Source", ci: "CI", deploy: "Deploy", live: "Live" };
 
-const STATUS_GLYPH: Record<StageStatus, string> = {
-  "in-sync": "✓",
-  ahead: "↑",
-  behind: "↓",
-  unknown: "?",
-};
-
-const STATUS_TEXT: Record<StageStatus, string> = {
-  "in-sync": "text-[var(--gt-admin-sky)]",
-  ahead: "text-purple-700",
-  behind: "text-red-700",
-  unknown: "text-gray-500",
-};
-
-function GapArrow({ a, b }: { a: Stage | undefined; b: Stage | undefined }) {
-  let colour = "text-gray-400";
-  let label = "unknown";
-  if (a && b) {
-    const sameSha = a.state.sha && b.state.sha && a.state.sha === b.state.sha;
-    if (sameSha) { colour = "text-[var(--gt-admin-sky)]"; label = "in sync"; }
-    else if (a.state.sha && b.state.sha) { colour = "text-red-600"; label = `${b.name} on older SHA`; }
-  }
+export function UntracedFlow() {
   return (
-    <div className={`flex md:flex-col items-center justify-center text-center ${colour} px-1 md:px-0 py-2 md:py-0`}>
-      <span className="text-2xl font-bold md:rotate-90 md:my-1" aria-hidden="true">→</span>
-      <span className="text-2xs uppercase tracking-wider font-semibold whitespace-nowrap ml-2 md:ml-0">{label}</span>
+    <ol className="gt-flow" aria-label="Pipeline stages, not traced yet">
+      {STAGE_ORDER.map((name) => (
+        <li key={name} className="gt-flow-cell">
+          <span className="gt-flow-name">{STAGE_LABEL[name]}</span>
+          <StatusLabel kind="notrun">Not traced yet</StatusLabel>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Fact({ k, children }: { k: string; children: React.ReactNode }) {
+  return (
+    <div className="gt-flow-fact">
+      <dt>{k}</dt>
+      <dd>{children}</dd>
     </div>
   );
 }
 
-function StageBox({ stage }: { stage: Stage }) {
+function Word({ value }: { value: string }) {
+  const mark = conclusionMark(value);
+  return mark ? <StatusLabel kind={mark}>{value}</StatusLabel> : <span>{value}</span>;
+}
+
+/** A stage the orchestrator did not return: the ring and the words "Not checked", never an absent cell. */
+function MissingCell({ name }: { name: StageName }) {
+  const { mark, word } = STATUS_MARK.unknown;
   return (
-    <div className="flex-1 rounded-lg border border-gray-200 bg-gray-50 p-3 sm:p-4 flex flex-col">
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-2xs uppercase tracking-wider font-bold text-gray-700">{stage.name}</span>
-        <span
-          className={`inline-flex items-center gap-1 text-xs font-semibold ${STATUS_TEXT[stage.status]}`}
-          title={stage.comparedTo ? `compared to ${stage.comparedTo}` : undefined}
-        >
-          <span className={`inline-block w-2 h-2 rounded-full ${STATUS_DOT[stage.status]}`} aria-label={stage.status} />
-          <span>{STATUS_GLYPH[stage.status]}</span>
-          <span>{stage.status}</span>
+    <li className="gt-flow-cell" data-stage={name} data-missing="true">
+      <span className="gt-flow-name">{STAGE_LABEL[name]}</span>
+      <StatusLabel kind={mark}>{word}</StatusLabel>
+    </li>
+  );
+}
+
+function StageCell({ stage, previous }: { stage: Stage; previous: StageSlot | undefined }) {
+  const status = STATUS_MARK[stage.status];
+  const gap = previous ? gapBetween(previous.stage, stage) : null;
+  const { state } = stage;
+  return (
+    <li className="gt-flow-cell" data-stage={stage.name}>
+      <span className="gt-flow-name">{STAGE_LABEL[stage.name]}</span>
+      <span title={stage.comparedTo ? `compared to ${stage.comparedTo}` : undefined}>
+        <StatusLabel kind={status.mark}>{status.word}</StatusLabel>
+      </span>
+      {gap && (
+        <span className="gt-flow-gap">
+          <Mark kind={gap.mark} /> against {STAGE_LABEL[previous!.name]}: {gap.word}
         </span>
-      </div>
-      {!stage.state.ok && stage.state.error && (
-        <div className="text-2xs text-red-600 mb-2 break-words">{stage.state.error}</div>
       )}
-      <div className="space-y-1 text-xs">
-        <div className="flex items-baseline gap-2">
-          <span className="text-gray-500">sha</span>
-          <span className="font-mono text-gray-900">{stage.state.shortSha || (stage.state.sha ? stage.state.sha.slice(0, 7) : "—")}</span>
-        </div>
-        <div className="flex items-baseline gap-2">
-          <span className="text-gray-500">age</span>
-          <span className="text-gray-900">{humanAge(stage.state.ageMinutes)}</span>
-        </div>
-        {stage.name === "ci" && stage.state.conclusion && (
-          <div className="flex items-baseline gap-2">
-            <span className="text-gray-500">conclusion</span>
-            <span className={`font-semibold ${conclusionClass(stage.state.conclusion)}`}>{stage.state.conclusion}</span>
-          </div>
-        )}
-        {stage.name === "deploy" && stage.state.state && (
-          <div className="flex items-baseline gap-2">
-            <span className="text-gray-500">state</span>
-            <span className={`font-semibold ${conclusionClass(stage.state.state)}`}>{stage.state.state}</span>
-          </div>
-        )}
-        {stage.name === "live" && stage.state.details && stage.state.details.length > 0 && (
-          <ul className="space-y-0.5 mt-1">
-            {stage.state.details.slice(0, 3).map((d, i) => (
-              <li key={i} className="text-2xs text-gray-600 break-words font-mono">{d.length > 60 ? `${d.slice(0, 60)}…` : d}</li>
-            ))}
-          </ul>
-        )}
-      </div>
-      {stage.state.url && (
-        <a href={stage.state.url} target="_blank" rel="noopener noreferrer"
-          className="mt-3 inline-block text-xs text-[var(--gt-admin-sky)] hover:text-[var(--gt-admin-white)] font-semibold">
+      {!state.ok && state.error && <span className="gt-flow-err">{state.error}</span>}
+      <dl className="gt-flow-facts">
+        <Fact k="sha"><span className="gt-mono">{state.shortSha || (state.sha ? state.sha.slice(0, 7) : "—")}</span></Fact>
+        <Fact k="age">{humanAge(state.ageMinutes)}</Fact>
+        {stage.name === "ci" && state.conclusion && <Fact k="conclusion"><Word value={state.conclusion} /></Fact>}
+        {stage.name === "deploy" && state.state && <Fact k="state"><Word value={state.state} /></Fact>}
+      </dl>
+      {stage.name === "live" && state.details && state.details.length > 0 && (
+        <ul className="gt-flow-details">
+          {state.details.slice(0, 3).map((d, i) => (
+            <li key={i} className="gt-mono">{d.length > 60 ? `${d.slice(0, 60)}…` : d}</li>
+          ))}
+        </ul>
+      )}
+      {state.url && (
+        <a href={state.url} target="_blank" rel="noopener noreferrer" className="gt-flow-link">
           View &rarr;
         </a>
       )}
-    </div>
+    </li>
   );
 }
 
-export { GapArrow, StageBox, STATUS_GLYPH, STATUS_TEXT };
+export function StageFlow({ slots }: { slots: StageSlot[] }) {
+  return (
+    <ol className="gt-flow" aria-label="Pipeline stages">
+      {slots.map((slot, i) =>
+        slot.stage ? (
+          <StageCell key={slot.name} stage={slot.stage} previous={slots[i - 1]} />
+        ) : (
+          <MissingCell key={slot.name} name={slot.name} />
+        ),
+      )}
+    </ol>
+  );
+}
+
+/** Before a trace: the chain unjudged, and what to do next. */
+export function Untraced() {
+  return (
+    <>
+      <TracePanel title="Pipeline flow" stamp="no trace yet">
+        <UntracedFlow />
+      </TracePanel>
+      <TracePanel title="Recommended next" stamp="no trace yet">
+        <p className="gt-ds-note">
+          <Mark kind="notrun" />
+          <span>Run a trace to see the one step that brings the chain back in sync.</span>
+        </p>
+      </TracePanel>
+    </>
+  );
+}

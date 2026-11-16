@@ -5,9 +5,14 @@
 // Auth: operator must be logged in via /admin (POST 401s otherwise).
 import { useState } from "react";
 import { LiveScanFeed } from "./LiveScanFeed";
+import "../feedback/data-screens.css";
+import "./pipeline-trace.css";
+import { Untraced } from "./StageFlow";
 import { TraceForm } from "./TraceForm";
 import { TraceResult } from "./TraceResult";
 import type { TraceResponse } from "./types";
+
+const ENDPOINT = "/api/admin/triage/pipeline";
 
 export default function PipelineTracePage() {
   const [repoUrl, setRepoUrl] = useState("");
@@ -26,7 +31,7 @@ export default function PipelineTracePage() {
         repoUrl: repoUrl.trim(),
         liveUrl: liveUrl.trim(),
       };
-      const res = await fetch("/api/admin/triage/pipeline", {
+      const res = await fetch(ENDPOINT, {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -50,50 +55,32 @@ export default function PipelineTracePage() {
   };
 
   return (
-    <main className="gt-admin-page">
-      <nav className="border-b border-gray-200 bg-white px-4 sm:px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-[var(--gt-admin-panel)] border border-[var(--gt-admin-panel-line)] flex items-center justify-center">
-              <span className="text-white font-bold text-base font-mono">P</span>
-            </div>
-            <span className="text-lg font-semibold tracking-tight text-gray-900">Pipeline Trace</span>
-          </div>
-          <a href="/admin" className="text-sm text-gray-500 hover:text-gray-900 transition-colors">
-            Back to admin &rarr;
-          </a>
-        </div>
-      </nav>
+    <div className="gt-admin-page gt-ds">
+      <header className="gt-page-h">
+        <h1>Pipeline Trace</h1>
+        <p>
+          Paste a repo and the live URL. We check what is on the default branch, what CI did with it, what last
+          deployed, and what the live URL is serving, then say where the chain diverged.
+        </p>
+      </header>
 
-      <section className="px-4 sm:px-6 py-6 max-w-5xl mx-auto">
-        <header className="mb-6">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">Pipeline Trace</h1>
-          <p className="text-sm text-gray-600 mt-1 leading-relaxed">
-            Trace the deploy pipeline. Paste a repo + the live URL. We&apos;ll check what&apos;s on the default
-            branch, what CI did with it, what last deployed, and what the live URL is actually
-            serving — then tell you where the chain diverged.
-          </p>
-        </header>
+      <TraceForm repoUrl={repoUrl} liveUrl={liveUrl} loading={loading} onRepo={setRepoUrl} onLive={setLiveUrl} onSubmit={handleSubmit} />
 
-        <TraceForm repoUrl={repoUrl} liveUrl={liveUrl} loading={loading} onRepo={setRepoUrl} onLive={setLiveUrl} onSubmit={handleSubmit} />
+      {error ? (
+        <p role="alert" className="gt-admin-callout">
+          {error}
+        </p>
+      ) : null}
 
-        {error && (
-          <div className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-            {error}
-          </div>
-        )}
+      {result ? <TraceResult result={result} /> : <Untraced />}
 
-        {result && <TraceResult result={result} onError={setError} />}
+      <LiveScanFeed />
 
-        <LiveScanFeed />
-
-        <footer className="mt-12 text-xs text-gray-400 text-center leading-relaxed">
-          Pipeline trace reads GitHub&apos;s branch/runs/deployments APIs and probes the live URL
-          directly. It can&apos;t see inside the host (Vercel/Netlify build logs require host-level
-          auth). The &lsquo;deploy&rsquo; stage uses GitHub Deployments — Vercel and similar hosts
-          register there.
-        </footer>
-      </section>
-    </main>
+      <p className="gt-ds-hint">
+        Pipeline trace reads GitHub&apos;s branch/runs/deployments APIs and probes the live URL directly. It can&apos;t
+        see inside the host (Vercel/Netlify build logs require host-level auth). The &lsquo;deploy&rsquo; stage uses
+        GitHub Deployments — Vercel and similar hosts register there.
+      </p>
+    </div>
   );
 }

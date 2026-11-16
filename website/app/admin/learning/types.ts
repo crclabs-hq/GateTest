@@ -4,7 +4,7 @@
  * they describe.
  */
 
-interface TrackedModule {
+export interface TrackedModule {
   module: string;
   patternHash: string | null;
   score: number;
@@ -14,8 +14,9 @@ interface TrackedModule {
   updatedAt: string;
 }
 
-interface KindBreakdown { kind: string; n: number; }
-interface DissentRow {
+export interface KindBreakdown { kind: string; n: number }
+
+export interface DissentRow {
   id: number;
   createdAt: string;
   module: string;
@@ -24,7 +25,7 @@ interface DissentRow {
   fixPrNumber: number | null;
 }
 
-interface LearningData {
+export interface LearningData {
   ok: boolean;
   trackedModules?: TrackedModule[];
   kindsBreakdown?: KindBreakdown[];
@@ -33,7 +34,7 @@ interface LearningData {
   error?: string;
 }
 
-interface TrendBucket {
+export interface TrendBucket {
   date: string;
   totalDissent: number;
   byModule: Record<string, number>;
@@ -42,20 +43,22 @@ interface TrendBucket {
   fpRate: number | null;
 }
 
-interface TrendData {
+export interface TrendSummaryData {
+  firstBucketRate: number | null;
+  lastBucketRate: number | null;
+  deltaPercent: number;
+  direction: "no-data" | "insufficient-data" | "improving" | "regressing" | "flat";
+}
+
+export interface TrendData {
   ok: boolean;
   meta?: { daysBack: number; bucketDays: number; totalDissentRows: number };
   buckets?: TrendBucket[];
-  summary?: {
-    firstBucketRate: number | null;
-    lastBucketRate: number | null;
-    deltaPercent: number;
-    direction: "no-data" | "insufficient-data" | "improving" | "regressing" | "flat";
-  };
+  summary?: TrendSummaryData;
   error?: string;
 }
 
-interface RefreshStatus {
+export interface RefreshStatus {
   ok: boolean;
   lastUpdated: string | null;
   tracked: number;
@@ -65,13 +68,10 @@ interface RefreshStatus {
   error?: string;
 }
 
-const KIND_LABEL: Record<string, string> = {
+export const KIND_LABEL: Record<string, string> = {
   rolled_back: "Rolled back",
   pr_closed_unmerged: "PR closed unmerged",
   false_positive: "False positive",
   fix_rejected: "Fix rejected",
   comment_downvote: "Comment downvote",
 };
-
-export type { TrackedModule, KindBreakdown, DissentRow, LearningData, TrendBucket, TrendData, RefreshStatus };
-export { KIND_LABEL };
