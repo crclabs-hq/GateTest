@@ -33,7 +33,12 @@ const { stripStringsAndComments, literalKindAt, splitTopLevel: splitTopLevelMask
 // "escaped", or something with no HTML semantics at all. Trusting a
 // three-letter abbreviation is trusting the author's naming, which is the
 // thing this list exists not to do.
-const ESCAPER = /\b(?:escapeHtml|escapeHTML|escHtml|escHTML|htmlEscape|escapeHtmlAttr|sanitizeHtml|sanitizeHTML|sanitize|escapeExpression|encodeURIComponent)\s*\(|\bDOMPurify\s*\.\s*sanitize\s*\(|\bpurify\s*\.\s*sanitize\s*\(/;
+// Server-side escapers (added 2026-11-13 for the reflected-XSS rule): lodash
+// `_.escape`, `he.encode`/`he.escape`, `validator.escape`, the `xss` package's
+// `xss()`/`filterXSS()`, and the global `escape()` (percent-encodes `<`).
+// Each is a NAMED, qualified call: a bare `escape(` is accepted only as the
+// global (not preceded by a dot), so `db.escape(` (SQL) is not an HTML escaper.
+const ESCAPER = /\b(?:escapeHtml|escapeHTML|escHtml|escHTML|htmlEscape|escapeHtmlAttr|sanitizeHtml|sanitizeHTML|sanitize|escapeExpression|encodeURIComponent)\s*\(|\bDOMPurify\s*\.\s*sanitize\s*\(|\bpurify\s*\.\s*sanitize\s*\(|(?<![\w$.])(?:_|lodash|validator|he)\s*\.\s*(?:escape|encode)\s*\(|(?<![\w$.])(?:xss|filterXSS|escape)\s*\(/;
 
 // One definition of a static literal (src/core/static-literal.js).
 const { STATIC_LITERAL } = require('./static-literal');
@@ -243,4 +248,4 @@ function isFrameworkOptIn(rhs, lines, at) {
   return hits.some((h) => root.test(h));
 }
 
-module.exports = { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel };
+module.exports = { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel, ESCAPER };

@@ -1,5 +1,6 @@
 import { TIERS } from "../../lib/checkout-tiers";
-import { SalesPausedNotice } from "./SalesPausedNotice";
+import { SalesLine, PaidOnly } from "../ScanCta";
+import { formatCents } from "../../lib/format-price";
 import { FREE_PUBLIC_REPOS_LINE } from "../../lib/free-public-repos";
 import Link from "next/link";
 import { NO_SLOP_GATE_USD_PER_MONTH, NO_SLOP_GATE_NAME, NO_SLOP_GATE_CHECKS } from "../../lib/no-slop-gate-product";
@@ -9,22 +10,11 @@ import { NO_SLOP_GATE_USD_PER_MONTH, NO_SLOP_GATE_NAME, NO_SLOP_GATE_CHECKS } fr
  * (website/app/lib/checkout-tiers.ts) so the page cannot drift from what
  * Stripe charges.
  */
-// Integer formatting only: the tier prices are whole cents and stay that way.
-// No float arithmetic on money (moneyFloat gate), so the dollar and cent parts
-// are split as strings.
-function price(cents: number, recurring?: boolean) {
-  const whole = String(Math.trunc(cents)).padStart(3, "0");
-  const dollars = whole.slice(0, -2);
-  const rest = whole.slice(-2);
-  const amount = rest === "00" ? dollars : `${dollars}.${rest}`;
-  return `$${amount}${recurring ? "/mo" : ""}`;
-}
-
 export function Pricing() {
   const rows = Object.entries(TIERS).map(([key, t]) => ({
     key,
     name: t.name,
-    price: price(t.priceInCents, t.recurring),
+    price: formatCents(t.priceInCents, t.recurring),
     kind: t.recurring ? "subscription" : t.target === "url" ? "one-time · live site" : "one-time · repository",
     modules: t.modules,
     description: t.description,
@@ -32,7 +22,7 @@ export function Pricing() {
 
   return (
     <div className="overflow-x-auto">
-      <SalesPausedNotice />
+      <SalesLine className="mb-4 rounded-lg border border-[var(--v2-border,var(--border))] px-4 py-3 !text-foreground" />
       <table className="v2-table v2-table-stack">
         <thead>
           <tr>
@@ -61,7 +51,7 @@ export function Pricing() {
             <td data-label="Scope" className="text-[var(--v2-muted)]">no-slop suite</td>
             <td data-label="What you get" className="text-[var(--v2-muted)] min-w-56">
               One key for every repo in your org. Checks: {NO_SLOP_GATE_CHECKS.join("; ").toLowerCase()}. Included in Full, Scan + Fix, Forensic and Continuous.{" "}
-              <Link href="/no-slop" className="text-accent hover:underline">Details</Link>
+              <Link href="/no-slop" className="inline-flex items-center min-h-6 text-accent hover:underline">Details</Link>
             </td>
           </tr>
           <tr>
@@ -74,7 +64,7 @@ export function Pricing() {
         </tbody>
       </table>
       <p className="mt-4 v2-kicker" data-free-public-repos>{FREE_PUBLIC_REPOS_LINE}</p>
-      <p className="mt-4 v2-kicker">Charged at checkout, no seats, no minimum. The engine is free to run yourself; hosted runs are what is billed.</p>
+      <p className="mt-4 v2-kicker"><PaidOnly closed="The engine is free to run yourself.">Charged at checkout, no seats, no minimum. The engine is free to run yourself; hosted runs are what is billed.</PaidOnly></p>
     </div>
   );
 }

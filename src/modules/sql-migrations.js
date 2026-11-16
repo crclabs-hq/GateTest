@@ -64,6 +64,7 @@ const BaseModule = require('./base-module');
 const { findMigrationDirs, isUnderMigrationDir } = require('../core/migration-dirs');
 const { CONFIG_EXT_RE } = require('../core/pg-privileges');
 const { pgFindings, codeSqlOf } = require('../core/pg-checks');
+const PG_ABSENCE_RULES = new Set(['pg-open-connect', 'pg-rls-dump-role', 'pg-untrusted-extension']);
 const { isShellScript } = require('../core/shell-files');
 
 class SqlMigrationsModule extends BaseModule {
@@ -72,6 +73,7 @@ class SqlMigrationsModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const files = this._findMigrations(projectRoot);
 
@@ -124,9 +126,12 @@ class SqlMigrationsModule extends BaseModule {
     const codeSql = codeSqlOf(projectRoot, files.source, (t) => this._maskedLines(t));
     for (const f of pgFindings(projectRoot, files, codeSql)) {
       const unchecked = f.id.endsWith('-unchecked');
-      result.addCheck(`sql:${f.id}:${f.file}:${f.line}`, false, {
-        severity: f.severity, file: f.file, line: f.line, message: f.message, suggestion: f.suggestion,
-      });
+      const details = { severity: f.severity, file: f.file, line: f.line, message: f.message, suggestion: f.suggestion };
+      const name = `sql:${f.id}:${f.file}:${f.line}`;
+      // These three conclude a privilege/REVOKE/role is ABSENT from the repository: on a partial tree
+      // (src/core/tree-coverage.js) the statement that grants it may be in an unread file.
+      if (PG_ABSENCE_RULES.has(f.id)) { if (this._absence(result, this._cfg, name, details, 'pg-privileges')) n += 1; continue; }
+      result.addCheck(name, false, details);
       if (!unchecked) n += 1;
     }
     return n;

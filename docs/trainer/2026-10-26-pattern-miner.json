@@ -1,0 +1,193 @@
+{
+  "generatedAt": "2026-10-26T03:04:58.551Z",
+  "inputs": {
+    "sessionFixCount": 292,
+    "fixAttemptCount": 2322,
+    "mcpEventCount": 258
+  },
+  "notChecked": [
+    {
+      "input": "fix-attempts",
+      "reason": "/home/bun/.gatetest/telemetry/fix-attempts.jsonl holds 4902 record(s) under test-fixture rule keys (totally-novel-rule 2408, rule-A 430, novel-rule-x 430, no-such-rule 430, test-rule-key 430, rare-rule 172, rule-B 172, rule-a 86, rule-b 86, rule-c 86, src-sensitive-file.js 86, old-rule 86): the test suite wrote into this store. Those are excluded below, but the same test runs also wrote records under real-looking keys that cannot be told apart, so the rule-key and layer figures are not production data"
+    }
+  ],
+  "fixtureRecordsExcluded": {
+    "count": 4902,
+    "keys": {
+      "rule-a": 86,
+      "rule-b": 86,
+      "rule-c": 86,
+      "src-sensitive-file.js": 86,
+      "rare-rule": 172,
+      "rule-A": 430,
+      "rule-B": 172,
+      "old-rule": 86,
+      "totally-novel-rule": 2408,
+      "novel-rule-x": 430,
+      "no-such-rule": 430,
+      "test-rule-key": 430
+    }
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "support",
+      "count": 26
+    },
+    {
+      "module": "security",
+      "count": 13
+    },
+    {
+      "module": "perf:event-cleanup",
+      "count": 13
+    },
+    {
+      "module": "admin",
+      "count": 9
+    },
+    {
+      "module": "medic",
+      "count": 7
+    },
+    {
+      "module": "engine",
+      "count": 7
+    },
+    {
+      "module": "deploy",
+      "count": 7
+    },
+    {
+      "module": "quality:console",
+      "count": 6
+    },
+    {
+      "module": "onboarding",
+      "count": 6
+    },
+    {
+      "module": "trainer",
+      "count": 6
+    }
+  ],
+  "topRuleKeysByAttempts": [
+    {
+      "ruleKey": "js-reject-unauthorized",
+      "attempts": 430
+    },
+    {
+      "ruleKey": "missing-header",
+      "attempts": 430
+    },
+    {
+      "ruleKey": "(unspecified)",
+      "attempts": 344
+    },
+    {
+      "ruleKey": "py-float-cast",
+      "attempts": 344
+    },
+    {
+      "ruleKey": "logic:throws — parse throws",
+      "attempts": 258
+    },
+    {
+      "ruleKey": "add() returns the wrong value",
+      "attempts": 172
+    },
+    {
+      "ruleKey": "unitTests:unit-tests:run — failing test \"clamp\" — Expected values to be strictly equal:\n\n1 !== 5",
+      "attempts": 172
+    },
+    {
+      "ruleKey": "logic:arith — add() returns the wrong value",
+      "attempts": 86
+    },
+    {
+      "ruleKey": "empty-catch",
+      "attempts": 86
+    }
+  ],
+  "recurringSubjects": [],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 2322,
+        "successes": 1806
+      },
+      "null": {
+        "attempts": 0,
+        "successes": 0
+      }
+    },
+    "total": 2322,
+    "claudeShare": 1,
+    "deterministicShare": 0
+  },
+  "mcpUsage": {
+    "totalCalls": 258,
+    "tools": [
+      {
+        "tool": "scan_local",
+        "calls": 172,
+        "successRate": 1,
+        "avgLatencyMs": 380,
+        "gatedDenials": 0
+      },
+      {
+        "tool": "run_module",
+        "calls": 86,
+        "successRate": 1,
+        "avgLatencyMs": 8,
+        "gatedDenials": 0
+      }
+    ],
+    "neverCalled": [
+      "scan_url",
+      "check_health",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": [
+    {
+      "kind": "investigate-module",
+      "module": "support",
+      "reason": "26 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "security",
+      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "perf:event-cleanup",
+      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "mcp-never-called",
+      "tools": [
+        "scan_url",
+        "check_health",
+        "list_modules",
+        "get_badge"
+      ],
+      "reason": "Free MCP tools never invoked: scan_url, check_health, list_modules, get_badge — improve discoverability (prompts endpoint, description, /mcp page)"
+    }
+  ]
+}

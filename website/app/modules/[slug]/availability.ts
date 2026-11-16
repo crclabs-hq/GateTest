@@ -99,10 +99,10 @@ export function availabilityFor(name: string, pretty: string, totalModules: numb
   if (inNuclear) {
     return {
       kind: "forensic",
-      tiers: `Forensic (${usd("nuclear")}) only — it is part of the deeper nuclear suite. Full and Scan + Fix do not run it.${liveNote}`,
+      tiers: `Forensic (${usd("nuclear")}) only — it is part of the deeper Forensic suite. Full and Scan + Fix do not run it.${liveNote}`,
       lead: "Forensic tier only.",
       cli: repoCli,
-      offer: { price: String(TIERS.nuclear.priceInCents / 100), description: `Forensic Scan — the nuclear suite, including ${pretty}` },
+      offer: { price: String(TIERS.nuclear.priceInCents / 100), description: `Forensic Scan — the deeper Forensic suite, including ${pretty}` },
     };
   }
   if (inWeb || inWp) {

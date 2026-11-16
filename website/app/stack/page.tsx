@@ -1,4 +1,7 @@
 ﻿import Link from "next/link";
+import { readSalesState } from "@/app/lib/sales-state";
+import { tierPrice } from "@/app/lib/format-price";
+import { PaidOnly } from "@/app/components/ScanCta";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { Card, Stat, Callout } from "../components/v2";
@@ -14,9 +17,9 @@ import { siteUrl } from "@/app/lib/site-url";
 
 export const metadata = {
   alternates: { canonical: siteUrl("/stack") },
-  title: `One team, three products — GateTest · Gluecron · ${PLATFORM_NAME}`,
+  title: `One team, three products — GateTest · Merjax · ${PLATFORM_NAME}`,
   description:
-    `GateTest audits your code and your site. Gluecron hosts your git. ${PLATFORM_NAME} tells you when something breaks. All built by the same team. Use whichever solves your problem.`,
+    `GateTest audits your code and your site. Merjax hosts your git. ${PLATFORM_NAME} tells you when something breaks. All built by the same team. Use whichever solves your problem.`,
 };
 
 export default function StackPage() {
@@ -28,7 +31,7 @@ export default function StackPage() {
           <>
             GateTest gates it.
             <br />
-            Gluecron hosts it.
+            Merjax hosts it.
             <br />
             <span className="text-accent">{PLATFORM_NAME} runs it.</span>
           </>
@@ -47,12 +50,12 @@ export default function StackPage() {
               Scan a repo free
             </Link>
             <a
-              href="https://gluecron.com"
+              href="https://merjax.com"
               target="_blank"
               rel="noopener noreferrer"
               className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
             >
-              Visit Gluecron <span aria-hidden="true" className="ml-1">→</span>
+              Visit Merjax <span aria-hidden="true" className="ml-1">→</span>
             </a>
           </>
         }
@@ -83,7 +86,7 @@ export default function StackPage() {
               <p className="text-base text-foreground leading-relaxed mb-4 font-medium">{p.tagline}</p>
               <p className="text-sm text-foreground-secondary leading-relaxed mb-6">{p.body}</p>
               <ul className="text-sm text-foreground-secondary space-y-2 mb-6">
-                {p.bullets.map((b) => (
+                {p.bullets.flatMap((b) => (typeof b === "string" ? [b] : readSalesState() === "open" ? [b.paid] : [])).map((b) => (
                   <li key={b} className="flex items-start gap-2">
                     <span className="text-accent mt-0.5 font-bold" aria-hidden="true">✓</span>
                     <span>{b}</span>
@@ -122,7 +125,7 @@ export default function StackPage() {
           </p>
           <p>
             So we built three small products that share a philosophy but not a billing surface.
-            Use GateTest without ever signing up for Gluecron. Use {PLATFORM_NAME} without ever touching
+            Use GateTest without ever signing up for Merjax. Use {PLATFORM_NAME} without ever touching
             GateTest. Or use all three. The choice stays yours.
           </p>
           <p>
@@ -164,9 +167,9 @@ export default function StackPage() {
                 genuine bugs the customer fixed
               </li>
             </ul>
-            <p className="text-sm text-foreground-secondary mb-4">
-              From $29 per scan &mdash; no subscription required.
-            </p>
+            <PaidOnly><p className="text-sm text-foreground-secondary mb-4">
+              From {tierPrice("quick")} per scan &mdash; per-scan tiers need no subscription.
+            </p></PaidOnly>
             <p className="text-xs text-foreground-secondary italic mb-6">
               Runs on GitHub or any CI you already use.
             </p>
@@ -178,7 +181,7 @@ export default function StackPage() {
           </Card>
 
           <Card className="p-6 flex flex-col">
-            <h3 className="font-display font-bold text-lg text-foreground mb-2">Gluecron</h3>
+            <h3 className="font-display font-bold text-lg text-foreground mb-2">Merjax <span className="text-sm font-normal text-muted">(formerly Gluecron)</span></h3>
             <p className="text-sm font-semibold text-foreground mb-3">
               Git hosting with the gate on every push.
             </p>
@@ -190,12 +193,12 @@ export default function StackPage() {
             </p>
             <div className="mt-auto">
               <a
-                href="https://gluecron.com"
+                href="https://merjax.com"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
               >
-                Visit Gluecron <span aria-hidden="true">→</span>
+                Visit Merjax <span aria-hidden="true">→</span>
               </a>
             </div>
           </Card>
@@ -240,8 +243,8 @@ export default function StackPage() {
       <Section alt narrow title="Better together (optional)">
         <ul className="text-sm text-foreground-secondary space-y-4">
           <Card as="li" className="p-5">
-            <span className="font-semibold text-foreground">Add GateTest to Gluecron:</span>{" "}
-            a push to a Gluecron repo lands on the same Signal Bus queue GateTest already scans
+            <span className="font-semibold text-foreground">Add GateTest to Merjax:</span>{" "}
+            a push to a Merjax repo lands on the same Signal Bus queue GateTest already scans
             from for GitHub &mdash; the same checks on the diff, wherever the code lives.
           </Card>
           <Card as="li" className="p-5">
@@ -258,7 +261,7 @@ export default function StackPage() {
         </ul>
         <div className="mt-6">
           <Callout tone="accent">
-            Not built yet: there is no single login or shared console across GateTest, Gluecron
+            Not built yet: there is no single login or shared console across GateTest, Merjax
             and {PLATFORM_NAME}. Each keeps its own sign-in, its own dashboard and its own bill
             today.
           </Callout>
@@ -270,7 +273,7 @@ export default function StackPage() {
 
 const STEPS = [
   { name: "GateTest gates it", does: `${siteStats.modules.total} modules on every push. Failing scans block the merge; paid tiers open the fix PR.` },
-  { name: "Gluecron hosts it", does: "A git host built for AI agents — repos, branches, PRs and webhooks the way an agent expects them." },
+  { name: "Merjax hosts it", does: "A git host built for AI agents — repos, branches, PRs and webhooks the way an agent expects them." },
   { name: `${PLATFORM_NAME} runs it`, does: "Scheduled jobs and background work at the edge, with zero infrastructure to manage." },
 ];
 
@@ -284,7 +287,7 @@ const PRODUCTS = [
       `QA + security audit for your codebase OR your live website. ${siteStats.modules.total} modules covering security, performance, accessibility, SEO, supply chain, AI safety. Pay per scan, not per seat.`,
     bullets: [
       "Free preview shows your top issues — no card, no signup",
-      "Pay-per-scan from $29 — no subscription required",
+      { paid: `Pay-per-scan from ${tierPrice("quick")} — per-scan tiers need no subscription` },
       "Same engine scans your code AND your live URL",
       "Plain-language report you can hand to anyone",
     ],
@@ -293,19 +296,19 @@ const PRODUCTS = [
     highlighted: true,
   },
   {
-    name: "Gluecron",
+    name: "Merjax",
     badge: "Gc",
     badgeColor: "bg-indigo-500",
     tagline: "The git host built for AI agents.",
     body:
-      "A git host designed from day one for the era when most of the code is being written by AI agents. Programmatic webhook API, agent-friendly auth, agent-aware tooling. GateTest scans Gluecron repos first-class through its Signal Bus.",
+      "A git host designed from day one for the era when most of the code is being written by AI agents. Programmatic webhook API, agent-friendly auth, agent-aware tooling. GateTest scans Merjax repos first-class through its Signal Bus.",
     bullets: [
       "Repos, branches, PRs — done the way an agent expects them",
       "Programmatic webhook registration via REST (no clicking through UIs)",
       "PAT auth that just works for agents",
       "No code-AI-training opt-in question because there's no opt-in",
     ],
-    href: "https://gluecron.com",
+    href: "https://merjax.com",
     external: true,
   },
   {

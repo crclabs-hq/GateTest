@@ -1,0 +1,25 @@
+{
+  "_comment": "Curated CI action supply-chain incidents. One entry per action; every entry carries its advisory URL. A reference fires when its tag is in the affected range or its commit is a listed malicious commit; a SHA pin that is not listed stays quiet. Every entry carries source (the advisory URL) and asOf (the date the entry was last checked against it). Add an entry only with the advisory's own affected range.",
+  "entries": [
+    {
+      "action": "tj-actions/changed-files",
+      "cve": "CVE-2025-30066",
+      "asOf": "2026-11-15",
+      "source": "https://cisa.gov/news-events/alerts/2025/03/18/supply-chain-compromise-third-party-github-action-cve-2025-30066",
+      "advisory": "https://github.com/advisories/GHSA-mrrh-fwg8-r2c3",
+      "affectedTagsBefore": "46.0.1",
+      "maliciousShas": ["0e58ed8671d6b60d0890c21b07f8835ace038e67"],
+      "note": "On 2025-03-14 existing version tags were re-pointed to a commit that dumped runner secrets into workflow logs. Advisory: 45.0.7 and earlier affected, patched in 46.0.1."
+    },
+    {
+      "action": "reviewdog/action-setup",
+      "cve": "CVE-2025-30154",
+      "asOf": "2026-11-15",
+      "source": "https://github.com/advisories/GHSA-qmg3-hpqr-gqvc",
+      "advisory": "https://github.com/advisories/GHSA-qmg3-hpqr-gqvc",
+      "affectedTags": ["v1"],
+      "maliciousShas": ["f0d342d24037bb11d26b9bd8496e0808ba32e9ec"],
+      "note": "The v1 tag pointed to a malicious commit on 2025-03-11 between 18:42 and 20:31 UTC; the advisory lists no patched version. The tag was later restored, but a mutable tag cannot prove which commit a past run used."
+    }
+  ]
+}

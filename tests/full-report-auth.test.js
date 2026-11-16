@@ -40,10 +40,14 @@ test('a real paid Stripe session grants fullReport', async () => {
     isAdmin: false,
     sessionId: 'cs_test_paid',
     stripeSecretKey: 'sk_test_x',
+    // Paid is not enough any more: the session must be the website tier, for this site
+    // (tests/paid-session.test.js drives the refusals).
+    capability: 'full_report_web',
+    url: 'https://example.com',
     fetchStripeSession: async (sessionId, key) => {
       assert.equal(sessionId, 'cs_test_paid');
       assert.equal(key, 'sk_test_x');
-      return { payment_status: 'paid' };
+      return { payment_status: 'paid', metadata: { tier: 'web_scan', target_url: 'https://example.com' } };
     },
   });
   assert.equal(result, true);

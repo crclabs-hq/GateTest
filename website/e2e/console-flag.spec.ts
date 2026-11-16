@@ -5,6 +5,11 @@ import { test, expect, type Page } from "@playwright/test";
 // GATETEST_CONSOLE unset and once with GATETEST_CONSOLE=1 (same value exported
 // to this process; the config's server inherits it). A case for the other
 // state is not registered at all (a skip would read as a pass).
+//
+// The legacy shell's landmark is AdminShell.tsx's
+// <aside aria-label="Admin sections">, role complementary (it has been since
+// e361df4f); the spec first asked for a navigation of that name, which never
+// existed, and the admin sign-in 503 hid that until 2026-11-11.
 
 const ON = process.env.GATETEST_CONSOLE === "1";
 const PASSWORD = process.env.GATETEST_ADMIN_PASSWORD;
@@ -21,7 +26,7 @@ if (!ON) test.describe("flag off", () => {
     await signIn(page);
     await page.goto("/admin");
     await expect(page.locator(".mc-root")).toHaveCount(0);
-    await expect(page.getByRole("navigation", { name: "Admin sections" })).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Admin sections" })).toBeVisible();
   });
 
   test("the console routes answer 404", async ({ page }) => {
@@ -44,6 +49,6 @@ if (ON) test.describe("flag on", () => {
     await signIn(page);
     await page.goto("/admin/legacy");
     await expect(page.locator(".mc-root")).toHaveCount(0);
-    await expect(page.getByRole("navigation", { name: "Admin sections" })).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Admin sections" })).toBeVisible();
   });
 });

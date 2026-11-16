@@ -52,13 +52,20 @@ function gatetest_hc_request_scan($api_key, $site_url, $opts = []) {
     }
 
     $response = wp_remote_post(GATETEST_HC_API_BASE . '/api/wp/scan', [
-        'timeout'     => 90, // Server-side scan can take 30-60s.
+        'timeout'     => 60, // = the scan route's maxDuration (60s): never wait longer than it can run.
         'headers'     => $headers,
         'body'        => $body,
         'data_format' => 'body',
     ]);
 
     if (is_wp_error($response)) {
+        $why = $response->get_error_message();
+        if (stripos($why, 'timed out') !== false || stripos($why, 'cURL error 28') !== false) {
+            return new WP_Error(
+                'gatetest_hc_timeout',
+                __('The scan did not finish within 60 seconds, so nothing was checked. Please try again in a few minutes.', 'gatetest-health-check')
+            );
+        }
         return $response;
     }
 

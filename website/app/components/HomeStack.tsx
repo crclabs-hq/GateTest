@@ -2,6 +2,8 @@ import { PLATFORM_NAME, PLATFORM_HOST, PLATFORM_SITE_URL } from "../lib/platform
 import { Stat, Callout, Card } from "./v2";
 import siteStats from "../data/site-stats.json";
 import Link from "next/link";
+import { readSalesState } from "@/app/lib/sales-state";
+import { tierPrice } from "@/app/lib/format-price";
 import { monogram } from "../lib/monogram";
 
 /**
@@ -45,18 +47,18 @@ const PRODUCTS = [
       label: "Free scan on expressjs/express, graded by an independent buyer walk",
     },
     bullets: [
-      "From $29 per scan — no subscription required",
+      { paid: `From ${tierPrice("quick")} per scan — per-scan tiers need no subscription` },
       "69 minutes cut to 9 m 55 s on a real 77-package customer monorepo",
       "Runs on GitHub or any CI you already use",
     ],
   },
   {
-    name: "Gluecron",
-    domain: "gluecron.com",
-    href: "https://gluecron.com",
+    name: "Merjax",
+    domain: "merjax.com",
+    href: "https://merjax.com",
     external: true,
-    ctaLabel: "Visit Gluecron",
-    badge: monogram("Gluecron"),
+    ctaLabel: "Visit Merjax",
+    badge: monogram("Merjax"),
     badgeColor: NEUTRAL_BADGE,
     accent: "from-accent/10 to-transparent",
     tagline: "A git host, with its own CI gate.",
@@ -89,9 +91,9 @@ const PRODUCTS = [
 
 const TOGETHER = [
   {
-    title: "Add GateTest to Gluecron",
+    title: "Add GateTest to Merjax",
     body:
-      "A push to a Gluecron repo lands on the same Signal Bus queue GateTest already scans from for GitHub — the same checks on the diff, wherever the code lives.",
+      "A push to a Merjax repo lands on the same Signal Bus queue GateTest already scans from for GitHub — the same checks on the diff, wherever the code lives.",
   },
   {
     title: `Add GateTest to ${PLATFORM_NAME}`,
@@ -117,7 +119,7 @@ export default function HomeStack() {
             Three products. Each complete on its own.
           </h2>
           <p className="text-muted text-base max-w-2xl mx-auto">
-            GateTest, Gluecron and {PLATFORM_NAME} are built by one team and sold
+            GateTest, Merjax and {PLATFORM_NAME} are built by one team and sold
             separately — buy one, buy all three, or pair one with tools you
             already run. Nothing below needs a sibling product to work.
           </p>
@@ -149,7 +151,7 @@ export default function HomeStack() {
               )}
 
               <ul className="text-xs text-muted space-y-2 mb-6">
-                {p.bullets.map((b) => (
+                {p.bullets.flatMap((b) => (typeof b === "string" ? [b] : readSalesState() === "open" ? [b.paid] : [])).map((b) => (
                   <li key={b} className="flex items-start gap-2">
                     <span className="text-accent mt-0.5 font-bold">✓</span>
                     <span>{b}</span>
@@ -194,7 +196,7 @@ export default function HomeStack() {
           </ul>
           <Callout tone="accent">
             Not built yet: there is no single login or shared console across GateTest,
-            Gluecron and {PLATFORM_NAME}. Each keeps its own sign-in, its own dashboard
+            Merjax and {PLATFORM_NAME}. Each keeps its own sign-in, its own dashboard
             and its own bill today.
           </Callout>
         </div>

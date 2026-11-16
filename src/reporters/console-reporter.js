@@ -13,7 +13,7 @@ const { describeNotChecked } = require('../core/scan-limits');
 const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
-const { budgetBannerLines, modulesLine, emptyScanVerdictLine } = require('../core/gate-status');
+const { budgetBannerLines, modulesLine, emptyScanVerdictLine, licensedNotRunSentence } = require('../core/gate-status');
 const { configIgnoredLine } = require('../core/config-keys');
 const { NEEDS_HISTORY } = require('../core/history-checks');
 const _noiseRemote = require('../core/noise-remote');
@@ -355,6 +355,8 @@ class ConsoleReporter {
       console.log(`${COLORS.dim}  Not checked: ${summary.gitignoreSkip.count} gitignored path(s) skipped (--include-ignored to scan them)${COLORS.reset}`);
     }
     console.log(`  ${modulesLine(summary)}`);
+    const licensedNotRun = licensedNotRunSentence(summary);
+    if (licensedNotRun) console.log(`${COLORS.dim}  ${licensedNotRun}${COLORS.reset}`);
     // "86/89 passed" reads as "the whole engine ran". When a suite
     // deliberately holds a module back, saying so here is the difference
     // between a documented trade-off and a silent coverage cut

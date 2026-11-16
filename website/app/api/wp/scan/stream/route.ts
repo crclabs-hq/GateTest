@@ -70,30 +70,6 @@ interface StreamRequest {
   auth?: { headers?: Record<string, string>; cookie?: string };
 }
 
-interface RawCheck { name: string; severity?: string; passed: boolean; message?: string; verdictSource?: string }
-interface RawResult { module?: string; name?: string; checks?: RawCheck[]; errors?: number; warnings?: number; info?: number; duration?: number; skipped?: string }
-interface RawSummary { results?: RawResult[]; gateStatus?: string; totalErrors?: number; totalWarnings?: number }
-
-interface WebFinding {
-  severity: "error" | "warning" | "info";
-  title: string;
-  body: string;
-  module: string;
-  ruleKey: string;
-  // The Fifty, move 14: 'deterministic' | 'model' | 'mixed' — set once in
-  // scan-finding-translate.js from the raw engine check.
-  verdictSource: "deterministic" | "model" | "mixed";
-}
-
-// Doctrine #4 (one definition, imported) / issue #695: translateFinding
-// used to be a per-route copy (missing the WP-specific branches AND the
-// #687 cross-browser branch); it now lives in scan-finding-translate.js
-// and is imported by all four hosted scan routes (web + wp, JSON + stream).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { translateFinding } = require("@/app/lib/scan-finding-translate") as {
-  translateFinding: (check: { name: string; severity?: string; message?: string; verdictSource?: string }) => WebFinding | null;
-};
-
 export async function POST(req: NextRequest) {
   const _rlWpScan = await _wpScanStreamLimiter.guard(req);
   if (!_rlWpScan.allowed) {
@@ -187,14 +163,17 @@ export async function POST(req: NextRequest) {
         // reported not-checked here where the equivalent web scan of the
         // same URL had them checked.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { fetchLivePage, applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
-          fetchLivePage: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+        const { applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
           applyLiveScanConfig: (
             gt: { config: ({ set?: (k: string, v: unknown) => void; data?: Record<string, unknown> } & Record<string, unknown>) | undefined | null },
             args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
           ) => void;
         };
-        const livePage = await fetchLivePage(targetUrl);
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { fetchLivePageUnderDeadline } = require("@/app/lib/live-scan-deadline") as {
+          fetchLivePageUnderDeadline: (targetUrl: string, opts?: { deadline?: unknown; budgetMs?: number; timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+        };
+        const livePage = await fetchLivePageUnderDeadline(targetUrl);
         // Module-level event forwarding via the new onProgress hook
         const gt = new GateTest(workspace, {
           silent: true,
@@ -231,69 +210,24 @@ export async function POST(req: NextRequest) {
         } else if (gt.config && (gt.config as { data?: Record<string, unknown> }).data) {
           (gt.config as { data: Record<string, unknown> }).data.wpUrl = targetUrl;
         }
-        const summary = (await gt.init().runSuite("wp")) as RawSummary;
+        const summary: unknown = await gt.init().runSuite("wp");
 
-        const allFindings: WebFinding[] = [];
-        for (const r of summary.results || []) {
-          if (!Array.isArray(r.checks)) continue;
-          for (const c of r.checks) {
-            if (c.passed === true) continue;
-            const t = translateFinding(c);
-            if (t) allFindings.push(t);
-          }
-        }
-
+        // ONE three-state builder shared with /api/wp/scan (wp-scan-state.js):
+        // findings, notChecked (module, reason), verdict and the paywall state.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { clusterAndRankUrlFindings } = require("@/app/lib/url-finding-clusterer") as {
-          clusterAndRankUrlFindings: (findings: WebFinding[]) => {
-            clusters: Array<{ ruleKey: string; severity: 'error' | 'warning' | 'info'; title: string; body: string; module: string; count: number; isHighSignal: boolean; verdictSource: 'deterministic' | 'model' | 'mixed' }>;
-            totalIn: number;
-            totalInstances: number;
-            droppedInfo: number;
-          };
+        const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
+          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
         };
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { computeHealthScore } = require("@/app/lib/health-score") as {
-          computeHealthScore: (clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>) => {
-            score: number; grade: 'A' | 'B' | 'C' | 'D' | 'F'; deductions: Array<unknown>; summary: string;
-          };
-        };
-
-        const clusterResult = clusterAndRankUrlFindings(allFindings);
-        const healthScore = computeHealthScore(clusterResult.clusters);
-
-        const PREVIEW_LIMIT = 3;
-        const isPreview = !fullReport;
-        const visible = isPreview ? clusterResult.clusters.slice(0, PREVIEW_LIMIT) : clusterResult.clusters;
-        const findings = visible.map((c) => ({
-          severity: c.severity, title: c.title, body: c.body, module: c.module,
-          ruleKey: c.ruleKey, instanceCount: c.count, highSignal: c.isHighSignal,
-          verdictSource: c.verdictSource,
-        }));
 
         send("complete", {
           scanId,
           targetUrl,
           scannedAt: new Date().toISOString(),
           duration: Date.now() - startTime,
-          healthScore: { score: healthScore.score, grade: healthScore.grade, summary: healthScore.summary },
-          totalFindings: allFindings.length,
-          totalClusters: clusterResult.clusters.length,
-          errorCount: clusterResult.clusters.filter((c) => c.severity === "error").length,
-          warningCount: clusterResult.clusters.filter((c) => c.severity === "warning").length,
-          infoCount: clusterResult.droppedInfo,
-          preview: isPreview,
-          findings,
-          // Honesty flag, the same as /api/web/scan: true when the caller supplied a session.
-          authenticatedScan: Boolean(sanitizedAuth),
+          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth) }),
           // ONE decision with /api/web/scan: dispatch only when fully configured,
           // otherwise an explicit reason code — never a silent default (KI #111).
           runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "wp", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),
-          paywall: isPreview ? {
-            remainingCount: Math.max(0, clusterResult.clusters.length - findings.length),
-            fullReportPriceUsd: 19, fullReportCadence: "one-shot",
-            ctaUrl: "/checkout?tier=wp_health",
-          } : null,
         });
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Unexpected scan failure" });

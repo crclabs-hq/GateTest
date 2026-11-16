@@ -99,6 +99,7 @@ const BaseModule = require('./base-module');
 const { stripStringsAndComments } = require('../core/source-strip');
 const { buildImportGraph, collectSourceFiles } = require('../core/import-graph');
 const { findTestStateLeaks } = require('../core/test-state-leak');
+const { findUnassertedEvidence } = require('./flaky-tests-evidence');
 const { TIGHT_CEILING_MS, CLOCK_READ_SOURCE, CLOCK_READ_RE, hasTightCeiling } = require('../core/wall-clock-ceiling');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
@@ -367,6 +368,7 @@ class FlakyTestsModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104);
     // the test-file predicate is applied on top of it.
@@ -387,8 +389,15 @@ class FlakyTestsModule extends BaseModule {
     });
 
     let issues = 0;
+    this._evidenceNotChecked = [];
     for (const file of files) {
       issues += this._scanFile(file, projectRoot, result);
+    }
+    if (this._evidenceNotChecked.length) {
+      result.addCheck('flaky-tests:evidence-never-asserted:not-checked', true, {
+        severity: 'info',
+        message: `NOT CHECKED: unasserted evidence in ${this._evidenceNotChecked.length} test file(s) that could not be parsed (${this._evidenceNotChecked.slice(0, 3).join(', ')}${this._evidenceNotChecked.length > 3 ? ', ...' : ''})`,
+      });
     }
 
     issues += this._scanSharedState(files, projectRoot, result);
@@ -420,7 +429,8 @@ class FlakyTestsModule extends BaseModule {
     for (const f of leaks.findings) {
       const rel = repoRelative(projectRoot, f.module);
       const tests = f.tests.map((t) => repoRelative(projectRoot, t));
-      n += this._flag(result, `flaky-tests:test-state-leak:${rel}:${f.line}:${f.name}`, {
+      // 'none resets it' is an ABSENCE: the reset may sit in a test file this run never read.
+      n += this._absence(result, this._cfg, `flaky-tests:test-state-leak:${rel}:${f.line}:${f.name}`, {
         severity: 'warning',
         file: rel,
         line: f.line,
@@ -428,7 +438,7 @@ class FlakyTestsModule extends BaseModule {
         suggestion: f.resetFns.length
           ? `Call ${f.resetFns[0]}() in a beforeEach/afterEach in each of those tests.`
           : `Export a reset function (\`${f.name}.clear()\`) and call it in a beforeEach/afterEach, or inject the collection instead of sharing it.`,
-      });
+      }, 'test-state-leak') ? 1 : 0;
     }
     return n;
   }
@@ -447,7 +457,7 @@ class FlakyTestsModule extends BaseModule {
     const rel = repoRelative(projectRoot, file);
     const lines = content.split(/\r?\n/);
     const masked = stripStringsAndComments(content).split(/\r?\n/);
-    let issues = 0;
+    let issues = this._scanEvidence(content, rel, result, masked);
 
     const hasFakeTimers = FAKE_TIMER_HINTS.some((re) => re.test(content));
     const hasNetworkMock = MOCK_NETWORK_HINTS.some((re) => re.test(content));
@@ -699,6 +709,22 @@ class FlakyTestsModule extends BaseModule {
     }
 
     return issues;
+  }
+
+  /** Rule 8: evidence a test collects and never reads (src/modules/flaky-tests-evidence.js). */
+  _scanEvidence(content, rel, result, masked) {
+    const r = findUnassertedEvidence(content, rel, masked.join('\n'));
+    if (!r.checked) (this._evidenceNotChecked || []).push(`${rel}: ${r.reason}`);
+    for (const f of r.findings) {
+      this._flag(result, `flaky-tests:evidence-never-asserted:${rel}:${f.line}`, {
+        severity: 'warning',
+        file: rel,
+        line: f.line,
+        message: `${rel}:${f.line} \`${f.name}\` is filled from a callback and never read, so nothing checks what it recorded.`,
+        suggestion: `Assert on \`${f.name}\` (expect(${f.name}).toEqual([...])) or delete it. If it is read elsewhere, add \`// gatetest-ok: evidence-never-asserted <reason>\`.`,
+      });
+    }
+    return r.findings.length;
   }
 
   _flag(result, name, details) {

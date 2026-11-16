@@ -29,7 +29,9 @@
  */
 
 const { guardedFetch } = require('../core/guarded-fetch');
+const { readBoundedText } = require('../core/bounded-body');
 const BaseModule = require('./base-module');
+const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
 const GET_FINGERPRINT = /XML-RPC server accepts POST requests only/i;
 const POST_FINGERPRINT = /<methodResponse>|<methodCall>|<param>/i;
@@ -49,10 +51,8 @@ class WpXmlrpcExposedModule extends BaseModule {
       || (config && config.targetUrl)
       || (config && config.wpUrl);
     if (!url) {
-      result.addCheck('wp-xmlrpc:no-url', true, {
-        severity: 'info',
-        message: 'wpXmlrpcExposed: no URL provided — skipped (WP-URL mode only)',
-      });
+      addNotChecked(result, 'wp-xmlrpc:no-url',
+        'wpXmlrpcExposed: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');
       return;
     }
 
@@ -84,6 +84,8 @@ class WpXmlrpcExposedModule extends BaseModule {
     let getStatus = 0;
     try {
       const res = await fetchFn(xmlrpcUrl, { method: 'GET', timeoutMs });
+      const blocked = blockedReason(res, false);
+      if (blocked) throw new Error(blocked);
       getStatus = res.status;
       if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
         getSignal = GET_FINGERPRINT.test(res.body);
@@ -108,6 +110,8 @@ class WpXmlrpcExposedModule extends BaseModule {
         body,
         timeoutMs,
       });
+      const blocked = blockedReason(res, false);
+      if (blocked) throw new Error(blocked);
       postStatus = res.status;
       if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
         postSignal = POST_FINGERPRINT.test(res.body);
@@ -133,6 +137,7 @@ class WpXmlrpcExposedModule extends BaseModule {
       if (getFailed && postFailed) {
         result.addCheck('wp-xmlrpc:not-checked', true, {
           severity: 'info',
+          notChecked: true,
           message:
             'wpXmlrpcExposed: NOT CHECKED — both the GET and POST probes failed to complete '
             + `(${xmlrpcUrl} could not be reached). This is not a clean result; xmlrpc.php may `
@@ -204,9 +209,9 @@ class WpXmlrpcExposedModule extends BaseModule {
         body: opts.body,
         signal: ac.signal,
       }, { ...this._egress(), follow: false });
-      let body = '';
-      try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
-      return { status: res.status, body: body.slice(0, 32 * 1024) };
+      // A body that cannot be read in full throws (bounded-body.js): the probe is then reported not checked, never judged on a partial page.
+      const body = await readBoundedText(res, { maxBytes: 32 * 1024, signal: ac.signal });
+      return { status: res.status, body };
     } finally {
       clearTimeout(timer);
     }

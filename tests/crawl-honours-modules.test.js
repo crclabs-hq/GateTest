@@ -49,10 +49,14 @@ const SEO_POOR_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8
 // file's own, so that report is removed with it instead of piling up in /tmp.
 const CLI_TMP_ENV = tempDirEnv(makeTempDir('gt-crawl-cli-tmp-'));
 
+// A non-CI run: every marker src/core/ci-hosts.js `isCiEnvironment` reads is
+// blanked, so the suite behaves the same under GITHUB_ACTIONS=true.
+const NOT_CI = Object.fromEntries(['CI', ...require('../src/core/ci-hosts').CI_ENV_MARKERS].map((k) => [k, '']));
+
 function runCli(args, { env, timeoutMs = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [GATETEST_BIN, ...args], {
-      env: { ...process.env, GATETEST_NO_TELEMETRY: '1', CI: '', ...CLI_TMP_ENV, ...(env || {}) },
+      env: { ...process.env, GATETEST_NO_TELEMETRY: '1', ...NOT_CI, ...CLI_TMP_ENV, ...(env || {}) },
     });
     let stdout = '';
     let stderr = '';

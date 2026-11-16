@@ -112,11 +112,14 @@ describe('all four hosted scan routes call the one shared live-scan-config helpe
   ];
 
   for (const rel of ALL_SCAN_ROUTES) {
-    it(`${rel} imports fetchLivePage + applyLiveScanConfig from the shared module`, () => {
+    it(`${rel} imports the page fetch (under the shared deadline) + applyLiveScanConfig from the shared modules`, () => {
       const src = read(rel);
       assert.match(src, /require\("@\/app\/lib\/live-scan-config"\)/);
-      // The JSON route passes a per-page timeout (issue #768 item 1); the stream route does not.
-      assert.match(src, /fetchLivePage\(targetUrl[,)]/);
+      // Every route fetches through the one deadline helper, which aborts the body read
+      // at the deadline (website/app/lib/live-scan-deadline.js); none calls fetchLivePage bare.
+      assert.match(src, /require\("@\/app\/lib\/live-scan-deadline"\)/);
+      assert.match(src, /fetchLivePageUnderDeadline\(targetUrl[,)]/);
+      assert.doesNotMatch(src, /[^\w]fetchLivePage\(targetUrl/);
       assert.match(src, /applyLiveScanConfig\(gt,\s*\{/);
     });
 

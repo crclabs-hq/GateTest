@@ -104,9 +104,9 @@ test('explorer and chaos skip cleanly when no browser is installed', () => {
     assert.ok(branch, `${file}: could not locate the playwright-unavailable branch`);
 
     assert.ok(
-      /playwright-unavailable/.test(source),
-      `${file}: the unavailable branch should be named *-playwright-unavailable ` +
-        'so it reads as a capability gap, not a defect'
+      /this\._notChecked\(result,\s*\n?\s*'Skipped /.test(source),
+      `${file}: the unavailable branch must be BaseModule#_notChecked with a "Skipped ..." reason ` +
+        'so it reads as a capability gap (NOT CHECKED), not a defect and not a pass'
     );
     assert.ok(
       !/addCheck\(\s*['"`][^'"`]*playwright[^'"`]*['"`]\s*,\s*false/i.test(source),
@@ -128,7 +128,7 @@ test('the skip message never claims the target passed', () => {
   // and on a security scan it is the more dangerous of the two.
   for (const file of ['explorer.js', 'chaos.js']) {
     const source = fs.readFileSync(path.join(MODULES_DIR, file), 'utf8');
-    const skipMessage = /message:\s*\n?\s*'Skipped ([^']*)'/.exec(source);
+    const skipMessage = /this\._notChecked\(result,\s*\n?\s*'Skipped ([^']*)'/.exec(source);
     assert.ok(skipMessage, `${file}: expected a "Skipped ..." capability message`);
     const text = skipMessage[0];
     assert.ok(

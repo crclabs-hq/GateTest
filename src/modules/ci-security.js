@@ -30,6 +30,19 @@
  *     stdout — leaks to logs. Redirected to a file, piped (`docker login
  *     --password-stdin`) or captured (`<(echo …)`, `$(echo …)`) is not
  *     stdout and stays quiet.
+ *   - known-compromised actions (`known-compromised-action`, error): a `uses:`
+ *     reference matching an incident in src/core/data/compromised-actions.json
+ *     (tj-actions/changed-files CVE-2025-30066, reviewdog/action-setup
+ *     CVE-2025-30154); a SHA pin outside the malicious window is quiet
+ *   - cache poisoning (`cache-poisoning`): a cache restore under
+ *     `pull_request_target`, or in a job that publishes / releases / deploys
+ *   - artifact poisoning (`artifact-poisoning`): `workflow_run` + a downloaded
+ *     artifact that is executed or written into GITHUB_ENV / OUTPUT / PATH
+ *   - OIDC in an untrusted context (`oidc-in-untrusted-context`): a
+ *     pwn-request-shaped workflow that also grants `id-token: write`
+ *     Host coverage: the last four exist on GitHub-syntax workflows only
+ *     (GitHub Actions and Gluecron). GitLab, CircleCI, Azure, Bitbucket,
+ *     Buildkite and Woodpecker caches/artifacts/OIDC are NOT checked.
  *   - `continue-on-error: true` on a step that runs `gatetest` —
  *     explicitly forbidden by the Bible (Forbidden #24: never soft-fail
  *     the gate)
@@ -66,6 +79,8 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { discoverCi, KNOWN_HOSTS } = require('../core/ci-hosts');
+const { scanWorkflowAttacks } = require('../core/ci-attacks');
+const { compromisedAction } = require('../core/ci-compromised');
 
 // Pinned short SHA or full SHA — 7-40 hex chars.
 const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
@@ -73,6 +88,68 @@ const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
 // over branch names, but still warn (SHA is the gold standard).
 const TAG_LOOKS_SEMVER = /^v?\d+(\.\d+)*([.-][A-Za-z0-9_.-]+)?$/;
 // Pull-request-target + untrusted checkout is the classic pwn-request.
+const TRIGGER_KEY_RE = /^["']?on["']?\s*:\s*(.*)$/;
+const EVENT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const unquote = (t) => t.trim().replace(/^["']|["']$/g, '');
+
+/** Net open brackets in a flow value; above zero means it continues on the next line. */
+const flowDepth = (text) => [...text].reduce((d, ch) => d + ('[{'.includes(ch) ? 1 : (']}'.includes(ch) ? -1 : 0)), 0);
+
+/** Top-level entries of a flow value (`[a, b]` or `{ a: {}, b: }`); each entry's name is the text before any colon. */
+function flowEvents(value) {
+  const inner = value.replace(/^[[{]/, '').replace(/[\]}]\s*$/, '');
+  const names = [];
+  let depth = 0;
+  let item = '';
+  for (const ch of inner + ',') {
+    if (ch === '[' || ch === '{') depth += 1;
+    if (ch === ']' || ch === '}') depth -= 1;
+    if (ch === ',' && depth === 0) { names.push(unquote(item.split(':')[0])); item = ''; } else item += ch;
+  }
+  return names.filter((n) => EVENT_NAME_RE.test(n));
+}
+
+/**
+ * The event names a workflow's top-level `on:` declares, in all three YAML
+ * forms: scalar (`on: push`), list (flow `[a, b]` or block `- a`) and mapping
+ * (block `a:` keys or flow `{ a: {} }`). One parser, comments stripped; only
+ * the first indent level under `on:` names events, so a nested key never does.
+ */
+function workflowTriggers(lines) {
+  const events = new Set();
+  let inOn = false;
+  let childIndent = -1;
+  let flowBuf = null; // a flow sequence/mapping still open across lines
+  for (const raw of lines) {
+    const line = raw.replace(/(^|\s)#.*$/, '').replace(/\s+$/, '');
+    if (!line.trim()) continue;
+    if (flowBuf !== null) {
+      flowBuf += ' ' + line.trim();
+      if (flowDepth(flowBuf) <= 0) { flowEvents(flowBuf).forEach((e) => events.add(e)); flowBuf = null; }
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      const m = TRIGGER_KEY_RE.exec(line);
+      inOn = Boolean(m);
+      childIndent = -1;
+      const value = m ? m[1].trim() : '';
+      if (/^[[{]/.test(value)) {
+        if (flowDepth(value) > 0) flowBuf = value;
+        else flowEvents(value).forEach((e) => events.add(e));
+      }
+      else if (value) events.add(unquote(value));
+      continue;
+    }
+    if (!inOn) continue;
+    if (childIndent < 0) childIndent = indent;
+    if (indent !== childIndent) continue;
+    const entry = /^-\s*(.*)$/.exec(line.trim()) || /^([^:\s]+)\s*:/.exec(line.trim());
+    if (entry && EVENT_NAME_RE.test(unquote(entry[1]))) events.add(unquote(entry[1]));
+  }
+  return events;
+}
+
 const DANGEROUS_PR_REF = /github\.event\.pull_request\.head\.(sha|ref)|github\.head_ref/;
 
 // Per host: where shell text lives (`keys`), the expansions the host
@@ -196,10 +273,12 @@ class CiSecurityModule extends BaseModule {
     let issues = 0;
 
     let hasPermissionsBlock = false;
-    let hasPullRequestTarget = false;
     let hasCheckoutPrHead = false;
     const host = HOSTS[CiSecurityModule.hostOf(rel)];
     const isGitHubActions = host === HOSTS.github;
+    const triggers = isGitHubActions ? workflowTriggers(lines) : new Set();
+    const hasPullRequestTarget = triggers.has('pull_request_target');
+    let grantsIdToken = false;
     // GITHUB_TOKEN scopes (`permissions:`, actions: read) exist only on GitHub: a Gluecron
     // workflow shares the syntax and every shell rule, but has no such token to narrow.
     const hasGithubToken = isGitHubActions && !/(?:^|\/)\.gluecron\/workflows\//.test(rel);
@@ -248,9 +327,6 @@ class CiSecurityModule extends BaseModule {
       }
 
       // Event triggers
-      if (isGitHubActions && /^\s*pull_request_target\s*:/.test(line)) {
-        hasPullRequestTarget = true;
-      }
       // Downstream workflow trigger — silent-403 footgun if no actions: read.
       if (hasGithubToken && /^\s*workflow_run\s*:/.test(line)) {
         hasWorkflowRunTrigger = true;
@@ -261,10 +337,22 @@ class CiSecurityModule extends BaseModule {
         hasCodeqlSarifUpload = true;
       }
 
+      if (isGitHubActions && /^\s*id-token\s*:\s*write\b/.test(line)) grantsIdToken = true;
+
       // `uses: ...` pinning check
       const usesMatch = trimmed.match(/^(?:-\s*)?uses\s*:\s*['"]?([^'"#\s]+)['"]?/);
       if (usesMatch) {
         const ref = usesMatch[1];
+        const bad = isGitHubActions ? compromisedAction(ref) : null;
+        if (bad) {
+          issues += this._flag(result, `ci-security:known-compromised-action:${rel}:${i + 1}`, {
+            severity: 'error',
+            file: rel,
+            line: i + 1,
+            message: `"${ref}" is a known-compromised action (${bad.entry.cve}): ${bad.why}. ${bad.entry.note}`,
+            suggestion: `Pin to a reviewed commit SHA${bad.entry.affectedTagsBefore ? ` of ${bad.entry.affectedTagsBefore} or later` : ''}, rotate any secret a run with this action could read, and see ${bad.entry.advisory}.`,
+          });
+        }
         // Skip Docker-ref `docker://...` and local paths (`./...`, `./.github/...`)
         if (!/^(docker:|\.\/|\.\.\/)/.test(ref) && ref.includes('@')) {
           const [, version] = ref.split('@');
@@ -421,6 +509,22 @@ class CiSecurityModule extends BaseModule {
         message: `${rel} uses \`pull_request_target\` — runs with write tokens and repo secrets; audit carefully`,
         suggestion: 'Prefer `pull_request` unless you genuinely need PR-write permissions. Never check out the PR head in the same job.',
       });
+    }
+
+    if (hasPullRequestTarget && hasCheckoutPrHead && grantsIdToken) {
+      issues += this._flag(result, `ci-security:oidc-in-untrusted-context:${rel}`, {
+        severity: 'error',
+        file: rel,
+        message: `${rel} grants \`id-token: write\` in a pwn-request-shaped workflow (\`pull_request_target\` + PR head checkout) — fork code can mint cloud OIDC tokens for your trust policy`,
+        suggestion: 'Remove `id-token: write` from any job that runs PR code; mint cloud credentials only in a separate job that never checks out the PR head.',
+      });
+    }
+    if (isGitHubActions) {
+      for (const f of scanWorkflowAttacks(lines, triggers)) {
+        issues += this._flag(result, `ci-security:${f.rule}:${rel}:${f.line}`, {
+          severity: f.severity, file: rel, line: f.line, message: f.message, suggestion: f.suggestion,
+        });
+      }
     }
 
     // Ensure we reference lastRun somewhere so lint doesn't complain.

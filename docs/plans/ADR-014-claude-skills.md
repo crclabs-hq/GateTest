@@ -185,10 +185,8 @@ Ranking is (how often the work happens) × (what a miss costs). Each skill must 
 10. **`design-system`**: enforces DESIGN.md on any `website/app/**` UI change.
     - **Fires on:** a `.tsx`/`.css` diff, "page", "component", "admin view".
     - **Encodes:**
-      - the four-tier elevation tokens, the hairline border and the top-edge highlight;
-      - a 4px or 6px radius and no heavy shadows;
-      - Geist for UI and Geist Mono with `tabular-nums` on every number, SHA and timestamp;
-      - the customer and admin IA split: 36-38px admin rows, slide-over drawers, a blast-radius control on every state change;
+      - the rules of DESIGN.md as it stands on the day the skill is built (rewritten 2026-11-16 for the matte navy look; the 2026-11-02 four-tier greys, 4px to 6px radius and Geist rules this list used to name are retired), read from the file, never restated here: the colour tokens, glass panel and figure row, the radius scale, the type rules, the imagery rules;
+      - the customer and admin IA split: dense ruled admin rows, slide-over drawers, a blast-radius control on every state change;
       - `tests/no-hardcoded-color-literals.test.js`;
       - tokens imported from the code home named in DESIGN.md, never typed.
     - **Prevents:** DESIGN.md defects; Forbidden 19.

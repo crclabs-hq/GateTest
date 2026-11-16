@@ -4,8 +4,10 @@
  */
 
 const BaseModule = require('./base-module');
+const { honoured } = require('../core/inline-markers');
 const { deliberateConsoleReason } = require('../core/console-intent');
 const { readProjectTexts } = require('../core/caller-index');
+const { isPartialTree } = require('../core/tree-coverage');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { splitLines, joinLines } = require('../core/text-lines');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
@@ -46,6 +48,7 @@ class CodeQualityModule extends BaseModule {
   }
 
   async run(result, config) {
+    this._cfg = config; // read by `_repoView` (a caller may sit in an unread file; src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
     const moduleConfig = config.getModuleConfig('codeQuality');
     const thresholds = config.config.thresholds;
@@ -56,6 +59,7 @@ class CodeQualityModule extends BaseModule {
     // Accumulators for grouped findings (file-length, func-length)
     const fileLengthViolations = [];
     const funcLengthViolations = [];
+    let scanned = 0;
 
     for (const file of sourceFiles) {
       const relPath = repoRelative(projectRoot, file);
@@ -66,6 +70,7 @@ class CodeQualityModule extends BaseModule {
         continue;
       }
 
+      scanned += 1;
       const content = fs.readFileSync(file, 'utf-8');
       const lines = content.split(/\r?\n/);
       // Neutralised version for pattern checks — block comments, strings, and
@@ -80,7 +85,7 @@ class CodeQualityModule extends BaseModule {
       this._collectFunctionLengthViolations(relPath, lines, thresholds.maxFunctionLength, funcLengthViolations);
 
       // Check file length — collect violations for grouped summary
-      if (lines.length > thresholds.maxFileLength && !content.includes('quality:file-length-ok')) {
+      if (lines.length > thresholds.maxFileLength && !honoured('quality:file-length-ok', content.includes('quality:file-length-ok'))) {
         fileLengthViolations.push({ file: relPath, lines: lines.length, max: thresholds.maxFileLength });
       }
 
@@ -118,7 +123,16 @@ class CodeQualityModule extends BaseModule {
     }
 
     if (sourceFiles.length === 0) {
-      result.addCheck('code-quality-scan', true, { message: 'No source files to check' });
+      result.addCheck('code-quality-scan', true, { severity: 'info', notApplicable: true, message: 'No source files to check' });
+    } else if (scanned === 0) {
+      result.addCheck('code-quality-scan', true, { severity: 'info', notApplicable: true, message: `All ${sourceFiles.length} source files are under modules.codeQuality.excludePaths` });
+    } else if (Array.isArray(result.checks) && result.checks.length === 0) {
+      // Looked and found nothing: say what was looked at, so a clean tree is a pass with evidence (never an empty run).
+      result.addCheck('quality:scan', true, {
+        severity: 'info',
+        evidence: true,
+        message: `Inspected ${scanned} source file${scanned === 1 ? '' : 's'}: forbidden patterns, function length, file length, commented-out code, unused imports; none found`,
+      });
     }
   }
 
@@ -562,7 +576,7 @@ class CodeQualityModule extends BaseModule {
     if (!projectRoot) return null;
     if (!this._repo || this._repo.root !== projectRoot) {
       let texts = null;
-      this._repo = { root: projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel)))) };
+      this._repo = { root: projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) }))) };
     }
     return this._repo;
   }
@@ -581,7 +595,7 @@ class CodeQualityModule extends BaseModule {
         // silences any forbidden-pattern hit on that line.
         const line = lines[i] || '';
         const prevLine = i > 0 ? (lines[i - 1] || '') : '';
-        if (/\bcode-quality-ok\b/.test(line) || /\bcode-quality-ok\b/.test(prevLine)) continue;
+        if (honoured('code-quality-ok', /\bcode-quality-ok\b/.test(line) || /\bcode-quality-ok\b/.test(prevLine))) continue;
 
         // Use the file-level neutralised view — strings, template literals,
         // regex literals, line comments, AND multi-line block comments have
