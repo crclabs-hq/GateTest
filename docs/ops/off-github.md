@@ -109,6 +109,11 @@ the same `gatetest <step>` lines `action.yml` calls and pins
 One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
 **native** row per workflow born on Gluecron with no GitHub twin. Test-enforced.
 
+Every remote `uses:` in both `.gluecron/workflows/` and `.github/workflows/`
+names a 40-hex commit SHA with a `# vX.Y.Z` comment, never a mutable tag
+(GT-S.4, 2026-11-15); `tests/own-workflows-pinned.test.js` fails on any
+unpinned line. Only `./` local actions are exempt.
+
 | GitHub workflow | Status | Gluecron file | Needs | What it does and what is left |
 |---|---|---|---|---|
 | `action-dogfood.yml` | **stays** | — | — | Runs the public Action (`uses: ./`) the way a GitHub customer does. What it proves is GitHub's runtime and GitHub's PR-comment token, so it only means something on GitHub. |
