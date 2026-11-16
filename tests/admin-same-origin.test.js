@@ -191,7 +191,7 @@ describe('admin logout (DELETE /api/admin/auth) is same-origin only', () => {
     return loadTsRoute('app/api/admin/auth/route.ts', {
       'next/server': { NextResponse: { json: respJson } },
       '@/app/lib/admin-auth': { verifyAdminPassword: () => false, buildAdminClearCookieHeader: () => 'gt_admin=; Max-Age=0' },
-      '@/app/lib/admin-session': { issueAdminSession: async () => null, buildAdminSessionCookieHeader: () => 'gatetest_admin_session=x', buildAdminSessionClearCookieHeader: () => 'gatetest_admin_session=; Max-Age=0', revokeCurrentAdminSession: async () => true },
+      '@/app/lib/admin-session': { issueAdminSession: async () => null, buildAdminSessionCookieHeader: () => 'gatetest_admin_session=x', buildAdminSessionClearCookieHeader: () => 'gatetest_admin_session=; Max-Age=0', revokeCurrentAdminSession: async () => true, customerAdminClearCookieHeader: () => null },
       '@lib/client-ip': { clientIp: () => '1.2.3.4', clientKey: () => '1.2.3.4' },
       '@/app/lib/admin-lockout': { checkLockout: async () => ({ locked: false }), recordFailure: async () => {}, recordSuccess: async () => {}, recordLockedRejection: async () => {}, LOCKOUT_MS: 1 },
       '@/app/lib/password-auth-http': { csrfOk: csrfResult },
