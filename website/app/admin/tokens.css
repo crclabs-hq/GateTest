@@ -185,6 +185,12 @@
   --accent: var(--gt-admin-sky);
   --accent-light: var(--gt-admin-sky);
   --accent-hover: var(--gt-admin-sky);
+  /* bg-panel, text-panel-muted, border-panel-border and the rest of the public panel set. */
+  --panel: var(--gt-admin-panel);
+  --panel-alt: var(--gt-admin-hover);
+  --panel-foreground: var(--gt-admin-ink-1);
+  --panel-muted: var(--gt-admin-ink-2);
+  --panel-border: var(--gt-admin-panel-line);
   --v2-bg: var(--gt-admin-bg);
   --v2-bg-alt: var(--gt-admin-surface-2);
   --v2-fg: var(--gt-admin-ink-1);
