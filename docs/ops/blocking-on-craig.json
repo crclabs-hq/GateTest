@@ -1348,6 +1348,16 @@
       "where": "A reply to any GateTest session",
       "priority": 2,
       "done": false
+    },
+    {
+      "id": "decision-old-design-prs-2026-11-16",
+      "title": "Say what happens to the two white-gloss design pull requests (8576, 8599)",
+      "since": "2026-11-16",
+      "unblocks": "The matte navy look replaces the 12 Nov white-gloss direction those two carry. Left open they can be merged by mistake; 8599 also holds a token-file structure and contrast tests worth reusing.",
+      "step": "Say \"close 8576\" and either \"close 8599\" or \"re-value 8599 to the new tokens\". Recommended: close 8576, re-value 8599 when the public site is built.",
+      "where": "Reply in the session, or close them on Merjax",
+      "priority": 2,
+      "done": false
     }
   ]
 }
