@@ -1358,6 +1358,16 @@
       "where": "Reply in the session, or close them on Merjax",
       "priority": 2,
       "done": false
+    },
+    {
+      "id": "decision-overnight-stack-items-2026-11-16",
+      "title": "Say which stack changes from the overnight brief you want designed (Redis/BullMQ, object storage, search, containers, observability, row-level security, WebSockets)",
+      "since": "2026-11-16",
+      "unblocks": "Each is a new dependency or an architecture change on a system that deploys on every merge, and the rulebook records your opposite decisions (2 Nov: systemd, Caddy, Postgres queue and locks, no Redis without its own decision). The redesign needs none of them, so it is not waiting on this.",
+      "step": "Name the ones you want; each gets an ADR first, then your go to execute. Or say none.",
+      "where": "BLOCKERS.md (PR 8819) lists them; reply in the session",
+      "priority": 3,
+      "done": false
     }
   ]
 }
