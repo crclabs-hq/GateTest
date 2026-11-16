@@ -105,6 +105,8 @@ The denied set is **one list** (`src/core/non-public-ranges.js`: the IANA specia
 
 Each stage is independently reversible: unsetting the flag returns scans to the web process, and the units can be stopped without touching data.
 
+**Interim (2026-11-15): the engine runs on a worker thread of the web process.** Measured 2026-11-15 on production: a hosted engine run (4,000 files, 38 s locally) held the web process's event loop, `POST /api/events/push` waited 20 s and 60 s, and the git host's 60 s merge-gate timeout refused merges. Until stages 2 to 4 land, `runFullEngineOffThread` (`website/app/lib/cli-engine-runner.js`, entry `website/app/lib/engine-thread.js`) runs `runFullEngine` on a `node:worker_threads` Worker, so a scan no longer starves other requests. It needs nothing on the box. It does **not** separate the scanner from the web server: same process, same uid, same memory, same environment (every secret in section 2 is still reachable from scan code), no egress wall, and `fileContents` is copied into the worker (extra memory per concurrent scan). It retires nothing in this ADR: F1 to F6 and every stage above stand as written, and stage 2 replaces this thread with the separate unit.
+
 ## 7. Alternatives rejected
 
 - **The external iptables owner-match proposal as the whole answer.** Right idea, wrong layer to depend on (section 5.1), and it leaves secrets and the database in place; a wall around a process that holds every secret protects the network, not the secrets. Kept, improved and made the second layer.

@@ -17,7 +17,7 @@ When unsure, take the higher severity. A false alarm costs an hour; a missed Sev
 
 1. **Open a record.** One file, `docs/handoff/incident-<date>.md`, written as you go: time (UTC), what was seen, what was done. No secret values in it, ever (names and fingerprints only).
 2. **Stop the bleeding, before investigating.**
-   - **Queue kill switch.** Measured 2026-11-15: no pause flag exists in `website/app/lib` or `scan-queue-store.js` (Known Issue 128). What exists is the box's own units. On `gatetest-1`, as root: `systemctl stop gatetest-queue-drain.service gatetest-tick.timer gatetest-watches.timer`. Nothing else drives `/api/scan/worker/tick`, so no new scan starts. A tick already running finishes or is killed by `systemctl stop gatetest-scan-worker.service` (ADR-010 stage 2, if enabled). Jobs stay in `scan_queue`; nothing is dropped. Undo with `systemctl start` on the same names.
+   - **Queue kill switch.** Measured 2026-11-15: no pause flag exists in `website/app/lib` or `scan-queue-store.js` (Known Issue 129). What exists is the box's own units. On `gatetest-1`, as root: `systemctl stop gatetest-queue-drain.service gatetest-tick.timer gatetest-watches.timer`. Nothing else drives `/api/scan/worker/tick`, so no new scan starts. A tick already running finishes or is killed by `systemctl stop gatetest-scan-worker.service` (ADR-010 stage 2, if enabled). Jobs stay in `scan_queue`; nothing is dropped. Undo with `systemctl start` on the same names.
    - **Close paid checkout** if money is involved: `GATETEST_SALES_PAUSED` is closed unless it is exactly `0` (`website/app/lib/sales-pause.js`).
    - **Stop the AI spend** if a model key is involved: `GATETEST_DAILY_API_BUDGET_USD` caps automatic callers; setting it to a tiny positive value is the fastest ceiling (`website/app/lib/server-spend-guard.js`).
    - **Merjax side:** the host has its own kill switch and credential revocation tools; use them from the owner session, not from a scan.
@@ -62,4 +62,4 @@ The shape, from the Cursor/Fireworks breach (2026-11): a vendor key sat in AI-ag
 
 Quarterly, a Sev 1 tabletop: pick one credential in `docs/ops/credential-inventory.json`, walk steps 2 to 7 without executing the destructive ones, and record how long each took and which step did not work. The result goes into this file's history line below.
 
-- 2026-11-15: runbook written. No drill yet. Measured gap: no scan-queue kill switch (Known Issue 128).
+- 2026-11-15: runbook written. No drill yet. Measured gap: no scan-queue kill switch (Known Issue 129).

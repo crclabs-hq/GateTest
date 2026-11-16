@@ -1,0 +1,17 @@
+{
+  "generatedAt": "2026-11-08T03:13:11.841Z",
+  "sinceDays": 90,
+  "notChecked": [
+    {
+      "input": "finding_dismissals",
+      "reason": "DATABASE_URL is not set, so no finding_dismissals were read"
+    }
+  ],
+  "rulesAnalysed": 0,
+  "recommendations": [],
+  "byKind": {
+    "reviewer-attention": 0,
+    "add-suppression-marker": 0,
+    "downgrade-severity": 0
+  }
+}
