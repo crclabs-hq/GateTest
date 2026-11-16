@@ -43,10 +43,10 @@ AGENT_DIR="/opt/gluecron-runner"
 AGENT_REPO_URL="${GLUECRON_RUNNER_REPO_URL:-https://gluecron.com/ccantynz/Gluecron.com.git}"
 AGENT_SHA="8f02ec1d9a57b6e8dd15a48733a8cfed1d609a24"
 # Same Node pin as scripts/new-box/bootstrap.sh (tests/ci-runner-bootstrap.test.js
-# fails if the two drift). From https://nodejs.org/dist/v22.23.4/SHASUMS256.txt.
-NODE_VERSION="22.23.4"
-NODE_SHA256_X64="1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce"
-NODE_SHA256_ARM64="6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b"
+# fails if the two drift). From https://nodejs.org/dist/v22.23.5/SHASUMS256.txt.
+NODE_VERSION="22.23.5"
+NODE_SHA256_X64="cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
+NODE_SHA256_ARM64="2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09"
 # Bun runs the agent (Gluecron's Dockerfile.runner runs it on oven/bun:1.3). The
 # binary is the npm package @oven/bun-linux-<arch>, integrity from `npm view` on 2026-11-06.
 BUN_VERSION="1.3.9"
