@@ -205,7 +205,7 @@ function stringsOf(ctx, src) {
   ctx.budget.n -= src.length;
   if (ctx.budget.n < 0) return [];
   const out = [];
-  for (const ln of src.split('\n')) {
+  for (const ln of src.split(/\r?\n/)) {
     if (!LOG_LINE_RE.test(ln)) continue;
     const strs = ln.replace(/(^|[^:\w])\/\/.*$/, '$1').match(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g) || [];
     out.push(...strs);

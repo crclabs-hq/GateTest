@@ -328,7 +328,7 @@ function deferredIndex(ctx) {
   promises.forEach((p, i) => { promiseWraps[i + 1] = promiseWraps[i] + (p.wraps ? 1 : 0); });
   ctx.defIdx = {
     regStarts: regs.map((g) => g.start), runEff, reEff,
-    runInside: rangeMin(insideOf(regs, runEff)), reInside: rangeMin(insideOf(regs, reEff)), promiseStarts, promiseWraps,
+    cmdInside: rangeMin(insideOf(regs, runEff)), apiInside: rangeMin(insideOf(regs, reEff)), promiseStarts, promiseWraps,
   };
   return ctx.defIdx;
 }
@@ -380,7 +380,7 @@ function deferredOnly(ctx, f) {
   const ea = lowerBound(d.reEff, f.start); const eb = lowerBound(d.reEff, Math.min(f.end, f.start + 20000));
   const effects = (rb - ra) + (eb - ea);
   if (effects === 0 || effects > 1000) return false;
-  if (Math.min(d.runInside(ra, rb), d.reInside(ea, eb)) < f.start) return false;
+  if (Math.min(d.cmdInside(ra, rb), d.apiInside(ea, eb)) < f.start) return false;
   const pa = lowerBound(d.promiseStarts, f.start); const pb = lowerBound(d.promiseStarts, f.end);
   return d.promiseWraps[pb] - d.promiseWraps[pa] === 0;
 }
