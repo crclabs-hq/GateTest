@@ -111,3 +111,19 @@ test("dashboard page: copy + open-HN buttons present", () => {
   assert.match(src, /handleCopy/);
   assert.match(src, /Open HN reply form/);
 });
+
+test("poller: a poll that throws after the story changed drops its error; one for the current story still sets it (control pair)", () => {
+  const hook = fs.readFileSync(HOOK_PATH, "utf8");
+  const pollFn = hook.slice(hook.indexOf("const poll = useCallback"), hook.indexOf("// Auto-poll loop"));
+  const catchAt = pollFn.indexOf("} catch (err) {");
+  assert.ok(catchAt > 0, "the poll has a catch block");
+  const catchBody = pollFn.slice(catchAt, pollFn.indexOf("} finally"));
+  const guard = catchBody.indexOf("storyRef.current !== storyId");
+  const set = catchBody.indexOf("setError(err instanceof Error");
+  assert.ok(guard >= 0, "the catch drops a stale story's error");
+  assert.ok(set > guard, "the staleness check comes before setError");
+  assert.match(catchBody.slice(guard, set), /return;/, "a stale throw returns without setting an error");
+  // The control: the current story's failure still reaches setError, and the success path keeps its own guard.
+  assert.match(catchBody, /setError\(err instanceof Error \? err\.message : String\(err\)\)/);
+  assert.match(pollFn.slice(0, catchAt), /storyRef\.current !== storyId\) return;/);
+});

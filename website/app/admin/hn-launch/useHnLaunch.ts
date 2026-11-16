@@ -79,6 +79,7 @@ function usePoller(storyId: string, seen: Set<number>, autoPoll: boolean, setErr
       setLastPolledAt(out.data.polledAt || new Date().toISOString());
       setDrafts((prev) => mergeDrafts(prev, out.data.drafts));
     } catch (err) {
+      if (storyRef.current !== storyId) return; // an old story's failure never shows on the new story
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setPolling(false);
