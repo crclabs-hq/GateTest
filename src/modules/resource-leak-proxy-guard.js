@@ -17,8 +17,8 @@
  * UNKNOWN guard protects nothing. Only a small expression grammar is read
  * (literals, identifiers declared earlier in the function, member access,
  * calls of a few pure string/number builtins, ! + - unary, comparison, && ||
- * ?? and ?:). Nothing is executed: a user regex literal is compiled only to
- * test the 17-character scenario string.
+ * ?? and ?:). Nothing is executed, and no text from the scanned file is ever
+ * compiled as a regex: a regex literal in a guard is UNKNOWN.
  */
 
 'use strict';
@@ -54,11 +54,11 @@ function tokenize(src) {
       out.push({ t: 'lit', v: s }); i = j + 1; continue;
     }
     if (ch === '/' && (out.length === 0 || OPERAND_BEFORE.has(out[out.length - 1].t))) {
-      const r = /^\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([gimsuy]*)/.exec(src.slice(i, i + 300));
+      // A regex literal from the scanned file is never compiled (no repository text becomes a pattern):
+      // its value is UNKNOWN, so a guard that rests on it protects nothing.
+      const r = /^\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/[gimsuy]*/.exec(src.slice(i, i + 300));
       if (!r) return null;
-      let re;
-      try { re = new RegExp(r[1], r[2].replace('g', '')); } catch { return null; } // not a regex this grammar reads
-      out.push({ t: 'lit', v: re }); i += r[0].length; continue;
+      out.push({ t: 'lit', v: UNKNOWN }); i += r[0].length; continue;
     }
     const num = /^(?:\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)/i.exec(src.slice(i, i + 40));
     if (num) { out.push({ t: 'lit', v: Number(num[0].replace(/_/g, '')) }); i += num[0].length; continue; }
@@ -72,9 +72,9 @@ function tokenize(src) {
 }
 
 const isPrim = (v) => v === null || v === undefined || ['string', 'number', 'boolean'].includes(typeof v);
-const truth = (v) => (v === UNKNOWN ? UNKNOWN : (v === RESP || v === HEADERS || v instanceof RegExp || Array.isArray(v) ? true : Boolean(v)));
+const truth = (v) => (v === UNKNOWN ? UNKNOWN : (v === RESP || v === HEADERS || Array.isArray(v) ? true : Boolean(v)));
 
-const STRING_METHODS = new Set(['includes', 'startsWith', 'endsWith', 'indexOf', 'toLowerCase', 'toUpperCase', 'trim', 'split', 'slice', 'match', 'toString']);
+const STRING_METHODS = new Set(['includes', 'startsWith', 'endsWith', 'indexOf', 'toLowerCase', 'toUpperCase', 'trim', 'split', 'slice', 'toString']);
 const BUILTINS = {
   Number: (a) => Number(a), parseInt: (a, b) => parseInt(a, b), parseFloat: (a) => parseFloat(a), String: (a) => String(a), Boolean: (a) => Boolean(a),
 };
@@ -118,7 +118,6 @@ function evaluate(src, env, depth) {
     if (obj === UNKNOWN) return UNKNOWN;
     if (obj === RESP) return prop === 'ok' ? true : prop === 'status' ? 200 : prop === 'headers' ? HEADERS : UNKNOWN;
     if (obj === HEADERS) return prop === 'get' ? { method: 'get', self: HEADERS } : UNKNOWN;
-    if (obj instanceof RegExp) return prop === 'test' ? { method: 'test', self: obj } : UNKNOWN;
     if (typeof obj === 'string') {
       if (prop === 'length') return obj.length;
       return STRING_METHODS.has(prop) ? { method: prop, self: obj } : UNKNOWN;
@@ -140,9 +139,7 @@ function evaluate(src, env, depth) {
     if (args.some((a) => a === UNKNOWN)) return UNKNOWN;
     if (fn.builtin) return args.every(isPrim) ? BUILTINS[fn.builtin](...args) : UNKNOWN;
     if (fn.method === 'get' && fn.self === HEADERS) return header(args[0]);
-    if (fn.method === 'test') return typeof args[0] === 'string' ? fn.self.test(args[0]) : UNKNOWN;
     if (typeof fn.self === 'string') {
-      if (fn.method === 'match') return args[0] instanceof RegExp ? fn.self.match(args[0]) : UNKNOWN;
       if (!args.every(isPrim)) return UNKNOWN;
       return String.prototype[fn.method].apply(fn.self, args);
     }

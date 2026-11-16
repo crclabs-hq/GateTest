@@ -143,7 +143,6 @@ function responseVars(t) {
 function lineOf(src, idx) { return src.slice(0, idx).split(/\r?\n/).length; }
 
 const RESP = '(?:Next)?Response';
-const rx = (src, f = '') => new RegExp(src, f);
 const DECL_RE = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*(?::[^=;{}()]{1,200})?=(?![=>])`, 'g');
 
 /** Local declarations, name -> [{ at, init }] in source order; the initializer is read from the raw text. */
@@ -298,10 +297,10 @@ function forwardIn(F, from, to, v, kind, bufs) {
   const seg = F.own.slice(from, to);
   F.budget.n -= seg.length;
   const ve = esc(v);
-  const field = rx(`\\b${ve}\\.(?:status|statusText|headers)\\b(?!\\s*\\.\\s*(?:get|has)\\b)`);
-  const copy = rx(`(?:new\\s+Headers\\s*\\(\\s*|of\\s+|\\.\\.\\.|Object\\.fromEntries\\s*\\(\\s*)${ve}\\.headers\\b|${ve}\\.headers\\.(?:forEach|entries)`).test(seg);
-  const hasBuf = (a) => /\bawait\s/.test(a) || [...bufs].some((b) => rx(`(?<![\\w$.])${esc(b)}(?![\\w$])`).test(a));
-  const re = rx(`\\bnew\\s+${RESP}\\s*\\(`, 'g');
+  const field = new RegExp(`\\b${ve}\\.(?:status|statusText|headers)\\b(?!\\s*\\.\\s*(?:get|has)\\b)`);
+  const copy = new RegExp(`(?:new\\s+Headers\\s*\\(\\s*|of\\s+|\\.\\.\\.|Object\\.fromEntries\\s*\\(\\s*)${ve}\\.headers\\b|${ve}\\.headers\\.(?:forEach|entries)`).test(seg);
+  const hasBuf = (a) => /\bawait\s/.test(a) || [...bufs].some((b) => new RegExp(`(?<![\\w$.])${esc(b)}(?![\\w$])`).test(a));
+  const re = new RegExp(`\\bnew\\s+${RESP}\\s*\\(`, 'g');
   for (let m = re.exec(seg); m; m = re.exec(seg)) {
     const args = callArgs(F, from + m.index + m[0].length - 1);
     if (!args) continue;
@@ -309,8 +308,8 @@ function forwardIn(F, from, to, v, kind, bufs) {
     // Only the init (the second argument) answers with a status or headers; the body may report them as data.
     if (field.test(args[1]) || (copy && /\bheaders\b/.test(args[1])) || args[1].trim() === v) return true;
   }
-  if (rx(`\\breturn\\s+(?:await\\s+)?${ve}\\s*[;)}\\n]`).test(seg)) return true;
-  const ex = rx(`\\.(?:status|writeHead|setHeader|header|set)\\s*\\(\\s*${ve}\\.(?:status|statusCode|headers)\\b[^;]{0,500}`, 'g');
+  if (new RegExp(`\\breturn\\s+(?:await\\s+)?${ve}\\s*[;)}\\n]`).test(seg)) return true;
+  const ex = new RegExp(`\\.(?:status|writeHead|setHeader|header|set)\\s*\\(\\s*${ve}\\.(?:status|statusCode|headers)\\b[^;]{0,500}`, 'g');
   for (let m = ex.exec(seg); m; m = ex.exec(seg)) {
     if (hasBuf(m[0]) && !(kind === 'json' && JSON_REENCODE.test(m[0].replace(/^\.\w+\s*\(/, '')))) return true;
   }
@@ -339,14 +338,14 @@ function bufferingFindings(F, vars) {
   for (const { name: v, at } of vars) {
     const ve = esc(v);
     const clones = [];
-    const cre = rx(`(?:const|let|var)\\s+(${ID})\\s*=\\s*${ve}\\.clone\\s*\\(\\s*\\)`, 'g');
+    const cre = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*${ve}\\.clone\\s*\\(\\s*\\)`, 'g');
     for (let c = cre.exec(own); c; c = cre.exec(own)) clones.push(esc(c[1]));
-    const read = rx(`\\bawait\\s+(${[ve, ...clones].join('|')})\\.(${READS})\\s*\\(`, 'g');
+    const read = new RegExp(`\\bawait\\s+(${[ve, ...clones].join('|')})\\.(${READS})\\s*\\(`, 'g');
     for (let m = read.exec(own); m; m = read.exec(own)) {
       if (F.budget.n < 0) return hits;
       if (m.index < at || guarded(F, at, m.index, v)) continue;
       const bufs = new Set();
-      const bre = rx(`(?:const|let|var)\\s+(${ID})\\s*=\\s*await\\s+${esc(m[1])}\\.(?:${READS})`, 'g');
+      const bre = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*await\\s+${esc(m[1])}\\.(?:${READS})`, 'g');
       for (let b = bre.exec(own); b; b = bre.exec(own)) bufs.add(b[1]);
       if (!forwardedAfter(F, m.index, v, m[2], bufs)) continue;
       hits.push(m.index);
@@ -390,13 +389,13 @@ function onErrorPath(t, at) {
 
 function timerUncleared(F, full, ctl) {
   const { own, S } = F;
-  const re = rx(`(?:(?:const|let|var)\\s+(${ID})\\s*=\\s*)?setTimeout\\s*\\(`, 'g');
+  const re = new RegExp(`(?:(?:const|let|var)\\s+(${ID})\\s*=\\s*)?setTimeout\\s*\\(`, 'g');
   for (let m = re.exec(own); m; m = re.exec(own)) {
     const open = m.index + m[0].length - 1;
     const close = S.pair[open];
-    if (close < 0 || !rx(`\\b${esc(ctl)}\\.abort\\b`).test(own.slice(open, close))) continue;
+    if (close < 0 || !new RegExp(`\\b${esc(ctl)}\\.abort\\b`).test(own.slice(open, close))) continue;
     if (!m[1]) return true;
-    const cre = rx(`clearTimeout\\s*\\(\\s*${esc(m[1])}\\b`, 'g');
+    const cre = new RegExp(`clearTimeout\\s*\\(\\s*${esc(m[1])}\\b`, 'g');
     for (let c = cre.exec(full); c; c = cre.exec(full)) {
       F.budget.n -= c.index;
       if (!onErrorPath(full, c.index)) return false;
@@ -424,8 +423,8 @@ function readerLoopForwards(F) {
 function streamedOnward(F, r) {
   const { own } = F;
   const re = esc(r);
-  return rx(`\\bnew\\s+${RESP}\\s*\\(\\s*${re}\\.body\\b|\\b${re}\\.body\\??\\.pipeTo\\s*\\(|\\breturn\\s+(?:await\\s+)?${re}\\.body\\??\\.pipeThrough\\s*\\(|Readable\\.fromWeb\\s*\\(\\s*${re}\\.body|\\.(?:send|write)\\s*\\(\\s*${re}\\.body\\b`).test(own)
-    || (rx(`\\b${re}\\.body\\??\\.getReader\\s*\\(`).test(own) && readerLoopForwards(F));
+  return new RegExp(`\\bnew\\s+${RESP}\\s*\\(\\s*${re}\\.body\\b|\\b${re}\\.body\\??\\.pipeTo\\s*\\(|\\breturn\\s+(?:await\\s+)?${re}\\.body\\??\\.pipeThrough\\s*\\(|Readable\\.fromWeb\\s*\\(\\s*${re}\\.body|\\.(?:send|write)\\s*\\(\\s*${re}\\.body\\b`).test(own)
+    || (new RegExp(`\\b${re}\\.body\\??\\.getReader\\s*\\(`).test(own) && readerLoopForwards(F));
 }
 
 function timeoutFindings(F, full, vars) {
@@ -439,7 +438,7 @@ function timeoutFindings(F, full, vars) {
     const id = /^([A-Za-z_$][\w$]*)(?:\.signal)?$/.exec(expr);
     let bad = timeoutish(expr);
     if (!bad && id) {
-      const asg = rx(`\\b${esc(id[1])}\\s*=\\s*([^;]{1,500});`).exec(own);
+      const asg = new RegExp(`\\b${esc(id[1])}\\s*=\\s*([^;]{1,500});`).exec(own);
       bad = !!asg && timeoutish(asg[1]);
       if (!bad && asg && /new\s+AbortController\b/.test(asg[1])) bad = timerUncleared(F, full, id[1]);
     }
