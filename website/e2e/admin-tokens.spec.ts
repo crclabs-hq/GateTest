@@ -616,6 +616,22 @@ test.describe("admin tokens: the walk's own controls", () => {
 
 test.describe("admin tokens: one dark palette, the shell, Schibsted Grotesk, no theme control", () => {
 
+  test("dark only: an OS that prefers light still gets the navy ground, and there is no theme control or stored choice", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    // The retired key must be inert: a stale value in a returning visitor's browser changes nothing.
+    await page.addInitScript(() => localStorage.setItem("gatetest-admin-theme", "light"));
+    await signIn(page);
+    await page.goto("/admin");
+    await settle(page);
+
+    await expect(page.locator("html"), "no theme attribute is ever stamped on the page").not.toHaveAttribute("data-theme", /.*/);
+    await expect(page.getByRole("radiogroup", { name: "Theme" }), "the System / White / Black toggle is retired").toHaveCount(0);
+    const ground = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--gt-admin-navy-0").trim());
+    expect(hue.parseColor(ground), `--gt-admin-navy-0 = ${JSON.stringify(ground)}`).toEqual(designColour("--navy-0"));
+    const root = await page.evaluate(() => getComputedStyle(document.querySelector(".gt-admin-root")!).backgroundImage);
+    expect(root).toMatch(/rgb\(3, 8, 26\)/);
+  });
+
   test("computed tokens equal DESIGN.md's dark-surface table; the shell is the matte navy look; type is Schibsted Grotesk", async ({ page }) => {
     await signIn(page);
     await page.goto("/admin/health");
@@ -630,62 +646,27 @@ test.describe("admin tokens: one dark palette, the shell, Schibsted Grotesk, no 
     // writes `#fff` for `#ffffff` (3 failures under `next start`, 2026-10-24).
     for (const [designName, value] of Object.entries(DESIGN.dark)) {
       const name = hue.adminTokenName(designName);
-      const got = hue.parseColor(computed[name]);
-      expect(got, `${name} = ${JSON.stringify(computed[name])}`).not.toBeNull();
-      const want = hue.parseColor(value)!;
-      for (const k of ["r", "g", "b", "a"] as const) expect(got![k], `${name}.${k}`).toBeCloseTo(want[k], 2);
+      const bytes = (c: ReturnType<typeof hue.parseColor>) => (c ? [c.r, c.g, c.b].map((v) => Math.round(v * 255)).concat(Math.round(c.a * 100)) : null);
+      expect(bytes(hue.parseColor(computed[name])), `${name} = ${JSON.stringify(computed[name])}`).toEqual(bytes(hue.parseColor(value)));
     }
 
-    const shell = await page.evaluate(() => {
-      const rail = document.querySelector(".gt-admin-sidebar")!;
-      const root = document.querySelector(".gt-admin-root")!;
-      const bar = document.querySelector(".gt-admin-topbar")!;
-      const current = document.querySelector('.gt-admin-nav-link[aria-current="page"]')!;
-      const card = document.querySelector(".gt-admin-card, .gt-admin-liveops");
-      return {
-        rail: getComputedStyle(rail).backgroundColor,
-        canvas: getComputedStyle(root).backgroundImage,
-        bar: getComputedStyle(bar).backgroundColor,
-        barBlur: getComputedStyle(bar).backdropFilter,
-        navBg: getComputedStyle(current).backgroundColor,
-        navColor: getComputedStyle(current).color,
-        card: card ? { radius: getComputedStyle(card).borderTopLeftRadius, blur: getComputedStyle(card).backdropFilter } : null,
-        colorScheme: getComputedStyle(root).colorScheme,
-        font: getComputedStyle(root).fontFamily,
-        schibstedLoaded: [...document.fonts].some((f) => /schibsted/i.test(f.family) && f.status === "loaded"),
-        geistMonoLoaded: [...document.fonts].some((f) => /geist[ _]?mono/i.test(f.family)),
-      };
-    });
-    expect(shell.canvas, "the canvas is the navy-0 to navy-1 gradient").toMatch(/linear-gradient\(.*rgb\(3, 8, 26\).*rgb\(4, 16, 46\)/);
-    expect(shell.rail, "the rail is a quiet translucent strip, not an opaque sidebar").toMatch(/^rgba\(255, 255, 255, 0\.03\d*\)$/);
-    expect(shell.bar, "the top bar is translucent navy").toMatch(/^rgba\(3, 8, 26, 0\.7\d*\)$/);
-    expect(shell.barBlur).toMatch(/blur/);
-    expect(shell.navBg, "the current nav item is the blue tint").toMatch(/^rgba\(61, 116, 245, 0\.2\d*\)$/);
-    expect(shell.navColor, "with white text").toBe("rgb(255, 255, 255)");
-    if (shell.card) {
-      expect(shell.card.radius, "panels are 20px").toBe("20px");
-      expect(shell.card.blur).toMatch(/blur/);
+    const style = (selector: string, prop: string, pseudo = "") =>
+      page.evaluate(([sel, name, ps]) => getComputedStyle(document.querySelector(sel)!, ps || null).getPropertyValue(name), [selector, prop, pseudo] as const);
+    expect(await style(".gt-admin-root", "background-image"), "the canvas is the navy-0 to navy-1 gradient").toMatch(/linear-gradient\(.*rgb\(3, 8, 26\).*rgb\(4, 16, 46\)/);
+    expect(await style(".gt-admin-sidebar", "background-color"), "the rail is a quiet translucent strip, not an opaque sidebar").toMatch(/^rgba\(255, 255, 255, 0\.03\d*\)$/);
+    expect(await style(".gt-admin-topbar", "background-color"), "the top bar is translucent navy").toMatch(/^rgba\(3, 8, 26, 0\.7\d*\)$/);
+    expect(await style(".gt-admin-topbar", "backdrop-filter"), "with a blur behind it").toMatch(/blur/);
+    expect(await style('.gt-admin-nav-link[aria-current="page"]', "background-color"), "the current nav item is the blue tint").toMatch(/^rgba\(61, 116, 245, 0\.2\d*\)$/);
+    expect(await style('.gt-admin-nav-link[aria-current="page"]', "color"), "with white text").toBe("rgb(255, 255, 255)");
+    expect(await style(".gt-admin-root", "color-scheme")).toBe("dark");
+    expect((await style(".gt-admin-root", "font-family")).toLowerCase(), "the admin text is Schibsted Grotesk, never Geist").toMatch(/^schibsted(?!.*geist)/);
+    const loaded = await page.evaluate(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.toLowerCase()));
+    expect(loaded.some((f) => f.includes("schibsted")), `a Schibsted Grotesk face actually loaded (${loaded.join(", ")})`).toBe(true);
+    expect(await page.evaluate(() => [...document.fonts].some((f) => /geist[ _]?mono/i.test(f.family))), "Geist Mono is declared for data").toBe(true);
+    const panels = page.locator(".gt-admin-card, .gt-admin-liveops");
+    if ((await panels.count()) > 0) {
+      expect(await panels.first().evaluate((el) => getComputedStyle(el).borderTopLeftRadius), "panels are 20px").toBe("20px");
+      expect(await panels.first().evaluate((el) => getComputedStyle(el).backdropFilter), "and frosted").toMatch(/blur/);
     }
-    expect(shell.colorScheme).toBe("dark");
-    expect(shell.font.toLowerCase()).toContain("schibsted");
-    expect(shell.font.toLowerCase()).not.toContain("geist");
-    expect(shell.schibstedLoaded, "a Schibsted Grotesk face actually loaded").toBe(true);
-    expect(shell.geistMonoLoaded, "Geist Mono is declared for data").toBe(true);
-  });
-
-  test("dark only: an OS that prefers light still gets the navy ground, and there is no theme control or stored choice", async ({ page }) => {
-    await page.emulateMedia({ colorScheme: "light" });
-    // The retired key must be inert: a stale value in a returning visitor's browser changes nothing.
-    await page.addInitScript(() => localStorage.setItem("gatetest-admin-theme", "light"));
-    await signIn(page);
-    await page.goto("/admin");
-    await settle(page);
-
-    await expect(page.locator("html")).not.toHaveAttribute("data-theme", /.*/);
-    await expect(page.getByRole("radiogroup", { name: "Theme" }), "the System / White / Black toggle is retired").toHaveCount(0);
-    const ground = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--gt-admin-navy-0").trim());
-    expect(hue.parseColor(ground), `--gt-admin-navy-0 = ${JSON.stringify(ground)}`).toEqual(designColour("--navy-0"));
-    const root = await page.evaluate(() => getComputedStyle(document.querySelector(".gt-admin-root")!).backgroundImage);
-    expect(root).toMatch(/rgb\(3, 8, 26\)/);
   });
 });

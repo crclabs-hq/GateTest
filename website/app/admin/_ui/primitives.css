@@ -1,8 +1,10 @@
 /**
  * Styles for website/app/admin/_ui — the shared primitives
- * (docs/admin-audit/05-synthesis.md §2). Tokens only (tokens.css); no
- * colour literal, no hue. Failed = a 2 px ink rule. Cannot tell = dashed /
- * hatched. The accent appears only on the pass mark.
+ * (docs/admin-audit/05-synthesis.md §2), on the DESIGN.md palette (2026-11-16).
+ * Tokens only (tokens.css); no colour literal. Passed = the blue mark. A
+ * finding (blocker, high, failed) = the amber mark and a 2 px amber rule; a
+ * warning (medium) = the warn mark. Cannot tell = dashed / hatched, never a
+ * hue. Amber appears only under those finding selectors.
  */
 
 .gt-sr-only {
@@ -26,7 +28,11 @@
 }
 .gt-mk[data-mark="low"],
 .gt-mk[data-mark="notrun"] { color: var(--gt-admin-ink-3); }
-.gt-mk[data-mark="pass"] { color: var(--gt-admin-accent); }
+.gt-mk[data-mark="pass"] { color: var(--gt-admin-blue-mark); }
+.gt-mk[data-mark="blocker"],
+.gt-mk[data-mark="high"],
+.gt-mk[data-mark="failed"] { color: var(--gt-admin-found); }
+.gt-mk[data-mark="medium"] { color: var(--gt-admin-warn); }
 
 .gt-sev { display: inline-flex; align-items: center; gap: 6px; }
 .gt-sev[data-mark="blocker"],
@@ -57,9 +63,12 @@
 
 /* ---- panels: three read states ---------------------------------------- */
 .gt-panel {
-  background: var(--gt-admin-surface);
-  border: 1px solid var(--gt-admin-line);
-  border-radius: var(--gt-admin-radius-lg);
+  background: var(--gt-admin-panel);
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-panel);
+  box-shadow: var(--gt-admin-glass-shadow);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -69,7 +78,7 @@
 }
 .gt-panel[data-state="cannot-tell"] { border-style: dashed; border-color: var(--gt-admin-line-strong); }
 .gt-panel-h { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; padding: 12px 16px 8px; }
-.gt-panel-h h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+.gt-panel-h h2 { margin: 0; font-size: 15.5px; line-height: 20px; font-weight: 600; }
 .gt-read-stamp {
   margin-left: auto;
   display: inline-flex;
@@ -91,8 +100,8 @@
 }
 
 .gt-fail {
-  border-left: 2px solid var(--gt-admin-ink-1);
-  background: var(--gt-admin-surface-2);
+  border-left: 2px solid var(--gt-admin-found);
+  background: var(--gt-admin-found-fill);
   padding: 10px 12px;
   border-radius: 0 var(--gt-admin-radius-md) var(--gt-admin-radius-md) 0;
 }
@@ -119,7 +128,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
   background: var(--gt-admin-surface);
-  border: 1px solid var(--gt-admin-line);
+  border: 1px solid var(--gt-admin-panel-line);
   border-radius: var(--gt-admin-radius-lg);
   overflow: hidden;
 }
@@ -153,7 +162,7 @@ a.gt-stat:hover { background: var(--gt-admin-surface-2); }
 .gt-stat[data-state="cannot-tell"] {
   background: repeating-linear-gradient(135deg, var(--gt-admin-surface) 0 6px, var(--gt-admin-surface-2) 6px 8px);
 }
-.gt-stat[data-state="failed"] { box-shadow: inset 2px 0 0 var(--gt-admin-ink-1), 1px 0 0 var(--gt-admin-line), 0 1px 0 var(--gt-admin-line); }
+.gt-stat[data-state="failed"] { box-shadow: inset 2px 0 0 var(--gt-admin-found), 1px 0 0 var(--gt-admin-line), 0 1px 0 var(--gt-admin-line); }
 
 
 /* ---- page header, grid, key/value -------------------------------------- */
@@ -178,16 +187,19 @@ a.gt-stat:hover { background: var(--gt-admin-surface-2); }
 
 /* ---- verdict headline (rule zero) --------------------------------------- */
 .gt-verdict {
-  background: var(--gt-admin-surface);
-  border: 1px solid var(--gt-admin-line);
-  border-radius: var(--gt-admin-radius-lg);
+  background: var(--gt-admin-panel);
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-panel);
+  box-shadow: var(--gt-admin-glass-shadow);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
   padding: 14px 16px 16px;
   color: var(--gt-admin-ink-1);
   min-height: 24px;
 }
 .gt-verdict[data-verdict="cannot-tell"] { border-style: dashed; border-color: var(--gt-admin-line-strong); }
 .gt-verdict[data-verdict="read-failed"],
-.gt-verdict[data-verdict="not-running"] { box-shadow: inset 2px 0 0 var(--gt-admin-ink-1); }
+.gt-verdict[data-verdict="not-running"] { box-shadow: inset 2px 0 0 var(--gt-admin-found); }
 .gt-verdict-lbl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
 .gt-verdict-stamp { margin-left: auto; order: 3; }
 .gt-verdict-how summary { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; min-height: 24px; display: inline-flex; align-items: center; }

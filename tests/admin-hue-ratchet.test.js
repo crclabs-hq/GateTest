@@ -98,6 +98,8 @@ function sameColour(a, b) {
   return ['r', 'g', 'b', 'a'].every((k) => Math.abs(x[k] - y[k]) < 1 / 512);
 }
 
+assert.ok(rootBlock, 'tokens.css must keep its one :root palette block');
+
 const AMBER_USE = /var\(--gt-admin-(?:found|found-ink|found-fill|found-line|warn)\)/;
 // Status words from globals.css the admin re-points at the amber family.
 const STATUS_ALIAS = /^--(?:danger|color-danger|warning|color-warning|v2-bad|v2-warn)$/;
@@ -227,6 +229,7 @@ describe('token contract (website/app/admin/tokens.css)', () => {
       assert.ok(mine, `${hue.adminTokenName(name)} is missing from tokens.css`);
       assert.ok(sameColour(mine, value), `${hue.adminTokenName(name)}: tokens.css has ${mine}, DESIGN.md has ${value}`);
     }
+    assert.doesNotMatch(tokensCss, /prefers-color-scheme|data-theme/, 'no second theme block: the OS preference cannot change the palette');
   });
 
   it('control: a drifted value is caught by the same comparison', () => {
@@ -242,8 +245,7 @@ describe('token contract (website/app/admin/tokens.css)', () => {
       const src = read(file);
       assert.doesNotMatch(src, /data-theme/, `${rel(file)} must not switch on data-theme`);
       assert.doesNotMatch(src, /prefers-color-scheme/, `${rel(file)} must not branch on the OS scheme`);
-      // theme-script.ts is the retired key's one named constant (pinned below), never a read.
-      if (rel(file) !== 'theme-script.ts') assert.doesNotMatch(src, /gatetest-admin-theme/, `${rel(file)} must not read the retired theme key`);
+      assert.doesNotMatch(src, /gatetest-admin-theme/, `${rel(file)} must not read the retired theme key`);
       assert.doesNotMatch(src, /--gt-admin-color-scheme/, `${rel(file)} still names the retired scheme token`);
     }
     assert.match(tokensCss, /\.gt-admin-scope \{[^}]*color-scheme:\s*dark;/);
@@ -410,6 +412,16 @@ describe('token contract (website/app/admin/tokens.css)', () => {
       assert.match(rule, /color:\s*var\(--gt-admin-navy-2\)/, sel);
       assert.doesNotMatch(rule, /accent|sky|found|warn|blue/, `${sel} must not borrow a colour role`);
     }
+    // The secrets panel's own primary button follows the same rule, through tokens.
+    const secrets = rel => read(ADMIN, ...rel.split('/'));
+    const gs = body(secrets('secrets/secrets.css'), '.gs-btn.primary');
+    assert.match(gs, /background:\s*var\(--gt-admin-white\)/);
+    assert.match(gs, /color:\s*var\(--gt-admin-navy-2\)/);
+    assert.doesNotMatch(gs, /accent|sky|found|warn|blue/);
+    assert.match(body(secrets('secrets/secrets.css'), '.gs-btn'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
+    // Passed marks are the blue mark, not the accent alias (DESIGN.md: blue means passed).
+    assert.match(secrets('_ui/primitives.css'), /\.gt-mk\[data-mark="pass"\] \{ color: var\(--gt-admin-blue-mark\); \}/);
+    assert.match(secrets('secrets/secrets.css'), /\.gs-mark\.dot\.accent \{ background: var\(--gt-admin-blue-mark\); \}/);
     assert.match(body(tokensCss, '.gt-admin-scope .btn-primary'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
     assert.match(body(tokensCss, '.gt-admin-btn'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
   });
@@ -427,6 +439,8 @@ describe('amber means a finding and nothing else', () => {
       'a:hover { color: var(--gt-admin-found-ink); }',
       '.gt-admin-scope { --accent: var(--gt-admin-found); }',
       '.gt-admin-badge.ok { color: var(--gt-admin-found-ink); } .gt-admin-link { color: var(--gt-admin-warn); }',
+      '.gt-mk[data-mark="pass"] { color: var(--gt-admin-found); }',
+      '.gs-btn.primary { background: var(--gt-admin-found); }',
     ].join('\n');
     assert.deepEqual(amberMisuse(planted), [
       '.gt-admin-nav-link[aria-current="page"] { background }',
@@ -437,6 +451,8 @@ describe('amber means a finding and nothing else', () => {
       '.gt-admin-scope { --accent }',
       '.gt-admin-badge.ok { color }',
       '.gt-admin-link { color }',
+      '.gt-mk[data-mark="pass"] { color }',
+      '.gs-btn.primary { background }',
     ]);
   });
 
@@ -449,6 +465,11 @@ describe('amber means a finding and nothing else', () => {
       '.gt-admin-scope :is(.bg-red-50, .bg-rose-50) { background-color: var(--gt-admin-found-fill); }',
       '.gt-admin-scope .hover\\:text-red-600:hover { color: var(--gt-admin-found-ink); }',
       '.gt-admin-scope { --danger: var(--gt-admin-found-ink); --warning: var(--gt-admin-warn); --v2-bad: var(--gt-admin-found-ink); }',
+      '.gt-mk[data-mark="blocker"], .gt-mk[data-mark="high"] { color: var(--gt-admin-found); } .gt-mk[data-mark="medium"] { color: var(--gt-admin-warn); }',
+      '.gt-fail { border-left: 2px solid var(--gt-admin-found); background: var(--gt-admin-found-fill); }',
+      '.gt-stat[data-state="failed"] { box-shadow: inset 2px 0 0 var(--gt-admin-found); }',
+      '.gt-verdict[data-verdict="read-failed"] { box-shadow: inset 2px 0 0 var(--gt-admin-found); }',
+      '.gs-error { border-left: 3px solid var(--gt-admin-found); }',
     ].join('\n');
     assert.deepEqual(amberMisuse(fine), []);
   });
@@ -587,38 +608,25 @@ describe('Schibsted Grotesk and Geist Mono self-hosted; the theme toggle is gone
     assert.doesNotMatch(adminCss, /gt-theme-toggle/);
   });
 
-  // Two retired names survive for files outside the changeover's file list.
-  // Each exists only while one of those files still reads it, and fails the
-  // day it has no reader, so the shim cannot outlive its caller.
-  const WEBSITE = path.join(ROOT, 'website');
-  const walkWebsite = (dir, out = []) => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (e.name === 'node_modules' || e.name === '.next') continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) walkWebsite(full, out);
-      else if (/\.(tsx?|jsx?|mjs)$/.test(e.name)) out.push(full);
-    }
-    return out;
-  };
-  const relWeb = (f) => path.relative(WEBSITE, f).split(path.sep).join('/');
-
-  it('theme-script.ts is only the retired storage key, imported by nothing under website/app, and deleted once e2e stops importing it', () => {
-    const file = path.join(ADMIN, 'theme-script.ts');
-    const importers = walkWebsite(WEBSITE).filter((f) => f !== file && /theme-script/.test(read(f))).map(relWeb);
-    if (!fs.existsSync(file)) {
-      assert.deepEqual(importers, [], 'something still imports the deleted theme-script');
-      return;
-    }
-    const src = read(file).replace(/\/\*[\s\S]*?\*\//g, '');
-    assert.equal(src.trim(), 'export const ADMIN_THEME_STORAGE_KEY = "gatetest-admin-theme";', 'no function, no script, no storage access');
-    assert.deepEqual(importers.filter((f) => f.startsWith('app/')), [], 'the app never reads the retired key');
-    assert.ok(importers.length > 0, 'nothing imports theme-script.ts any more: delete the file');
-  });
-
-  it('ADMIN_THEME_TOKENS throws on read, and is deleted once no spec reads it', () => {
-    assert.throws(() => hue.ADMIN_THEME_TOKENS['--gt-admin-accent'], /retired with the White\/Black pair/);
-    const readers = walkWebsite(WEBSITE).filter((f) => relWeb(f) !== 'app/lib/admin-hue.js' && /ADMIN_THEME_TOKENS/.test(read(f))).map(relWeb);
-    assert.ok(readers.length > 0, 'nothing reads ADMIN_THEME_TOKENS any more: delete the export from admin-hue.js and this test');
-    assert.deepEqual(readers.filter((f) => f.startsWith('app/')), [], 'the app never reads it');
+  // Nothing of the retired theme machinery survives anywhere in website/: the
+  // names were deleted with the toggle, and a reader that comes back fails here.
+  it('the retired theme names (toggle, storage key, script, palette pair) appear nowhere under website/', () => {
+    assert.equal(fs.existsSync(path.join(ADMIN, 'theme-script.ts')), false, 'theme-script.ts is deleted');
+    const WEBSITE = path.join(ROOT, 'website');
+    const walkWebsite = (dir, out = []) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (['node_modules', '.next', '__screens__'].includes(e.name)) continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walkWebsite(full, out);
+        else if (/\.(tsx?|jsx?|mjs|css)$/.test(e.name)) out.push(full);
+      }
+      return out;
+    };
+    const RETIRED = /gatetest-admin-theme|ADMIN_THEME_STORAGE_KEY|ADMIN_THEME_TOKENS|getAdminThemeScript|admin\/theme-script|readStoredAdminTheme|applyAdminTheme/;
+    const files = walkWebsite(WEBSITE);
+    assert.ok(files.length > 500, 'anti-vacuity: the website tree was walked');
+    const hits = files.filter((f) => RETIRED.test(read(f))).map((f) => path.relative(WEBSITE, f));
+    // The one allowed mention: admin-tokens.spec.ts plants the retired key to prove it is inert.
+    assert.deepEqual(hits.filter((f) => f !== 'e2e/admin-tokens.spec.ts'), []);
   });
 });

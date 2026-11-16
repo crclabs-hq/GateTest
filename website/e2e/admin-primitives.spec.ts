@@ -1,18 +1,18 @@
 import { test, expect as baseExpect, type Page, type Locator } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import hue from "../app/lib/admin-hue.js";
+import { designColour, expectAmberOnlyOnFindings, sameColour } from "./helpers/admin-colour-law";
 import { CONTROL_SELECTOR, walkControlContrast, lowContrast, unmeasuredControls } from "./admin-contrast";
 
 // Admin PR #2 — "Primitives" (docs/admin-audit/05-synthesis.md §6, proof 2):
 //   200 → ok; 503-not-configured and {checked:false} → cannot tell;
 //   500, network, timeout → failed; a fixture page renders all three states
-//   in both themes.
+//   on the one dark palette.
 //
 // The live panel on /admin/primitives reads LIVE through adminFetch; this
 // journey answers that one endpoint every way it can be answered and asserts
 // the SAME component lands in the right state. The fixture panels are then
-// walked in White and Black at 1440×900 and 390×844.
+// walked on the dark palette (DESIGN.md) at 1440×900 and 390×844.
 //
 // Signed in with a LOCAL test admin password only: start a server whose env
 // has GATETEST_ADMIN_PASSWORD, export the same value here, and point BASE_URL
@@ -32,10 +32,6 @@ test.beforeEach(() => {
 
 const SCREENS = path.join(__dirname, "__screens__", "admin-primitives");
 const LIVE = "**/api/admin/build-status";
-const THEMES = [
-  { name: "white", stored: "light", index: 0 },
-  { name: "black", stored: "dark", index: 1 },
-] as const;
 const VIEWPORTS = [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
@@ -185,57 +181,15 @@ test.describe("copy controls report what happened", () => {
   });
 });
 
-type Painted = { rgba: [number, number, number, number]; prop: string; el: string };
-
-/** Every painted colour on the page, normalised to sRGB bytes through a 1×1 canvas. */
-function paintedColours(): Painted[] {
-  const c = document.createElement("canvas");
-  c.width = c.height = 1;
-  const ctx = c.getContext("2d", { willReadFrequently: true })!;
-  const out: Painted[] = [];
-  const seen = new Set<string>();
-  const add = (raw: string, prop: string, el: Element) => {
-    if (!raw || raw === "none" || raw === "transparent") return;
-    for (const tok of raw.match(/(?:rgba?|oklch|oklab|color)\([^()]*\)|#[0-9a-f]{3,8}\b/gi) || [raw]) {
-      ctx.clearRect(0, 0, 1, 1);
-      ctx.fillStyle = "#000";
-      ctx.fillStyle = tok;
-      ctx.fillRect(0, 0, 1, 1);
-      const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
-      if (a === 0) continue;
-      const key = `${r},${g},${b},${a},${prop}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ rgba: [r, g, b, a], prop, el: `${el.tagName.toLowerCase()}.${String((el as HTMLElement).className || "").split(" ")[0]}` });
-    }
-  };
-  for (const el of document.querySelectorAll("body *")) {
-    if (el.getClientRects().length === 0) continue;
-    const cs = getComputedStyle(el);
-    add(cs.color, "color", el);
-    add(cs.backgroundColor, "background-color", el);
-    add(cs.backgroundImage, "background-image", el);
-    for (const s of ["top", "right", "bottom", "left"]) {
-      if (parseFloat(cs.getPropertyValue(`border-${s}-width`)) > 0) add(cs.getPropertyValue(`border-${s}-color`), "border", el);
-    }
-    if (el instanceof SVGElement) {
-      add(cs.fill, "fill", el);
-      add(cs.stroke, "stroke", el);
-    }
-  }
-  return out;
-}
-
-test.describe("proof 2: the fixture page in White and Black, desktop and phone", () => {
+test.describe("proof 2: the fixture page on the dark palette, desktop and phone", () => {
   for (const vp of VIEWPORTS) {
-    for (const theme of THEMES) {
-      test(`${theme.name} @ ${vp.width}x${vp.height}: all three states, marks, no warm hue, no overflow`, async ({ page }) => {
+    {
+      test(`@ ${vp.width}x${vp.height}: all three states, marks, amber only on findings, no overflow`, async ({ page }) => {
         await page.setViewportSize(vp);
-        await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
         await signIn(page);
         await page.goto("/admin/primitives");
         await page.evaluate(() => document.fonts.ready);
-        await expect(page.locator("html")).toHaveAttribute("data-theme", theme.stored);
+        await expect(page.locator("html"), "the admin has no theme switch to stamp").not.toHaveAttribute("data-theme", /.*/);
 
         const want: Array<[string, string]> = [
           ["Ok", "ok"],
@@ -254,9 +208,9 @@ test.describe("proof 2: the fixture page in White and Black, desktop and phone",
         const lastKnown = fixturePanel(page, "Failed, last known kept");
         await expect(lastKnown.locator(".gt-lastknown")).toContainText("Last good read 4m ago — shown for reference, not current");
 
-        // Marks: every kind beside its word; pass is the only accented mark.
-        const accent = hue.parseColor(hue.ADMIN_THEME_TOKENS["--gt-admin-accent"][theme.index])!;
-        const ink1 = hue.parseColor(hue.ADMIN_THEME_TOKENS["--gt-admin-ink-1"][theme.index])!;
+        // Marks: every kind beside its word, coloured by meaning (DESIGN.md): passed is the blue
+        // mark, a blocker / high / failed finding the found amber, medium the warn mark, the rest ink-3.
+        const markToken: Record<string, string> = { blocker: "--found", high: "--found", medium: "--warn", low: "--ink-3", pass: "--blue-mark", notrun: "--ink-3", failed: "--found" };
         const markColours = await page.locator(".gt-mark-list li").evaluateAll((lis) =>
           lis.map((li) => ({ kind: li.getAttribute("data-kind"), word: li.textContent, color: getComputedStyle(li.querySelector("svg")!).color, hidden: li.querySelector("svg")!.getAttribute("aria-hidden") })),
         );
@@ -264,27 +218,23 @@ test.describe("proof 2: the fixture page in White and Black, desktop and phone",
         for (const m of markColours) {
           expect(m.word?.trim().length, `${m.kind} has a word`).toBeGreaterThan(0);
           expect(m.hidden, `${m.kind} mark is decorative`).toBe("true");
-          const isAccent = JSON.stringify(hue.parseColor(m.color)) === JSON.stringify(accent);
-          expect(isAccent, `${m.kind} accent`).toBe(m.kind === "pass");
+          expect(sameColour(m.color, markToken[m.kind!]), `${m.kind} mark colour ${m.color}`).toBe(true);
         }
-        expect(hue.parseColor(await page.locator('.gt-mark-list li[data-kind="blocker"] svg').evaluate((s) => getComputedStyle(s).color))).toEqual(ink1);
+        expect(designColour("--found"), "the blocker amber is not the pass blue").not.toEqual(designColour("--blue-mark"));
         expect(await page.locator('.gt-mark-list li[data-kind="blocker"] .gt-sev').evaluate((s) => getComputedStyle(s).fontWeight)).toBe("600");
         // Each mark's <use> resolves to a sprite symbol that exists.
         expect(await page.evaluate(() => [...document.querySelectorAll("svg.gt-mk use")].every((u) => document.querySelector(u.getAttribute("href")!)))).toBe(true);
 
-        // State chrome: failed = 2px ink rule; cannot tell = dashed border; stat cells carry own state.
+        // State chrome: failed = 2px found-amber rule; cannot tell = dashed border; stat cells carry own state.
         const failRule = await fixturePanel(page, "Failed").locator(".gt-fail").evaluate((el) => ({ w: getComputedStyle(el).borderLeftWidth, c: getComputedStyle(el).borderLeftColor }));
         expect(failRule.w).toBe("2px");
-        expect(hue.parseColor(failRule.c)).toEqual(ink1);
+        expect(sameColour(failRule.c, "--found"), `failed rule colour ${failRule.c}`).toBe(true);
         expect(await fixturePanel(page, "Cannot tell").evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe("dashed");
         await expect(page.locator('.gt-stat[data-state="failed"]')).toContainText("Failed");
         await expect(page.locator('.gt-stat[data-state="cannot-tell"]')).toContainText("Cannot tell");
 
-        // No warm hue anywhere on the page; every control readable.
-        const breaches = (await page.evaluate(paintedColours))
-          .filter((p) => hue.breaksHueLaw({ r: p.rgba[0] / 255, g: p.rgba[1] / 255, b: p.rgba[2] / 255, a: p.rgba[3] / 255 }) === true)
-          .map((p) => `${p.prop} on ${p.el}`);
-        expect(breaches, "warm hues on /admin/primitives").toEqual([]);
+        // Amber only on findings and no green anywhere on the page; every control readable.
+        await expectAmberOnlyOnFindings(page.locator("body"), "/admin/primitives");
         const controls = await page.evaluate(walkControlContrast, CONTROL_SELECTOR);
         expect(controls.length, "anti-vacuity: controls measured").toBeGreaterThan(3);
         expect(lowContrast("/admin/primitives", controls)).toEqual([]);
@@ -310,7 +260,7 @@ test.describe("proof 2: the fixture page in White and Black, desktop and phone",
         test.info().annotations.push({ type: "shell-overflow-px (PR #4)", description: String(pageOverflow) });
 
         fs.mkdirSync(SCREENS, { recursive: true });
-        await page.screenshot({ path: path.join(SCREENS, `primitives-${theme.name}-${vp.width}.png`), fullPage: true });
+        await page.screenshot({ path: path.join(SCREENS, `primitives-${vp.width}.png`), fullPage: true });
       });
     }
   }
