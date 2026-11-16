@@ -99,7 +99,7 @@ out="$("${RUN_AS[@]}" ssh -i "$KEY" -o IdentitiesOnly=yes -o "UserKnownHostsFile
   -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 \
   "$OFFBOX_USER@$host" "sha256 gatetest-00000000T000000Z.dump.gz.gpg" 2>&1 </dev/null)" || rc=$?
 if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
-  reason="$(printf '%s\n' "$out" | { grep -v '^$' || true; } | head -n 1 | tr -cd '[:alnum:] %().:,;_-' | cut -c1-160)"
+  reason="$(printf '%s\n' "$out" | sed '/^$/d' | head -n 1 | tr -cd '[:alnum:] %().:,;_-' | cut -c1-160)"
   die "the push does not work as the postgres user (ssh exit $rc${reason:+: $reason}); is the push key from $KEY.pub authorised on $host?"
 fi
 DONE=1
