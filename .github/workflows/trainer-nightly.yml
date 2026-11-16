@@ -201,24 +201,21 @@ jobs:
           git fetch origin main
           git checkout -B "$BRANCH" origin/main
           if git fetch origin "$BRANCH" 2>/dev/null; then
-            # Carry forward reports from nights that have not been merged yet.
-            if git checkout FETCH_HEAD -- docs/trainer/ 2>/dev/null; then
-              echo "carried forward $(git diff --cached --name-only -- docs/trainer/ | wc -l) unmerged report file(s)"
-            else
-              echo "no docs/trainer/ on $BRANCH yet — nothing to carry forward"
-            fi
+            # Carry forward reports from nights that have not been merged yet;
+            # a dated report main already has is never rewritten (PR 7017).
+            bash scripts/ops/trainer-dated-reports.sh carry FETCH_HEAD docs/trainer/
           fi
 
           mkdir -p docs/trainer
           DATE=$(date -u +%Y-%m-%d)
-          cp .gatetest-train/report.md                   "docs/trainer/${DATE}-pattern-miner.md"
-          cp .gatetest-train/report.json                 "docs/trainer/${DATE}-pattern-miner.json"
+          bash scripts/ops/trainer-dated-reports.sh place .gatetest-train/report.md   "docs/trainer/${DATE}-pattern-miner.md"
+          bash scripts/ops/trainer-dated-reports.sh place .gatetest-train/report.json "docs/trainer/${DATE}-pattern-miner.json"
           # Optional reports: a trainer that did not run this night leaves no
           # file, which is information, not an error to swallow — say which.
           for name in recipe-promoter regression-test-generator adversarial-mutator recipe-auto-promoter cross-repo-promoter confidence-calibrator hacker-news; do
             for ext in md json; do
               if [ -f ".gatetest-train/$name.$ext" ]; then
-                cp ".gatetest-train/$name.$ext" "docs/trainer/${DATE}-$name.$ext"
+                bash scripts/ops/trainer-dated-reports.sh place ".gatetest-train/$name.$ext" "docs/trainer/${DATE}-$name.$ext"
               else
                 echo "no $name.$ext this run"
               fi
