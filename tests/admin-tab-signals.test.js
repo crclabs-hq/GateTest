@@ -21,6 +21,7 @@ const path = require('path');
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', 'website', 'app', p), 'utf8');
 
 const uiSrc = read('admin/ui.tsx');
+const tabsSrc = read('admin/overview/GlassTabs.tsx');
 const panelSrc = read('admin/AdminPanel.tsx');
 const platformsTabSrc = read('admin/tabs/PlatformsTab.tsx');
 const siblingsRouteSrc = read('api/admin/platform-siblings/route.ts');
@@ -32,15 +33,26 @@ describe('admin tabs — TabDef carries live problem state', () => {
     assert.match(uiSrc, /statusLabel\?:\s*string/);
   });
 
-  it('AdminTabs actually renders the badge for a tab with status', () => {
-    assert.match(uiSrc, /\{t\.status\s*&&\s*<TabStatusBadge/);
+  it('GlassTabs actually renders the badge for a tab with status', () => {
+    assert.match(tabsSrc, /<Badge tab=\{t\}/);
+    assert.match(tabsSrc, /if \(!tab\.status\) return null/);
+  });
+
+  it('the tab strip is a real tablist: arrows, Home, End, aria-controls, a labelled tabpanel', () => {
+    assert.match(tabsSrc, /role="tablist"/);
+    assert.match(tabsSrc, /role="tab"/);
+    for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) assert.match(tabsSrc, new RegExp(`"${key}"`));
+    assert.match(tabsSrc, /aria-controls=\{panelDomId\(t\.id\)\}/);
+    assert.match(tabsSrc, /role="tabpanel"/);
+    assert.match(tabsSrc, /aria-labelledby=\{tabDomId\(id\)\}/);
+    assert.match(tabsSrc, /tabIndex=\{selected \? 0 : -1\}/);
   });
 
   it('the badge is not colour-only — it carries a text alternative', () => {
     // WCAG 1.4.1: a red dot alone tells a colour-blind or screen-reader
     // operator nothing.
-    assert.match(uiSrc, /sr-only/, 'badge must expose screen-reader text');
-    assert.match(uiSrc, /title=\{label/, 'badge must expose a hover tooltip');
+    assert.match(tabsSrc, /gt-sr-only/, 'badge must expose screen-reader text');
+    assert.match(tabsSrc, /title=\{tab\.statusLabel/, 'badge must expose a hover tooltip');
   });
 });
 
@@ -56,10 +68,10 @@ describe('admin tabs — signals are wired to real endpoints', () => {
     assert.match(panelSrc, /status: "warn"/);
   });
 
-  it('the decorated list — not the static one — is passed to AdminTabs', () => {
-    assert.match(panelSrc, /<AdminTabs tabs=\{tabs\}/);
+  it('the decorated list — not the static one — is passed to GlassTabs', () => {
+    assert.match(panelSrc, /<GlassTabs tabs=\{tabs\}/);
     assert.ok(
-      !/<AdminTabs tabs=\{ADMIN_TABS\}/.test(panelSrc),
+      !/<GlassTabs tabs=\{ADMIN_TABS\}/.test(panelSrc),
       'passing ADMIN_TABS directly would render every badge dead',
     );
   });
