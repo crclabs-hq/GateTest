@@ -1,0 +1,117 @@
+{
+  "generatedAt": "2026-11-16T14:58:25.468Z",
+  "source": "scripts/generate-home-proof.js",
+  "note": "Measured on a real run of this repo engine. Do not hand-edit: run the script.",
+  "engineVersion": "1.63.0",
+  "target": {
+    "repo": "https://github.com/OWASP/NodeGoat",
+    "commit": "c5cb68a",
+    "license": "Apache-2.0",
+    "flags": "--suite quick --offline"
+  },
+  "scan": {
+    "files": 96,
+    "checks": 42,
+    "passed": 34,
+    "found": 8,
+    "notChecked": 0,
+    "blocking": 14,
+    "durationMs": 508,
+    "durationRuns": 3,
+    "blockingLine": "14 issues are blocking this commit."
+  },
+  "findings": [
+    {
+      "ruleId": "ssrf:tainted-url",
+      "module": "ssrf",
+      "file": "app/routes/research.js",
+      "line": 16,
+      "title": "HTTP call uses `url` which was assigned from user input on line 15",
+      "message": "app/routes/research.js:16 HTTP call uses `url` which was assigned from user input on line 15 — SSRF (OWASP A10)",
+      "fix": "Before the HTTP call, validate `url`: parse as URL, enforce hostname allowlist, reject private ranges. Or pipe the request through an SSRF filter agent."
+    },
+    {
+      "ruleId": "taint:sink:eval",
+      "module": "crossFileTaint",
+      "file": "app/routes/contributions.js",
+      "line": 32,
+      "title": "Taint: `preTax` (from request input) reaches `eval` sink without sanitisation",
+      "message": "Taint: `preTax` (from request input) reaches `eval` sink without sanitisation",
+      "fix": null
+    },
+    {
+      "ruleId": "secret-rotation:stale:private-key",
+      "module": "secretRotation",
+      "file": "artifacts/cert/server.key",
+      "line": 1,
+      "title": "Private-key credential at artifacts/cert/server.key:1 has lived in git for 4206 days",
+      "message": "private-key credential at artifacts/cert/server.key:1 has lived in git for 4206 days — past the 90-day rotation window",
+      "fix": "Rotate this credential now. Even if it's never been exposed, a 4206-day-old key is a breach waiting to happen. After rotating, remove the old value from git history."
+    },
+    {
+      "ruleId": "redos:nested-quantifier",
+      "module": "redos",
+      "file": "app/routes/profile.js",
+      "line": 59,
+      "title": "Nested quantifier in regex",
+      "message": "Nested quantifier in regex — catastrophic backtracking risk: /([0-9]+)+\\#/",
+      "fix": null
+    },
+    {
+      "ruleId": "log-pii:log-injection",
+      "module": "logPii",
+      "file": "app/routes/session.js",
+      "line": 64,
+      "title": "`userName` comes from the request and is written to the log unencoded",
+      "message": "`userName` comes from the request and is written to the log unencoded — a CR/LF in it forges log lines (CWE-117 log injection)",
+      "fix": "Encode before logging: strip or escape CR/LF (`String(v).replace(/[\\r\\n]/g, \" \")`), or log it as a JSON field (`JSON.stringify(v)`, or a structured logger such as pino)."
+    }
+  ],
+  "ssrfExcerpt": {
+    "file": "app/routes/research.js",
+    "line": 16,
+    "lines": [
+      {
+        "n": 14,
+        "code": "        if (req.query.symbol) {"
+      },
+      {
+        "n": 15,
+        "code": "            const url = req.query.url + req.query.symbol;"
+      },
+      {
+        "n": 16,
+        "code": "            return needle.get(url, (error, newResponse, body) => {"
+      },
+      {
+        "n": 17,
+        "code": "                if (!error && newResponse.statusCode === 200) {"
+      }
+    ]
+  },
+  "examples": {
+    "passed": {
+      "module": "raceCondition"
+    },
+    "found": {
+      "ruleId": "ssrf:tainted-url",
+      "file": "app/routes/research.js",
+      "line": 16
+    },
+    "notChecked": {
+      "module": "security",
+      "kind": "deferred",
+      "reason": "the OWASP injection/XSS/auth-bypass/SSRF-style scan re-reads every source file several times over — too slow for the sub-10s pre-commit bar",
+      "runsIn": "`gatetest --suite standard` (the CLI default), `--suite full`/`nuclear`, or `gatetest --module security`"
+    },
+    "suite": "quick"
+  },
+  "package": {
+    "version": "1.63.0",
+    "license": "MIT",
+    "node": ">=20.0.0",
+    "runtimeDependencies": 4,
+    "installScripts": false,
+    "unpackedBytes": 6774041
+  }
+}
