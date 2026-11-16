@@ -1,14 +1,26 @@
 /**
- * Theme system (issue #690) — the pre-hydration script must actually set
- * data-theme from whatever is in storage, must never throw when storage is
- * blocked (private browsing, a locked-down browser policy), and must run
- * before anything else in <head> so there is no flash of the wrong theme.
+ * The public site is ONE dark theme (DESIGN.md section 2, Craig 2026-11-16).
  *
- * The script is a plain string (THEME_INIT_SCRIPT in ThemeToggle.tsx) so it
- * can be inlined via dangerouslySetInnerHTML; this test runs that exact
- * string in a tiny fake DOM via vm, rather than asserting on its source
- * text, so a refactor that keeps the behaviour but changes the wording
- * still passes.
+ * This file used to pin the three-state theme control of issue #690: a
+ * pre-hydration script that stamped `data-theme`, a System / Light / Dark
+ * radiogroup in the header, and a light palette plus a prefers-color-scheme
+ * branch in globals.css. All of that was removed on purpose. What these tests
+ * pin now, with the same strength, is the new contract:
+ *
+ *   - the control, its script and its storage key are gone from the public
+ *     chrome (a returning visitor's old stored choice is inert);
+ *   - nothing on the public side stamps `data-theme` on <html>;
+ *   - globals.css has one palette: no light block, no prefers-color-scheme
+ *     branch, no [data-theme] selector, `color-scheme: dark`;
+ *   - the browser's own chrome agrees (viewport themeColor is the navy ground
+ *     token and colorScheme is dark).
+ *
+ * The operator console under /admin keeps its own theme script and toggle
+ * (website/app/admin/); it is out of scope here and untouched.
+ *
+ * Control pair (Doctrine #3): `stampsTheme` and `hasLightBranch` are run on a
+ * fixture that really contains the old behaviour (must fire) and on the real
+ * files (must stay quiet), so a probe that reports silence is proven first.
  */
 
 'use strict';
@@ -17,137 +29,106 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..');
-const THEME_TOGGLE_SRC = fs.readFileSync(
-  path.join(ROOT, 'website', 'app', 'components', 'ThemeToggle.tsx'),
-  'utf8',
-);
-const LAYOUT_SRC = fs.readFileSync(path.join(ROOT, 'website', 'app', 'layout.tsx'), 'utf8');
+const APP = path.join(ROOT, 'website', 'app');
+const read = (...p) => fs.readFileSync(path.join(APP, ...p), 'utf8');
 
-function extractStorageKey() {
-  const m = THEME_TOGGLE_SRC.match(/export const THEME_STORAGE_KEY = "([^"]+)";/);
-  assert.ok(m, 'THEME_STORAGE_KEY export not found in ThemeToggle.tsx');
-  return m[1];
+const LAYOUT = read('layout.tsx');
+const NAVBAR = read('components', 'Navbar.tsx');
+const GLOBALS = read('globals.css');
+
+/** Source that writes a data-theme attribute on the document element. */
+function stampsTheme(src) {
+  return /setAttribute\(\s*["']data-theme["']/.test(src) || /\bTHEME_INIT_SCRIPT\b/.test(src);
 }
 
-// THEME_INIT_SCRIPT is a single-line template literal with one interpolated
-// expression (`${JSON.stringify(THEME_STORAGE_KEY)}`) so the key has one
-// definition (Doctrine #4). Pulling the raw source text out of the backticks
-// leaves that placeholder un-evaluated (this is a source scrape, not a real
-// template literal), so it is substituted with the real value here before
-// the string is run as JS — rather than importing the .tsx module, which
-// has JSX/React deps this plain Node test does not want to transpile.
-function extractInitScript() {
-  const m = THEME_TOGGLE_SRC.match(/export const THEME_INIT_SCRIPT = `([^`]+)`;/);
-  assert.ok(m, 'THEME_INIT_SCRIPT export not found in ThemeToggle.tsx');
-  const key = extractStorageKey();
-  return m[1].replace('${JSON.stringify(THEME_STORAGE_KEY)}', JSON.stringify(key));
+/** CSS that still carries a light/system palette switch. */
+function hasLightBranch(css) {
+  return /prefers-color-scheme/.test(css) || /\[data-theme/.test(css);
 }
 
-/** Runs THEME_INIT_SCRIPT against a fake document + localStorage and
- *  returns what data-theme ended up set to (or null if never set). */
-function runInitScript(script, { storedValue, storageThrows = false } = {}) {
-  let dataTheme = null;
-  const documentElement = {
-    setAttribute(name, value) {
-      if (name === 'data-theme') dataTheme = value;
-    },
-  };
-  const localStorage = {
-    getItem(key) {
-      if (storageThrows) throw new Error('storage blocked');
-      return key === extractStorageKey() ? storedValue ?? null : null;
-    },
-  };
-  const sandbox = { document: { documentElement }, localStorage };
-  vm.createContext(sandbox);
-  vm.runInContext(script, sandbox);
-  return dataTheme;
-}
-
-describe('theme init script (pre-hydration, issue #690)', () => {
-  const script = extractInitScript();
-
-  it('sets data-theme="dark" when "dark" is stored', () => {
-    assert.strictEqual(runInitScript(script, { storedValue: 'dark' }), 'dark');
+describe('probes: control pair', () => {
+  it('stampsTheme fires on the old pre-hydration script and stays quiet on plain source', () => {
+    assert.strictEqual(stampsTheme("document.documentElement.setAttribute('data-theme', v)"), true);
+    assert.strictEqual(stampsTheme('import { THEME_INIT_SCRIPT } from "./components/ThemeToggle";'), true);
+    assert.strictEqual(stampsTheme('<html lang="en" className="h-full">'), false);
   });
 
-  it('sets data-theme="light" when "light" is stored', () => {
-    assert.strictEqual(runInitScript(script, { storedValue: 'light' }), 'light');
-  });
-
-  it('sets nothing when nothing is stored (system default)', () => {
-    assert.strictEqual(runInitScript(script, { storedValue: null }), null);
-  });
-
-  it('sets nothing for a garbage stored value', () => {
-    assert.strictEqual(runInitScript(script, { storedValue: 'purple' }), null);
-  });
-
-  it('never throws when localStorage access throws (private browsing / blocked storage)', () => {
-    assert.doesNotThrow(() => runInitScript(script, { storageThrows: true }));
-    assert.strictEqual(runInitScript(script, { storageThrows: true }), null);
-  });
-
-  it('is wrapped in try/catch in source, not just accidentally safe', () => {
-    assert.match(script, /try\s*\{/);
-    assert.match(script, /catch\s*\(/);
+  it('hasLightBranch fires on the old three-state palette and stays quiet on one palette', () => {
+    assert.strictEqual(hasLightBranch('@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --a: 1 } }'), true);
+    assert.strictEqual(hasLightBranch(':root[data-theme="dark"] { --a: 1 }'), true);
+    assert.strictEqual(hasLightBranch(':root { color-scheme: dark; --a: 1 }'), false);
   });
 });
 
-describe('theme init script wiring (website/app/layout.tsx)', () => {
-  it('imports THEME_INIT_SCRIPT from ThemeToggle', () => {
-    assert.match(LAYOUT_SRC, /import\s*\{\s*THEME_INIT_SCRIPT\s*\}\s*from\s*["']\.\/components\/ThemeToggle["']/);
+describe('the theme control is gone from the public site', () => {
+  it('ThemeToggle.tsx no longer exists under components/', () => {
+    assert.strictEqual(fs.existsSync(path.join(APP, 'components', 'ThemeToggle.tsx')), false);
   });
 
-  it('renders the theme script as the first child of <head>, before anything else', () => {
-    const headOpen = LAYOUT_SRC.indexOf('<head>');
-    const scriptTag = LAYOUT_SRC.indexOf('dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}');
-    const manifestLink = LAYOUT_SRC.indexOf('rel="manifest"');
-    assert.ok(headOpen > -1, '<head> not found in layout.tsx');
-    assert.ok(scriptTag > -1, 'THEME_INIT_SCRIPT script tag not found in <head>');
-    assert.ok(
-      headOpen < scriptTag && scriptTag < manifestLink,
-      'the theme script must run before any other <head> content, or a stored theme can flash the wrong colours for a frame',
-    );
+  it('the header renders no theme control, desktop or drawer', () => {
+    assert.doesNotMatch(NAVBAR, /ThemeToggle/);
+    assert.doesNotMatch(NAVBAR, /role="radiogroup"/);
+    assert.doesNotMatch(NAVBAR, />\s*Theme\s*</);
   });
 
-  it('does not use next/script for the theme init (next/script can defer past first paint)', () => {
-    const headSection = LAYOUT_SRC.slice(LAYOUT_SRC.indexOf('<head>'), LAYOUT_SRC.indexOf('</head>'));
-    assert.doesNotMatch(headSection, /<Script\b/);
-  });
-});
-
-describe('ThemeToggle component shape', () => {
-  it('exposes three states: system, light, dark', () => {
-    assert.match(THEME_TOGGLE_SRC, /"system"/);
-    assert.match(THEME_TOGGLE_SRC, /"light"/);
-    assert.match(THEME_TOGGLE_SRC, /"dark"/);
-  });
-
-  it('is keyboard-accessible: a radiogroup of real <button role="radio"> elements', () => {
-    assert.match(THEME_TOGGLE_SRC, /role="radiogroup"/);
-    assert.match(THEME_TOGGLE_SRC, /role="radio"/);
-    assert.match(THEME_TOGGLE_SRC, /<button/);
-  });
-
-  it('wraps every localStorage write in try/catch', () => {
-    const writes = THEME_TOGGLE_SRC.match(/localStorage\.(setItem|removeItem)/g) || [];
-    assert.ok(writes.length > 0, 'expected at least one localStorage write');
-    // Every write call must be textually inside a try block: crude but
-    // effective given the whole component is one small file.
-    assert.match(THEME_TOGGLE_SRC, /try\s*\{[^}]*localStorage\.(setItem|removeItem)/s);
+  it('no public file imports the removed module or its storage key', () => {
+    const offenders = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) { if (e.name !== 'admin') walk(full); continue; }
+        if (!/\.(tsx?|jsx?)$/.test(e.name)) continue;
+        if (/components\/ThemeToggle|THEME_STORAGE_KEY|gatetest-theme\b/.test(fs.readFileSync(full, 'utf8'))) {
+          offenders.push(path.relative(APP, full));
+        }
+      }
+    };
+    walk(APP);
+    assert.deepStrictEqual(offenders, []);
   });
 });
 
-describe('Navbar wires ThemeToggle in', () => {
-  const NAVBAR_SRC = fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'Navbar.tsx'), 'utf8');
+describe('nothing on the public side stamps data-theme', () => {
+  it('layout.tsx has no theme script and no THEME_INIT_SCRIPT', () => {
+    assert.strictEqual(stampsTheme(LAYOUT), false);
+  });
 
-  it('imports and renders <ThemeToggle /> on desktop and in the mobile drawer', () => {
-    assert.match(NAVBAR_SRC, /import\s*\{\s*ThemeToggle\s*\}\s*from\s*["']\.\/ThemeToggle["']/);
-    const count = (NAVBAR_SRC.match(/<ThemeToggle\s*\/>/g) || []).length;
-    assert.ok(count >= 2, `expected ThemeToggle rendered at least twice (desktop + mobile drawer), found ${count}`);
+  it('the root <head> carries no inline script before the manifest link', () => {
+    const head = LAYOUT.slice(LAYOUT.indexOf('<head>'), LAYOUT.indexOf('</head>'));
+    assert.doesNotMatch(head, /<script\b/);
+  });
+
+  it('the navbar does not touch data-theme', () => {
+    assert.strictEqual(stampsTheme(NAVBAR), false);
+    assert.doesNotMatch(NAVBAR, /data-theme/);
+  });
+});
+
+describe('globals.css is one dark palette', () => {
+  it('has no prefers-color-scheme branch and no [data-theme] selector', () => {
+    assert.strictEqual(hasLightBranch(GLOBALS), false);
+  });
+
+  it('declares color-scheme: dark on :root', () => {
+    assert.match(GLOBALS, /:root\s*\{[^}]*color-scheme:\s*dark/);
+  });
+
+  it('every legacy token still exists, so no component lost a name', () => {
+    for (const name of ['--background', '--background-alt', '--foreground', '--foreground-secondary', '--muted', '--border', '--border-strong', '--surface', '--surface-solid', '--accent', '--accent-light', '--accent-hover', '--success', '--warning', '--danger', '--v2-bg', '--v2-fg', '--v2-line', '--v2-accent', '--v2-ok', '--v2-warn', '--v2-bad']) {
+      assert.match(GLOBALS, new RegExp(`\\n  ${name}:`), `${name} missing from the :root block`);
+    }
+  });
+});
+
+describe('the browser chrome agrees with the page', () => {
+  it('viewport themeColor is the --navy-0 ground and colorScheme is dark', () => {
+    const navy = GLOBALS.match(/--navy-0:\s*(#[0-9a-fA-F]{6})/);
+    assert.ok(navy, '--navy-0 not found in globals.css');
+    const theme = LAYOUT.match(/themeColor:\s*"(#[0-9a-fA-F]{6})"/);
+    assert.ok(theme, 'themeColor not found in layout.tsx');
+    assert.strictEqual(theme[1].toLowerCase(), navy[1].toLowerCase());
+    assert.match(LAYOUT, /colorScheme:\s*"dark"/);
   });
 });
