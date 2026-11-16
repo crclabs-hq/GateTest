@@ -11,13 +11,13 @@ import hue from "../../app/lib/admin-hue.js";
 // carries a finding, a danger or a warning, and there is no green. Public
 // pages keep ./design-law (warm and green banned everywhere).
 
-/** DESIGN.md's dark-surface table: the one definition of the admin's palette. */
+/** DESIGN.md's palette table (section 2): the one definition of the admin's palette. */
 const DESIGN = hue.parseDesignTokens(fs.readFileSync(path.join(__dirname, "..", "..", "..", "DESIGN.md"), "utf8"));
 
-/** A DESIGN.md dark-surface token (`--found`, `--blue-mark`, ...) as channels 0..1. */
+/** A DESIGN.md palette token (`--found`, `--blue-mark`, ...) as channels 0..1. */
 export function designColour(name: string) {
   const value = DESIGN.dark[name];
-  if (!value) throw new Error(`DESIGN.md has no dark-surface token ${name}`);
+  if (!value) throw new Error(`DESIGN.md has no palette token ${name}`);
   return hue.parseColor(value)!;
 }
 

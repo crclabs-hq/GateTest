@@ -8,6 +8,14 @@ import hue from "../app/lib/admin-hue.js";
 // label is measured here: its label colour against the background actually
 // behind it (every ancestor layer composited down to the canvas), judged with
 // the WCAG ratio from website/app/lib/admin-hue.js — the one definition.
+//
+// Glossy buttons (DESIGN.md, 2026-11-16) paint a vertical gradient, and a
+// label sits in one band of it, not on every stop: the lacquered blue's pale
+// top stop is 2.4:1 under white, but no label ever sits there. A single
+// vertical linear-gradient is therefore judged at the stops the label's own
+// box spans (its top edge, its centre, its bottom edge), interpolated. Any
+// other gradient (an angle, a radial, two layers) keeps the old rule: every
+// colour stop is a ground the label must read on.
 
 /** One labelled control as painted: label and composited ground, sRGB 0..255. */
 export type ControlSample = {
@@ -41,6 +49,57 @@ export function walkControlContrast(selector: string): ControlSample[] {
   const over = (top: [number, number, number, number], under: [number, number, number]): [number, number, number] =>
     [0, 1, 2].map((i) => Math.round(top[i] * top[3] + under[i] * (1 - top[3]))) as [number, number, number];
 
+  type RGBA = [number, number, number, number];
+  // The colours of a single vertical linear-gradient at the fractions the label spans; null for any other image.
+  const stopsUnderLabel = (bi: string, ts: number[]): RGBA[] | null => {
+    const m = /^linear-gradient\((.*)\)$/.exec(bi);
+    if (!m || /\)\s*,\s*(?:repeating-)?(?:linear|radial|conic)-gradient\(/.test(bi)) return null;
+    const args: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < m[1].length; i++) {
+      const ch = m[1][i];
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      else if (ch === "," && depth === 0) {
+        args.push(m[1].slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    args.push(m[1].slice(start).trim());
+    if (/^(?:to |[-\d.]+(?:deg|turn|rad|grad))/.test(args[0])) {
+      if (!/^(?:to bottom|180deg)$/.test(args[0])) return null;
+      args.shift();
+    }
+    const stops = args.map((a) => {
+      const pos = /\s(-?[\d.]+)%$/.exec(a);
+      const colour = rgba(pos ? a.slice(0, a.length - pos[0].length) : a);
+      return { colour, at: pos ? parseFloat(pos[1]) / 100 : NaN };
+    });
+    if (stops.length < 2 || stops.some((x) => !x.colour)) return null;
+    if (Number.isNaN(stops[0].at)) stops[0].at = 0;
+    if (Number.isNaN(stops[stops.length - 1].at)) stops[stops.length - 1].at = 1;
+    // A colour with no position is spread between its positioned neighbours.
+    for (let i = 1; i < stops.length - 1; i++) {
+      if (!Number.isNaN(stops[i].at)) continue;
+      let j = i;
+      while (Number.isNaN(stops[j].at)) j++;
+      const lo = stops[i - 1].at;
+      const step = (stops[j].at - lo) / (j - i + 1);
+      for (let k = i; k < j; k++) stops[k].at = lo + step * (k - i + 1);
+    }
+    return ts.map((t) => {
+      const x = Math.min(1, Math.max(0, t));
+      const hi = stops.findIndex((st) => st.at >= x);
+      if (hi === -1) return stops[stops.length - 1].colour as RGBA;
+      if (hi === 0) return stops[0].colour as RGBA;
+      const a = stops[hi - 1];
+      const b = stops[hi];
+      const f = b.at === a.at ? 1 : (x - a.at) / (b.at - a.at);
+      return [0, 1, 2, 3].map((i) => (a.colour as RGBA)[i] + ((b.colour as RGBA)[i] - (a.colour as RGBA)[i]) * f) as RGBA;
+    });
+  };
+
   const COLOR_TOKEN = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)|#[0-9a-f]{3,8}\b/gi;
   const out: ControlSample[] = [];
   for (const el of document.querySelectorAll(selector)) {
@@ -68,7 +127,13 @@ export function walkControlContrast(selector: string): ControlSample[] {
       const s = getComputedStyle(n);
       const bi = s.backgroundImage || "none";
       if (bi.includes("url(")) image = true;
-      const stops = bi === "none" ? [] : (bi.match(COLOR_TOKEN) || []).map(rgba).filter((c): c is [number, number, number, number] => !!c);
+      const lr = label.getBoundingClientRect();
+      const nr = n.getBoundingClientRect();
+      const span = nr.height > 0 ? [(lr.top - nr.top) / nr.height, (lr.top + lr.height / 2 - nr.top) / nr.height, (lr.bottom - nr.top) / nr.height] : [0.5];
+      const stops =
+        bi === "none"
+          ? []
+          : stopsUnderLabel(bi, span) || (bi.match(COLOR_TOKEN) || []).map(rgba).filter((c): c is [number, number, number, number] => !!c);
       if (stops.length) layers.push(stops);
       const c = rgba(s.backgroundColor);
       if (c) layers.push([c]);

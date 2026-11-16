@@ -25,7 +25,7 @@ import { COLOUR_EMOJI_NOT_CHECKED } from "../../scripts/ops/e2e-not-checked.js";
 // GATETEST_ADMIN_PASSWORD, export the same value to this process, and point
 // BASE_URL at it. Never a real credential.
 //
-// NOT RUN when this file was last rewritten (2026-11-16, admin matte shell):
+// NOT RUN when this file was last rewritten (2026-11-16, admin shell):
 // it was type-checked, not executed, because the author had no local admin
 // credential. Run it before relying on it.
 
@@ -39,7 +39,7 @@ test.beforeEach(() => {
 });
 const SCREENS = path.join(__dirname, "__screens__", "admin-tokens");
 
-/** DESIGN.md's dark-surface table: the one definition of the admin's palette. */
+/** DESIGN.md's palette table (section 2): the one definition of the admin's palette. */
 const DESIGN = hue.parseDesignTokens(fs.readFileSync(path.join(__dirname, "..", "..", "DESIGN.md"), "utf8"));
 const designColour = (name: string) => hue.parseColor(DESIGN.dark[name])!;
 
@@ -587,7 +587,7 @@ test.describe("admin tokens: the walk's own controls", () => {
     expect(planted.weight, "danger keeps its emphasis as weight").toBe("600");
   });
 
-  test("CONTRAST CONTROL PAIR: a primary button with its own inline background is caught; the token one is not", async ({ page }) => {
+  test("CONTRAST CONTROL PAIR: a primary button with its own inline background is caught at its exact ratio; the token one is not", async ({ page }) => {
     await signIn(page);
     await page.goto("/admin/health");
     await settle(page);
@@ -603,36 +603,141 @@ test.describe("admin tokens: the walk's own controls", () => {
         host.appendChild(b);
       };
       plant("token", "");
-      plant("inline-111827", "background: #111827"); // the Forensic Scan button that shipped
-      plant("inline-0f766e", "background: #0f766e"); // "Refresh confidence"
+      plant("inline-e5e7eb", "background: #e5e7eb"); // a pale grey: the white lacquer label vanishes
+      plant("inline-cbd5e1", "background: #cbd5e1"); // a pale slate
     });
     const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
     expect(found).not.toMatch(/button#token/);
-    // The label is navy-2 on white; on those two grounds it falls under AA.
-    expect(found).toMatch(/:1 .*button#inline-111827/);
-    expect(found).toMatch(/:1 .*button#inline-0f766e/);
+    // The label is white (the lacquered blue's text), so the ratio is white against the planted fill.
+    // Old pin (matte, navy-2 label): /1\.1\d:1 .*button#inline-111827/ and /3\.8\d:1 .*button#inline-0f766e/.
+    // Those two fills now give white 17.74 and 5.47 (both pass), so the control plants the two fills white cannot read on.
+    const ratio = (fill: string) => hue.contrastRatio({ r: 1, g: 1, b: 1, a: 1 }, hue.parseColor(fill)!)!.toFixed(2);
+    expect(ratio("#e5e7eb")).toBe("1.24");
+    expect(ratio("#cbd5e1")).toBe("1.48");
+    expect(found).toMatch(/ 1\.24:1 rgb\(255,255,255\) on rgb\(229,231,235\) — button#inline-e5e7eb/);
+    expect(found).toMatch(/ 1\.48:1 rgb\(255,255,255\) on rgb\(203,213,225\) — button#inline-cbd5e1/);
+  });
+
+  test("CONTRAST CONTROL PAIR: the walk judges the stops under a label, not every stop (the lacquer's pale top is not under the text)", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    await page.evaluate(() => {
+      const host = document.querySelector(".gt-admin-page")!;
+      const b = document.createElement("button");
+      b.id = "lacquer";
+      b.className = "btn-primary px-6 py-3 text-sm";
+      b.textContent = "planted";
+      host.appendChild(b);
+      // Same label, but a gradient whose band UNDER the text is pale: caught.
+      const pale = document.createElement("button");
+      pale.id = "pale-band";
+      pale.className = "btn-primary px-6 py-3 text-sm";
+      pale.style.background = "linear-gradient(180deg, #1b4fcf 0%, #e5e7eb 30%, #e5e7eb 70%, #1b4fcf 100%)";
+      pale.textContent = "planted";
+      host.appendChild(pale);
+    });
+    const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
+    expect(found, "white on the lacquer mid stop #2F6BF0 is 4.69:1, which passes").not.toMatch(/button#lacquer/);
+    expect(found, "a pale band under the label is caught").toMatch(/button#pale-band/);
   });
 });
 
-test.describe("admin tokens: one dark palette, the shell, Schibsted Grotesk, no theme control", () => {
+const NAV_LABELS = ["Overview", "Health", "Triage", "Compliance", "Feedback", "Support", "Learning", "Pipeline trace", "Integrations", "Secrets", "Ops app", "Launch"];
+/** The one navy ground of DESIGN.md section 2 (--ground-admin #030818), as the browser prints it. */
+const GROUND = "rgb(3, 8, 24)";
 
-  test("dark only: an OS that prefers light still gets the navy ground, and there is no theme control or stored choice", async ({ page }) => {
+test.describe("admin tokens: no theme control, one dark ground (replaces the System / White / Black toggle test)", () => {
+  // The retired toggle was proven by: the radiogroup "Theme" with radios
+  // System / White / Black; aria-pressed absent; aria-checked on System under
+  // a dark OS; no data-theme for System; --gt-admin-bg following the OS;
+  // tabindex 0/-1 roving; ArrowRight selecting White (data-theme light) then
+  // Black (dark) then wrapping to System (no attribute); End + reload keeping
+  // data-theme dark. Each of those is now the opposite, asserted below: the
+  // control does not exist, the keys do nothing, nothing is stamped, nothing
+  // survives a reload, the ground is the one navy under every OS preference
+  // and every stored value, and the keyboard order of the shell is unchanged.
+  for (const os of ["light", "dark"] as const) {
+    for (const stored of ["light", "dark", "system", "nonsense"]) {
+      test(`OS prefers ${os}, retired admin key stored as "${stored}": no toggle, no data-theme, color-scheme dark, navy ground`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: os });
+        // The retired key must be inert: a stale value in a returning visitor's browser changes nothing.
+        await page.addInitScript((v) => localStorage.setItem("gatetest-admin-theme", v), stored);
+        await signIn(page);
+        await page.goto("/admin");
+        await settle(page);
+
+        await expect(page.locator("html"), "no theme attribute is ever stamped on an admin page").not.toHaveAttribute("data-theme", /.*/);
+        await expect(page.getByRole("radiogroup"), "the System / White / Black radiogroup is retired (any name)").toHaveCount(0);
+        await expect(page.getByRole("radiogroup", { name: "Theme" })).toHaveCount(0);
+        await expect(page.getByRole("radio"), "System / White / Black radios are gone").toHaveCount(0);
+        await expect(page.locator('.gt-admin-root [aria-checked], .gt-admin-root [aria-pressed], .gt-admin-root [aria-label*="theme" i]'), "no pressed, checked or theme-labelled control in the shell").toHaveCount(0);
+        await expect(page.locator(".gt-admin-root").getByText(/^(System|White|Black)$/), "no System / White / Black label").toHaveCount(0);
+
+        const painted = await page.evaluate(() => ({
+          scope: getComputedStyle(document.querySelector(".gt-admin-root")!).colorScheme,
+          body: getComputedStyle(document.body).backgroundColor,
+          bgToken: getComputedStyle(document.documentElement).getPropertyValue("--gt-admin-bg").trim().toLowerCase(),
+          dataTheme: document.documentElement.getAttribute("data-theme"),
+        }));
+        expect(painted.scope, "computed color-scheme of the shell").toBe("dark");
+        expect(painted.body, "the body ground is the navy").toBe(GROUND);
+        expect(hue.parseColor(painted.bgToken), `--gt-admin-bg = ${JSON.stringify(painted.bgToken)} is --ground-admin under every OS preference`).toEqual(designColour("--navy-0"));
+        expect(painted.dataTheme, "html has no data-theme (the admin stamps none)").toBeNull();
+
+        // The old keys do nothing: roving arrows and End change neither the attribute nor the ground, and a reload keeps it so.
+        await page.locator('.gt-admin-nav-link[aria-current="page"]').focus();
+        for (const key of ["ArrowRight", "ArrowRight", "ArrowRight", "End"]) await page.keyboard.press(key);
+        await page.reload();
+        await settle(page);
+        await expect(page.locator("html"), "nothing survives a reload").not.toHaveAttribute("data-theme", /.*/);
+        expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(GROUND);
+      });
+    }
+  }
+
+  test("the public site's own stored theme (gatetest-theme) cannot repaint the admin: the ground and color-scheme stay navy and dark", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "light" });
-    // The retired key must be inert: a stale value in a returning visitor's browser changes nothing.
-    await page.addInitScript(() => localStorage.setItem("gatetest-admin-theme", "light"));
+    await page.addInitScript(() => localStorage.setItem("gatetest-theme", "light"));
     await signIn(page);
     await page.goto("/admin");
     await settle(page);
-
-    await expect(page.locator("html"), "no theme attribute is ever stamped on the page").not.toHaveAttribute("data-theme", /.*/);
-    await expect(page.getByRole("radiogroup", { name: "Theme" }), "the System / White / Black toggle is retired").toHaveCount(0);
-    const ground = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--gt-admin-navy-0").trim());
-    expect(hue.parseColor(ground), `--gt-admin-navy-0 = ${JSON.stringify(ground)}`).toEqual(designColour("--navy-0"));
-    const root = await page.evaluate(() => getComputedStyle(document.querySelector(".gt-admin-root")!).backgroundImage);
-    expect(root).toMatch(/rgb\(3, 8, 26\)/);
+    // The public root layout stamps its own key on <html> (data-theme="light" here); that is the one value it can stamp, and the admin ignores it.
+    expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("light");
+    const painted = await page.evaluate(() => ({
+      scope: getComputedStyle(document.querySelector(".gt-admin-root")!).colorScheme,
+      body: getComputedStyle(document.body).backgroundColor,
+      ink: getComputedStyle(document.querySelector(".gt-admin-root")!).color,
+    }));
+    expect(painted.scope).toBe("dark");
+    expect(painted.body).toBe(GROUND);
+    expect(hue.parseColor(painted.ink), "text stays --ink").toEqual(designColour("--ink"));
   });
 
-  test("computed tokens equal DESIGN.md's dark-surface table; the shell is the matte navy look; type is Schibsted Grotesk", async ({ page }) => {
+  test("keyboard order of the shell: the twelve rail links in menu order, then Sign out, and nothing else (the toggle's stop is gone)", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin");
+    await settle(page);
+    await expect(page.locator("aside[aria-label='Admin sections'] nav a"), "the menu is exactly the twelve real items").toHaveText(NAV_LABELS);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.locator("body").click({ position: { x: 1, y: 1 } });
+    // Start from before the rail: the first Tab lands on the first menu item.
+    await page.evaluate(() => {
+      (document.querySelector("aside[aria-label='Admin sections']") as HTMLElement).setAttribute("tabindex", "-1");
+      (document.querySelector("aside[aria-label='Admin sections']") as HTMLElement).focus();
+      (document.querySelector("aside[aria-label='Admin sections']") as HTMLElement).removeAttribute("tabindex");
+    });
+    const seen: string[] = [];
+    for (let i = 0; i < NAV_LABELS.length + 1; i++) {
+      await page.keyboard.press("Tab");
+      seen.push(await page.evaluate(() => (document.activeElement?.textContent || "").trim()));
+    }
+    expect(seen, "Tab visits each menu link in order, then Sign out").toEqual([...NAV_LABELS, "Sign out"]);
+  });
+});
+
+test.describe("admin tokens: the glossy shell, Schibsted Grotesk", () => {
+  test("computed tokens equal DESIGN.md's palette table; the shell is glass over a navy ground; type is Schibsted Grotesk", async ({ page }) => {
     await signIn(page);
     await page.goto("/admin/health");
     await settle(page);
@@ -652,21 +757,84 @@ test.describe("admin tokens: one dark palette, the shell, Schibsted Grotesk, no 
 
     const style = (selector: string, prop: string, pseudo = "") =>
       page.evaluate(([sel, name, ps]) => getComputedStyle(document.querySelector(sel)!, ps || null).getPropertyValue(name), [selector, prop, pseudo] as const);
-    expect(await style(".gt-admin-root", "background-image"), "the canvas is the navy-0 to navy-1 gradient").toMatch(/linear-gradient\(.*rgb\(3, 8, 26\).*rgb\(4, 16, 46\)/);
-    expect(await style(".gt-admin-sidebar", "background-color"), "the rail is a quiet translucent strip, not an opaque sidebar").toMatch(/^rgba\(255, 255, 255, 0\.03\d*\)$/);
-    expect(await style(".gt-admin-topbar", "background-color"), "the top bar is translucent navy").toMatch(/^rgba\(3, 8, 26, 0\.7\d*\)$/);
-    expect(await style(".gt-admin-topbar", "backdrop-filter"), "with a blur behind it").toMatch(/blur/);
-    expect(await style('.gt-admin-nav-link[aria-current="page"]', "background-color"), "the current nav item is the blue tint").toMatch(/^rgba\(61, 116, 245, 0\.2\d*\)$/);
-    expect(await style('.gt-admin-nav-link[aria-current="page"]', "color"), "with white text").toBe("rgb(255, 255, 255)");
+    expect(await style(".gt-admin-root", "background-color"), "the canvas is the admin ground").toBe(GROUND);
+    expect(await style(".gt-admin-root", "background-image"), "under two blue glows").toMatch(/radial-gradient\(.*rgba\(61, 116, 245, 0\.34\).*radial-gradient\(.*rgba\(36, 99, 235, 0\.2\)/);
+    expect(await style(".gt-admin-sidebar", "background-image"), "the rail is a glass gradient, not a flat sidebar").toMatch(/linear-gradient\(.*rgba\(255, 255, 255, 0\.085\).*rgba\(255, 255, 255, 0\.02\)/);
+    expect(await style(".gt-admin-sidebar", "backdrop-filter"), "the rail blurs what is behind it").toMatch(/blur\(24px\)/);
+    expect(await style(".gt-admin-sidebar", "border-right-color")).toBe("rgba(255, 255, 255, 0.16)");
+    expect(await style(".gt-admin-topbar", "background-image"), "the top bar is glass").toMatch(/linear-gradient\(.*rgba\(10, 22, 58, 0\.78\).*rgba\(3, 8, 26, 0\.6\)/);
+    expect(await style(".gt-admin-topbar", "backdrop-filter")).toMatch(/blur\(22px\)/);
+    const current = '.gt-admin-nav-link[aria-current="page"]';
+    expect(await style(current, "background-image"), "the current item is the lit pill").toMatch(/linear-gradient\(.*rgba\(125, 166, 255, 0\.5\).*rgba\(36, 99, 235, 0\.34\)/);
+    expect(await style(current, "border-top-color")).toBe("rgba(157, 187, 255, 0.5)");
+    expect(await style(current, "box-shadow")).toMatch(/rgba\(61, 116, 245, 0\.95\)/);
+    expect(await style(current, "border-top-left-radius"), "a pill").toBe("999px");
+    expect(await style(current, "color"), "with white text").toBe("rgb(255, 255, 255)");
     expect(await style(".gt-admin-root", "color-scheme")).toBe("dark");
     expect((await style(".gt-admin-root", "font-family")).toLowerCase(), "the admin text is Schibsted Grotesk, never Geist").toMatch(/^schibsted(?!.*geist)/);
     const loaded = await page.evaluate(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.toLowerCase()));
     expect(loaded.some((f) => f.includes("schibsted")), `a Schibsted Grotesk face actually loaded (${loaded.join(", ")})`).toBe(true);
     expect(await page.evaluate(() => [...document.fonts].some((f) => /geist[ _]?mono/i.test(f.family))), "Geist Mono is declared for data").toBe(true);
-    const panels = page.locator(".gt-admin-card, .gt-admin-liveops");
+    const panels = page.locator(".gt-admin-card, .gt-admin-liveops, .gt-panel");
     if ((await panels.count()) > 0) {
-      expect(await panels.first().evaluate((el) => getComputedStyle(el).borderTopLeftRadius), "panels are 20px").toBe("20px");
-      expect(await panels.first().evaluate((el) => getComputedStyle(el).backdropFilter), "and frosted").toMatch(/blur/);
+      expect(await panels.first().evaluate((el) => getComputedStyle(el).borderTopLeftRadius), "panels are 22px").toBe("22px");
+      expect(await panels.first().evaluate((el) => getComputedStyle(el).backdropFilter), "and frosted").toMatch(/blur\(26px\)/);
+      expect(await panels.first().evaluate((el) => getComputedStyle(el).backgroundImage), "with the corner sheen above the fill").toMatch(/linear-gradient\(118deg.*linear-gradient\(160deg/);
     }
+  });
+
+  test("the page title, and only the page title, carries the headline gradient", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    const title = await page.locator(".gt-admin-page h1").first().evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { clip: cs.backgroundClip, fill: cs.getPropertyValue("-webkit-text-fill-color"), image: cs.backgroundImage, color: cs.color, size: parseFloat(cs.fontSize) };
+    });
+    expect(title.clip).toBe("text");
+    expect(title.fill, "transparent text fill, so the gradient shows").toMatch(/rgba\(0, 0, 0, 0\)|transparent/);
+    expect(title.image).toMatch(/linear-gradient\(.*rgb\(255, 255, 255\) 28%.*rgb\(169, 196, 255\) 100%/);
+    expect(hue.parseColor(title.color), "the colour stays ink for a browser without background-clip").toEqual(designColour("--ink"));
+    expect(title.size, "page title clamp(34px, 4vw, 52px)").toBeGreaterThanOrEqual(34);
+    expect(title.size).toBeLessThanOrEqual(52);
+    const others = await page.evaluate(() =>
+      [...document.querySelectorAll(".gt-admin-root *")]
+        .filter((el) => !el.matches(".gt-admin-page h1") && getComputedStyle(el).backgroundClip === "text")
+        .map((el) => el.tagName + "." + (el as HTMLElement).className),
+    );
+    expect(others, "no other element takes the gradient").toEqual([]);
+  });
+
+  test("a lacquered primary: blue gradient, white label, pill, lit edge; the sheen sweeps on hover and is removed under reduced motion", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    await page.evaluate(() => {
+      const b = document.createElement("button");
+      b.id = "lacquer";
+      b.className = "btn-primary px-6 py-3 text-sm";
+      b.textContent = "Lacquer";
+      document.querySelector(".gt-admin-page")!.appendChild(b);
+    });
+    const btn = page.locator("#lacquer");
+    const read = () =>
+      btn.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        const af = getComputedStyle(el, "::after");
+        return { image: cs.backgroundImage, color: cs.color, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow, overflow: cs.overflow, left: af.left, display: af.display, weight: cs.fontWeight, h: el.getBoundingClientRect().height };
+      });
+    const rest = await read();
+    expect(rest.image).toMatch(/linear-gradient\(.*rgb\(125, 166, 255\) 0%.*rgb\(47, 107, 240\) 48%.*rgb\(27, 79, 207\) 100%/);
+    expect(rest.color).toBe("rgb(255, 255, 255)");
+    expect(rest.radius).toBe("999px");
+    expect(rest.overflow).toBe("hidden");
+    expect(rest.weight).toBe("600");
+    expect(rest.h).toBeGreaterThanOrEqual(38);
+    expect(rest.shadow).toMatch(/rgba\(61, 116, 245, 0\.95\)/);
+    const resting = parseFloat(rest.left);
+    await btn.hover();
+    await expect.poll(async () => parseFloat((await read()).left), { timeout: 3000, message: "the sheen moves right on hover" }).toBeGreaterThan(resting + 50);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect((await read()).display, "reduced motion removes the sweep").toBe("none");
   });
 });
