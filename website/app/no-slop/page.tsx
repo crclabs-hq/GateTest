@@ -4,8 +4,9 @@ import Section from "../components/site/Section";
 import NoSlopCheckout from "./NoSlopCheckout";
 import { siteUrl } from "@/app/lib/site-url";
 import { NO_SLOP_GATE_CHECKS } from "@/app/lib/no-slop-gate-product";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   alternates: { canonical: siteUrl("/no-slop") },
   title: "GateTest No-Slop Gate",
   description:
@@ -15,7 +16,7 @@ export const metadata: Metadata = {
     description: "The No-Slop module and the pre-merge banned-line gate, switched on by one org key.",
     url: "/no-slop",
   },
-};
+});
 
 const STEPS: Array<[string, string]> = [
   ["CLI", "GATETEST_API_KEY=<your key> npx -p @gatetest/cli gatetest --suite no-slop --diff"],

@@ -12,6 +12,8 @@ import * as backupStatus from "@/app/lib/backup-status";
 import * as dbHealth from "@/app/lib/db-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
+import * as platformHealth from "@/app/lib/platform-health";
+import { getRequiredCheckResults, composeHealth, type Verdict } from "@/app/lib/health-deep";
 
 // The build stamp comes from the ONE definition every surface imports
 // (app/lib/engine-build.js), read per request: the real git SHA baked at
@@ -76,20 +78,35 @@ export async function GET() {
     getAdapter: () => migrateAdapter.fromSql(getDb()),
   });
 
+  // `healthy` is derived, never typed (AUDIT-4): the required deep-health checks and the
+  // backups, by the rule in lib/platform-health.js. A read that cannot be made is
+  // "cannot tell", which is not healthy. The deploy scripts read only `commit` and the
+  // HTTP status from this document, never `healthy` (tests/platform-status-healthy.test.js).
+  let verdict: Verdict | null = null;
+  try {
+    verdict = composeHealth(await getRequiredCheckResults());
+  } catch {
+    verdict = null;
+  }
+  const backups = backupStatus.readBackupStatus();
+  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups });
+
   return NextResponse.json(
     {
       product: PRODUCT,
       version,
       commit,
       builtAt,
-      healthy: true,
+      healthy,
+      healthReasons,
+      healthNotes,
       timestamp: new Date().toISOString(),
       siblings: siblingUrlMap(),
       lastTallrigDeploy,
       lastPullDeploy,
       // ADR-009: ok / stale / failed / not_checked from the box's backup
       // health files; never throws (a missing file is not_checked).
-      backups: backupStatus.readBackupStatus(),
+      backups,
       database: { oldestTransaction },
       schema,
     },

@@ -54,23 +54,31 @@ describe('batch 5 analyses on ~600 KB adversarial input', () => {
     const { GateTestConfig } = require('../src/core/config');
     const roots = [];
     const lastChecks = {};
+    const makeWork = (calls) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-b5-timing-cq-'));
+      roots.push(root);
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'lib', version: '1.0.0', main: 'src/a.js' }));
+      fs.mkdirSync(path.join(root, 'src'));
+      let a = 'function g(opts, x) {\n';
+      for (let k = 0; k < calls; k++) a += `  if (opts.debug) console.log(x, ${k}); helper${k}(x);\n`;
+      a += '}\n';
+      for (let k = 0; k < calls; k++) a += `export const f${k} = (x) => g({ debug: false, n: [${k}, (1), {}] }, x);\n`;
+      fs.writeFileSync(path.join(root, 'src', 'a.js'), a);
+      return async () => {
+        const checks = [];
+        await new CodeQualityModule().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); }, addInfo() {} }, new GateTestConfig(root));
+        lastChecks.checks = checks;
+      };
+    };
     try {
-      await grows('console flag callers', (calls) => {
-        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-b5-timing-cq-'));
-        roots.push(root);
-        fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'lib', version: '1.0.0', main: 'src/a.js' }));
-        fs.mkdirSync(path.join(root, 'src'));
-        let a = 'function g(opts, x) {\n';
-        for (let k = 0; k < calls; k++) a += `  if (opts.debug) console.log(x, ${k}); helper${k}(x);\n`;
-        a += '}\n';
-        for (let k = 0; k < calls; k++) a += `export const f${k} = (x) => g({ debug: false, n: [${k}, (1), {}] }, x);\n`;
-        fs.writeFileSync(path.join(root, 'src', 'a.js'), a);
-        return async () => {
-          const checks = [];
-          await new CodeQualityModule().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); }, addInfo() {} }, new GateTestConfig(root));
-          lastChecks.checks = checks;
-        };
-      }, [500, 4000]);
+      // maxEscalation 2: the climb doubles both sizes, and 16 000 calls (2 MB) is over the 1 MiB
+      // scan ceiling (src/core/scan-limits.js), where the module reads nothing and the timing would
+      // compare against an empty run. x2 tops out at 8 000 calls, 987 KB.
+      await assertNotSuperlinear(assert, 'console flag callers', makeWork, { sizes: [500, 4000], maxEscalation: 2 });
+      // Correctness is judged on one fixed input, run after the timing. The helper's last sample
+      // is whichever size it ran last at whatever window it climbed to, which differs between runs
+      // (the sweep failed here 2026-11-15: the climb reached x4, and the 2 MB run read nothing).
+      await makeWork(4000)();
       const hit = lastChecks.checks.find((c) => !c.passed && /console\.log/.test(c.id) && c.meta.file === 'src/a.js');
       assert.strictEqual(hit && hit.meta.severity, 'warning'); // every call was read, and each leaves it off
     } finally {

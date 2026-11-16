@@ -24,14 +24,25 @@
  * free-suite guard (app/lib/free-suite-limit.ts).
  */
 
+import { isPlainObject } from "@/app/lib/json-body";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runScan } from "@/app/lib/scan-executor";
 import { trackFunnel } from "@/app/lib/adoption-track";
-import { resolveBaseBranchSha, resolveRepoAuth } from "@/app/lib/gluecron-client";
+import { resolveBaseBranchSha, withoutServerCredential } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+};
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { needsSignInNotice } = require("@/app/lib/read-coverage") as {
+  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
+};
 
 // GT-3.12 — a free scan the time budget cut short has no grade and says so
 // (`partial`, `checked`); the one definition and sentence are gate-verdict.js.
@@ -113,13 +124,21 @@ export async function POST(req: NextRequest) {
   } catch {
     return problem(400, "Invalid JSON body");
   }
+  if (!isPlainObject(body)) return problem(400, "Invalid JSON body");
 
   const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
 
   if (!repoUrl) {
     return problem(400, "repo_url is required");
   }
-  if (!/^https?:\/\/github\.com\/[^/]+\/[^/?#\s]+/.test(repoUrl)) {
+  // The parsed hostname decides the platform (repo-url.js); this surface reads
+  // public GitHub repositories only. runScan parses the same URL strictly.
+  const parsedRepo = parseHostedRepoUrl(repoUrl);
+  if (parsedRepo && parsedRepo.host === "gluecron") {
+    const notice = needsSignInNotice(parsedRepo.owner, parsedRepo.repo);
+    return NextResponse.json({ error: notice.error, hint: notice.hint }, { status: 403 });
+  }
+  if (!parsedRepo || parsedRepo.host !== "github") {
     return problem(400, "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo");
   }
 
@@ -127,7 +146,9 @@ export async function POST(req: NextRequest) {
   // GT-D.1: the first step of playground -> claim -> checkout, booked with the
   // channel the visitor arrived by. Best effort; never fails the scan.
   await trackFunnel(req, "playground", { kind: "scan", id: scanId });
-  const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER);
+  // An anonymous visitor: the read never uses the server's own git token (runScan
+  // enters withoutServerCredential for a supplied credential, even an anonymous one).
+  const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER, { credential: { token: "", source: "anonymous" } });
 
   // Every finding banded by the severity map, most severe first; the grade
   // and the counts read all of them, the response lists the first eight.
@@ -150,12 +171,9 @@ export async function POST(req: NextRequest) {
   // resolveBaseBranchSha now always returns a `reason` alongside a null sha
   // — rate-limited, 404, no token, timeout — instead of a bare null nobody
   // could explain).
-  const slugMatch = /github\.com\/([^/]+)\/([^/?#\s]+)/.exec(repoUrl);
-  const owner = slugMatch?.[1] || "";
-  const repoName = slugMatch?.[2] || "";
+  const { host, owner, repo: repoName } = parsedRepo;
   const head = owner && repoName
-    ? await resolveRepoAuth(owner, repoName)
-        .then((auth) => resolveBaseBranchSha(owner, repoName, "", auth.token || ""))
+    ? await withoutServerCredential(host, "", () => resolveBaseBranchSha(owner, repoName, "", ""))
         .catch((err) => ({
           sha: null as string | null,
           defaultBranch: "",

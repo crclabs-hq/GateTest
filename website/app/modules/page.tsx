@@ -3,9 +3,13 @@ import Link from "next/link";
 import { getModulesByCategory, getTotalModuleCount } from "../components/howitworks/module-slugs";
 import { SITE_URL } from "@/app/lib/site-url";
 import { Hero, Section, Card } from "../components/v2";
+import { PaidOnly } from "@/app/components/ScanCta";
+import { tierPrice } from "@/app/lib/format-price";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { moduleLabel } from "@/app/lib/module-label";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withDefaultOgImage({
   title: `${getTotalModuleCount()} GateTest modules — one config, every QA check in 2026`,
   description: `Browse all ${getTotalModuleCount()} modules in the GateTest scan suite — security, IaC, accessibility, performance, AI-app safety, code quality, and more. One config, AI auto-fix PR included.`,
   alternates: { canonical: "/modules" },
@@ -16,14 +20,9 @@ export const metadata: Metadata = {
     siteName: "GateTest",
     type: "website",
   },
-};
+});
 
-function prettify(name: string): string {
-  return name
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/^./, (c) => c.toUpperCase());
-}
+const prettify = moduleLabel;
 
 export default function ModulesIndexPage() {
   const categories = getModulesByCategory();
@@ -130,7 +129,7 @@ export default function ModulesIndexPage() {
 
         <section className="mt-20 v2-card !border-[var(--v2-accent)] px-6 py-10 sm:p-12 text-center">
           <h2 className="v2-h2 mb-4">
-            {total} checks. One scan. From $29.
+            {total} checks. One scan.<PaidOnly> {`From ${tierPrice("quick")}.`}</PaidOnly>
           </h2>
           <p className="text-[var(--v2-muted)] mb-8 max-w-xl mx-auto">
             Per-scan pricing, not per seat — one-time scans never auto-renew. AI auto-fix PR on the Scan + Fix and Forensic Scan tiers.

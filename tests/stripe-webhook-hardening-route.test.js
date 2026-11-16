@@ -11,10 +11,8 @@
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const { startLocalPg } = require('./helpers/pg-local');
-const { makeTempDir } = require('./helpers/tmp-dir');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const { runMigrations } = require('../website/app/lib/migrate/runner');
 const { fromUrl } = require('../website/app/lib/migrate/adapter');
@@ -28,27 +26,15 @@ let webhook;
 let warnings;
 let realWarn;
 
-// The runner refuses a gap in the numbering, and while the sibling branches that own 0002 and 0003
-// are unmerged 0004 sits after a hole: a missing number is filled with a no-op. The SQL under test is unchanged.
-function renumberedSchemaDir() {
-  const src = path.join(__dirname, '..', 'website', 'migrations', 'schema');
-  const dir = makeTempDir('gt-stripe-hardening-');
-  const files = fs.readdirSync(src).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
-  const last = Number(files[files.length - 1].slice(0, 4));
-  for (let v = 1; v <= last; v++) {
-    const pad = String(v).padStart(4, '0');
-    const real = files.find((f) => f.startsWith(pad));
-    if (real) fs.copyFileSync(path.join(src, real), path.join(dir, real));
-    else fs.writeFileSync(path.join(dir, `${pad}_placeholder.sql`), '--#\nSELECT 1\n');
-  }
-  return dir;
-}
+// The real migration directory, as deploy applies it: the runner refuses a numbering gap, so this
+// also proves 0004 follows 0003 with no hole.
+const SCHEMA_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
 
 before(async () => {
   pg = startLocalPg();
   if (!pg.available) return;
   const adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
-  assert.equal((await runMigrations(adapter, renumberedSchemaDir())).status, 'applied');
+  assert.equal((await runMigrations(adapter, SCHEMA_DIR)).status, 'applied');
   gate.useAdapterForTests(adapter);
   process.env.STRIPE_WEBHOOK_SECRET = SECRET;
   const NextResponse = { json: (body, init = {}) => ({ body, status: init.status ?? 200 }) };

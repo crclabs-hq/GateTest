@@ -18,6 +18,7 @@
 //   - the page imports the file, and the footer and sitemap link the page
 // =============================================================================
 
+const { listedRoutes, routeRe } = require('./helpers/sitemap-routes');
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -260,7 +261,7 @@ describe('/changelog — the page, the footer and the sitemap', () => {
   });
   it('the footer and the sitemap link /changelog', () => {
     assert.match(fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'Footer.tsx'), 'utf8'), /href="\/changelog"/);
-    assert.match(fs.readFileSync(path.join(ROOT, 'website', 'app', 'sitemap.ts'), 'utf8'), /\$\{base\}\/changelog`/);
+    assert.match(listedRoutes(), routeRe('/changelog'));
   });
   it('the website prebuild and the nightly regenerate the file', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'website', 'package.json'), 'utf8'));

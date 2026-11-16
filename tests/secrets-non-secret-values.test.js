@@ -54,7 +54,12 @@ async function scan(body, name = 'src/a.ts', suite = null) {
     await new SecretsModule().run(sink, config);
     const result = new TestResult('security', { projectRoot: root });
     result.start();
-    await new SecurityModule().run(result, config);
+    // `security` runs `npm audit --json` for any project with a package.json: a ~250 ms child process
+    // per scan here (offline), seconds and a network call on a runner, and this file makes ~130 scans.
+    // It judges dependencies, not the `security:secret:` lines this file reads, so it is not spawned.
+    const security_ = new SecurityModule();
+    security_._exec = () => ({ exitCode: 0, stdout: '', stderr: '' });
+    await security_.run(result, config);
     const security = result.checks.filter((c) => !c.passed && c.name.startsWith('security:secret:')).map((c) => c.line);
     return { secrets, security, all: [...secrets, ...security] };
   } finally {

@@ -56,7 +56,7 @@ describe('mutation sandbox carries what the suite reads', () => {
     process.env.GATETEST_REPORT_DIR = reports; // what `--report-dir` sets for the scan
     try {
       const checks = await run(root);
-      const skipped = checks.find((c) => c.name === 'mutation:baseline' && /Skipped/.test(c.message));
+      const skipped = checks.find((c) => c.name === 'mutation:not-checked' && /Skipped/.test(c.message));
       assert.ok(!skipped, skipped && skipped.message);
       assert.ok(checks.some((c) => c.name === 'mutation:score' && /Mutation score: \d+%/.test(c.message)), 'no measured score');
     } finally {
@@ -69,8 +69,8 @@ describe('mutation sandbox carries what the suite reads', () => {
   it('control: a suite that is genuinely red in the checkout is still Skipped, and says why', async () => {
     const root = fixture({ withAgents: false });
     try {
-      const b = (await run(root)).find((c) => c.name === 'mutation:baseline');
-      assert.ok(b && /Skipped/.test(b.message), 'a red suite must not be measured');
+      const b = (await run(root)).find((c) => c.name === 'mutation:not-checked');
+      assert.ok(b && b.notChecked && /Skipped/.test(b.message), 'a red suite must not be measured');
       assert.match(b.message, /exited 1/);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });

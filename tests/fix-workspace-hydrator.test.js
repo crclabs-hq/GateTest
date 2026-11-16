@@ -93,7 +93,8 @@ test('handles null/empty scans', () => {
 // ----------------------------------------------------------------------------
 
 const fetchTreeOk = async () => tree;
-const fetchBlobOk = async (_o, _r, path) => `// contents of ${path}`;
+const ok = (content) => ({ state: 'ok', content, status: 200 });
+const readBlobOk = async (_o, _r, path) => ok(`// contents of ${path}`);
 
 test('caller-supplied workspace + findings short-circuits (no fetching)', async () => {
   let fetched = false;
@@ -102,7 +103,7 @@ test('caller-supplied workspace + findings short-circuits (no fetching)', async 
     existingFileContents: [{ path: 'a.ts', content: 'x' }],
     existingFindings: { lint: ['a.ts:1: thing'] },
     fetchTree: async () => { fetched = true; return tree; },
-    fetchBlob: fetchBlobOk,
+    readBlob: readBlobOk,
   });
   assert.equal(fetched, false);
   assert.equal(res.hydratedFiles, false);
@@ -115,7 +116,7 @@ test('hydrates files and computes baseline findings via runTier', async () => {
     owner: 'o', repo: 'r', token: 't', tier: 'full',
     issueFiles: ['src/db.ts'],
     fetchTree: fetchTreeOk,
-    fetchBlob: fetchBlobOk,
+    readBlob: readBlobOk,
     runTier: async (tier, ctx) => {
       assert.equal(tier, 'full');
       assert.ok(ctx.fileContents.length > 0);
@@ -133,7 +134,7 @@ test('tree failure degrades cleanly — no throw, gate-skip state returned', asy
   const res = await hydrateFixWorkspace({
     owner: 'o', repo: 'r', token: 't', issueFiles: [],
     fetchTree: async () => { throw new Error('403 rate limited'); },
-    fetchBlob: fetchBlobOk,
+    readBlob: readBlobOk,
     runTier: async () => ({ modules: [], totalIssues: 0 }),
   });
   assert.equal(res.hydratedFiles, false);
@@ -146,24 +147,51 @@ test('empty tree reported, blob failures skipped silently', async () => {
   const emptyRes = await hydrateFixWorkspace({
     owner: 'o', repo: 'r', token: 't', issueFiles: [],
     fetchTree: async () => [],
-    fetchBlob: fetchBlobOk,
+    readBlob: readBlobOk,
   });
   assert.match(emptyRes.reason, /empty repo tree/);
 
   const partialRes = await hydrateFixWorkspace({
     owner: 'o', repo: 'r', token: 't', issueFiles: [],
     fetchTree: fetchTreeOk,
-    fetchBlob: async (_o, _r, path) => (path === 'package.json' ? null : `// ${path}`),
+    readBlob: async (_o, _r, path) => (path === 'package.json' ? { state: 'absent', content: '', status: 404 } : ok(`// ${path}`)),
   });
   assert.equal(partialRes.hydratedFiles, true);
   assert.ok(!partialRes.fileContents.some((f) => f.path === 'package.json'));
+});
+
+test('a file the host refused is unreadable, never an empty file: reported, and no baseline is computed over the partial workspace', async () => {
+  let tierRan = false;
+  const res = await hydrateFixWorkspace({
+    owner: 'o', repo: 'r', token: 't', issueFiles: [],
+    fetchTree: fetchTreeOk,
+    readBlob: async (_o, _r, path) => (path === 'src/db.ts' ? { state: 'unreadable', content: '', status: 429 } : ok(`// ${path}`)),
+    runTier: async () => { tierRan = true; return { modules: [], totalIssues: 0 }; },
+  });
+  assert.ok(!res.fileContents.some((f) => f.path === 'src/db.ts'), 'the refused file is not in the workspace as ""');
+  assert.ok(res.fileContents.every((f) => f.content !== ''));
+  assert.match(res.reason, /1 of \d+ files could not be read from the git host - not checked/);
+  assert.equal(tierRan, false, 'a baseline over a partial workspace would call the unread file\'s findings new');
+  assert.equal(res.findingsByModule, null);
+  assert.equal(res.hydratedFindings, false);
+});
+
+test('control: the same files all readable compute the baseline', async () => {
+  let tierRan = false;
+  const res = await hydrateFixWorkspace({
+    owner: 'o', repo: 'r', token: 't', issueFiles: [],
+    fetchTree: fetchTreeOk, readBlob: readBlobOk,
+    runTier: async () => { tierRan = true; return { modules: [], totalIssues: 0 }; },
+  });
+  assert.equal(tierRan, true);
+  assert.equal(res.reason, null);
 });
 
 test('baseline scan failure leaves findings null but keeps the files', async () => {
   const res = await hydrateFixWorkspace({
     owner: 'o', repo: 'r', token: 't', issueFiles: [],
     fetchTree: fetchTreeOk,
-    fetchBlob: fetchBlobOk,
+    readBlob: readBlobOk,
     runTier: async () => { throw new Error('scanner exploded'); },
   });
   assert.equal(res.hydratedFiles, true);
@@ -178,7 +206,7 @@ test('caller findings are kept even when files must be hydrated', async () => {
     owner: 'o', repo: 'r', token: 't', issueFiles: [],
     existingFindings: { lint: ['x'] },
     fetchTree: fetchTreeOk,
-    fetchBlob: fetchBlobOk,
+    readBlob: readBlobOk,
     runTier: async () => { tierRan = true; return { modules: [], totalIssues: 0 }; },
   });
   assert.equal(res.hydratedFiles, true);

@@ -166,6 +166,10 @@ function classifyRepoReadFailure(message) {
   const m = typeof message === 'string' ? message : '';
   // The typed not-found from lib/gluecron-client.ts `RepoNotFoundError` (GT-F.67).
   if (/^repository(?: or ref)? not found \(check the owner/i.test(m)) return 'repo-not-found';
+  // The git host itself refused the tree read (gluecron-client.ts retried it): a
+  // limit on OUR reads, whatever the GitHub archive rung said about a repo it
+  // never had (every Gluecron-only repo 404s there).
+  if (/git host returned HTTP 429/i.test(m)) return 'rate-limit';
   if (/public archive for \S+ not found \(404\)|repository is private|requires a credential to view|does not exist or is private|could not find the repository \(404\)/i.test(m)) {
     return 'private-or-missing';
   }

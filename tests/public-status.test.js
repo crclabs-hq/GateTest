@@ -17,6 +17,7 @@
 // against the schema the page renders.
 // =============================================================================
 
+const { listedRoutes, routeRe } = require('./helpers/sitemap-routes');
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -36,13 +37,17 @@ const byName = (summary, name) => {
   return c;
 };
 
+// The recent-terminal read (queue-recency.js): a completed scan in the window / a dead letter with none after it.
+const REC_OK = { checked: true, window_hours: 24, dead: 0, done: 7, last_completed_at: '2026-09-16T09:00:00.000Z', last_dead_at: null };
+const REC_DEAD = { checked: true, window_hours: 24, dead: 3, done: 0, last_completed_at: null, last_dead_at: '2026-09-16T09:30:00.000Z' };
+
 /** A fully healthy set of readings — the baseline every control pair starts from. */
 function healthy(overrides = {}) {
   return {
     now: NOW,
     build: { version: '1.61.1', commit: 'e101d517abcdef0123456789abcdef0123456789', builtAt: '2026-09-15T01:00:00Z' },
     readiness: { ready: true, missing_required: [], missing_important: [], invalid_placeholders: [], stripe: { mode: 'live' } },
-    queue: { queued: 2, running: 1, done: 500, dead: 0, oldest_queued_age_s: 40 },
+    queue: { queued: 2, running: 1, done: 500, dead: 0, oldest_queued_age_s: 40, recent: REC_OK },
     worker: { lastActivityAt: '2026-09-16T09:58:00Z' },
     webhooks: { configured: true, lastDeliveryAt: '2026-09-16T09:57:00Z' },
     mcp: { reachable: true, status: 405 },
@@ -106,18 +111,18 @@ describe('public status — shape', () => {
 // ---------------------------------------------------------------------------
 describe('Hosted scans — queue posture', () => {
   it('dead > 0 → degraded; dead = 0 → operational', () => {
-    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: { queued: 0, running: 0, dead: 1, oldest_queued_age_s: null } })), 'Hosted scans').state, 'degraded');
-    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: { queued: 0, running: 0, dead: 0, oldest_queued_age_s: null } })), 'Hosted scans').state, 'operational');
+    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: { queued: 0, running: 0, dead: 1, oldest_queued_age_s: null, recent: REC_DEAD } })), 'Hosted scans').state, 'degraded');
+    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: { queued: 0, running: 0, dead: 0, oldest_queued_age_s: null, recent: REC_OK } })), 'Hosted scans').state, 'operational');
   });
 
   it(`oldest_queued_age_s > ${QUEUE_STALE_SECONDS} → degraded; exactly at the ceiling → operational`, () => {
-    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: { queued: 3, running: 0, dead: 0, oldest_queued_age_s: QUEUE_STALE_SECONDS + 1 } })), 'Hosted scans').state, 'degraded');
-    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: { queued: 3, running: 0, dead: 0, oldest_queued_age_s: QUEUE_STALE_SECONDS } })), 'Hosted scans').state, 'operational');
+    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: { queued: 3, running: 0, dead: 0, oldest_queued_age_s: QUEUE_STALE_SECONDS + 1, recent: REC_OK } })), 'Hosted scans').state, 'degraded');
+    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: { queued: 3, running: 0, dead: 0, oldest_queued_age_s: QUEUE_STALE_SECONDS, recent: REC_OK } })), 'Hosted scans').state, 'operational');
   });
 
   it('the detail carries the counts a customer can act on, and nothing else', () => {
-    const c = byName(summarisePublicStatus(healthy({ queue: { queued: 4, running: 2, dead: 0, oldest_queued_age_s: 10 } })), 'Hosted scans');
-    assert.strictEqual(c.detail, '4 queued, 2 running, none stuck.');
+    const c = byName(summarisePublicStatus(healthy({ queue: { queued: 4, running: 2, dead: 0, oldest_queued_age_s: 10, recent: REC_OK } })), 'Hosted scans');
+    assert.match(c.detail, /^4 queued, 2 running, none stuck; 7 scans completed in the last 24 h, none dead-lettered; last completed scan at 2026-09-16T09:00:00\.000Z; last dead letter at never\.$/);
   });
 
   it('queue reading errored → unknown, with the generic sentence (no error text)', () => {
@@ -239,7 +244,7 @@ describe('Payments — Stripe mode, never a key', () => {
 describe('overall', () => {
   it('any down → major; else any degraded → partial; else operational; all unknown → unknown', () => {
     assert.strictEqual(summarisePublicStatus(healthy({ payments: { mode: 'unset' }, queue: { dead: 3 } })).overall, 'major');
-    assert.strictEqual(summarisePublicStatus(healthy({ queue: { queued: 0, running: 0, dead: 3 } })).overall, 'partial');
+    assert.strictEqual(summarisePublicStatus(healthy({ queue: { queued: 0, running: 0, dead: 3, recent: REC_DEAD } })).overall, 'partial');
     assert.strictEqual(summarisePublicStatus(healthy()).overall, 'operational');
     assert.strictEqual(summarisePublicStatus(null).overall, 'unknown');
   });
@@ -447,7 +452,7 @@ describe('wiring', () => {
   it('/status is in the footer, the Product nav (with the agreed desc) and the sitemap; metadata is "GateTest Status" on /status', () => {
     assert.match(read('website/app/components/Footer.tsx'), /href="\/status"/);
     assert.match(read('website/app/components/site-nav.ts'), /label:\s*"Status",\s*href:\s*"\/status",\s*desc:\s*"Live health of every surface\."/);
-    assert.match(read('website/app/sitemap.ts'), /\/status`/);
+    assert.match(listedRoutes(), routeRe('/status'));
     const page = read('website/app/status/page.tsx');
     assert.match(page, /title:\s*"GateTest Status"/);
     assert.match(page, /path:\s*"\/status"/);

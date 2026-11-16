@@ -31,6 +31,12 @@ const { recordServerSpend } = require('../server-spend-guard');
 
 const SLUG_MAX_LENGTH = 40;
 const REASON_STORE_UNAVAILABLE = 'heal store unavailable';
+/**
+ * The medic reads and proposes to Gluecron only (the merge gate runs there;
+ * resolveHost refuses any other credential). The host is stated, never guessed:
+ * a refused ping must not let a same-named GitHub repository answer.
+ */
+const MEDIC_HOST = 'gluecron';
 
 /** The sentence every medic draft PR body ends with. */
 function draftPrSentence(rung) {
@@ -54,7 +60,7 @@ async function resolveHost(deps, repoCfg) {
   }
   let auth;
   try {
-    auth = await client.resolveRepoAuth(repoCfg.owner, repoCfg.repo);
+    auth = await client.resolveRepoAuth(repoCfg.owner, repoCfg.repo, { host: MEDIC_HOST });
   } catch (err) {
     return { ok: false, reason: `git host auth threw: ${err instanceof Error ? err.message : String(err)}` };
   }
@@ -79,7 +85,7 @@ async function readSource(host, repoCfg, mapped) {
   const repoPath = mapped.path;
   let content = '';
   try {
-    content = await host.client.fetchBlob(repoCfg.owner, repoCfg.repo, repoPath, host.defaultBranch, host.token);
+    content = await host.client.fetchBlob(repoCfg.owner, repoCfg.repo, repoPath, host.defaultBranch, host.token, MEDIC_HOST);
   } catch (err) {
     return { ok: false, reason: `file read threw: ${err instanceof Error ? err.message : String(err)}` };
   }
@@ -155,6 +161,7 @@ async function recordStoreFailure(deps, ctx, row, err) {
 }
 
 module.exports = {
+  MEDIC_HOST,
   SLUG_MAX_LENGTH,
   REASON_STORE_UNAVAILABLE,
   draftPrSentence,

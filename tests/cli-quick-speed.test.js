@@ -259,8 +259,10 @@ describe('a run whose every module was a history check that could not run is not
 
   it('control: one module that did run keeps nothingChecked false', async () => {
     const dir = makeFakeFixRepo({ stage: false });
-    const { runner } = runnerFor(dir, ['fakeFixDetector', 'codeQuality']);
-    const summary = await runner.run(['fakeFixDetector', 'codeQuality']);
+    // `syntax` records checks on any repo. This control used `codeQuality`, which records NO check on a
+    // clean tree: the old expectation counted that as "ran" (AUDIT-1 B: a module with no checks is skipped).
+    const { runner } = runnerFor(dir, ['fakeFixDetector', 'syntax']);
+    const summary = await runner.run(['fakeFixDetector', 'syntax']);
     assert.equal(summary.nothingChecked, false);
     assert.equal(summary.nothingCheckedWhy, null);
   });

@@ -266,6 +266,12 @@ jobs:
       # comes from website/'s install above, so a missing Babel FAILS its
       # tests instead of skipping them (tests/helpers/babel.js). Until
       # 2026-10-25 those 11 suites + 1 test skipped on every gate run.
+      # `2>&1` merges the runner's stderr into the pipe this step already
+      # produces: scripts/run-tests.js writes a "# runner: heartbeat ..." line
+      # there every 30 s, and the runner kills a step silent for 10 minutes
+      # (PR 8591). The exit status is still the test runner's: `set -o pipefail`
+      # plus PIPESTATUS[0] below; the only reader of the tee file is the
+      # `grep -A 14 "^✗ "` below.
       - name: All tests pass
         run: |
           set -o pipefail
@@ -273,7 +279,7 @@ jobs:
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js | tee /tmp/test-suite.tap
+          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
