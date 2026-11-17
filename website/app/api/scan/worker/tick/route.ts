@@ -37,7 +37,7 @@ import {
   describeCommentUpsert,
   PR_COMMENT_MARKER,
 } from "@/app/lib/gluecron-client";
-import { computeGateVerdict } from "@/app/lib/gate-verdict";
+import { computeGateVerdict, diffScopeLead } from "@/app/lib/gate-verdict";
 import { siteUrl } from "@/app/lib/site-url";
 import { beat } from "@/app/lib/control/stores/heartbeats";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
@@ -139,7 +139,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
         const verdict = computeGateVerdict(scanResult, "strict", { readRetrying: args.readRetrying === true });
         const res = await retryTransient(() => postGluecronStatus(
           parts[0], parts[1], args.sha, verdict.state, "gatetest / scan",
-          String(verdict.reason || "").slice(0, 140), "", `${siteUrl()}/scan/status`,
+          `${diffScopeLead(verdict)}${verdict.reason || ""}`.slice(0, 140), "", `${siteUrl()}/scan/status`,
         ));
         if (res.status < 200 || res.status >= 300) {
           if (delivery === "delivered") delivery = "undelivered";

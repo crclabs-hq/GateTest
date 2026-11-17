@@ -41,6 +41,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
+const { defaultBranchName } = require('./diff-scope');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
 
 // Backpressure threshold. Above this queue depth we 429.
@@ -98,6 +99,14 @@ function verifyBearer(headerValue, secret) {
  * as Gluecron's own scheme (gluecron-com-78, PR #5624): the version tag,
  * repository, ref, sha, baseSha-or-empty, mode — joined with a newline.
  */
+/** The queue row's metadata: the sender's own eventId and the default branch it stated, when valid. */
+function queueMetadata(sentEventId, defaultBranch) {
+  const meta = {};
+  if (validEventId(sentEventId)) meta.eventId = sentEventId;
+  if (defaultBranch) meta.defaultBranch = defaultBranch;
+  return Object.keys(meta).length > 0 ? meta : null;
+}
+
 function deriveEventId({ repository, ref, sha, baseSha, mode }) {
   const h = crypto.createHash('sha256')
     .update(['gluecron-gatetest-v1', repository, ref || '', sha, baseSha || '', mode || 'async'].join('\n'))
@@ -134,6 +143,7 @@ function normaliseLegacyPayload(parsed) {
     baseSha: baseSha === undefined ? null : baseSha,
     emittedAt: parsed.emittedAt || new Date().toISOString(),
     legacyShape: true,
+    ...(parsed.defaultBranch !== undefined ? { defaultBranch: parsed.defaultBranch } : {}),
   };
 }
 
@@ -209,6 +219,8 @@ function validatePushPayload(parsed) {
       pullRequestNumber: prNum,
       baseSha,
       emittedAt: p.emittedAt,
+      // Merjax's `defaultBranch` (every request body): kept only when it is a plausible branch name.
+      defaultBranch: defaultBranchName(p.defaultBranch),
     },
   };
 }
@@ -297,7 +309,7 @@ async function processPushEvent({
       host: 'gluecron',
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
-      ...(validEventId(sentEventId) ? { metadata: { eventId: sentEventId } } : {}),
+      ...(queueMetadata(sentEventId, payload.defaultBranch) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch) } : {}),
       sql,
     });
   } catch (err) {

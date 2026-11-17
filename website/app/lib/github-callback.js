@@ -192,6 +192,12 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const found = totalIssues > 0 ? `${totalIssues} issue${totalIssues === 1 ? '' : 's'}, none blocking; ` : '';
     return `Partial — fallback ran ${moduleCount} module${moduleCount === 1 ? '' : 's'}, ${found}rest not checked${suffix}`.slice(0, 140);
   }
+  // ADR-020: a diff-scoped result names its scope; "All N modules passed" would read as the whole repository.
+  const diffScope = diffScopeOf(scanResult);
+  if (diffScope && verdict.state !== 'failure') {
+    const found = totalIssues === 0 ? 'clean' : `${totalIssues} issue${totalIssues === 1 ? '' : 's'}`;
+    return `Diff-scoped: ${diffScope.changedFiles} changed file${diffScope.changedFiles === 1 ? '' : 's'} ${found} · ${diffScope.repoWideChecks.ranWholeTree.length} repo-wide checks ran${suffix}`.slice(0, 140);
+  }
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
   }
@@ -201,7 +207,8 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   if (v.state === 'failure') {
     const scope = v.attributed ? ' in this change' : '';
     const held = v.blockingPreExisting > 0 ? ` · ${v.blockingPreExisting} pre-existing not enforced` : '';
-    return `${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}`.slice(0, 140);
+    const tag = diffScopeOf(scanResult) ? ' · diff-scoped' : '';
+    return `${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}${tag}`.slice(0, 140);
   }
   if (v.enforced && v.blocking > 0) {
     return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found — ${v.blocking} blocking, all pre-existing, not enforced on this change`.slice(0, 140);

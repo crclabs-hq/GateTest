@@ -34,7 +34,7 @@ const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
-const { expandOneHop, repoWideModules, diffScopeSentence } = require('../../../src/core/diff-scope.js');
+const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 
@@ -515,10 +515,17 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     const previousExitCode = process.exitCode;
     // ADR-020: the engine's diff mode over the changed files and their one-hop neighbours.
     let scope = null;
+    let oneHopTooLarge = false;
     if (diffScope && Array.isArray(diffScope.changed) && diffScope.changed.length > 0) {
       scope = expandOneHop(workspaceRoot, diffScope.changed);
-      opts.diffOnly = true;
-      opts.changedFiles = scope.scanSet;
+      // A one-hop set over the same limit as the change itself is not a narrow scan: run in full, say why.
+      if (scope.scanSet.length > diffScopeLimit(writeStats.filesWritten)) {
+        scope = null;
+        oneHopTooLarge = true;
+      } else {
+        opts.diffOnly = true;
+        opts.changedFiles = scope.scanSet;
+      }
     }
 
     let summary;
@@ -583,6 +590,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         gateStatus: summary.gateStatus,
         // ADR-020: non-null only for a diff-scoped run; every surface prints its sentence.
         ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
+        ...(oneHopTooLarge ? { diffScopeFallback: 'one_hop_too_large' } : {}),
         // Non-null only for a run over a tree declared partial: absence checks were reported
         // as not checked, with the count (src/core/tree-coverage.js).
         coverage: summary.coverage || null,

@@ -38,19 +38,44 @@ const MAX_CHANGED_FRACTION = 0.25;
 const DEFAULT_BRANCH_NAMES = Object.freeze(['main', 'master', 'trunk', 'develop', 'development', 'dev', 'production', 'prod', 'stable', 'release']);
 
 /**
- * Is this queue row the kind that may be diff-scoped? A pull-request row, or a webhook / merge-gate row
- * for a non-default BRANCH head (`refs/heads/<name>`); the merge gate's body has no PR number but carries
- * `baseSha`, the merge-base with the default branch. Tags, other refs and default-looking branches: no.
- * The base sha itself is checked by `planDiffScope` (no base: full, with the reason named).
- *
- * @param {{ pullRequestNumber?: number|null, ref?: string|null }} row
+ * A branch name from an event's `defaultBranch` (Merjax) or `repository.default_branch` (GitHub), or null
+ * when absent or not a plausible branch name. A leading `refs/heads/` is stripped.
+ * @param {unknown} v
+ * @returns {string|null}
  */
+function defaultBranchName(v) {
+  if (typeof v !== 'string') return null;
+  const name = v.trim().replace(/^refs\/heads\//, '');
+  return /^[A-Za-z0-9._/-]{1,200}$/.test(name) && !name.includes('..') ? name : null;
+}
+
+/**
+ * Is this queue row the kind that may be diff-scoped, and which rule decided? A pull-request row, or a
+ * row for a `refs/heads/<name>` head that is not the default branch. The repository's REAL default branch
+ * decides whenever the event carried one (`defaultBranch`); only when it is unknown does the name list
+ * above stand in. The merge gate's body has no PR number but carries `baseSha`, the merge-base with the
+ * default branch. Tags and other refs: never. The base sha itself is checked by `planDiffScope`.
+ *
+ * @param {{ pullRequestNumber?: number|null, ref?: string|null, defaultBranch?: unknown }} row
+ * @returns {{ eligible: boolean, decidedBy: 'pull-request'|'default-branch'|'name-list'|'not-a-branch' }}
+ */
+function diffScopeRowDecision(row) {
+  const pr = Number(row && row.pullRequestNumber);
+  if (Number.isInteger(pr) && pr > 0) return { eligible: true, decidedBy: 'pull-request' };
+  const m = /^refs\/heads\/(.+)$/.exec(String((row && row.ref) || ''));
+  if (!m) return { eligible: false, decidedBy: 'not-a-branch' };
+  const known = defaultBranchName(row && row.defaultBranch);
+  if (known) return { eligible: m[1] !== known, decidedBy: 'default-branch' };
+  return { eligible: !DEFAULT_BRANCH_NAMES.includes(m[1].toLowerCase()), decidedBy: 'name-list' };
+}
+
 function isDiffScopeRow(row) {
-  if (!row) return false;
-  const pr = Number(row.pullRequestNumber);
-  if (Number.isInteger(pr) && pr > 0) return true;
-  const m = /^refs\/heads\/(.+)$/.exec(String(row.ref || ''));
-  return Boolean(m) && !DEFAULT_BRANCH_NAMES.includes(m[1].toLowerCase());
+  return diffScopeRowDecision(row).eligible;
+}
+
+/** The size above which a change (or its one-hop scan set) is not worth narrowing. */
+function diffScopeLimit(filesInRepo) {
+  return Math.min(MAX_CHANGED_FILES, Math.max(1, Math.floor(filesInRepo * MAX_CHANGED_FRACTION)));
 }
 
 function diffScopeEnabled(env = process.env) {
@@ -77,7 +102,7 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
   if (truncated) return { scope: 'full', reason: 'the repository is over the per-scan file cap' };
   if (changed.length === 0) return { scope: 'full', reason: 'no changed files found' };
   if (deleted.length > 0) return { scope: 'full', reason: 'the change deletes or renames files' };
-  const limit = Math.min(MAX_CHANGED_FILES, Math.max(1, Math.floor(filesInRepo * MAX_CHANGED_FRACTION)));
+  const limit = diffScopeLimit(filesInRepo);
   if (changed.length > limit) return { scope: 'full', reason: `${changed.length} changed files is over the diff-scope limit of ${limit}` };
   return { scope: 'diff', base, changed: [...changed] };
 }
@@ -142,4 +167,4 @@ function diffScopeSentence(d) {
   return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
-module.exports = { DEFAULT_BRANCH_NAMES, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };
+module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };

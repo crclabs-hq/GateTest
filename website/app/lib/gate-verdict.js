@@ -667,6 +667,8 @@ function budgetMetaOf(scanResult) {
     gateStatus: meta.gateStatus,
     deferred: Array.isArray(meta.deferred) ? meta.deferred : [],
     budget: meta.budget && typeof meta.budget === 'object' ? meta.budget : null,
+    // ADR-020: a stored or returned result of a diff-scoped scan keeps saying so.
+    ...(meta.diffScope && typeof meta.diffScope === 'object' ? { diffScope: meta.diffScope } : {}),
   };
 }
 
@@ -798,6 +800,11 @@ function treeCoverageOf(scanResult) {
  * never read like the host's "could not be read" wording (that wording makes the host refuse to judge).
  * @returns {{scope:'diff', base:string, filesChecked:number, changedFiles:number, neighbourFiles:number, filesNotChecked:number, repoWideChecks:{ranWholeTree:string[], notRun:string[]}, sentence:string}|null}
  */
+function diffScopeLead(verdict) {
+  const d = verdict && verdict.diffScope;
+  return d ? `Diff-scoped: ${d.changedFiles} changed file${d.changedFiles === 1 ? '' : 's'} · ` : '';
+}
+
 function diffScopeOf(scanResult) {
   const d = scanResult && scanResult.engineMeta && scanResult.engineMeta.diffScope;
   if (!d || d.scope !== 'diff' || typeof d.sentence !== 'string') return null;
@@ -943,4 +950,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, treeCoverageOf, diffScopeOf, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

@@ -39,6 +39,7 @@ function tree(ref, { deleteUnrelated = false } = {}) {
     { path: 'src/unrelated.js', content: LOG },
     { path: 'src/execb.js', content: execer('runB') }, // the same taint, in files the change never touched
     { path: 'src/handler2.js', content: handler('runB', 'execb.js') },
+    ...Array.from({ length: 24 }, (_, i) => ({ path: `src/filler/f${i}.js`, content: `export const f${i} = ${i};\n` })), // room under the one-hop limit
   ].filter((f) => !(head && deleteUnrelated && f.path === 'src/unrelated.js'));
   return { paths: fileContents.map((f) => f.path), fileContents, truncated: false };
 }
@@ -272,6 +273,7 @@ describe('repo-wide modules: a finding that cites a changed file is kept, one th
     { path: 'openapi.json', content: JSON.stringify({ openapi: '3.0.0', info: { title: 't', version: '1' }, paths: { '/alpha': { get: { responses: { 200: { description: 'ok' } } } } } }) },
     { path: 'src/routes1.js', content: "const express = require('express');\nconst app = express();\napp.get('/alpha', (req, res) => res.end());\napp.get('/gamma', (req, res) => res.end());\n" },
     { path: 'src/routes2.js', content: "const express = require('express');\nconst app = express();\napp.get('/delta', (req, res) => res.end());\n" },
+    ...Array.from({ length: 40 }, (_, i) => ({ path: `src/filler/g${i}.js`, content: `export const g${i} = ${i};\n` })), // room under the one-hop limit
   ];
   const run = (diffScope) => runFullEngine({ suite: 'full', modules: ['importCycle', 'envVars', 'deadCode', 'openapiDrift'], fileContents: repo, deadlineMs: Date.now() + 120000, ...(diffScope ? { diffScope } : {}) });
   const has = (res, module, file, needle) => (res.findings || []).some((f) => f.module === module && f.file === file && (!needle || String(f.message).includes(needle)));
@@ -304,7 +306,139 @@ describe('repo-wide modules: a finding that cites a changed file is kept, one th
   });
 });
 
-describe('the callback says"diff-scoped" in `coverage`, never as a failed read', () => {
+describe('the real default branch decides when the event states it; the name list only when it does not', () => {
+  const { diffScopeRowDecision, defaultBranchName } = require('../src/core/diff-scope');
+  const { extractGitHubEvent } = require('../website/app/lib/github-events.js');
+  const row = (ref, defaultBranch) => ({ ref, defaultBranch });
+
+  it('a push to the stated default branch is full, whatever it is called (canary, next, v2, gh-pages)', () => {
+    for (const d of ['canary', 'next', 'v2', 'gh-pages']) {
+      const r = diffScopeRowDecision(row(`refs/heads/${d}`, d));
+      assert.deepEqual(r, { eligible: false, decidedBy: 'default-branch' }, d);
+    }
+  });
+  it('a feature branch is diff-scoped, and so is `main` when the stated default is something else', () => {
+    assert.deepEqual(diffScopeRowDecision(row('refs/heads/fix/x', 'canary')), { eligible: true, decidedBy: 'default-branch' });
+    assert.deepEqual(diffScopeRowDecision(row('refs/heads/main', 'canary')), { eligible: true, decidedBy: 'default-branch' });
+  });
+  it('an unknown default falls back to the name list, and says so', () => {
+    assert.deepEqual(diffScopeRowDecision(row('refs/heads/main', null)), { eligible: false, decidedBy: 'name-list' });
+    assert.deepEqual(diffScopeRowDecision(row('refs/heads/fix/x', undefined)), { eligible: true, decidedBy: 'name-list' });
+    assert.deepEqual(diffScopeRowDecision(row('refs/heads/main', 'not a branch!')), { eligible: false, decidedBy: 'name-list' });
+  });
+  it('defaultBranchName accepts a name or a ref and nothing else', () => {
+    assert.equal(defaultBranchName('refs/heads/next'), 'next');
+    assert.equal(defaultBranchName('a/../b'), null);
+    assert.equal(defaultBranchName(42), null);
+  });
+
+  it('GitHub: the payload\'s repository.default_branch is carried on the push event', () => {
+    const push = extractGitHubEvent('push', 'd1', { ref: 'refs/heads/canary', after: 'a'.repeat(40), before: 'c'.repeat(40), repository: { full_name: 'a/b', default_branch: 'canary' } });
+    assert.equal(push.payload.defaultBranch, 'canary');
+    const none = extractGitHubEvent('push', 'd2', { ref: 'refs/heads/x', after: 'a'.repeat(40), repository: { full_name: 'a/b' } });
+    assert.equal(none.payload.defaultBranch, null);
+  });
+
+  async function workerSees(job, metadata) {
+    let seen = null;
+    const qs = {
+      reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
+      claimNextJob: async () => ({ id: 1, event_id: 'e', repository: 'acme/d', sha: 'b'.repeat(40), attempts: 1, host: 'github', base_sha: BASE_SHA, pull_request_number: null, metadata, ...job }),
+      markDone: async () => ({ updated: true, stale: false }),
+      markFailed: async () => ({ updated: true, stale: false }),
+      markNotChecked: async () => ({ updated: true, stale: false }),
+    };
+    await runWorkerTick({
+      sql: () => [], queueStore: qs, sendCallback: async () => {},
+      runScan: async (_u, _t, opts) => { seen = opts; return { status: 'complete', modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 1 }; },
+    });
+    return seen.diffScope;
+  }
+  it('worker, GitHub default_branch canary: a push to canary stays full, a feature branch is diff-scoped', async () => {
+    assert.equal((await workerSees({ ref: 'refs/heads/canary' }, { defaultBranch: 'canary' })).eligible, false);
+    assert.deepEqual(await workerSees({ ref: 'refs/heads/feat' }, { defaultBranch: 'canary' }), { eligible: true, decidedBy: 'default-branch' });
+  });
+  it('Merjax defaultBranch next: the body is read, stored on the row, and a push to next stays full', async () => {
+    const enqueued = [];
+    const raw = JSON.stringify({ eventId: '9f3c1c1e-0002-4000-8000-000000000001', repository: 'acme/d', ref: 'refs/heads/next', sha: 'b'.repeat(40), baseSha: BASE_SHA, source: 'gluecron', mode: 'blocking', defaultBranch: 'next' });
+    const res = await processPushEvent({
+      rawBody: raw,
+      signatureHeader: 'sha256=' + crypto.createHmac('sha256', 's').update(raw).digest('hex'),
+      env: { GLUECRON_EMITTER_SECRET: 's' },
+      sql: () => [],
+      queueStore: { getQueueDepth: async () => 0, enqueueScan: async (a) => { enqueued.push(a); return { id: 1, duplicate: false }; } },
+    });
+    assert.equal(res.status, 202);
+    assert.equal(enqueued[0].metadata.defaultBranch, 'next');
+    assert.equal(enqueued[0].metadata.eventId, '9f3c1c1e-0002-4000-8000-000000000001', 'the sender eventId is still kept');
+    assert.equal((await workerSees({ ref: 'refs/heads/next', host: 'gluecron' }, enqueued[0].metadata)).eligible, false);
+  });
+  it('control: no stated default, a push to a feature branch still diff-scopes and records the name list', async () => {
+    assert.deepEqual(await workerSees({ ref: 'refs/heads/feat' }, null), { eligible: true, decidedBy: 'name-list' });
+  });
+  it('a failed subscription lookup is never diff-scoped (the tier is unknown)', async () => {
+    let seen = null;
+    const qs = {
+      reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
+      claimNextJob: async () => ({ id: 1, event_id: 'e', repository: 'acme/d', sha: 'b'.repeat(40), ref: 'refs/heads/feat', attempts: 1, host: 'github', base_sha: BASE_SHA, pull_request_number: 7 }),
+      markDone: async () => ({ updated: true, stale: false }),
+      markFailed: async () => ({ updated: true, stale: false }),
+      markNotChecked: async () => ({ updated: true, stale: false }),
+    };
+    const origError = console.error;
+    console.error = () => {};
+    try {
+      await runWorkerTick({
+        sql: () => [], queueStore: qs, sendCallback: async () => {},
+        continuousStore: { findActiveByRepo: async () => { throw new Error('db down'); } },
+        runScan: async (_u, _t, opts) => { seen = opts; return { status: 'complete', modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 1 }; },
+      });
+    } finally { console.error = origError; }
+    assert.equal(seen.diffScope.eligible, false);
+  });
+});
+
+describe('a one-hop set over the limit is a full scan, with a named reason', () => {
+  const pkg = { path: 'package.json', content: '{"name":"t","version":"1.0.0"}\n' };
+  it('one_hop_too_large: 1 changed file, 4 importers, 8 files, limit 2', async () => {
+    const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };
+    const users = ['u1', 'u2', 'u3', 'u4'].map((n) => ({ path: `src/${n}.js`, content: `import { x } from './lib.js';\nexport const ${n} = x;\n` }));
+    const fileContents = [pkg, lib, ...users, { path: 'src/z1.js', content: 'export const z1 = 1;\n' }, { path: 'src/z2.js', content: 'export const z2 = 1;\n' }];
+    const res = await runFullEngine({ suite: 'quick', fileContents, deadlineMs: Date.now() + 60000, diffScope: { base: BASE_SHA, changed: ['src/lib.js'] } });
+    assert.equal(res.engineMeta.diffScopeFallback, 'one_hop_too_large');
+    assert.equal(res.engineMeta.diffScope, undefined);
+  });
+  it('control: the same change in a roomy repository stays diff-scoped', async () => {
+    const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };
+    const user = { path: 'src/u1.js', content: "import { x } from './lib.js';\nexport const u1 = x;\n" };
+    const filler = Array.from({ length: 20 }, (_, i) => ({ path: `src/f${i}.js`, content: `export const f${i} = ${i};\n` }));
+    const res = await runFullEngine({ suite: 'quick', fileContents: [pkg, lib, user, ...filler], deadlineMs: Date.now() + 60000, diffScope: { base: BASE_SHA, changed: ['src/lib.js'] } });
+    assert.equal(res.engineMeta.diffScope.scope, 'diff');
+  });
+});
+
+describe('the status description names the scope', () => {
+  const { buildDescription } = require('../website/app/lib/github-callback.js');
+  const ds = { scope: 'diff', base: BASE_SHA, filesChecked: 13, changedFiles: 12, neighbourFiles: 1, filesNotChecked: 90, repoWideChecks: { ranWholeTree: ['crossFileTaint', 'deadCode'], notRun: [] }, sentence: 'diff-scoped: 12 changed files and 1 importing or imported file checked; 2 repo-wide checks ran on the whole tree; the other 90 files were outside this scan' };
+  const clean = (engineMeta) => ({ status: 'complete', modules: [{ name: 'syntax', status: 'passed', checks: 1, issues: 0 }], totalIssues: 0, duration: 5, engineMeta: { gateStatus: 'PASSED', ...engineMeta } });
+
+  it('a clean diff-scoped result says diff-scoped, never "All N modules passed", within 140', () => {
+    const d = buildDescription(clean({ diffScope: ds }));
+    assert.match(d, /diff/i);
+    assert.match(d, /12 changed files clean/);
+    assert.doesNotMatch(d, /All \d+ modules? passed/);
+    assert.ok(d.length <= 140);
+  });
+  it('control: the same result without a scope still reads "All 1 module passed"', () => {
+    assert.match(buildDescription(clean({})), /^All 1 module passed/);
+  });
+  it('findings on a diff-scoped scan name the scope too', () => {
+    const r = { ...clean({ diffScope: ds }), totalIssues: 3, modules: [{ name: 'lint', status: 'passed', checks: 1, issues: 3 }] };
+    assert.match(buildDescription(r), /Diff-scoped: 12 changed files 3 issues/);
+  });
+});
+
+describe('the callback says "diff-scoped" in `coverage`, never as a failed read', () => {
   const diffScope = {
     scope: 'diff', base: BASE_SHA, filesChecked: 6, changedFiles: 5, neighbourFiles: 1, filesNotChecked: 44,
     repoWideChecks: { ranWholeTree: ['crossFileTaint'], notRun: ['mutation'] },

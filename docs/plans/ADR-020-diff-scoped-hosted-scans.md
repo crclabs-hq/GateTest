@@ -47,6 +47,8 @@ The one definition (Doctrine 4) is the engine's own: a module that sets `_respec
 
 **Decision per repo-wide module: run it over the whole tree and report only diff-related findings; do not skip it.** Reasons, with the numbers above: these are exactly the checks a file-local scan cannot do, they cost about half of the diff scan (about 30 s on davenroe), and skipping them would turn "checked the change" into "checked each changed file in isolation". Skipping them is the next lever if the box still queues (section 9). Repo-level findings with no file (README, license, lockfile) are kept, as in every diff run today; they are not diff findings but they are not new noise either.
 
+**Dependency and config coupling.** A change to `package.json`, a lockfile or a config file reaches every file through no import edge. The dependency-aware checks (`dependencies`, `sbom`, `supplyChain`-class findings on files that did not change) are file-local or file-less: findings anchored on an unchanged file are dropped, and a `package.json` finding is reported only when `package.json` is itself in the change. So a PR that bumps a dependency is checked for the manifest's own findings, **not** for vulnerable call sites in unchanged source. That coupling is lost in a diff scan and found by the next full scan; a change that touches a manifest could be forced to full later (listed in section 9).
+
 One hop was chosen over zero hops because a change can break code it did not touch: a changed export whose callers are not in the diff, an unchanged source reaching a changed sink. Both neighbours are one import edge away on the one import graph (`src/core/import-graph.js`, every edge kind). Two hops would grow the set fast (gatetest: 5 changed, 23 neighbours at one hop) for diminishing return; the loss is named above.
 
 ## 3. The coverage line and the callbacks
@@ -60,11 +62,14 @@ Consumers, all through `gate-verdict.js` `diffScopeOf`:
 - **Merjax callback** (`gluecron-callback.js`): a top-level `coverage: { scope: 'diff', base, filesChecked, filesNotChecked, repoWideChecks }`, and the sentence appended to `summary`. **Never `readPartial`**, whether top-level or in `details`; the wording never contains "be read from the git host". Merjax turns any `readPartial` into a could-not-judge non-verdict that blocks the merge (`hooks.ts`, `gate-check-display.ts`, read by the Merjax lead). A diff scope is a scope, not a failed read. `tests/diff-scoped-hosted-scans.test.js` pins the shape.
 - **GitHub PR comment** (`github-callback.js` `notCheckedLines`): a `Scope:` line, on the full comment and on the public comment whenever it posts.
 - **Commit status description:** the verdict reason carries the sentence (truncated by the 140-character limit; the comment is the full place).
+- **Commit status description** (`github-callback.js` `buildDescription`, 140 characters): `Diff-scoped: 12 changed files clean · 9 repo-wide checks ran`; findings read `Diff-scoped: 12 changed files 3 issues`; a red check ends `· diff-scoped`. It never says "All N modules passed" for a diff-scoped result (tested). The Merjax commit status (`worker/tick/route.ts`) leads with `Diff-scoped: N changed files ·`.
+- **Stored result and scan JSON:** `engineMeta.diffScope` rides in the stored `engineMeta` (free-form in `scan-result-schema.js`), and `budgetMetaOf` carries it into every response that returns the budget slice.
+- **Consumers that print no scan wording** (checked 2026-11-18): `usage-ledger.js` reads the verdict for blocking counts only. No e-mail or digest renders a scan summary from this path.
 - `tree-coverage.js` is untouched: it describes a capped READ (`coverageTruncated`). A capped read is never diff-scoped (section 4), so the two never overlap.
 
 ## 4. Fallbacks to a full scan (each named in `engineMeta.diffScopeFallback`)
 
-`planDiffScope` (`src/core/diff-scope.js`, the one decision) returns `full` with a reason when: the switch is off; the row is not eligible; there is no base commit (initial push, unreadable base); the base tree could not be compared; the head read was capped or partial; no changed file was found; the change **deletes or renames a file** (the head tree no longer has the edge to the removed path, so the callers of a deleted file cannot be found; full is the honest answer); or the change is over 150 files or 25 % of the repository.
+`planDiffScope` (`src/core/diff-scope.js`, the one decision) returns `full` with a reason when: the switch is off; the row is not eligible; there is no base commit (initial push, unreadable base); the base tree could not be compared; the head read was capped or partial; no changed file was found; the change **deletes or renames a file** (the head tree no longer has the edge to the removed path, so the callers of a deleted file cannot be found; full is the honest answer); or the change is over 150 files or 25 % of the repository, or **its one-hop scan set is over the same limit** (`one_hop_too_large`, decided in the engine runner after the import graph is built: a change to a widely imported file is not a narrow scan); or the subscription lookup threw (the tier is unknown, so the row is never narrowed).
 
 ## 5. Who is diff-scoped, and who is not
 
@@ -74,7 +79,8 @@ Consumers, all through `gate-verdict.js` `diffScopeOf`:
 |---|---|---|
 | Free row with a PR number (GitHub webhook) | **diff-scoped** | the target |
 | Free row for `refs/heads/<name>` where `<name>` is not default-looking (the Merjax merge gate, GitHub branch pushes) | **diff-scoped** | `baseSha` is the merge-base (gate) or the push's old sha (GitHub); the head is not the default branch |
-| Push to `main`, `master`, `trunk`, `develop`, `development`, `dev`, `production`, `prod`, `stable`, `release`; tags; any ref that is not `refs/heads/...` | full | neither event carries the default branch, so the rule treats these names as the default branch. It errs toward full: a feature branch with such a name just gets a full scan. Replace the list with the repository's recorded default when an event carries it. |
+| Push to the repository's stated default branch (any name: `canary`, `next`, `v2`, `gh-pages`); tags; any ref that is not `refs/heads/...` | full | **The real default decides whenever the event states it**: GitHub's `repository.default_branch` (read in `github-events.js` for push and PR events) and Merjax's `defaultBranch` (read in `events-push.js` from every request body, shipping on their side) are stored in the queue row's existing `metadata` JSON (no migration) and compared by `diffScopeRowDecision`. |
+| Push to `main`, `master`, `trunk`, `develop`, `development`, `dev`, `production`, `prod`, `stable`, `release` **when no default is stated** | full | the name list stands in only when the event is silent. It errs toward full. Which rule decided is recorded in `engineMeta.diffScopeDecidedBy` (`pull-request`, `default-branch` or `name-list`). |
 | Continuous ($49/mo) row | full | `CLAUDE.md` PRICING: "Scan every push", a paid tier. Narrowing it is Craig's decision (section 8), not built. |
 | Full ($99), Scan+Fix ($199), Forensic ($399) | full | these tiers run through the paid job, not the worker's repo-host path; `scan-executor.ts` additionally refuses diff scope for any tier other than `deterministic` (tested for `full`, `scan_fix`, `nuclear`). |
 | `api` host rows, module-scoped scans (`modules`) | full | different code path. |
@@ -103,6 +109,7 @@ So **no paid tier delivers less than the pricing table says.** The free public-r
 - **A recorded default branch.** The eligibility rule uses a name list because no event carries the default branch (section 5). Carrying it on the event (Merjax gate body, GitHub `repository.default_branch`) would replace the list.
 - **Skipping repo-wide modules on very large diffs, or making `undefinedRef`, `secrets` and `duplicateCode` walk only the scan set.** About half of the remaining time. Needs the corpus to prove no loss.
 - **Two-hop neighbours, base-tree importers of deleted files.** Deleted files fall back to full instead.
+- **Forcing full on a manifest change** (`package.json`, lockfiles, workspace config), see the coupling note in section 2.
 
 ## 10. Cost, risks, alternatives rejected
 
