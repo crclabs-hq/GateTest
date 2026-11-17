@@ -451,6 +451,28 @@ describe('feedback redaction: per-call time on 4000-character worst cases', () =
   }
 });
 
+// The merge with main brought ciSecurity's and terraform's OIDC messages into the corpus: three came
+// back altered. Each quiet line keeps its neighbour that must still go (Doctrine 3).
+describe('feedback redaction: code spans, Actions permissions and host-name keys', () => {
+  it('QUIET: `id-token: write` in prose, with the sentence after the span intact', () => {
+    const t = 'value grants `id-token: write` in a pwn-request-shaped workflow (`pull_request_target` + PR head checkout)';
+    assert.strictEqual(r(t), t);
+    assert.strictEqual(r('permissions:\n  id-token: read'), 'permissions: id-token: read', 'whitespace folds, the value stays');
+  });
+  it('FIRES: an id-token key with a real value, inside or outside a code span', () => {
+    assert.strictEqual(r('`id-token: eyJhbGciOiJIUzI1NiJ9x`'), '`id-token: [redacted]`');
+    assert.strictEqual(r('id-token: Zq9xTr4mPw'), 'id-token: [redacted]');
+  });
+  it('FIRES: a code span ends the value at its closing backtick, and the secret still goes', () => {
+    assert.strictEqual(r('set `api_token: hunter2xyz` then retry'), 'set `api_token: [redacted]` then retry');
+  });
+  it('QUIET: an OIDC claim on a host-name key; FIRES: a secret-looking value on one', () => {
+    const t = 'Pin `token.actions.githubusercontent.com:sub` under `StringEquals` to `repo:<owner>/<repo>:ref:refs/heads/<branch>`.';
+    assert.strictEqual(r(t), t);
+    assert.strictEqual(r('auth.example.com:Zq9xTr4mPw'), 'auth.example.com:[redacted]');
+  });
+});
+
 describe('feedback redaction: the finding messages our modules emit (precision control)', () => {
   const fs = require('node:fs');
   const path = require('node:path');

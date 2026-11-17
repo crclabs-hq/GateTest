@@ -399,10 +399,11 @@ function isQuietCode(name, head, value) {
   return /^[;,)]*$/.test(value.slice(at));
 }
 
-/** `-e "DB_SECRET=Zq9 xTr4m"`: the key sits just inside an opening quote, so the value runs to the closing one. */
+/** `-e "DB_SECRET=Zq9 xTr4m"`: the key sits just inside an opening quote, so the value runs to the closing one.
+ *  A Markdown code span (`id-token: write`) is the same shape: the value ends at the closing backtick, never past it. */
 function openQuoteValue(s, at, name, end, value) {
   const q = s[at - 1];
-  if (q !== '"' && q !== "'" || s[at + name.length] === q) return value;
+  if (q !== '"' && q !== "'" && q !== '`' || s[at + name.length] === q) return value;
   const close = s.indexOf(q, end);
   const nl = s.indexOf('\n', end);
   return close >= end && (nl < 0 || close < nl) ? s.slice(end, close) : value;
@@ -421,7 +422,13 @@ function isQuietProse(name, head, value, after) {
 
 /** A key that is a standard HTTP header or fetch option name, not a credential: Access-Control-Allow-Credentials. */
 const ACCESS_CONTROL_RE = /^access-control-(?:allow-(?:origin|credentials|headers|methods)|expose-headers|max-age|request-(?:headers|method))$/i;
+// A GitHub Actions `permissions:` scope: `id-token: write` grants OIDC minting, it is not a token value.
+const ACTIONS_PERMISSION_RE = /^(?:read|write|none)$/;
+// A DNS name used as a key (`token.actions.githubusercontent.com:sub`, an OIDC claim on that issuer).
+const HOST_KEY_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:com|net|org|io|dev|app|cloud|ai|co)$/;
 function isStandardName(name, value) {
+  if (/^id-token$/i.test(name)) return ACTIONS_PERMISSION_RE.test(value);
+  if (HOST_KEY_RE.test(name)) return !looksSecret(value, false, false);
   if (!ACCESS_CONTROL_RE.test(name)) return false;
   return !/credentials$/i.test(name) || /^(?:true|false)$/.test(value);
 }
