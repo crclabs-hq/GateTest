@@ -110,6 +110,19 @@ describe('monthKey / monthlyAiBudgetUsd', () => {
 // ---------------------------------------------------------------------------
 
 describe('upsertSubscription', () => {
+  // The upsert reads stripe_subscription_lifecycle (migration 0004) in the same statement.
+  beforeEach(() => ledger.at(4));
+
+  test('schema at 1-3 (no lifecycle table) is not checked, with zero queries', async () => {
+    ledger.at(3);
+    const sql = fakeSql([[{ id: 1 }]]);
+    await assert.rejects(
+      () => Store.upsertSubscription(sql, { stripeSubscriptionId: 'sub_v3', repoUrl: 'github.com/a/b' }),
+      (err) => err.code === 'schema_not_checked'
+    );
+    assert.strictEqual(sql.queries.length, 0);
+  });
+
   test('writes normalised repo and returns the row', async () => {
     const sql = fakeSql([[{ id: 1, stripe_subscription_id: 'sub_1', repo_url: 'github.com/acme/widgets', status: 'active' }]]);
     const row = await Store.upsertSubscription(sql, {
