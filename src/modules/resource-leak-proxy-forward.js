@@ -32,8 +32,8 @@ const IS_WS = /\s/;
 // A JSON re-encode split by the comma between two arguments (`x.json` `, (`) is looked for this far either side.
 const JOIN_WINDOW = 400;
 
-// A response name longer than this is not judged: its patterns are compiled from it, and V8 refuses a
-// pattern past about 32 K characters ("Regular expression too large"). No real identifier comes near it.
+// A response name longer than this is not judged (responseVars skips it and the file is not checked): its
+// patterns are compiled from it, and V8 refuses a pattern past about 32 K characters. No real identifier comes near it.
 const NAME_CAP = 4096;
 
 const esc = (b, v) => B.replace(b, v, /\$/g, '\\$');
@@ -85,7 +85,6 @@ function forwardRes(F, v, vid) {
   F.fwd ||= new Map();
   if (!F.fwd.has(vid)) {
     const b = F.budget;
-    if (v.length > NAME_CAP) throw new B.BudgetSpent(`a response name over ${NAME_CAP} characters`);
     const ve = esc(b, v); // an identifier with each `$` escaped
     B.charge(b, 4 * (ve.length + 64)); // four patterns compiled from it
     F.fwd.set(vid, {
@@ -252,4 +251,4 @@ function forwardedAfter(F, at, v, vid, json, bufId, bufs) {
   return answer;
 }
 
-module.exports = { forwardedAfter, EXIT_RE, esc };
+module.exports = { forwardedAfter, EXIT_RE, esc, NAME_CAP };

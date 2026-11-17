@@ -26,22 +26,20 @@
  * dependency), so both rules work on masked text (src/core/source-strip.js)
  * and function spans found by brace matching. A file whose braces do not
  * balance, whose functions nest deeper than DEPTH_CAP (resource-leak-proxy-spans.js),
- * or that needs more work than the budget (200 units per character), is
- * returned in `notChecked`, never as a pass. Every scan of the text goes through
- * resource-leak-proxy-budget.js, which charges what it reads and throws once the
- * budget is spent, so no scan runs uncharged (a source test holds every proxy
- * module to it). Bracket pairs, statement starts, reads per name, signals per
- * call and pattern matches are indexed once per function, so no scan re-walks
- * the text per guard, per read or per response.
- * Suppress with `// gatetest-ok: <rule-name> <reason>` on the line or the
- * line before.
+ * or that needs more work than the budget (200 units per character), is returned in `notChecked`, never as a
+ * pass; so is one with a response name over NAME_CAP (that response alone is skipped, the rest is judged).
+ * Every scan of the text goes through resource-leak-proxy-budget.js, which charges what it reads and throws
+ * once the budget is spent (a source test holds every proxy module to it). Bracket pairs, statement starts,
+ * reads per name, signals per call and pattern matches are indexed once per function, so no scan re-walks
+ * the text per guard, per read or per response. Suppress with `// gatetest-ok: <rule-name> <reason>` on the
+ * line or the line before.
  */
 
 const { maskSource } = require('../core/source-strip');
 const B = require('./resource-leak-proxy-budget');
 const { streamTruth } = require('./resource-leak-proxy-guard');
 const { functionSpans, ownTexts, structure } = require('./resource-leak-proxy-spans');
-const { forwardedAfter, EXIT_RE } = require('./resource-leak-proxy-forward');
+const { forwardedAfter, EXIT_RE, NAME_CAP } = require('./resource-leak-proxy-forward');
 const {
   ID, index, newlineIndex, lineOf, onErrorPath, enclosers, clearsIn,
 } = require('./resource-leak-proxy-index');
@@ -64,7 +62,9 @@ function responseVars(t, b) {
   for (let m = B.exec(b, RESPONSE_RE, t); m; m = B.exec(b, RESPONSE_RE, t)) {
     FETCHISH.lastIndex = m.index + m[0].length - 1;
     const c = B.exec(b, FETCHISH, t);
-    if (c && calleeIsFetch(c[1], b)) out.push({ name: m[1], id: B.id(b, m[1]), at: m.index, callOpen: FETCHISH.lastIndex - 1 });
+    if (!c || !calleeIsFetch(c[1], b)) continue;
+    if (m[1].length > NAME_CAP) out.tooLong = true; // its patterns would be compiled from it: not judged
+    else out.push({ name: m[1], id: B.id(b, m[1]), at: m.index, callOpen: FETCHISH.lastIndex - 1 });
   }
   return out;
 }
@@ -460,9 +460,11 @@ function scanFile(content, rel, b, findings) {
   const rawLines = B.split(b, content, /\r?\n/);
   const newlines = newlineIndex(content, b);
   const okMemo = new Map(); // 2 * line + (rule is the timeout rule) -> suppressed
+  let judged = true;
   for (let it = fns.next(); !it.done; it = fns.next()) {
     const { span, base, text: own } = it.value;
     const vars = responseVars(own, b);
+    if (vars.tooLong) judged = false;
     if (!vars.length) continue;
     const F = { own, raw: B.slice(b, content, base, base + own.length), S: structure(own, b), budget: b };
     F.decls = declarations(F);
@@ -479,7 +481,7 @@ function scanFile(content, rel, b, findings) {
     bufferingFindings(F, vars).forEach((at) => add('proxy-buffers-upstream-body', at));
     timeoutFindings(F, full, vars).forEach((at) => add('fetch-timeout-covers-stream', at));
   }
-  return true;
+  return judged;
 }
 
 /** @returns {{ findings: {rule:string,line:number,message:string}[], notChecked: boolean }} */
@@ -487,7 +489,7 @@ function scanProxyStream(content, rel) {
   const b = B.newBudget(content.length);
   const findings = [];
   try {
-    return scanFile(content, rel, b, findings) ? { findings, notChecked: false } : { findings: [], notChecked: true };
+    return scanFile(content, rel, b, findings) ? { findings, notChecked: false } : { findings, notChecked: true };
   } catch (err) {
     if (err instanceof B.BudgetSpent) return { findings, notChecked: true };
     throw err;

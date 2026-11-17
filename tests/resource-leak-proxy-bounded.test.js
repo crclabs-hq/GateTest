@@ -27,6 +27,9 @@ const KEYED = new Set(['get', 'has', 'set', 'add', 'delete']);
 // Calls that read or build text from their argument wholesale.
 const WHOLESALE = { Array: ['from'], JSON: ['stringify', 'parse'], Object: ['keys', 'values', 'entries', 'fromEntries', 'assign'] };
 const PROTOTYPES = new Set(['String', 'RegExp', 'Array', 'Object', 'Function']);
+// Globals that encode, decode or convert text wholesale (review of b0e46feb, N4).
+const TEXT_GLOBALS = new Set(['encodeURIComponent', 'decodeURIComponent', 'encodeURI', 'decodeURI', 'escape', 'unescape', 'atob', 'btoa']);
+const TEXT_OBJECTS = new Set(['Intl', 'Buffer', 'TextEncoder', 'TextDecoder']);
 
 /** A module constant: an UPPER_CASE identifier, bound once at load. */
 const isConst = (n) => n.type === 'Identifier' && /^[A-Z][A-Z0-9_]*$/.test(n.name);
@@ -42,6 +45,11 @@ function constantText(n) {
 }
 const isConcat = (n) => n && n.type === 'BinaryExpression' && n.operator === '+';
 const isTemplate = (n) => n && n.type === 'TemplateLiteral' && !n.expressions.every(isConst);
+// `a + b` with no number literal on either side may build text (`i + 1` is an offset); a call that returns text.
+const isNum = (n) => n.type === 'Literal' && typeof n.value === 'number';
+const isTextConcat = (n) => isConcat(n) && !isNum(n.left) && !isNum(n.right);
+const isTextCall = (n) => n.type === 'CallExpression' && n.callee.type === 'MemberExpression'
+  && (TEXT_METHODS.has(propName(n.callee)) || ['lower', 'stringMethod', 'builtin'].includes(propName(n.callee)));
 const propName = (m) => (!m.computed && m.property.type === 'Identifier' ? m.property.name : null);
 
 /**
@@ -49,8 +57,10 @@ const propName = (m) => (!m.computed && m.property.type === 'Identifier' ? m.pro
  * (bound to `helper`): a text method called directly, aliased (`const t = s.slice`), destructured, called
  * through `.call`/`.apply`/`.bind` or a computed member (`s['indexOf']`, `re[Symbol.replace]`), a builtin
  * prototype or `Symbol.*`, a spread, a for...of/in loop, Array.from/JSON/Object.keys-style wholesale reads,
- * a template literal built from non-constant values, or a template or `+` concatenation used as a Map/Set
- * key. Hand-written character loops (`s[i]`) are left to review: each charges its own steps.
+ * a template literal built from non-constant values, a template or `+` concatenation used as a Map/Set
+ * key, a computed key built from text (`o[a + b]`, `o[f(x)]`), Intl/Buffer/TextEncoder/TextDecoder and the URI and
+ * base64 globals, a pattern compiled from a value (`new RegExp(x)`; a template, whose parts the caller
+ * escapes and charges, is allowed), or a default `.sort()` (it compares as strings). Hand-written character loops (`s[i]`) are left to review: each charges its own steps.
  */
 function uncharged(src, helper) {
   const out = [];
@@ -72,6 +82,12 @@ function uncharged(src, helper) {
       if (fn && whole && whole.includes(name) && !n.arguments.every(constantText)) flag(n, 'wholesale read');
     }
     if (n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'String' && fn) flag(n, 'String()');
+    if (n.type === 'CallExpression' && n.callee.type === 'Identifier' && TEXT_GLOBALS.has(n.callee.name)) flag(n, 'text global');
+    if (n.type === 'Identifier' && TEXT_OBJECTS.has(n.name)) flag(n, 'text object');
+    if (n.type === 'CallExpression' && n.callee.type === 'MemberExpression' && propName(n.callee) === 'sort' && !n.arguments.length) flag(n, 'default sort');
+    if (fn && n.type === 'NewExpression' && n.callee.name === 'RegExp' && n.arguments.length
+      && !['Literal', 'TemplateLiteral'].includes(n.arguments[0].type)) flag(n, 'pattern from a value');
+    if (n.type === 'MemberExpression' && n.computed && (isTextConcat(n.property) || isTemplate(n.property) || isTextCall(n.property))) flag(n, 'computed key from text');
     if (n.type === 'NewExpression' && n.callee.type === 'Identifier' && /^(?:Set|Map)$/.test(n.callee.name) && n.arguments.length
       && n.arguments[0].type !== 'ArrayExpression') flag(n, `new ${n.callee.name} from an iterable`);
     if (n.type === 'MemberExpression' && !n.computed) {
@@ -129,6 +145,14 @@ describe('proxy-stream rules: every text scan is charged', () => {
     concatKey: 'm.has(tag + o);',
     applyMethod: 'String.prototype[fn.method].apply(fn.self, args);',
     setFromText: 'const chars = new Set(s);',
+    intl: 'new Intl.Collator().compare(s, kind);',
+    uri: 'encodeURIComponent(s);',
+    bufferFrom: 'Buffer.from(s);',
+    textEncoder: 'new TextEncoder().encode(s);',
+    regexpFromValue: 'new RegExp(s);',
+    defaultSort: 'args.sort();',
+    computedKey: 'o[tag + s];',
+    computedCallKey: 'o[B.slice(n, s, 0, 9)];',
   };
   for (const [shape, body] of Object.entries(BYPASS)) {
     it(`the rule flags ${shape}`, () => {
@@ -301,4 +325,46 @@ describe('proxy-stream rules: no Map or Set key is built from the input', () => 
       assert.ok(longest(() => scanProxyStream(src, 'src/a.ts')) <= KEY_MAX, `${shape}: a string key over ${KEY_MAX} characters`);
     });
   }
+});
+
+// Review of b0e46feb (F1): B.id's hash (FNV-1a, 32 bits) has precomputable collisions. This table is a
+// Joux multicollision (13 chained pairs of 7-letter blocks after 'z', generated once): the 8192 names
+// that pick one block of each pair all share one hash, so they all land in one bucket of B.id.
+const MULTI = ['nhknmkp rnbjwbb', 'umpwxln bqqcxkm', 'zubyolj tvfjslp', 'pyzhhhh xnwyofr', 'adrjnfm lmybuwl', 'oeoswqa uuneqgd',
+  'uyvhzco fzyanga', 'lgcystt xunqlgi', 'sigskyd iprdzfa', 'trjzwin jwjpeci', 'pffdckh ahdtwoq', 'oyqyaak eaowdkf', 'cmyrsil leijiss']
+  .map((p) => p.split(' '));
+const colliding = (k) => Array.from({ length: k }, (_, m) => `z${MULTI.map((p, j) => p[(m >> j) & 1]).join('')}`);
+const manyColliding = (k) => `async function h(u){ const r = await fetch(u); AbortSignal;\n${colliding(k).map((n) => `const ${n} = 1;`).join('\n')}\n}\n`;
+describe('proxy-stream rules: names whose hashes collide', () => {
+  it('the table is a multicollision: 8192 names, one FNV-1a hash', () => {
+    const fnv = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i += 1) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
+    const names = colliding(8192);
+    assert.deepStrictEqual([new Set(names).size, new Set(names.map(fnv)).size], [8192, 1]);
+  });
+  it('many colliding names cost linear time: each comparison in the bucket is charged', async () => {
+    await assertNotSuperlinear(assert, 'proxy stream: colliding names', (k) => {
+      const src = manyColliding(k);
+      return () => scanProxyStream(src, 'src/a.ts');
+    }, { sizes: [1024, 8192], maxEscalation: 1 });
+  });
+  it('8192 colliding names spend the budget and come back not checked', () => {
+    assert.strictEqual(scanProxyStream(manyColliding(8192), 'src/a.ts').notChecked, true);
+  });
+  it('a name that collides with the response name is a different name: its reads are not the response\'s', () => {
+    const [v, w] = colliding(2);
+    const body = (reader) => `async function h(u){\n const ${v} = await fetch(u);\n const ${w} = other();\n const b = await ${reader}.text();\n return new Response(b, { status: ${v}.status });\n}\n`;
+    assert.deepStrictEqual(scanProxyStream(body(w), 'src/a.ts'), { findings: [], notChecked: false });
+    assert.strictEqual(scanProxyStream(body(v), 'src/a.ts').findings.length, 1); // CONTROL: the response's own read fires
+  });
+});
+
+// Review of b0e46feb (N3): a response name over NAME_CAP skips that response only; the rest of the file is judged.
+describe('proxy-stream rules: a response name too long to judge', () => {
+  it('the other functions of the file still report, and the file is marked not checked', () => {
+    const L = 'a'.repeat(5000);
+    const src = `async function f(u){ const ${L} = await fetch(u); return new Response(await ${L}.text(), { status: ${L}.status }); }\n`
+      + 'async function g(u){ const r = await fetch(u); return new Response(await r.text(), { status: r.status }); }\n';
+    const r = scanProxyStream(src, 'src/a.ts');
+    assert.deepStrictEqual([r.notChecked, r.findings.map((x) => x.line)], [true, [2]]);
+  });
 });
