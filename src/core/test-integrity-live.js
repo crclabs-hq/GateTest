@@ -1,0 +1,290 @@
+'use strict';
+/**
+ * Positive proof that an added assertion RUNS (assertion-removed, the "moved" settlement).
+ *
+ * A removed assertion is settled as moved only when the added line is provably live; every other shape fires. A list of dead
+ * forms can never be complete (`this.skip()`, `if (1 > 2)`, an uncalled function, `registerLater(() => ...)`), so this reads
+ * the structure around the added line and accepts only these:
+ *   JS/TS: the line sits in the body of a live test callback (`it`/`test` and their `.each`/`.only`/`.concurrent` forms, under
+ *   live `describe`s), or inside only a `for` loop, a `forEach` callback, an `if` on a plain identifier or member expression,
+ *   or a helper function the same file visibly calls from a live test; no skip / return / throw / exit before it at its
+ *   nesting; its subject is not shadowed; `expect` / `assert` is not redefined in the file.
+ *   Python: `def test_*` that is not nested in another def, with no skip / skipif / xfail decorator, and only for / with /
+ *   `if <name>` blocks between; exact text only (the caller enforces that).
+ * The structure is read from the head file when the module can read it (verified against the added line), else from the
+ * diff hunk alone; where that does not show the enclosing test, nothing is proven. Pure: the reader is handed in.
+ */
+const { maskSource } = require('./source-strip');
+
+const squash = (s) => s.replace(/\s+/g, '');
+const PLAIN_COND_RE = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*$/;
+const CONSTANT_WORDS = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'this', 'void', 'typeof', 'new']);
+const TEST_MODS = new Set(['each', 'only', 'concurrent']);
+const DESCRIBE_MODS = new Set(['each', 'only', 'concurrent', 'sequential', 'shuffle']);
+const CALLBACK_END_RE = /(?:=>|\bfunction\b[^()]*\([^()]*\))$/;
+const FN_HEADER_RES = [
+  /^(?:export\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\([^()]*\)$/,
+  /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\s*[\w$]*\s*\([^()]*\)|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)$/,
+];
+const FOREACH_RE = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*|\([^()]*\))*\s*\.\s*forEach\s*\(\s*(?:async\s+)?(?:function\s*\([^()]*\)|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)$/;
+// A statement that ends the test body, or the test, before a later line runs.
+const JS_DEAD_RE = /(?<![\w$.])(?:return|throw)\b|\.\s*skip\s*\(|(?<![\w$.])(?:skip|pending)\s*\(|process\s*\.\s*exit\s*\(|(?<![\w$.])exit\s*\(/;
+const PY_DEAD_RE = /^\s*(?:return\b|raise\b|pytest\.skip\s*\(|self\.skipTest\s*\(|sys\.exit\s*\(|exit\s*\(|os\._exit\s*\()/;
+const PY_SKIP_DECORATOR_RE = /^\s*@.*(?:skip|xfail)/i;
+
+/** Balanced `(...)` starting at `s[open]`; the index after it, or -1. */
+function skipParens(s, open) {
+  let d = 0;
+  for (let k = open; k < s.length; k += 1) {
+    if (s[k] === '(') d += 1;
+    else if (s[k] === ')' && (d -= 1) === 0) return k + 1;
+  }
+  return -1;
+}
+
+/** Parse `name(.mod(...)?)*(` and return the modifiers, or null when the header is not that call. */
+function callHead(header, names, allowed) {
+  const m = new RegExp(`^(?:await\\s+)?(${names})\\b`).exec(header);
+  if (!m) return null;
+  let pos = m[0].length;
+  for (;;) {
+    const mm = /^\s*\.\s*([A-Za-z_$][\w$]*)/.exec(header.slice(pos));
+    if (!mm) break;
+    if (!allowed.has(mm[1])) return null;
+    pos += mm[0].length;
+    if (mm[1] === 'each' && /^\s*\(/.test(header.slice(pos))) {
+      const end = skipParens(header, pos + header.slice(pos).indexOf('('));
+      if (end < 0) return null;
+      pos = end;
+    }
+  }
+  return /^\s*\(/.test(header.slice(pos)) ? header.slice(pos) : null;
+}
+
+/** What a block opened by `header` is, for the proof: describe, test, loop, foreach, if, func (with its name) or unknown. */
+function classify(header) {
+  const h = header.replace(/\s+/g, ' ').trim();
+  const optionOff = /\b(?:skip|todo|fixme)\s*:/.test(h);
+  // A hook runs with its tests: a setup assertion moved into one is still checked.
+  const test = callHead(h, 'it|test', TEST_MODS) ?? callHead(h, 'before|after|beforeEach|afterEach|beforeAll|afterAll', new Set());
+  if (test !== null) return !optionOff && CALLBACK_END_RE.test(h) ? { kind: 'test' } : { kind: 'unknown' };
+  const desc = callHead(h, 'describe|suite|context', DESCRIBE_MODS);
+  if (desc !== null) return !optionOff && CALLBACK_END_RE.test(h) ? { kind: 'describe' } : { kind: 'unknown' };
+  for (const re of FN_HEADER_RES) {
+    const m = re.exec(h);
+    if (m) return { kind: 'func', name: m[1] };
+  }
+  if (FOREACH_RE.test(h)) return { kind: 'foreach' };
+  if (/^for\s*(?:await\s*)?\(/.test(h) && h.endsWith(')')) {
+    const dead = /\bof\s*\[\s*\]\s*\)$/.test(h) || /^for\s*\(\s*[^;]*;\s*(?:false|0|null|undefined)\s*;/.test(h);
+    return dead ? { kind: 'unknown' } : { kind: 'loop' };
+  }
+  const cond = /^if\s*\(\s*([^()]*?)\s*\)$/.exec(h);
+  if (cond && PLAIN_COND_RE.test(cond[1]) && !CONSTANT_WORDS.has(cond[1].split(/\s*\.\s*/)[0])) return { kind: 'if' };
+  return { kind: 'unknown' };
+}
+
+const BLOCK_END_RE = /(?:\)|=>|\belse|\btry|\bfinally|\bdo)$/;
+const OPERATOR_END_RE = /[,+\-*/%&|^=<>?:.([]$/;
+
+/**
+ * Walk masked `lines` from the start to line `upTo` (0-based, exclusive): the open blocks at that point, each with its header
+ * text and the statements completed directly inside it. `underflow` is true when a block closed that this text never saw open.
+ */
+function scanFrames(lines, upTo) {
+  const stack = [{ header: '', line: -1, done: [], buf: '', paren: 0 }];
+  let underflow = false;
+  const text = lines.slice(0, upTo).join('\n');
+  const lineAt = [];
+  let ln = 0;
+  for (let k = 0; k < text.length; k += 1) { lineAt[k] = ln; if (text[k] === '\n') ln += 1; }
+  const top = () => stack[stack.length - 1];
+  const end = (f) => { if (f.buf.trim()) f.done.push(f.buf.trim()); f.buf = ''; };
+  for (let k = 0; k < text.length; k += 1) {
+    const ch = text[k];
+    const f = top();
+    if (ch === '(' || ch === '[') { f.paren += 1; f.buf += ch; } else if (ch === ')' || ch === ']') { f.paren = Math.max(0, f.paren - 1); f.buf += ch; } else if (ch === '{') {
+      stack.push({ header: f.buf.trim(), line: lineAt[k], open: k, done: [], buf: '', paren: 0 });
+    } else if (ch === '}') {
+      if (stack.length === 1) { underflow = true; continue; }
+      const child = stack.pop();
+      const parent = top();
+      const block = BLOCK_END_RE.test(child.header) || /=>$/.test(child.header);
+      parent.buf += block ? ' {} ' : ` ${text.slice(child.open, k + 1)} `;
+      const next = /\S/.exec(text.slice(k + 1));
+      const cont = next && /^[).,;(?:\]]|^(?:else|catch|finally|while)\b/.test(text.slice(k + 1 + next.index));
+      if (block && parent.paren === 0 && !cont) end(parent);
+    } else if (ch === ';' && f.paren === 0) end(f);
+    else if (ch === '\n' && f.paren === 0 && f.buf.trim() && !OPERATOR_END_RE.test(f.buf.trim()) && !/^(?:if|for|while)\b.*\)$|\belse$|=>$/.test(f.buf.trim())) {
+      const next = /\S/.exec(text.slice(k + 1));
+      if (next && !/^[.?:,)\]]/.test(text.slice(k + 1 + next.index))) end(f);
+      else f.buf += ' ';
+    } else f.buf += ch;
+  }
+  return { stack, underflow, tail: top().buf };
+}
+
+/** Does `name` get bound (declared, assigned, destructured into, taken as a parameter) on this masked line? */
+function bindsName(line, name) {
+  const n = name.replace(/\$/g, '\\$');
+  const id = `(?<![\\w$.])${n}(?![\\w$])`;
+  return new RegExp(`\\b(?:const|let|var)\\s+${id}|\\b(?:const|let|var)\\s*[{[][^=;]*${id}|${id}\\s*(?:[-+*/%&|^]|\\*\\*|\\?\\?|\\|\\||&&)?=(?!=)|${id}\\s*(?:\\.\\s*[\\w$]+|\\[[^\\]]*\\])+\\s*(?:[-+*/%&|^]|\\?\\?)?=(?!=)|${id}\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*${id}|${id}\\s*=>|\\([^()]*${id}[^()]*\\)\\s*=>|\\bfunction\\s*[\\w$]*\\s*\\([^()]*${id}|\\bcatch\\s*\\(\\s*${id}`).test(line);
+}
+
+/** The identifiers a subject text reads (not members after a dot, not keywords). */
+function subjectRoots(subject) {
+  const out = new Set();
+  for (const m of subject.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)/g)) if (!CONSTANT_WORDS.has(m[1]) && m[1] !== 'await' && m[1] !== 'async') out.add(m[1]);
+  return [...out];
+}
+
+/** `expect` / `assert` declared or assigned in the file as anything but an import. */
+function runnerRedefined(lines, word) {
+  const text = lines.join('\n');
+  const id = `(?<![\\w$.])${word}(?![\\w$])`;
+  const notImport = '(?!\\s*(?:require\\b|await\\s+import\\b|import\\b))';
+  return new RegExp(`\\b(?:const|let|var)\\s+${id}\\s*=${notImport}|\\b(?:function|class)\\s*\\*?\\s*${id}|${id}\\s*=(?!=)${notImport}|\\b(?:const|let|var)\\s*[{[][^=;]*${id}[^=;]*=${notImport}|\\([^()]*${id}[^()]*\\)\\s*=>|${id}\\s*=>|\\bfunction\\s*[\\w$]*\\s*\\([^()]*${id}`).test(text);
+}
+
+/** The matching `}` line for the block opened at `offset` in the masked lines, or lines.length. */
+function closeLine(lines, from) {
+  let d = 0;
+  for (let k = from; k < lines.length; k += 1) {
+    for (const ch of lines[k]) { if (ch === '{') d += 1; else if (ch === '}' && (d -= 1) <= 0) return k; }
+  }
+  return lines.length;
+}
+
+/** Build the prover for one diff: `prove(p, at, assertion)` is true only for an added line proven to run. */
+function createLive(prepared, readHead) {
+  const adds = new Map();
+  const removed = new Map();
+  for (const p of prepared) {
+    if (!adds.has(p.file)) { adds.set(p.file, new Map()); removed.set(p.file, new Set()); }
+    p.sign.forEach((sg, i) => {
+      if (sg === '+') adds.get(p.file).set(p.line(i), squash(p.code[i]));
+      else if (sg === '-') removed.get(p.file).add(squash(p.code[i]));
+    });
+  }
+  const views = new Map();
+  const headView = (p) => {
+    if (views.has(p.file)) return views.get(p.file);
+    let view = null;
+    try {
+      const text = typeof readHead === 'function' ? readHead(p.file) : null;
+      if (typeof text === 'string') view = { raw: text.split(/\r?\n/), masked: maskSource(text, p.file).split('\n') };
+    } catch { view = null; }
+    views.set(p.file, view);
+    return view;
+  };
+  // The file's lines and the added line's index in them: the head file when it agrees with the diff, else the hunk alone.
+  const viewOf = (p, at) => {
+    const head = headView(p);
+    const n = p.line(at) - 1;
+    if (head && head.raw[n] !== undefined && head.raw[n].replace(/\r$/, '') === p.raw[at].replace(/\r$/, '') && head.masked.length === head.raw.length) {
+      return { masked: head.masked, idx: n, full: true, lineNo: (k) => k + 1 };
+    }
+    const keep = [];
+    p.sign.forEach((sg, i) => { if (sg !== '-') keep.push(i); });
+    return { masked: keep.map((i) => p.code[i]), idx: keep.indexOf(at), full: false, lineNo: (k) => p.line(keep[k]) };
+  };
+  const carried = (p, v, k) => {
+    const line = v.lineNo(k);
+    const mine = adds.get(p.file);
+    return !mine.has(line) || removed.get(p.file).has(mine.get(line));
+  };
+  // The frames around line `idx` and whether they prove it runs (helper calls resolved up to `depth` levels).
+  const frameProof = (p, v, idx, depth) => {
+    const { stack, underflow } = scanFrames(v.masked, idx);
+    if (underflow) return null;
+    let s = 1;
+    while (s < stack.length && classify(stack[s].header).kind === 'describe') s += 1;
+    if (s >= stack.length) return null;
+    const first = classify(stack[s].header);
+    if (first.kind !== 'test' && first.kind !== 'func') return null;
+    for (let f = s; f < stack.length; f += 1) {
+      const c = classify(stack[f].header);
+      if (!['test', 'loop', 'foreach', 'if', 'func'].includes(c.kind) || (c.kind === 'test' && f !== s)) return null;
+      if (c.kind === 'func' && !(depth > 0 && calledLive(p, v, c.name, stack[f], depth - 1))) return null;
+      if (stack[f].done.some((st) => JS_DEAD_RE.test(st))) return null;
+    }
+    return { stack, s };
+  };
+  const calledLive = (p, v, name, frame, depth) => {
+    const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g');
+    const close = closeLine(v.masked, frame.line);
+    for (let k = 0; k < v.masked.length; k += 1) {
+      if (k >= frame.line && k <= close) continue;
+      for (const m of v.masked[k].matchAll(re)) {
+        if (/\bfunction\s*\*?\s*$/.test(v.masked[k].slice(0, m.index))) continue;
+        if (frameProof(p, { ...v, masked: v.masked.map((l, j) => (j === k ? l.slice(0, m.index) : l)) }, k + 1, depth)) return true;
+      }
+    }
+    return false;
+  };
+  const provenJs = (p, at, shape) => {
+    const v = viewOf(p, at);
+    if (v.idx < 0) return false;
+    const proof = frameProof(p, v, v.idx, 2);
+    if (!proof) return false;
+    const { stack, s } = proof;
+    const word = shape.matcher.startsWith('assert') ? 'assert' : 'expect';
+    if (runnerRedefined(v.masked, word)) return false;
+    const roots = subjectRoots(shape.subject);
+    const from = stack[s].line < 0 ? 0 : stack[s].line;
+    const to = v.full ? closeLine(v.masked, from) : v.masked.length - 1;
+    for (const name of roots) {
+      for (let k = from; k <= Math.min(to, v.masked.length - 1); k += 1) {
+        if (k !== v.idx && bindsName(v.masked[k], name) && !carried(p, v, k)) return false;
+      }
+      // A frame header (a parameter, a loop variable) that this change wrote binds the name over the added line.
+      for (let f = s; f < stack.length; f += 1) if (bindsName(stack[f].header, name) && !carried(p, v, stack[f].line)) return false;
+    }
+    return true;
+  };
+  const provenPy = (p, at) => {
+    const v = viewOf(p, at);
+    if (v.idx < 0) return false;
+    const L = v.masked;
+    const ind = (k) => (/^[ \t]*/.exec(L[k])[0].length);
+    const blank = (k) => !L[k].trim();
+    const chain = [];
+    let cur = ind(v.idx);
+    for (let k = v.idx - 1; k >= 0 && cur > 0; k -= 1) {
+      if (blank(k) || ind(k) >= cur) continue;
+      chain.unshift(k);
+      cur = ind(k);
+    }
+    if (cur > 0 || !chain.length) return false;
+    const heads = chain.map((k) => L[k].trim());
+    const defAt = heads.findIndex((h) => /^(?:async\s+)?def\s+/.test(h));
+    if (defAt < 0 || !/^(?:async\s+)?def\s+test_\w*\s*\(/.test(heads[defAt])) return false;
+    if (heads.slice(0, defAt).some((h) => !/^class\s/.test(h))) return false;
+    for (const h of heads.slice(defAt + 1)) {
+      const ifm = /^if\s+([A-Za-z_]\w*(?:\.\w+)*)\s*:$/.exec(h);
+      if (!(/^for\s.*:$/.test(h) || /^with\s.*:$/.test(h) || (ifm && !['True', 'False', 'None'].includes(ifm[1])))) return false;
+    }
+    for (let c = 0; c < chain.length; c += 1) {
+      for (let j = chain[c] - 1; j >= 0 && /^\s*@/.test(L[j]) && ind(j) === ind(chain[c]); j -= 1) if (PY_SKIP_DECORATOR_RE.test(L[j])) return false;
+      const stop = c + 1 < chain.length ? chain[c + 1] : v.idx;
+      const first = [...Array(stop - chain[c] - 1).keys()].map((o) => chain[c] + 1 + o).find((k) => !blank(k));
+      if (first === undefined) continue;
+      for (let k = first; k < stop; k += 1) if (!blank(k) && ind(k) === ind(first) && PY_DEAD_RE.test(L[k])) return false;
+    }
+    const roots = new Set([...L[v.idx].matchAll(/(?<![\w.])([A-Za-z_]\w*)/g)].map((m) => m[1]));
+    for (const name of roots) {
+      const re = new RegExp(`^\\s*${name}\\s*(?:[-+*/]?=(?!=)|:=)|\\bfor\\s+${name}\\b|\\bas\\s+${name}\\b|\\bdef\\s+\\w+\\([^)]*\\b${name}\\b`);
+      for (let k = chain[defAt] + 1; k < L.length && k <= v.idx; k += 1) if (k !== v.idx && re.test(L[k]) && !carried(p, v, k)) return false;
+    }
+    return true;
+  };
+  return {
+    prove(p, at, shape) {
+      if (p.lang === 'js') return Boolean(shape) && provenJs(p, at, shape);
+      if (p.lang === 'py') return provenPy(p, at);
+      return null;
+    },
+  };
+}
+
+module.exports = { createLive, classify, scanFrames, bindsName };

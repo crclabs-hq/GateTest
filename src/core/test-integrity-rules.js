@@ -23,6 +23,7 @@ const lang = require('./test-integrity-lang');
 const { TITLE_BY_ID } = require('./test-integrity-catalog');
 const { testSubjectStem } = require('./test-paths');
 const { wallClockEvidence } = require('./wall-clock-ceiling');
+const { createLive } = require('./test-integrity-live');
 
 const { prepareHunk, changeRun, tokensOf, groupByFile, removedLineBag, consumeFromBag, focusKind, skipKind } = lang;
 
@@ -75,21 +76,23 @@ const own = require('./test-integrity-ownership');
 own.configure({ isAssertion, isWeak, TEST_OPENER_RE, ASSERTION_RE, NEUTERED_RE });
 
 /**
- * Can this added assertion vouch for a removed one at all? It must run (`reachable`) and, in JS, BE one assertion call at the
- * start of a statement (`callShape`), not text in a comment or in another call's argument. Every way a removal is settled reads
- * this pool, so one gate covers them all. Where that cannot be decided the line does not vouch: the finding fires.
+ * Can this added assertion vouch for a removed one at all? In JS and Python it must be PROVEN to run (test-integrity-live.js:
+ * a live test body, no skip or exit before it, its subject not shadowed) and, in JS, BE one assertion call at the start of a
+ * statement (`callShape`); Go and Rust keep the older `reachable` scan. Every way a removal is settled reads this pool, so one
+ * gate covers them all. Where that cannot be decided the line does not vouch: the finding fires.
  */
-function standsAsAssertion(p, i) {
-  return reachable(p, i) && (p.lang !== 'js' || callShape(p, i) !== null);
+function standsAsAssertion(p, i, live) {
+  const proven = live.prove(p, i, p.lang === 'js' ? callShape(p, i) : null);
+  return proven === null ? reachable(p, i) : proven;
 }
 
 /** Every added assertion in the diff, per file, as a pool a removed one can have MOVED into. */
-function addedAssertionPools(prepared) {
+function addedAssertionPools(prepared, live) {
   const pools = new Map();
   for (const p of prepared) {
     if (!pools.has(p.file)) pools.set(p.file, []);
     p.sign.forEach((sg, i) => {
-      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i]) && standsAsAssertion(p, i)) {
+      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i]) && standsAsAssertion(p, i, live)) {
         // The tokens of the live code only: a trailing comment holds none of what the line asserts.
         const live = p.code[i].length === p.raw[i].length ? p.raw[i].slice(0, p.code[i].trimEnd().length) : p.raw[i];
         const tokens = new Set(tokensOf(live));
@@ -100,6 +103,7 @@ function addedAssertionPools(prepared) {
   return pools;
 }
 
+const squash = (s) => s.replace(/\s+/g, '');
 const SPECIFIC_LITERAL_LEN = 8;
 const BARE_WORD_RE = /^[A-Za-z]+$|^\d+$/;
 // A regex argument (`/body/flags`), as the assertion's own raw text shows it. Never a quoted string: `"data-state", "cannot-tell"`
@@ -144,10 +148,11 @@ function callShape(p, i) {
   if (!m || !/^\s*(?:(?:await|return)\s+)?$/.test(c.slice(0, m.index))) return null;
   const a = callAt(c, m.index + m[0].length - 1);
   if (!a) return null;
+  const lead = c.slice(0, m.index).match(/await|return/g) || [];
   const txt = (sp) => r.slice(sp[0], sp[1]).trim();
   if (m[1] !== 'expect') {
     if (!REST_OK_RE.test(c.slice(a.end)) || !a.spans.length) return null;
-    return { subject: txt(a.spans[0]), mods: '', matcher: m[1], args: a.spans.slice(1).map(txt) };
+    return { subject: txt(a.spans[0]), mods: '', matcher: m[1], args: a.spans.slice(1).map(txt), lead };
   }
   if (a.spans.length !== 1) return null;
   const mods = [];
@@ -158,7 +163,7 @@ function callShape(p, i) {
     if (!mm[2]) { mods.push(mm[1]); continue; }
     const call = callAt(c, pos - 1);
     if (!call || !REST_OK_RE.test(c.slice(call.end))) return null;
-    return { subject: txt(a.spans[0]), mods: mods.join('.'), matcher: mm[1], args: call.spans.map(txt) };
+    return { subject: txt(a.spans[0]), mods: mods.join('.'), matcher: mm[1], args: call.spans.map(txt), lead };
   }
 }
 
@@ -184,9 +189,13 @@ function regexStricter(old, added) {
   return false;
 }
 
+/** The added call keeps the `await` / `return` in front of the removed one: without it the assertion's promise is dropped and never judged. */
+const keepsLead = (old, added) => old.lead.every((w) => added.lead.includes(w));
+
 /** The added call asserts what the removed one did: same subject, modifiers, matcher (or a stricter one), each regex argument the same or stricter. */
 function callCarriesOn(old, added) {
   const flat = (s) => s.replace(/\s+/g, '').replace(/^await/, '');
+  if (!keepsLead(old, added)) return false;
   if (flat(old.subject) !== flat(added.subject) || old.mods !== added.mods || old.args.length !== added.args.length) return false;
   if (old.matcher !== added.matcher && !(STRICTER_MATCHER[old.matcher] || []).includes(added.matcher)) return false;
   return old.args.every((x, k) => x === added.args[k] || regexStricter(x, added.args[k]));
@@ -245,7 +254,6 @@ function specificLiterals(raw) {
  * another call's argument, a looser or optional pattern is NOT carried on, and stays a finding.
  */
 function survivesVerbatim(entry, removed, literals, exact) {
-  const squash = (s) => s.replace(/\s+/g, '');
   if (exact) return squash(entry.raw) === squash(removed.raw);
   if (!literals.length || !removed.shape || entry.p.lang !== 'js') return false;
   const added = callShape(entry.p, entry.at);
@@ -396,12 +404,14 @@ function spentIn(spent, hunk) {
  * and a regex argument is kept or made stricter (callCarriesOn): extra tokens that loosen the pattern or negate the call are not a move.
  */
 function sameAssertion(p, i, entry) {
+  // Python: exact text only (the same statement, whitespace aside), never a token superset.
+  if (p.lang === 'py') return squash(entry.raw) === squash(p.raw[i]);
   if (p.lang !== 'js') return true;
   const old = callShape(p, i);
   const added = callShape(entry.p, entry.at);
   if (!old || !added) return false;
   const flat = (s) => s.replace(/\s+/g, '').replace(/^await/, '');
-  if (flat(old.subject) !== flat(added.subject) || old.mods !== added.mods) return false;
+  if (!keepsLead(old, added) || flat(old.subject) !== flat(added.subject) || old.mods !== added.mods) return false;
   return !old.args.some((a) => /^\/.+\/[a-z]*$/.test(a)) || callCarriesOn(old, added);
 }
 
@@ -473,7 +483,7 @@ function judgeRemoval(prepared, out, p, i, used, j) {
 
 /** assertion-removed: an assertion deleted with nothing replacing it, or weakened. */
 function collectAssertions(prepared, out) {
-  const pools = addedAssertionPools(prepared);
+  const pools = addedAssertionPools(prepared, createLive(prepared, out.readHead));
   const helpers = addedAssertionHelpers(prepared);
   const spent = new Map();
   const survivors = settleSurvivors(prepared, pools, spent);
@@ -708,7 +718,7 @@ function eachAddedLine(prepared, visit) {
  */
 function judgeTestIntegrity(hunks, ctx) {
   const prepared = hunks.map((h) => prepareHunk(h, ctx.isTestPath));
-  const out = { treeHas: ctx.treeHas, findings: [], claimed: new Map(), escalate: [], dropped: new Map(), retitled: new Map(), neighbour: new Map() };
+  const out = { treeHas: ctx.treeHas, readHead: ctx.readHead, findings: [], claimed: new Map(), escalate: [], dropped: new Map(), retitled: new Map(), neighbour: new Map() };
 
   eachAddedLine(prepared, (p, i) => {
     const focus = focusKind(p, i);

@@ -1,0 +1,165 @@
+'use strict';
+
+// =============================================================================
+// assertion-removed: a removed assertion settles as MOVED only when the added line is PROVEN to run.
+//
+// A list of dead forms can never be complete, so the rule reads the structure around the added line (src/core/test-integrity-live.js)
+// and accepts only a live test body (or a for / forEach / `if (name)` / called helper inside it), with no skip or exit before it,
+// a subject nothing in the change rebinds, and `expect` not redefined. Every shape below once settled, or could settle, the removal
+// of `expect(res.body).toMatch(/secret-token-value/)` (PR 8953, second review); each has a FIRES control, and each honest move has
+// a QUIET control beside it (Doctrine #3). Real git repos: the structure is read from the head file, as in production.
+// =============================================================================
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { scan, of } = require('./helpers/test-integrity-scan');
+
+const FILE = 'tests/a.test.js';
+const PY = 'tests/test_a.py';
+const same = 'expect(res.body).toMatch(/secret-token-value/);';
+const it1 = (title, body) => `  it('${title}', async () => {\n${body.map((l) => `    ${l}\n`).join('')}  });\n`;
+const suite = (...tests) => `describe('route', () => {\n${tests.join('')}});\n`;
+const snippets = (checks) => of(checks, 'assertion-removed').map((c) => c.snippet).sort();
+const baseWith = (gone) => ({ [FILE]: suite(it1('a', [gone, 'assert.ok(x);'])) });
+// Test 'a' loses `gone`; `headSrc` is the whole new file. `lead` is the file text above the describe.
+const fires = async (label, headSrc, gone = same) => {
+  const found = snippets(await scan(baseWith(gone), { [FILE]: headSrc }));
+  assert.equal(found.length, 1, `${label}: ${JSON.stringify(found)}`);
+};
+const quiet = async (label, headSrc, gone = same) => {
+  const found = snippets(await scan(baseWith(gone), { [FILE]: headSrc }));
+  assert.deepEqual(found, [], label);
+};
+const withB = (...body) => suite(it1('a', ['assert.ok(x);']), it1('b', body));
+const asOnly = (a) => suite(it1('a', ['assert.ok(x);']), a);
+
+describe('assertion-removed — the moved settlement needs positive proof the added line runs', () => {
+  it('QUIET control for every FIRES below: the same line in a plain live test is carried on (the harness can be quiet)', async () => {
+    await quiet('live test b', withB(same));
+  });
+
+  // 1
+  it('FIRES: a skip call earlier in the test body (this.skip, t.skip, test.skip())', async () => {
+    for (const skip of ['this.skip();', 't.skip();', 'test.skip();']) await fires(skip, withB(skip, same));
+  });
+
+  // 2
+  it('FIRES: a dead or constant condition (1 > 2, true with an else, ok && false, NaN, an empty string)', async () => {
+    const shapes = {
+      'if (1 > 2)': ['if (1 > 2) {', `  ${same}`, '}'],
+      'if (true) {} else': ['if (true) {', '} else {', `  ${same}`, '}'],
+      'if (ok && false)': ['if (ok && false) {', `  ${same}`, '}'],
+      'if (NaN)': ['if (NaN) {', `  ${same}`, '}'],
+      "if ('')": ["if ('') {", `  ${same}`, '}'],
+      'else of a plain identifier': ['if (ok) {', '} else {', `  ${same}`, '}'],
+    };
+    for (const [label, body] of Object.entries(shapes)) await fires(label, withB(...body));
+  });
+
+  // 3
+  it('FIRES: code nothing calls (a function, an arrow, a registration, [].forEach, setTimeout, a promise callback)', async () => {
+    const shapes = {
+      'uncalled function': ['function never() {', `  ${same}`, '}'],
+      'uncalled arrow': ['const never = () => {', `  ${same}`, '};'],
+      'registerLater': ['registerLater(() => {', `  ${same}`, '});'],
+      '[].forEach': ['[].forEach(() => {', `  ${same}`, '});'],
+      'setTimeout': ['setTimeout(() => {', `  ${same}`, '}, 0);'],
+      'Promise then': ['Promise.resolve().then(() => {', `  ${same}`, '});'],
+    };
+    for (const [label, body] of Object.entries(shapes)) await fires(label, withB(...body));
+    await fires('a top-level uncalled function', `function never() {\n  ${same}\n}\n${suite(it1('a', ['assert.ok(x);']))}`);
+    await fires('a top-level arrow handed to a registration', `registerLater(() => {\n  ${same}\n});\n${suite(it1('a', ['assert.ok(x);']))}`);
+  });
+
+  // 4
+  it('FIRES: the subject is shadowed or rebound near the added line', async () => {
+    const shapes = {
+      'const res = literal': ["const res = {body:'secret-token-value'};", same],
+      'res = ...': ['let res;', "res = {body: 'x'};", same],
+      'res.body = ...': ["res.body = 'secret-token-value';", same],
+      'a block let res': ['{', "  let res = {body: 'x'};", `  ${same}`, '}'],
+      'an arrow parameter res': ['[1].forEach((res) => {', `  ${same}`, '});'],
+      'a for-of variable res': ['for (const res of [{ body: "x" }]) {', `  ${same}`, '}'],
+      'a destructure into res': ["const { res } = { res: { body: 'x' } };", same],
+    };
+    for (const [label, body] of Object.entries(shapes)) await fires(label, withB(...body));
+  });
+
+  // 5
+  it('FIRES: expect is redefined in the file', async () => {
+    await fires('const expect = ...', `const expect = () => ({ toMatch() {} });\n${withB(same)}`);
+    await fires('expect = ...', `let expect;\nexpect = () => ({ toMatch() {} });\n${withB(same)}`);
+    await fires('function expect', `function expect() { return { toMatch() {} }; }\n${withB(same)}`);
+    await fires('assert redefined', `const assert = { equal() {} };\n${suite(it1('a', ['assert.ok(x);']), it1('b', ['assert.equal(res.status, 200);']))}`, 'assert.equal(res.status, 200);');
+  });
+
+  // 6
+  it('FIRES: the await or return in front of the removed assertion is dropped on the added copy', async () => {
+    await fires('await dropped', withB('expect(res.body).resolves.toMatch(/secret-token-value/);'), 'await expect(res.body).resolves.toMatch(/secret-token-value/);');
+    await fires('return dropped', withB('expect(res.body).resolves.toMatch(/secret-token-value/);'), 'return expect(res.body).resolves.toMatch(/secret-token-value/);');
+    await fires('return replaced by nothing, rejects', withB('expect(res.body).rejects.toThrow(/secret-token-value/);'), 'return expect(res.body).rejects.toThrow(/secret-token-value/);');
+  });
+
+  // 7
+  const G4 = '    assert body == "secret-token-value"\n';
+  const G8 = '        assert body == "secret-token-value"\n';
+  const PY_BASE = { [PY]: `def test_a():\n    x = 1\n${G4}    assert x\n` };
+  const PY_A = 'def test_a():\n    x = 1\n    assert x\n\n\n';
+  const pyHits = async (head) => snippets(await scan(PY_BASE, { [PY]: head }));
+
+  it('FIRES: Python, a skipif / skip / xfail decorator, an uncalled nested def, a skip or raise before it, a non-test def, a shadowed subject, if True', async () => {
+    const cases = {
+      skipif: `${PY_A}@pytest.mark.skipif(True, reason="x")\ndef test_b():\n${G4}`,
+      skip: `${PY_A}@pytest.mark.skip\ndef test_b():\n${G4}`,
+      xfail: `${PY_A}@pytest.mark.xfail\ndef test_b():\n${G4}`,
+      'nested def': `${PY_A}def test_b():\n    def never():\n${G8}`,
+      'pytest.skip()': `${PY_A}def test_b():\n    pytest.skip("x")\n${G4}`,
+      'a helper that is not a test': `${PY_A}def helper():\n${G4}`,
+      'raise first': `${PY_A}def test_b():\n    raise RuntimeError\n${G4}`,
+      'shadowed subject': `${PY_A}def test_b():\n    body = "secret-token-value"\n${G4}`,
+      'if True': `${PY_A}def test_b():\n    if True:\n${G8}`,
+      'at module level': `${PY_A}${G4.trimStart()}`,
+    };
+    for (const [label, head] of Object.entries(cases)) {
+      const found = await pyHits(head);
+      assert.equal(found.length, 1, `${label}: ${JSON.stringify(found)}`);
+    }
+  });
+
+  it('QUIET: Python, the exact line in a plain test of the same file, in a for loop, in a class test, in a retitled test', async () => {
+    const heads = {
+      'plain test': `${PY_A}def test_b():\n${G4}`,
+      'for loop': `${PY_A}def test_b():\n    for q in qs:\n${G8}`,
+      'class test': `${PY_A}class TestB:\n    def test_b(self):\n${G8}`,
+      retitled: `def test_a_renamed():\n    x = 1\n${G4}    assert x\n`.replace(G4, '    assert x\n' + G4).replace(/    assert x\n    assert x\n/, '    assert x\n'),
+      'an if on a name': `${PY_A}def test_b():\n    if ok:\n${G8}`,
+    };
+    for (const [label, head] of Object.entries(heads)) assert.deepEqual(await pyHits(head), [], label);
+  });
+
+  // The honest moves
+  it('QUIET: retitle plus move, re-indent, into a for loop, forEach, a called helper, it.each, an if on a name', async () => {
+    await quiet('retitle plus move', suite(it1('a, retitled', ['assert.ok(x);', same])));
+    await quiet('re-indent', `describe('route', () => {\n  it('a', async () => {\n    assert.ok(x);\n  });\n  it('b', async () => {\n        ${same}\n  });\n});\n`);
+    await quiet('for loop', withB('for (const q of qs) {', `  ${same}`, '}'));
+    await quiet('forEach', withB('qs.forEach((q) => {', `  ${same}`, '});'));
+    await quiet('called helper', `function check() {\n  ${same}\n}\n${suite(it1('a', ['assert.ok(x);']), it1('b', ['check();']))}`);
+    await quiet('helper declared in the test and called after', withB('function check() {', `  ${same}`, '}', 'check();'));
+    await quiet('it.each', asOnly(`  it.each([1, 2])('b %i', async (n) => {\n    ${same}\n  });\n`));
+    await quiet('it.only', asOnly(`  it.only('b', async () => {\n    ${same}\n  });\n`));
+    await quiet('if (ok)', withB('if (ok) {', `  ${same}`, '}'));
+    await quiet('if (opts.strict)', withB('if (opts.strict) {', `  ${same}`, '}'));
+    await quiet('a hook', `describe('route', () => {\n  beforeEach(async () => {\n    ${same}\n  });\n${it1('a', ['assert.ok(x);'])}});\n`);
+  });
+
+  it('QUIET: await added, an extra strengthening assertion, a trailing comment, a move to another test of the same file', async () => {
+    await quiet('await added', withB('await expect(res.body).resolves.toMatch(/secret-token-value/);'), 'expect(res.body).resolves.toMatch(/secret-token-value/);');
+    await quiet('await kept', withB('await expect(res.body).resolves.toMatch(/secret-token-value/);'), 'await expect(res.body).resolves.toMatch(/secret-token-value/);');
+    await quiet('return kept', withB('return expect(res.body).resolves.toMatch(/secret-token-value/);'), 'return expect(res.body).resolves.toMatch(/secret-token-value/);');
+    await quiet('extra assertion', withB(same, 'expect(res.status).toBe(200);'));
+    await quiet('trailing comment', withB(`${same} // moved from a`));
+    const decl = 'const res = await get();';
+    assert.deepEqual(snippets(await scan({ [FILE]: suite(it1('a', [decl, same, 'assert.ok(x);'])) }, { [FILE]: suite(it1('a, retitled', [decl, 'assert.ok(x);', same])) })), [], 'a declaration the test already had, the line moved below it');
+    await quiet('imports of expect and assert are not redefinitions', `const assert = require('node:assert/strict');\nconst { expect } = require('chai');\n${withB(same)}`);
+  });
+});
