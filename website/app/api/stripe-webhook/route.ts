@@ -132,7 +132,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 
-  let event: { type?: string; data?: { object?: Record<string, unknown> } };
+  let event: { id?: string; type?: string; data?: { object?: Record<string, unknown> } };
   try {
     event = JSON.parse(body);
   } catch {
@@ -352,9 +352,10 @@ export async function POST(req: NextRequest) {
 
   // A session that completed without being paid (a delayed method still in flight)
   // runs nothing: the scan starts on checkout.session.async_payment_succeeded. Answer
-  // 200 so Stripe does not retry. Only the session id is logged, never customer data.
+  // 200 so Stripe does not retry. Only the event's id and type are logged: never the
+  // session id (a checkout credential) and never customer data (e-mail, name, address).
   if (!sessionPaid) {
-    console.error("[GateTest] Checkout session completed unpaid; scan not started", { sessionId });
+    console.error("[GateTest] Checkout session completed unpaid; scan not started", { eventId: event.id, eventType: event.type });
     return NextResponse.json({ received: true, note: "awaiting_payment" });
   }
 

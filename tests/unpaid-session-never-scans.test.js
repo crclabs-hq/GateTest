@@ -55,10 +55,12 @@ function signed(event) {
   return { text: async () => payload, headers: new Headers({ 'stripe-signature': `t=${t},v1=${v1}` }) };
 }
 const ev = (type, over = {}) => ({
+  id: 'evt_test_unpaid',
   type,
   data: { object: {
     id: 'cs_test_unpaid', mode: 'payment', payment_intent: 'pi_1', payment_status: 'paid',
     customer_email: 'buyer@example.com',
+    customer_details: { email: 'buyer@example.com', name: 'Pat Buyer', address: { line1: '1 Example Street', postal_code: '90210' } },
     metadata: { tier: 'scan_fix', repo_url: 'https://github.com/acme/widgets' },
     ...over,
   } },
@@ -78,7 +80,9 @@ beforeEach(() => {
 });
 
 describe('webhook: a completed session that is not paid runs nothing', () => {
-  it('completed + unpaid: 200, no scan, no claim, no scan row, logged once with the session id', async () => {
+  // The log line carries the event's id and type only (logPii: a session id is a
+  // checkout credential), never the customer's e-mail, name or address.
+  it('completed + unpaid: 200, no scan, no claim, no scan row, logged once with the event id and type only', async () => {
     const res = await deliver(ev('checkout.session.completed', { payment_status: 'unpaid' }));
     assert.equal(res.status, 200);
     assert.equal(scanCalls.length, 0);
@@ -86,8 +90,9 @@ describe('webhook: a completed session that is not paid runs nothing', () => {
     assert.equal(statements.length, 0, 'no scan or customer row was written');
     const logs = errors.filter((e) => String(e[0]).includes('completed unpaid'));
     assert.equal(logs.length, 1);
-    assert.deepEqual(logs[0][1], { sessionId: 'cs_test_unpaid' });
-    assert.doesNotMatch(JSON.stringify(errors), /buyer@example\.com/);
+    assert.deepEqual(logs[0][1], { eventId: 'evt_test_unpaid', eventType: 'checkout.session.completed' });
+    const logged = JSON.stringify(errors);
+    for (const leak of [/buyer@example\.com/, /Pat Buyer/, /1 Example Street/, /90210/, /cs_test_unpaid/]) assert.doesNotMatch(logged, leak);
   });
 
   it('control: completed + paid runs the scan, passing paid: true', async () => {
