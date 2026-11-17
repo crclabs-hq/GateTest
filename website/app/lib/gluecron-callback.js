@@ -135,7 +135,15 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
   } else {
     status = "passed";
-    summary = `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
+    summary = verdict.coverage
+      ? `${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues in the files read`
+      : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
+  }
+  // A scan that read only part of the repository says so on every branch that
+  // carries a verdict (Doctrine 1): a clean pass on 3% of a repo is not a pass.
+  // The failure and findings branches already carry it through verdict.reason.
+  if (verdict.coverage && (status === "passed" || status === "failed") && !summary.includes(verdict.coverage.sentence)) {
+    summary = `${summary} — ${verdict.coverage.sentence}`;
   }
 
   const echoedEventId = validEventId(eventId);
