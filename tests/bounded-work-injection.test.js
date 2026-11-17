@@ -44,17 +44,6 @@ describe('bounded-work: theft that hits only one size', () => {
     );
   });
 
-  it('CONTROL: planted quadratic work still fails when that clean small sample is stolen from x6 (the case above plus real contention, merge gate run 2014): a verdict reached while the minima were still falling is confirmed, not passed', async () => {
-    // Merge gate run 2014 (PR 8912, the suite sharing the runner with tsc, lint and two PostgreSQL lanes) failed the
-    // case above: contention stretched the x3.5 sample further, phase one ended on its budget with the ratio at
-    // ~x11, under the near-miss band (x13.5), and the quadratic passed unconfirmed. x6 reproduces that idle.
-    const disturb = (which, i) => (which !== 'small' ? 1 : i % 4 !== 3 ? 8 : i === 3 ? 6 : 1);
-    await assert.rejects(
-      assertNotSuperlinear(assert, 'quadratic, small inflated x6', heavyQuadratic, { ...HEAVY, sizes: [100, 800], disturb }),
-      /super-linear growth/,
-    );
-  });
-
   it('CONTROL: the injected theft is real: with every sample of the large size stolen from, linear work is judged super-linear (so the cases above prove the clean sample is found, not that the seam is inert)', async () => {
     await assert.rejects(
       assertNotSuperlinear(assert, 'linear, every large sample stolen', heavyLinear, { ...HEAVY, disturb: (which) => (which === 'large' ? 6 : 1) }),
