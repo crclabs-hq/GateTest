@@ -22,3 +22,15 @@ sweep_build_finding() {
   [ -n "$errs" ] || errs="    the build step printed nothing"
   printf '\n- Website build failing (%s):\n%s\n' "$why" "$errs"
 }
+
+# sweep_build_step <repo-root> <log-file>: runs sweep-build.sh (beside this
+# file) and prints its finding. The exit code is read here, on the line after
+# the build, so sweep.sh has no exit code of its own to get wrong; the tests
+# run this function end to end with a stub build.
+sweep_build_step() {
+  local here errs rc
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  errs=$(bash "$here/sweep-build.sh" "$1" "$2")
+  rc=$?
+  sweep_build_finding "$rc" "$errs"
+}

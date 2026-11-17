@@ -75,9 +75,7 @@ fi
 if [ -d website/node_modules ]; then
   # shellcheck source=sweep-verdict.sh
   . "$REPO/.claude/scripts/sweep-verdict.sh"
-  errs=$(bash "$REPO/.claude/scripts/sweep-build.sh" "$REPO" /tmp/gatetest-sweep-build.log)
-  build_rc=$?
-  findings+="$(sweep_build_finding "$build_rc" "$errs")"
+  findings+="$(sweep_build_step "$REPO" /tmp/gatetest-sweep-build.log)"
 fi
 
 # 3. Module registry loads

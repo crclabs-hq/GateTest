@@ -47,9 +47,71 @@ describe('sweep build verdict — only an explicit pass is a pass', () => {
     assert.doesNotMatch(f, /failing/);
   });
 
-  it('sweep.sh reads the step through this helper, with no single-code comparison left', () => {
+  it('sweep.sh runs the step through sweep_build_step and reads no exit code itself', () => {
     const src = fs.readFileSync(SWEEP, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
-    assert.match(src, /sweep_build_finding/);
-    assert.doesNotMatch(src, /\[\s*"\$\?"\s*-eq\s*1\s*\]/);
+    assert.match(src, /findings\+="\$\(sweep_build_step "\$REPO" [^)]*\)"/);
+    assert.doesNotMatch(src, /sweep-build\.sh|build_rc|\[\s*"\$\?"\s*-eq\s*1\s*\]/);
+  });
+});
+
+// Review of 18e6c449 (FAIL): the code that captures the build's exit code was
+// covered only by a text match, and a build killed by a signal was never run.
+// These run the real step (sweep_build_step -> sweep-build.sh) with a stub
+// `npx` first on PATH; the stub is the "build" and decides how it ends.
+describe('sweep build step, end to end — a crash is a failure, only a pass is a pass', () => {
+  const { makeTempDir } = require('./helpers/tmp-dir');
+  function step(stubBody, { holdLock = false } = {}) {
+    const dir = makeTempDir('sweep-step-');
+    fs.mkdirSync(path.join(dir, 'repo', 'website'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'bin'));
+    fs.writeFileSync(path.join(dir, 'bin', 'npx'), `#!/usr/bin/env bash\n${stubBody}\n`);
+    fs.chmodSync(path.join(dir, 'bin', 'npx'), 0o755);
+    const lock = path.join(dir, 'build.lock.d');
+    if (holdLock) fs.mkdirSync(lock);
+    const r = spawnSync('bash', ['-c', 'source "$1"; sweep_build_step "$2" "$3"', 'step', HELPER, path.join(dir, 'repo'), path.join(dir, 'build.log')], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SWEEP_BUILD_LOCK: lock },
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    return r.stdout;
+  }
+  const REFUSAL = 'echo "⨯ Another next build process is already running." >&2';
+
+  it('CONTROL: a build that passes records nothing', () => {
+    assert.strictEqual(step('echo "Compiled"; exit 0'), '');
+  });
+  it('a build that fails is failing, with its error line', () => {
+    const f = step('echo "Type error: x is not assignable" >&2; exit 1');
+    assert.match(f, /Website build failing \(exit 1\)/);
+    assert.match(f, /Type error: x is not assignable/);
+  });
+  for (const [sig, n] of [['KILL', 9], ['TERM', 15], ['SEGV', 11]]) {
+    it(`a build killed by SIG${sig} is failing and names the signal`, () => {
+      const f = step(`echo "Compiling..."; kill -${sig} $$`);
+      assert.match(f, /Website build failing/);
+      assert.match(f, new RegExp(`killed by signal ${n}\\b`));
+      assert.doesNotMatch(f, /NOT CHECKED/);
+    });
+  }
+  it('a build that exits 137 by itself is failing', () => {
+    assert.match(step('exit 137'), /Website build failing[\s\S]*signal 9/);
+  });
+  it('a build that exits 10 by itself is failing, never mistaken for "another build was running"', () => {
+    const f = step('echo "boom" >&2; exit 10');
+    assert.match(f, /Website build failing/);
+    assert.doesNotMatch(f, /NOT CHECKED/);
+  });
+  it("Next's own refusal (it exits 1) is NOT CHECKED", () => {
+    assert.match(step(`${REFUSAL}\nexit 1`), /Website build NOT CHECKED/);
+  });
+  it('a build that prints the refusal line and then crashes is failing, not NOT CHECKED', () => {
+    const f = step(`${REFUSAL}\nkill -KILL $$`);
+    assert.match(f, /Website build failing[\s\S]*signal 9/);
+    assert.doesNotMatch(f, /NOT CHECKED/);
+  });
+  it('a lock held by another sweep is NOT CHECKED and starts no build', () => {
+    const f = step('echo "Type error: this build must not run" >&2; exit 1', { holdLock: true });
+    assert.match(f, /Website build NOT CHECKED/);
+    assert.doesNotMatch(f, /failing|must not run/);
   });
 });

@@ -55,13 +55,20 @@ if [ "$rc" -eq 0 ]; then
 fi
 
 # A build started outside the sweep (a session, an agent) holds Next's own
-# lock: not this checkout's failure to report.
-if grep -q "Another next build process is already running" "$log"; then
+# lock: not this checkout's failure to report. Next refuses with exit 1; any
+# other code after that line (a crash, a signal) is this build failing.
+if [ "$rc" -eq 1 ] && grep -q "Another next build process is already running" "$log"; then
   exit 10
 fi
 
+# Killed by a signal (128+N): say so first, whatever the log holds.
+crash=""
+if [ "$rc" -gt 128 ]; then
+  crash="    next build was killed by signal $((rc - 128)) (exit $rc)"
+fi
 errs=$(grep -E "(error|Error|⨯)" "$log" | head -3 | sed 's/^/    /')
 [ -z "$errs" ] && errs=$(tail -5 "$log" | sed 's/^/    /')
 [ -z "$errs" ] && errs="    next build exited $rc with no output (log: $log)"
+[ -n "$crash" ] && errs="${crash}"$'\n'"${errs}"
 printf '%s\n' "$errs"
 exit 1
