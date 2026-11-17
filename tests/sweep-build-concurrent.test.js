@@ -137,4 +137,16 @@ describe('sweep build step — a concurrent build is a skip, a real failure is r
     assert.ok(fs.existsSync(t.lock));
     fs.rmdirSync(t.lock);
   });
+
+  // Review of 9303e751 (F2): a log that cannot be written kept an old refusal line, so the step said
+  // NOT CHECKED for a build that never ran.
+  it('POSITIVE: a build log that cannot be written fails the step, even holding an old refusal line', () => {
+    const t = setup('exit 0');
+    fs.writeFileSync(t.log, '⨯ Another next build process is already running.\n');
+    fs.chmodSync(t.log, 0o444);
+    const r = run(t);
+    assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /cannot write the build log/);
+  });
 });
+

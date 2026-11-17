@@ -47,6 +47,12 @@ fi
 # build without the lock rather than skip, so a real failure is never hidden.
 # Next's own lock still catches an overlap, and that is mapped to a skip below.
 
+# The log is emptied first: a log that cannot be written would keep an old run's
+# lines (a refusal line read as "another build was running"), so that fails.
+if ! : 2>/dev/null >"$log"; then
+  printf '    cannot write the build log %s, so the build was not run\n' "$log"
+  exit 1
+fi
 (cd "$repo/website" && npx --no-install next build) >"$log" 2>&1
 rc=$?
 

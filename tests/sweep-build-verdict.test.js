@@ -115,3 +115,55 @@ describe('sweep build step, end to end — a crash is a failure, only a pass is 
     assert.doesNotMatch(f, /failing|must not run/);
   });
 });
+
+// Review of 9303e751 (FAIL, F1): sweep.sh's use of the finding was only text-matched, so
+// `>/dev/null` inside the $(...) or a `: ` in front of `findings+=` let a killed build pass the whole
+// sweep. These run the real sweep.sh in a throwaway checkout: a stub `node` passes every other step,
+// a stub `npx` is the build. Exit 2 is "something is red", exit 0 "all green".
+describe('sweep.sh end to end — a build that does not pass never lets the sweep pass', () => {
+  const { makeTempDir } = require('./helpers/tmp-dir');
+  const SCRIPTS = path.join(__dirname, '..', '.claude', 'scripts');
+  function sweep(buildStub, { holdLock = false } = {}) {
+    const dir = makeTempDir('sweep-e2e-');
+    const repo = path.join(dir, 'repo');
+    fs.mkdirSync(path.join(repo, '.claude', 'scripts'), { recursive: true });
+    for (const f of ['sweep.sh', 'sweep-verdict.sh', 'sweep-build.sh']) fs.copyFileSync(path.join(SCRIPTS, f), path.join(repo, '.claude', 'scripts', f));
+    fs.mkdirSync(path.join(repo, 'website', 'node_modules'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'bin'));
+    fs.mkdirSync(path.join(dir, 'tmp'));
+    const stub = (name, body) => { fs.writeFileSync(path.join(dir, 'bin', name), `#!/usr/bin/env bash\n${body}\n`); fs.chmodSync(path.join(dir, 'bin', name), 0o755); };
+    stub('node', 'exit 0');
+    stub('npx', buildStub);
+    spawnSync('git', ['init', '-q'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'changed.txt'), 'a change, so the tree is not clean\n');
+    const lock = path.join(dir, 'build.lock.d');
+    if (holdLock) fs.mkdirSync(lock);
+    return spawnSync('bash', [path.join(repo, '.claude', 'scripts', 'sweep.sh')], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SWEEP_BUILD_LOCK: lock, SWEEP_TMP_DIR: path.join(dir, 'tmp') },
+    });
+  }
+
+  it('CONTROL: every step passing (the build exits 0) lets the sweep pass', () => {
+    const r = sweep('exit 0');
+    assert.strictEqual(r.status, 0, r.stderr);
+  });
+  for (const [what, stub, mark] of [
+    ['killed by SIGKILL', 'kill -KILL $$', /killed by signal 9\b/],
+    ['killed by SIGTERM', 'kill -TERM $$', /killed by signal 15\b/],
+    ['failing with exit 1', 'echo "Type error: x" >&2; exit 1', /Type error: x/],
+  ]) {
+    it(`a build ${what} makes the sweep exit 2 with the finding`, () => {
+      const r = sweep(stub);
+      assert.strictEqual(r.status, 2, r.stderr);
+      assert.match(r.stderr, /Website build failing/);
+      assert.match(r.stderr, mark);
+    });
+  }
+  it('a lock held by another sweep makes the sweep exit 2 with NOT CHECKED, never a pass', () => {
+    const r = sweep('exit 0', { holdLock: true });
+    assert.strictEqual(r.status, 2, r.stderr);
+    assert.match(r.stderr, /Website build NOT CHECKED/);
+  });
+});
+

@@ -9,7 +9,9 @@ set -u
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO" || exit 0
 
-SENTINEL="/tmp/gatetest-sweep-count-${USER:-nobody}.txt"
+# Scratch files (the rewake count and step logs); tests point it at a throwaway directory.
+SWEEP_TMP_DIR="${SWEEP_TMP_DIR:-/tmp}"
+SENTINEL="${SWEEP_TMP_DIR}/gatetest-sweep-count-${USER:-nobody}.txt"
 MAX_REWAKES=3
 
 count=0
@@ -63,8 +65,8 @@ if [ "$clean_tree" -eq 0 ]; then
 # 1. Tests — through the project runner (Bible sweep checklist, 2026-09-05):
 # the bare `node --test` form hangs for hours on a leaked handle, and the
 # `--test-force-exit` form exits before every file has reported.
-if ! node scripts/run-tests.js --timeout 60000 tests/*.test.js >/tmp/gatetest-sweep-tests.log 2>&1; then
-  failed=$(grep -E "^(✗ |not ok|# fail|SUITE: FAILED)" /tmp/gatetest-sweep-tests.log | head -5 | sed 's/^/    /')
+if ! node scripts/run-tests.js --timeout 60000 tests/*.test.js >"${SWEEP_TMP_DIR}/gatetest-sweep-tests.log" 2>&1; then
+  failed=$(grep -E "^(✗ |not ok|# fail|SUITE: FAILED)" "${SWEEP_TMP_DIR}/gatetest-sweep-tests.log" | head -5 | sed 's/^/    /')
   findings+=$'\n- Tests failing:\n'"$failed"
 fi
 
@@ -75,12 +77,12 @@ fi
 if [ -d website/node_modules ]; then
   # shellcheck source=sweep-verdict.sh
   . "$REPO/.claude/scripts/sweep-verdict.sh"
-  findings+="$(sweep_build_step "$REPO" /tmp/gatetest-sweep-build.log)"
+  findings+="$(sweep_build_step "$REPO" "${SWEEP_TMP_DIR}/gatetest-sweep-build.log")"
 fi
 
 # 3. Module registry loads
-if ! node bin/gatetest.js --list >/tmp/gatetest-sweep-modules.log 2>&1; then
-  err=$(head -3 /tmp/gatetest-sweep-modules.log | sed 's/^/    /')
+if ! node bin/gatetest.js --list >"${SWEEP_TMP_DIR}/gatetest-sweep-modules.log" 2>&1; then
+  err=$(head -3 "${SWEEP_TMP_DIR}/gatetest-sweep-modules.log" | sed 's/^/    /')
   findings+=$'\n- Module registry failing to load:\n'"$err"
 fi
 
