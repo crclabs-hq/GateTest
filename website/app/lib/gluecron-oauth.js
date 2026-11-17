@@ -30,7 +30,7 @@
 
 const crypto = require('node:crypto');
 
-const DEFAULT_GLUECRON_BASE_URL = 'https://gluecron.com';
+const { merjaxEnv, DEFAULT_GIT_HOST_URL: DEFAULT_GLUECRON_BASE_URL } = require('./git-host-config');
 
 /** Both upstream calls (token, userinfo) and the metadata read share it. */
 const GLUECRON_OAUTH_TIMEOUT_MS = 5000;
@@ -44,9 +44,9 @@ const METADATA_PATH = '/.well-known/oauth-authorization-server';
 const ENDPOINT_KEYS = ['authorization_endpoint', 'token_endpoint', 'revocation_endpoint', 'userinfo_endpoint'];
 
 /**
- * Where Gluecron's OAuth server lives. `GLUECRON_OAUTH_BASE_URL` wins so the
+ * Where Gluecron's OAuth server lives. `MERJAX_OAUTH_BASE_URL` (alias `GLUECRON_OAUTH_BASE_URL`) wins so the
  * OAuth server can be pointed somewhere else without moving the git-host
- * API; otherwise the existing `GLUECRON_BASE_URL` (gluecron-client.ts) is
+ * API; otherwise the existing `MERJAX_BASE_URL` / `GLUECRON_BASE_URL` (gluecron-client.ts) is
  * honoured so one deployment variable moves both; otherwise the default.
  * Trailing slashes are dropped; anything that is not an http(s) URL is
  * treated as unset.
@@ -55,7 +55,7 @@ const ENDPOINT_KEYS = ['authorization_endpoint', 'token_endpoint', 'revocation_e
  * @returns {string}
  */
 function gluecronOAuthBaseUrl(env = process.env) {
-  const raw = (env.GLUECRON_OAUTH_BASE_URL || env.GLUECRON_BASE_URL || DEFAULT_GLUECRON_BASE_URL).trim();
+  const raw = (merjaxEnv('OAUTH_BASE_URL', env) || merjaxEnv('BASE_URL', env) || DEFAULT_GLUECRON_BASE_URL).trim();
   try {
     const u = new URL(raw);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return DEFAULT_GLUECRON_BASE_URL;

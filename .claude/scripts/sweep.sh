@@ -9,7 +9,9 @@ set -u
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO" || exit 0
 
-SENTINEL="/tmp/gatetest-sweep-count-${USER:-nobody}.txt"
+# Scratch files (the rewake count and step logs); tests point it at a throwaway directory.
+SWEEP_TMP_DIR="${SWEEP_TMP_DIR:-/tmp}"
+SENTINEL="${SWEEP_TMP_DIR}/gatetest-sweep-count-${USER:-nobody}.txt"
 MAX_REWAKES=3
 
 count=0
@@ -63,41 +65,24 @@ if [ "$clean_tree" -eq 0 ]; then
 # 1. Tests — through the project runner (Bible sweep checklist, 2026-09-05):
 # the bare `node --test` form hangs for hours on a leaked handle, and the
 # `--test-force-exit` form exits before every file has reported.
-if ! node scripts/run-tests.js --timeout 60000 tests/*.test.js >/tmp/gatetest-sweep-tests.log 2>&1; then
-  failed=$(grep -E "^(✗ |not ok|# fail|SUITE: FAILED)" /tmp/gatetest-sweep-tests.log | head -5 | sed 's/^/    /')
+if ! node scripts/run-tests.js --timeout 60000 tests/*.test.js >"${SWEEP_TMP_DIR}/gatetest-sweep-tests.log" 2>&1; then
+  failed=$(grep -E "^(✗ |not ok|# fail|SUITE: FAILED)" "${SWEEP_TMP_DIR}/gatetest-sweep-tests.log" | head -5 | sed 's/^/    /')
   findings+=$'\n- Tests failing:\n'"$failed"
 fi
 
-# 2. Website build — serialise with flock so two overlapping sweeps don't
-# collide on .next/ build locks (self-induced "Another next build process is
-# already running" false-positive). If another sweep is mid-build, skip.
+# 2. Website build — one build at a time across overlapping sweeps, with a
+# lock that works without flock (macOS). Details in sweep-build.sh. Only exit 0
+# is a pass: a build already running elsewhere is reported as not checked, and
+# any other code, a crash or a signal included, as failing (sweep-verdict.sh).
 if [ -d website/node_modules ]; then
-  BUILD_LOCK="/tmp/gatetest-sweep-build.lock"
-  if command -v flock >/dev/null 2>&1; then
-    flock -n "$BUILD_LOCK" -c "cd website && npx --no-install next build" \
-      >/tmp/gatetest-sweep-build.log 2>&1
-    rc=$?
-    # rc=1 means another sweep holds the lock — not a real failure.
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
-      errs=$(grep -E "(error|Error|⨯)" /tmp/gatetest-sweep-build.log \
-        | grep -v "Another next build process" \
-        | head -3 | sed 's/^/    /')
-      [ -z "$errs" ] && errs=$(tail -5 /tmp/gatetest-sweep-build.log | sed 's/^/    /')
-      findings+=$'\n- Website build failing:\n'"$errs"
-    fi
-  elif ! (cd website && npx --no-install next build) \
-         >/tmp/gatetest-sweep-build.log 2>&1; then
-    errs=$(grep -E "(error|Error|⨯)" /tmp/gatetest-sweep-build.log \
-      | grep -v "Another next build process" \
-      | head -3 | sed 's/^/    /')
-    [ -z "$errs" ] && errs=$(tail -5 /tmp/gatetest-sweep-build.log | sed 's/^/    /')
-    findings+=$'\n- Website build failing:\n'"$errs"
-  fi
+  # shellcheck source=sweep-verdict.sh
+  . "$REPO/.claude/scripts/sweep-verdict.sh"
+  findings+="$(sweep_build_step "$REPO" "${SWEEP_TMP_DIR}/gatetest-sweep-build.log")"
 fi
 
 # 3. Module registry loads
-if ! node bin/gatetest.js --list >/tmp/gatetest-sweep-modules.log 2>&1; then
-  err=$(head -3 /tmp/gatetest-sweep-modules.log | sed 's/^/    /')
+if ! node bin/gatetest.js --list >"${SWEEP_TMP_DIR}/gatetest-sweep-modules.log" 2>&1; then
+  err=$(head -3 "${SWEEP_TMP_DIR}/gatetest-sweep-modules.log" | sed 's/^/    /')
   findings+=$'\n- Module registry failing to load:\n'"$err"
 fi
 
