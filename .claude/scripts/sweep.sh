@@ -69,13 +69,15 @@ if ! node scripts/run-tests.js --timeout 60000 tests/*.test.js >/tmp/gatetest-sw
 fi
 
 # 2. Website build — one build at a time across overlapping sweeps, with a
-# lock that works without flock (macOS); a build already running elsewhere
-# is a skip, not a failure. Details in sweep-build.sh.
+# lock that works without flock (macOS). Details in sweep-build.sh. Only exit 0
+# is a pass: a build already running elsewhere is reported as not checked, and
+# any other code, a crash or a signal included, as failing (sweep-verdict.sh).
 if [ -d website/node_modules ]; then
+  # shellcheck source=sweep-verdict.sh
+  . "$REPO/.claude/scripts/sweep-verdict.sh"
   errs=$(bash "$REPO/.claude/scripts/sweep-build.sh" "$REPO" /tmp/gatetest-sweep-build.log)
-  if [ "$?" -eq 1 ]; then
-    findings+=$'\n- Website build failing:\n'"$errs"
-  fi
+  build_rc=$?
+  findings+="$(sweep_build_finding "$build_rc" "$errs")"
 fi
 
 # 3. Module registry loads
