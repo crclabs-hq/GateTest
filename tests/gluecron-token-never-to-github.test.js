@@ -100,7 +100,8 @@ function makeGithubFetch(world = {}) {
     // A Gluecron-hosted load first asks the host's own archive endpoint through
     // fetch. That is a Gluecron request (it may carry the Gluecron credential),
     // not a GitHub one: it is recorded apart so `requests` stays GitHub-only.
-    if (new URL(u).hostname === 'gluecron.com') {
+    // The git host answers on both exact names (renamed Gluecron -> Merjax; merjax.com is the default origin).
+    if (['merjax.com', 'gluecron.com'].includes(new URL(u).hostname)) {
       gluecronRequests.push({ url: u, auth });
       return archiveResponse(404);
     }
@@ -226,13 +227,13 @@ describe('the Gluecron token never reaches a github.com host', () => {
       assert.strictEqual(gh.requests.length, 0, `GitHub must not be asked: ${JSON.stringify(gh.requests)}`);
       assert.deepStrictEqual(gh.requests.map((r) => r.url), []);
       const archiveAsked = gh.gluecronRequests.map((r) => `${r.url} ${r.auth}`);
-      assert.deepStrictEqual(archiveAsked, [`https://gluecron.com/acme/hosted/archive/HEAD.tar.gz Bearer ${secret}`], 'the host archive is asked first, with the Gluecron credential');
+      assert.deepStrictEqual(archiveAsked, [`https://merjax.com/acme/hosted/archive/HEAD.tar.gz Bearer ${secret}`], 'the host archive is asked first, with the Gluecron credential');
 
       // The Gluecron host still gets it, on the ping, the tree and the blob.
       const glcReads = gluecron.requests.filter((r) => /\/(tree|contents)\//.test(r.path));
       assert.ok(glcReads.length >= 2, `tree and contents were read from Gluecron: ${JSON.stringify(gluecron.requests)}`);
       for (const r of gluecron.requests) {
-        assert.strictEqual(r.hostname, 'gluecron.com');
+        assert.strictEqual(r.hostname, 'merjax.com');
         assert.strictEqual(r.auth, `Bearer ${secret}`, `${r.path} must carry the Gluecron credential`);
       }
 
@@ -384,7 +385,7 @@ describe('host-credential: the one function that builds an Authorization header'
     const [moved, normal] = gluecron.requests;
     assert.strictEqual(moved.hostname, 'evil.example');
     assert.strictEqual(moved.auth, '', 'the credential is withheld from another origin');
-    assert.strictEqual(normal.hostname, 'gluecron.com');
+    assert.strictEqual(normal.hostname, 'merjax.com');
     assert.strictEqual(normal.auth, `Bearer ${GLC_SECRET}`);
   });
 });
@@ -420,5 +421,51 @@ describe('credentialMayGoTo is strict on the Gluecron side and on scheme (review
   });
   it('a Gluecron token is never sent over http to an https-configured Gluecron', () => {
     assert.equal(credentialMayGoTo('http://gluecron.com/api/v1/repos/a/b', 'glc_' + 'x'.repeat(20)), false);
+  });
+});
+
+// ── credential scope of the renamed host (review of 29c57239) ───────────────
+// The scope is the exact configured hostname, plus the other of the two exact
+// names merjax.com / gluecron.com when the configured host is one of them. Never
+// a subdomain, never a suffix. The PORT is not part of the scope today
+// (credentialMayGoTo compares URL.hostname, pre-existing); the last test pins
+// that so a later change to it is deliberate.
+describe('credentialMayGoTo — exact host twins, never subdomains', () => {
+  const { credentialMayGoTo } = require('../website/app/lib/host-credential');
+  const PAT = 'glc_' + 'x'.repeat(20);
+  const KEYS = ['MERJAX_BASE_URL', 'GLUECRON_BASE_URL'];
+  const saved = {};
+  before(() => { for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; } });
+  after(() => { for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
+  const configure = (base) => { for (const k of KEYS) delete process.env[k]; if (base) process.env.MERJAX_BASE_URL = base; };
+
+  for (const configured of [undefined, 'https://merjax.com', 'https://gluecron.com']) {
+    it(`configured ${configured || '(default)'}: both exact names get the token over https`, () => {
+      configure(configured);
+      assert.equal(credentialMayGoTo('https://merjax.com/api/v2/user', PAT), true);
+      assert.equal(credentialMayGoTo('https://gluecron.com/api/v2/user', PAT), true);
+    });
+    it(`configured ${configured || '(default)'}: no token for a subdomain, a lookalike, userinfo tricks, http or GitHub`, () => {
+      configure(configured);
+      for (const url of [
+        'https://foo.merjax.com/x', 'https://www.gluecron.com/x', 'https://api.merjax.com/x',
+        'https://merjax.com.evil.io/x', 'https://evilmerjax.com/x', 'https://merjax.com@evil.io/x',
+        'http://merjax.com/x', 'https://api.github.com/x',
+      ]) {
+        assert.equal(credentialMayGoTo(url, PAT), false, url);
+      }
+    });
+  }
+
+  it('a configured third host: it gets the token, neither merjax.com nor gluecron.com does', () => {
+    configure('https://git.example.com');
+    assert.equal(credentialMayGoTo('https://git.example.com/x', PAT), true);
+    assert.equal(credentialMayGoTo('https://merjax.com/x', PAT), false);
+    assert.equal(credentialMayGoTo('https://gluecron.com/x', PAT), false);
+  });
+
+  it('pins today: the port is not part of the scope (merjax.com:8443 still qualifies)', () => {
+    configure('https://merjax.com');
+    assert.equal(credentialMayGoTo('https://merjax.com:8443/x', PAT), true);
   });
 });

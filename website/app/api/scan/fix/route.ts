@@ -60,8 +60,9 @@ import {
   FIX_REPORT_MARKER,
 } from "../../../lib/gluecron-client";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+const { parseHostedRepoUrl, boundHostMatches } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
+  boundHostMatches: (host: "github" | "gluecron", boundHost: unknown) => boolean;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { sourceReadProblem } = require("@/app/lib/fix-source-read") as {
@@ -1553,14 +1554,14 @@ export async function POST(req: NextRequest) {
   // (repo-url.js, the one definition); a substring of the text never does.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)" }, { status: 400 });
   }
 
   const { host, owner, repo } = parsedRepo;
 
   // The session was bound to what the URL PARSER says (host/owner/name), the same
   // parse used here. A URL where the two disagree is refused.
-  if (paidBinding?.target && ((host === "gluecron" ? "gluecron.com" : "github.com") !== paidBinding.target.host || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
+  if (paidBinding?.target && (!boundHostMatches(host, paidBinding.target.host) || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
     return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
   }
 

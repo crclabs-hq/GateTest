@@ -22,7 +22,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSql } from "@/app/lib/db-driver.js";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
-import { getLatestScanForRepo, countModuleStatuses, SCAN_HOSTS } from "@/app/lib/scan-history-store";
+import { getLatestScanForRepo, countModuleStatuses, canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 
 function computeScore(scan: {
   issues: number;
@@ -167,8 +167,8 @@ export async function GET(req: NextRequest) {
   }
 
   const host = searchParams.get("host") || "github.com";
-  if (!(SCAN_HOSTS as string[]).includes(host)) {
-    return NextResponse.json({ error: `host must be one of: ${SCAN_HOSTS.join(", ")}` }, { status: 400 });
+  if (!(SCAN_HOSTS as string[]).includes(canonicalScanHost(host))) {
+    return NextResponse.json({ error: `host must be one of: github.com, merjax.com (gluecron.com is the same host)` }, { status: 400 });
   }
 
   const scan = await getLatestScan(owner, repo, host);
