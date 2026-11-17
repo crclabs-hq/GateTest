@@ -129,6 +129,7 @@ const TAINT_RE = /\b(?:req|request|ctx|event|input|body|query|params?|headers?|c
 const GREEDY_BACKTRACK_RE = /^[^^].*\.[*+][^*+?|)]+\.[*+][^$]*$/;
 // A regex literal used in place: the receiver of .test/.exec called on the literal itself (review 394152fe).
 const IN_PLACE_RECEIVER = /^\s*\.\s*(?:test|exec)\s*\(/;
+const CTOR_IN_PLACE = /^\s*\)\s*\.\s*(?:test|exec)\s*\(/; // direct ctor: one plain literal, no flags, used at once (f370fbf5)
 // String literal text whose only escape is `\\`: it decodes to exactly the regex text the module reads.
 const PLAIN_STRING_RE = /^(?:[^\\]|\\\\)*$/;
 // JS flags under which the allowlisted tokens mean the same as in the model (no i, m, s, u, v).
@@ -377,8 +378,7 @@ class RedosModule extends BaseModule {
     while ((m = ctorRe.exec(code)) !== null) {
       const arg = this._patternArgument(code, line, m, false);
       const flags = arg.open ? null : this._flagsArgument(code, line, arg.end); // null: not statically known
-      // direct: one quote-delimited literal, `\\` its only escape, constant plain flags
-      const direct = m[1] !== '`' && arg.end === m.indices[0][1] && flags !== null && PLAIN_FLAGS_RE.test(flags)
+      const direct = m[1] !== '`' && arg.end === m.indices[0][1] && flags === '' && CTOR_IN_PLACE.test(code.slice(arg.end))
         && PLAIN_STRING_RE.test(line.slice(m.indices[2][0], m.indices[2][1]));
       out.push({ pattern: arg.pattern, flags, index: m.index, direct });
     }
