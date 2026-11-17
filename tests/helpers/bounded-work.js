@@ -44,7 +44,9 @@
  *      guarantee even one on the size whose samples are single long calls.
  *   3. On a miss it does not fail on the first look: it keeps sampling both
  *      sizes (interleaved, same accumulators) on a larger budget, and fails
- *      only when the minima still say super-linear after that.
+ *      only when the minima still say super-linear after that. The same confirm
+ *      runs on a near miss (ratio in [k^1.25, k^1.5)) and on ANY verdict whose
+ *      first phase ended on its budget while a minimum was still falling.
  *   (When `maxRounds` is passed the CPU budget is hard; the defaults keep a floor of 6 rounds' worth.)
  *   The minimum can only move toward the truth: extra samples lower either
  *   minimum, and a real quadratic stays far over the limit at any sample.
@@ -124,9 +126,10 @@ async function makeSampler(small, large, runs, clock, disturb, limits) {
       await round();
       const improved = best.small < before.small * (1 - IMPROVED) || best.large < before.large * (1 - IMPROVED);
       stable = improved ? 0 : stable + 1;
-      if (rounds - startRounds >= limits.minRounds && stable >= stableNeeded) break;
+      if (rounds - startRounds >= limits.minRounds && stable >= stableNeeded) return true;
       if (rounds - startRounds >= limits.minRounds && clock() - spent0 > Math.max(budgetMs, limits.floorRounds * roundCost)) break;
     }
+    return false; // stopped by the budget or the round cap while a minimum was still falling
   };
   return { best, refine, rounds: () => rounds };
 }
@@ -201,10 +204,14 @@ async function measureGrowth(makeWork, opts) {
   const used = [small0 * factor, large0 * factor];
   const sampler = await makeSampler(makeWork(used[0]), makeWork(used[1]), runs, clock, disturb, { minRounds: opts.minRounds || MIN_ROUNDS, maxRounds: opts.maxRounds || MAX_ROUNDS, floorRounds: opts.maxRounds ? 0 : 6 });
   const sampling = opts.samplingBudgetMs === undefined ? SAMPLING_BUDGET_MS : opts.samplingBudgetMs;
-  await sampler.refine(sampling, STABLE_ROUNDS);
+  const settled = await sampler.refine(sampling, STABLE_ROUNDS);
   const limit = k ** 1.5;
   const suspectFrom = k ** 1.25;
-  if (sampler.best.large / sampler.best.small >= suspectFrom) {
+  // A phase one that ended on its budget with a minimum still falling has not found its clean samples yet:
+  // its ratio says nothing about which side of the band the truth is on (merge gate run 2014: the small
+  // minimum's only clean early sample was stolen from x3.5 plus real contention, the ratio sat at ~x11,
+  // under the band, and a planted quadratic passed). It is confirmed like a near miss.
+  if (!settled || sampler.best.large / sampler.best.small >= suspectFrom) {
     // Confirm before failing AND before passing a near miss. A real super-linear term shows again at every
     // sample, one disturbed sample does not: keep sampling both sizes on a bigger budget; the minima only fall.
     // The near-miss band [k^1.25, k^1.5) is confirmed too: linear work sits near k, far below it, but the
