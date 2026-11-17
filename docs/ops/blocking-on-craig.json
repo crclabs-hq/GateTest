@@ -1398,6 +1398,16 @@
       "where": "reply in the session",
       "priority": 3,
       "done": false
+    },
+    {
+      "id": "decision-diff-scope-continuous-rows-2026-11-18",
+      "title": "Diff-scope Continuous ($49/mo) pull-request scans, or keep them full",
+      "since": "2026-11-18",
+      "unblocks": "Roughly halves the scan load of paying subscribers' PR rows. ADR-019 diff-scopes only FREE pull-request rows; a Continuous row stays a full scan because narrowing it changes what the tier delivers (Boss Rule 3).",
+      "step": "Say \"diff-scope Continuous PR rows\" or \"keep them full\".",
+      "where": "docs/plans/ADR-019-diff-scoped-hosted-scans.md section 8",
+      "priority": 3,
+      "done": false
     }
   ]
 }
