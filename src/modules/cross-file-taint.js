@@ -94,6 +94,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
+const { PATH_SINKS, blankDigests, digestOnlyFunctions } = require('../core/digest-sanitisers');
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -215,7 +216,7 @@ const SANITISE_RES = [
   // before following it. Covers Node's own primitives (createHmac,
   // timingSafeEqual) and the common verify*/check* naming a hand-rolled
   // signature check uses.
-  /\bcreateHmac\s*\(|\btimingSafeEqual\s*\(|\bcreateHash\s*\(|verifySignature|verifyHmac|checkSignature/i,
+  /\bcreateHmac\s*\(|\btimingSafeEqual\s*\(|verifySignature|verifyHmac|checkSignature/i,
   // A same-origin redirect helper — `safeRedirect(c.req.query("redirect"), "")`
   // (gluecron-src auth.tsx, 2026-10-02), `isSafeRedirect`, `isSameOrigin`,
   // `isRelativeUrl`. The name states the contract; the helper's own body is
@@ -580,10 +581,16 @@ class CrossFileTaintModule extends BaseModule {
     // escapeIdentifier(input)`): still tainted for every other sink, not for
     // the SQL one (src/core/sql-sanitizers.js, the one table).
     const sqlSafe = new Map(); // name -> quoting kind its value may sit in
+    // Tainted names whose value is only a cryptographic DIGEST of the input
+    // (src/core/digest-sanitisers.js): not tainted for the path sinks.
+    const digestFns = digestOnlyFunctions(masked);
+    const pathSafe = new Set();
     let blankedLine = '';
     let curRaw = '';
     const markTainted = (name, line) => {
       tainted.add(name);
+      const digestRhs = blankDigests((TAINT_ASSIGN_RE.exec(line) || [])[2] || '', digestFns);
+      if (TAINT_SOURCE_RES.some((re) => re.test(digestRhs))) pathSafe.delete(name); else pathSafe.add(name);
       if (TAINT_SOURCE_RES.some((re) => re.test(blankedLine))) sqlSafe.delete(name);
       else sqlSafe.set(name, sanitisedKind(curRaw.slice(curRaw.length - ((TAINT_ASSIGN_RE.exec(line) || [])[2] || '').length)) || 'literal');
       if (ROUTE_PARAM_SOURCE_RE.test(line) && !NON_PARAM_SOURCE_RE.test(line)) paramOnly.add(name);
@@ -725,6 +732,8 @@ class CrossFileTaintModule extends BaseModule {
         if (carried.length > 0 && /^\w+$/.test(assignProp[1])) {
           const name = assignProp[1];
           tainted.add(name);
+          const digestRhs = blankDigests(rhs, digestFns);
+          if (carried.every((v) => pathSafe.has(v) || !this._lineReferencesVar(digestRhs, v))) pathSafe.add(name); else pathSafe.delete(name);
           const blankRhs = (TAINT_ASSIGN_RE.exec(blankedLine) || [])[2] || '';
           if (carried.every((v) => sqlSafe.has(v) || !this._lineReferencesVar(blankRhs, v))) sqlSafe.set(name, 'literal'); else sqlSafe.delete(name);
           if (carried.every((v) => paramOnly.has(v))) paramOnly.add(name); else paramOnly.delete(name);
@@ -777,9 +786,12 @@ class CrossFileTaintModule extends BaseModule {
           if (refs.length === 0 || this._sqlTaintIsBound(raw, sinkSafeLine, sink, refs)) continue;
         }
         // Is a tainted var present on this line?
+        const isPath = PATH_SINKS.has(sink.name);
+        const refLine = isPath ? blankDigests(sinkSafeLine, digestFns) : sinkSafeLine;
         for (const v of tainted) {
           if (isSql && this._sqlSafeHere(raw, sinkSafeLine, sink, v, sqlSafe.get(v))) continue;
-          if (this._lineReferencesVar(sinkSafeLine, v)) {
+          if (isPath && pathSafe.has(v)) continue;
+          if (this._lineReferencesVar(refLine, v)) {
             const contextLines = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
             data.sinkHits.push({
               line: i + 1,
@@ -810,6 +822,7 @@ class CrossFileTaintModule extends BaseModule {
 
   _analyseFunctionParamTaint(lines, masked) {
     const funcs = new Map();
+    const digestFns = digestOnlyFunctions(masked);
     const FUNC_DEF_RE = /^\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)/;
 
     let activeFn = null;
@@ -840,7 +853,7 @@ class CrossFileTaintModule extends BaseModule {
         if (params.length === 0) continue;
         const origin = new Map();
         params.forEach((p, idx) => origin.set(p, idx));
-        activeFn = { name: m[1], hits: [], origin, paramNames: params };
+        activeFn = { name: m[1], hits: [], origin, paramNames: params, pathSafe: new Set() };
         depth = 0;
         everOpened = false;
       }
@@ -850,9 +863,13 @@ class CrossFileTaintModule extends BaseModule {
       const assign = TAINT_ASSIGN_RE.exec(codeLine);
       if (assign && /^\w+$/.test(assign[1]) && !activeFn.origin.has(assign[1])) {
         const rhs = assign[2] || '';
+        const digestRhs = blankDigests(rhs, digestFns);
         for (const [name, idx] of activeFn.origin) {
           if (this._lineReferencesVar(rhs, name)) {
             activeFn.origin.set(assign[1], idx);
+            // Only a digest of the parameter: safe in a path, nowhere else.
+            const raw = Array.from(activeFn.origin.keys()).some((v) => this._lineReferencesVar(digestRhs, v) && !activeFn.pathSafe.has(v));
+            if (!raw) activeFn.pathSafe.add(assign[1]);
             break;
           }
         }
@@ -871,8 +888,11 @@ class CrossFileTaintModule extends BaseModule {
             const refs = Array.from(activeFn.origin.keys()).filter((v) => this._lineReferencesVar(codeLine, v));
             if (refs.length > 0 && this._sqlTaintIsBound(raw, codeLine, sink, refs)) continue;
           }
+          const isPath = PATH_SINKS.has(sink.name);
+          const refLine = isPath ? blankDigests(codeLine, digestFns) : codeLine;
           for (const [name, idx] of activeFn.origin) {
-            if (!this._lineReferencesVar(codeLine, name)) continue;
+            if (isPath && activeFn.pathSafe.has(name)) continue;
+            if (!this._lineReferencesVar(refLine, name)) continue;
             const contextLines = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
             if (!this._hasSanitiser(raw, contextLines, sink.name)) {
               activeFn.hits.push({
