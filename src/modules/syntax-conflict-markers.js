@@ -193,8 +193,75 @@ const PAIRS = [
   fixedPair('<!--', '-->'),
   fixedPair('<%', '%>'),
 ];
+/** First index >= `from` in the sorted list `at`, or -1. */
+function firstAtOrAfter(at, from) {
+  let lo = 0;
+  let hi = at.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (at[mid] < from) lo = mid + 1; else hi = mid; }
+  return lo < at.length ? at[lo] : -1;
+}
+
+/**
+ * Rust raw-string closers `"`, `"#`, `"##`, ...: a line holds `"` + k `#` when some quote there is
+ * followed by k or more `#`. Each line's longest such run goes into a max segment tree, so "the next line
+ * that closes k" is one O(log n) descent. Distinct k never closed used to cost a scan of the rest of the
+ * file each (review of f35cf99f: about S^1.5, 3.8 MB in 7.1 s).
+ */
+function rawCloseIndex(lines) {
+  let size = 1;
+  while (size < lines.length) size *= 2;
+  const tree = new Int32Array(2 * size).fill(-1);
+  lines.forEach((l, i) => {
+    let best = -1;
+    for (let q = l.indexOf('"'); q >= 0; q = l.indexOf('"', q + 1)) {
+      let k = 0;
+      while (l[q + 1 + k] === '#') k++;
+      if (k > best) best = k;
+    }
+    tree[size + i] = best;
+  });
+  for (let n = size - 1; n >= 1; n--) tree[n] = Math.max(tree[2 * n], tree[2 * n + 1]);
+  const first = (n, lo, hi, from, k) => {
+    if (hi <= from || tree[n] < k) return -1;
+    if (hi - lo === 1) return lo;
+    const mid = (lo + hi) >> 1;
+    const left = first(2 * n, lo, mid, from, k);
+    return left >= 0 ? left : first(2 * n + 1, mid, hi, from, k);
+  };
+  return (k, from) => (from >= lines.length ? -1 : first(1, 0, size, from, k));
+}
+
+/** Lua long-string closers `]]`, `]=]`, `]==]`, ...: line indexes per exact `=` count, searched by binary search. */
+function luaCloseIndex(lines) {
+  const byLevel = new Map();
+  lines.forEach((l, i) => {
+    const re = /\](=*)(?=\])/g;
+    const seen = new Set();
+    for (let m = re.exec(l); m; m = re.exec(l)) {
+      const k = m[1].length;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      if (!byLevel.has(k)) byLevel.set(k, []);
+      byLevel.get(k).push(i);
+    }
+  });
+  return (k, from) => firstAtOrAfter(byLevel.get(k) || [], from);
+}
+
+/** `closeAfter(tok, from)`: the first line >= `from` that holds `tok`. Families of tokens are indexed once. */
+function closerIndex(lines) {
+  const fixed = finderCache(lines, (tok) => (l) => l.includes(tok));
+  let raw = null;
+  let lua = null;
+  return (tok, from) => {
+    if (/^"#*$/.test(tok)) return (raw || (raw = rawCloseIndex(lines)))(tok.length - 1, from);
+    if (/^\]=*\]$/.test(tok)) return (lua || (lua = luaCloseIndex(lines)))(tok.length - 2, from);
+    return fixed(tok, from);
+  };
+}
+
 function pairRegions(lines, inside, pairs = PAIRS) {
-  const closeAfter = finderCache(lines, (tok) => (l) => l.includes(tok));
+  const closeAfter = closerIndex(lines);
   for (let i = 0; i < lines.length; i++) {
     for (const openOf of pairs) {
       const tok = openOf(lines[i]);

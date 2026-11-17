@@ -10,7 +10,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const { findConflictMarkers } = require('../src/modules/syntax-conflict-markers');
-const { assertNotSuperlinear } = require('./helpers/bounded-work');
+const { assertNotSuperlinear, measureGrowth } = require('./helpers/bounded-work');
 
 const MARKER = '<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n';
 const SHAPES = {
@@ -22,6 +22,8 @@ const SHAPES = {
   'unclosed markup comments, one per line': (n) => '<!-- open\n'.repeat(n),
   'one long line of openers': (n) => '/*'.repeat(n * 4) + '\n',
   'one long line of Lua openers': (n) => '[['.repeat(n * 4) + '\n',
+  // Review of f35cf99f: the shape that was quadratic in the old per-line Lua lookahead.
+  'one long line of closed Lua pairs': (n) => '[[]]'.repeat(n * 4) + '\n',
 };
 const fileFor = (shape) => (shape.includes('HTML') || shape.includes('markup') ? 'page.html' : 'script.sh');
 
@@ -32,6 +34,23 @@ describe('syntax:conflict-marker — cost grows linearly with the file', () => {
         const content = MARKER + body(n);
         return () => findConflictMarkers(content, fileFor(shape));
       }, { sizes: [1000, 8000] });
+    });
+  }
+
+  // Review of f35cf99f: one finder per distinct closing token, each never closed, scanned the rest of the
+  // file per token. A file of size S holds about sqrt(S) distinct Rust raw-string (`r#..#"`) or Lua
+  // (`[=..=[`) openers, so the cost grew as S^1.5, which the x^1.5 limit above cannot tell from its own
+  // threshold; this asserts growth under x^1.25 instead (x16 input: linear ~16, S^1.5 ~64, limit 32).
+  for (const [family, opener] of [['Rust raw strings', (k) => `let s = r${'#'.repeat(k)}"open`], ['Lua long strings', (k) => `s = [${'='.repeat(k)}[ open`]]) {
+    it(`distinct never-closed ${family} openers (one per level, deepest first)`, async () => {
+      const make = (size) => {
+        const levels = Math.round(Math.sqrt(size));
+        // the openers, then short lines each never-closed token used to scan again
+        const content = MARKER + Array.from({ length: levels }, (_, i) => opener(levels - i)).join('\n') + '\n' + 'x\n'.repeat(size / 4);
+        return () => findConflictMarkers(content, 'lib.rs');
+      };
+      const m = await measureGrowth(make, { sizes: [40000, 640000] });
+      assert.ok(!m.notChecked && m.ratio < m.k ** 1.25, `x${m.k} input took x${m.ratio.toFixed(1)} time (limit x${(m.k ** 1.25).toFixed(1)})`);
     });
   }
 
