@@ -15,11 +15,11 @@ async function scan(rel, code) {
   try {
     fs.mkdirSync(path.join(root, 'src'));
     fs.writeFileSync(path.join(root, 'src', rel), code);
-    const out = { hits: [], notChecked: [] };
+    const out = { hits: [], notChecked: [], at: [], messages: [] };
     await new Redos().run({
       addCheck: (n, p, d = {}) => {
         if (d.notChecked) out.notChecked.push(d.message);
-        else if (p === false && /^redos:(?:nested-quantifier|overlapping-alternation):/.test(n)) out.hits.push(d.severity);
+        else if (p === false && /^redos:(?:nested-quantifier|overlapping-alternation):/.test(n)) { out.hits.push(d.severity); out.at.push(`${d.line}/${d.severity}`); out.messages.push(d.message); }
       },
     }, { projectRoot: root });
     return out;
@@ -102,8 +102,11 @@ describe('a pattern that fails to parse is NOT CHECKED, never a quiet pass', () 
 });
 
 describe('F4: a compiled pattern not shown used with .fullmatch', () => {
-  it('is a warning when only the end anchor of fullmatch makes it fail', async () => {
-    assert.deepStrictEqual((await scan('a.py', 'import re\nPAT = re.compile(r"(\\w+)+")\n')).hits, ['warning']);
+  it('is a warning when only the end anchor of fullmatch makes it fail and main did not flag it', async () => {
+    assert.deepStrictEqual((await scan('a.py', 'import re\nPAT = re.compile(r"(\\w+\\s?)+")\n')).hits, ['warning']);
+  });
+  it("stays an error when main's shape check flagged it (never below main's severity)", async () => {
+    assert.deepStrictEqual((await scan('a.py', 'import re\nPAT = re.compile(r"(\\w+)+")\n')).hits, ['error']);
   });
   it('stays an error when .fullmatch is on the call site, or the pattern fails without it', async () => {
     assert.deepStrictEqual((await scan('a.py', 'import re\nre.compile(r"(\\w+)+").fullmatch(s)\n')).hits, ['error']);
@@ -119,5 +122,48 @@ describe('F5: a body that takes every character still fails on a two-character s
   it('CONTROL: quiet when nothing follows the repeat, or the body cannot split a run', () => {
     assert.strictEqual(analyzeRegex('(\\S+\\s?)+').kind, null);
     assert.strictEqual(analyzeRegex('^(\\S+\\s)+$').kind, null);
+  });
+});
+
+// Review of 95f75971 (comment 290f019c): never below main, also past the file budget and behind a lookbehind.
+describe('B1: patterns past the per-file analysis budget still get main\'s shape check', () => {
+  it('reports main\'s errors on the lines after the budget ran out, and counts them not checked', async () => {
+    const UNDECIDED = `(a+)+${'(?:\\b(?:[a-z]*\\d*)*|\\B(?:[a-z]*\\d*)*)'.repeat(30)}`;
+    const lines = Array.from({ length: 40 }, (_, i) => `const r${i} = /${UNDECIDED}/;`);
+    lines.push('const a = /(\\w+)+$/;', 'const b = new RegExp("(a|a)*$");');
+    const r = await scan('a.js', `${lines.join('\n')}\n`);
+    assert.ok(r.at.includes('41/error'), JSON.stringify(r.at.slice(-4)));
+    assert.ok(r.at.includes('42/error'), JSON.stringify(r.at.slice(-4)));
+    assert.match(r.notChecked[0], /skipped by the per-file analysis budget/);
+  });
+});
+
+describe('B2: a lookbehind after the repeat is a failable tail, and never below main', () => {
+  for (const re of ['/(\\w+)+(?<!a)/', '/(a|a)+(?<=b)/', '/^(\\w+)+(?<=z)/', '/(\\w+)+(?<=x)/']) {
+    it(`errors on ${re}`, async () => {
+      const r = await scan('a.js', `const r = ${re};\n`);
+      assert.deepStrictEqual(r.hits, ['error']);
+      assert.doesNotMatch(r.messages[0], /lookaround guards the repeat/);
+    });
+  }
+  it('a single-set lookbehind is modelled: certain, exponential', () => {
+    for (const re of ['(\\w+)+(?<!a)', '(a|a)+(?<=b)', '(\\w+)+(?<=x)']) {
+      const a = analyzeRegex(re);
+      assert.strictEqual(a.kind, 'exponential', re);
+      assert.strictEqual(a.uncertain, false, re);
+    }
+  });
+  it('CONTROL: a lookbehind the run always satisfies cannot fail: quiet', () => {
+    assert.strictEqual(analyzeRegex('(a+)+(?<=a)').kind, null);
+  });
+  it("a multi-character lookbehind stays unmodelled, but main's shape keeps the error", async () => {
+    const r = await scan('a.js', 'const r = /(\\w+)+(?<=ab)/;\n');
+    assert.deepStrictEqual(r.hits, ['error']);
+  });
+});
+
+describe('N1: unknown runtime flags never lower main\'s severity', () => {
+  it('new RegExp("(.*)*$", flags) is an error', async () => {
+    assert.deepStrictEqual((await scan('a.js', 'const r = new RegExp("(.*)*$", flags);\n')).hits, ['error']);
   });
 });

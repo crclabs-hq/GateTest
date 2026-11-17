@@ -215,7 +215,8 @@ class Parser {
     this.i += 1;
     if (restore) Object.assign(this, restore);
     if (kind === 'pos' || kind === 'neg') return { t: 'look', neg: kind === 'neg', alts };
-    if (kind === 'behind') return { t: 'empty', guard: true };
+    // a lookbehind over single characters tests the character before the position (review 290f019c, B2); others stay a guard
+    if (kind === 'behind') return lookbehindNode(alts, head.startsWith('?<!'));
     return this.finishGroup(alts, index, name);
   }
 
@@ -380,6 +381,12 @@ function singleSetOf(node) {
   if (target && target.t === 'group' && target.single) return mask((c) => target.alts.some((seq) => seq[0].m[c]));
   if (target && target.t === 'set') return target.m;
   return null;
+}
+
+function lookbehindNode(alts, neg) {
+  const masks = alts.map((seq) => (seq.length === 1 ? singleSetOf(seq[0]) : null));
+  if (masks.length === 0 || masks.some((m) => m === null)) return { t: 'empty', guard: true };
+  return { t: 'empty', k: 'behind', neg, m: mask((c) => masks.some((m) => m[c])) };
 }
 
 function lookaheadMask(look) {

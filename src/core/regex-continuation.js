@@ -68,6 +68,7 @@ function assertionHolds(node, input, pos, guardValue) {
     case 'mstart': return pos > 0 && (input[pos - 1] === 10 || input[pos - 1] === 13);
     case 'wordb': return wordAt(pos - 1) !== wordAt(pos);
     case 'nwordb': return wordAt(pos - 1) === wordAt(pos);
+    case 'behind': { const after = pos > 0 && node.m[input[pos - 1]] === 1; return node.neg ? !after : after; }
     default: return guardValue;
   }
 }
@@ -110,7 +111,7 @@ const BREAK_MASK = mask((c) => c === 10 || c === 13);
 function collectMasks(nodes, out) {
   for (const n of nodes) {
     charge();
-    if (n.t === 'set') out.push(n.m);
+    if (n.t === 'set' || (n.t === 'empty' && n.m)) out.push(n.m); // a modelled lookbehind's set splits the alphabet too
     else if (n.t === 'q') collectMasks([n.node], out);
     else if (n.t === 'group' || n.t === 'look') n.alts.forEach((seq) => collectMasks(seq, out));
     else if (n.t === 'bref') { const t = refTarget(n); if (t) collectMasks([t], out); }

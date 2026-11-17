@@ -96,6 +96,8 @@ const LEGACY_SHAPES = [
   ['overlapping-alternation', /\((?:\?\s*:)?\s*(\\[dws]|[A-Za-z])\s*\|\s*\1[+*]\s*\)\s*[*+]/],
 ];
 const legacyShape = (pat) => (LEGACY_SHAPES.find(([, re]) => re.test(pat)) || [])[0] || null;
+const LEGACY_LEAD = { 'nested-quantifier': 'Nested quantifier in regex', 'overlapping-alternation': 'Alternation with overlapping branches inside quantifier' };
+const SEVERITY_RANK = { info: 0, warning: 1, error: 2 };
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -225,27 +227,34 @@ class RedosModule extends BaseModule {
         const lineNo = i + 1;
         const sev = isTest ? 'warning' : 'error';
 
-        if (fileSteps > FILE_ANALYSIS_BUDGET) {
-          // the file's share of analysis work is spent: the remaining patterns are counted, never silently passed
-          this._fileBudgetSkipped += 1;
-          this._countUnknown('file-budget');
-          continue;
-        }
-        // An end-anchored call is analysed as if a `$` followed the pattern; messages still show the source pattern.
-        const verdict = analyzeRegex(pat, flags, { endAnchored: endAnchored === true });
-        fileSteps += verdict.steps || 0;
-        if (verdict.unknown) this._countUnknown(verdict.reason || 'unparseable');
-        const legacy = verdict.unknown && !verdict.kind ? legacyShape(pat) : null;
-        if (legacy) {
+        // main's shape check: the fallback when the analysis cannot judge a pattern, and the severity floor when it can
+        const legacy = legacyShape(pat);
+        const legacyFinding = (why) => {
           result.addCheck(`redos:${legacy}:${rel}:${lineNo}`, false, {
             severity: sev,
-            message: `${legacy === 'nested-quantifier' ? 'Nested quantifier in regex' : 'Alternation with overlapping branches inside quantifier'} — catastrophic backtracking risk (shape check; the ambiguity analysis could not check this pattern): /${this._truncate(pat)}/`,
+            message: `${LEGACY_LEAD[legacy]} — catastrophic backtracking risk (shape check; ${why}): /${this._truncate(pat)}/`,
             file: rel,
             line: lineNo,
             pattern: this._truncate(pat),
             complexity: 'exponential-unconfirmed',
           });
           issues += 1;
+        };
+        if (fileSteps > FILE_ANALYSIS_BUDGET) {
+          // the file's share of analysis work is spent: the remaining patterns are counted, never silently passed,
+          // and still get main's shape checks (review 290f019c, B1)
+          this._fileBudgetSkipped += 1;
+          this._countUnknown('file-budget');
+          if (legacy) legacyFinding('the per-file analysis budget was spent before this pattern');
+          else if (GREEDY_BACKTRACK_RE.test(pat)) { this._greedyFinding(result, rel, lineNo, pat, isTest); issues += 1; }
+          continue;
+        }
+        // An end-anchored call is analysed as if a `$` followed the pattern; messages still show the source pattern.
+        const verdict = analyzeRegex(pat, flags, { endAnchored: endAnchored === true });
+        fileSteps += verdict.steps || 0;
+        if (verdict.unknown) this._countUnknown(verdict.reason || 'unparseable');
+        if (legacy && verdict.unknown && !verdict.kind) {
+          legacyFinding('the ambiguity analysis could not check this pattern');
           continue;
         }
         // A compiled pattern is judged as if used with .fullmatch; when only that assumed anchor makes it fail and
@@ -262,10 +271,16 @@ class RedosModule extends BaseModule {
         if (verdict.kind && verdict.shape !== 'adjacent' && !(verdict.degree && verdict.degree < 3)) {
           const exponential = verdict.kind === 'exponential' && !verdict.uncertain;
           const shape = verdict.shape === 'alternation' ? 'overlapping-alternation' : 'nested-quantifier';
+          // exponential stays an error; quadratic, an unmodelled guard or an assumed .fullmatch is a warning, except
+          // that a pattern main's shape check flags is never reported below main's severity (review 290f019c, B2/N1)
+          const own = exponential && !assumedAnchor ? sev : (isTest ? 'info' : 'warning');
+          const floored = legacy !== null && SEVERITY_RANK[own] < SEVERITY_RANK[sev];
+          const text = floored && verdict.uncertain && !verdict.conditional && !verdict.flagSets
+            ? `${LEGACY_LEAD[legacy]} — catastrophic backtracking risk (shape check; a lookaround near the repeat was not modelled): /${this._truncate(pat)}/`
+            : this._verdictMessage(verdict, pat) + (assumedAnchor ? ' Only when the compiled pattern is used with .fullmatch (the end anchor it adds).' : '');
           result.addCheck(`redos:${shape}:${rel}:${lineNo}`, false, {
-            // exponential stays an error; quadratic, an unmodelled guard or an assumed .fullmatch is a warning
-            severity: exponential && !assumedAnchor ? sev : (isTest ? 'info' : 'warning'),
-            message: this._verdictMessage(verdict, pat) + (assumedAnchor ? ' Only when the compiled pattern is used with .fullmatch (the end anchor it adds).' : ''),
+            severity: floored ? sev : own,
+            message: text,
             file: rel,
             line: lineNo,
             pattern: this._truncate(pat),
@@ -275,13 +290,7 @@ class RedosModule extends BaseModule {
           continue;
         }
         if (GREEDY_BACKTRACK_RE.test(pat)) {
-          result.addCheck(`redos:greedy-backtrack:${rel}:${i + 1}`, false, {
-            severity: isTest ? 'info' : 'warning',
-            message: `Multiple greedy wildcards in regex — backtracking-prone: /${this._truncate(pat)}/`,
-            file: rel,
-            line: lineNo,
-            pattern: this._truncate(pat),
-          });
+          this._greedyFinding(result, rel, lineNo, pat, isTest);
           issues += 1;
         }
       }
@@ -379,6 +388,16 @@ class RedosModule extends BaseModule {
     return constant ? [...arg.matchAll(/(['"`])([a-z]*)\1/g)].map((x) => x[2]).join('') : null;
   }
 
+  _greedyFinding(result, rel, lineNo, pat, isTest) {
+    result.addCheck(`redos:greedy-backtrack:${rel}:${lineNo}`, false, {
+      severity: isTest ? 'info' : 'warning',
+      message: `Multiple greedy wildcards in regex — backtracking-prone: /${this._truncate(pat)}/`,
+      file: rel,
+      line: lineNo,
+      pattern: this._truncate(pat),
+    });
+  }
+
   _countUnknown(reason) {
     this._unknownPatterns += 1;
     this._unknownReasons[reason] = (this._unknownReasons[reason] || 0) + 1;
@@ -401,7 +420,7 @@ class RedosModule extends BaseModule {
       return `Overlapping repeats in regex — polynomial backtracking, ${degree}, on a failing match: /${shown}/`;
     }
     const lead = verdict.shape === 'alternation' ? 'Alternation with overlapping branches inside quantifier' : 'Nested quantifier in regex';
-    if (verdict.uncertain) return `${lead} — possible exponential backtracking, but a lookaround guards the repeat and was not modelled: /${shown}/`;
+    if (verdict.uncertain) return `${lead} — possible exponential backtracking; a lookaround inside or after the repeat was not modelled: /${shown}/`;
     return `${lead} — catastrophic (exponential) backtracking risk: /${shown}/`;
   }
 

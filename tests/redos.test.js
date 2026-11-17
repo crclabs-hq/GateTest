@@ -251,11 +251,13 @@ describe('RedosModule — Python', () => {
   // Review of 1e2915fd (FAIL): `re.fullmatch` is anchored at the end with no `$`, so a repeat with nothing
   // after it still backtracks when the match fails (measured in CPython: doubling per character). A
   // compiled pattern can be used with `.fullmatch` anywhere, so it is judged as anchored too; when the call site does
-  // not show `.fullmatch`, that anchor is assumed, so the finding is a warning (review 34ddfe45, F4).
+  // not show `.fullmatch`, that anchor is assumed, so the finding is a warning (review 34ddfe45, F4) unless main's
+  // shape check flags the pattern: then it is never below main's severity (review 290f019c).
   for (const [what, src, severity] of [
     ['re.fullmatch', 're.fullmatch(r"(\\w+)+", s)', 'error'],
     ['re.compile(...).fullmatch', 're.compile(r"(\\w+)+").fullmatch(s)', 'error'],
-    ['re.compile held in a name', 'PAT = re.compile("(\\\\d+)*")', 'warning'],
+    ['re.compile held in a name, a shape main flags', 'PAT = re.compile("(\\\\d+)*")', 'error'],
+    ['re.compile held in a name, a shape main missed', 'PAT = re.compile(r"(\\w+\\s?)+")', 'warning'],
   ]) {
     it(`reports ${what} with a nested repeat and no $ (${severity})`, async () => {
       write(tmp, 'src/a.py', `import re\n${src}\n`);
