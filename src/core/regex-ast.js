@@ -70,10 +70,6 @@ class Parser {
     this.fold = flags.includes('i'); // ASCII case folding
     this.dotAll = flags.includes('s');
     this.unicode = flags.includes('u') || flags.includes('v');
-    this.setOps = flags.includes('v'); // /v classes: nested classes, `--` and `&&`
-    // a construct the model does not implement in full (\p{..}, a negated class with a member of 128 or above, a /v set
-    // operation): the analysis may not report less than main's shape check for it (review d22d30bf)
-    this.unmodelled = false;
     this.groupCount = countCaptures(src);
     this.multiline = flags.includes('m');
     this.verbose = false; // Python (?x): whitespace and # comments in the pattern are not part of it
@@ -279,7 +275,6 @@ class Parser {
   property(negated) {
     const m = /^\{(?:[A-Za-z_]+=)?([^}]*)\}/.exec(this.s.slice(this.i, this.i + 60));
     if (m) this.i += m[0].length;
-    this.unmodelled = true;
     return this.folded(propertyMask(m ? m[1] : null, negated));
   }
 
@@ -324,12 +319,10 @@ class Parser {
     if (this.s[this.i] !== ']') throw new Error('class');
     this.i += 1;
     const folded = this.folded(m);
-    if (neg && NON_ASCII.some((x) => folded[x])) this.unmodelled = true;
     return { t: 'set', m: neg ? mask((x) => (x >= 128 ? !this.full.has(x) : !folded[x])) : folded };
   }
 
   classItem(m) {
-    if (this.setOps && (this.s[this.i] === '[' || ['--', '&&'].includes(this.s.slice(this.i, this.i + 2)))) this.unmodelled = true;
     const lo = this.classChar();
     const addSet = (set) => { for (let c = 0; c < SIZE; c += 1) if (set[c]) m[c] = 1; };
     if (lo.set) { addSet(lo.set); return; }

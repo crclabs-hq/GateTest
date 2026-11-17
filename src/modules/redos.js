@@ -71,6 +71,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const { analyzeRegex } = require('../core/regex-ambiguity');
+const { provable } = require('../core/regex-provable');
 const { UNKNOWN_TEXT } = require('../core/regex-ast');
 
 // Analysis work allowed for ONE FILE, in meter steps (src/core/regex-ast.js): a file full of hostile patterns cannot pin the scanner.
@@ -128,11 +129,14 @@ const TAINT_RE = /\b(?:req|request|ctx|event|input|body|query|params?|headers?|c
 // the worst case). Anchored patterns (`^...$`) back off in linear
 // time and are NOT flagged.
 const GREEDY_BACKTRACK_RE = /^[^^].*\.[*+][^*+?|)]+\.[*+][^$]*$/;
-// A regex literal used in place: the receiver of .test/.exec, or the first argument of a String method called on a value
-// that is shown to be a string (a string literal, a template, String(x)); any other receiver may be a function of its own.
+// A regex literal used in place: the receiver of .test/.exec called on the literal itself (review 394152fe).
 const IN_PLACE_RECEIVER = /^\s*\.\s*(?:test|exec)\s*\(/;
-const IN_PLACE_ARGUMENT_BEFORE = /(?:['"`]|\bString\s*\([^()]*\))\s*\.\s*(?:match|matchAll|replace|replaceAll|split|search)\s*\(\s*$/;
-const IN_PLACE_ARGUMENT_AFTER = /^\s*[,)]/;
+// String literal text whose only escape is `\\`: it decodes to exactly the regex text the module reads.
+const PLAIN_STRING_RE = /^(?:[^\\]|\\\\)*$/;
+// JS flags under which the allowlisted tokens mean the same as in the model (no i, m, s, u, v).
+const PLAIN_FLAGS_RE = /^[dgy]*$/;
+// How many arguments after the pattern a re.* call takes before its flags.
+const PY_ARGS_BEFORE_FLAGS = { compile: 0, sub: 2, split: 1 };
 
 // The argument of a call matched on the masked line, read from the raw line
 // over the same span — the finding quotes what the author wrote, not the
@@ -249,7 +253,7 @@ class RedosModule extends BaseModule {
       // real findings (same class as tls-security/cookie-security 2026-07-15).
       const patterns = this._extractRegexSources(code, line);
 
-      for (const { pattern: pat, flags, endAnchored, fullmatchShown, python, escapes } of patterns) {
+      for (const { pattern: pat, flags, endAnchored, fullmatchShown, python, direct } of patterns) {
         const lineNo = i + 1;
         const sev = isTest ? 'warning' : 'error';
 
@@ -315,10 +319,12 @@ class RedosModule extends BaseModule {
           issues += 1;
           continue;
         }
-        // a literal not used in place may be joined into another pattern (its .source, exported, passed on): main's finding stands (review d81e77ef, B2)
-        if (escapes && legacy) { legacyFinding('the literal is used other than in place, so what follows it is not known here'); continue; }
-        // a construct the model does not implement in full cannot prove the pattern safe (review d22d30bf)
-        if (verdict.unmodelled && legacy) { legacyFinding('the pattern uses a construct the analysis does not model in full'); continue; }
+        // The analysis may report less than main only where it proves the pattern safe: a pattern used directly, made only
+        // of tokens it implements exactly in V8 and CPython (src/core/regex-provable.js; review 394152fe). Otherwise main's finding stands.
+        if (legacy && !(direct === true && provable(pat, python === true))) {
+          legacyFinding('the analysis proves a pattern safe only when it is used directly and every token in it is modelled exactly');
+          continue;
+        }
         if (GREEDY_BACKTRACK_RE.test(pat)) {
           this._greedyFinding(result, rel, lineNo, pat, isTest);
           issues += 1;
@@ -367,7 +373,9 @@ class RedosModule extends BaseModule {
       // `/…/.source` is joined into a pattern whose rest is not read here (`+ '$'`, a template, a join): unknown text follows (review a1505c4f, B4)
       const named = /([A-Za-z_$][\w$]*)\s*[=:]\s*$/.exec(code.slice(0, m.indices[2][0] - 1));
       const joined = /^\s*\.\s*source\b/.test(code.slice(m.indices[0][1])) || (named !== null && (this._sourceNames || new Set()).has(named[1]));
-      out.push({ pattern: raw(m) + (joined ? UNKNOWN_TEXT : ''), flags: line.slice(m.indices[3][0], m.indices[3][1]), index: m.index, escapes: !this._inPlace(code, m) });
+      const flags = line.slice(m.indices[3][0], m.indices[3][1]);
+      const direct = !joined && IN_PLACE_RECEIVER.test(code.slice(m.indices[0][1])) && PLAIN_FLAGS_RE.test(flags);
+      out.push({ pattern: raw(m) + (joined ? UNKNOWN_TEXT : ''), flags, index: m.index, direct });
     }
 
     // `new RegExp("pattern"...)` / `RegExp("pattern"...)`
@@ -379,7 +387,10 @@ class RedosModule extends BaseModule {
       const arg = this._patternArgument(code, line, m, false);
       // '' (no second argument), the letters of a constant string (`'g' + 'i'` folds), or null: flags not statically known
       const flags = arg.open ? null : this._flagsArgument(code, line, arg.end);
-      out.push({ pattern: arg.pattern, flags, index: m.index });
+      // direct: one quote-delimited literal, `\\` its only escape, constant plain flags
+      const direct = m[1] !== '`' && arg.end === m.indices[0][1] && flags !== null && PLAIN_FLAGS_RE.test(flags)
+        && PLAIN_STRING_RE.test(line.slice(m.indices[2][0], m.indices[2][1]));
+      out.push({ pattern: arg.pattern, flags, index: m.index, direct });
     }
 
     // Python: `re.compile(r"pattern")` / `re.compile("pattern")`
@@ -393,7 +404,8 @@ class RedosModule extends BaseModule {
     const pyRawRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*r(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyRawRe.exec(code)) !== null) {
       const arg = this._patternArgument(code, line, m, true, true);
-      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end), python: true });
+      const direct = arg.end === m.indices[0][1] && this._pythonNoFlags(code, m, arg.end);
+      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end), python: true, direct });
     }
     const pyStrRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyStrRe.exec(code)) !== null) {
@@ -401,7 +413,9 @@ class RedosModule extends BaseModule {
       const prefixIdx = m.index + m[0].indexOf(m[1]) - 1;
       if (prefixIdx >= 0 && code[prefixIdx] === 'r') continue;
       const arg = this._patternArgument(code, line, m, true, false);
-      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end), python: true });
+      const direct = arg.end === m.indices[0][1] && this._pythonNoFlags(code, m, arg.end)
+        && PLAIN_STRING_RE.test(line.slice(m.indices[2][0], m.indices[2][1]));
+      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end), python: true, direct });
     }
 
     return out;
@@ -450,15 +464,17 @@ class RedosModule extends BaseModule {
     }
   }
 
-  /**
-   * Is the regex literal `m` used in place: the receiver of .test/.exec, or the first argument of .match, .matchAll,
-   * .replace, .replaceAll, .split or .search called on a value shown to be a string? Stored, exported, passed on, read as
-   * text or handed to a method of an unknown object, it can be joined into another pattern (reviews d81e77ef, d22d30bf).
-   */
-  _inPlace(code, m) {
-    const before = code.slice(0, m.indices[2][0] - 1);
-    const after = code.slice(m.indices[0][1]);
-    return IN_PLACE_RECEIVER.test(after) || (IN_PLACE_ARGUMENT_BEFORE.test(before) && IN_PLACE_ARGUMENT_AFTER.test(after));
+  /** Does the re.* call `m`, whose pattern argument ends at `end`, close before its flags argument (which is not read)? */
+  _pythonNoFlags(code, m, end) {
+    const fn = /^re\.(\w+)/.exec(m[0])[1];
+    const allowed = Object.prototype.hasOwnProperty.call(PY_ARGS_BEFORE_FLAGS, fn) ? PY_ARGS_BEFORE_FLAGS[fn] : 1;
+    let args = 0;
+    for (let k = end, depth = 0; k < code.length; k += 1) {
+      const ch = code[k];
+      if ('([{'.includes(ch)) depth += 1;
+      else if (')]}'.includes(ch)) { if (depth === 0) return args <= allowed; depth -= 1; } else if (ch === ',' && depth === 0) args += 1;
+    }
+    return false; // the call goes on past the line: its arguments are not all seen
   }
 
   /** The flags argument (the second) of a RegExp constructor call: '' when absent, constant letters when knowable, else null. */

@@ -267,7 +267,8 @@ describe('RedosModule — Python', () => {
     });
   }
   it('CONTROL: re.search with a nested repeat and nothing after it succeeds on its first pass: quiet', async () => {
-    write(tmp, 'src/a.py', 'import re\nre.search(r"(\\w+)+", s)\n');
+    // [a-z0-9_], not \w: Python's \w is Unicode, off the allowlist, so it keeps main's finding (review 394152fe)
+    write(tmp, 'src/a.py', 'import re\nre.search(r"([a-z0-9_]+)+", s)\n');
     assert.strictEqual(live(await run(tmp)).filter((c) => c.name.startsWith('redos:nested-quantifier:')).length, 0);
   });
 });
