@@ -352,4 +352,45 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
     await quietAll('playwright toBeVisible options', pw("await expect(page.locator('.rail')).toBeVisible();"), pw("await expect(page.locator('.rail')).toBeVisible({ timeout: 5000 });"));
     await quietAll('playwright soft', pw("await expect(page.locator('.rail')).toBeVisible();"), pw("await expect.soft(page.locator('.rail')).toBeVisible();"));
   });
+
+  // Round 7: only a frame proven dead BY NAME fires; an unknown callee inherits the frames of the line it replaces.
+  const REPLACED = 'expect(a).toBe(2);';
+  const wrap = (open, close = '});') => [open, `  ${REPLACED}`, close];
+
+  it('QUIET: honest idioms that wrap the replaced assertion (waitFor, act, test.step, a cy chain, retry, an early-exit guard)', async () => {
+    const idioms = {
+      waitFor: wrap('await waitFor(() => {'),
+      act: wrap('await act(async () => {'),
+      'test.step': wrap("await test.step('s', async () => {"),
+      'cy then': wrap("cy.get('x').then(() => {"),
+      retry: wrap('await retry(async () => {'),
+      'awaited then': wrap('await p.then(() => {'),
+      'returned then': wrap('return p.then(() => {'),
+      'timer inside an awaited promise': wrap('await new Promise((resolve) => setTimeout(() => {', '  resolve();\n}, 0));'),
+      'a guard before it': ['if (x) return;', REPLACED],
+      'a conditional skip before it': ['if (x) test.skip();', REPLACED],
+    };
+    for (const [label, lines] of Object.entries(idioms)) await quietAll(`long ${label}`, longTest('expect(a).toBe(1);'), longTest(lines));
+  });
+
+  it('FIRES: deferred or dead by name (timers, a microtask, nextTick, a listener, return, Boolean(0), test.fixme)', async () => {
+    const dead = {
+      setTimeout: wrap('setTimeout(() => {', '}, 0);'),
+      setInterval: wrap('setInterval(() => {', '}, 10);'),
+      queueMicrotask: wrap('queueMicrotask(() => {'),
+      nextTick: wrap('process.nextTick(() => {'),
+      addEventListener: wrap("el.addEventListener('x', () => {"),
+      'emitter.on': wrap("em.on('x', () => {"),
+      'un-awaited then': wrap('p.then(() => {'),
+      'un-awaited catch': wrap('p.catch(() => {'),
+      'return;': ['return;', REPLACED],
+      'throw': ["throw new Error('x');", REPLACED],
+      'Boolean(0)': wrap('if (Boolean(0)) {', '}'),
+      'while (false)': wrap('while (false) {', '}'),
+      'false &&': ['false && expect(a).toBe(2);'],
+      'test.fixme()': ['test.fixme();', REPLACED],
+      'this.skip()': ['this.skip();', REPLACED],
+    };
+    for (const [label, lines] of Object.entries(dead)) await firesAll(`long ${label}`, longTest('expect(a).toBe(1);'), longTest(lines));
+  });
 });

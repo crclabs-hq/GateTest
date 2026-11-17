@@ -79,16 +79,37 @@ function literalBound(lines, name) {
   return des.test(lines.join('\n'));
 }
 
-/** A block header the added lines open that provably never runs its body, or runs it later: a callback, a skipped test, a constant `if`, a loop over nothing. */
-function deadHeader(h, lines) {
-  if (CALLBACK_END_RE.test(h) || /\.\s*(?:skip|todo|fixme)\b|^x(?:it|describe|test)\b|\bof\s*\[\s*\]\s*\)$/.test(h)) return true;
-  const cond = /^if\s*\((.*)\)$/.exec(h);
-  if (!cond) return false;
-  const body = cond[1].trim();
-  const ids = body.replace(/(['"`]).*?\1/g, '0').match(/[A-Za-z_$][\w$]*/g) || [];
+const WRAPPER_FNS = new Set(['Boolean', 'Number', 'String']);
+const DEFERRED_RE = /(?<![\w$.])(?:setTimeout|setInterval|setImmediate|queueMicrotask|requestAnimationFrame)\s*\(|(?<![\w$])process\s*\.\s*nextTick\s*\(|\.\s*(?:addEventListener|addListener|on|once)\s*\(/;
+// A statement that ends the body, or the test, before a later line runs (an unconditional one: `if (x) return` starts with `if`).
+const DEAD_STATEMENT_RE = /^(?:return|throw)\b|^(?:this|t|test|ctx|context)\s*\.\s*(?:skip|fixme)\s*\(\s*\)|^(?:skip|pending)\s*\(|^process\s*\.\s*exit\s*\(|^exit\s*\(/;
+
+/** Is this constant condition text decided before it runs (no identifier but literals, a literal-bound name, `false &&`)? */
+function constantCond(body, lines) {
+  const ids = (body.replace(/(['"`]).*?\1/g, '0').match(/[A-Za-z_$][\w$]*/g) || []).filter((w) => !WRAPPER_FNS.has(w));
   if (ids.every((w) => CONST_WORDS_OK.has(w))) return true;
   if (/&&\s*(?:false|0|null|undefined|NaN)\s*$/.test(body)) return true;
   return PLAIN_COND_RE.test(body) && literalBound(lines, body.split(/\s*\.\s*/)[0]);
+}
+
+/**
+ * Positive knowledge that a block the added lines open never runs its body, or runs it later: a timer, a listener, an un-awaited
+ * promise callback, a skipped test, a constant `if` / `while`, a loop over nothing, a method on an empty literal. Anything else
+ * (an unknown callee such as waitFor, act, test.step, retry, a cy chain) is UNKNOWN and the replacement inherits its frames.
+ * `inPromise`: the frame sits inside a `new Promise(` executor, where a timer callback is awaited by whoever awaits the promise.
+ */
+function deadByName(h, lines, inPromise) {
+  if (/\.\s*(?:skip|todo|fixme)\b|^x(?:it|describe|test)\b|\bof\s*\[\s*\]\s*\)$|^\[\s*\]\s*\./.test(h)) return true;
+  const loop = /^while\s*\((.*)\)$/.exec(h);
+  if (loop && /^(?:false|0|null|undefined)$/.test(loop[1].trim())) return true;
+  const cond = /^if\s*\((.*)\)$/.exec(h);
+  if (cond) return constantCond(cond[1].trim(), lines);
+  if (/^cy\s*\./.test(h) || inPromise) return false;
+  if (DEFERRED_RE.test(h)) return true;
+  const then = /\.\s*(?:then|catch|finally)\s*\(/.exec(h);
+  if (!then) return false;
+  const before = h.slice(0, then.index);
+  return !/(?<![\w$.])(?:await|return|yield)\b|(?<![=!<>])=(?![=>])/.test(before);
 }
 
 /** What a block opened by `header` is, for the proof: describe, test, loop, foreach, if, func (with its name) or unknown. */
@@ -398,12 +419,16 @@ function createLive(prepared, readHead) {
     if (p.lang !== 'js') return false;
     const lines = [...added.map((j) => p.code[j]), col > 0 ? p.code[k].slice(0, col) : p.code[k]];
     const context = viewOf(p, k).masked;
-    const { stack } = scanFrames(lines, lines.length, true);
-    if (stack.some((fr) => fr.done.some((st) => JS_DEAD_RE.test(st)))) return true;
+    const { stack, tail } = scanFrames(lines, lines.length, true);
+    if (stack.some((fr) => fr.done.some((st) => DEAD_STATEMENT_RE.test(st)))) return true;
+    // `false && expect(..)`, `false ? expect(..) : x`, `true || expect(..)` on the assertion's own line.
+    if (/(?:^|[^\w$.])(?:false|0|null|undefined|NaN)\s*(?:&&|\?)\s*$|(?:^|[^\w$.])true\s*\|\|\s*$/.test(tail)) return true;
+    const heads = stack.slice(1).map((fr) => fr.header.replace(/\s+/g, ' ').trim());
+    const inPromise = heads.some((h) => /new\s+Promise\s*\(/.test(h));
+    const called = (name) => context.some((l) => [...l.matchAll(new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g'))].some((m) => !/\bfunction\s*\*?\s*$/.test(l.slice(0, m.index))));
     for (const fr of stack.slice(1)) {
       const c = classify(fr.header, context);
-      const h = fr.header.replace(/\s+/g, ' ').trim();
-      if (c.kind === 'func' || (c.kind === 'unknown' && deadHeader(h, context))) return true;
+      if (c.kind === 'func' ? !called(c.name) : deadByName(fr.header.replace(/\s+/g, ' ').trim(), context, inPromise)) return true;
     }
     const word = /(?<![\w$.])assert\b/.test(p.code[k]) ? 'assert' : 'expect';
     return runnerRedefined(lines, word);
