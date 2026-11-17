@@ -338,16 +338,20 @@ describe('forensicStub outcome - deferred effects, more cases', () => {
 });
 
 describe('forensicStub outcome - cost on hostile files', () => {
-  const timed = async (src) => { const t = Date.now(); await hits(A, [src]); return Date.now() - t; };
+  // Machine-independent (Doctrine 8, 14): the rule's CPU time at two input sizes must not grow faster than
+  // size^1.5, instead of a wall-clock bound that fails on a loaded runner. Input is built outside the clock.
   const cases = {
-    'short functions': Array.from({ length: 20000 }, (_, i) => `function f${i}(a){ return a+${i}; }`).join('\n') + '\n/* systemctl */',
-    'unterminated calls': '/* systemctl */ ' + 'f('.repeat(40000),
-    'arrows': '/* systemctl */ ' + '(a)=>'.repeat(20000),
-    'function and spaces': '/* systemctl */ function' + ' '.repeat(500) + 'x',
-    'function lt': '/* systemctl */ ' + 'function <'.repeat(20000),
+    'short functions': (n) => Array.from({ length: n }, (_, i) => `function f${i}(a){ return a+${i}; }`).join('\n') + '\n/* systemctl */',
+    'unterminated calls': (n) => '/* systemctl */ ' + 'f('.repeat(n * 2),
+    'arrows': (n) => '/* systemctl */ ' + '(a)=>'.repeat(n),
+    'function and spaces': (n) => '/* systemctl */ function' + ' '.repeat(n) + 'x',
+    'function lt': (n) => '/* systemctl */ ' + 'function <'.repeat(n),
   };
-  for (const [name, src] of Object.entries(cases)) {
-    it(`stays under 300 ms: ${name}`, async () => assert.ok((await timed(src)) < 300));
+  for (const [name, build] of Object.entries(cases)) {
+    it(`does not grow super-linearly: ${name}`, async () => {
+      const m = await assertNotSuperlinear(assert, name, (n) => { const src = build(n); return () => hits(A, [src]); }, { sizes: [2500, 20000] });
+      assert.strictEqual(m.superlinear, false, `${name}: cost ratio ${m.ratio} against limit ${m.limit}`);
+    });
   }
 });
 

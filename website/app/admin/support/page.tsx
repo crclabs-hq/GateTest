@@ -116,7 +116,7 @@ export default function AdminSupportPage() {
             <NotChecked s={cfg} />
             {cfg.state === "ok" && (
               <div className="space-y-2 text-xs text-gray-700">
-                <p className={`font-semibold ${answering ? "text-emerald-700" : "text-gray-900"}`}>
+                <p className={`font-semibold ${answering ? "text-[var(--gt-admin-sky)]" : "text-gray-900"}`}>
                   {answering ? "Answering with the model (within the caps below)." : "Not calling the model — answering from the fact sheet only and handing off to a person."}
                 </p>
                 <ul className="list-disc pl-5 space-y-1">
@@ -180,8 +180,8 @@ export default function AdminSupportPage() {
               <NotChecked s={data.satisfaction} />
               {data.satisfaction.state === "ok" && (
                 <ul className="text-xs text-gray-700 space-y-1">
-                  <li>7 days: <span className="text-emerald-700">{data.satisfaction.d7.up} up</span> · <span className="font-semibold">{data.satisfaction.d7.down} down</span></li>
-                  <li>30 days: <span className="text-emerald-700">{data.satisfaction.d30.up} up</span> · <span className="font-semibold">{data.satisfaction.d30.down} down</span></li>
+                  <li>7 days: <span className="text-[var(--gt-admin-sky)]">{data.satisfaction.d7.up} up</span> · <span className="font-semibold">{data.satisfaction.d7.down} down</span></li>
+                  <li>30 days: <span className="text-[var(--gt-admin-sky)]">{data.satisfaction.d30.up} up</span> · <span className="font-semibold">{data.satisfaction.d30.down} down</span></li>
                 </ul>
               )}
             </Card>

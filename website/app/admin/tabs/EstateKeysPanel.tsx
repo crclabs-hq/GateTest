@@ -39,7 +39,7 @@ function failure(res: Response, data: Record<string, unknown>): string {
 }
 
 const inputClass =
-  "px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm";
+  "px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-[var(--gt-admin-sky)] focus:outline-none focus:ring-1 focus:ring-[var(--gt-admin-sky)]/30 text-sm";
 
 export function EstateKeysPanel() {
   const { fetchStep, dialog } = useAdminStepUp("issue or revoke an estate key");
@@ -125,9 +125,9 @@ export function EstateKeysPanel() {
       </div>
       {error && <p role="alert" className="text-danger text-sm">{error}</p>}
       {issued && (
-        <div className="p-4 border-l-4 border-l-emerald-500 bg-emerald-50 rounded">
-          <p className="text-sm font-bold text-emerald-700 mb-1">Key issued — copy it now, it is shown once.</p>
-          <p className="text-xs text-emerald-700 mb-2"><strong>{issued.label}</strong> · {issued.org}</p>
+        <div className="p-4 border-l-4 border-l-[var(--gt-admin-blue-mark)] bg-[var(--gt-admin-sel)] rounded">
+          <p className="text-sm font-bold text-[var(--gt-admin-sky)] mb-1">Key issued — copy it now, it is shown once.</p>
+          <p className="text-xs text-[var(--gt-admin-sky)] mb-2"><strong>{issued.label}</strong> · {issued.org}</p>
           <div className="flex items-center gap-2">
             <code className="flex-1 font-mono text-xs bg-white border border-gray-200 rounded px-3 py-2 break-all text-gray-800">{issued.plaintext_key}</code>
             <CopyButton text={issued.plaintext_key} ariaLabel="Copy the new estate key" />
@@ -163,7 +163,7 @@ export function EstateKeysPanel() {
                   <td className="px-4 py-3 text-gray-700">{r.source}</td>
                   <td className="px-4 py-3 text-xs text-gray-400">{new Date(r.createdAt).toLocaleString()}</td>
                   <td className="px-4 py-3">
-                    <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${r.status === "active" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-500"}`}>{r.status}</span>
+                    <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${r.status === "active" ? "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)]" : "bg-gray-100 text-gray-500"}`}>{r.status}</span>
                   </td>
                   <td className="px-4 py-3 text-right">
                     {r.status === "active" && (

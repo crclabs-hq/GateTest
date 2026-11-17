@@ -106,10 +106,20 @@ const norm = (p) => p.split(path.sep).join('/');
 const onSurface = (rel) => SURFACES.some((s) => (s.endsWith('/') ? rel.startsWith(s) : rel === s));
 const isEvidence = (rel) => EVIDENCE.some((e) => (e.endsWith('/') ? rel.startsWith(e) : rel === e));
 
+// A directory is worth descending into only if some surface lives at or under
+// it. Files outside every surface were walked and then discarded by onSurface,
+// so pruning here cannot change which files are scanned; it only stops the
+// walk from stat-ing docs/, tests/, .claude/worktrees/ copies and the like.
+const mayHoldSurface = (relDir) => {
+  const d = `${relDir}/`;
+  return SURFACES.some((s) => s.startsWith(d) || d.startsWith(s.endsWith('/') ? s : `${s}/`));
+};
+
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (e.isDirectory()) {
-      if (!SKIP_DIRS.has(e.name)) walk(path.join(dir, e.name), out);
+      const full = path.join(dir, e.name);
+      if (!SKIP_DIRS.has(e.name) && mayHoldSurface(norm(path.relative(REPO, full)))) walk(full, out);
     } else if (EXT.has(path.extname(e.name).toLowerCase())) {
       out.push(path.join(dir, e.name));
     }
@@ -118,7 +128,9 @@ function walk(dir, out = []) {
 }
 
 /** Every three-digit module-count claim in shipped copy, with its location. */
+let claimsCache = null; // the tree does not change during the run; scan it once
 function collectClaims() {
+  if (claimsCache) return claimsCache;
   const claims = [];
   for (const full of walk(REPO)) {
     const rel = norm(path.relative(REPO, full));
@@ -147,6 +159,7 @@ function collectClaims() {
       }
     });
   }
+  claimsCache = claims;
   return claims;
 }
 

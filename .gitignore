@@ -45,3 +45,15 @@ website/app/data/tallrig-push-events.jsonl
 # and the guard silently tests nothing while the manifest ceilings no longer
 # match. Re-include it explicitly.
 !reliability-corpus/**/.env.example
+
+# AI-agent artifacts are secret-bearing (ADR-015, GT-S.5; CLAUDE.md zero-trust
+# invariants). Ignored by THIS repository, never only by a personal global
+# ignore. Anchored to the root so plugins/claude-code/.mcp.json, which is
+# committed on purpose, stays tracked.
+CLAUDE.local.md
+/.claude/settings.local.json
+.aider*
+.cursor/mcp.json
+/.mcp.json
+/mcp.json
+*.transcript.jsonl

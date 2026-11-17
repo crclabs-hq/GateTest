@@ -11,27 +11,27 @@ import { distribution } from "../lib/distribution";
  */
 export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
   return (
-    <footer className="relative border-t border-border py-12 px-6 bg-background-warm">
+    <footer className="relative mt-16 py-12 px-6 bg-background">
       <div className="footer-accent-bar absolute top-0 left-0 right-0" aria-hidden="true" />
       <div className="mx-auto max-w-6xl">
         {stackBar && <StackBar currentProduct="GateTest" />}
         <div className={`${stackBar ? "mt-12 " : ""}grid sm:grid-cols-2 ${distribution.actionPublic ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-10 mb-12`}>
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <div className="w-6 h-6 rounded bg-accent flex items-center justify-center">
-                <span className="text-white font-bold text-xs font-[var(--font-mono)]">G</span>
+              <div className="w-6 h-6 rounded bg-brand flex items-center justify-center">
+                <span className="text-white font-semibold text-xs font-[var(--font-mono)]">G</span>
               </div>
-              <span className="font-bold">
+              <span className="font-semibold">
                 Gate<span className="gradient-text">Test</span>
               </span>
             </div>
-            <p className="text-sm text-muted leading-relaxed">
+            <p className="text-sm text-foreground-secondary leading-relaxed">
               A CI gate for AI-written code: deterministic checks, published precision, optional fix PRs.
             </p>
           </div>
 
           <div>
-            <h4 className="font-semibold text-sm mb-4">Product</h4>
+            <h4 className="font-semibold text-sm mb-4 text-foreground">Product</h4>
             <ul className="space-y-2">
               {/* Real routes, not homepage anchors — /modules, /pricing and
                   /enterprise are pages in their own right. /#features has no
@@ -52,7 +52,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           </div>
 
           <div>
-            <h4 className="font-semibold text-sm mb-4">Learn</h4>
+            <h4 className="font-semibold text-sm mb-4 text-foreground">Learn</h4>
             <ul className="space-y-2">
               <li><Link href="/glossary" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Glossary</Link></li>
               <li><Link href="/use-cases" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Use cases</Link></li>
@@ -65,7 +65,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           {/* The source repository is private until distribution.actionPublic:
               every link into it is a 404 for a visitor, so the column hides. */}
           {distribution.actionPublic && (<div>
-            <h4 className="font-semibold text-sm mb-4">Resources</h4>
+            <h4 className="font-semibold text-sm mb-4 text-foreground">Resources</h4>
             <ul className="space-y-2">
               <li><a href="https://github.com/crclabs-hq/GateTest#readme" target="_blank" rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Documentation</a></li>
               <li><a href="https://github.com/crclabs-hq/GateTest" target="_blank" rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">GitHub</a></li>
@@ -75,7 +75,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           </div>)}
 
           <div>
-            <h4 className="font-semibold text-sm mb-4">Ecosystem</h4>
+            <h4 className="font-semibold text-sm mb-4 text-foreground">Ecosystem</h4>
             <ul className="space-y-2">
               <li><a href="https://merjax.com" rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Merjax — git hosting, with its own CI gate</a></li>
               <li><a href={PLATFORM_SITE_URL} rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">{PLATFORM_NAME} — the platform that runs it</a></li>
@@ -86,7 +86,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           </div>
 
           <div>
-            <h4 className="font-semibold text-sm mb-4">Company</h4>
+            <h4 className="font-semibold text-sm mb-4 text-foreground">Company</h4>
             <ul className="space-y-2">
               <li><Link href="/how-it-works" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">About</Link></li>
               <li><Link href="/trust" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Trust &amp; Security</Link></li>
@@ -102,7 +102,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           </div>
         </div>
 
-        <div className="border-t border-border/30 pt-8 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="border-t border-border pt-8 flex flex-col sm:flex-row items-center justify-between gap-4">
           <p className="text-xs text-muted">
             &copy; {new Date().getFullYear()} GateTest. All rights reserved.
           </p>
