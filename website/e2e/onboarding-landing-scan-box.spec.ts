@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
+import { expectOneDarkTheme } from "./helpers/onboarding";
 
 /**
  * Onboarding PR 1b — "Hero scan box, one primary action, no dead links on /"
@@ -198,7 +199,8 @@ for (const theme of THEMES) {
 
       test("scan box above the fold, one primary, no warm or green colour, 24px targets, no sideways scroll", async ({ page }) => {
         await page.goto("/", { waitUntil: "networkidle" });
-        await expect(page.locator("html")).not.toHaveAttribute("data-theme", /./);
+        // One dark theme under either OS preference: no stamp, dark scheme, dark ground.
+        await expectOneDarkTheme(page, `/ under a ${theme.colorScheme} OS`);
 
         const input = page.getByLabel("Repository or website URL");
         await expect(input).toBeVisible();
