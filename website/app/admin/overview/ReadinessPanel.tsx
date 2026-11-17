@@ -91,7 +91,7 @@ function queueCell(f: OverviewFacts): Cell {
 function deliveriesCell(f: OverviewFacts): Cell {
   const d = f.panels.deliveries;
   if (d.state !== "ok") return notOkCell("Git-host deliveries", d, PANEL_HREFS.deliveries);
-  const hosts = [d.value.ingress.gluecron ? "Gluecron" : null, d.value.ingress.gitHubApp ? "GitHub App" : null].filter(Boolean).join(" · ");
+  const hosts = [d.value.ingress.gluecron ? "Merjax" : null, d.value.ingress.gitHubApp ? "GitHub App" : null].filter(Boolean).join(" · ");
   if (d.value.down) {
     return { state: "ok", label: labelled("blocker", "Git-host deliveries"), value: "No ingress", detail: d.value.down, href: secretHref("MERJAX_EMITTER_SECRET") };
   }

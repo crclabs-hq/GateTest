@@ -1,0 +1,49 @@
+{
+  "generatedAt": "2026-11-04T03:07:43.458Z",
+  "windowHours": 24,
+  "notChecked": [],
+  "summary": {
+    "totalUniqueHits": 1,
+    "searchHitsDiscarded": 0,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 0,
+      "SonarQube": 1,
+      "Semgrep": 0,
+      "CodeQL": 0,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 0
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [],
+    "SonarQube": [
+      {
+        "objectId": "50350438",
+        "author": "perend",
+        "type": "comment",
+        "title": null,
+        "text": "Senior DevOps / DevSecOps Engineer (8 YoE, full-stack background) - AWS, Terraform, CI/CD, Python, PostgresLocation: France (CET)Remote: Yes (worked async with scale-ups for 5 years)Willing to relocate: NoTechnologies: AWS (ECS Fargate, RDS), Terraform, Docker, Kubernetes/Helm, CI/CD (GitHub Actions, GitLab CI), Python (FastAPI, Flask, aiohttp), PostgreSQL/PostGIS, Redis, React, security tooling (SAST/DAST, Wiz, Nuclei, SonarQube), Grafana/Prometheus/LokiRésumé/CV: https://cldn.fr/ - https://linkedin.com/in/clement-de-naillyEmail: contact@cldn.frI started as a full-stack developer (Python, React, Postgres) and moved to infrastructure, security and developer experience, so I'm comfortable on both sides of the pipeline. 8 years of experience, 5 as a freelancer.Recent work:- Cut a 2-week release process down to a 40-minute CI/CD pipeline- Ran AWS infrastructure (ECS Fargate, Terraform) and built critical integrations, including LLM-based features, for a US scale-up- Secured delivery pipelines: SAST/DAST in CI, vulnerability remediation with Wiz, OWASP-based risk analysisAvailable now for project/contract work with EU or US companies. Best fit: DevOps, DevSecOps, platform engineer, product engineer, cloud architect. Also open to discuss backend-heavy roles (Python only).",
+        "url": "https://news.ycombinator.com/item?id=50350438",
+        "points": null,
+        "numComments": null,
+        "storyId": 50338726,
+        "createdAt": "2026-11-03T11:01:47Z",
+        "createdAtUnix": 1793703707,
+        "intent": "neutral"
+      }
+    ],
+    "Semgrep": [],
+    "CodeQL": [],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": []
+  },
+  "painPoints": [],
+  "actionItems": []
+}

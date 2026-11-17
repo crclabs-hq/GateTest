@@ -206,8 +206,7 @@ export async function POST(req: NextRequest) {
         // themselves `notChecked` when it's absent rather than fabricating
         // a pass.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { fetchLivePage, applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
-          fetchLivePage: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+        const { applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
           applyLiveScanConfig: (
             gt: { config: ({ set?: (k: string, v: unknown) => void; data?: Record<string, unknown> } & Record<string, unknown>) | undefined | null },
             args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
@@ -215,7 +214,11 @@ export async function POST(req: NextRequest) {
         };
         // GT-D.9: the TLS handshake the website grade reads, run beside the page fetch and suite.
         const tlsProbePromise = probeTls(targetUrl);
-        const livePage = await fetchLivePage(targetUrl);
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { fetchLivePageUnderDeadline } = require("@/app/lib/live-scan-deadline") as {
+          fetchLivePageUnderDeadline: (targetUrl: string, opts?: { deadline?: unknown; budgetMs?: number; timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+        };
+        const livePage = await fetchLivePageUnderDeadline(targetUrl);
         // Module-level event forwarding via the new onProgress hook
         const gt = new GateTest(workspace, {
           silent: true,

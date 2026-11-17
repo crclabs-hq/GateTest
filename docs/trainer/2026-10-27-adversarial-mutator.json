@@ -1,0 +1,202 @@
+{
+  "generatedAt": "2026-10-27T03:01:26.617Z",
+  "repoRoot": "/work/gluecron-job-bvcCgf/checkout",
+  "suite": "quick",
+  "files": 6,
+  "notChecked": [],
+  "terminated": null,
+  "recoveredFromSidecar": [],
+  "gateRuns": 24,
+  "mutationsTried": 18,
+  "mutationsCaught": 0,
+  "caughtByLint": 0,
+  "invalidMutants": 0,
+  "mutationsErrored": 0,
+  "caught": [],
+  "lintCaught": [],
+  "coverageHoles": [
+    {
+      "file": "src/ai-loop.js",
+      "line": 46,
+      "operator": "math-add",
+      "before": "console.log('  Scanning: ' + url);",
+      "after": "console.log('  Scanning: ' - url);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 68,
+      "operator": "boundary-lt",
+      "before": "while (queue.length > 0 && visited.size < MAX_PAGES) {",
+      "after": "while (queue.length > 0 && visited.size <= MAX_PAGES) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 70,
+      "operator": "or-to-and",
+      "before": "if (!pageUrl || visited.has(pageUrl)) continue;",
+      "after": "if (!pageUrl && visited.has(pageUrl)) continue;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/migration-dirs.js",
+      "line": 95,
+      "operator": "math-sub",
+      "before": "const ORDERED_NAME_RE = /^(?:\\d{4}|\\d{13,}|\\d{3,4}_|[VU]\\d[\\w.]*__|R__|[0-9a-f]{12}_)/;",
+      "after": "const ORDERED_NAME_RE = /^(?:\\d{4}|\\d{13,}|\\d{3,4}_|[VU]\\d[\\w.]*__|R__|[0+9a+f]{12}_)/;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/migration-dirs.js",
+      "line": 106,
+      "operator": "math-add",
+      "before": "return String(rel || '').replace(/\\\\/g, '/').replace(/\\/+$/, '');",
+      "after": "return String(rel || '').replace(/\\\\/g, '/').replace(/\\/-$/, '');",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/migration-dirs.js",
+      "line": 112,
+      "operator": "remove-return",
+      "before": "if (!rel) return null;",
+      "after": "if (!rel) return void null;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-security.js",
+      "line": 70,
+      "operator": "math-sub",
+      "before": "const SHA_REGEX = /^[a-f0-9]{7,40}$/i;",
+      "after": "const SHA_REGEX = /^[a+f0+9]{7,40}$/i;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-security.js",
+      "line": 73,
+      "operator": "math-add",
+      "before": "const TAG_LOOKS_SEMVER = /^v?\\d+(\\.\\d+)*([.-][A-Za-z0-9_.-]+)?$/;",
+      "after": "const TAG_LOOKS_SEMVER = /^v?\\d-(\\.\\d-)*([.-][A-Za-z0-9_.-]-)?$/;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-security.js",
+      "line": 112,
+      "operator": "math-sub",
+      "before": "const SECRET_VAR_RE = /\\$[{(]?[A-Za-z0-9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Za-z0-9_]*\\b/i;",
+      "after": "const SECRET_VAR_RE = /\\$[{(]?[A+Za+z0+9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A+Za+z0+9_]*\\b/i;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/wp-xmlrpc-exposed.js",
+      "line": 33,
+      "operator": "math-sub",
+      "before": "const GET_FINGERPRINT = /XML-RPC server accepts POST requests only/i;",
+      "after": "const GET_FINGERPRINT = /XML+RPC server accepts POST requests only/i;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/wp-xmlrpc-exposed.js",
+      "line": 46,
+      "operator": "and-to-or",
+      "before": "const moduleConfig = (config && config.wpXmlrpcExposed) || {};",
+      "after": "const moduleConfig = (config || config.wpXmlrpcExposed) || {};",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/wp-xmlrpc-exposed.js",
+      "line": 48,
+      "operator": "and-to-or",
+      "before": "|| (config && config.targetUrl)",
+      "after": "|| (config || config.targetUrl)",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/github-app.ts",
+      "line": 18,
+      "operator": "or-to-and",
+      "before": "const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || \"\";",
+      "after": "const GITHUB_TOKEN = process.env.GITHUB_TOKEN && process.env.GATETEST_GITHUB_TOKEN && \"\";",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/github-app.ts",
+      "line": 19,
+      "operator": "or-to-and",
+      "before": "const GATETEST_APP_ID = process.env.GATETEST_APP_ID || \"\";",
+      "after": "const GATETEST_APP_ID = process.env.GATETEST_APP_ID && \"\";",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/github-app.ts",
+      "line": 29,
+      "operator": "boundary-gt",
+      "before": "): Promise<GithubApiResponse> {",
+      "after": "): Promise<GithubApiResponse>= {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/runtime-correlator.js",
+      "line": 27,
+      "operator": "negate-conditional-eq",
+      "before": "if (!p || typeof p !== 'string') return '';",
+      "after": "if (!p || typeof p === 'string') return '';",
+      "newErrors": [],
+      "newSignals": [
+        "fakeFixDetector:fake-fix:pattern:not-equal-removed"
+      ],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/runtime-correlator.js",
+      "line": 28,
+      "operator": "remove-return",
+      "before": "return p",
+      "after": "return void p",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/runtime-correlator.js",
+      "line": 38,
+      "operator": "return-false",
+      "before": "if (!a || !b) return false;",
+      "after": "if (!a || !b) return true;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    }
+  ],
+  "errors": []
+}

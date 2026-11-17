@@ -53,12 +53,12 @@ const PRODUCTS = [
     ],
   },
   {
-    name: "Gluecron",
-    domain: "gluecron.com",
-    href: "https://gluecron.com",
+    name: "Merjax",
+    domain: "merjax.com",
+    href: "https://merjax.com",
     external: true,
-    ctaLabel: "Visit Gluecron",
-    badge: monogram("Gluecron"),
+    ctaLabel: "Visit Merjax",
+    badge: monogram("Merjax"),
     badgeColor: NEUTRAL_BADGE,
     accent: "from-accent/10 to-transparent",
     tagline: "A git host, with its own CI gate.",
@@ -91,9 +91,9 @@ const PRODUCTS = [
 
 const TOGETHER = [
   {
-    title: "Add GateTest to Gluecron",
+    title: "Add GateTest to Merjax",
     body:
-      "A push to a Gluecron repo lands on the same Signal Bus queue GateTest already scans from for GitHub — the same checks on the diff, wherever the code lives.",
+      "A push to a Merjax repo lands on the same Signal Bus queue GateTest already scans from for GitHub — the same checks on the diff, wherever the code lives.",
   },
   {
     title: `Add GateTest to ${PLATFORM_NAME}`,
@@ -119,7 +119,7 @@ export default function HomeStack() {
             Three products. Each complete on its own.
           </h2>
           <p className="text-muted text-base max-w-2xl mx-auto">
-            GateTest, Gluecron and {PLATFORM_NAME} are built by one team and sold
+            GateTest, Merjax and {PLATFORM_NAME} are built by one team and sold
             separately — buy one, buy all three, or pair one with tools you
             already run. Nothing below needs a sibling product to work.
           </p>
@@ -196,7 +196,7 @@ export default function HomeStack() {
           </ul>
           <Callout tone="accent">
             Not built yet: there is no single login or shared console across GateTest,
-            Gluecron and {PLATFORM_NAME}. Each keeps its own sign-in, its own dashboard
+            Merjax and {PLATFORM_NAME}. Each keeps its own sign-in, its own dashboard
             and its own bill today.
           </Callout>
         </div>

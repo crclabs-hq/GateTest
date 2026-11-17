@@ -124,6 +124,16 @@ describe('webhook: a completed session that is not paid runs nothing', () => {
     assert.deepEqual(upd.v, ['cs_test_unpaid']);
   });
 
+  // The failed-mark only touches a row still waiting for its payment. Without the
+  // status clause a late failure event (Stripe retries, out-of-order delivery) would
+  // overwrite a scan that already completed with "failed".
+  it('async_payment_failed: the failed-mark is scoped to the session AND to a pending row only', async () => {
+    await deliver(ev('checkout.session.async_payment_failed', { payment_status: 'unpaid' }));
+    const upd = statements.find((s) => s.text.startsWith('UPDATE scans SET status = \'failed\''));
+    assert.ok(upd, 'a failed-mark was issued');
+    assert.match(upd.text, /WHERE session_id = \? AND status = 'pending'$/);
+  });
+
   it('control: an unrelated event type still does nothing', async () => {
     const res = await deliver(ev('checkout.session.expired'));
     assert.equal(res.status, 200);

@@ -49,10 +49,10 @@ TOKEN_FILE="/etc/gatetest/gluecron-ci-read.token"
 APP_USER="gatetest"
 DB_NAME="gatetest"
 DB_ROLE="gatetest"
-NODE_VERSION="22.23.4"
-# From https://nodejs.org/dist/v22.23.4/SHASUMS256.txt (re-read when bumping).
-NODE_SHA256_X64="1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce"
-NODE_SHA256_ARM64="6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b"
+NODE_VERSION="22.23.5"
+# From https://nodejs.org/dist/v22.23.5/SHASUMS256.txt (re-read when bumping).
+NODE_SHA256_X64="cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
+NODE_SHA256_ARM64="2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09"
 
 [ "$(id -u)" -eq 0 ] || die "run as root"
 . /etc/os-release
