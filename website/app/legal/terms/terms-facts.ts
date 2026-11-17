@@ -41,7 +41,7 @@ export const AI = vendor("Anthropic");
 export const AI_SECOND = vendor("OpenAI");
 export const PAY = vendor("Stripe");
 export const GH = vendor("GitHub");
-export const GL = vendor("Gluecron");
+export const GL = vendor("Merjax");
 
 /** The modules the hosted engine refuses to run, as inline code spans. */
 export const UNSAFE = F.HOSTED_UNSAFE_MODULES.map((m) => `\`${m}\``).join(", ");

@@ -12,11 +12,32 @@ const { checkExactlyOnce } = require('./documentation-exactly-once');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { presentButUnread } = require('../core/tree-coverage');
+const { isDocsSiteMarkdown } = require('../core/docs-site');
+const { presentButUnread, coverageOf } = require('../core/tree-coverage');
 
 class DocumentationModule extends BaseModule {
   constructor() {
     super('documentation', 'Documentation Validation');
+  }
+
+  /**
+   * The tree paths (src/core/tree-coverage.js `treePaths`) a check's local-file rule would have
+   * accepted: direct children of each root the check looks in (`dirs`, absolute) whose name
+   * satisfies `isName`. These are the check's `expects`: a file the tree lists but the loader did
+   * not hand over makes the absence NOT CHECKED. Empty without a tree list (CLI, local, CI), so a
+   * run with no coverage is exactly as before.
+   */
+  _listed(projectRoot, dirs, isName) {
+    const cov = coverageOf(this._cfg);
+    if (!cov || !cov.treePaths) return [];
+    const prefixes = new Set(dirs.map((d) => repoRelative(projectRoot, d)).filter((r) => r !== '..' && !r.startsWith('../')));
+    const out = [];
+    for (const t of cov.treePaths) {
+      const i = t.lastIndexOf('/');
+      const dir = i === -1 ? '' : t.slice(0, i);
+      if (prefixes.has(dir) && isName(i === -1 ? t : t.slice(i + 1))) out.push(t);
+    }
+    return out;
   }
 
   async run(result, config) {
@@ -54,7 +75,7 @@ class DocumentationModule extends BaseModule {
         severity: 'warning',
         message: 'No README found',
         suggestion: 'Create a README.md with project description, setup, and usage instructions',
-      }, 'readme-file');
+      }, 'readme-file', this._listed(projectRoot, [projectRoot], (n) => README_RE.test(n)));
       return;
     }
 
@@ -118,17 +139,33 @@ class DocumentationModule extends BaseModule {
     let match;
     while ((match = linkRegex.exec(content)) !== null) {
       const href = match[2];
-      if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
-      const target = path.resolve(projectRoot, href);
+      if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('//')) continue;
+      // The root README is rendered by the git host, never by a docs site: `/x` is `<repo root>/x`.
+      const target = href.startsWith('/') ? this._rootAbsoluteTarget(projectRoot, href) : path.resolve(projectRoot, href);
+      if (target === null) continue;
       if (!fs.existsSync(target)) {
         this._absence(result, this._cfg, `docs:readme-link:${href}`, {
           file: 'README.md',
           severity: 'warning',
           message: `Broken link in README: [${match[1]}](${href})`,
           suggestion: `File not found: ${href}`,
-        }, 'link-targets');
+        }, 'link-targets', presentButUnread(this._cfg, [repoRelative(projectRoot, target)]));
       }
     }
+  }
+
+  /**
+   * A root-absolute Markdown href as a path under the repository root: fragment and query stripped,
+   * percent-decoded. Null when there is nothing to check (bare `/`) or it would leave the root.
+   */
+  _rootAbsoluteTarget(projectRoot, href) {
+    let rel = href.split('#')[0].split('?')[0];
+    try { rel = decodeURIComponent(rel); } catch { /* keep the raw text */ }
+    rel = rel.replace(/^\/+/, '');
+    if (rel === '') return null;
+    const root = path.resolve(projectRoot);
+    const target = path.resolve(root, rel);
+    return target === root || target.startsWith(root + path.sep) ? target : null;
   }
 
   _checkChangelog(projectRoot, result) {
@@ -140,7 +177,7 @@ class DocumentationModule extends BaseModule {
         severity: 'warning',
         message: 'No CHANGELOG.md found',
         suggestion: 'Create a CHANGELOG.md to track user-facing changes',
-      }, 'changelog');
+      }, 'changelog', this._listed(projectRoot, [projectRoot], (n) => changelogFiles.includes(n)));
     } else {
       const content = fs.readFileSync(path.join(projectRoot, found), 'utf-8');
       // Check it has actual version entries
@@ -170,7 +207,7 @@ class DocumentationModule extends BaseModule {
         severity: 'error',
         message: '.env file exists but no .env.example for documentation',
         suggestion: 'Create .env.example with all required variables (without values)',
-      }, 'example-env-file');
+      }, 'example-env-file', this._listed(projectRoot, roots, (n) => envExample.includes(n)));
     }
 
     // Check for env vars referenced in code but not documented
@@ -191,7 +228,7 @@ class DocumentationModule extends BaseModule {
         severity: 'warning',
         message: `${envVarsUsed.size} env vars used in code but no .env.example: ${Array.from(envVarsUsed).slice(0, 5).join(', ')}`,
         suggestion: 'Create .env.example documenting all required environment variables',
-      }, 'example-env-file');
+      }, 'example-env-file', this._listed(projectRoot, roots, (n) => envExample.includes(n)));
     }
   }
 
@@ -211,7 +248,7 @@ class DocumentationModule extends BaseModule {
               severity: 'warning',
               message: 'No LICENSE file and no license field in package.json',
               suggestion: 'Add a LICENSE file or license field to package.json',
-            }, 'license');
+            }, 'license', this._listed(projectRoot, roots, (n) => licenseFiles.includes(n)));
             return;
           }
         } catch { /* error-ok — unreadable package.json — the syntax module reports it; the LICENSE file check stands */ }
@@ -230,7 +267,7 @@ class DocumentationModule extends BaseModule {
         severity: 'info',
         message: 'No CONTRIBUTING.md found',
         suggestion: 'Consider adding contribution guidelines for open-source projects',
-      }, 'contributing');
+      }, 'contributing', presentButUnread(this._cfg, contributingFiles));
     } else {
       result.addCheck('docs:contributing', true);
     }
@@ -253,7 +290,7 @@ class DocumentationModule extends BaseModule {
         severity: 'warning',
         message: 'API routes found but no API documentation',
         suggestion: 'Add OpenAPI/Swagger spec or API.md documenting endpoints',
-      }, 'api-docs');
+      }, 'api-docs', presentButUnread(this._cfg, apiDocPaths));
     }
   }
 
@@ -319,9 +356,18 @@ class DocumentationModule extends BaseModule {
 
       while ((match = linkRegex.exec(content)) !== null) {
         const href = match[2];
-        // Only check relative links
-        if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:')) continue;
-        const target = path.resolve(path.dirname(file), href.split('#')[0]);
+        if (href.startsWith('http') || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('//')) continue;
+        let target;
+        if (href.startsWith('/')) {
+          // Repository Markdown: `/x` is `<repo root>/x`. In a docs-site file it is a route, not a file
+          // (the root README is rendered by the git host even inside a docs-site repo).
+          const isRootReadme = path.dirname(file) === path.resolve(projectRoot) && /^readme\.md$/i.test(path.basename(file));
+          if (!isRootReadme && isDocsSiteMarkdown(projectRoot, file)) continue;
+          target = this._rootAbsoluteTarget(projectRoot, href);
+          if (target === null) continue;
+        } else {
+          target = path.resolve(path.dirname(file), href.split('#')[0]);
+        }
         // A target the loader's tree lists exists in the repository, it was only not handed over.
         if (!fs.existsSync(target) && presentButUnread(this._cfg, [repoRelative(projectRoot, target)]).length === 0) {
           brokenCount++;

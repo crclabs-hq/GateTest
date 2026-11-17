@@ -1,0 +1,11 @@
+{
+  "generatedAt": "2026-10-31T03:11:01.291Z",
+  "sourceRepoHash": "e43b3301fc03ef25",
+  "corpusDir": "/home/bun/.gatetest/cross-repo-corpus",
+  "notChecked": [],
+  "proposalsConsidered": 0,
+  "promoted": 0,
+  "skippedLowQuality": 0,
+  "skippedWriteFailed": 0,
+  "vectors": []
+}

@@ -52,9 +52,9 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Ecosystem",
     items: [
-      { label: "Gluecron", href: "https://gluecron.com", desc: "A git host, with its own CI gate.", external: true },
+      { label: "Merjax", href: "https://merjax.com", desc: "A git host, with its own CI gate.", external: true },
       { label: PLATFORM_NAME, href: PLATFORM_SITE_URL, desc: "The platform that runs what you ship.", external: true },
-      { label: "How the stack fits", href: "/stack", desc: `GateTest gates it. Gluecron hosts it. ${PLATFORM_NAME} runs it.` },
+      { label: "How the stack fits", href: "/stack", desc: `GateTest gates it. Merjax hosts it. ${PLATFORM_NAME} runs it.` },
     ],
   },
 ];

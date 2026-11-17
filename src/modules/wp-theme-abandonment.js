@@ -31,6 +31,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { readBoundedText } = require('../core/bounded-body');
 
 // Verified theme advisories. An entry belongs here only when its product,
 // affected range and id were confirmed against the public record; each needs
@@ -179,8 +180,8 @@ class WpThemeAbandonmentModule extends BaseModule {
         signal: ac.signal,
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
       }, this._egress());
-      const text = await res.text();
-      return { status: res.status, body: text.slice(0, 64 * 1024) };
+      const text = await readBoundedText(res, { maxBytes: 64 * 1024, signal: ac.signal });
+      return { status: res.status, body: text };
     } finally {
       clearTimeout(timer);
     }
