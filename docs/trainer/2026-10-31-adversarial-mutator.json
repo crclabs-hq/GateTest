@@ -1,0 +1,137 @@
+{
+  "generatedAt": "2026-10-31T03:02:17.770Z",
+  "repoRoot": "/ci-work/gluecron-run-kN7WBS/checkout",
+  "suite": "quick",
+  "files": 6,
+  "notChecked": [
+    {
+      "input": "gate-runs",
+      "reason": "1 mutant(s) got no gate verdict (errors below), so they are neither caught nor holes"
+    }
+  ],
+  "terminated": null,
+  "recoveredFromSidecar": [],
+  "gateRuns": 16,
+  "mutationsTried": 12,
+  "mutationsCaught": 0,
+  "caughtByLint": 0,
+  "invalidMutants": 0,
+  "mutationsErrored": 1,
+  "caught": [],
+  "lintCaught": [],
+  "coverageHoles": [
+    {
+      "file": "src/ai-loop.js",
+      "line": 46,
+      "operator": "math-add",
+      "before": "console.log('  Scanning: ' + url);",
+      "after": "console.log('  Scanning: ' - url);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 68,
+      "operator": "boundary-lt",
+      "before": "while (queue.length > 0 && visited.size < MAX_PAGES) {",
+      "after": "while (queue.length > 0 && visited.size <= MAX_PAGES) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 70,
+      "operator": "or-to-and",
+      "before": "if (!pageUrl || visited.has(pageUrl)) continue;",
+      "after": "if (!pageUrl && visited.has(pageUrl)) continue;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/module-resolution.js",
+      "line": 24,
+      "operator": "negate-conditional",
+      "before": "const mainField = (typeof pkg.module === 'string' && pkg.module)",
+      "after": "const mainField = (typeof pkg.module !== 'string' && pkg.module)",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/module-resolution.js",
+      "line": 25,
+      "operator": "negate-conditional",
+      "before": "|| (typeof pkg.main === 'string' && pkg.main)",
+      "after": "|| (typeof pkg.main !== 'string' && pkg.main)",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/module-resolution.js",
+      "line": 26,
+      "operator": "or-to-and",
+      "before": "|| null;",
+      "after": "&& null;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-security.js",
+      "line": 70,
+      "operator": "math-sub",
+      "before": "const SHA_REGEX = /^[a-f0-9]{7,40}$/i;",
+      "after": "const SHA_REGEX = /^[a+f0+9]{7,40}$/i;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-security.js",
+      "line": 73,
+      "operator": "math-add",
+      "before": "const TAG_LOOKS_SEMVER = /^v?\\d+(\\.\\d+)*([.-][A-Za-z0-9_.-]+)?$/;",
+      "after": "const TAG_LOOKS_SEMVER = /^v?\\d-(\\.\\d-)*([.-][A-Za-z0-9_.-]-)?$/;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/ci-security.js",
+      "line": 112,
+      "operator": "math-sub",
+      "before": "const SECRET_VAR_RE = /\\$[{(]?[A-Za-z0-9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Za-z0-9_]*\\b/i;",
+      "after": "const SECRET_VAR_RE = /\\$[{(]?[A+Za+z0+9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A+Za+z0+9_]*\\b/i;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/github-annotations-reporter.js",
+      "line": 34,
+      "operator": "negate-conditional",
+      "before": "if (summary && summary.gateStatus === 'BLOCKED') {",
+      "after": "if (summary && summary.gateStatus !== 'BLOCKED') {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/github-annotations-reporter.js",
+      "line": 35,
+      "operator": "and-to-or",
+      "before": "const replay = reproduceHint(process.env, summary.rootCause && summary.rootCause.replay);",
+      "after": "const replay = reproduceHint(process.env, summary.rootCause || summary.rootCause.replay);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    }
+  ],
+  "errors": [
+    "src/reporters/github-annotations-reporter.js:26: gate run on the mutant failed: the gate exited 1 with no JSON report (/ci-work/gluecron-run-kN7WBS/checkout/src/reporters/github-annotations-reporter.js:26 /     this.runner.on('suite:end', (summary) =>= this._onSuiteEnd(summary));)"
+  ]
+}

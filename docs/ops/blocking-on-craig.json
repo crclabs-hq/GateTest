@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-15",
+  "updated": "2026-11-16",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -1297,6 +1297,76 @@
       "step": "Rank them or say which are in scope for the launch; each is a design (ADR) first.",
       "where": "this session",
       "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-live-scan-limits-2026-11-16",
+      "title": "Confirm the per-site limits for WordPress and website scans",
+      "since": "2026-11-16",
+      "unblocks": "PR 8785 (ADR-018 stage 0) ships with first numbers the builder chose because the ADR gave none: 3 scans an hour per host, 20 a day per registrable domain, 1,000 unpaid scans a day in total. Paid scans are exempt.",
+      "step": "Reply with the three numbers, or \"keep them\".",
+      "where": "A reply to any GateTest session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-site-plan-wording-2026-11-16",
+      "title": "Reword \"unlocks every finding\" on the Website Scan and WordPress Health Check plans",
+      "since": "2026-11-16",
+      "unblocks": "After PR 8785 the login-page test and form submission are withheld from every hosted scan until ownership proof exists, so website/app/lib/checkout-tiers.ts lines 69 and 77 promise more than the report delivers. Plan wording is a pricing-surface decision.",
+      "step": "Approve new wording for the two plan descriptions, or say to leave them until Stage 1.",
+      "where": "A reply to any GateTest session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "worker-enforces-module-list-2026-11-16",
+      "title": "Confirm the Tallrig browser worker enforces a module allow-list, then set the switch",
+      "since": "2026-11-16",
+      "unblocks": "With PR 8785, paid website scans send the live-browser pass only when GATETEST_RUNTIME_WORKER_ENFORCES_MODULES is exactly 1; default off, so explorer, interactiveElements and the other browser checks report not checked. The worker's code is outside this repository.",
+      "step": "Have the worker honour the \"modules\" list in the dispatch payload (and never run formTesting), then set the variable in /admin/secrets.",
+      "where": "Tallrig worker; gatetest.io/admin/secrets",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "higgsfield-pro-reconnect-2026-11-16",
+      "title": "Reconnect Higgsfield with the Pro account",
+      "since": "2026-11-16",
+      "unblocks": "Craig approved Higgsfield for brand imagery and a hero film on 16 Nov. The connected account is the free plan (10 credits) and both image models refused with \"Requires basic plan or higher\".",
+      "step": "claude.ai, Settings, Connectors: disconnect Higgsfield and connect it again while signed in to the Pro login.",
+      "where": "claude.ai connector settings",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-home-page-claims-2026-11-16",
+      "title": "Decide the Enterprise price, what $29 Quick includes, and the support promise",
+      "since": "2026-11-16",
+      "unblocks": "The redesign needs real answers: Enterprise is \"By agreement\" (market reference: about $25 to $40 per developer a month at competitors); hosted Quick runs 4 modules while the free command line runs 42; no support response time is promised anywhere; command-line telemetry is on by default.",
+      "step": "Give an Enterprise \"from\" figure or keep it by agreement; say whether Quick widens to the 42-module suite; state the support commitment enterprise buyers may be told; keep or change the telemetry default.",
+      "where": "A reply to any GateTest session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-old-design-prs-2026-11-16",
+      "title": "Say what happens to the two white-gloss design pull requests (8576, 8599)",
+      "since": "2026-11-16",
+      "unblocks": "The matte navy look replaces the 12 Nov white-gloss direction those two carry. Left open they can be merged by mistake; 8599 also holds a token-file structure and contrast tests worth reusing.",
+      "step": "Say \"close 8576\" and either \"close 8599\" or \"re-value 8599 to the new tokens\". Recommended: close 8576, re-value 8599 when the public site is built.",
+      "where": "Reply in the session, or close them on Merjax",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-overnight-stack-items-2026-11-16",
+      "title": "Say which stack changes from the overnight brief you want designed (Redis/BullMQ, object storage, search, containers, observability, row-level security, WebSockets)",
+      "since": "2026-11-16",
+      "unblocks": "Each is a new dependency or an architecture change on a system that deploys on every merge, and the rulebook records your opposite decisions (2 Nov: systemd, Caddy, Postgres queue and locks, no Redis without its own decision). The redesign needs none of them, so it is not waiting on this.",
+      "step": "Name the ones you want; each gets an ADR first, then your go to execute. Or say none.",
+      "where": "BLOCKERS.md (PR 8819) lists them; reply in the session",
+      "priority": 3,
       "done": false
     }
   ]

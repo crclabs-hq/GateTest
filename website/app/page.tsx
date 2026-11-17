@@ -48,7 +48,7 @@ export default function Home() {
             <span>v{siteStats.version}</span>
             <span>{modules} modules</span>
             <span>beta</span>
-            <span>github · gitlab · circleci · gluecron</span>
+            <span>github · gitlab · circleci · merjax</span>
           </div>
           <h1 className="v2-h1 max-w-4xl">
             {modules} checks, one CI gate.

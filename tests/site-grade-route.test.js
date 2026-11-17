@@ -87,6 +87,11 @@ const jsonMocks = () => ({
     const real = require('../website/app/lib/live-scan-config');
     return { ...real, fetchLivePage: (u, o) => real.fetchLivePage(u, { ...o, allowPrivateNetwork: true }) };
   })(),
+  // The routes fetch the page through the shared deadline helper (website/app/lib/live-scan-deadline.js); same opt-out.
+  '@/app/lib/live-scan-deadline': (() => {
+    const real = require('../website/app/lib/live-scan-deadline');
+    return { fetchLivePageUnderDeadline: (u, o) => real.fetchLivePageUnderDeadline(u, { ...o, fetchOpts: { allowPrivateNetwork: true } }) };
+  })(),
   '@/app/lib/site-grade-probe': { probeTls: async (url, opts) => { state.probedWith.push({ url, opts }); return state.tls; } },
 });
 const streamMocks = () => ({

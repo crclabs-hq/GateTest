@@ -826,7 +826,7 @@ describe('review fixes: recovery patch, lockout, backup-box residuals', () => {
     assert.match(rcv, /disk is \$\{used:-unknown\}% full/);
     const snd = read('scripts/gatetest-db-backup.sh');
     assert.match(snd, /PUSH_REASON/);
-    assert.match(snd, /grep -m1 'refused'/);
+    assert.match(snd, /grep -m1 'refused:'/);
     assert.match(read('scripts/new-box/verify-host.sh'), /warn backup\.disk/);
   });
 });

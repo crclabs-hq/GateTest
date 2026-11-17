@@ -467,6 +467,12 @@ gt_app() {
   gt_units; gt_polkit; gt_postgres
   [ -f /etc/audit/rules.d/gatetest.rules ] && pass audit.gatetest_rules "the GateTest audit rules are installed" || fail audit.gatetest_rules "the GateTest audit rules are missing"
   [ -s /var/lib/gatetest-backup/.ssh/id_ed25519 ] && pass backup.push_key "the off-box push key exists" || fail backup.push_key "no off-box push key"
+  # The push must authenticate with an explicit identity and known_hosts (OpenSSH reads ~/.ssh from the
+  # passwd home of postgres, not $HOME, so an installed script without them cannot find either).
+  local sd=/var/lib/gatetest-backup
+  [ "$(stat -c '%a %U' "$sd/.ssh/id_ed25519" 2>/dev/null)" = "600 postgres" ] && pass backup.push_key_perms "the push key is 0600 and owned by postgres" || fail backup.push_key_perms "the push key is not 0600 postgres"
+  [ -s "$sd/.ssh/known_hosts" ] && [ "$(stat -c '%U' "$sd/.ssh/known_hosts" 2>/dev/null)" = postgres ] && pass backup.known_hosts "the backup server's host key is enrolled for postgres" || nochk backup.known_hosts "no backup server host key enrolled: run gatetest-offbox-enroll"
+  grep -q 'IdentitiesOnly=yes' /usr/local/sbin/gatetest-db-backup.sh 2>/dev/null && grep -q 'UserKnownHostsFile=' /usr/local/sbin/gatetest-db-backup.sh 2>/dev/null && grep -q 'StrictHostKeyChecking=yes' /usr/local/sbin/gatetest-db-backup.sh 2>/dev/null && pass backup.push_identity "the installed backup script names its push key and known_hosts" || fail backup.push_identity "the installed backup script does not name its push key and known_hosts: the push cannot authenticate"
   [ -r /var/backups/gatetest/OFFBOX_STATE ] && case "$(cut -d' ' -f1 /var/backups/gatetest/OFFBOX_STATE)" in ok) pass backup.offbox "the last off-box push was verified" ;; failed) fail backup.offbox "the last off-box push failed" ;; *) nochk backup.offbox "no off-box copy is configured yet" ;; esac || nochk backup.offbox "no backup has run yet"
 }
 

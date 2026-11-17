@@ -11,7 +11,7 @@ const SECTIONS_1: LegalSection[] = [
     heading: "Agreement to Terms",
     body: [
       { p: `These **Terms of Service** (**Terms**) are a binding agreement between you and ${NAME} (**${NAME}**, **we**, **us**, **our**). They govern your use of the website at [${HOST}](${SITE}), the hosted scanning service, the GateTest GitHub App and GitHub Action, the Gluecron integration, the hosted MCP endpoint, our APIs, and any related software and documentation (together, the **Service**).` },
-      { p: `By creating an account, installing the GitHub App, connecting a Gluecron repository, starting a scan, buying a Plan, or otherwise using the Service, you agree to these Terms and to our [Privacy Policy](/legal/privacy), [Acceptable Use Policy](/legal/acceptable-use) and [Refund Policy](/legal/refunds), each of which forms part of these Terms. If you do not agree, do not use the Service.` },
+      { p: `By creating an account, installing the GitHub App, connecting a Merjax repository, starting a scan, buying a Plan, or otherwise using the Service, you agree to these Terms and to our [Privacy Policy](/legal/privacy), [Acceptable Use Policy](/legal/acceptable-use) and [Refund Policy](/legal/refunds), each of which forms part of these Terms. If you do not agree, do not use the Service.` },
       { p: `If you use the Service on behalf of a company or other organisation, you accept these Terms for that organisation and confirm you have authority to bind it. **You** and **your** then refer to that organisation and to every person it allows to use the Service through its account.` },
       { p: `**Please read [Dispute Resolution and Arbitration](#dispute-resolution-and-arbitration) carefully.** It requires most disputes to be resolved by individual arbitration rather than in court, waives class actions and jury trials where the law allows, and explains how to opt out within 30 days.` },
     ],
@@ -29,7 +29,7 @@ const SECTIONS_1: LegalSection[] = [
         "**Customer Content** — repositories, source code, configuration, live URLs, and any other material you submit to the Service or allow it to fetch, including changes it writes back to your repository at your request.",
         "**Findings** — the results a scan produces: the finding message, rule and module name, file path, line number, severity, and verdict.",
         "**Output** — Findings, reports, scores, badges, explanations, and code changes the Service generates for you.",
-        "**Git Host** — a service that hosts your repositories and that the Service integrates with, currently GitHub and Gluecron.",
+        "**Git Host** — a service that hosts your repositories and that the Service integrates with, currently GitHub and Merjax.",
         "**Plan** — a one-time scan tier or a monthly subscription listed in [Plans, Fees and Billing](#plans-fees-and-billing).",
         "**Fees** — the amounts payable for a Plan, as displayed at checkout.",
         `**Report** — the Output a scan delivers through the website, e-mail, a pull-request comment, a commit status, or an API response.`,
@@ -57,8 +57,8 @@ const SECTIONS_1: LegalSection[] = [
       { p: `The CLI is free and licensed under the MIT License. It runs on your machine, with your own credentials and AI keys, and nothing in these Terms narrows the rights the MIT License gives you in that software. These Terms still govern any hosted part of the Service the CLI calls, such as a hosted scan or the telemetry endpoint. The CLI sends anonymised telemetry (module names and counts, never code, file paths or Findings); opt out with the \`${F.TELEMETRY_OPT_OUT_ENV}\` environment variable or \`${F.TELEMETRY_OPT_OUT_CONFIG}\` in \`.gatetest.json\`.` },
       { h3: "GitHub App and GitHub Action" },
       { p: "The GitHub App receives push and pull-request events, reads repository contents to scan them, and writes commit statuses and pull-request comments. On Plans that include auto-fix it pushes a branch and opens a pull request; it never merges. The permissions it requests are shown by GitHub when you install it, and uninstalling it ends our access. The GitHub Action runs inside your own CI runner under your control and can run the modules the hosted engine skips." },
-      { h3: "Gluecron" },
-      { p: "When you connect a Gluecron repository, Gluecron sends us push events, we read the repository to scan it, and we write the verdict and Findings back to Gluecron. Disconnecting the repository on Gluecron ends our access." },
+      { h3: "Merjax" },
+      { p: "When you connect a Merjax repository, Merjax sends us push events, we read the repository to scan it, and we write the verdict and Findings back to Merjax. Disconnecting the repository on Merjax ends our access." },
       { h3: "MCP server" },
       { p: `The local MCP server ships with the CLI, is free, and runs entirely on your machine. The **${T.mcp.name}** Plan adds a hosted MCP endpoint and hosted scan history, accessed with an API key we e-mail you after checkout. Keep that key confidential; anything done with it is done on your Account.` },
       { h3: "Changes to the Service" },
@@ -149,7 +149,7 @@ const SECTIONS_1: LegalSection[] = [
 
 export const DOC: LegalDoc = {
   title: "Terms of Service",
-  intro: `These Terms explain what you can expect from ${NAME} and what we ask of you when you use the GateTest scanning service, CLI, GitHub App, Gluecron integration, and MCP server. Questions: ${mailto()}.`,
+  intro: `These Terms explain what you can expect from ${NAME} and what we ask of you when you use the GateTest scanning service, CLI, GitHub App, Merjax integration, and MCP server. Questions: ${mailto()}.`,
   effective: F.EFFECTIVE_DATE,
   sections: [...SECTIONS_1, ...SECTIONS_2, ...SECTIONS_3],
 };

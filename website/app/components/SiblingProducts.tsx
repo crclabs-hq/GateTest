@@ -14,11 +14,11 @@ export default function SiblingProducts() {
         </p>
       </div>
       <h3 className="text-lg font-bold mb-2">
-        GateTest pairs well with {PLATFORM_NAME} and Gluecron
+        GateTest pairs well with {PLATFORM_NAME} and Merjax
       </h3>
       <p className="text-sm text-muted mb-5">
         GateTest gates your code. {PLATFORM_NAME} runs your scheduled jobs.
-        Gluecron hosts your git. Three small tools, one loose family — use
+        Merjax hosts your git. Three small tools, one loose family — use
         whichever you need.
       </p>
 
@@ -41,15 +41,15 @@ export default function SiblingProducts() {
         </a>
 
         <a
-          href="https://gluecron.com"
+          href="https://merjax.com"
           target="_blank"
           rel="noopener noreferrer"
           className="group rounded-xl border border-border hover:border-accent/50 bg-white p-4 transition-colors"
         >
           <div className="flex items-center justify-between mb-1">
-            <span className="text-sm font-bold text-foreground">Gluecron</span>
+            <span className="text-sm font-bold text-foreground">Merjax</span>
             <span className="text-xs text-muted group-hover:text-accent transition-colors">
-              gluecron.com &rarr;
+              merjax.com &rarr;
             </span>
           </div>
           <p className="text-xs text-muted">

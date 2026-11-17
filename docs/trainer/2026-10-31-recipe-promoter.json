@@ -1,0 +1,14 @@
+{
+  "generatedAt": "2026-10-31T03:02:17.383Z",
+  "minerInputs": {
+    "sessionFixCount": 217,
+    "fixAttemptCount": 0,
+    "mcpEventCount": 0
+  },
+  "notChecked": [],
+  "proposalsTotal": 0,
+  "highConfidence": 0,
+  "review": 0,
+  "skipped": 0,
+  "proposals": []
+}
