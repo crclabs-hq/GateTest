@@ -185,7 +185,7 @@ export function NuclearScanTab() {
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") runNuclear(); }}
             placeholder={PLATFORM_SITE_URL}
-            className="flex-1 px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm"
+            className="flex-1 px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-[var(--gt-admin-sky)] focus:outline-none focus:ring-1 focus:ring-[var(--gt-admin-sky)]/30 text-sm"
           />
           <button
             onClick={runNuclear}
@@ -212,7 +212,7 @@ export function NuclearScanTab() {
           <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-6 mb-4 border-l-4 border-l-gray-900">
             <h3 className="font-bold mb-3">Diagnosis</h3>
             {diagnosis.map((d, i) => (
-              <p key={i} className={`text-sm mb-1 ${d.startsWith("ROOT CAUSE") ? "text-gray-900 font-bold" : d.startsWith("FIX") ? "text-emerald-700 font-medium" : "text-gray-800"}`}>
+              <p key={i} className={`text-sm mb-1 ${d.startsWith("ROOT CAUSE") ? "text-gray-900 font-bold" : d.startsWith("FIX") ? "text-[var(--gt-admin-sky)] font-medium" : "text-gray-800"}`}>
                 {d}
               </p>
             ))}
@@ -225,8 +225,8 @@ export function NuclearScanTab() {
                 <div className="text-2xl font-bold text-gray-700">{summary?.warnings ?? 0}</div>
                 <div className="text-xs text-gray-500">Warnings</div>
               </div>
-              <div className="p-3 bg-emerald-50 rounded-lg border border-emerald-200">
-                <div className="text-2xl font-bold text-emerald-600">{summary?.passes ?? 0}</div>
+              <div className="p-3 bg-[var(--gt-admin-sel)] rounded-lg border border-[var(--gt-admin-lit-line)]">
+                <div className="text-2xl font-bold text-[var(--gt-admin-sky)]">{summary?.passes ?? 0}</div>
                 <div className="text-xs text-gray-500">Passes</div>
               </div>
               <div className="p-3 bg-gray-50 rounded-lg border border-gray-200">
@@ -272,10 +272,10 @@ export function NuclearScanTab() {
                   <div className="space-y-2">
                     {healActions.map((a, i) => (
                       <div key={i} className={`rounded-lg border p-3 text-xs ${
-                        a.status === "ran" ? "border-emerald-200 bg-emerald-50" : "border-gray-300 bg-gray-50"
+                        a.status === "ran" ? "border-[var(--gt-admin-lit-line)] bg-[var(--gt-admin-sel)]" : "border-gray-300 bg-gray-50"
                       }`}>
                         <div className="flex items-center gap-2 mb-1">
-                          <span className={a.status === "ran" ? "text-emerald-600" : "text-gray-900 font-bold"}>
+                          <span className={a.status === "ran" ? "text-[var(--gt-admin-sky)]" : "text-gray-900 font-bold"}>
                             {a.status === "ran" ? "ran" : "failed"}
                           </span>
                           <span className="font-medium text-gray-800">{a.issue}{a.label ? ` — ${a.label}` : ""}</span>
@@ -321,7 +321,7 @@ export function NuclearScanTab() {
                       <span className={`font-bold shrink-0 w-16 ${
                         f.severity === "error" ? "text-gray-900" :
                         f.severity === "warning" ? "text-gray-600" :
-                        f.severity === "pass" ? "text-emerald-600" :
+                        f.severity === "pass" ? "text-[var(--gt-admin-sky)]" :
                         "text-gray-400"
                       }`}>{f.severity.toUpperCase()}</span>
                       <span className="font-medium shrink-0 min-w-35 text-gray-700">{f.title}</span>

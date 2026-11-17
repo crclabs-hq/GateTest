@@ -36,6 +36,7 @@ const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
 const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-history-store');
 const { isDeadlineReadPartial } = require('./gate-verdict');
+const { eventIdArgOf } = require('./gluecron-callback');
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
@@ -441,6 +442,7 @@ async function tryReadRetry({ job, scanResult, sql, queueStore, sendCallback, re
         pullRequestNumber: job.pull_request_number,
         host: job.host || 'gluecron',
         repoVisibility: jobRepoVisibility(job),
+        ...eventIdArgOf(job),
         scanResult,
         readRetrying: true,
       }));
@@ -582,6 +584,7 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
         ref: row.ref,
         pullRequestNumber: row.pull_request_number,
         host,
+        ...eventIdArgOf(row),
         scanResult: workerLostScanResult(row.last_error),
       }));
       out.sent += 1;
@@ -968,6 +971,7 @@ async function claimAndRunNextJob({
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
           repoVisibility: jobRepoVisibility(job),
+          ...eventIdArgOf(job),
           scanResult,
         }));
       }
@@ -1025,6 +1029,7 @@ async function claimAndRunNextJob({
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
           repoVisibility: jobRepoVisibility(job),
+          ...eventIdArgOf(job),
           scanResult,
         }));
       }
