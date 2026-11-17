@@ -24,7 +24,7 @@
 'use strict';
 
 const {
-  identifierSegments, isSecretIdentifier, isWholeMarker, isProseWord, looksSecret, secretKeyHeadAt, cutBeforeNextSecretKey, redactKeyedValues,
+  isWholeMarker, isProseWord, looksSecret, secretKeyHeadAt, cutBeforeNextSecretKey, redactKeyedValues,
   isReadableValue, isReadableRuleId, isStructureWord,
 } = require('./feedback-redact-keyed');
 
@@ -107,24 +107,10 @@ const URL_USERINFO_RE = /(?<![\w+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]{0,128}:[^\
 const DB_URL_USERINFO_RE = /(?<![\w+.-])((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/)[^\s/@:]{0,128}:[^\s]{1,200}@/gi;
 // A 40+ character run mixing letters and digits is key material, not prose.
 const LONG_OPAQUE_RUN_RE = /[A-Za-z0-9+/_-]{40,}/g;
-// A bare git id stays unless a credential word sits within 4 words before it or 3 after, on its line.
-const HEX_CONTEXT = new Set(['token', 'key', 'secret', 'password', 'passwd', 'auth', 'authorization', 'credential', 'credentials', 'apikey']);
-function namesSecret(words) {
-  return words.some((w) => w && identifierSegments(w.replace(/[^A-Za-z0-9_-]/g, '')).some((g) => HEX_CONTEXT.has(g)));
-}
+// A git object id goes too: main redacts it, and its shape is a 40-hex token's (review of a668d44e).
 function redactOpaqueRuns(s) {
-  return s.replace(LONG_OPAQUE_RUN_RE, (m, at) => {
-    if (!/\d/.test(m) || !/[A-Za-z]/.test(m)) return m;
-    if (!GIT_HASH_RE.test(m)) return '[redacted]';
-    // Markers and other ids are not words here, so redacting a neighbour never changes this answer.
-    const words = (t) => t.split(/\s+/).filter((w) => w && !w.startsWith('[redacted') && !GIT_HASH_RE.test(w));
-    const before = words(s.slice(Math.max(0, at - 200), at).split('\n').pop()).slice(-4);
-    const after = words(s.slice(at + m.length, at + m.length + 200).split('\n')[0]).slice(0, 3);
-    return namesSecret(before) || namesSecret(after) ? '[redacted]' : m;
-  });
+  return s.replace(LONG_OPAQUE_RUN_RE, (m) => (/\d/.test(m) && /[A-Za-z]/.test(m) ? '[redacted]' : m));
 }
-// A git object id (40 hex, or 64 for SHA-256) is an identifier people paste on purpose.
-const GIT_HASH_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // A lone base64 line of 40+ characters (the body of a key block pasted
 // without its header). Over-redacts a 40+ letter identifier alone on a line.
 const BASE64_LINE_RE = /^[ \t]*[A-Za-z0-9+/]{40,}={0,2}[ \t]*$/gm;
@@ -396,15 +382,16 @@ function settle(text) {
   return out;
 }
 
-// ---- Safety net: nothing main redacted survives (review of ac4784dc) ----
-// The redactor main shipped (466c9255), restated verbatim. Each round of review found a new
-// route through the finer passes below; this makes "head never keeps what main removes" true by
-// construction. Main's passes run, in main's order, on the original text; every span they remove
-// gives up its material (its letter-digit runs, less the structural words of STRUCTURE_WORD), and
-// any word of the output that shares five characters in a row with that material, or equals a
-// shorter run, is replaced. The spans exempt are exact readable forms only: a keyed value of
-// isReadableValue / isReadableRuleId (`password = this.name`, `getPassword()`,
-// `secrets:hardcoded-password:src/a.js:12`), and a git object id (40 or 64 lower-case hex).
+// ---- Safety net: nothing main redacted survives (reviews of ac4784dc, a668d44e) ----
+// Each round of review found a new route through the finer passes above; this makes "head never
+// keeps what main removes" true by construction. MAIN_PASSES is main 466c9255's
+// redactFeedbackText, pass for pass and in its order, with its patterns restated verbatim
+// (tests/feedback-redact-main-passes.test.js reads main's file and fails on any pass left out or
+// any pattern changed). They run on the original text; every letter-digit run a pass removes is
+// material, less the structural words of isStructureWord, and any word of the output that shares
+// five characters in a row with that material, or equals a shorter run of it, is replaced. The
+// one exemption is a keyed value in an exact readable form: isReadableValue / isReadableRuleId
+// (`password = this.name`, `getPassword()`, `secrets:hardcoded-password:src/a.js:12`).
 const MAIN_VENDOR_TOKEN_RES = [
   /-----BEGIN[^-]*-----[\s\S]*?-----END[^-]*-----/g,
   /\b[sprk]k_(?:live|test)_[A-Za-z0-9]{8,}\b/g,
@@ -417,46 +404,77 @@ const MAIN_VENDOR_TOKEN_RES = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,
 ];
-const MAIN_KEYED_RE =
-  /\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|authorization)\b(\s*[:=]\s*["']?)([^\s"',;]{6,})/gi;
-const MAIN_URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
-const MAIN_LONG_OPAQUE_RE = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{40,}\b/g;
-const GIT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-function mainRemovedSpans(input) {
-  const spans = [];
-  const take = (span) => { spans.push(span); return '[redacted]'; };
-  let s = input;
-  for (const re of MAIN_VENDOR_TOKEN_RES) s = s.replace(re, take);
-  // Only text with `://` can match; skipping the rest avoids the pattern's quadratic scan of `a-a-a-...`.
-  if (s.includes('://')) s = s.replace(MAIN_URL_USERINFO_RE, (m, scheme) => `${scheme}${take(m.slice(scheme.length))}`);
-  s = s.replace(MAIN_KEYED_RE, (m, key, sep, value, at, all) =>
-    (isReadableValue(key, value, all.slice(Math.max(0, at - 3), at)) || isReadableRuleId(all, at, key, sep, value) ? m : `${key}${sep}${take(value)}`));
-  s = s.replace(EMAIL_RE, take);
-  // Main's opaque pattern, run per character run: the same matches (a run's edges are word
-  // boundaries either way), without its quadratic lookaheads on a long run with no digit.
-  for (const run of s.match(/[A-Za-z0-9+/_-]{40,}/g) || []) {
-    if (/\d/.test(run) && /[A-Za-z]/.test(run)) run.replace(MAIN_LONG_OPAQUE_RE, (m) => (GIT_ID_RE.test(m) ? m : take(m)));
-  }
-  return spans;
+const MAIN_PATTERNS = {
+  VENDOR_TOKEN_RES: MAIN_VENDOR_TOKEN_RES,
+  URL_USERINFO_RE: /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi,
+  IDENTIFIER_KEYED_RE:
+    /\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|authorization)\b\s*[:=]\s*["']?[^\s"',;]{6,}/gi,
+  EMAIL_RE: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+  LONG_OPAQUE_RE: /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{40,}\b/g,
+};
+const MAIN_KEYED_SEP_RE = /^\s*[:=]\s*["']?/;
+function mainKeyedPass(s) {
+  return s.replace(MAIN_PATTERNS.IDENTIFIER_KEYED_RE, (m, key, at, all) => {
+    const sep = MAIN_KEYED_SEP_RE.exec(m.slice(key.length))[0];
+    const value = m.slice(key.length + sep.length);
+    const readable = isReadableValue(key, value, all.slice(Math.max(0, at - 3), at)) || isReadableRuleId(all, at, key, sep, value);
+    return readable ? m : `${key}=[redacted]`;
+  });
 }
-function keepMainRedactions(input, out) {
-  const runs = new Set();
-  for (const span of mainRemovedSpans(input)) {
-    for (const run of span.split(/[^A-Za-z0-9]+/)) if (run && !isStructureWord(run)) runs.add(run);
+const MAIN_PASSES = [
+  ['VENDOR_TOKEN_RES', (s) => MAIN_VENDOR_TOKEN_RES.reduce((t, re) => t.replace(re, '[redacted]'), s)],
+  // Only text with `://` can match; skipping the rest avoids the pattern's quadratic scan of `a-a-a-...`.
+  ['URL_USERINFO_RE', (s) => (s.includes('://') ? s.replace(MAIN_PATTERNS.URL_USERINFO_RE, '$1[redacted]@') : s)],
+  ['IDENTIFIER_KEYED_RE', mainKeyedPass],
+  // Only text with `@` can match; skipping the rest avoids the pattern's quadratic scan of `a.a.a...`.
+  ['EMAIL_RE', (s) => (s.includes('@') ? s.replace(MAIN_PATTERNS.EMAIL_RE, '[redacted-email]') : s)],
+  // The same function main runs: the test holds this file's card block to main's, byte for byte.
+  ['redactCardData', redactCardData],
+  // Run per character run: the same matches (a run's edges are word boundaries either way),
+  // without the pattern's quadratic lookaheads on a long run that has no digit.
+  ['LONG_OPAQUE_RE', (s) => s.replace(/[A-Za-z0-9+/_-]{40,}/g, (run) =>
+    (/\d/.test(run) && /[A-Za-z]/.test(run) ? run.replace(MAIN_PATTERNS.LONG_OPAQUE_RE, '[redacted]') : run))],
+];
+const RUN_RE = /[A-Za-z0-9]+/g;
+function runCounts(s) {
+  const counts = new Map();
+  for (const [run] of s.matchAll(RUN_RE)) counts.set(run, (counts.get(run) || 0) + 1);
+  return counts;
+}
+/** The letter-digit runs main's passes remove from `input` (fewer of them after a pass than before). */
+function mainRemovedRuns(input) {
+  const removed = new Set();
+  let s = input;
+  let before = null;
+  for (const [, pass] of MAIN_PASSES) {
+    const next = pass(s);
+    if (next === s) continue;
+    if (!before) before = runCounts(s);
+    const after = runCounts(next);
+    for (const [run, n] of before) if ((after.get(run) || 0) < n && !isStructureWord(run)) removed.add(run);
+    s = next;
+    before = after;
   }
+  return removed;
+}
+const GRAM = 5;
+function keepMainRedactions(input, out) {
+  const runs = mainRemovedRuns(input);
   if (!runs.size) return out;
   const grams = new Set();
-  for (const run of runs) for (let i = 0; i + 5 <= run.length; i++) grams.add(run.slice(i, i + 5));
+  for (const run of runs) for (let i = 0; i + GRAM <= run.length; i++) grams.add(run.slice(i, i + GRAM));
   const material = (word) => {
     if (runs.has(word)) return true;
-    for (let i = 0; i + 5 <= word.length; i++) if (grams.has(word.slice(i, i + 5))) return true;
+    for (let i = 0; i + GRAM <= word.length; i++) if (grams.has(word.slice(i, i + GRAM))) return true;
     return false;
   };
-  return out.replace(/[A-Za-z0-9]+/g, (word) => (!isStructureWord(word) && material(word) ? '[redacted]' : word));
+  return out.replace(RUN_RE, (word) => (!isStructureWord(word) && material(word) ? '[redacted]' : word));
 }
 
 function redactRound(input) {
-  let s = redactPem(input);
+  // Cards first: a key before a card number (`password: 4111 1111 ...`) would otherwise take its
+  // first group as the value and leave the rest unrecognisable as a card.
+  let s = redactCardData(redactPem(input));
   s = redactVendorTokens(s);
   s = redactBearer(s);
   s = s.replace(DB_URL_USERINFO_RE, '$1[redacted]@').replace(URL_USERINFO_RE, '$1[redacted]@');
@@ -464,8 +482,7 @@ function redactRound(input) {
   s = redactKeyedValues(s);
   s = redactProse(s);
   s = s.replace(EMAIL_RE, '[redacted-email]');
-  s = redactCardData(s);
-  return redactOpaqueRuns(s).replace(BASE64_LINE_RE, (m) => (GIT_HASH_RE.test(m.trim()) ? m : '[redacted]'));
+  return redactOpaqueRuns(s).replace(BASE64_LINE_RE, '[redacted]');
 }
 
 function optionalString(value, max, field, errors) {
@@ -518,6 +535,8 @@ function validateFeedbackBody(body) {
 module.exports = {
   redactFeedbackText,
   keepMainRedactions,
+  MAIN_PASSES,
+  MAIN_PATTERNS,
   redactCardData,
   luhnValid,
   validateFeedbackBody,

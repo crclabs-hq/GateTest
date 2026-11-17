@@ -8,9 +8,10 @@
 
 'use strict';
 
-// A value that is only a redaction marker (quoted, or with trailing punctuation) was handled
-// by an earlier pass. One that starts with a marker and goes on still holds secret text.
-const WHOLE_MARKER_RE = /^["'`]?\[redacted[^\]]*\]["'`]?[.,;:!?)]*$/;
+// A value that is only one of the three markers the passes write (`[redacted]`, `[redacted-card]`,
+// `[redacted-email]`; quoted, or with trailing punctuation) was handled by an earlier pass.
+// `[redactedHunter2]` is not a marker. One that starts with a marker and goes on still holds secret text.
+const WHOLE_MARKER_RE = /^["'`]?\[redacted(?:-card|-email)?\]["'`]?[.,;:!?)]*$/;
 function isWholeMarker(v) {
   return WHOLE_MARKER_RE.test(v);
 }
@@ -79,7 +80,7 @@ const JSX_VALUE_RE = /^\{[^{}\s]*\}[>/]*$/;
 const ROOTED_PATH_RE = /^(?:process\.env|req\.body|req\.query|req\.params|request|os\.environ|env|config|settings|this|self|options|opts|args|params|props)(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
 const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
 // A value that stands for a value: dots, an ellipsis, <token>, a run of three or more x, ***, REDACTED.
-const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted[^\]]*\])$/;
+const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted(?:-card|-email)?\])$/;
 // `$TOKEN` and `${api_token}` name a variable; `${Qx7Kp9vW2m}` and `${sunshine}` are values in a placeholder's clothes.
 function isPlaceholder(v) {
   const bare = v.replace(/^(?:Bearer|Basic|Token)\s+/i, '').replace(/^["'`]+|["'`,;)]+$/g, '');
@@ -292,7 +293,7 @@ const TYPED_SEP_RE = /[ \t]*={1,3}[ \t]*/y;
 const TYPE_WORDS = new Set(['string', 'number', 'boolean', 'any', 'unknown', 'object', 'str', 'int', 'bool', 'float', 'bytes']);
 /** `password: string = hunter2x`: a type word then `=` and a value; the value goes, the type stays. */
 function typedAssignment(s, end, value) {
-  if (!TYPE_WORDS.has(value.toLowerCase())) return null;
+  if (value.length > 8 || !TYPE_WORDS.has(value.toLowerCase())) return null;
   TYPED_SEP_RE.lastIndex = end + value.length;
   const sep = TYPED_SEP_RE.exec(s);
   if (!sep) return null;
@@ -318,7 +319,15 @@ const GLUED_KEY_RE = /[.-]([A-Za-z_][\w-]{0,40})(?=[ \t]*(?:=>|={1,3}|:|%3[Dd]|%
  *  value, and the value after it goes with it. Returns the value's new length (0: the value is
  *  the next key's head). The search covers the value and a few characters either side, so the scan
  *  stays linear. */
-function cutBeforeNextSecretKey(s, end, len) {
+function cutBeforeNextSecretKey(s, end, fullLen) {
+  // Only the first VALUE_WINDOW characters are searched: a cut found there ends the value, none
+  // found means the whole value goes (over-redacting a later key's head, never leaking a value).
+  // That keeps a run of keys (`.token:.token:...`) linear instead of re-reading the rest each time.
+  if (fullLen > VALUE_WINDOW) {
+    const cut = cutBeforeNextSecretKey(s, end, VALUE_WINDOW);
+    return cut < VALUE_WINDOW ? cut : Math.max(fullLen, cut);
+  }
+  const len = fullLen;
   const from = Math.max(0, end - 3);
   const win = s.slice(from, end + len + 64);
   let glued = len;
@@ -337,12 +346,31 @@ function cutBeforeNextSecretKey(s, end, len) {
     // Not a key name: the head is part of this value, and so is the value it introduces when that
     // runs past this one (`Bearer token.x.com:Bearer y`), itself cut before the next named key.
     const next = from + m.index + m[0].length;
-    KEYED_VALUE_RE.lastIndex = next;
-    const v = KEYED_VALUE_RE.exec(s);
+    const v = readValue(KEYED_VALUE_RE, s, next);
+    // A value never crosses a line, so a long one goes to the end of its line: a chain of such
+    // heads then costs a window and a line search each, not a full read each.
+    if (v && v[1]) return (s.indexOf('\n', next) + 1 || s.length + 1) - 1 - end;
     const vlen = v ? v[0].length : 0;
     if (next + vlen > end + len) return next - end + (vlen ? cutBeforeNextSecretKey(s, next, vlen) : 0);
   }
   return glued;
+}
+
+// A value is read through a window first. Every readable form is far shorter, so a value that
+// fills the window is redacted without the form checks, and only then read in full: a run of keys
+// costs a window each, not the rest of the text each.
+const VALUE_WINDOW = 256;
+/** The value `re` reads at `at`, through the window: null, or [text, long] where a long text is the window's part only. */
+function readValue(re, s, at) {
+  re.lastIndex = 0;
+  const v = re.exec(s.slice(at, at + VALUE_WINDOW + 1));
+  return v ? [v[0], v[0].length >= VALUE_WINDOW] : null;
+}
+/** The full length of the value `re` reads at `at`. */
+function fullValueLength(re, s, at) {
+  re.lastIndex = at;
+  const v = re.exec(s);
+  return v ? v[0].length : 0;
 }
 
 /** [length of the value after the key, replacement text] for what must go, or null to leave this match alone. */
@@ -354,6 +382,15 @@ function keyedValueSpan(s, m, end) {
   let re = KEYED_VALUE_RE;
   if (descriptive) re = QUOTED_VALUE_RE;
   else if (isCookieHeader(name, s, m.index, m[0])) re = REST_OF_LINE_RE;
+  if (re === KEYED_VALUE_RE) {
+    const w = readValue(re, s, end);
+    if (w && w[1]) {
+      // Longer than any readable form: it goes, up to the next key's head when one starts in the window.
+      const cut = cutBeforeNextSecretKey(s, end, VALUE_WINDOW + 1);
+      if (cut === 0) return null;
+      return [cut < VALUE_WINDOW ? cut : Math.max(cut, fullValueLength(re, s, end)), '[redacted]'];
+    }
+  }
   re.lastIndex = end;
   const v = re.exec(s);
   if (!v || !v[0] || isWholeMarker(v[0]) || isRuleIdKey(s, m.index, name, m[0], v[0])) return null;
@@ -420,8 +457,6 @@ function redactGluedKeys(s) {
 }
 
 module.exports = {
-  identifierSegments,
-  isSecretIdentifier,
   isWholeMarker,
   isProseWord,
   looksSecret,
