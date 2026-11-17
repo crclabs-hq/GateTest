@@ -78,17 +78,28 @@ function enclosers(t) {
   return encl;
 }
 
-/** Is offset `at` of `t` inside a catch block or a .catch handler (an error path only)? Walks the enclosing brackets outward. */
-function onErrorPath(t, at, encl = enclosers(t), budget = { n: Infinity }) {
+/**
+ * Is offset `at` of `t` inside a catch block or a .catch handler (an error path only)? Walks the enclosing
+ * brackets outward. `memo` (an Int8Array over `t`: 1 error path, 2 not) keeps the verdict of every bracket
+ * walked, so a second walk stops at the first bracket already judged: many clears under one deep chain cost
+ * the chain once (review of 9391bebb: 410 KB took 10.4 s). Stops, without a verdict kept, once the budget is spent.
+ */
+function onErrorPath(t, at, encl = enclosers(t), budget = { n: Infinity }, memo = null) {
+  const walked = [];
+  let verdict = false;
   for (let i = encl[at]; i >= 0; i = encl[i]) {
+    if (memo && memo[i]) { verdict = memo[i] === 1; break; }
+    if (budget.n < 0) return false;
     budget.n -= 120;
+    walked.push(i);
     const c = t[i];
     const head = t.slice(Math.max(0, i - 120), i);
-    if (c === '{' && ERROR_PATH_RE.test(head)) return true;
-    if (c === '(' && /\.catch\s*$/.test(head)) return true;
-    if (c === '{' && /\b(?:function\b[^{]*|=>\s*)$/.test(head)) return false;
+    if (c === '{' && ERROR_PATH_RE.test(head)) { verdict = true; break; }
+    if (c === '(' && /\.catch\s*$/.test(head)) { verdict = true; break; }
+    if (c === '{' && /\b(?:function\b[^{]*|=>\s*)$/.test(head)) break;
   }
-  return false;
+  if (memo) for (const i of walked) memo[i] = verdict ? 1 : 2;
+  return verdict;
 }
 
 const TIMER_RE = new RegExp(`(?:(?:const|let|var)\\s+(${ID})\\s*=\\s*)?setTimeout\\s*\\(`, 'g');

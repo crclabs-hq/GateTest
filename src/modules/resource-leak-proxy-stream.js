@@ -25,8 +25,10 @@
  * TypeScript has no parser in this repo (acorn reads JS only, no new
  * dependency), so both rules work on masked text (src/core/source-strip.js)
  * and function spans found by brace matching. A file whose braces do not
- * balance, or that needs more work than the budget (200 units per character),
- * is returned in `notChecked`, never as a pass. Bracket pairs are computed
+ * balance, whose functions nest deeper than DEPTH_CAP (resource-leak-proxy-spans.js),
+ * or that needs more work than the budget (200 units per character), is
+ * returned in `notChecked`, never as a pass. Every loop over reads, guards or
+ * clears is charged to the budget and stops once it is spent. Bracket pairs are computed
  * once per function, so no scan re-walks the text per guard or per read.
  * Suppress with `// gatetest-ok: <rule-name> <reason>` on the line or the
  * line before.
@@ -34,93 +36,12 @@
 
 const { maskSource } = require('../core/source-strip');
 const { streamTruth } = require('./resource-leak-proxy-guard');
+const { functionSpans, ownTexts, structure } = require('./resource-leak-proxy-spans');
 const {
   ID, RESP, index, newlineIndex, lineOf, onErrorPath, enclosers, clearsIn,
 } = require('./resource-leak-proxy-index');
 
-const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'else', 'return', 'typeof', 'new']);
 const FETCHISH = new RegExp(`(?:^|[^\\w$])(${ID}(?:\\s*\\.\\s*${ID})*)\\s*\\(`, 'y');
-
-function isFunctionPrefix(prefix) {
-  const p = prefix.trim();
-  if (/=>$/.test(p)) return true;
-  const ann = /\)\s*:\s*[^(){};]+$/.exec(p);
-  const end = ann ? ann.index : (p.endsWith(')') ? p.length - 1 : -1);
-  if (end < 0) return false;
-  let d = 0;
-  let open = -1;
-  for (let i = end; i >= 0; i -= 1) {
-    if (p[i] === ')') d += 1;
-    else if (p[i] === '(' && (d -= 1) === 0) { open = i; break; }
-  }
-  if (open < 0) return true;
-  const before = p.slice(0, open).replace(/<[^<>]*>\s*$/, '').trimEnd();
-  const m = new RegExp(`(${ID})$`).exec(before);
-  return !!m && !KEYWORDS.has(m[1]);
-}
-
-function functionSpans(m) {
-  const spans = [];
-  const stack = [];
-  let last = -1;
-  for (let i = 0; i < m.length; i += 1) {
-    const ch = m[i];
-    if (ch === ';' || ch === '}' || ch === '{') {
-      if (ch === '}') {
-        const top = stack.pop();
-        if (top === undefined) return null;
-        if (top.fn) spans.push([top.open, i]);
-      } else if (ch === '{') {
-        const prefix = m.slice(Math.max(last + 1, i - 600), i);
-        stack.push({ open: i, fn: isFunctionPrefix(prefix) });
-      }
-      last = i;
-    }
-  }
-  return stack.length ? null : spans;
-}
-
-/**
- * The function's own text with every nested function span blanked (newlines kept). Built from its
- * direct children only, so the cost is the span's length, not the number of spans in the file.
- */
-function ownTexts(m, spans) {
-  const sorted = spans.map((s, i) => ({ s, i, kids: [] })).sort((a, b) => a.s[0] - b.s[0]);
-  const stack = [];
-  for (const node of sorted) {
-    while (stack.length && stack[stack.length - 1].s[1] < node.s[0]) stack.pop();
-    if (stack.length) stack[stack.length - 1].kids.push(node.s);
-    stack.push(node);
-  }
-  return sorted.map((node) => {
-    const base = node.s[0] + 1;
-    let out = '';
-    let at = base;
-    for (const k of node.kids) { out += m.slice(at, k[0]) + m.slice(k[0], k[1] + 1).replace(/[^\n]/g, ' '); at = k[1] + 1; }
-    return { span: node.s, base, text: out + m.slice(at, node.s[1]) };
-  });
-}
-
-/** Bracket pairs of one function's masked text, and the innermost open brace before every offset. */
-function structure(t) {
-  const pair = new Int32Array(t.length).fill(-1);
-  const brace = new Int32Array(t.length + 1).fill(-1);
-  const stack = [];
-  const braces = [];
-  const OPEN = { ')': '(', ']': '[', '}': '{' };
-  for (let i = 0; i < t.length; i += 1) {
-    brace[i] = braces.length ? braces[braces.length - 1] : -1;
-    const c = t[i];
-    if (c === '(' || c === '[' || c === '{') { stack.push(i); if (c === '{') braces.push(i); }
-    else if (OPEN[c] && stack.length && t[stack[stack.length - 1]] === OPEN[c]) {
-      const o = stack.pop();
-      pair[o] = i; pair[i] = o;
-      if (c === '}') braces.pop();
-    }
-  }
-  brace[t.length] = braces.length ? braces[braces.length - 1] : -1;
-  return { pair, brace };
-}
 
 function calleeIsFetch(name) {
   const tail = name.split('.').pop();
@@ -174,6 +95,7 @@ function envFor(F, v, at) {
     decl(name) {
       const list = F.decls.get(name);
       if (!list) return null;
+      F.budget.n -= list.length;
       let best = null;
       for (const d of list) if (d.at < at) best = d;
       return best ? best.init : null;
@@ -242,35 +164,73 @@ function statementRange(F, pos, depth = 0) {
     return el ? [s, statementRange(F, cons[1] + 1 + el[0].length, depth + 1)[1]] : [s, cons[1]];
   }
   const semi = own.indexOf(';', s);
-  return [s, semi < 0 ? own.length : semi];
+  const end = semi < 0 ? own.length : semi;
+  F.budget.n -= end - s;
+  return [s, end];
 }
 
 const EXIT_RE = /\b(?:return|throw)\b/;
-function guarded(F, fetchAt, at, v) {
+const IF_RE = /\bif\s*\(/g;
+
+/** Every `if (` of the function, once: { open, close, cons, alt }, and whether each branch exits (computed on first use). */
+function ifIndex(F) {
+  if (F.ifs) return F.ifs;
+  const { own, S } = F;
+  F.budget.n -= own.length;
+  F.ifs = [];
+  IF_RE.lastIndex = 0;
+  for (let m = IF_RE.exec(own); m; m = IF_RE.exec(own)) {
+    const open = m.index + m[0].length - 1;
+    F.ifs.push({ at: m.index, open, close: S.pair[open] });
+  }
+  return F.ifs;
+}
+
+function ifShape(F, g) {
+  if (g.cons) return g;
   const { own } = F;
+  g.cons = statementRange(F, g.close + 1);
+  const el = /^\s*else(?![\w$])/.exec(own.slice(g.cons[1] + 1, g.cons[1] + 40));
+  g.alt = el ? statementRange(F, g.cons[1] + 1 + el[0].length) : null;
+  return g;
+}
+
+function exits(F, g, which) {
+  const key = which === 'cons' ? 'consExits' : 'altExits';
+  if (g[key] === undefined) {
+    const [a, b] = g[which];
+    F.budget.n -= b + 1 - a;
+    g[key] = EXIT_RE.test(F.own.slice(a, b + 1));
+  }
+  return g[key];
+}
+
+/** Is the read at `at` out of reach of a successful event-stream answer? One indexed pass over the ifs between fetch and read. */
+function guarded(F, fetchAt, at, v) {
   const env = envFor(F, v, at);
-  const stmtStart = Math.max(own.lastIndexOf(';', at), own.lastIndexOf('{', at), own.lastIndexOf('}', at)) + 1;
+  const stmtStart = F.S.stmt[at];
+  F.budget.n -= at - stmtStart;
   if (inlineGuard(F, stmtStart, at, env)) return true;
-  const re = /\bif\s*\(/g;
-  re.lastIndex = fetchAt;
-  for (let m = re.exec(own); m && m.index < at; m = re.exec(own)) {
+  const ifs = ifIndex(F);
+  let lo = 0;
+  let hi = ifs.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (ifs[mid].at < fetchAt) lo = mid + 1; else hi = mid; }
+  for (let k = lo; k < ifs.length && ifs[k].at < at; k += 1) {
     F.budget.n -= 4;
     if (F.budget.n < 0) return true;
-    const open = m.index + m[0].length - 1;
-    const close = F.S.pair[open];
-    if (close < 0) continue;
-    const cons = statementRange(F, close + 1);
-    const el = /^\s*else(?![\w$])/.exec(own.slice(cons[1] + 1, cons[1] + 40));
-    const alt = el ? statementRange(F, cons[1] + 1 + el[0].length) : null;
+    const g = ifs[k];
+    if (g.close < 0) continue;
+    const { cons, alt } = ifShape(F, g);
     const inCons = at > cons[0] && at < cons[1];
     const inAlt = !!alt && at > alt[0] && at < alt[1];
     const after = at > (alt ? alt[1] : cons[1]);
     if (!inCons && !inAlt && !after) continue;
-    const t = streamTruth(F.raw.slice(open + 1, close), env);
+    F.budget.n -= g.close - g.open;
+    const t = streamTruth(F.raw.slice(g.open + 1, g.close), env);
     if (inCons && t === false) return true;
     if (inAlt && t === true) return true;
-    if (after && t === true && EXIT_RE.test(own.slice(cons[0], cons[1] + 1))) return true;
-    if (after && t === false && alt && EXIT_RE.test(own.slice(alt[0], alt[1] + 1))) return true;
+    if (after && t === true && exits(F, g, 'cons')) return true;
+    if (after && t === false && alt && exits(F, g, 'alt')) return true;
   }
   return false;
 }
@@ -319,7 +279,7 @@ function forwardedAfter(F, at, v, kind, bufs) {
   const { own, S } = F;
   let open = S.brace[at];
   let close = open >= 0 ? S.pair[open] : own.length;
-  let from = Math.max(own.lastIndexOf(';', at), own.lastIndexOf('{', at), own.lastIndexOf('}', at)) + 1;
+  let from = S.stmt[at];
   for (;;) {
     const to = close < 0 ? own.length : close;
     if (forwardIn(F, from, to, v, kind, bufs)) return true;
@@ -335,7 +295,8 @@ function readsOf(F, v) {
   const ix = index(F);
   const names = [v, ...(ix.clones().get(v) || [])];
   const all = [];
-  for (const n of new Set(names)) all.push(...(ix.reads().get(n) || []));
+  // A loop, not push(...list): spreading 128000 reads into one call overflowed the stack.
+  for (const n of new Set(names)) for (const r of ix.reads().get(n) || []) all.push(r);
   return all.sort((a, b) => a.index - b.index);
 }
 
@@ -374,9 +335,10 @@ function timerUncleared(F, full, ctl) {
   if (!timer.name) return true;
   if (timer.checked !== undefined) return timer.checked;
   timer.checked = true;
-  if (!F.fullEncl) { F.budget.n -= full.length; F.fullEncl = enclosers(full); }
+  if (!F.fullEncl) { F.budget.n -= full.length; F.fullEncl = enclosers(full); F.fullMemo = new Int8Array(full.length + 1); }
   for (const at of clearsIn(F, full).get(timer.name) || []) {
-    if (!onErrorPath(full, at, F.fullEncl, F.budget)) { timer.checked = false; break; }
+    if (F.budget.n < 0) break;
+    if (!onErrorPath(full, at, F.fullEncl, F.budget, F.fullMemo)) { timer.checked = false; break; }
   }
   return timer.checked;
 }
@@ -436,9 +398,9 @@ function scanProxyStream(content, rel) {
   const newlines = newlineIndex(content);
   const findings = [];
   const budget = { n: 200 * content.length + 1e6 };
-  for (const { span, base, text: own } of ownTexts(masked, spans)) {
-    budget.n -= own.length;
-    if (budget.n < 0) break;
+  const fns = ownTexts(masked, spans, budget);
+  if (!fns) return { findings: [], notChecked: true };
+  for (const { span, base, text: own } of fns) {
     const vars = responseVars(own);
     if (!vars.length) continue;
     const F = { own, raw: content.slice(base, base + own.length), S: structure(own), budget };

@@ -392,3 +392,56 @@ describe('proxy-stream rules: per-response lookups do not re-walk the function',
     assert.deepStrictEqual([firing.notChecked, firing.findings.length], [false, n]);
   });
 });
+
+// Review of 9391bebb (FAIL): three shapes still did super-linear work the budget did not stop. Many reads
+// under one guard walked back to the function start per read, uncharged, and came back checked (406 KB,
+// 4.8 s); clears nested deep in a catch re-walked their enclosing brackets per clear (410 KB, 10.4 s); and
+// nested functions or loops copied each child's text into every ancestor (55 KB, 5 s; ~100 KB of nested
+// `for (;;) {` ran the scanner out of heap).
+describe('proxy-stream rules: guards, clears and nesting are bounded', () => {
+  const { assertNotSuperlinear } = require('./helpers/bounded-work');
+  const { scanProxyStream } = require('../src/modules/resource-leak-proxy-stream');
+  const { spawnSync } = require('child_process');
+  const SHAPES = {
+    guardedReads: (n) => `async function h(u){ const r = await fetch(u); if (!r.ok) {\n${'await r.text();\n'.repeat(n)}} return new Response("x"); }\n`,
+    clearsInCatch: (n) => `async function h(u, out){\n const ctl = new AbortController();\n const t = setTimeout(() => ctl.abort(), 9);\n const r = await fetch(u, { signal: ctl.signal });\n out.write(r.body);\n try { x(); } catch (e) {\n${'if (a) {\n'.repeat(n)}${'clearTimeout(t);\n'.repeat(n)}${'}\n'.repeat(n)}}\n}\n`,
+    nestedArrows: (n) => `async function h(u){ const r = await fetch(u);\n${'x(() => {\n'.repeat(n)}${'});\n'.repeat(n)} return new Response(await r.text(), { status: r.status }); }\n`,
+    nestedFor: (n) => `async function h(u){ const r = await fetch(u);\n${'for (;;) {\n'.repeat(n)}${'}\n'.repeat(n)} return new Response(await r.text(), { status: r.status }); }\n`,
+  };
+  for (const [shape, mk] of Object.entries(SHAPES)) {
+    it(`${shape} grows linearly`, async () => {
+      await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
+        const src = mk(n);
+        return () => scanProxyStream(src, 'src/a.ts');
+      }, { sizes: [250, 2000] });
+    });
+  }
+  it('CONTROL: 8000 and 130000 guarded reads are judged and quiet; 4000 clears on the error path are judged and fire', () => {
+    const g = scanProxyStream(SHAPES.guardedReads(8000), 'src/a.ts');
+    assert.deepStrictEqual([g.notChecked, g.findings.length], [false, 0]);
+    // 130000 reads of one response: collecting them with push(...list) overflowed the call stack.
+    const many = scanProxyStream(SHAPES.guardedReads(130000), 'src/a.ts');
+    assert.deepStrictEqual([many.notChecked, many.findings.length], [false, 0]);
+    const c = scanProxyStream(SHAPES.clearsInCatch(4000), 'src/a.ts');
+    assert.deepStrictEqual([c.notChecked, c.findings.map((f) => f.rule)], [false, ['fetch-timeout-covers-stream']]);
+  });
+  it('functions nested deeper than the cap are "not checked", never a pass', () => {
+    assert.strictEqual(scanProxyStream(SHAPES.nestedArrows(2000), 'src/a.ts').notChecked, true);
+  });
+  it('8000 nested loops or functions fit in a 64 MB heap', () => {
+    const mod = path.join(__dirname, '../src/modules/resource-leak-proxy-stream.js');
+    for (const shape of ['nestedArrows', 'nestedFor']) {
+      const code = `const { scanProxyStream } = require(${JSON.stringify(mod)}); const mk = ${SHAPES[shape].toString()}; scanProxyStream(mk(8000), 'src/a.ts');`;
+      const run = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', code], { encoding: 'utf8', timeout: 60000 });
+      assert.strictEqual(run.status, 0, `${shape}: ${run.signal || ''} ${(run.stderr || '').slice(-400)}`);
+    }
+  });
+});
+
+describe('proxy-buffers-upstream-body: a for-loop body belongs to its function', () => {
+  for (const loop of ['for (;;)', 'for (let i = 0; i < 3; i++)', 'while (true)']) {
+    it(`FIRES: buffered and forwarded inside \`${loop} {\``, async () => {
+      await fires(`async function h(u) {\n  const r = await fetch(u);\n  ${loop} {\n    const b = await r.text();\n    return new Response(b, { status: r.status, headers: r.headers });\n  }\n}\n`, A);
+    });
+  }
+});
