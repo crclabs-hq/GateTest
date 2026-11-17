@@ -52,7 +52,7 @@ const FILENAME_VALUE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:bat|cmd|sh|bash|zsh|
 // "step-up-wrong-password" beside it passed. A label still needs a credential
 // word as a whole segment, and isCredentialShaped still overrides it.
 const LABEL_VALUE_RE = /^[_-]?[a-z]+(?:[_.-][a-z]+){1,5}[_-]?$/;
-// A placeholder segment (`here`, `your`, `changeme`, ...) means the value is a
+// A template-default segment (`here`, `your`, `changeme`, ...) means the value is a
 // template default someone is meant to overwrite; shipped as runtime config it
 // IS the credential: `cookieSecret: "session_cookie_secret_key_here"` (OWASP
 // NodeGoat config/env/all.js). It is not a label that merely names a slot.
