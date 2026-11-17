@@ -1,0 +1,49 @@
+{
+  "generatedAt": "2026-11-08T03:13:11.916Z",
+  "windowHours": 24,
+  "notChecked": [],
+  "summary": {
+    "totalUniqueHits": 1,
+    "searchHitsDiscarded": 0,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 0,
+      "SonarQube": 1,
+      "Semgrep": 0,
+      "CodeQL": 0,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 0
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [],
+    "SonarQube": [
+      {
+        "objectId": "50402846",
+        "author": "nonamee",
+        "type": "comment",
+        "title": null,
+        "text": "From comparison to SonarQube \"Current limitations: No data-flow or taint analysis yet. Rules are syntactic or use the semantic layer, so they're fast and predictable but miss bugs that need values traced across functions.\"",
+        "url": "https://news.ycombinator.com/item?id=50402846",
+        "points": null,
+        "numComments": null,
+        "storyId": 50402676,
+        "createdAt": "2026-11-07T08:55:33Z",
+        "createdAtUnix": 1794041733,
+        "intent": "neutral"
+      }
+    ],
+    "Semgrep": [],
+    "CodeQL": [],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": []
+  },
+  "painPoints": [],
+  "actionItems": []
+}

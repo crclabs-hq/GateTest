@@ -164,14 +164,17 @@ export async function POST(req: NextRequest) {
   // `config.livePage`, so those modules reported not-checked on a wp scan
   // where the equivalent web scan of the same URL had them checked.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { fetchLivePage, applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
-    fetchLivePage: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+  const { applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
     applyLiveScanConfig: (
       gt: { config: ({ set?: (k: string, v: unknown) => void; data?: Record<string, unknown> } & Record<string, unknown>) | undefined | null },
       args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
     ) => void;
   };
-  const livePage = await fetchLivePage(targetUrl);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { fetchLivePageUnderDeadline } = require("@/app/lib/live-scan-deadline") as {
+    fetchLivePageUnderDeadline: (targetUrl: string, opts?: { deadline?: unknown; budgetMs?: number; timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+  };
+  const livePage = await fetchLivePageUnderDeadline(targetUrl);
 
   try {
     // GT-3.7: hosted mode, same switch as cli-engine-runner.js.

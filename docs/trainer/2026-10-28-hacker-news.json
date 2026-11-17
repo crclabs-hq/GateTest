@@ -1,0 +1,76 @@
+{
+  "generatedAt": "2026-10-28T03:06:36.538Z",
+  "windowHours": 24,
+  "notChecked": [],
+  "summary": {
+    "totalUniqueHits": 2,
+    "searchHitsDiscarded": 0,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 0,
+      "SonarQube": 1,
+      "Semgrep": 1,
+      "CodeQL": 0,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 0
+    },
+    "painPointsFound": 1
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [],
+    "SonarQube": [
+      {
+        "objectId": "50261267",
+        "author": "guitarlimeo",
+        "type": "comment",
+        "title": null,
+        "text": "This could be a good article but the example doesn't work?\"The CI tool was flagging an issue, perhaps correct, perhaps incorrect. But this is a real system so I had to dive in.\"By diving in he ultimately just uses the AI to fix the problem:\"So I told Codex to make SonarQube happy, which it did by refactoring and splitting things up into 10 files\".Why isn't there a \"shallowbot\", or some CI configuration that tries to fix CI mistakes once before humans dive in? Plus it's not that deep, it's just shit code that was fixable with a \"make sonarqube happy\" prompt. I think the author is ashamed to admit that he's as generalist as everyone else now.",
+        "url": "https://news.ycombinator.com/item?id=50261267",
+        "points": null,
+        "numComments": null,
+        "storyId": 50258868,
+        "createdAt": "2026-10-27T16:02:07Z",
+        "createdAtUnix": 1793116927,
+        "intent": "bug"
+      }
+    ],
+    "Semgrep": [
+      {
+        "objectId": "50267456",
+        "author": "j12y",
+        "type": "story",
+        "title": "Broccoli2Shell: The One Decoder We All Depend On",
+        "text": "Broccoli2Shell: The One Decoder We All Depend On",
+        "url": "https://semgrep.dev/blog/2026/broccoli2shell-brotli-cve-2026-111497/",
+        "points": 1,
+        "numComments": 2,
+        "storyId": 50267456,
+        "createdAt": "2026-10-27T23:41:31Z",
+        "createdAtUnix": 1793144491,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": []
+  },
+  "painPoints": [
+    {
+      "phrase": "doesn't work",
+      "count": 1,
+      "examples": [
+        {
+          "objectId": "50261267",
+          "url": "https://news.ycombinator.com/item?id=50261267",
+          "snippet": "This could be a good article but the example doesn't work?\"The CI tool was flagging an issue, perhaps correct, perhaps incorrect. But this is a real system so I had to dive in.\"By diving in he ultimat"
+        }
+      ]
+    }
+  ],
+  "actionItems": []
+}

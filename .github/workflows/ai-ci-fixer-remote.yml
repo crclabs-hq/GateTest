@@ -57,7 +57,7 @@ jobs:
       # Checkout GateTest itself — we need the fixer script and libs.
       - name: Checkout GateTest (fixer scripts)
         if: steps.gate.outputs.skip != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: gatetest
 
@@ -65,7 +65,7 @@ jobs:
       - name: Get App token for target repo
         if: steps.gate.outputs.skip != 'true'
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         with:
           app-id: ${{ vars.GATETEST_APP_ID }}
           private-key: ${{ secrets.GATETEST_PRIVATE_KEY }}
@@ -74,7 +74,7 @@ jobs:
       # Checkout the failing branch of the target repo into ./target.
       - name: Checkout target repo at failing SHA
         if: steps.gate.outputs.skip != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ inputs.target_repo }}
           token: ${{ steps.app-token.outputs.token }}
@@ -85,7 +85,7 @@ jobs:
 
       - name: Setup Node
         if: steps.gate.outputs.skip != 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: "npm"
