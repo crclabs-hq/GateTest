@@ -1,14 +1,14 @@
 {
-  "generatedAt": "2026-11-06T02:56:26.652Z",
+  "generatedAt": "2026-11-17T08:03:01.643Z",
   "source": "scripts/generate-site-stats.js",
   "note": "Measured on every run. Displayed counts are rounded DOWN so the public \"N+\" claim is always an under-statement. Do not hand-edit — run the script.",
-  "version": "1.63.0",
+  "version": "1.64.0",
   "tests": {
-    "total": 12793,
-    "passing": 12788,
-    "failing": 0,
-    "skipped": 5,
-    "displayPassing": "12,700+"
+    "total": 26134,
+    "passing": 26084,
+    "failing": 1,
+    "skipped": 49,
+    "displayPassing": "26,000+"
   },
   "modules": {
     "total": 124,
@@ -58,9 +58,9 @@
     ]
   },
   "flywheel": {
-    "totalFixAttempts": 81,
-    "claudeRatioPct": 66.7,
-    "accuracyPct": 40.7,
-    "recent7dFixAttempts": 81
+    "totalFixAttempts": 2,
+    "claudeRatioPct": 100,
+    "accuracyPct": 100,
+    "recent7dFixAttempts": 0
   }
 }
