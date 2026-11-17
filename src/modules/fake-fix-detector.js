@@ -758,7 +758,7 @@ class FakeFixDetectorModule extends BaseModule {
       // the symptom-patch shapes as string fixtures (`"it.skip('"`); the
       // quick self-scan blocked the MOVE 8 commit on its own control pair
       // (2026-10-16, test-skip-added at tests/fix-proof.test.js:91).
-      || /(?:^|\/)tests\/(?:fake-fix-detector|fake-fix-test-integrity|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(file);
+      || /(?:^|\/)tests\/(?:fake-fix-detector|fake-fix-test-integrity|fake-fix-assertion-moved-proof|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(file);
   }
 
   /**
