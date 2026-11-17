@@ -7,29 +7,73 @@
  * ~100 KB of nested `for (;;) {` ran the scanner out of heap). Now a loop body is not a function span,
  * functions nested deeper than DEPTH_CAP make the file "not checked", and own texts are built one at a
  * time, each charged to the budget before it is built, so the total work is at most DEPTH_CAP * n.
+ * Review of c6daa6da: the prefix test ran end-anchored regexes over a 600-character window per `{`
+ * before any budget existed (5.7 s/MB). It now walks the prefix back once, charged.
  */
 
-const ID = '[A-Za-z_$][\\w$]*';
+const B = require('./resource-leak-proxy-budget');
+
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'else', 'return', 'typeof', 'new']);
 const DEPTH_CAP = 32;
-const NAME_AT_END = new RegExp(`(${ID})$`);
+const IS_WS = /\s/;
+const IS_IDCHAR = /[\w$]/;
+const IS_IDSTART = /[A-Za-z_$]/;
+const STOPS = new Set(['(', ')', '{', '}', ';']);
 
-function isFunctionPrefix(prefix) {
-  const p = prefix.trim();
-  if (/=>$/.test(p)) return true;
-  const ann = /\)\s*:\s*[^(){};]+$/.exec(p);
-  const end = ann ? ann.index : (p.endsWith(')') ? p.length - 1 : -1);
+/** End of p[lo, e) before its trailing whitespace. */
+function trimmedEnd(p, lo, e) {
+  let k = e;
+  while (k > lo && IS_WS.test(p[k - 1])) k -= 1;
+  return k;
+}
+
+/**
+ * Does m[from, to) (the text before a `{`) end a function head: `=>`, `name(...)`, `name(...): Type`?
+ * Read in place by backward walks, each charged the distance it walks: no window is copied, and no
+ * end-anchored regex retries from every position (review of c6daa6da: 5.7 s/MB before any budget).
+ */
+function isFunctionPrefix(p, from, to, b) {
+  let s = from;
+  while (s < to && IS_WS.test(p[s])) s += 1;
+  const n = trimmedEnd(p, s, to);
+  B.charge(b, (s - from) + (to - n) + 1);
+  if (n <= s) return false;
+  if (p[n - 1] === '>' && p[n - 2] === '=' && n - 2 >= s) return true;
+  // `) : Type` after the last bracket or `;` (the annotation holds none of them).
+  let q = n - 1;
+  while (q >= s && !STOPS.has(p[q])) q -= 1;
+  B.charge(b, n - q);
+  let end = -1;
+  if (q >= s && p[q] === ')') {
+    let c = q + 1;
+    while (c < n && IS_WS.test(p[c])) c += 1;
+    if (c < n && p[c] === ':' && c + 1 < n) end = q;
+  }
+  if (end < 0) end = p[n - 1] === ')' ? n - 1 : -1;
   if (end < 0) return false;
   let d = 0;
   let open = -1;
-  for (let i = end; i >= 0; i -= 1) {
+  let i = end;
+  for (; i >= s; i -= 1) {
     if (p[i] === ')') d += 1;
     else if (p[i] === '(' && (d -= 1) === 0) { open = i; break; }
   }
+  B.charge(b, end - i + 1);
   if (open < 0) return true;
-  const before = p.slice(0, open).replace(/<[^<>]*>\s*$/, '').trimEnd();
-  const m = NAME_AT_END.exec(before);
-  return !!m && !KEYWORDS.has(m[1]);
+  // Drop one trailing `<...>` (type parameters), then whitespace.
+  let be = trimmedEnd(p, s, open);
+  if (be > s && p[be - 1] === '>') {
+    let j = be - 2;
+    while (j >= s && p[j] !== '<' && p[j] !== '>') j -= 1;
+    B.charge(b, be - j);
+    if (j >= s && p[j] === '<') be = trimmedEnd(p, s, j);
+  }
+  let k = be;
+  while (k > s && IS_IDCHAR.test(p[k - 1])) k -= 1;
+  B.charge(b, open - k + 1);
+  while (k < be && !IS_IDSTART.test(p[k])) k += 1;
+  if (k >= be) return false;
+  return !KEYWORDS.has(B.slice(b, p, k, be));
 }
 
 /**
@@ -37,7 +81,8 @@ function isFunctionPrefix(prefix) {
  * inside parentheses (a `for (init; cond; step)` header) does not start a new prefix, so the header stays
  * in the prefix and its body is a loop, not a function; so does a `{...}` inside the parentheses.
  */
-function functionSpans(m) {
+function functionSpans(m, b) {
+  B.charge(b, 2 * m.length + 1);
   const spans = [];
   const stack = [];
   let last = -1;
@@ -56,8 +101,7 @@ function functionSpans(m) {
       // prefix of the next `{` runs from where it ran before this brace opened.
       last = parens > 0 ? top.last : i;
     } else if (ch === '{') {
-      const prefix = m.slice(Math.max(last + 1, i - 600), i);
-      stack.push({ open: i, fn: isFunctionPrefix(prefix), parens, last });
+      stack.push({ open: i, fn: isFunctionPrefix(m, Math.max(last + 1, i - 600), i, b), parens, last });
       parens = 0;
       last = i;
     }
@@ -68,10 +112,11 @@ function functionSpans(m) {
 /**
  * The functions of `m` as lazy own texts (each function's text with every nested function blanked,
  * newlines kept), or null when functions nest deeper than DEPTH_CAP. Iterating builds one text at a
- * time; each is charged to `budget` before it is built, and iteration ends once the budget is spent.
+ * time, charged as it is built (BudgetSpent ends the iteration).
  */
-function ownTexts(m, spans, budget) {
-  const sorted = spans.map((s) => ({ s, kids: [] })).sort((a, b) => a.s[0] - b.s[0]);
+function ownTexts(m, spans, b) {
+  B.charge(b, 4 * spans.length + 1);
+  const sorted = spans.map((s) => ({ s, kids: [] })).sort((x, y) => x.s[0] - y.s[0]);
   const stack = [];
   for (const node of sorted) {
     while (stack.length && stack[stack.length - 1].s[1] < node.s[0]) stack.pop();
@@ -79,25 +124,29 @@ function ownTexts(m, spans, budget) {
     stack.push(node);
     if (stack.length > DEPTH_CAP) return null;
   }
+  let blank = null; // `m` with every character but a newline made a space, built once and sliced per child
   return (function* texts() {
     for (const node of sorted) {
-      budget.n -= node.s[1] - node.s[0] - 1;
-      if (budget.n < 0) return;
       const base = node.s[0] + 1;
       let out = '';
       let at = base;
-      for (const k of node.kids) { out += m.slice(at, k[0]) + m.slice(k[0], k[1] + 1).replace(/[^\n]/g, ' '); at = k[1] + 1; }
-      yield { span: node.s, base, text: out + m.slice(at, node.s[1]) };
+      for (const k of node.kids) {
+        blank ||= B.replace(b, m, /[^\n]/g, ' ');
+        out += B.slice(b, m, at, k[0]) + B.slice(b, blank, k[0], k[1] + 1);
+        at = k[1] + 1;
+      }
+      yield { span: node.s, base, text: out + B.slice(b, m, at, node.s[1]) };
     }
   }());
 }
 
 /**
- * Bracket pairs of one function's masked text, the innermost open brace before every offset, and
+ * Bracket pairs of one function's masked text, the innermost open brace before every offset,
  * stmt[i]: one past the last `;`, `{` or `}` at or before offset i (0 when there is none), and
  * semi[i]: the first `;` at or after offset i (-1 when there is none).
  */
-function structure(t) {
+function structure(t, b) {
+  B.charge(b, 4 * t.length + 1);
   const pair = new Int32Array(t.length).fill(-1);
   const brace = new Int32Array(t.length + 1).fill(-1);
   const stmt = new Int32Array(t.length + 1);

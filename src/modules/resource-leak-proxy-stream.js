@@ -27,39 +27,44 @@
  * and function spans found by brace matching. A file whose braces do not
  * balance, whose functions nest deeper than DEPTH_CAP (resource-leak-proxy-spans.js),
  * or that needs more work than the budget (200 units per character), is
- * returned in `notChecked`, never as a pass. Every loop over reads, guards or
- * clears is charged to the budget and stops once it is spent. Bracket pairs are computed
- * once per function, so no scan re-walks the text per guard or per read.
+ * returned in `notChecked`, never as a pass. Every scan of the text goes through
+ * resource-leak-proxy-budget.js, which charges what it reads and throws once the
+ * budget is spent, so no scan runs uncharged (a source test holds every proxy
+ * module to it). Bracket pairs, statement starts, reads per name, signals per
+ * call and pattern matches are indexed once per function, so no scan re-walks
+ * the text per guard, per read or per response.
  * Suppress with `// gatetest-ok: <rule-name> <reason>` on the line or the
  * line before.
  */
 
 const { maskSource } = require('../core/source-strip');
+const B = require('./resource-leak-proxy-budget');
 const { streamTruth } = require('./resource-leak-proxy-guard');
 const { functionSpans, ownTexts, structure } = require('./resource-leak-proxy-spans');
+const { forwardedAfter, EXIT_RE } = require('./resource-leak-proxy-forward');
 const {
-  ID, RESP, index, newlineIndex, lineOf, onErrorPath, enclosers, clearsIn,
+  ID, index, newlineIndex, lineOf, onErrorPath, enclosers, clearsIn,
 } = require('./resource-leak-proxy-index');
 
 const FETCHISH = new RegExp(`(?:^|[^\\w$])(${ID}(?:\\s*\\.\\s*${ID})*)\\s*\\(`, 'y');
+const FETCH_WORD = /^(?:fetch|upstream)$/i;
+const IS_WS = /\s/;
 
-function calleeIsFetch(name) {
-  const tail = name.split('.').pop();
-  return tail.split(/(?=[A-Z])|[_$]/).some((t) => /^(?:fetch|upstream)$/i.test(t));
+function calleeIsFetch(name, b) {
+  const tail = B.split(b, name, '.').pop();
+  return B.split(b, tail, /(?=[A-Z])|[_$]/).some((t) => B.test(b, FETCH_WORD, t));
 }
 
-const esc = (v) => v.replace(/\$/g, '\\$');
-
-function responseVars(t) {
+// The type annotation is bounded: an unbounded `[^=;]+` rescanned a long object literal from every key (19 s at 700 KB).
+// `(?<![\w$])`, not `\b`: `\b` also holds after a `$`, so `a$a$...` restarted the identifier at every `$` (review of 1416a774).
+const RESPONSE_RE = new RegExp(`(?<![\\w$])(?:(?:const|let|var)\\s+)?(${ID})\\s*(?::[^=;{}()]{1,200})?=\\s*await\\s+`, 'g');
+function responseVars(t, b) {
   const out = [];
-  // The type annotation is bounded: an unbounded `[^=;]+` rescanned a long object literal from every key (19 s at 700 KB).
-  // `(?<![\\w$])`, not `\\b`: `\\b` also holds after a `$`, so `a$a$...` restarted the identifier at every `$` (review of 1416a774).
-  const re = new RegExp(`(?<![\\w$])(?:(?:const|let|var)\\s+)?(${ID})\\s*(?::[^=;{}()]{1,200})?=\\s*await\\s+`, 'g');
-  let m;
-  while ((m = re.exec(t))) {
+  RESPONSE_RE.lastIndex = 0;
+  for (let m = B.exec(b, RESPONSE_RE, t); m; m = B.exec(b, RESPONSE_RE, t)) {
     FETCHISH.lastIndex = m.index + m[0].length - 1;
-    const c = FETCHISH.exec(t);
-    if (c && calleeIsFetch(c[1])) out.push({ name: m[1], at: m.index, callOpen: FETCHISH.lastIndex - 1 });
+    const c = B.exec(b, FETCHISH, t);
+    if (c && calleeIsFetch(c[1], b)) out.push({ name: m[1], at: m.index, callOpen: FETCHISH.lastIndex - 1 });
   }
   return out;
 }
@@ -69,23 +74,27 @@ const DECL_RE = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*(?::[^=;{}()]{1,200}
 function declarations(F) {
   const out = new Map();
   DECL_RE.lastIndex = 0;
-  for (let m = DECL_RE.exec(F.own); m; m = DECL_RE.exec(F.own)) {
+  for (let m = B.exec(F.budget, DECL_RE, F.own); m; m = B.exec(F.budget, DECL_RE, F.own)) {
     const from = m.index + m[0].length;
     const to = exprEnd(F, from, Math.min(F.own.length, from + 500));
     if (!out.has(m[1])) out.set(m[1], []);
-    out.get(m[1]).push({ at: m.index, init: F.raw.slice(from, to) });
+    out.get(m[1]).push({ at: m.index, init: B.slice(F.budget, F.raw, from, to) });
   }
   return out;
 }
 
+const CONTINUES = /^\s*(?:[.?:&|+\-*/<>=!]|\?\?)/;
 /** End of the expression that starts at `from`: a depth-0 `;` or `,`, a closer, or a line end not continued by an operator. */
 function exprEnd(F, from, cap) {
   const { own, S } = F;
+  B.charge(F.budget, cap - from + 1);
+  let seen = false; // a non-space character since `from` (what own.slice(from, i).trim() asked, per newline)
   for (let i = from; i < cap; i += 1) {
     const c = own[i];
-    if ((c === '(' || c === '[' || c === '{') && S.pair[i] > i) { i = S.pair[i]; continue; }
+    if ((c === '(' || c === '[' || c === '{') && S.pair[i] > i) { i = S.pair[i]; seen = true; continue; }
     if (c === ';' || c === ',' || c === ')' || c === ']' || c === '}') return i;
-    if (c === '\n' && own.slice(from, i).trim() && !/^\s*(?:[.?:&|+\-*/<>=!]|\?\?)/.test(own.slice(i + 1, i + 40))) return i;
+    if (c === '\n' && seen && !B.test(F.budget, CONTINUES, B.slice(F.budget, own, i + 1, i + 40))) return i;
+    if (!IS_WS.test(own[i])) seen = true;
   }
   return cap;
 }
@@ -95,30 +104,38 @@ function envFor(F, v, at) {
     resp: v,
     budget: F.budget,
     memo: new Map(),
+    usedDecl: false,
     decl(name) {
       const list = F.decls.get(name);
       if (!list) return null;
-      F.budget.n -= list.length;
-      let best = null;
-      for (const d of list) if (d.at < at) best = d;
-      return best ? best.init : null;
+      this.usedDecl = true;
+      // The last declaration before `at` (the list is in source order).
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].at < at) lo = mid + 1; else hi = mid; }
+      B.charge(F.budget, 32 - Math.clz32(list.length) + 1);
+      return lo > 0 ? list[lo - 1].init : null;
     },
   };
 }
 
 const STOP_BACK = new Set([';', '{', '}', ',', '?', ':']);
+const RETURN_END = /\breturn$/;
 /** Start of the operand expression that ends just before `pos`, walking back over balanced brackets. */
 function exprStartBefore(F, pos, limit) {
   const { own, S } = F;
   let i = pos - 1;
-  for (; i >= limit; i -= 1) {
+  let at = -1;
+  let steps = 1; // a bracket pair is stepped over in one
+  for (; i >= limit; i -= 1, steps += 1) {
     const c = own[i];
     if ((c === ')' || c === ']' || c === '}') && S.pair[i] >= 0 && S.pair[i] < i) { i = S.pair[i]; continue; }
     if (c === '(' || c === '[' || STOP_BACK.has(c)) break;
     if (c === '=' && !/[=!<>]/.test(own[i - 1] || '') && !/[=>]/.test(own[i + 1] || '')) break;
-    if (/\breturn$/.test(own.slice(Math.max(limit, i - 6), i + 1)) && !/[\w$]/.test(own[i + 1] || '')) return i + 1;
+    if (c === 'n' && B.test(F.budget, RETURN_END, B.slice(F.budget, own, Math.max(limit, i - 6), i + 1)) && !/[\w$]/.test(own[i + 1] || '')) { at = i + 1; break; }
   }
-  return i + 1;
+  B.charge(F.budget, steps);
+  return at >= 0 ? at : i + 1;
 }
 
 /**
@@ -127,60 +144,83 @@ function exprStartBefore(F, pos, limit) {
  */
 function inlineGuard(F, stmtStart, at, env) {
   const { own, S } = F;
+  const b = F.budget;
   let i = at - 1;
   while (i >= stmtStart && /\s/.test(own[i])) i -= 1;
+  B.charge(b, at - i);
   if (own[i] === '&' && own[i - 1] === '&') {
     const s = exprStartBefore(F, i - 1, stmtStart);
-    return streamTruth(F.raw.slice(s, i - 1), env) === false;
+    return streamTruth(B.slice(b, F.raw, s, i - 1), env) === false;
   }
   if (own[i] === '?' && own[i - 1] !== '?') {
     const s = exprStartBefore(F, i, stmtStart);
-    return streamTruth(F.raw.slice(s, i), env) === false;
+    return streamTruth(B.slice(b, F.raw, s, i), env) === false;
   }
   if (own[i] === ':') {
     let j = i - 1;
-    for (; j >= stmtStart; j -= 1) {
+    let stop = false;
+    let steps = 1;
+    for (; j >= stmtStart; j -= 1, steps += 1) {
       const c = own[j];
       if ((c === ')' || c === ']' || c === '}') && S.pair[j] >= 0 && S.pair[j] < j) { j = S.pair[j]; continue; }
-      if (c === '(' || c === '[' || c === '{' || c === ';' || c === ',') return null;
+      if (c === '(' || c === '[' || c === '{' || c === ';' || c === ',') { stop = true; break; }
       if (c === '?' && own[j + 1] !== '.' && own[j + 1] !== '?' && own[j - 1] !== '?') break;
     }
-    if (j < stmtStart) return null;
+    B.charge(b, steps);
+    if (stop || j < stmtStart) return null;
     const s = exprStartBefore(F, j, stmtStart);
-    return streamTruth(F.raw.slice(s, j), env) === true;
+    return streamTruth(B.slice(b, F.raw, s, j), env) === true;
   }
   return null;
 }
 
+const IS_IDCHAR = /[\w$]/;
+/** Length of `if (` at `s` within 8 characters (as /^if\s*\(/ on own.slice(s, s + 8) read it), or 0. */
+function ifHead(own, s) {
+  if (own[s] !== 'i' || own[s + 1] !== 'f') return 0;
+  let k = s + 2;
+  while (k < s + 7 && k < own.length && IS_WS.test(own[k])) k += 1;
+  return own[k] === '(' && k < s + 8 ? k - s + 1 : 0;
+}
+/** Length of `else` (after whitespace) at `s` within 40 characters (as /^\s*else(?![\w$])/ on own.slice(s, s + 40)), or 0. */
+function elseHead(own, s) {
+  const lim = Math.min(own.length, s + 40);
+  let k = s;
+  while (k < lim && IS_WS.test(own[k])) k += 1;
+  if (k + 4 > lim || own[k] !== 'e' || own[k + 1] !== 'l' || own[k + 2] !== 's' || own[k + 3] !== 'e') return 0;
+  return k + 4 < lim && IS_IDCHAR.test(own[k + 4]) ? 0 : k + 4 - s;
+}
 /** [start, end] of the statement at `pos` (a block, an if/else chain, or up to `;`). */
 function statementRange(F, pos, depth = 0) {
   const { own, S } = F;
+  const b = F.budget;
   let s = pos;
   while (s < own.length && /\s/.test(own[s])) s += 1;
+  B.charge(b, s - pos + 1);
   if (own[s] === '{') return [s, S.pair[s] > s ? S.pair[s] : own.length];
-  const ifm = depth < 50 ? /^if\s*\(/.exec(own.slice(s, s + 8)) : null;
-  if (ifm) {
-    const close = S.pair[s + ifm[0].length - 1];
+  B.charge(b, 8);
+  const ifLen = depth < 50 ? ifHead(own, s) : 0;
+  if (ifLen) {
+    const close = S.pair[s + ifLen - 1];
     if (close < 0) return [s, own.length];
     const cons = statementRange(F, close + 1, depth + 1);
-    const el = /^\s*else(?![\w$])/.exec(own.slice(cons[1] + 1, cons[1] + 40));
-    return el ? [s, statementRange(F, cons[1] + 1 + el[0].length, depth + 1)[1]] : [s, cons[1]];
+    B.charge(b, 40);
+    const el = elseHead(own, cons[1] + 1);
+    return el ? [s, statementRange(F, cons[1] + 1 + el, depth + 1)[1]] : [s, cons[1]];
   }
   const semi = S.semi[s];
   return [s, semi < 0 ? own.length : semi];
 }
 
-const EXIT_RE = /(?<![\w$])(?:return|throw)(?![\w$])/;
 const IF_RE = /(?<![\w$])if\s*\(/g;
 
 /** Every `if (` of the function, once: { open, close, cons, alt }, and whether each branch exits (computed on first use). */
 function ifIndex(F) {
   if (F.ifs) return F.ifs;
   const { own, S } = F;
-  F.budget.n -= own.length;
   F.ifs = [];
   IF_RE.lastIndex = 0;
-  for (let m = IF_RE.exec(own); m; m = IF_RE.exec(own)) {
+  for (let m = B.exec(F.budget, IF_RE, own); m; m = B.exec(F.budget, IF_RE, own)) {
     const open = m.index + m[0].length - 1;
     F.ifs.push({ at: m.index, open, close: S.pair[open] });
   }
@@ -189,36 +229,48 @@ function ifIndex(F) {
 
 function ifShape(F, g) {
   if (g.cons) return g;
-  const { own } = F;
+  const b = F.budget;
   g.cons = statementRange(F, g.close + 1);
-  const el = /^\s*else(?![\w$])/.exec(own.slice(g.cons[1] + 1, g.cons[1] + 40));
-  g.alt = el ? statementRange(F, g.cons[1] + 1 + el[0].length) : null;
+  B.charge(b, 40);
+  const el = elseHead(F.own, g.cons[1] + 1);
+  g.alt = el ? statementRange(F, g.cons[1] + 1 + el) : null;
   return g;
 }
 
 function exits(F, g, which) {
   const key = which === 'cons' ? 'consExits' : 'altExits';
   if (g[key] === undefined) {
-    const [a, b] = g[which];
-    F.budget.n -= b + 1 - a;
-    g[key] = EXIT_RE.test(F.own.slice(a, b + 1));
+    const [a, z] = g[which];
+    g[key] = B.test(F.budget, EXIT_RE, B.slice(F.budget, F.own, a, z + 1));
   }
   return g[key];
+}
+
+/**
+ * The condition of `g` in the stream scenario. A condition that reads no local declaration has the same
+ * value at every read, so it is kept per response name (the review shape deepIfGuard re-evaluated each
+ * guard per read).
+ */
+function ifTruth(F, g, v, env) {
+  g.truth ||= new Map();
+  if (g.truth.has(v)) return g.truth.get(v);
+  env.usedDecl = false;
+  const t = streamTruth(B.slice(F.budget, F.raw, g.open + 1, g.close), env);
+  if (!env.usedDecl) g.truth.set(v, t);
+  return t;
 }
 
 /** Is the read at `at` out of reach of a successful event-stream answer? One indexed pass over the ifs between fetch and read. */
 function guarded(F, fetchAt, at, v) {
   const env = envFor(F, v, at);
   const stmtStart = F.S.stmt[at];
-  F.budget.n -= at - stmtStart;
   if (inlineGuard(F, stmtStart, at, env)) return true;
   const ifs = ifIndex(F);
   let lo = 0;
   let hi = ifs.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (ifs[mid].at < fetchAt) lo = mid + 1; else hi = mid; }
   for (let k = lo; k < ifs.length && ifs[k].at < at; k += 1) {
-    F.budget.n -= 4;
-    if (F.budget.n < 0) return true;
+    B.charge(F.budget, 16);
     const g = ifs[k];
     if (g.close < 0) continue;
     const { cons, alt } = ifShape(F, g);
@@ -226,7 +278,7 @@ function guarded(F, fetchAt, at, v) {
     const inAlt = !!alt && at > alt[0] && at < alt[1];
     const after = at > (alt ? alt[1] : cons[1]);
     if (!inCons && !inAlt && !after) continue;
-    const t = streamTruth(F.raw.slice(g.open + 1, g.close), env);
+    const t = ifTruth(F, g, v, env);
     if (inCons && t === false) return true;
     if (inAlt && t === true) return true;
     if (after && t === true && exits(F, g, 'cons')) return true;
@@ -235,105 +287,41 @@ function guarded(F, fetchAt, at, v) {
   return false;
 }
 
-/** Arguments of a call whose `(` is at `open`: [first, rest] split at the first depth-0 comma. */
-function callArgs(F, open) {
-  const { own, S } = F;
-  const close = S.pair[open];
-  if (close < 0) return null;
-  for (let i = open + 1; i < close; i += 1) {
-    const c = own[i];
-    if ((c === '(' || c === '[' || c === '{') && S.pair[i] > i) { i = S.pair[i]; continue; }
-    if (c === ',') return [own.slice(open + 1, i), own.slice(i + 1, close)];
-  }
-  return [own.slice(open + 1, close), ''];
-}
-
-// A whole identifier not after a `.`: one pattern and a name set, not one compiled regex per buffered value.
-const NAME_RE = new RegExp(`(?<![\\w$.])${ID}(?![\\w$])`, 'g');
-const NEW_RESP_RE = new RegExp(`\\bnew\\s+${RESP}\\s*\\(`, 'g');
-const JSON_REENCODE = /\.json\s*\(|JSON\s*\.\s*stringify\s*\(/;
-
-/** The per-response patterns of forwardIn, compiled once per function and response name (not once per segment). */
-function forwardRes(F, v) {
-  F.fwd ||= new Map();
-  if (!F.fwd.has(v)) {
-    const ve = esc(v);
-    F.fwd.set(v, {
-      field: new RegExp(`\\b${ve}\\.(?:status|statusText|headers)\\b(?!\\s*\\.\\s*(?:get|has)\\b)`),
-      copy: new RegExp(`(?:new\\s+Headers\\s*\\(\\s*|of\\s+|\\.\\.\\.|Object\\.fromEntries\\s*\\(\\s*)${ve}\\.headers\\b|${ve}\\.headers\\.(?:forEach|entries)`),
-      ret: new RegExp(`\\breturn\\s+(?:await\\s+)?${ve}\\s*[;)}\\n]`),
-      ex: new RegExp(`\\.(?:status|writeHead|setHeader|header|set)\\s*\\(\\s*${ve}\\.(?:status|statusCode|headers)\\b[^;]{0,500}`, 'g'),
-    });
-  }
-  return F.fwd.get(v);
-}
-
-/** Does own[from, to) answer with upstream `v`'s status or headers? `kind` is the read; `bufs` its values. */
-function forwardIn(F, from, to, v, kind, bufs) {
-  const seg = F.own.slice(from, to);
-  F.budget.n -= seg.length + 16;
-  const R = forwardRes(F, v);
-  const { field } = R;
-  const copy = R.copy.test(seg);
-  const hasBuf = (a) => {
-    if (/\bawait\s/.test(a)) return true;
-    F.budget.n -= a.length;
-    NAME_RE.lastIndex = 0;
-    for (let n = NAME_RE.exec(a); n; n = NAME_RE.exec(a)) if (bufs.has(n[0])) return true;
-    return false;
-  };
-  const re = NEW_RESP_RE;
-  re.lastIndex = 0;
-  for (let m = re.exec(seg); m; m = re.exec(seg)) {
-    const args = callArgs(F, from + m.index + m[0].length - 1);
-    if (!args) continue;
-    if (kind === 'json' && JSON_REENCODE.test(args[0] + args[1])) continue;
-    // Only the init (the second argument) answers with a status or headers; the body may report them as data.
-    if (field.test(args[1]) || (copy && /\bheaders\b/.test(args[1])) || args[1].trim() === v) return true;
-  }
-  if (R.ret.test(seg)) return true;
-  const { ex } = R;
-  ex.lastIndex = 0;
-  for (let m = ex.exec(seg); m; m = ex.exec(seg)) {
-    if (hasBuf(m[0]) && !(kind === 'json' && JSON_REENCODE.test(m[0].replace(/^\.\w+\s*\(/, '')))) return true;
-  }
-  return false;
-}
-
-/** Does a path from the read at `at` answer with the upstream? Walks out block by block; stops at the first exit. */
-function forwardedAfter(F, at, v, kind, bufs) {
-  const { own, S } = F;
-  let open = S.brace[at];
-  let close = open >= 0 ? S.pair[open] : own.length;
-  let from = S.stmt[at];
-  for (;;) {
-    const to = close < 0 ? own.length : close;
-    if (forwardIn(F, from, to, v, kind, bufs)) return true;
-    if (EXIT_RE.test(own.slice(from, to)) || open < 0 || close < 0 || F.budget.n < 0) return false;
-    from = close;
-    open = S.brace[open];
-    close = open >= 0 ? S.pair[open] : own.length;
-  }
-}
-
-/** Reads of `v` or of a clone of `v`, in source order. */
+/**
+ * Reads of `v` or of a clone of `v`, in source order: built once per name (review of c6daa6da: rebuilt and
+ * sorted per response, 1.28 MB took 13.4 s), and entered by binary search at the response.
+ */
 function readsOf(F, v) {
-  const ix = index(F);
-  const names = [v, ...(ix.clones().get(v) || [])];
-  const all = [];
-  // A loop, not push(...list): spreading 128000 reads into one call overflowed the stack.
-  for (const n of new Set(names)) for (const r of ix.reads().get(n) || []) all.push(r);
-  return all.sort((a, b) => a.index - b.index);
+  F.readsBy ||= new Map();
+  if (!F.readsBy.has(v)) {
+    const ix = index(F);
+    const all = [];
+    for (const n of new Set([v, ...(ix.clones().get(v) || [])])) for (const r of ix.reads().get(n) || []) all.push(r);
+    B.charge(F.budget, all.length * 4 + 1);
+    F.readsBy.set(v, all.sort((x, y) => x.index - y.index));
+  }
+  return F.readsBy.get(v);
+}
+
+/** The buffered values read from `name`, one Set per name. */
+function bufsOf(F, name) {
+  F.bufsBy ||= new Map();
+  if (!F.bufsBy.has(name)) F.bufsBy.set(name, new Set(index(F).bufs().get(name) || []));
+  return F.bufsBy.get(name);
 }
 
 function bufferingFindings(F, vars) {
   const hits = [];
   for (const { name: v, at } of vars) {
-    for (const m of readsOf(F, v)) {
-      if (F.budget.n < 0) return hits;
-      if (m.index < at || guarded(F, at, m.index, v)) continue;
-      const bufs = new Set(index(F).bufs().get(m.name) || []);
-      if (!forwardedAfter(F, m.index, v, m.kind, bufs)) continue;
+    const reads = readsOf(F, v);
+    let lo = 0;
+    let hi = reads.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (reads[mid].index < at) lo = mid + 1; else hi = mid; }
+    B.charge(F.budget, 32 - Math.clz32(reads.length) + 1);
+    for (let k = lo; k < reads.length; k += 1) {
+      const m = reads[k];
+      if (guarded(F, at, m.index, v)) continue;
+      if (!forwardedAfter(F, m.index, v, m.kind, m.name, bufsOf(F, m.name))) continue;
       hits.push(m.index);
       break;
     }
@@ -341,18 +329,44 @@ function bufferingFindings(F, vars) {
   return hits;
 }
 
-/** Expression text of `signal` in a fetch options object, or ''. */
-function signalExpr(args) {
-  const m = /\bsignal\b\s*(:|(?=[,}]))/.exec(args);
-  if (!m) return '';
-  if (!m[1]) return 'signal';
-  let d = 0;
-  for (let i = m.index + m[0].length; i < args.length; i += 1) {
-    if ('([{'.includes(args[i])) d += 1;
-    else if (')]}'.includes(args[i]) && (d -= 1) < 0) return args.slice(m.index + m[0].length, i);
-    else if (args[i] === ',' && d === 0) return args.slice(m.index + m[0].length, i);
+const SIGNAL_RE = /\bsignal\b\s*(:|(?=[,}]))/g;
+/**
+ * Expression text of `signal` in the fetch options of the call whose `(` is at `open`, or ''. The signal
+ * keys of the function are found once, and each value's end once (review of c6daa6da: nested or unclosed
+ * fetch calls re-scanned every later call's arguments, 14 s at 2 MB). A value read to the function's end
+ * is cut at this call's `)`, which is where a scan of this call's arguments alone would have stopped.
+ */
+function signalExpr(F, open) {
+  const { own, S } = F;
+  const b = F.budget;
+  if (!F.signals) {
+    F.signals = [];
+    SIGNAL_RE.lastIndex = 0;
+    for (let m = B.exec(b, SIGNAL_RE, own); m; m = B.exec(b, SIGNAL_RE, own)) F.signals.push({ at: m.index, valueAt: m[1] ? m.index + m[0].length : -1 });
   }
-  return args.slice(m.index + m[0].length);
+  const close = S.pair[open];
+  const hiEnd = close < 0 ? own.length : close;
+  const list = F.signals;
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].at < open + 1) lo = mid + 1; else hi = mid; }
+  B.charge(b, 32 - Math.clz32(list.length) + 1);
+  const sig = list[lo];
+  if (!sig || sig.at >= hiEnd) return '';
+  if (sig.valueAt < 0) return 'signal';
+  if (sig.stop === undefined) {
+    let d = 0;
+    let i = sig.valueAt;
+    for (; i < own.length; i += 1) {
+      const c = own[i];
+      if (c === '(' || c === '[' || c === '{') d += 1;
+      else if ((c === ')' || c === ']' || c === '}') && (d -= 1) < 0) break;
+      else if (c === ',' && d === 0) break;
+    }
+    B.charge(b, i - sig.valueAt + 1);
+    sig.stop = i;
+  }
+  return B.slice(b, own, sig.valueAt, Math.min(sig.stop, hiEnd));
 }
 
 function timerUncleared(F, full, ctl) {
@@ -361,14 +375,16 @@ function timerUncleared(F, full, ctl) {
   if (!timer.name) return true;
   if (timer.checked !== undefined) return timer.checked;
   timer.checked = true;
-  if (!F.fullEncl) { F.budget.n -= full.length; F.fullEncl = enclosers(full); F.fullMemo = new Int8Array(full.length + 1); }
+  if (!F.fullEncl) { F.fullEncl = enclosers(full, F.budget); F.fullMemo = new Int8Array(full.length + 1); }
   for (const at of clearsIn(F, full).get(timer.name) || []) {
-    if (F.budget.n < 0) break;
     if (!onErrorPath(full, at, F.fullEncl, F.budget, F.fullMemo)) { timer.checked = false; break; }
   }
   return timer.checked;
 }
 
+const LOOP_RE = /(?<![\w$])(?:while|for)\s*\(/g;
+const READ_CALL = /\.read\s*\(/;
+const WRITE_CALL = /\b(?:write|enqueue|send)\s*\(/;
 /**
  * A reader loop streams onward only when the loop body itself writes, enqueues or sends each chunk. A loop
  * whose body lies inside a body already read is skipped: that body held no write (or no read), so neither
@@ -376,18 +392,16 @@ function timerUncleared(F, full, ctl) {
  */
 function readerLoopForwards(F) {
   const { own, S } = F;
-  const re = /(?<![\w$])(?:while|for)\s*\(/g;
+  const b = F.budget;
   let outer = [-1, -1];
-  for (let m = re.exec(own); m; m = re.exec(own)) {
-    if (F.budget.n < 0) return false;
-    F.budget.n -= 4;
+  LOOP_RE.lastIndex = 0;
+  for (let m = B.exec(b, LOOP_RE, own); m; m = B.exec(b, LOOP_RE, own)) {
     const close = S.pair[m.index + m[0].length - 1];
     if (close < 0) continue;
     const [s, e] = statementRange(F, close + 1);
     if (s >= outer[0] && e <= outer[1]) continue;
-    const body = own.slice(s, e + 1);
-    F.budget.n -= body.length;
-    if (/\.read\s*\(/.test(body) && /\b(?:write|enqueue|send)\s*\(/.test(body)) return true;
+    const body = B.slice(b, own, s, e + 1);
+    if (B.test(b, READ_CALL, body) && B.test(b, WRITE_CALL, body)) return true;
     if (e > outer[1]) outer = [s, e];
   }
   return false;
@@ -401,60 +415,77 @@ function streamedOnward(F, r) {
   return F.readerLoop;
 }
 
+const TIMEOUT_CALL = /AbortSignal\s*\.\s*timeout\s*\(/;
+const SIGNAL_NAME = /^([A-Za-z_$][\w$]*)(?:\.signal)?$/;
+const NEW_CONTROLLER = /new\s+AbortController\b/;
 function timeoutFindings(F, full, vars) {
   const hits = [];
-  const { own, S } = F;
+  const b = F.budget;
   for (const { name: r, callOpen } of vars) {
-    const close = S.pair[callOpen];
-    const expr = signalExpr(own.slice(callOpen + 1, close < 0 ? own.length : close)).trim();
+    const expr = B.trim(b, signalExpr(F, callOpen));
     if (!expr || !streamedOnward(F, r)) continue;
-    const timeoutish = (t) => /AbortSignal\s*\.\s*timeout\s*\(/.test(t);
-    const id = /^([A-Za-z_$][\w$]*)(?:\.signal)?$/.exec(expr);
-    let bad = timeoutish(expr);
+    const id = B.exec(b, SIGNAL_NAME, expr);
+    let bad = B.test(b, TIMEOUT_CALL, expr);
     if (!bad && id) {
       const asg = index(F).assigned().get(id[1]);
-      bad = asg !== undefined && timeoutish(asg);
-      if (!bad && asg !== undefined && /new\s+AbortController\b/.test(asg)) bad = timerUncleared(F, full, id[1]);
+      bad = asg !== undefined && B.test(b, TIMEOUT_CALL, asg);
+      if (!bad && asg !== undefined && B.test(b, NEW_CONTROLLER, asg)) bad = timerUncleared(F, full, id[1]);
     }
     if (bad) hits.push(callOpen);
   }
   return hits;
 }
 
+const MENTIONS_FETCH = /\bfetch\w*\s*\(|\bupstream\b/i;
+const MENTIONS_BODY = /AbortSignal|AbortController|\.(?:arrayBuffer|text|json|blob|bytes)\s*\(/;
+const RULES = {
+  'proxy-buffers-upstream-body': 'The upstream body is read to its end and the answer then reuses the upstream status or headers, so a text/event-stream response sends no header until the stream ends. Stream it, or hold the body only for a type and size you have checked first.',
+  'fetch-timeout-covers-stream': 'The abort timer set on this fetch stays armed while the response body is streamed onward, so every stream is cut when it fires. Time the wait for headers only (clear the timer once they arrive).',
+};
+const OK_RE = Object.fromEntries(Object.keys(RULES).map((rule) => [rule, new RegExp(`gatetest-ok:\\s*${rule}\\b`)]));
+
+function scanFile(content, rel, b, findings) {
+  if (!B.test(b, MENTIONS_FETCH, content) || !B.test(b, MENTIONS_BODY, content)) return true;
+  B.charge(b, content.length + 1);
+  const masked = maskSource(content, rel);
+  const spans = masked.length === content.length ? functionSpans(masked, b) : null;
+  if (!spans) return false;
+  const fns = ownTexts(masked, spans, b);
+  if (!fns) return false;
+  const rawLines = B.split(b, content, /\r?\n/);
+  const newlines = newlineIndex(content, b);
+  const okMemo = new Map();
+  for (const { span, base, text: own } of fns) {
+    const vars = responseVars(own, b);
+    if (!vars.length) continue;
+    const F = { own, raw: B.slice(b, content, base, base + own.length), S: structure(own, b), budget: b };
+    F.decls = declarations(F);
+    const full = B.slice(b, masked, base, span[1]);
+    const ok = (rule, l) => {
+      const key = `${rule}:${l}`;
+      if (!okMemo.has(key)) okMemo.set(key, B.test(b, OK_RE[rule], rawLines[l - 1] || ''));
+      return okMemo.get(key);
+    };
+    const add = (rule, at) => {
+      const line = lineOf(newlines, base + at);
+      if (!ok(rule, line) && !ok(rule, line - 1)) findings.push({ rule, line, message: RULES[rule] });
+    };
+    for (const at of bufferingFindings(F, vars)) add('proxy-buffers-upstream-body', at);
+    for (const at of timeoutFindings(F, full, vars)) add('fetch-timeout-covers-stream', at);
+  }
+  return true;
+}
+
 /** @returns {{ findings: {rule:string,line:number,message:string}[], notChecked: boolean }} */
 function scanProxyStream(content, rel) {
-  if (!/\bfetch\w*\s*\(|\bupstream\b/i.test(content) || !/AbortSignal|AbortController|\.(?:arrayBuffer|text|json|blob|bytes)\s*\(/.test(content)) {
-    return { findings: [], notChecked: false };
-  }
-  const masked = maskSource(content, rel);
-  const spans = masked.length === content.length ? functionSpans(masked) : null;
-  if (!spans) return { findings: [], notChecked: true };
-  const rawLines = content.split(/\r?\n/);
-  const newlines = newlineIndex(content);
+  const b = B.newBudget(content.length);
   const findings = [];
-  const budget = { n: 200 * content.length + 1e6 };
-  const fns = ownTexts(masked, spans, budget);
-  if (!fns) return { findings: [], notChecked: true };
-  for (const { span, base, text: own } of fns) {
-    const vars = responseVars(own);
-    if (!vars.length) continue;
-    const F = { own, raw: content.slice(base, base + own.length), S: structure(own), budget };
-    F.decls = declarations(F);
-    const full = masked.slice(base, span[1]);
-    const add = (rule, at, message) => {
-      const line = lineOf(newlines, base + at);
-      const ok = (l) => new RegExp(`gatetest-ok:\\s*${rule}\\b`).test(rawLines[l - 1] || '');
-      if (!ok(line) && !ok(line - 1)) findings.push({ rule, line, message });
-    };
-    for (const at of bufferingFindings(F, vars)) {
-      add('proxy-buffers-upstream-body', at, 'The upstream body is read to its end and the answer then reuses the upstream status or headers, so a text/event-stream response sends no header until the stream ends. Stream it, or hold the body only for a type and size you have checked first.');
-    }
-    for (const at of timeoutFindings(F, full, vars)) {
-      add('fetch-timeout-covers-stream', at, 'The abort timer set on this fetch stays armed while the response body is streamed onward, so every stream is cut when it fires. Time the wait for headers only (clear the timer once they arrive).');
-    }
+  try {
+    return scanFile(content, rel, b, findings) ? { findings, notChecked: false } : { findings: [], notChecked: true };
+  } catch (err) {
+    if (err instanceof B.BudgetSpent) return { findings, notChecked: true };
+    throw err;
   }
-  if (budget.n < 0) return { findings, notChecked: true };
-  return { findings, notChecked: false };
 }
 
 module.exports = { scanProxyStream };

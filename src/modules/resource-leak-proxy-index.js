@@ -7,14 +7,16 @@
  * the function's budget (`F.budget`), built on first use. Names are matched whole.
  */
 
+const B = require('./resource-leak-proxy-budget');
+
 const READS = 'arrayBuffer|text|json|blob|bytes';
 const ID = '[A-Za-z_$][\\w$]*';
 const RESP = '(?:Next)?Response';
 
 /** Offsets of every newline in `src`; `lineOf` then answers by binary search instead of re-splitting the prefix per finding. */
-function newlineIndex(src) {
+function newlineIndex(src, b) {
   const at = [];
-  for (let i = src.indexOf('\n'); i >= 0; i = src.indexOf('\n', i + 1)) at.push(i);
+  for (let i = B.indexOf(b, src, '\n'); i >= 0; i = B.indexOf(b, src, '\n', i + 1)) at.push(i);
   return at;
 }
 /** 1-based line of offset `idx`: one more than the newlines before it. */
@@ -28,9 +30,8 @@ function lineOf(newlines, idx) {
 /** name -> [values] for every `re` match (name in group `key`, value from `val(m)`), in source order: one pass. */
 function groupBy(F, re, key, val) {
   const out = new Map();
-  F.budget.n -= F.own.length;
   re.lastIndex = 0;
-  for (let m = re.exec(F.own); m; m = re.exec(F.own)) {
+  for (let m = B.exec(F.budget, re, F.own); m; m = B.exec(F.budget, re, F.own)) {
     if (!out.has(m[key])) out.set(m[key], []);
     out.get(m[key]).push(val(m));
   }
@@ -61,12 +62,15 @@ function index(F) {
   return F.ix;
 }
 
+const CATCH_CALL_RE = /\.catch\s*$/;
+const FN_HEAD_RE = /\b(?:function\b[^{]*|=>\s*)$/;
 const ERROR_PATH_RE = /(?:\bcatch\s*(?:\([^()]*\))?|\.catch\s*\(\s*(?:\([^()]*\)|[\w$]+)\s*=>)\s*$/;
 /**
  * encl[i]: the innermost bracket opened before offset i and not closed before it, or -1. One pass with a
  * stack; a closer with nothing open is ignored, as the backward depth count it replaces ignored it.
  */
-function enclosers(t) {
+function enclosers(t, b) {
+  B.charge(b, 2 * t.length + 1);
   const encl = new Int32Array(t.length + 1);
   const stack = [];
   for (let i = 0; i <= t.length; i += 1) {
@@ -82,21 +86,19 @@ function enclosers(t) {
  * Is offset `at` of `t` inside a catch block or a .catch handler (an error path only)? Walks the enclosing
  * brackets outward. `memo` (an Int8Array over `t`: 1 error path, 2 not) keeps the verdict of every bracket
  * walked, so a second walk stops at the first bracket already judged: many clears under one deep chain cost
- * the chain once (review of 9391bebb: 410 KB took 10.4 s). Stops, without a verdict kept, once the budget is spent.
+ * the chain once (review of 9391bebb: 410 KB took 10.4 s). Every head it reads is charged to `budget`.
  */
-function onErrorPath(t, at, encl = enclosers(t), budget = { n: Infinity }, memo = null) {
+function onErrorPath(t, at, encl, budget, memo = null) {
   const walked = [];
   let verdict = false;
   for (let i = encl[at]; i >= 0; i = encl[i]) {
     if (memo && memo[i]) { verdict = memo[i] === 1; break; }
-    if (budget.n < 0) return false;
-    budget.n -= 120;
     walked.push(i);
     const c = t[i];
-    const head = t.slice(Math.max(0, i - 120), i);
-    if (c === '{' && ERROR_PATH_RE.test(head)) { verdict = true; break; }
-    if (c === '(' && /\.catch\s*$/.test(head)) { verdict = true; break; }
-    if (c === '{' && /\b(?:function\b[^{]*|=>\s*)$/.test(head)) break;
+    const head = B.slice(budget, t, Math.max(0, i - 120), i);
+    if (c === '{' && B.test(budget, ERROR_PATH_RE, head)) { verdict = true; break; }
+    if (c === '(' && B.test(budget, CATCH_CALL_RE, head)) { verdict = true; break; }
+    if (c === '{' && B.test(budget, FN_HEAD_RE, head)) break;
   }
   if (memo) for (const i of walked) memo[i] = verdict ? 1 : 2;
   return verdict;
@@ -111,14 +113,13 @@ function timerIndex(F) {
   const { own, S } = F;
   const firstFor = new Map();
   TIMER_RE.lastIndex = 0;
-  for (let m = TIMER_RE.exec(own); m; m = TIMER_RE.exec(own)) {
+  for (let m = B.exec(F.budget, TIMER_RE, own); m; m = B.exec(F.budget, TIMER_RE, own)) {
     const open = m.index + m[0].length - 1;
     const close = S.pair[open];
     if (close < 0) continue;
-    const args = own.slice(open, close);
-    F.budget.n -= args.length;
+    const args = B.slice(F.budget, own, open, close);
     ABORT_RE.lastIndex = 0;
-    for (let a = ABORT_RE.exec(args); a; a = ABORT_RE.exec(args)) if (!firstFor.has(a[1])) firstFor.set(a[1], { name: m[1] });
+    for (let a = B.exec(F.budget, ABORT_RE, args); a; a = B.exec(F.budget, ABORT_RE, args)) if (!firstFor.has(a[1])) firstFor.set(a[1], { name: m[1] });
   }
   return firstFor;
 }
@@ -126,10 +127,9 @@ function timerIndex(F) {
 /** timer name -> offsets of its clearTimeout calls in `full`, one pass per function. */
 function clearsIn(F, full) {
   if (F.clears) return F.clears;
-  F.budget.n -= full.length;
   F.clears = new Map();
   CLEAR_RE.lastIndex = 0;
-  for (let c = CLEAR_RE.exec(full); c; c = CLEAR_RE.exec(full)) {
+  for (let c = B.exec(F.budget, CLEAR_RE, full); c; c = B.exec(F.budget, CLEAR_RE, full)) {
     if (!F.clears.has(c[1])) F.clears.set(c[1], []);
     F.clears.get(c[1]).push(c.index);
   }
@@ -160,8 +160,7 @@ function assignments(F) {
   const out = new Map();
   const { own } = F;
   ASSIGN_RE.lastIndex = 0;
-  for (let m = ASSIGN_RE.exec(own); m; m = ASSIGN_RE.exec(own)) {
-    F.budget.n -= m[0].length;
+  for (let m = B.exec(F.budget, ASSIGN_RE, own); m; m = B.exec(F.budget, ASSIGN_RE, own)) {
     if (!out.has(m[1])) out.set(m[1], m[2]);
     ASSIGN_RE.lastIndex = m.index + m[1].length; // an assignment inside this one's value is still seen
   }

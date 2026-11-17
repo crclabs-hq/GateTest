@@ -23,6 +23,8 @@
 
 'use strict';
 
+const B = require('./resource-leak-proxy-budget');
+
 const UNKNOWN = Symbol('unknown');
 const RESP = Symbol('upstream-response');
 const HEADERS = Symbol('upstream-headers');
@@ -33,16 +35,20 @@ const MAX_DEPTH = 6;
 const PUNCT = ['?.', '===', '!==', '==', '!=', '<=', '>=', '&&', '||', '??', '!', '<', '>', '(', ')', '[', ']', '.', ',', '+', '-', '?', ':'];
 const OPERAND_BEFORE = new Set(['(', ',', '!', '&&', '||', '??', '?', ':', '===', '!==', '==', '!=', '<', '>', '<=', '>=', '+', '-']);
 
+const REGEX_LITERAL = /^\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/[gimsuy]*/;
+const NUMBER = /^(?:\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)/i;
+const IDENT = /^[A-Za-z_$][\w$]*/;
+
 /** Tokens of an expression, or null when it holds anything outside the grammar. */
-function tokenize(src) {
+function tokenize(src, b) {
   const out = [];
   let i = 0;
   while (i < src.length) {
     if (out.length > MAX_TOKENS) return null;
     const ch = src[i];
-    if (/\s/.test(ch)) { i += 1; continue; }
-    if (src.startsWith('//', i)) { const nl = src.indexOf('\n', i); i = nl < 0 ? src.length : nl; continue; }
-    if (src.startsWith('/*', i)) { const e = src.indexOf('*/', i + 2); if (e < 0) return null; i = e + 2; continue; }
+    if (/\s/.test(src[i])) { i += 1; continue; }
+    if (B.startsWith(b, src, '//', i)) { const nl = B.indexOf(b, src, '\n', i); i = nl < 0 ? src.length : nl; continue; }
+    if (B.startsWith(b, src, '/*', i)) { const e = B.indexOf(b, src, '*/', i + 2); if (e < 0) return null; i = e + 2; continue; }
     if (ch === '"' || ch === "'" || ch === '`') {
       let j = i + 1; let s = '';
       while (j < src.length && src[j] !== ch) {
@@ -56,15 +62,15 @@ function tokenize(src) {
     if (ch === '/' && (out.length === 0 || OPERAND_BEFORE.has(out[out.length - 1].t))) {
       // A regex literal from the scanned file is never compiled (no repository text becomes a pattern):
       // its value is UNKNOWN, so a guard that rests on it protects nothing.
-      const r = /^\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/[gimsuy]*/.exec(src.slice(i, i + 300));
+      const r = B.exec(b, REGEX_LITERAL, B.slice(b, src, i, i + 300));
       if (!r) return null;
       out.push({ t: 'lit', v: UNKNOWN }); i += r[0].length; continue;
     }
-    const num = /^(?:\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)/i.exec(src.slice(i, i + 40));
-    if (num) { out.push({ t: 'lit', v: Number(num[0].replace(/_/g, '')) }); i += num[0].length; continue; }
-    const id = /^[A-Za-z_$][\w$]*/.exec(src.slice(i, i + 200));
+    const num = B.exec(b, NUMBER, B.slice(b, src, i, i + 40));
+    if (num) { out.push({ t: 'lit', v: Number(B.replace(b, num[0], /_/g, '')) }); i += num[0].length; continue; }
+    const id = B.exec(b, IDENT, B.slice(b, src, i, i + 200));
     if (id) { out.push({ t: 'id', v: id[0] }); i += id[0].length; continue; }
-    const p = PUNCT.find((q) => src.startsWith(q, i));
+    const p = PUNCT.find((q) => B.startsWith(b, src, q, i));
     if (!p) return null;
     out.push({ t: p }); i += p.length;
   }
@@ -90,11 +96,9 @@ function streamTruth(src, env, depth = 0) {
 
 function evaluate(src, env, depth) {
   if (depth > MAX_DEPTH) return UNKNOWN;
-  if (env.budget) {
-    env.budget.n -= src.length + 16; // + 16: a call costs more than its characters (tokens, closures)
-    if (env.budget.n < 0) return UNKNOWN;
-  }
-  const toks = tokenize(src);
+  const b = env.budget || { n: Infinity };
+  B.charge(b, src.length + 16); // + 16: a call costs more than its characters (tokens, closures)
+  const toks = tokenize(src, b);
   if (!toks || !toks.length) return UNKNOWN;
   let k = 0;
   const peek = () => (toks[k] ? toks[k].t : null);
