@@ -338,8 +338,7 @@ export async function POST(req: NextRequest) {
   // themselves not-checked when it's absent rather than fabricating a pass.
   // A failed fetch here is not fatal.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { fetchLivePage, applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
-    fetchLivePage: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+  const { applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
     applyLiveScanConfig: (
       gt: { config: ({ set?: (k: string, v: unknown) => void; data?: Record<string, unknown> } & Record<string, unknown>) | undefined | null },
       args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
@@ -349,7 +348,12 @@ export async function POST(req: NextRequest) {
   // it), and the fetch is raced against the deadline as well: a dead page
   // costs one page's timeout, and a fetch that ignores its abort signal
   // cannot eat the budget either.
-  const fetchedPage = await deadline.raceOr(fetchLivePage(targetUrl, { timeoutMs: perPageMs }), null);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { fetchLivePageUnderDeadline } = require("@/app/lib/live-scan-deadline") as {
+    fetchLivePageUnderDeadline: (targetUrl: string, opts?: { deadline?: unknown; timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+  };
+  // The deadline's expiry aborts the read itself (not just the wait for it).
+  const fetchedPage = await fetchLivePageUnderDeadline(targetUrl, { deadline, timeoutMs: perPageMs });
   // Did the scan see the page's CONTENT, or an empty client-rendered shell?
   // srcdoc and same-origin static iframes are inlined (guarded, capped); what
   // needs JavaScript is reported not-inspected, never graded as clean. Rendering

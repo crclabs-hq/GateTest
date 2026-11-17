@@ -1,0 +1,123 @@
+{
+  "generatedAt": "2026-11-13T07:42:11.965Z",
+  "inputs": {
+    "sessionFixCount": 76,
+    "fixAttemptCount": 0,
+    "mcpEventCount": 0
+  },
+  "notChecked": [
+    {
+      "input": "fix-attempts",
+      "reason": "/home/bun/.gatetest/telemetry/fix-attempts.jsonl does not exist, so nothing was read from it"
+    },
+    {
+      "input": "mcp-telemetry",
+      "reason": "/home/bun/.gatetest/mcp-telemetry.jsonl does not exist, so nothing was read from it"
+    }
+  ],
+  "fixtureRecordsExcluded": {
+    "count": 0,
+    "keys": {}
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "auth-bypass",
+      "count": 11
+    },
+    {
+      "module": "precision",
+      "count": 7
+    },
+    {
+      "module": "test-integrity",
+      "count": 6
+    },
+    {
+      "module": "pentest-gate",
+      "count": 5
+    },
+    {
+      "module": "report",
+      "count": 4
+    },
+    {
+      "module": "flaky-tests",
+      "count": 2
+    },
+    {
+      "module": "stream-decode-stall",
+      "count": 2
+    },
+    {
+      "module": "cveFeed",
+      "count": 2
+    },
+    {
+      "module": "lint",
+      "count": 2
+    },
+    {
+      "module": "n-plus-one",
+      "count": 2
+    }
+  ],
+  "topRuleKeysByAttempts": [],
+  "recurringSubjects": [],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "null": {
+        "attempts": 0,
+        "successes": 0
+      }
+    },
+    "total": 0,
+    "claudeShare": 0,
+    "deterministicShare": 0
+  },
+  "mcpUsage": {
+    "totalCalls": 0,
+    "tools": [],
+    "neverCalled": [
+      "scan_local",
+      "scan_url",
+      "check_health",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": [
+    {
+      "kind": "investigate-module",
+      "module": "auth-bypass",
+      "reason": "11 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "precision",
+      "reason": "7 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "test-integrity",
+      "reason": "6 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    }
+  ]
+}

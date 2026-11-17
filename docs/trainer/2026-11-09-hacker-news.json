@@ -1,0 +1,34 @@
+{
+  "generatedAt": "2026-11-09T03:13:14.051Z",
+  "windowHours": 24,
+  "notChecked": [],
+  "summary": {
+    "totalUniqueHits": 0,
+    "searchHitsDiscarded": 0,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 0,
+      "SonarQube": 0,
+      "Semgrep": 0,
+      "CodeQL": 0,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 0
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [],
+    "SonarQube": [],
+    "Semgrep": [],
+    "CodeQL": [],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": []
+  },
+  "painPoints": [],
+  "actionItems": []
+}

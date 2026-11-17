@@ -275,7 +275,7 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('timeout -k 30 "$CAP" node scripts/determinism-check.js', 'node scripts/determinism-check.js'), /Determinism is not wrapped in timeout/],
       [text.replace('BUDGET_MIN=55', 'BUDGET_MIN=60'), /BUDGET_MIN \(60\) is not the job's timeout-minutes \(55\)/],
       [text.replace('RESERVE_MIN=10', 'RESERVE_MIN=4'), /keeps 4 minutes, less than the upload's 3 plus 2/],
-      [text.replace('        timeout-minutes: 3\n        uses: actions/upload-artifact@v4', '        uses: actions/upload-artifact@v4'), /Upload evidence has no timeout-minutes/],
+      [text.replace(/        timeout-minutes: 3\n(        uses: actions\/upload-artifact@)/, '$1'), /Upload evidence has no timeout-minutes/],
       [text.replace('if ! timeout -k 30 600 npm ci', 'if ! npm ci'), /npm ci --ignore-scripts under a timeout/],
       [text.replace('            if grep -q "^$key:" "$NC"; then return 0; fi\n', ''), /counts a part twice/],
       [text.replace('      - name: Collect evidence\n        if: always()\n        run: |\n          set -o pipefail\n', '      - name: Collect evidence\n        if: always()\n        run: |\n'), /Collect evidence pipes without set -o pipefail/],

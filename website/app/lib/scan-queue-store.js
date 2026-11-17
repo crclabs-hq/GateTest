@@ -771,6 +771,50 @@ async function markFailed(id, error, willRetry, sql, opts = {}) {
 }
 
 /**
+ * Re-queue a job ONCE because its scan came back read-partial from the git host
+ * for the deadline alone (transient). Same row, same slot release as a retried
+ * failure; `next_run_at` is the first backoff step. The one-retry bound is
+ * durable in `metadata.readRetry` (no new column): the worker reads it on the
+ * next claim and never asks again. Refuses (updated:false, retried:false) when
+ * the row already carries the marker or has used every attempt, so it cannot loop.
+ *
+ * @param {number} id
+ * @param {string} cause   the read status that caused it (e.g. 'deadline')
+ * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
+ * @returns {Promise<{updated:boolean, stale:boolean, retried:boolean}>}
+ */
+async function requeueForReadRetry(id, cause, sql, opts = {}) {
+  if (!sql || typeof sql !== 'function') throw new Error('requeueForReadRetry: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('requeueForReadRetry: id is required');
+  const claimed = claimAttempts(opts && opts.claim, 'requeueForReadRetry');
+  const marker = JSON.stringify({ count: 1, cause: String(cause || 'deadline').slice(0, 40), at: new Date().toISOString() });
+  const backoffSec = RETRY_BACKOFF_SECONDS[0];
+  const rows = await sql`
+    WITH moved AS (
+      UPDATE scan_queue
+      SET status = 'queued',
+          last_error = ${'read-partial: ' + String(cause || 'deadline').slice(0, 40)},
+          next_run_at = NOW() + (${backoffSec} || ' seconds')::interval,
+          metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('readRetry', ${marker}::jsonb)
+      WHERE (${claimed}::int IS NULL OR (status = 'running' AND attempts = ${claimed}::int))
+        AND id = ${id}
+        AND attempts < ${MAX_ATTEMPTS}::int
+        AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'readRetry')
+      RETURNING id, attempts
+    ), released AS (
+      UPDATE scan_slots s
+      SET job_id = NULL, attempts = NULL, claimed_at = NULL
+      FROM moved
+      WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+    )
+    SELECT id FROM moved
+  `;
+  const retried = Array.isArray(rows) && rows.length > 0;
+  return { ...writeOutcome(rows, id, claimed, 'requeueForReadRetry'), retried };
+}
+
+/**
  * Mark a job as executed but honestly unable to be checked — Doctrine #1's
  * third state (clean / found / not checked), the terminal state added for
  * KI #113 Phase 2. Used for `api`-host rows whose target needs a capability
@@ -1211,6 +1255,7 @@ module.exports = {
   recordCallbackDelivery,
   markDone,
   markFailed,
+  requeueForReadRetry,
   markNotChecked,
   deadLetter,
   getQueueDepth,

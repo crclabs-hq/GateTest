@@ -64,7 +64,8 @@ interface CallbackArgs {
   /** public | private | "not checked": what the signed webhook stated (GT-D.7). */
   repoVisibility?: string;
   scanResult: unknown;
-
+  /** The worker re-queued this job once for a deadline-partial read: post pending, not error. */
+  readRetrying?: boolean;
 }
 
 /** Three-state delivery the worker records: delivered / undelivered (with the host's status) / not_configured. */
@@ -105,6 +106,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       pullRequestNumber: args.pullRequestNumber ?? null,
       repoVisibility: args.repoVisibility,
       scanResult: args.scanResult as object,
+      readRetrying: args.readRetrying === true,
       dbAdminOrgs,
       ...(appToken ? { token: appToken } : {}),
     });
@@ -117,6 +119,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       sha: args.sha,
       ref: args.ref ?? undefined,
       scanResult,
+      readRetrying: args.readRetrying === true,
     });
     let delivery: Delivery["delivery"] = hook.sent
       ? "delivered"
@@ -130,7 +133,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
     const parts = args.repository.split("/");
     if (parts.length === 2) {
       try {
-        const verdict = computeGateVerdict(scanResult, "strict");
+        const verdict = computeGateVerdict(scanResult, "strict", { readRetrying: args.readRetrying === true });
         const res = await retryTransient(() => postGluecronStatus(
           parts[0], parts[1], args.sha, verdict.state, "gatetest / scan",
           String(verdict.reason || "").slice(0, 140), "", `${siteUrl()}/scan/status`,
@@ -147,7 +150,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       // Host parity (move 7, 2026-10-15): a GitHub PR got the ranked,
       // single, updated-in-place GateTest comment; a Gluecron PR got none.
       // Same renderer (enforcing verdict, like the hook), same upsert.
-      if (typeof args.pullRequestNumber === "number" && args.pullRequestNumber > 0) {
+      if (args.readRetrying !== true && typeof args.pullRequestNumber === "number" && args.pullRequestNumber > 0) {
         await postGluecronPrComment(parts[0], parts[1], args.pullRequestNumber, args.repository, args.sha, scanResult);
       }
     }
