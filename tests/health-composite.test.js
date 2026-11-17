@@ -123,6 +123,25 @@ describe('health-composite: control pairs', () => {
     assert.deepStrictEqual(v.failing, ['ai']);
   });
 
+  it('queue backlog with a draining worker answers 200; a real stall answers 503', () => {
+    const { _mappers } = require('../website/app/lib/public-status.js');
+    const now = Date.now();
+    const stats = { queued: 12, running: 2, done: 0, dead: 0, oldest_queued_age_s: 1000 };
+    const toStatus = { operational: 'ok', unknown: 'unknown', degraded: 'degraded', down: 'down' };
+    const probe = (lastMs) => {
+      const w = _mappers.mapScanWorker({ lastActivityAt: new Date(now - lastMs).toISOString() }, stats, now);
+      return { status: toStatus[w.state], latencyMs: 5, reason: w.detail };
+    };
+    const busy = green();
+    busy.queue = probe(30 * 1000);
+    assert.strictEqual(busy.queue.status, 'degraded');
+    assert.strictEqual(httpStatusOf(composeHealth(busy)), 200);
+    const stalled = green();
+    stalled.queue = probe(1200 * 1000);
+    assert.strictEqual(stalled.queue.status, 'down');
+    assert.strictEqual(httpStatusOf(composeHealth(stalled)), 503);
+  });
+
   it('production 2026-10-07: required queue degraded + ai unknown → ok:false, status degraded, HTTP 200', () => {
     // Live body that day: {"ok":true,"status":"degraded","failing":["queue","ai"]}
     // — a monitor reading `.ok` saw green while two REQUIRED checks were not ok.
