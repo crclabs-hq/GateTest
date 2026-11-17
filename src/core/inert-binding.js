@@ -25,6 +25,7 @@ const { STATIC_LITERAL } = require('./static-literal');
 const { sanitisedKind, holeIsSanitised } = require('./sql-sanitizers');
 const { splitTopLevel } = require('./source-strip');
 const { isNumericExpr } = require('./numeric-binding');
+const { nameIsBound } = require('./binding-hygiene');
 
 const LOOKBACK = 150;
 const MAX_DEPTH = 4;
@@ -285,7 +286,11 @@ function visibleConstInit(rawLines, maskedLines, at, ident) {
     const code = maskedLines[l] || '';
     if (level === min && word.test(code) && !onlyInTemplateHoles(code, word)) {
       const m = decl.exec(rawLines[l] || '');
-      return m && m[1] === 'const' && declIsComplete(rawLines, maskedLines, l) ? { expr: m[2], line: l } : null;
+      if (!m || m[1] !== 'const' || !declIsComplete(rawLines, maskedLines, l)) return null;
+      // Any other mention between the declaration and the use (a multi-line destructuring or a
+      // parameter of a nested function that rebinds the name) and the declaration is not trusted.
+      const between = maskedLines.slice(l + 1, at).join('\n').replace(new RegExp(`\\$\\{\\s*${esc(ident)}\\s*\\}`, 'g'), ' ');
+      return word.test(between) ? null : { expr: m[2], line: l };
     }
     for (let k = code.length - 1; k >= 0; k -= 1) {
       if (code[k] === '}') level += 1;
@@ -309,9 +314,12 @@ function bindingSanitisedKind(rawLines, maskedLines, at, ident) {
  * Is `expr` (as read on line `at`) always a number: `parseInt(..)`, a const bound to one, or a call to a
  * helper whose every return is one (src/core/numeric-binding.js)? `helper(name)` resolves a callee's source.
  */
+const fileText = new WeakMap();
 function exprIsNumeric(rawLines, maskedLines, at, expr, helper = () => null, depth = 0) {
+  if (!fileText.has(maskedLines)) fileText.set(maskedLines, maskedLines.join('\n'));
   const env = {
     helper,
+    shadowed: (id) => nameIsBound(fileText.get(maskedLines), id),
     ident: (id) => {
       const d = depth < MAX_DEPTH && visibleConstInit(rawLines, maskedLines, at, id);
       return Boolean(d) && exprIsNumeric(rawLines, maskedLines, d.line, d.expr, helper, depth + 1);
