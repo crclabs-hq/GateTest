@@ -1,4 +1,5 @@
 'use strict';
+const { merjaxEnv } = require('../../src/core/git-host-config');
 
 /**
  * forge-rest — the ONE minimal REST client the bot workflows use to talk to
@@ -11,7 +12,7 @@
  *   GITHUB_API_URL      REST base. Gluecron steps get `<server>/api/v3`
  *                       (src/lib/workflow-token.ts workflowTokenApiEnv);
  *                       unset means GitHub, `https://api.github.com`.
- *   GLUECRON_API_URL    Gluecron's native `/api/v2`, set on the same steps.
+ *   MERJAX_API_URL      (alias GLUECRON_API_URL) Merjax's native `/api/v2`, set on the same steps.
  *                       Label creation and workflow dispatch go here: the
  *                       job token's `/api/v3` allowlist has neither (V3_RULES
  *                       in workflow-token.ts), `/api/v2` has both. Unset means
@@ -57,7 +58,7 @@ function resolveConfig(env = process.env) {
   const rawToken = env.GITHUB_TOKEN || env.GH_TOKEN || '';
   return {
     api,
-    native: trimSlash(env.GLUECRON_API_URL || api),
+    native: trimSlash(merjaxEnv('API_URL', env) || api),
     token: isPlaceholder(rawToken) ? '' : rawToken,
     repo: env.GITHUB_REPOSITORY || '',
     isDefaultHost: api === DEFAULT_API,

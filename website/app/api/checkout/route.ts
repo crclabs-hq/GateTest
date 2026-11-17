@@ -151,7 +151,7 @@ export async function POST(req: NextRequest) {
     // paid for and then failed by the worker.
     if (!input.repoUrl || !parseHostedRepoUrl(input.repoUrl)) {
       return NextResponse.json(
-        { error: "A valid GitHub or Gluecron repository URL is required" },
+        { error: "A valid GitHub or Merjax repository URL is required" },
         { status: 400 }
       );
     }

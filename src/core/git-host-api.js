@@ -43,7 +43,7 @@ function baseOf(url) {
 }
 
 /**
- * The web URL of the git host (`https://github.com`, `https://gluecron.com`),
+ * The web URL of the git host (`https://github.com`, `https://merjax.com`),
  * or null when the job does not say.
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {string|null}
