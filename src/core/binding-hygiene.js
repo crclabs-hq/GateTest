@@ -16,8 +16,33 @@ const word = (n) => `(?<![\\w$.])${esc(n)}(?![\\w$])`;
  */
 function nameIsBound(masked, name) {
   const n = esc(name);
+  if (builtinWritten(masked, name)) return true;
   if (new RegExp(`\\b(?:function|class|const|let|var|import|catch)\\s*\\*?\\s*\\(?\\s*${n}\\b`).test(masked)) return true;
   return new RegExp(`${word(name)}(?!\\s*[(.])`).test(masked);
+}
+
+const GLOBALS = 'globalThis|window|global|self';
+const ASSIGN = '(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?![=>])';
+
+/**
+ * Any WRITE to `name` or to what hangs off it: `<global>.name =`, `<global>[..] =`, `name.member =`
+ * (any assignment operator), `name[..] =`, `delete name...`, and `Object.defineProperty/-ies/assign/
+ * setPrototypeOf` or `Reflect.set/defineProperty/setPrototypeOf/deleteProperty` aimed at `name`,
+ * `name.prototype` or a global object. Strings are blanked in masked text, so a bracket key is read as
+ * "some key". Over-reports (a member write on `Math` that changes nothing): the finding stands.
+ */
+function builtinWritten(masked, name) {
+  const n = esc(name);
+  const reach = `(?:(?:${GLOBALS})\\s*\\.\\s*)?${n}`;
+  const writes = [
+    `(?<![\\w$])(?:${GLOBALS})\\s*(?:\\.\\s*${n}\\b|\\[[^\\]]*\\])\\s*${ASSIGN}`,
+    `(?<![\\w$.])${n}\\s*(?:\\.\\s*[\\w$]+|\\[[^\\]]*\\])+\\s*${ASSIGN}`,
+    `(?<![\\w$])${reach}\\s*\\.\\s*[\\w$]+\\s*\\.\\s*[\\w$]+\\s*${ASSIGN}`,
+    `\\bdelete\\s+${reach}\\b`,
+    `\\bdelete\\s+(?:${GLOBALS})\\s*\\[`,
+    `\\b(?:Object\\s*\\.\\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)|Reflect\\s*\\.\\s*(?:set|defineProperty|setPrototypeOf|deleteProperty))\\s*\\(\\s*(?:(?:${GLOBALS})\\b|${n}\\b)`,
+  ];
+  return writes.some((w) => new RegExp(w).test(masked));
 }
 
 /** Index of the bracket closing the `{`/`[` at `open`, or -1. */

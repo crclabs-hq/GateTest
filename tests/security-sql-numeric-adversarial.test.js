@@ -110,4 +110,29 @@ describe('SQL splice — the clean twin of each shape stays quiet', () => {
   it('the built-ins left alone', () => {
     assert.deepStrictEqual(scan({ 'src/a.js': viaConst('Math.min(parseInt(req.query.l, 10), 100)') }), []);
   });
+  it('a plain Math.max(Number(x), 1) read', () => {
+    assert.deepStrictEqual(scan({ 'src/a.js': viaConst('Math.max(Number(req.query.l), 1)') }), []);
+  });
+});
+
+describe('SQL splice — a WRITE to a built-in or its members clears nothing (second review)', () => {
+  const writes = {
+    'globalThis.Number =': ['globalThis.Number = (x) => x;', 'Number(req.query.l)'],
+    'window.parseInt =': ['window.parseInt = (x) => x;', 'parseInt(req.query.l)'],
+    'Math.max =': ['Math.max = (x) => x;', 'Math.max(req.query.l, 1)'],
+    'delete Math.max then assign': ['delete Math.max;\nMath.max = (x) => x;', 'Math.max(req.query.l, 1)'],
+    'delete Math.max alone': ['delete Math.max;', 'Math.max(req.query.l, 1)'],
+    'Object.defineProperty(globalThis, ...)': ['Object.defineProperty(globalThis, "parseInt", { value: (x) => x });', 'parseInt(req.query.l)'],
+    'Object.assign(Math, ...)': ['Object.assign(Math, { max: (x) => x });', 'Math.max(req.query.l, 1)'],
+    'Math["max"] =': ['Math["max"] = (x) => x;', 'Math.max(req.query.l, 1)'],
+    'Reflect.set(Math, ...)': ['Reflect.set(Math, "max", (x) => x);', 'Math.max(req.query.l, 1)'],
+    'global.parseFloat +=': ['global.parseFloat = (x) => x;', 'parseFloat(req.query.l)'],
+    'self["Number"] =': ['self["Number"] = (x) => x;', 'Number(req.query.l)'],
+    'Number.prototype.valueOf =': ['Number.prototype.valueOf = () => "1; DROP";', 'Number(req.query.l)'],
+    'Object.setPrototypeOf(Math, ...)': ['Object.setPrototypeOf(Math, { max: (x) => x });', 'Math.max(req.query.l, 1)'],
+    'Object.defineProperties(window, ...)': ['Object.defineProperties(window, { Number: { value: (x) => x } });', 'Number(req.query.l)'],
+  };
+  for (const [label, [pre, expr]] of Object.entries(writes)) {
+    it(label, () => assert.strictEqual(scan({ 'src/a.js': `${pre}\n${viaConst(expr)}` }).length, 1));
+  }
 });
