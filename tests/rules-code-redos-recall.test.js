@@ -241,7 +241,7 @@ describe('round 4 B1-B3: what the probes cannot tell apart keeps main\'s finding
     ['a.js', 'const r = /(?:[^\\n]+)+[^\u00a0]/;\n'],
     ['a.js', 'const r = /(?:[!\u212a]+)+\\B/iu;\n'],
   ]) {
-    it(`errors on ${JSON.stringify(code.trim().split('\n').pop())}`, async () => {
+    it(`errors on ${JSON.stringify(code.trim().split(/\r?\n/).pop())}`, async () => {
       assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
     });
   }
@@ -383,7 +383,7 @@ describe('round 6: constructs the model does not implement in full keep main\'s 
     ['a.js', '/(?:[\\d--5]+)+(?!\\d)/v.test(s);\n'],
     ['a.js', '/(?:[\\w--k]+)+(?!\\w)/v.test(s);\n'],
   ]) {
-    it(`errors on ${JSON.stringify(code.trim().split('\n').pop())}`, async () => {
+    it(`errors on ${JSON.stringify(code.trim().split(/\r?\n/).pop())}`, async () => {
       assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
     });
   }
@@ -420,7 +420,7 @@ describe('round 7: only a direct pattern made of allowlisted tokens may be repor
     // mutation M5 (\p{..} not marked) has no catastrophic case of its own; \p is outside the allowlist
     ['a.js', '/^(?:[a-z]+)+(?!\\p{L})/u.test(s);\n'],
   ]) {
-    it(`errors on ${JSON.stringify(code.trim().split('\n').pop())}`, async () => {
+    it(`errors on ${JSON.stringify(code.trim().split(/\r?\n/).pop())}`, async () => {
       assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
     });
   }
@@ -437,4 +437,49 @@ describe('round 7: only a direct pattern made of allowlisted tokens may be repor
   it('a re.* call with a flags argument (not read) keeps main\'s finding', async () => {
     assert.deepStrictEqual((await scan('a.py', "import re\nre.search(r'(?:[0-9]+)+', s, re.I)\n")).hits, ['error']);
   });
+});
+
+// Review f12ff098 (round 8): a verdict that found something, even "only" polynomial, is not a proof of safety. Each row
+// cost seconds at n=300..3000 in V8 or CPython while head reported nothing.
+describe('round 8 H1: a polynomial or incomplete verdict keeps main\'s finding', () => {
+  for (const [file, code] of [
+    ['a.js', '/\\d*\\.?\\d*e(\\d+)+/.test(s);\n'],
+    ['a.js', '/(?:[0-9]+)+|[a-z]*[a-z]*$/.test(s);\n'],
+    ['a.js', '/\\w*\\w*\\w*!(\\w+)*/.test(s);\n'],
+    ['a.js', '/\\d+\\d+x(\\d+)*/.test(s);\n'],
+    ['a.js', '/[ab]*[a]*[b]*c(\\d+)+/.test(s);\n'],
+    ['a.js', '/(?:[a-z]+){2}(?:[a-z]+){2}!(\\d+)+/.test(s);\n'],
+    ['a.js', '/^(?:[a-z]+){2}(?:[a-z]+){2}!(\\d+)+/.test(s);\n'],
+    ['a.js', '/^[a-z]*[a-z]*[a-z]*!(\\w+)+/.test(s);\n'],
+    ['a.py', "import re\nre.search(r'[a-z]*[a-z]*[a-z]*!([0-9]+)+', s)\n"],
+    ['a.py', "import re\nre.search(r'[0-9]*[0-9]*x([0-9]+)+', s)\n"],
+    ['a.js', '/(?:a(?:[a-z]{1,}1|a*?|[0-9]1{1,}a{1,}){2}ab{1,}|x{2})+b(?:\\d+)+/.test(s);\n'],
+    ['a.js', '/(?:[a-z]{1,}(?:\\w?|\\w{1,}\\w[a-z]{1,})?)?[a-c]*?\\w{2}([ab]+)+/.test(s);\n'],
+  ]) {
+    it(`errors on ${JSON.stringify(code.trim().split(/\r?\n/).pop())}`, async () => {
+      assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
+    });
+  }
+});
+
+describe('round 8: the flag check and the \\s exclusion each hold at module level (mutations M1, M3b)', () => {
+  it('a direct literal under /i keeps main\'s finding', async () => {
+    assert.deepStrictEqual((await scan('a.js', '/(\\d+)+/i.test(s);\n')).hits, ['error']);
+  });
+  it('a direct literal with \\s keeps main\'s finding', async () => {
+    assert.deepStrictEqual((await scan('a.js', '/(\\s+)+/.test(s);\n')).hits, ['error']);
+  });
+});
+
+describe('round 8 known limits made cheap to close: flags through *args, the regex module, a shadowed RegExp', () => {
+  for (const [file, code] of [
+    ['a.py', "import re\nre.search(r'([a-z]+)+', *args)\n"],
+    ['a.py', "import re\nre.search(r'([a-z]+)+', s, **kw)\n"],
+    ['a.py', "import regex as re\nre.search(r'([a-z]+)+', s)\n"],
+    ['a.js', 'const RegExp = Wrapped;\nnew RegExp("([a-z]+)+").test(s);\n'],
+  ]) {
+    it(`keeps main's finding: ${JSON.stringify(code.trim())}`, async () => {
+      assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
+    });
+  }
 });

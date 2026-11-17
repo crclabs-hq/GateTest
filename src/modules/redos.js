@@ -74,8 +74,7 @@ const { analyzeRegex } = require('../core/regex-ambiguity');
 const { provable } = require('../core/regex-provable');
 const { UNKNOWN_TEXT } = require('../core/regex-ast');
 
-// Analysis work allowed for ONE FILE, in meter steps (src/core/regex-ast.js): a file full of hostile patterns cannot pin the scanner.
-// The largest real file used 43,742 steps in total (a jarvis-platform test) across this repo, the 330-package sample and three other repos: this is 45x that.
+// Analysis work for ONE FILE, in meter steps (src/core/regex-ast.js), so hostile patterns cannot pin the scanner: 45x the largest real file measured (43,742).
 const FILE_ANALYSIS_BUDGET = 2000000;
 const REASON_TEXT = {
   length: 'longer than 4000 characters',
@@ -88,9 +87,8 @@ const REASON_TEXT = {
   unparseable: 'not parseable',
 };
 
-// main's shape checks (before the ambiguity analysis), kept as the fallback for a pattern the analysis could NOT check
-// (unparseable, too deep, over budget): such a pattern is still counted as not checked, and it is never caught less
-// often than main caught it (review 34ddfe45). They test the pattern's text; they never build a RegExp from it.
+// main's shape checks: the fallback for a pattern the analysis could NOT check (still counted as not checked, never caught
+// less often than on main, review 34ddfe45). They test the pattern's text; they never build a RegExp from it.
 const LEGACY_SHAPES = [
   ['nested-quantifier', /\(\s*(?:\?\s*:)?(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)\s*[*+]/],
   ['nested-quantifier', /\(\?\s*:\s*(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)\s*[*+]/],
@@ -137,6 +135,8 @@ const PLAIN_STRING_RE = /^(?:[^\\]|\\\\)*$/;
 const PLAIN_FLAGS_RE = /^[dgy]*$/;
 // How many arguments after the pattern a re.* call takes before its flags.
 const PY_ARGS_BEFORE_FLAGS = { compile: 0, sub: 2, split: 1 };
+// `import regex as re` or a local `RegExp` binding changes what a call means: nothing in that file is direct
+const FOREIGN_ENGINE_RE = /^\s*(?:import\s+regex\b|from\s+regex\s+import)|\b(?:const|let|var|function|class)\s+RegExp\b|\bRegExp\s*=[^=]/m;
 
 // The argument of a call matched on the masked line, read from the raw line
 // over the same span — the finding quotes what the author wrote, not the
@@ -230,6 +230,7 @@ class RedosModule extends BaseModule {
     const isTest = this._isTestPath(rel);
     const lines = text.split(/\r?\n/);
     const masked = this._maskedLines(text, rel);
+    const foreignEngine = FOREIGN_ENGINE_RE.test(text);
     let issues = 0;
     let fileSteps = 0;
 
@@ -237,8 +238,7 @@ class RedosModule extends BaseModule {
       const line = lines[i];        // raw: the pattern text, the RegExp argument, suppressions
       const code = masked[i] || ''; // masked: where a regex literal or RegExp call really sits
 
-      // A `// redos-ok` comment on this line or the comment-only line above is honoured by the runner through
-      // src/core/foreign-markers.js (comment text only, trusted scans only, counted like every inline marker).
+      // `// redos-ok` on this line or the comment line above is honoured by the runner (src/core/foreign-markers.js).
 
       // Regex literals and RegExp / re.compile arguments, located on the
       // masked line: a pattern quoted inside another string literal is
@@ -290,8 +290,7 @@ class RedosModule extends BaseModule {
           fileSteps += plain.steps || 0;
           assumedAnchor = !plain.kind && !plain.unknown;
         }
-        // Adjacent overlapping repeats (`a*a*b`, 297 on this repo) and a bounded outer repeat of degree < 3 are quadratic at
-        // worst: analysed, not reported.
+        // Adjacent repeats (`a*a*b`, 297 on this repo) and bounded repeats of degree < 3: not reported, main's finding kept.
         if (verdict.kind && verdict.shape !== 'adjacent' && !(verdict.degree && verdict.degree < 3)) {
           const exponential = verdict.kind === 'exponential' && !verdict.uncertain;
           const shape = verdict.shape === 'alternation' ? 'overlapping-alternation' : 'nested-quantifier';
@@ -313,8 +312,8 @@ class RedosModule extends BaseModule {
           issues += 1;
           continue;
         }
-        // Below main only where proven: used directly, every token allowlisted (src/core/regex-provable.js; review 394152fe).
-        if (legacy && !(direct === true && provable(pat, python === true))) {
+        // Below main only where proven: no finding, analysis complete, used directly, allowlisted (reviews 394152fe, f12ff098).
+        if (legacy && (verdict.kind || verdict.incomplete || foreignEngine || endAnchored === true || !(direct === true && provable(pat, python === true)))) {
           legacyFinding('the analysis proves a pattern safe only when it is used directly and every token in it is modelled exactly');
           continue;
         }
@@ -377,8 +376,7 @@ class RedosModule extends BaseModule {
     const ctorRe = /\b(?:new\s+)?RegExp\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = ctorRe.exec(code)) !== null) {
       const arg = this._patternArgument(code, line, m, false);
-      // '' (no second argument), the letters of a constant string (`'g' + 'i'` folds), or null: flags not statically known
-      const flags = arg.open ? null : this._flagsArgument(code, line, arg.end);
+      const flags = arg.open ? null : this._flagsArgument(code, line, arg.end); // null: not statically known
       // direct: one quote-delimited literal, `\\` its only escape, constant plain flags
       const direct = m[1] !== '`' && arg.end === m.indices[0][1] && flags !== null && PLAIN_FLAGS_RE.test(flags)
         && PLAIN_STRING_RE.test(line.slice(m.indices[2][0], m.indices[2][1]));
@@ -387,9 +385,8 @@ class RedosModule extends BaseModule {
 
     // Python: `re.compile(r"pattern")` / `re.compile("pattern")`
     // Raw strings (prefix `r`) don't need unescaping; regular ones do.
-    // `re.fullmatch` is anchored at the end without a `$`, and a compiled pattern can be used with
-    // `.fullmatch` anywhere, so both are judged as end-anchored (`endAnchored`): a repeat with nothing
-    // after it still backtracks there when the match fails (review of 1e2915fd).
+    // `re.fullmatch`, and a compiled pattern (usable with `.fullmatch` anywhere), are judged end-anchored: a repeat with
+    // nothing after it still backtracks there when the match fails (review of 1e2915fd).
     const anchoredCall = (m) => /^re\.(?:compile|fullmatch)\b/.test(m[0]);
     // `re.fullmatch(...)` or `re.compile(...).fullmatch(...)` on the line: the anchor is shown, not assumed
     const shown = (m, end) => /^re\.fullmatch\b/.test(m[0]) || /^\s*\)\s*\.\s*fullmatch\s*\(/.test(code.slice(end).replace(/^\s*,[^)]*/, ''));
@@ -414,8 +411,8 @@ class RedosModule extends BaseModule {
   }
 
   /**
-   * The whole pattern argument whose first string literal `m` matched: literal parts joined by `+` or adjacent (Python)
-   * are one pattern; a non-literal part, or the rest of an argument past the line, is UNKNOWN_TEXT (review 1fc9597a).
+   * The pattern argument whose first literal `m` matched: parts joined by `+` or adjacent (Python) are one pattern; a
+   * non-literal part, or the rest past the line, is UNKNOWN_TEXT (review 1fc9597a).
    * @returns {{ pattern: string, end: number, open: boolean }} `end` in `code`; `open`: the argument goes on past the line
    */
   _patternArgument(code, line, m, python, firstRaw = false) {
@@ -462,6 +459,7 @@ class RedosModule extends BaseModule {
       const ch = code[k];
       if ('([{'.includes(ch)) depth += 1;
       else if (')]}'.includes(ch)) { if (depth === 0) return args <= allowed; depth -= 1; } else if (ch === ',' && depth === 0) args += 1;
+      else if (ch === '*' && depth === 0 && /,\s*$/.test(code.slice(end, k))) return false; // *args / **kw can carry flags
     }
     return false; // the call goes on past the line: its arguments are not all seen
   }
