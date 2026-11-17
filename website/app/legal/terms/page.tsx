@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/legal/terms") },
   title: "Terms of Service — GateTest",
   description:
-    "The agreement that governs your use of the GateTest scanning service, CLI, GitHub App, Gluecron integration, and MCP server.",
+    "The agreement that governs your use of the GateTest scanning service, CLI, GitHub App, Merjax integration, and MCP server.",
 };
 
 export default function Page() {

@@ -46,8 +46,29 @@ const CONCAT_END_RE = /(['"])\s*\+\s*([A-Za-z_$][\w$.]*)(?=\s*[,)])/g;
 
 /** Does this literal read as SQL: starts, after whitespace / comments, with a SQL verb? */
 function isSqlShaped(body) {
-  const stripped = String(body).replace(/^(?:\s+|\/\*[\s\S]*?\*\/|--[^\n]*(?:\n|$)|\/\/[^\n]*(?:\n|$))+/, '');
-  return SQL_START_RE.test(stripped);
+  return SQL_START_RE.test(String(body).slice(leadingTriviaEnd(String(body))));
+}
+
+/**
+ * Index just past the leading whitespace, `/* *\/` blocks and `--` / `//` line comments of `s`.
+ * A scanner, not `^(?:\s+|…|--[^\n]*(?:\n|$)|…)+`: that regex split every blank run and every
+ * comment body two ways (nested quantifier, exponential when anything follows). Linear here.
+ */
+function leadingTriviaEnd(s) {
+  let i = 0;
+  while (i < s.length) {
+    if (/\s/.test(s[i])) { i += 1; continue; }
+    const two = s.slice(i, i + 2);
+    if (two === '/*') {
+      const close = s.indexOf('*/', i + 2);
+      if (close === -1) break;
+      i = close + 2;
+    } else if (two === '--' || two === '//') {
+      const nl = s.indexOf('\n', i);
+      i = nl === -1 ? s.length : nl + 1;
+    } else break;
+  }
+  return i;
 }
 
 /** Is there a call to a database runner (allowlist above) in this masked statement? */
@@ -134,4 +155,4 @@ function sqlInSource(masked, raw, statements, extraTags) {
   return out;
 }
 
-module.exports = { sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee, isDbCallee, sqlTagPath, detectSqlTags, dbCalleePath };
+module.exports = { leadingTriviaEnd, sqlInStatement, sqlInSource, keysOf, literals, isSqlShaped, hasSqlCallee, isDbCallee, sqlTagPath, detectSqlTags, dbCalleePath };

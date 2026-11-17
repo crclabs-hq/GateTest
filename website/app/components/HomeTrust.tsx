@@ -79,12 +79,12 @@ export default function HomeTrust() {
               </a>{" "}
               and{" "}
               <a
-                href="https://gluecron.com"
+                href="https://merjax.com"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="font-bold text-accent hover:underline"
               >
-                Gluecron.com
+                Merjax.com
               </a>{" "}
               as a CI gate.
             </p>

@@ -203,9 +203,15 @@ async function measureGrowth(makeWork, opts) {
   const sampling = opts.samplingBudgetMs === undefined ? SAMPLING_BUDGET_MS : opts.samplingBudgetMs;
   await sampler.refine(sampling, STABLE_ROUNDS);
   const limit = k ** 1.5;
-  if (sampler.best.large / sampler.best.small >= limit) {
-    // Confirm before failing: a real super-linear term shows again at every sample, one disturbed
-    // sample does not. Keep sampling both sizes on a bigger budget; the minima only fall.
+  const suspectFrom = k ** 1.25;
+  if (sampler.best.large / sampler.best.small >= suspectFrom) {
+    // Confirm before failing AND before passing a near miss. A real super-linear term shows again at every
+    // sample, one disturbed sample does not: keep sampling both sizes on a bigger budget; the minima only fall.
+    // The near-miss band [k^1.25, k^1.5) is confirmed too: linear work sits near k, far below it, but the
+    // same theft that inflates the SMALL minimum (its few clean samples all stolen from, real contention
+    // on top of the injected one) pulls a quadratic ratio under the limit and it passes as linear. More
+    // samples can only lower the small minimum toward its truth, so a quadratic is then caught and
+    // linear work, whose ratio never reached the band, pays nothing.
     await sampler.refine(sampling * MISS_BUDGET_FACTOR, MISS_STABLE_ROUNDS);
   }
   const tSmall = sampler.best.small;

@@ -1,0 +1,141 @@
+{
+  "generatedAt": "2026-11-14T03:53:57.990Z",
+  "inputs": {
+    "sessionFixCount": 76,
+    "fixAttemptCount": 1,
+    "mcpEventCount": 3
+  },
+  "notChecked": [],
+  "fixtureRecordsExcluded": {
+    "count": 0,
+    "keys": {}
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "auth-bypass",
+      "count": 11
+    },
+    {
+      "module": "precision",
+      "count": 7
+    },
+    {
+      "module": "test-integrity",
+      "count": 6
+    },
+    {
+      "module": "pentest-gate",
+      "count": 5
+    },
+    {
+      "module": "report",
+      "count": 4
+    },
+    {
+      "module": "flaky-tests",
+      "count": 2
+    },
+    {
+      "module": "stream-decode-stall",
+      "count": 2
+    },
+    {
+      "module": "cveFeed",
+      "count": 2
+    },
+    {
+      "module": "lint",
+      "count": 2
+    },
+    {
+      "module": "n-plus-one",
+      "count": 2
+    }
+  ],
+  "topRuleKeysByAttempts": [
+    {
+      "ruleKey": "secrets:aws-key — hard-coded credential",
+      "attempts": 1
+    }
+  ],
+  "recurringSubjects": [],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 1,
+        "successes": 1
+      },
+      "null": {
+        "attempts": 0,
+        "successes": 0
+      }
+    },
+    "total": 1,
+    "claudeShare": 1,
+    "deterministicShare": 0
+  },
+  "mcpUsage": {
+    "totalCalls": 3,
+    "tools": [
+      {
+        "tool": "check_health",
+        "calls": 2,
+        "successRate": 1,
+        "avgLatencyMs": 1,
+        "gatedDenials": 0
+      },
+      {
+        "tool": "scan_local",
+        "calls": 1,
+        "successRate": 1,
+        "avgLatencyMs": 595,
+        "gatedDenials": 0
+      }
+    ],
+    "neverCalled": [
+      "scan_url",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": [
+    {
+      "kind": "investigate-module",
+      "module": "auth-bypass",
+      "reason": "11 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "precision",
+      "reason": "7 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "test-integrity",
+      "reason": "6 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "mcp-never-called",
+      "tools": [
+        "scan_url",
+        "list_modules",
+        "get_badge"
+      ],
+      "reason": "Free MCP tools never invoked: scan_url, list_modules, get_badge — improve discoverability (prompts endpoint, description, /mcp page)"
+    }
+  ]
+}
