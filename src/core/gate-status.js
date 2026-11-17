@@ -263,7 +263,24 @@ function licensedNotRunSentence(summary) {
   return `Not checked: ${lic.length} licensed module${lic.length === 1 ? '' : 's'} not run: ${lic.map((l) => `${l.module} (${l.reason})`).join('; ')}. The verdict and exit code are unaffected. Set GATETEST_API_KEY to run ${lic.length === 1 ? 'it' : 'them'}, or exclude ${lic.length === 1 ? 'it' : 'them'} with ${lic.map((l) => `--skip-module ${l.module}`).join(' ')}.`;
 }
 
+/**
+ * Every licensed module that did not run for lack of an entitlement, as
+ * {module, reason, requested}: the ones the caller asked for (they made the
+ * verdict NOT CHECKED) and the ones that merely sat in a broad suite. The one
+ * list every machine-facing reporter (MCP full + compact) renders, so a
+ * module that did not run is never shown as clean (#19550, Doctrine 1/4).
+ */
+function licenseNotCheckedEntries(summary) {
+  const asked = summary && Array.isArray(summary.licenseNotChecked) ? summary.licenseNotChecked : [];
+  const other = summary && Array.isArray(summary.licensedNotRun) ? summary.licensedNotRun : [];
+  return [
+    ...asked.map((l) => ({ module: l.module, reason: l.reason, requested: true })),
+    ...other.map((l) => ({ module: l.module, reason: l.reason, requested: false })),
+  ];
+}
+
 module.exports = {
+  licenseNotCheckedEntries,
   licensedNotRunSentence,
   resolveGateStatus, cutStatusOf, presentedGateStatus, gradeWithheldReason, BUDGET_SKIP_REASON,
   budgetVerdictSentence, budgetBannerLines, modulesLine, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES,
