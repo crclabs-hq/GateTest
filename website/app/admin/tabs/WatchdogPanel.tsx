@@ -222,8 +222,8 @@ export function WatchdogPanel() {
               <span className="text-gray-700"><strong className="text-red-600">{failCount}</strong> failing (recent)</span>
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              <span className="text-gray-700"><strong className="text-emerald-600">{passCount}</strong> passing</span>
+              <span className="w-2 h-2 rounded-full bg-[image:var(--gt-admin-orb)]" />
+              <span className="text-gray-700"><strong className="text-[var(--gt-admin-sky)]">{passCount}</strong> passing</span>
             </span>
             {staleCount > 0 && (
               <span className="flex items-center gap-1.5">
@@ -293,7 +293,7 @@ export function WatchdogPanel() {
 
         const ciDot =
           repo.ciStatus === "failing" ? "bg-red-400" :
-          repo.ciStatus === "passing" ? "bg-emerald-400" :
+          repo.ciStatus === "passing" ? "bg-[image:var(--gt-admin-orb)]" :
           repo.ciStatus === "pending" ? "bg-amber-400 animate-pulse" :
           repo.ciStatus === "stale" ? "bg-gray-400" :
           "bg-gray-300";
@@ -306,7 +306,7 @@ export function WatchdogPanel() {
 
         const ciColor =
           repo.ciStatus === "failing" ? "text-red-600" :
-          repo.ciStatus === "passing" ? "text-emerald-600" :
+          repo.ciStatus === "passing" ? "text-[var(--gt-admin-sky)]" :
           repo.ciStatus === "pending" ? "text-amber-600" :
           repo.ciStatus === "stale" ? "text-gray-500" : "text-gray-400";
 
@@ -324,7 +324,7 @@ export function WatchdogPanel() {
             key={repo.id}
             className={`rounded-xl bg-white border shadow-sm p-4 ${
               repo.ciStatus === "failing" ? "border-l-4 border-l-red-500 border-red-200" :
-              repo.ciStatus === "passing" ? "border-l-4 border-l-emerald-500 border-emerald-200" :
+              repo.ciStatus === "passing" ? "border-l-4 border-l-[var(--gt-admin-blue-mark)] border-[var(--gt-admin-lit-line)]" :
               repo.ciStatus === "stale" ? "border-l-4 border-l-gray-400 border-gray-200 opacity-80" : "border-gray-200"
             }`}
           >
@@ -339,7 +339,7 @@ export function WatchdogPanel() {
                     href={repo.html_url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-mono text-sm font-semibold text-gray-900 hover:text-emerald-700 transition-colors"
+                    className="font-mono text-sm font-semibold text-gray-900 hover:text-[var(--gt-admin-white)] transition-colors"
                   >
                     {repo.full_name}
                   </a>
@@ -373,17 +373,17 @@ export function WatchdogPanel() {
               <div className="flex items-center gap-2 shrink-0">
                 {/* Scan state feedback */}
                 {state?.status === "scanning" && (
-                  <span className="text-xs text-teal-700 font-medium animate-pulse">Scanning…</span>
+                  <span className="text-xs text-[var(--gt-admin-sky)] font-medium animate-pulse">Scanning…</span>
                 )}
                 {state?.status === "fixing" && (
-                  <span className="text-xs text-emerald-600 animate-pulse font-medium">AI fixing {state.issues} issues…</span>
+                  <span className="text-xs text-[var(--gt-admin-sky)] animate-pulse font-medium">AI fixing {state.issues} issues…</span>
                 )}
                 {state?.status === "done" && state.prUrl && (
                   <a
                     href={state.prUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-xs px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors font-medium"
+                    className="text-xs px-3 py-1.5 rounded-lg bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)] border border-[var(--gt-admin-lit-line)] hover:bg-[var(--gt-admin-hover)] transition-colors font-medium"
                   >
                     View Fix PR →
                   </a>
@@ -392,7 +392,7 @@ export function WatchdogPanel() {
                   <span className="text-xs text-gray-700 font-medium">{state.notChecked}</span>
                 )}
                 {state?.status === "done" && !state.prUrl && state.issues === 0 && !state.notChecked && (
-                  <span className="text-xs text-emerald-600 font-medium">✓ No issues found</span>
+                  <span className="text-xs text-[var(--gt-admin-sky)] font-medium">✓ No issues found</span>
                 )}
                 {state?.status === "done" && !state.prUrl && (state.issues || 0) > 0 && (
                   <span className="text-xs text-gray-400">{state.error || "No auto-fixable issues"}</span>

@@ -5,16 +5,29 @@ import hue from "../app/lib/admin-hue.js";
 import { CONTROL_SELECTOR, walkControlContrast, lowContrast, unmeasuredControls } from "./admin-contrast";
 import { COLOUR_EMOJI_NOT_CHECKED } from "../../scripts/ops/e2e-not-checked.js";
 
-// Admin PR #1 — "Tokens, Geist, hue ratchet" (docs/admin-audit/05-synthesis.md
-// §6, proof 1): no hue in 0–65° or 330–360° on ANY /admin route, in either
-// theme, at 1440×900 and 390×844 — measured on computed style, element by
-// element, the way a reader's eye meets it. The source half of the proof is
-// tests/admin-hue-ratchet.test.js; the definition of "warm" is the one module
-// both import (website/app/lib/admin-hue.js).
+// The admin's colour law, measured in a browser (DESIGN.md, accepted
+// 2026-11-16; this replaced admin PR #1's White / Black "no warm hue" proof).
+// The admin is dark only, so there is one theme and nothing to pair. On every
+// /admin route, at 1440×900 and 390×844, computed style is read element by
+// element, the way a reader's eye meets it, and two rules are enforced:
+//   - amber (hue 0–65° or 330–360°, visible chroma) appears ONLY on an element
+//     that carries a finding, a danger or a warning (admin-hue.js
+//     FINDING_SELECTORS: .bad, .warn, [data-state="fail"|"warn"], the callout,
+//     the danger / warning utilities, the legacy warm utilities);
+//   - there is no green anywhere.
+// Colour-font pictographs (emoji) are never allowed at all: their colour is
+// the font's, not the token's. The source half of the proof is
+// tests/admin-hue-ratchet.test.js; the definition of the bands and of "a
+// finding" is the one module both import (website/app/lib/admin-hue.js), and
+// the palette itself is DESIGN.md, parsed.
 //
 // Signed in with a LOCAL test admin password: start a server whose env has
 // GATETEST_ADMIN_PASSWORD, export the same value to this process, and point
 // BASE_URL at it. Never a real credential.
+//
+// NOT RUN when this file was last rewritten (2026-11-16, admin shell):
+// it was type-checked, not executed, because the author had no local admin
+// credential. Run it before relying on it.
 
 const PASSWORD = process.env.GATETEST_ADMIN_PASSWORD;
 
@@ -26,10 +39,12 @@ test.beforeEach(() => {
 });
 const SCREENS = path.join(__dirname, "__screens__", "admin-tokens");
 
-const THEMES = [
-  { name: "white", stored: "light", index: 0 },
-  { name: "black", stored: "dark", index: 1 },
-] as const;
+/** DESIGN.md's palette table (section 2): the one definition of the admin's palette. */
+const DESIGN = hue.parseDesignTokens(fs.readFileSync(path.join(__dirname, "..", "..", "DESIGN.md"), "utf8"));
+const designColour = (name: string) => hue.parseColor(DESIGN.dark[name])!;
+
+/** The elements that may carry amber: one definition, admin-hue.js. */
+const FINDING_SELECTOR = hue.FINDING_SELECTORS.join(",");
 
 const VIEWPORTS = [
   { width: 1440, height: 900 },
@@ -37,17 +52,18 @@ const VIEWPORTS = [
 ] as const;
 
 /**
- * Elements still allowed to render a warm hue, by route and descriptor. ONLY
- * EVER SHRINKS — an entry is removed the PR its source is fixed. Empty since
- * PR #1: the neutraliser in tokens.css renders every legacy warm utility as
- * ink, no inline style carries a warm literal, and no admin source carries a
- * pictographic glyph (tests/admin-hue-ratchet.test.js holds that at zero) —
- * the walk below draws every glyph it meets, so this claim is measured.
+ * Elements still allowed to render amber although they carry no finding, by
+ * route and descriptor. ONLY EVER SHRINKS. Empty: tokens.css maps every
+ * legacy warm utility to the finding family, no inline style carries a warm
+ * literal, and no admin source carries a pictographic glyph
+ * (tests/admin-hue-ratchet.test.js holds that at zero) — the walk below draws
+ * every glyph it meets, so this claim is measured.
  */
 const HUE_ALLOWLIST: ReadonlyArray<{ route: string; element: RegExp; why: string }> = [];
 
 type RGBA = { r: number; g: number; b: number; a: number };
-type Sample = { color: RGBA; prop: string; element: string };
+/** `finding`: the element, or an ancestor, matches admin-hue.js FINDING_SELECTORS. */
+type Sample = { color: RGBA; prop: string; element: string; finding: boolean };
 /** One pictographic glyph as painted: its distinct pixel colours with counts. */
 type Glyph = { glyph: string; element: string; pixels: Array<[number, number, number, number, number]> };
 /** What the in-page walk returns. */
@@ -75,8 +91,13 @@ type Walk = PageWalk & { colourEmoji: boolean };
  *
  * `selector` is the set of elements walked: "body *" for a page, the probe
  * element alone for `colourEmojiAvailable` — the same painter either way.
+ * `findingSelector` (admin-hue.js FINDING_SELECTORS, joined) marks the
+ * elements that carry a finding, a danger or a warning: each sample records
+ * whether its element, or an ancestor, matches it, and distinct samples are
+ * kept per finding flag so a plain element is never hidden behind a finding
+ * one that happens to share its colour.
  */
-function walkColours({ pictographic, selector }: { pictographic: string; selector: string }): PageWalk {
+function walkColours({ pictographic, selector, findingSelector }: { pictographic: string; selector: string; findingSelector: string }): PageWalk {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1;
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
@@ -91,6 +112,8 @@ function walkColours({ pictographic, selector }: { pictographic: string; selecto
     return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}${cls ? `.${cls}` : ""}${pseudo} "${text}"`;
   };
 
+  let finding = false;
+
   const record = (raw: string, prop: string, element: string) => {
     if (!raw || raw === "none" || raw === "transparent" || raw.startsWith("url(")) return;
     ctx.fillStyle = SENTINEL;
@@ -103,8 +126,8 @@ function walkColours({ pictographic, selector }: { pictographic: string; selecto
     ctx.fillRect(0, 0, 1, 1);
     const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
     if (a === 0) return;
-    const key = `${r},${g},${b},${a}`;
-    if (!seen.has(key)) seen.set(key, { color: { r: r / 255, g: g / 255, b: b / 255, a: a / 255 }, prop, element });
+    const key = `${r},${g},${b},${a},${finding}`;
+    if (!seen.has(key)) seen.set(key, { color: { r: r / 255, g: g / 255, b: b / 255, a: a / 255 }, prop, element, finding });
   };
 
   const fromList = (value: string, prop: string, element: string) => {
@@ -171,6 +194,7 @@ function walkColours({ pictographic, selector }: { pictographic: string; selecto
     const cs = getComputedStyle(el);
     if (cs.visibility === "hidden" || cs.opacity === "0") continue;
     elements++;
+    finding = el.closest(findingSelector) !== null;
     check(el, cs, "");
     for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent) paintGlyphs(n.textContent, cs, describe(el));
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) paintGlyphs(`${el.value} ${el.placeholder}`, cs, describe(el));
@@ -239,7 +263,7 @@ async function colourEmojiAvailable(page: Page): Promise<boolean> {
     },
     { id: PROBE_ID, glyph: PROBE_GLYPH },
   );
-  const walk = await page.evaluate(walkColours, { pictographic: hue.PICTOGRAPHIC_RE.source, selector: `#${PROBE_ID}` });
+  const walk = await page.evaluate(walkColours, { pictographic: hue.PICTOGRAPHIC_RE.source, selector: `#${PROBE_ID}`, findingSelector: FINDING_SELECTOR });
   await page.evaluate((id) => document.getElementById(id)?.remove(), PROBE_ID);
   const probe = walk.glyphs.find((gl) => gl.glyph === PROBE_GLYPH);
   // The probe's own control: a sampler that drew nothing is a broken probe, never "no font".
@@ -251,7 +275,7 @@ async function colourEmojiAvailable(page: Page): Promise<boolean> {
 
 /** The page walk plus the colour-emoji probe; a blind host is recorded as unreadable, never silent. */
 async function measure(page: Page): Promise<Walk> {
-  const walk = await page.evaluate(walkColours, { pictographic: hue.PICTOGRAPHIC_RE.source, selector: "body *" });
+  const walk = await page.evaluate(walkColours, { pictographic: hue.PICTOGRAPHIC_RE.source, selector: "body *", findingSelector: FINDING_SELECTOR });
   const colourEmoji = await colourEmojiAvailable(page);
   if (!colourEmoji) walk.unreadable.push(COLOUR_EMOJI_NOT_CHECKED);
   return { ...walk, colourEmoji };
@@ -270,14 +294,26 @@ const measureControls = (page: Page) => page.evaluate(walkControlContrast, CONTR
 
 const allowed = (route: string, element: string) => HUE_ALLOWLIST.some((a) => a.route === route && a.element.test(element));
 
+/**
+ * Every breach of the colour law in one walk: amber on an element that carries
+ * no finding, danger or warning (`hue N°`), green anywhere (`green hue N°`),
+ * and a colour-font glyph with warm pixels.
+ */
 function warmBreaches(route: string, walk: Walk) {
-  const css = walk.samples
-    .filter((s) => hue.breaksHueLaw(s.color) === true)
+  const amber = walk.samples
+    .filter((s) => hue.breaksHueLaw(s.color) === true && !s.finding)
     .filter((s) => !allowed(route, s.element))
     .map((s) => {
       const { hue: h } = hue.hueOf(s.color);
       return `${route} ${s.prop} hue ${h.toFixed(0)}° on ${s.element}`;
     });
+  const green = walk.samples
+    .filter((s) => hue.isGreen(s.color) === true)
+    .map((s) => {
+      const { hue: h } = hue.hueOf(s.color);
+      return `${route} ${s.prop} green hue ${h.toFixed(0)}° on ${s.element}`;
+    });
+  const css = [...amber, ...green];
   // A glyph breaks the law when any of its solid pixels is warm.
   const glyphs = walk.glyphs
     .filter((gl) => !allowed(route, gl.element))
@@ -307,7 +343,7 @@ const slug = (route: string) => route.replace(/^\/+/, "").replace(/[^a-z0-9]+/gi
  * walk could not read and glyphs that painted nothing. `tag` names the
  * screenshot set ("" for live responses, "-api500" for the failure pass).
  */
-async function walkAdmin(page: Page, theme: (typeof THEMES)[number], width: number, tag: string) {
+async function walkAdmin(page: Page, width: number, tag: string) {
   await page.goto("/admin");
   await settle(page);
 
@@ -335,11 +371,11 @@ async function walkAdmin(page: Page, theme: (typeof THEMES)[number], width: numb
   for (const route of routes) {
     await page.goto(route);
     await settle(page);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", theme.stored);
+    await expect(page.locator("html"), "the admin has no theme switch to stamp").not.toHaveAttribute("data-theme", /.*/);
     const walk = await measure(page);
     expect(walk.elements, `${route} rendered nothing to measure`).toBeGreaterThan(10);
     await take(route, walk);
-    await page.screenshot({ path: path.join(SCREENS, `${slug(route)}-${theme.name}-${width}${tag}.png`) });
+    await page.screenshot({ path: path.join(SCREENS, `${slug(route)}-${width}${tag}.png`) });
   }
 
   // /admin still hides ten views behind URL-less tabs (PR #4 lifts them
@@ -354,50 +390,44 @@ async function walkAdmin(page: Page, theme: (typeof THEMES)[number], width: numb
     await tabs.nth(i).click();
     await settle(page);
     await take(`/admin [tab: ${name}]`, await measure(page));
-    await page.screenshot({ path: path.join(SCREENS, `admin-tab-${slug(name)}-${theme.name}-${width}${tag}.png`) });
+    await page.screenshot({ path: path.join(SCREENS, `admin-tab-${slug(name)}-${width}${tag}.png`) });
   }
   expect(controls, "anti-vacuity: the contrast walk measured labelled controls").toBeGreaterThan(20);
   return { breaches, unreadable, faint };
 }
 
-test.describe("admin tokens: proof 1, no warm hue on any /admin route", () => {
+test.describe("admin tokens: amber only on findings, no green, on any /admin route", () => {
   test.describe.configure({ mode: "serial" });
 
   for (const vp of VIEWPORTS) {
-    for (const theme of THEMES) {
-      test(`${theme.name} @ ${vp.width}x${vp.height}: every rail route and every in-page tab`, async ({ page }) => {
-        test.setTimeout(240_000);
-        await page.setViewportSize(vp);
-        await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
-        await signIn(page);
-        const { breaches, unreadable, faint } = await walkAdmin(page, theme, vp.width, "");
-        expect(unreadable, "colours or glyphs the walk could not read (cannot tell is not a pass)").toEqual([]);
-        expect(breaches, "warm hues rendered in the admin").toEqual([]);
-        expect(faint, "control labels under WCAG AA (4.5:1, 3:1 large)").toEqual([]);
-      });
-    }
-  }
-
-  // Failure states are where warm hues and emoji used to hide, and a no-DB
-  // run never reaches most of them: every browser /api call answers 500.
-  for (const theme of THEMES) {
-    test(`${theme.name} @ 1440x900 with every /api call failing: the failure states carry no warm hue`, async ({ page }) => {
+    test(`@ ${vp.width}x${vp.height}: every rail route and every in-page tab`, async ({ page }) => {
       test.setTimeout(240_000);
-      await page.setViewportSize(VIEWPORTS[0]);
-      await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
+      await page.setViewportSize(vp);
       await signIn(page);
-      let failed = 0;
-      await page.route("**/api/**", (route) => {
-        failed++;
-        return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"forced by admin-tokens.spec"}' });
-      });
-      const { breaches, unreadable, faint } = await walkAdmin(page, theme, 1440, "-api500");
-      expect(failed, "anti-vacuity: the panels did call /api and got 500").toBeGreaterThan(0);
+      const { breaches, unreadable, faint } = await walkAdmin(page, vp.width, "");
       expect(unreadable, "colours or glyphs the walk could not read (cannot tell is not a pass)").toEqual([]);
-      expect(breaches, "warm hues rendered in the admin's failure states").toEqual([]);
-      expect(faint, "control labels under WCAG AA in the failure states").toEqual([]);
+      expect(breaches, "amber outside a finding, or any green, rendered in the admin").toEqual([]);
+      expect(faint, "control labels under WCAG AA (4.5:1, 3:1 large)").toEqual([]);
     });
   }
+
+  // Failure states are where amber and emoji used to hide, and a no-DB run
+  // never reaches most of them: every browser /api call answers 500.
+  test("@ 1440x900 with every /api call failing: amber only on the findings the failure draws", async ({ page }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize(VIEWPORTS[0]);
+    await signIn(page);
+    let failed = 0;
+    await page.route("**/api/**", (route) => {
+      failed++;
+      return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"forced by admin-tokens.spec"}' });
+    });
+    const { breaches, unreadable, faint } = await walkAdmin(page, 1440, "-api500");
+    expect(failed, "anti-vacuity: the panels did call /api and got 500").toBeGreaterThan(0);
+    expect(unreadable, "colours or glyphs the walk could not read (cannot tell is not a pass)").toEqual([]);
+    expect(breaches, "amber outside a finding, or any green, in the admin's failure states").toEqual([]);
+    expect(faint, "control labels under WCAG AA in the failure states").toEqual([]);
+  });
 });
 
 test.describe("admin tokens: the walk's own controls", () => {
@@ -416,6 +446,39 @@ test.describe("admin tokens: the walk's own controls", () => {
     expect(found).toMatch(/color hue \d+° on p "planted"/);
     expect(found).toMatch(/border-color hue \d+° on p "planted"/);
     expect(found).toMatch(/background-image hue \d+° on p "planted"/);
+  });
+
+  test("CONTROL PAIR: amber on a plain element is caught; the same amber on a finding is not; green is caught anywhere", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    const before = warmBreaches("/admin/health", await measure(page));
+    expect(before, "the page is clean before planting").toEqual([]);
+    await page.evaluate(() => {
+      const host = document.querySelector(".gt-admin-page")!;
+      const plant = (id: string, className: string, attr: string | null, style: string) => {
+        const p = document.createElement("p");
+        p.id = id;
+        p.className = className;
+        if (attr) p.setAttribute(attr, "");
+        p.style.cssText = style;
+        p.textContent = "planted";
+        host.appendChild(p);
+      };
+      const amber = "color:#f08a3c";
+      plant("plain-amber", "", null, amber); // an accent / hover / nav use: caught
+      plant("badge-bad", "gt-admin-badge bad", null, amber); // a finding badge: allowed
+      plant("flagged", "", "data-finding", amber); // an element marked as a finding: allowed
+      // A different amber shade: the walk keeps one sample per distinct colour, so a repeat of plain-amber would be hidden behind it.
+      plant("failed-tile", "", "data-state", "color:#f5a562"); // an empty data-state is not "fail": caught
+      plant("green", "gt-admin-badge bad", null, "color:#059669"); // green is never allowed, even on a finding
+    });
+    const found = warmBreaches("/admin/health", await measure(page)).join("\n");
+    expect(found).toMatch(/color hue \d+° on p#plain-amber/);
+    expect(found).toMatch(/color hue \d+° on p#failed-tile/);
+    expect(found).not.toMatch(/p#badge-bad/);
+    expect(found).not.toMatch(/p#flagged/);
+    expect(found).toMatch(/color green hue \d+° on p#green/);
   });
 
   /** The glyph control pair's body, shared with the no-font control below. `page` is signed in and on /admin/health. */
@@ -493,9 +556,6 @@ test.describe("admin tokens: the walk's own controls", () => {
     const blindBrowser = await chromium.launch({ headless: true, ...(exe ? { executablePath: exe } : {}), env: { ...env, FONTCONFIG_FILE: conf } });
     try {
       const blind = await (await blindBrowser.newContext({ baseURL: use.baseURL })).newPage();
-      // The same stored theme the walk tests seed, so the walk's own
-      // data-theme pin is met and the only thing it can fail on is the font.
-      await blind.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), THEMES[0].stored);
       await signIn(blind);
       await blind.goto("/admin/health");
       await settle(blind);
@@ -505,13 +565,13 @@ test.describe("admin tokens: the walk's own controls", () => {
       expect(walk.unreadable, "measure() records the gap so no walk reads as clean").toContain(COLOUR_EMOJI_NOT_CHECKED);
       const firstLine = (run: Promise<unknown>) => run.then(() => "(did not fail)", (err: Error) => err.message.split("\n")[0]);
       expect(await firstLine(glyphControlPair(blind)), "the glyph pair names the cause, not a toMatch mismatch").toBe(COLOUR_EMOJI_NOT_CHECKED);
-      expect(await firstLine(walkAdmin(blind, THEMES[0], 1440, "-no-emoji")), "a route walk names the cause before walking blind").toBe(COLOUR_EMOJI_NOT_CHECKED);
+      expect(await firstLine(walkAdmin(blind, 1440, "-no-emoji")), "a route walk names the cause before walking blind").toBe(COLOUR_EMOJI_NOT_CHECKED);
     } finally {
       await blindBrowser.close();
     }
   });
 
-  test("NEGATIVE CONTROL: a legacy warm utility inside the admin renders as ink (the neutraliser is load-bearing)", async ({ page }) => {
+  test("NEGATIVE CONTROL: a legacy warm utility inside the admin renders as the finding amber (the mapping is load-bearing)", async ({ page }) => {
     await signIn(page);
     await page.goto("/admin/health");
     await settle(page);
@@ -523,119 +583,317 @@ test.describe("admin tokens: the walk's own controls", () => {
       const cs = getComputedStyle(p);
       return { color: cs.color, weight: cs.fontWeight };
     });
-    expect(warmBreaches("/admin/health", await measure(page))).toEqual([]);
-    expect(hue.breaksHueLaw(planted.color)).toBe(false);
+    expect(warmBreaches("/admin/health", await measure(page)), "a legacy red / amber utility is a finding, so its amber is allowed").toEqual([]);
+    expect(hue.parseColor(planted.color), "red text maps to found-ink").toEqual(designColour("--found-ink"));
     expect(planted.weight, "danger keeps its emphasis as weight").toBe("600");
   });
 
-  for (const theme of THEMES) {
-    test(`CONTRAST CONTROL PAIR (${theme.name}): a primary button with its own inline background is caught; the ink one is not`, async ({ page }) => {
-      await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
-      await signIn(page);
-      await page.goto("/admin/health");
-      await settle(page);
-      expect(lowContrast("/admin/health", await measureControls(page)), "the page is clean before planting").toEqual([]);
-      await page.evaluate(() => {
-        const host = document.querySelector(".gt-admin-page")!;
-        const plant = (id: string, inline: string) => {
-          const b = document.createElement("button");
-          b.id = id;
-          b.className = "btn-primary px-6 py-3 text-sm";
-          b.textContent = "planted";
-          if (inline) b.setAttribute("style", inline);
-          host.appendChild(b);
-        };
-        plant("ink", "");
-        plant("inline-111827", "background: #111827"); // the Forensic Scan button that shipped
-        plant("inline-0f766e", "background: #0f766e"); // "Refresh confidence"
-      });
-      const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
-      expect(found).not.toMatch(/button#ink/);
-      if (theme.name === "black") {
-        // Black labels are #000: on the reviewer's two grounds they measured 1.18:1 and 3.84:1.
-        expect(found).toMatch(/1\.1\d:1 .*button#inline-111827/);
-        expect(found).toMatch(/3\.8\d:1 .*button#inline-0f766e/);
-      }
+  test("CONTRAST CONTROL PAIR: a primary button with its own inline background is caught at its exact ratio; the token one is not", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    expect(lowContrast("/admin/health", await measureControls(page)), "the page is clean before planting").toEqual([]);
+    await page.evaluate(() => {
+      const host = document.querySelector(".gt-admin-page")!;
+      const plant = (id: string, inline: string) => {
+        const b = document.createElement("button");
+        b.id = id;
+        b.className = "btn-primary px-6 py-3 text-sm";
+        b.textContent = "planted";
+        if (inline) b.setAttribute("style", inline);
+        host.appendChild(b);
+      };
+      plant("token", "");
+      plant("inline-e5e7eb", "background: #e5e7eb"); // a pale grey: the white lacquer label vanishes
+      plant("inline-cbd5e1", "background: #cbd5e1"); // a pale slate
     });
-  }
+    const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
+    expect(found).not.toMatch(/button#token/);
+    // The label is white (the lacquered blue's text), so the ratio is white against the planted fill.
+    // Old pin (matte, navy-2 label): /1\.1\d:1 .*button#inline-111827/ and /3\.8\d:1 .*button#inline-0f766e/.
+    // Those two fills now give white 17.74 and 5.47 (both pass), so the control plants the two fills white cannot read on.
+    const ratio = (fill: string) => hue.contrastRatio({ r: 1, g: 1, b: 1, a: 1 }, hue.parseColor(fill)!)!.toFixed(2);
+    expect(ratio("#e5e7eb")).toBe("1.24");
+    expect(ratio("#cbd5e1")).toBe("1.48");
+    expect(found).toMatch(/ 1\.24:1 rgb\(255,255,255\) on rgb\(229,231,235\) — button#inline-e5e7eb/);
+    expect(found).toMatch(/ 1\.48:1 rgb\(255,255,255\) on rgb\(203,213,225\) — button#inline-cbd5e1/);
+  });
+
+  test("CONTRAST CONTROL PAIR: the walk judges the stops under a label, not every stop (the lacquer's pale top is not under the text)", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    await page.evaluate(() => {
+      const host = document.querySelector(".gt-admin-page")!;
+      const b = document.createElement("button");
+      b.id = "lacquer";
+      b.className = "btn-primary px-6 py-3 text-sm";
+      b.textContent = "planted";
+      host.appendChild(b);
+      // Same label, but a gradient whose band UNDER the text is pale: caught.
+      const pale = document.createElement("button");
+      pale.id = "pale-band";
+      pale.className = "btn-primary px-6 py-3 text-sm";
+      pale.style.background = "linear-gradient(180deg, #1b4fcf 0%, #e5e7eb 30%, #e5e7eb 70%, #1b4fcf 100%)";
+      pale.textContent = "planted";
+      host.appendChild(pale);
+    });
+    const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
+    expect(found, "white on the lacquer's palest stop #2360E4 is 5.43:1, which passes").not.toMatch(/button#lacquer/);
+    expect(found, "a pale band under the label is caught").toMatch(/button#pale-band/);
+  });
+
+  test("CONTRAST CONTROL PAIR: a first stop written `0` or left implicit is placed at the top, so a genuinely pale fill is caught and a deep one is not", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    await page.evaluate(() => {
+      const host = document.querySelector(".gt-admin-page")!;
+      const plant = (id: string, background: string) => {
+        const b = document.createElement("button");
+        b.id = id;
+        b.className = "btn-primary px-6 py-3 text-sm";
+        b.style.background = background;
+        b.textContent = "planted";
+        host.appendChild(b);
+      };
+      // Chrome prints a first stop written `0` as `0px`; the walker once read that stop as black (21:1) and passed it.
+      plant("pale-zero-px", "linear-gradient(180deg, #e5e7eb 0, #e5e7eb 100%)");
+      plant("pale-implicit", "linear-gradient(#e5e7eb, #e5e7eb)");
+      plant("pale-three-implicit", "linear-gradient(#e5e7eb, #cbd5e1, #e5e7eb)");
+      plant("deep-zero-px", "linear-gradient(180deg, #1b4fcf 0, #1b4fcf 100%)");
+      plant("deep-implicit", "linear-gradient(#2360e4, #1f58d8, #1b4fcf)");
+    });
+    const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
+    expect(found).toMatch(/button#pale-zero-px/);
+    expect(found).toMatch(/button#pale-implicit/);
+    expect(found).toMatch(/button#pale-three-implicit/);
+    expect(found).not.toMatch(/button#deep-zero-px/);
+    expect(found).not.toMatch(/button#deep-implicit/);
+  });
 });
 
-test.describe("admin tokens: theme contract, rail, Geist, theme control", () => {
+const NAV_LABELS = ["Overview", "Health", "Triage", "Compliance", "Feedback", "Support", "Learning", "Pipeline trace", "Integrations", "Secrets", "Ops app", "Launch"];
+/** The one navy ground of DESIGN.md section 2 (--ground-admin #030818), as the browser prints it. */
+const GROUND = "rgb(3, 8, 24)";
 
-  for (const theme of THEMES) {
-    test(`${theme.name}: computed tokens equal the §2 table; rail is bg; type is Geist`, async ({ page }) => {
-      await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
-      await signIn(page);
-      await page.goto("/admin/health");
-      await settle(page);
+test.describe("admin tokens: no theme control, one dark ground (replaces the System / White / Black toggle test)", () => {
+  // The retired toggle was proven by: the radiogroup "Theme" with radios
+  // System / White / Black; aria-pressed absent; aria-checked on System under
+  // a dark OS; no data-theme for System; --gt-admin-bg following the OS;
+  // tabindex 0/-1 roving; ArrowRight selecting White (data-theme light) then
+  // Black (dark) then wrapping to System (no attribute); End + reload keeping
+  // data-theme dark. Each of those is now the opposite, asserted below: the
+  // control does not exist, the keys do nothing, nothing is stamped, nothing
+  // survives a reload, the ground is the one navy under every OS preference
+  // and every stored value, and the keyboard order of the shell is unchanged.
+  for (const os of ["light", "dark"] as const) {
+    for (const stored of ["light", "dark", "system", "nonsense"]) {
+      test(`OS prefers ${os}, retired admin key stored as "${stored}": no toggle, no data-theme, color-scheme dark, navy ground`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: os });
+        // The retired key must be inert: a stale value in a returning visitor's browser changes nothing.
+        await page.addInitScript((v) => localStorage.setItem("gatetest-admin-theme", v), stored);
+        await signIn(page);
+        await page.goto("/admin");
+        await settle(page);
 
-      const computed = await page.evaluate((names) => {
-        const cs = getComputedStyle(document.documentElement);
-        return Object.fromEntries(names.map((n) => [n, cs.getPropertyValue(n).trim().toLowerCase()]));
-      }, Object.keys(hue.ADMIN_THEME_TOKENS));
-      // Compared as colours, not strings: a production build's minified CSS
-      // writes `#fff` for `#ffffff` (3 failures under `next start`, 2026-10-24).
-      for (const [name, values] of Object.entries(hue.ADMIN_THEME_TOKENS)) {
-        expect(hue.parseColor(computed[name]), `${name} = ${JSON.stringify(computed[name])}`).toEqual(hue.parseColor(values[theme.index]));
-      }
+        await expect(page.locator("html"), "no theme attribute is ever stamped on an admin page").not.toHaveAttribute("data-theme", /.*/);
+        await expect(page.getByRole("radiogroup"), "the System / White / Black radiogroup is retired (any name)").toHaveCount(0);
+        await expect(page.getByRole("radiogroup", { name: "Theme" })).toHaveCount(0);
+        await expect(page.getByRole("radio"), "System / White / Black radios are gone").toHaveCount(0);
+        await expect(page.locator('.gt-admin-root [aria-checked], .gt-admin-root [aria-pressed], .gt-admin-root [aria-label*="theme" i]'), "no pressed, checked or theme-labelled control in the shell").toHaveCount(0);
+        await expect(page.locator(".gt-admin-root").getByText(/^(System|White|Black)$/), "no System / White / Black label").toHaveCount(0);
 
-      const shell = await page.evaluate(() => {
-        const rail = document.querySelector(".gt-admin-sidebar")!;
-        const root = document.querySelector(".gt-admin-root")!;
-        const current = document.querySelector('.gt-admin-nav-link[aria-current="page"]')!;
-        return {
-          rail: getComputedStyle(rail).backgroundColor,
-          page: getComputedStyle(root).backgroundColor,
-          bar: getComputedStyle(current, "::before").backgroundColor,
-          font: getComputedStyle(root).fontFamily,
-          geistLoaded: [...document.fonts].some((f) => /geist/i.test(f.family) && f.status === "loaded"),
-        };
+        const painted = await page.evaluate(() => ({
+          scope: getComputedStyle(document.querySelector(".gt-admin-root")!).colorScheme,
+          body: getComputedStyle(document.body).backgroundColor,
+          bgToken: getComputedStyle(document.documentElement).getPropertyValue("--gt-admin-bg").trim().toLowerCase(),
+          dataTheme: document.documentElement.getAttribute("data-theme"),
+        }));
+        expect(painted.scope, "computed color-scheme of the shell").toBe("dark");
+        expect(painted.body, "the body ground is the navy").toBe(GROUND);
+        expect(hue.parseColor(painted.bgToken), `--gt-admin-bg = ${JSON.stringify(painted.bgToken)} is --ground-admin under every OS preference`).toEqual(designColour("--navy-0"));
+        expect(painted.dataTheme, "html has no data-theme (the admin stamps none)").toBeNull();
+
+        // The old keys do nothing: roving arrows and End change neither the attribute nor the ground, and a reload keeps it so.
+        await page.locator('.gt-admin-nav-link[aria-current="page"]').focus();
+        for (const key of ["ArrowRight", "ArrowRight", "ArrowRight", "End"]) await page.keyboard.press(key);
+        await page.reload();
+        await settle(page);
+        await expect(page.locator("html"), "nothing survives a reload").not.toHaveAttribute("data-theme", /.*/);
+        expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(GROUND);
       });
-      expect(shell.rail, "the rail is the page background, not a dark sidebar").toBe(shell.page);
-      expect(shell.page).toBe(theme.name === "white" ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)");
-      const accent = hue.parseColor(hue.ADMIN_THEME_TOKENS["--gt-admin-accent"][theme.index])!;
-      expect(hue.parseColor(shell.bar), "current-nav bar is the accent").toEqual(accent);
-      expect(shell.font.toLowerCase()).toContain("geist");
-      expect(shell.geistLoaded, "a Geist face actually loaded").toBe(true);
-    });
+    }
   }
 
-  test("theme control: one tab stop, arrows select, White/Black stamp data-theme, System follows the OS", async ({ page }) => {
-    await page.emulateMedia({ colorScheme: "dark" });
+  test("the public site's own stored theme (gatetest-theme) cannot repaint the admin: the ground and color-scheme stay navy and dark", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.addInitScript(() => localStorage.setItem("gatetest-theme", "light"));
     await signIn(page);
     await page.goto("/admin");
     await settle(page);
+    // The public root layout stamps its own key on <html> (data-theme="light" here); that is the one value it can stamp, and the admin ignores it.
+    expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("light");
+    const painted = await page.evaluate(() => ({
+      scope: getComputedStyle(document.querySelector(".gt-admin-root")!).colorScheme,
+      body: getComputedStyle(document.body).backgroundColor,
+      ink: getComputedStyle(document.querySelector(".gt-admin-root")!).color,
+    }));
+    expect(painted.scope).toBe("dark");
+    expect(painted.body).toBe(GROUND);
+    expect(hue.parseColor(painted.ink), "text stays --ink").toEqual(designColour("--ink"));
+  });
 
-    const group = page.getByRole("radiogroup", { name: "Theme" });
-    const radios = group.getByRole("radio");
-    await expect(radios).toHaveText(["System", "White", "Black"]);
-    for (let i = 0; i < 3; i++) await expect(radios.nth(i)).not.toHaveAttribute("aria-pressed", /.*/);
-
-    // System + OS dark → Black values without any data-theme attribute.
-    await expect(radios.nth(0)).toHaveAttribute("aria-checked", "true");
-    await expect(page.locator("html")).not.toHaveAttribute("data-theme", /.*/);
-    const sysBg = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--gt-admin-bg").trim());
-    expect(hue.parseColor(sysBg), `--gt-admin-bg = ${JSON.stringify(sysBg)}`).toEqual(hue.parseColor(hue.ADMIN_THEME_TOKENS["--gt-admin-bg"][1]));
-    await expect(radios.nth(0)).toHaveAttribute("tabindex", "0");
-    await expect(radios.nth(1)).toHaveAttribute("tabindex", "-1");
-
-    await radios.nth(0).focus();
-    await page.keyboard.press("ArrowRight");
-    await expect(radios.nth(1)).toBeFocused();
-    await expect(radios.nth(1)).toHaveAttribute("aria-checked", "true");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-
-    await page.keyboard.press("ArrowRight");
-    await expect(radios.nth(2)).toHaveAttribute("aria-checked", "true");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-
-    await page.keyboard.press("ArrowRight"); // wraps to System
-    await expect(radios.nth(0)).toHaveAttribute("aria-checked", "true");
-    await expect(page.locator("html")).not.toHaveAttribute("data-theme", /.*/);
-
-    await page.keyboard.press("End");
-    await page.reload();
+  test("keyboard order of the shell: the twelve rail links in menu order, then Sign out, and nothing else (the toggle's stop is gone)", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin");
     await settle(page);
-    await expect(page.locator("html"), "the choice survives a reload, applied before paint").toHaveAttribute("data-theme", "dark");
+    await expect(page.locator("aside[aria-label='Admin sections'] nav a"), "the menu is exactly the twelve real items").toHaveText(NAV_LABELS);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.locator("body").click({ position: { x: 1, y: 1 } });
+    // Start from before the rail: the first Tab lands on the first menu item.
+    await page.evaluate(() => {
+      (document.querySelector("aside[aria-label='Admin sections']") as HTMLElement).setAttribute("tabindex", "-1");
+      (document.querySelector("aside[aria-label='Admin sections']") as HTMLElement).focus();
+      (document.querySelector("aside[aria-label='Admin sections']") as HTMLElement).removeAttribute("tabindex");
+    });
+    const seen: string[] = [];
+    for (let i = 0; i < NAV_LABELS.length + 1; i++) {
+      await page.keyboard.press("Tab");
+      seen.push(await page.evaluate(() => (document.activeElement?.textContent || "").trim()));
+    }
+    expect(seen, "Tab visits each menu link in order, then Sign out").toEqual([...NAV_LABELS, "Sign out"]);
+  });
+});
+
+test.describe("admin tokens: the glossy shell, Schibsted Grotesk", () => {
+  test("computed tokens equal DESIGN.md's palette table; the shell is glass over a navy ground; type is Schibsted Grotesk", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+
+    const names = Object.keys(DESIGN.dark).map((n) => hue.adminTokenName(n));
+    const computed = await page.evaluate((list) => {
+      const cs = getComputedStyle(document.documentElement);
+      return Object.fromEntries(list.map((n) => [n, cs.getPropertyValue(n).trim().toLowerCase()]));
+    }, names);
+    // Compared as colours, not strings: a production build's minified CSS
+    // writes `#fff` for `#ffffff` (3 failures under `next start`, 2026-10-24).
+    for (const [designName, value] of Object.entries(DESIGN.dark)) {
+      const name = hue.adminTokenName(designName);
+      const bytes = (c: ReturnType<typeof hue.parseColor>) => (c ? [c.r, c.g, c.b].map((v) => Math.round(v * 255)).concat(Math.round(c.a * 100)) : null);
+      expect(bytes(hue.parseColor(computed[name])), `${name} = ${JSON.stringify(computed[name])}`).toEqual(bytes(hue.parseColor(value)));
+    }
+
+    const style = (selector: string, prop: string, pseudo = "") =>
+      page.evaluate(([sel, name, ps]) => getComputedStyle(document.querySelector(sel)!, ps || null).getPropertyValue(name), [selector, prop, pseudo] as const);
+    expect(await style(".gt-admin-root", "background-color"), "the canvas is the admin ground").toBe(GROUND);
+    expect(await style(".gt-admin-root", "background-image"), "under two blue glows").toMatch(/radial-gradient\(.*rgba\(61, 116, 245, 0\.34\).*radial-gradient\(.*rgba\(36, 99, 235, 0\.2\)/);
+    expect(await style(".gt-admin-root", "background-attachment"), "the ground scrolls with the page: no seam below one viewport").toBe("scroll, scroll, scroll");
+    const rail = await page.evaluate(() => ({ rail: document.querySelector(".gt-admin-sidebar")!.getBoundingClientRect().height, root: document.querySelector(".gt-admin-root")!.getBoundingClientRect().height }));
+    expect(Math.round(rail.rail), "the rail is as tall as the page").toBeGreaterThanOrEqual(Math.round(rail.root));
+    expect(await style(".gt-admin-sidebar", "background-image"), "the rail is a glass gradient, not a flat sidebar").toMatch(/linear-gradient\(.*rgba\(255, 255, 255, 0\.08\d*\).*rgba\(255, 255, 255, 0\.02\)/);
+    expect(await style(".gt-admin-sidebar", "backdrop-filter"), "the rail blurs what is behind it").toMatch(/blur\(24px\)/);
+    expect(await style(".gt-admin-sidebar", "border-right-color")).toBe("rgba(255, 255, 255, 0.16)");
+    expect(await style(".gt-admin-topbar", "background-image"), "the top bar is glass").toMatch(/linear-gradient\(.*rgba\(10, 22, 58, 0\.78\).*rgba\(3, 8, 26, 0\.6\)/);
+    expect(await style(".gt-admin-topbar", "backdrop-filter")).toMatch(/blur\(22px\)/);
+    const current = '.gt-admin-nav-link[aria-current="page"]';
+    expect(await style(current, "background-image"), "the current item is the lit pill").toMatch(/linear-gradient\(.*rgba\(125, 166, 255, 0\.5\).*rgba\(36, 99, 235, 0\.34\)/);
+    expect(await style(current, "border-top-color")).toBe("rgba(157, 187, 255, 0.5)");
+    expect(await style(current, "box-shadow")).toMatch(/rgba\(61, 116, 245, 0\.95\)/);
+    expect(await style(current, "border-top-left-radius"), "a pill").toBe("999px");
+    expect(await style(current, "color"), "with white text").toBe("rgb(255, 255, 255)");
+    expect(await style(".gt-admin-root", "color-scheme")).toBe("dark");
+    expect((await style(".gt-admin-root", "font-family")).toLowerCase(), "the admin text is Schibsted Grotesk, never Geist").toMatch(/^schibsted(?!.*geist)/);
+    const loaded = await page.evaluate(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.toLowerCase()));
+    expect(loaded.some((f) => f.includes("schibsted")), `a Schibsted Grotesk face actually loaded (${loaded.join(", ")})`).toBe(true);
+    expect(await page.evaluate(() => [...document.fonts].some((f) => /geist[ _]?mono/i.test(f.family))), "Geist Mono is declared for data").toBe(true);
+    const panels = page.locator(".gt-admin-card, .gt-admin-liveops, .gt-panel");
+    if ((await panels.count()) > 0) {
+      expect(await panels.first().evaluate((el) => getComputedStyle(el).borderTopLeftRadius), "panels are 22px").toBe("22px");
+      expect(await panels.first().evaluate((el) => getComputedStyle(el).backdropFilter), "and frosted").toMatch(/blur\(26px\)/);
+      expect(await panels.first().evaluate((el) => getComputedStyle(el).backgroundImage), "with the corner sheen above the fill").toMatch(/linear-gradient\(118deg.*linear-gradient\(160deg/);
+    }
+  });
+
+  test("public Tailwind tokens re-map inside the admin: text-accent is sky, text-muted is ink-2, each at least 4.5:1 on its panel", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    const got = await page.evaluate(() => {
+      const panel = document.querySelector(".gt-panel, .gt-admin-card")!;
+      const plant = (cls: string) => {
+        const p = document.createElement("p");
+        p.className = cls;
+        p.textContent = "planted";
+        panel.appendChild(p);
+        return getComputedStyle(p).color;
+      };
+      return { accent: plant("text-accent"), muted: plant("text-muted"), fg: plant("text-foreground"), panelMuted: plant("text-panel-muted") };
+    });
+    expect(hue.parseColor(got.accent), "text-accent").toEqual(designColour("--sky"));
+    expect(hue.parseColor(got.muted), "text-muted is ink-2, never ink-3").toEqual(designColour("--ink-2"));
+    expect(hue.parseColor(got.panelMuted), "text-panel-muted").toEqual(designColour("--ink-2"));
+    expect(hue.parseColor(got.fg), "text-foreground").toEqual(designColour("--ink"));
+    // Against the lightest plain glass (the fill's top stop over the ground): DESIGN.md section 7.
+    const glass = hue.compositeOver({ r: 1, g: 1, b: 1, a: 0.15 }, designColour("--navy-0"))!;
+    for (const [name, c] of Object.entries({ accent: got.accent, muted: got.muted })) {
+      expect(hue.contrastRatio(hue.parseColor(c)!, glass)!, `${name} on its panel`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test("the page title, and only the page title, carries the headline gradient", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    const title = await page.locator(".gt-admin-page h1").first().evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { clip: cs.backgroundClip, fill: cs.getPropertyValue("-webkit-text-fill-color"), image: cs.backgroundImage, color: cs.color, size: parseFloat(cs.fontSize) };
+    });
+    expect(title.clip).toBe("text");
+    expect(title.fill, "transparent text fill, so the gradient shows").toMatch(/rgba\(0, 0, 0, 0\)|transparent/);
+    expect(title.image).toMatch(/linear-gradient\(.*rgb\(255, 255, 255\) 28%.*rgb\(169, 196, 255\) 100%/);
+    expect(hue.parseColor(title.color), "the colour stays ink for a browser without background-clip").toEqual(designColour("--ink"));
+    expect(title.size, "page title clamp(34px, 4vw, 52px)").toBeGreaterThanOrEqual(34);
+    expect(title.size).toBeLessThanOrEqual(52);
+    const others = await page.evaluate(() =>
+      [...document.querySelectorAll(".gt-admin-root *")]
+        .filter((el) => !el.matches(".gt-admin-page h1") && getComputedStyle(el).backgroundClip === "text")
+        .map((el) => el.tagName + "." + (el as HTMLElement).className),
+    );
+    expect(others, "no other element takes the gradient").toEqual([]);
+  });
+
+  test("a lacquered primary: blue gradient, white label, pill, lit edge; the sheen sweeps on hover and is removed under reduced motion", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    await page.evaluate(() => {
+      const b = document.createElement("button");
+      b.id = "lacquer";
+      b.className = "btn-primary px-6 py-3 text-sm";
+      b.textContent = "Lacquer";
+      document.querySelector(".gt-admin-page")!.appendChild(b);
+    });
+    const btn = page.locator("#lacquer");
+    const read = () =>
+      btn.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        const af = getComputedStyle(el, "::after");
+        return { image: cs.backgroundImage, color: cs.color, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow, overflow: cs.overflow, left: af.left, display: af.display, weight: cs.fontWeight, h: el.getBoundingClientRect().height };
+      });
+    const rest = await read();
+    expect(rest.image).toMatch(/linear-gradient\(.*rgb\(35, 96, 228\)(?: 0(?:px|%))?, rgb\(31, 88, 216\) 48%.*rgb\(27, 79, 207\) 100%/);
+    expect(rest.color).toBe("rgb(255, 255, 255)");
+    expect(rest.radius).toBe("999px");
+    expect(rest.overflow).toBe("hidden");
+    expect(rest.weight).toBe("600");
+    expect(rest.h).toBeGreaterThanOrEqual(38);
+    expect(rest.shadow).toMatch(/rgba\(61, 116, 245, 0\.95\)/);
+    const resting = parseFloat(rest.left);
+    await btn.hover();
+    await expect.poll(async () => parseFloat((await read()).left), { timeout: 3000, message: "the sheen moves right on hover" }).toBeGreaterThan(resting + 50);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect((await read()).display, "reduced motion removes the sweep").toBe("none");
   });
 });

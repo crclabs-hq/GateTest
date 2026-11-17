@@ -233,7 +233,7 @@ export default function HnLaunchDashboard() {
   // every other admin view instead of forcing a black terminal background,
   // and nothing on it is orange. Primary actions are ink.
   const ink2 = "text-[var(--gt-admin-ink-2)]";
-  const ink3 = "text-[var(--gt-admin-ink-3)]";
+  const ink3 = "text-[var(--gt-admin-ink-2)]";
   return (
     <main className="gt-admin-page">
       <header className="flex flex-wrap items-center justify-between gap-3 mb-5">

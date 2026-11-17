@@ -78,18 +78,18 @@ const LAYER_BADGE: Record<Layer, string> = {
   deploy: "bg-orange-100 text-orange-800",
   live: "bg-amber-100 text-amber-800",
   edge: "bg-pink-100 text-pink-800",
-  synced: "bg-emerald-100 text-emerald-800",
+  synced: "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)]",
   unknown: "bg-gray-100 text-gray-700",
 };
 
 const CONFIDENCE_BADGE: Record<Confidence, string> = {
-  high: "bg-emerald-100 text-emerald-800",
+  high: "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)]",
   medium: "bg-amber-100 text-amber-800",
   low: "bg-gray-100 text-gray-600",
 };
 
 const STATUS_DOT: Record<StageStatus, string> = {
-  "in-sync": "bg-emerald-500",
+  "in-sync": "bg-[image:var(--gt-admin-orb)]",
   ahead: "bg-purple-500",
   behind: "bg-red-500",
   unknown: "bg-gray-400",
@@ -103,7 +103,7 @@ const STATUS_GLYPH: Record<StageStatus, string> = {
 };
 
 const STATUS_TEXT: Record<StageStatus, string> = {
-  "in-sync": "text-emerald-700",
+  "in-sync": "text-[var(--gt-admin-sky)]",
   ahead: "text-purple-700",
   behind: "text-red-700",
   unknown: "text-gray-500",
@@ -127,7 +127,7 @@ function GapArrow({ a, b }: { a: Stage | undefined; b: Stage | undefined }) {
   let label = "unknown";
   if (a && b) {
     const sameSha = a.state.sha && b.state.sha && a.state.sha === b.state.sha;
-    if (sameSha) { colour = "text-emerald-600"; label = "in sync"; }
+    if (sameSha) { colour = "text-[var(--gt-admin-sky)]"; label = "in sync"; }
     else if (a.state.sha && b.state.sha) { colour = "text-red-600"; label = `${b.name} on older SHA`; }
   }
   return (
@@ -186,7 +186,7 @@ function StageBox({ stage }: { stage: Stage }) {
       </div>
       {stage.state.url && (
         <a href={stage.state.url} target="_blank" rel="noopener noreferrer"
-          className="mt-3 inline-block text-xs text-emerald-700 hover:text-emerald-800 font-semibold">
+          className="mt-3 inline-block text-xs text-[var(--gt-admin-sky)] hover:text-[var(--gt-admin-white)] font-semibold">
           View &rarr;
         </a>
       )}
@@ -324,7 +324,7 @@ export default function PipelineTracePage() {
       <nav className="border-b border-gray-200 bg-white px-4 sm:px-6 py-4">
         <div className="max-w-5xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center shadow-sm">
+            <div className="w-9 h-9 rounded-lg bg-[var(--gt-admin-panel)] border border-[var(--gt-admin-panel-line)] flex items-center justify-center">
               <span className="text-white font-bold text-base font-mono">P</span>
             </div>
             <span className="text-lg font-semibold tracking-tight text-gray-900">Pipeline Trace</span>
@@ -361,7 +361,7 @@ export default function PipelineTracePage() {
               value={repoUrl}
               onChange={(e) => setRepoUrl(e.target.value)}
               placeholder="https://github.com/owner/repo"
-              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-[var(--gt-admin-sky)]"
             />
           </div>
           <div>
@@ -376,13 +376,13 @@ export default function PipelineTracePage() {
               value={liveUrl}
               onChange={(e) => setLiveUrl(e.target.value)}
               placeholder="https://example.com"
-              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-[var(--gt-admin-sky)]"
             />
           </div>
           <button
             type="submit"
             disabled={loading || !repoUrl.trim() || !liveUrl.trim()}
-            className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg text-sm disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
+            className="w-full sm:w-auto px-5 py-2.5 btn-primary font-semibold rounded-lg text-sm disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
           >
             {loading && (
               <span
@@ -428,8 +428,8 @@ export default function PipelineTracePage() {
               <p className="text-sm text-gray-700 leading-relaxed mb-4 whitespace-pre-wrap">
                 {result.verdict.rationale}
               </p>
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                <div className="text-2xs uppercase tracking-wider text-emerald-700 font-bold mb-1">Recommended next</div>
+              <div className="rounded-lg border border-[var(--gt-admin-lit-line)] bg-[var(--gt-admin-sel)] p-3">
+                <div className="text-2xs uppercase tracking-wider text-[var(--gt-admin-sky)] font-bold mb-1">Recommended next</div>
                 <div className="text-sm text-gray-900 leading-relaxed whitespace-pre-wrap">
                   {result.verdict.recommendedNext}
                 </div>
@@ -538,14 +538,14 @@ export default function PipelineTracePage() {
                 <div className="flex items-center gap-2">
                   <button
                     onClick={handleCopyAll}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-semibold border border-emerald-600 transition-colors"
+                    className="px-3 py-1.5 btn-primary rounded-md text-xs font-semibold border border-[var(--gt-admin-lacquer-line)] transition-colors"
                     title="Copy verdict + every stage + every stage's details as plain text"
                   >
                     {copied === "all" ? "Copied ✓" : "Copy all"}
                   </button>
                   <button
                     onClick={handleCopyMarkdown}
-                    className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-md text-xs font-medium border border-emerald-200 transition-colors"
+                    className="px-3 py-1.5 bg-[var(--gt-admin-sel)] hover:bg-[var(--gt-admin-hover)] text-[var(--gt-admin-sky)] rounded-md text-xs font-medium border border-[var(--gt-admin-lit-line)] transition-colors"
                     title="Copy the markdown summary verbatim"
                   >
                     {copied === "markdown" ? "Copied ✓" : "Copy markdown"}
