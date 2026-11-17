@@ -310,8 +310,11 @@ jobs:
       # ON CONFLICT insert had never run on a real server.
       # The nightly backup script (ADR-009) dumps, verifies and restores against
       # a real server here too: about 40 s, too slow for the fast suite's 60 s.
+      # The ADR-015 console core (since 2026-11-17): the console migration runner, the
+      # action row-count guard, the job store, console search, the fail-closed limiter
+      # store and the queue event feed's isolation from the scan path, about 46 s.
       - name: Admin session, inbound mail, installation store and noise dismissals SQL hold on a real PostgreSQL
-        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js
+        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js
 
       # The pipelines `gatetest --ci-init` writes for customers (GitHub,
       # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on

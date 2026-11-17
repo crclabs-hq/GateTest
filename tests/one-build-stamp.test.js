@@ -61,8 +61,11 @@ function setEnv(name, value) {
 
 const nextServer = { NextResponse: { json: (body, init) => ({ status: (init && init.status) || 200, body }) } };
 
-function loadPlatformStatus() {
+const CONSOLE_FIXTURE = { status: 'not_checked', reason: 'fixture' };
+
+function loadPlatformStatus(consoleSchema = CONSOLE_FIXTURE) {
   return loadTsRoute('app/api/platform-status/route.ts', {
+    '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => consoleSchema },
     'next/server': nextServer,
     '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
     '@/app/lib/pull-deploy-status': { readLastPullDeploy: () => ({ result: 'unknown', reason: 'fixture' }) },
@@ -241,4 +244,19 @@ describe('one build stamp: no second reader in website/app', () => {
         .filter(Boolean));
     assert.deepEqual(offenders, [], `import buildStamp()/engineBuild() from app/lib/engine-build.js instead:\n${offenders.join('\n')}`);
   });
+});
+
+describe('platform-status carries the console schema section (ADR-015 section 8.4)', () => {
+  const states = [
+    { status: 'current', applied: 18, latest: '0034_control_jobs.sql' },
+    { status: 'behind', applied: 16, latest: '0034_control_jobs.sql', pending: 2, firstPending: '0033_self_scan_runs.sql' },
+    { status: 'not_checked', reason: 'ledger unreadable' },
+  ];
+  for (const state of states) {
+    it(`${state.status}: consoleSchema is the reader's answer, beside schema`, async () => {
+      const res = await loadPlatformStatus(state)();
+      assert.deepEqual(res.body.consoleSchema, state);
+      assert.ok('schema' in res.body);
+    });
+  }
 });

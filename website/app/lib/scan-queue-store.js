@@ -249,6 +249,79 @@ async function ensureScanSlots(sql, opts = {}) {
 }
 
 /**
+ * The control event feed (ADR-015 2.4, A06). A queue transition emits a
+ * `control_events` row AFTER it has committed, as a separate best-effort
+ * statement, so a console table can never fail, delay or repeat a scan
+ * transition. The feed is for live invalidation in the console; it is NOT the
+ * source of truth (an operator reads state from `scan_queue`) and it may have
+ * gaps. An event that cannot be written inside EVENT_WAIT_MS is dropped and
+ * logged (`[scan-queue] event dropped`), never retried and never thrown. There
+ * is no process-local counter (no in-memory state across requests): the log
+ * line is the only trace of a gap. Events carry {id, attempts} only.
+ */
+const QUEUE_EVENT_KINDS = Object.freeze({
+  enqueued: 'queue.enqueued',
+  claimed: 'queue.claimed',
+  done: 'queue.done',
+  retry: 'queue.retry',
+  dead: 'queue.dead',
+  notChecked: 'queue.not_checked',
+  reclaimed: 'queue.reclaimed',
+});
+const EVENT_WAIT_MS = 1000;
+
+/**
+ * Breaker and connections. The first dropped or timed-out event in a request trips the
+ * request's `sink`; every later emit in that request is skipped at once and counted as
+ * dropped ("skipped after first drop"), so a HUNG insert (a lock, a slow database) costs one
+ * bound per request, never one per event (reclaimStuck can emit 20). The state is on the
+ * per-request sink only. One event is in flight at a time per request (each emit is awaited),
+ * so an abandoned INSERT holds at most one connection per request: under the Neon HTTP driver
+ * it holds none; under the local `pg` Pool (db-driver.js: max 10, statement_timeout 30 s) it
+ * holds one pooled connection until the statement ends or the 30 s timeout cancels it, and the
+ * breaker stops a request from abandoning a second one.
+ */
+async function emitQueueEvent(sql, kind, id, attempts, host, sink) {
+  if (sink && sink.tripped) {
+    sink.dropped += 1;
+    sink.skipped = (sink.skipped || 0) + 1;
+    sink.skippedReason = 'skipped after first drop';
+    return;
+  }
+  const drop = (reason) => {
+    if (!sink) return;
+    sink.dropped += 1;
+    sink.tripped = true;
+    if (!sink.reason) sink.reason = reason;
+  };
+  let timer = null;
+  try {
+    const safeHost = host === 'gluecron' || host === 'github' ? host : null;
+    const data = JSON.stringify({ id: id === undefined ? null : id, attempts: attempts === undefined ? null : attempts });
+    const write = Promise.resolve(sql`INSERT INTO control_events (kind, actor, host, data) VALUES (${kind}, 'system', ${safeHost}, ${data}::jsonb)`);
+    const gone = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), EVENT_WAIT_MS); });
+    const res = await Promise.race([write.then(() => 'written'), gone]);
+    if (res === 'written' && sink) sink.written += 1;
+    if (res === 'timeout') {
+      write.catch(() => {}); // error-ok — the write was abandoned on purpose; a late failure has no caller
+      drop('event write timed out');
+      console.warn(`[scan-queue] event dropped (${kind}, job ${id}): not written within ${EVENT_WAIT_MS} ms`);
+    }
+  } catch (err) { // error-ok — the feed is best effort and must never reach the scan transition
+    drop(err && err.message ? String(err.message).slice(0, 200) : 'event write failed');
+    console.warn(`[scan-queue] event dropped (${kind}, job ${id}):`, err && err.message ? err.message : err);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Emit for a guarded write that landed; return the write's own outcome unchanged. */
+async function afterWrite(sql, opts, kind, id, attempts, outcome) {
+  if (opts && opts.emit === true && outcome && outcome.updated) await emitQueueEvent(sql, kind, id, attempts, undefined, opts.sink);
+  return outcome;
+}
+
+/**
  * Enqueue a scan job. INSERT ... ON CONFLICT (event_id) DO NOTHING — the
  * caller-supplied eventId is the idempotency key, so a retried POST from
  * Gluecron never double-queues.
@@ -283,6 +356,8 @@ async function enqueueScan({
   host = DEFAULT_HOST,
   triggeredBy = null,
   metadata = null,
+  emit = false,
+  sink = undefined,
   sql,
 }) {
   if (!sql || typeof sql !== 'function') {
@@ -329,6 +404,7 @@ async function enqueueScan({
   `;
 
   if (Array.isArray(rows) && rows.length > 0) {
+    if (emit === true) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.enqueued, rows[0].id ?? null, 0, safeHost, sink);
     return { duplicate: false, id: rows[0].id ?? null };
   }
   // ON CONFLICT fired — no row returned, the event was already queued.
@@ -389,6 +465,7 @@ async function claimNextJobOutcome(sql, opts = {}) {
     await ensureScanSlots(sql, { concurrency });
     outcome = interpretClaim(await runSlotClaim(sql, concurrency));
   }
+  if (outcome.job && opts.emit === true) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.claimed, outcome.job.id, outcome.job.attempts, outcome.job.host, opts.sink);
   return { job: outcome.job, deferred: outcome.deferred, concurrency };
 }
 
@@ -690,7 +767,7 @@ async function markDone(id, resultJson, sql, opts = {}) {
     )
     SELECT id FROM moved
   `;
-  return writeOutcome(rows, id, attempts, 'markDone');
+  return afterWrite(sql, opts, QUEUE_EVENT_KINDS.done, id, attempts, writeOutcome(rows, id, attempts, 'markDone'));
 }
 
 /**
@@ -748,7 +825,7 @@ async function markFailed(id, error, willRetry, sql, opts = {}) {
       )
       SELECT id FROM moved
     `;
-    return writeOutcome(rows, id, claimed, 'markFailed');
+    return afterWrite(sql, opts, QUEUE_EVENT_KINDS.retry, id, claimed, writeOutcome(rows, id, claimed, 'markFailed'));
   }
   const rows = await sql`
     WITH moved AS (
@@ -767,7 +844,7 @@ async function markFailed(id, error, willRetry, sql, opts = {}) {
     )
     SELECT id FROM moved
   `;
-  return writeOutcome(rows, id, claimed, 'markFailed');
+  return afterWrite(sql, opts, QUEUE_EVENT_KINDS.dead, id, claimed, writeOutcome(rows, id, claimed, 'markFailed'));
 }
 
 /**
@@ -858,7 +935,7 @@ async function markNotChecked(id, reason, sql, opts = {}) {
     )
     SELECT id FROM moved
   `;
-  return writeOutcome(rows, id, attempts, 'markNotChecked');
+  return afterWrite(sql, opts, QUEUE_EVENT_KINDS.notChecked, id, attempts, writeOutcome(rows, id, attempts, 'markNotChecked'));
 }
 
 /**
@@ -937,7 +1014,7 @@ const ATTEMPTS_SPENT_SUFFIX = ` attempts were used (limit ${MAX_ATTEMPTS}) and n
  * @param {Function} sql
  * @returns {Promise<{requeued:number, deadLettered:Array<{id:number, event_id:string, repository:string, sha:string, ref:string|null, pull_request_number:number|null, host:string, base_sha:string|null, triggered_by:string|null, metadata:object|null, attempts:number, last_error:string}>}>}
  */
-async function reclaimStuck(sql) {
+async function reclaimStuck(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('reclaimStuck: sql tagged-template is required');
   }
@@ -974,6 +1051,10 @@ async function reclaimStuck(sql) {
   `;
   const moved = Array.isArray(rows) ? rows : [];
   const deadLettered = moved.filter((r) => r && r.status === 'dead');
+  const reclaimSink = opts.sink || { written: 0, dropped: 0, reason: null };
+  for (const r of opts.emit === true ? moved.slice(0, 20) : []) { // bounded: a sweep of many rows is one feed burst, not one request per row
+    await emitQueueEvent(sql, r.status === 'dead' ? QUEUE_EVENT_KINDS.dead : QUEUE_EVENT_KINDS.reclaimed, r.id, r.attempts, r.host, reclaimSink);
+  }
   return { requeued: moved.length - deadLettered.length, deadLettered };
 }
 
@@ -1242,7 +1323,30 @@ async function getQueueStats(sql, opts = {}) {
   return { ...stats, slots, recent };
 }
 
+/**
+ * The queue store with event emission switched on for every transition, for the
+ * worker tick to hand to runWorkerTick once the console schema is asserted. `sink`
+ * ({written, dropped, reason}, owned by the one request) collects what the feed did.
+ * Everything not wrapped is the store's own function.
+ */
+function withQueueEvents(base, sink) {
+  const on = (opts) => ({ ...(opts || {}), emit: true, sink });
+  return {
+    ...base,
+    claimNextJob: (sql, opts) => base.claimNextJob(sql, on(opts)),
+    claimNextJobOutcome: (sql, opts) => base.claimNextJobOutcome(sql, on(opts)),
+    markDone: (id, r, sql, opts) => base.markDone(id, r, sql, on(opts)),
+    markFailed: (id, e, retry, sql, opts) => base.markFailed(id, e, retry, sql, on(opts)),
+    markNotChecked: (id, why, sql, opts) => base.markNotChecked(id, why, sql, on(opts)),
+    deadLetter: (id, e, sql, opts) => base.markFailed(id, e, false, sql, on(opts)),
+    reclaimStuck: (sql, opts) => base.reclaimStuck(sql, on(opts)),
+  };
+}
+
 module.exports = {
+  withQueueEvents,
+  QUEUE_EVENT_KINDS,
+  emitQueueEvent,
   ensureScanQueueTable,
   ensureScanSlots,
   scanConcurrency,
