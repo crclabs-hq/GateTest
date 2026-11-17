@@ -75,19 +75,19 @@ function secretKeyHeadAt(s, at) {
 // under a secret key is redacted, a declaration (`const password = ...`) included.
 const JSX_VALUE_RE = /^\{[^{}\s]*\}[>/]*$/;
 // A right side rooted in a known code root and identifiers all the way: `process.env.X`, `req.body.x`, `this.x`.
-// The root says the value MAY be code; each segment's shape decides (isNamePath).
+// The root says the value MAY be code; it is left alone only when every name in it is a root word or a known name.
 const ROOTED_PATH_RE = /^(?:process\.env|req\.body|req\.query|req\.params|request|os\.environ|env|config|settings|this|self|options|opts|args|params|props)(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
 const CALL_HEAD_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?=[[(])/;
 const CALL_GROUP_RE = /\[([^[\]\s]*)\]|\(([^()\s]*)\)|\.[A-Za-z_$][\w$]*/y;
 const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
 // A value that stands for a value: dots, an ellipsis, <token>, a run of three or more x, ***, REDACTED.
 const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted[^\]]*\])$/;
-// `$TOKEN` and `${api_token}` name a variable; `${Qx7Kp9vW2m}` is a value in a placeholder's clothes.
+// `$TOKEN` and `${api_token}` name a variable; `${Qx7Kp9vW2m}` and `${sunshine}` are values in a placeholder's clothes.
 function isPlaceholder(v) {
   const bare = v.replace(/^(?:Bearer|Basic|Token)\s+/i, '').replace(/^["'`]+|["'`,;)]+$/g, '');
   if (!PLACEHOLDER_RE.test(bare)) return false;
   const variable = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(bare);
-  return !variable || isNameSegment(variable[1]);
+  return !variable || isKnownName(variable[1]);
 }
 const SOURCE_EXT = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'py', 'rb', 'go', 'java', 'kt', 'rs', 'c', 'h', 'cc', 'cpp', 'cs', 'php', 'md', 'yml', 'yaml', 'toml', 'env', 'txt', 'sh', 'html', 'css', 'vue', 'svelte', 'tf', 'sql', 'xml', 'ini', 'cfg', 'conf', 'lock', 'swift', 'scala', 'ex', 'exs', 'dart', 'pem', 'key']);
 // Ordinary words that follow "is" or a colon in a sentence about a credential.
@@ -107,13 +107,19 @@ const MODULE_NAMES = (() => {
 function isModuleName(left) {
   return MODULE_NAMES.includes(left) || (left.length >= 6 && left.includes('-') && MODULE_NAMES.some((n) => n.startsWith(left)));
 }
-// After `module:`, a key is the rule's own name only when a bare `:` follows it and the value is a
-// rule name or a file path (`secrets:hardcoded-password:src/a.js:12`). An `=` separator, or any
-// other value, is a key with its value (`secrets:token=x`, `secrets:token:Zq9x`).
-const RULE_TAIL_RE = /^(?:[a-z][a-z-]*|(?:[\w.-]+\/)*[\w-]+\.[a-z]{1,5})(?::\d+)*[.,;)]*$/;
+// After `module:`, a key is the rule's own name only when a bare `:` follows it and either the value
+// is a file path (`secrets:hardcoded-password:src/a.js:12`) or the name is hyphenated like a rule,
+// with a word no key is named with, and the value is a rule name
+// (`secrets:hardcoded-password:idor-shadow`; `secrets:api-key:sunshine` is a key). An `=` separator,
+// a bare credential word before a word, or any other value is a key with its value
+// (`secrets:token=x`, `secrets:password:hunterhunter`).
+const RULE_PATH_RE = /^(?:[\w.-]+\/)*[\w-]+\.[a-z]{1,5}(?::\d+)*[.,;)]*$/;
+const RULE_NAME_RE = /^[a-z][a-z-]*[.,;)]*$/;
+const isRuleName = (name) => name.includes('-') && name.split('-').some((w) => w.length >= 3 && !isKnownWord(w));
 function isRuleIdKey(s, at, name, head, value) {
   if (head.endsWith(':') && isModuleName(name)) return true;
-  if (s[at - 1] !== ':' || head !== `${name}:` || !RULE_TAIL_RE.test(value)) return false;
+  if (s[at - 1] !== ':' || head !== `${name}:`) return false;
+  if (!RULE_PATH_RE.test(value) && !(isRuleName(name) && RULE_NAME_RE.test(value))) return false;
   const left = /([a-z][a-z0-9-]*)$/.exec(s.slice(Math.max(0, at - 60), at - 1));
   return Boolean(left) && isModuleName(left[1]);
 }
@@ -161,15 +167,55 @@ function redactCookiePairs(rest) {
   }).join(';');
 }
 
+// Words a field or variable is named with besides the credential words (`this.username`,
+// `opts.authToken`, `process.env.DATABASE_URL`). Kept small on purpose: a value under a code root is
+// left alone only when each name in it is made of these and SECRET_SEGMENTS, so `this.name` stays and
+// `this.hunterhunter`, `config.sunshine`, `env.CORRECT_HORSE_BATTERY` go. Shape cannot tell those
+// apart; a word list can.
+const NAME_WORDS = new Set([
+  'name', 'username', 'user', 'email', 'id', 'host', 'hostname', 'port', 'url', 'uri', 'path', 'value', 'db', 'database',
+  'api', 'access', 'client', 'app', 'admin', 'service', 'default', 'current', 'new', 'old', 'raw', 'hashed', 'encrypted', 'refresh',
+]);
+// An UPPER_SNAKE environment name ending in one of these is a variable name whatever its prefix
+// (`STRIPE_SECRET_KEY`, `DATABASE_URL`).
+const ENV_SUFFIX_RE = /_(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|URL|URI|HOST|PORT|USER|NAME|ID)$/;
+const isKnownWord = (w) => SECRET_SEGMENTS.has(w) || NAME_WORDS.has(w);
+const NAME_SEGMENT_RE = /^(?:[a-z]+(?:_[a-z]+)*|[A-Z]+(?:_[A-Z]+)*|[a-z]+(?:[A-Z][a-z]+)+|(?:[A-Z][a-z]+)+)$/;
+/** One case style, letters only, at most 32 characters: the spelling of an identifier, not a judgement on it. */
+function isNameSegment(seg) {
+  return seg.length <= 32 && NAME_SEGMENT_RE.test(seg);
+}
+/** A variable or field name made of known words (`DB_PASSWORD`, `authToken`, `username`), or an env name with a known suffix. */
+function isKnownName(word) {
+  if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(word) && ENV_SUFFIX_RE.test(word)) return true;
+  return isNameSegment(word) && identifierSegments(word).every(isKnownWord);
+}
+// A callee that reads a credential: an optional verb, then known words that include the key's own
+// credential word (`getPassword`, `readSecret`, `getAccessToken`, `tokens`). `getPasswordhunter()` is not one.
+const ACCESSOR_VERBS = new Set(['get', 'read', 'load', 'fetch', 'find', 'lookup', 'resolve', 'decrypt', 'require', 'use']);
+const singular = (w) => (w.endsWith('s') && isKnownWord(w.slice(0, -1)) ? w.slice(0, -1) : w);
+function isAccessorOf(name, callee) {
+  const last = callee.split('.').pop();
+  const words = identifierSegments(last).map(singular);
+  if (ACCESSOR_VERBS.has(words[0])) words.shift();
+  const stems = identifierSegments(name).filter((seg) => SECRET_SEGMENTS.has(seg)).map(singular);
+  if (!isNameSegment(last) || !words.length || !words.some((w) => stems.includes(w))) return false;
+  return words.every(isKnownWord);
+}
+
+// The words of the code roots themselves (`process.env`, `req.body`, `this`).
+const ROOT_WORDS = new Set(['process', 'env', 'req', 'body', 'query', 'params', 'request', 'os', 'environ', 'config', 'settings', 'this', 'self', 'options', 'opts', 'args', 'props']);
+/** A key name made of known words (`DB_PASSWORD`, `x-api-key`, `id-token`); `hunter2-token` is not one, so it is read as part of a value. */
+function isKeyName(name) {
+  if (!name.split(/[._-]+/).filter(Boolean).every(isNameSegment)) return false;
+  return identifierSegments(name).every((w) => w.length === 1 || isKnownWord(singular(w)));
+}
+
 function isQuietCode(name, head, value) {
   if (JSX_VALUE_RE.test(value)) return name === 'key' && head === 'key=';
-  if (ROOTED_PATH_RE.test(value)) return isNamePath(value);
+  if (ROOTED_PATH_RE.test(value)) return value.replace(/[;,)]+$/, '').split('.').every((seg) => ROOT_WORDS.has(seg) || isKnownName(seg));
   const call = CALL_HEAD_RE.exec(value);
-  // The callee must read as a name too: `getToken()` is code, `writeQx7KeY9()` is a value.
-  if (!call || !isNamePath(call[1])) return false;
-  const stem = call[1].toLowerCase();
-  const stems = identifierSegments(name).filter((seg) => SECRET_SEGMENTS.has(seg));
-  if (!stems.some((seg) => stem.includes(seg))) return false;
+  if (!call || !isAccessorOf(name, call[1])) return false;
   let at = call[1].length;
   for (;;) {
     CALL_GROUP_RE.lastIndex = at;
@@ -180,21 +226,6 @@ function isQuietCode(name, head, value) {
     at += g[0].length;
   }
   return /^[;,)]*$/.test(value.slice(at));
-}
-
-// A segment that reads as a name: one case style (lower, UPPER_SNAKE, snake_case, or camel or
-// Pascal case whose humps are capital-then-lower), no digit, at most 32 characters, and at least one
-// vowel in five letters once it is 8 letters long. `this.name`, `config.password`, `process.env.DB_PASSWORD` and
-// `opts.authToken` are names; `env.Zq9xTr4mPw`, `this.is.secret99` and `config.zqxtrmpwkvbn` are
-// key material reached through a code root, and go.
-const NAME_SEGMENT_RE = /^(?:[a-z]+(?:_[a-z]+)*|[A-Z]+(?:_[A-Z]+)*|[a-z]+(?:[A-Z][a-z]+)+|(?:[A-Z][a-z]+)+)$/;
-function isNameSegment(seg) {
-  if (seg.length > 32 || !NAME_SEGMENT_RE.test(seg)) return false;
-  const letters = seg.replace(/_/g, '');
-  return letters.length < 8 || (letters.match(/[aeiouy]/gi) || []).length * 5 >= letters.length;
-}
-function isNamePath(value) {
-  return value.replace(/[;,)]+$/, '').split('.').every(isNameSegment);
 }
 
 /** `-e "DB_SECRET=Zq9 xTr4m"`: the key sits just inside an opening quote, so the value runs to the closing one. */
@@ -213,7 +244,6 @@ function isQuietProse(name, head, value, after) {
   const bare = value.replace(/[`'".,;:)]+$/, '');
   if (LITERAL_VALUES.has(bare.toLowerCase())) return true;
   if (!/:\s/.test(head.slice(-4)) && !/:\s+$/.test(head)) return false;
-  if (isProseWord(value)) return true;
   const segs = identifierSegments(name);
   return segs.length === 1 && WEAK_SEGMENTS.has(segs[0]) && !looksSecret(value, false, LOWER_WORD_NEXT_RE.test(after));
 }
@@ -261,17 +291,18 @@ const GLUED_KEY_RE = /[.-]([A-Za-z_][\w-]{0,40})(?=[ \t]*(?:=>|={1,3}|:|%3[Dd]|%
  *  `token: y`). The cursor then jumps past that key's head and its secret comes back unkeyed. The
  *  value ends where the next secret key's head begins (`password= tokens[x)"id-token = y`,
  *  `pwd=x'`id-token=>string = y`); that key is then redacted on its own, in this round or, for a
- *  glued key, the next. Only a head whose name reads as a name counts: in
- *  `token: this.Qx7Kp9Authorization: y` the whole run is the value, and the value after it goes
- *  with it. Returns the value's new length (0: the value is the next key's head). The search covers
- *  the value and a few characters either side, so the scan stays linear. */
+ *  glued key, the next. Only a head whose name is made of known words counts (isKeyName): in
+ *  `token: this.Qx7Kp9Authorization: y` or `token= sunshinedragonid-token: y` the whole run is the
+ *  value, and the value after it goes with it. Returns the value's new length (0: the value is
+ *  the next key's head). The search covers the value and a few characters either side, so the scan
+ *  stays linear. */
 function cutBeforeNextSecretKey(s, end, len) {
   const from = Math.max(0, end - 3);
   const win = s.slice(from, end + len + 64);
   let glued = len;
   GLUED_KEY_RE.lastIndex = end - from;
   for (let g = GLUED_KEY_RE.exec(win); g && from + g.index < end + len; g = GLUED_KEY_RE.exec(win)) {
-    if (isSecretIdentifier(g[1]) && g[1].split('-').every(isNameSegment)) { glued = from + g.index + 1 - end; break; }
+    if (isSecretIdentifier(g[1]) && isKeyName(g[1])) { glued = from + g.index + 1 - end; break; }
     GLUED_KEY_RE.lastIndex = g.index + 1; // `.Qx7-id-token:`: the key may start inside this match
   }
   KEYED_HEAD_IN_VALUE_RE.lastIndex = end - from;
@@ -279,15 +310,15 @@ function cutBeforeNextSecretKey(s, end, len) {
     const at = from + m.index - end;
     // A rule id's module (`auth-bypass:`) is not a key, so it never ends a value.
     if (!isSecretIdentifier(m[1]) || (m[0].endsWith(':') && isModuleName(m[1]))) continue;
-    if (m[1].split(/[.-]/).every(isNameSegment)) return at;
-    if (m[2] === undefined && at + m[0].length >= len) {
-      // Not a name: the head is part of this value, and so is the value it introduces (itself cut
-      // before the next named key the same way).
-      const next = from + m.index + m[0].length;
-      KEYED_VALUE_RE.lastIndex = next;
-      const v = KEYED_VALUE_RE.exec(s);
-      return next - end + (v ? cutBeforeNextSecretKey(s, next, v[0].length) : 0);
-    }
+    if (isKeyName(m[1])) return at;
+    if (m[2] !== undefined) continue;
+    // Not a key name: the head is part of this value, and so is the value it introduces when that
+    // runs past this one (`Bearer token.x.com:Bearer y`), itself cut before the next named key.
+    const next = from + m.index + m[0].length;
+    KEYED_VALUE_RE.lastIndex = next;
+    const v = KEYED_VALUE_RE.exec(s);
+    const vlen = v ? v[0].length : 0;
+    if (next + vlen > end + len) return next - end + (vlen ? cutBeforeNextSecretKey(s, next, vlen) : 0);
   }
   return glued;
 }

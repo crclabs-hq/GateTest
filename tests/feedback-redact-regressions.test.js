@@ -59,7 +59,7 @@ describe('L4: a key right after a rule-id prefix', () => {
     it(`FIRES: ${input}`, () => gone(input, Z));
   }
   it('CONTROL: a rule id followed by a file path or a rule name stays', () => {
-    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'auth-bypass:token:idor-shadow', 'The secrets:token finding is wrong']) assert.strictEqual(r(t), t);
+    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'auth-bypass:token-reuse:idor-shadow', 'The secrets:token finding is wrong']) assert.strictEqual(r(t), t);
   });
 });
 
@@ -127,4 +127,84 @@ describe('the cut before a glued key stays bounded on 4000-character inputs', ()
       assert.ok(ms < 25, `${name} ${ms} ms per call`);
     });
   }
+});
+
+// Review of aaf1c038 (comment 5feb1885): a name-shaped tail is not evidence of code. A value under a
+// code root, a call or an index is left alone only when its last name is made of known words.
+describe('B1: a code root keeps only a value whose last name is made of known words', () => {
+  for (const [input, secret] of [
+    ['password = this.hunterhunter', 'hunterhunter'], ['password = config.correcthorsebatterystaple', 'correcthorse'],
+    ['password = config.correct_horse_battery_staple', 'correct_horse'], ['password = env.CORRECT_HORSE_BATTERY', 'CORRECT_HORSE'],
+    ['password = opts.CorrectHorseBattery', 'CorrectHorse'], ['password = this.letmein', 'letmein'], ['password = self.trustno', 'trustno'],
+    ['password = config.sunshine', 'sunshine'], ['api_key = settings.monkeymonkey', 'monkeymonkey'], ['token = config.qwertyuiopasdf', 'qwertyuiop'],
+    ['password = config.a.b.c.sunshine', 'sunshine'], ['password = request.sunshinedragon', 'sunshinedragon'],
+    ['password = config.hunter_password', 'hunter_password'], ['token = ${sunshine}', 'sunshine'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
+  for (const t of [
+    'password = this.name', 'password = config.password', 'password = process.env.DB_PASSWORD', 'secret = env.STRIPE_SECRET_KEY',
+    'token = this.accessToken', 'token = opts.authToken,', 'password = config.db.password', 'secret = req.body.secret',
+    'password = this.username', 'token = process.env.DATABASE_URL', 'key = options.key', 'token=${API_TOKEN}', 'password: $DB_PASSWORD',
+  ]) it(`QUIET: ${t}`, () => assert.strictEqual(r(t), t));
+});
+
+describe('B2: a call or index is code only when the callee is an accessor of the key', () => {
+  for (const [input, secret] of [
+    ['password = getPasswordhunterhunter()', 'hunterhunter'], ['password = passwordhunter()', 'passwordhunter'],
+    ['token = tokenletmeinplease[i]', 'letmeinplease'], ['SECRET==secretadministrator[i]', 'administrator'],
+    ['password = getSunshine()', 'getSunshine'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
+  for (const t of ['password = getPassword()', 'secret = readSecret()', 'token = tokens[i]', 'let session = getSession()', 'secret = secrets[key]', 'token = getAccessToken()']) {
+    it(`QUIET: ${t}`, () => assert.strictEqual(r(t), t));
+  }
+});
+
+describe('B3: `module:key:word` is a key with its value unless it reads as a rule id', () => {
+  for (const [input, secret] of [
+    ['secrets:password:hunterhunter', 'hunterhunter'], ['secrets:token:letmeinplease', 'letmeinplease'],
+    ['auth-bypass:password:hunterhunter', 'hunterhunter'], ['see secrets:token:sunshine-rainbow', 'sunshine-rainbow'], ['secrets:api_key:sunshine', 'sunshine'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
+  it('CONTROL: a hyphenated rule name, or a file path after the key, stays', () => {
+    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'secrets:token:src/a.js:12', 'secrets:hardcoded-password:idor-shadow']) assert.strictEqual(r(t), t);
+  });
+});
+
+describe('N1: a prose word is not a value under a strong key; a sentence after a weak key is', () => {
+  for (const [input, secret] of [
+    ['password: hidden', 'hidden'], ['secret: visible', 'visible'], ['token: always', 'always'], ['password: correct', 'correct'],
+    ['password: correct horse battery staple', 'correct'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
+  it('CONTROL: prose after a weak key, and the IS form, stay', () => {
+    for (const t of ['key: sort order wrong', 'auth: false positive', 'The session: expired message looks wrong', 'password is hidden', 'password is required.']) assert.strictEqual(r(t), t);
+  });
+});
+
+// N2: the fixed point and the second keyed pass, each pinned by several inputs.
+describe('the redaction loop reaches a fixed point that needs more than one round', () => {
+  for (const [input, secret] of [
+    ['password:\n' + Z, Z], ['token =\n\n' + Z, Z], ['"(api_key%3AQRbd7--secret :getToken(' + Z, Z], ['x Qa7--token: ' + Z, Z],
+    ['pwd=Q4z9.-secret: ' + Z, Z], ['token=Qx7--password=' + Z, Z], ['api_key=Ab3--secret: ' + Z + ' then Cd4--token: Kp7vWq2zLm', 'Kp7vWq2zLm'],
+  ]) it(`FIRES: ${JSON.stringify(input)}`, () => { gone(input, secret); assert.strictEqual(r(r(input)), r(input)); });
+});
+
+// N2 (review of aaf1c038): the fixed point, the second keyed pass and the glued-key pass each
+// pinned by several inputs, so that weakening one fails more than one or two tests.
+describe('pins: a secret that needs a later round, the second keyed pass, or the glued-key pass', () => {
+  const ROUNDS = [
+    ['{"session: x QSdNpyrZ7` `\n`echo "pwd: ' + Z + '}', Z], ['x password==QWVX37u8KWskF7`\n(mode="write`' + Z + '\n', Z],
+    ["--api_key: '${Q8i3fkYCS7'`\n`-mode==${qwertyuiopas}\"", 'qwertyuiopas'], ['\nid-token:sub`Qbi4LsKJvasX97"`\n`mode=>${hunterhunter}', 'hunterhunter'],
+  ];
+  // A value cut before a glued key, where a prose pass would otherwise take the key's head first.
+  const SECOND_PASS = [
+    ['"(token%3AQx7--password :getToken(' + Z, Z], ['"(pwd%3AAb3--secret :getSecret(' + Z, Z], ['"(secret%3DKp7--token :readToken(' + Z, Z],
+  ];
+  // A secret key glued on after key material inside a value no secret key owns.
+  const GLUED = [
+    ['-mode%3DQa7-token: read`' + Z, Z], ['-ref%3DKx7-password: write`' + Z, Z], ['-id%3DAb3--secret: sub`' + Z, Z], ['-x%3DQa7-pwd: none`' + Z, Z],
+  ];
+  for (const [label, rows] of [['round', ROUNDS], ['second pass', SECOND_PASS], ['glued', GLUED]]) {
+    for (const [input, secret] of rows) it(`FIRES (${label}): ${JSON.stringify(input)}`, () => gone(input, secret));
+  }
+  for (const [input, secret] of [
+    ['password = getPasswordSunshine()', 'Sunshine'], ['token = readTokenHunter()', 'Hunter'], ['secret = secretsDragon[i]', 'Dragon'],
+  ]) it(`FIRES (callee words): ${input}`, () => gone(input, secret));
 });

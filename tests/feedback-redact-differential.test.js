@@ -49,11 +49,36 @@ const VALPRE = ['', '', '', 'this.', 'self.', 'config.', 'env.', 'opts.', 'setti
 const VALPOST = ['', '', '`', '"', "'", '.', ',', ';', ')', '` ', '`.', '`x', ']', '()', ' and more', '\n', '}', '"}', ' password: ', '`,', ' -v'];
 const JOIN = [' ', ' and ', '\n', '; ', ', ', '` and `', '`\n`', ' `', '` ', '', '" and "', ' then ', '`) (`'];
 const ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+// Low-entropy passwords (review of aaf1c038): a name-shaped value is not evidence of code.
+const WORDS = ['hunterhunter', 'correcthorse', 'letmeinplease', 'sunshinedragon', 'monkeymonkey', 'qwertyuiopas', 'rainbowunicorn',
+  'opensesame', 'administrator', 'trustnobody', 'batterystaple', 'dragonslayer'];
+const ROOTS = ['this.', 'config.', 'env.', 'self.', 'opts.', 'settings.', 'request.', 'process.env.', 'req.body.', 'config.a.b.'];
+// A word-shaped secret: [the value text, the word that must not survive].
+function wordValue(rnd, pick) {
+  const w = pick(WORDS);
+  const w2 = pick(WORDS);
+  const stem = pick(['Password', 'Token', 'Secret']);
+  switch (Math.floor(rnd() * 8)) {
+    case 0: return [w, w];
+    case 1: return [pick(ROOTS) + w, w];
+    case 2: return [pick(ROOTS) + w.toUpperCase() + '_' + w2.toUpperCase(), w.toUpperCase()];
+    case 3: return [pick(ROOTS) + w + '_' + w2, w];
+    case 4: return ['get' + stem + w + '()', w];
+    case 5: return [stem.toLowerCase() + w + pick(['()', '[i]']), w];
+    case 6: return [w + ' ' + w2 + ' ' + pick(WORDS), w];
+    default: return ['${' + w + '}', w];
+  }
+}
 
 function makeInput(rnd) {
   const pick = (list) => list[Math.floor(rnd() * list.length)];
   const secrets = [];
   const piece = () => {
+    if (rnd() < 0.3) {
+      const [value, word] = wordValue(rnd, pick);
+      secrets.push(word);
+      return pick(PRE) + pick(KEYS) + pick(SEPS) + value + pick(VALPOST);
+    }
     let s = 'Q';
     for (let i = 7 + Math.floor(rnd() * 8); i > 0; i--) s += ALPHABET[Math.floor(rnd() * ALPHABET.length)];
     s += '7';
