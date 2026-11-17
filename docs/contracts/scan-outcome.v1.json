@@ -26,8 +26,8 @@
         "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "pullRequestNumber": 42,
         "emittedAt": "2026-11-17T09:30:00Z",
-        "findingIds": ["secrets:hardcoded-key"],
-        "reasonCode": "accepted_risk"
+        "reasonCode": "accepted_risk",
+        "expiresAt": "2026-11-24T09:30:00Z"
       }
     },
     {
@@ -79,19 +79,20 @@
     {
       "name": "overridden_without_reason",
       "violates": "merged_overridden requires reasonCode",
+      "expectedError": "required $.reasonCode",
       "event": {
         "schemaVersion": 1,
         "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
         "outcome": "merged_overridden",
         "repository": "acme/widgets",
         "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "emittedAt": "2026-11-17T09:30:00Z",
-        "findingIds": ["secrets:hardcoded-key"]
+        "emittedAt": "2026-11-17T09:30:00Z"
       }
     },
     {
       "name": "short_sha",
       "violates": "sha is 40 lowercase hex",
+      "expectedError": "pattern $.sha",
       "event": {
         "schemaVersion": 1,
         "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
@@ -104,6 +105,7 @@
     {
       "name": "unknown_outcome_enum",
       "violates": "outcome is one of the five values",
+      "expectedError": "enum $.outcome",
       "event": {
         "schemaVersion": 1,
         "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",

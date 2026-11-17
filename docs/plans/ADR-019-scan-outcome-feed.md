@@ -42,12 +42,13 @@ Exact fields, types and enums are in `scan-outcome.v1.schema.json`; summary:
 | `sha` | string | PR head SHA the scan judged, 40 lowercase hex; required |
 | `pullRequestNumber` | integer | `>= 1`; optional |
 | `emittedAt` | string | UTC date-time; required |
-| `findingIds` | string[] | 0 to 200 ids (`module:rule`, the identity from `src/core/rule-identity.js`); required and non-empty for overridden, fixed, false-positive |
-| `reasonCode` | enum | `false_positive` `accepted_risk` `not_applicable` `hotfix` `other`; required for overridden and false-positive. **Enum only: no free text, so no PII can arrive.** |
+| `findingIds` | string[] | 0 to 200 ids (`module:rule`, the identity from `src/core/rule-identity.js`); required and non-empty for fixed and false-positive; **forbidden for `merged_overridden`** |
+| `reasonCode` | enum | required for overridden and false-positive. `merged_overridden`: `false_positive` `accepted_risk` `gate_unavailable` `urgent_fix` `other`. `marked_false_positive`: `false_positive` `not_applicable` `other`. **Enum only: the admin's free-text reason is never sent, so no PII can arrive.** |
+| `expiresAt` | string | UTC date-time; optional, `merged_overridden` only: when the override lapses |
 | `revertSha` | string | required for `reverted` |
 | `fixedBySha` | string | the new head that cleared the findings; required for `fixed_after_finding` |
 
-No code, paths, finding text, names or emails exist in the contract. Merjax's per-commit override (#8760) maps its free-text reason to `reasonCode` on its side. Versioning: additive optional fields stay v1; a breaking change is `schemaVersion: 2` on the same route, and v1 is served for at least 12 months after v2 ships.
+No code, paths, finding text, names or emails exist in the contract. Merjax's per-commit override (#8760) is a `gate_overrides` row (`repositoryId`, `commitSha`, `gateName`, `reason` admin free text, `createdBy`, `createdAt`, `expiresAt`, `revokedAt`/`revokedBy`; read 2026-11-17 from Merjax `src/db/schema.ts:454`). It covers the whole gate on that sha and carries no finding ids, so `merged_overridden` has none: GateTest takes the blocking findings from its own `scan_queue.result_json` by `eventId` and sha. Merjax maps the admin's free text to `reasonCode` on its side; the text, `createdBy` and `repositoryId` are never sent. A revoked override (`revokedAt` set) is recorded as nothing: no event, no label. Versioning: additive optional fields stay v1; a breaking change is `schemaVersion: 2` on the same route, and v1 is served for at least 12 months after v2 ships.
 
 ### D-OF3 Tenant scoping
 
@@ -59,7 +60,7 @@ The tenant is `scan_queue.repository` of the row whose `event_id` matches. The i
 |---|---|---|
 | `fixed_after_finding` | `TP_CONFIRMED` | the finding was real and the customer fixed it |
 | `marked_false_positive` | `FP_CLAIMED` | a human says it is noise (a claim, not a fact) |
-| `merged_overridden` | `FP_SOFT` for `reasonCode` `false_positive`/`not_applicable`; `RISK_ACCEPTED` for `accepted_risk`/`hotfix`; `UNKNOWN` for `other` | only the first group counts toward noise; accepted risk says the finding was true |
+| `merged_overridden` | `false_positive` gives `FP_SOFT` (a gate-level override, weaker than a per-finding dismissal); `accepted_risk` and `urgent_fix` give `RISK_ACCEPTED`; `gate_unavailable` and `other` give no label | `gate_unavailable` is an availability signal only (counted, never a rule label); the blocking findings it applies to come from `result_json`, so labels attach only to rules that were blocking on that sha |
 | `merged_clean` | `CLEAN_MERGE` | negative evidence: a scan with no blocking finding and a merge. Denominator only |
 | `reverted` | `MISS_IF_GREEN` | if the GateTest result for `eventId` was green (read from `scan_queue.result_json`, never from the sender), a recall miss; if red, `REVERTED_RED` (informational) |
 
@@ -123,7 +124,7 @@ S1 retires the "no outcome labels" Known Issue and the dead `dissent-store.js` k
 
 ## 5. Not checked in this ADR
 
-The mesh range `10.77.0.0/24` handling is not relevant (inbound only). Merjax #8760's exact override payload and whether Merjax already persists the scanned head per PR were not read; D-OF10 states them as requirements, not facts. The thresholds `K = 5`, 20 labels, 5 tenants, 90% are first proposals to be tuned at S2 against real volumes.
+The mesh range `10.77.0.0/24` handling is not relevant (inbound only). The override payload was read on 2026-11-17 from Merjax `src/db/schema.ts:454` (D-OF2). Whether Merjax already persists the scanned head per PR was not read; D-OF10 states it as a requirement, not a fact. The thresholds `K = 5`, 20 labels, 5 tenants, 90% are first proposals to be tuned at S2 against real volumes.
 
 ## 6. Follow-up edits (not in this PR)
 

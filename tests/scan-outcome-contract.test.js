@@ -16,7 +16,7 @@ const schema = JSON.parse(fs.readFileSync(path.join(DIR, 'scan-outcome.v1.schema
 const fixture = JSON.parse(fs.readFileSync(path.join(DIR, 'scan-outcome.v1.json'), 'utf8'));
 
 const KNOWN = new Set(['$schema', '$id', 'title', 'type', 'required', 'properties', 'enum', 'const',
-  'pattern', 'minimum', 'maxItems', 'minItems', 'items', 'allOf', 'if', 'then']);
+  'pattern', 'minimum', 'maxItems', 'minItems', 'items', 'allOf', 'if', 'then', 'not']);
 
 function typeOk(t, v) {
   if (t === 'object') return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -25,19 +25,25 @@ function typeOk(t, v) {
   return typeof v === t;
 }
 
+// Errors are "<keyword> <path>" strings so a fixture can pin the exact reason.
 function validate(s, v, at, errs) {
   for (const k of Object.keys(s)) if (!KNOWN.has(k)) throw new Error(`unsupported schema keyword ${k}`);
-  if (s.type && !typeOk(s.type, v)) { errs.push(`${at}: not ${s.type}`); return; }
-  if ('const' in s && v !== s.const) errs.push(`${at}: not ${JSON.stringify(s.const)}`);
-  if (s.enum && !s.enum.includes(v)) errs.push(`${at}: not in enum`);
-  if (s.pattern && !new RegExp(s.pattern).test(v)) errs.push(`${at}: pattern`);
-  if (s.minimum !== undefined && v < s.minimum) errs.push(`${at}: below minimum`);
-  if (s.minItems !== undefined && Array.isArray(v) && v.length < s.minItems) errs.push(`${at}: too few items`);
-  if (s.maxItems !== undefined && Array.isArray(v) && v.length > s.maxItems) errs.push(`${at}: too many items`);
+  if (s.type && !typeOk(s.type, v)) { errs.push(`type ${at}`); return; }
+  if ('const' in s && v !== s.const) errs.push(`const ${at}`);
+  if (s.enum && !s.enum.includes(v)) errs.push(`enum ${at}`);
+  if (s.pattern && !new RegExp(s.pattern).test(v)) errs.push(`pattern ${at}`);
+  if (s.minimum !== undefined && v < s.minimum) errs.push(`minimum ${at}`);
+  if (s.minItems !== undefined && Array.isArray(v) && v.length < s.minItems) errs.push(`minItems ${at}`);
+  if (s.maxItems !== undefined && Array.isArray(v) && v.length > s.maxItems) errs.push(`maxItems ${at}`);
   if (s.items && Array.isArray(v)) v.forEach((x, i) => validate(s.items, x, `${at}[${i}]`, errs));
-  if (s.required && typeOk('object', v)) for (const r of s.required) if (!(r in v)) errs.push(`${at}.${r}: required`);
+  if (s.required && typeOk('object', v)) for (const r of s.required) if (!(r in v)) errs.push(`required ${at}.${r}`);
   if (s.properties && typeOk('object', v)) {
     for (const [k, sub] of Object.entries(s.properties)) if (k in v) validate(sub, v[k], `${at}.${k}`, errs);
+  }
+  if (s.not) {
+    const probe = [];
+    validate(s.not, v, at, probe);
+    if (probe.length === 0) errs.push(`not ${at}`);
   }
   for (const a of s.allOf || []) {
     const probe = [];
@@ -59,12 +65,18 @@ for (const x of fixture.valid) {
   test(`valid: ${x.name}`, () => assert.deepStrictEqual(check(x.event), []));
 }
 for (const x of fixture.invalid) {
-  test(`invalid: ${x.name}`, () => assert.ok(check(x.event).length > 0, `expected rejection: ${x.violates}`));
+  test(`invalid: ${x.name}`, () => {
+    assert.ok(x.expectedError, 'every invalid case pins its expectedError');
+    assert.deepStrictEqual(check(x.event), [x.expectedError]);
+  });
 }
 
 test('control: a missing required field is rejected and an unsupported keyword throws', () => {
   const ev = { ...fixture.valid[0].event };
   delete ev.sha;
   assert.ok(check(ev).length > 0);
+  // merged_overridden carries no findingIds (ADR-019 D-OF2): sending them is refused.
+  const ov = { ...fixture.valid.find((x) => x.name === 'merged_overridden').event, findingIds: ['a:b'] };
+  assert.deepStrictEqual(check(ov), ['not $']);
   assert.throws(() => validate({ oneOf: [] }, {}, '$', []), /unsupported schema keyword/);
 });
