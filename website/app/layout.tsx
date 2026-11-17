@@ -126,10 +126,10 @@ export default async function RootLayout({
   // whole tree into dynamic rendering, which per-request nonces require.
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   // The public site is one dark theme: it never stamps data-theme and runs
-  // no pre-hydration script. suppressHydrationWarning stays on <html> only
-  // because the operator console under /admin stamps its own data-theme
-  // before hydration (app/admin/theme-script.ts); it covers <html>'s own
-  // attributes, not its children.
+  // no pre-hydration script, and neither does the operator console under
+  // /admin (also dark only). suppressHydrationWarning stays on <html> for
+  // attributes a browser extension may add before hydration; it covers
+  // <html>'s own attributes, not its children.
   return (
     <html lang="en" className={`h-full antialiased ${sansFont.variable} ${displayFont.variable} ${monoFont.variable}`} suppressHydrationWarning>
       <head>
