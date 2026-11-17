@@ -81,7 +81,7 @@ in CLAUDE.md (needs a `pg`-class driver + data migration) — Craig-sequenced.
 `checkout.stripe.com` + `hooks.stripe.com` (billing),
 `api.resend.com` (mail, until the MAIL_PROVIDER=tallrig flip),
 `api.github.com` + `github.com` + `codeload.github.com` (App auth, repo
-fetch, webhooks), `gitlab.com` (repo fetch), `gluecron.com` (Signal Bus,
+fetch, webhooks), `gitlab.com` (repo fetch), `merjax.com` (Signal Bus,
 callbacks), `api.tallrig.com` (platform APIs), `registry.npmjs.org`
 (publish checks), `api.indexnow.org` + `hn.algolia.com` (SEO/signals,
 optional).
@@ -91,7 +91,7 @@ optional).
 - Public site + API on the app port (currently binds `10.0.1.1:3000` —
   cutover item 3 says move to loopback behind the Tallrig gateway).
 - Webhooks that MUST keep their public URLs: `/api/webhook` (GitHub App),
-  `/api/events/push` (Gluecron Signal Bus, HMAC), `/api/stripe-webhook`,
+  `/api/events/push` (Merjax (formerly Gluecron) Signal Bus, HMAC), `/api/stripe-webhook`,
   `/api/heal/sentry-webhook`.
 - Badge URLs embedded in customers' READMEs (`/api/badge/...`) can never
   break — same class as the gatetest.ai 301 rule.

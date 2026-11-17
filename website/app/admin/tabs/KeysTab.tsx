@@ -144,19 +144,19 @@ export function KeysTab() {
             value={keyName}
             onChange={(e) => setKeyName(e.target.value)}
             placeholder="Key name (e.g. Platform A prod)"
-            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm"
+            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-[var(--gt-admin-sky)] focus:outline-none focus:ring-1 focus:ring-[var(--gt-admin-sky)]/30 text-sm"
           />
           <input
             type="email"
             value={keyCustomer}
             onChange={(e) => setKeyCustomer(e.target.value)}
             placeholder="customer@example.com (optional)"
-            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm"
+            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-[var(--gt-admin-sky)] focus:outline-none focus:ring-1 focus:ring-[var(--gt-admin-sky)]/30 text-sm"
           />
           <select
             value={keyTier}
             onChange={(e) => setKeyTier(e.target.value as "quick" | "full")}
-            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm"
+            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-[var(--gt-admin-sky)] focus:outline-none focus:ring-1 focus:ring-[var(--gt-admin-sky)]/30 text-sm"
           >
             <option value="quick">quick</option>
             <option value="full">full</option>
@@ -166,7 +166,7 @@ export function KeysTab() {
             value={keyRate}
             onChange={(e) => setKeyRate(Math.max(1, Number(e.target.value) || 60))}
             placeholder="60"
-            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm w-24"
+            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-[var(--gt-admin-sky)] focus:outline-none focus:ring-1 focus:ring-[var(--gt-admin-sky)]/30 text-sm w-24"
           />
           <button onClick={createKey} className="btn-primary px-6 py-3 text-sm">
             Create Key
@@ -175,11 +175,11 @@ export function KeysTab() {
         {keyError && <p className="text-danger text-sm mt-3">{keyError}</p>}
 
         {newKey && (
-          <div className="mt-4 p-4 border-l-4 border-l-emerald-500 bg-emerald-50 rounded">
-            <p className="text-sm font-bold text-emerald-700 mb-1">
+          <div className="mt-4 p-4 border-l-4 border-l-[var(--gt-admin-blue-mark)] bg-[var(--gt-admin-sel)] rounded">
+            <p className="text-sm font-bold text-[var(--gt-admin-sky)] mb-1">
               Key created — copy it now, it will not be shown again.
             </p>
-            <p className="text-xs text-emerald-700 mb-2">
+            <p className="text-xs text-[var(--gt-admin-sky)] mb-2">
               <strong>{newKey.name}</strong> · tier {newKey.tier_allowed} ·{" "}
               {newKey.rate_limit_per_hour}/hr
             </p>
@@ -236,7 +236,7 @@ export function KeysTab() {
                     <td className="px-4 py-3 text-gray-700">{k.total_calls}</td>
                     <td className="px-4 py-3">
                       <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${
-                        k.active ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-500"
+                        k.active ? "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)]" : "bg-gray-100 text-gray-500"
                       }`}>
                         {k.active ? "active" : "revoked"}
                       </span>

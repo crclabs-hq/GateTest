@@ -24,7 +24,7 @@ const SHAPES: Record<MarkKind, ReactNode> = {
     </>
   ),
   low: <circle cx="6" cy="6" r="4.4" fill="none" stroke="currentColor" strokeWidth="1.4" />,
-  pass: <circle cx="6" cy="6" r="5" fill="currentColor" />,
+  pass: <circle cx="6" cy="6" r="5" fill="url(#gt-mk-orb)" />,
   notrun: <circle cx="6" cy="6" r="4.4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.3 1.9" />,
   failed: <rect x="4.5" y=".5" width="3" height="11" fill="currentColor" />,
 };
@@ -33,6 +33,14 @@ const SHAPES: Record<MarkKind, ReactNode> = {
 export function MarkSprite() {
   return (
     <svg width="0" height="0" aria-hidden="true" focusable="false" className="gt-mk-sprite">
+      <defs>
+        {/* The orb of DESIGN.md: a radial gradient lit at 32% 28% of the 12 unit box, stops from the orb tokens. */}
+        <radialGradient id="gt-mk-orb" gradientUnits="userSpaceOnUse" cx="3.84" cy="3.36" r="11.9">
+          <stop offset="0" style={{ stopColor: "var(--gt-admin-orb-hi)" }} />
+          <stop offset="0.48" style={{ stopColor: "var(--gt-admin-orb-mid)" }} />
+          <stop offset="1" style={{ stopColor: "var(--gt-admin-orb-lo)" }} />
+        </radialGradient>
+      </defs>
       {(Object.keys(SHAPES) as MarkKind[]).map((kind) => (
         <symbol key={kind} id={markSymbolId(kind)} viewBox="0 0 12 12">
           {SHAPES[kind]}
