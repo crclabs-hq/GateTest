@@ -74,7 +74,7 @@ describe('F2: code points of 128 and above, and \\p{..} classes', () => {
   }
   for (const re of ['/^[à-ÿ]+$/', '/^([à-ÿ]+\\s)+$/', '/^(\\p{L}+\\s)*$/u', '/^(?:[^\\x00-\\x7F]+,)*$/']) {
     it(`CONTROL: quiet on ${re}`, async () => {
-      assert.deepStrictEqual((await scan('a.js', `const r = ${re};\n`)).hits, []);
+      assert.deepStrictEqual((await scan('a.js', `${re}.test(s);\n`)).hits, []);
     });
   }
   it('\\p{L} holds the ASCII letters too: it overlaps a', () => {
@@ -191,7 +191,7 @@ describe('round 3 B1: a tail the analysis does not model exactly keeps main\'s f
   });
   it('CONTROL: tails proven unable to fail stay quiet: \\b after a word-only run, a one-character lookahead', async () => {
     for (const re of ['/(\\w+)+\\b/', '/(\\d+)*(?!b)/', '/(\\w+)+/', '/(\\d+)*?/']) {
-      assert.deepStrictEqual((await scan('a.js', `const r = ${re};\n`)).hits, [], re);
+      assert.deepStrictEqual((await scan('a.js', `${re}.test(s);\n`)).hits, [], re);
     }
   });
 });
@@ -237,7 +237,7 @@ describe('round 4 B1: a code point of 128 or above is one probe symbol, so a tai
     });
   }
   it('CONTROL: an ASCII-only body and tail stays proven: /(\\w+)+\\b/ and /(\\d+)*(?!b)/ are quiet', async () => {
-    for (const re of ['/(\\w+)+\\b/', '/(\\d+)*(?!b)/']) assert.deepStrictEqual((await scan('a.js', `const r = ${re};\n`)).hits, [], re);
+    for (const re of ['/(\\w+)+\\b/', '/(\\d+)*(?!b)/']) assert.deepStrictEqual((await scan('a.js', `${re}.test(s);\n`)).hits, [], re);
   });
 });
 
@@ -285,8 +285,9 @@ describe('round 4 B4: a named regex literal whose .source the file reads has an 
   it("errors on const A = /^(\\d+)+/; then new RegExp(A.source + '$')", async () => {
     assert.deepStrictEqual((await scan('a.js', "const A = /^(\\d+)+/;\nconst r = new RegExp(A.source + '$');\n")).hits, ['error']);
   });
-  it('CONTROL: the same literal with no .source read anywhere stays quiet', async () => {
-    assert.deepStrictEqual((await scan('a.js', 'const A = /^(\\d+)+/;\nA.test(s);\n')).hits, []);
+  it('a named literal keeps main\'s finding even with no .source read; used in place it stays quiet (review d22d30bf)', async () => {
+    assert.deepStrictEqual((await scan('a.js', 'const A = /^(\\d+)+/;\nA.test(s);\n')).hits, ['error']);
+    assert.deepStrictEqual((await scan('a.js', '/^(\\d+)+/.test(s);\n')).hits, []);
   });
 });
 
@@ -336,7 +337,7 @@ describe('round 5 B1: \\s, \\d and \\w are as wide as the engine reads them', ()
   }
   it('CONTROL: (?a) narrows Python to ASCII, and an ASCII-only tail after an ASCII body stays proven', async () => {
     assert.deepStrictEqual((await scan('a.py', "import re\nre.search(r'(?a)(?:[0-9]+)+(?!\\d)', s)\n")).hits, []);
-    assert.deepStrictEqual((await scan('a.js', 'const r = /(?:[0-9]+)+(?!\\d)/;\n')).hits, []);
+    assert.deepStrictEqual((await scan('a.js', '/(?:[0-9]+)+(?!\\d)/.test(s);\n')).hits, []);
   });
 });
 
@@ -366,18 +367,53 @@ describe('round 5 B2: a regex literal not used in place as a regex keeps main\'s
     });
     assert.deepStrictEqual(hits, ['src/a.js:1/error']);
   });
-  it('CONTROL: a literal used in place, directly or through a file-local const, stays quiet', async () => {
+  it('CONTROL: a literal used in place on itself or on a value shown to be a string stays quiet', async () => {
     for (const code of [
       '/(\\d+)+/.test(s);\n',
-      "s.replace(/(\\d+)+/g, '');\n",
-      's.split(/(\\d+)+/);\n',
-      'const A = /(\\d+)+/;\nA.test(s);\ns.match(A);\n',
+      '/(\\d+)+/.exec(s);\n',
+      "'a1'.replace(/(\\d+)+/g, '');\n",
+      '`${v}`.split(/(\\d+)+/);\n',
+      'String(v).search(/(\\d+)+/);\n',
     ]) assert.deepStrictEqual(await scanFiles({ 'a.js': code }), [], code);
   });
+  // review d22d30bf B3: `index.search(DIGITS)` where search builds new RegExp(re.source + '$') took 2.97 s at n=26
+  for (const code of [
+    'const DIGITS = /(\\d+)+/;\nindex.search(DIGITS);\n',
+    "s.replace(/(\\d+)+/g, '');\n",
+    'index.search(/(\\d+)+/);\n',
+    'const A = /(\\d+)+/;\nA.test(s);\ns.match(A);\n',
+  ]) {
+    it(`a receiver not shown to be a string keeps main's finding: ${JSON.stringify(code.trim())}`, async () => {
+      assert.ok((await scanFiles({ 'a.js': code })).some((h) => /\/error$/.test(h)));
+    });
+  }
 });
 
 describe('round 5 NB: a non-raw Python string pattern is read as Python', () => {
   it("errors on re.search('(?:[!é]+)+\\\\B', s)", async () => {
     assert.deepStrictEqual((await scan('a.py', "import re\nre.search('(?:[!é]+)+\\\\B', s)\n")).hits, ['error']);
+  });
+});
+
+describe('round 6: constructs the model does not implement in full keep main\'s finding (review d22d30bf)', () => {
+  for (const [file, code] of [
+    ['a.js', '/^([^\u2019]+)+$/.test(s);\n'],
+    ['a.js', '/^([^\u00a0]+)+$/.test(s);\n'],
+    ['a.js', '/^([^\\n\u00e9]+)+$/.test(s);\n'],
+    ['a.js', '/^([^\u00e9]+)+$/.test(s);\n'],
+    ['a.py', "import re\nre.match(r'^([^\u2019]+)+$', s)\n"],
+    ['a.js', '/(?:[\\d--5]+)+(?!\\d)/v.test(s);\n'],
+    ['a.js', '/(?:[\\w--k]+)+(?!\\w)/v.test(s);\n'],
+  ]) {
+    it(`errors on ${JSON.stringify(code.trim().split('\n').pop())}`, async () => {
+      assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
+    });
+  }
+  it('a wide range in a negated class leaves only ASCII: /^([^\\x80-\\uffff]+)+$/ is exponential and unmodelled', async () => {
+    const a = analyzeRegex('^([^\\x80-\\uffff]+)+$');
+    assert.strictEqual(a.kind, 'exponential');
+    assert.strictEqual(a.uncertain, false);
+    assert.strictEqual(a.unmodelled, true);
+    assert.deepStrictEqual((await scan('a.js', '/^([^\\x80-\\uffff]+)+$/.test(s);\n')).hits, ['error']);
   });
 });

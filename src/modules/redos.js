@@ -128,11 +128,11 @@ const TAINT_RE = /\b(?:req|request|ctx|event|input|body|query|params?|headers?|c
 // the worst case). Anchored patterns (`^...$`) back off in linear
 // time and are NOT flagged.
 const GREEDY_BACKTRACK_RE = /^[^^].*\.[*+][^*+?|)]+\.[*+][^$]*$/;
-// A regex used in place: the receiver of .test/.exec, or the regex argument of a String method that takes one.
+// A regex literal used in place: the receiver of .test/.exec, or the first argument of a String method called on a value
+// that is shown to be a string (a string literal, a template, String(x)); any other receiver may be a function of its own.
 const IN_PLACE_RECEIVER = /^\s*\.\s*(?:test|exec)\s*\(/;
-const IN_PLACE_ARGUMENT_BEFORE = /\.\s*(?:match|matchAll|replace|replaceAll|split|search)\s*\(\s*$/;
+const IN_PLACE_ARGUMENT_BEFORE = /(?:['"`]|\bString\s*\([^()]*\))\s*\.\s*(?:match|matchAll|replace|replaceAll|split|search)\s*\(\s*$/;
 const IN_PLACE_ARGUMENT_AFTER = /^\s*[,)]/;
-const IDENTIFIER_RE = /[A-Za-z_$][\w$]*/g;
 
 // The argument of a call matched on the masked line, read from the raw line
 // over the same span — the finding quotes what the author wrote, not the
@@ -230,7 +230,6 @@ class RedosModule extends BaseModule {
     let fileSteps = 0;
     // names whose `.source` this file reads: a regex literal assigned to one is joined into some other pattern
     this._sourceNames = new Set();
-    this._masked = masked;
     for (const code of masked) for (const x of (code || '').matchAll(/([A-Za-z_$][\w$]*)\s*\.\s*source\b/g)) this._sourceNames.add(x[1]);
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -248,7 +247,6 @@ class RedosModule extends BaseModule {
       // counter this replaced (2026-09-05) could not see when they spanned
       // lines. Found via self-scan: redos flagging its own test fixtures as
       // real findings (same class as tls-security/cookie-security 2026-07-15).
-      this._lineAt = i;
       const patterns = this._extractRegexSources(code, line);
 
       for (const { pattern: pat, flags, endAnchored, fullmatchShown, python, escapes } of patterns) {
@@ -319,6 +317,8 @@ class RedosModule extends BaseModule {
         }
         // a literal not used in place may be joined into another pattern (its .source, exported, passed on): main's finding stands (review d81e77ef, B2)
         if (escapes && legacy) { legacyFinding('the literal is used other than in place, so what follows it is not known here'); continue; }
+        // a construct the model does not implement in full cannot prove the pattern safe (review d22d30bf)
+        if (verdict.unmodelled && legacy) { legacyFinding('the pattern uses a construct the analysis does not model in full'); continue; }
         if (GREEDY_BACKTRACK_RE.test(pat)) {
           this._greedyFinding(result, rel, lineNo, pat, isTest);
           issues += 1;
@@ -451,29 +451,14 @@ class RedosModule extends BaseModule {
   }
 
   /**
-   * Is the regex literal `m` used in place as a regex: the receiver of .test/.exec, the regex argument of .match, .replace,
-   * .split, .search (and their All forms), or a file-local `const` whose every reference is one of those? Exported,
-   * stored, passed on or read as text, it can be joined into another pattern (review d81e77ef, B2).
+   * Is the regex literal `m` used in place: the receiver of .test/.exec, or the first argument of .match, .matchAll,
+   * .replace, .replaceAll, .split or .search called on a value shown to be a string? Stored, exported, passed on, read as
+   * text or handed to a method of an unknown object, it can be joined into another pattern (reviews d81e77ef, d22d30bf).
    */
   _inPlace(code, m) {
     const before = code.slice(0, m.indices[2][0] - 1);
     const after = code.slice(m.indices[0][1]);
-    if (IN_PLACE_RECEIVER.test(after) || (IN_PLACE_ARGUMENT_BEFORE.test(before) && IN_PLACE_ARGUMENT_AFTER.test(after))) return true;
-    const decl = /^\s*const\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(before);
-    if (decl === null || !/^\s*;?\s*$/.test(after)) return false;
-    const masked = this._masked || [];
-    for (let k = 0; k < masked.length; k += 1) {
-      const text = masked[k] || '';
-      for (const id of text.matchAll(IDENTIFIER_RE)) {
-        if (id[0] !== decl[1] || (k === this._lineAt && id.index < before.length)) continue;
-        if (text[id.index - 1] === '.' && text[id.index - 2] !== '?') continue; // another object's property of that name
-        const end = id.index + id[0].length;
-        const used = IN_PLACE_RECEIVER.test(text.slice(end))
-          || (IN_PLACE_ARGUMENT_BEFORE.test(text.slice(0, id.index)) && IN_PLACE_ARGUMENT_AFTER.test(text.slice(end)));
-        if (!used) return false;
-      }
-    }
-    return true;
+    return IN_PLACE_RECEIVER.test(after) || (IN_PLACE_ARGUMENT_BEFORE.test(before) && IN_PLACE_ARGUMENT_AFTER.test(after));
   }
 
   /** The flags argument (the second) of a RegExp constructor call: '' when absent, constant letters when knowable, else null. */

@@ -348,11 +348,12 @@ const QUICK_ROUND_SHARE = 0.2;
  */
 function analyzeRegex(src, flags = '', opts = {}) {
   const none = { kind: null, shape: null, uncertain: false, unknown: true, reason: 'budget' };
+  unmodelled = false;
   const end = opts.endAnchored === true;
   const python = opts.python === true;
   try {
     const out = flags !== null ? analyzeKnown(src, String(flags), false, end, python) : analyzeUnknownFlags(src, end, python);
-    return { ...out, steps: stepsUsed() };
+    return { ...out, steps: stepsUsed(), ...(unmodelled ? { unmodelled: true } : {}) };
   } catch (e) {
     if (e instanceof BudgetExceeded) return { ...none, steps: stepsUsed() };
     throw e;
@@ -360,6 +361,8 @@ function analyzeRegex(src, flags = '', opts = {}) {
 }
 
 const FLAG_COMBOS = ['', 'i', 's', 'm', 'is', 'im', 'sm', 'ism'];
+// set by the parse of the pattern being analysed: it holds a construct the model does not implement in full
+let unmodelled = false;
 
 /**
  * The flags are not statically known (the RegExp constructor's second argument is a variable). When the verdict is the same under
@@ -404,7 +407,8 @@ function analyzeKnown(src, flags, shared = false, end = false, python = false) {
   if (text.length > MAX_LENGTH) return { ...none, unknown: true, reason: 'length' };
   if (!shared) startMeter(PATTERN_BUDGET);
   let ast;
-  try { ast = new Parser(text, String(flags), python).parse(); } catch (e) {
+  const parser = new Parser(text, String(flags), python);
+  try { ast = parser.parse(); unmodelled = unmodelled || parser.unmodelled; } catch (e) {
     // too deep, a syntax error, or syntax the parser does not know (`(?(1)a|b)`): NOT CHECKED, never a quiet pass
     if (e instanceof TooComplex) return { ...none, unknown: true, reason: e.message === 'syntax' ? 'syntax' : 'depth' };
     return { ...none, unknown: true, reason: 'unparseable' };
