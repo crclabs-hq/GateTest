@@ -45,6 +45,10 @@ function load() {
     '../../lib/server-spend-guard': { withPaidRun: async (_p, fn) => fn() },
     '../../lib/db': { getDb: () => sql },
     '@/app/lib/db': { getDb: () => sql },
+    // the events carry an id (the log line names it), so they pass the once-per-event ledger: a fresh claim each time
+    '@/app/lib/stripe-event-ledger': {
+      claimEvent: async () => 'claimed', finishEvent: async () => {}, recordLifecycle: async () => true, lifecycleOf: async () => null,
+    },
   });
 }
 
