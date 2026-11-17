@@ -132,7 +132,7 @@ const INTERNAL_TAG_RE = /^\[(?:docs|handoff|board|launch-board|ADR-[^\]]*)\]/i;
 // commit message, is the fact).
 const SUBSTANTIVE_AREAS = ['engine', 'website', 'integrations', 'corpus'];
 
-const { namesAnAiVendor } = require('../website/app/lib/public-copy-filter.js');
+const { namesAnAiVendor, usesRetiredPhrase } = require('../website/app/lib/public-copy-filter.js');
 
 /** Does this entry belong in the public changelog? (GT-04) */
 function isChangelogWorthy(entry) {
@@ -140,6 +140,8 @@ function isChangelogWorthy(entry) {
   if (INTERNAL_TAG_RE.test(entry.title)) return false;
   // A title naming an AI vendor or model is internal tooling work and public copy is vendor-neutral.
   if (namesAnAiVendor(entry.title)) return false;
+  // A title quoting a retired phrase (it records the retirement) is not customer copy either.
+  if (usesRetiredPhrase(entry.title)) return false;
   if (areaKeys.some((a) => SUBSTANTIVE_AREAS.includes(a))) return true;
   if (EXCLUDE_TITLE_RES.some((re) => re.test(entry.title))) return false;
   const onlyDocs = areaKeys.length === 1 && areaKeys[0] === 'docs';
