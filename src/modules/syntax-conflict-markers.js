@@ -96,10 +96,33 @@ function fencedLines(lines) {
   return inside;
 }
 
-/** First later index satisfying `pred`, or -1. */
-function findFrom(lines, from, pred) {
-  for (let j = from; j < lines.length; j++) if (pred(lines[j])) return j;
-  return -1;
+/**
+ * `find(from)`: the first index >= `from` whose line satisfies `pred`, or -1.
+ * Callers ask with `from` only growing, so each line is tested at most once per
+ * finder: a hit is reused while it lies ahead, and a miss means no later line
+ * matches either. An unclosed opener on every line was a scan to the end per
+ * line (quadratic: 87k lines took 33 s, review of c14dfd97).
+ */
+function nextLineFinder(lines, pred) {
+  let scanned = 0; // every line before this index was tested
+  let hit = -1;
+  return (from) => {
+    if (hit >= from) return hit;
+    for (let j = Math.max(from, scanned); j < lines.length; j++) {
+      if (pred(lines[j])) { scanned = j + 1; hit = j; return j; }
+    }
+    scanned = lines.length;
+    return -1;
+  };
+}
+
+/** One finder per key (a closing token, a heredoc id), built on first use. */
+function finderCache(lines, predFor) {
+  const cache = new Map();
+  return (key, from) => {
+    if (!cache.has(key)) cache.set(key, nextLineFinder(lines, predFor(key)));
+    return cache.get(key)(from);
+  };
 }
 
 const count = (s, sub) => s.split(sub).length - 1;
@@ -113,31 +136,70 @@ function toggleRegions(lines, inside, token) {
   });
 }
 
+/** The heredoc id a line ends: the whole trimmed line, or its leading identifier before `;` or `)`. */
+function heredocTerminatorIds(line) {
+  const t = line.trim();
+  const ids = [];
+  if (/^[A-Za-z_]\w*$/.test(t)) ids.push(t);
+  const lead = /^([A-Za-z_]\w*)[;)]/.exec(t);
+  if (lead) ids.push(lead[1]);
+  return ids;
+}
+
 /** Heredocs (shell, Ruby, Perl, PHP): `<<ID`, `<<-ID`, `<<~ID`, `<<'ID'`, `<<<ID`. */
 function heredocRegions(lines, inside) {
+  // Terminator lines indexed once by the id they end, so a heredoc that never
+  // ends costs a lookup, not a scan (distinct ids defeat a per-id finder).
+  const ends = new Map();
+  lines.forEach((l, i) => {
+    for (const id of heredocTerminatorIds(l)) {
+      if (!ends.has(id)) ends.set(id, { at: [], next: 0 });
+      ends.get(id).at.push(i);
+    }
+  });
   for (let i = 0; i < lines.length; i++) {
     const m = /<<<?[-~]?(['"]?)([A-Za-z_]\w*)\1/.exec(lines[i]);
     if (!m) continue;
-    const end = findFrom(lines, i + 1, (l) => l.trim() === m[2] || l.trim().startsWith(m[2] + ';') || l.trim().startsWith(m[2] + ')'));
-    if (end > 0) { mark(inside, i, end); i = end; }
+    const e = ends.get(m[2]);
+    if (!e) continue;
+    while (e.next < e.at.length && e.at[e.next] <= i) e.next++;
+    if (e.next < e.at.length) { const end = e.at[e.next]; mark(inside, i, end); i = end; }
   }
 }
 
-/** Literals and comments delimited by distinct start/end tokens on different lines. */
+/** An opener with no close after it on its line: the last opener decides (if any lacks one, the last does). */
+const fixedPair = (open, close) => (l) => {
+  const at = l.lastIndexOf(open);
+  return at >= 0 && l.indexOf(close, at + open.length) < 0 ? close : null;
+};
+/** `[[` / `[==[` (Lua long strings): the first opener whose own `]=*]` does not follow it. */
+function luaLongOpen(l) {
+  if (!l.includes('[')) return null;
+  const lastClose = new Map(); // `=` run -> last index of its close on this line
+  const re = /\[(=*)\[/g;
+  for (let m = re.exec(l); m; m = re.exec(l)) {
+    const close = `]${m[1]}]`;
+    if (!lastClose.has(close)) lastClose.set(close, l.lastIndexOf(close));
+    if (lastClose.get(close) < m.index + m[0].length) return close;
+    re.lastIndex = m.index + 1;
+  }
+  return null;
+}
+/** Literals and comments delimited by distinct start/end tokens on different lines: line -> closing token or null. */
 const PAIRS = [
-  [/r(#*)"(?![^"]*"\1)/, (m) => `"${m[1]}`],
-  [/\[(=*)\[(?!.*\]\1\])/, (m) => `]${m[1]}]`],
-  [/\/\*(?!.*\*\/)/, () => '*/'],
-  [/<!--(?!.*-->)/, () => '-->'],
-  [/<%(?!.*%>)/, () => '%>'],
+  (l) => { const m = /r(#*)"(?![^"]*"\1)/.exec(l); return m ? `"${m[1]}` : null; },
+  luaLongOpen,
+  fixedPair('/*', '*/'),
+  fixedPair('<!--', '-->'),
+  fixedPair('<%', '%>'),
 ];
 function pairRegions(lines, inside, pairs = PAIRS) {
+  const closeAfter = finderCache(lines, (tok) => (l) => l.includes(tok));
   for (let i = 0; i < lines.length; i++) {
-    for (const [re, closeOf] of pairs) {
-      const m = re.exec(lines[i]);
-      if (!m) continue;
-      const tok = closeOf(m);
-      const end = findFrom(lines, i + 1, (l) => l.includes(tok));
+    for (const openOf of pairs) {
+      const tok = openOf(lines[i]);
+      if (!tok) continue;
+      const end = closeAfter(tok, i + 1);
       if (end > 0) { mark(inside, i, end); i = end; break; }
     }
   }
@@ -151,9 +213,10 @@ function literalLines(lines, rel) {
   for (const token of ['"""', "'''", '`']) toggleRegions(lines, inside, token);
   if (/\.nix$/i.test(rel)) toggleRegions(lines, inside, "''");
   if (/\.cs$/i.test(rel)) {
+    const oddQuotes = nextLineFinder(lines, (l) => count(l, '"') % 2 === 1);
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].includes('@"') && count(lines[i], '"') % 2 === 1) {
-        const end = findFrom(lines, i + 1, (l) => count(l, '"') % 2 === 1);
+        const end = oddQuotes(i + 1);
         if (end > 0) { mark(inside, i, end); i = end; }
       }
     }
@@ -164,9 +227,10 @@ function literalLines(lines, rel) {
 /** `<pre>` ... `</pre>` (Markdown and HTML), only where it closes. */
 function preLines(lines) {
   const inside = new Array(lines.length).fill(false);
+  const preClose = nextLineFinder(lines, (l) => /<\/pre>/i.test(l));
   for (let i = 0; i < lines.length; i++) {
     if (!/<pre\b/i.test(lines[i]) || /<\/pre>/i.test(lines[i])) continue;
-    const end = findFrom(lines, i + 1, (l) => /<\/pre>/i.test(l));
+    const end = preClose(i + 1);
     if (end > 0) { mark(inside, i, end); i = end; }
   }
   return inside;
