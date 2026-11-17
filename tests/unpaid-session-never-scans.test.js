@@ -24,7 +24,7 @@ after(() => { delete process.env.STRIPE_WEBHOOK_SECRET; delete process.env.STRIP
 
 const { loadTsRoute } = require('./helpers/load-ts-route');
 
-let scanCalls; let ran; let claimed; let afterJobs; let statements; let errors;
+let scanCalls; let ran; let claimed; let afterJobs; let statements; let errors; let otherLogs;
 let webhook;
 
 function load() {
@@ -72,10 +72,16 @@ const deliver = async (event) => {
 };
 
 beforeEach(() => {
-  scanCalls = []; ran = []; claimed = new Set(); afterJobs = []; statements = []; errors = [];
+  scanCalls = []; ran = []; claimed = new Set(); afterJobs = []; statements = []; errors = []; otherLogs = [];
   const realError = console.error;
   console.error = (...a) => { errors.push(a); };
   process.on('exit', () => { console.error = realError; });
+  // Every other console channel too: an e-mail sent to console.log is the same leak (review of 1e2915fd).
+  for (const k of ['log', 'warn', 'info', 'debug']) {
+    const real = console[k];
+    console[k] = (...a) => { otherLogs.push(a); };
+    process.on('exit', () => { console[k] = real; });
+  }
   webhook = load();
 });
 
@@ -91,7 +97,7 @@ describe('webhook: a completed session that is not paid runs nothing', () => {
     const logs = errors.filter((e) => String(e[0]).includes('completed unpaid'));
     assert.equal(logs.length, 1);
     assert.deepEqual(logs[0][1], { eventId: 'evt_test_unpaid', eventType: 'checkout.session.completed' });
-    const logged = JSON.stringify(errors);
+    const logged = JSON.stringify([errors, otherLogs]);
     for (const leak of [/buyer@example\.com/, /Pat Buyer/, /1 Example Street/, /90210/, /cs_test_unpaid/]) assert.doesNotMatch(logged, leak);
   });
 

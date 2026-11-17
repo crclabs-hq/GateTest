@@ -210,7 +210,7 @@ class RedosModule extends BaseModule {
       // real findings (same class as tls-security/cookie-security 2026-07-15).
       const patterns = this._extractRegexSources(code, line);
 
-      for (const { pattern: pat, flags } of patterns) {
+      for (const { pattern: pat, flags, endAnchored } of patterns) {
         const lineNo = i + 1;
         const sev = isTest ? 'warning' : 'error';
 
@@ -220,7 +220,8 @@ class RedosModule extends BaseModule {
           this._countUnknown('file-budget');
           continue;
         }
-        const verdict = analyzeRegex(pat, flags);
+        // An end-anchored call is analysed with its anchor written out; messages still show the source pattern.
+        const verdict = analyzeRegex(endAnchored ? `(?:${pat})$` : pat, flags);
         fileSteps += verdict.steps || 0;
         if (verdict.unknown) this._countUnknown(verdict.reason || 'unparseable');
         // Adjacent overlapping repeats (`a*a*b`) are quadratic by construction and ubiquitous (297 on this
@@ -308,16 +309,20 @@ class RedosModule extends BaseModule {
 
     // Python: `re.compile(r"pattern")` / `re.compile("pattern")`
     // Raw strings (prefix `r`) don't need unescaping; regular ones do.
+    // `re.fullmatch` is anchored at the end without a `$`, and a compiled pattern can be used with
+    // `.fullmatch` anywhere, so both are judged as end-anchored (`endAnchored`): a repeat with nothing
+    // after it still backtracks there when the match fails (review of 1e2915fd).
+    const anchoredCall = (m) => /^re\.(?:compile|fullmatch)\b/.test(m[0]);
     const pyRawRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*r(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyRawRe.exec(code)) !== null) {
-      out.push({ pattern: raw(m), index: m.index });
+      out.push({ pattern: raw(m), index: m.index, endAnchored: anchoredCall(m) });
     }
     const pyStrRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyStrRe.exec(code)) !== null) {
       // Skip raw strings (already captured above)
       const prefixIdx = m.index + m[0].indexOf(m[1]) - 1;
       if (prefixIdx >= 0 && code[prefixIdx] === 'r') continue;
-      out.push({ pattern: this._unescapeStringLiteral(raw(m)), index: m.index });
+      out.push({ pattern: this._unescapeStringLiteral(raw(m)), index: m.index, endAnchored: anchoredCall(m) });
     }
 
     return out;

@@ -248,6 +248,25 @@ describe('RedosModule — Python', () => {
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name && c.name.startsWith('redos:nested-quantifier:')));
   });
+  // Review of 1e2915fd (FAIL): `re.fullmatch` is anchored at the end with no `$`, so a repeat with nothing
+  // after it still backtracks when the match fails (measured in CPython: doubling per character). A
+  // compiled pattern can be used with `.fullmatch` anywhere, so it is judged as anchored too.
+  for (const [what, src] of [
+    ['re.fullmatch', 're.fullmatch(r"(\\w+)+", s)'],
+    ['re.compile(...).fullmatch', 're.compile(r"(\\w+)+").fullmatch(s)'],
+    ['re.compile held in a name', 'PAT = re.compile("(\\\\d+)*")'],
+  ]) {
+    it(`errors on ${what} with a nested repeat and no $`, async () => {
+      write(tmp, 'src/a.py', `import re\n${src}\n`);
+      const hits = live(await run(tmp)).filter((c) => c.name.startsWith('redos:nested-quantifier:'));
+      assert.strictEqual(hits.length, 1, JSON.stringify(hits));
+      assert.strictEqual(hits[0].severity, 'error');
+    });
+  }
+  it('CONTROL: re.search with a nested repeat and nothing after it succeeds on its first pass: quiet', async () => {
+    write(tmp, 'src/a.py', 'import re\nre.search(r"(\\w+)+", s)\n');
+    assert.strictEqual(live(await run(tmp)).filter((c) => c.name.startsWith('redos:nested-quantifier:')).length, 0);
+  });
 });
 
 describe('RedosModule — summary', () => {
