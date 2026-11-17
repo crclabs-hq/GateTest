@@ -8,6 +8,7 @@
  * call that returns the rest.
  */
 const { normalizeFindings } = require('../core/finding-registry');
+const { licenseNotCheckedEntries } = require('../core/gate-status');
 
 const MESSAGE_MAX = 160;
 const NON_BLOCKING_CAP = 60;
@@ -68,7 +69,12 @@ function formatCompact(result, opts = {}) {
   const deferred = Array.isArray(result.deferred) ? result.deferred : [];
   if (deferred.length) {
     out.push(`NOT CHECKED (${deferred.length}): ${deferred.map((d) => `${d.module} (runs in: ${d.runsIn})`).join('; ')}`);
-  } else {
+  }
+  const unlicensed = licenseNotCheckedEntries(result);
+  if (unlicensed.length) {
+    out.push(`NOT CHECKED, licensed module did not run (${unlicensed.length}): ${unlicensed.map((l) => `${l.module} (${l.reason})${l.requested ? ' [requested; not a pass]' : ''}`).join('; ')}`);
+  }
+  if (!deferred.length && !unlicensed.length) {
     out.push('NOT CHECKED: none reported');
   }
   return out.join('\n');
