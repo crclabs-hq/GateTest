@@ -198,7 +198,8 @@ describe('RedosModule — suppressions and exemptions', () => {
 
   it('respects `// redos-ok` on the preceding comment line', async () => {
     write(tmp, 'src/a.ts', '// redos-ok: the input is fixed-length\nconst re = /(\\w+)+$/;\n');
-    assert.strictEqual(live(await runMarked(tmp)).length, 0);
+    const hits = live(await runMarked(tmp));
+    assert.strictEqual(hits.length, 0);
   });
 
   it('does NOT honour the marker two lines above, inside a string, or on an untrusted scan', async () => {
