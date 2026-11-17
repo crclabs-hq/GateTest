@@ -34,8 +34,8 @@ const { merjaxEnv, gitHostBaseUrl, isSameGitHost, DEFAULT_GIT_HOST_URL: DEFAULT_
  * Renamed git hosts: configured host -> the host it permanently redirects to
  * (gluecron.com became merjax.com, Craig 2026-11-10; gluecron.com answers 301).
  * The ONE place a rename is declared. A credential follows a redirect only
- * along an entry here (credentialMayFollowRedirect); the default
- * GLUECRON_BASE_URL is unchanged.
+ * along an entry here (credentialMayFollowRedirect), from the configured host
+ * or its exact twin (the default base URL is https://merjax.com since #8428).
  */
 const CANONICAL_GIT_HOSTS = Object.freeze({ "gluecron.com": "merjax.com" });
 const GITHUB_TOKEN_PREFIXES = Object.freeze(["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]);
@@ -133,7 +133,8 @@ function credentialMayFollowRedirect(fromUrl, toUrl, token) {
   }
   if (from.protocol !== "https:" || to.protocol !== "https:") return false;
   const fromHost = from.hostname.toLowerCase();
-  if (fromHost !== gluecronHost()) return false;
+  // The default host is merjax.com since the rename, so gluecron.com is its twin, not the configured name: twin-aware, same rule as credentialMayGoTo.
+  if (!isSameGitHost(gluecronHost(), fromHost)) return false;
   const canonical = Object.prototype.hasOwnProperty.call(CANONICAL_GIT_HOSTS, fromHost) ? CANONICAL_GIT_HOSTS[fromHost] : null;
   if (!canonical || to.hostname.toLowerCase() !== canonical || to.port !== from.port) return false;
   return to.pathname === from.pathname && to.search === from.search;
