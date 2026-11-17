@@ -393,4 +393,43 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
     };
     for (const [label, lines] of Object.entries(dead)) await firesAll(`long ${label}`, longTest('expect(a).toBe(1);'), longTest(lines));
   });
+
+  // Round 8: what the hunk does not show is UNKNOWN and settles as moved; only what the visible lines prove dead fires.
+  const hookFile = (hook, test) => ({ [FILE]: `describe('r', () => {\n  beforeEach(async () => {\n    const a1 = 1;\n    const a2 = 2;\n    ${hook}\n    const a3 = 3;\n    log(1);\n    log(2);\n  });\n  it('a', async () => {\n    ${test}\n    log(3);\n  });\n});\n` });
+  const topPad = Array.from({ length: 6 }, (_, k) => `const top${k} = ${k};`).join('\n');
+  const padded = (src) => ({ [FILE]: `${topPad}\n${src}` });
+
+  it('QUIET: an assertion moved from a hook into the test it guards (the destination is not fully visible in the hunk)', async () => {
+    await quietAll('hook to test', hookFile('expect(a).toBe(1);', 'x();'), hookFile('y();', 'expect(a).toBe(1);'));
+    await quietAll('hook edited', hookFile('expect(a).toBe(1);', 'x();'), hookFile('expect(a).toBe(2);', 'x();'));
+  });
+
+  it('QUIET: a moved copy whose enclosing describe or test the hunk does not show (a hunk that starts mid-file)', async () => {
+    const fill = Array.from({ length: 6 }, (_, k) => `  it('f${k}', async () => {\n    assert.ok(f${k});\n  });\n`).join('');
+    const old = padded(`describe('route', () => {\n  it('a', async () => {\n    ${same}\n    assert.ok(x);\n  });\n${fill}  it('b', async () => {\n    assert.ok(y);\n  });\n});\n`);
+    const moved = padded(`describe('route', () => {\n  it('a', async () => {\n    assert.ok(x);\n  });\n${fill}  it('b', async () => {\n    ${same}\n    assert.ok(y);\n  });\n});\n`);
+    await quietAll('moved to the next test, mid-file', old, moved);
+  });
+
+  it('FIRES: a moved copy proven dead by what the hunk DOES show (a visible describe.skip, a visible if (false), a visible timer)', async () => {
+    const old = (open) => padded(`${open}\n  it('a', async () => {\n    ${same}\n    assert.ok(x);\n  });\n  it('b', async () => {\n    assert.ok(y);\n  });\n});\n`);
+    const moved = (open, wrap) => padded(`${open}\n  it('a', async () => {\n    assert.ok(x);\n  });\n  it('b', async () => {\n${wrap.map((l) => `    ${l}`).join('\n')}\n    assert.ok(y);\n  });\n});\n`);
+    await firesAll('visible describe.skip', old("describe.skip('route', () => {"), moved("describe.skip('route', () => {", [same]));
+    await firesAll('visible xdescribe', old("xdescribe('route', () => {"), moved("xdescribe('route', () => {", [same]));
+    await firesAll('visible if (false)', old("describe('route', () => {"), moved("describe('route', () => {", ['if (false) {', `  ${same}`, '}']));
+    await firesAll('visible setTimeout', old("describe('route', () => {"), moved("describe('route', () => {", ['setTimeout(() => {', `  ${same}`, '}, 0);']));
+    await firesAll('visible this.skip()', old("describe('route', () => {"), moved("describe('route', () => {", ['this.skip();', same]));
+  });
+
+  it('QUIET: a timer callback that completes the test (done / resolve / next in its body, or fake timers in scope) is not deferred-dead', async () => {
+    const idioms = {
+      'done in the callback': ['setTimeout(() => {', `  ${REPLACED}`, '  done();', '}, 10);'],
+      'resolve in the callback': ['setTimeout(() => {', `  ${REPLACED}`, '  resolve();', '}, 10);'],
+      'next in the callback': ['setTimeout(() => {', `  ${REPLACED}`, '  next();', '}, 10);'],
+      'fake timers in scope': ['jest.useFakeTimers();', 'setTimeout(() => {', `  ${REPLACED}`, '}, 10);', 'jest.runAllTimers();'],
+      'vitest advance': ['setTimeout(() => {', `  ${REPLACED}`, '}, 10);', 'vi.advanceTimersByTime(10);'],
+    };
+    for (const [label, lines] of Object.entries(idioms)) await quietAll(`long ${label}`, longTest('expect(a).toBe(1);'), longTest(lines));
+    await firesAll('a bare timer still fires', longTest('expect(a).toBe(1);'), longTest(['setTimeout(() => {', `  ${REPLACED}`, '}, 10);']));
+  });
 });

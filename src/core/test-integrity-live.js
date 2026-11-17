@@ -1,18 +1,11 @@
 'use strict';
 /**
- * Positive proof that an added assertion RUNS (assertion-removed, the "moved" settlement).
- *
- * A removed assertion is settled as moved only when the added line is provably live; every other shape fires. A list of dead
- * forms can never be complete (`this.skip()`, `if (1 > 2)`, an uncalled function, `registerLater(() => ...)`), so this reads
- * the structure around the added line and accepts only these:
- *   JS/TS: the line sits in the body of a live test callback (`it`/`test` and their `.each`/`.only`/`.concurrent` forms, under
- *   live `describe`s), or inside only a `for` loop, a `forEach` callback, an `if` on a plain identifier or member expression,
- *   or a helper function the same file visibly calls from a live test; no skip / return / throw / exit before it at its
- *   nesting; its subject is not shadowed; `expect` / `assert` is not redefined in the file.
- *   Python: `def test_*` that is not nested in another def, with no skip / skipif / xfail decorator, and only for / with /
- *   `if <name>` blocks between; exact text only (the caller enforces that).
- * The structure is read from the head file when the module can read it (verified against the added line), else from the
- * diff hunk alone; where that does not show the enclosing test, nothing is proven. Pure: the reader is handed in.
+ * Does an added assertion RUN? (assertion-removed: a removed assertion settles as moved or replaced only when it does.)
+ * A list of dead forms is never complete, so a moved copy needs POSITIVE proof: a live test or hook body (or a for / forEach /
+ * `if <name>` / called helper inside it), nothing that skips or exits before it, an unshadowed subject, `expect` not redefined.
+ * Python: a `def test_*`, not nested, no skip decorator. An in-place replacement inherits the frames of the line it replaces
+ * (`replacementDead`). The structure is read from the head file when readable, else from the hunk: a hunk from line 1 gets the
+ * full proof, any other hunk fires only for what its visible lines prove dead (unknown settles as moved). Pure.
  */
 const { maskSource } = require('./source-strip');
 const { changeRun } = require('./test-integrity-lang');
@@ -92,20 +85,30 @@ function constantCond(body, lines) {
   return PLAIN_COND_RE.test(body) && literalBound(lines, body.split(/\s*\.\s*/)[0]);
 }
 
+const FAKE_TIMERS_RE = /\buseFakeTimers\s*\(|\.\s*(?:runAllTimers|runOnlyPendingTimers|advanceTimersByTime|advanceTimersToNextTimer|runAllTicks)\s*\(/;
+const COMPLETES_RE = /(?<![\w$.])(?:done|resolve|next)\s*\(/;
+/** A timer callback is live when fake timers are in the file's view, or its own body calls done / resolve / next. */
+function timersLive(ctx, from, expr) {
+  if (ctx.some((l) => FAKE_TIMERS_RE.test(l))) return true;
+  if (from < 0 || from >= ctx.length) return false;
+  const to = expr ? from : closeLine(ctx, from);
+  return ctx.slice(from, Math.min(to, ctx.length - 1) + 1).some((l) => COMPLETES_RE.test(l));
+}
+
 /**
  * Positive knowledge that a block the added lines open never runs its body, or runs it later: a timer, a listener, an un-awaited
  * promise callback, a skipped test, a constant `if` / `while`, a loop over nothing, a method on an empty literal. Anything else
  * (an unknown callee such as waitFor, act, test.step, retry, a cy chain) is UNKNOWN and the replacement inherits its frames.
  * `inPromise`: the frame sits inside a `new Promise(` executor, where a timer callback is awaited by whoever awaits the promise.
  */
-function deadByName(h, lines, inPromise) {
-  if (/\.\s*(?:skip|todo|fixme)\b|^x(?:it|describe|test)\b|\bof\s*\[\s*\]\s*\)$|^\[\s*\]\s*\./.test(h)) return true;
+function deadByName(h, lines, inPromise, timersOk = false) {
+  if (/\.\s*(?:skip|todo|fixme)\b|^x(?:it|describe|test)\b|\bof\s*\[\s*\]\s*\)$|^\[\s*\]\s*\.|\.\s*each\s*\(\s*\[\s*\]\s*\)/.test(h)) return true;
   const loop = /^while\s*\((.*)\)$/.exec(h);
   if (loop && /^(?:false|0|null|undefined)$/.test(loop[1].trim())) return true;
   const cond = /^if\s*\((.*)\)$/.exec(h);
   if (cond) return constantCond(cond[1].trim(), lines);
   if (/^cy\s*\./.test(h) || inPromise) return false;
-  if (DEFERRED_RE.test(h)) return true;
+  if (DEFERRED_RE.test(h)) return !timersOk;
   const then = /\.\s*(?:then|catch|finally)\s*\(/.exec(h);
   if (!then) return false;
   const before = h.slice(0, then.index);
@@ -116,7 +119,6 @@ function deadByName(h, lines, inPromise) {
 function classify(header, lines = []) {
   const h = header.replace(/\s+/g, ' ').trim();
   const optionOff = /\b(?:skip|todo|fixme)\s*:/.test(h);
-  // A hook runs with its tests: a setup assertion moved into one is still checked.
   // Playwright: `test.describe(...)` (serial / parallel / only) is a describe; `test.beforeEach(...)` and its kin are hooks.
   if (/^(?:await\s+)?test\s*\.\s*describe(?:\s*\.\s*(?:serial|parallel|only))*\s*\(/.test(h)) return !optionOff && CALLBACK_END_RE.test(h) ? { kind: 'describe' } : { kind: 'unknown' };
   if (/^(?:await\s+)?test\s*\.\s*(?:beforeEach|afterEach|beforeAll|afterAll)\s*\(/.test(h)) return CALLBACK_END_RE.test(h) ? { kind: 'test', hook: true } : { kind: 'unknown' };
@@ -255,12 +257,11 @@ function createLive(prepared, readHead) {
     const head = headView(p);
     const n = p.line(at) - 1;
     if (head && head.raw[n] !== undefined && head.raw[n].replace(/\r$/, '') === p.raw[at].replace(/\r$/, '') && head.masked.length === head.raw.length) {
-      return { masked: head.masked, idx: n, full: true, lineNo: (k) => k + 1 };
+      return { masked: head.masked, idx: n, full: true, lineNo: (k) => k + 1, at: (j) => p.line(j) - 1 };
     }
     const keep = [];
     p.sign.forEach((sg, i) => { if (sg !== '-') keep.push(i); });
-    // Without the file the openers above the hunk are unseen. `top` says the hunk starts at line 1, so nothing is above it; otherwise
-    // frameProof / provenPy accept only a block whose opener stands at column 0 in the hunk (nothing can enclose it).
+    // `top`: the hunk starts at line 1, so nothing is above it. Otherwise what encloses the line is unseen.
     return {
       masked: keep.map((i) => p.code[i]),
       raw: keep.map((i) => p.raw[i]),
@@ -268,6 +269,7 @@ function createLive(prepared, readHead) {
       full: false,
       top: keep.length > 0 && p.line(keep[0]) === 1,
       lineNo: (k) => p.line(keep[k]),
+      at: (j) => keep.indexOf(j),
     };
   };
   const carried = (p, v, k) => {
@@ -335,12 +337,34 @@ function createLive(prepared, readHead) {
   };
   // `replacing`: the line takes a removed one's place in the same edit, where the edit may rewrite the setup too, so what the
   // subject names is not judged (a shadowed name is); where and whether the line runs, and `expect` itself, are.
+  // From the hunk alone (no file, and the hunk does not start at line 1) what encloses the line is UNKNOWN, and unknown settles as
+  // moved, exactly as before this proof existed. Only what the visible lines prove dead fires: a skipped or constant-conditional
+  // block, a timer or un-awaited callback, a skip / return / throw, `expect` redefined, a subject this change rebinds.
+  const partialDeadJs = (p, v, shape, replacing, col, name) => {
+    const upTo = col > 0 ? v.idx + 1 : v.idx;
+    const { stack, tail } = scanFrames(v.masked, upTo, col > 0);
+    if (stack.some((fr) => fr.done.some((st) => DEAD_STATEMENT_RE.test(st)))) return true;
+    if (/(?:^|[^\w$.])(?:false|0|null|undefined|NaN)\s*(?:&&|\?)\s*$|(?:^|[^\w$.])true\s*\|\|\s*$/.test(tail)) return true;
+    const inPromise = stack.slice(1).some((fr) => /new\s+Promise\s*\(/.test(fr.header));
+    for (const fr of stack.slice(1)) {
+      if (classify(fr.header, v.masked).kind === 'func') continue;
+      if (deadByName(fr.header.replace(/\s+/g, ' ').trim(), v.masked, inPromise, timersLive(v.masked, fr.line, fr.expr))) return true;
+    }
+    const code = v.masked[v.idx];
+    if (runnerRedefined(v.masked.slice(0, upTo), /(?<![\w$.])assert\b/.test(code) ? 'assert' : 'expect')) return true;
+    const names = name ? [name] : (!replacing && shape ? subjectRoots(shape.subject) : []);
+    const ownDecl = (line) => FN_HEADER_RES.some((re) => (re.exec(line.trim().replace(/\s*\{$/, '')) || [])[1] === name);
+    for (const n of names) {
+      for (let k = 0; k < v.idx; k += 1) if (bindsName(v.masked[k], n) && !(name && ownDecl(v.masked[k])) && !carried(p, v, k)) return true;
+    }
+    return false;
+  };
   const provenJs = (p, at, shape, replacing = false, col = 0) => {
     const whole = viewOf(p, at);
     if (whole.idx < 0) return false;
-    // A replacement is read at the assertion itself: a one-line test (`it('b', () => { expect(..) })`) is inside its callback there,
-    // and `setTimeout(() => { expect(..) })` or `p.then(() => expect(..))` is inside an arrow that proves nothing.
+    // Read at the assertion itself: a one-line test is inside its callback there; an arrow (timer, then) proves nothing.
     const v = col > 0 ? { ...whole, partial: true, masked: whole.masked.map((l, j) => (j === whole.idx ? l.slice(0, col) : l)) } : whole;
+    if (!v.full && !v.top) return !partialDeadJs(p, v, shape, replacing, col);
     const proof = frameProof(p, v, col > 0 ? v.idx + 1 : v.idx, 2);
     if (!proof) return false;
     const { stack, s } = proof;
@@ -371,9 +395,26 @@ function createLive(prepared, readHead) {
       chain.unshift(k);
       cur = ind(k);
     }
+    // A decorator or statement that skips the test, or a block that never runs, ahead of the line.
+    const pyDeadAhead = () => {
+      for (let c = 0; c < chain.length; c += 1) {
+        for (let j = chain[c] - 1; j >= 0 && /^\s*@/.test(L[j]) && ind(j) === ind(chain[c]); j -= 1) if (PY_SKIP_DECORATOR_RE.test(L[j])) return true;
+        const stop = c + 1 < chain.length ? chain[c + 1] : v.idx;
+        const first = [...Array(Math.max(0, stop - chain[c] - 1)).keys()].map((o) => chain[c] + 1 + o).find((k) => !blank(k));
+        if (first === undefined) continue;
+        for (let k = first; k < stop; k += 1) if (!blank(k) && ind(k) === ind(first) && PY_DEAD_RE.test(L[k])) return true;
+      }
+      return false;
+    };
+    if (!v.full && !v.top) {
+      // From the hunk alone what encloses the line is unknown: only what the visible lines prove dead fires.
+      if (pyDeadAhead() || chain.some((k) => /^if\s+(?:False|None|0)\s*:$|^for\s.*\bin\s*\[\s*\]\s*:$/.test(L[k].trim()))) return false;
+      // A def nested in another def that nothing visible calls never runs.
+      const defs = chain.map((k) => /^(?:async\s+)?def\s+(\w+)/.exec(L[k].trim())).filter(Boolean);
+      for (const d of defs.slice(1)) if (!L.some((l, k) => k !== chain.find((c) => new RegExp(`def\\s+${d[1]}\\b`).test(L[c])) && new RegExp(`(?<![\\w.])${d[1]}\\s*\\(`).test(l))) return false;
+      return true;
+    }
     if (cur > 0 || !chain.length) return false;
-    // From the hunk alone, a decorator above the outermost line would be unseen.
-    if (!v.full && !v.top && chain[0] === 0) return false;
     const heads = chain.map((k) => L[k].trim());
     const defAt = heads.findIndex((h) => /^(?:async\s+)?def\s+/.test(h));
     if (defAt < 0 || !/^(?:async\s+)?def\s+test_\w*\s*\(/.test(heads[defAt])) return false;
@@ -382,13 +423,7 @@ function createLive(prepared, readHead) {
       const ifm = /^if\s+([A-Za-z_]\w*(?:\.\w+)*)\s*:$/.exec(h);
       if (!(/^for\s.*:$/.test(h) || /^with\s.*:$/.test(h) || (ifm && !['True', 'False', 'None'].includes(ifm[1])))) return false;
     }
-    for (let c = 0; c < chain.length; c += 1) {
-      for (let j = chain[c] - 1; j >= 0 && /^\s*@/.test(L[j]) && ind(j) === ind(chain[c]); j -= 1) if (PY_SKIP_DECORATOR_RE.test(L[j])) return false;
-      const stop = c + 1 < chain.length ? chain[c + 1] : v.idx;
-      const first = [...Array(stop - chain[c] - 1).keys()].map((o) => chain[c] + 1 + o).find((k) => !blank(k));
-      if (first === undefined) continue;
-      for (let k = first; k < stop; k += 1) if (!blank(k) && ind(k) === ind(first) && PY_DEAD_RE.test(L[k])) return false;
-    }
+    if (pyDeadAhead()) return false;
     const roots = replacing ? new Set() : new Set([...L[v.idx].matchAll(/(?<![\w.])([A-Za-z_]\w*)/g)].map((m) => m[1]));
     for (const name of roots) {
       const re = new RegExp(`^\\s*${name}\\s*(?:[-+*/]?=(?!=)|:=)|\\bfor\\s+${name}\\b|\\bas\\s+${name}\\b|\\bdef\\s+\\w+\\([^)]*\\b${name}\\b`);
@@ -404,6 +439,7 @@ function createLive(prepared, readHead) {
     if (v.idx < 0) return false;
     // Read the frames at the call itself, not at the start of its line: `setTimeout(() => check(), 0)` opens an arrow before the call.
     const site = { ...v, partial: true, masked: v.masked.map((l, j) => (j === v.idx ? l.slice(0, col) : l)) };
+    if (!v.full && !v.top) return !partialDeadJs(p, site, null, true, col, name);
     const proof = frameProof(p, site, v.idx + 1, 2);
     if (!proof) return false;
     return !shadowed(site, proof, name, v.idx);
@@ -418,7 +454,9 @@ function createLive(prepared, readHead) {
     if (p.lang === 'py') return pyReplacementDead(p, k, added);
     if (p.lang !== 'js') return false;
     const lines = [...added.map((j) => p.code[j]), col > 0 ? p.code[k].slice(0, col) : p.code[k]];
-    const context = viewOf(p, k).masked;
+    const whole = viewOf(p, k);
+    const context = whole.masked;
+    const idxs = [...added, k];
     const { stack, tail } = scanFrames(lines, lines.length, true);
     if (stack.some((fr) => fr.done.some((st) => DEAD_STATEMENT_RE.test(st)))) return true;
     // `false && expect(..)`, `false ? expect(..) : x`, `true || expect(..)` on the assertion's own line.
@@ -428,7 +466,8 @@ function createLive(prepared, readHead) {
     const called = (name) => context.some((l) => [...l.matchAll(new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g'))].some((m) => !/\bfunction\s*\*?\s*$/.test(l.slice(0, m.index))));
     for (const fr of stack.slice(1)) {
       const c = classify(fr.header, context);
-      if (c.kind === 'func' ? !called(c.name) : deadByName(fr.header.replace(/\s+/g, ' ').trim(), context, inPromise)) return true;
+      const timersOk = timersLive(context, whole.at(idxs[fr.line]), fr.expr);
+      if (c.kind === 'func' ? !called(c.name) : deadByName(fr.header.replace(/\s+/g, ' ').trim(), context, inPromise, timersOk)) return true;
     }
     const word = /(?<![\w$.])assert\b/.test(p.code[k]) ? 'assert' : 'expect';
     return runnerRedefined(lines, word);
