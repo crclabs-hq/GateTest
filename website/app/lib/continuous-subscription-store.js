@@ -77,12 +77,20 @@ async function ensureSchema() {
 
 const VALID_STATUSES = new Set(['active', 'past_due', 'canceled']);
 
+/** The upsert reads stripe_subscription_lifecycle, which migration 0004 owns. */
+const UPSERT_SCHEMA_VERSION = 4;
+
 /**
  * Create-or-update a subscription record (idempotent on
  * stripe_subscription_id — Stripe retries webhooks).
+ *
+ * Never re-activates a cancellation, enforced by this one statement rather than a prior read:
+ * the row is written 'canceled' when stripe_subscription_lifecycle holds a cancellation at or
+ * after `notCancelledSince` (unix seconds; omitted = any recorded cancellation), and a row that
+ * is already 'canceled' keeps that status on conflict. Callers read the returned status.
  */
 async function upsertSubscription(sql, opts) {
-  const { stripeSubscriptionId, stripeCustomerId, repoUrl, status, currentPeriodEnd, customerEmail, slackWebhookUrl } = opts || {};
+  const { stripeSubscriptionId, stripeCustomerId, repoUrl, status, currentPeriodEnd, customerEmail, slackWebhookUrl, notCancelledSince } = opts || {};
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
   if (!stripeSubscriptionId) throw new Error('stripeSubscriptionId is required');
   const normalized = normalizeRepoUrl(repoUrl);
@@ -91,14 +99,21 @@ async function upsertSubscription(sql, opts) {
   const periodEnd  = currentPeriodEnd instanceof Date ? currentPeriodEnd.toISOString() : currentPeriodEnd || null;
   const email      = customerEmail || null;
   const slack      = slackWebhookUrl || null;
-  await ensureSchema(sql);
+  const since = Number.isFinite(notCancelledSince) ? Math.floor(notCancelledSince) : 0;
+  await assertSchema(UPSERT_SCHEMA_VERSION);
   const rows = await sql`INSERT INTO continuous_subscriptions
       (stripe_subscription_id, stripe_customer_id, repo_url, status, current_period_end, customer_email, slack_webhook_url)
-    VALUES (${stripeSubscriptionId}, ${stripeCustomerId || null}, ${normalized}, ${safeStatus}, ${periodEnd}, ${email}, ${slack})
+    SELECT ${stripeSubscriptionId}::text, ${stripeCustomerId || null}::text, ${normalized}::text,
+      CASE WHEN EXISTS (SELECT 1 FROM stripe_subscription_lifecycle l
+                        WHERE l.stripe_subscription_id = ${stripeSubscriptionId}::text
+                          AND l.status = 'canceled' AND l.last_event_at >= ${since}::bigint)
+           THEN 'canceled' ELSE ${safeStatus}::text END,
+      ${periodEnd}::timestamptz, ${email}::text, ${slack}::text
     ON CONFLICT (stripe_subscription_id) DO UPDATE SET
       stripe_customer_id = EXCLUDED.stripe_customer_id,
       repo_url           = EXCLUDED.repo_url,
-      status             = EXCLUDED.status,
+      status             = CASE WHEN continuous_subscriptions.status = 'canceled'
+                                THEN continuous_subscriptions.status ELSE EXCLUDED.status END,
       current_period_end = EXCLUDED.current_period_end,
       customer_email     = COALESCE(EXCLUDED.customer_email, continuous_subscriptions.customer_email),
       slack_webhook_url  = COALESCE(EXCLUDED.slack_webhook_url, continuous_subscriptions.slack_webhook_url),

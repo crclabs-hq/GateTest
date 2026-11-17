@@ -5,6 +5,10 @@ Completed build plans, shipped specs, version changelogs, and resolved Known Iss
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
 
+## 2026-11-17 — Next.js 16.4.1 to 16.4.5: GHSA-mfr8-8qww-v76h resolved
+
+**Resolved:** GHSA-mfr8-8qww-v76h (moderate, CWE-362): information disclosure across root params when a `use cache` function is called through `unstable_cache()`; affects `next` `>=16.3.0 <=16.4.4`. Lowest fix on 16.x is 16.4.5 (`npm audit` offered 16.4.6). `website/package.json` and `package-lock.json` pin `next` exactly at 16.4.5; `eslint-config-next` is unchanged (16.2.10). `npm audit` no longer lists `next`; the Next security nudge is gone from both `next build` and `next build --webpack`.
+
 ## 2026-09-14 — Launch-readiness merge (PR #499, main `e101d517`) and the docs truth pass
 
 **What merged (one integration merge, six verified fix branches plus two follow-ups, all landed 2026-09-15 UTC):** #492 WordPress plugin launch blockers (findings render, no key needed, honest $19 offer, zip + CI); #494 the Docker image builds again, stale self-scan badge, dead `.ai` address, guessed-URL 404s, www, module-count labels; #495 the seven Marketplace publish-surface blockers (tarball, a `cli` bin so bare `npx @gatetest/cli` resolves, the `v1` tag, action counts, the `permissions:` block, stale strings, version 1.61.1); #496 bad input stops passing green and the secrets rule stops blocking clean repos (django, got, self); #497 seven false positives closed against django, got and gin, each with the third-party line as its fixture; #498 `npm test` green and deterministic on main (Windows globbing, Node 24 leak reporting, three flaky files, one dead fixture — KI #109 closed); #503 vendor-neutral public copy with `tests/public-copy-vendor-neutral.test.js` as the guard; #504 Vapron → Tallrig (platform-config defaults, `MAIL_PROVIDER=tallrig`, the callback reads the dispatch secret through platform-config, `docs/ops/tallrig-cutover.md`).
