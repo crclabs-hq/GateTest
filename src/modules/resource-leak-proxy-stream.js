@@ -140,7 +140,19 @@ function responseVars(t) {
   }
   return out;
 }
-function lineOf(src, idx) { return src.slice(0, idx).split(/\r?\n/).length; }
+/** Offsets of every newline in `src`; `lineOf` then answers by binary search instead of re-splitting the prefix per finding. */
+function newlineIndex(src) {
+  const at = [];
+  for (let i = src.indexOf('\n'); i >= 0; i = src.indexOf('\n', i + 1)) at.push(i);
+  return at;
+}
+/** 1-based line of offset `idx`: one more than the newlines before it. */
+function lineOf(newlines, idx) {
+  let lo = 0;
+  let hi = newlines.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (newlines[mid] < idx) lo = mid + 1; else hi = mid; }
+  return lo + 1;
+}
 
 const RESP = '(?:Next)?Response';
 const DECL_RE = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*(?::[^=;{}()]{1,200})?=(?![=>])`, 'g');
@@ -332,22 +344,60 @@ function forwardedAfter(F, at, v, kind, bufs) {
   }
 }
 
+/** name -> [values] for every `re` match (name in group `key`, value from `val(m)`), in source order: one pass. */
+function groupBy(F, re, key, val) {
+  const out = new Map();
+  F.budget.n -= F.own.length;
+  re.lastIndex = 0;
+  for (let m = re.exec(F.own); m; m = re.exec(F.own)) {
+    if (!out.has(m[key])) out.set(m[key], []);
+    out.get(m[key]).push(val(m));
+  }
+  return out;
+}
+
+const CLONE_RE = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*(${ID})\\.clone\\s*\\(\\s*\\)`, 'g');
+const READ_RE = new RegExp(`\\bawait\\s+(${ID})\\.(${READS})\\s*\\(`, 'g');
+const BUF_RE = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*await\\s+(${ID})\\.(?:${READS})`, 'g');
+
+/**
+ * Per-function indexes, each built in one pass on first use: what used to be a whole-function regex per
+ * upstream response (its clones, its reads, the values read from each, ...) is a lookup. A function with
+ * thousands of responses re-walked itself once per response (review of 3b73b423: 400 KB took 11.5 s,
+ * outside the budget). Names are matched whole, as the per-name patterns did.
+ */
+function index(F) {
+  if (F.ix) return F.ix;
+  const lazy = (build) => { let v; return () => (v === undefined ? (v = build()) : v); };
+  F.ix = {
+    clones: lazy(() => groupBy(F, CLONE_RE, 2, (m) => m[1])),
+    reads: lazy(() => groupBy(F, READ_RE, 1, (m) => ({ index: m.index, name: m[1], kind: m[2] }))),
+    bufs: lazy(() => groupBy(F, BUF_RE, 2, (m) => m[1])),
+    streamed: lazy(() => streamedNames(F)),
+    readerLoop: lazy(() => readerLoopForwards(F)),
+    assigned: lazy(() => assignments(F)),
+    timers: lazy(() => timerIndex(F)),
+  };
+  return F.ix;
+}
+
+/** Reads of `v` or of a clone of `v`, in source order. */
+function readsOf(F, v) {
+  const ix = index(F);
+  const names = [v, ...(ix.clones().get(v) || [])];
+  const all = [];
+  for (const n of new Set(names)) all.push(...(ix.reads().get(n) || []));
+  return all.sort((a, b) => a.index - b.index);
+}
+
 function bufferingFindings(F, vars) {
   const hits = [];
-  const { own } = F;
   for (const { name: v, at } of vars) {
-    const ve = esc(v);
-    const clones = [];
-    const cre = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*${ve}\\.clone\\s*\\(\\s*\\)`, 'g');
-    for (let c = cre.exec(own); c; c = cre.exec(own)) clones.push(esc(c[1]));
-    const read = new RegExp(`\\bawait\\s+(${[ve, ...clones].join('|')})\\.(${READS})\\s*\\(`, 'g');
-    for (let m = read.exec(own); m; m = read.exec(own)) {
+    for (const m of readsOf(F, v)) {
       if (F.budget.n < 0) return hits;
       if (m.index < at || guarded(F, at, m.index, v)) continue;
-      const bufs = new Set();
-      const bre = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*await\\s+${esc(m[1])}\\.(?:${READS})`, 'g');
-      for (let b = bre.exec(own); b; b = bre.exec(own)) bufs.add(b[1]);
-      if (!forwardedAfter(F, m.index, v, m[2], bufs)) continue;
+      const bufs = new Set(index(F).bufs().get(m.name) || []);
+      if (!forwardedAfter(F, m.index, v, m.kind, bufs)) continue;
       hits.push(m.index);
       break;
     }
@@ -370,39 +420,80 @@ function signalExpr(args) {
 }
 
 const ERROR_PATH_RE = /(?:\bcatch\s*(?:\([^()]*\))?|\.catch\s*\(\s*(?:\([^()]*\)|[\w$]+)\s*=>)\s*$/;
-/** Is offset `at` of `t` inside a catch block or a .catch handler (an error path only)? */
-function onErrorPath(t, at) {
-  let d = 0;
-  for (let i = at - 1; i >= 0; i -= 1) {
+/**
+ * encl[i]: the innermost bracket opened before offset i and not closed before it, or -1. One pass with a
+ * stack; a closer with nothing open is ignored, as the backward depth count it replaces ignored it.
+ */
+function enclosers(t) {
+  const encl = new Int32Array(t.length + 1);
+  const stack = [];
+  for (let i = 0; i <= t.length; i += 1) {
+    encl[i] = stack.length ? stack[stack.length - 1] : -1;
     const c = t[i];
-    if (c === ')' || c === ']' || c === '}') d += 1;
-    else if (c === '(' || c === '[' || c === '{') {
-      if (d > 0) { d -= 1; continue; }
-      const head = t.slice(Math.max(0, i - 120), i);
-      if (c === '{' && ERROR_PATH_RE.test(head)) return true;
-      if (c === '(' && /\.catch\s*$/.test(head)) return true;
-      if (c === '{' && /\b(?:function\b[^{]*|=>\s*)$/.test(head)) return false;
-    }
+    if (c === '(' || c === '[' || c === '{') stack.push(i);
+    else if ((c === ')' || c === ']' || c === '}') && stack.length) stack.pop();
+  }
+  return encl;
+}
+
+/** Is offset `at` of `t` inside a catch block or a .catch handler (an error path only)? Walks the enclosing brackets outward. */
+function onErrorPath(t, at, encl = enclosers(t), budget = { n: Infinity }) {
+  for (let i = encl[at]; i >= 0; i = encl[i]) {
+    budget.n -= 120;
+    const c = t[i];
+    const head = t.slice(Math.max(0, i - 120), i);
+    if (c === '{' && ERROR_PATH_RE.test(head)) return true;
+    if (c === '(' && /\.catch\s*$/.test(head)) return true;
+    if (c === '{' && /\b(?:function\b[^{]*|=>\s*)$/.test(head)) return false;
   }
   return false;
 }
 
-function timerUncleared(F, full, ctl) {
+const TIMER_RE = new RegExp(`(?:(?:const|let|var)\\s+(${ID})\\s*=\\s*)?setTimeout\\s*\\(`, 'g');
+const ABORT_RE = new RegExp(`(?<![\\w$])(${ID})\\.abort\\b`, 'g');
+const CLEAR_RE = new RegExp(`clearTimeout\\s*\\(\\s*(${ID})(?![\\w$])`, 'g');
+
+/** controller name -> the first setTimeout whose callback aborts it ({ name } of the timer variable, or none). */
+function timerIndex(F) {
   const { own, S } = F;
-  const re = new RegExp(`(?:(?:const|let|var)\\s+(${ID})\\s*=\\s*)?setTimeout\\s*\\(`, 'g');
-  for (let m = re.exec(own); m; m = re.exec(own)) {
+  const firstFor = new Map();
+  TIMER_RE.lastIndex = 0;
+  for (let m = TIMER_RE.exec(own); m; m = TIMER_RE.exec(own)) {
     const open = m.index + m[0].length - 1;
     const close = S.pair[open];
-    if (close < 0 || !new RegExp(`\\b${esc(ctl)}\\.abort\\b`).test(own.slice(open, close))) continue;
-    if (!m[1]) return true;
-    const cre = new RegExp(`clearTimeout\\s*\\(\\s*${esc(m[1])}\\b`, 'g');
-    for (let c = cre.exec(full); c; c = cre.exec(full)) {
-      F.budget.n -= c.index;
-      if (!onErrorPath(full, c.index)) return false;
-    }
-    return true;
+    if (close < 0) continue;
+    const args = own.slice(open, close);
+    F.budget.n -= args.length;
+    ABORT_RE.lastIndex = 0;
+    for (let a = ABORT_RE.exec(args); a; a = ABORT_RE.exec(args)) if (!firstFor.has(a[1])) firstFor.set(a[1], { name: m[1] });
   }
-  return false;
+  return firstFor;
+}
+
+/** timer name -> offsets of its clearTimeout calls in `full`, one pass per function. */
+function clearsIn(F, full) {
+  if (F.clears) return F.clears;
+  F.budget.n -= full.length;
+  F.clears = new Map();
+  CLEAR_RE.lastIndex = 0;
+  for (let c = CLEAR_RE.exec(full); c; c = CLEAR_RE.exec(full)) {
+    if (!F.clears.has(c[1])) F.clears.set(c[1], []);
+    F.clears.get(c[1]).push(c.index);
+  }
+  return F.clears;
+}
+
+function timerUncleared(F, full, ctl) {
+  const timer = index(F).timers().get(ctl);
+  if (!timer) return false;
+  if (!timer.name) return true;
+  if (timer.checked !== undefined) return timer.checked;
+  timer.checked = true;
+  if (!F.fullEncl) { F.budget.n -= full.length; F.fullEncl = enclosers(full); }
+  for (const at of clearsIn(F, full).get(timer.name) || []) {
+    if (!onErrorPath(full, at, F.fullEncl, F.budget)) { timer.checked = false; break; }
+  }
+  return timer.checked;
 }
 
 /** A reader loop streams onward only when the loop body itself writes, enqueues or sends each chunk. */
@@ -420,11 +511,42 @@ function readerLoopForwards(F) {
   return false;
 }
 
+// The body handed onward as a stream, the response's name in group 1 of each pattern.
+const STREAM_RES = [
+  new RegExp(`\\bnew\\s+${RESP}\\s*\\(\\s*(${ID})\\.body\\b`, 'g'),
+  new RegExp(`(?<![\\w$])(${ID})\\.body\\??\\.pipeTo\\s*\\(`, 'g'),
+  new RegExp(`\\breturn\\s+(?:await\\s+)?(${ID})\\.body\\??\\.pipeThrough\\s*\\(`, 'g'),
+  new RegExp(`Readable\\.fromWeb\\s*\\(\\s*(${ID})\\.body`, 'g'),
+  new RegExp(`\\.(?:send|write)\\s*\\(\\s*(${ID})\\.body\\b`, 'g'),
+];
+const READER_RE = new RegExp(`(?<![\\w$])(${ID})\\.body\\??\\.getReader\\s*\\(`, 'g');
+
+/** { onward, reader }: names whose body is streamed onward, and names with a body reader. */
+function streamedNames(F) {
+  const names = (re) => new Set(groupBy(F, re, 1, () => true).keys());
+  const onward = new Set();
+  for (const re of STREAM_RES) for (const n of names(re)) onward.add(n);
+  return { onward, reader: names(READER_RE) };
+}
+
 function streamedOnward(F, r) {
+  const ix = index(F);
+  const { onward, reader } = ix.streamed();
+  return onward.has(r) || (reader.has(r) && ix.readerLoop());
+}
+
+/** name -> the value of its first `name = value;` (up to 500 characters), as the per-name pattern found it. */
+const ASSIGN_RE = new RegExp(`(?<![\\w$])(${ID})\\s*=\\s*([^;]{1,500});`, 'g');
+function assignments(F) {
+  const out = new Map();
   const { own } = F;
-  const re = esc(r);
-  return new RegExp(`\\bnew\\s+${RESP}\\s*\\(\\s*${re}\\.body\\b|\\b${re}\\.body\\??\\.pipeTo\\s*\\(|\\breturn\\s+(?:await\\s+)?${re}\\.body\\??\\.pipeThrough\\s*\\(|Readable\\.fromWeb\\s*\\(\\s*${re}\\.body|\\.(?:send|write)\\s*\\(\\s*${re}\\.body\\b`).test(own)
-    || (new RegExp(`\\b${re}\\.body\\??\\.getReader\\s*\\(`).test(own) && readerLoopForwards(F));
+  ASSIGN_RE.lastIndex = 0;
+  for (let m = ASSIGN_RE.exec(own); m; m = ASSIGN_RE.exec(own)) {
+    F.budget.n -= m[0].length;
+    if (!out.has(m[1])) out.set(m[1], m[2]);
+    ASSIGN_RE.lastIndex = m.index + m[1].length; // an assignment inside this one's value is still seen
+  }
+  return out;
 }
 
 function timeoutFindings(F, full, vars) {
@@ -438,9 +560,9 @@ function timeoutFindings(F, full, vars) {
     const id = /^([A-Za-z_$][\w$]*)(?:\.signal)?$/.exec(expr);
     let bad = timeoutish(expr);
     if (!bad && id) {
-      const asg = new RegExp(`\\b${esc(id[1])}\\s*=\\s*([^;]{1,500});`).exec(own);
-      bad = !!asg && timeoutish(asg[1]);
-      if (!bad && asg && /new\s+AbortController\b/.test(asg[1])) bad = timerUncleared(F, full, id[1]);
+      const asg = index(F).assigned().get(id[1]);
+      bad = asg !== undefined && timeoutish(asg);
+      if (!bad && asg !== undefined && /new\s+AbortController\b/.test(asg)) bad = timerUncleared(F, full, id[1]);
     }
     if (bad) hits.push(callOpen);
   }
@@ -456,6 +578,7 @@ function scanProxyStream(content, rel) {
   const spans = masked.length === content.length ? functionSpans(masked) : null;
   if (!spans) return { findings: [], notChecked: true };
   const rawLines = content.split(/\r?\n/);
+  const newlines = newlineIndex(content);
   const findings = [];
   const budget = { n: 200 * content.length + 1e6 };
   for (const { span, base, text: own } of ownTexts(masked, spans)) {
@@ -467,7 +590,7 @@ function scanProxyStream(content, rel) {
     F.decls = declarations(F);
     const full = masked.slice(base, span[1]);
     const add = (rule, at, message) => {
-      const line = lineOf(content, base + at);
+      const line = lineOf(newlines, base + at);
       const ok = (l) => new RegExp(`gatetest-ok:\\s*${rule}\\b`).test(rawLines[l - 1] || '');
       if (!ok(line) && !ok(line - 1)) findings.push({ rule, line, message });
     };

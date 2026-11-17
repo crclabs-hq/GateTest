@@ -363,3 +363,32 @@ describe('proxy-stream rules: work is linear in the function', () => {
     }, { sizes: [1000, 8000] });
   });
 });
+
+// Review of 3b73b423 (FAIL): every upstream response in a function re-scanned the whole function for its
+// clones, reads, buffered values, streaming, signal assignment and timers, outside the budget: 400 KB of
+// fetches took 11.5 s and still came back checked. These shapes hold thousands of responses in one function.
+describe('proxy-stream rules: per-response lookups do not re-walk the function', () => {
+  const { assertNotSuperlinear } = require('./helpers/bounded-work');
+  const { scanProxyStream } = require('../src/modules/resource-leak-proxy-stream');
+  const body = (n, each) => `async function h(u, out) {\n${Array.from({ length: n }, (_, i) => each(i)).join('')}  return new Response("x");\n}\n`;
+  const SHAPES = {
+    'fetches with a controller signal, not streamed': (i) => `  const c${i} = new AbortController();\n  const r${i} = await fetch(u, { signal: c${i}.signal });\n`,
+    'fetches with a controller signal, streamed, timer cleared': (i) => `  const c${i} = new AbortController();\n  const t${i} = setTimeout(() => c${i}.abort(), 1000);\n  const r${i} = await fetch(u, { signal: c${i}.signal });\n  clearTimeout(t${i});\n  out.write(r${i}.body);\n`,
+    'fetches with a timeout signal held in a variable, streamed': (i) => `  const s${i} = AbortSignal.timeout(1000);\n  const r${i} = await fetch(u, { signal: s${i} });\n  out.write(r${i}.body);\n`,
+  };
+  for (const [shape, each] of Object.entries(SHAPES)) {
+    it(shape, async () => {
+      await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
+        const src = body(n, each);
+        return () => scanProxyStream(src, 'src/a.ts');
+      }, { sizes: [250, 2000] });
+    });
+  }
+  it('CONTROL: 4000 responses in one function are judged (not "not checked") and every finding is kept', () => {
+    const n = 4000;
+    const quietRun = scanProxyStream(body(n, SHAPES['fetches with a controller signal, streamed, timer cleared']), 'src/a.ts');
+    assert.deepStrictEqual([quietRun.notChecked, quietRun.findings.length], [false, 0]);
+    const firing = scanProxyStream(body(n, SHAPES['fetches with a timeout signal held in a variable, streamed']), 'src/a.ts');
+    assert.deepStrictEqual([firing.notChecked, firing.findings.length], [false, n]);
+  });
+});
