@@ -51,7 +51,7 @@ export function Pricing() {
             <td data-label="Scope" className="text-[var(--v2-muted)]">no-slop suite</td>
             <td data-label="What you get" className="text-[var(--v2-muted)] min-w-56">
               One key for every repo in your org. Checks: {NO_SLOP_GATE_CHECKS.join("; ").toLowerCase()}. Included in Full, Scan + Fix, Forensic and Continuous.{" "}
-              <Link href="/no-slop" className="text-accent hover:underline">Details</Link>
+              <Link href="/no-slop" className="inline-flex items-center min-h-6 text-accent hover:underline">Details</Link>
             </td>
           </tr>
           <tr>

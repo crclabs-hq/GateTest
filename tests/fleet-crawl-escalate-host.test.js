@@ -239,7 +239,7 @@ describe('.gluecron/workflows/fleet-crawl.yml: escalation wired with the least p
 
   it('uploads this run\'s result and escalates after it, both under always()', () => {
     assert.ok(upload && escalate);
-    assert.match(upload, /uses: actions\/upload-artifact@v4/);
+    assert.match(upload, /uses: actions\/upload-artifact@[0-9a-f]{40}/);
     assert.match(upload, /name: fleet-crawl-result\n\s+path: fleet-crawl-result\.json/);
     assert.match(upload, /if: always\(\)/);
     assert.match(escalate, /if: always\(\)/);

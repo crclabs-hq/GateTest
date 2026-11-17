@@ -1,0 +1,167 @@
+{
+  "generatedAt": "2026-11-15T04:09:51.843Z",
+  "repoRoot": "/ci-work/gluecron-run-RZvEuD/checkout",
+  "suite": "quick",
+  "files": 6,
+  "notChecked": [
+    {
+      "input": "gate-runs",
+      "reason": "1 mutant(s) got no gate verdict (errors below), so they are neither caught nor holes"
+    }
+  ],
+  "terminated": null,
+  "recoveredFromSidecar": [],
+  "gateRuns": 20,
+  "mutationsTried": 15,
+  "mutationsCaught": 0,
+  "caughtByLint": 0,
+  "invalidMutants": 0,
+  "mutationsErrored": 1,
+  "caught": [],
+  "lintCaught": [],
+  "coverageHoles": [
+    {
+      "file": "src/ai-loop.js",
+      "line": 46,
+      "operator": "math-add",
+      "before": "console.log('  Scanning: ' + url);",
+      "after": "console.log('  Scanning: ' - url);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 68,
+      "operator": "boundary-lt",
+      "before": "while (queue.length > 0 && visited.size < MAX_PAGES) {",
+      "after": "while (queue.length > 0 && visited.size <= MAX_PAGES) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 70,
+      "operator": "or-to-and",
+      "before": "if (!pageUrl || visited.has(pageUrl)) continue;",
+      "after": "if (!pageUrl && visited.has(pageUrl)) continue;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/noise-model.js",
+      "line": 37,
+      "operator": "remove-return",
+      "before": "try { return JSON.parse(fs.readFileSync(filePath, 'utf-8')); }",
+      "after": "try { return void JSON.parse(fs.readFileSync(filePath, 'utf-8')); }",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/noise-model.js",
+      "line": 38,
+      "operator": "remove-return",
+      "before": "catch { return fallback; }",
+      "after": "catch { return void fallback; }",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/noise-model.js",
+      "line": 54,
+      "operator": "or-to-and",
+      "before": "for (const key of Object.keys(fps || {})) {",
+      "after": "for (const key of Object.keys(fps && {})) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/async-iteration.js",
+      "line": 117,
+      "operator": "math-add",
+      "before": "const METHOD_CALL_RE = /\\.\\s*(reduce|reduceRight|filter|some|every|forEach|map|flatMap|find|findIndex|findLast|findLastIndex)\\s*\\(\\s*async(?:\\s*\\(|\\s+[A-Za-z_$]|\\s+function\\b)/g;",
+      "after": "const METHOD_CALL_RE = /\\.\\s*(reduce|reduceRight|filter|some|every|forEach|map|flatMap|find|findIndex|findLast|findLastIndex)\\s*\\(\\s*async(?:\\s*\\(|\\s-[A-Za-z_$]|\\s-function\\b)/g;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/async-iteration.js",
+      "line": 120,
+      "operator": "math-sub",
+      "before": "const OK_MARKER_RE = marker('async-iteration-ok', /\\basync-iteration-ok\\b/);",
+      "after": "const OK_MARKER_RE = marker('async-iteration-ok', /\\basync+iteration+ok\\b/);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/async-iteration.js",
+      "line": 130,
+      "operator": "boundary-gte",
+      "before": "for (let i = before.length - 1; i >= 0; i -= 1) {",
+      "after": "for (let i = before.length - 1; i > 0; i -= 1) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/cra-reporter.js",
+      "line": 27,
+      "operator": "remove-return",
+      "before": "return {",
+      "after": "return void {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/cra-reporter.js",
+      "line": 29,
+      "operator": "or-to-and",
+      "before": "sbom: { status: sbom.status, reason: sbom.reason || null, parsedLockfiles: sbom.parsed, document: sbom.bom },",
+      "after": "sbom: { status: sbom.status, reason: sbom.reason && null, parsedLockfiles: sbom.parsed, document: sbom.bom },",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/repo-tenant-http.ts",
+      "line": 19,
+      "operator": "boundary-gt",
+      "before": "customerOwnsRepo: (o: { sql: unknown; email: string; repoUrl: string; userToken: string | null; githubApi: typeof githubApi }) => Promise<{ state: \"owned\" | \"not_owned\" | \"not_checked\" }>;",
+      "after": "customerOwnsRepo: (o: { sql: unknown; email: string; repoUrl: string; userToken: string | null; githubApi: typeof githubApi }) =>= Promise<{ state: \"owned\" | \"not_owned\" | \"not_checked\" }>;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/repo-tenant-http.ts",
+      "line": 24,
+      "operator": "boundary-gt",
+      "before": "const refuse = (status: number, error: string): RepoTenant => ({",
+      "after": "const refuse = (status: number, error: string): RepoTenant =>= ({",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/repo-tenant-http.ts",
+      "line": 29,
+      "operator": "boundary-gt",
+      "before": "export async function requireRepoTenant(repoUrl: string): Promise<RepoTenant> {",
+      "after": "export async function requireRepoTenant(repoUrl: string): Promise<RepoTenant>= {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    }
+  ],
+  "errors": [
+    "src/reporters/cra-reporter.js:39: gate run on the mutant failed: the gate exited 1 with no JSON report (/ci-work/gluecron-run-RZvEuD/checkout/src/reporters/cra-reporter.js:39 /     this.runner.on('suite:end', (summary) =>= this._onSuiteEnd(summary));)"
+  ]
+}

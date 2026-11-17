@@ -110,7 +110,7 @@ export default function PlatformSiblings() {
         <div>
           <h3 className="text-sm font-bold text-[var(--gt-admin-ink-1)]">Platform Family</h3>
           <p className="text-xs text-[var(--gt-admin-ink-3)]">
-            Live health across {PLATFORM_NAME}, Gluecron, and GateTest.
+            Live health across {PLATFORM_NAME}, Merjax, and GateTest.
             {report?.cached && <span className="ml-1">(cached)</span>}
           </p>
         </div>
@@ -132,7 +132,7 @@ export default function PlatformSiblings() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {(report?.siblings ?? [
           { id: PLATFORM_ID, name: PLATFORM_NAME },
-          { id: "gluecron" as const, name: "Gluecron" },
+          { id: "gluecron" as const, name: "Merjax" },
           { id: "gatetest" as const, name: "GateTest" },
         ]).map((s) => {
           const full = "status" in s ? (s as SiblingResult) : null;
