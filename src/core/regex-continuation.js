@@ -3,7 +3,7 @@
  * "Can the continuation fail?" for the redos analysis: a small backtracking matcher over the regex AST
  * (src/core/regex-ast.js) run on symbolic inputs. See regex-ambiguity.js for how the verdict is used.
  */
-const { isWord, mask, refTarget, charge, SIZE } = require('./regex-ast');
+const { isWord, mask, refTarget, charge, SIZE, OTHER } = require('./regex-ast');
 
 // ---- Can the continuation fail? ----
 //
@@ -171,8 +171,40 @@ function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []
       if (fails(false)) maybe = true;
     }
   }
-  if (maybe || !loop) return maybe ? 'maybe' : null;
-  return pairFailure([loop, ...cont], runs, reps);
+  const found = maybe ? 'maybe' : (loop ? pairFailure([loop, ...cont], runs, reps) : null);
+  if (found) return found;
+  // "cannot fail" is a proof only where the matcher models the tail exactly; anything else is uncertain, never clean
+  const mixed = bodyAll.some((v, c) => v && WORD_MASK[c]) && bodyAll.some((v, c) => v && !WORD_MASK[c]);
+  return cont.every((n) => exactOn(n, mixed)) ? null : 'maybe';
+}
+
+/**
+ * Does the matcher decide `node` exactly on the probes (runs of one class, then one or two symbols)? A back-reference
+ * is matched as its group's character set, not as equality: exact only when every set in the group is ONE character
+ * (`(a+)+\1`), since one probe symbol stands for every character of its class; a word boundary after a run that mixes word and non-word
+ * characters depends on how they alternate (`(.+)+\B` on `a!a!a`); a lookaround wider than one character, or a guard,
+ * is not modelled. None of those can prove that the tail cannot fail (review 1fc9597a).
+ */
+function exactOn(node, mixedRun) {
+  switch (node.t) {
+    case 'set': return true;
+    case 'empty':
+      if (node.guard) return false;
+      if (node.k === 'wordb' || node.k === 'nwordb') return !mixedRun;
+      return ['start', 'end', 'mstart', 'mend', 'behind'].includes(node.k);
+    case 'look': return node.alts.every((seq) => seq.length === 1 && seq[0].t === 'set');
+    case 'q': return exactOn(node.node, mixedRun);
+    case 'group': return node.alts.every((seq) => seq.every((n) => exactOn(n, mixedRun)));
+    case 'bref': { const t = refTarget(node); return t !== null && oneCharacterSets(t); }
+    default: return false;
+  }
+}
+
+function oneCharacterSets(node) {
+  if (node.t === 'set') return !node.m[OTHER] && node.m.reduce((a, v) => a + v, 0) === 1;
+  if (node.t === 'q') return oneCharacterSets(node.node);
+  if (node.t === 'group') return node.alts.every((seq) => seq.every(oneCharacterSets));
+  return node.t === 'empty' && node.guard !== true;
 }
 
 /** Does the repeat AND its continuation fail on a run of `c` followed by two symbols, for some c, f, g? */

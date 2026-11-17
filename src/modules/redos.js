@@ -71,6 +71,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const { analyzeRegex } = require('../core/regex-ambiguity');
+const { UNKNOWN_TEXT } = require('../core/regex-ast');
 
 // Analysis work allowed for ONE FILE, in meter steps (src/core/regex-ast.js): a file full of hostile patterns cannot pin the scanner.
 // The largest real file used 43,742 steps in total (a jarvis-platform test) across this repo, the 330-package sample and three other repos: this is 45x that.
@@ -134,6 +135,23 @@ const GREEDY_BACKTRACK_RE = /^[^^].*\.[*+][^*+?|)]+\.[*+][^$]*$/;
 function rawCallArgument(line, m) {
   const call = line.slice(m.index, m.index + m[0].length);
   return call.slice(call.indexOf('(') + 1, -1).trim();
+}
+
+/** A template literal's text with each `${...}` (braces counted, so `${s.replace(/[{}]/g, '')}` is one) as UNKNOWN_TEXT. */
+function withoutSubstitutions(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '$' || text[i + 1] !== '{') { out += text[i]; continue; }
+    let depth = 0;
+    let k = i + 1;
+    for (; k < text.length; k += 1) {
+      if (text[k] === '{') depth += 1;
+      else if (text[k] === '}' && (depth -= 1) === 0) break;
+    }
+    out += UNKNOWN_TEXT;
+    i = k;
+  }
+  return out;
 }
 
 class RedosModule extends BaseModule {
@@ -276,7 +294,7 @@ class RedosModule extends BaseModule {
           const own = exponential && !assumedAnchor ? sev : (isTest ? 'info' : 'warning');
           const floored = legacy !== null && SEVERITY_RANK[own] < SEVERITY_RANK[sev];
           const text = floored && verdict.uncertain && !verdict.conditional && !verdict.flagSets
-            ? `${LEGACY_LEAD[legacy]} — catastrophic backtracking risk (shape check; a lookaround near the repeat was not modelled): /${this._truncate(pat)}/`
+            ? `${LEGACY_LEAD[legacy]} — catastrophic backtracking risk (shape check; the analysis could not decide what follows the repeat): /${this._truncate(pat)}/`
             : this._verdictMessage(verdict, pat) + (assumedAnchor ? ' Only when the compiled pattern is used with .fullmatch (the end anchor it adds).' : '');
           result.addCheck(`redos:${shape}:${rel}:${lineNo}`, false, {
             severity: floored ? sev : own,
@@ -343,9 +361,10 @@ class RedosModule extends BaseModule {
     // backslash escaping before pattern-matching.
     const ctorRe = /\b(?:new\s+)?RegExp\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = ctorRe.exec(code)) !== null) {
+      const arg = this._patternArgument(code, line, m, false);
       // '' (no second argument), the letters of a constant string (`'g' + 'i'` folds), or null: flags not statically known
-      const flags = this._flagsArgument(code, line, m.indices[0][1]);
-      out.push({ pattern: this._unescapeStringLiteral(raw(m)), flags, index: m.index });
+      const flags = arg.open ? null : this._flagsArgument(code, line, arg.end);
+      out.push({ pattern: arg.pattern, flags, index: m.index });
     }
 
     // Python: `re.compile(r"pattern")` / `re.compile("pattern")`
@@ -355,20 +374,65 @@ class RedosModule extends BaseModule {
     // after it still backtracks there when the match fails (review of 1e2915fd).
     const anchoredCall = (m) => /^re\.(?:compile|fullmatch)\b/.test(m[0]);
     // `re.fullmatch(...)` or `re.compile(...).fullmatch(...)` on the line: the anchor is shown, not assumed
-    const shown = (m) => /^re\.fullmatch\b/.test(m[0]) || /^\s*\)\s*\.\s*fullmatch\s*\(/.test(code.slice(m.index + m[0].length).replace(/^\s*,[^)]*/, ''));
+    const shown = (m, end) => /^re\.fullmatch\b/.test(m[0]) || /^\s*\)\s*\.\s*fullmatch\s*\(/.test(code.slice(end).replace(/^\s*,[^)]*/, ''));
     const pyRawRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*r(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyRawRe.exec(code)) !== null) {
-      out.push({ pattern: raw(m), index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m) });
+      const arg = this._patternArgument(code, line, m, true, true);
+      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end) });
     }
     const pyStrRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyStrRe.exec(code)) !== null) {
       // Skip raw strings (already captured above)
       const prefixIdx = m.index + m[0].indexOf(m[1]) - 1;
       if (prefixIdx >= 0 && code[prefixIdx] === 'r') continue;
-      out.push({ pattern: this._unescapeStringLiteral(raw(m)), index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m) });
+      const arg = this._patternArgument(code, line, m, true, false);
+      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end) });
     }
 
     return out;
+  }
+
+  /**
+   * The whole pattern argument whose first string literal `m` matched (content in group 2): literal parts joined by
+   * `+` (JS, Python) or written next to each other (Python `r"a" r"b"`) are one pattern. A part that is not a literal
+   * (a name, a call, a template substitution, an f-string) is UNKNOWN_TEXT, and so is the rest of an argument that
+   * goes on past the end of the line: the analysis reads it as an unmodelled guard, never as nothing (review 1fc9597a).
+   * @returns {{ pattern: string, end: number, open: boolean }} `end`: where the argument's parts end in `code`;
+   * `open`: the argument continues on the next line (its flags cannot be read here)
+   */
+  _patternArgument(code, line, m, python, firstRaw = false) {
+    const part = (body, isRaw, template) => {
+      const text = isRaw ? body : this._unescapeStringLiteral(body);
+      return template ? withoutSubstitutions(text) : text;
+    };
+    let pattern = part(line.slice(m.indices[2][0], m.indices[2][1]), firstRaw, m[1] === '`');
+    let at = m.indices[0][1];
+    for (;;) {
+      const rest = code.slice(at);
+      const plus = /^\s*\+\s*/.exec(rest);
+      const from = at + (plus ? plus[0].length : 0);
+      const lit = /^\s*([A-Za-z]{0,2})(['"`])((?:\\[\s\S]|(?!\2)[^\\])*)\2/d.exec(code.slice(from));
+      const literal = lit !== null && (python ? /^[rRuUbB]{0,2}$/.test(lit[1]) : lit[1] === '');
+      if (!plus && !(python && literal)) {
+        if (/^\s*[,)]/.test(rest)) return { pattern, end: at, open: false };
+        return { pattern: pattern + UNKNOWN_TEXT, end: at, open: true };
+      }
+      if (literal) {
+        pattern += part(line.slice(from + lit.indices[3][0], from + lit.indices[3][1]), /[rR]/.test(lit[1]), lit[2] === '`');
+        at = from + lit[0].length;
+        continue;
+      }
+      // a non-literal part: skip the expression up to the next `+`, `,` or `)` at its own depth
+      let k = from;
+      for (let depth = 0; k < code.length; k += 1) {
+        const ch = code[k];
+        if ('([{'.includes(ch)) depth += 1;
+        else if (')]}'.includes(ch)) { if (depth === 0) break; depth -= 1; } else if (depth === 0 && (ch === ',' || ch === '+')) break;
+      }
+      pattern += UNKNOWN_TEXT;
+      if (k >= code.length) return { pattern, end: k, open: true };
+      at = k;
+    }
   }
 
   /** The flags argument (the second) of a RegExp constructor call: '' when absent, constant letters when knowable, else null. */
@@ -420,11 +484,12 @@ class RedosModule extends BaseModule {
       return `Overlapping repeats in regex — polynomial backtracking, ${degree}, on a failing match: /${shown}/`;
     }
     const lead = verdict.shape === 'alternation' ? 'Alternation with overlapping branches inside quantifier' : 'Nested quantifier in regex';
-    if (verdict.uncertain) return `${lead} — possible exponential backtracking; a lookaround inside or after the repeat was not modelled: /${shown}/`;
+    if (verdict.uncertain) return `${lead} — possible exponential backtracking; part of the pattern decides it that the analysis does not model (a lookaround, a back-reference, a word boundary, or text not known at scan time): /${shown}/`;
     return `${lead} — catastrophic (exponential) backtracking risk: /${shown}/`;
   }
 
-  _truncate(pat) {
+  _truncate(raw) {
+    const pat = raw.split(UNKNOWN_TEXT).join('${…}'); // a part not known at scan time
     if (pat.length <= 60) return pat;
     return pat.slice(0, 57) + '...';
   }

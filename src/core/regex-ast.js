@@ -43,6 +43,9 @@ const PROPERTY_ASCII = {
   P: isPunct, Punctuation: isPunct,
 };
 const NOOP = { t: 'noop' };
+// Stands for pattern text not known at scan time (`'^(\\w+)+' + END`, a template substitution): read as an unmodelled
+// guard, so a finding it could hide or cause is uncertain, never clean (src/modules/redos.js).
+const UNKNOWN_TEXT = '\uE000';
 
 class TooComplex extends Error {}
 
@@ -177,6 +180,7 @@ class Parser {
     if (c === '.') return { t: 'set', m: mask((x) => this.dotAll || (x !== 10 && x !== 13)) };
     if (c === '^') return { t: 'empty', k: this.multiline ? 'mstart' : 'start' };
     if (c === '$') return { t: 'empty', k: this.multiline ? 'mend' : 'end' };
+    if (c === UNKNOWN_TEXT) return { t: 'empty', guard: true };
     return { t: 'set', lit: true, m: this.folded(codeMask(c.charCodeAt(0))) };
   }
 
@@ -470,6 +474,6 @@ function firstSet(n) {
 
 
 module.exports = {
-  INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, SIZE, OTHER, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, meterExhausted, sliced, Parser,
+  INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, SIZE, OTHER, UNKNOWN_TEXT, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, meterExhausted, sliced, Parser,
   mask, isWord, overlap, union, refTarget, singleSetOf, nullable, firstSet, firstOfSeq,
 };

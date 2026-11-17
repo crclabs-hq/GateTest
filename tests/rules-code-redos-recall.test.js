@@ -167,3 +167,59 @@ describe('N1: unknown runtime flags never lower main\'s severity', () => {
     assert.deepStrictEqual((await scan('a.js', 'const r = new RegExp("(.*)*$", flags);\n')).hits, ['error']);
   });
 });
+
+// Review of c858df9f (comment 1fc9597a): quiet over main's finding only when the tail is proven unable to fail.
+describe('round 3 B1: a tail the analysis does not model exactly keeps main\'s finding', () => {
+  for (const [file, code] of [
+    ['a.js', 'const r = /(.+)+\\B/;\n'],
+    ['a.js', 'const r = /^(.+)+\\1/;\n'],
+    ['a.js', 'const r = /(\\d+)*\\1/;\n'],
+    ['a.py', 'import re\nre.search(r"(.+)+\\B", s)\n'],
+    ['a.py', 'import re\nre.search(r"(\\d+)*\\1", s)\n'],
+    ['a.py', 'import re\nre.match(r"^(.+)+\\1", s)\n'],
+  ]) {
+    it(`errors on ${code.trim().split('\n').pop()}`, async () => {
+      assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
+    });
+  }
+  it('the analysis calls such a tail uncertain, never clean', () => {
+    for (const re of ['(.+)+\\B', '^(.+)+\\1', '(\\d+)*\\1']) {
+      const a = analyzeRegex(re);
+      assert.ok(a.kind, re);
+      assert.strictEqual(a.uncertain, true, re);
+    }
+  });
+  it('CONTROL: tails proven unable to fail stay quiet: \\b after a word-only run, a one-character lookahead', async () => {
+    for (const re of ['/(\\w+)+\\b/', '/(\\d+)*(?!b)/', '/(\\w+)+/', '/(\\d+)*?/']) {
+      assert.deepStrictEqual((await scan('a.js', `const r = ${re};\n`)).hits, [], re);
+    }
+  });
+});
+
+describe('round 3 B2: a concatenated pattern is judged whole, an unknown part keeps main\'s finding', () => {
+  for (const [file, code] of [
+    ['a.js', "const r = new RegExp('^(\\\\w+)+' + '$');\n"],
+    ['a.js', "const r = new RegExp('^(\\\\w+)+' + END);\n"],
+    ['a.js', 'const r = new RegExp("(\\\\w+)+" + "$");\n'],
+    ['a.js', "const r = new RegExp('^(\\\\w+)+' + '$', 'g');\n"],
+    ['a.js', 'const r = new RegExp(`^(\\\\w+)+${END}`);\n'],
+    ['a.js', "const r = new RegExp('^(\\\\w+)+' +\n  '$');\n"],
+    ['a.py', 'import re\nre.compile(r"^(\\w+)+" r"$")\n'],
+    ['a.py', 'import re\nre.search(r"^(\\w+)+" r"$", s)\n'],
+    ['a.py', 'import re\nre.search("^(\\\\w+)+" "$", s)\n'],
+    ['a.py', 'import re\nre.search(r"^(\\w+)+" + END, s)\n'],
+    ['a.py', 'import re\nre.search(r"^(\\w+)+"\n          r"$", s)\n'],
+  ]) {
+    it(`errors on ${JSON.stringify(code.split('\n').slice(-2).join(' ').trim())}`, async () => {
+      assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
+    });
+  }
+  it('a shape main did not flag, with an unknown part, is an uncertain warning; a joined failable tail is an error', async () => {
+    assert.deepStrictEqual((await scan('a.js', "const r = new RegExp('^(\\\\w+\\\\s?)+' + END);\n")).hits, ['warning']);
+    assert.deepStrictEqual((await scan('a.js', "const r = new RegExp('^(\\\\S+\\\\s?)+' + '$');\n")).hits, ['error']);
+  });
+  it('CONTROL: a concatenation with no ambiguous repeat stays quiet', async () => {
+    assert.deepStrictEqual((await scan('a.js', "const r = new RegExp('^a+' + END + '$');\n")).hits, []);
+    assert.deepStrictEqual((await scan('a.py', 'import re\nre.compile(r"^a+" r"$")\n')).hits, []);
+  });
+});
