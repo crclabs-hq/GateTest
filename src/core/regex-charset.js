@@ -1,10 +1,8 @@
 'use strict';
 /**
- * The alphabet of the redos analysis's character sets (src/core/regex-ast.js): one mask entry per ASCII code, and four
- * entries for code points of 128 and above, one per category the engines' \d \s \w tell apart (NW, NS, ND, NP below;
- * review d81e77ef, B1). A set's entry for a category is 1 when the set holds SOME member of it, so two sets that share an
- * entry may share a character (an over-approximation: it can add a finding, never hide one), and a negated set keeps a
- * category unless the set held EVERY member of it (`full`).
+ * The alphabet of the redos analysis's sets: one entry per ASCII code and one per category of code points of 128 and above
+ * that \d \s \w tell apart (review d81e77ef). An entry is 1 when the set holds SOME member of the category; a negated set
+ * keeps a category unless the set held EVERY member (`full`).
  */
 
 const NW = 128; // a letter or a number that is not a decimal digit (\p{L}, \p{Nl}, \p{No}): word in Python

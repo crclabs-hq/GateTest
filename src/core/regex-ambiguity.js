@@ -1,34 +1,13 @@
 'use strict';
 /**
- * Regex ambiguity analysis for the redos module.
- *
- * Parses a regex SOURCE into a small AST (escapes, classes, groups, captures,
- * backreferences, lookarounds, quantifiers) and classifies how a backtracking
- * engine can blow up on it, without executing the pattern:
- *
- *   exponential  an unbounded repeat whose iterations (or whose inner repeats)
- *                can split one run of characters two ways, so every extra
- *                character doubles the work once the match fails afterwards
- *                (`(a+)+$`, `(\w+\s?)*$`, `(a|a)*x`, `^(([a-z])+.)+[A-Z]$`);
- *   polynomial   the ambiguity cannot multiply across iterations (an
- *                overlap between a delimited iteration and its own tail), so
- *                the cost is quadratic (`[^']*(?:\\'[^']*)*'`).
- *
- * Only an ambiguity that something AFTER it can fail to match is reported: a
- * repeat with nothing (or only optional items) after it succeeds on its first
- * greedy pass and never backtracks. An anchor, a lookaround or a backreference
- * after the repeat counts as failable.
- *
- * Models: a negative/positive lookahead over single characters narrows the atom
- * it guards (`(?!['\\]).` loses the quote and the backslash); a backreference
- * has the character set of the group it names; a lookaround that cannot be
- * modelled marks the finding `uncertain` (the caller must not report it as an
- * error). A pattern that is too deep, too long or too wide is `unknown`: it is
- * not checked, never passed.
- *
- * Character sets are membership masks over ASCII and six categories of code
- * points of 128 and above (regex-charset.js); two atoms overlap when some entry
- * is in both. Unparseable input is `unknown` (reason `unparseable`): not checked.
+ * Regex ambiguity analysis for the redos module: parses a regex SOURCE into a small AST (regex-ast.js) and classifies,
+ * without executing it, how a backtracking engine can blow up on it:
+ *   exponential  an unbounded repeat whose iterations can split one run two ways (`(a+)+$`, `(\w+\s?)*$`, `(a|a)*x`);
+ *   polynomial   an overlap that cannot multiply across iterations: quadratic (`[^']*(?:\\'[^']*)*'`).
+ * Only an ambiguity that something AFTER it can fail to match is reported (a repeat with nothing failable after it
+ * succeeds on its first greedy pass). A lookaround that cannot be modelled makes the finding `uncertain`; a pattern too
+ * deep, long, wide or unparseable is `unknown`: not checked, never passed. Sets are masks over ASCII and the non-ASCII
+ * categories of regex-charset.js; two atoms overlap when some entry is in both.
  */
 const {
   INF, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, sliced, Parser,

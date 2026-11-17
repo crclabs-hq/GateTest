@@ -1,14 +1,9 @@
 'use strict';
 /**
- * The allowlist behind every redos finding the analysis drops (review 394152fe, the lead's rule of 2026-11-18): the
- * ambiguity analysis may report LESS than main's shape check only for a pattern made entirely of tokens it implements
- * exactly in both V8 and CPython. Anything else, however harmless it looks, keeps main's finding.
- *
- * Allowed: ASCII letters, digits and the punctuation in LITERAL; a backslash before a syntax character; \t \n \r; \d and
- * \w in JS only (ASCII there; Unicode in Python); a class that is not negated, of those characters, escapes and ASCII
- * ranges; groups `(` and `(?:`; `|`; `*` `+` `?` `{n}` `{n,}` `{n,m}`, each optionally lazy; `^` and `$` (the caller
- * admits no `m` flag). Not allowed, among others: `.`, \s, \b, \c, \x, \u, \U, \N, \p, back-references, lookarounds,
- * named groups, inline flags, negated classes, non-ASCII characters, possessive quantifiers, a `{` that is not a quantifier.
+ * The redos analysis may report LESS than main's shape check only for a pattern made entirely of these tokens, which it
+ * implements exactly in V8 and CPython (review 394152fe): LITERAL characters, a backslash before a syntax character,
+ * \t \n \r, JS-only \d \w, non-negated classes of those and ASCII ranges, `(` `(?:` `)` `|`, `* + ? {n} {n,} {n,m}`
+ * (lazy or not), `^` and `$`. Everything else (`.`, \s, \b, \c, \x, \u, \U, \p, lookarounds, ...) keeps main's finding.
  */
 
 const LITERAL = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !"#%&\',-:;<=>@_`~/';

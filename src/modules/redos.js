@@ -232,9 +232,6 @@ class RedosModule extends BaseModule {
     const masked = this._maskedLines(text, rel);
     let issues = 0;
     let fileSteps = 0;
-    // names whose `.source` this file reads: a regex literal assigned to one is joined into some other pattern
-    this._sourceNames = new Set();
-    for (const code of masked) for (const x of (code || '').matchAll(/([A-Za-z_$][\w$]*)\s*\.\s*source\b/g)) this._sourceNames.add(x[1]);
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];        // raw: the pattern text, the RegExp argument, suppressions
@@ -271,8 +268,7 @@ class RedosModule extends BaseModule {
           issues += 1;
         };
         if (fileSteps > FILE_ANALYSIS_BUDGET) {
-          // the file's share of analysis work is spent: the remaining patterns are counted, never silently passed,
-          // and still get main's shape checks (review 290f019c, B1)
+          // the file's analysis budget is spent: counted, and still given main's shape checks (review 290f019c, B1)
           this._fileBudgetSkipped += 1;
           this._countUnknown('file-budget');
           if (legacy) legacyFinding('the per-file analysis budget was spent before this pattern');
@@ -287,17 +283,15 @@ class RedosModule extends BaseModule {
           legacyFinding('the ambiguity analysis could not check this pattern');
           continue;
         }
-        // A compiled pattern is judged as if used with .fullmatch; when only that assumed anchor makes it fail and
-        // the call site does not show `.fullmatch`, the finding is a warning (review 34ddfe45, F4).
+        // Failing only by the assumed .fullmatch anchor, with no `.fullmatch` shown: a warning (review 34ddfe45, F4).
         let assumedAnchor = false;
         if (verdict.kind && endAnchored && !fullmatchShown) {
           const plain = analyzeRegex(pat, flags, { python: python === true });
           fileSteps += plain.steps || 0;
           assumedAnchor = !plain.kind && !plain.unknown;
         }
-        // Adjacent overlapping repeats (`a*a*b`) are quadratic by construction and ubiquitous (297 on this
-        // repo alone): the analysis classifies them, the report does not carry them.
-        // A bounded outer repeat of degree < 3 over an ambiguous inner repeat is quadratic at worst: also analysed, not reported.
+        // Adjacent overlapping repeats (`a*a*b`, 297 on this repo) and a bounded outer repeat of degree < 3 are quadratic at
+        // worst: analysed, not reported.
         if (verdict.kind && verdict.shape !== 'adjacent' && !(verdict.degree && verdict.degree < 3)) {
           const exponential = verdict.kind === 'exponential' && !verdict.uncertain;
           const shape = verdict.shape === 'alternation' ? 'overlapping-alternation' : 'nested-quantifier';
@@ -319,8 +313,7 @@ class RedosModule extends BaseModule {
           issues += 1;
           continue;
         }
-        // The analysis may report less than main only where it proves the pattern safe: a pattern used directly, made only
-        // of tokens it implements exactly in V8 and CPython (src/core/regex-provable.js; review 394152fe). Otherwise main's finding stands.
+        // Below main only where proven: used directly, every token allowlisted (src/core/regex-provable.js; review 394152fe).
         if (legacy && !(direct === true && provable(pat, python === true))) {
           legacyFinding('the analysis proves a pattern safe only when it is used directly and every token in it is modelled exactly');
           continue;
@@ -371,8 +364,7 @@ class RedosModule extends BaseModule {
     let m;
     while ((m = literalRe.exec(code)) !== null) {
       // `/…/.source` is joined into a pattern whose rest is not read here (`+ '$'`, a template, a join): unknown text follows (review a1505c4f, B4)
-      const named = /([A-Za-z_$][\w$]*)\s*[=:]\s*$/.exec(code.slice(0, m.indices[2][0] - 1));
-      const joined = /^\s*\.\s*source\b/.test(code.slice(m.indices[0][1])) || (named !== null && (this._sourceNames || new Set()).has(named[1]));
+      const joined = /^\s*\.\s*source\b/.test(code.slice(m.indices[0][1]));
       const flags = line.slice(m.indices[3][0], m.indices[3][1]);
       const direct = !joined && IN_PLACE_RECEIVER.test(code.slice(m.indices[0][1])) && PLAIN_FLAGS_RE.test(flags);
       out.push({ pattern: raw(m) + (joined ? UNKNOWN_TEXT : ''), flags, index: m.index, direct });
@@ -422,12 +414,9 @@ class RedosModule extends BaseModule {
   }
 
   /**
-   * The whole pattern argument whose first string literal `m` matched (content in group 2): literal parts joined by
-   * `+` (JS, Python) or written next to each other (Python `r"a" r"b"`) are one pattern. A part that is not a literal
-   * (a name, a call, a template substitution, an f-string) is UNKNOWN_TEXT, and so is the rest of an argument that
-   * goes on past the end of the line: the analysis reads it as an unmodelled guard, never as nothing (review 1fc9597a).
-   * @returns {{ pattern: string, end: number, open: boolean }} `end`: where the argument's parts end in `code`;
-   * `open`: the argument continues on the next line (its flags cannot be read here)
+   * The whole pattern argument whose first string literal `m` matched: literal parts joined by `+` or adjacent (Python)
+   * are one pattern; a non-literal part, or the rest of an argument past the line, is UNKNOWN_TEXT (review 1fc9597a).
+   * @returns {{ pattern: string, end: number, open: boolean }} `end` in `code`; `open`: the argument goes on past the line
    */
   _patternArgument(code, line, m, python, firstRaw = false) {
     const part = (body, isRaw, template) => {

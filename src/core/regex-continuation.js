@@ -17,9 +17,8 @@ const { NW, ND } = require('./regex-charset');
 // the optimistic reading is definite, one that needs the pessimistic reading is uncertain.
 const PROBE_RUN = 3;
 
-// What the pattern's dialect does with characters the probes do not tell apart, set per pattern (regex-ambiguity.js):
-// Python's back-reference to a group that took no part fails; in Python and under JS /iu, \w and \b take more than
-// ASCII, and case folding joins s, k and i to code points of 128 and above (U+017F, U+212A, U+0131).
+// The pattern's dialect, set per pattern (regex-ambiguity.js): Python fails a back-reference to a group that took no part;
+// Python and JS /iu read \w and \b past ASCII and fold s, k, i onto U+017F, U+212A, U+0131.
 let mode = { python: false, unicodeWords: false, wideFold: false };
 function setMode(next) { mode = next; }
 const WIDE_FOLDS = [73, 75, 83, 105, 107, 115];
@@ -196,11 +195,9 @@ function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []
 }
 
 /**
- * Does the matcher decide `node` exactly on the probes (runs of one class, then one or two symbols)? A back-reference
- * is matched as its group's character set, not as equality: exact only when every set in the group is ONE character
- * (`(a+)+\1`), since one probe symbol stands for every character of its class; a word boundary after a run that mixes word and non-word
- * characters depends on how they alternate (`(.+)+\B` on `a!a!a`); a lookaround wider than one character, or a guard,
- * is not modelled. None of those can prove that the tail cannot fail (review 1fc9597a).
+ * Does the matcher decide `node` exactly on the probes? Not a back-reference to a group with a set wider than one
+ * character, a word boundary after a run mixing word and non-word characters, a lookaround wider than one character,
+ * or a guard (review 1fc9597a).
  */
 function exactOn(node, mixedRun) {
   switch (node.t) {
